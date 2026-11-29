@@ -101,8 +101,15 @@ use std.test.expect_eq as expect_eq
 
 `stdlib/packages/test/tests/smoke.ql` 曾经链接失败，缺 `std.core` 的 bridge 符号，
 报 `undefined reference to __ql_bridge_std_core_implies_bool`；链接输入顺序改成
-消费方在前之后已修。单包入口仍然不绿：`ql test stdlib/packages/core` 是
-1 passed、5 failed，因为单包入口会把依赖包的 smoke 一并跑起来。
+消费方在前之后已修。
+
+单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
+
+```powershell
+.\\target\\debug\\ql.exe test stdlib/packages/core --package std.core
+```
+
+不带 `--package` 的 `ql test stdlib/packages/core` 会跑 6 个包、5 个 fail。
 
 ## `.qi` 接口产物
 
