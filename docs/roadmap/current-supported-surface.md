@@ -18,7 +18,9 @@
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
 | 可执行 smoke | `ramdon_tests/`（284 个文件：`executable_examples` 60 个 .ql、`async_program_surface_examples` 222 个 .ql） |
 
-规模：`crates/` 下 919 个 .rs、约 41 万行（含测试）。提交 2490，最近提交 2026-06-03。
+规模：`crates/` 下 993 个 .rs、约 45 万行（含测试）。提交 2502，最近提交 2026-11-29。
+
+17 个 lib crate 的 `src/lib.rs` 是门面，合计 368 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
 
 仓库没有 `.github/`、`spec/`、`rfcs/`、`benchmarks/`。因此没有 CI，也没有基准测试。
 
@@ -38,7 +40,7 @@
 
 后端不链接 libLLVM。全仓库没有 llvm-sys 或 inkwell 依赖。
 
-`ql-codegen-llvm` 只产出文本 LLVM IR。证据：`crates/ql-codegen-llvm/src/lib.rs`。
+`ql-codegen-llvm` 只产出文本 LLVM IR。证据：`crates/ql-codegen-llvm/src/api.rs`。
 
 `obj`、`exe`、`dylib`、`staticlib` 由 `ql-driver` 调外部 `clang` 与 `llvm-ar` / `llvm-lib` 完成。证据：`crates/ql-driver/src/toolchain.rs`。
 

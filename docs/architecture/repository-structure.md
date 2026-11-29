@@ -1,6 +1,6 @@
 # 仓库目录结构
 
-> 最后同步：2026-11-29（提交口径 2026-06-03，2490 个提交）
+> 最后同步：2026-11-29（提交口径 2026-11-29，2502 个提交）
 
 ## 设计目标
 
@@ -58,7 +58,7 @@ crates/
 
 每个 crate 的 `src/lib.rs` 是门面：`//!` crate 文档加 `mod` 声明，加一组显式 `pub use` 白名单。实现放在按职责命名的子模块里，子模块默认私有。`ql-cli` 没有 `src/lib.rs`，它是纯 bin crate，入口在 `src/main.rs`。`ql-lsp` 同时有 lib 与 bin：`src/lib.rs` 只声明模块并导出 `Backend`，`src/main.rs` 是 `qlsp` 入口。
 
-门面拆分进度（`src/lib.rs` 行数）：
+门面拆分进度（`src/lib.rs` 行数，17 个 lib crate 合计 368 行）：
 
 | crate | `src/lib.rs` 行数 | 子模块 |
 | --- | --- | --- |
