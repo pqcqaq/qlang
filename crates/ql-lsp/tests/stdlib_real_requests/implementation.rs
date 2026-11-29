@@ -33,7 +33,7 @@ pub fn main(worker: Worker) -> Int {
     let implementation = goto_implementation_via_request(
         &mut service,
         app_uri.clone(),
-        offset_to_position(&app_source, nth_offset(app_source, "Worker", 3)),
+        offset_to_position(app_source, nth_offset(app_source, "Worker", 3)),
     )
     .await
     .expect("real stdlib workspace implementation should return a source location");
@@ -45,6 +45,6 @@ pub fn main(worker: Worker) -> Int {
     assert_eq!(uri, app_uri);
     assert_eq!(
         range.start,
-        offset_to_position(&app_source, nth_offset(app_source, "impl Worker", 1)),
+        offset_to_position(app_source, nth_offset(app_source, "impl Worker", 1)),
     );
 }

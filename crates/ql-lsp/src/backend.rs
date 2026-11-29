@@ -1009,9 +1009,7 @@ fn auto_import_insert_text(source: &str, offset: usize, import_stmt: &str) -> St
     }
 
     let suffix = &source[offset..];
-    if suffix.starts_with('\n') {
-        format!("{import_stmt}\n")
-    } else if suffix.is_empty() {
+    if suffix.starts_with('\n') || suffix.is_empty() {
         format!("{import_stmt}\n")
     } else {
         format!("{import_stmt}\n\n")
@@ -2252,7 +2250,7 @@ fn broken_source_last_ident_span_in_tokens(
         .iter()
         .filter(|token| token.kind == TokenKind::Ident)
         .map(|token| token.span)
-        .last()
+        .next_back()
 }
 
 fn broken_source_public_struct_field_type_span_in_source(

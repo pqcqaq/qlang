@@ -209,13 +209,13 @@ pub fn inlay_hints_for_analysis(
 pub fn parameter_name_inlay_hints_for_callable_detail<F>(
     source: &str,
     range: Range,
-    mut detail_at: F,
+    detail_at: F,
 ) -> Vec<InlayHint>
 where
     F: FnMut(usize) -> Option<String>,
 {
     let (tokens, _) = lex(source);
-    parameter_name_inlay_hints_with_tokens(source, &tokens, range, |offset| detail_at(offset))
+    parameter_name_inlay_hints_with_tokens(source, &tokens, range, detail_at)
 }
 
 pub fn folding_ranges_for_source(source: &str) -> Option<Vec<FoldingRange>> {
@@ -562,8 +562,7 @@ fn identifier_word_span_at_offset(source: &str, offset: usize) -> Option<Span> {
 }
 
 fn is_escaped_identifier_word(source: &str, span: Span) -> bool {
-    source[..span.start].chars().next_back() == Some('`')
-        || source[span.end..].chars().next() == Some('`')
+    source[..span.start].ends_with('`') || source[span.end..].starts_with('`')
 }
 
 fn identifier_prefix_span(source: &str, offset: usize) -> Span {
@@ -1079,8 +1078,12 @@ fn call_argument_start_indices(
     let mut starts = Vec::new();
     let mut current_start = None;
     let mut depth = 0i32;
-    for index in open_index + 1..close_index {
-        let token = &tokens[index];
+    for (index, token) in tokens
+        .iter()
+        .enumerate()
+        .take(close_index)
+        .skip(open_index + 1)
+    {
         if token.kind == TokenKind::Comma && depth == 0 {
             if let Some(start) = current_start.take() {
                 starts.push(start);

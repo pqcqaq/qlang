@@ -241,12 +241,12 @@ pub fn main() -> Int {
         .iter()
         .position(|token_type| *token_type == SemanticTokenType::COMMENT)
         .expect("comment token type should exist") as u32;
-    let pos = offset_to_position(&source, nth_offset(&source, "self", 1));
+    let pos = offset_to_position(source, nth_offset(source, "self", 1));
     assert!(
         decoded.contains(&(pos.line, pos.character, "self".len() as u32, keyword_type)),
         "self should keep keyword token color in lexical fallback; decoded={decoded:#?}",
     );
-    let comment_pos = offset_to_position(&source, nth_offset(&source, "// fallback note", 1));
+    let comment_pos = offset_to_position(source, nth_offset(source, "// fallback note", 1));
     assert!(
         decoded.contains(&(
             comment_pos.line,

@@ -18957,7 +18957,7 @@ impl Config {
         );
 
         let app_source = &fixture.app_source;
-        let app_analysis = analyze_source(&app_source).expect("app source should analyze");
+        let app_analysis = analyze_source(app_source).expect("app source should analyze");
         let app_uri = fixture.app_uri.clone();
         let task_source = fixture
             .task_source
@@ -18969,7 +18969,7 @@ impl Config {
             .expect("fixture should include task uri")
             .clone();
         let core_source = &fixture.core_source;
-        let core_analysis = analyze_source(&core_source).expect("core source should analyze");
+        let core_analysis = analyze_source(core_source).expect("core source should analyze");
         let core_uri = fixture.core_uri.clone();
         let package = package_analysis_for_path(&fixture.core_source_path)
             .expect("package analysis should succeed");
@@ -18981,18 +18981,18 @@ impl Config {
         ]);
         let local_target = local_source_dependency_target_with_analysis(
             &core_uri,
-            &core_source,
+            core_source,
             &core_analysis,
             &package,
             &open_docs,
-            offset_to_position(&core_source, nth_offset(&core_source, "ping", 1)),
+            offset_to_position(core_source, nth_offset(core_source, "ping", 1)),
         )
         .expect("local dependency target should exist");
         let app_target = dependency_definition_target_at(
-            &app_source,
+            app_source,
             Some(&app_analysis),
-            &app_package,
-            offset_to_position(&app_source, nth_offset(&app_source, "ping", 1)),
+            app_package,
+            offset_to_position(app_source, nth_offset(app_source, "ping", 1)),
         )
         .expect("app dependency target should exist");
         assert!(
@@ -19013,11 +19013,11 @@ impl Config {
 
         let edit = rename_for_local_source_dependency_with_open_docs(
             &core_uri,
-            &core_source,
+            core_source,
             &core_analysis,
             &package,
             &open_docs,
-            offset_to_position(&core_source, nth_offset(&core_source, "ping", 1)),
+            offset_to_position(core_source, nth_offset(core_source, "ping", 1)),
             "probe",
         )
         .expect("rename should succeed")
@@ -19031,20 +19031,20 @@ impl Config {
                     vec![
                         TextEdit::new(
                             span_to_range(
-                                &core_source,
+                                core_source,
                                 Span::new(
-                                    nth_offset(&core_source, "ping", 1),
-                                    nth_offset(&core_source, "ping", 1) + "ping".len(),
+                                    nth_offset(core_source, "ping", 1),
+                                    nth_offset(core_source, "ping", 1) + "ping".len(),
                                 ),
                             ),
                             "probe".to_owned(),
                         ),
                         TextEdit::new(
                             span_to_range(
-                                &core_source,
+                                core_source,
                                 Span::new(
-                                    nth_offset(&core_source, "ping", 2),
-                                    nth_offset(&core_source, "ping", 2) + "ping".len(),
+                                    nth_offset(core_source, "ping", 2),
+                                    nth_offset(core_source, "ping", 2) + "ping".len(),
                                 ),
                             ),
                             "probe".to_owned(),
@@ -19055,10 +19055,10 @@ impl Config {
                     app_uri,
                     vec![TextEdit::new(
                         span_to_range(
-                            &app_source,
+                            app_source,
                             Span::new(
-                                nth_offset(&app_source, "ping", 1),
-                                nth_offset(&app_source, "ping", 1) + "ping".len(),
+                                nth_offset(app_source, "ping", 1),
+                                nth_offset(app_source, "ping", 1) + "ping".len(),
                             ),
                         ),
                         "probe".to_owned(),
@@ -19068,10 +19068,10 @@ impl Config {
                     task_uri,
                     vec![TextEdit::new(
                         span_to_range(
-                            &task_source,
+                            task_source,
                             Span::new(
-                                nth_offset(&task_source, "ping", 1),
-                                nth_offset(&task_source, "ping", 1) + "ping".len(),
+                                nth_offset(task_source, "ping", 1),
+                                nth_offset(task_source, "ping", 1) + "ping".len(),
                             ),
                         ),
                         "probe".to_owned(),
@@ -19138,7 +19138,7 @@ impl Config {
         );
 
         let app_source = &fixture.app_source;
-        let app_analysis = analyze_source(&app_source).expect("app source should analyze");
+        let app_analysis = analyze_source(app_source).expect("app source should analyze");
         let app_uri = fixture.app_uri.clone();
         let task_source = fixture
             .task_source
@@ -19150,7 +19150,7 @@ impl Config {
             .expect("fixture should include task uri")
             .clone();
         let core_source = &fixture.core_source;
-        let core_analysis = analyze_source(&core_source).expect("core source should analyze");
+        let core_analysis = analyze_source(core_source).expect("core source should analyze");
         let core_uri = fixture.core_uri.clone();
         let package = package_analysis_for_path(&fixture.core_source_path)
             .expect("package analysis should succeed");
@@ -19162,18 +19162,18 @@ impl Config {
         ]);
         let local_target = local_source_dependency_target_with_analysis(
             &core_uri,
-            &core_source,
+            core_source,
             &core_analysis,
             &package,
             &open_docs,
-            offset_to_position(&core_source, nth_offset(&core_source, "value", 1)),
+            offset_to_position(core_source, nth_offset(core_source, "value", 1)),
         )
         .expect("local dependency target should exist");
         let app_target = dependency_definition_target_at(
-            &app_source,
+            app_source,
             Some(&app_analysis),
-            &app_package,
-            offset_to_position(&app_source, nth_offset(&app_source, "value", 1)),
+            app_package,
+            offset_to_position(app_source, nth_offset(app_source, "value", 1)),
         )
         .expect("app dependency target should exist");
         assert!(
@@ -19194,11 +19194,11 @@ impl Config {
 
         let edit = rename_for_local_source_dependency_with_open_docs(
             &core_uri,
-            &core_source,
+            core_source,
             &core_analysis,
             &package,
             &open_docs,
-            offset_to_position(&core_source, nth_offset(&core_source, "value", 1)),
+            offset_to_position(core_source, nth_offset(core_source, "value", 1)),
             "count",
         )
         .expect("rename should succeed")
@@ -19212,20 +19212,20 @@ impl Config {
                     vec![
                         TextEdit::new(
                             span_to_range(
-                                &core_source,
+                                core_source,
                                 Span::new(
-                                    nth_offset(&core_source, "value", 1),
-                                    nth_offset(&core_source, "value", 1) + "value".len(),
+                                    nth_offset(core_source, "value", 1),
+                                    nth_offset(core_source, "value", 1) + "value".len(),
                                 ),
                             ),
                             "count".to_owned(),
                         ),
                         TextEdit::new(
                             span_to_range(
-                                &core_source,
+                                core_source,
                                 Span::new(
-                                    nth_offset(&core_source, "value", 2),
-                                    nth_offset(&core_source, "value", 2) + "value".len(),
+                                    nth_offset(core_source, "value", 2),
+                                    nth_offset(core_source, "value", 2) + "value".len(),
                                 ),
                             ),
                             "count".to_owned(),
@@ -19236,10 +19236,10 @@ impl Config {
                     app_uri,
                     vec![TextEdit::new(
                         span_to_range(
-                            &app_source,
+                            app_source,
                             Span::new(
-                                nth_offset(&app_source, "value", 1),
-                                nth_offset(&app_source, "value", 1) + "value".len(),
+                                nth_offset(app_source, "value", 1),
+                                nth_offset(app_source, "value", 1) + "value".len(),
                             ),
                         ),
                         "count".to_owned(),
@@ -19249,10 +19249,10 @@ impl Config {
                     task_uri,
                     vec![TextEdit::new(
                         span_to_range(
-                            &task_source,
+                            task_source,
                             Span::new(
-                                nth_offset(&task_source, "value", 1),
-                                nth_offset(&task_source, "value", 1) + "value".len(),
+                                nth_offset(task_source, "value", 1),
+                                nth_offset(task_source, "value", 1) + "value".len(),
                             ),
                         ),
                         "count".to_owned(),
@@ -21972,7 +21972,7 @@ pub fn build() -> Counter
                 nth_offset(&fixture.app_source, needle, occurrence) + 1,
             );
             assert_eq!(
-                disk_only_implementation(position.clone()),
+                disk_only_implementation(position),
                 None,
                 "disk-only implementation should miss unsaved dependency member type {needle}",
             );
@@ -22018,7 +22018,7 @@ pub fn build() -> Counter
                 nth_offset(&fixture.app_source, needle, occurrence) + 1,
             );
             assert_eq!(
-                disk_only_type_definition(position.clone()),
+                disk_only_type_definition(position),
                 None,
                 "disk-only type definition should miss unsaved dependency member {needle}",
             );
@@ -23218,7 +23218,7 @@ impl Config {
         );
 
         let source = &fixture.app_source;
-        let analysis = analyze_source(&source).expect("app source should analyze");
+        let analysis = analyze_source(source).expect("app source should analyze");
         let package = &fixture.package;
         let uri = &fixture.app_uri;
         let core_source = &fixture.core_source;
@@ -23233,10 +23233,10 @@ impl Config {
 
         let references = workspace_source_references_for_dependency(
             uri,
-            &source,
+            source,
             Some(&analysis),
             package,
-            offset_to_position(&source, nth_offset(&source, "ping", 1)),
+            offset_to_position(source, nth_offset(source, "ping", 1)),
             false,
         )
         .expect("workspace dependency references without declaration should exist");
@@ -23245,7 +23245,7 @@ impl Config {
         assert_eq!(references[0].uri, *uri);
         assert_eq!(
             references[0].range.start,
-            offset_to_position(&source, nth_offset(&source, "ping", 1)),
+            offset_to_position(source, nth_offset(source, "ping", 1)),
         );
         assert_locations_contain_file_occurrence(
             &references,
@@ -23309,7 +23309,7 @@ pub fn exported(value: Int) -> Int
         );
 
         let source = &fixture.app_source;
-        assert!(analyze_source(&source).is_err());
+        assert!(analyze_source(source).is_err());
         let package = &fixture.package;
         let uri = &fixture.app_uri;
         let core_source = &fixture.core_source;
@@ -23323,9 +23323,9 @@ pub fn exported(value: Int) -> Int
             .expect("fixture should include task uri");
         let references = workspace_source_references_for_dependency_in_broken_source(
             uri,
-            &source,
+            source,
             package,
-            offset_to_position(&source, nth_offset(&source, "run", 2)),
+            offset_to_position(source, nth_offset(source, "run", 2)),
             true,
         )
         .expect("broken-source workspace dependency value references should exist");
@@ -23345,17 +23345,17 @@ pub fn exported(value: Int) -> Int
         );
         assert_eq!(
             references[0].range.start,
-            offset_to_position(&core_source, nth_offset(&core_source, "exported", 1)),
+            offset_to_position(core_source, nth_offset(core_source, "exported", 1)),
         );
         assert_eq!(references[1].uri, *uri);
         assert_eq!(
             references[1].range.start,
-            offset_to_position(&source, nth_offset(&source, "run", 1)),
+            offset_to_position(source, nth_offset(source, "run", 1)),
         );
         assert_eq!(references[2].uri, *uri);
         assert_eq!(
             references[2].range.start,
-            offset_to_position(&source, nth_offset(&source, "run", 2)),
+            offset_to_position(source, nth_offset(source, "run", 2)),
         );
         assert_locations_contain_uri_occurrence(
             &references,
@@ -23421,7 +23421,7 @@ pub fn exported(value: Int) -> Int
         );
 
         let source = &fixture.app_source;
-        assert!(analyze_source(&source).is_err());
+        assert!(analyze_source(source).is_err());
         let package = &fixture.package;
         let uri = &fixture.app_uri;
         let core_source = &fixture.core_source;
@@ -23436,9 +23436,9 @@ pub fn exported(value: Int) -> Int
 
         let references = workspace_source_references_for_dependency_in_broken_source(
             uri,
-            &source,
+            source,
             package,
-            offset_to_position(&source, nth_offset(&source, "run", 2)),
+            offset_to_position(source, nth_offset(source, "run", 2)),
             false,
         )
         .expect(
@@ -23449,7 +23449,7 @@ pub fn exported(value: Int) -> Int
         assert_eq!(references[0].uri, *uri);
         assert_eq!(
             references[0].range.start,
-            offset_to_position(&source, nth_offset(&source, "run", 2)),
+            offset_to_position(source, nth_offset(source, "run", 2)),
         );
         assert_locations_contain_file_occurrence(
             &references,
@@ -23537,21 +23537,21 @@ pub fn exported(value: Int) -> Int
         );
 
         let source = &fixture.app_source;
-        let analysis = analyze_source(&source).expect("app source should analyze");
+        let analysis = analyze_source(source).expect("app source should analyze");
         let package = &fixture.package;
         let uri = &fixture.app_uri;
 
         let highlights = workspace_import_document_highlights(
             uri,
-            &source,
+            source,
             &analysis,
             package,
-            offset_to_position(&source, nth_offset(&source, "run", 2)),
+            offset_to_position(source, nth_offset(source, "run", 2)),
         )
         .expect("package-aware document highlight should exist");
 
         assert_highlight_starts_for_occurrences(
-            &source,
+            source,
             highlights,
             &[("run", 1), ("run", 2)],
         );
@@ -23592,7 +23592,7 @@ pub fn measure(value: Int) -> Int
         );
 
         let source = &fixture.app_source;
-        let analysis = analyze_source(&source).expect("app source should analyze");
+        let analysis = analyze_source(source).expect("app source should analyze");
         let package = &fixture.package;
         let uri = &fixture.app_uri;
         let open_core_source = r#"
@@ -23614,7 +23614,7 @@ pub fn measure(value: Int) -> Int {
                 source,
                 &analysis,
                 package,
-                offset_to_position(&source, nth_offset(&source, "run", 2)),
+                offset_to_position(source, nth_offset(source, "run", 2)),
             ),
             None,
             "disk-only document highlight should miss unsaved workspace source",
@@ -23622,19 +23622,19 @@ pub fn measure(value: Int) -> Int {
 
         let highlights = workspace_import_document_highlights_with_open_docs(
             uri,
-            &source,
+            source,
             &analysis,
             package,
             &file_open_documents(vec![
                 (uri.clone(), source.clone()),
                 (fixture.core_uri.clone(), open_core_source),
             ]),
-            offset_to_position(&source, nth_offset(&source, "run", 2)),
+            offset_to_position(source, nth_offset(source, "run", 2)),
         )
         .expect("package-aware document highlight should use open workspace source");
 
         assert_highlight_starts_for_occurrences(
-            &source,
+            source,
             highlights,
             &[("run", 1), ("run", 2), ("run", 3)],
         );
@@ -23674,20 +23674,20 @@ pub fn exported(value: Int) -> Int
         );
 
         let source = &fixture.app_source;
-        assert!(analyze_source(&source).is_err());
+        assert!(analyze_source(source).is_err());
         let package = &fixture.package;
         let uri = &fixture.app_uri;
 
         let highlights = fallback_document_highlights_for_package_at(
             uri,
-            &source,
+            source,
             package,
-            offset_to_position(&source, nth_offset(&source, "run", 2)),
+            offset_to_position(source, nth_offset(source, "run", 2)),
         )
         .expect("broken-source workspace import document highlight should exist");
 
         assert_highlight_starts_for_occurrences(
-            &source,
+            source,
             highlights,
             &[("run", 1), ("run", 2), ("run", 3)],
         );
@@ -23736,20 +23736,20 @@ pub fn exported(value: Int) -> Int
         );
 
         let source = &fixture.app_source;
-        assert!(analyze_source(&source).is_err());
+        assert!(analyze_source(source).is_err());
         let package = &fixture.package;
         let uri = &fixture.app_uri;
 
         let highlights = fallback_document_highlights_for_package_at(
             uri,
-            &source,
+            source,
             package,
-            offset_to_position(&source, nth_offset(&source, "run", 3)),
+            offset_to_position(source, nth_offset(source, "run", 3)),
         )
         .expect("broken-source dependency value document highlight should exist");
 
         assert_highlight_starts_for_occurrences(
-            &source,
+            source,
             highlights,
             &[("run", 1), ("run", 2), ("run", 3)],
         );

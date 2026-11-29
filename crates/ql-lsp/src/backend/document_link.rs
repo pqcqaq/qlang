@@ -55,9 +55,7 @@ fn document_link_for_use_token(
                 segments.push(token.text.clone());
             }
             TokenKind::Dot => {
-                if path_start.is_none() {
-                    return None;
-                }
+                path_start?;
             }
             TokenKind::As => break,
             _ => break,
