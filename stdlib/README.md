@@ -97,10 +97,12 @@ use std.test.expect_eq as expect_eq
 .\target\debug\ql.exe test stdlib
 ```
 
-前三条应退出 0。第四条目前不绿：5 passed、1 failed。
+四条都应退出 0。第四条现在是 6 passed、0 failed（2026-11-30 实测）。
 
-失败在 `stdlib/packages/test/tests/smoke.ql`。链接期缺 `std.core` 的 bridge 符号。
-实测报 `undefined reference to __ql_bridge_std_core_implies_bool`。
+`stdlib/packages/test/tests/smoke.ql` 曾经链接失败，缺 `std.core` 的 bridge 符号，
+报 `undefined reference to __ql_bridge_std_core_implies_bool`；链接输入顺序改成
+消费方在前之后已修。单包入口仍然不绿：`ql test stdlib/packages/core` 是
+1 passed、5 failed，因为单包入口会把依赖包的 smoke 一并跑起来。
 
 ## `.qi` 接口产物
 
