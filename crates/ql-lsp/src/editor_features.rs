@@ -296,12 +296,12 @@ fn keyword_info(kind: TokenKind) -> Option<KeywordInfo> {
         TokenKind::Const => KeywordInfo {
             category: "declaration",
             summary: "Declares an immutable compile-time value.",
-            example: "const LIMIT = 8",
+            example: "const LIMIT: Int = 8",
         },
         TokenKind::Static => KeywordInfo {
             category: "declaration",
             summary: "Declares a package-level immutable runtime value.",
-            example: "static DEFAULT = 1",
+            example: "static DEFAULT: Int = 1",
         },
         TokenKind::Let => KeywordInfo {
             category: "declaration",
@@ -391,7 +391,7 @@ fn keyword_info(kind: TokenKind) -> Option<KeywordInfo> {
         TokenKind::Where => KeywordInfo {
             category: "constraint",
             summary: "Introduces generic or trait constraints.",
-            example: "fn id[T](value: T) -> T where T satisfies Copy { return value }",
+            example: "fn id[T](value: T) -> T where T: Copy { return value }",
         },
         TokenKind::Struct => KeywordInfo {
             category: "type",
@@ -440,28 +440,28 @@ fn keyword_info(kind: TokenKind) -> Option<KeywordInfo> {
         },
         TokenKind::Unsafe => KeywordInfo {
             category: "modifier",
-            summary: "Marks an operation or block as requiring explicit unsafe intent.",
-            example: "unsafe { call_raw() }",
+            summary: "Gates raw pointer dereferences, address-of expressions, and unsafe calls.",
+            example: "let read = unsafe { *pointer }",
         },
         TokenKind::Is => KeywordInfo {
             category: "operator",
-            summary: "Tests a value against a type or pattern.",
-            example: "value is Some",
+            summary: "Reserved keyword; type tests have no expression syntax yet.",
+            example: "let matched = value",
         },
         TokenKind::As => KeywordInfo {
             category: "operator",
-            summary: "Introduces an alias or cast-like projection depending on context.",
-            example: "use core.math.add as add",
+            summary: "Introduces an import alias, or casts between integer types.",
+            example: "let narrow: U8 = value as U8",
         },
         TokenKind::Satisfies => KeywordInfo {
             category: "constraint",
-            summary: "Checks that a type satisfies a trait constraint.",
-            example: "where T satisfies Show",
+            summary: "Reserved keyword; trait bounds are written with `:` in a where clause.",
+            example: "fn id[T](value: T) -> T where T: Show { return value }",
         },
         TokenKind::NoneKw => KeywordInfo {
             category: "literal",
-            summary: "Represents the empty option value.",
-            example: "return none",
+            summary: "The empty raw pointer value; only valid where a pointer type is expected.",
+            example: "let missing: *const U8 = none",
         },
         TokenKind::TrueKw => KeywordInfo {
             category: "literal",
