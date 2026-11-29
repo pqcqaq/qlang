@@ -23,14 +23,14 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 ### 没有间接寻址
 
 - `let v = *p` 报 `expected expression`。解引用不是表达式。
-- 一元运算只有四个：`Not`、`Neg`、`Await`、`Spawn`。证据：`crates/ql-ast/src/expr.rs:125`。
+- 一元运算只有五个：`Not`、`BitNot`、`Neg`、`Await`、`Spawn`，没有解引用与取地址。证据：`crates/ql-ast/src/expr.rs:135`。
 - 指针类型能写进签名，但后端拒绝 lower：`*const U8` 作为返回类型报 `does not support return type *const U8 yet`。
 - 外部函数返回 `*const U8` 可以声明并通过 `ql check`，到 codegen 才拒绝。
 
 ### 没有堆
 
 - 没有 `Box`、`Vec`、裸指针解引用。编译器所有结构都在这三者上。
-- `malloc` 只出现在 codegen 内联的 runtime 支持里。证据：`crates/ql-codegen-llvm/src/emitter.rs:6947`。
+- `malloc` 只出现在 codegen 内联的 runtime 支持里。证据：`crates/ql-codegen-llvm/src/emitter.rs:7014` 的 `render_runtime_heap_declarations`。
 - 用户代码可以用 `extern "c"` 声明 `malloc` 并调用 `malloc(8)`，构建通过。这是唯一一条可用的堆入口。
 - 但没有解引用，拿到地址也读不到内容。
 
@@ -42,6 +42,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - `s.len()` 报 `member access is not supported on type String`。
 - `a + b` 报 `binary operator + expects numeric operands, found String and String`。
 - 能做的：当参数、当返回、`==`、字典序比较、放进 struct 字段。
+- `for c in s` 过 `ql check`，到 codegen 报 `does not support for lowering yet`。字符串扫描无处可写。
 
 ### 字面量缺一半
 
@@ -62,11 +63,13 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 ### 泛型进不了后端
 
-- 泛型函数定义直接 lower 报 ``does not support generic functions yet``。证据：`crates/ql-codegen-llvm/src/emitter.rs:881`。
+- 泛型函数定义直接 lower 报 ``does not support generic functions yet``。证据：`crates/ql-codegen-llvm/src/emitter.rs:882`。
 - 泛型 struct 报 ``does not support task-handle alias analysis `Box2` yet``。
 - 泛型 struct 字面量 `Box2[Int] { value: 3 }` 连解析都过不去，报 ``expected `;` or end of block``。
-- 跨包值 lower 报 ``does not support imported value lowering yet``。证据：`crates/ql-codegen-llvm/src/emitter.rs:6221`。
+- 跨包值 lower 报 ``does not support imported value lowering yet``。证据：`crates/ql-codegen-llvm/src/emitter.rs:6275`。
 - 现在能用的只有 direct-call specialization：调用点先展开成具体实例，实例本身已无泛型参数。
+- 泛型函数不被调用就不 lower，此时不报错；被当函数值取用才报 `does not support generic functions yet`。
+- 泛型 struct 写成 `let b: Box2[Int] = Box2 { value: 3 }` 能过 `ql build`；把实参写进字面量才报解析错误。
 
 ### 没有文件与进程 I/O
 
@@ -75,9 +78,9 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 ### 表达式面偏窄
 
-- 闭包用 `(x: Int) => x`；`|x: Int| x` 不是 Qlang 写法，报 ``unexpected `|`; only `||` is currently supported``。
-- 或模式 `1 | 2 =>` 报同一个错。
-- 元组字段访问 `p.0` 报 `expected expression`。
+- 闭包用 `(x: Int) => x` 或 `(x) => x`，捕获也能用；`|x: Int| x` 不是 Qlang 写法，报 `expected expression`。
+- 或模式 `1 | 2 =>` 报 `expected `=>` in match arm`。
+- 元组字段访问 `p.0` 报 `expected expression`；`p[0]` 与 `let (a, b) = p` 可用。
 - `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
 - 块后紧跟赋值的语句要手写 `;`。`if ... { }` 后面写 `b = 2` 报 ``expected `;` or end of block``。证据：`crates/ql-parser/src/parser/stmt.rs:140`。
 - `loop` 只是语句。`let x = loop { break 1 }` 报 `expected expression`。
@@ -85,7 +88,8 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 ### 没有 prelude
 
 - `Result`、`Option` 不在预置作用域。`fn f() -> Result[Int, Int]` 报 `unresolved type Result`。
-- 必须写 `use std.result.{Result}`。
+- 必须写 `use std.result.{Result}`。`use` 语句不接受行尾分号，写 `use std.result.{Result};` 报 `expected item declaration`。
+- `use` 之后 `Result`、`Option` 作返回类型仍被 codegen 拒：报 `does not support return type std.result.Result[Int, Int] yet`。根因是跨包类型不在后端白名单。
 - 编译器内部类型用起来会很啰嗦。这不是阻塞项，但会一直挂着。
 
 ## 已修的阻塞项
@@ -111,7 +115,8 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 泛型 free function 的 direct-call specialization；数组长度泛型参数可当 `Int` 读。
 - 函数值传递与调用。
 - `?` 在 `Result` 返回位置上可解析。
-- 函数返回 struct、返回数组、返回 `Option` 与 `Result`。
+- 函数返回 struct 与返回定长数组，调用点取值可用。
+- 函数返回 `Option` 与 `Result` 只在不被调用时能 lower；一旦有调用点就报 `does not support return type std.result.Result[Int, Int] yet`，与 `### 没有 prelude` 同一根因。
 
 ## 阶段
 
