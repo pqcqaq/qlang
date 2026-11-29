@@ -76,6 +76,7 @@ export default defineConfig({
         text: "阶段设计稿",
         items: [
           { text: "设计稿总览", link: "/plans/" },
+          { text: "自举路线图", link: "/plans/2026-11-29-self-hosting-roadmap" },
           { text: "LSP parity", link: "/plans/2026-05-01-lsp-typescript-parity-roadmap" },
           { text: "Stdlib generics", link: "/plans/2026-05-02-stdlib-generics-and-collections-roadmap" },
           { text: "Phase 0 设计冻结", link: "/plans/phase-0-design-freeze" },
