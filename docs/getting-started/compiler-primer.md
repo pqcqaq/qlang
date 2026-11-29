@@ -1,17 +1,21 @@
 # 编译器、术语与生态入门
 
+> 最后同步：2026-11-29
+
 ## 这篇文档写给谁
 
-这篇文档面向第一次系统接触“编程语言 / 编译器 / 工具链”的读者。
+这页面向第一次系统接触编译器与工具链的读者。
 
-目标有两个：
+它做两件事：
 
-- 提供一张稳定的术语与分层地图
-- 把通用编译器概念对到 Qlang 当前仓库结构
+- 给出一张稳定的术语与分层地图。
+- 把通用概念对到本仓库的 18 个 crate。
+
+所有关于本仓库的说法都以 `crates/*` 的代码为准。
 
 ## 先记住一张总地图
 
-一个现代编译型语言项目通常包含以下层次：
+一个编译型语言项目通常有这些层次：
 
 ```text
 源码
@@ -20,12 +24,15 @@
   -> AST
   -> 名称解析（Resolve）
   -> 类型检查（Type Check）
-  -> 更适合分析/生成代码的中间表示（HIR / MIR / IR）
-  -> 所有权 / 控制流 / 优化等分析
+  -> 中间表示（HIR / MIR / LLVM IR）
+  -> 所有权与数据流分析
   -> 代码生成（Codegen）
   -> 目标产物（.ll / .o / .obj / .a / .lib / .so / .dll / 可执行文件）
+```
 
-同时还会有：
+外围还有：
+
+```text
   - 诊断系统（错误信息、span、fix-it）
   - 格式化器（Formatter）
   - LSP / 编辑器支持
@@ -36,133 +43,131 @@
 
 ## 1. 编译器到底在做什么
 
-编译器的核心任务可以先分成四件事：
+编译器做四件事：
 
-1. 把人写的源码变成机器和工具都能稳定理解的结构。
-2. 检查代码有没有语法和语义上的问题。
-3. 生成目标产物，比如可执行文件、静态库、动态库，或者更低层的中间代码。
-4. 给开发者提供可靠的错误信息、跳转、补全、重构等工具能力。
+1. 把源码变成工具能稳定处理的结构。
+2. 检查语法和语义错误。
+3. 产出可执行文件、库或更底层的中间代码。
+4. 给编辑器提供跳转、补全、重构等能力。
 
-现代编译器项目通常还承担：
+现代编译器项目还要承担：
 
-- 语言规则的落地实现
-- IDE 语义服务的真相源
-- 诊断与修复建议
-- 构建与互操作边界
-- 测试和回归验证
+- 落地语言规则。
+- 做 IDE 语义服务的唯一真相源。
+- 产出诊断与修复建议。
+- 定义构建与互操作边界。
+- 维护测试和回归。
 
 ## 2. 一条完整编译流水线，按层理解
 
 ### 2.1 源码、词法、Token
 
-源码首先是一段文本。编译器不会一开始就理解“函数”“类型”“作用域”这种高层概念，它通常先做词法分析，把文本切成更容易处理的最小单元，也就是 `Token`。
+编译器先做词法分析，把文本切成 `Token`。
 
-例如这行代码：
+例如：
 
 ```ql
 let answer = add(40, 2)
 ```
 
-可能会被切成：
+会被切成 `let`、`answer`、`=`、`add`、`(`、`40`、`,`、`2`、`)`。
 
-- `let`
-- `answer`
-- `=`
-- `add`
-- `(`
-- `40`
-- `,`
-- `2`
-- `)`
-
-这一步主要解决“字符长什么样”而不是“这段代码是什么意思”。所以 lexer 关心的是：
+这一步只解决“字符长什么样”。lexer 关心：
 
 - 标识符
 - 关键字
-- 数字 / 字符串字面量
+- 数字和字符串字面量
 - 运算符和分隔符
 - 注释和空白
 - 每个 token 的源码位置
 
 ### 2.2 语法分析和 AST
 
-有了 token 之后，parser 会按照语言语法把它们组织成树状结构，通常叫 `AST`，也就是抽象语法树。
+parser 按语法把 token 组织成树，也就是 `AST`。
 
-你可以把 AST 理解成“更接近源码原貌的结构化表示”。它的重点不是做语义判断，而是回答：
+AST 更接近源码原貌。它回答：
 
-- 这里是函数声明还是变量声明
-- 这里是 `if` 表达式还是 `match`
-- 这里谁包着谁
-- 哪些部分属于参数列表、返回类型、函数体
+- 这里是函数声明还是变量声明。
+- 这里是 `if` 表达式还是 `match`。
+- 谁包着谁。
+- 哪些部分属于参数列表、返回类型、函数体。
 
-AST 常常是 formatter、parser diagnostics 和后续 lowering 的基础。
+AST 是 formatter、parser 诊断和 lowering 的输入。
 
 ### 2.3 名称解析、作用域和符号
 
-只有 AST 还不够。编译器还要知道：
+AST 不含名字的含义。编译器还要知道：
 
-- 变量 `x` 指的是哪个 `x`
-- 这里的 `User` 是类型名、模块名，还是别的东西
-- `self` 在当前上下文是否合法
-- 某个名字是局部绑定、参数、导入项，还是顶层定义
+- 变量 `x` 指的是哪一个 `x`。
+- `User` 是类型名、模块名，还是别的东西。
+- `self` 在当前上下文是否合法。
+- 某个名字是局部绑定、参数、导入项，还是顶层定义。
 
-这一步通常叫 `名称解析` 或 `name resolution`。它依赖 `作用域（scope）` 规则，把“源码里长得一样的名字”对应到真实的定义点。
+这一步叫 `名称解析`。它靠 `作用域（scope）` 规则，把同名的字符对应到真实定义点。
 
-没有这一步，后面的类型检查、跳转定义、查找引用都很难做稳。
+缺这一步，类型检查、跳转定义、查找引用都做不稳。
 
 ### 2.4 类型检查和类型推断
 
-类型检查的目标不是“让代码看起来更学术”，而是提前发现一大类逻辑错误，例如：
+类型检查提前发现整类逻辑错误，例如：
 
-- 把字符串传给需要整数的位置
-- 条件表达式不是布尔值
-- 调用了一个不可调用的值
-- 返回值类型和函数签名不一致
+- 把字符串传给需要整数的位置。
+- 条件表达式不是 `Bool`。
+- 调用了一个不可调用的值。
+- 返回值类型和函数签名不一致。
 
-很多现代语言还会做一定程度的类型推断，也就是少写一些显式类型，让编译器根据上下文补出来。但推断不等于不要规则，它只是把重复劳动交给编译器。
+类型推断让编译器从上下文补出部分类型。推断不等于取消规则，它只是替人写重复类型。
+
+本仓库目前是 first-pass typing。完整的类型推断和 trait solver 未支持。
 
 ### 2.5 HIR、MIR、IR：为什么还要中间表示
 
-初学者最容易困惑的一件事是：为什么有了 AST 还不够，为什么还要 HIR、MIR、IR？
+不同阶段需要的数据形态不同，所以要分层。
 
-原因很简单：不同阶段需要的数据形态不一样。
+- `AST` 保留源码形状。
+- `HIR` 更适合语义分析，会把语法糖正规化。
+- `MIR` 更适合控制流、清理和所有权分析。
+- `IR` 更靠近后端，例如 LLVM IR。
 
-- `AST` 更接近源码，适合保留表面结构。
-- `HIR` 通常表示“更适合做语义分析的高层中间表示”，会把一些语法糖正规化。
-- `MIR` 通常表示“更适合做控制流、所有权、数据流分析的中层表示”。
-- `IR` 则是更靠近后端或目标平台的中间表示，例如 LLVM IR。
-
-一个稳定的编译器项目，通常不会拿 AST 直接做完所有事情，而是逐层把问题转成更适合该层解决的形式。
+成熟编译器不会拿 AST 直接做完所有事。它逐层把问题转成更适合该层的形态。
 
 ### 2.6 控制流图、所有权分析、优化
 
-当代码进入更适合分析的中间表示之后，编译器会做更多“不是直接写在源码里，但对正确性和性能很重要”的工作，比如：
+代码进入 `MIR` 后，可以做与正确性和性能相关的分析：
 
-- 控制流图（CFG）分析
-- 所有权 / 借用 / 移动后使用检查
-- 生命周期相关约束
-- 死代码消除
-- 常量折叠
-- 内联、逃逸分析、单态化等
+- 控制流图（CFG）分析。
+- 所有权、移动后使用、清理时机检查。
+- 闭包捕获与逃逸事实分析。
+- 死代码消除、常量折叠、内联等优化。
 
-不是每个语言都会做同样的分析，但思路相同：先把代码变成容易分析的形式，再做更可靠的推理。
+这里要分清两件事。
+
+本仓库已有 CFG、moved-state、cleanup、closure capture 这类分析。
+
+它们分别在 `crates/ql-mir` 与 `crates/ql-borrowck`。
+
+本仓库没有自己的优化 pass 管线。
+
+`ql build` 把文本 LLVM IR 交给外部 `clang`。本仓库不做死代码消除、常量折叠或内联。
 
 ### 2.7 诊断系统
 
-现代编译器的诊断系统不是“失败时打印一行错误”。好的诊断通常至少要有：
+好的诊断至少要有：
 
-- 错误种类
-- 稳定的位置范围（span）
-- 主问题和次要提示
-- 必要时的修复建议
+- 错误种类。
+- 稳定的位置范围（span）。
+- 主问题和次要提示。
+- 必要时的修复建议。
 
-一旦诊断系统做得太晚或太弱，LSP、测试快照、CLI 输出都会变差。
+诊断做得晚或做得弱，LSP、测试快照、CLI 输出都会跟着变差。
+
+本仓库的诊断结构与渲染统一在 `crates/ql-diagnostics`。
 
 ### 2.8 代码生成、目标文件和链接
 
-通过前面的语义阶段后，编译器才会进入代码生成。
+通过语义阶段后，编译器才进入代码生成。
 
-典型路径是：
+典型路径：
 
 ```text
 语言中间表示
@@ -172,7 +177,7 @@ AST 常常是 formatter、parser diagnostics 和后续 lowering 的基础。
   -> 可执行文件或库
 ```
 
-这里会出现几个很常见的产物：
+常见产物：
 
 - `.ll`：LLVM IR 文本
 - `.o` / `.obj`：对象文件
@@ -180,16 +185,30 @@ AST 常常是 formatter、parser diagnostics 和后续 lowering 的基础。
 - `.so` / `.dll` / `.dylib`：动态库
 - 可执行文件：最终程序
 
+本仓库的划分是：
+
+- `crates/ql-codegen-llvm` 产出文本 LLVM IR，不链接 libLLVM。
+- `crates/ql-driver` 调外部 `clang` 生成 obj、exe、dylib。
+- 静态库由 `llvm-ar` 或 `llvm-lib` 归档。
+
+环境变量 `QLANG_CLANG` 可以覆盖 clang 路径。
+
+`QLANG_AR` 覆盖归档工具，`QLANG_AR_STYLE=lib|ar` 指定归档风格。
+
 ### 2.9 运行时、标准库和 FFI
 
-很多人第一次学编译器时只盯着 parser 和 codegen，但真正能落地的语言项目还必须处理：
+只做 parser 和 codegen 的语言项目落不了地。还必须处理：
 
-- 标准库怎么组织
-- 运行时要不要存在、负责什么
-- 如何和 C / C++ / Rust 等宿主世界互操作
-- 构建系统如何交付库、头文件、链接参数
+- 标准库怎么组织。
+- 运行时要不要存在、负责什么。
+- 如何和 C、C++、Rust 互操作。
+- 构建系统如何交付库、头文件和链接参数。
 
-这就是为什么“编译器项目”往往会自然扩展成“语言工具链项目”。
+所以编译器项目往往会长成工具链项目。
+
+本仓库的运行时目前只有 hook 合同。
+
+具体内容见 `crates/ql-runtime`。完整 async/runtime 语言面未支持。
 
 ## 3. 常见专有名词速查
 
@@ -197,16 +216,16 @@ AST 常常是 formatter、parser diagnostics 和后续 lowering 的基础。
 
 | 名词 | 简单解释 | 你可以怎么理解 |
 | --- | --- | --- |
-| 词法分析 / Lexer | 把源码文本切成 token | 先按“字形”切块 |
+| 词法分析 / Lexer | 把源码文本切成 token | 先按字形切块 |
 | Token | 词法单元 | 关键字、标识符、数字、符号等最小块 |
 | 语法分析 / Parser | 把 token 组织成语法结构 | 按规则搭树 |
 | 语法 / Syntax | 代码怎么写才算合法 | 表面形状规则 |
 | 语义 / Semantics | 代码到底是什么意思 | 运行和类型上的真实规则 |
-| Grammar | 语法规则集合 | parser 参考的“句法说明书” |
+| Grammar | 语法规则集合 | parser 参考的句法说明书 |
 | AST | 抽象语法树 | 接近源码原貌的结构化树 |
 | 优先级 / Precedence | 运算谁先结合 | 例如乘法先于加法 |
 | 结合性 / Associativity | 同优先级运算如何分组 | 例如左结合、右结合 |
-| 语法糖 / Syntactic Sugar | 写法更方便的表面能力 | 底层通常会被展开成更基本形式 |
+| 语法糖 / Syntactic Sugar | 写法更方便的表面能力 | 底层会展开成更基本形式 |
 
 ### 3.2 语义和中间表示
 
@@ -220,8 +239,8 @@ AST 常常是 formatter、parser diagnostics 和后续 lowering 的基础。
 | HIR | 高层中间表示 | 比 AST 更适合语义分析 |
 | MIR | 中层中间表示 | 比 HIR 更适合控制流和所有权分析 |
 | IR | 中间表示 | 介于源码和目标代码之间的表示 |
-| Lowering | 降低 / 下沉表示层级 | 把一种表示转成更适合下一层的表示 |
-| Desugaring | 语法糖展开 | 把“好写的表面语法”还原成基础结构 |
+| Lowering | 降低表示层级 | 把一种表示转成更适合下一层的表示 |
+| Desugaring | 语法糖展开 | 把好写的表面语法还原成基础结构 |
 | Pass | 编译阶段中的一次处理 | 例如一个 analyze pass 或 optimize pass |
 | CFG | 控制流图 | 程序可能如何跳转的图 |
 | SSA | 静态单赋值形式 | 一种常见 IR 组织方式，便于优化 |
@@ -257,22 +276,29 @@ AST 常常是 formatter、parser diagnostics 和后续 lowering 的基础。
 | Incremental Compilation | 增量编译 | 只重新编译受影响的部分 |
 | Fixture | 测试夹具 | 测试输入样例 |
 | Snapshot Test | 快照测试 | 锁定某个输出结果防回归 |
-| Workspace | 工作区 | 多包 / 多 crate / 多模块工程的统一组织 |
+| Workspace | 工作区 | 多包、多 crate、多模块工程的统一组织 |
 | Package Manager | 包管理器 | 管依赖、版本、发布和锁文件 |
 | RFC | 设计提案机制 | 重大变化先写提案再落地 |
 
+这些是通用术语，不代表本仓库都已实现。
+
+本仓库有本地 workspace 与 lockfile。但没有 registry、版本求解和 publish 流程。
+
+本仓库没有增量编译，也没有 RFC 目录或提案流程。
+
 ## 4. 初学者最常见的误区
 
-- `Parser` 只是前端早期的一层，不等于完整编译器。
-- `AST` 更接近源码形状，稳定语义信息通常要在 resolve、typeck、HIR、MIR 之后才能得到。
-- `LLVM` 是重要后端基础设施，但不决定语言语法、类型系统、所有权规则、LSP、诊断边界和工具链体验。
-- 诊断系统不等于“能报错”；还需要稳定 span、主次标签、友好文案、可测试输出，以及 CLI/LSP 复用。
-- 标准库与运行时不是一回事；前者偏 API，后者偏运行支撑。
-- 高质量 LSP 依赖稳定分析结果、查询边界和统一语义真相源。
+- `Parser` 只是前端的一层，不等于编译器。
+- `AST` 接近源码形状。稳定语义要在 resolve、typeck、HIR、MIR 之后才有。
+- `LLVM` 不决定语法、类型系统、所有权规则、LSP 体验和工具链边界。
+- 诊断不是“能报错”就算完成。还要稳定 span、主次标签、可测试输出和复用。
+- 标准库与运行时不是一回事。前者是 API，后者是运行支撑。
+- 好的 LSP 依赖稳定分析结果和统一语义真相源。
+- 接管后端不等于接管优化。用 LLVM IR 也可能完全不做优化。
 
 ## 5. 一门编程语言项目的完整生态
 
-如果你把“编译器项目”理解成“一个把源码变成机器码的程序”，很容易低估一门语言真正需要的工程量。一个比较完整的语言生态，通常至少包括下面这些部分：
+把编译器理解成“把源码变机器码的程序”，会低估工程量。
 
 | 生态部件 | 作用 | 为什么重要 |
 | --- | --- | --- |
@@ -283,49 +309,63 @@ AST 常常是 formatter、parser diagnostics 和后续 lowering 的基础。
 | CLI | `build`、`check`、`fmt`、`test` | 决定日常开发是否顺手 |
 | Formatter | 统一代码风格 | 降低风格分裂和 review 成本 |
 | LSP | hover、definition、references、completion | 决定编辑器体验是否现代 |
-| Runtime / Stdlib | 基础 API、资源模型、并发模型 | 决定语言是否能写真实工程 |
+| Runtime / Stdlib | 基础 API、资源模型、并发模型 | 决定语言能否写真实工程 |
 | FFI / ABI 工具 | 头文件、桥接、链接辅助 | 决定能否接入现实世界 |
 | 测试体系 | unit、fixture、snapshot、integration、ffi | 决定项目能否长期稳定演进 |
-| 文档与 RFC | 愿景、规范、设计提案、路线图 | 决定决策是否能沉淀和复盘 |
-| 示例与基准 | example、benchmark、template | 决定用户是否能学、团队是否能调优 |
+| 文档与设计稿 | 愿景、规范、路线图、阶段进展 | 决定决策能否沉淀和复盘 |
+| 示例 | example、template | 决定新用户能不能上手 |
+
+本仓库在这张表上的现状：
+
+- 有：前端、语义层、HIR/MIR、LLVM 后端、CLI、Formatter、LSP、stdlib、FFI 头文件、测试体系。
+- 有：文档站与 starter 模板。
+- 未支持：增量编译、registry 与版本求解、publish 流程。
+- 未支持：预编译 release、基准测试和 RFC 机制。
 
 ## 6. 编译器领域常见技术路线
 
 ### 6.1 解释器、编译器、转译器
 
-- `解释器`：直接执行或逐步求值源码/字节码。
-- `编译器`：把源码翻译成另一种更低层、更接近机器的产物。
+- `解释器`：直接执行或逐步求值源码、字节码。
+- `编译器`：把源码翻译成更低层、更接近机器的产物。
 - `转译器`：把一种高级语言翻译成另一种高级语言，例如 TypeScript 到 JavaScript。
 
-这些路线可以并存；一个语言项目可以同时拥有解释执行、AOT 编译和 LSP。
+这三条路线可以并存。一个语言项目可以同时有解释执行、AOT 编译和 LSP。
 
 ### 6.2 手写前端 vs 生成器
 
-- 手写 lexer / parser：控制力强，适合需要精确诊断和长期演化的语言项目。
-- 生成器：上手快，但在错误恢复、诊断和增量控制上有时没那么灵活。
+- 手写 lexer / parser：控制力强，适合需要精确诊断和长期演化的项目。
+- 生成器：上手快，但错误恢复和诊断定制受限。
 
-选择取决于项目目标。
+选择取决于项目目标。本仓库手写。
 
 ### 6.3 自己写后端 vs 站在 LLVM 上
 
-- 自写后端：自由度高，但成本极大。
-- LLVM 后端：能快速获得成熟的 IR、优化和目标平台支持。
+- 自写后端：自由度高，成本极大。
+- LLVM 后端：快速获得成熟 IR、优化和目标平台支持。
 
-很多新语言都会先站在 LLVM 上，把精力放在语言规则、语义分析和工具链边界上。
+很多新语言先站在 LLVM 上，把精力放在语言规则和工具链边界。
+
+站在 LLVM 上有两种接法：
+
+- 链接 libLLVM（`llvm-sys`、`inkwell` 之类）。
+- 只产出文本 LLVM IR，再调外部 `clang`。
+
+本仓库选第二种。它不引入 LLVM 链接依赖，代价是要有外部 clang。
 
 ### 6.4 GC、手工内存、所有权推断
 
-不同语言项目在内存模型上路线差异很大：
-
-- GC 路线：开发体验通常更轻，但运行时成本和 FFI 成本可能更高。
-- 手工内存路线：更贴近底层，但心智负担大。
-- 所有权 / 借用 / 推断路线：试图在安全和性能之间取得平衡。
+- GC 路线：开发体验轻，但运行时和 FFI 成本更高。
+- 手工内存路线：贴近底层，心智负担大。
+- 所有权与借用推断路线：试图兼顾安全和性能。
 
 这类选择会反向影响语法、类型系统、运行时、诊断和工具链。
 
+本仓库走所有权与清理分析路线，不做 GC。
+
 ## 7. 把这些概念映射到 Qlang 仓库
 
-Qlang 当前的实现，正好可以当作一张“编译器地图对应实物”的例子。
+本仓库可以当作一张“编译器地图对应实物”的样本。
 
 | 概念 | Qlang 中的目录 / crate | 当前职责 |
 | --- | --- | --- |
@@ -334,40 +374,44 @@ Qlang 当前的实现，正好可以当作一张“编译器地图对应实物�
 | AST | `crates/ql-ast` | 源码导向语法树定义 |
 | Parser | `crates/ql-parser` | 递归下降解析和 parser diagnostics |
 | Formatter | `crates/ql-fmt` | 基于 AST 的格式化 |
-| 统一诊断模型 | `crates/ql-diagnostics` | parser / semantic / backend 共用诊断结构和渲染 |
+| 统一诊断模型 | `crates/ql-diagnostics` | parser、semantic、backend 共用诊断结构和渲染 |
 | HIR | `crates/ql-hir` | AST 到更适合语义分析的高层中间表示 |
 | 名称解析 | `crates/ql-resolve` | 作用域图和 resolution map |
 | 类型检查 | `crates/ql-typeck` | first-pass typing 和语义诊断 |
-| 统一分析入口 | `crates/ql-analysis` | 把 parse / HIR / resolve / typeck / query 串起来 |
-| MIR | `crates/ql-mir` | 控制流、cleanup、closure facts 更稳定的中层表示 |
-| Ownership 分析 | `crates/ql-borrowck` | 当前的 moved-state、cleanup、closure capture 事实分析 |
-| 运行时 / async hook 合同 | `crates/ql-runtime` | task/executor 抽象与 runtime hook ABI 合同 |
-| 项目/workspace 与 `.qi` 接口 | `crates/ql-project` | manifest graph、默认 `.qi` 路径/状态、interface load/render |
-| LLVM 后端 | `crates/ql-codegen-llvm` | 受控子集的 LLVM IR 生成 |
-| Build / FFI 编排 | `crates/ql-driver` | `build`、header emit、工具链调用、产物落盘 |
-| CLI | `crates/ql-cli` | `ql check`、`ql build`、`ql run`、`ql test`、`ql project`（含 `init/graph/emit-interface`）、`ql ffi`、`ql fmt`、`ql mir`、`ql ownership`、`ql runtime` |
-| LSP | `crates/ql-lsp` | hover、definition、references、completion、rename、`workspace/symbol` 等语言服务端能力 |
+| 统一分析入口 | `crates/ql-analysis` | 把 parse、HIR、resolve、typeck、query 串起来 |
+| MIR | `crates/ql-mir` | 控制流、cleanup、closure facts 的中层表示 |
+| Ownership 分析 | `crates/ql-borrowck` | moved-state、cleanup、closure capture 事实分析 |
+| 运行时 hook 合同 | `crates/ql-runtime` | task/executor 抽象与 runtime hook ABI 合同 |
+| 项目、workspace 与 `.qi` 接口 | `crates/ql-project` | manifest graph、`.qi` 路径与状态、interface load/render |
+| LLVM 后端 | `crates/ql-codegen-llvm` | 受控子集的文本 LLVM IR 生成 |
+| Build 与 FFI 编排 | `crates/ql-driver` | `build`、header emit、外部工具链调用、产物落盘 |
+| CLI | `crates/ql-cli` | `check`、`build`、`run`、`test`、`project`、`ffi`、`fmt`、`mir`、`ownership`、`runtime` |
+| LSP | `crates/ql-lsp` | hover、definition、references、completion、rename、`workspace/symbol` 等 |
 | 黑盒诊断测试 | `tests/ui` | 锁定最终 CLI 诊断输出 |
 | 黑盒 codegen / FFI 测试 | `tests/codegen`、`tests/ffi` | 锁定产物和真实 C / Rust 宿主互操作行为 |
 | executable smoke 语料 | `ramdon_tests/` | committed sync / async 可执行 smoke corpus |
 | 设计与路线图 | `docs/` | 愿景、语言设计、架构、路线图、阶段进展 |
 
+仓库里没有的目录：`.github/`、`spec/`、`rfcs/`、`benchmarks/`。
+
 ## 8. Qlang 当前阶段，放到总地图里看
 
-截至当前文档站同步状态，Qlang 已经完成或建立了这些地基：
+已建立的阶段地基：
 
-- P1：前端最小闭环
-- P2：HIR、名称解析、first-pass typing、统一诊断、最小查询/LSP
-- P3：结构化 MIR、ownership facts、cleanup-aware 分析、closure groundwork
-- P4：LLVM 后端地基、`ql build`、对象文件 / 可执行文件 / 静态库 / 动态库路径
-- P5：最小可用 C FFI 闭环，包括头文件生成和部分 shared/static library 配套能力
-- P6：same-file query / rename / completion / semantic tokens / LSP parity
-- P7：继续保守扩 async/runtime/staticlib/Rust interop 主线
-- P8：package/workspace manifest、`.qi` interface artifact、dependency-backed cross-file tooling 已进入真实实现；project-aware `build/run/test` 也已能走 direct dependency public `extern "c"` 调用这条窄执行路径
+- P1：前端最小闭环。
+- P2：HIR、名称解析、first-pass typing、统一诊断、最小 query/LSP。
+- P3：结构化 MIR、ownership facts、cleanup-aware 分析、closure 基础。
+- P4：LLVM 后端、`ql build`、object / exe / staticlib / dylib 路径。
+- P5：最小可用 C FFI 闭环，含头文件生成。
+- P6：same-file 的 query、rename、completion、semantic tokens 与 LSP 对齐。
+- P7：进行中，保守扩 async、runtime、staticlib、Rust interop。
+- P8：进行中，package/workspace manifest、`.qi` interface、依赖支撑的跨文件工具。
+
+阶段状态以 [阶段总览](/roadmap/phase-progress) 为准。
 
 ### 8.1 现在如何用 CLI 起一个最小工作区
 
-当前 `ql-cli` 已经可以直接生成最小 package / workspace 骨架，不再要求先手写 `qlang.toml`。
+`ql-cli` 可以直接生成 package 和 workspace 骨架。
 
 初始化 package：
 
@@ -375,13 +419,17 @@ Qlang 当前的实现，正好可以当作一张“编译器地图对应实物�
 ql project init demo-package
 ```
 
-初始化一个显式依赖仓库内最小 `stdlib` 的 package：
+初始化并依赖仓库内 stdlib：
 
 ```bash
-ql project init demo-package --stdlib path/to/language_q/stdlib
+ql project init demo-package --stdlib <repo>/stdlib
 ```
 
-这会在新 package 的 `[dependencies]` 中写入 quoted-key 形式的 `std.core` / `std.option` / `std.result` / `std.array` / `std.test` 本地依赖，并从 `<stdlib>/examples/starter` 复制 `src/lib.ql`、`src/main.ql` 与 `tests/smoke.ql`。starter 覆盖 generic `Option[T]` / `Result[T, E]`、`ok_or` / `to_option` / `error_to_option` 转换、length-generic array helpers、`std.array.repeat_array[T, N]` 和语言级 `[value; N]` 重复数组。`std.array` 不再提供 `reverse3_array`、`repeat3_array` 这类固定长度 helper。workspace 初始化也支持同一个 `--stdlib <path>` 选项。LSP 仍会对第三方旧接口里的 `std.option` / `std.result` concrete carrier 名称提示 deprecated/guidance；当前 stdlib 正式 API 使用 generic carrier 和 length-generic helpers。
+第二条会写入 quoted-key 形式的本地依赖。
+
+模板从 `<repo>/stdlib/examples/starter` 复制。
+
+模板产出三个文件：`src/lib.ql`、`src/main.ql`、`tests/smoke.ql`。
 
 初始化 workspace：
 
@@ -389,7 +437,7 @@ ql project init demo-package --stdlib path/to/language_q/stdlib
 ql project init demo-workspace --workspace --name app
 ```
 
-这会生成：
+结构是：
 
 ```text
 demo-workspace/
@@ -402,8 +450,6 @@ demo-workspace/
       tests/smoke.ql
 ```
 
-单 package 初始化同样会生成 `src/lib.ql`、`src/main.ql` 与 `tests/smoke.ql`。
-
 生成后可以立刻执行：
 
 ```bash
@@ -411,7 +457,7 @@ ql project graph demo-workspace
 ql check demo-workspace
 ```
 
-如果本机有 clang-style toolchain，还可以继续执行：
+有 clang 时还可以继续：
 
 ```bash
 ql build demo-workspace
@@ -419,24 +465,44 @@ ql run demo-workspace
 ql test demo-workspace
 ```
 
-但这还不是“完整跨包语义可用”。当前工作区里真正稳定可依赖的跨包执行，只覆盖 direct dependency 的 bridgeable public `const/static` values、受限 public top-level free function、direct-call 多实例 public generic free function specialization、public `extern "c"` 符号、public `struct` / `enum` / `type alias` declaration bridge，以及这些 bridgeable public `struct` 上的受限 public receiver method forwarder（含不可变局部 alias 的 method value direct call）。未使用的 generic dependency import 会被忽略；实际调用但无法推断单态化参数仍会报错。更宽的跨包 lowering 仍在后续阶段。
+关于产物和默认行为：
 
-继续阅读建议：
+- 单文件 `ql build x.ql` 默认只产出 LLVM IR，落在 `target/ql/debug/<stem>.ll`。
+- 要可执行文件必须加 `--emit exe`。
+- 对项目目录执行 `ql build` 时，还会写 lib 静态库与 `.qi` 接口。
+- 只构建 bin 用 `ql build <dir> --bin main`。
+- `ql run` 把进程退出码设为 `fn main() -> Int` 的返回值。
+- `ql test` 也把 main 的返回值当测试结果。返回 42 会报 `FAILED, reason: test process exited with code 42`。
+
+不要把 `ql check .` 当成「仓库整体通过」：在仓库根直接跑它会 exit 1，报错来自 `tests/codegen` 与 `tests/ui` 的负例。
+
+跨包执行仍是保守切片。它覆盖 direct dependency 的这些入口：
+
+- bridgeable public `const` 与 `static`。
+- 受限的 public 顶层函数。
+- direct-call 多实例泛型特化。
+- public `extern "c"` 符号。
+- public `struct`、`enum`、`type alias` 声明桥接。
+- 这些 struct 上的受限 public receiver method forwarder。
+
+未使用的泛型依赖导入会被忽略。实际调用但推不出单态化参数仍会报错。更宽的跨包 lowering 未支持。
+
+继续阅读：
 
 1. [项目愿景](/vision)
 2. [编译器流水线](/architecture/compiler-pipeline)
 3. [实现算法与分层边界](/architecture/implementation-algorithms)
 4. [工具链设计](/architecture/toolchain)
-5. [P1-P8 阶段总览](/roadmap/phase-progress)
+5. [阶段总览](/roadmap/phase-progress)
 6. [开发计划](/roadmap/development-plan)
 
 ## 9. 初学者建议怎么学这件事
 
-如果你是从零开始，建议按下面顺序学。
+如果你从零开始，按下面顺序学。
 
-### 第一步：先搞清“层”
+### 第一步：先搞清层
 
-先把这些层背熟：
+先记住这些层：
 
 - lexer
 - parser
@@ -452,30 +518,30 @@ ql test demo-workspace
 
 至少要能讲清：
 
-- 源码怎么变成 token
-- token 怎么变成 AST
-- AST 怎么进入语义层
-- 语义层怎么把名字和类型定下来
-- 中间表示为什么需要分层
-- 最终怎么变成对象文件、库和可执行文件
+- 源码怎么变成 token。
+- token 怎么变成 AST。
+- AST 怎么进入语义层。
+- 语义层怎么定下名字和类型。
+- 中间表示为什么要分层。
+- 最终怎么变成对象文件、库和可执行文件。
 
 ### 第三步：开始看一个真实仓库
 
-Qlang 很适合做这一步，因为它的 crate 边界比较清楚。建议顺序：
+本仓库适合这一步，因为 crate 边界清楚。建议顺序：
 
-1. 先看 [编译器流水线](/architecture/compiler-pipeline)
-2. 再看 [实现算法与分层边界](/architecture/implementation-algorithms)
-3. 然后对照 `crates/` 目录逐个理解
-4. 最后再去看某个具体 phase 的设计和实现
+1. 先看 [编译器流水线](/architecture/compiler-pipeline)。
+2. 再看 [实现算法与分层边界](/architecture/implementation-algorithms)。
+3. 然后对照 `crates/` 逐个理解。
+4. 最后看某个具体阶段的实现。
 
 ### 第四步：把编译器当成系统工程
 
-后面会越来越频繁地遇到这些问题：
+后面会经常遇到这些问题：
 
-- 诊断怎么设计
-- 测试怎么防回归
-- LSP 怎么复用语义真相源
-- ABI / FFI 怎么做稳
-- 文档和 RFC 怎么沉淀
+- 诊断怎么设计。
+- 测试怎么防回归。
+- LSP 怎么复用语义真相源。
+- ABI / FFI 怎么做稳。
+- 设计决策怎么沉淀。
 
-这些内容也属于编译器工程的一部分。
+这些都属于编译器工程。

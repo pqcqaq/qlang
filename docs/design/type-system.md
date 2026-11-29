@@ -2,116 +2,106 @@
 
 ## 设计目标
 
-Qlang 的类型系统要同时满足四件事：
+结论：类型系统同时服务四类需求。
 
-1. 对业务代码友好
-2. 对系统代码足够强
-3. 对优化和 lowering 足够清晰
-4. 对 LSP / 重构工具足够稳定
+1. 业务代码不啰嗦
+2. 系统代码有约束
+3. 给 lowering 与优化留清晰边界
+4. 给 LSP 与重构工具稳定信息
+
+本页只写设计意图与缺口，能力全景见[当前支持基线](/roadmap/current-supported-surface)。
 
 ## 核心类型
 
-- 基础类型：`Bool`、`Int`、各类整数、浮点、`Char`、`String`、`Bytes`、`Void`
-- 复合类型：数组 `[T; N]`、切片 `Slice[T]`、元组 `(A, B)`、`struct`、`enum`
-- 可调用类型：`(A, B) -> C`
+结论：基础类型、数组、元组、结构、指针与可调用类型已落地。
+
+- 基础：`Bool`、`Int`、`UInt`、定宽整数与浮点、`Char`、`String`、`Bytes`、`Void`
+- 复合：`[T; N]`、`(A, B)`、`struct`、`enum`
+- 指针：`*T`、`*const T`
+- 可调用：`(A, B) -> C`
 - 底类型：`Never`
 
-`Never` 用于 `panic`、`abort`、无限循环和穷尽性分析中的不可能分支。
+集合定义在 `crates/ql-resolve/src/binding.rs` 的 `BuiltinType`。`crates/ql-typeck/src/types.rs` 的 `Ty` 另加数组、元组、指针、`TaskHandle` 与可调用。
+
+指针只有类型与声明，没有解引用语法：`*p` 报 `expected expression`。
+
+`Never` 只作返回类型。分支合流不把 `Never` 当子类型，与 `Int` 混用报分支类型不一致。
+
+切片 `Slice[T]` 未实现：`Ty` 无对应变体，实测 `Slice[Int]` 报 ``unresolved type `Slice` ``。这是目标，不是现状。
 
 ## 标准代数类型
 
-语言层设计上，`Option[T]` 和 `Result[T, E]` 应该是核心代数类型；当前仓库内可用的是普通 package `std.option` / `std.result`，不是 prelude。
+结论：`Option[T]` 与 `Result[T, E]` 是普通包，不是语言核心代数类型。设计意图仍是让两者进入核心。
 
-- `std.option` 提供 `Option[T]`、`some`、`none_option`、`is_some`、`is_none`、`unwrap_or`、`or_option`
-- `std.result` 提供 `Result[T, E]`、`ok`、`err`、`is_ok`、`is_err`、`unwrap_result_or`、`or_result`、`error_or`、`ok_or`、`to_option`、`error_to_option`
-- concrete `IntOption` / `BoolOption` / `IntResult` / `BoolResult` 已从 stdlib 正式 API 删除
+两者由 `std.option` / `std.result` 提供，公开面是 `some`、`none_option`、`is_some`、`unwrap_or`、`ok`、`err`、`is_ok`、`ok_or`、`to_option` 等泛型函数。concrete 的 `IntOption` 等类型已从 stdlib 删除。
+
+没有自动 prelude：使用前要显式 `use std.option`。`none` 是关键字，可作缺失值字面量。
+
+stdlib 是普通 workspace：`stdlib/qlang.toml` 列出 5 个包，用本地路径依赖。没有 registry，也没有自动注入。
 
 ## 可调用值
 
-函数、关联函数和闭包都应该是可调用值。
+结论：`(A, B) -> C` 是唯一函数类型写法。`fn(A, B) -> C` 在类型位置报 `expected identifier path segment`。
 
-推荐的源码层函数类型写法是：
-
-```ql
-(A, B) -> C
-```
-
-这比 `fn(A, B) -> C` 更适合作为类型注解，也更适合高阶函数和 LSP 显示。
+顶层函数与闭包都能赋给可调用类型，闭包经可调用类型调用可生成 IR。
 
 ### 规则
 
-- 顶层函数、关联函数、非捕获闭包和捕获闭包都可以赋给可调用类型
-- 只有在值逃逸、装箱或擦除后，才退化为间接调用
-- 实例方法引用不作为 P0 必备语法糖
+实例方法引用不作为 P0 语法糖。
 
 ## 元组与多值返回
 
-多返回值统一视为返回元组。
+结论：多返回值统一按元组处理，不引入额外的“多返回参数”实体。解构、模式匹配与泛型都复用元组。
 
-这样做的好处是：
-
-- 不需要额外引入“多返回参数”实体
-- 与解构绑定、模式匹配、泛型和高阶函数天然兼容
-- LSP、文档和重构工具只需要理解元组
-
-如果返回值有明确领域语义，应优先定义具名 `struct`。
+实测 `fn two() -> (Int, Int)` 配 `let (a, b) = two()` 可用。语义明确的多个值宜用具名 `struct`。
 
 ## 泛型与约束
 
-- 泛型采用参数化泛型
-- 约束采用 trait 约束
-- 简单约束写在签名里，复杂约束放 `where`
-- 公共 API 的复杂泛型边界尽量保持显式
+结论：参数化泛型与 trait 约束已落地。
 
-`std.option` / `std.result` / `std.array` 说明了当前语言面已经在支持 generic carrier 和 canonical collection API，但完整单态化、泛型 alias 和更宽泛型导入仍在推进中。
+- 泛型参数写在 `[]`，支持类型参数与长度泛型：`fn identity[T](value: T) -> T`、`repeat_array[T, N](value: T) -> [T; N]`
+- 复杂约束放 `where`
+- 调用点不写类型实参，靠推断
+
+实测 `identity[Int](1)` 被当成索引访问并报错。长度泛型 `N` 可在函数体内作 `Int` 读取，`return N` 生成 `store i64 3`。
+
+trait 方法在 `check` 阶段可用；生成代码时 `Int` 上报 ``member access is not supported on type `Int` ``，struct 上可走通。
+
+期望类型上下文是工作项，属目标。完整泛型单态化与泛型 alias lowering 未完成，见[当前支持基线](/roadmap/current-supported-surface)。
 
 ## trait / protocol
 
-Qlang 需要行为抽象，但要保持语义可解释：
+结论：只有静态分发落地。
 
-- trait 用于静态分发和能力约束
-- object-safe trait 才考虑有限动态分发
-- 常见 trait 可自动派生
-- orphan rule 需要存在
+trait 用于静态分发与能力约束。object-safe 动态分发未实现：类型检查器里没有 `dyn` 与 object-safe 概念。trait 自动派生与 orphan rule 也未实现。
 
 ## 推断策略
 
-推断是为了减少样板，不是为了制造谜语：
-
-- 局部变量允许推断
-- 闭包参数和返回值尽量推断
-- 公共 API 的返回值应尽量显式
-- 跨模块边界的复杂泛型尽量显式
+结论：推断只减少样板，不制造谜语。局部变量允许推断，公共 API 的返回值尽量显式，跨模块的复杂泛型尽量显式。
 
 ## 可空性
 
-Qlang 不采用默认 `null` 模型。
+结论：Qlang 不采用默认 `null` 模型。
 
-- 缺失值用 `Option[T]`
-- FFI 边界把空指针转换成受控类型
+缺失值用 `Option[T]`，字面量是 `none`。FFI 边界把空指针转成受控类型：未实现，目前靠手写 `extern "c"` 指针参数。
 
 ## 流敏感与保真推断
 
-Qlang 应把流敏感分析作为核心能力：
+结论：方向保留，类型收窄未实现。
 
-- `if`、`match`、`guard` 和提前返回后的事实要进入类型检查
-- 可空类型在非空判断后自动收窄
-- 判别字段和模式匹配要能驱动安全访问
-- 保真推断要校验但不擦除具体性，适合配置对象和编译期表
+目标是 `if`、`match`、`guard` 与提前返回后的事实进入类型检查，可空类型在非空判断后收窄，判别字段驱动安全访问。
+
+现状只有控制流合流：`ControlFlowSummary` 只记 `falls_through`、`returns`、`breaks`、`continues`，用于判断函数体是否保证返回。if 分支与尾表达式要求类型合流。固定数组下标与布尔索引的收窄在 `ql-borrowck`，与类型检查器无关。`is` 只是词法关键字，没有 parser 产生式，`if value is Foo` 报语法错误。
 
 ## 效果边界
 
-P0 先显式化这些边界：
+结论：P0 只显式化 `unsafe`、`async`、`ffi` 三类边界。
 
-- `unsafe`
-- `async`
-- `ffi`
+- `unsafe`：`unsafe {}` 可解析与检查，门控未实现
+- `async`：`async fn`、`await`、`spawn`、`for await` 已落地
+- `ffi`：`extern "c"` 声明与导出已落地
 
-后续再扩：
-
-- `throws`
-- `Send` / `Sync`
-- 更完整的 `io` / `alloc` / `blocking`
+后续再扩 `throws`、`Send` / `Sync` 与 `io` / `alloc` / `blocking`。效果系统整体未支持，见[当前支持基线](/roadmap/current-supported-surface)。
 
 ## 红线
 
@@ -119,4 +109,4 @@ P0 先显式化这些边界：
 - 不允许隐式缩窄转换
 - 不提供破坏布局可预测性的隐藏装箱
 - 不用“神奇协变/逆变捷径”替代清晰规则
-- 不让结构类型系统替代名义类型系统
+- 不让结构类型代替名义类型

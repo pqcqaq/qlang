@@ -1,133 +1,299 @@
 # 仓库目录结构
 
+> 最后同步：2026-11-29（提交口径 2026-06-03，2490 个提交）
+
 ## 设计目标
 
-仓库目录按四类职责组织：
+目录按四类职责组织：语言设计与文档、编译器与工具链实现、标准库、测试语料与编辑器集成。
 
-1. 语言规范和设计演进
-2. 编译器与工具链实现
-3. 标准库与运行时实现
-4. 示例、测试、基准、文档与生态模板
+实现分层见 [实现算法与分层边界](/architecture/implementation-algorithms)。工具链合同见 [工具链设计](/architecture/toolchain)。
 
-实现分层见 [实现算法与分层边界](/architecture/implementation-algorithms)。
+## 顶层分层
 
-## 当前顶层分层
-
-这页只描述当前仓库里真实存在、且已经承担职责的目录；不会再把未来可能拆出的顶级目录写成现状。
+下面是仓库当前的顶层内容。`target/` 是构建输出，由 `.gitignore` 排除，不属于源码结构。
 
 ```text
 .
-├─ editors/                   # 编辑器集成项目；当前包含 VSCode 扩展 `qlang`
-├─ docs/                      # VitePress 文档站，承载设计、架构、路线图与教程
-├─ crates/                    # Rust workspace：编译器、project/workspace、runtime 与工具层源码
-├─ examples/                  # 已提交的 C / Rust 宿主互操作示例
-├─ tests/                     # 跨 crate 黑盒 / 集成 / FFI 测试
-├─ fixtures/                  # parser / codegen / backend 夹具
-├─ ramdon_tests/              # 已提交的 executable smoke 语料
-├─ Cargo.toml                 # Rust workspace manifest
-└─ README.md                  # 仓库入口说明
+├─ crates/             # Rust workspace：18 个 crate，编译器和工具链全部实现
+├─ stdlib/             # 仓库内标准库 workspace，含 5 个包
+├─ editors/vscode/     # VSCode 扩展 qlang（thin client）
+├─ docs/               # VitePress 文档站
+├─ examples/           # C / Rust 宿主互操作示例
+├─ tests/              # 跨 crate 黑盒快照与 FFI 夹具
+├─ fixtures/           # parser 与 codegen 输入语料
+├─ ramdon_tests/       # 已提交的 executable smoke 语料
+├─ Cargo.toml          # Rust workspace manifest
+├─ Cargo.lock
+├─ README.md           # 仓库入口说明
+└─ .gitignore
 ```
 
-## 当前已落地结构（2026-04-06）
+仓库没有顶层 `spec/`、`rfcs/`、`benchmarks/`、`packages/` 和 `.github/`。CI 未配置。
 
-截至 2026-04-06，仓库主干已覆盖 P1-P6，并继续推进 Phase 7 async/runtime/staticlib/Rust interop 与 Phase 8 `.qi`/dependency/cross-file tooling。当前主要目录如下：
+## crates/
+
+`crates/` 是 Rust workspace，18 个 crate。成员清单以根 `Cargo.toml` 的 `[workspace].members` 为准。edition 是 2024，crate 版本 0.1.0。
 
 ```text
-.
-├─ editors/
-│  └─ vscode/qlang           # VSCode 扩展：注册 `.ql` 语言并启动 `qlsp`
-├─ docs/                      # VitePress 文档站
-├─ crates/
-│  ├─ ql-span                 # span 与基础定位
-│  ├─ ql-ast                  # 源码导向 AST
-│  ├─ ql-lexer                # 手写 lexer
-│  ├─ ql-parser               # 按 item / expr / pattern / stmt 拆分的 parser
-│  ├─ ql-diagnostics          # 通用 diagnostics 结构与文本渲染
-│  ├─ ql-fmt                  # 基于 AST 的 formatter
-│  ├─ ql-analysis             # 统一 parse / HIR / resolve / typeck / query / runtime-requirement 入口
-│  ├─ ql-hir                  # AST -> HIR lowering 与稳定 ID arena
-│  ├─ ql-mir                  # Phase 3 结构化 MIR 与 cleanup / CFG 基础层
-│  ├─ ql-borrowck             # Phase 3 ownership facts 与显式消费诊断
-│  ├─ ql-resolve              # 作用域图与保守名称解析
-│  ├─ ql-typeck               # Phase 2 初始语义检查
-│  ├─ ql-runtime              # Phase 7 最小 runtime / executor 抽象
-│  ├─ ql-project              # package/workspace manifest graph、默认 `.qi` 路径/状态与 interface artifact 工具层
-│  ├─ ql-driver               # Phase 4 build orchestration 边界
-│  ├─ ql-codegen-llvm         # Phase 4 文本 LLVM IR 后端地基
-│  ├─ ql-lsp                  # qlsp：diagnostics/query/completion/formatting/rich editor requests + conservative workspace/dependency support
-│  └─ ql-cli                  # `ql check` / `ql build` / `ql project` / `ql ffi` / `ql fmt` / `ql mir` / `ql ownership` / `ql runtime`
-├─ examples/
-│  ├─ ffi-c                   # 真实 C host + combined header 静态链接 Qlang `staticlib`
-│  ├─ ffi-c-dylib             # 真实 C host + runtime loader 加载 Qlang `dylib`
-│  └─ ffi-rust                # Cargo host + build.rs 静态链接 Qlang `staticlib`
-├─ ramdon_tests/
-│  ├─ executable_examples     # 已提交的 sync executable smoke 样例
-│  └─ async_program_surface_examples # 已提交的 async executable smoke 样例
-├─ tests/
-│  ├─ ui                      # CLI 黑盒 diagnostics 快照
-│  ├─ codegen                 # build / codegen / artifact 黑盒快照
-│  └─ ffi                     # 真实 C / Rust 宿主互操作夹具
-└─ fixtures/
-   ├─ parser                  # parser / formatter 回归输入
-   └─ codegen                 # backend / artifact / async staticlib 夹具
+crates/
+├─ ql-span                 # span 与基础定位
+├─ ql-ast                  # 源码导向 AST
+├─ ql-lexer                # 手写 lexer
+├─ ql-parser               # 按 item / expr / pattern / stmt 拆分的 parser
+├─ ql-diagnostics          # Diagnostic / Label 与文本渲染
+├─ ql-fmt                  # 基于 AST 的 formatter
+├─ ql-hir                  # AST -> HIR lowering 与稳定 ID arena
+├─ ql-resolve              # scope graph 与保守名称解析
+├─ ql-typeck               # 类型检查与语义诊断
+├─ ql-analysis             # parse / HIR / resolve / typeck / MIR / borrowck 统一入口与 query index
+├─ ql-mir                  # 结构化 MIR、cleanup 与 CFG
+├─ ql-borrowck             # MIR 之上的 ownership facts 与消费诊断
+├─ ql-runtime              # 最小 runtime / executor 抽象
+├─ ql-project              # manifest 解析、依赖图、`.qi` 路径与状态
+├─ ql-driver               # build orchestration，调外部 clang / llvm-ar / llvm-lib
+├─ ql-codegen-llvm         # 文本 LLVM IR 后端
+├─ ql-lsp                  # qlsp 服务端
+└─ ql-cli                  # ql 命令行
 ```
 
-根测试目录职责：
+每个 crate 的 `src/lib.rs` 是门面：`//!` crate 文档加 `mod` 声明，加一组显式 `pub use` 白名单。实现放在按职责命名的子模块里，子模块默认私有。`ql-cli` 没有 `src/lib.rs`，它是纯 bin crate，入口在 `src/main.rs`。`ql-lsp` 同时有 lib 与 bin：`src/lib.rs` 只声明模块并导出 `Backend`，`src/main.rs` 是 `qlsp` 入口。
 
-- `tests/ui/` 已承载 CLI 黑盒 diagnostics 快照
-- `tests/codegen/` 已承载 backend / artifact 黑盒快照
-- `tests/ffi/` 已承载真实 C 宿主集成夹具，并通过 `ql build --header-output` 生成的头文件驱动 C harness 编译
-- `tests/ffi/pass/*.header-surface` 现在还能为单个夹具声明 `exports|imports|both` header surface，避免把 FFI harness 特判散回测试源码
+门面拆分进度（`src/lib.rs` 行数）：
 
-当前测试组织也有一条明确约束：
+| crate | `src/lib.rs` 行数 | 子模块 |
+| --- | --- | --- |
+| `ql-span` | 10 | `types.rs`、`lookup.rs` |
+| `ql-ast` | 24 | `expr.rs`、`items.rs`、`literal.rs`、`path.rs`、`pattern.rs`、`stmt.rs`、`types.rs` |
+| `ql-hir` | 21 | `body.rs`、`ids.rs`、`lower.rs`、`node.rs` |
+| `ql-mir` | 30 | `closure.rs`、`decl.rs`、`ids.rs`、`lower.rs`、`module.rs`、`operand.rs`、`render.rs`、`scope.rs` |
+| `ql-resolve` | 22 | `binding.rs`、`graph.rs`、`ids.rs`、`map.rs`、`resolution.rs`、`resolver.rs` |
+| `ql-borrowck` | 18 | `analyze.rs`、`closure.rs`、`moves.rs`、`render.rs`、`result.rs` |
+| `ql-lexer` | 15 | `lexer.rs`、`token.rs` |
+| `ql-diagnostics` | 16 | `codes.rs`、`diagnostic.rs`、`render.rs` |
+| `ql-fmt` | 17 | `entry.rs`、`exprs.rs`、`items.rs`、`stmts.rs`、`text.rs`、`types.rs` |
+| `ql-runtime` | 17 | `capability.rs`、`executor.rs`、`hook.rs`、`signature.rs` |
+| `ql-project` | 42 | `error.rs`、`manifest.rs`、`paths.rs`、`render.rs`、`interface.rs`、`status.rs`、`lock.rs`、`graph.rs`、`targets.rs`、`edit.rs` |
+| `ql-analysis` | 51 | `analysis_queries.rs`、`package.rs`、`package_analysis.rs`、`binding.rs`、`completion_*.rs`、`*_occurrences.rs`、`query.rs`、`rename.rs`、`types.rs` 等 20 个模块文件，加 `runtime.rs` 与 `src/tests.rs` |
+| `ql-typeck` | 14 | `checker.rs`、`types.rs`、`typing.rs`、`duplicates.rs` |
+| `ql-driver` | 25 | `build/`、`ffi/`、`toolchain.rs`、`atomic_write.rs` |
+| `ql-parser` | 10 | `error.rs`、`parser/` |
+| `ql-lsp` | 11 | `backend.rs`、`bridge.rs`、`editor_features.rs`、`store.rs` |
+| `ql-codegen-llvm` | 25 | `api.rs`、`layout.rs`、`shapes.rs`、`abi.rs`、`analysis.rs`、`naming.rs`、`emitter.rs`、`renderer.rs`、`error.rs` |
 
-- parser 夹具回归继续放在 `fixtures/` + `crates/ql-parser/tests/`
-- `ql-hir`、`ql-resolve` 与 `ql-typeck` 的细粒度语义回归优先放在各自 crate 的 `tests/` 目录，避免继续把大块测试堆回源码文件尾部
-- `ql-mir` 的结构与 cleanup / CFG 回归也应留在 `crates/ql-mir/tests/`，避免把中间表示 snapshot 混回 CLI 黑盒层
-- `ql-borrowck` 的 moved-state / consume-event / merge 回归应留在 `crates/ql-borrowck/tests/`，锁定 ownership slice 的边界而不是把语义噪声塞进 CLI 黑盒
-- `ql-codegen-llvm` 的 IR 结构与 unsupported diagnostics 优先留在 crate 自己的测试里，避免 P4 一开始就把 backend 回归全部堆进黑盒 CLI 层
-- `ql-codegen-llvm` 的 crate-local unit tests 继续按 `crates/ql-codegen-llvm/src/tests/*.rs` 分模块维护；`src/lib.rs` 只保留实现与少量 test-only helper，避免再回到单文件混排上万行实现+回归的状态
-- `ql-driver` 的输出路径和产物落盘测试也应留在 crate-local tests，避免把 build orchestration 和参数解析耦死
-- `ql-driver` 的 exported C header 投影和类型映射回归也应留在 crate-local tests，避免把 FFI surface 逻辑塞回 CLI 层
-- 仓库根 `tests/` 保留给后续 CLI 黑盒、UI diagnostics、codegen、FFI 这类跨 crate 测试
+依赖方向自下而上：
 
-## 分层说明
+- `ql-span` 与 `ql-runtime` 无内部依赖。
+- `ql-analysis` 依赖 12 个内部 crate。
+- `ql-cli` 与 `ql-lsp` 在依赖图顶层。
 
-### `docs/`
+crate 内回归分布：
 
-- 当前仓库还没有独立顶级 `spec/` 目录。
-- 语言规范、愿景、架构和路线图目前都统一沉淀在 `docs/` 内。
-- 如果后续需要把规范文本做成更正式、可版本化的独立工件，再拆出 `spec/` 会更符合现状。
+| crate | `tests/` |
+| --- | --- |
+| `ql-hir` | `lowering.rs` |
+| `ql-resolve` | `rendering.rs`、`scopes.rs`、`type_resolution.rs`、`value_resolution.rs` |
+| `ql-typeck` | `async_typing.rs`、`duplicates.rs`、`rendering.rs`、`typing.rs` |
+| `ql-analysis` | `queries.rs`、`package_queries.rs`、`package_symbols.rs`、`package_rename.rs`、`package_completion.rs`、`package_import_local_roots.rs` |
+| `ql-mir` | `lowering.rs` |
+| `ql-borrowck` | `ownership.rs` |
+| `ql-parser` | `interface_source.rs`、`parser_fixtures.rs` |
+| `ql-project` | `build_targets.rs`、`manifest_dependencies.rs` |
+| `ql-runtime` | `executor.rs` |
+| `ql-cli` | 黑盒测试，含 `ui.rs`、`ffi.rs`、`ffi_header.rs`、`executable_examples.rs`、`project_*` |
+| `ql-lsp` | 大量协议层回归 |
 
-### `rfcs/`
+`ql-ast`、`ql-codegen-llvm`、`ql-diagnostics`、`ql-driver`、`ql-fmt`、`ql-lexer`、`ql-span` 没有独立 `tests/` 目录。
 
-- 当前仓库还没有独立顶级 `rfcs/` 目录。
-- 重大设计变化目前主要沉淀在 `docs/plans/`、合并设计稿与路线图文档里。
-- 如果后续进入更正式的提案/审议流程，再单独落地 `rfcs/` 会更合适。
+没有独立 `tests/` 目录的 crate，回归改用三种形态：
 
-### `crates/`
+- 同目录 `*_tests.rs`，由源码里的 `#[path]` 引入。例如 `crates/ql-cli/src/build_command.rs` 的 `#[path = "build_command_tests.rs"]`。
+- 模块目录下的 `tests.rs`。例如 `crates/ql-driver/src/build/tests.rs`、`crates/ql-lsp/src/backend/tests.rs`。
+- 门面级 `src/lib_tests.rs`，由 `src/lib.rs` 的 `#[path]` 引入。用在 `ql-diagnostics`、`ql-fmt`、`ql-lexer`。
 
-当前采用多 crate 结构，便于依赖分层、测试隔离，以及 LSP/formatter/project tooling 复用中间层。
+`ql-codegen-llvm` 例外，它的回归在 `src/tests/*.rs`，由 `src/lib.rs` 的 `mod tests;` 引入。
 
-### `tests/` 与 `fixtures/`
+`ql-ast` 与 `ql-span` 只定义数据结构与 span，没有自己的测试。它们由下游 crate 的回归覆盖。
 
-测试断言与测试输入分开维护；仓库根目录执行 `ql check .` 时，会跳过 `fixtures/`、构建输出目录和临时测试目录。
+## stdlib/
 
-## 后续可能新增的顶级目录
+`stdlib/` 是仓库内的真实 workspace，不是内置 prelude，也不是 registry 包。
 
-如果项目后续进入更重的规范、RFC、基准或模板阶段，可以再单独落地这些目录：
+```text
+stdlib/
+├─ qlang.toml                    # [workspace].members 列 6 个成员
+├─ qlang.lock
+├─ README.md
+├─ packages/
+│  ├─ core/                       # std.core
+│  ├─ option/                     # std.option
+│  ├─ result/                     # std.result，依赖 std.option
+│  ├─ array/                      # std.array，依赖 std.core
+│  └─ test/                       # std.test，依赖前四个包
+└─ examples/
+   └─ starter/                     # package stdlib.starter，ql project init --stdlib 的模板
+```
 
-- `spec/`
-- `rfcs/`
-- `benchmarks/`
-- `packages/`
-- `stdlib/`
+每个成员的结构一致：
 
-这些目录尚未落地，不应在其他文档中写成当前根目录事实。
+```text
+packages/core/
+├─ qlang.toml                     # [package].name 与 [lib].path
+├─ std.core.qi                     # 已提交的接口产物
+├─ src/lib.ql
+└─ tests/smoke.ql
+```
 
-当前状态补充：
+- `examples/starter` 额外有 `src/main.ql`，声明 `bin` target。
+- `.qi` 已提交到仓库。`.gitignore` 用 `!stdlib/packages/*/*.qi` 保留它们。
+- 构建产物写在成员目录下的 `target/ql/`，由 `.gitignore` 的 `target/` 排除。
 
-- `examples/ffi-c` 已经落地为真实可运行示例，直接展示 stable C ABI + combined header + `staticlib` 的宿主调用路径
-- `examples/ffi-c-dylib` 已经落地为真实可运行示例，直接展示 runtime-loaded shared library 的宿主调用路径
-- `examples/ffi-rust` 已经落地为真实可运行示例，而不再只是预留目录
-- 这三份示例都故意保持在稳定 C ABI 范围内：`ffi-c` / `ffi-rust` 锁定 `staticlib` 工作流，`ffi-c-dylib` 锁定 runtime-loaded shared-library 工作流，避免过早承诺 Rust-specific wrapper、import-library policy 或更复杂 runtime 语义
+契约：`ql project targets stdlib` 列出 6 个成员，5 个库包加 1 个 starter 示例。`ql check --sync-interfaces stdlib` 通过并写 `.qi`。
+
+## editors/
+
+`editors/vscode/qlang` 是 VSCode 扩展，thin client，不打包 `qlsp`。
+
+```text
+editors/vscode/qlang/
+├─ src/extension.ts                    # 启动 LSP client
+├─ syntaxes/qlang.tmLanguage.json      # TextMate 语法
+├─ scripts/check-grammar.js
+├─ language-configuration.json
+├─ package.json                        # 扩展清单
+├─ package-lock.json
+├─ tsconfig.json
+├─ .vscodeignore
+├─ LICENSE.txt
+└─ README.md
+```
+
+- 依赖只有 `vscode-languageclient`。
+- `syntaxes/` 提供 `.ql` 高亮的 TextMate 语法。
+- 服务端路径由 `qlang.server.path` 配置。留空时依次找 `target/debug/qlsp`、`target/release/qlsp`，最后回退 PATH。
+
+安装与调试见 [VSCode 插件 qlang](/getting-started/vscode-extension)。
+
+## docs/
+
+`docs/` 是 VitePress 站点，配置在 `docs/.vitepress/config.mts`。
+
+| 目录 | 内容 |
+| --- | --- |
+| `architecture/` | 编译器流水线、实现算法、工具链、仓库结构 |
+| `design/` | 原则、语法、类型系统、运行时内存、并发、互操作、跨语言借鉴 |
+| `getting-started/` | 安装、编译器入门、VSCode 插件 |
+| `plans/` | 分阶段设计稿，`archive/` 存旧稿 |
+| `roadmap/` | 当前支持基线、开发计划、功能表、阶段进度，`archive/` 存旧稿 |
+
+语言规范、愿景、架构和路线图都沉淀在 `docs/` 内，没有独立 `spec/` 目录。重大设计变化沉淀在 `docs/plans/`，没有独立 `rfcs/` 目录。
+
+## examples/
+
+`examples/` 放真实可运行的宿主互操作示例，都限定在稳定 C ABI 范围内。
+
+| 示例 | 结构 | 演示 |
+| --- | --- | --- |
+| `ffi-c` | `host/main.c` + `ql/callback_add.ql` | C host 静态链接 Qlang `staticlib`，用 combined header |
+| `ffi-c-dylib` | `host/main.c` + `ql/callback_add.ql` | C host 运行时加载 Qlang `dylib` |
+| `ffi-rust` | `host/Cargo.toml` + `host/build.rs` + `host/src/main.rs` + `ql/` | Cargo host 用 `build.rs` 静态链接 `staticlib` |
+
+示例不承诺 Rust-specific wrapper、import-library policy 或更复杂 runtime 语义。
+
+## tests/
+
+`tests/` 放跨 crate 黑盒快照与互操作夹具，由 `crates/ql-cli/tests/` 驱动。
+
+```text
+tests/
+├─ ui/                 # CLI 黑盒 diagnostics 快照
+│  └─ 17 个 *.ql + 17 个 *.stderr    # 全部是负例
+├─ codegen/
+│  ├─ pass/            # 119 个 .ll、6 个 .h、7 个 .txt 黄金文件
+│  └─ fail/            # 16 个 *.ql + 17 个 *.stderr 负例
+└─ ffi/
+   ├─ pass/             # 12 个文件，其中 2 个 *.header-surface
+   └─ header/           # 1 个 *.ql header 快照
+```
+
+- `tests/ui/` 覆盖 parser、resolve、duplicate 与 type 诊断的最终 stderr。
+- `tests/codegen/fail/` 覆盖 build / backend / FFI 的 unsupported 诊断。
+- `tests/ffi/pass/*.header-surface` 为单个夹具声明 `exports|imports|both`，避免把 harness 特判写回测试源码。
+- 真实 FFI smoke 在同一次 `ql build --header-output` 里拿到 library artifact 与 C header，再让宿主消费生成的头文件。
+
+## fixtures/
+
+`fixtures/` 放测试输入，与 `tests/` 的断言分开维护。
+
+```text
+fixtures/
+├─ parser/
+│  ├─ pass/            # 3 个 .ql
+│  └─ fail/            # 3 个 .ql
+└─ codegen/
+   └─ pass/            # 404 个 .ql
+```
+
+`fixtures/codegen` 只有 `pass`，没有 `fail`。失败用例在 `tests/codegen/fail/`。
+
+`fixtures/parser` 由 `crates/ql-parser/tests/parser_fixtures.rs` 消费。
+
+## ramdon_tests/
+
+`ramdon_tests/` 是已提交的 executable smoke 语料，受 `crates/ql-cli/tests/executable_examples.rs` 驱动。目录名沿用历史拼写。
+
+```text
+ramdon_tests/
+├─ executable_examples/                # 60 个 .ql
+└─ async_program_surface_examples/       # 222 个 .ql
+```
+
+共 282 个 `.ql`。两个目录各另有 1 个 `README.md`，`git ls-files` 合计 284 个文件。这些用例编译并执行真实程序，校验退出码。
+
+`ramdon_tests/` 当前被 `.gitignore` 排除，但文件已提交。
+
+## 扫描与跳过规则
+
+根目录执行 `ql check .` 会报错退出 1。这是当前真实行为，不是缺陷说明。
+
+skip 规则在 `crates/ql-cli/src/cli_scan.rs`。扫描目录时跳过：
+
+- 名字以 `.` 开头的目录。
+- `target`、`node_modules`、`dist`、`build`、`coverage`。
+- `fixtures`、`ramdon_tests`。
+- `fixtures/**/fail/**` 负例路径。
+
+扫描文件时跳过名字以 `.` 开头的文件和负例路径。
+
+未跳过的负例目录有两个：`tests/ui/` 与 `tests/codegen/fail/`。它们不在 skip 名单里，所以会被当普通源码检查。
+
+实跑 `ql check .` 的结果：退出码 1，47 条 error，覆盖 25 个文件，另有 28 个文件报 `ok`。出错文件里 17 个来自 `tests/ui/`，8 个来自 `tests/codegen/fail/`。
+
+需要全绿检查时，对具体文件或排除负例后的目录执行，不要对仓库根执行。
+
+## 测试组织约束
+
+- parser 夹具回归放 `fixtures/` 加 `crates/ql-parser/tests/`。
+- `ql-hir`、`ql-resolve`、`ql-typeck` 的细粒度语义回归放各自 `crates/*/tests/`，不堆回源码文件尾部。
+- `ql-mir` 的结构与 cleanup / CFG 回归留在 `crates/ql-mir/tests/`。
+- `ql-borrowck` 的 moved-state / consume-event / merge 回归留在 `crates/ql-borrowck/tests/`。
+- `ql-codegen-llvm` 的 IR 结构与 unsupported 诊断留在 `crates/ql-codegen-llvm/src/tests/*.rs`，按模块分文件。
+- `ql-driver` 的输出路径、产物落盘与 C header 投影回归写在各自的 `src/<模块>/tests.rs`。
+- 门面级回归写在 `src/lib_tests.rs`，由 `src/lib.rs` 的 `#[path]` 引入，不堆回 `lib.rs`。
+- 仓库根 `tests/` 只放 CLI 黑盒、UI diagnostics、codegen 与 FFI 这类跨 crate 测试。
+
+当前回归状态有三处已知不绿。
+
+- `cargo test -p ql-cli --test ffi` 报 3 passed / 2 failed，属 Windows + MinGW 组合的链接问题。
+- `ql test stdlib` 报 5 passed / 1 failed，`stdlib/packages/test/tests/smoke.ql` 链接期缺 `std.core` 的 bridge 符号。
+- 仓库根 `ql check .` 退出 1，见上一节的扫描规则。
+
+## 未落地的顶层目录
+
+以下目录在文档里可能被提到，但仓库当前没有：`spec/`、`rfcs/`、`benchmarks/`、`packages/`。
+
+- `spec/` 如果落地，承载可版本化的语言规范。
+- `rfcs/` 如果落地，承载正式提案与审议流程。
+- `benchmarks/` 如果落地，承载性能基准。
+- 标准库包直接放在 `stdlib/packages/`，不需要仓库顶层 `packages/`。
+
+这些目录都不应写成当前根目录事实。

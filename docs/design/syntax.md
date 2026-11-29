@@ -1,42 +1,71 @@
 # 语法草案
 
+本文分两部分。第一部分是已实现语法，示例都能用 `ql check` 通过。第二部分是未支持的语法设想，只写边界。
+
+判定基线：`target/debug/ql.exe` 0.1.0，命令 `ql check <file>`，只看它回 `ok` 还是 `error`。编译产物由外部 clang 链接。async 能力按“最小子集”理解。
+
 ## 目标
 
-这一版提供 Qlang 的表层语法骨架，供 parser、formatter、LSP、语义分析和文档生成共享。语法目标：
+这份文档给出 Qlang 的表层语法骨架，供 parser、formatter、LSP、语义分析和文档生成共享。
 
-1. 熟悉，能让有 C / Go / Kotlin / TypeScript / Rust 背景的人快速读懂
-2. 稳定，避免到处是边角规则
-3. 可工具化，方便 parser、formatter、LSP 和 code action
-4. 少仪式感，把高频复杂度移交给编译器
+设想中的四条取向仍成立：熟悉、稳定、可工具化、少仪式感。当前落地程度见下表。
 
-## 总体风格
+## 怎么读这份文档
 
-### 语法气质
+每节第一句给结论：已实现或未支持。已实现再给语法形式和示例。
 
-当前定稿方向：
+三条注意：
 
-- 模块路径使用 `.`，不用 `::`
-- 泛型参数使用 `[]`，不用 `<>`
-- 闭包使用 `=>`
-- 实例化以命名字段和关联构造函数为主
-- 方法系统使用 `impl`，但 receiver 规则更简化
+- 示例只覆盖能编译的部分，不能编译的写法不出现在示例里。
+- `ql check` 比 `ql build` 宽。check 过、后端仍有缺口的地方会在正文点名。
+- 单个文件里未解析的包路径不报错。跨包符号以 `.qi` 接口为准。
+
+| 语法点 | 状态 |
+| --- | --- |
+| 模块路径 `.`、`use`、分组导入、别名导入 | 已实现 |
+| 泛型 `[T]`、长度泛型 `[T, N]`、`[T; N]`、`[v; N]` | 已实现 |
+| `struct`、`data struct`、`enum`、`trait`、`impl` | 已实现 |
+| `self` / `var self` / `move self` | 已实现 |
+| `extend`（用户定义类型） | 已实现 |
+| `extend`（`Int`、`String` 等内建类型） | 未支持 |
+| 命名参数 | 已实现 |
+| 参数默认值 | 未支持 |
+| `for` / `while` / `loop` / `break` / `continue` / `defer` | 已实现 |
+| `if` / `match` 表达式、守卫、`..` | 已实现 |
+| `?` | 仅词法接受，无传播语义 |
+| `Result` / `Option` | 由 stdlib 包提供，非内建 |
+| `f"..."` | 仅词法接受，不做插值 |
+| `async` / `await` / `spawn` / `for await` | 已实现（最小子集） |
+| `Task[T]` | 已实现 |
+| `extern "c"` 块与顶层声明 | 已实现 |
+| `unsafe fn` / `unsafe` 块 | 已实现 |
+| `pub` | 已实现 |
+| `is` / `as` 转换 / `satisfies` | 未支持 |
+| `cleanup {}` 块 | 未支持 |
+| `@test` 等属性 | 未支持 |
+| 宏 | 未支持 |
+| map 字面量、字符字面量、浮点字面量 | 未支持 |
+
+## 第一部分：已实现语法
 
 ### 一个完整示例
+
+下面这段代码 `ql check` 和 `ql build --emit llvm-ir` 都通过。
 
 ```ql
 package http.server
 
-use std.io
-use std.net.{TcpListener, TcpStream}
+use std.result.Result
+use std.result.ok as ok
+use std.result.err as err
 
 pub data struct Config {
     host: String,
     port: Int,
-    backlog: Int = 1024,
 }
 
 pub enum HttpError {
-    Io(io.Error),
+    Io(Int),
     InvalidRequest(String),
 }
 
@@ -46,48 +75,75 @@ impl Config {
     }
 }
 
-fn parse_port(text: String) -> Result[Int, HttpError] {
-    match text.parse_int() {
-        Some(value) if value > 0 => Ok(value),
-        _ => Err(HttpError.InvalidRequest("invalid port")),
+fn parse_port(raw: Int) -> Result[Int, HttpError] {
+    match raw > 0 {
+        true => ok(raw),
+        _ => err(HttpError.InvalidRequest("invalid port")),
     }
 }
 
-pub async fn serve(config: Config) -> Result[Void, HttpError] {
-    let listener = TcpListener.bind(config.addr())?;
-
-    for await stream in listener.incoming() {
-        spawn handle(stream?);
-    }
-
-    Ok(())
+async fn handle(port: Int) -> Result[Int, HttpError] {
+    defer finish(port)
+    return ok(port)
 }
 
-async fn handle(stream: TcpStream) -> Result[Void, HttpError] {
-    defer stream.close()
-    Ok(())
+fn finish(port: Int) -> Void { }
+
+pub async fn serve(config: Config) -> Result[Int, HttpError] {
+    let port = config.port
+    for await value in [port, port] {
+        spawn handle(value)
+    }
+    return ok(port)
+}
+
+fn main() -> Int {
+    let config = Config { host: "127.0.0.1", port: 8080 }
+    let name = config.addr()
+    return 0
 }
 ```
+
+两点说明：`f"..."` 只把文本原样输出，不展开 `{...}`；`?` 没有传播语义，所以示例用 `match` 和普通取值。
+
+## 总体风格
+
+当前已落地的取向：
+
+- 模块路径用 `.`，不用 `::`
+- 泛型参数用 `[]`，不用 `<>`
+- 闭包用 `=>`
+- 实例化用命名字段加关联函数
+- 方法放在 `impl` 或 `extend` 块
 
 ## 1. 词法系统
 
 ### 标识符
 
-- 标识符支持 Unicode 字母、数字和下划线
-- 不能以数字开头
-- 保留字不能直接用作标识符
-- 允许通过转义标识符保留与外部系统的互操作能力，草案形式为 `` `type` ``
+已实现。标识符由 Unicode 字母、数字和下划线组成，不能以数字开头。保留字不能直接当标识符。
+
+与外部系统对接时可用转义标识符，写法是反引号包裹。
+
+```ql
+struct Tagged {
+    `type`: String,
+}
+```
+
+判定依据：`crates/ql-lexer/src/lexer.rs:343`（转义标识符）、`crates/ql-lexer/src/lexer.rs:520`（标识符字符规则）。
 
 ### 命名约定
 
-这不是强制语法，但建议作为官方风格：
+不是强制语法，只是风格约定：
 
 - 包、模块、文件名：`snake_case`
 - 局部变量、函数、字段：`snake_case`
-- 类型、trait、枚举变体：`PascalCase`
+- 类型、`trait`、枚举变体：`PascalCase`
 - 常量：`SCREAMING_SNAKE_CASE`
 
 ### 注释
+
+已实现行注释与块注释。二者都不产生 token。`///` 也只是行注释，没有文档注释机制，不会附着到声明。
 
 ```ql
 // 行注释
@@ -96,163 +152,131 @@ async fn handle(stream: TcpStream) -> Result[Void, HttpError] {
    块注释
 */
 
-/// 文档注释，附着到下一个声明
+/// 三斜线也只是行注释
 ```
 
 ### 保留字
 
-当前建议保留字集合：
+已实现下列关键字。它们由 lexer 统一保留。
 
-- `package`
-- `use`
-- `pub`
-- `const`
-- `static`
-- `let`
-- `var`
-- `fn`
-- `async`
-- `await`
-- `spawn`
-- `defer`
-- `return`
-- `break`
-- `continue`
-- `if`
-- `else`
-- `match`
-- `for`
-- `while`
-- `loop`
-- `in`
-- `where`
-- `struct`
-- `data`
-- `enum`
-- `trait`
-- `impl`
-- `extend`
-- `type`
-- `opaque`
-- `extern`
-- `unsafe`
-- `is`
-- `as`
-- `satisfies`
-- `none`
-- `true`
-- `false`
+`package` `use` `pub` `const` `static` `let` `var` `fn` `async` `await` `spawn` `defer` `return` `break` `continue` `if` `else` `match` `for` `while` `loop` `in` `where` `struct` `data` `enum` `trait` `impl` `extend` `type` `opaque` `extern` `unsafe` `is` `as` `satisfies` `none` `true` `false` `self` `move`
+
+注意：`is`、`satisfies` 只是占位保留字，没有对应语法（见第 8 节）。`as` 目前只用于导入别名。
+
+判定依据：`crates/ql-lexer/src/lexer.rs:524`、`crates/ql-lexer/src/token.rs:102`。
 
 ### 字面量
 
-当前建议支持：
+已实现整数、字符串、布尔和 `none` 字面量。
 
-- 整数字面量：`0`, `42`, `0xff`, `0b1010`
-- 浮点字面量：`3.14`, `1e9`
-- 布尔字面量：`true`, `false`
-- 字符字面量：`'a'`
-- 字符串字面量：`"hello"`
-- 插值字符串：`f"hello {name}"`
-- 空值字面量：`none`
+```ql
+fn main() -> Int {
+    let a = 0xff
+    let b = 0b1010
+    let c = "hello"
+    let d = true
+    return 0
+}
+```
 
-- `none` 只代表 `Option[T]` 的空分支
-- `f"..."` 作为唯一官方插值字符串写法
+`none` 只代表 `Option[T]` 的空分支，类型由上下文给出。
 
-实现状态：`none` / prelude `Option[T]` / `Result[T, E]` 仍是语法设计目标；当前可执行 stdlib 通过普通 package `std.option` / `std.result` 开放 generic carrier 和首批 generic helper。泛型空值当前写作 `Option.None`，并依赖显式或上下文 `Option[T]` 类型；stdlib helper 面还提供 `std.option.none_option()`，可从 typed initializer、composite item 和 struct field 上下文推断。
+```ql
+use std.option.Option
+
+fn empty() -> Option[Int] {
+    return none
+}
+```
+
+未支持：浮点字面量、字符字面量。`3.14` 与 `'a'` 都会在 lexer 或 parser 报错。`f"..."` 只做词法接受，见文末「未支持清单」。
 
 ## 2. 模块与导入
 
 ### 包声明
 
-每个源文件可显式声明自己的模块路径：
+已实现。文件可显式声明模块路径，也可省略。
 
 ```ql
 package compiler.parser
 ```
 
-规则：
-
-- 包路径和文件系统层级一一映射
-- 一个包是构建、文档和可见性的基本单位
-- 后续 package manifest 统一由 `qlang.toml` 管理
+`.` 是命名路径分隔符，不用 `::`。
 
 ### 导入
 
+已实现点分路径、分组导入和 `as` 别名。
+
 ```ql
-use std.io
-use std.net.TcpListener
-use std.net.{TcpListener, TcpStream}
-use std.collections.HashMap as Map
+use std.result.Result
+use std.result.ok
+use std.result.{ok, err}
+use std.result.ok as ok
+use std.option.Option as Option
 ```
 
 规则：
 
-- 使用 `.` 作为命名路径分隔符
-- 支持分组导入
-- 支持 `as` 重命名
-- wildcard import 不进入 P0
+- `.` 是命名路径分隔符
+- 分组导入可混用别名
+- 未支持 wildcard 导入，`use std.result.*` 会报错
+
+单文件检查不解析包路径：`use no.such.pkg` 不报错。要判符号是否存在，得让编译器读取 `.qi` 接口。
 
 ### 可见性
 
-P0 仅定义：
+已实现“默认私有 + `pub`”。
 
-- 默认私有
-- `pub` 对包外可见
+```ql
+pub fn visible() -> Int {
+    return 1
+}
+```
 
-P1 可以再考虑：
-
-- `pub(package)`
-- `pub(module)`
+未支持 `pub(package)` 与 `pub(module)`，写 `pub(package)` 会解析失败。
 
 ## 3. 声明系统
 
 ### 顶层声明
 
-当前完整集合：
+已实现这些顶层声明：`const`、`static`、`type`、`opaque type`、`struct`、`data struct`、`enum`、`trait`、`impl`、`extend`、`fn`、`extern`。
 
-- `const`
-- `static`
-- `type`
-- `opaque type`
-- `struct`
-- `data struct`
-- `enum`
-- `trait`
-- `impl`
-- `extend`
-- `fn`
-- `extern`
+回归素材：`fixtures/parser/pass/phase1_declarations.ql` 覆盖了整套声明。
 
 ### 常量与静态值
+
+已实现。
 
 ```ql
 const DEFAULT_PORT: Int = 8080
 static BUILD_LABEL: String = "dev"
 ```
 
-建议：
+约定：
 
 - `const` 用于编译期常量
 - `static` 用于有固定地址的全局值
-- 全局可变值不是 P0 推荐路径
+- 全局可变值不在当前推荐路径
 
 ### 类型别名与不透明类型
 
+已实现 `type` 别名，`opaque type` 可声明。
+
 ```ql
-type UserMap = HashMap[String, User]
+type Port = Int
 opaque type UserId = U64
 ```
 
-规则：
+边界：
 
-- `type` 是纯别名
-- `opaque type` 用于创建零成本但具备类型隔离的领域类型
+- `type` 是纯别名，`let p: Port = 1` 可以通过
+- `opaque type` 造出独立类型，但没有转换语法。`1 as UserId` 与 `let id: UserId = 1` 都会报错，所以当前无法从底层值构造出 `UserId`。`as` 未支持是主要缺口
 
 ## 4. 类型声明
 
 ### `struct`
 
-用于普通名义类型。
+已实现命名字段结构体。
 
 ```ql
 pub struct Socket {
@@ -263,717 +287,781 @@ pub struct Socket {
 
 规则：
 
-- 使用命名字段
-- 字段可以声明默认值
-- 未提供默认值的字段必须在实例化时显式给出
+- 只用命名字段，没有 tuple struct
+- 字段可声明默认值
+- 未给默认值的字段必须在实例化时显式给出
+
+注意：省略带默认值字段的 struct 字面量能过 `ql check`。但 LLVM 后端目前会 panic（`crates/ql-codegen-llvm/src/renderer.rs:6202`）。要 `ql build` 就先写全字段。
 
 ### `data struct`
 
-用于数据承载类型，编译器自动生成高频样板。
+已实现声明，自动支持 `==` 比较。
 
 ```ql
 pub data struct User {
-    id: UserId,
+    id: Int,
     name: String,
     age: Int = 0,
 }
 ```
 
-默认派生：
+当前可用：`Eq` 语义的 `==`。
 
-- `Eq`
-- `Hash`
-- `Debug`
-- 解构支持
-- `copy(...)`
+未支持 `copy(...)`、`Debug`、`to_string` 这类派生。写 `p.copy()` 会报 `unknown member `copy``。
 
 ### `enum`
 
-Qlang 的 `enum` 是代数数据类型，不只是整数标签。
+已实现三种变体形式：单元、元组式、命名字段式。
 
 ```ql
 pub enum Message {
     Ping,
     Text(String),
     Move { x: Int, y: Int },
-    Error { code: Int, reason: String },
 }
 ```
-
-支持：
-
-- 无负载变体
-- 元组式负载
-- 命名字段负载
 
 ### `trait`
 
+已实现 `trait` 声明、默认方法体，以及 `impl Trait for Type`。
+
 ```ql
 pub trait Writer {
-    fn write(var self, bytes: Bytes) -> Result[Int, IoError]
-    fn flush(var self) -> Result[Void, IoError]
+    fn write(var self, bytes: Int) -> Int
+    fn flush(var self) -> Int
+}
+
+data struct Buffer {
+    used: Int,
+}
+
+impl Writer for Buffer {
+    fn write(var self, bytes: Int) -> Int {
+        self.used = self.used + bytes
+        return self.used
+    }
+
+    fn flush(var self) -> Int {
+        return self.used
+    }
 }
 ```
 
-设计原则：
-
-- 小 trait 优先
-- trait 是抽象边界，不是大杂烩命名空间
+边界：当前只做签名与实现匹配。完整 trait solver、泛型约束求解未支持。
 
 ## 5. 泛型系统表层语法
 
 ### 泛型参数
 
+已实现 `[T]` 形式的类型参数，函数、struct、`impl`、`trait` 都可带。
+
 ```ql
-fn max[T: Ord](left: T, right: T) -> T
+fn identity[T](value: T) -> T {
+    return value
+}
 
 struct Box[T] {
     value: T,
 }
 ```
 
+未支持调用点的显式类型实参：`identity[Int](1)` 会被当成索引访问并报错。类型参数靠推断。
+
 ### `where` 子句
 
+已实现语法与解析，约束求解仍是保守实现。
+
 ```ql
-fn merge[K, V](left: Map[K, V], right: Map[K, V]) -> Map[K, V]
+fn merge[K, V](left: K, right: V) -> K
 where
-    K: Eq + Hash,
-    V: Clone
+    K: Eq,
+    V: Eq
+{
+    return left
+}
 ```
+
+### 长度泛型与数组类型
+
+已实现数组长度参数 `[T, N]`、数组类型 `[T; N]` 和重复数组字面量 `[v; N]`。
+
+```ql
+fn head[N](values: [Int; N]) -> Int {
+    return values[0]
+}
+
+fn main() -> Int {
+    let fixed: [Int; 3] = [7; 3]
+    return head(fixed)
+}
+```
+
+`N` 在函数体内可当 `Int` 读，stdlib 的 `std.array`、`std.core` 大量使用这一形式。
 
 ### 类型实例化
 
-Qlang 的类型应用统一使用 `[]`：
+类型位置统一写 `Type[Args]`。
 
 ```ql
-let users: List[User]
-let cache = HashMap[String, Int].new()
-let box = Box[Int] { value: 42 }
+struct Box[T] {
+    value: T,
+}
+
+fn main() -> Int {
+    let boxed: Box[Int] = Box { value: 42 }
+    return boxed.value
+}
 ```
 
 规则：
 
 - 类型位置显式写 `Type[Args]`
-- 值构造时若上下文足够，可省略部分类型参数，由编译器推断
-- 公共 API 建议在复杂泛型处保持显式
+- 值位置的泛型实参未支持，`HashMap[String, Int].new()` 会报错
+- 泛型 struct 字面量靠上下文推断类型，写成 `Box[Int] { value: 42 }` 会解析失败
 
 ## 6. 值实例化系统
 
-这是你特别提到要补全的部分。Qlang 不应把“创建对象”设计得杂乱无章，应该有统一规则。
-
 ### 结构体实例化
 
+已实现命名字段实例化和字段简写。
+
 ```ql
-let user = User {
-    id: UserId.from(1),
-    name: "Lin",
-    age: 18,
+data struct User {
+    id: Int,
+    name: String,
+}
+
+fn main() -> Int {
+    let id = 1
+    let name = "Lin"
+    let user = User { id, name }
+    return user.id
 }
 ```
 
-支持字段简写：
-
-```ql
-let user = User { id, name, age }
-```
-
-字段默认值生效时，可省略该字段：
-
-```ql
-let user = User {
-    id: UserId.from(1),
-    name: "Lin",
-}
-```
-
-### 数据实例复制
-
-借鉴 Kotlin data class：
-
-```ql
-let older = user.copy(age: user.age + 1)
-```
-
-这取代 Rust 风格的 struct update 语法，减少样板和解析复杂度。
+带默认值的字段可省，但后端会 panic，见第 4 节。
 
 ### 枚举变体实例化
 
+已实现三种变体写法。
+
 ```ql
-let ping = Message.Ping
-let text = Message.Text("hello")
-let moved = Message.Move { x: 10, y: 20 }
+pub enum Message {
+    Ping,
+    Text(String),
+    Move { x: Int, y: Int },
+}
+
+fn main() -> Int {
+    let ping = Message.Ping
+    let text = Message.Text("hello")
+    let moved = Message.Move { x: 10, y: 20 }
+    return 0
+}
 ```
 
 ### 关联构造函数
 
-实例化复杂类型时，推荐关联函数而不是过多特殊语法：
+已实现。关联函数用类型名调用。
 
 ```ql
-impl UserId {
-    pub fn from(raw: U64) -> UserId {
-        raw as UserId
+data struct User {
+    id: Int,
+}
+
+impl User {
+    pub fn from_id(id: Int) -> User {
+        return User { id }
     }
 }
 
-let id = UserId.from(1)
-let map = HashMap[String, Int].new()
+fn main() -> Int {
+    let user = User.from_id(1)
+    return user.id
+}
 ```
+
+`Self` 类型未支持，返回类型要写具体类型名。
 
 ### 集合字面量
 
-P0 建议支持：
+已实现数组字面量、重复数组字面量和元组字面量。
 
 ```ql
-let nums = [1, 2, 3]
-let scores = ["alice": 10, "bob": 8]
-let pair = (1, "a")
+fn main() -> Int {
+    let nums = [1, 2, 3]
+    let zeros = [0; 4]
+    let pair = (1, "a")
+    return 0
+}
 ```
 
-规则：
-
-- `[]` 同时承担数组和映射字面量
-- 若元素为 `key: value` 形式，则推断为 map literal
-- 具体容器类型可由上下文或标准字面量协议决定
+未支持 map 字面量。`["alice": 10]` 会报 “expected `]` after array literal”。`std.collections` 也不存在。
 
 ## 7. 函数与方法系统
 
-这一节除了声明普通函数，还要覆盖一个完整语言必须具备的能力：
-
-- 函数作为参数传递
-- 函数作为返回值
-- 函数存入变量和字段
-- 闭包捕获外部环境
-- 关联函数与实例方法的边界
-
 ### 函数声明
+
+已实现。
 
 ```ql
 pub fn add(left: Int, right: Int) -> Int {
-    left + right
+    return left + right
 }
 ```
 
-参数规则：
+规则：
 
 - 形参名在前，类型在后
-- 返回类型使用 `->`
-- 函数体默认是块表达式
+- 返回类型用 `->`，无返回值写 `Void`
+- 函数体是块表达式
 
 ### 函数类型
 
-源码层统一使用：
+已实现 `(A, B) -> C` 形式的一等函数类型。
 
 ```ql
-(A, B) -> C
-```
+fn apply(f: (Int) -> Int, value: Int) -> Int {
+    return f(value)
+}
 
-示例：
-
-```ql
-let parse: (String) -> Result[Int, ParseError] = parse_port
-let no_arg: () -> String = read_name
-let reducer: (Int, Int) -> Int = add
-```
-
-这意味着 Qlang 明确支持函数作为一等值。
-
-### 函数作为参数
-
-```ql
-fn map[T, U](items: List[T], f: (T) -> U) -> List[U]
-
-fn retry[T](times: Int, op: () -> Result[T, Error]) -> Result[T, Error]
-```
-
-这是现代语言的基础能力，不应缺席。
-
-### 函数作为返回值
-
-```ql
-fn make_adder(delta: Int) -> (Int) -> Int {
-    return (x) => x + delta
+fn main() -> Int {
+    let inc: (Int) -> Int = (x) => x + 1
+    return apply(inc, 1)
 }
 ```
-
-### 函数作为字段
-
-```ql
-struct Route {
-    path: String,
-    handle: (Request) -> Response,
-}
-```
-
-这对 middleware、router、scheduler、test hook 都很重要。
-
-### 命名参数与默认参数
-
-```ql
-fn connect(host: String, port: Int = 8080, tls: Bool = true) -> Connection
-
-let conn = connect(host: "localhost", tls: false)
-```
-
-规则：
-
-- 默认参数在调用点静态展开
-- 公共 API 推荐命名参数
-- 同一调用中，不允许“位置参数夹杂在命名参数后面”
 
 ### 闭包
 
-Qlang 采用 `=>`：
+已实现 `=>` 闭包，参数类型可省略，也可反向标注。
 
 ```ql
-let double = (x) => x * 2
-let sum = (a, b) => a + b
-let handler = (req) => {
-    log(req.path)
-    Ok(Response.ok())
+fn main() -> Int {
+    let double = (x) => x * 2
+    let sum = (a, b) => a + b
+    let block = (x) => {
+        x + 1
+    }
+    return block(double(1))
 }
 ```
 
-闭包参数与返回值尽量由上下文推断。
-
 ### 闭包捕获
 
-```ql
-let prefix = "hello"
-let greet = (name) => f"{prefix}, {name}"
+已实现隐式捕获与 `move` 前置。
 
-let send_task = move () => client.flush()
+```ql
+fn main() -> Int {
+    let prefix = 2
+    let add = move (x) => x + prefix
+    return add(1)
+}
 ```
 
-规则：
-
-- 默认按最小需要捕获
-- `move` 强制把依赖值移入闭包
-- 跨任务、逃逸闭包和 FFI 回调通常需要 `move`
+`move` 强制把依赖值移入闭包。跨任务和逃逸闭包需要它。
 
 ### 方法定义
 
-方法通过 `impl` 块定义。
+已实现 `impl` 块与三种 receiver。
 
 ```ql
+data struct User {
+    name: String,
+}
+
 impl User {
-    pub fn new(id: UserId, name: String) -> User {
-        User { id, name }
+    pub fn new(name: String) -> User {
+        return User { name }
     }
 
     pub fn display_name(self) -> String {
-        self.name
+        return self.name
     }
 
     pub fn rename(var self, next: String) -> Void {
         self.name = next
+        return
     }
 
-    pub fn into_json(move self) -> String {
-        Json.encode(self)
+    pub fn into_name(move self) -> String {
+        return self.name
     }
 }
 ```
 
-说明：
-
-- `Self` 表示当前 `impl` 正在实现的类型
-- 关联函数推荐优先返回 `Self`，减少重复书写具体类型名
+注意：`-> Void` 函数体以赋值结尾时要补一个 `return`。否则赋值表达式的值被判为函数返回值，报 “function body has type mismatch: expected `Void`, found `String`”。
 
 ### receiver 规则
 
-这是实例方法系统的核心。
+已实现：
 
-- 首参数若为 `self`，则为实例方法
-- 首参数若不是 `self`，则为关联函数
-- `self` 表示只读接收者
-- `var self` 表示可变接收者
-- `move self` 表示消费接收者
+- 首参数是 `self`：实例方法
+- 首参数不是 `self`：关联函数
+- `self`：只读接收者
+- `var self`：可变接收者，修改会写回调用者
+- `move self`：消费接收者
 
-这样开发者能表达三种最重要的语义：
+`var self` 的写回已验证：连续两次 `u.bump()` 都读到上一次的修改。
 
-1. 读
-2. 改
-3. 吃掉并转移所有权
+### 命名参数与默认参数
+
+命名参数已实现。参数默认值未支持。
+
+```ql
+fn connect(host: String, port: Int) -> Int {
+    return port
+}
+
+fn main() -> Int {
+    return connect(host: "localhost", port: 8080)
+}
+```
+
+规则：
+
+- 调用点可全用命名参数
+- 不允许位置参数夹在命名参数后面
+- 参数表里写 `port: Int = 8080` 会报 “expected `)` after parameter list”。默认值只支持 struct 字段
 
 ### 调用方式
 
 ```ql
-let name = user.display_name()
-user.rename("NewName")
-let json = user.into_json()
+data struct User {
+    name: String,
+}
 
-let id = UserId.from(1)
-let user = User.new(id, "Lin")
+impl User {
+    pub fn new(name: String) -> User {
+        return User { name }
+    }
+
+    pub fn display_name(self) -> String {
+        return self.name
+    }
+
+    pub fn rename(var self, next: String) -> Void {
+        self.name = next
+        return
+    }
+}
+
+fn main() -> Int {
+    let user = User.new("Lin")
+    let before = user.display_name()
+    user.rename("NewName")
+    let after = user.display_name()
+    return 0
+}
 ```
 
-### 关联函数作为值
+三种形式：`user.method()`、`Type.assoc()`、`user.method(arg)`。
+
+### 关联函数与方法引用
+
+关联函数可直接当值。实例方法引用也已实现：取 `u.get` 得到一个可调用的值。
 
 ```ql
-let factory: (UserId, String) -> User = User.new
+data struct User {
+    id: Int,
+}
+
+impl User {
+    pub fn get_id(self) -> Int {
+        return self.id
+    }
+}
+
+fn main() -> Int {
+    let user = User { id: 7 }
+    let get = user.get_id
+    return get()
+}
 ```
-
-### 实例方法引用
-
-P0 不把“绑定实例方法直接当值”做成核心语法糖。也就是说，不默认支持：
-
-```ql
-// P0 不作为主语法
-let rename = user.rename
-```
-
-需要时应显式写成闭包：
-
-```ql
-let rename = (next) => user.rename(next)
-```
-
-这样 receiver 的只读、可变、消费语义更清楚。
 
 ### 扩展方法
 
+`extend` 对用户定义类型已实现，能定义并调用新方法。
+
 ```ql
-extend String {
-    fn to_port(self) -> Result[Int, ParseError] {
-        self.parse_int().ok_or(ParseError.InvalidPort)
+data struct User {
+    n: Int,
+}
+
+extend User {
+    fn twice(self) -> Int {
+        return self.n + self.n
     }
+}
+
+fn main() -> Int {
+    let user = User { n: 5 }
+    return user.twice()
 }
 ```
 
-规则：
-
-- 必须显式导入
-- 成员方法优先
-- 不能静默覆盖原类型已有成员
+边界：对 `Int`、`String` 等内建类型未支持。`extend Int { ... }` 能解析，但 `3.double()` 会报 “member access is not supported on type `Int`”。
 
 ## 8. 表达式系统
 
-Qlang 应尽量保持“一个统一的表达式世界”。
-
 ### 基础表达式
+
+已实现的写法：
 
 - 字面量
 - 标识符与路径
-- 元组
-- 数组 / map 字面量
-- 结构体 / 枚举实例化
+- 元组、数组与重复数组字面量
+- 结构体与枚举实例化
 - 块表达式
-- 函数调用
-- 方法调用
-- 字段访问
-- 索引访问
+- 函数调用、方法调用
+- 字段访问、索引访问
 - 闭包
+
+未支持：map 字面量（见第 6 节）。
 
 ### 块表达式
 
+已实现。块尾表达式是返回值。
+
 ```ql
-let port = {
-    let raw = env.get("PORT")
-    raw.parse_int().unwrap_or(8080)
+fn main() -> Int {
+    let port = {
+        let raw = 8080
+        raw + 1
+    }
+    return port
 }
 ```
 
-规则：
-
-- 块最后一个表达式是返回值
-- 显式 `return` 直接结束当前函数
+显式 `return` 结束当前函数。
 
 ### 字段访问与索引
 
+已实现字段访问和数组索引，支持链式下标。
+
 ```ql
-user.name
-matrix[row][col]
-config["host"]
+fn main() -> Int {
+    let matrix = [[1, 2], [3, 4]]
+    let cell = matrix[0][1]
+    let user = Config { host: "h", port: 1 }
+    return user.port + cell
+}
+
+data struct Config {
+    host: String,
+    port: Int,
+}
 ```
+
+边界：
+
+- 字符串索引未支持，`text[0]` 会报错
+- 元组下标 `pair.0` 未支持，用解构取值
 
 ### 调用与链式调用
 
-```ql
-response.body.trim().to_upper()
-```
-
-Qlang 允许链式调用，但不计划引入过度 DSL 化的隐式管道。
+已实现 `a.f().g()` 形式的链式调用。没有隐式管道运算符。
 
 ### 类型测试与转换
 
-```ql
-if value is TextMessage {
-    return value.text
-}
+未支持。`is`、`as` 转换、`satisfies` 都是保留字，没有对应表达式语法。
 
-let bytes = ptr as *const U8
-```
+- `if value is Text { ... }` 在 parser 报错
+- `ptr as *const U8` 报 “expected expression”
+- `{ ... } satisfies ServerConfig` 报错
 
-规则：
-
-- `is` 用于运行期类型判定或判别式收窄
-- `as` 用于显式转换
-- 不允许隐式缩窄转换
-
-### `satisfies`
-
-```ql
-let cfg = {
-    host: "127.0.0.1",
-    port: 8080,
-} satisfies ServerConfig
-```
-
-语义：
-
-- 做编译期形状或约束校验
-- 不改变表达式更精细的推断信息
+运行期类型判定与显式转换需要后续设计，当前没有替代语法。
 
 ## 9. 语句与控制流
 
 ### 变量绑定
 
+已实现 `let` 与 `var`。不可变绑定赋值报错。
+
 ```ql
-let name = "qlang"
-var retries = 0
+fn main() -> Int {
+    let name = "qlang"
+    var retries = 0
+    retries = retries + 1
+    return retries
+}
+```
+
+```text
+error: cannot assign to immutable local `x`; declare it with `var`
 ```
 
 ### 解构绑定
 
-Qlang 应支持元组和数据类型的解构绑定：
-
-```ql
-let (host, port) = parse_addr("127.0.0.1:8080")?
-let Point { x, y } = point
-```
-
-这也是“多返回值”在调用侧最自然的承接方式。
-
-规则：
-
-- `let` 当前仅接受不可失败模式
-- 可能失败的模式绑定统一放进 `match`，避免再额外发明半套 `if let` / `while let` 语法而让 P0 复杂度膨胀
-
-### 是否引入 `:=`
-
-当前建议是不把 `:=` 放进核心语法。
-
-原因：
-
-- `let` / `var` 已经清楚表达了“声明且是否可变”
-- `:=` 会重新引入“这是新声明还是赋值”的判断成本
-- 它容易制造 shadowing 和局部重声明歧义
-- 节省的字符很少，但会增加 parser、formatter、LSP 和 code action 的语义分支
-
-所以 Qlang 在这个点上的取向是：**声明保持明确，不为了几字符简写牺牲一致性**。
-
-### 赋值
-
-```ql
-retries = retries + 1
-user.name = "new"
-```
-
-### `if`
-
-```ql
-let result = if port > 0 {
-    "ok"
-} else {
-    "bad"
-}
-```
-
-### `match`
-
-```ql
-match msg {
-    Message.Ping => "ping",
-    Message.Text(text) => text,
-    Message.Move { x, y } => f"{x},{y}",
-    Message.Error { reason, .. } => reason,
-}
-```
-
-### 循环
-
-```ql
-for item in items {
-    log(item)
-}
-
-for await line in stream {
-    log(line)
-}
-
-while retries < 3 {
-    retries = retries + 1
-}
-
-loop {
-    if done() {
-        break
-    }
-}
-```
-
-### 控制语句
-
-```ql
-return value
-break
-continue
-defer socket.close()
-```
-
-## 10. 多返回值
-
-Qlang 应支持“函数返回多个值”，但不单独设计 Go 风格的特殊返回机制，而是统一建立在元组之上。
-
-### 基本形式
+已实现元组、数组和 struct 解构。
 
 ```ql
 fn div_rem(left: Int, right: Int) -> (Int, Int) {
     return (left / right, left % right)
 }
 
-let (q, r) = div_rem(10, 3)
+fn main() -> Int {
+    let (q, r) = div_rem(10, 3)
+    let [first, second] = [1, 2]
+    return q + r + first + second
+}
 ```
 
-### 为什么这样设计
+`let` 只接受不可失败模式。可能失败的绑定放进 `match`。
 
-- 语义统一，多个值本质上就是一个元组值
-- 不需要额外发明一套“多返回参数”规则
-- 直接复用已有的解构、模式匹配和类型推断
-- 对高阶函数、泛型和工具链来说都更简单
+### 赋值
 
-### 与错误处理的关系
-
-Qlang 不建议走 Go 风格的 `(value, err)` 返回方式。错误仍然统一走：
+已实现变量赋值、字段赋值和索引赋值。
 
 ```ql
-Result[T, E]
-```
-
-例如：
-
-```ql
-fn parse_addr(text: String) -> Result[(String, Int), ParseError]
-```
-
-而不是：
-
-```ql
-// 不推荐方向
-fn parse_addr(text: String) -> (String, Int, ParseError)
-```
-
-### 何时返回元组，何时返回 `data struct`
-
-- 临时性、局部性、顺序明确的多值返回：用元组
-- 有明确领域语义、字段较多、需要文档性的返回：用 `data struct`
-
-例如：
-
-```ql
-fn bounds(items: List[Int]) -> Result[(Int, Int), EmptyError]
-
-data struct ParseResult {
+data struct Config {
     host: String,
     port: Int,
-    tls: Bool,
 }
 
-fn parse_server(text: String) -> Result[ParseResult, ParseError]
+fn main() -> Int {
+    var retries = 0
+    retries = retries + 1
+
+    var user = Config { host: "h", port: 1 }
+    user.port = 8080
+    return retries
+}
 ```
+
+### `if`
+
+已实现 `if` 表达式和语句形式。
+
+```ql
+fn main() -> Int {
+    let port = 8080
+    let result = if port > 0 {
+        "ok"
+    } else {
+        "bad"
+    }
+    return 0
+}
+```
+
+无 `else` 的分支类型是 `Void`，不能参与取值。
+
+### `match`
+
+已实现表达式形式，支持守卫、`..` 忽略剩余字段。
+
+```ql
+enum Message {
+    Ping,
+    Text(String),
+    Move { x: Int, y: Int },
+}
+
+fn describe(msg: Message) -> String {
+    return match msg {
+        Message.Ping => "ping",
+        Message.Text(text) if text == "x" => "x",
+        Message.Text(text) => text,
+        Message.Move { x, y } => f"{x},{y}",
+    }
+}
+```
+
+### 循环
+
+已实现 `for`、`for await`、`while`、`loop`。
+
+```ql
+fn log(item: Int) -> Void { }
+
+fn main() -> Int {
+    var retries = 0
+    for item in [1, 2, 3] {
+        log(item)
+    }
+
+    while retries < 3 {
+        retries = retries + 1
+    }
+
+    loop {
+        if retries > 5 {
+            break
+        }
+    }
+    return retries
+}
+```
+
+`for await` 只能在 `async fn` 内使用。
+
+边界：
+
+- `for` 用于数组和元组。`for value in 0` 能过 `ql check`，但后端报 “does not support `for` lowering yet”
+- `loop` 是语句。`let x = loop { break 1 }` 会解析失败
+
+### 控制语句
+
+已实现 `return`、`break`、`continue`、`defer`。
+
+```ql
+fn main() -> Int {
+    defer close()
+    return 0
+}
+
+fn close() -> Void { }
+```
+
+`defer` 进入 MIR 的 cleanup 注册，作用域退出时按 LIFO 执行。
+
+未支持独立的 `cleanup { ... }` 块。`cleanup {` 会报 “expected `;` or end of block”。
+
+## 10. 多返回值
+
+已实现基于元组的多返回值。
+
+```ql
+fn div_rem(left: Int, right: Int) -> (Int, Int) {
+    return (left / right, left % right)
+}
+
+fn main() -> Int {
+    let (q, r) = div_rem(10, 3)
+    return q
+}
+```
+
+规则：
+
+- 多个值本质是一个元组值
+- 复用解构、模式匹配和类型推断
+- 没有 Go 风格的独立多返回值机制
+
+错误不走 `(value, err)` 元组，走 `Result[T, E]`。
 
 ## 11. 模式系统
 
-模式系统是类型系统和控制流系统的桥梁。
-
-### 支持的模式
+已实现这些模式：
 
 - `_`
-- 文字匹配
+- 字面量：整数、字符串、布尔、`none`
 - 变量绑定
 - 元组模式
-- 结构体模式
-- 枚举变体模式
-- 解构 + 守卫条件
-
-### 示例
+- 数组模式
+- struct 模式，支持字段指定与 `..`
+- 枚举变体模式：元组式与命名字段式
+- 守卫条件 `if`
 
 ```ql
-match result {
-    Ok(value) => value,
-    Err(err) if err.retryable() => retry(err),
-    Err(err) => fail(err),
-}
+use std.result.Result
+use std.result.{Ok, Err}
 
-match point {
-    Point { x: 0, y } => y,
-    Point { x, y } => x + y,
+fn pick(result: Result[Int, Int]) -> Int {
+    return match result {
+        Ok(value) => value,
+        Err(err) if err > 0 => err,
+        Err(_) => 0,
+    }
 }
 ```
 
-### smart cast / 收窄
+变体名不在 prelude 里。可直接 `use std.result.{Ok, Err}`，也可写全路径 `Result.Ok(...)` / `Result.Err(...)` 后匹配。
 
-```ql
-if user_opt != none {
-    log(user_opt.name)
-}
-
-if msg is Message.Text {
-    log(msg.text)
-}
-```
-
-类型检查器应沿控制流保留这些事实。
+未支持 smart cast / 类型收窄。`if` 与 `match` 不做跨语句的类型事实保留，`is` 也没有语法。
 
 ## 12. 异步、错误与危险边界
 
 ### 错误传播
 
+`?` 未支持传播语义。parser 接受 `expr?`（`crates/ql-parser/src/parser/expr.rs:335`）。类型检查把它当原值透传（`crates/ql-typeck/src/typing.rs:732`）。所以 `g()?` 的类型仍是 `Result[T, E]`，不会提前返回 `Err`。
+
+实际写法用 `match`：
+
 ```ql
-fn read_port() -> Result[Int, ConfigError] {
-    let text = fs.read_to_string("port.txt")?
-    text.parse_int().map_err(ConfigError.InvalidPort)
+use std.result.Result
+use std.result.ok
+use std.result.err
+
+fn parse_port(raw: Int) -> Result[Int, Int] {
+    return match raw > 0 {
+        true => ok(raw),
+        _ => err(-1),
+    }
 }
 ```
+
+`Result` 与 `Option` 来自 stdlib 包 `std.result` / `std.option`，不是内建类型，也不自动导入。
 
 ### 异步
 
+已实现 `async fn`、`await`、`spawn`、`for await`，属最小保守子集。
+
 ```ql
-pub async fn fetch_user(id: UserId) -> Result[User, HttpError] {
-    let res = await client.get(f"/users/{id}")
-    Ok(await res.json[User]())
+async fn work() -> Int {
+    return 1
+}
+
+async fn run() -> Int {
+    let value = await work()
+    return value
 }
 ```
+
+规则：
+
+- `await`、`spawn`、`for await` 只能在 `async fn` 内使用
+- `async fn main()` 可用
+- 最小子集只用保守语义，缺少完整的任务调度模型
+
+`Task[T]` 是显式任务句柄类型，已实现：`spawn` 产出 `Task[T]`，`await` 从它取回 `T`。
+
+```ql
+async fn work() -> Int {
+    return 1
+}
+
+async fn run() -> Int {
+    let task: Task[Int] = spawn work()
+    let value: Int = await task
+    return value
+}
+```
+
+判定依据：`crates/ql-typeck/src/types.rs:311`（`Task` 单段路径映射为 `Ty::TaskHandle`）。
 
 ### 并发
 
 ```ql
-let task = spawn fetch_user(id)
-let user = await task?
-```
-
-当前语义草案中，异步任务句柄也可以显式出现在类型位置：
-
-```ql
-fn schedule(id: UserId) -> Task[Result[User, HttpError]] {
-    return fetch_user(id)
+async fn work() -> Int {
+    return 1
 }
 
-async fn main(id: UserId) -> Result[User, HttpError] {
-    return await schedule(id)
+async fn run() -> Int {
+    let task = spawn work()
+    return await task
 }
 ```
 
 ### `unsafe`
 
-```ql
-unsafe fn from_raw(ptr: *const U8, len: USize) -> Bytes
+已实现 `unsafe fn` 与 `unsafe` 块。
 
-unsafe {
-    let bytes = from_raw(ptr, len)
+```ql
+unsafe fn raw() -> Int {
+    return 0
+}
+
+fn main() -> Int {
+    unsafe {
+        return raw()
+    }
 }
 ```
 
 ### `extern`
+
+已实现 `extern "c"` 块与顶层声明。
 
 ```ql
 extern "c" {
@@ -983,58 +1071,70 @@ extern "c" {
 extern "c" pub fn q_add(left: I32, right: I32) -> I32
 ```
 
-## 13. 属性与测试入口
+边界：
 
-为了避免重型注解系统，P0 只建议有限 built-in attributes：
-
-```ql
-@test
-fn parse_port_works() {
-    assert_eq(parse_port("8080"), Ok(8080))
-}
-
-@deprecated("use parse_port")
-fn old_parse_port(text: String) -> Int
-```
-
-原则：
-
-- attribute 是编译器内建能力
-- 不作为开放元编程系统
-- 不参与任意代码展开
+- 后端只接受 `extern "c"`。`extern "rust"` 声明能过 parser，codegen 报 “only supports `extern \"c\"` declarations yet”
+- 指针类型与 ABI 细节见 [interop](/design/interop)
+- 能力全景见 [当前支持基线](/roadmap/current-supported-surface)
 
 ## 14. 完整构造清单
 
-这一版语法系统已经明确列出以下构造：
+当前可编译的构造：
 
-- 包与导入
-- 可见性
-- 常量、静态值、类型别名、不透明类型
-- `struct`、`data struct`、`enum`、`trait`
-- 泛型参数与 `where`
-- 类型实例化和值实例化
-- 关联函数、实例方法、扩展方法
-- 字面量、字段访问、调用、索引、闭包、块表达式
-- `if`、`match`、`for`、`for await`、`while`、`loop`
+- 包声明与点分导入、分组导入、别名导入、`pub` 可见性
+- `const`、`static`、`type`、`opaque type`
+- `struct`、`data struct`、`enum`、`trait`、`impl`、`extend`（用户类型）
+- 泛型参数 `[T]`、`where`、长度泛型 `[T, N]`、数组类型 `[T; N]`
+- 类型实例化与值实例化、关联函数、实例方法（`self` / `var self` / `move self`）
+- 整数、字符串、布尔、`none` 字面量，数组与重复数组字面量
+- 字段访问、数组索引、调用、闭包、块表达式
+- `if`、`match`、`for`、`for await`、`while`、`loop`、`break`、`continue`、`defer`
 - 元组解构与基于元组的多返回值
-- 模式匹配、守卫、smart cast
-- `async`、`await`、`spawn`
-- `Result` + `?`
-- `unsafe` 和 `extern`
-- 有限 built-in attributes
+- 模式匹配：字面量、绑定、元组、数组、struct、枚举、守卫、`..`
+- `async`、`await`、`spawn`、`Task[T]`（最小子集）
+- `Result` / `Option`（stdlib 包）
+- `unsafe`、`extern "c"`
 
-这意味着 Qlang 已经有一套可以支持 parser 设计、语义建模和后续 RFC 继续细化的完整表层骨架。
+## 第二部分：未支持与设想
+
+这一部分记录设想，边界用一两句说清。章节号沿用原文，所以 13 排在 14 之后。
+
+## 13. 属性与测试入口
+
+未支持。`@test`、`@deprecated` 这类属性没有语法支撑，`@test` 会报 “expected item declaration”。测试入口当前走 `ql test` 与 test 文件，不靠属性。
 
 ## 15. 暂不进入 P0 的语法能力
 
+这些方向暂不实现：
+
 - `:=` 声明语法糖
 - 自定义操作符
-- 重型宏系统
+- 重型宏系统。`vec![...]` 这类宏调用会被当成 `Bool` 取反加索引，报类型错误
 - 开放注解元编程
 - 隐式类型转换链
-- wildcard import
+- wildcard 导入
 - tuple struct
 - 模板字符串标签函数
 - 默认结构类型
 
-这些都不是“永远不要”，而是“不应先于主干能力落地”。
+## 未支持清单
+
+| 设想 | 现状 | 边界 |
+| --- | --- | --- |
+| `?` 错误传播 | 仅词法接受 | 类型是原值，需 `match` 展开 |
+| `is` / `as` 转换 / `satisfies` | 保留字占位 | 无表达式语法 |
+| `f"..."` 插值 | 仅词法接受 | 文本原样输出，`{...}` 不展开 |
+| 参数默认值 | 未支持 | 只支持 struct 字段默认值 |
+| 内建类型的 `extend` | 未支持 | 仅用户定义类型可用 |
+| `copy(...)`、`Debug`、`to_string` | 未支持 | `data struct` 只有 `==` |
+| map 字面量与 `std.collections` | 未支持 | 只有数组、重复数组、元组 |
+| 浮点与字符字面量 | 未支持 | 只有整数、字符串、布尔、`none` |
+| `Self` 类型 | 未支持 | 写具体类型名 |
+| 调用点显式类型实参 | 未支持 | 靠推断 |
+| 值位置泛型实参 | 未支持 | 类型位置才写 `Type[Args]` |
+| `cleanup { }` 块 | 未支持 | 用 `defer` |
+| `pub(package)` / `pub(module)` | 未支持 | 只有 `pub` |
+| wildcard 导入 | 未支持 | 用分组导入 |
+| `extern "rust"` 后端 | 声明可解析 | codegen 拒绝 |
+| 属性与宏 | 未支持 | 内建属性也未落地 |
+| `///` 文档注释 | 未支持 | 当行注释跳过，不附着声明 |
