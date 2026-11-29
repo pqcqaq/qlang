@@ -104,7 +104,7 @@ fn main() -> Int {
 | `reverse` | `[T; N] -> [T; N]` | 反转 | `reverse_array` | 无 |
 | `sort` | `[T; N], (T, T) -> Bool -> [T; N]` | 按比较器排序 | 无（`median_ints` 里那份冒泡的内联版） | 无（函数类型可用） |
 
-删除 12 个：`first_array`/`last_array`（并入 `first_or`/`last_or`）、`count_mismatches_array`（`expect_eq` 的重复计数不该在库里）、`repeat_array`（`[value; N]` 是字面量语法）、`sum_int_array`/`product_int_array`/`average_int_array`/`max_int_array`/`min_int_array` 五个纯转发（数值归 `core`）、`all_bool_array`/`any_bool_array`/`none_bool_array`（布尔数组谓词，用 `any`/`all` 加一个 `(Bool) -> Bool` 即可）。`at` 由 `(values, index, fallback) -> T` 改为 `(values, index) -> Option[T]`：三参版本无法区分「值是 fallback」与「命中了等于 fallback 的值」。
+删除 12 个：`first_array`/`last_array`（并入 `first_or`/`last_or`）、`count_mismatches_array`（`assert_eq` 的重复计数不该在库里）、`repeat_array`（`[value; N]` 是字面量语法）、`sum_int_array`/`product_int_array`/`average_int_array`/`max_int_array`/`min_int_array` 五个纯转发（数值归 `core`）、`all_bool_array`/`any_bool_array`/`none_bool_array`（布尔数组谓词，用 `any`/`all` 加一个 `(Bool) -> Bool` 即可）。`at` 由 `(values, index, fallback) -> T` 改为 `(values, index) -> Option[T]`：三参版本无法区分「值是 fallback」与「命中了等于 fallback 的值」。
 
 ```ql
 use array.at as at

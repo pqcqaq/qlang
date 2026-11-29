@@ -16,9 +16,7 @@
 - dependency generic bridge 支持 wrapper specialization 内继续直调同模块 generic helper，也支持 dependency generic body 内调用直接依赖导入的 generic helper。
 - dependency generic bridge 可从外层调用参数/返回上下文推断嵌套 direct-call specialization。
 - 单文件和 project 入口共用本地 generic free function direct-call specialization。
-- `std.test` 数组 equality/access/query/reverse 断言、聚合断言、顺序断言和状态合并已使用 length-generic 数组入口；equality/access/query/reverse 复用 `std.array` helpers，聚合和顺序断言复用 `std.core` helpers；reverse 断言比较完整反转结果。
 - package-local smoke 的状态聚合已使用 length-generic 数组 helper，不再保留 `sum4` / `sum6` 这类测试内固定 arity helper，也不再用 `0` padding 凑固定长度。
-- `std.test` 已有 generic `expect_option_*` / `expect_result_*` 断言，package-local smoke 直接覆盖 generic carrier 语义。
 - `ql project init --stdlib` 已生成可 `check/run/test` 的模板。
 
 ## 事实核对（2026-11-29）
@@ -31,8 +29,10 @@
 - `ql project init --stdlib <stdlib 路径>` 生成 `qlang.toml`、`src/lib.ql`、`src/main.ql`、`tests/smoke.ql`。生成后 `check` / `run` / `test` 都能走通。
 - `ql test stdlib` 是 6 passed / 0 failed（2026-11-29 修好；此前失败的真因是静态库链接顺序）。
 - 标准库用本地路径依赖消费，不是 prelude。
+- `std.test` 已在 2026-11-30 收敛成 6 个断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err`（`stdlib/packages/test/src/lib.ql` 53 行）。旧的 83 个 `expect_*` 转发函数与 54 行逐一重导出全部删除；`merge_statuses` 删除（与 `std.core.sum_ints` 逐字相同）。
+- `assert_eq` / `assert_ne` 只对标量可靠：数组与 enum 的 `==` 在 codegen 被拒（`LLVM IR backend foundation only supports integer, float, bool, or string equality comparisons`），数组断言要逐元素写。
 
-已从实现移除的 API 不要当现状写：`first3_array` / `reverse3_array` / `repeat3_array`、`sum3_int` / `max4_int` / `median3_int` / `all5_bool` / `is_ascending4_int`、`expect_*3/4/5`、`merge_status3/4/5/6`。全仓库已无引用。
+已从实现移除的 API 不要当现状写：`first3_array` / `reverse3_array` / `repeat3_array`、`sum3_int` / `max4_int` / `median3_int` / `all5_bool` / `is_ascending4_int`、`expect_*3/4/5`、`merge_status3/4/5/6`、以及全部 `expect_*`（2026-11-30 起改成 `assert_*`）。全仓库已无引用。
 
 ## 事实核对后的剩余工作
 
