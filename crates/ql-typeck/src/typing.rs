@@ -11,8 +11,8 @@ use ql_span::Span;
 
 use crate::checker::{FieldTarget, MemberTarget, MethodTarget};
 use crate::types::{
-    Ty, TyArrayLen, generic_type_substitutions, item_display_name, local_item_for_import_binding,
-    lower_type, substitute_generic_ty, void_ty,
+    Ty, TyArrayLen, generic_type_substitutions, integer_bit_width, integer_value_fits,
+    item_display_name, local_item_for_import_binding, lower_type, substitute_generic_ty, void_ty,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -678,7 +678,7 @@ impl<'a> Checker<'a> {
         let expr = self.module.expr(expr_id);
         let ty = match &expr.kind {
             ExprKind::Name(_) => self.type_of_name(expr_id),
-            ExprKind::Integer(_) => Ty::Builtin(ql_resolve::BuiltinType::Int),
+            ExprKind::Integer(value) => self.check_integer_literal(expr_id, value, expected),
             ExprKind::String { .. } => Ty::Builtin(ql_resolve::BuiltinType::String),
             ExprKind::Bool(_) => Ty::Builtin(ql_resolve::BuiltinType::Bool),
             ExprKind::NoneLiteral => Ty::Unknown,
@@ -728,14 +728,21 @@ impl<'a> Checker<'a> {
             ExprKind::Bracket { target, items } => self.check_bracket(expr_id, *target, items),
             ExprKind::StructLiteral { .. } => self.check_struct_literal(expr_id, expected),
             ExprKind::Binary { left, op, right } => self.check_binary(expr_id, *left, *op, *right),
-            ExprKind::Unary { op, expr } => self.check_unary(expr_id, *op, *expr),
+            ExprKind::Unary { op, expr } => self.check_unary(expr_id, *op, *expr, expected),
+            ExprKind::Cast { expr, ty } => self.check_cast(expr_id, *expr, *ty),
             ExprKind::Question(expr) => self.check_expr(*expr, expected),
         };
         self.expr_types.insert(expr_id, ty.clone());
         ty
     }
 
-    fn check_unary(&mut self, expr_id: ExprId, op: ql_ast::UnaryOp, operand: ExprId) -> Ty {
+    fn check_unary(
+        &mut self,
+        expr_id: ExprId,
+        op: ql_ast::UnaryOp,
+        operand: ExprId,
+        expected: Option<&Ty>,
+    ) -> Ty {
         match op {
             ql_ast::UnaryOp::Not => {
                 let operand_ty =
@@ -757,7 +764,27 @@ impl<'a> Checker<'a> {
                 );
                 Ty::Unknown
             }
-            ql_ast::UnaryOp::Neg => self.check_expr(operand, None),
+            ql_ast::UnaryOp::BitNot => {
+                let operand_ty = self.check_expr(operand, None);
+                if self.bitwise_int_operand(&operand_ty) {
+                    return Ty::Builtin(ql_resolve::BuiltinType::Int);
+                }
+
+                let unsupported_width = self
+                    .bitwise_unsupported_width(&operand_ty)
+                    .map(|ty| ty.to_string());
+                let message = match unsupported_width {
+                    Some(ty) => format!(
+                        "bitwise negation `~` on `{ty}` operands is not supported yet; only `Int` is supported"
+                    ),
+                    None => format!("`~` requires an `Int` operand, found `{operand_ty}`"),
+                };
+                self.diagnostics.push(Diagnostic::error(message).with_label(
+                    Label::new(self.module.expr(expr_id).span).with_message("`~` used here"),
+                ));
+                Ty::Unknown
+            }
+            ql_ast::UnaryOp::Neg => self.check_negation(expr_id, operand, expected),
             ql_ast::UnaryOp::Await => {
                 let operand_ty = self.check_expr(operand, None);
                 if !self.in_async_function {
@@ -837,6 +864,107 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    fn check_negation(&mut self, expr_id: ExprId, operand: ExprId, expected: Option<&Ty>) -> Ty {
+        let expected_integer = expected
+            .map(|ty| self.transparent_value_ty(ty))
+            .and_then(|ty| match ty {
+                Ty::Builtin(builtin) if integer_bit_width(builtin).is_some() => Some(builtin),
+                _ => None,
+            });
+
+        let operand_ty = self.check_expr(operand, None);
+
+        let Some(builtin) = expected_integer else {
+            return operand_ty;
+        };
+
+        let Some(value) = self.int_literal(operand) else {
+            return operand_ty;
+        };
+        let Some(negated) = value.checked_neg() else {
+            return operand_ty;
+        };
+
+        if integer_value_fits(builtin, negated) {
+            return Ty::Builtin(builtin);
+        }
+
+        self.report_integer_literal_out_of_range(expr_id, &format!("-{value}"), builtin);
+        Ty::Builtin(builtin)
+    }
+
+    fn check_integer_literal(&mut self, expr_id: ExprId, value: &str, expected: Option<&Ty>) -> Ty {
+        let default_ty = Ty::Builtin(ql_resolve::BuiltinType::Int);
+        let Some(expected_integer) =
+            expected
+                .map(|ty| self.transparent_value_ty(ty))
+                .and_then(|ty| match ty {
+                    Ty::Builtin(builtin) if integer_bit_width(builtin).is_some() => Some(builtin),
+                    _ => None,
+                })
+        else {
+            return default_ty;
+        };
+
+        let Some(parsed) = ql_ast::parse_i64_literal(value) else {
+            return default_ty;
+        };
+
+        if integer_value_fits(expected_integer, parsed) {
+            return Ty::Builtin(expected_integer);
+        }
+
+        self.report_integer_literal_out_of_range(expr_id, value, expected_integer);
+        Ty::Builtin(expected_integer)
+    }
+
+    fn report_integer_literal_out_of_range(
+        &mut self,
+        expr_id: ExprId,
+        value: &str,
+        builtin: ql_resolve::BuiltinType,
+    ) {
+        let ty = Ty::Builtin(builtin);
+        self.diagnostics.push(
+            Diagnostic::error(format!("integer literal `{value}` does not fit `{ty}`")).with_label(
+                Label::new(self.module.expr(expr_id).span).with_message("integer literal here"),
+            ),
+        );
+    }
+
+    fn int_literal(&self, expr_id: ExprId) -> Option<i64> {
+        let mut visited = HashSet::new();
+        self.int_literal_expr(expr_id, &mut visited)
+    }
+
+    fn check_cast(&mut self, expr_id: ExprId, operand: ExprId, ty: TypeId) -> Ty {
+        let target_ty = lower_type(self.module, self.resolution, ty);
+        let source_ty = self.check_expr(operand, None);
+
+        if source_ty.is_unknown() || target_ty.is_unknown() {
+            return target_ty;
+        }
+
+        if let (Ty::Builtin(source), Ty::Builtin(target)) = (
+            self.transparent_value_ty(&source_ty),
+            self.transparent_value_ty(&target_ty),
+        ) && integer_bit_width(source).is_some()
+            && integer_bit_width(target).is_some()
+        {
+            return Ty::Builtin(target);
+        }
+
+        self.diagnostics.push(
+            Diagnostic::error(format!(
+                "cast from `{source_ty}` to `{target_ty}` is not supported by `as` yet; only integer to integer casts are supported"
+            ))
+            .with_label(
+                Label::new(self.module.expr(expr_id).span).with_message("`as` conversion here"),
+            ),
+        );
+        target_ty
     }
 
     fn type_of_name(&self, expr_id: ExprId) -> Ty {
@@ -1371,7 +1499,9 @@ impl<'a> Checker<'a> {
                 }
                 _ => self.expr_flow(*left).then(self.expr_flow(*right)),
             },
-            ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => self.expr_flow(*expr),
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Question(expr)
+            | ExprKind::Cast { expr, .. } => self.expr_flow(*expr),
             ExprKind::Name(_)
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
@@ -2837,6 +2967,36 @@ impl<'a> Checker<'a> {
                 );
                 Ty::Unknown
             }
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
+                let right_ty = self.check_expr(right, None);
+                if self.bitwise_int_operands(&left_ty, &right_ty) {
+                    return Ty::Builtin(ql_resolve::BuiltinType::Int);
+                }
+                let diagnostic = self.bitwise_operand_diagnostic(
+                    expr_id,
+                    "bitwise",
+                    op_text(op),
+                    &left_ty,
+                    &right_ty,
+                );
+                self.diagnostics.push(diagnostic);
+                Ty::Unknown
+            }
+            BinaryOp::Shl | BinaryOp::Shr => {
+                let right_ty = self.check_expr(right, None);
+                if self.bitwise_int_operands(&left_ty, &right_ty) {
+                    return Ty::Builtin(ql_resolve::BuiltinType::Int);
+                }
+                let diagnostic = self.bitwise_operand_diagnostic(
+                    expr_id,
+                    "shift",
+                    op_text(op),
+                    &left_ty,
+                    &right_ty,
+                );
+                self.diagnostics.push(diagnostic);
+                Ty::Unknown
+            }
             BinaryOp::EqEq | BinaryOp::BangEq => {
                 let right_ty = self.check_expr(right, None);
                 if self.value_compatible(&left_ty, &right_ty) {
@@ -3017,6 +3177,61 @@ impl<'a> Checker<'a> {
                     .to_string(),
             ),
         }
+    }
+
+    fn bitwise_int_operand(&self, ty: &Ty) -> bool {
+        let ty = self.transparent_value_ty(ty);
+        ty.is_unknown() || ty == Ty::Builtin(ql_resolve::BuiltinType::Int)
+    }
+
+    fn bitwise_int_operands(&self, left_ty: &Ty, right_ty: &Ty) -> bool {
+        self.bitwise_int_operand(left_ty) && self.bitwise_int_operand(right_ty)
+    }
+
+    fn bitwise_unsupported_width(&self, ty: &Ty) -> Option<Ty> {
+        let ty = self.transparent_value_ty(ty);
+        if let Ty::Builtin(builtin) = &ty
+            && matches!(
+                builtin,
+                ql_resolve::BuiltinType::UInt
+                    | ql_resolve::BuiltinType::I8
+                    | ql_resolve::BuiltinType::I16
+                    | ql_resolve::BuiltinType::I32
+                    | ql_resolve::BuiltinType::I64
+                    | ql_resolve::BuiltinType::ISize
+                    | ql_resolve::BuiltinType::U8
+                    | ql_resolve::BuiltinType::U16
+                    | ql_resolve::BuiltinType::U32
+                    | ql_resolve::BuiltinType::U64
+                    | ql_resolve::BuiltinType::USize
+            )
+        {
+            return Some(ty);
+        }
+        None
+    }
+
+    fn bitwise_operand_diagnostic(
+        &self,
+        expr_id: ExprId,
+        kind: &str,
+        symbol: &str,
+        left_ty: &Ty,
+        right_ty: &Ty,
+    ) -> Diagnostic {
+        let unsupported_width = self
+            .bitwise_unsupported_width(left_ty)
+            .or_else(|| self.bitwise_unsupported_width(right_ty));
+        let message = match unsupported_width {
+            Some(ty) => format!(
+                "{kind} operator `{symbol}` on `{ty}` operands is not supported yet; only `Int` is supported"
+            ),
+            None => format!(
+                "{kind} operator `{symbol}` expects `Int` operands, found `{left_ty}` and `{right_ty}`"
+            ),
+        };
+        Diagnostic::error(message)
+            .with_label(Label::new(self.module.expr(expr_id).span).with_message("expression here"))
     }
 
     fn compatible_numeric_result_ty(&self, left_ty: &Ty, right_ty: &Ty) -> Option<Ty> {
@@ -3913,6 +4128,11 @@ fn op_text(op: BinaryOp) -> &'static str {
         BinaryOp::Assign => "=",
         BinaryOp::OrOr => "||",
         BinaryOp::AndAnd => "&&",
+        BinaryOp::BitOr => "|",
+        BinaryOp::BitXor => "^",
+        BinaryOp::BitAnd => "&",
+        BinaryOp::Shl => "<<",
+        BinaryOp::Shr => ">>",
         BinaryOp::Add => "+",
         BinaryOp::Sub => "-",
         BinaryOp::Mul => "*",

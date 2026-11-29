@@ -150,6 +150,10 @@ pub enum ExprKind {
         expr: ExprId,
     },
     Question(ExprId),
+    Cast {
+        expr: ExprId,
+        ty: TypeId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

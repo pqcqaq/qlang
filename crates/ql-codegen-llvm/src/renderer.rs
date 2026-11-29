@@ -38,11 +38,11 @@ use crate::layout::{
 };
 use crate::literals::llvm_integer_literal;
 use crate::naming::{
-    arithmetic_opcode, backend_value_compatible, bool_match_dispatch_block_name,
+    arithmetic_opcode, backend_value_compatible, bitwise_opcode, bool_match_dispatch_block_name,
     bool_match_guard_block_name, compare_opcode, for_await_setup_block_name,
     for_await_tuple_check_block_name, for_await_tuple_item_block_name, for_iterable_slot_name,
-    integer_match_dispatch_block_name, integer_match_guard_block_name, is_float_ty, is_void_ty,
-    llvm_slot_name, transparent_backend_value_ty, void_ty,
+    integer_cast_opcode, integer_match_dispatch_block_name, integer_match_guard_block_name,
+    is_float_ty, is_integer_ty, is_void_ty, llvm_slot_name, transparent_backend_value_ty, void_ty,
 };
 use crate::shapes::{
     CleanupCapturingClosureBinding, CleanupCapturingClosureBindingValue,
@@ -546,7 +546,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         span: Span,
     ) {
         match &self.emitter.input.hir.expr(expr_id).kind {
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.render_cleanup_capturing_closure_binding_expr(output, *inner, span);
             }
             hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
@@ -1630,7 +1630,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
                 self.render_cleanup_block(output, *block_id, span);
             }
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.render_cleanup_expr(output, *inner, span);
             }
             hir::ExprKind::Unary {
@@ -4362,7 +4362,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                                 .resolve_projection_step(
                                     &current_ty,
                                     &mir::ProjectionElem::Index(Box::new(Operand::Constant(
-                                        Constant::Integer(index.to_string()),
+                                        Constant::integer(index.to_string()),
                                     ))),
                                     span,
                                 )
@@ -4394,7 +4394,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     .truncate(closure_binding_depth);
                 projected
             }
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.render_cleanup_projection_pointer(output, *inner, span)
             }
             _ => self.render_guard_projection_pointer(output, expr_id, span, None),
@@ -4439,7 +4439,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     .truncate(closure_binding_depth);
                 rendered
             }
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.render_cleanup_value_expr(output, *inner, expected_ty, span)
             }
             hir::ExprKind::Unary {
@@ -5926,9 +5926,53 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         repr: temp,
                     })
                 }
+                UnaryOp::BitNot => {
+                    let operand = self.render_operand(output, operand, span);
+                    let temp = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {temp} = xor {} {}, {}",
+                        operand.llvm_ty,
+                        operand.repr,
+                        llvm_integer_literal("-1")
+                    );
+                    Some(LoweredValue {
+                        ty: operand.ty,
+                        llvm_ty: operand.llvm_ty,
+                        repr: temp,
+                    })
+                }
                 UnaryOp::Await => self.render_await(output, operand, span),
                 UnaryOp::Spawn => self.render_spawn(output, operand, span),
             },
+            Rvalue::Cast { operand, ty } => {
+                let source = self.render_operand(output, operand, span);
+                let llvm_ty = self
+                    .emitter
+                    .lower_llvm_type(ty, span, "cast target")
+                    .expect("supported cast targets should lower to LLVM types");
+                let Some(opcode) = integer_cast_opcode(&source.ty, ty) else {
+                    panic!("supported integer casts should map to an LLVM conversion opcode");
+                };
+                let Some(opcode) = opcode else {
+                    return Some(LoweredValue {
+                        ty: ty.clone(),
+                        llvm_ty,
+                        repr: source.repr,
+                    });
+                };
+                let temp = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {temp} = {opcode} {} {} to {llvm_ty}",
+                    source.llvm_ty, source.repr
+                );
+                Some(LoweredValue {
+                    ty: ty.clone(),
+                    llvm_ty,
+                    repr: temp,
+                })
+            }
             Rvalue::Tuple(items) => self.render_tuple_rvalue(output, items, expected_ty, span),
             Rvalue::Array(items) => self.render_array_rvalue(output, items, expected_ty, span),
             Rvalue::RepeatArray { value, len } => {
@@ -6626,6 +6670,24 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     repr: temp,
                 })
             }
+            BinaryOp::BitAnd
+            | BinaryOp::BitOr
+            | BinaryOp::BitXor
+            | BinaryOp::Shl
+            | BinaryOp::Shr => {
+                let temp = self.fresh_temp();
+                let opcode = bitwise_opcode(op, &left.ty);
+                let _ = writeln!(
+                    output,
+                    "  {temp} = {opcode} {} {}, {}",
+                    left.llvm_ty, left.repr, right.repr
+                );
+                Some(LoweredValue {
+                    ty: left.ty,
+                    llvm_ty: left.llvm_ty,
+                    repr: temp,
+                })
+            }
             BinaryOp::EqEq
             | BinaryOp::BangEq
             | BinaryOp::Gt
@@ -6852,6 +6914,19 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         self.render_const_expr(output, global.value, Some(&ty), span)
     }
 
+    fn const_integer_ty(&self, expr_id: hir::ExprId, expected_ty: Option<&Ty>) -> Ty {
+        let from_typeck = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(expr_id)
+            .filter(|ty| is_integer_ty(ty))
+            .cloned();
+        from_typeck
+            .or_else(|| expected_ty.filter(|ty| is_integer_ty(ty)).cloned())
+            .unwrap_or_else(|| Ty::Builtin(BuiltinType::Int))
+    }
+
     fn render_const_expr(
         &mut self,
         output: &mut String,
@@ -6861,11 +6936,17 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
     ) -> LoweredValue {
         let expr = self.emitter.input.hir.expr(expr_id);
         match &expr.kind {
-            hir::ExprKind::Integer(value) => LoweredValue {
-                ty: Ty::Builtin(BuiltinType::Int),
-                llvm_ty: "i64".to_owned(),
-                repr: llvm_integer_literal(value),
-            },
+            hir::ExprKind::Integer(value) => {
+                let ty = self.const_integer_ty(expr_id, expected_ty);
+                LoweredValue {
+                    llvm_ty: self
+                        .emitter
+                        .lower_llvm_type(&ty, span, "integer literal constant")
+                        .expect("supported integer literal types should lower to LLVM types"),
+                    ty,
+                    repr: llvm_integer_literal(value),
+                }
+            }
             hir::ExprKind::String { value, is_format } => {
                 self.render_string_literal_value(output, value, *is_format, span)
             }
@@ -6901,6 +6982,22 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                             operand.llvm_ty, operand.repr
                         );
                     }
+                    LoweredValue {
+                        ty: operand.ty,
+                        llvm_ty: operand.llvm_ty,
+                        repr: temp,
+                    }
+                }
+                UnaryOp::BitNot => {
+                    let operand = self.render_const_expr(output, *expr, expected_ty, span);
+                    let temp = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {temp} = xor {} {}, {}",
+                        operand.llvm_ty,
+                        operand.repr,
+                        llvm_integer_literal("-1")
+                    );
                     LoweredValue {
                         ty: operand.ty,
                         llvm_ty: operand.llvm_ty,
@@ -7000,7 +7097,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     });
                 self.render_const_expr(output, tail, expected_ty, span)
             }
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.render_const_expr(output, *inner, expected_ty, span)
             }
             hir::ExprKind::Call { callee, args } => {
@@ -7341,9 +7438,12 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         match operand {
             Operand::Place(place) => self.render_place_operand(output, place, span),
             Operand::Constant(constant) => match constant {
-                Constant::Integer(value) => LoweredValue {
-                    ty: Ty::Builtin(BuiltinType::Int),
-                    llvm_ty: "i64".to_owned(),
+                Constant::Integer { value, ty } => LoweredValue {
+                    ty: Ty::Builtin(*ty),
+                    llvm_ty: self
+                        .emitter
+                        .lower_llvm_type(&Ty::Builtin(*ty), span, "integer literal constant")
+                        .expect("supported integer literal types should lower to LLVM types"),
                     repr: llvm_integer_literal(value),
                 },
                 Constant::String { value, is_format } => {
@@ -7919,7 +8019,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     });
                 self.render_guard_scalar_expr(output, tail, span, guard_binding)
             }
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.render_guard_scalar_expr(output, *inner, span, guard_binding)
             }
             _ => panic!(
@@ -8192,7 +8292,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     });
                 return self.render_guard_loadable_expr(output, tail, span, guard_binding);
             }
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 return self.render_guard_loadable_expr(output, *inner, span, guard_binding);
             }
             hir::ExprKind::Unary {
@@ -9878,7 +9978,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                                 .resolve_projection_step(
                                     &current_ty,
                                     &mir::ProjectionElem::Index(Box::new(Operand::Constant(
-                                        Constant::Integer(index.to_string()),
+                                        Constant::integer(index.to_string()),
                                     ))),
                                     span,
                                 )
@@ -9908,7 +10008,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 .and_then(|tail| {
                     self.render_guard_projection_pointer(output, tail, span, guard_binding)
                 }),
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.render_guard_projection_pointer(output, *inner, span, guard_binding)
             }
             _ => None,

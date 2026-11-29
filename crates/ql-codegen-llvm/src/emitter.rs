@@ -52,9 +52,9 @@ use crate::layout::{
 use crate::naming::{
     backend_value_compatible, backend_value_is_bool, dedupe_diagnostics, default_target_triple,
     for_iterable_slot_name, function_body_owner, function_sort_key, is_comparable_ty,
-    is_numeric_ty, is_void_ty, library_function_refs, llvm_slot_name, llvm_symbol_name,
-    lowered_param_index, receiver_param_type, sanitize_symbol, transparent_backend_value_ty,
-    unsupported, void_ty,
+    is_integer_ty, is_numeric_ty, is_void_ty, library_function_refs, llvm_slot_name,
+    llvm_symbol_name, lowered_param_index, receiver_param_type, sanitize_symbol,
+    transparent_backend_value_ty, unsupported, void_ty,
 };
 use crate::renderer::FunctionRenderer;
 use crate::shapes::{
@@ -370,7 +370,9 @@ impl<'a> ModuleEmitter<'a> {
                     self.collect_string_literals_in_expr(arm.body, literals, next_index);
                 }
             }
-            hir::ExprKind::Closure { body, .. } | hir::ExprKind::Question(body) => {
+            hir::ExprKind::Closure { body, .. }
+            | hir::ExprKind::Question(body)
+            | hir::ExprKind::Cast { expr: body, .. } => {
                 self.collect_string_literals_in_expr(*body, literals, next_index);
             }
             hir::ExprKind::Call { callee, args } => {
@@ -602,7 +604,7 @@ impl<'a> ModuleEmitter<'a> {
                 self.collect_operand_function_values(left, queue);
                 self.collect_operand_function_values(right, queue);
             }
-            Rvalue::Unary { operand, .. } => {
+            Rvalue::Unary { operand, .. } | Rvalue::Cast { operand, .. } => {
                 self.collect_operand_function_values(operand, queue);
             }
             Rvalue::AggregateTupleStruct { items, .. } => {
@@ -666,7 +668,7 @@ impl<'a> ModuleEmitter<'a> {
             }
             Operand::Place(_)
             | Operand::Constant(
-                Constant::Integer(_)
+                Constant::Integer { .. }
                 | Constant::String { .. }
                 | Constant::Bool(_)
                 | Constant::None
@@ -777,7 +779,9 @@ impl<'a> ModuleEmitter<'a> {
                     );
                 }
             }
-            hir::ExprKind::Closure { body, .. } | hir::ExprKind::Question(body) => {
+            hir::ExprKind::Closure { body, .. }
+            | hir::ExprKind::Question(body)
+            | hir::ExprKind::Cast { expr: body, .. } => {
                 self.collect_guard_expr_callees_with_const_items(*body, queue, visited_items);
             }
             hir::ExprKind::Name(_) => {
@@ -1633,7 +1637,10 @@ impl<'a> ModuleEmitter<'a> {
         diagnostics: &mut Vec<Diagnostic>,
     ) {
         match value {
-            Rvalue::Use(operand) | Rvalue::Question(operand) | Rvalue::Unary { operand, .. } => {
+            Rvalue::Use(operand)
+            | Rvalue::Question(operand)
+            | Rvalue::Unary { operand, .. }
+            | Rvalue::Cast { operand, .. } => {
                 self.validate_direct_local_capturing_closure_operand(
                     operand,
                     false,
@@ -2380,7 +2387,10 @@ impl<'a> ModuleEmitter<'a> {
         diagnostics: &mut Vec<Diagnostic>,
     ) {
         match value {
-            Rvalue::Use(operand) | Rvalue::Question(operand) | Rvalue::Unary { operand, .. } => {
+            Rvalue::Use(operand)
+            | Rvalue::Question(operand)
+            | Rvalue::Unary { operand, .. }
+            | Rvalue::Cast { operand, .. } => {
                 self.validate_ordinary_control_flow_capturing_closure_operand(
                     block_id,
                     operand,
@@ -2629,7 +2639,7 @@ impl<'a> ModuleEmitter<'a> {
                 self.collect_const_closure_targets_in_operand(left, queue, seen);
                 self.collect_const_closure_targets_in_operand(right, queue, seen);
             }
-            Rvalue::Unary { operand, .. } => {
+            Rvalue::Unary { operand, .. } | Rvalue::Cast { operand, .. } => {
                 self.collect_const_closure_targets_in_operand(operand, queue, seen);
             }
             Rvalue::AggregateTupleStruct { items, .. } => {
@@ -2682,7 +2692,7 @@ impl<'a> ModuleEmitter<'a> {
             }
             Operand::Place(_)
             | Operand::Constant(
-                Constant::Integer(_)
+                Constant::Integer { .. }
                 | Constant::String { .. }
                 | Constant::Bool(_)
                 | Constant::None
@@ -2768,7 +2778,9 @@ impl<'a> ModuleEmitter<'a> {
                     );
                 }
             }
-            hir::ExprKind::Closure { body, .. } | hir::ExprKind::Question(body) => {
+            hir::ExprKind::Closure { body, .. }
+            | hir::ExprKind::Question(body)
+            | hir::ExprKind::Cast { expr: body, .. } => {
                 self.collect_const_closure_targets_in_expr(*body, queue, seen, visited_items);
             }
             hir::ExprKind::Call { callee, args } => {
@@ -3895,6 +3907,7 @@ impl<'a> ModuleEmitter<'a> {
             Rvalue::Call { .. }
             | Rvalue::Binary { .. }
             | Rvalue::Unary { .. }
+            | Rvalue::Cast { .. }
             | Rvalue::Closure { .. }
             | Rvalue::OpaqueExpr(_) => {}
         }
@@ -4096,7 +4109,7 @@ impl<'a> ModuleEmitter<'a> {
                     body,
                     local_types,
                 ),
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.supports_cleanup_expr_with_loop(*inner, in_cleanup_loop, body, local_types)
             }
             hir::ExprKind::Unary {
@@ -4721,7 +4734,7 @@ impl<'a> ModuleEmitter<'a> {
                     },
                 );
             }
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 return self.supports_cleanup_value_expr(*inner, expected_ty, body, local_types);
             }
             hir::ExprKind::Unary {
@@ -5041,6 +5054,11 @@ impl<'a> ModuleEmitter<'a> {
                 | BinaryOp::Mul
                 | BinaryOp::Div
                 | BinaryOp::Rem
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::BitAnd
+                | BinaryOp::Shl
+                | BinaryOp::Shr
                 | BinaryOp::Assign => false,
             },
             hir::ExprKind::Unary {
@@ -5071,7 +5089,7 @@ impl<'a> ModuleEmitter<'a> {
                         this.supports_cleanup_bool_expr(tail, body, local_types)
                     },
                 ),
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.supports_cleanup_bool_expr(*inner, body, local_types)
             }
             _ => false,
@@ -5130,7 +5148,16 @@ impl<'a> ModuleEmitter<'a> {
                 self.supports_cleanup_call_expr(*callee, args, Some(actual_ty), body, local_types)
             }
             hir::ExprKind::Binary { left, op, right } => match op {
-                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Rem
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::BitAnd
+                | BinaryOp::Shl
+                | BinaryOp::Shr => {
                     self.supports_cleanup_scalar_expr(*left, body, local_types)
                         && self.supports_cleanup_scalar_expr(*right, body, local_types)
                 }
@@ -5145,7 +5172,7 @@ impl<'a> ModuleEmitter<'a> {
                 | BinaryOp::Assign => false,
             },
             hir::ExprKind::Unary {
-                op: UnaryOp::Neg,
+                op: UnaryOp::Neg | UnaryOp::BitNot,
                 expr,
             } => self.supports_cleanup_scalar_expr(*expr, body, local_types),
             hir::ExprKind::Unary {
@@ -5172,7 +5199,7 @@ impl<'a> ModuleEmitter<'a> {
                         this.supports_cleanup_scalar_expr(tail, body, local_types)
                     },
                 ),
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.supports_cleanup_scalar_expr(*inner, body, local_types)
             }
             _ => false,
@@ -5491,6 +5518,7 @@ impl<'a> ModuleEmitter<'a> {
                 ctx.diagnostics,
                 span,
             ),
+            Rvalue::Cast { ty, .. } => Some(ty.clone()),
             Rvalue::Call { callee, args } => {
                 if let Some(function) = self.resolve_direct_callee_function(callee) {
                     let Some(signature) = self.signatures.get(&function) else {
@@ -5667,6 +5695,32 @@ impl<'a> ModuleEmitter<'a> {
                         ctx.diagnostics.push(unsupported(
                             span,
                             "LLVM IR backend foundation only supports numeric negation",
+                        ));
+                        None
+                    }
+                }
+                UnaryOp::BitNot => {
+                    let operand_ty = self.infer_operand_type(
+                        ctx.body,
+                        operand,
+                        ctx.local_types,
+                        ctx.async_task_handles,
+                        ctx.diagnostics,
+                        span,
+                    )?;
+                    let operand_ty = transparent_backend_value_ty(
+                        self.input.hir,
+                        self.input.resolution,
+                        &operand_ty,
+                    );
+                    if is_integer_ty(&operand_ty) {
+                        Some(operand_ty)
+                    } else {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            format!(
+                                "LLVM IR backend foundation only supports bitwise negation on integer operands, found `{operand_ty}`"
+                            ),
                         ));
                         None
                     }
@@ -6177,7 +6231,7 @@ impl<'a> ModuleEmitter<'a> {
                 span,
             ),
             Operand::Constant(constant) => match constant {
-                Constant::Integer(_) => Some(Ty::Builtin(BuiltinType::Int)),
+                Constant::Integer { ty, .. } => Some(Ty::Builtin(*ty)),
                 Constant::String { .. } => Some(Ty::Builtin(BuiltinType::String)),
                 Constant::Bool(_) => Some(Ty::Builtin(BuiltinType::Bool)),
                 Constant::Void => Some(void_ty()),
@@ -6408,7 +6462,7 @@ impl<'a> ModuleEmitter<'a> {
         span: Span,
     ) -> Result<usize, Diagnostic> {
         let raw = match index {
-            Operand::Constant(Constant::Integer(raw)) => raw.as_str(),
+            Operand::Constant(Constant::Integer { value: raw, .. }) => raw.as_str(),
             Operand::Constant(Constant::Item { item, .. }) => {
                 let Some(value) = const_or_static_item_integer_literal(
                     self.input.hir,
@@ -6536,6 +6590,23 @@ impl<'a> ModuleEmitter<'a> {
                     diagnostics.push(unsupported(
                         span,
                         "LLVM IR backend foundation only supports integer, float, bool, or string ordered comparisons",
+                    ));
+                    None
+                }
+            }
+            BinaryOp::BitAnd
+            | BinaryOp::BitOr
+            | BinaryOp::BitXor
+            | BinaryOp::Shl
+            | BinaryOp::Shr => {
+                if is_integer_ty(&left_ty) {
+                    Some(left_ty)
+                } else {
+                    diagnostics.push(unsupported(
+                        span,
+                        format!(
+                            "LLVM IR backend foundation only supports bitwise and shift operators on integer operands, found `{left_ty}`"
+                        ),
                     ));
                     None
                 }

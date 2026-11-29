@@ -663,6 +663,10 @@ impl<'module> Resolver<'module> {
             ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => {
                 self.resolve_expr(*expr, scope);
             }
+            ExprKind::Cast { expr, ty } => {
+                self.resolve_expr(*expr, scope);
+                self.resolve_type(*ty, scope);
+            }
         }
     }
 

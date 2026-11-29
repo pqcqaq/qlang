@@ -201,11 +201,11 @@ impl<'a> Lexer<'a> {
                             span: Span::new(start, self.current_offset()),
                         })
                     } else {
-                        errors.push(LexError {
-                            message: "unexpected `&`; only `&&` is currently supported".into(),
+                        Some(Token {
+                            kind: TokenKind::Amp,
+                            text: "&".into(),
                             span: Span::new(start, self.current_offset()),
-                        });
-                        None
+                        })
                     }
                 }
                 '|' => {
@@ -218,13 +218,15 @@ impl<'a> Lexer<'a> {
                             span: Span::new(start, self.current_offset()),
                         })
                     } else {
-                        errors.push(LexError {
-                            message: "unexpected `|`; only `||` is currently supported".into(),
+                        Some(Token {
+                            kind: TokenKind::Pipe,
+                            text: "|".into(),
                             span: Span::new(start, self.current_offset()),
-                        });
-                        None
+                        })
                     }
                 }
+                '^' => Some(self.single(TokenKind::Caret)),
+                '~' => Some(self.single(TokenKind::Tilde)),
                 '!' => {
                     self.bump();
                     if self.peek_char() == Some('=') {
@@ -251,6 +253,13 @@ impl<'a> Lexer<'a> {
                             text: "<=".into(),
                             span: Span::new(start, self.current_offset()),
                         })
+                    } else if self.peek_char() == Some('<') {
+                        self.bump();
+                        Some(Token {
+                            kind: TokenKind::Shl,
+                            text: "<<".into(),
+                            span: Span::new(start, self.current_offset()),
+                        })
                     } else {
                         Some(Token {
                             kind: TokenKind::Lt,
@@ -266,6 +275,13 @@ impl<'a> Lexer<'a> {
                         Some(Token {
                             kind: TokenKind::GtEq,
                             text: ">=".into(),
+                            span: Span::new(start, self.current_offset()),
+                        })
+                    } else if self.peek_char() == Some('>') {
+                        self.bump();
+                        Some(Token {
+                            kind: TokenKind::Shr,
+                            text: ">>".into(),
                             span: Span::new(start, self.current_offset()),
                         })
                     } else {

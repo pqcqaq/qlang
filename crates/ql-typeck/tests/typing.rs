@@ -3805,3 +3805,255 @@ fn main() -> Bool {
         &"equality operator `==` expects compatible operands, found `Int` and `String`".to_string()
     ));
 }
+
+#[test]
+fn accepts_bitwise_and_shift_expressions_on_int_operands() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn combine(left: Int, right: Int) -> Int {
+    return (left & right) | (left ^ right) | ~left
+}
+
+fn spread(value: Int, amount: Int) -> Int {
+    return (value << amount) >> 1
+}
+
+fn main() -> Int {
+    return combine(6, 3) & spread(8, 2)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_bitwise_negation_on_non_int_operands() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let bad = ~true
+    return 0
+}
+"#,
+    );
+
+    assert!(diagnostics.contains(&"`~` requires an `Int` operand, found `Bool`".to_string()));
+}
+
+#[test]
+fn rejects_bitwise_operators_on_non_int_operands() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let bad = "a" & 1
+    return 0
+}
+"#,
+    );
+
+    assert!(diagnostics.contains(
+        &"bitwise operator `&` expects `Int` operands, found `String` and `Int`".to_string()
+    ));
+}
+
+fn integer_type_names() -> [&'static str; 12] {
+    [
+        "Int", "UInt", "I8", "I16", "I32", "I64", "ISize", "U8", "U16", "U32", "U64", "USize",
+    ]
+}
+
+#[test]
+fn accepts_the_full_integer_cast_matrix() {
+    for source_ty in integer_type_names() {
+        for target_ty in integer_type_names() {
+            let diagnostics = diagnostic_messages(&format!(
+                r#"
+fn convert(value: {source_ty}) -> {target_ty} {{
+    return value as {target_ty}
+}}
+
+fn main() -> Int {{
+    return 0
+}}
+"#
+            ));
+
+            assert!(
+                diagnostics.is_empty(),
+                "expected `{source_ty} as {target_ty}` to type-check, got {diagnostics:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn accepts_chained_integer_casts() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let narrowed: U8 = 300 as Int as U8
+    return narrowed as Int
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected chained casts to type-check, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_casting_from_bool() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let bad = true as Int
+    return 0
+}
+"#,
+    );
+
+    assert!(diagnostics.contains(
+        &"cast from `Bool` to `Int` is not supported by `as` yet; only integer to integer casts are supported"
+            .to_string()
+    ));
+}
+
+#[test]
+fn rejects_casting_to_bool() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Bool {
+    return 1 as Bool
+}
+"#,
+    );
+
+    assert!(diagnostics.contains(
+        &"cast from `Int` to `Bool` is not supported by `as` yet; only integer to integer casts are supported"
+            .to_string()
+    ));
+}
+
+#[test]
+fn rejects_casting_string_and_bytes() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let text = "a"
+    let number = text as Int
+    return number
+}
+"#,
+    );
+
+    assert!(diagnostics.contains(
+        &"cast from `String` to `Int` is not supported by `as` yet; only integer to integer casts are supported"
+            .to_string()
+    ));
+}
+
+#[test]
+fn rejects_casting_struct_and_enum_values() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Pair {
+    left: Int,
+    right: Int,
+}
+
+enum Mode {
+    Ready,
+}
+
+fn main() -> Int {
+    let pair = Pair { left: 1, right: 2 }
+    let mode = Mode.Ready
+    let bad_pair = pair as Int
+    let bad_mode = mode as Int
+    return 0
+}
+"#,
+    );
+
+    assert!(diagnostics.iter().any(|message| {
+        message.starts_with("cast from `Pair` to `Int` is not supported by `as` yet")
+    }));
+    assert!(diagnostics.iter().any(|message| {
+        message.starts_with("cast from `Mode` to `Int` is not supported by `as` yet")
+    }));
+}
+
+#[test]
+fn accepts_narrow_integer_literals_that_fit() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let small: U8 = 200
+    let size: USize = 8
+    let offset: I32 = -5
+    let hex: U8 = 0xFF
+    return small as Int + size as Int + offset as Int + hex as Int
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected narrow integer literals to type-check, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_narrow_integer_literals_that_do_not_fit() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let too_wide: U8 = 256
+    let negative: U8 = -1
+    let too_small: I8 = -129
+    return 0
+}
+"#,
+    );
+
+    assert!(diagnostics.contains(&"integer literal `256` does not fit `U8`".to_string()));
+    assert!(diagnostics.contains(&"integer literal `-1` does not fit `U8`".to_string()));
+    assert!(diagnostics.contains(&"integer literal `-129` does not fit `I8`".to_string()));
+}
+
+#[test]
+fn accepts_hex_literals_at_the_u8_boundary() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let fits: U8 = 0xFF
+    return fits as Int
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected `0xFF` to fit `U8`, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_hex_literals_above_the_u8_boundary() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let overflows: U8 = 0x100
+    return 0
+}
+"#,
+    );
+
+    assert!(diagnostics.contains(&"integer literal `0x100` does not fit `U8`".to_string()));
+}

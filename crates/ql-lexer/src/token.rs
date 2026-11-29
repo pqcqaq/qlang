@@ -83,8 +83,12 @@ pub enum TokenKind {
     Question,
     Eq,
     EqEq,
+    Amp,
     AmpAmp,
+    Pipe,
     PipePipe,
+    Caret,
+    Tilde,
     Bang,
     BangEq,
     Plus,
@@ -96,6 +100,8 @@ pub enum TokenKind {
     Gt,
     LtEq,
     GtEq,
+    Shl,
+    Shr,
     Underscore,
 }
 

@@ -464,9 +464,9 @@ impl Checker {
                 self.check_expr(module, *left);
                 self.check_expr(module, *right);
             }
-            ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => {
-                self.check_expr(module, *expr)
-            }
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Question(expr)
+            | ExprKind::Cast { expr, .. } => self.check_expr(module, *expr),
             ExprKind::Name(_)
             | ExprKind::Integer(_)
             | ExprKind::String { .. }

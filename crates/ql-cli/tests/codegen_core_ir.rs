@@ -90,5 +90,17 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/integer_literal_radix_normalization.ll",
             context: "integer literal radix normalization LLVM IR regression",
         },
+        CoreIrCase {
+            name: "bitwise_operators_llvm_ir",
+            source_relative: "fixtures/codegen/pass/bitwise_operators.ql",
+            expected_relative: "tests/codegen/pass/bitwise_operators.ll",
+            context: "bitwise and shift operator LLVM IR regression",
+        },
+        CoreIrCase {
+            name: "integer_cast_operators_llvm_ir",
+            source_relative: "fixtures/codegen/pass/integer_cast_operators.ql",
+            expected_relative: "tests/codegen/pass/integer_cast_operators.ll",
+            context: "integer cast and narrow literal LLVM IR regression",
+        },
     ]
 }

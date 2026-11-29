@@ -485,6 +485,48 @@ pub(crate) fn void_ty() -> Ty {
     Ty::Builtin(BuiltinType::Void)
 }
 
+pub(crate) fn integer_bit_width(builtin: BuiltinType) -> Option<u32> {
+    match builtin {
+        BuiltinType::Int
+        | BuiltinType::UInt
+        | BuiltinType::I64
+        | BuiltinType::U64
+        | BuiltinType::ISize
+        | BuiltinType::USize => Some(64),
+        BuiltinType::I32 | BuiltinType::U32 => Some(32),
+        BuiltinType::I16 | BuiltinType::U16 => Some(16),
+        BuiltinType::I8 | BuiltinType::U8 => Some(8),
+        _ => None,
+    }
+}
+
+pub(crate) fn integer_is_signed(builtin: BuiltinType) -> bool {
+    match builtin {
+        BuiltinType::Int
+        | BuiltinType::I8
+        | BuiltinType::I16
+        | BuiltinType::I32
+        | BuiltinType::I64
+        | BuiltinType::ISize => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn integer_value_fits(builtin: BuiltinType, value: i64) -> bool {
+    let Some(width) = integer_bit_width(builtin) else {
+        return false;
+    };
+    if width >= 64 {
+        return integer_is_signed(builtin) || value >= 0;
+    }
+    if integer_is_signed(builtin) {
+        let limit = 1i64 << (width - 1);
+        (-limit..limit).contains(&value)
+    } else {
+        value >= 0 && value < (1i64 << width)
+    }
+}
+
 fn builtin_name(builtin: BuiltinType) -> &'static str {
     match builtin {
         BuiltinType::Bool => "Bool",

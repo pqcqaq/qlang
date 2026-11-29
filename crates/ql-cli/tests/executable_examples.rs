@@ -329,6 +329,16 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/61_sync_integer_literal_radix_normalization.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_bitwise_and_shift_expressions",
+            source_relative: "ramdon_tests/executable_examples/62_sync_bitwise_and_shift_expressions.ql",
+            expected_exit: 24,
+        },
+        ExecutableExampleCase {
+            name: "sync_integer_cast_and_narrow_literals",
+            source_relative: "ramdon_tests/executable_examples/63_sync_integer_cast_and_narrow_literals.ql",
+            expected_exit: 7,
+        },
     ];
 
     assert_example_cases_run(

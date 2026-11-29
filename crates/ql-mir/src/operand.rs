@@ -1,6 +1,7 @@
 use crate::ids::{ClosureId, LocalId};
 use ql_ast::{BinaryOp, Path, UnaryOp};
 use ql_hir::{ExprId, FunctionRef, ItemId};
+use ql_resolve::BuiltinType;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -32,7 +33,7 @@ pub enum Operand {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Constant {
-    Integer(String),
+    Integer { value: String, ty: BuiltinType },
     String { value: String, is_format: bool },
     Bool(bool),
     None,
@@ -41,6 +42,15 @@ pub enum Constant {
     Item { item: ItemId, name: String },
     Import(Path),
     UnresolvedName(String),
+}
+
+impl Constant {
+    pub fn integer(value: impl Into<String>) -> Self {
+        Self::Integer {
+            value: value.into(),
+            ty: BuiltinType::Int,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +78,10 @@ pub enum Rvalue {
     Unary {
         op: UnaryOp,
         operand: Operand,
+    },
+    Cast {
+        operand: Operand,
+        ty: ql_typeck::Ty,
     },
     AggregateStruct {
         path: Path,

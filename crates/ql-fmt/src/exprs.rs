@@ -2,6 +2,7 @@ use ql_ast::{BinaryOp, CallArg, Expr, ExprKind, MatchArm, Path, StructLiteralFie
 
 use crate::stmts::{format_block, format_pattern};
 use crate::text::{needs_identifier_escape, write_indent};
+use crate::types::format_type;
 
 pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
     match &expr.kind {
@@ -143,6 +144,11 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
                 BinaryOp::Assign => "=",
                 BinaryOp::OrOr => "||",
                 BinaryOp::AndAnd => "&&",
+                BinaryOp::BitOr => "|",
+                BinaryOp::BitXor => "^",
+                BinaryOp::BitAnd => "&",
+                BinaryOp::Shl => "<<",
+                BinaryOp::Shr => ">>",
                 BinaryOp::Add => "+",
                 BinaryOp::Sub => "-",
                 BinaryOp::Mul => "*",
@@ -161,11 +167,17 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
         ExprKind::Unary { op, expr } => {
             out.push_str(match op {
                 ql_ast::UnaryOp::Not => "!",
+                ql_ast::UnaryOp::BitNot => "~",
                 ql_ast::UnaryOp::Neg => "-",
                 ql_ast::UnaryOp::Await => "await ",
                 ql_ast::UnaryOp::Spawn => "spawn ",
             });
             format_expr(expr, indent, out);
+        }
+        ExprKind::Cast { expr, ty } => {
+            format_expr(expr, indent, out);
+            out.push_str(" as ");
+            format_type(ty, out);
         }
         ExprKind::Question(expr) => {
             format_expr(expr, indent, out);

@@ -120,11 +120,16 @@ impl Parser {
                 TokenKind::GtEq => (BinaryOp::GtEq, 5, false),
                 TokenKind::Lt => (BinaryOp::Lt, 5, false),
                 TokenKind::LtEq => (BinaryOp::LtEq, 5, false),
-                TokenKind::Plus => (BinaryOp::Add, 6, false),
-                TokenKind::Minus => (BinaryOp::Sub, 6, false),
-                TokenKind::Star => (BinaryOp::Mul, 7, false),
-                TokenKind::Slash => (BinaryOp::Div, 7, false),
-                TokenKind::Percent => (BinaryOp::Rem, 7, false),
+                TokenKind::Pipe => (BinaryOp::BitOr, 6, false),
+                TokenKind::Caret => (BinaryOp::BitXor, 7, false),
+                TokenKind::Amp => (BinaryOp::BitAnd, 8, false),
+                TokenKind::Shl => (BinaryOp::Shl, 9, false),
+                TokenKind::Shr => (BinaryOp::Shr, 9, false),
+                TokenKind::Plus => (BinaryOp::Add, 10, false),
+                TokenKind::Minus => (BinaryOp::Sub, 10, false),
+                TokenKind::Star => (BinaryOp::Mul, 11, false),
+                TokenKind::Slash => (BinaryOp::Div, 11, false),
+                TokenKind::Percent => (BinaryOp::Rem, 11, false),
                 _ => break,
             };
 
@@ -207,6 +212,18 @@ impl Parser {
                     self.span_from(start),
                     ExprKind::Unary {
                         op: ql_ast::UnaryOp::Not,
+                        expr: Box::new(expr),
+                    },
+                ))
+            }
+            TokenKind::Tilde => {
+                let start = self.current_start();
+                self.bump();
+                let expr = self.parse_prefix_expr(struct_literal_mode)?;
+                Ok(Expr::new(
+                    self.span_from(start),
+                    ExprKind::Unary {
+                        op: ql_ast::UnaryOp::BitNot,
                         expr: Box::new(expr),
                     },
                 ))
@@ -338,6 +355,20 @@ impl Parser {
                 expr = Expr::new(
                     Span::new(start, self.previous_end()),
                     ExprKind::Question(Box::new(expr)),
+                );
+                continue;
+            }
+
+            if self.at(TokenKind::As) {
+                let start = expr.span.start;
+                self.bump();
+                let ty = self.parse_type()?;
+                expr = Expr::new(
+                    Span::new(start, ty.span.end),
+                    ExprKind::Cast {
+                        expr: Box::new(expr),
+                        ty,
+                    },
                 );
                 continue;
             }

@@ -722,7 +722,7 @@ impl<'a> BodyAnalyzer<'a> {
                     self.read_operand(states, refinements, operand, span, reporter);
                 }
             }
-            Rvalue::Question(operand) => {
+            Rvalue::Question(operand) | Rvalue::Cast { operand, .. } => {
                 self.read_operand(states, refinements, operand, span, reporter)
             }
             Rvalue::AggregateTupleStruct { items, .. } => {
@@ -888,6 +888,7 @@ impl<'a> BodyAnalyzer<'a> {
             UnaryOp::Await => Some((target, MoveReason::AwaitTaskHandle)),
             UnaryOp::Spawn => Some((target, MoveReason::SpawnTaskHandle)),
             UnaryOp::Not => None,
+            UnaryOp::BitNot => None,
             UnaryOp::Neg => None,
         }
     }
@@ -1368,7 +1369,7 @@ impl<'a> BodyAnalyzer<'a> {
                     self.precise_move_target_for_expr_with_refinements(tail, refinements)
                 })
             }
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.precise_move_target_for_expr_with_refinements(*inner, refinements)
             }
             _ => None,
@@ -1397,7 +1398,7 @@ impl<'a> BodyAnalyzer<'a> {
             },
             ProjectionElem::Index(index) => match current_ty {
                 Ty::Array { .. } => match &**index {
-                    Operand::Constant(Constant::Integer(raw)) => {
+                    Operand::Constant(Constant::Integer { value: raw, .. }) => {
                         parse_usize_literal(raw).map(MovePathSegment::ArrayIndex)
                     }
                     _ => Some(
@@ -1408,7 +1409,7 @@ impl<'a> BodyAnalyzer<'a> {
                     ),
                 },
                 Ty::Tuple(_) => match &**index {
-                    Operand::Constant(Constant::Integer(raw)) => {
+                    Operand::Constant(Constant::Integer { value: raw, .. }) => {
                         parse_usize_literal(raw).map(MovePathSegment::TupleIndex)
                     }
                     _ => None,
@@ -1453,7 +1454,7 @@ impl<'a> BodyAnalyzer<'a> {
         visiting: &mut ImmutableSourceVisit,
     ) -> Option<usize> {
         match operand {
-            Operand::Constant(Constant::Integer(raw)) => parse_usize_literal(raw),
+            Operand::Constant(Constant::Integer { value: raw, .. }) => parse_usize_literal(raw),
             Operand::Constant(Constant::Item { item, .. }) => self
                 .const_item_value_expr(*item)
                 .and_then(|expr_id| self.fixed_array_index_value_for_expr_inner(expr_id, visiting)),
@@ -1575,7 +1576,7 @@ impl<'a> BodyAnalyzer<'a> {
                 .block(*block)
                 .tail
                 .and_then(|tail| self.normalized_immutable_source_expr(tail, visiting)),
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.normalized_immutable_source_expr(*inner, visiting)
             }
             hir::ExprKind::Member { object, field, .. } => {
@@ -1774,7 +1775,8 @@ impl<'a> BodyAnalyzer<'a> {
             | hir::ExprKind::Match { .. }
             | hir::ExprKind::Block(_)
             | hir::ExprKind::Unsafe(_)
-            | hir::ExprKind::Question(_) => {
+            | hir::ExprKind::Question(_)
+            | hir::ExprKind::Cast { expr: _, .. } => {
                 let source = self.normalized_immutable_source_expr(expr_id, visiting)?;
                 if source == expr_id {
                     None
@@ -1818,7 +1820,8 @@ impl<'a> BodyAnalyzer<'a> {
             | hir::ExprKind::Match { .. }
             | hir::ExprKind::Block(_)
             | hir::ExprKind::Unsafe(_)
-            | hir::ExprKind::Question(_) => {
+            | hir::ExprKind::Question(_)
+            | hir::ExprKind::Cast { expr: _, .. } => {
                 let source = self.normalized_immutable_source_expr(expr_id, visiting)?;
                 if source == expr_id {
                     None
@@ -1962,7 +1965,7 @@ impl<'a> BodyAnalyzer<'a> {
                     )
                 })
             }
-            hir::ExprKind::Question(inner) => self
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => self
                 .canonical_precise_immutable_move_target_for_expr_with_refinements(
                     *inner,
                     refinements,
@@ -2145,7 +2148,7 @@ impl<'a> BodyAnalyzer<'a> {
                     )
                 })
             }
-            hir::ExprKind::Question(inner) => self
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => self
                 .canonical_task_handle_move_target_for_expr_with_refinements(*inner, refinements),
             _ => None,
         }
@@ -2394,7 +2397,7 @@ impl<'a> BodyAnalyzer<'a> {
                     self.task_handle_target_for_expr_with_refinements(tail, refinements)
                 })
             }
-            hir::ExprKind::Question(inner) => {
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
                 self.task_handle_target_for_expr_with_refinements(*inner, refinements)
             }
             _ => None,
@@ -2413,6 +2416,7 @@ impl<'a> BodyAnalyzer<'a> {
             UnaryOp::Await => Some((target, MoveReason::AwaitTaskHandle)),
             UnaryOp::Spawn => Some((target, MoveReason::SpawnTaskHandle)),
             UnaryOp::Not => None,
+            UnaryOp::BitNot => None,
             UnaryOp::Neg => None,
         }
     }
@@ -2496,7 +2500,7 @@ impl<'a> BodyAnalyzer<'a> {
             ProjectionElem::Index(index) => match current_ty {
                 Ty::Array { element, .. } => Some((**element).clone()),
                 Ty::Tuple(items) => match &**index {
-                    Operand::Constant(Constant::Integer(raw)) => {
+                    Operand::Constant(Constant::Integer { value: raw, .. }) => {
                         parse_usize_literal(raw).and_then(|index| items.get(index).cloned())
                     }
                     _ => None,
@@ -2673,9 +2677,9 @@ impl<'a> BodyAnalyzer<'a> {
                 .into_iter()
                 .chain(self.closure_ids_in_operand(states, right))
                 .collect(),
-            Rvalue::Unary { operand, .. } | Rvalue::Question(operand) => {
-                self.closure_ids_in_operand(states, operand)
-            }
+            Rvalue::Unary { operand, .. }
+            | Rvalue::Question(operand)
+            | Rvalue::Cast { operand, .. } => self.closure_ids_in_operand(states, operand),
             Rvalue::AggregateTupleStruct { items, .. } => items
                 .iter()
                 .flat_map(|item| self.closure_ids_in_operand(states, item))
@@ -2919,14 +2923,15 @@ impl<'a> BodyAnalyzer<'a> {
                     CleanupEval::cont(states)
                 }
             }
-            hir::ExprKind::Question(inner) => self.eval_task_handle_operand_expr(
-                states,
-                *inner,
-                refinements,
-                exclusions,
-                reporter,
-                use_site.with_span(self.hir.expr(*inner).span),
-            ),
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => self
+                .eval_task_handle_operand_expr(
+                    states,
+                    *inner,
+                    refinements,
+                    exclusions,
+                    reporter,
+                    use_site.with_span(self.hir.expr(*inner).span),
+                ),
             _ => {
                 self.eval_cleanup_expr(states, expr_id, refinements, exclusions, reporter, use_site)
             }
@@ -3372,14 +3377,15 @@ impl<'a> BodyAnalyzer<'a> {
                     use_site.with_span(self.hir.expr(*inner).span),
                 )
             }
-            hir::ExprKind::Question(inner) => self.eval_cleanup_expr(
-                states,
-                *inner,
-                refinements,
-                exclusions,
-                reporter,
-                use_site.with_span(self.hir.expr(*inner).span),
-            ),
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => self
+                .eval_cleanup_expr(
+                    states,
+                    *inner,
+                    refinements,
+                    exclusions,
+                    reporter,
+                    use_site.with_span(self.hir.expr(*inner).span),
+                ),
         }
     }
 
@@ -4544,7 +4550,9 @@ fn collect_immutable_binding_values_in_expr(
             collect_immutable_binding_values_in_expr(hir, *left, values);
             collect_immutable_binding_values_in_expr(hir, *right, values);
         }
-        hir::ExprKind::Unary { expr, .. } | hir::ExprKind::Question(expr) => {
+        hir::ExprKind::Unary { expr, .. }
+        | hir::ExprKind::Question(expr)
+        | hir::ExprKind::Cast { expr, .. } => {
             collect_immutable_binding_values_in_expr(hir, *expr, values);
         }
     }
@@ -4678,7 +4686,9 @@ fn collect_task_handle_call_plans_in_expr(
             collect_task_handle_call_plans_in_expr(hir, resolution, typeck, *left, plans);
             collect_task_handle_call_plans_in_expr(hir, resolution, typeck, *right, plans);
         }
-        hir::ExprKind::Unary { expr, .. } | hir::ExprKind::Question(expr) => {
+        hir::ExprKind::Unary { expr, .. }
+        | hir::ExprKind::Question(expr)
+        | hir::ExprKind::Cast { expr, .. } => {
             collect_task_handle_call_plans_in_expr(hir, resolution, typeck, *expr, plans);
         }
     }

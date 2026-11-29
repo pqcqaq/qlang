@@ -302,6 +302,9 @@ fn render_rvalue(hir: &hir::Module, body: &crate::MirBody, value: &Rvalue) -> St
         Rvalue::Unary { op, operand } => {
             format!("{}{}", render_unary(*op), render_operand(body, operand))
         }
+        Rvalue::Cast { operand, ty } => {
+            format!("{} as {ty}", render_operand(body, operand))
+        }
         Rvalue::AggregateStruct { path, fields } => {
             format!(
                 "{} {{ {} }}",
@@ -474,7 +477,54 @@ fn render_expr(hir: &hir::Module, expr_id: ExprId) -> String {
         hir::ExprKind::Unary { op, expr } => {
             format!("{}{}", render_unary(*op), render_expr(hir, *expr))
         }
+        hir::ExprKind::Cast { expr, ty } => {
+            format!("{} as {}", render_expr(hir, *expr), render_type(hir, *ty))
+        }
         hir::ExprKind::Question(expr) => format!("{}?", render_expr(hir, *expr)),
+    }
+}
+
+fn render_type(hir: &hir::Module, type_id: hir::TypeId) -> String {
+    match &hir.ty(type_id).kind {
+        hir::TypeKind::Named { path, args } => {
+            if args.is_empty() {
+                render_path(path)
+            } else {
+                format!(
+                    "{}[{}]",
+                    render_path(path),
+                    args.iter()
+                        .map(|arg| render_type(hir, *arg))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        }
+        hir::TypeKind::Pointer { is_const, inner } => format!(
+            "*{} {inner_ty}",
+            if *is_const { "const" } else { "mut" },
+            inner_ty = render_type(hir, *inner)
+        ),
+        hir::TypeKind::Array { element, len } => {
+            format!("[{}; {len}]", render_type(hir, *element))
+        }
+        hir::TypeKind::Tuple(items) => format!(
+            "({})",
+            items
+                .iter()
+                .map(|item| render_type(hir, *item))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        hir::TypeKind::Callable { params, ret } => format!(
+            "({}) -> {}",
+            params
+                .iter()
+                .map(|param| render_type(hir, *param))
+                .collect::<Vec<_>>()
+                .join(", "),
+            render_type(hir, *ret)
+        ),
     }
 }
 
@@ -534,6 +584,11 @@ fn render_binary(op: BinaryOp) -> &'static str {
         BinaryOp::Assign => "=",
         BinaryOp::OrOr => "||",
         BinaryOp::AndAnd => "&&",
+        BinaryOp::BitOr => "|",
+        BinaryOp::BitXor => "^",
+        BinaryOp::BitAnd => "&",
+        BinaryOp::Shl => "<<",
+        BinaryOp::Shr => ">>",
         BinaryOp::Add => "+",
         BinaryOp::Sub => "-",
         BinaryOp::Mul => "*",
@@ -551,6 +606,7 @@ fn render_binary(op: BinaryOp) -> &'static str {
 fn render_unary(op: UnaryOp) -> &'static str {
     match op {
         UnaryOp::Not => "!",
+        UnaryOp::BitNot => "~",
         UnaryOp::Neg => "-",
         UnaryOp::Await => "await ",
         UnaryOp::Spawn => "spawn ",
@@ -563,7 +619,13 @@ fn render_path(path: &ql_ast::Path) -> String {
 
 fn render_constant(constant: &crate::Constant) -> String {
     match constant {
-        crate::Constant::Integer(value) => value.clone(),
+        crate::Constant::Integer { value, ty } => {
+            if *ty == ql_resolve::BuiltinType::Int {
+                value.clone()
+            } else {
+                format!("{value}: {ty:?}")
+            }
+        }
         crate::Constant::String { value, is_format } => {
             if *is_format {
                 format!("f\"{value}\"")

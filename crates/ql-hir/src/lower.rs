@@ -568,6 +568,10 @@ impl Lowerer {
                 expr: self.lower_expr(expr),
             },
             ast::ExprKind::Question(expr) => ExprKind::Question(self.lower_expr(expr)),
+            ast::ExprKind::Cast { expr, ty } => ExprKind::Cast {
+                expr: self.lower_expr(expr),
+                ty: self.lower_type_expr(ty),
+            },
         };
 
         self.module.alloc_expr(Expr {

@@ -164,6 +164,11 @@ fn fold_int_constant_expr(
             expr,
         } => fold_int_constant_expr(module, resolution, immutable_local_values, *expr, visited)
             .and_then(|value| value.checked_neg()),
+        ExprKind::Unary {
+            op: UnaryOp::BitNot,
+            expr,
+        } => fold_int_constant_expr(module, resolution, immutable_local_values, *expr, visited)
+            .map(|value| !value),
         ExprKind::Binary { left, op, right } => {
             let left =
                 fold_int_constant_expr(module, resolution, immutable_local_values, *left, visited)?;
@@ -180,6 +185,17 @@ fn fold_int_constant_expr(
                 BinaryOp::Mul => left.checked_mul(right),
                 BinaryOp::Div => left.checked_div(right),
                 BinaryOp::Rem => left.checked_rem(right),
+                BinaryOp::BitAnd => Some(left & right),
+                BinaryOp::BitOr => Some(left | right),
+                BinaryOp::BitXor => Some(left ^ right),
+                BinaryOp::Shl => {
+                    let shift = u32::try_from(right).ok()?;
+                    left.checked_shl(shift)
+                }
+                BinaryOp::Shr => {
+                    let shift = u32::try_from(right).ok()?;
+                    left.checked_shr(shift)
+                }
                 _ => None,
             }
         }
@@ -203,6 +219,9 @@ fn fold_int_constant_expr(
             } else {
                 fold_int_constant_expr(module, resolution, immutable_local_values, source, visited)
             }
+        }
+        ExprKind::Cast { expr, .. } => {
+            fold_int_constant_expr(module, resolution, immutable_local_values, *expr, visited)
         }
         _ => None,
     }
@@ -307,10 +326,19 @@ fn fold_constant_source_expr(
         | ExprKind::Unary {
             op: UnaryOp::Neg, ..
         }
+        | ExprKind::Unary {
+            op: UnaryOp::BitNot,
+            ..
+        }
         | ExprKind::Binary {
             op:
                 BinaryOp::AndAnd
                 | BinaryOp::OrOr
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::BitAnd
+                | BinaryOp::Shl
+                | BinaryOp::Shr
                 | BinaryOp::EqEq
                 | BinaryOp::BangEq
                 | BinaryOp::Gt
@@ -1257,7 +1285,21 @@ impl<'a> BodyBuilder<'a> {
         match &expr.kind {
             ExprKind::Name(name) => (current, self.lower_name_operand(expr_id, name, scope)),
             ExprKind::Integer(value) => {
-                (current, Operand::Constant(Constant::Integer(value.clone())))
+                let builtin = self
+                    .typeck
+                    .expr_ty(expr_id)
+                    .map(|ty| match ty {
+                        ql_typeck::Ty::Builtin(builtin) => *builtin,
+                        _ => ql_resolve::BuiltinType::Int,
+                    })
+                    .unwrap_or(ql_resolve::BuiltinType::Int);
+                (
+                    current,
+                    Operand::Constant(Constant::Integer {
+                        value: value.clone(),
+                        ty: builtin,
+                    }),
+                )
             }
             ExprKind::String { value, is_format } => (
                 current,
@@ -1396,6 +1438,23 @@ impl<'a> BodyBuilder<'a> {
                     scope,
                     expr.span,
                     Rvalue::Unary { op: *op, operand },
+                )
+            }
+            ExprKind::Cast { expr: inner, ty } => {
+                let target_ty = self
+                    .typeck
+                    .expr_ty(expr_id)
+                    .cloned()
+                    .unwrap_or_else(|| ql_typeck::lower_type(self.hir, self.resolution, *ty));
+                let (current, operand) = self.lower_expr_to_operand(*inner, current, scope);
+                self.materialize_rvalue(
+                    current,
+                    scope,
+                    expr.span,
+                    Rvalue::Cast {
+                        operand,
+                        ty: target_ty,
+                    },
                 )
             }
             ExprKind::Closure {
@@ -1679,7 +1738,7 @@ impl<'a> BodyBuilder<'a> {
                             &mut visited,
                         )
                         .filter(|value| *value >= 0)
-                        .map(|value| Operand::Constant(Constant::Integer(value.to_string())))
+                        .map(|value| Operand::Constant(Constant::integer(value.to_string())))
                     };
                     let (next, value) = if let Some(value) = folded {
                         (current, value)
@@ -2053,7 +2112,9 @@ impl<'a> BodyBuilder<'a> {
                 self.collect_expr_captures(*left, captures, seen);
                 self.collect_expr_captures(*right, captures, seen);
             }
-            ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => {
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Question(expr)
+            | ExprKind::Cast { expr, .. } => {
                 self.collect_expr_captures(*expr, captures, seen);
             }
         }

@@ -73,6 +73,18 @@ pub(crate) fn arithmetic_opcode(op: BinaryOp, ty: &Ty) -> &'static str {
     }
 }
 
+pub(crate) fn bitwise_opcode(op: BinaryOp, ty: &Ty) -> &'static str {
+    match (op, integer_signedness(ty)) {
+        (BinaryOp::BitAnd, Some(_)) => "and",
+        (BinaryOp::BitOr, Some(_)) => "or",
+        (BinaryOp::BitXor, Some(_)) => "xor",
+        (BinaryOp::Shl, Some(_)) => "shl",
+        (BinaryOp::Shr, Some(Signedness::Signed)) => "ashr",
+        (BinaryOp::Shr, Some(Signedness::Unsigned)) => "lshr",
+        _ => unreachable!("validated bitwise operations should only use integer types"),
+    }
+}
+
 pub(crate) fn compare_opcode(op: BinaryOp, ty: &Ty) -> &'static str {
     if is_float_ty(ty) {
         match op {
@@ -376,6 +388,45 @@ pub(crate) fn backend_value_is_bool(
 
 pub(crate) fn is_float_ty(ty: &Ty) -> bool {
     matches!(ty, Ty::Builtin(BuiltinType::F32 | BuiltinType::F64))
+}
+
+pub(crate) fn is_integer_ty(ty: &Ty) -> bool {
+    integer_signedness(ty).is_some()
+}
+
+pub(crate) fn integer_llvm_bit_width(ty: &Ty) -> Option<u32> {
+    match ty {
+        Ty::Builtin(
+            BuiltinType::Int
+            | BuiltinType::UInt
+            | BuiltinType::I64
+            | BuiltinType::U64
+            | BuiltinType::ISize
+            | BuiltinType::USize,
+        ) => Some(64),
+        Ty::Builtin(BuiltinType::I32 | BuiltinType::U32) => Some(32),
+        Ty::Builtin(BuiltinType::I16 | BuiltinType::U16) => Some(16),
+        Ty::Builtin(BuiltinType::I8 | BuiltinType::U8) => Some(8),
+        _ => None,
+    }
+}
+
+/// Returns the LLVM conversion opcode for an integer cast, `None` when the two
+/// types already share a width and the value can be reused as-is.
+pub(crate) fn integer_cast_opcode(source: &Ty, target: &Ty) -> Option<Option<&'static str>> {
+    let source_width = integer_llvm_bit_width(source)?;
+    let target_width = integer_llvm_bit_width(target)?;
+    if source_width == target_width {
+        return Some(None);
+    }
+    if target_width < source_width {
+        return Some(Some("trunc"));
+    }
+    let signedness = integer_signedness(source)?;
+    Some(Some(match signedness {
+        Signedness::Signed => "sext",
+        Signedness::Unsigned => "zext",
+    }))
 }
 
 pub(crate) fn is_numeric_ty(ty: &Ty) -> bool {

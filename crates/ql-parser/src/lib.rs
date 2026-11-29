@@ -8,3 +8,7 @@ mod parser;
 
 pub use error::ParseError;
 pub use parser::{parse_interface_source, parse_source};
+
+#[cfg(test)]
+#[path = "lib_tests.rs"]
+mod tests;

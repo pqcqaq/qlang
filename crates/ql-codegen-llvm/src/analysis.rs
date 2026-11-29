@@ -285,17 +285,19 @@ fn bool_guard_relation_to_scrutinee(
                 )
             })
         }
-        hir::ExprKind::Question(inner) => bool_guard_relation_to_scrutinee(
-            module,
-            resolution,
-            signatures,
-            body,
-            local_types,
-            immutable_place_aliases,
-            scrutinee,
-            arm_pattern,
-            *inner,
-        ),
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+            bool_guard_relation_to_scrutinee(
+                module,
+                resolution,
+                signatures,
+                body,
+                local_types,
+                immutable_place_aliases,
+                scrutinee,
+                arm_pattern,
+                *inner,
+            )
+        }
         _ => {
             let Operand::Place(scrutinee_place) = scrutinee else {
                 return None;
@@ -626,16 +628,18 @@ fn supported_guard_scalar_expr(
                 )
             })
         }
-        hir::ExprKind::Question(inner) => supported_guard_scalar_expr(
-            module,
-            resolution,
-            typeck,
-            signatures,
-            body,
-            local_types,
-            arm_pattern,
-            *inner,
-        ),
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+            supported_guard_scalar_expr(
+                module,
+                resolution,
+                typeck,
+                signatures,
+                body,
+                local_types,
+                arm_pattern,
+                *inner,
+            )
+        }
         _ => None,
     }
 }
@@ -789,9 +793,9 @@ pub(crate) fn supported_cleanup_integer_match_pattern(
     pattern: hir::PatternId,
 ) -> Option<SupportedIntegerMatchPattern> {
     match pattern_kind(module, pattern) {
-        PatternKind::Integer(value) => {
-            Some(SupportedIntegerMatchPattern::Literal(llvm_integer_literal(value)))
-        }
+        PatternKind::Integer(value) => Some(SupportedIntegerMatchPattern::Literal(
+            llvm_integer_literal(value),
+        )),
         PatternKind::Path(_) => pattern_literal_int(module, resolution, pattern)
             .map(|value| SupportedIntegerMatchPattern::Literal(value.to_string())),
         PatternKind::Binding(_) => Some(SupportedIntegerMatchPattern::CatchAll),
@@ -984,7 +988,7 @@ pub(crate) fn guard_expr_place_with_ty(
                 guard_expr_place_with_ty(module, resolution, body, local_types, arm_pattern, tail)
             })
         }
-        hir::ExprKind::Question(inner) => {
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
             guard_expr_place_with_ty(module, resolution, body, local_types, arm_pattern, *inner)
         }
         _ => None,
@@ -1085,7 +1089,7 @@ fn guard_expr_ty(
                 )
             })
         }
-        hir::ExprKind::Question(inner) => guard_expr_ty(
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => guard_expr_ty(
             module,
             resolution,
             typeck,
@@ -1235,21 +1239,21 @@ fn guard_expr_index_operand_with_ty(
             return None;
         }
         return Some((
-            Operand::Constant(Constant::Integer(value.to_string())),
+            Operand::Constant(Constant::integer(value.to_string())),
             Ty::Builtin(BuiltinType::Int),
         ));
     }
 
     match &module.expr(expr_id).kind {
         hir::ExprKind::Integer(value) => Some((
-            Operand::Constant(Constant::Integer(value.clone())),
+            Operand::Constant(Constant::integer(value.clone())),
             Ty::Builtin(BuiltinType::Int),
         )),
         hir::ExprKind::Name(_) => match resolution.expr_resolution(expr_id) {
             Some(ValueResolution::Item(_)) | Some(ValueResolution::Import(_)) => {
                 let value = guard_literal_int(module, resolution, expr_id)?;
                 Some((
-                    Operand::Constant(Constant::Integer(value.to_string())),
+                    Operand::Constant(Constant::integer(value.to_string())),
                     Ty::Builtin(BuiltinType::Int),
                 ))
             }
@@ -1272,7 +1276,8 @@ fn guard_expr_index_operand_with_ty(
         | hir::ExprKind::Bracket { .. }
         | hir::ExprKind::Block(_)
         | hir::ExprKind::Unsafe(_)
-        | hir::ExprKind::Question(_) => {
+        | hir::ExprKind::Question(_)
+        | hir::ExprKind::Cast { expr: _, .. } => {
             guard_expr_place_with_ty(module, resolution, body, local_types, arm_pattern, expr_id)
                 .map(|(place, ty)| (Operand::Place(place), ty))
         }
@@ -1310,7 +1315,7 @@ fn guard_index_projection_ty(current_ty: &Ty, index: &Operand) -> Option<Ty> {
     match current_ty {
         Ty::Array { element, .. } => Some(element.as_ref().clone()),
         Ty::Tuple(items) => {
-            let Operand::Constant(Constant::Integer(raw)) = index else {
+            let Operand::Constant(Constant::Integer { value: raw, .. }) = index else {
                 return None;
             };
             let index = ql_ast::parse_usize_literal(raw)?;
@@ -1365,7 +1370,8 @@ fn guard_literal_bool_expr(
         | hir::ExprKind::Match { .. }
         | hir::ExprKind::Block(_)
         | hir::ExprKind::Unsafe(_)
-        | hir::ExprKind::Question(_) => {
+        | hir::ExprKind::Question(_)
+        | hir::ExprKind::Cast { expr: _, .. } => {
             let source = guard_literal_source_expr(module, resolution, expr_id, visited)?;
             if source == expr_id {
                 None
@@ -1409,7 +1415,8 @@ pub(crate) fn guard_literal_int_expr(
         | hir::ExprKind::Match { .. }
         | hir::ExprKind::Block(_)
         | hir::ExprKind::Unsafe(_)
-        | hir::ExprKind::Question(_) => {
+        | hir::ExprKind::Question(_)
+        | hir::ExprKind::Cast { expr: _, .. } => {
             let source = guard_literal_source_expr(module, resolution, expr_id, visited)?;
             if source == expr_id {
                 None
@@ -1436,7 +1443,8 @@ fn guard_literal_string_expr(
         | hir::ExprKind::Match { .. }
         | hir::ExprKind::Block(_)
         | hir::ExprKind::Unsafe(_)
-        | hir::ExprKind::Question(_) => {
+        | hir::ExprKind::Question(_)
+        | hir::ExprKind::Cast { expr: _, .. } => {
             let source = guard_literal_source_expr(module, resolution, expr_id, visited)?;
             if source == expr_id {
                 None
@@ -1532,7 +1540,7 @@ pub(crate) fn guard_literal_source_expr(
             .block(*block_id)
             .tail
             .and_then(|tail| guard_literal_source_expr(module, resolution, tail, visited)),
-        hir::ExprKind::Question(inner) => {
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
             guard_literal_source_expr(module, resolution, *inner, visited)
         }
         _ => None,
@@ -1887,7 +1895,7 @@ pub(crate) fn const_expr_sync_function_ref(
             let tail = module.block(*block).tail?;
             const_expr_sync_function_ref(module, resolution, tail, visited)
         }
-        hir::ExprKind::Question(inner) => {
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
             const_expr_sync_function_ref(module, resolution, *inner, visited)
         }
         _ => None,
@@ -1924,7 +1932,7 @@ fn const_expr_sync_closure_target(
             let tail = module.block(*block).tail?;
             const_expr_sync_closure_target(module, resolution, owner_item_id, tail, visited)
         }
-        hir::ExprKind::Question(inner) => {
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
             const_expr_sync_closure_target(module, resolution, owner_item_id, *inner, visited)
         }
         _ => None,
@@ -1955,12 +1963,14 @@ pub(crate) fn cleanup_bound_capturing_closure_value_for_expr(
             };
             cleanup_binding_value_for_local(cleanup_aliases, *local_id)
         }
-        hir::ExprKind::Question(inner) => cleanup_bound_capturing_closure_value_for_expr(
-            module,
-            resolution,
-            cleanup_aliases,
-            *inner,
-        ),
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+            cleanup_bound_capturing_closure_value_for_expr(
+                module,
+                resolution,
+                cleanup_aliases,
+                *inner,
+            )
+        }
         hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
             let block = module.block(*block_id);
             if !block.statements.is_empty() {
@@ -1998,14 +2008,16 @@ pub(crate) fn direct_local_capturing_closure_for_expr(
             let local = mir_local_for_hir_local(body, *local_id)?;
             supported.get(&local).copied()
         }
-        hir::ExprKind::Question(inner) => direct_local_capturing_closure_for_expr(
-            module,
-            resolution,
-            body,
-            supported,
-            cleanup_aliases,
-            *inner,
-        ),
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+            direct_local_capturing_closure_for_expr(
+                module,
+                resolution,
+                body,
+                supported,
+                cleanup_aliases,
+                *inner,
+            )
+        }
         hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
             let block = module.block(*block_id);
             if !block.statements.is_empty() {
@@ -2203,14 +2215,16 @@ pub(crate) fn supported_direct_local_capturing_closure_callee_closure(
     }
 
     match &module.expr(expr_id).kind {
-        hir::ExprKind::Question(inner) => supported_direct_local_capturing_closure_callee_closure(
-            module,
-            resolution,
-            body,
-            supported,
-            cleanup_aliases,
-            *inner,
-        ),
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+            supported_direct_local_capturing_closure_callee_closure(
+                module,
+                resolution,
+                body,
+                supported,
+                cleanup_aliases,
+                *inner,
+            )
+        }
         hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
             supported_direct_local_capturing_closure_callee_block_closure(
                 module,
@@ -2909,14 +2923,16 @@ pub(crate) fn cleanup_supported_capturing_closure_callee_closure(
     }
 
     match &module.expr(expr_id).kind {
-        hir::ExprKind::Question(inner) => cleanup_supported_capturing_closure_callee_closure(
-            module,
-            resolution,
-            body,
-            supported,
-            cleanup_aliases,
-            *inner,
-        ),
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+            cleanup_supported_capturing_closure_callee_closure(
+                module,
+                resolution,
+                body,
+                supported,
+                cleanup_aliases,
+                *inner,
+            )
+        }
         hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
             cleanup_supported_capturing_closure_callee_block_closure(
                 module,
@@ -3015,14 +3031,16 @@ fn cleanup_supported_capturing_closure_callee_expr(
     }
 
     match &module.expr(expr_id).kind {
-        hir::ExprKind::Question(inner) => cleanup_supported_capturing_closure_callee_expr(
-            module,
-            resolution,
-            body,
-            supported,
-            cleanup_aliases,
-            *inner,
-        ),
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+            cleanup_supported_capturing_closure_callee_expr(
+                module,
+                resolution,
+                body,
+                supported,
+                cleanup_aliases,
+                *inner,
+            )
+        }
         hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
             if let Some(tail) = callable_elided_block_tail_expr(module, resolution, *block_id) {
                 return cleanup_supported_capturing_closure_callee_expr(
@@ -3348,7 +3366,7 @@ pub(crate) fn cleanup_capturing_closure_binding_requires_runtime_eval(
 ) -> bool {
     match &module.expr(expr_id).kind {
         hir::ExprKind::If { .. } | hir::ExprKind::Match { .. } => true,
-        hir::ExprKind::Question(inner) => {
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
             cleanup_capturing_closure_binding_requires_runtime_eval(module, *inner)
         }
         hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
@@ -3590,7 +3608,7 @@ pub(crate) fn cleanup_expr_mentions_binding_local_outside_direct_local_capturing
                 cleanup_aliases,
             )
         }
-        hir::ExprKind::Question(inner) => {
+        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
             cleanup_expr_mentions_binding_local_outside_direct_local_capturing_closure_call(
                 module,
                 resolution,
@@ -4193,7 +4211,9 @@ fn resolve_callable_binding_expr(
                 };
                 current = *bindings.get(local)?;
             }
-            hir::ExprKind::Question(inner) => current = *inner,
+            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+                current = *inner
+            }
             hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
                 current = callable_elided_block_tail_expr(module, resolution, *block_id)?;
             }

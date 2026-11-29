@@ -33,6 +33,9 @@ mod tests {
 
     #[test]
     fn keeps_unrepresentable_literals_as_written() {
-        assert_eq!(llvm_integer_literal("0xFFFFFFFFFFFFFFFF"), "0xFFFFFFFFFFFFFFFF");
+        assert_eq!(
+            llvm_integer_literal("0xFFFFFFFFFFFFFFFF"),
+            "0xFFFFFFFFFFFFFFFF"
+        );
     }
 }

@@ -194,6 +194,7 @@ impl Parser {
                 | TokenKind::Await
                 | TokenKind::Spawn
                 | TokenKind::Bang
+                | TokenKind::Tilde
                 | TokenKind::Minus
         )
     }

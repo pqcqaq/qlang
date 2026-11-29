@@ -3,6 +3,7 @@ use ql_span::Span;
 use crate::path::Path;
 use crate::pattern::{ClosureParam, Pattern};
 use crate::stmt::Block;
+use crate::types::TypeExpr;
 
 /// Expression nodes preserved by the AST before HIR lowering.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +78,10 @@ pub enum ExprKind {
         expr: Box<Expr>,
     },
     Question(Box<Expr>),
+    Cast {
+        expr: Box<Expr>,
+        ty: TypeExpr,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +113,11 @@ pub enum BinaryOp {
     Assign,
     OrOr,
     AndAnd,
+    BitOr,
+    BitXor,
+    BitAnd,
+    Shl,
+    Shr,
     Add,
     Sub,
     Mul,
@@ -124,6 +134,7 @@ pub enum BinaryOp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnaryOp {
     Not,
+    BitNot,
     Neg,
     Await,
     Spawn,
