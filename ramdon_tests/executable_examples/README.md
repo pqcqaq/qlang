@@ -1,6 +1,6 @@
 # Executable Examples
 
-The regression test `executable_examples_build_and_run` builds each of these 67 files with
+The regression test `executable_examples_build_and_run` builds each of these 68 files with
 `ql build --emit exe`, runs the binary, and asserts the recorded exit code.
 
 | File | Covers | Exit |
@@ -72,6 +72,7 @@ The regression test `executable_examples_build_and_run` builds each of these 67 
 | `65_sync_raw_pointer_none_null_values.ql` | `none` null raw pointer values and raw pointer `==` / `!=` `none` | `42` |
 | `66_sync_raw_pointer_write_through_and_arithmetic.ql` | `*p = v` write through raw pointers, `*mut` address identity, element-scaled `p + n` / `p - n` offsets, pointer difference, and ordered pointer comparisons | `42` |
 | `67_sync_raw_pointer_binding_address_identity.ql` | `&binding` names the binding slot itself, so later writes to the binding are visible through the pointer and writes through the pointer are visible on the binding | `42` |
+| `68_sync_function_overload_dispatch.ql` | function overloading by parameter type and count, concrete before generic | `0` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 
