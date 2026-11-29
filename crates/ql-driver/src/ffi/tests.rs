@@ -118,11 +118,25 @@ fn internal(value: Int) -> Int {
 #include <stdbool.h>\n\
 #include <stdint.h>\n\
 \n\
+#ifndef QLANG_API\n\
+#if defined(_WIN32)\n\
+#  if defined(QLANG_STATIC)\n\
+#    define QLANG_API\n\
+#  elif defined(QLANG_BUILDING)\n\
+#    define QLANG_API __declspec(dllexport)\n\
+#  else\n\
+#    define QLANG_API __declspec(dllimport)\n\
+#  endif\n\
+#else\n\
+#  define QLANG_API\n\
+#endif\n\
+#endif /* QLANG_API */\n\
+\n\
 #ifdef __cplusplus\n\
 extern \"C\" {\n\
 #endif\n\
 \n\
-int64_t q_add(int64_t left, int64_t right);\n\
+QLANG_API int64_t q_add(int64_t left, int64_t right);\n\
 \n\
 #ifdef __cplusplus\n\
 }\n\
@@ -231,13 +245,27 @@ extern "c" pub fn q_exported(value: Int) -> Int {
 #include <stdbool.h>\n\
 #include <stdint.h>\n\
 \n\
+#ifndef QLANG_API\n\
+#if defined(_WIN32)\n\
+#  if defined(QLANG_STATIC)\n\
+#    define QLANG_API\n\
+#  elif defined(QLANG_BUILDING)\n\
+#    define QLANG_API __declspec(dllexport)\n\
+#  else\n\
+#    define QLANG_API __declspec(dllimport)\n\
+#  endif\n\
+#else\n\
+#  define QLANG_API\n\
+#endif\n\
+#endif /* QLANG_API */\n\
+\n\
 #ifdef __cplusplus\n\
 extern \"C\" {\n\
 #endif\n\
 \n\
 void q_host_log(const uint8_t* message);\n\
 int64_t q_host_add(int64_t left, int64_t right);\n\
-int64_t q_exported(int64_t value);\n\
+QLANG_API int64_t q_exported(int64_t value);\n\
 \n\
 #ifdef __cplusplus\n\
 }\n\
@@ -312,11 +340,25 @@ extern "c" pub fn q_echo(message: String) -> String {
             "    int64_t len;\n",
             "} ql_string;\n",
             "\n",
+            "#ifndef QLANG_API\n",
+            "#if defined(_WIN32)\n",
+            "#  if defined(QLANG_STATIC)\n",
+            "#    define QLANG_API\n",
+            "#  elif defined(QLANG_BUILDING)\n",
+            "#    define QLANG_API __declspec(dllexport)\n",
+            "#  else\n",
+            "#    define QLANG_API __declspec(dllimport)\n",
+            "#  endif\n",
+            "#else\n",
+            "#  define QLANG_API\n",
+            "#endif\n",
+            "#endif /* QLANG_API */\n",
+            "\n",
             "#ifdef __cplusplus\n",
             "extern \"C\" {\n",
             "#endif\n",
             "\n",
-            "ql_string q_echo(ql_string message);\n",
+            "QLANG_API ql_string q_echo(ql_string message);\n",
             "\n",
             "#ifdef __cplusplus\n",
             "}\n",

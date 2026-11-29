@@ -464,6 +464,26 @@ fn is_exported_c_definition(function: &hir::Function) -> bool {
         && function.body.is_some()
 }
 
+// Exported declarations carry `QLANG_API` so a Windows host can bind them through
+// `__declspec(dllimport)`/`__declspec(dllexport)`. Imported declarations stay bare: the
+// header only re-declares symbols that the C host defines itself.
+const C_HEADER_API_DECORATION: &str = "QLANG_API";
+
+const C_HEADER_API_MACRO: &str = "\
+#ifndef QLANG_API\n\
+#if defined(_WIN32)\n\
+#  if defined(QLANG_STATIC)\n\
+#    define QLANG_API\n\
+#  elif defined(QLANG_BUILDING)\n\
+#    define QLANG_API __declspec(dllexport)\n\
+#  else\n\
+#    define QLANG_API __declspec(dllimport)\n\
+#  endif\n\
+#else\n\
+#  define QLANG_API\n\
+#endif\n\
+#endif /* QLANG_API */\n";
+
 fn render_c_header(header_path: &Path, functions: &[CHeaderFunction]) -> String {
     let include_guard = include_guard_name(header_path);
     let mut output = String::new();
@@ -482,11 +502,19 @@ fn render_c_header(header_path: &Path, functions: &[CHeaderFunction]) -> String 
         output.push_str("    int64_t len;\n");
         output.push_str("} ql_string;\n\n");
     }
+    if header_uses_exports(functions) {
+        output.push_str(C_HEADER_API_MACRO);
+        output.push('\n');
+    }
     output.push_str("#ifdef __cplusplus\n");
     output.push_str("extern \"C\" {\n");
     output.push_str("#endif\n\n");
 
     for function in functions {
+        if function.kind == CHeaderFunctionKind::Export {
+            output.push_str(C_HEADER_API_DECORATION);
+            output.push(' ');
+        }
         output.push_str(&function.return_ty);
         output.push(' ');
         output.push_str(&function.name);
@@ -513,6 +541,12 @@ fn render_c_header(header_path: &Path, functions: &[CHeaderFunction]) -> String 
     output.push_str(&include_guard);
     output.push_str(" */\n");
     output
+}
+
+fn header_uses_exports(functions: &[CHeaderFunction]) -> bool {
+    functions
+        .iter()
+        .any(|function| function.kind == CHeaderFunctionKind::Export)
 }
 
 fn header_uses_string(functions: &[CHeaderFunction]) -> bool {

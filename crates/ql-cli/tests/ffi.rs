@@ -285,6 +285,7 @@ fn run_static_ffi_case(workspace_root: &Path, clang: &Path, case: &FfiCase) -> R
         .current_dir(workspace_root)
         .arg("-I")
         .arg(temp.path())
+        .arg(static_header_define())
         .arg(&case.harness_path)
         .arg(&staticlib)
         .arg("-o")
@@ -641,6 +642,13 @@ fn header_output_path(root: &Path, stem: &str, surface: HeaderSurface) -> PathBu
     root.join(surface.header_file_name(stem))
 }
 
+/// Static-link hosts must define `QLANG_STATIC` so `QLANG_API` expands to nothing.
+/// On Windows the header otherwise selects `__declspec(dllimport)`, which MinGW ld
+/// cannot resolve against a static archive.
+fn static_header_define() -> &'static str {
+    "-DQLANG_STATIC"
+}
+
 fn rust_crate_name(stem: &str) -> String {
     let mut name = String::from("ql_ffi_");
     for ch in stem.chars() {
@@ -934,6 +942,7 @@ fn run_committed_c_example(
         .current_dir(workspace_root)
         .arg("-I")
         .arg(temp.path())
+        .arg(static_header_define())
         .arg(host_source)
         .arg(&staticlib)
         .arg("-o")
