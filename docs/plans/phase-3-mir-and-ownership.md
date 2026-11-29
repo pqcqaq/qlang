@@ -1,5 +1,7 @@
 # Phase 3 MIR 与所有权分析地基
 
+> 最后同步：2026-11-29。本页保留 Phase 3 的判断与时间线，只在事实写错处做最小修正。
+
 ## 目标
 
 Phase 3 的核心任务是建立一个可维护、可调试、可测试的中间表示层，并在其上接出第一版 ownership facts，而不是直接跳到“完整 borrow checker”。
@@ -82,6 +84,16 @@ P3 现在已经把三条后续主线固定下来：
 - drop elaboration
 - `match` / `for` 的更低层 elaboration
 - 完整 ownership diagnostics 体系
+
+### 事实修正（2026-11-29）
+
+以上是 P3 当时的边界。后续变化如下：
+
+- place-sensitive move 已落地。`crates/ql-borrowck/src/moves.rs:18` 的 `MovePathSegment` 覆盖 field、tuple index、array index 与 dynamic array index。`ql ownership` 能报 path 级 use-after-move。
+- borrow 仍未做：`Ty` 没有借用变体，语言也不支持 `&x` 语法。
+- 通用 call consume contract 仍是缺口。`MoveReason`（`crates/ql-borrowck/src/moves.rs:45`）只覆盖自身方法、闭包捕获和 task handle 三类。
+- drop elaboration 仍未做：`CleanupKind` 只有 `Defer`（`crates/ql-mir/src/scope.rs:31`）。
+- `match` / `for` 的 lowering 已进入后端。见 [Phase 4](/plans/phase-4-backend-and-artifacts)。
 
 ## 归档
 

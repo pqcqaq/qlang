@@ -1,6 +1,8 @@
 # Phase 6 LSP 与编辑器语义收口
 
 > 本页是 Phase 6 的历史阶段总结；当前 LSP/workspace/dependency 支持面以 `docs/roadmap/current-supported-surface.md` 为准。
+>
+> 最后同步：2026-11-29。本页保留 Phase 6 的判断与时间线，只在事实写错处做最小修正。
 
 ## 目标
 
@@ -115,6 +117,28 @@ P6 现在已经把 same-file editor semantics 的主干收敛成一条稳定路�
 - ambiguous method rename
 - code actions / inlay hints / call hierarchy
 - project-wide rename
+
+### 事实修正（2026-11-29）
+
+「code actions / inlay hints / call hierarchy」这条已经不成立。以下能力现在都在 initialize 里声明（`crates/ql-lsp/src/backend/capabilities.rs`）：
+
+- `inlayHint`
+- `callHierarchy`
+- `codeLens`（resolve 支持）
+- `workspaceSymbol`
+- `rename` 的 `prepareProvider`
+- `semanticTokens`（full 与 range）
+- `foldingRange`、`selectionRange`、`documentLink`
+
+`typeHierarchy` 走 experimental 动态注册（`crates/ql-lsp/src/backend.rs:132-144`、`:8309-8324`）。
+
+剩下的真实边界：
+
+- 没有持久 workspace index，仍是请求期扫描。
+- code action 只有 QUICKFIX 与 `source.organizeImports`。
+- organize imports 只排序去重连续 `use` 行，不删未使用导入（`crates/ql-lsp/src/backend.rs:561-590`）。
+- call hierarchy 与 type hierarchy 的邻居解析仍以 same-file 为主
+  （`crates/ql-analysis/src/analysis_queries.rs:312`）。
 
 ## 归档
 

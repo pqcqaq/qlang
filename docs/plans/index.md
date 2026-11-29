@@ -1,6 +1,8 @@
 # 设计稿总览
 
-`docs/plans/` 记录阶段设计和历史切片，不是当前状态页。
+> 最后同步：2026-11-29
+
+`docs/plans/` 记录阶段设计和历史切片。它不记录当前状态。
 
 当前状态只看：
 
@@ -10,12 +12,16 @@
 
 ## 活跃计划
 
+这几份还在指导当前工作，都对应侧栏里的条目：
+
 - [LSP TypeScript parity](/plans/2026-05-01-lsp-typescript-parity-roadmap)
 - [Stdlib generics and collections](/plans/2026-05-02-stdlib-generics-and-collections-roadmap)
 - [Phase 7 并发、异步与 Rust 互操作](/plans/phase-7-concurrency-and-rust-interop)
 - [Phase 8 `.qi` 接口产物与 Cross-File LSP](/plans/2026-04-05-phase8-interface-artifacts-and-cross-file-lsp)
 
 ## 已合并阶段稿
+
+这些阶段已经收口，留作设计依据：
 
 - [Phase 0 设计冻结](/plans/phase-0-design-freeze)
 - [Phase 2 语义与类型检查](/plans/phase-2-semantic-and-typing)
@@ -24,9 +30,17 @@
 - [Phase 5 C FFI 与宿主互操作](/plans/phase-5-ffi-and-c-abi)
 - [Phase 6 LSP 与编辑器语义](/plans/phase-6-lsp-and-editor-experience)
 
+## 历史快照
+
+这三份自述为 historical snapshot，不作为当前计划，也不在侧栏列出：
+
+- [Phase 7 Next Priorities（2026-03-28）](/plans/2026-03-28-phase-7-next-priorities)
+- [Phase 7 P7.2 Runtime And Interop（2026-03-29）](/plans/2026-03-29-phase-7-p7.2-runtime-and-interop)
+- [Phase 7 P7.4 Next Execution（2026-03-30）](/plans/2026-03-30-phase-7-p7.4-next-execution)
+
 ## 归档
 
-原始按日切片只用于追溯决策：
+按日切片只用于追溯决策：
 
 - [plans archive](/plans/archive/index)
 - [roadmap archive](/roadmap/archive/index)

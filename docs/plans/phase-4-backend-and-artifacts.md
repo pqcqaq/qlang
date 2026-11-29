@@ -1,5 +1,7 @@
 # Phase 4 LLVM 后端与原生产物地基
 
+> 最后同步：2026-11-29。本页保留 Phase 4 的判断与时间线，只在事实写错处做最小修正。
+
 ## 目标
 
 Phase 4 的任务是把 Qlang 从“只有语义层”推进到“能落真实产物”的后端主干，同时把 CLI、driver、backend、toolchain 的边界做稳。
@@ -11,6 +13,10 @@ Phase 4 的任务是把 Qlang 从“只有语义层”推进到“能落真实�
 - object / executable / static library / dynamic library emission
 - toolchain boundary
 - codegen regression harness
+
+`ql-codegen-llvm` 只产出文本 LLVM IR。它不链接 libLLVM，也不用 `llvm-sys` / `inkwell`。
+
+obj / exe / dylib / staticlib 由 `ql-driver` 调外部工具完成：`clang`（`QLANG_CLANG` 覆盖）与 `llvm-ar` / `llvm-lib`（`QLANG_AR`、`QLANG_AR_STYLE` 覆盖）。相关代码在 `crates/ql-driver/src/toolchain.rs`。
 
 ## 合并后的切片结论
 
@@ -60,7 +66,8 @@ Phase 4 的任务是把 Qlang 从“只有语义层”推进到“能落真实�
 - unsupported backend feature 走结构化 diagnostics
 - first-class function value 不再 panic backend
 - `match` / `for` 这类仍未进入 P4 支持矩阵的结构化 MIR terminator，现在也有显式的 backend / driver / CLI 失败回归，而不是只靠实现里的 `unsupported` 分支兜底
-- `defer` 对应的 cleanup lowering 仍未实现，但 backend 现在会对完全重复的 unsupported diagnostics 做稳定去重；cleanup rejection 也已经补到 backend / driver / CLI 三层回归里
+- `defer` 对应的 cleanup lowering 在 P4 当时未实现，但 backend 现在会对完全重复的 unsupported diagnostics 做稳定去重；
+  cleanup rejection 也已经补到 backend / driver / CLI 三层回归里
 - 当 closure value、`match` lowering、`for` lowering 已经明确 unsupported 时，backend 现在也会抑制后续 `_t0` local-type 推导噪声，避免 CLI 输出偏离真正的主失败原因
 
 ## 当前架构收益
@@ -79,6 +86,19 @@ P4 现在已经建立：
 - first-class function value lowering
 - 更大规模 toolchain family 组合探测
 - 更完整 shared-library surface 与 linkage/visibility 控制
+
+### 事实修正（2026-11-29）
+
+以下是 P4 之后才成立的部分，不是 P4 当时的结论：
+
+- `match` 与 `for` 已进入后端。`match` 支持 guard 与 catch-all；`for` 与 `for await` 接受长度已知的 `Array` 或 `Tuple`
+  （`crates/ql-codegen-llvm/src/shapes.rs:140-143`）。
+- `defer` 的 cleanup lowering 已落地，嵌套 `for` 的 cleanup 仍在拒绝用例里（`tests/codegen/fail`）。
+- 泛型函数仍拒绝：`LLVM IR backend foundation does not support generic functions yet`（`:1385`）。
+- field / index projection 仍拒绝（`:6204`、`:6249`）。
+- 已知缺口：Windows + MinGW 下 `ql build --emit dylib` 失败。导出参数用 MSVC 语法 `/EXPORT:`
+  （`crates/ql-driver/src/toolchain.rs:168`），GNU ld 报 `cannot find /EXPORT:q_add`。
+  `cargo test -p ql-cli --test ffi` 因此有 2 个用例失败。
 
 ## 归档
 

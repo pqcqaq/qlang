@@ -1,6 +1,8 @@
 # Phase 7 Next Priorities Snapshot
 
 > Historical snapshot from 2026-03-28. This is not the current roadmap.
+>
+> 最后同步：2026-11-29。
 
 ## Status
 
@@ -10,6 +12,7 @@ Current sources of truth:
 
 - [阶段总览](/roadmap/phase-progress)
 - [开发计划](/roadmap/development-plan)
+- [当前支持基线](/roadmap/current-supported-surface)
 - [Phase 7 并发、异步与 Rust 互操作](/plans/phase-7-concurrency-and-rust-interop)
 
 ## Original intent
@@ -25,3 +28,12 @@ This snapshot captured the first Phase 7 priority order:
 ## Current reading
 
 Keep this file only when auditing why Phase 7 chose a conservative async/runtime order. Do not treat it as an active implementation plan.
+
+## Fact check (2026-11-29)
+
+- task-handle ownership is projection-sensitive: `MovePathSegment` covers field, tuple index, array index and dynamic array index (`crates/ql-borrowck/src/moves.rs:18`).
+- generic field / index projection is still rejected by codegen (`crates/ql-codegen-llvm/src/emitter.rs:5710`、`:5755`).
+- the async `dylib` slice has test coverage (`crates/ql-cli/tests/codegen_executable_dylibs.rs:72-160`), but linking fails on Windows + MinGW: `ld: cannot find /EXPORT:q_add`. The export flag uses MSVC syntax (`crates/ql-driver/src/toolchain.rs:168`).
+- `for await` is buildable; iterable shapes are limited to known-length `Array` / `Tuple` (`crates/ql-codegen-llvm/src/shapes.rs:140-143`).
+
+Remaining work: generic backend still rejects generic functions (`:1385`).

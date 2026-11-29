@@ -1,5 +1,7 @@
 # Phase 5 C FFI 与宿主互操作地基
 
+> 最后同步：2026-11-29。本页保留 Phase 5 的判断与时间线，只在事实写错处做最小修正。
+
 ## 目标
 
 Phase 5 的任务是建立最小但真实可用的 C ABI 互操作闭环，让 Qlang 不只是“能生成库”，而是能被 C 宿主稳定消费，也能稳定声明和调用外部 C ABI。
@@ -62,7 +64,8 @@ Phase 5 的任务是建立最小但真实可用的 C ABI 互操作闭环，让 Q
 - Rust static-link harness（通过稳定 C ABI 直接消费 Qlang 导出）
 - Rust static-link harness 也已覆盖“宿主提供 callback，Qlang 反向调用宿主符号”的最小导入路径
 - Cargo-based Rust host smoke test（临时生成最小 Cargo 工程并链接 Qlang `staticlib`）
-- committed `examples/ffi-rust` Cargo host sample（仓库内真实示例，`build.rs` 直接驱动 `ql build --emit staticlib`）
+- committed `examples/ffi-rust` Cargo host sample（仓库内真实示例，`build.rs` 直接驱动
+  `ql build --emit staticlib`）
 - per-fixture `.header-surface` metadata
 
 ## 当前架构收益
@@ -85,6 +88,22 @@ P5 现在已经建立：
 - auto safe wrapper generation
 - richer ABI diagnostics and layout validation
 - 更复杂 runtime / ownership 穿边界语义
+
+### 事实修正（2026-11-29）
+
+P5 当时没写清三条约束：
+
+- `ql build --header` 只支持 `dylib` 与 `staticlib`。其他 emit 直接报错，判定在
+  `crates/ql-driver/src/build.rs:762` 的 `build_emit_supports_c_header`。
+- header 只收 `public` 且带函数体的 `extern "c"` 定义。分类在 `crates/ql-driver/src/ffi.rs:436`。
+  非 `pub` 定义报 `does not define any public exported 'extern "c"' functions with bodies`。
+- receiver method 不进 header：`C header generation does not support receiver methods on {role} functions yet`
+  （`crates/ql-driver/src/ffi.rs:402`）。
+
+已知缺口：
+
+- Windows + MinGW 下 `ql build --emit dylib` 失败。导出参数用 MSVC 语法（`crates/ql-driver/src/toolchain.rs:168`），
+  GNU ld 报 `cannot find /EXPORT:q_add`。`cargo test -p ql-cli --test ffi` 有 2 个用例失败。
 
 ## 归档
 

@@ -1,5 +1,7 @@
 # Stdlib Generics and Collections Roadmap
 
+> 最后同步：2026-11-29。能力清单以 [当前支持基线](/roadmap/current-supported-surface) 为准；本页只保留 stdlib 的判断与剩余工作。
+
 目标是让 `stdlib` 成为真实项目可消费的普通 Qlang workspace，而不是测试夹具。
 
 ## 已落地
@@ -18,6 +20,25 @@
 - package-local smoke 的状态聚合已使用 length-generic 数组 helper，不再保留 `sum4` / `sum6` 这类测试内固定 arity helper，也不再用 `0` padding 凑固定长度。
 - `std.test` 已有 generic `expect_option_*` / `expect_result_*` 断言，package-local smoke 直接覆盖 generic carrier 语义。
 - `ql project init --stdlib` 已生成可 `check/run/test` 的模板。
+
+## 事实核对（2026-11-29）
+
+实跑可确认：
+
+- `ql project targets stdlib` 列出 5 个包，每个包一个 `lib: src/lib.ql`。
+- `ql check --sync-interfaces stdlib` 通过，exit 0，并逐包输出 `ok interface`。
+- 6 个 `.qi` 已提交进 git：5 个包各一个，加 `stdlib/examples/starter/stdlib.starter.qi`。
+- `ql project init --stdlib <stdlib 路径>` 生成 `qlang.toml`、`src/lib.ql`、`src/main.ql`、`tests/smoke.ql`。生成后 `check` / `run` / `test` 都能走通。
+- `ql test stdlib` 是 5 passed / 1 failed。失败在 `stdlib/packages/test/tests/smoke.ql`，缺 `__ql_bridge_std_core_implies_bool`。
+- 标准库用本地路径依赖消费，不是 prelude。
+
+已从实现移除的 API 不要当现状写：`first3_array` / `reverse3_array` / `repeat3_array`、`sum3_int` / `max4_int` / `median3_int` / `all5_bool` / `is_ascending4_int`、`expect_*3/4/5`、`merge_status3/4/5/6`。全仓库已无引用。
+
+## 事实核对后的剩余工作
+
+- generic monomorphization 与 dependency-aware backend 仍缺。codegen 对泛型函数直接拒绝：`LLVM IR backend foundation does not support generic functions yet`（`crates/ql-codegen-llvm/src/emitter.rs:881`）。
+- method generic 与 value generic import 仍未做。
+- `ql test stdlib` 的 1 个失败要先修掉。
 
 ## 下一步顺序
 

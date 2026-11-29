@@ -1,5 +1,7 @@
 # Phase 2 语义与类型检查地基
 
+> 最后同步：2026-11-29。本页保留 Phase 2 的判断与时间线，只在事实写错处做最小修正。
+
 ## 目标
 
 Phase 2 的目标不是一次做完完整类型系统，而是建立统一语义边界，让 CLI、LSP、后续 MIR 和 borrowck 都共享同一份可测试的真相源。
@@ -126,6 +128,13 @@ Phase 2 的目标不是一次做完完整类型系统，而是建立统一语义
 - field/index assignment 仍未进入完整 place-sensitive 语义
 - cross-file/project-wide editor semantics 仍未开始
 - 泛型推断、trait solving、flow-sensitive narrowing 仍未进入完整实现
+
+### 事实修正（2026-11-29）
+
+以上是 P2 当时的边界。后续变化如下：
+
+- cross-file / project-wide editor semantics 已由 Phase 8 打开：dependency-backed definition / declaration / references / completion / implementation 可用。见 [当前支持基线](/roadmap/current-supported-surface)。
+- 跨文件 tooling 走包内 `.qi` 接口，不靠重建 module graph。
 
 ## 归档
 

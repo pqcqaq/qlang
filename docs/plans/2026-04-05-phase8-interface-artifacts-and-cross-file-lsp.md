@@ -1,5 +1,9 @@
 # Phase 8：`.qi` 接口产物与 Cross-File LSP
 
+> 最后同步：2026-11-29。本页保留 Phase 8 的判断与时间线，只在事实写错处做最小修正。
+>
+> 当前 LSP / workspace / dependency 支持面以 [当前支持基线](/roadmap/current-supported-surface) 为准。
+
 ## Goal
 
 Phase 8 的顺序是：
@@ -43,13 +47,29 @@ V1 明确不覆盖：
 - source-preferred local dependency tooling 已优先读取 open documents。
 - 受限 workspace rename / code actions 已在后续切片中开放一部分。
 
-## Remaining work
+## Fact check (2026-11-29)
 
-- 更完整的 package identity 和 invalidation
-- 更宽的 dependency-backed completion / references
-- workspace-wide index
-- 更完整的 workspace rename / code actions
-- `.qi` 与 doc generation / build cache 的后续复用
+`.qi` V1 的实现面：
+
+- 仓库提交了 6 个 `.qi`：`stdlib/packages/{core,option,result,array,test}` 各一个，加 `stdlib/examples/starter/stdlib.starter.qi`。
+- 文件首行是 `// qlang interface v1`，第二行是 `// package: <name>`，随后 `package <name>`。
+- 内容只有 `use` 行与 public 签名，没有函数体。
+- `ql check --sync-interfaces stdlib` 通过并输出 `ok interface`。
+
+已验证可用：
+
+- `ql project emit-interface stdlib/packages/core --check` 报 `ok interface`。
+- `ql project init --stdlib <path>` 生成 `qlang.toml` 与 `src/lib.ql`、`src/main.ql`、`tests/smoke.ql`。生成物可 `check` / `run` / `test`。
+- 模板用本地路径依赖消费标准库，不是 prelude。
+
+仍未做：
+
+- 更完整的 package identity 和 invalidation。
+- 更宽的 dependency-backed completion / references。
+- workspace-wide index。
+- 更完整的 workspace rename / code actions。
+- `.qi` 与 doc generation / build cache 的复用。
+- `ql test stdlib` 有 1 个用例失败：`stdlib/packages/test/tests/smoke.ql` 缺 `__ql_bridge_std_core_implies_bool`。
 
 ## Boundaries
 
