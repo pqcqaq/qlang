@@ -17,13 +17,19 @@
 
 - 基础：`Bool`、`Int`、`UInt`、定宽整数与浮点、`Char`、`String`、`Bytes`、`Void`
 - 复合：`[T; N]`、`(A, B)`、`struct`、`enum`
-- 指针：`*T`、`*const T`
+- 指针：`*T`、`*const T`、`*mut T`
 - 可调用：`(A, B) -> C`
 - 底类型：`Never`
 
 集合定义在 `crates/ql-resolve/src/binding.rs` 的 `BuiltinType`。`crates/ql-typeck/src/types.rs` 的 `Ty` 另加数组、元组、指针、`TaskHandle` 与可调用。
 
-指针只有类型与声明，没有解引用语法：`*p` 报 `expected expression`。
+指针类型 `*T`、`*const T`、`*mut T` 都已可声明，`*p` 解引用与 `&x` 取地址也已落地，两者都要求在 `unsafe {}` 里：块外 `&x` 报 `taking the address of a value requires an `unsafe` block`，块外 `*p` 报 `dereferencing a raw pointer requires an `unsafe` block`。
+
+取地址只接受局部绑定与参数，其它表达式报 `cannot take the address of this expression; only local bindings can be borrowed into a raw pointer`（判定在 `crates/ql-typeck/src/typing.rs` 的 `address_of_place`，只认 `ValueResolution::Local` 与 `ValueResolution::Param`）。解引用只对指针成立，`*number`（`number` 是 `Int`）报 `cannot dereference `Int`; only raw pointers can be dereferenced`。
+
+`*p = v` 指针写穿同样落地，但只对 `*mut T` 成立：对 `*const T` 写报 `cannot write through a `*const` pointer; it was not declared `*mut``，块外写报 `writing through a raw pointer requires an `unsafe` block`。指针算术与比较也在 `unsafe` 门控内，块外分别报 `raw pointer arithmetic requires an `unsafe` block` 与 `comparing raw pointers requires an `unsafe` block`。`*mut T` 可赋值给 `*const T`，反向不行（`let w: *mut Int = read_only` 报类型不匹配）。
+
+实测可跑通的组合：`var value: Int = 8`、`let writable: *mut Int = unsafe { &value }`、`let read_only: *const Int = unsafe { &value }`、`let copy: Int = unsafe { *read_only }`、`unsafe { *writable = 42 }`、`let missing: *const Int = none`、`let is_null: Bool = writable == none`。这段 `ql check` 通过，`ql build --emit exe` 后运行返回 42。
 
 `Never` 只作返回类型。分支合流不把 `Never` 当子类型，与 `Int` 混用报分支类型不一致。
 
@@ -35,7 +41,7 @@
 
 两者由 `std.option` / `std.result` 提供，公开面是 `some`、`none_option`、`is_some`、`unwrap_or`、`ok`、`err`、`is_ok`、`ok_or`、`to_option` 等泛型函数。concrete 的 `IntOption` 等类型已从 stdlib 删除。
 
-没有自动 prelude：使用前要显式 `use std.option`。`none` 是关键字，可作缺失值字面量。
+没有自动 prelude：使用前要显式 `use std.option`。`none` 是关键字，但它只是裸指针的空值（出现在 `Ty::Pointer` 上下文里），不是 `Option` 的缺失值字面量：把 `none` 拿去当 `Option[Int]` 用报 ``none` is only supported as a raw pointer value, found `std.option.Option[Int]``。`Option` 的空值写 `Option.None` 或 `none_option()`。
 
 stdlib 是普通 workspace：`stdlib/qlang.toml` 列出 5 个包，用本地路径依赖。没有 registry，也没有自动注入。
 
@@ -83,7 +89,7 @@ trait 用于静态分发与能力约束。object-safe 动态分发未实现：�
 
 结论：Qlang 不采用默认 `null` 模型。
 
-缺失值用 `Option[T]`，字面量是 `none`。FFI 边界把空指针转成受控类型：未实现，目前靠手写 `extern "c"` 指针参数。
+缺失值用 `Option[T]`，空值写 `Option.None` 或 `none_option()`，不是 `none`——`none` 只作裸指针的空值（见上）。FFI 边界把空指针转成受控类型：未实现，目前靠手写 `extern "c"` 指针参数。
 
 ## 流敏感与保真推断
 
@@ -97,7 +103,7 @@ trait 用于静态分发与能力约束。object-safe 动态分发未实现：�
 
 结论：P0 只显式化 `unsafe`、`async`、`ffi` 三类边界。
 
-- `unsafe`：`unsafe {}` 已门控裸指针的解引用与取地址，块外使用报 `dereferencing a raw pointer requires an `unsafe` block`
+- `unsafe`：`unsafe {}` 已门控裸指针的解引用（`*p`）、取地址（`&x`）、写穿（`*p = v`）、指针算术与指针比较。块外使用报 `dereferencing a raw pointer requires an `unsafe` block`、`taking the address of a value requires an `unsafe` block`、`writing through a raw pointer requires an `unsafe` block`、`raw pointer arithmetic requires an `unsafe` block`、`comparing raw pointers requires an `unsafe` block`
 - `async`：`async fn`、`await`、`spawn`、`for await` 已落地
 - `ffi`：`extern "c"` 声明与导出已落地
 

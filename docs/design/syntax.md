@@ -40,7 +40,8 @@
 | `extern "c"` 块与顶层声明 | 已实现 |
 | `unsafe fn` / `unsafe` 块 | 已实现 |
 | `pub` | 已实现 |
-| `is` / `as` 转换 / `satisfies` | 未支持 |
+| `as` 整型转换 | 已实现（只有整型互转） |
+| `is` / `satisfies` | 未支持 |
 | `cleanup {}` 块 | 未支持 |
 | `@test` 等属性 | 未支持 |
 | 宏 | 未支持 |
@@ -161,7 +162,7 @@ struct Tagged {
 
 `package` `use` `pub` `const` `static` `let` `var` `fn` `async` `await` `spawn` `defer` `return` `break` `continue` `if` `else` `match` `for` `while` `loop` `in` `where` `struct` `data` `enum` `trait` `impl` `extend` `type` `opaque` `extern` `unsafe` `is` `as` `satisfies` `none` `true` `false` `self` `move`
 
-注意：`is`、`satisfies` 只是占位保留字，没有对应语法（见第 8 节）。`as` 目前只用于导入别名。
+注意：`is`、`satisfies` 只是占位保留字，没有对应语法（见第 8 节）。`as` 已是表达式级的整型转换，也仍用于导入别名。
 
 判定依据：`crates/ql-lexer/src/lexer.rs:524`、`crates/ql-lexer/src/token.rs:102`。
 
@@ -175,19 +176,30 @@ fn main() -> Int {
     let b = 0b1010
     let c = "hello"
     let d = true
+    let small: U8 = 200
+    let offset: I32 = -5
     return 0
 }
 ```
 
-`none` 只代表 `Option[T]` 的空分支，类型由上下文给出。
+整数、字符串与布尔字面量的类型按期望类型落地：`let small: U8 = 200` 通过；超出范围报 ``integer literal `300` does not fit `U8``。
+
+`none` 只作裸指针的空值，类型由上下文给出（落在 `Ty::Pointer` 上）。
 
 ```ql
 use std.option.Option
 
-fn empty() -> Option[Int] {
-    return none
+fn main() -> Int {
+    let missing: *const U8 = none
+    let absent: Option[Int] = Option.None
+    if absent.is_some() {
+        return 1
+    }
+    return 0
 }
 ```
+
+`none` 不能当 `Option` 的空值：`let absent: Option[Int] = none` 报 ``none` is only supported as a raw pointer value, found `std.option.Option[Int]``。`Option` 的空值写 `Option.None` 或 stdlib 的 `none_option()`。
 
 未支持：浮点字面量、字符字面量。`3.14` 与 `'a'` 都会在 lexer 或 parser 报错。`f"..."` 只做词法接受，见文末「未支持清单」。
 
@@ -270,7 +282,7 @@ opaque type UserId = U64
 边界：
 
 - `type` 是纯别名，`let p: Port = 1` 可以通过
-- `opaque type` 造出独立类型，但没有转换语法。`1 as UserId` 与 `let id: UserId = 1` 都会报错，所以当前无法从底层值构造出 `UserId`。`as` 未支持是主要缺口
+- `opaque type` 造出独立类型，可以给变量标注，但仍无法从底层值构造。`let id: UserId = 1` 报类型不匹配；`1 as UserId` 报 ``cast from `Int` to `UserId` is not supported by `as` yet; only integer to integer casts are supported``。`as` 只做整型互转，不认 opaque 别名，把底层值变成 `UserId` 仍是缺口
 
 ## 4. 类型声明
 
@@ -718,6 +730,40 @@ fn main() -> Int {
 
 未支持：map 字面量（见第 6 节）。
 
+### 一元与二元运算符
+
+已实现的一元运算符：
+
+| 写法 | 语义 | 门控 |
+| --- | --- | --- |
+| `-x` | 取负（`Int`） | 无 |
+| `!x` | 逻辑非（`Bool`） | 无 |
+| `~x` | 按位取反（`Int`） | 无 |
+| `*p` | 解引用裸指针 | 要在 `unsafe {}` 里 |
+| `&x` | 取地址（只接受局部绑定与参数） | 要在 `unsafe {}` 里 |
+
+二元的算术、比较与逻辑运算符之外，位运算也已实现，操作数都要求 `Int`：
+
+```ql
+fn main() -> Int {
+    let mask: Int = 12
+    let flag: Int = 4
+    let hit = mask & flag
+    let either = mask | flag
+    let flipped = mask ^ flag
+    let low = mask & 0b1
+    let up = mask << 2
+    let down = mask >> 1
+    return hit + either + flipped + low + up + down
+}
+```
+
+`&` 是上下文敏感的：**前缀位置是取地址，中缀位置是按位与**。`unsafe { &slot }` 是取地址；`a & b` 是按位与，两边都要 `Int`。位运算不接受其它整型：`U8` 上报 ``bitwise operator `&` on `U8` operands is not supported yet; only `Int` is supported``，移位同模板，写 ``shift operator `<<` on `U8` operands is not supported yet; only `Int` is supported``。
+
+二元优先级从低到高：`||`、`&&`、`==` / `!=`、`<` / `<=` / `>` / `>=`、`|`、`^`、`&`、`<<` / `>>`、`+` / `-`、`*` / `/` / `%`。`as` 是后缀运算符，优先级高于上表全部二元运算符，且可链式（`small as U8 as Int`）。
+
+指针上的 `*`、`&`、`+`、`-`、`<` 都归 `unsafe` 门控，见第 12 节。
+
 ### 块表达式
 
 已实现。块尾表达式是返回值。
@@ -763,13 +809,25 @@ data struct Config {
 
 ### 类型测试与转换
 
-未支持。`is`、`as` 转换、`satisfies` 都是保留字，没有对应表达式语法。
+`is` 与 `satisfies` 未支持，两者仍是只有词法的保留字，没有对应表达式语法。
 
-- `if value is Text { ... }` 在 parser 报错
-- `ptr as *const U8` 报 “expected expression”
-- `{ ... } satisfies ServerConfig` 报错
+- `if value is Text { ... }` 在 parser 报 ``expected `{` to start block``
+- `{ ... } satisfies ServerConfig` 报 `expected expression`
 
-运行期类型判定与显式转换需要后续设计，当前没有替代语法。
+`as` 已实现，但只做整型互转（`Int`、`U8`、`U64`、`USize` 等整型之间）：
+
+```ql
+fn main() -> Int {
+    let wide: Int = 300
+    let narrow: U8 = wide as U8
+    let back: Int = narrow as Int
+    return back
+}
+```
+
+`as` 是后缀运算符，高于所有二元运算符，可链式。非整型转换报 ``cast from `Bool` to `Int` is not supported by `as` yet; only integer to integer casts are supported``；指针转换同样走这个错，`ptr as *const U8` 不再是 parse error。
+
+运行期类型判定需要后续设计，当前没有替代语法。
 
 ## 9. 语句与控制流
 
@@ -827,6 +885,26 @@ fn main() -> Int {
     return retries
 }
 ```
+
+`*p = v` 指针写穿已实现，但只在 `unsafe {}` 里、且指针必须是 `*mut T`：
+
+```ql
+fn store_through(pointer: *mut Int, value: Int) -> Void {
+    unsafe {
+        *pointer = value
+    }
+    return
+}
+
+fn main() -> Int {
+    var slot: Int = 0
+    let pointer: *mut Int = unsafe { &slot }
+    store_through(pointer, 42)
+    return unsafe { *pointer }
+}
+```
+
+块外写报 `writing through a raw pointer requires an `unsafe` block`；对 `*const T` 写报 ``cannot write through a `*const` pointer; it was not declared `*mut``。写穿作块尾表达式时类型是被写的值，在 `-> Void` 的函数里要像上面那样补 `return`，否则报 ``expected `Void`, found `Int``。
 
 ### `if`
 
@@ -1045,7 +1123,7 @@ async fn run() -> Int {
 
 ### `unsafe`
 
-已实现 `unsafe fn` 与 `unsafe` 块。
+已实现 `unsafe fn` 与 `unsafe` 块。它门控的具体语法是裸指针的解引用 `*p`、取地址 `&x`、写穿 `*p = v`，以及指针算术与指针比较。`unsafe fn` 并不免除块内门控：在 `unsafe fn` 体内直接 `return *pointer` 仍报 `dereferencing a raw pointer requires an `unsafe` block`，要在函数体里再包一层 `unsafe {}`。
 
 ```ql
 unsafe fn raw() -> Int {
@@ -1068,8 +1146,12 @@ extern "c" {
     fn strlen(ptr: *const U8) -> USize
 }
 
-extern "c" pub fn q_add(left: I32, right: I32) -> I32
+extern "c" pub fn q_add(left: I32, right: I32) -> I32 {
+    return left + right
+}
 ```
+
+块内声明与无 body 的顶层声明都是 import，不需要函数体；带函数体的顶层声明是导出，要在体内 `return`（空 body 报 ``function body has type mismatch: expected `I32`, found `Void``）。import 声明**不能带分号**：`extern "c" pub fn q_add(left: I32, right: I32) -> I32;` 报 `expected item declaration`。
 
 边界：
 
@@ -1091,6 +1173,9 @@ extern "c" pub fn q_add(left: I32, right: I32) -> I32
 - `if`、`match`、`for`、`for await`、`while`、`loop`、`break`、`continue`、`defer`
 - 元组解构与基于元组的多返回值
 - 模式匹配：字面量、绑定、元组、数组、struct、枚举、守卫、`..`
+- 一元 `-` / `!` / `~` / `*` / `&`，二元算术、比较、逻辑与位运算 `& | ^ << >>`
+- 裸指针 `*T` / `*const T` / `*mut T`：声明、取地址、解引用、写穿、算术与比较（`unsafe` 门控）
+- `as` 整型转换
 - `async`、`await`、`spawn`、`Task[T]`（最小子集）
 - `Result` / `Option`（stdlib 包）
 - `unsafe`、`extern "c"`
@@ -1122,7 +1207,8 @@ extern "c" pub fn q_add(left: I32, right: I32) -> I32
 | 设想 | 现状 | 边界 |
 | --- | --- | --- |
 | `?` 错误传播 | 仅词法接受 | 类型是原值，需 `match` 展开 |
-| `is` / `as` 转换 / `satisfies` | 保留字占位 | 无表达式语法 |
+| `is` / `satisfies` | 保留字占位 | 无表达式语法 |
+| `as` 非整型转换 | 只有整型互转 | 指针、`Bool`、opaque 别名都报 “only integer to integer casts” |
 | `f"..."` 插值 | 仅词法接受 | 文本原样输出，`{...}` 不展开 |
 | 参数默认值 | 未支持 | 只支持 struct 字段默认值 |
 | 内建类型的 `extend` | 未支持 | 仅用户定义类型可用 |
