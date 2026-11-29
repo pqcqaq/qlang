@@ -1,6 +1,8 @@
 # 阶段总览
 
-> 最后同步：2026-05-13
+> 最后同步：2026-11-29
+
+Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 
 ## 状态
 
@@ -9,11 +11,40 @@
 | Phase 1 | 已完成 | lexer、parser、formatter、基础 CLI |
 | Phase 2 | 已完成 | HIR、resolve、typeck、diagnostics、query、最小 LSP |
 | Phase 3 | 已完成 | MIR、ownership、cleanup-aware 分析 |
-| Phase 4 | 已完成 | LLVM backend、obj/exe/dylib/staticlib 路径 |
-| Phase 5 | 已完成 | C ABI、header projection、host integration |
-| Phase 6 | 已完成 | same-file hover、definition、rename、completion、semantic tokens、symbols |
-| Phase 7 | 进行中 | async、runtime、task-handle、build、interop 的保守扩面 |
-| Phase 8 | 进行中 | package/workspace、`.qi`、local dependencies、dependency-backed tooling、CLI workspace request-context/member lookup 收口 |
+| Phase 4 | 已完成 | 文本 LLVM IR 后端；obj/exe/dylib/staticlib 走外部 clang 与 llvm-ar |
+| Phase 5 | 已完成 | C ABI、header projection、C/Rust 宿主示例 |
+| Phase 6 | 已完成 | 单文件 hover、definition、rename、completion、semantic tokens、symbols |
+| Phase 7 | 进行中 | async、runtime、task-handle、Rust interop 的保守扩面 |
+| Phase 8 | 进行中 | package/workspace、`.qi`、本地依赖、dependency-backed tooling、cross-file LSP |
+
+## 各阶段当前边界
+
+### Phase 4
+
+- `ql-codegen-llvm` 只产出文本 LLVM IR，不链接 libLLVM。
+- `obj`、`exe`、`dylib`、`staticlib` 由 `ql-driver` 调外部 `clang`、`llvm-ar` / `llvm-lib` 完成。
+- 因此构建机器上要有 clang。用 `QLANG_CLANG` 指定路径。
+
+### Phase 6
+
+- 单文件能力齐全：hover、keyword hover、definition、declaration、typeDefinition、references、documentHighlight、completion、semantic tokens、formatting、codeAction、codeLens、callHierarchy、typeHierarchy、rename。
+- 这些能力同时服务 CLI 的 `fmt`、`mir`、`ownership` 和语义诊断，语义只有一个来源。
+
+### Phase 7
+
+- 已落地：`async` / `await` / `spawn` / `for await` 的语法节点与上下文诊断；`ql-runtime` 的最小 hook 与能力枚举；`ql runtime` 输出 runtime requirements。
+- 已落地：保守 async lowering，覆盖 program-mode async `main` 和保守 async library 子集；`staticlib` / `dylib` 的 async 导出面。
+- 已落地：Rust host 通过 C ABI 加生成 header 调用 Qlang。
+- 还剩：前端已支持、backend 仍保守拒绝的路径；cleanup、control-flow、projection、task-handle reinit 收口到同一份 lowering。
+- 已绿：`crates/ql-cli/tests/executable_examples.rs` 的 sync 60 例与 async 222 例。
+- 已知失败：`cargo test -p ql-cli --test ffi` 有 2 例，Windows + MinGW 上 `--emit dylib` 导出符号用 MSVC 语法，GNU ld 不认。
+
+### Phase 8
+
+- 已落地：package/workspace manifest graph、`qlang.lock`、`.qi` interface 产物（stdlib 的 6 个 `.qi` 已提交）。
+- 已落地：`ql project` 全套子命令、`ql check --sync-interfaces`、dependency-backed build/run/test 的保守切片。
+- 已落地：LSP 的 cross-file 导航，覆盖 open-doc 依赖跳转、workspace/symbol、`documentLink` 指向 `.qi`、保守 workspace rename。
+- 还剩：完整 workspace index/cache 生命周期；`crates/ql-lsp/src/backend/tests.rs` 的内联用例外置（24014 行）；`.qi` 与 build cache、文档生成的复用。
 
 ## 主线
 

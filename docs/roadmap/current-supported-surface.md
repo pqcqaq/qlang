@@ -1,97 +1,252 @@
 # 当前支持基线
 
-> 最后同步：2026-05-28
+> 最后同步：2026-11-29
 
-这页记录当前可依赖能力。更细节的行为以代码和回归测试为准。
+这页是其它文档的唯一事实来源。每条能力写清生效范围和证据入口。没有证据的说法不写。
 
 ## 真相源
 
-- 实现：`crates/*`、`stdlib/packages/*`
-- CLI / project 回归：`crates/ql-cli/tests/*`
-- analysis / LSP 回归：`crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`
-- executable smoke：`ramdon_tests/*`
+下表是核对入口。断言冲突时以代码和测试为准。
 
-## 已支持
+| 范围 | 入口 |
+| --- | --- |
+| 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（144 个 .rs、685 个 `#[test]`） |
+| analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（418 个 .rs、1799 个 `#[test]`） |
+| 代码生成 golden | `fixtures/codegen/pass/`（404 个 .ql）、`tests/codegen/pass/`（132 个 golden） |
+| 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（17 组 .ql + .stderr） |
+| C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
+| 可执行 smoke | `ramdon_tests/`（284 个文件：`executable_examples` 60 个 .ql、`async_program_surface_examples` 222 个 .ql） |
 
-### 编译器和运行
+规模：`crates/` 下 919 个 .rs、约 41 万行（含测试）。提交 2490，最近提交 2026-06-03。
 
-- `lexer -> parser -> HIR -> resolve -> typeck -> MIR -> LLVM` 主链路可用。
-- LLVM 输出覆盖 `llvm-ir`、`asm`、`obj`、`exe`、`dylib`、`staticlib`。
-- `if` 表达式要求分支类型合流；语句形式只检查分支内部语义。
-- async/runtime 只有最小保守子集。
+仓库没有 `.github/`、`spec/`、`rfcs/`、`benchmarks/`。因此没有 CI，也没有基准测试。
 
-### CLI 和项目
+当前已知不绿只有三条：
 
-- `ql check/fmt/mir/ownership/runtime/build/run/test/project/ffi` 已实现；`check/build/run/test/fmt`、`mir/ownership/runtime`、`project status/targets/graph/dependencies/dependents/lock/target add/emit-interface/init/add/remove/add-dependency/remove-dependency` 的参数校验有真实 CLI smoke。
-- build driver、standalone/build-side C header、`ql fmt --write`、project manifest、lockfile 和 `.qi` interface 等关键文件写入使用同目录临时文件替换；并发格式化、standalone `ql ffi header` 显式/default 输出、manifest 编辑和 lockfile 读写有真实 CLI smoke。
-- `ql project init/add/remove/status/dependencies/dependents/targets/graph/lock/emit-interface` 已可维护本地 workspace；`project init` scaffold 文件创建使用整组目标文件预检和 create-new 写入，同一路径并发初始化、已有 member/source 冲突不留半初始化 manifest 均有真实 CLI smoke。
-- `ql build/run/test/check` 支持 project-aware 入口和常用 `--json`、`--list`、`--package`、`--target`；`ql build/run --list --json --package --target` 已覆盖包内相对 target 和 selection failure，`ql run --list --json` 已覆盖 target selector miss selection failure；`ql project targets --json` 已覆盖 target selector miss selection failure；`ql test --package` 已覆盖 workspace root/member directory/member file 的文本、JSON、`--list --json`、`--filter`、`--target` 和 selector 错误入口；`ql test` 文本路径已覆盖 package/workspace/member-file default profile 与显式 `--profile` override，以及 package/workspace/direct project test file 的显式 `--release` override；`ql test --list --json` 已覆盖 standalone package path、workspace package UI listing、workspace package UI selector miss、package/workspace/member-file/direct-file default profile 与显式 profile override、direct project smoke/UI file listing 和 direct file `--package` / `--target` / `--filter` selector listing；`ql test --json` 已覆盖 manifest-load、target-discovery（含 selected package）、direct-source/workspace/package-path/direct-file selector preflight、package/direct project smoke/ui file success、workspace/package/direct project UI snapshot failure、workspace package UI selector success、package/workspace/direct-file path 的显式 `--release` override、direct project test file 的显式 `--release` override、package/workspace/member-file/direct-file default profile 与显式 `--profile` override、direct smoke/ui file combined selector success，以及 no-tests / target miss / filter miss selection failure；`ql check --package` 已覆盖 workspace root/member source/member directory 的文本、JSON、missing selector 和 `--sync-interfaces` 入口，`ql check --json` 报告渲染已从 CLI 主入口抽出并保留 files/workspace/package scope、interface load/write 和 diagnostic JSON 合同。
-- `ql build/run --package <name> --target src/bin/foo.ql` 和 `ql test --package <name> --target tests/foo.ql` 支持包内相对 target；仍保留 workspace-relative 和 absolute target 匹配。
-- `ql build/run/test/check` 已共享 project context / request-root resolution；`build/run` 复用 project source target selector，`test` 保留 project-aware test-file 语义，且都有真实 CLI 回归覆盖。
-- `ql build/run` 已覆盖 package/workspace default profile 与显式 `--profile` / `--release` override 的文本和 JSON 合同，并覆盖 workspace member source default profile（`ql build --json`、`ql run` 文本）及 direct project source 的文本/JSON `--release` override；`ql build` 已覆盖 workspace `--package` JSON dependency-closure 输出；`run/test` 已覆盖 workspace `--package` JSON 关键路径；`ql run --json` 已覆盖 manifest-load、target-discovery 和 target-selection（无 runnable / 多 runnable）preflight JSON；`ql build/run --json` 已覆盖 source-selector conflict 和 `--package --target` selector miss JSON。
-- build driver 对最终 artifact、链接输入和 build-side header 采用输出路径级跨进程锁，并重试 Windows 下锁目录并发创建/释放时的短暂 access denied；standalone `ql ffi header` 对 C header 输出写入加锁；`ql project emit-interface` 也对 `.qi` 输出写入加锁；`ql run/test` 在执行期继续持有可执行文件锁。并发 `ql build --package --json`、`ql project emit-interface` 默认 `.qi` 输出、`ql ffi header` 显式/default 输出、`ql run --package --json` 和 `ql test --json` 的真实 CLI smoke 已覆盖共享依赖产物、interface/header 输出与运行中 executable 的 Windows 访问冲突回归。
-- `ql project graph/targets/status/emit-interface` 已覆盖 workspace root、workspace member path 和 workspace `--package` selector；`project graph/targets/status --json` 已覆盖 manifest-load failure，`project graph/targets/status --json` 已覆盖 standalone package root/source path，`project emit-interface` 已覆盖 standalone package source path 的普通、`--check`、`--changed-only` 和 `--changed-only --check` 组合，以及 workspace member source/directory；`project graph/targets/status --package --json` 已覆盖 member source/directory 入口，且 graph/status package selector failure 已输出 selection failure JSON；`ql project target add` 支持 workspace root `--package` 和 member directory 入口，且 package manifest 写入已加锁并有并发真实 CLI smoke。
-- `ql project dependencies/dependents` 已覆盖 standalone package root/source path 的文本和 JSON 输出；`dependencies` 支持 standalone package local dependencies 和 `--name` / `--package` selector，`dependents` 支持 standalone package 空结果、source path JSON 和 `--name` / `--package` selector；workspace member source/directory 派生包名和 package selector failure 也有 JSON 回归。
-- `ql project lock` 已覆盖 workspace root、workspace member source/directory 写入 workspace lockfile；standalone package root/source path 已覆盖 `--json` 写入和 `--check --json` up-to-date 检查；lockfile 读写采用输出路径级跨进程锁，并发 `--json` 写入 / `--check --json` 读取有真实 CLI smoke；repo stdlib source-only 复制 fixture 已覆盖 workspace lockfile 写入、up-to-date 和 stale failure JSON；`--json` 下 manifest-load 和 lockfile-render 失败输出稳定 failure JSON。
-- `ql project add/remove` 已覆盖 workspace root/member source 的成员编辑；`ql project add-dependency/remove-dependency` 已覆盖 workspace member source/directory 和 workspace root `--package` selector，依赖编辑解析和编辑逻辑已从 CLI 主入口拆出；workspace/package `qlang.toml` 读改写已纳入输出路径级跨进程锁，并发 add/remove 同一 manifest 有真实 CLI smoke。
-- `ql run` 已用真实 smoke 覆盖 dependency public functions/values/types/methods/traits、direct dependency generic public functions、workspace `--package` dependency generic、workspace `--package --target` 包内相对 binary、workspace `--package` dependency generic JSON、transitive generic wrapper/helper specialization 和 dependency generic JSON 输出。
-- 单文件 `ql build/run/test file.ql` 可复用本地 generic free function direct-call specialization。
-- `ql project init --stdlib` 从 `stdlib/examples/starter` 复制 starter，生成依赖 `std.core`、`std.option`、`std.result`、`std.array`、`std.test` 的 package/workspace 项目，并用 `check/run/test`、`project emit-interface`、`project emit-interface --check`、package `ql check/build/run/test --json`、package `ql project graph/status --json`、package `ql project dependencies` 文本、JSON 和 `--name` JSON、package `ql project dependents --name --json`、workspace `ql check --json`、workspace `ql project graph/status --json --package`、workspace `ql project dependencies --name` 文本和 JSON、以及 `ql build/run/test --json --package` 直接覆盖 generic option/result assertions、数组 equality/reverse assertions、length-generic array helpers、重复数组和 starter `.qi` 产物；check JSON 断言 stdlib interface 加载，graph/status/dependencies JSON 断言生成接口和 stdlib local dependencies 可见，build JSON 断言 stdlib dependency closure、selected lib/bin 和 interface。
+- `cargo test -p ql-cli --test ffi`：3 passed / 2 failed。失败项是 `ffi_exports_load_from_c_dynamic_harnesses` 与 `ffi_committed_examples_run`。
+- `ql test stdlib`：5 passed / 1 failed。失败项是 `stdlib/packages/test/tests/smoke.ql`。
+- 仓库根 `ql check .`：退出 1，报 47 条 error、28 个文件 ok。
 
-### stdlib 和依赖桥接
+`cargo test -p ql-cli --test executable_examples` 现在通过（2 passed）。
 
-- 跨包执行仍是保守切片，但已覆盖 public const/static、free function、`extern "c"`、struct/enum/非 opaque 非泛型 type alias，以及受限的 trait method/value bridge；完整 dependency-aware backend 仍未支持。
-- public/local generic free function 支持 direct-call 多实例 specialization。
-- 数组长度泛型参数可在函数体内作为 `Int` 值读取。
-- dependency generic specialization 能递归处理同依赖模块内 generic helper 直调，以及 dependency generic body 内对直接依赖 generic helper 的普通导入、别名导入和分组导入调用；也能从 named/expression args、tuple/array nested args、block/if/match expression tails、untyped tuple destructuring bindings、untyped/typed array destructuring bindings、for-loop pattern bindings、match arm pattern bindings、enum declaration-driven generic tuple variant calls/patterns、root 侧导入的 specialization dependency enum、返回类型上下文、零参数泛型显式上下文、tuple/array/repeat-array 元素期望类型、struct field 期望类型和外层调用参数推断 direct-call specialization。未使用的 direct dependency generic import 不再触发 bridge 合成失败。
-- dependency generic body 内显式 typed local 会按当前 caller substitutions 记录 concrete 绑定，避免 helper specialization 残留外层泛型名。
-- `ql test` 已用真实 smoke 覆盖 package/workspace/direct test file、package-under-test bridge、direct dependency bridge、generic wrapper/helper bridge、UI snapshot、selector/listing、profile/release 和 JSON/text 合同。
-- repo stdlib workspace 的 source-only 复制 fixture 已覆盖 interface sync/check、starter package/workspace `check/build/run/test`、listing、graph/status/targets/dependencies/dependents、lock stale failure 和关键 JSON 合同；6 个 package/example smoke、接口同步产物、lockfile、构建产物与可执行产物存在性作为 downstream 可用性 gate。
-- `Option[T]`、`Result[T, E]`、`std.core` scalar/predicate/bool helpers、`std.core` / `std.array` length-generic aggregate/order/median helpers、`std.test` 泛型 equality/array/option/result assertions 和 `merge_statuses[N]` 已有真实 smoke；`std.array` Int/Bool aggregate helpers 委托 canonical `std.core` aggregate helpers；`std.array.count_mismatches_array[T, N]` 提供数组差异计数；`std.option` smoke 覆盖 `none_option[T]` 在 typed array、repeat array、tuple item 和 struct field 上下文中的推断；`std.test` 数组/option/result 断言内部复用 canonical `std.array` equality/access/query/reverse、`std.core` aggregate/order、`std.option`、`std.result` helper。
-- stdlib package-local smoke 已改用 length-generic 状态数组聚合，不再保留测试内 `sum4` / `sum6` 固定 arity helper，也不保留为凑固定长度而写的 `0` padding。
-- 语言级重复数组字面量 `[value; N]` 已支持整数字面量长度和数组长度泛型；`std.option` / `std.result` concrete carrier API、`std.array` 固定长度 helper 和 `std.test` concrete carrier / 固定 arity facade 已删除；Int/Bool 专用行为断言仍保留。
+它此前报的 6 个 async spawn 用例失败与语言能力无关。根因是临时目录全路径超过 235 字符，clang 写不出中间产物。修在 `crates/ql-cli/tests/support/mod.rs`。
 
-### LSP 和 VSCode
+## 编译器与运行
 
-- same-file：hover、keyword hover、definition、declaration、typeDefinition、references、documentHighlight、completion、semantic tokens、formatting、codeAction、codeLens、callHierarchy、typeHierarchy、rename。
-- workspace：`workspace/symbol`、`implementation`、open-doc dependency navigation、completion、signatureHelp、inlayHint、semanticTokens/full/range、保守 workspace rename/prepareRename；`workspace/symbol` 已用真实 `stdlib/` workspace root 覆盖当前 stdlib public symbols，并在缺失接口等包级预检失败时回退索引源码符号；`codeLens` 也已在真实 workspace consumer 场景下保持可用，包括 open-doc consumer。
-- dependency imports：`textDocument/documentLink` 可把已解析 dependency import 链接到对应 `.qi` 接口文件，真实 stdlib workspace 已覆盖。
-- 第三方旧接口里的 stdlib 兼容 API 会在真实 `textDocument/completion`、`textDocument/hover` 和 `textDocument/semanticTokens/full/range` 请求中提示 deprecated 并带迁移 guidance；当前 stdlib 正式 API 使用 generic carrier 和 length-generic helpers。
-- 真实 stdlib LSP smoke 已按 request family 拆分，覆盖 completion/resolve、hover、definition/declaration/typeDefinition、references/documentHighlight、implementation、documentSymbol、documentLink、workspace/symbol、signatureHelp/inlayHint、folding/selection、formatting、codeAction/resolve、codeLens/resolve、call/type hierarchy、semanticTokens full/range、rename；`diagnostics` 由独立 smoke 覆盖，其中 `diagnostics` 已覆盖 real stdlib app/package source 和 open-buffer 优先级，documentLink、`codeLens`、`workspace/symbol` 和 rich app 请求都有 real stdlib open-doc 优先级回归，workspace/symbol 已覆盖 real stdlib open/change/close 生命周期。
-- semantic tokens 覆盖 parse-error fallback、注释 token 和 `self` keyword token。
-- inlay hints 覆盖 same-file inferred local type，以及 same-file/dependency 调用参数名提示；方法调用会隐藏 receiver `self`。
-- folding range 覆盖代码块、块注释和连续整行 `//` 注释；字符串内注释标记不会生成注释折叠。
-- references 和 codeLens 覆盖同文件引用/实现计数，并能在 workspace package 源文件上统计可见 consumer 的引用/实现，包括 open-doc consumer。
-- `hover`、`definition`、`declaration`、`typeDefinition`、`codeLens`、`implementation`、`references`、`documentHighlight`、`completion`、`signatureHelp`、`inlayHint`、`semanticTokens/full`、`semanticTokens/range`、`prepareRename`、`rename`、`documentLink` 已共享 workspace request context，统一 package analysis、open document overlay 和当前文档 analysis 准备；request context/open-doc snapshot 已从 LSP backend 主文件拆出。
-- semantic tokens 已拆出独立模块；仍复用 package/open-doc/analysis 上下文和 lexical package result bridge。
-- diagnostics 已拆出独立模块；当前 buffer 解析/语义诊断优先，只有 clean disk source 才发布 package preflight 诊断。
-- codeLens 已拆出独立模块，继续复用 references 和 implementation 查询结果构造 `showReferences` command。
-- documentLink 已拆出独立模块；dependency import 链接到已解析 `.qi` 接口文件。
-- signatureHelp/inlayHint 的 workspace callable detail 已拆出独立模块，复用 same-file 和 dependency callable surface。
-- workspace/symbol 已拆出独立模块，内部使用 request-scoped context 和扫描器 index，统一 open documents、non-file documents、workspace roots、query normalization 和 per-request 去重状态。
-- initialize capabilities 已拆出独立模块；`qlsp` binary version 命令测试已从生产入口外置。
-- formatting 已拆出独立模块；document/range/on-type formatting 复用 `ql fmt`。
-- VSCode 插件是 thin client，不自带 `qlsp`。
+主链路可用：lexer → parser → HIR → resolve → typeck → MIR → LLVM 文本 IR。入口在 `crates/ql-driver/src/build.rs`。
+
+后端不链接 libLLVM。全仓库没有 llvm-sys 或 inkwell 依赖。
+
+`ql-codegen-llvm` 只产出文本 LLVM IR。证据：`crates/ql-codegen-llvm/src/lib.rs`。
+
+`obj`、`exe`、`dylib`、`staticlib` 由 `ql-driver` 调外部 `clang` 与 `llvm-ar` / `llvm-lib` 完成。证据：`crates/ql-driver/src/toolchain.rs`。
+
+构建机器要有 clang。`QLANG_CLANG` 覆盖 clang 路径（`crates/ql-driver/src/toolchain.rs:297`）。
+
+`QLANG_AR` 覆盖归档器路径（`crates/ql-driver/src/toolchain.rs:318`）。`QLANG_AR_STYLE` 选归档器风格（同文件 `:322`）。
+
+默认输出根是 `target/ql/<profile>/`。证据：`crates/ql-driver/src/build.rs:831-835`。
+
+单文件 `ql build x.ql` 默认 `--emit llvm-ir`，只写 `.ll`。证据：`crates/ql-driver/src/build.rs:126-128`（`BuildEmit` 的 `#[default]` 是 `LlvmIr`）。
+
+要产物必须显式写 `--emit exe|obj|dylib|staticlib|asm`。实测 `--emit exe`、`--emit obj`、`--emit asm`、`--emit staticlib` 均成功。
+
+`dylib` 需要至少一个 public 顶层 `extern "c"` 函数定义。
+
+缺了会报 `dynamic library emission currently requires at least one public top-level` 加 `extern "c"` 的提示。
+
+Windows 上导出符号用 MSVC 语法 `-Xlinker /EXPORT:<symbol>`。证据：`crates/ql-driver/src/toolchain.rs:165`。
+
+MinGW 的 GNU ld 不认这个参数，报 `cannot find /EXPORT:q_add`。macOS 与 Linux 不走这个分支。
+
+`ql build --header` 只支持 `dylib` 和 `staticlib`。证据：`crates/ql-driver/src/build.rs:295`。
+
+程序入口是 `fn main() -> Int`。返回值就是进程退出码。实测 `fn main() -> Int { 7 }` 经 `ql run` 退出 7。
+
+`struct` 按值传参可生成可执行文件。实测 `Point` 参数 + `--emit exe` 构建成功。
+
+`if` 表达式要求两个分支类型一致。不一致报 `if branches must produce a consistent type`。证据：`crates/ql-typeck/src/typing.rs:3738`。
+
+`for` 只在定长数组或元组 iterable 上可用。实测 `for value in [1, 2, 3]` 构建并运行成功。
+
+`for` 遇到非数组 iterable 会报 ``LLVM IR backend foundation does not support `for` lowering yet``。例：`for value in 0`。证据：`tests/codegen/fail/unsupported_for_build.stderr`。
+
+`while` 可用。实测 `while total < 3` 构建并运行成功。
+
+`match` 只有 guard 子集可 lower。其余形态报 ``does not support `match` lowering yet``。证据：`crates/ql-codegen-llvm/src/emitter.rs:3480`。
+
+async 面已落地：`async fn` 体、`await`、`spawn`、`for await`、program-mode async `main`。
+
+实测 `async fn main` 加 `for await`、`spawn` 加 `await` 都能 `--emit exe` 并运行。
+
+泛型函数定义直接进后端会报 `does not support generic functions yet`。证据：`crates/ql-codegen-llvm/src/emitter.rs:881`。
+
+specialization 先把调用点展开成具体实例，实例本身已无泛型参数，因此能 lower。
+
+带 `[T]` 的泛型 free function 经 direct-call specialization 可用。
+
+实测 `identity[T]` 生成 `__ql_bridge_local_identity__generic_Int`。证据：`crates/ql-cli/tests/project_run_single_file.rs:126`。
+
+`ql mir`、`ql ownership`、`ql runtime`、`ql fmt` 对单文件均有输出。
+
+`ql runtime` 打印 `runtime requirements: none` 这类要求清单。
+
+task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定义写进产物。
+
+符号：`qlrt_async_frame_alloc`、`qlrt_async_task_create`、`qlrt_executor_spawn`、`qlrt_task_await`、`qlrt_task_result_release`。证据：`crates/ql-codegen-llvm/src/emitter.rs:6951`。
+
+`ql-runtime` crate 本身只有能力枚举、hook 契约、trait 与 `InlineExecutor`。它不含任何 native 运行时实现。证据：`crates/ql-runtime/src/`（`capability.rs`、`hook.rs`、`executor.rs`）。
+
+## CLI 与项目
+
+`ql` 已实现 11 个命令入口：version、check、fmt、mir、ownership、runtime、build、run、test、project、ffi。证据：`crates/ql-cli/src/main.rs:120-163`。
+
+`ql --version` 与 `qlsp --version` 都输出 0.1.0。
+
+`ql --help` 不是命令。它报 ``error: unknown command `--help` `` 并把 usage 打到 stderr，退出 1。
+
+`ql project` 子命令：status、targets、target add、graph、dependents、dependencies、lock、emit-interface、init、add、remove、add-dependency、remove-dependency。证据：同上命令分发。
+
+`check`、`build`、`run`、`test` 支持 project-aware 入口。常用参数：`--package`、`--target`、`--profile`、`--release`、`--json`、`--list`。
+
+`ql check` 另有 `--sync-interfaces`。它加载并同步 `.qi` 接口。
+
+`ql check --json` 报告固定 schema `ql.check.v1`，含 `scope`、`diagnostic_files`、`loaded_interfaces`。实测。
+
+`ql fmt --write` 先在同目录写临时文件，再原子替换。证据：`crates/ql-driver/src/atomic_write.rs:8`。
+
+`ql check stdlib/examples/starter` 退出 0。`ql run stdlib/examples/starter` 退出 0。实测。
+
+`ql ffi header <file>` 输出 C header。实测 `tests/ffi/pass/extern_c_import_block.ql` 写出 `.h` 并退出 0。
+
+`ql project init --stdlib <stdlib 根>` 生成依赖 5 个 std 包的 workspace。实测生成后 `check`、`run`、`test` 均通过。
+
+`ql project emit-interface` 写包级 `.qi`。`ql project lock` 写 `qlang.lock`。实测均可写。
+
+`ql project emit-interface --check stdlib` 校验已提交的 `.qi` 是否最新。实测 5 个包全 ok，退出 0。
+
+并发写入有输出路径级跨进程锁。证据：`crates/ql-driver/src/build.rs:620`（`acquire_build_output_locks`）。
+
+加锁对象：最终产物、链接输入、build-side header、`ql ffi header` 输出、`.qi` 输出、manifest 与 lockfile。
+
+仓库根 `ql check .` 退出 1。它报 47 条 error，涉及 25 个文件。
+
+原因是 `tests/ui/` 和 `tests/codegen/` 的负例被一起扫到。
+
+目录跳过规则在 `crates/ql-cli/src/cli_scan.rs:39`。跳过名单：`target`、`node_modules`、`dist`、`build`、`coverage`、`fixtures`、`ramdon_tests`、点目录。
+
+因此这两处负例目录不在跳过名单内。要全绿只能扫具体源码目录。
+
+## stdlib 与依赖
+
+`stdlib` 是普通 Qlang workspace，不是内置 prelude。证据：`stdlib/qlang.toml`。
+
+成员是 5 个包加 1 个示例：`packages/{core,option,result,array,test}` 与 `examples/starter`。
+
+各包规模（`src/lib.ql`）：`std.core` 303 行 / 55 个 fn，`std.option` 35 / 6，`std.result` 60 / 10，`std.array` 96 / 17，`std.test` 569 / 83。
+
+每个包有 `qlang.toml`、`std.<pkg>.qi`、`src/lib.ql`、`tests/smoke.ql`。
+
+`ql project targets stdlib` 列出 5 个 std 包，各自 `lib: src/lib.ql`。
+
+`ql check --sync-interfaces stdlib` 退出 0，并产出各包 `.qi`。
+
+跨包桥接按面拆开，每面有独立实现模块。证据：`crates/ql-cli/src/dependency_bridge_*.rs`（43 个文件）与 `dependency_generic_bridge.rs`。
+
+- public const 与 static。
+- free function。
+- `extern "c"` 声明与导出。
+- struct、enum。
+- 非 opaque、非泛型的 type alias。
+- 受限 trait method 与 value bridge。
+
+trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包调用。证据：`crates/ql-cli/tests/project_run_dependency_public_types.rs:139`。
+
+泛型 free function 的 direct-call specialization 可用。包括单文件场景与本地依赖场景。
+
+数组长度泛型参数可在函数体内当 `Int` 读。实测 `fn arr_len[T, N](values: [T; N]) -> Int` 返回 3。
+
+调用侧：`arr_len([1, 2, 3])`。证据：`crates/ql-cli/src/dependency_generic_bridge/instantiations_arrays_tests.rs:65`。
+
+跨包后端仍保守。`imported value lowering` 与跨包泛型参数类型会被拒绝。证据：`crates/ql-codegen-llvm/src/emitter.rs:6221`。
+
+`ql test stdlib` 当前 5 passed / 1 failed。失败项是 `std.test` smoke。
+
+失败原因是链接期缺 bridge 符号。报 `undefined reference to __ql_bridge_std_core_implies_bool` 等。实测。
+
+按单包目录入口 `ql test stdlib/packages/core` 会跑整个 workspace，结果 1 passed / 5 failed。两种入口结果不同，以 workspace 根入口为准。
+
+## LSP 与编辑器
+
+`qlsp` 已在 `initialize` 一次声明全部能力。证据：`crates/ql-lsp/src/backend/capabilities.rs:15`。
+
+`serverInfo` 是 `name: qlsp`、`version` 取 `CARGO_PKG_VERSION`。
+
+- `textDocumentSync`：openClose + FULL。
+- 跳转类：`definition`、`declaration`、`typeDefinition`、`implementation`、`references`。
+- 文档内导航：`documentHighlight`、`foldingRange`、`selectionRange`、`documentSymbol`。
+- 工作区符号：`workspaceSymbol`、`callHierarchy`。
+- `hover`。
+- `completion`：触发字符 `.` `:` `"` `/` `@` `<`，支持 resolve。
+- `signatureHelp`：触发 `(` `,` `<`，支持 retrigger。
+- `codeAction`：quickfix 与 source.organizeImports，支持 resolve。
+- `codeLens`：支持 resolve。
+- `documentLink`：不支持 resolve。
+- 格式化：`documentFormatting`、`documentRangeFormatting`。`documentOnTypeFormatting` 首触发 `\n`，后续 `}` `;` `,`。
+- `semanticTokens`：full 与 range 两种。
+- `inlayHint`。
+- `rename`：带 `prepareProvider`。
+- `experimental`：暴露 `typeHierarchyProvider`。
+
+`diagnostics` 走 `publishDiagnostics`。证据：`crates/ql-lsp/src/backend.rs`。
+
+当前 buffer 的诊断优先。只有磁盘源码干净时才发 package preflight 诊断。证据：`crates/ql-lsp/src/backend/diagnostics.rs`。
+
+`documentLink` 把已解析的 dependency import 链到对应 `.qi` 文件。
+
+`workspace/symbol` 走 request-scoped 索引。包级预检失败时回退到索引源码符号。
+
+编辑请求共享同一份 workspace request context。它统一 package analysis、open document overlay 与当前文档 analysis。证据：`crates/ql-lsp/src/backend/request_context.rs`。
+
+LSP 回归在 `crates/ql-lsp/tests/`。真实 stdlib 请求按 family 拆在 `tests/stdlib_real_requests/`。
+
+family 文件：`completion.rs`、`code_action.rs`、`code_lens.rs`、`document_link.rs`、`hierarchy.rs`、`implementation.rs`、`rename.rs`、`rich.rs`、`structure.rs`、`workspace_symbol.rs`、`support.rs`。
+
+VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang/package.json`。
+
+插件按 `qlang.server.path` 找版本匹配的 `qlsp`，未配置时依次找 `target/debug/qlsp`、`target/release/qlsp`、PATH。
 
 ## 未支持
 
-- 完整 dependency-aware backend
-- 完整 generic monomorphization、泛型 alias lowering、自动 prelude
-- registry、version solving、publish workflow
-- release 和 VSCode Marketplace 分发
-- 完整 workspace-wide rename/refactor/code actions/references index
-- 完整 trait solver、effect system、async/runtime 语言面
+- 跨包值 lowering：`imported value lowering` 被拒绝。见 `crates/ql-codegen-llvm/src/emitter.rs:6221`。
+- 泛型函数体直接 lower：带 `generics` 的函数进后端即报错。见 `crates/ql-codegen-llvm/src/emitter.rs:881`。
+- 完整 trait solver：目前只有直接 trait method 调用。
+- effect system：语言层没有 effect 类型。
+- 并行调度：异步在程序内联按同步顺序执行。
+- registry 与 publish：没有包仓库，也没有版本发布流程。
+- 版本求解：lockfile 只冻结已选依赖与 target，不做版本选择。证据：`stdlib/qlang.lock`。
+- release 分发：仓库内没有发布流水线。
+- VSCode Marketplace 分发：插件只从本地构建产物加载。
+- 完整 rename / refactor / references 索引：只覆盖单次请求范围。
+- CI：仓库无 `.github/`。
+- 基准测试：仓库无 `benchmarks/`。
 
 ## 主要缺口
 
-- `ql-cli` 主入口已收口到命令分发，check/build/run/test 的主要 pipeline、reporting、target selection/discovery、execution 和 project build execution 已模块化；dependency bridge 顶层模块、dependency bridge names externs/identifiers、dependency generic bridge function-bindings/specialization-function-bindings/inferred-types/inferred-type-conversion/inferred-type-predicates/value-bindings/substitutions match helpers/expr-inference/call-args/call-inference/instantiation-scan-context/instantiation-block-scanner/instantiation-call-scanner/instantiation-scanner callable-body/instantiation-expr-scanner traversal helpers/specializations render helpers/specialized-forwarders target discovery/rendering/instantiations、通用 CLI utility、CLI scan/path helper、project manifest path/reporting、project workspace member lookup/selection、project graph selection/json/reporting、project dependencies/status/interface reporting、project interface reporting commands/checks、project dependencies query context/rendering/json、project status collection/rendering/json、project interfaces emission/reference prep、project reference interfaces reporting/sync、single-source input、check command project execution/reporting、run pipeline/target/reporting/execution/project path、test command/discovery selection/execution、project init scaffold/templates/member edits/lock/interface/reference interface emit reporting/targets/target build prep、project members target add/workspace member edits、project lock JSON/text reporting/check status、project emit-interface preflight/package/workspace emit/check handling、build command/failure/json/output/plan dependency resolution/project execution/single-source reporting/build reporting 测试已从生产模块外置，dependency generic bridge 核心单元测试已外置，build reporting build-result rendering、failure envelope/detail builder、workspace target loading/selection、project target selector、project targets selection/rendering/path scope/loader 已从主文件拆出，ql-cli root unit tests 已拆成 analysis/build output/dependency bridge/support 分组。剩余重点是继续拆 CLI 大边界并外置剩余内联测试，用真实 workspace smoke 锁住行为。
-- `ql test` 的 package-under-test/direct-dependency bridge source override 已覆盖 package path 和直接 project test file 的 local generic 组合；`test_reporting`、`test_discovery`、`test_execution` 和 `test_pipeline` 已分离 JSON 合同、目标发现/选择、二进制/UI 执行与项目测试执行管线。剩余重点是与 build/run 已拆出的 project pipeline 保持 selector、profile、JSON failure 合同一致。
-- LSP 还不是稳定 workspace service；主要编辑请求已开始共享 workspace request context，request context/open-doc snapshot、initialize capabilities、codeLens、diagnostics、documentLink、formatting、signatureHelp/inlayHint callable hints 和 workspace/symbol 已拆出独立模块；持久 workspace index/cache 生命周期仍需要继续统一。
-- stdlib public API 已清掉 concrete carrier、主要固定 arity 包装和 `std.test` concrete carrier / 固定 arity facade；`std.core` package-local smoke 已覆盖公开 scalar/predicate/bool helpers，`std.result` package-local smoke 和 `project init --stdlib` starter 已直接覆盖 generic carrier 语义与 option/result assertions。剩余重点是更完整 generic backend、共享 project pipeline 和更宽 dependency-aware backend。
-- `project init --stdlib` starter 已迁到 `stdlib/examples/starter`；后续重点是让更多 stdlib examples/downstream smoke 覆盖更宽 dependency-aware backend。
+- dependency-aware backend：缺跨包值 lowering。已做到 public 常量、函数、`extern "c"`、类型与方法桥接。
+- stdlib 测试：缺 bridge 符号的 native 定义。已做到 6 个 smoke 里 5 个通过。
+- generic backend：缺泛型函数体直接 lower。已做到 direct-call specialization 与长度泛型读 `Int`。
+- runtime：缺独立 runtime 库与并行调度。已做到 program mode 内联 `qlrt_*`，`ql runtime` 报告能力需求。
+- 测试基线：三条未绿。`-p ql-cli --test ffi` 2 个 dylib 用例、`ql test stdlib` 1 个 bridge 符号、仓库根 `ql check .` 的负例扫描。
+- 负例扫描：缺分级扫描开关。已做到跳过 `fixtures/`、`ramdon_tests`、`target` 等目录，`tests/` 负例仍会报错。
+- CI：缺流水线。目前只有本地 `cargo test` 与手工 CLI 验证。
+- 分发：缺 release 与 Marketplace 流程。已做到插件 thin client 加版本匹配约定。
+- workspace index：缺持久 index 与 cache 生命周期。已做到 request-scoped context。
 
 ## 继续阅读
 
 - [开发计划](/roadmap/development-plan)
 - [阶段总览](/roadmap/phase-progress)
+- [功能清单](/roadmap/feature-list)
 - [工具链设计](/architecture/toolchain)

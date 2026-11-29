@@ -1,12 +1,14 @@
 # 功能清单
 
-这页是长期方向清单，不代表当前已经实现。当前能力只看 [当前支持基线](/roadmap/current-supported-surface)。
+> 最后同步：2026-11-29
+
+这页是长期方向清单，不代表已经实现。当前能力只看 [当前支持基线](/roadmap/current-supported-surface)。
 
 ## P0：当前必须做稳
 
 - 编译链路：lexer、parser、HIR、resolve、typeck、MIR、LLVM backend。
-- CLI：`ql check/fmt/build/run/test/project/ffi`。
-- 项目系统：manifest、workspace、本地依赖、lock、`.qi` interface。
+- CLI：`ql check/fmt/mir/ownership/runtime/build/run/test/project` 和 `ql ffi header`。
+- 项目系统：manifest、workspace、本地依赖、`qlang.lock`、`.qi` interface。
 - stdlib：`std.core`、`std.option`、`std.result`、`std.array`、`std.test`。
 - generics：真实 direct-call specialization、数组长度泛型、stdlib 下游 smoke。
 - LSP：diagnostics、hover、definition、references、completion、semantic tokens、formatting、code actions、document symbols、workspace symbols、基础 hierarchy。
@@ -14,9 +16,9 @@
 
 ## P1：可用性扩面
 
-- 更完整 dependency-aware backend。
+- 完整 dependency-aware backend。
 - 更完整 workspace diagnostics、references、rename、code actions。
-- JSON 输出、CI、VSIX/release 分发。
+- JSON 输出、CI、VSIX、release 分发。
 - 文档生成、benchmark、profile 和多平台验证。
 - C/Rust interop 的受控扩面。
 
