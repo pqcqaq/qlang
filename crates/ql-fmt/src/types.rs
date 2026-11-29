@@ -8,6 +8,8 @@ pub(crate) fn format_type(ty: &TypeExpr, out: &mut String) {
             out.push('*');
             if *is_const {
                 out.push_str("const ");
+            } else {
+                out.push_str("mut ");
             }
             format_type(inner, out);
         }

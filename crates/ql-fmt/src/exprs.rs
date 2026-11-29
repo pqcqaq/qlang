@@ -171,6 +171,8 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
                 ql_ast::UnaryOp::Neg => "-",
                 ql_ast::UnaryOp::Await => "await ",
                 ql_ast::UnaryOp::Spawn => "spawn ",
+                ql_ast::UnaryOp::Deref => "*",
+                ql_ast::UnaryOp::AddressOf => "&",
             });
             format_expr(expr, indent, out);
         }

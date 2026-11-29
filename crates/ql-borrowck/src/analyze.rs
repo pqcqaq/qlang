@@ -890,6 +890,8 @@ impl<'a> BodyAnalyzer<'a> {
             UnaryOp::Not => None,
             UnaryOp::BitNot => None,
             UnaryOp::Neg => None,
+            UnaryOp::Deref => None,
+            UnaryOp::AddressOf => None,
         }
     }
 
@@ -2418,6 +2420,8 @@ impl<'a> BodyAnalyzer<'a> {
             UnaryOp::Not => None,
             UnaryOp::BitNot => None,
             UnaryOp::Neg => None,
+            UnaryOp::Deref => None,
+            UnaryOp::AddressOf => None,
         }
     }
 

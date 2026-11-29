@@ -202,6 +202,8 @@ impl<'a> RuntimeRequirementCollector<'a> {
                     }
                     ql_ast::UnaryOp::Neg => {}
                     ql_ast::UnaryOp::BitNot => {}
+                    ql_ast::UnaryOp::Deref => {}
+                    ql_ast::UnaryOp::AddressOf => {}
                 }
                 self.visit_expr(*inner);
             }

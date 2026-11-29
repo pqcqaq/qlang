@@ -1144,6 +1144,8 @@ impl<'a> QueryIndexBuilder<'a> {
                     UnaryOp::Not => None,
                     UnaryOp::BitNot => None,
                     UnaryOp::Neg => None,
+                    UnaryOp::Deref => None,
+                    UnaryOp::AddressOf => None,
                 };
                 if let Some(operator) = operator {
                     self.record_async_context(expr_id, operator);

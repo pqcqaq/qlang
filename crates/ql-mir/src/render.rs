@@ -610,6 +610,8 @@ fn render_unary(op: UnaryOp) -> &'static str {
         UnaryOp::Neg => "-",
         UnaryOp::Await => "await ",
         UnaryOp::Spawn => "spawn ",
+        UnaryOp::Deref => "*",
+        UnaryOp::AddressOf => "&",
     }
 }
 
