@@ -1,5 +1,7 @@
 mod support;
 
+use std::path::Path;
+
 use ql_driver::{ToolchainOptions, discover_toolchain};
 use serde_json::Value as JsonValue;
 use support::{
@@ -139,13 +141,13 @@ fn write_workspace_default_debug_run_fixture(prefix: &str) -> WorkspaceRunProfil
 fn expect_default_release_run_profile_json(
     case_name: &str,
     json: &JsonValue,
-    command_path: &std::path::PathBuf,
-    project_manifest_path: &std::path::PathBuf,
-    target_manifest_path: &std::path::PathBuf,
+    command_path: &Path,
+    project_manifest_path: &Path,
+    target_manifest_path: &Path,
     requested_profile: &str,
     profile_overridden: bool,
     target_profile: &str,
-    artifact_path: &std::path::PathBuf,
+    artifact_path: &Path,
 ) {
     assert_eq!(json["schema"], "ql.run.v1");
     assert_eq!(

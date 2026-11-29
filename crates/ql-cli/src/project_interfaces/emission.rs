@@ -198,10 +198,10 @@ fn emit_package_interface_path_impl(
     if failing_source_count > 0 {
         if report_failure {
             eprintln!("error: {command_label} found {failing_source_count} failing source file(s)");
-            if failing_source_count > 1 {
-                if let Some(path) = &first_failing_source {
-                    eprintln!("note: first failing source file: {}", normalize_path(path));
-                }
+            if failing_source_count > 1
+                && let Some(path) = &first_failing_source
+            {
+                eprintln!("note: first failing source file: {}", normalize_path(path));
             }
         }
         return Err(EmitPackageInterfaceError::SourceFailure {

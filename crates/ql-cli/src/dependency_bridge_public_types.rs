@@ -160,10 +160,10 @@ pub(crate) fn collect_dependency_public_type_expr_dependencies<'a>(
             );
         }
         ql_ast::TypeExprKind::Named { path, args } => {
-            if let [name] = path.segments.as_slice() {
-                if type_candidates.contains_key(name) {
-                    dependencies.insert(name.clone());
-                }
+            if let [name] = path.segments.as_slice()
+                && type_candidates.contains_key(name)
+            {
+                dependencies.insert(name.clone());
             }
             for arg in args {
                 collect_dependency_public_type_expr_dependencies(

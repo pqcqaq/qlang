@@ -187,9 +187,7 @@ pub(crate) fn first_colliding_project_build_header_output_path(
     emit_overridden: bool,
     profile_overridden: bool,
 ) -> Option<PathBuf> {
-    if options.c_header.is_none() {
-        return None;
-    }
+    options.c_header.as_ref()?;
 
     let mut seen = BTreeSet::new();
     for member in members {

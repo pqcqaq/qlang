@@ -111,7 +111,7 @@ pub(crate) fn execute_test_targets(
                 build_single_source_target_silent(source_path, build_options, false)
             } {
                 Ok(artifact) => match execute_test_binary(&artifact.path, working_directory) {
-                    Ok((exit_code, _stdout, _stderr)) if exit_code == Some(0) => {
+                    Ok((Some(0), _stdout, _stderr)) => {
                         if !json {
                             println!("ok");
                         }

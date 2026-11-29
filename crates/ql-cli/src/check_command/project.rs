@@ -484,7 +484,7 @@ fn check_workspace_member_package(
                 source,
                 diagnostics,
             } = &error
-                && let Some(report) = json_report.as_deref_mut()
+                && let Some(report) = json_report
             {
                 report.record_source_diagnostics(
                     path,

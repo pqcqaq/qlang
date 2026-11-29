@@ -6,8 +6,10 @@ pub mod project_run_dependencies;
 pub mod project_test_package_selector;
 pub mod project_test_profiles;
 
+use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
@@ -17,13 +19,37 @@ pub struct TempDir {
     path: PathBuf,
 }
 
+fn short_temp_dir_prefix(prefix: &str) -> String {
+    if prefix.len() <= TEMP_DIR_PREFIX_LIMIT {
+        return prefix.to_string();
+    }
+    let mut hasher = DefaultHasher::new();
+    prefix.hash(&mut hasher);
+    let mut truncated = String::new();
+    for character in prefix.chars() {
+        if truncated.len() + character.len_utf8() > TEMP_DIR_PREFIX_LIMIT {
+            break;
+        }
+        truncated.push(character);
+    }
+    format!("{truncated}-{:016x}", hasher.finish())
+}
+
+/// Longest readable part of a temp directory name.
+///
+/// Windows toolchains still fail past a full path of roughly 235 characters.
+/// Callers build on top of this directory (intermediate codegen files add the
+/// output stem plus a nanosecond suffix), so the readable part stays short and
+/// long prefixes keep their uniqueness through a hash suffix instead.
+const TEMP_DIR_PREFIX_LIMIT: usize = 40;
+
 impl TempDir {
     pub fn new(prefix: &str) -> Self {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock should be after unix epoch")
             .as_nanos();
-        let path = env::temp_dir().join(format!("{prefix}-{unique}"));
+        let path = env::temp_dir().join(format!("{}-{unique}", short_temp_dir_prefix(prefix)));
         fs::create_dir_all(&path).expect("create temporary test directory");
         Self { path }
     }

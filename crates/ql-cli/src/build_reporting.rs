@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use ql_project::{BuildTarget, WorkspaceBuildTargets};
-use serde_json::{json, Value as JsonValue};
+use serde_json::{Value as JsonValue, json};
 
 use crate::build_plan::{
     BuildPlanResolveError, BuildPlanResolveFailureKind, PrepareProjectTargetBuildError,
@@ -256,7 +256,7 @@ pub(crate) fn build_json_dependency_interface_prep_failure(
             message,
             source_root,
         } => {
-            let details = BuildJsonInterfaceFailureDetails::new(*error_kind, message.clone());
+            let details = BuildJsonInterfaceFailureDetails::new(error_kind, message.clone());
             if let Some(source_root) = source_root {
                 details.source_root(source_root)
             } else {
@@ -299,14 +299,18 @@ pub(crate) fn build_json_build_plan_failure(
             );
             let mut json_failure =
                 envelope.staged_json("dependency", "build-plan", message.clone());
-            json_failure["owner_manifest_path"] = json!(failure
-                .owner_manifest_path
-                .as_ref()
-                .map(|path| normalize_path(path)));
-            json_failure["dependency_manifest_path"] = json!(failure
-                .dependency_manifest_path
-                .as_ref()
-                .map(|path| normalize_path(path)));
+            json_failure["owner_manifest_path"] = json!(
+                failure
+                    .owner_manifest_path
+                    .as_ref()
+                    .map(|path| normalize_path(path))
+            );
+            json_failure["dependency_manifest_path"] = json!(
+                failure
+                    .dependency_manifest_path
+                    .as_ref()
+                    .map(|path| normalize_path(path))
+            );
             json_failure["cycle_manifests"] = JsonValue::Null;
             json_failure
         }
@@ -321,10 +325,12 @@ pub(crate) fn build_json_build_plan_failure(
                 "local package build dependencies contain a cycle".to_owned(),
             );
             json_failure["owner_manifest_path"] = JsonValue::Null;
-            json_failure["dependency_manifest_path"] = json!(failure
-                .dependency_manifest_path
-                .as_ref()
-                .map(|path| normalize_path(path)));
+            json_failure["dependency_manifest_path"] = json!(
+                failure
+                    .dependency_manifest_path
+                    .as_ref()
+                    .map(|path| normalize_path(path))
+            );
             json_failure["cycle_manifests"] = json!(cycle_manifests);
             json_failure
         }
@@ -343,7 +349,7 @@ pub(crate) fn build_json_target_prep_failure(
             error_kind,
             message,
         } => {
-            let details = BuildJsonTargetPrepDetails::new(*error_kind, message.clone());
+            let details = BuildJsonTargetPrepDetails::new(error_kind, message.clone());
             if let Some(path) = dependency_manifest_path {
                 details.dependency_manifest_path(path)
             } else {
@@ -504,13 +510,6 @@ pub(crate) fn build_json_target_prep_failure(
         envelope.staged_json(details.error_kind, "target-prep", details.message.clone());
     details.apply_to(&mut json_failure);
     json_failure
-}
-
-fn build_json_diagnostic_file(path: &Path, source: &str, diagnostics: &[Diagnostic]) -> JsonValue {
-    json!({
-        "path": normalize_path(path),
-        "diagnostics": diagnostics_json(source, diagnostics),
-    })
 }
 
 #[cfg(test)]

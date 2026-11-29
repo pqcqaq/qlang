@@ -1,6 +1,6 @@
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value as JsonValue;
 use support::{
@@ -234,8 +234,8 @@ fn expect_profile_text_build(
     case_name: &str,
     description: &str,
     stdout: &str,
-    output_path: &PathBuf,
-    absent_output_path: Option<&PathBuf>,
+    output_path: &Path,
+    absent_output_path: Option<&Path>,
 ) {
     expect_stdout_contains_all(
         case_name,
@@ -276,8 +276,8 @@ fn run_profile_build_json(
 fn expect_json_artifact(
     case_name: &str,
     description: &str,
-    output_path: &PathBuf,
-    absent_output_path: Option<&PathBuf>,
+    output_path: &Path,
+    absent_output_path: Option<&Path>,
 ) {
     expect_file_exists(case_name, output_path, description, description)
         .unwrap_or_else(|error| panic!("{description} should emit the expected artifact: {error}"));

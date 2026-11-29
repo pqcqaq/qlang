@@ -128,21 +128,19 @@ fn sync_reference_interfaces_recursive_quiet(
         };
         if interface_artifact_status(&dependency_manifest, &interface_path)
             != InterfaceArtifactStatus::Valid
-        {
-            if let Err(error) =
+            && let Err(error) =
                 emit_package_interface_path_quiet(&dependency_manifest.manifest_path, None, false)
-            {
-                record_reference_interface_prep_failure(
-                    result,
-                    reference_interface_prep_emit_failure(
-                        Some(&manifest.manifest_path),
-                        Some(reference.as_str()),
-                        &reference_manifest_path,
-                        &dependency_manifest.manifest_path,
-                        error,
-                    ),
-                );
-            }
+        {
+            record_reference_interface_prep_failure(
+                result,
+                reference_interface_prep_emit_failure(
+                    Some(&manifest.manifest_path),
+                    Some(reference.as_str()),
+                    &reference_manifest_path,
+                    &dependency_manifest.manifest_path,
+                    error,
+                ),
+            );
         }
         sync_reference_interfaces_recursive_quiet(&dependency_manifest, visited, result);
     }

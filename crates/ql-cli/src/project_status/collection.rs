@@ -49,19 +49,19 @@ pub(super) fn collect_project_status_members(
     selected_package_name: Option<&str>,
     json: bool,
 ) -> Result<Vec<ProjectStatusMember>, ProjectStatusMemberSelectionError> {
-    if let Some(selected_package_name) = selected_package_name {
-        if let Err(message) = validate_project_package_name(selected_package_name) {
-            if json {
-                return Err(ProjectStatusMemberSelectionError::Json(
-                    ProjectStatusSelectionFailure {
-                        message: format!("`ql project status` {message}"),
-                        selector: Some(format!("package `{selected_package_name}`")),
-                        target_count: None,
-                    },
-                ));
-            }
-            return Err(ProjectStatusMemberSelectionError::Message(message));
+    if let Some(selected_package_name) = selected_package_name
+        && let Err(message) = validate_project_package_name(selected_package_name)
+    {
+        if json {
+            return Err(ProjectStatusMemberSelectionError::Json(
+                ProjectStatusSelectionFailure {
+                    message: format!("`ql project status` {message}"),
+                    selector: Some(format!("package `{selected_package_name}`")),
+                    target_count: None,
+                },
+            ));
         }
+        return Err(ProjectStatusMemberSelectionError::Message(message));
     }
 
     if let Some(workspace) = manifest.workspace.as_ref() {
@@ -130,25 +130,25 @@ pub(super) fn collect_project_status_members(
     let actual_package_name = package_name(manifest)
         .map_err(|error| format!("failed to inspect package: {error}"))
         .map_err(ProjectStatusMemberSelectionError::Message)?;
-    if let Some(selected_package_name) = selected_package_name {
-        if selected_package_name != actual_package_name {
-            if json {
-                return Err(ProjectStatusMemberSelectionError::Json(
-                    ProjectStatusSelectionFailure {
-                        message: format!(
-                            "`ql project status` package selector expected `{selected_package_name}` but `{}` resolves to package `{actual_package_name}`",
-                            normalize_path(&manifest.manifest_path)
-                        ),
-                        selector: Some(format!("package `{selected_package_name}`")),
-                        target_count: Some(0),
-                    },
-                ));
-            }
-            return Err(ProjectStatusMemberSelectionError::Message(format!(
-                "package selector expected `{selected_package_name}` but `{}` resolves to package `{actual_package_name}`",
-                normalize_path(&manifest.manifest_path)
-            )));
+    if let Some(selected_package_name) = selected_package_name
+        && selected_package_name != actual_package_name
+    {
+        if json {
+            return Err(ProjectStatusMemberSelectionError::Json(
+                ProjectStatusSelectionFailure {
+                    message: format!(
+                        "`ql project status` package selector expected `{selected_package_name}` but `{}` resolves to package `{actual_package_name}`",
+                        normalize_path(&manifest.manifest_path)
+                    ),
+                    selector: Some(format!("package `{selected_package_name}`")),
+                    target_count: Some(0),
+                },
+            ));
         }
+        return Err(ProjectStatusMemberSelectionError::Message(format!(
+            "package selector expected `{selected_package_name}` but `{}` resolves to package `{actual_package_name}`",
+            normalize_path(&manifest.manifest_path)
+        )));
     }
     Ok(vec![
         collect_project_status_member(

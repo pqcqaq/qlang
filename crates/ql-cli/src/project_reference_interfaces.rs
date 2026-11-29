@@ -35,13 +35,13 @@ pub(crate) fn ensure_reference_interfaces_current(
             "error: {check_command_label} found {} failing referenced package(s)",
             result.failure_count
         );
-        if result.failure_count > 1 {
-            if let Some(path) = &result.first_failure_manifest {
-                eprintln!(
-                    "note: first failing reference manifest: {}",
-                    normalize_path(path)
-                );
-            }
+        if result.failure_count > 1
+            && let Some(path) = &result.first_failure_manifest
+        {
+            eprintln!(
+                "note: first failing reference manifest: {}",
+                normalize_path(path)
+            );
         }
         return Err(1);
     }

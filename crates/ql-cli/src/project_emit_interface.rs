@@ -46,25 +46,26 @@ pub(crate) fn project_emit_interface_path(
     let manifest =
         load_project_emit_interface_manifest(path, output, changed_only, check_only, &labels)?;
 
-    if output.is_some() && manifest.workspace.is_some() {
-        if let Some(selected_package_name) = selected_package_name {
-            let (_, package_manifest) = resolve_selected_workspace_member_manifest(
-                &manifest,
-                path,
-                selected_package_name,
-                labels.emit.as_str(),
-                "--package",
-            )?;
-            emit_single_package_interface(
-                &package_manifest.manifest_path,
-                &package_manifest.manifest_path,
-                None,
-                output,
-                labels.emit.as_str(),
-                changed_only,
-            )?;
-            return Ok(());
-        }
+    if output.is_some()
+        && manifest.workspace.is_some()
+        && let Some(selected_package_name) = selected_package_name
+    {
+        let (_, package_manifest) = resolve_selected_workspace_member_manifest(
+            &manifest,
+            path,
+            selected_package_name,
+            labels.emit.as_str(),
+            "--package",
+        )?;
+        emit_single_package_interface(
+            &package_manifest.manifest_path,
+            &package_manifest.manifest_path,
+            None,
+            output,
+            labels.emit.as_str(),
+            changed_only,
+        )?;
+        return Ok(());
     }
 
     if manifest.package.is_some() {
@@ -164,15 +165,13 @@ pub(crate) fn project_emit_interface_path(
             ) {
                 failing_member_count += 1;
             }
-        } else {
-            if !emit_workspace_member_interface(
-                &member_manifest_path,
-                changed_only,
-                labels.emit.as_str(),
-                &mut first_failing_member_manifest,
-            ) {
-                emission_failure_count += 1;
-            }
+        } else if !emit_workspace_member_interface(
+            &member_manifest_path,
+            changed_only,
+            labels.emit.as_str(),
+            &mut first_failing_member_manifest,
+        ) {
+            emission_failure_count += 1;
         }
     }
 
@@ -181,13 +180,13 @@ pub(crate) fn project_emit_interface_path(
             "error: {} found {failing_member_count} failing member(s)",
             labels.check
         );
-        if failing_member_count > 1 {
-            if let Some(path) = &first_failing_member_manifest {
-                eprintln!(
-                    "note: first failing member manifest: {}",
-                    normalize_path(path)
-                );
-            }
+        if failing_member_count > 1
+            && let Some(path) = &first_failing_member_manifest
+        {
+            eprintln!(
+                "note: first failing member manifest: {}",
+                normalize_path(path)
+            );
         }
         return Err(1);
     }
@@ -197,13 +196,13 @@ pub(crate) fn project_emit_interface_path(
             "error: {} found {emission_failure_count} failing member(s)",
             labels.emit
         );
-        if emission_failure_count > 1 {
-            if let Some(path) = &first_failing_member_manifest {
-                eprintln!(
-                    "note: first failing member manifest: {}",
-                    normalize_path(path)
-                );
-            }
+        if emission_failure_count > 1
+            && let Some(path) = &first_failing_member_manifest
+        {
+            eprintln!(
+                "note: first failing member manifest: {}",
+                normalize_path(path)
+            );
         }
         return Err(1);
     }

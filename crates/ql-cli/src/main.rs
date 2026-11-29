@@ -1,3 +1,5 @@
+//! The `ql` command line interface.
+
 use std::env;
 use std::process::ExitCode;
 
