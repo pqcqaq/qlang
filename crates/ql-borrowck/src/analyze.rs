@@ -438,7 +438,7 @@ impl<'a> BodyAnalyzer<'a> {
         while let Some(block_id) = worklist.pop_front() {
             let entry_state = entry_states[block_id.index()]
                 .clone()
-                .expect("scheduled blocks should have an entry state");
+                .unwrap_or_else(|| vec![LocalState::Unavailable; local_count]);
             let exit_state = self.transfer_block(
                 block_id,
                 entry_state.clone(),
@@ -477,10 +477,17 @@ impl<'a> BodyAnalyzer<'a> {
                 self.block_entry_index_exclusions(block_id),
                 Some(&mut reporter),
             );
-            let expected = exit_states[index]
-                .clone()
+            // Blocks the worklist never reached have no fixpoint exit state, so the
+            // replay has no earlier result to reproduce for them: only reached blocks
+            // are required to be stable across the two rounds. Unreached blocks keep
+            // the bottom placeholder instead of leaking replay state into the facts.
+            let fixpoint = exit_states[index].as_ref();
+            if let Some(fixpoint) = fixpoint {
+                debug_assert_eq!(&exit, fixpoint, "borrowck block transfer should be stable");
+            }
+            let expected = fixpoint
+                .cloned()
                 .unwrap_or_else(|| vec![LocalState::Unavailable; local_count]);
-            debug_assert_eq!(exit, expected, "borrowck block transfer should be stable");
 
             blocks.push(BlockFacts {
                 block_index: index,
@@ -1418,6 +1425,7 @@ impl<'a> BodyAnalyzer<'a> {
                 },
                 _ => None,
             },
+            ProjectionElem::Deref => None,
         }
     }
 
@@ -2174,6 +2182,7 @@ impl<'a> BodyAnalyzer<'a> {
                     self.fixed_array_index_value_for_operand_inner(index, visiting)?;
                 self.project_index_immutable_expr(expr_id, constant_index, visiting)
             }
+            ProjectionElem::Deref => None,
         }
     }
 
@@ -2511,6 +2520,10 @@ impl<'a> BodyAnalyzer<'a> {
                 },
                 _ => None,
             },
+            ProjectionElem::Deref => match current_ty {
+                Ty::Pointer { inner, .. } => Some((**inner).clone()),
+                _ => None,
+            },
         }
     }
 
@@ -2525,7 +2538,7 @@ impl<'a> BodyAnalyzer<'a> {
         while let Some(block_id) = worklist.pop_front() {
             let entry_state = entry_states[block_id.index()]
                 .clone()
-                .expect("scheduled blocks should have an entry state");
+                .unwrap_or_else(|| vec![BTreeSet::new(); local_count]);
             let exit_state = self.transfer_closure_block(block_id, entry_state, None);
             let changed_exit = exit_states[block_id.index()]
                 .as_ref()
@@ -2552,13 +2565,15 @@ impl<'a> BodyAnalyzer<'a> {
                 .clone()
                 .unwrap_or_else(|| vec![BTreeSet::new(); local_count]);
             let exit = self.transfer_closure_block(block_id, entry, Some(&mut reporter));
-            let expected = exit_states[index]
-                .clone()
-                .unwrap_or_else(|| vec![BTreeSet::new(); local_count]);
-            debug_assert_eq!(
-                exit, expected,
-                "closure escape block transfer should be stable"
-            );
+            // Same rule as the ownership replay: a block the worklist never reached
+            // has no fixpoint exit state to reproduce, so only reached blocks are
+            // required to be stable across the two rounds.
+            if let Some(fixpoint) = exit_states[index].as_ref() {
+                debug_assert_eq!(
+                    &exit, fixpoint,
+                    "closure escape block transfer should be stable"
+                );
+            }
         }
 
         reporter.finish(self.body)
@@ -4092,8 +4107,16 @@ fn rebuild_local_state_from_path_moves(path_moves: Vec<PathMoveInfo>) -> LocalSt
         return LocalState::Available;
     }
 
-    let (certainty, origins) = summarize_overlapping_path_moves(&path_moves, &[])
-        .expect("non-empty path moves should summarize to a local move state");
+    // A non-empty set of path moves always overlaps itself, so the summarization
+    // cannot fail; fall back to a maybe-moved state over every recorded origin
+    // rather than unwrapping if that invariant is ever broken upstream.
+    let (certainty, origins) =
+        summarize_overlapping_path_moves(&path_moves, &[]).unwrap_or_else(|| {
+            let origins = path_moves.iter().fold(Vec::new(), |merged, info| {
+                merge_origins(&merged, &info.origins)
+            });
+            (MoveCertainty::Maybe, origins)
+        });
     LocalState::Moved(MoveInfo {
         certainty,
         origins,
@@ -4770,7 +4793,7 @@ fn call_signature_params(
         return Some(signature_params_from_function(
             hir,
             resolution,
-            method_function(hir, target),
+            method_function(hir, target)?,
         ));
     }
 
@@ -4822,13 +4845,14 @@ fn value_item_signature_params(
     }
 }
 
-fn method_function(hir: &hir::Module, target: MethodTarget) -> &Function {
-    match &hir.item(target.item_id).kind {
-        ItemKind::Trait(trait_decl) => &trait_decl.methods[target.method_index],
-        ItemKind::Impl(impl_block) => &impl_block.methods[target.method_index],
-        ItemKind::Extend(extend_block) => &extend_block.methods[target.method_index],
-        other => panic!("expected method-bearing item, got {other:?}"),
-    }
+fn method_function(hir: &hir::Module, target: MethodTarget) -> Option<&Function> {
+    let methods = match &hir.item(target.item_id).kind {
+        ItemKind::Trait(trait_decl) => &trait_decl.methods,
+        ItemKind::Impl(impl_block) => &impl_block.methods,
+        ItemKind::Extend(extend_block) => &extend_block.methods,
+        _ => return None,
+    };
+    methods.get(target.method_index)
 }
 
 fn item_id_for_value_resolution(

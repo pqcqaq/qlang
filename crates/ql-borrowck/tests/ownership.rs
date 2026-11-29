@@ -9982,3 +9982,65 @@ fn main() -> Int {
     assert!(rendered.contains("captured-by-cl"));
     assert!(rendered.contains("escapes=[local-only]"));
 }
+
+#[test]
+fn non_terminating_loops_keep_the_analysis_stable() {
+    // A `loop` with no `break` lowers to a self-loop whose exit block is
+    // unreachable. The fixpoint pass never visits that block, so the diagnostic
+    // replay has no earlier exit state to compare against; it must still produce
+    // diagnostics without panicking. The four shapes below cover the empty loop,
+    // `continue`, `while true`, and a conditional `break`.
+    for source in [
+        r#"
+fn main() -> Void {
+    loop { }
+}
+"#,
+        r#"
+fn main() -> Void {
+    loop { continue }
+}
+"#,
+        r#"
+fn main() -> Void {
+    while true { }
+}
+"#,
+        r#"
+fn main(flag: Bool) -> Void {
+    loop {
+        if flag { break }
+    }
+}
+"#,
+    ] {
+        assert!(diagnostic_messages(source).is_empty());
+    }
+}
+
+#[test]
+fn non_terminating_loop_still_reports_use_after_move() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct User {
+    name: String,
+}
+
+impl User {
+    fn into_json(move self) -> String {
+        return self.name
+    }
+}
+
+fn main() -> String {
+    let user = User { name: "ql" }
+    loop {
+        user.into_json()
+        return user.name
+    }
+}
+"#,
+    );
+
+    assert!(diagnostics.contains(&"local `user` was used after move".to_string()));
+}
