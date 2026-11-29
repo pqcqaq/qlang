@@ -14,7 +14,7 @@
 | `std.option` | `Option[T]` 及 `some` / `none_option[T]` |
 | `std.result` | `Result[T, E]` 及 `ok` / `err` |
 | `std.array` | 数组长度泛型 helpers |
-| `std.test` | 泛型断言与 Int/Bool 行为断言 |
+| `std.test` | 6 个泛型断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err` |
 
 ## 示例
 
@@ -37,13 +37,24 @@
 - 变换：`reverse_array`、`repeat_array`
 - Int/Bool 聚合：`sum_int_array`、`product_int_array`、`average_int_array`、`max_int_array`、`min_int_array`、`all_bool_array`、`any_bool_array`、`none_bool_array`
 
-`std.test` 导出三组断言：泛型 `expect_eq` / `expect_ne`、数组断言（`expect_array_eq[T, N]`、`expect_array_contains`、`expect_array_reverse` 等）、`expect_option_*` / `expect_result_*`。另有 Int/Bool 专用行为断言和 `merge_statuses[N]`。
+`std.test` 只导出 6 个断言，全部返回 `0` 通过、`1` 失败：`assert_eq`、`assert_ne`、`assert_some`、`assert_none`、`assert_ok`、`assert_err`。
+
+它**不包装** `std.core` / `std.array` 的函数——对某个库函数结果的断言由调用方自己写 `assert_eq(max_ints(values), 9)`。断言只回答「这个谓词成不成立」。
+
+**`assert_eq` / `assert_ne` 目前只对 `Int` / `Float` / `Bool` / `String` 可靠。** 数组与枚举的 `==` 在 `ql check` 阶段通过、在 `ql build` 阶段被后端拒绝：
+
+```
+error: LLVM IR backend foundation only supports integer, float, bool, or string equality comparisons
+```
+
+所以断言两个数组相等要拆成逐元素断言（`assert_eq(left[0], right[0])`）或 `assert_eq(len_array(a), len_array(b))` 加逐元素比较，直到结构相等性落地。
 
 ## 已删除的历史 API
 
 - `std.array` 不再导出 `first3_array`、`reverse3_array`、`repeat3_array` 这类固定长度 helper。
 - `std.core` 不再导出 `sum3_int`、`max4_int`、`median3_int`、`all5_bool`、`is_ascending4_int`。
 - `std.test` 不再导出固定 arity 的 `expect_*3/4/5`、`merge_status3/4/5/6`，以及 `is_status_*` / `expect_status_*` / `merge_status` 薄封装。
+- `std.test` 不再导出整套 `expect_*` 转发（83 → 6）：`expect_eq` / `expect_ne` 改名 `assert_eq` / `assert_ne`，`expect_option_some` / `expect_option_none` / `expect_result_ok` / `expect_result_err` 改名 `assert_some` / `assert_none` / `assert_ok` / `assert_err`，其余 77 个转发删除。`merge_statuses` 删除（等价物是 `std.core.sum_ints`）。
 
 新代码只用 length-generic API。重复数组用语言级 `[value; N]`，或 `repeat_array[T, N](value) -> [T; N]`。
 
@@ -72,7 +83,7 @@
 use std.array.len_array as len_array
 use std.option.some as option_some
 use std.result.ok as result_ok
-use std.test.expect_eq as expect_eq
+use std.test.assert_eq as assert_eq
 ```
 
 ## 创建项目

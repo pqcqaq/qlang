@@ -433,8 +433,8 @@ async fn workspace_symbol_request_indexes_real_stdlib_workspace_root() {
         &stdlib_root.join("packages/result/src/lib.ql"),
     );
     assert_stdlib_symbol(
-        &workspace_symbol_via_request(&mut service, "expect_eq").await,
-        "expect_eq",
+        &workspace_symbol_via_request(&mut service, "assert_eq").await,
+        "assert_eq",
         SymbolKind::FUNCTION,
         &stdlib_root.join("packages/test/src/lib.ql"),
     );

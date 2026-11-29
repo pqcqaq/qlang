@@ -32,13 +32,13 @@ use std.result.Result as Result
 use std.result.ok_or as result_ok_or
 use std.array.repeat_array as repeat_array
 use std.core.clamp_int as clamp_int
-use std.test.expect_eq as expect_eq
+use std.test.assert_eq as assert_eq
 
 pub fn main() -> Int {
     let option_value: Option[Int] = option_some(42)
     let result_value: Result[Int, Int] = result_ok_or(option_value, 5)
     let values: [Int; 3] = repeat_array(2)
-    let check = expect_eq(clamp_int(42, 0, 100), 42)
+    let check = assert_eq(clamp_int(42, 0, 100), 42)
     return check
 }
 "#;
@@ -170,8 +170,8 @@ pub fn main() -> Int {
     assert_parameter_hint(&hints, "error:");
     assert_parameter_hint(&hints, "low:");
     assert_parameter_hint(&hints, "high:");
-    assert_parameter_hint(&hints, "actual:");
-    assert_parameter_hint(&hints, "expected:");
+    assert_parameter_hint(&hints, "left:");
+    assert_parameter_hint(&hints, "right:");
 
     let SemanticTokensResult::Tokens(tokens) =
         semantic_tokens_full_via_request(&mut service, app_uri.clone())
@@ -237,11 +237,11 @@ pub fn main() -> Int {
 package demo.app
 
 use std.core.clamp_int as clamp_int
-use std.test.expect_eq as expect_eq
+use std.test.assert_eq as assert_eq
 
 pub fn main() -> Int {
     let bounded = clamp_int(42, 0, 100)
-    return expect_eq(bounded, 42)
+    return assert_eq(bounded, 42)
 }
 "#;
     let (mut service, app_uri, _) =
@@ -273,8 +273,8 @@ pub fn main() -> Int {
     assert_parameter_hint(&hints, "value:");
     assert_parameter_hint(&hints, "low:");
     assert_parameter_hint(&hints, "high:");
-    assert_parameter_hint(&hints, "actual:");
-    assert_parameter_hint(&hints, "expected:");
+    assert_parameter_hint(&hints, "left:");
+    assert_parameter_hint(&hints, "right:");
 
     let SemanticTokensResult::Tokens(tokens) =
         semantic_tokens_full_via_request(&mut service, app_uri)
@@ -293,8 +293,8 @@ pub fn main() -> Int {
     assert_semantic_token(
         open_app_source,
         &tokens.data,
-        nth_offset(open_app_source, "expect_eq", 2),
-        "expect_eq".len(),
+        nth_offset(open_app_source, "assert_eq", 2),
+        "assert_eq".len(),
         SemanticTokenType::FUNCTION,
     );
 }

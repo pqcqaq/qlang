@@ -58,28 +58,32 @@ fn stdlib_templates_exercise_core_option_result_and_array_dependencies() {
     assert!(smoke.contains("use std.array.len_array as len_array"));
     assert!(smoke.contains("use std.array.repeat_array as repeat_array"));
     assert!(smoke.contains("use std.array.sum_int_array as sum_int_array"));
-    assert!(smoke.contains("use std.test.expect_array_eq as expect_array_eq"));
-    assert!(smoke.contains("use std.test.expect_array_reverse as expect_array_reverse"));
-    assert!(smoke.contains("use std.test.expect_eq as expect_eq"));
-    assert!(smoke.contains("use std.test.expect_option_none as expect_option_none"));
-    assert!(smoke.contains("use std.test.expect_option_some as expect_option_some"));
-    assert!(smoke.contains("use std.test.expect_result_err as expect_result_err"));
-    assert!(smoke.contains("use std.test.expect_result_ok as expect_result_ok"));
-    assert!(!smoke.contains("expect_status_ok"));
+    assert!(smoke.contains("use std.array.reverse_array as reverse_array"));
+    assert!(smoke.contains("use std.test.assert_eq as assert_eq"));
+    assert!(smoke.contains("use std.test.assert_err as assert_err"));
+    assert!(smoke.contains("use std.test.assert_none as assert_none"));
+    assert!(smoke.contains("use std.test.assert_ok as assert_ok"));
+    assert!(smoke.contains("use std.test.assert_some as assert_some"));
+    assert!(!smoke.contains("expect_"));
     assert!(smoke.contains("let numbers: [Int; 3] = [1, 2, 3]"));
     assert!(smoke.contains("let repeated: [Int; 3] = repeat_array(2)"));
-    assert!(smoke.contains(
-        "let array_check = expect_array_eq(repeated, [2, 2, 2]) + expect_array_reverse(numbers, [3, 2, 1])"
-    ));
+    assert!(smoke.contains("let reversed: [Int; 3] = reverse_array(numbers)"));
     assert!(smoke.contains("let option_value: Option[Int] = option_some(sum_int_array(numbers))"));
+    assert!(smoke.contains("let missing: Option[Int] = Option.None"));
     assert!(smoke.contains("let result_value: Result[Int, Int] = result_ok_or(option_value, 9)"));
     assert!(smoke.contains("let failed: Result[Int, Int] = result_ok_or(missing, 4)"));
     assert!(smoke.contains(
-        "let option_check = expect_option_some(option_value, 6) + expect_option_none(missing)"
+        "let total = clamp_int(option_unwrap_or(result_to_option(result_value), 0), 0, 10)"
     ));
-    assert!(smoke.contains(
-        "let result_check = expect_result_ok(result_value, 6) + expect_result_err(failed, 4)"
-    ));
-    assert!(smoke.contains("return expect_eq(total_check + length_check + contains_check + repeated_check + array_check + option_check + result_check, 0)"));
+    assert!(smoke.contains("if assert_eq(total, 6) != 0 { return 1 }"));
+    assert!(smoke.contains("if assert_some(option_value) != 0 { return 7 }"));
+    assert!(smoke.contains("if assert_none(missing) != 0 { return 8 }"));
+    assert!(smoke.contains("if assert_ok(result_value) != 0 { return 9 }"));
+    assert!(smoke.contains("if assert_err(failed) != 0 { return 10 }"));
+    assert!(smoke.contains("if assert_none(option_value) != 1 { return 11 }"));
+    assert!(smoke.contains("if assert_some(missing) != 1 { return 12 }"));
+    assert!(smoke.contains("if assert_ok(failed) != 1 { return 13 }"));
+    assert!(smoke.contains("if assert_err(result_value) != 1 { return 14 }"));
+    assert!(smoke.contains("return assert_eq(total, 6)"));
     assert!(!smoke.contains("result_error_to_option"));
 }

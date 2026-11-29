@@ -307,13 +307,13 @@ use std.option.some as option_some
 use std.result.ok_or as result_ok_or
 use std.array.repeat_array as repeat_array
 use std.core.clamp_int as clamp_int
-use std.test.expect_eq as expect_eq
+use std.test.assert_eq as assert_eq
 
 pub fn main() -> Int {
     let option_value: Option[Int] = option_some(42)
     let result_value = result_ok_or(option_value, 5)
     let values: [Int; 3] = repeat_array(2)
-    return expect_eq(clamp_int(42, 0, 100), 42)
+    return assert_eq(clamp_int(42, 0, 100), 42)
 }
 "#;
     let workspace = write_real_stdlib_workspace(&temp, app_source);

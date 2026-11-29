@@ -46,10 +46,7 @@ pub fn main() -> Int {
 
     let test =
         completion_labels(completion_at(&mut service, app_uri, app_source, "std.test.").await);
-    assert_contains_all(
-        &test,
-        &["expect_eq", "expect_option_some", "expect_result_ok"],
-    );
+    assert_contains_all(&test, &["assert_eq", "assert_some", "assert_ok"]);
 }
 
 #[tokio::test(flavor = "current_thread")]
