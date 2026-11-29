@@ -886,6 +886,21 @@ fn main() -> Int {
 }
 ```
 
+**块状表达式作语句不需要分号**。`if`、`match`、`unsafe { }` 与裸块自身以 `}` 收尾，右花括号就是语句边界；其它表达式语句在非尾位置仍需 `;`：
+
+```ql
+fn main() -> Int {
+    var total = 0
+    if total == 0 { total = 1 }
+    unsafe { total = total + 1 }
+    match total { 2 => { total = 3 }, _ => { total = 4 } }
+    total = total + 1
+    return total
+}
+```
+
+赋值语句可作语句起始被识别，所以相邻两条赋值能正确断开（`a = 1` 换行 `b = 2`）。换行本身不是语句分隔符：`a = 1` 换行 `-5` 仍会被读成 `a = 1 - 5`。
+
 `*p = v` 指针写穿已实现，但只在 `unsafe {}` 里、且指针必须是 `*mut T`：
 
 ```ql
@@ -993,7 +1008,7 @@ fn close() -> Void { }
 
 `defer` 进入 MIR 的 cleanup 注册，作用域退出时按 LIFO 执行。
 
-未支持独立的 `cleanup { ... }` 块。`cleanup {` 会报 “expected `;` or end of block”。
+未支持独立的 `cleanup { ... }` 块。`cleanup` 不是关键字，`cleanup { ... }` 会被读成「一个值表达式后接块」，报 ``unresolved value `cleanup``。清理一律用 `defer`。
 
 ## 10. 多返回值
 
