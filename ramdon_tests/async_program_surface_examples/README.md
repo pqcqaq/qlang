@@ -1,574 +1,283 @@
-# Async Program Surface Examples
+# Async Program-Surface Examples
 
-These files cover the current async `BuildEmit::Executable` surface that exists in parser/typeck/borrowck/codegen/driver tests:
+This directory holds 222 `.ql` files, numbered `04` through `225` with no gaps.
+The regression test `async_program_surface_examples_build_and_run` builds each file with
+`ql build --emit exe`, runs the binary, and asserts the exit code recorded below.
 
-- `04_async_main_basics.ql`
-- `05_async_main_aggregates_and_for_await.ql`
-- `06_async_main_task_handle_payloads.ql`
-- `07_async_main_projection_reinit.ql`
-- `08_async_main_dynamic_task_arrays.ql`
-- `09_async_main_zero_sized.ql`
-- `10_async_main_guard_refined_projected_root.ql`
-- `11_async_main_const_backed_projected_root.ql`
-- `12_async_main_aliased_projected_root.ql`
-- `13_async_main_aliased_const_backed_projected_root.ql`
-- `14_async_main_aliased_guard_refined_projected_root.ql`
-- `15_async_main_aliased_guard_refined_const_backed_projected_root.ql`
-- `16_async_main_aliased_projected_root_tuple_repackage_reinit.ql`
-- `17_async_main_aliased_projected_root_struct_repackage_reinit.ql`
-- `18_async_main_aliased_projected_root_nested_repackage_reinit.ql`
-- `19_async_main_aliased_guard_refined_const_backed_nested_repackage_reinit.ql`
-- `20_async_main_aliased_projected_root_nested_repackage_spawn.ql`
-- `21_async_main_aliased_guard_refined_const_backed_nested_repackage_spawn.ql`
-- `22_async_main_aliased_projected_root_array_repackage_spawn.ql`
-- `23_async_main_aliased_guard_refined_const_backed_array_repackage_spawn.ql`
-- `24_async_main_aliased_projected_root_nested_array_repackage_spawn.ql`
-- `25_async_main_aliased_guard_refined_const_backed_nested_array_repackage_spawn.ql`
-- `26_async_main_composed_dynamic_nested_array_repackage_spawn.ql`
-- `27_async_main_alias_sourced_composed_dynamic_nested_array_repackage_spawn.ql`
-- `28_async_main_guarded_alias_sourced_composed_dynamic_nested_array_repackage_spawn.ql`
-- `29_async_main_aliased_projected_root_forwarded_nested_array_repackage_spawn.ql`
-- `30_async_main_aliased_guard_refined_const_backed_forwarded_nested_array_repackage_spawn.ql`
-- `31_async_main_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn_with_tail_field.ql`
-- `32_async_main_guarded_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn_with_tail_field.ql`
-- `33_async_main_const_backed_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `34_async_main_guarded_const_backed_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `35_async_main_guarded_const_backed_double_root_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `36_async_main_guarded_const_backed_double_root_double_source_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `37_async_main_guarded_const_backed_double_root_double_source_row_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `38_async_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `39_async_main_guarded_const_backed_triple_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `40_async_main_guarded_const_backed_triple_root_triple_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `41_async_main_guarded_const_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `42_async_main_guarded_const_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_alias_nested_array_repackage_spawn.ql`
-- `43_async_main_guarded_const_backed_triple_root_triple_source_tail_queued_spawn.ql`
-- `44_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_spawn.ql`
-- `45_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_spawn.ql`
-- `46_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_chain_spawn.ql`
-- `47_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_alias_spawn.ql`
-- `48_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_chain_spawn.ql`
-- `49_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_forward_spawn.ql`
-- `50_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_inline_forward_spawn.ql`
-- `51_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_inline_forward_spawn.ql`
-- `52_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_spawn.ql`
-- `53_async_main_guarded_const_backed_triple_root_triple_source_tail_direct_inline_forward_spawn.ql`
-- `54_async_main_guarded_const_backed_triple_root_triple_source_tail_direct_inline_forward_await.ql`
-- `55_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_await.ql`
-- `56_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_inline_forward_await.ql`
-- `57_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_inline_forward_await.ql`
-- `58_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_forward_await.ql`
-- `59_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_inline_forward_await.ql`
-- `60_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_forward_await.ql`
-- `61_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_forward_await.ql`
-- `62_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_chain_forward_await.ql`
-- `63_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await.ql`
-- `64_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_chain_inline_forward_await.ql`
-- `65_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_forward_await.ql`
-- `66_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_forward_await.ql`
-- `67_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_forward_await.ql`
-- `68_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_inline_forward_await.ql`
-- `69_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_inline_forward_await.ql`
-- `70_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_forward_spawn.ql`
-- `71_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_forward_spawn.ql`
-- `72_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_forward_spawn.ql`
-- `73_async_main_aliased_guard_refined_static_alias_backed_projected_root.ql`
-- `74_async_main_aliased_guard_refined_static_alias_backed_nested_repackage_spawn.ql`
-- `75_async_main_aliased_guard_refined_static_alias_backed_forwarded_nested_array_repackage_spawn.ql`
-- `76_async_main_guarded_static_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `77_async_main_guarded_static_alias_backed_double_root_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `78_async_main_guarded_static_alias_backed_double_root_double_source_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `79_async_main_guarded_static_alias_backed_double_root_double_source_row_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `80_async_main_guarded_static_alias_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `81_async_main_guarded_static_alias_backed_triple_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `82_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `83_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql`
-- `84_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_alias_nested_array_repackage_spawn.ql`
-- `85_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queued_spawn.ql`
-- `86_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_spawn.ql`
-- `87_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_alias_spawn.ql`
-- `88_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_chain_spawn.ql`
-- `89_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_alias_spawn.ql`
-- `90_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_chain_spawn.ql`
-- `91_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_forward_spawn.ql`
-- `92_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_inline_forward_spawn.ql`
-- `93_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_inline_forward_spawn.ql`
-- `94_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_spawn.ql`
-- `95_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_direct_inline_forward_spawn.ql`
-- `96_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_direct_inline_forward_await.ql`
-- `97_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_await.ql`
-- `98_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_inline_forward_await.ql`
-- `99_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_inline_forward_await.ql`
-- `100_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_forward_await.ql`
-- `101_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_inline_forward_await.ql`
-- `102_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_forward_await.ql`
-- `103_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_alias_forward_await.ql`
-- `104_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_chain_forward_await.ql`
-- `105_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await.ql`
-- `106_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_chain_inline_forward_await.ql`
-- `107_async_main_import_alias_named_calls.ql`
-- `108_async_main_import_alias_direct_submit.ql`
-- `109_async_main_import_alias_aggregate_submit.ql`
-- `110_async_main_import_alias_array_submit.ql`
-- `111_async_main_import_alias_tuple_submit.ql`
-- `112_async_main_import_alias_forward_submit.ql`
-- `113_async_main_import_alias_helper_task_submit.ql`
-- `114_async_main_import_alias_helper_forward_submit.ql`
-- `115_async_main_import_alias_task_array_for_await.ql`
-- `116_async_main_import_alias_helper_task_array_for_await.ql`
-- `117_async_main_projected_task_array_for_await.ql`
-- `118_async_main_void_task_array_for_await.ql`
-- `119_async_main_awaited_aggregate_task_array_for_await.ql`
-- `120_async_main_awaited_nested_aggregate_task_array_for_await.ql`
-- `121_async_main_import_alias_awaited_aggregate_task_array_for_await.ql`
-- `122_async_main_inline_awaited_task_array_for_await.ql`
-- `123_async_main_awaited_tuple_projected_task_array_for_await.ql`
-- `124_async_main_awaited_array_projected_task_array_for_await.ql`
-- `125_async_main_tuple_for_await.ql`
-- `126_async_main_task_tuple_for_await.ql`
-- `127_async_main_import_alias_helper_task_tuple_for_await.ql`
-- `128_async_main_projected_task_tuple_for_await.ql`
-- `129_async_main_awaited_aggregate_task_tuple_for_await.ql`
-- `130_async_main_awaited_tuple_projected_task_tuple_for_await.ql`
-- `131_async_main_import_alias_awaited_aggregate_task_tuple_for_await.ql`
-- `132_async_main_inline_awaited_task_tuple_for_await.ql`
-- `133_async_main_awaited_nested_aggregate_task_tuple_for_await.ql`
-- `134_async_main_awaited_array_projected_task_tuple_for_await.ql`
-- `135_async_main_import_alias_task_tuple_for_await.ql`
-- `136_async_main_void_task_tuple_for_await.ql`
-- `137_async_main_const_tuple_for_await.ql`
-- `138_async_main_static_array_for_await.ql`
-- `139_async_main_import_alias_projected_const_tuple_for_await.ql`
-- `140_async_main_import_alias_projected_static_array_for_await.ql`
-- `141_async_main_import_alias_const_tuple_for_await.ql`
-- `142_async_main_import_alias_static_array_for_await.ql`
-- `143_async_main_call_root_projected_task_handle_consumes.ql`
-- `144_async_main_call_root_fixed_shape_for_await.ql`
-- `145_async_main_import_alias_call_root_fixed_shape_for_await.ql`
-- `146_async_main_nested_call_root_fixed_shape_for_await.ql`
-- `147_async_main_import_alias_nested_call_root_fixed_shape_for_await.ql`
-- `148_async_main_import_alias_call_root_projected_task_handle_consumes.ql`
-- `149_async_main_import_alias_nested_call_root_projected_task_handle_consumes.ql`
-- `150_async_main_import_alias_awaited_aggregate_projected_task_handle_consumes.ql`
-- `151_async_main_awaited_aggregate_projected_task_handle_consumes.ql`
-- `152_async_main_inline_projected_fixed_shape_for_await.ql`
-- `153_async_main_inline_projected_task_handle_consumes.ql`
-- `154_async_main_import_alias_inline_projected_task_handle_consumes.ql`
-- `155_async_main_import_alias_inline_projected_fixed_shape_for_await.ql`
-- `156_async_main_awaited_aggregate_projected_fixed_shape_for_await.ql`
-- `157_async_main_import_alias_awaited_aggregate_projected_fixed_shape_for_await.ql`
-- `158_async_main_nested_call_root_projected_task_handle_consumes.ql`
-- `159_async_main_inline_projected_fixed_shape_for_await_without_parens.ql`
-- `160_async_main_awaited_match_guards.ql`
-- `161_async_main_awaited_match_aggregate_guard_calls.ql`
-- `162_async_main_import_alias_awaited_match_guards.ql`
-- `163_async_main_awaited_match_nested_call_root_guards.ql`
-- `164_async_main_awaited_match_call_backed_nested_call_root_guards.ql`
-- `165_async_main_awaited_match_alias_backed_nested_call_root_guards.ql`
-- `166_async_main_awaited_match_binding_backed_nested_call_root_guards.ql`
-- `167_async_main_awaited_match_projection_backed_nested_call_root_guards.ql`
-- `168_async_main_awaited_match_item_backed_nested_call_root_guards.ql`
-- `169_async_main_awaited_match_item_backed_inline_combos.ql`
-- `170_async_main_awaited_match_call_backed_combos.ql`
-- `171_async_main_awaited_match_inline_aggregate_call_args.ql`
-- `172_async_main_awaited_match_inline_projection_roots.ql`
-- `173_async_main_awaited_match_nested_call_root_inline_combos.ql`
-- `174_async_main_spawned_aggregate_results.ql`
-- `175_async_main_zero_sized_and_recursive_aggregate_results.ql`
-- `176_async_main_zero_sized_helper_task_handle_flows.ql`
-- `177_async_main_zero_sized_projected_task_handle_consumes.ql`
-- `178_async_main_zero_sized_projected_task_handle_reinits.ql`
-- `179_async_main_zero_sized_conditional_task_handle_flows.ql`
-- `180_async_main_zero_sized_returned_task_handle_shapes.ql`
-- `181_async_main_zero_sized_aggregate_params.ql`
-- `182_async_main_zero_sized_call_root_projected_task_handle_consumes.ql`
-- `183_async_main_import_alias_zero_sized_projected_task_handle_consumes.ql`
-- `184_async_main_zero_sized_inline_projected_task_handle_consumes.ql`
-- `185_async_main_zero_sized_nested_call_root_projected_task_handle_consumes.ql`
-- `186_async_main_recursive_aggregate_params.ql`
-- `187_async_main_spawned_recursive_aggregate_params.ql`
-- `188_async_main_conditional_task_handle_flows.ql`
-- `189_async_main_spawn_bound_task_handles.ql`
-- `190_async_main_returned_task_handle_shapes.ql`
-- `191_async_main_projected_task_handle_reinit_families.ql`
-- `192_async_main_guard_refined_dynamic_path_families.ql`
-- `193_async_main_static_alias_projected_root_dynamic_reinit_families.ql`
-- `194_async_main_helper_task_handle_flows.ql`
-- `195_async_main_task_handle_payload_families.ql`
-- `196_async_main_aggregate_param_families.ql`
-- `197_async_main_aggregate_result_families.ql`
-- `198_async_main_dynamic_task_handle_path_families.ql`
-- `199_async_main_aliased_projected_root_repackage_families.ql`
-- `200_async_main_aliased_projected_root_spawn_families.ql`
-- `201_async_unsafe_function_bodies.ql`
-- `202_async_assignment_expressions.ql`
-- `203_async_dynamic_task_array_assignments.ql`
-- `204_async_tuple_assignment_expressions.ql`
-- `205_async_projected_root_dynamic_task_array_assignments.ql`
-- `206_async_local_assignment_expressions.ql`
-- `207_async_projected_root_tuple_assignment_expressions.ql`
-- `208_async_scalar_dynamic_array_assignments.ql`
-- `209_async_projected_root_assignment_expressions.ql`
-- `210_async_dynamic_assignment_expressions.ql`
-- `211_async_nested_projected_dynamic_assignment_expressions.ql`
-- `212_async_nested_projected_tuple_assignment_expressions.ql`
-- `213_async_nested_projected_assignment_expressions.ql`
-- `214_async_call_root_nested_projected_assignment_expressions.ql`
-- `215_async_import_alias_call_root_nested_projected_assignment_expressions.ql`
-- `216_async_inline_nested_projected_assignment_expressions.ql`
-- `217_async_call_root_nested_projected_dynamic_assignment_expressions.ql`
-- `218_async_import_alias_call_root_nested_projected_dynamic_assignment_expressions.ql`
-- `219_async_inline_nested_projected_dynamic_assignment_expressions.ql`
-- `220_async_call_root_nested_projected_tuple_assignment_expressions.ql`
-- `221_async_import_alias_call_root_nested_projected_tuple_assignment_expressions.ql`
-- `222_async_inline_nested_projected_tuple_assignment_expressions.ql`
-- `223_async_const_backed_tuple_assignment_expressions.ql`
-- `224_async_main_projected_const_item_values.ql`
-- `225_async_main_guarded_arithmetic_forwarded_task_handle_flows.ql`
+## Async main basics, aggregates, and task-handle payloads (`04`-`19`)
 
-Current status:
+| File | Locks | Exit |
+| --- | --- | --- |
+| `04_async_main_basics.ql` | basics | `28` |
+| `05_async_main_aggregates_and_for_await.ql` | aggregates and for await | `71` |
+| `06_async_main_task_handle_payloads.ql` | task handle payloads | `39` |
+| `07_async_main_projection_reinit.ql` | projection reinit | `45` |
+| `08_async_main_dynamic_task_arrays.ql` | dynamic task arrays | `70` |
+| `09_async_main_zero_sized.ql` | zero sized | `10` |
+| `10_async_main_guard_refined_projected_root.ql` | guard refined projected root | `49` |
+| `11_async_main_const_backed_projected_root.ql` | const backed projected root | `24` |
+| `12_async_main_aliased_projected_root.ql` | aliased projected root | `17` |
+| `13_async_main_aliased_const_backed_projected_root.ql` | aliased const backed projected root | `17` |
+| `14_async_main_aliased_guard_refined_projected_root.ql` | aliased guard refined projected root | `21` |
+| `15_async_main_aliased_guard_refined_const_backed_projected_root.ql` | aliased guard refined const backed projected root | `25` |
+| `16_async_main_aliased_projected_root_tuple_repackage_reinit.ql` | aliased projected root tuple repackage reinit | `31` |
+| `17_async_main_aliased_projected_root_struct_repackage_reinit.ql` | aliased projected root struct repackage reinit | `32` |
+| `18_async_main_aliased_projected_root_nested_repackage_reinit.ql` | aliased projected root nested repackage reinit | `33` |
+| `19_async_main_aliased_guard_refined_const_backed_nested_repackage_reinit.ql` | aliased guard refined const backed nested repackage reinit | `36` |
 
-- They are useful examples of the implemented async executable surface.
-- In this workspace, real local `ql build --emit exe` now succeeds for these files because program-mode codegen synthesizes the current minimal `qlrt_*` runtime support in-module.
-- `crates/ql-cli/tests/executable_examples.rs` now builds and runs these two-hundred-twenty examples with the real local toolchain and locks their exit codes.
-- The filenames run from `04` through `223`, but the real async executable example count is `220`.
-- `115_async_main_import_alias_task_array_for_await.ql` now locks the current task-array `for await` semantics where each aliased `Task[Int]` element is auto-awaited before the loop variable is bound, so the body can directly sum `value` and still exits with `42`.
-- `116_async_main_import_alias_helper_task_array_for_await.ql` now extends that same auto-awaited task-array `for await` surface to helper-returned fixed arrays reached through a same-file import alias, and still exits with `42`.
-- `117_async_main_projected_task_array_for_await.ql` now locks the projected-root variant where the iterable is a struct field carrying `[Task[Int]; 2]`, and still exits with `42`.
-- `118_async_main_void_task_array_for_await.ql` now locks the `Task[Void]` wildcard variant, confirming that task-backed `for await` also works when each iteration only contributes side effects and the program exits with `2`.
-- `119_async_main_awaited_aggregate_task_array_for_await.ql` now locks the first awaited-aggregate variant, where `await make_pending(...)` yields a struct carrying `[Task[Int]; 2]` and the projected field can immediately feed `for await`, still exiting with `42`.
-- `120_async_main_awaited_nested_aggregate_task_array_for_await.ql` now extends that same surface one level deeper to `env.bundle.tasks` after awaiting an outer aggregate result, and still exits with `42`.
-- `121_async_main_import_alias_awaited_aggregate_task_array_for_await.ql` now locks the same awaited-aggregate task-array `for await` path when the producing async helper is reached through a same-file import alias, and still exits with `42`.
-- `122_async_main_inline_awaited_task_array_for_await.ql` now locks the inline-awaited fixed-array root variant, where `await make_tasks(...)` itself becomes the iterable for `for await`, still exiting with `42`.
-- `123_async_main_awaited_tuple_projected_task_array_for_await.ql` now extends that same surface to awaited tuple projections, where `pair[0]` is a projected `[Task[Int]; 2]` root reached after awaiting an outer tuple result, and still exits with `42`.
-- `124_async_main_awaited_array_projected_task_array_for_await.ql` now extends the projected-root surface to awaited array projections, where `batches[0]` is a projected `[Task[Int]; 2]` root reached after awaiting an outer fixed array result, and still exits with `42`.
-- `125_async_main_tuple_for_await.ql` now locks the homogeneous tuple iterable variant, where `for await` can iterate a plain `(Int, Int)` tuple inside `async fn main`, still exiting with `42`.
-- `126_async_main_task_tuple_for_await.ql` now locks the task-tuple auto-await variant, where each `(Task[Int], Task[Int])` element is auto-awaited before binding `value`, still exiting with `42`.
-- `127_async_main_import_alias_helper_task_tuple_for_await.ql` now extends the same same-file import alias surface to helper-returned homogeneous task tuples, so `for await value in schedule(base: 20)` auto-awaits each tuple element and still exits with `42`.
-- `128_async_main_projected_task_tuple_for_await.ql` now locks the projected-root tuple variant, where the iterable is a struct field carrying `(Task[Int], Task[Int])`, and still exits with `42`.
-- `129_async_main_awaited_aggregate_task_tuple_for_await.ql` now locks the first awaited-aggregate task-tuple variant, where `await make_pending(...)` yields a struct carrying `(Task[Int], Task[Int])` and the projected field can immediately feed `for await`, still exiting with `42`.
-- `130_async_main_awaited_tuple_projected_task_tuple_for_await.ql` now extends the same tuple surface to awaited tuple projections, where `pair[0]` is a projected `(Task[Int], Task[Int])` root reached after awaiting an outer tuple result, and still exits with `42`.
-- `131_async_main_import_alias_awaited_aggregate_task_tuple_for_await.ql` now locks the same awaited-aggregate task-tuple path when the producing async helper is reached through a same-file import alias, and still exits with `42`.
-- `132_async_main_inline_awaited_task_tuple_for_await.ql` now locks the inline-awaited task-tuple root variant, where `await make_tasks(...)` itself becomes the iterable for `for await`, still exiting with `42`.
-- `133_async_main_awaited_nested_aggregate_task_tuple_for_await.ql` now extends that same surface one level deeper to `env.bundle.tasks` after awaiting an outer aggregate result, and still exits with `42`.
-- `134_async_main_awaited_array_projected_task_tuple_for_await.ql` now extends the projected-root tuple surface to awaited array projections, where `batches[0]` is a projected `(Task[Int], Task[Int])` root reached after awaiting an outer fixed array result, and still exits with `42`.
-- `135_async_main_import_alias_task_tuple_for_await.ql` now locks the same same-file import alias surface for direct task-tuple roots, so `for await value in (run(value: 20), run(value: 22))` auto-awaits each tuple element and still exits with `42`.
-- `136_async_main_void_task_tuple_for_await.ql` now locks the `Task[Void]` task-tuple wildcard variant, confirming that tuple-backed `for await` also works when each iteration only contributes side effects and the program exits with `2`.
-- `137_async_main_const_tuple_for_await.ql` now locks the same-file `const` homogeneous tuple root variant, where `for await` can iterate `VALUES` directly inside `async fn main`, still exiting with `42`.
-- `138_async_main_static_array_for_await.ql` now locks the same-file `static` fixed-array root variant for `for await`, still exiting with `42`.
-- `139_async_main_import_alias_projected_const_tuple_for_await.ql` now locks the same-file import-alias projected const-root tuple variant, where `DATA.values` is a projected `(Int, Int)` root reached through a same-file `const` item alias, and still exits with `42`.
-- `140_async_main_import_alias_projected_static_array_for_await.ql` now locks the same-file import-alias projected static-root array variant, where `DATA.values` is a projected `[Int; 2]` root reached through a same-file `static` item alias, and still exits with `42`.
-- `141_async_main_import_alias_const_tuple_for_await.ql` now locks the same-file import-alias direct const-root tuple variant, where `for await` iterates a `(Int, Int)` root reached directly through a same-file `const` item alias, and still exits with `42`.
-- `142_async_main_import_alias_static_array_for_await.ql` now locks the same-file import-alias direct static-root array variant, where `for await` iterates a `[Int; 2]` root reached directly through a same-file `static` item alias, and still exits with `42`.
-- `143_async_main_call_root_projected_task_handle_consumes.ql` now locks the direct call-root projected task-handle consume variant, where `await tuple_tasks(10)[0]`, `spawn pair_tasks(11).left`, `await bundle_tasks(20).tasks[0]`, and `spawn bundle_tasks(0).tasks[1]` all consume projected task handles directly from call-root or projected call-root expressions and still exit with `42`.
-- `144_async_main_call_root_fixed_shape_for_await.ql` now locks the direct call-root fixed-shape `for await` variant, where `for await value in array_values(8)`, `for await value in tuple_values(4)`, `for await value in task_values(2)`, and `for await value in make_pending(5).tasks` all iterate directly from call-root or projected call-root fixed-shape iterable expressions and still exit with `42`.
-- `145_async_main_import_alias_call_root_fixed_shape_for_await.ql` now locks the same-file import-alias call-root fixed-shape `for await` variant, where `for await value in values(8)`, `for await value in pairs(4)`, `for await value in tasks(2)`, and `for await value in pending(5).tasks` all iterate directly from import-aliased call-root or projected import-aliased call-root fixed-shape iterable expressions and still exit with `42`.
-- `146_async_main_nested_call_root_fixed_shape_for_await.ql` now locks the nested call-root fixed-shape `for await` variant, where `for await value in array_env(8).payload.values`, `for await value in tuple_env(4).payload.values`, `for await value in task_tuple_env(2).payload.values`, and `for await value in deep_task_env(5).outer.payload.tasks` all iterate directly from nested projected call-root fixed-shape iterable expressions and still exit with `42`.
-- `147_async_main_import_alias_nested_call_root_fixed_shape_for_await.ql` now locks the same-file import-alias nested call-root fixed-shape `for await` variant, where `for await value in arrays(8).payload.values`, `for await value in tuples(4).payload.values`, `for await value in task_tuples(2).payload.values`, and `for await value in deep(5).outer.payload.tasks` all iterate directly from import-aliased nested projected call-root fixed-shape iterable expressions and still exit with `42`.
-- `148_async_main_import_alias_call_root_projected_task_handle_consumes.ql` now locks the same-file import-alias call-root projected task-handle consume variant, where `await tuples(10)[0]`, `spawn pairs(11).left`, `await bundles(20).tasks[0]`, and `spawn bundles(0).tasks[1]` all consume projected task handles directly from import-aliased call-root expressions and still exit with `42`.
-- `149_async_main_import_alias_nested_call_root_projected_task_handle_consumes.ql` now locks the same-file import-alias nested call-root projected task-handle consume variant, where `await tuples(10).payload.values[0]`, `spawn pairs(11).payload.left`, `await deep(20).outer.payload.tasks[0]`, and `spawn deep(0).outer.payload.tasks[1]` all consume projected task handles directly from import-aliased nested call-root expressions and still exit with `42`.
-- `150_async_main_import_alias_awaited_aggregate_projected_task_handle_consumes.ql` now locks the same-file import-alias awaited-aggregate projected task-handle consume variant, where `await (await tuples(10)).payload.values[0]`, `spawn (await pairs(11)).payload.left`, `await (await deep(20)).outer.payload.tasks[0]`, and `spawn (await deep(0)).outer.payload.tasks[1]` all consume projected task handles directly from import-aliased awaited aggregate expressions and still exit with `42`.
-- `151_async_main_awaited_aggregate_projected_task_handle_consumes.ql` now locks the direct awaited-aggregate projected task-handle consume variant, where `await (await make_tuple_env(10)).payload.values[0]`, `spawn (await make_pair_env(11)).payload.left`, `await (await make_deep_env(20)).outer.payload.tasks[0]`, and `spawn (await make_deep_env(0)).outer.payload.tasks[1]` all consume projected task handles directly from awaited aggregate expressions and still exit with `42`.
-- `152_async_main_inline_projected_fixed_shape_for_await.ql` now locks the parenthesized inline aggregate projected fixed-shape `for await` variant, where `for await value in (ScalarArrayPayload { values: [8, 9] }).values`, `for await value in (ScalarTuplePayload { values: (4, 5) }).values`, `for await value in (TaskTuplePayload { values: (worker(2), worker(3)) }).values`, and `for await value in (DeepPending { outer: PendingEnvelope { payload: Pending { tasks: [worker(5), worker(6)] } } }).outer.payload.tasks` all iterate directly from inline aggregate projected iterable expressions and still exit with `42`.
-- `153_async_main_inline_projected_task_handle_consumes.ql` now locks the parenthesized inline aggregate projected task-handle consume variant, where `await (TuplePayload { values: (worker(10), worker(11)) }).values[0]`, `spawn (Pair { left: worker(11), right: worker(12) }).left`, `await (DeepEnvelope { outer: BundleEnvelope { payload: Bundle { tasks: [worker(20), worker(21)] } } }).outer.payload.tasks[0]`, and `spawn (DeepEnvelope { outer: BundleEnvelope { payload: Bundle { tasks: [worker(0), worker(1)] } } }).outer.payload.tasks[1]` all consume projected task handles directly from inline aggregate expressions and still exit with `42`.
-- `154_async_main_import_alias_inline_projected_task_handle_consumes.ql` now locks the same-file import-alias inline aggregate projected task-handle consume variant, where `await (TuplePayload { values: (run(10), run(11)) }).values[0]`, `spawn (Pair { left: run(11), right: run(12) }).left`, `await (DeepEnvelope { outer: BundleEnvelope { payload: Bundle { tasks: [run(20), run(21)] } } }).outer.payload.tasks[0]`, and `spawn (DeepEnvelope { outer: BundleEnvelope { payload: Bundle { tasks: [run(0), run(1)] } } }).outer.payload.tasks[1]` all consume projected task handles directly from import-aliased inline aggregate expressions and still exit with `42`.
-- `155_async_main_import_alias_inline_projected_fixed_shape_for_await.ql` now locks the same-file import-alias inline aggregate projected fixed-shape `for await` variant, where `for await value in (ScalarArrayPayload { values: [make_value(8), make_value(9)] }).values`, `for await value in (ScalarTuplePayload { values: (make_value(4), make_value(5)) }).values`, `for await value in (TaskTuplePayload { values: (run(2), run(3)) }).values`, and `for await value in (DeepPending { outer: PendingEnvelope { payload: Pending { tasks: [run(5), run(6)] } } }).outer.payload.tasks` all iterate directly from import-aliased inline aggregate projected iterable expressions and still exit with `42`.
-- `156_async_main_awaited_aggregate_projected_fixed_shape_for_await.ql` now locks the awaited-aggregate projected fixed-shape `for await` variant, where `for await value in (await array_env(8)).payload.values`, `for await value in (await tuple_env(4)).payload.values`, `for await value in (await task_tuple_env(2)).payload.values`, and `for await value in (await deep_task_env(5)).outer.payload.tasks` all iterate directly from awaited aggregate projected iterable expressions and still exit with `42`.
-- `157_async_main_import_alias_awaited_aggregate_projected_fixed_shape_for_await.ql` now locks the same-file import-alias awaited-aggregate projected fixed-shape `for await` variant, where `for await value in (await arrays(8)).payload.values`, `for await value in (await tuples(4)).payload.values`, `for await value in (await task_tuples(2)).payload.values`, and `for await value in (await deep(5)).outer.payload.tasks` all iterate directly from import-aliased awaited aggregate projected iterable expressions and still exit with `42`.
-- `158_async_main_nested_call_root_projected_task_handle_consumes.ql` now locks the direct nested call-root projected task-handle consume variant, where `await tuple_env(10).payload.values[0]`, `spawn pair_env(11).payload.left`, `await deep_env(20).outer.payload.tasks[0]`, and `spawn deep_env(0).outer.payload.tasks[1]` all consume projected task handles directly from nested call-root expressions and still exit with `42`.
-- `159_async_main_inline_projected_fixed_shape_for_await_without_parens.ql` now locks the unparenthesized inline aggregate projected fixed-shape `for await` variant, where `for await value in ScalarArrayPayload { values: [8, 9] }.values`, `for await value in ScalarTuplePayload { values: (4, 5) }.values`, `for await value in TaskTuplePayload { values: (worker(2), worker(3)) }.values`, and `for await value in DeepPending { outer: PendingEnvelope { payload: Pending { tasks: [worker(5), worker(6)] } } }.outer.payload.tasks` all iterate directly from inline aggregate projected iterable expressions without requiring an extra outer pair of parentheses and still exit with `42`.
-- `160_async_main_awaited_match_guards.ql` now locks the awaited `match` guard variant for `async fn main`, where `let first = await fetch_value(...); match first { current if offset(...) == 22 => ... }` and `let second = await load_state(...); match second { current if current.slot.ready => ... }` confirm that awaited scalar scrutinees plus direct-call guards, and awaited aggregate scrutinees plus projection guards, both lower through the current executable async surface and still exit with `42`.
-- `161_async_main_awaited_match_aggregate_guard_calls.ql` now locks the awaited aggregate `match` guard-call variant for `async fn main`, where `match first { current if matches(expected: 22, value: current.values) => ... }` and `match second { current if matches(expected: 22, value: pair(value: current.values.left)) => ... }` confirm that awaited aggregate scrutinees can now feed both projected aggregate guard-call arguments and call-backed aggregate guard-call arguments through the current executable async surface and still exit with `42`.
-- `162_async_main_import_alias_awaited_match_guards.ql` now locks the same-file import-alias awaited `match` guard variant for `async fn main`, where `let first = await load_scalar(...); match first { current if shift(...) == 22 => ... }`, `match second { current if check(expected: 22, value: current.values) => ... }`, and `match third { current if check(expected: 22, value: make_pair(value: current.values.left)) => ... }` confirm that both awaited helper calls and guard helpers can flow through same-file `use ... as ...` aliases on the current executable async surface and still exit with `62`.
-- `163_async_main_awaited_match_nested_call_root_guards.ql` now locks the awaited nested call-root `match` guard variant for `async fn main`, where `match first { current if pack(current).values[slot(current)] == 4 => ... }`, `match second { current if ready(pack(current).values[slot(current)]) => ... }`, and `match third { current if check(value: pack(current).values[slot(current)], expected: 4) => ... }` confirm that awaited scalar scrutinees can now feed nested call-root runtime projections into direct scalar comparison guards, direct predicate guards, and scalar guard-call arguments through the current executable async surface and still exit with `42`.
-- `164_async_main_awaited_match_call_backed_nested_call_root_guards.ql` now locks the awaited call-backed nested call-root `match` guard variant for `async fn main`, where `match first { true if enabled(extra: flag(pack(3)[slot(3)] == 4), state: flag_state(flag(pack(3)[slot(3)] == 4))) => ... }`, `match second { current if [pack(current)[slot(current)], seed(8), seed(9)][0] == seed(4) => ... }`, and `match third { current if equal(expected: seed(4), value: [pack(current)[slot(current)], seed(8), 9][0]) => ... }` confirm that awaited scrutinees can now carry call-backed nested call-root projections into direct predicate guards, inline aggregate element guards, and scalar guard-call arguments through the current executable async surface and still exit with `42`.
-- `165_async_main_awaited_match_alias_backed_nested_call_root_guards.ql` now locks the awaited alias-backed nested call-root `match` guard variant for `async fn main`, where `match first { true if allow(extra: flag(pack(3)[slot(3)] == literal(4)), state: make(flag(pack(3)[slot(3)] == literal(4)))) => ... }`, `match second { current if [pack(current)[slot(current)], literal(8), literal(9)][0] == literal(4) => ... }`, and `match third { current if check(expected: literal(4), value: [pack(current)[slot(current)], literal(8), 9][0]) => ... }` confirm that awaited scrutinees can now carry same-file import-alias backed nested call-root projections into direct predicate guards, inline aggregate element guards, and scalar guard-call arguments through the current executable async surface and still exit with `42`.
-- `166_async_main_awaited_match_binding_backed_nested_call_root_guards.ql` now locks the awaited binding-backed nested call-root `match` guard variant for `async fn main`, where `match first { current if enabled(extra: bundle(current.value)[offset(current.value)] == 4, state: current) => ... }`, `match second { current if [bundle(current.value)[offset(current.value)], current.value + 5, 9][0] == 4 => ... }`, and `match third { current if matches(expected: 4, value: [bundle(current.value)[offset(current.value)], current.value, 9][0]) => ... }` confirm that awaited aggregate scrutinees can now use their current binding directly as both guard input and nested call-root projection source through the current executable async surface and still exit with `42`.
-- `167_async_main_awaited_match_projection_backed_nested_call_root_guards.ql` now locks the awaited projection-backed nested call-root `match` guard variant for `async fn main`, where `match first { true if enabled(extra: bundle(config.slot.value)[offset(config.slot.value)] == 4, state: state(bundle(config.slot.value)[offset(config.slot.value)] == 4)) => ... }`, `match second { current if [bundle(config.slot.value)[offset(config.slot.value)], current + 5, 9][0] == 4 => ... }`, and `match third { current if matches(expected: 4, value: [bundle(config.slot.value)[offset(config.slot.value)], current, 9][0]) => ... }` confirm that read-only projection roots can now feed awaited `match` guards together with nested call-root projections through the current executable async surface and still exit with `42`.
-- `168_async_main_awaited_match_item_backed_nested_call_root_guards.ql` now locks the awaited item-backed nested call-root `match` guard variant for `async fn main`, where `match first { true if enabled(extra: INPUT[0] == bundle(3)[offset(3)], state: state(bundle(3)[offset(3)] == 4)) => ... }`, `match second { current if [bundle(current)[offset(current)], INPUT[1], INPUT[2]][0] == INPUT[0] => ... }`, and `match third { current if matches(expected: INPUT[0], value: [bundle(current)[offset(current)], 8, 9][0]) => ... }` confirm that same-file item-backed roots can now combine with awaited scrutinees and nested call-root projections across direct predicate guards, inline aggregate element guards, and scalar guard-call arguments through the current executable async surface and still exit with `42`.
-- `169_async_main_awaited_match_item_backed_inline_combos.ql` now locks the awaited item/import-alias-backed inline `match` guard variant for `async fn main`, where `match first { true if enabled(extra: true, state: State { ready: true, value: 7 }) => ... }`, `match second { current if (INPUT[0], current)[1] == READY.value => ... }`, and `match third { current if [INPUT[0], current + 1, INPUT[2]][current - 2] == 4 => ... }` confirm that same-file item-backed inline tuple/array roots and import-aliased direct guard helpers can now combine with awaited scrutinees through the current executable async surface and still exit with `42`.
-- `170_async_main_awaited_match_call_backed_combos.ql` now locks the awaited call-backed direct `match` guard variant for `async fn main`, where `match first { true if enabled(extra: ready(true), state: State { ready: ready(true) }) => ... }`, `match second { current if matches((seed(0), current), 22) => ... }`, and `match third { current if items(current)[slot(current)] == 4 => ... }` confirm that direct scalar calls can now combine with awaited scrutinees across inline struct fields, inline tuple guard-call arguments, and direct call-root runtime projection guards through the current executable async surface and still exit with `42`.
-- `171_async_main_awaited_match_inline_aggregate_call_args.ql` now locks the awaited inline aggregate guard-call argument variant for `async fn main`, where `match first { true if enabled(State { ready: true }) => ... }`, `match second { current if matches((0, current), 22) => ... }`, and `match third { current if contains([current, current + 1, current + 2], 4) => ... }` confirm that inline struct, tuple, and array aggregate arguments can now flow directly into awaited `match` guard calls through the current executable async surface and still exit with `42`.
-- `172_async_main_awaited_match_inline_projection_roots.ql` now locks the awaited inline projection-root variant for `async fn main`, where `match first { current if (0, current)[1] == 22 => ... }`, `match second { current if State { value: current }.value == 22 => ... }`, and `match third { current if [current, current + 1, current + 2][1] == 4 => ... }` confirm that inline tuple, struct, and array projection roots can now participate directly in awaited `match` guards through the current executable async surface and still exit with `42`.
-- `173_async_main_awaited_match_nested_call_root_inline_combos.ql` now locks the awaited nested call-root inline-combo variant for `async fn main`, where `match first { current if [pack(current).values[slot(current)], current + 1, 6][0] == 4 => ... }`, `match second { current if contains([current, pack(current).values[slot(current)], 9], 4) => ... }`, and `match third { current if matches((8, pack(current).values[slot(current)]), 4) => ... }` confirm that nested call-root runtime projections can now continue flowing into inline projection roots plus inline array/tuple guard-call arguments through the current executable async surface and still exit with `42`.
-- `174_async_main_spawned_aggregate_results.ql` now locks the spawned aggregate result variant for `async fn main`, where `spawn tuple_worker()`, `spawn array_worker()`, and `spawn pair_worker()` each return fixed-shape aggregate payloads that can be awaited back into tuple / fixed-array / struct values on the executable surface and still exit with `21`.
-- `175_async_main_zero_sized_and_recursive_aggregate_results.ql` now locks the zero-sized plus recursive aggregate result family for `async fn main`, where zero-sized `[Int; 0]` / `Wrap` results and recursive `(Pair, [Int; 2])` fixed-shape aggregate results both succeed through direct `await` and `spawn -> await` paths on the executable surface and still exit with `22`.
-- `176_async_main_zero_sized_helper_task_handle_flows.ql` now locks the zero-sized helper task-handle flow family for `async fn main`, where helper-returned `Task[Wrap]`, bound helper handles, `spawn schedule()`, forwarded zero-sized handles, and `spawn forward(next)` all survive the executable surface and still exit with `5`.
-- `177_async_main_zero_sized_projected_task_handle_consumes.ql` now locks the zero-sized projected task-handle consume family for `async fn main`, where tuple / fixed-array / struct-field projections can mix `await` and `spawn -> await` on `Task[Wrap]` payloads through the executable surface and still exit with `6`.
-- `178_async_main_zero_sized_projected_task_handle_reinits.ql` now locks the zero-sized projected task-handle reinit family for `async fn main`, where tuple / fixed-array / struct-field projections can be awaited, reinitialized, and awaited again, while the same literal-index array path also survives a dominated conditional reinit, and the executable surface still exits with `7`.
-- `179_async_main_zero_sized_conditional_task_handle_flows.ql` now locks the zero-sized conditional task-handle flow family for `async fn main`, where branch-local `spawn task; task = fresh_worker()`, the reverse-branch shape, conditional async-call `spawn`, and conditional helper-task `spawn` all survive the executable surface and still exit with `6`.
-- `180_async_main_zero_sized_returned_task_handle_shapes.ql` now locks the zero-sized returned task-handle shape family for `async fn main`, where local-returned `Task[Wrap]`, awaited aggregate-returned `Task[Wrap]`, and awaited struct-carried `Task[Wrap]` payloads all survive the executable surface and still exit with `5`.
-- `181_async_main_zero_sized_aggregate_params.ql` now locks the zero-sized aggregate parameter family for `async fn main`, where `[Int; 0]`, `Wrap`, and `[[Int; 0]; 1]` parameters all survive both direct `await worker(...)` and `spawn worker(...) -> await task` paths on the executable surface and still exit with `14`.
-- `182_async_main_zero_sized_call_root_projected_task_handle_consumes.ql` now locks the zero-sized call-root and awaited-aggregate projected task-handle consume family for `async fn main`, where `await tuple_tasks()[0]`, `spawn pair_tasks().left`, `await bundle_tasks().tasks[0]`, `await (await make_tuple_env()).payload.values[0]`, `spawn (await make_pair_env()).payload.left`, and `await (await make_deep_env()).outer.payload.tasks[0]` all survive the executable surface and still exit with `6`.
-- `183_async_main_import_alias_zero_sized_projected_task_handle_consumes.ql` now locks the same-file import-alias version of that zero-sized consume family for `async fn main`, where `await tuples()[0]`, `spawn pairs().left`, `await bundles().tasks[0]`, `await (await tuple_env()).payload.values[0]`, `spawn (await pair_env()).payload.left`, and `await (await deep_env()).outer.payload.tasks[0]` all survive the executable surface and still exit with `6`.
-- `184_async_main_zero_sized_inline_projected_task_handle_consumes.ql` now locks the zero-sized inline projected consume family for `async fn main`, where inline tuple / struct / deep aggregate roots can project `Task[Wrap]` values into `await` and `spawn -> await` consume sites through the executable surface and still exit with `4`.
-- `185_async_main_zero_sized_nested_call_root_projected_task_handle_consumes.ql` now locks the zero-sized nested call-root projected consume family for `async fn main`, where `tuple_env().payload.values[0]`, `pair_env().payload.left`, and `deep_env().outer.payload.tasks[...]` all survive `await` and `spawn -> await` consume paths through the executable surface and still exit with `4`.
-- `186_async_main_recursive_aggregate_params.ql` now locks the recursive aggregate parameter family for `async fn main`, where a non-zero-sized struct plus fixed-array parameter can flow through direct `await worker(...)` on the executable surface and still exit with `6`.
-- `187_async_main_spawned_recursive_aggregate_params.ql` now locks the spawned recursive aggregate parameter family for `async fn main`, where that same non-zero-sized struct plus fixed-array parameter flow also survives `spawn worker(...) -> await task` and still exits with `6`.
-- `188_async_main_conditional_task_handle_flows.ql` now locks the regular-size conditional task-handle flow family for `async fn main`, where branch-local `spawn task; task = fresh_worker()`, the reverse-branch shape, conditional async-call `spawn`, and conditional helper-task `spawn` all survive the executable surface and still exit with `6`.
-- `189_async_main_spawn_bound_task_handles.ql` now locks the bound-task `spawn` family for `async fn main`, where already-bound local `Task[Int]` values can be spawned and awaited back through the executable surface and still exit with `3`.
-- `190_async_main_returned_task_handle_shapes.ql` now locks the regular-size returned task-handle shape family for `async fn main`, where sync helper-returned `Task[Int]`, awaited `Task[Int]` returned from an async helper, and awaited aggregate-carried `Task[Int]` fields all survive both direct `await` and `spawn -> await` paths on the executable surface and still exit with `21`.
-- `191_async_main_projected_task_handle_reinit_families.ql` now locks the regular-size projected reinit family for `async fn main`, where fixed-array literal projected reinit, dominated conditional literal reinit, stable projected dynamic reinit, conditional projected dynamic reinit, and projected-root dynamic reinit all survive the executable surface and still exit with `50`.
-- `192_async_main_guard_refined_dynamic_path_families.ql` now locks the guard-refined dynamic path family for `async fn main`, where direct dynamic reinit, projected dynamic reinit, aliased projected-root guard refinement, const-backed alias-root guard refinement, arithmetic-backed direct / projected guard refinement, and same-file import-alias wrapped arithmetic direct / alias-root projected guard refinement all survive the executable surface and still exit with `144`.
-- `193_async_main_static_alias_projected_root_dynamic_reinit_families.ql` now locks the static-alias-backed projected-root dynamic reinit family for `async fn main`, where a same-file `static` item plus `use ... as ...` alias drives both direct projected-root dynamic reinit and its equality-guard-refined variant through the executable surface, and the program still exits with `42`.
-- `194_async_main_helper_task_handle_flows.ql` now locks the regular-size helper task-handle flow family for `async fn main`, where helper-returned `Task[Int]`, helper-bound handles, `spawn schedule(...)`, helper-bound `spawn`, local-return handles, forwarded handles, and `spawn forward(task)` all survive the executable surface and still exit with `28`.
-- `195_async_main_task_handle_payload_families.ql` now locks the regular-size task-handle payload family for `async fn main`, where chained awaited `Task[Int]` results, tuple task payloads, fixed-array task payloads, and nested aggregate task-field payloads all survive mixed `await` / `spawn -> await` consume paths on the executable surface and still exit with `61`.
-- `196_async_main_aggregate_param_families.ql` now locks the regular-size aggregate param family for `async fn main`, where plain struct + fixed-array params and nested aggregate params both survive direct `await` and `spawn -> await` paths on the executable surface and still exit with `136`.
-- `197_async_main_aggregate_result_families.ql` now locks the regular-size aggregate result family for `async fn main`, where tuple / fixed-array / struct aggregate results and recursive fixed-shape aggregate results all survive both direct `await` and `spawn -> await` paths on the executable surface and still exit with `62`.
-- `198_async_main_dynamic_task_handle_path_families.ql` now locks the stable-dynamic task-handle success-path family for `async fn main`, where aliased projected-root dynamic reinit, const-backed alias-root dynamic reinit, composed dynamic reinit, alias-sourced composed dynamic reinit, direct inline foldable `if` / minimal literal `match` index reinit, branch-selected `const` / `static` item-backed dynamic reinit, arithmetic-backed literal / projection reinit, same-file import-alias wrapped branch-selected item reinit, and same-file import-alias wrapped arithmetic item reinit all survive the executable surface and still exit with `207`.
-- `199_async_main_aliased_projected_root_repackage_families.ql` now locks the aliased projected-root repackage family for `async fn main`, where source-root reinit is followed by tuple, struct, and nested aggregate repackaging of the same alias-root task handle before `await`, and that same family now also covers same-file import-alias wrapped arithmetic item values on direct alias-root, projected-root, alias-sourced composed-dynamic, and guard-refined alias-sourced composed-dynamic forms, including the guarded bundle-alias-forwarded, bundle-alias-inline-forwarded, queued-root-forwarded, queued-root-inline-forwarded, queued-root-alias-forwarded, queued-root-alias-inline-forwarded, queued-root-chain-forwarded, queued-root-chain-inline-forwarded, queued-local-alias, queued-local-chain, queued-local-forwarded, queued-local-inline-forwarded, bundle-chain-forwarded, and bundle-chain-inline-forwarded await variants, while the executable surface exits with `690`.
-- `200_async_main_aliased_projected_root_spawn_families.ql` now locks the aliased projected-root spawn family for `async fn main`, where source-root reinit is followed by nested aggregate, fixed-array aggregate, nested fixed-array aggregate, and helper-forwarded nested fixed-array aggregate repackaging before `spawn -> await`, and that same family now also covers same-file import-alias wrapped arithmetic item values on direct alias-root, projected-root, alias-sourced composed-dynamic, and guard-refined alias-sourced composed-dynamic forms, including the guarded bundle-alias-forwarded, bundle-alias-inline-forwarded, queued-root-forwarded, queued-root-inline-forwarded, queued-root-alias-forwarded, queued-root-alias-inline-forwarded, queued-root-chain-forwarded, queued-root-chain-inline-forwarded, queued-local-alias, queued-local-chain, queued-local-forwarded, queued-local-inline-forwarded, bundle-chain-forwarded, and bundle-chain-inline-forwarded spawn variants, while the executable surface exits with `772`.
-- `201_async_unsafe_function_bodies.ql` now locks the minimal async `unsafe fn` body executable surface, where an unsafe-marked async helper and `async unsafe fn main` both lower through the current task-backed program entry path and still exit with `7`.
-- `202_async_assignment_expressions.ql` now locks the async assignment-expression executable surface, where ordinary struct-field and fixed-array literal-index assignment expressions can reuse awaited scalar results and immediately feed later scalar computation inside `async fn main`, and the executable surface still exits with `27`.
-- `203_async_dynamic_task_array_assignments.ql` now locks the direct-root dynamic task-array assignment executable surface, where `tasks[index] = worker(...)` can run before later literal-index `await` consumes in `async fn main`, and the executable surface still exits with `11`.
-- `204_async_tuple_assignment_expressions.ql` now locks the async tuple assignment-expression executable surface, where tuple literal-index assignments can reuse awaited scalar results and immediately feed later scalar computation inside `async fn main`, and the executable surface still exits with `19`.
-- `205_async_projected_root_dynamic_task_array_assignments.ql` now locks the projected-root dynamic task-array assignment executable surface, where `pending.tasks[index] = worker(...)` can run before later literal-index `await` consumes in `async fn main`, and the executable surface still exits with `12`.
-- `206_async_local_assignment_expressions.ql` now locks the async mutable-local assignment-expression executable surface, where `total = await worker(...)` and later `total = first + 5` can both yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `31`.
-- `207_async_projected_root_tuple_assignment_expressions.ql` now locks the async projected-root tuple assignment-expression surface, where `inner.pair[0] = await worker(...)` and later `inner.pair[1] = first + 5` can both yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `19`.
-- `208_async_scalar_dynamic_array_assignments.ql` now locks the async scalar dynamic array assignment surface, where both `values[index] = ...` and `wrap.values[index] = ...` on non-`Task[...]` arrays can execute through runtime indices inside `async fn main`, and the executable surface still exits with `23`.
-- `209_async_projected_root_assignment_expressions.ql` now locks the async projected-root assignment-expression surface, where `holder.pair.value = await worker(...)` and later `holder.pair.values[1] = first + 5` can both yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `13`.
-- `210_async_dynamic_assignment_expressions.ql` now locks the async dynamic assignment-expression surface, where both `values[index] = ...` and `wrap.values[index] = ...` on non-`Task[...]` arrays yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `46`.
-- `211_async_nested_projected_dynamic_assignment_expressions.ql` now locks the async nested projected-root dynamic assignment-expression surface, where `env.payload.values[index] = ...` yields a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `20`.
-- `212_async_nested_projected_tuple_assignment_expressions.ql` now locks the async nested projected-root tuple assignment-expression surface, where `env.inner.pair[0] = await worker(...)` and `env.inner.pair[1] = ...` both yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `22`.
-- `213_async_nested_projected_assignment_expressions.ql` now locks the async nested projected-root assignment-expression surface, where `env.holder.pair.value = await worker(...)` and `env.holder.pair.values[1] = ...` both yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `16`.
-- `214_async_call_root_nested_projected_assignment_expressions.ql` now locks the async call-root nested projected assignment-expression surface, where `make_env().holder.pair.value = await worker(...)` and `make_env().holder.pair.values[1] = ...` both yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `14`.
-- `215_async_import_alias_call_root_nested_projected_assignment_expressions.ql` now locks the async import-alias call-root nested projected assignment-expression surface, where `env().holder.pair.value = await worker(...)` and `env().holder.pair.values[1] = ...` both yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `14`.
-- `216_async_inline_nested_projected_assignment_expressions.ql` now locks the async inline nested projected assignment-expression surface, where `(Env { ... }).holder.pair.value = await worker(...)` and `(Env { ... }).holder.pair.values[1] = ...` both yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `14`.
-- `217_async_call_root_nested_projected_dynamic_assignment_expressions.ql` now locks the async call-root nested projected dynamic assignment-expression surface, where `make_env().payload.values[index] = ...` yields a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `14`.
-- `218_async_import_alias_call_root_nested_projected_dynamic_assignment_expressions.ql` now locks the async import-alias call-root nested projected dynamic assignment-expression surface, where `env().payload.values[index] = ...` yields a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `14`.
-- `219_async_inline_nested_projected_dynamic_assignment_expressions.ql` now locks the async inline nested projected dynamic assignment-expression surface, where `(Env { ... }).payload.values[index] = ...` yields a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `14`.
-- `220_async_call_root_nested_projected_tuple_assignment_expressions.ql` now locks the async call-root nested projected tuple assignment-expression surface, where `make_env().inner.pair[0] = await worker(...)` and `make_env().inner.pair[1] = ...` both yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `22`.
-- `221_async_import_alias_call_root_nested_projected_tuple_assignment_expressions.ql` now locks the async import-alias call-root nested projected tuple assignment-expression surface, where `env().inner.pair[0] = await worker(...)` and `env().inner.pair[1] = ...` both yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `22`.
-- `222_async_inline_nested_projected_tuple_assignment_expressions.ql` now locks the async inline nested projected tuple assignment-expression surface, where `(Env { ... }).inner.pair[0] = await worker(...)` and `(Env { ... }).inner.pair[1] = ...` both yield a result value that immediately participates in later scalar computation inside `async fn main`, and the executable surface still exits with `22`.
-- `223_async_const_backed_tuple_assignment_expressions.ql` now locks the async tuple constant-index read/write surface where same-file `const` / `static` items, branch-selected const `if` / literal `match` item values, direct inline foldable `if` / `match` integer expressions, struct-field projections, integer arithmetic, same-file `use ... as ...` aliases, and immutable direct local aliases can drive tuple indices inside `async fn main`, and the executable surface still exits with `22`.
-- `224_async_main_projected_const_item_values.ql` now locks the async ordinary-expression const-evaluation surface where same-file projected/computed `const` / `static` item values, plus foldable const `if` / literal `match` branch selection, can feed bool conditions and ordinary scalar arguments inside `async fn main`, and the executable surface still exits with `5`.
-- `225_async_main_guarded_arithmetic_forwarded_task_handle_flows.ql` now locks the async guarded arithmetic forwarded task-handle flow surface, where a same-file `use ... as ...` alias wrapped arithmetic static source drives a guard-refined alias-sourced composed-dynamic path, then survives both direct forwarded-helper `await` consume and direct queued `spawn -> await` consume inside `async fn main`, and the executable surface still exits with `36`.
+## Aliased and composed repackage, then the spawn family (`20`-`72`)
 
-Expected exit codes:
+| File | Locks | Exit |
+| --- | --- | --- |
+| `20_async_main_aliased_projected_root_nested_repackage_spawn.ql` | aliased projected nested repackage spawn | `34` |
+| `21_async_main_aliased_guard_refined_const_backed_nested_repackage_spawn.ql` | aliased guard refined nested repackage spawn | `38` |
+| `22_async_main_aliased_projected_root_array_repackage_spawn.ql` | aliased projected array repackage spawn | `37` |
+| `23_async_main_aliased_guard_refined_const_backed_array_repackage_spawn.ql` | aliased guard refined array repackage spawn | `40` |
+| `24_async_main_aliased_projected_root_nested_array_repackage_spawn.ql` | aliased projected nested array repackage spawn | `41` |
+| `25_async_main_aliased_guard_refined_const_backed_nested_array_repackage_spawn.ql` | aliased guard refined nested array repackage spawn | `46` |
+| `26_async_main_composed_dynamic_nested_array_repackage_spawn.ql` | composed dynamic nested array repackage spawn | `47` |
+| `27_async_main_alias_sourced_composed_dynamic_nested_array_repackage_spawn.ql` | alias sourced composed dynamic nested array repackage spawn | `48` |
+| `28_async_main_guarded_alias_sourced_composed_dynamic_nested_array_repackage_spawn.ql` | alias sourced composed dynamic nested array repackage spawn | `50` |
+| `29_async_main_aliased_projected_root_forwarded_nested_array_repackage_spawn.ql` | aliased projected forwarded nested array repackage spawn | `52` |
+| `30_async_main_aliased_guard_refined_const_backed_forwarded_nested_array_repackage_spawn.ql` | aliased guard refined forwarded nested array repackage spawn | `54` |
+| `31_async_main_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn_with_tail_field.ql` | alias sourced composed dynamic forwarded nested array repackage spawn with tail field | `59` |
+| `32_async_main_guarded_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn_with_tail_field.ql` | alias sourced composed dynamic forwarded nested array repackage spawn with tail field | `63` |
+| `33_async_main_const_backed_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | alias sourced composed dynamic forwarded nested array repackage spawn | `61` |
+| `34_async_main_guarded_const_backed_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | alias sourced composed dynamic forwarded nested array repackage spawn | `62` |
+| `35_async_main_guarded_const_backed_double_root_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double alias sourced composed dynamic forwarded nested array repackage spawn | `64` |
+| `36_async_main_guarded_const_backed_double_root_double_source_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double source alias sourced composed dynamic forwarded nested array repackage spawn | `66` |
+| `37_async_main_guarded_const_backed_double_root_double_source_row_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double source row alias sourced composed dynamic forwarded nested array repackage spawn | `68` |
+| `38_async_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double source row slot alias sourced composed dynamic forwarded nested array repackage spawn | `72` |
+| `39_async_main_guarded_const_backed_triple_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | triple double source row slot alias sourced composed dynamic forwarded nested array repackage spawn | `74` |
+| `40_async_main_guarded_const_backed_triple_root_triple_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | triple triple source row slot alias sourced composed dynamic forwarded nested array repackage spawn | `76` |
+| `41_async_main_guarded_const_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | triple triple source row slot tail alias sourced composed dynamic forwarded nested array repackage spawn | `78` |
+| `42_async_main_guarded_const_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_alias_nested_array_repackage_spawn.ql` | triple triple source row slot tail alias sourced composed dynamic forwarded nested array repackage spawn | `80` |
+| `43_async_main_guarded_const_backed_triple_root_triple_source_tail_queued_spawn.ql` | triple triple source tail queued spawn | `82` |
+| `44_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_spawn.ql` | triple triple source tail queue spawn | `84` |
+| `45_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_spawn.ql` | triple triple source tail queue alias spawn | `86` |
+| `46_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_chain_spawn.ql` | triple triple source tail queue chain spawn | `88` |
+| `47_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_alias_spawn.ql` | triple triple source tail queue local alias spawn | `90` |
+| `48_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_chain_spawn.ql` | triple triple source tail queue local chain spawn | `92` |
+| `49_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_forward_spawn.ql` | triple triple source tail queue local forward spawn | `94` |
+| `50_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_inline_forward_spawn.ql` | triple triple source tail queue local inline forward spawn | `96` |
+| `51_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_inline_forward_spawn.ql` | triple triple source tail bundle inline forward spawn | `98` |
+| `52_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_spawn.ql` | triple triple source tail bundle slot inline forward spawn | `100` |
+| `53_async_main_guarded_const_backed_triple_root_triple_source_tail_direct_inline_forward_spawn.ql` | triple triple source tail direct inline forward spawn | `102` |
+| `54_async_main_guarded_const_backed_triple_root_triple_source_tail_direct_inline_forward_await.ql` | triple triple source tail direct inline forward await | `104` |
+| `55_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_await.ql` | triple triple source tail bundle slot inline forward await | `106` |
+| `56_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_inline_forward_await.ql` | triple triple source tail bundle inline forward await | `108` |
+| `57_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_inline_forward_await.ql` | triple triple source tail queue local inline forward await | `110` |
+| `58_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_forward_await.ql` | triple triple source tail queue local forward await | `112` |
+| `59_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_inline_forward_await.ql` | triple triple source tail queue inline forward await | `114` |
+| `60_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_forward_await.ql` | triple triple source tail queue forward await | `116` |
+| `61_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_forward_await.ql` | triple triple source tail queue alias forward await | `118` |
+| `62_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_chain_forward_await.ql` | triple triple source tail queue chain forward await | `120` |
+| `63_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await.ql` | triple triple source tail queue alias inline forward await | `122` |
+| `64_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_chain_inline_forward_await.ql` | triple triple source tail queue chain inline forward await | `124` |
+| `65_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_forward_await.ql` | triple triple source tail bundle forward await | `126` |
+| `66_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_forward_await.ql` | triple triple source tail bundle alias forward await | `128` |
+| `67_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_forward_await.ql` | triple triple source tail bundle chain forward await | `130` |
+| `68_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_inline_forward_await.ql` | triple triple source tail bundle alias inline forward await | `132` |
+| `69_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_inline_forward_await.ql` | triple triple source tail bundle chain inline forward await | `134` |
+| `70_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_forward_spawn.ql` | triple triple source tail bundle forward spawn | `136` |
+| `71_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_forward_spawn.ql` | triple triple source tail bundle alias forward spawn | `138` |
+| `72_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_forward_spawn.ql` | triple triple source tail bundle chain forward spawn | `140` |
 
-- `04_async_main_basics.ql` -> `28`
-- `05_async_main_aggregates_and_for_await.ql` -> `71`
-- `06_async_main_task_handle_payloads.ql` -> `39`
-- `07_async_main_projection_reinit.ql` -> `45`
-- `08_async_main_dynamic_task_arrays.ql` -> `70`
-- `09_async_main_zero_sized.ql` -> `10`
-- `10_async_main_guard_refined_projected_root.ql` -> `49`
-- `11_async_main_const_backed_projected_root.ql` -> `24`
-- `12_async_main_aliased_projected_root.ql` -> `17`
-- `13_async_main_aliased_const_backed_projected_root.ql` -> `17`
-- `14_async_main_aliased_guard_refined_projected_root.ql` -> `21`
-- `15_async_main_aliased_guard_refined_const_backed_projected_root.ql` -> `25`
-- `16_async_main_aliased_projected_root_tuple_repackage_reinit.ql` -> `31`
-- `17_async_main_aliased_projected_root_struct_repackage_reinit.ql` -> `32`
-- `18_async_main_aliased_projected_root_nested_repackage_reinit.ql` -> `33`
-- `19_async_main_aliased_guard_refined_const_backed_nested_repackage_reinit.ql` -> `36`
-- `20_async_main_aliased_projected_root_nested_repackage_spawn.ql` -> `34`
-- `21_async_main_aliased_guard_refined_const_backed_nested_repackage_spawn.ql` -> `38`
-- `22_async_main_aliased_projected_root_array_repackage_spawn.ql` -> `37`
-- `23_async_main_aliased_guard_refined_const_backed_array_repackage_spawn.ql` -> `40`
-- `24_async_main_aliased_projected_root_nested_array_repackage_spawn.ql` -> `41`
-- `25_async_main_aliased_guard_refined_const_backed_nested_array_repackage_spawn.ql` -> `46`
-- `26_async_main_composed_dynamic_nested_array_repackage_spawn.ql` -> `47`
-- `27_async_main_alias_sourced_composed_dynamic_nested_array_repackage_spawn.ql` -> `48`
-- `28_async_main_guarded_alias_sourced_composed_dynamic_nested_array_repackage_spawn.ql` -> `50`
-- `29_async_main_aliased_projected_root_forwarded_nested_array_repackage_spawn.ql` -> `52`
-- `30_async_main_aliased_guard_refined_const_backed_forwarded_nested_array_repackage_spawn.ql` -> `54`
-- `31_async_main_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn_with_tail_field.ql` -> `59`
-- `32_async_main_guarded_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn_with_tail_field.ql` -> `63`
-- `33_async_main_const_backed_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `61`
-- `34_async_main_guarded_const_backed_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `62`
-- `35_async_main_guarded_const_backed_double_root_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `64`
-- `36_async_main_guarded_const_backed_double_root_double_source_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `66`
-- `37_async_main_guarded_const_backed_double_root_double_source_row_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `68`
-- `38_async_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `72`
-- `39_async_main_guarded_const_backed_triple_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `74`
-- `40_async_main_guarded_const_backed_triple_root_triple_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `76`
-- `41_async_main_guarded_const_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `78`
-- `42_async_main_guarded_const_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_alias_nested_array_repackage_spawn.ql` -> `80`
-- `43_async_main_guarded_const_backed_triple_root_triple_source_tail_queued_spawn.ql` -> `82`
-- `44_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_spawn.ql` -> `84`
-- `45_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_spawn.ql` -> `86`
-- `46_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_chain_spawn.ql` -> `88`
-- `47_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_alias_spawn.ql` -> `90`
-- `48_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_chain_spawn.ql` -> `92`
-- `49_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_forward_spawn.ql` -> `94`
-- `50_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_inline_forward_spawn.ql` -> `96`
-- `51_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_inline_forward_spawn.ql` -> `98`
-- `52_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_spawn.ql` -> `100`
-- `53_async_main_guarded_const_backed_triple_root_triple_source_tail_direct_inline_forward_spawn.ql` -> `102`
-- `54_async_main_guarded_const_backed_triple_root_triple_source_tail_direct_inline_forward_await.ql` -> `104`
-- `55_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_await.ql` -> `106`
-- `56_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_inline_forward_await.ql` -> `108`
-- `57_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_inline_forward_await.ql` -> `110`
-- `58_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_forward_await.ql` -> `112`
-- `59_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_inline_forward_await.ql` -> `114`
-- `60_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_forward_await.ql` -> `116`
-- `61_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_forward_await.ql` -> `118`
-- `62_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_chain_forward_await.ql` -> `120`
-- `63_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await.ql` -> `122`
-- `64_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_chain_inline_forward_await.ql` -> `124`
-- `65_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_forward_await.ql` -> `126`
-- `66_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_forward_await.ql` -> `128`
-- `67_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_forward_await.ql` -> `130`
-- `68_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_inline_forward_await.ql` -> `132`
-- `69_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_inline_forward_await.ql` -> `134`
-- `70_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_forward_spawn.ql` -> `136`
-- `71_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_forward_spawn.ql` -> `138`
-- `72_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_forward_spawn.ql` -> `140`
-- `73_async_main_aliased_guard_refined_static_alias_backed_projected_root.ql` -> `35`
-- `74_async_main_aliased_guard_refined_static_alias_backed_nested_repackage_spawn.ql` -> `42`
-- `75_async_main_aliased_guard_refined_static_alias_backed_forwarded_nested_array_repackage_spawn.ql` -> `58`
-- `76_async_main_guarded_static_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `65`
-- `77_async_main_guarded_static_alias_backed_double_root_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `69`
-- `78_async_main_guarded_static_alias_backed_double_root_double_source_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `71`
-- `79_async_main_guarded_static_alias_backed_double_root_double_source_row_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `73`
-- `80_async_main_guarded_static_alias_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `77`
-- `81_async_main_guarded_static_alias_backed_triple_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `79`
-- `82_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `81`
-- `83_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` -> `84`
-- `84_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_alias_nested_array_repackage_spawn.ql` -> `86`
-- `85_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queued_spawn.ql` -> `88`
-- `86_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_spawn.ql` -> `90`
-- `87_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_alias_spawn.ql` -> `92`
-- `88_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_chain_spawn.ql` -> `94`
-- `89_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_alias_spawn.ql` -> `96`
-- `90_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_chain_spawn.ql` -> `98`
-- `91_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_forward_spawn.ql` -> `100`
-- `92_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_inline_forward_spawn.ql` -> `102`
-- `93_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_inline_forward_spawn.ql` -> `104`
-- `94_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_spawn.ql` -> `106`
-- `95_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_direct_inline_forward_spawn.ql` -> `108`
-- `96_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_direct_inline_forward_await.ql` -> `110`
-- `97_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_await.ql` -> `112`
-- `98_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_inline_forward_await.ql` -> `114`
-- `99_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_inline_forward_await.ql` -> `116`
-- `100_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_forward_await.ql` -> `118`
-- `101_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_inline_forward_await.ql` -> `120`
-- `102_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_forward_await.ql` -> `122`
-- `103_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_alias_forward_await.ql` -> `124`
-- `104_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_chain_forward_await.ql` -> `126`
-- `105_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await.ql` -> `128`
-- `106_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_chain_inline_forward_await.ql` -> `130`
-- `107_async_main_import_alias_named_calls.ql` -> `42`
-- `108_async_main_import_alias_direct_submit.ql` -> `42`
-- `109_async_main_import_alias_aggregate_submit.ql` -> `42`
-- `110_async_main_import_alias_array_submit.ql` -> `42`
-- `111_async_main_import_alias_tuple_submit.ql` -> `42`
-- `112_async_main_import_alias_forward_submit.ql` -> `42`
-- `113_async_main_import_alias_helper_task_submit.ql` -> `42`
-- `114_async_main_import_alias_helper_forward_submit.ql` -> `42`
-- `115_async_main_import_alias_task_array_for_await.ql` -> `42`
-- `116_async_main_import_alias_helper_task_array_for_await.ql` -> `42`
-- `117_async_main_projected_task_array_for_await.ql` -> `42`
-- `118_async_main_void_task_array_for_await.ql` -> `2`
-- `119_async_main_awaited_aggregate_task_array_for_await.ql` -> `42`
-- `120_async_main_awaited_nested_aggregate_task_array_for_await.ql` -> `42`
-- `121_async_main_import_alias_awaited_aggregate_task_array_for_await.ql` -> `42`
-- `122_async_main_inline_awaited_task_array_for_await.ql` -> `42`
-- `123_async_main_awaited_tuple_projected_task_array_for_await.ql` -> `42`
-- `124_async_main_awaited_array_projected_task_array_for_await.ql` -> `42`
-- `125_async_main_tuple_for_await.ql` -> `42`
-- `126_async_main_task_tuple_for_await.ql` -> `42`
-- `127_async_main_import_alias_helper_task_tuple_for_await.ql` -> `42`
-- `128_async_main_projected_task_tuple_for_await.ql` -> `42`
-- `129_async_main_awaited_aggregate_task_tuple_for_await.ql` -> `42`
-- `130_async_main_awaited_tuple_projected_task_tuple_for_await.ql` -> `42`
-- `131_async_main_import_alias_awaited_aggregate_task_tuple_for_await.ql` -> `42`
-- `132_async_main_inline_awaited_task_tuple_for_await.ql` -> `42`
-- `133_async_main_awaited_nested_aggregate_task_tuple_for_await.ql` -> `42`
-- `134_async_main_awaited_array_projected_task_tuple_for_await.ql` -> `42`
-- `135_async_main_import_alias_task_tuple_for_await.ql` -> `42`
-- `136_async_main_void_task_tuple_for_await.ql` -> `2`
-- `137_async_main_const_tuple_for_await.ql` -> `42`
-- `138_async_main_static_array_for_await.ql` -> `42`
-- `139_async_main_import_alias_projected_const_tuple_for_await.ql` -> `42`
-- `140_async_main_import_alias_projected_static_array_for_await.ql` -> `42`
-- `141_async_main_import_alias_const_tuple_for_await.ql` -> `42`
-- `142_async_main_import_alias_static_array_for_await.ql` -> `42`
-- `143_async_main_call_root_projected_task_handle_consumes.ql` -> `42`
-- `144_async_main_call_root_fixed_shape_for_await.ql` -> `42`
-- `145_async_main_import_alias_call_root_fixed_shape_for_await.ql` -> `42`
-- `146_async_main_nested_call_root_fixed_shape_for_await.ql` -> `42`
-- `147_async_main_import_alias_nested_call_root_fixed_shape_for_await.ql` -> `42`
-- `148_async_main_import_alias_call_root_projected_task_handle_consumes.ql` -> `42`
-- `149_async_main_import_alias_nested_call_root_projected_task_handle_consumes.ql` -> `42`
-- `150_async_main_import_alias_awaited_aggregate_projected_task_handle_consumes.ql` -> `42`
-- `151_async_main_awaited_aggregate_projected_task_handle_consumes.ql` -> `42`
-- `152_async_main_inline_projected_fixed_shape_for_await.ql` -> `42`
-- `153_async_main_inline_projected_task_handle_consumes.ql` -> `42`
-- `154_async_main_import_alias_inline_projected_task_handle_consumes.ql` -> `42`
-- `155_async_main_import_alias_inline_projected_fixed_shape_for_await.ql` -> `42`
-- `156_async_main_awaited_aggregate_projected_fixed_shape_for_await.ql` -> `42`
-- `157_async_main_import_alias_awaited_aggregate_projected_fixed_shape_for_await.ql` -> `42`
-- `158_async_main_nested_call_root_projected_task_handle_consumes.ql` -> `42`
-- `159_async_main_inline_projected_fixed_shape_for_await_without_parens.ql` -> `42`
-- `160_async_main_awaited_match_guards.ql` -> `42`
-- `161_async_main_awaited_match_aggregate_guard_calls.ql` -> `42`
-- `162_async_main_import_alias_awaited_match_guards.ql` -> `62`
-- `163_async_main_awaited_match_nested_call_root_guards.ql` -> `42`
-- `164_async_main_awaited_match_call_backed_nested_call_root_guards.ql` -> `42`
-- `165_async_main_awaited_match_alias_backed_nested_call_root_guards.ql` -> `42`
-- `166_async_main_awaited_match_binding_backed_nested_call_root_guards.ql` -> `42`
-- `167_async_main_awaited_match_projection_backed_nested_call_root_guards.ql` -> `42`
-- `168_async_main_awaited_match_item_backed_nested_call_root_guards.ql` -> `42`
-- `169_async_main_awaited_match_item_backed_inline_combos.ql` -> `42`
-- `170_async_main_awaited_match_call_backed_combos.ql` -> `42`
-- `171_async_main_awaited_match_inline_aggregate_call_args.ql` -> `42`
-- `172_async_main_awaited_match_inline_projection_roots.ql` -> `42`
-- `173_async_main_awaited_match_nested_call_root_inline_combos.ql` -> `42`
-- `174_async_main_spawned_aggregate_results.ql` -> `21`
-- `175_async_main_zero_sized_and_recursive_aggregate_results.ql` -> `22`
-- `176_async_main_zero_sized_helper_task_handle_flows.ql` -> `5`
-- `177_async_main_zero_sized_projected_task_handle_consumes.ql` -> `6`
-- `178_async_main_zero_sized_projected_task_handle_reinits.ql` -> `7`
-- `179_async_main_zero_sized_conditional_task_handle_flows.ql` -> `6`
-- `180_async_main_zero_sized_returned_task_handle_shapes.ql` -> `5`
-- `181_async_main_zero_sized_aggregate_params.ql` -> `14`
-- `182_async_main_zero_sized_call_root_projected_task_handle_consumes.ql` -> `6`
-- `183_async_main_import_alias_zero_sized_projected_task_handle_consumes.ql` -> `6`
-- `184_async_main_zero_sized_inline_projected_task_handle_consumes.ql` -> `4`
-- `185_async_main_zero_sized_nested_call_root_projected_task_handle_consumes.ql` -> `4`
-- `186_async_main_recursive_aggregate_params.ql` -> `6`
-- `187_async_main_spawned_recursive_aggregate_params.ql` -> `6`
-- `188_async_main_conditional_task_handle_flows.ql` -> `6`
-- `189_async_main_spawn_bound_task_handles.ql` -> `3`
-- `190_async_main_returned_task_handle_shapes.ql` -> `21`
-- `191_async_main_projected_task_handle_reinit_families.ql` -> `50`
-- `192_async_main_guard_refined_dynamic_path_families.ql` -> `144`
-- `193_async_main_static_alias_projected_root_dynamic_reinit_families.ql` -> `42`
-- `194_async_main_helper_task_handle_flows.ql` -> `28`
-- `195_async_main_task_handle_payload_families.ql` -> `61`
-- `196_async_main_aggregate_param_families.ql` -> `136`
-- `197_async_main_aggregate_result_families.ql` -> `62`
-- `198_async_main_dynamic_task_handle_path_families.ql` -> `207`
-- `199_async_main_aliased_projected_root_repackage_families.ql` -> `690`
-- `200_async_main_aliased_projected_root_spawn_families.ql` -> `772`
-- `201_async_unsafe_function_bodies.ql` -> `7`
-- `202_async_assignment_expressions.ql` -> `27`
-- `203_async_dynamic_task_array_assignments.ql` -> `11`
-- `204_async_tuple_assignment_expressions.ql` -> `19`
-- `205_async_projected_root_dynamic_task_array_assignments.ql` -> `12`
-- `206_async_local_assignment_expressions.ql` -> `31`
-- `207_async_projected_root_tuple_assignment_expressions.ql` -> `19`
-- `208_async_scalar_dynamic_array_assignments.ql` -> `23`
-- `209_async_projected_root_assignment_expressions.ql` -> `13`
-- `210_async_dynamic_assignment_expressions.ql` -> `46`
-- `211_async_nested_projected_dynamic_assignment_expressions.ql` -> `20`
-- `212_async_nested_projected_tuple_assignment_expressions.ql` -> `22`
-- `213_async_nested_projected_assignment_expressions.ql` -> `16`
-- `214_async_call_root_nested_projected_assignment_expressions.ql` -> `14`
-- `215_async_import_alias_call_root_nested_projected_assignment_expressions.ql` -> `14`
-- `216_async_inline_nested_projected_assignment_expressions.ql` -> `14`
-- `217_async_call_root_nested_projected_dynamic_assignment_expressions.ql` -> `14`
-- `218_async_import_alias_call_root_nested_projected_dynamic_assignment_expressions.ql` -> `14`
-- `219_async_inline_nested_projected_dynamic_assignment_expressions.ql` -> `14`
-- `220_async_call_root_nested_projected_tuple_assignment_expressions.ql` -> `22`
-- `221_async_import_alias_call_root_nested_projected_tuple_assignment_expressions.ql` -> `22`
-- `222_async_inline_nested_projected_tuple_assignment_expressions.ql` -> `22`
-- `223_async_const_backed_tuple_assignment_expressions.ql` -> `22`
-- `224_async_main_projected_const_item_values.ql` -> `5`
-- `225_async_main_guarded_arithmetic_forwarded_task_handle_flows.ql` -> `36`
+## Static-alias-backed variants of the same family (`73`-`106`)
 
-Try one file directly:
+| File | Locks | Exit |
+| --- | --- | --- |
+| `73_async_main_aliased_guard_refined_static_alias_backed_projected_root.ql` | aliased guard refined projected | `35` |
+| `74_async_main_aliased_guard_refined_static_alias_backed_nested_repackage_spawn.ql` | aliased guard refined nested repackage spawn | `42` |
+| `75_async_main_aliased_guard_refined_static_alias_backed_forwarded_nested_array_repackage_spawn.ql` | aliased guard refined forwarded nested array repackage spawn | `58` |
+| `76_async_main_guarded_static_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | sourced composed dynamic forwarded nested array repackage spawn | `65` |
+| `77_async_main_guarded_static_alias_backed_double_root_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double sourced composed dynamic forwarded nested array repackage spawn | `69` |
+| `78_async_main_guarded_static_alias_backed_double_root_double_source_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double sourced composed dynamic forwarded nested array repackage spawn | `71` |
+| `79_async_main_guarded_static_alias_backed_double_root_double_source_row_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double row sourced composed dynamic forwarded nested array repackage spawn | `73` |
+| `80_async_main_guarded_static_alias_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double row slot sourced composed dynamic forwarded nested array repackage spawn | `77` |
+| `81_async_main_guarded_static_alias_backed_triple_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double row slot sourced composed dynamic forwarded nested array repackage spawn | `79` |
+| `82_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | row slot sourced composed dynamic forwarded nested array repackage spawn | `81` |
+| `83_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | row slot tail sourced composed dynamic forwarded nested array repackage spawn | `84` |
+| `84_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_alias_nested_array_repackage_spawn.ql` | row slot tail sourced composed dynamic forwarded nested array repackage spawn | `86` |
+| `85_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queued_spawn.ql` | tail queued spawn | `88` |
+| `86_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_spawn.ql` | tail queue spawn | `90` |
+| `87_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_alias_spawn.ql` | tail queue spawn | `92` |
+| `88_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_chain_spawn.ql` | tail queue chain spawn | `94` |
+| `89_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_alias_spawn.ql` | tail queue local spawn | `96` |
+| `90_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_chain_spawn.ql` | tail queue local chain spawn | `98` |
+| `91_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_forward_spawn.ql` | tail queue local forward spawn | `100` |
+| `92_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_inline_forward_spawn.ql` | tail queue local inline forward spawn | `102` |
+| `93_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_inline_forward_spawn.ql` | tail bundle inline forward spawn | `104` |
+| `94_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_spawn.ql` | tail bundle slot inline forward spawn | `106` |
+| `95_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_direct_inline_forward_spawn.ql` | tail direct inline forward spawn | `108` |
+| `96_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_direct_inline_forward_await.ql` | tail direct inline forward await | `110` |
+| `97_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_await.ql` | tail bundle slot inline forward await | `112` |
+| `98_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_inline_forward_await.ql` | tail bundle inline forward await | `114` |
+| `99_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_inline_forward_await.ql` | tail queue local inline forward await | `116` |
+| `100_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_forward_await.ql` | tail queue local forward await | `118` |
+| `101_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_inline_forward_await.ql` | tail queue inline forward await | `120` |
+| `102_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_forward_await.ql` | tail queue forward await | `122` |
+| `103_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_alias_forward_await.ql` | tail queue forward await | `124` |
+| `104_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_chain_forward_await.ql` | tail queue chain forward await | `126` |
+| `105_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await.ql` | tail queue inline forward await | `128` |
+| `106_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_chain_inline_forward_await.ql` | tail queue chain inline forward await | `130` |
+
+## Import-alias named calls and submit (`107`-`114`)
+
+| File | Locks | Exit |
+| --- | --- | --- |
+| `107_async_main_import_alias_named_calls.ql` | named calls | `42` |
+| `108_async_main_import_alias_direct_submit.ql` | direct | `42` |
+| `109_async_main_import_alias_aggregate_submit.ql` | aggregate | `42` |
+| `110_async_main_import_alias_array_submit.ql` | array | `42` |
+| `111_async_main_import_alias_tuple_submit.ql` | tuple | `42` |
+| `112_async_main_import_alias_forward_submit.ql` | forward | `42` |
+| `113_async_main_import_alias_helper_task_submit.ql` | helper task | `42` |
+| `114_async_main_import_alias_helper_forward_submit.ql` | helper forward | `42` |
+
+## `for await` over task arrays, task tuples, const/static roots, and import aliases (`115`-`142`)
+
+| File | Locks | Exit |
+| --- | --- | --- |
+| `115_async_main_import_alias_task_array_for_await.ql` | import alias task array | `42` |
+| `116_async_main_import_alias_helper_task_array_for_await.ql` | import alias helper task array | `42` |
+| `117_async_main_projected_task_array_for_await.ql` | projected task array | `42` |
+| `118_async_main_void_task_array_for_await.ql` | void task array | `2` |
+| `119_async_main_awaited_aggregate_task_array_for_await.ql` | awaited aggregate task array | `42` |
+| `120_async_main_awaited_nested_aggregate_task_array_for_await.ql` | awaited nested aggregate task array | `42` |
+| `121_async_main_import_alias_awaited_aggregate_task_array_for_await.ql` | import alias awaited aggregate task array | `42` |
+| `122_async_main_inline_awaited_task_array_for_await.ql` | inline awaited task array | `42` |
+| `123_async_main_awaited_tuple_projected_task_array_for_await.ql` | awaited tuple projected task array | `42` |
+| `124_async_main_awaited_array_projected_task_array_for_await.ql` | awaited array projected task array | `42` |
+| `125_async_main_tuple_for_await.ql` | tuple | `42` |
+| `126_async_main_task_tuple_for_await.ql` | task tuple | `42` |
+| `127_async_main_import_alias_helper_task_tuple_for_await.ql` | import alias helper task tuple | `42` |
+| `128_async_main_projected_task_tuple_for_await.ql` | projected task tuple | `42` |
+| `129_async_main_awaited_aggregate_task_tuple_for_await.ql` | awaited aggregate task tuple | `42` |
+| `130_async_main_awaited_tuple_projected_task_tuple_for_await.ql` | awaited tuple projected task tuple | `42` |
+| `131_async_main_import_alias_awaited_aggregate_task_tuple_for_await.ql` | import alias awaited aggregate task tuple | `42` |
+| `132_async_main_inline_awaited_task_tuple_for_await.ql` | inline awaited task tuple | `42` |
+| `133_async_main_awaited_nested_aggregate_task_tuple_for_await.ql` | awaited nested aggregate task tuple | `42` |
+| `134_async_main_awaited_array_projected_task_tuple_for_await.ql` | awaited array projected task tuple | `42` |
+| `135_async_main_import_alias_task_tuple_for_await.ql` | import alias task tuple | `42` |
+| `136_async_main_void_task_tuple_for_await.ql` | void task tuple | `2` |
+| `137_async_main_const_tuple_for_await.ql` | const tuple | `42` |
+| `138_async_main_static_array_for_await.ql` | static array | `42` |
+| `139_async_main_import_alias_projected_const_tuple_for_await.ql` | import alias projected const tuple | `42` |
+| `140_async_main_import_alias_projected_static_array_for_await.ql` | import alias projected static array | `42` |
+| `141_async_main_import_alias_const_tuple_for_await.ql` | import alias const tuple | `42` |
+| `142_async_main_import_alias_static_array_for_await.ql` | import alias static array | `42` |
+
+## Call-root, awaited aggregate projected task-handle consumes, and fixed-shape `for await` (`143`-`159`)
+
+| File | Locks | Exit |
+| --- | --- | --- |
+| `143_async_main_call_root_projected_task_handle_consumes.ql` | call root task handle consumes | `42` |
+| `144_async_main_call_root_fixed_shape_for_await.ql` | call root fixed shape for await | `42` |
+| `145_async_main_import_alias_call_root_fixed_shape_for_await.ql` | import alias call root fixed shape for await | `42` |
+| `146_async_main_nested_call_root_fixed_shape_for_await.ql` | nested call root fixed shape for await | `42` |
+| `147_async_main_import_alias_nested_call_root_fixed_shape_for_await.ql` | import alias nested call root fixed shape for await | `42` |
+| `148_async_main_import_alias_call_root_projected_task_handle_consumes.ql` | import alias call root task handle consumes | `42` |
+| `149_async_main_import_alias_nested_call_root_projected_task_handle_consumes.ql` | import alias nested call root task handle consumes | `42` |
+| `150_async_main_import_alias_awaited_aggregate_projected_task_handle_consumes.ql` | import alias awaited aggregate task handle consumes | `42` |
+| `151_async_main_awaited_aggregate_projected_task_handle_consumes.ql` | awaited aggregate task handle consumes | `42` |
+| `152_async_main_inline_projected_fixed_shape_for_await.ql` | inline fixed shape for await | `42` |
+| `153_async_main_inline_projected_task_handle_consumes.ql` | inline task handle consumes | `42` |
+| `154_async_main_import_alias_inline_projected_task_handle_consumes.ql` | import alias inline task handle consumes | `42` |
+| `155_async_main_import_alias_inline_projected_fixed_shape_for_await.ql` | import alias inline fixed shape for await | `42` |
+| `156_async_main_awaited_aggregate_projected_fixed_shape_for_await.ql` | awaited aggregate fixed shape for await | `42` |
+| `157_async_main_import_alias_awaited_aggregate_projected_fixed_shape_for_await.ql` | import alias awaited aggregate fixed shape for await | `42` |
+| `158_async_main_nested_call_root_projected_task_handle_consumes.ql` | nested call root task handle consumes | `42` |
+| `159_async_main_inline_projected_fixed_shape_for_await_without_parens.ql` | inline fixed shape for await without parens | `42` |
+
+## Awaited match guards (`160`-`173`)
+
+| File | Locks | Exit |
+| --- | --- | --- |
+| `160_async_main_awaited_match_guards.ql` | guards | `42` |
+| `161_async_main_awaited_match_aggregate_guard_calls.ql` | aggregate guard calls | `42` |
+| `162_async_main_import_alias_awaited_match_guards.ql` | import alias guards | `62` |
+| `163_async_main_awaited_match_nested_call_root_guards.ql` | nested call root guards | `42` |
+| `164_async_main_awaited_match_call_backed_nested_call_root_guards.ql` | call backed nested call root guards | `42` |
+| `165_async_main_awaited_match_alias_backed_nested_call_root_guards.ql` | alias backed nested call root guards | `42` |
+| `166_async_main_awaited_match_binding_backed_nested_call_root_guards.ql` | binding backed nested call root guards | `42` |
+| `167_async_main_awaited_match_projection_backed_nested_call_root_guards.ql` | projection backed nested call root guards | `42` |
+| `168_async_main_awaited_match_item_backed_nested_call_root_guards.ql` | item backed nested call root guards | `42` |
+| `169_async_main_awaited_match_item_backed_inline_combos.ql` | item backed inline combos | `42` |
+| `170_async_main_awaited_match_call_backed_combos.ql` | call backed combos | `42` |
+| `171_async_main_awaited_match_inline_aggregate_call_args.ql` | inline aggregate call args | `42` |
+| `172_async_main_awaited_match_inline_projection_roots.ql` | inline projection roots | `42` |
+| `173_async_main_awaited_match_nested_call_root_inline_combos.ql` | nested call root inline combos | `42` |
+
+## Spawned, zero-sized, and recursive aggregates, task-handle flows, and unsafe bodies (`174`-`201`)
+
+| File | Locks | Exit |
+| --- | --- | --- |
+| `174_async_main_spawned_aggregate_results.ql` | spawned aggregate results | `21` |
+| `175_async_main_zero_sized_and_recursive_aggregate_results.ql` | zero sized and recursive aggregate results | `22` |
+| `176_async_main_zero_sized_helper_task_handle_flows.ql` | zero sized helper task handle flows | `5` |
+| `177_async_main_zero_sized_projected_task_handle_consumes.ql` | zero sized projected task handle consumes | `6` |
+| `178_async_main_zero_sized_projected_task_handle_reinits.ql` | zero sized projected task handle reinits | `7` |
+| `179_async_main_zero_sized_conditional_task_handle_flows.ql` | zero sized conditional task handle flows | `6` |
+| `180_async_main_zero_sized_returned_task_handle_shapes.ql` | zero sized returned task handle shapes | `5` |
+| `181_async_main_zero_sized_aggregate_params.ql` | zero sized aggregate params | `14` |
+| `182_async_main_zero_sized_call_root_projected_task_handle_consumes.ql` | zero sized call root projected task handle consumes | `6` |
+| `183_async_main_import_alias_zero_sized_projected_task_handle_consumes.ql` | import alias zero sized projected task handle consumes | `6` |
+| `184_async_main_zero_sized_inline_projected_task_handle_consumes.ql` | zero sized inline projected task handle consumes | `4` |
+| `185_async_main_zero_sized_nested_call_root_projected_task_handle_consumes.ql` | zero sized nested call root projected task handle consumes | `4` |
+| `186_async_main_recursive_aggregate_params.ql` | recursive aggregate params | `6` |
+| `187_async_main_spawned_recursive_aggregate_params.ql` | spawned recursive aggregate params | `6` |
+| `188_async_main_conditional_task_handle_flows.ql` | conditional task handle flows | `6` |
+| `189_async_main_spawn_bound_task_handles.ql` | spawn bound task handles | `3` |
+| `190_async_main_returned_task_handle_shapes.ql` | returned task handle shapes | `21` |
+| `191_async_main_projected_task_handle_reinit_families.ql` | projected task handle reinit families | `50` |
+| `192_async_main_guard_refined_dynamic_path_families.ql` | guard refined dynamic path families | `144` |
+| `193_async_main_static_alias_projected_root_dynamic_reinit_families.ql` | static alias projected root dynamic reinit families | `42` |
+| `194_async_main_helper_task_handle_flows.ql` | helper task handle flows | `28` |
+| `195_async_main_task_handle_payload_families.ql` | task handle payload families | `61` |
+| `196_async_main_aggregate_param_families.ql` | aggregate param families | `136` |
+| `197_async_main_aggregate_result_families.ql` | aggregate result families | `62` |
+| `198_async_main_dynamic_task_handle_path_families.ql` | dynamic task handle path families | `207` |
+| `199_async_main_aliased_projected_root_repackage_families.ql` | aliased projected root repackage families | `690` |
+| `200_async_main_aliased_projected_root_spawn_families.ql` | aliased projected root spawn families | `772` |
+| `201_async_unsafe_function_bodies.ql` | unsafe function bodies | `7` |
+
+## Assignment expressions, including dynamic, tuple, nested projected, call-root, and the closing const-backed and guarded-arithmetic forwarded-task-handle cases (`202`-`225`)
+
+| File | Locks | Exit |
+| --- | --- | --- |
+| `202_async_assignment_expressions.ql` | assignment expressions | `27` |
+| `203_async_dynamic_task_array_assignments.ql` | dynamic task array assignments | `11` |
+| `204_async_tuple_assignment_expressions.ql` | tuple assignment expressions | `19` |
+| `205_async_projected_root_dynamic_task_array_assignments.ql` | projected root dynamic task array assignments | `12` |
+| `206_async_local_assignment_expressions.ql` | local assignment expressions | `31` |
+| `207_async_projected_root_tuple_assignment_expressions.ql` | projected root tuple assignment expressions | `19` |
+| `208_async_scalar_dynamic_array_assignments.ql` | scalar dynamic array assignments | `23` |
+| `209_async_projected_root_assignment_expressions.ql` | projected root assignment expressions | `13` |
+| `210_async_dynamic_assignment_expressions.ql` | dynamic assignment expressions | `46` |
+| `211_async_nested_projected_dynamic_assignment_expressions.ql` | nested projected dynamic assignment expressions | `20` |
+| `212_async_nested_projected_tuple_assignment_expressions.ql` | nested projected tuple assignment expressions | `22` |
+| `213_async_nested_projected_assignment_expressions.ql` | nested projected assignment expressions | `16` |
+| `214_async_call_root_nested_projected_assignment_expressions.ql` | call root nested projected assignment expressions | `14` |
+| `215_async_import_alias_call_root_nested_projected_assignment_expressions.ql` | import alias call root nested projected assignment expressions | `14` |
+| `216_async_inline_nested_projected_assignment_expressions.ql` | inline nested projected assignment expressions | `14` |
+| `217_async_call_root_nested_projected_dynamic_assignment_expressions.ql` | call root nested projected dynamic assignment expressions | `14` |
+| `218_async_import_alias_call_root_nested_projected_dynamic_assignment_expressions.ql` | import alias call root nested projected dynamic assignment expressions | `14` |
+| `219_async_inline_nested_projected_dynamic_assignment_expressions.ql` | inline nested projected dynamic assignment expressions | `14` |
+| `220_async_call_root_nested_projected_tuple_assignment_expressions.ql` | call root nested projected tuple assignment expressions | `22` |
+| `221_async_import_alias_call_root_nested_projected_tuple_assignment_expressions.ql` | import alias call root nested projected tuple assignment expressions | `22` |
+| `222_async_inline_nested_projected_tuple_assignment_expressions.ql` | inline nested projected tuple assignment expressions | `22` |
+| `223_async_const_backed_tuple_assignment_expressions.ql` | const backed tuple assignment expressions | `22` |
+| `224_async_main_projected_const_item_values.ql` | projected const item values | `5` |
+| `225_async_main_guarded_arithmetic_forwarded_task_handle_flows.ql` | guarded arithmetic forwarded task handle flows | `36` |
+
+## Exit codes
+
+The `Exit` column gives the expected exit code per file.
+`42` dominates: 66 of 222 files exit `42`.
+The rest cluster at `6` (7 files), `14` (7), `22` (6), `21` (3), `62` (3), and `5` (3).
+
+Build one example:
 
 ```powershell
 cargo run -p ql-cli -- build ramdon_tests/async_program_surface_examples/04_async_main_basics.ql --emit exe
@@ -579,3 +288,5 @@ Run the targeted regression:
 ```powershell
 cargo test -p ql-cli async_program_surface_examples_build_and_run
 ```
+
+Sync executable examples live in `ramdon_tests/executable_examples/`.

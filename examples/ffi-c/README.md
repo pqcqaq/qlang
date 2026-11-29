@@ -1,38 +1,51 @@
 # C Host FFI Example
 
-This example keeps the Qlang <-> C interop surface anchored on the current
-stable C ABI and `staticlib` workflow.
-
-It demonstrates two things at once:
-
-- A C host calls Qlang-exported `extern "c"` functions.
-- Qlang calls back into C-provided `extern "C"` host functions.
+A C host calls two Qlang `extern "c"` exports. The Qlang module calls back into
+two C-provided `extern "C"` functions.
 
 ## Layout
 
-- `ql/callback_add.ql`: Qlang library source compiled as a `staticlib`
-- `host/main.c`: standalone C host that provides callback functions and calls
-  Qlang exports through the generated combined header
+- `ql/callback_add.ql`: library source, built as a `staticlib`; it has no `main`.
+- `host/main.c`: provides `q_host_add` and `q_host_multiply`, and calls `q_add_two` and `q_scale`.
+- `host/main.c` includes `"callback_add.ffi.h"`, the header written by `--header-output`.
 
-## Run
+## Build and run
 
-From the repository root on macOS/Linux:
-
-```bash
-mkdir -p examples/ffi-c/build
-cargo run -p ql-cli -- build examples/ffi-c/ql/callback_add.ql --emit staticlib --output examples/ffi-c/build/libcallback_add.a --header-surface both --header-output examples/ffi-c/build/callback_add.ffi.h
-clang -I examples/ffi-c/build examples/ffi-c/host/main.c examples/ffi-c/build/libcallback_add.a -o examples/ffi-c/build/ffi-c-host
-./examples/ffi-c/build/ffi-c-host
-```
-
-On Windows PowerShell:
+Verified on Windows with MinGW clang 18.1.5:
 
 ```powershell
-New-Item -ItemType Directory -Force examples/ffi-c/build | Out-Null
-cargo run -p ql-cli -- build examples/ffi-c/ql/callback_add.ql --emit staticlib --output examples/ffi-c/build/callback_add.lib --header-surface both --header-output examples/ffi-c/build/callback_add.ffi.h
+ql build examples/ffi-c/ql/callback_add.ql --emit staticlib --output examples/ffi-c/build/callback_add.lib --header-surface both --header-output examples/ffi-c/build/callback_add.ffi.h
 clang -I examples/ffi-c/build examples/ffi-c/host/main.c examples/ffi-c/build/callback_add.lib -o examples/ffi-c/build/ffi-c-host.exe
 .\examples\ffi-c\build\ffi-c-host.exe
 ```
 
-If your archive tool or clang executable is not already discoverable, also set
-`QLANG_AR` / `QLANG_AR_STYLE` and `QLANG_CLANG` before running `ql build`.
+Expected output:
+
+```text
+q_add_two(40) = 42
+q_scale(6, 7) = 42
+```
+
+The host exits with status 0.
+
+## Options used here
+
+- `--emit staticlib` produces a static archive.
+- `--header` works only with `--emit dylib` and `--emit staticlib`.
+- Any other `--emit` value is rejected with ``build-side C header generation only supports `dylib` and `staticlib`, found `llvm-ir` ``.
+- `--header-surface` takes `exports`, `imports`, or `both`.
+- `--output` and `-o` are equivalent.
+
+`ql build` emits only LLVM IR unless you pass `--emit`. Use `--emit exe` for an executable.
+
+## Platform notes
+
+On macOS/Linux, name the archive `libcallback_add.a` instead of `callback_add.lib`
+(not verified in this environment).
+
+## Toolchain overrides
+
+The backend does not link `libLLVM`; it emits textual LLVM IR only.
+`crates/ql-driver/src/toolchain.rs` calls an external `clang` for `obj`, `exe`, `dylib`, and `staticlib`.
+`staticlib` archives are built with `llvm-ar` or `llvm-lib`.
+Set `QLANG_CLANG`, `QLANG_AR`, or `QLANG_AR_STYLE` if these tools are not discoverable.
