@@ -6,9 +6,10 @@
 
 ## 当前判断
 
+- 语言目标是自举：用 Qlang 写 Qlang 编译器。判定标准和阶段拆解见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 - 编译器、CLI、项目系统、LSP 和 stdlib 的地基已经在了。
-- 瓶颈是生产可用性，不是重做语言骨架。
-- stdlib、workspace、LSP、测试和分发要一起推进。
+- 瓶颈是语言表达力与生产可用性，不是重做骨架。
+- 语言能力、stdlib、workspace、LSP、测试和分发要一起推进。所有切片按“是否让自举更近”排序。
 - 每轮只交付一个可验证切片：代码、回归、文档、提交。
 
 ## 推进顺序
@@ -20,9 +21,9 @@
 | 3 | generics/backend | 补齐 generic monomorphization 和 dependency-aware backend |
 | 4 | LSP/VSCode | 补齐真实 workspace 下的导航、补全、格式化、code action |
 | 5 | 分发准备 | release、VSIX、CI、JSON 输出、安装文档 |
-| 6 | 语言扩面 | 更宽 async/runtime、trait/effect、workspace-wide refactor |
+| 6 | 语言扩面 | 指针、堆、字符串、位运算、可增长集合等自举前置能力 |
 
-顺序 1–4 是当前在做的。5 和 6 在后。
+顺序 1–4 是当前在做的。5 在后。6 现在前置到与 1–4 并行：它决定自举能否开工。
 
 ## 当前工作项
 
@@ -71,15 +72,24 @@
 - 5 个包（`std.core`、`std.option`、`std.result`、`std.array`、`std.test`）和 `examples/starter` 都在。
 - 新 API 必须用泛型和数组长度泛型表达，不新增固定 arity 包装。
 - 还剩：修 `std.test` smoke 的链接期缺符号问题，再扩 downstream smoke。
+- 自举档位 B0 要求 stdlib 不再依赖 Rust 侧桥接。这条决定 stdlib 的下一个边界：[自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
+
+### 自举前置能力
+
+- 阶段 A 的第一项是整数常量归一化：十六进制、二进制、八进制、下划线写法现在会原样进 LLVM IR，clang 直接拒绝。
+- 顺序是：常量归一化、位运算、窄整数与 `as`、指针与 `none`、堆、字符串读写、文件 I/O。
+- 每条都先在 `crates/ql-typeck` 与 `crates/ql-codegen-llvm` 落地，再进 stdlib。
+- 完整判断、阻塞项清单与四阶段拆分见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 
 ## 明确后置
 
-- 自动 prelude
 - registry、publish、version solving
 - 完整 generic monomorphization
 - 完整 workspace-wide rename/refactor/index
 - 更宽 async/runtime/Rust interop
-- 可变参数语法
+- 自动 prelude（自举所需的部分先行，其余后置）
+- trait solver 与 effect system（自举档位 B0 之前不做）
+- 多后端
 
 ## 代码整理规则
 

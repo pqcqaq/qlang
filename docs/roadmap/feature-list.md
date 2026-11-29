@@ -4,6 +4,8 @@
 
 这页是长期方向清单，不代表已经实现。当前能力只看 [当前支持基线](/roadmap/current-supported-surface)。
 
+语言目标是自举。下面的 P0/P1/P2 都按“是否让自举更近”排序。判定标准与阶段拆分见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
+
 ## P0：当前必须做稳
 
 - 编译链路：lexer、parser、HIR、resolve、typeck、MIR、LLVM backend。
@@ -13,6 +15,7 @@
 - generics：真实 direct-call specialization、数组长度泛型、stdlib 下游 smoke。
 - LSP：diagnostics、hover、definition、references、completion、semantic tokens、formatting、code actions、document symbols、workspace symbols、基础 hierarchy。
 - 质量：parser/codegen/diagnostics/LSP/stdlib/project 回归和真实项目 smoke。
+- 自举前置能力：整数常量归一化、位运算、窄整数与 `as`、指针与 `none`、堆分配、字符串读写与文件 I/O。
 
 ## P1：可用性扩面
 
@@ -21,6 +24,7 @@
 - JSON 输出、CI、VSIX、release 分发。
 - 文档生成、benchmark、profile 和多平台验证。
 - C/Rust interop 的受控扩面。
+- 自举档位 B0：stdlib 全用 Qlang 写，不再依赖 Rust 侧桥接。
 
 ## P2：后置能力
 
@@ -29,6 +33,7 @@
 - 宏、反射、复杂元编程。
 - 直接全量 C++ 互操作。
 - 非 LLVM 后端。
+- 自举档位 B1 与 B2：前端自举与完全自举。
 
 ## 维护规则
 

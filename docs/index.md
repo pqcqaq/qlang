@@ -4,9 +4,12 @@ layout: home
 hero:
   name: Qlang
   text: 编译型系统语言
-  tagline: 当前主线是把源码构建、本地项目、stdlib、LSP 和工具链闭环做稳。
+  tagline: 语言目标是自举：用 Qlang 写 Qlang 编译器。当前主线是把源码构建、本地项目、stdlib、LSP 和工具链闭环做稳。
   actions:
     - theme: brand
+      text: 自举路线图
+      link: /plans/2026-11-29-self-hosting-roadmap
+    - theme: alt
       text: 当前支持基线
       link: /roadmap/current-supported-surface
     - theme: alt
@@ -14,24 +17,27 @@ hero:
       link: /roadmap/development-plan
 
 features:
+  - title: 语言目标
+    details: 自举。判定分三档：stdlib 自举、前端自举、完全自举。当前未开工，阻塞项逐条列在路线图里。
   - title: 可用方式
     details: 目前只有源码构建和本地 VSIX。没有 release、Marketplace 或 registry。
   - title: 当前重点
-    details: Phase 7 的 async/runtime/task-handle/Rust interop，和 Phase 8 的 package/workspace/`.qi`/dependency tooling。
+    details: Phase 7 的 async/runtime/task-handle/Rust interop，Phase 8 的 package/workspace/`.qi`/dependency tooling，以及自举前置的语言能力。
   - title: 当前边界
-    details: 完整 workspace LSP、完整 generic monomorphization 和 dependency-aware backend 都还没到位。
+    details: 指针解引用、堆分配、字符串读写、位运算、可增长集合都还没有。完整 workspace LSP 和 generic monomorphization 也还没到位。
   - title: 真相源
     details: 文档与实现冲突时，以 crates、stdlib 和回归测试为准。
 ---
 
 ## 阅读顺序
 
-1. [当前支持基线](/roadmap/current-supported-surface)：能依赖什么，不能依赖什么。
-2. [安装与版本配套](/getting-started/install)：怎么构建 `ql`、`qlsp` 和 VSIX。
-3. [开发计划](/roadmap/development-plan)：下一步做什么，按什么顺序。
-4. [阶段总览](/roadmap/phase-progress)：Phase 1–8 各自到哪一步。
-5. [VSCode 插件](/getting-started/vscode-extension)：编辑器侧已有什么能力。
-6. [编译器入门](/getting-started/compiler-primer)：术语与分层地图。
+1. [自举路线图](/plans/2026-11-29-self-hosting-roadmap)：语言目标、当前阻塞项和四阶段。
+2. [当前支持基线](/roadmap/current-supported-surface)：能依赖什么，不能依赖什么。
+3. [安装与版本配套](/getting-started/install)：怎么构建 `ql`、`qlsp` 和 VSIX。
+4. [开发计划](/roadmap/development-plan)：下一步做什么，按什么顺序。
+5. [阶段总览](/roadmap/phase-progress)：Phase 1–8 各自到哪一步。
+6. [VSCode 插件](/getting-started/vscode-extension)：编辑器侧已有什么能力。
+7. [编译器入门](/getting-started/compiler-primer)：术语与分层地图。
 
 ## 文档规则
 

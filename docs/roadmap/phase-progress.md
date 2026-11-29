@@ -4,6 +4,8 @@
 
 Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 
+语言目标是自举。Phase 1–8 是自举的地基，不是自举本身。自举的阶段 A–D 见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
+
 ## 状态
 
 | 阶段 | 状态 | 结果 |
@@ -51,9 +53,11 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 1. 先保证小型本地 Qlang workspace 可真实使用。
 2. 再扩 stdlib、generic/backend、workspace LSP 和分发。
 3. 高级语言能力必须跟随回归和真实项目 smoke 推进。
+4. 语言目标的终点是自举。凡是不推进自举前置能力的语言扩面，都放在自举档位 B0 之后。
 
 ## 继续阅读
 
+- [自举路线图](/plans/2026-11-29-self-hosting-roadmap)
 - [当前支持基线](/roadmap/current-supported-surface)
 - [开发计划](/roadmap/development-plan)
 - [设计稿总览](/plans/)

@@ -219,6 +219,29 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 
 插件按 `qlang.server.path` 找版本匹配的 `qlsp`，未配置时依次找 `target/debug/qlsp`、`target/release/qlsp`、PATH。
 
+## 自举相关缺口
+
+语言目标是自举。下面这些是当前写不出编译器所缺的能力，状态与顺序见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
+
+- 无解引用：`let v = *p` 报 `expected expression`。一元运算只有 `Not`/`Neg`/`Await`/`Spawn`。证据：`crates/ql-ast/src/expr.rs:125`。
+- 无堆：`malloc` 只在 codegen 内联 runtime 里出现（`crates/ql-codegen-llvm/src/emitter.rs:6947`）。用户代码可 `extern "c"` 声明并调用，但拿到地址也无法解引用。
+- 指针类型不进后端：`*const U8` 作为返回类型报 `does not support return type *const U8 yet`；`none` 报 `does not support none yet`。
+- `String` 是只读视图：LLVM 表示 `{ ptr, i64 }`、16 字节（`crates/ql-codegen-llvm/src/abi.rs:22`、`:26`）。`s[0]` 报 `indexing is not supported on type String`；`s.len()` 报 `member access is not supported on type String`；`a + b` 报 `binary operator + expects numeric operands`。
+- 字面量缺 `char` 与字节串：`'a'` 报 `unexpected character`；`b"abc"` 报 `unresolved value b`。
+- 无 `as` 转换，无窄整数字面量：`3 as U8` 报 `expected expression`；`let n: USize = 8` 报类型不匹配。
+- 整数常量不归一化：十六进制、二进制、八进制、下划线写法原样进 LLVM IR，clang 报 `floating point constant invalid for type`（`0xFF`）与 `expected ',' after store operand`（`1_000`）。仓库已有 `parse_i64_literal` 但该路径未用。证据：`crates/ql-codegen-llvm/src/renderer.rs:6863`、`crates/ql-ast/src/literal.rs:25`。
+- 无位运算：`6 & 3` 报 ``unexpected `&`; only `&&` is currently supported``；`1 << 4` 报 `expected expression`。
+- 集合只有定长：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:14`）；数组字面量不能拼接；`a.len()` 在数组上也报 `member access is not supported on type [Int; 3]`。
+- 无取地址：`&n` 报 ``unexpected `&`; only `&&` is currently supported``。
+- `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
+- 泛型 struct 不进后端；泛型 struct 字面量连解析都过不去。
+- 无文件与进程 I/O 的 native 实现：`ql-runtime` 只有能力枚举与 hook 契约。
+- 无闭包与或模式：`|x: Int| x` 与 `1 | 2 =>` 都报 ``unexpected `|`; only `||` is currently supported``。
+- 无元组字段访问：`p.0` 报 `expected expression`。
+- 块后紧跟赋值需手写 `;`：`if ... { }` 后写 `b = 2` 报 ``expected `;` or end of block``。证据：`crates/ql-parser/src/parser/stmt.rs:159`。
+- `loop` 只是语句：`let x = loop { break 1 }` 报 `expected expression`。
+- 无 prelude：`Result`/`Option` 必须 `use std.result.{Result}` 导入，否则报 `unresolved type Result`。
+
 ## 未支持
 
 - 跨包值 lowering：`imported value lowering` 被拒绝。见 `crates/ql-codegen-llvm/src/emitter.rs:6221`。

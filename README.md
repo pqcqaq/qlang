@@ -4,6 +4,8 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 仓库内容：编译器、CLI、LSP、VSCode 插件、文档站和仓库内 `stdlib`。
 
+语言目标是自举：用 Qlang 写 Qlang 编译器。当前压缩机自身仍是 Rust 实现，自举尚未开工，前置能力见 [自举路线图](docs/plans/2026-11-29-self-hosting-roadmap.md)。
+
 > 最后同步：2026-11-29
 
 ## 当前状态
