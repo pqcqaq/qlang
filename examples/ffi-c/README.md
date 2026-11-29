@@ -15,7 +15,7 @@ Verified on Windows with MinGW clang 18.1.5:
 
 ```powershell
 ql build examples/ffi-c/ql/callback_add.ql --emit staticlib --output examples/ffi-c/build/callback_add.lib --header-surface both --header-output examples/ffi-c/build/callback_add.ffi.h
-clang -I examples/ffi-c/build examples/ffi-c/host/main.c examples/ffi-c/build/callback_add.lib -o examples/ffi-c/build/ffi-c-host.exe
+clang -DQLANG_STATIC -I examples/ffi-c/build examples/ffi-c/host/main.c examples/ffi-c/build/callback_add.lib -o examples/ffi-c/build/ffi-c-host.exe
 .\examples\ffi-c\build\ffi-c-host.exe
 ```
 
@@ -37,6 +37,27 @@ The host exits with status 0.
 - `--output` and `-o` are equivalent.
 
 `ql build` emits only LLVM IR unless you pass `--emit`. Use `--emit exe` for an executable.
+
+## Linking against the header on Windows
+
+The generated header defines `QLANG_API` once and prefixes every exported
+declaration with it. On Windows the macro expands to
+`__declspec(dllimport)` unless you pick another linkage:
+
+- Static archives need `-DQLANG_STATIC`, otherwise the host compiles calls
+  through the import table and the link fails with
+  ``undefined reference to `__imp_q_add_two` ``.
+- A DLL consumer keeps the default branch and loads the import library that
+  sits next to the DLL.
+- Building the library itself uses `-DQLANG_BUILDING`, which selects
+  `__declspec(dllexport)`.
+
+On other targets the macro expands to nothing, so no define is required.
+
+A DLL consumer must also place the DLL where the loader looks for it. The
+PE import table records the emitted file name, which includes the codegen
+suffix (for example `callback_add.<hash>.codegen.dll`), not the name you
+passed to `--output`.
 
 ## Platform notes
 
