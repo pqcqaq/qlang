@@ -12,14 +12,15 @@ const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 async fn main() {
     let remaining = env::args().skip(1).collect::<Vec<_>>();
     if let Some(command) = remaining.first()
-        && is_version_command(command) {
-            if remaining.len() > 1 {
-                eprintln!("error: `qlsp {command}` does not accept additional arguments");
-                std::process::exit(1);
-            }
-            println!("{}", version_text(SERVER_NAME));
-            return;
+        && is_version_command(command)
+    {
+        if remaining.len() > 1 {
+            eprintln!("error: `qlsp {command}` does not accept additional arguments");
+            std::process::exit(1);
         }
+        println!("{}", version_text(SERVER_NAME));
+        return;
+    }
 
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();

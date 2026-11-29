@@ -12,7 +12,7 @@ use tower_lsp::lsp_types::{CompletionResponse, Position};
 
 mod common;
 
-use common::completion::{assert_member_completion_item, MemberKind};
+use common::completion::{MemberKind, assert_member_completion_item};
 
 struct TempDir {
     path: PathBuf,
@@ -258,8 +258,8 @@ fn dependency_field_completion_works_on_if_grouped_question_function_value_recei
 }
 
 #[test]
-fn dependency_field_completion_works_on_if_grouped_question_function_value_receivers_without_semantic_analysis(
-) {
+fn dependency_field_completion_works_on_if_grouped_question_function_value_receivers_without_semantic_analysis()
+ {
     run_completion_case(
         RootKind::Function,
         MemberKind::Field,
@@ -279,8 +279,8 @@ fn dependency_method_completion_works_on_if_grouped_question_function_value_rece
 }
 
 #[test]
-fn dependency_method_completion_works_on_if_grouped_question_function_value_receivers_without_semantic_analysis(
-) {
+fn dependency_method_completion_works_on_if_grouped_question_function_value_receivers_without_semantic_analysis()
+ {
     run_completion_case(
         RootKind::Function,
         MemberKind::Method,
@@ -300,8 +300,8 @@ fn dependency_field_completion_works_on_match_grouped_question_function_value_re
 }
 
 #[test]
-fn dependency_field_completion_works_on_match_grouped_question_function_value_receivers_without_semantic_analysis(
-) {
+fn dependency_field_completion_works_on_match_grouped_question_function_value_receivers_without_semantic_analysis()
+ {
     run_completion_case(
         RootKind::Function,
         MemberKind::Field,
@@ -321,8 +321,8 @@ fn dependency_method_completion_works_on_match_grouped_question_function_value_r
 }
 
 #[test]
-fn dependency_method_completion_works_on_match_grouped_question_function_value_receivers_without_semantic_analysis(
-) {
+fn dependency_method_completion_works_on_match_grouped_question_function_value_receivers_without_semantic_analysis()
+ {
     run_completion_case(
         RootKind::Function,
         MemberKind::Method,
@@ -342,8 +342,8 @@ fn dependency_field_completion_works_on_if_grouped_question_static_value_receive
 }
 
 #[test]
-fn dependency_field_completion_works_on_if_grouped_question_static_value_receivers_without_semantic_analysis(
-) {
+fn dependency_field_completion_works_on_if_grouped_question_static_value_receivers_without_semantic_analysis()
+ {
     run_completion_case(
         RootKind::Static,
         MemberKind::Field,
@@ -363,8 +363,8 @@ fn dependency_method_completion_works_on_if_grouped_question_static_value_receiv
 }
 
 #[test]
-fn dependency_method_completion_works_on_if_grouped_question_static_value_receivers_without_semantic_analysis(
-) {
+fn dependency_method_completion_works_on_if_grouped_question_static_value_receivers_without_semantic_analysis()
+ {
     run_completion_case(
         RootKind::Static,
         MemberKind::Method,
@@ -384,8 +384,8 @@ fn dependency_field_completion_works_on_match_grouped_question_static_value_rece
 }
 
 #[test]
-fn dependency_field_completion_works_on_match_grouped_question_static_value_receivers_without_semantic_analysis(
-) {
+fn dependency_field_completion_works_on_match_grouped_question_static_value_receivers_without_semantic_analysis()
+ {
     run_completion_case(
         RootKind::Static,
         MemberKind::Field,
@@ -405,8 +405,8 @@ fn dependency_method_completion_works_on_match_grouped_question_static_value_rec
 }
 
 #[test]
-fn dependency_method_completion_works_on_match_grouped_question_static_value_receivers_without_semantic_analysis(
-) {
+fn dependency_method_completion_works_on_match_grouped_question_static_value_receivers_without_semantic_analysis()
+ {
     run_completion_case(
         RootKind::Static,
         MemberKind::Method,

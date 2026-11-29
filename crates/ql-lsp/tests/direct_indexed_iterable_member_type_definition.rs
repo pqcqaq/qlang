@@ -183,8 +183,9 @@ pub fn read(config: Cfg) -> Int {
         assert!(analyze_package(&app_root).is_err());
         let package = analyze_package_dependencies(&app_root)
             .expect("dependency-only package analysis should succeed");
-        let definition = type_definition_for_dependency_struct_field_types(source, &package, position)
-            .expect("direct indexed iterable field member type definition should exist");
+        let definition =
+            type_definition_for_dependency_struct_field_types(source, &package, position)
+                .expect("direct indexed iterable field member type definition should exist");
         assert_targets_dependency_type(
             definition,
             &dep_qi,

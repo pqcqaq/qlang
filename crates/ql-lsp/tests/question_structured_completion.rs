@@ -12,7 +12,7 @@ use tower_lsp::lsp_types::{CompletionResponse, Position};
 
 mod common;
 
-use common::completion::{assert_member_completion_item, MemberKind};
+use common::completion::{MemberKind, assert_member_completion_item};
 
 struct TempDir {
     path: PathBuf,
@@ -237,8 +237,8 @@ fn dependency_field_completion_works_on_if_structured_question_unwrapped_receive
 }
 
 #[test]
-fn dependency_field_completion_works_on_if_structured_question_unwrapped_receiver_without_semantic_analysis(
-) {
+fn dependency_field_completion_works_on_if_structured_question_unwrapped_receiver_without_semantic_analysis()
+ {
     run_completion_case(MemberKind::Field, StructuredKind::If, true);
 }
 
@@ -248,8 +248,8 @@ fn dependency_field_completion_works_on_match_structured_question_unwrapped_rece
 }
 
 #[test]
-fn dependency_field_completion_works_on_match_structured_question_unwrapped_receiver_without_semantic_analysis(
-) {
+fn dependency_field_completion_works_on_match_structured_question_unwrapped_receiver_without_semantic_analysis()
+ {
     run_completion_case(MemberKind::Field, StructuredKind::Match, true);
 }
 
@@ -259,8 +259,8 @@ fn dependency_method_completion_works_on_if_structured_question_unwrapped_receiv
 }
 
 #[test]
-fn dependency_method_completion_works_on_if_structured_question_unwrapped_receiver_without_semantic_analysis(
-) {
+fn dependency_method_completion_works_on_if_structured_question_unwrapped_receiver_without_semantic_analysis()
+ {
     run_completion_case(MemberKind::Method, StructuredKind::If, true);
 }
 
@@ -270,7 +270,7 @@ fn dependency_method_completion_works_on_match_structured_question_unwrapped_rec
 }
 
 #[test]
-fn dependency_method_completion_works_on_match_structured_question_unwrapped_receiver_without_semantic_analysis(
-) {
+fn dependency_method_completion_works_on_match_structured_question_unwrapped_receiver_without_semantic_analysis()
+ {
     run_completion_case(MemberKind::Method, StructuredKind::Match, true);
 }

@@ -99,8 +99,8 @@ fn assert_location_targets_dependency_name(
 }
 
 #[test]
-fn dependency_extend_method_queries_work_on_question_unwrapped_local_method_receivers_without_semantic_analysis(
-) {
+fn dependency_extend_method_queries_work_on_question_unwrapped_local_method_receivers_without_semantic_analysis()
+ {
     let temp = TempDir::new("ql-lsp-question-unwrapped-local-extend-method-member-query-broken");
     let app_root = temp.path().join("workspace").join("app");
     let app_path = temp
@@ -172,9 +172,12 @@ pub fn read(config: Cfg) -> Int {
     let first_offset = nth_offset(source, "get", 1);
     let second_offset = nth_offset(source, "get", 2);
 
-    let hover =
-        hover_for_dependency_methods(source, &package, offset_to_position(source, first_offset))
-            .expect("question-unwrapped local extend-member hover should exist without semantic analysis");
+    let hover = hover_for_dependency_methods(
+        source,
+        &package,
+        offset_to_position(source, first_offset),
+    )
+    .expect("question-unwrapped local extend-member hover should exist without semantic analysis");
     let HoverContents::Markup(markup) = hover.contents else {
         panic!("hover should use markdown")
     };
@@ -186,7 +189,9 @@ pub fn read(config: Cfg) -> Int {
         &package,
         offset_to_position(source, first_offset),
     )
-    .expect("question-unwrapped local extend-member definition should exist without semantic analysis");
+    .expect(
+        "question-unwrapped local extend-member definition should exist without semantic analysis",
+    );
     let GotoDefinitionResponse::Scalar(definition_location) = definition else {
         panic!("definition should be one location")
     };
@@ -202,7 +207,9 @@ pub fn read(config: Cfg) -> Int {
         &package,
         offset_to_position(source, second_offset),
     )
-    .expect("question-unwrapped local extend-member declaration should exist without semantic analysis");
+    .expect(
+        "question-unwrapped local extend-member declaration should exist without semantic analysis",
+    );
     let GotoDeclarationResponse::Scalar(declaration_location) = declaration else {
         panic!("declaration should be one location")
     };
@@ -220,7 +227,9 @@ pub fn read(config: Cfg) -> Int {
         offset_to_position(source, second_offset),
         true,
     )
-    .expect("question-unwrapped local extend-member references should exist without semantic analysis");
+    .expect(
+        "question-unwrapped local extend-member references should exist without semantic analysis",
+    );
     assert_eq!(with_declaration.len(), 3);
     assert_location_targets_dependency_name(
         &with_declaration[0],

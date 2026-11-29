@@ -87,8 +87,8 @@ fn assert_dependency_location(location: &Location, dep_qi: &Path, snippet: &str)
 }
 
 #[test]
-fn root_query_fallback_surfaces_dependency_question_unwrapped_local_extend_method_method_result_roots(
-) {
+fn root_query_fallback_surfaces_dependency_question_unwrapped_local_extend_method_method_result_roots()
+ {
     let temp = TempDir::new(
         "ql-lsp-question-unwrapped-local-extend-method-method-result-value-root-fallback",
     );
@@ -207,14 +207,20 @@ pub fn read(config: Cfg) -> Int {
                 uri.clone(),
                 span_to_range(
                     source,
-                    Span::new(nth_offset(source, "get", 1), nth_offset(source, "get", 1) + "get".len(),),
+                    Span::new(
+                        nth_offset(source, "get", 1),
+                        nth_offset(source, "get", 1) + "get".len(),
+                    ),
                 ),
             ),
             Location::new(
                 uri.clone(),
                 span_to_range(
                     source,
-                    Span::new(nth_offset(source, "get", 2), nth_offset(source, "get", 2) + "get".len(),),
+                    Span::new(
+                        nth_offset(source, "get", 2),
+                        nth_offset(source, "get", 2) + "get".len(),
+                    ),
                 ),
             ),
         ]
@@ -237,14 +243,20 @@ pub fn read(config: Cfg) -> Int {
                 uri.clone(),
                 span_to_range(
                     source,
-                    Span::new(nth_offset(source, "get", 1), nth_offset(source, "get", 1) + "get".len(),),
+                    Span::new(
+                        nth_offset(source, "get", 1),
+                        nth_offset(source, "get", 1) + "get".len(),
+                    ),
                 ),
             ),
             Location::new(
                 uri,
                 span_to_range(
                     source,
-                    Span::new(nth_offset(source, "get", 2), nth_offset(source, "get", 2) + "get".len(),),
+                    Span::new(
+                        nth_offset(source, "get", 2),
+                        nth_offset(source, "get", 2) + "get".len(),
+                    ),
                 ),
             ),
         ]

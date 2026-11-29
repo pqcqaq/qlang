@@ -195,18 +195,18 @@ packages = ["../dep"]
         let package = analyze_package_dependencies(&app_root)
             .expect("dependency-only package analysis should succeed");
 
-        let hover = hover_for_dependency_values(&source, &package, root_position)
-            .expect("direct structured question indexed method-result value root hover should exist");
+        let hover = hover_for_dependency_values(&source, &package, root_position).expect(
+            "direct structured question indexed method-result value root hover should exist",
+        );
         let HoverContents::Markup(markup) = hover.contents else {
             panic!("hover should use markdown")
         };
         assert!(markup.value.contains("**struct** `Leaf`"));
         assert!(markup.value.contains("struct Leaf"));
 
-        let definition = definition_for_dependency_values(&source, &package, root_position)
-            .expect(
-                "direct structured question indexed method-result value root definition should exist",
-            );
+        let definition = definition_for_dependency_values(&source, &package, root_position).expect(
+            "direct structured question indexed method-result value root definition should exist",
+        );
         let GotoDefinitionResponse::Scalar(location) = definition else {
             panic!("definition should be one location")
         };
@@ -221,11 +221,16 @@ packages = ["../dep"]
         };
         assert_dependency_location(&location, &dep_qi, "pub struct Leaf {\n    value: Int,\n}");
 
-        let without_declaration =
-            references_for_dependency_values(&uri, &source, &package, root_position, false)
-                .expect(
-                    "direct structured question indexed method-result value root references should exist",
-                );
+        let without_declaration = references_for_dependency_values(
+            &uri,
+            &source,
+            &package,
+            root_position,
+            false,
+        )
+        .expect(
+            "direct structured question indexed method-result value root references should exist",
+        );
         assert_eq!(
             without_declaration,
             vec![
@@ -255,7 +260,11 @@ packages = ["../dep"]
                     "direct structured question indexed method-result value root references with declaration should exist",
                 );
         assert_eq!(with_declaration.len(), 4);
-        assert_dependency_location(&with_declaration[0], &dep_qi, "pub struct Leaf {\n    value: Int,\n}");
+        assert_dependency_location(
+            &with_declaration[0],
+            &dep_qi,
+            "pub struct Leaf {\n    value: Int,\n}",
+        );
         assert_eq!(
             &with_declaration[1..],
             &[
@@ -292,29 +301,40 @@ packages = ["../dep"]
         let package = analyze_package(&app_root).expect("package analysis should succeed");
         let analysis = analyze_source(&source).expect("source should analyze");
 
-        let hover = hover_for_package_analysis(&source, &analysis, &package, root_position)
-            .expect("direct structured question indexed method-result value root hover should exist");
+        let hover = hover_for_package_analysis(&source, &analysis, &package, root_position).expect(
+            "direct structured question indexed method-result value root hover should exist",
+        );
         let HoverContents::Markup(markup) = hover.contents else {
             panic!("hover should use markdown")
         };
         assert!(markup.value.contains("**struct** `Leaf`"));
         assert!(markup.value.contains("struct Leaf"));
 
-        let definition =
-            definition_for_package_analysis(&uri, &source, &analysis, &package, root_position)
-                .expect(
-                    "direct structured question indexed method-result value root definition should exist",
-                );
+        let definition = definition_for_package_analysis(
+            &uri,
+            &source,
+            &analysis,
+            &package,
+            root_position,
+        )
+        .expect(
+            "direct structured question indexed method-result value root definition should exist",
+        );
         let GotoDefinitionResponse::Scalar(location) = definition else {
             panic!("definition should be one location")
         };
         assert_dependency_location(&location, &dep_qi, "pub struct Leaf {\n    value: Int,\n}");
 
-        let declaration =
-            declaration_for_package_analysis(&uri, &source, &analysis, &package, root_position)
-                .expect(
-                    "direct structured question indexed method-result value root declaration should exist",
-                );
+        let declaration = declaration_for_package_analysis(
+            &uri,
+            &source,
+            &analysis,
+            &package,
+            root_position,
+        )
+        .expect(
+            "direct structured question indexed method-result value root declaration should exist",
+        );
         let GotoDeclarationResponse::Scalar(location) = declaration else {
             panic!("declaration should be one location")
         };
@@ -328,7 +348,9 @@ packages = ["../dep"]
             root_position,
             false,
         )
-        .expect("direct structured question indexed method-result value root references should exist");
+        .expect(
+            "direct structured question indexed method-result value root references should exist",
+        );
         assert_eq!(
             without_declaration,
             vec![
@@ -358,7 +380,11 @@ packages = ["../dep"]
                     "direct structured question indexed method-result value root references with declaration should exist",
                 );
         assert_eq!(with_declaration.len(), 4);
-        assert_dependency_location(&with_declaration[0], &dep_qi, "pub struct Leaf {\n    value: Int,\n}");
+        assert_dependency_location(
+            &with_declaration[0],
+            &dep_qi,
+            "pub struct Leaf {\n    value: Int,\n}",
+        );
         assert_eq!(
             &with_declaration[1..],
             &[

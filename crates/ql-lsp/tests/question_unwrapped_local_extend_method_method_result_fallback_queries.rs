@@ -99,11 +99,10 @@ fn assert_location_targets_dependency_name(
 }
 
 #[test]
-fn dependency_field_queries_work_on_question_unwrapped_local_extend_method_result_method_result_members_without_semantic_analysis(
-) {
-    let temp = TempDir::new(
-        "ql-lsp-question-unwrapped-local-extend-method-method-result-query-broken",
-    );
+fn dependency_field_queries_work_on_question_unwrapped_local_extend_method_result_method_result_members_without_semantic_analysis()
+ {
+    let temp =
+        TempDir::new("ql-lsp-question-unwrapped-local-extend-method-method-result-query-broken");
     let app_root = temp.path().join("workspace").join("app");
     let app_path = temp
         .path()

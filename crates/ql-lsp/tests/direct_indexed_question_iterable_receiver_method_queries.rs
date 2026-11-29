@@ -230,9 +230,11 @@ packages = ["../dep"]
             "pub fn get(self) -> Int",
             "get",
         );
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_dependency_methods(
             &uri,
@@ -245,9 +247,11 @@ packages = ["../dep"]
             "direct indexed question-iterable receiver method references without declaration should exist",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     } else {
         let package = analyze_package(&app_root).expect("package analysis should succeed");
         let analysis = analyze_source(&source).expect("source should analyze");
@@ -307,9 +311,11 @@ packages = ["../dep"]
             "pub fn get(self) -> Int",
             "get",
         );
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_package_analysis(
             &uri,
@@ -323,9 +329,11 @@ packages = ["../dep"]
             "direct indexed question-iterable receiver method references without declaration should exist",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     }
 }
 

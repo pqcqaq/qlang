@@ -234,19 +234,19 @@ fn type_definition_bridge_follows_if_direct_structured_question_indexed_method_r
 }
 
 #[test]
-fn type_definition_bridge_follows_match_direct_structured_question_indexed_method_result_value_roots(
-) {
+fn type_definition_bridge_follows_match_direct_structured_question_indexed_method_result_value_roots()
+ {
     run_type_definition_case(StructuredKind::Match, false);
 }
 
 #[test]
-fn type_definition_fallback_follows_if_direct_structured_question_indexed_method_result_value_roots(
-) {
+fn type_definition_fallback_follows_if_direct_structured_question_indexed_method_result_value_roots()
+ {
     run_type_definition_case(StructuredKind::If, true);
 }
 
 #[test]
-fn type_definition_fallback_follows_match_direct_structured_question_indexed_method_result_value_roots(
-) {
+fn type_definition_fallback_follows_match_direct_structured_question_indexed_method_result_value_roots()
+ {
     run_type_definition_case(StructuredKind::Match, true);
 }

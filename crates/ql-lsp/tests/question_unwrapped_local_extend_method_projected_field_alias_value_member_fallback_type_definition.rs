@@ -94,8 +94,8 @@ fn assert_targets_dependency_type(
 }
 
 #[test]
-fn type_definition_fallback_follows_question_unwrapped_local_extend_method_projected_field_alias_field_member_types(
-) {
+fn type_definition_fallback_follows_question_unwrapped_local_extend_method_projected_field_alias_field_member_types()
+ {
     let temp = TempDir::new(
         "ql-lsp-question-unwrapped-local-extend-method-projected-field-alias-value-member-type-definition-broken",
     );
@@ -177,5 +177,9 @@ pub fn read(config: Cfg) -> Int {
     .expect(
         "dependency extend-method-result projected-field alias field member type definition should exist without semantic analysis",
     );
-    assert_targets_dependency_type(definition, &dep_qi, "pub struct Scalar {\n    inner: Int,\n}");
+    assert_targets_dependency_type(
+        definition,
+        &dep_qi,
+        "pub struct Scalar {\n    inner: Int,\n}",
+    );
 }

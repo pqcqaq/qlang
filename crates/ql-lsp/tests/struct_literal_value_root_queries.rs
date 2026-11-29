@@ -503,14 +503,20 @@ packages = ["../dep"]
                     uri.clone(),
                     span_to_range(
                         source,
-                        Span::new(nth_offset(source, "Cfg", 2), nth_offset(source, "Cfg", 2) + 3),
+                        Span::new(
+                            nth_offset(source, "Cfg", 2),
+                            nth_offset(source, "Cfg", 2) + 3
+                        ),
                     ),
                 ),
                 Location::new(
                     uri.clone(),
                     span_to_range(
                         source,
-                        Span::new(nth_offset(source, "Cfg", 3), nth_offset(source, "Cfg", 3) + 3),
+                        Span::new(
+                            nth_offset(source, "Cfg", 3),
+                            nth_offset(source, "Cfg", 3) + 3
+                        ),
                     ),
                 ),
             ]
@@ -599,14 +605,20 @@ packages = ["../dep"]
                     uri.clone(),
                     span_to_range(
                         source,
-                        Span::new(nth_offset(source, "Cfg", 2), nth_offset(source, "Cfg", 2) + 3),
+                        Span::new(
+                            nth_offset(source, "Cfg", 2),
+                            nth_offset(source, "Cfg", 2) + 3
+                        ),
                     ),
                 ),
                 Location::new(
                     uri.clone(),
                     span_to_range(
                         source,
-                        Span::new(nth_offset(source, "Cfg", 3), nth_offset(source, "Cfg", 3) + 3),
+                        Span::new(
+                            nth_offset(source, "Cfg", 3),
+                            nth_offset(source, "Cfg", 3) + 3
+                        ),
                     ),
                 ),
             ]

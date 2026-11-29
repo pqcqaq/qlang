@@ -87,8 +87,8 @@ fn assert_dependency_location(location: &Location, dep_qi: &Path, snippet: &str)
 }
 
 #[test]
-fn root_query_fallback_surfaces_dependency_question_unwrapped_local_extend_method_projected_field_alias_roots(
-) {
+fn root_query_fallback_surfaces_dependency_question_unwrapped_local_extend_method_projected_field_alias_roots()
+ {
     let temp = TempDir::new(
         "ql-lsp-question-unwrapped-local-extend-method-projected-field-alias-value-root-fallback",
     );

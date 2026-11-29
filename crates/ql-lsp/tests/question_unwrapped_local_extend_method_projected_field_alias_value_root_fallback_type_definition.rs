@@ -95,8 +95,8 @@ fn assert_targets_dependency_type(
 }
 
 #[test]
-fn type_definition_fallback_follows_dependency_question_unwrapped_local_extend_method_projected_field_alias_roots(
-) {
+fn type_definition_fallback_follows_dependency_question_unwrapped_local_extend_method_projected_field_alias_roots()
+ {
     let temp = TempDir::new(
         "ql-lsp-question-unwrapped-local-extend-method-projected-field-alias-value-root-fallback-type-definition",
     );
@@ -171,9 +171,5 @@ pub fn read(config: Cfg) -> Int {
     let definition = type_definition_for_dependency_values(source, &package, position).expect(
         "dependency extend-method-result projected-field alias value root type definition should exist without semantic analysis",
     );
-    assert_targets_dependency_type(
-        definition,
-        &dep_qi,
-        "pub struct Leaf {\n    value: Int,\n}",
-    );
+    assert_targets_dependency_type(definition, &dep_qi, "pub struct Leaf {\n    value: Int,\n}");
 }

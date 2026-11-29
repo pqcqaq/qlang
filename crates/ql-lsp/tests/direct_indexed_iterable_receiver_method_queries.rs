@@ -68,7 +68,9 @@ fn assert_dependency_location(location: &Location, dep_qi: &Path, anchor: &str, 
     let artifact = fs::read_to_string(dep_qi)
         .expect("dependency interface artifact should exist")
         .replace("\r\n", "\n");
-    let anchor_start = artifact.find(anchor).expect("dependency anchor should exist");
+    let anchor_start = artifact
+        .find(anchor)
+        .expect("dependency anchor should exist");
     let start = anchor_start
         + anchor
             .find(name)
@@ -222,10 +224,17 @@ packages = ["../dep"]
         )
         .expect("direct indexed iterable receiver method references should exist");
         assert_eq!(with_declaration.len(), 3);
-        assert_dependency_location(&with_declaration[0], &dep_qi, "pub fn get(self) -> Int", "get");
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert_dependency_location(
+            &with_declaration[0],
+            &dep_qi,
+            "pub fn get(self) -> Int",
+            "get",
+        );
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_dependency_methods(
             &uri,
@@ -238,9 +247,11 @@ packages = ["../dep"]
             "direct indexed iterable receiver method references without declaration should exist",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     } else {
         let package = analyze_package(&app_root).expect("package analysis should succeed");
         let analysis = analyze_source(&source).expect("source should analyze");
@@ -294,10 +305,17 @@ packages = ["../dep"]
         )
         .expect("direct indexed iterable receiver method references should exist");
         assert_eq!(with_declaration.len(), 3);
-        assert_dependency_location(&with_declaration[0], &dep_qi, "pub fn get(self) -> Int", "get");
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert_dependency_location(
+            &with_declaration[0],
+            &dep_qi,
+            "pub fn get(self) -> Int",
+            "get",
+        );
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_package_analysis(
             &uri,
@@ -311,9 +329,11 @@ packages = ["../dep"]
             "direct indexed iterable receiver method references without declaration should exist",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     }
 }
 

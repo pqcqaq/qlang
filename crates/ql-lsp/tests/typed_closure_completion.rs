@@ -12,7 +12,7 @@ use tower_lsp::lsp_types::{CompletionResponse, Position};
 
 mod common;
 
-use common::completion::{assert_member_completion_item, MemberKind};
+use common::completion::{MemberKind, assert_member_completion_item};
 
 struct TempDir {
     path: PathBuf,

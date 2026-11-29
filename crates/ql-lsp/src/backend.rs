@@ -4212,7 +4212,8 @@ fn trait_method_call_implementation_query_in_expr(
                 )
             })
         }
-        ql_hir::ExprKind::RepeatArray { value, .. } => {
+        ql_hir::ExprKind::RepeatArray { value, .. }
+        | ql_hir::ExprKind::Cast { expr: value, .. } => {
             trait_method_call_implementation_query_in_expr(
                 current_path,
                 source,

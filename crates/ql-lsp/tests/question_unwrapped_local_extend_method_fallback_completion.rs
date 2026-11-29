@@ -58,8 +58,8 @@ fn offset_to_position(source: &str, offset: usize) -> Position {
 }
 
 #[test]
-fn dependency_extend_method_completion_works_on_question_unwrapped_local_method_receivers_without_semantic_analysis(
-) {
+fn dependency_extend_method_completion_works_on_question_unwrapped_local_method_receivers_without_semantic_analysis()
+ {
     let temp = TempDir::new("ql-lsp-question-unwrapped-local-extend-method-completion-broken");
     let app_root = temp.path().join("workspace").join("app");
 
@@ -125,7 +125,9 @@ pub fn read(config: Cfg) -> Int {
     let Some(CompletionResponse::Array(items)) =
         completion_for_dependency_methods(source, &package, position)
     else {
-        panic!("question-unwrapped local extend-member completion should exist without semantic analysis");
+        panic!(
+            "question-unwrapped local extend-member completion should exist without semantic analysis"
+        );
     };
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].label, "get");

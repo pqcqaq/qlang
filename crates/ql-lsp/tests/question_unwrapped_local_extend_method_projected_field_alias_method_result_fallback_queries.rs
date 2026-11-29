@@ -99,8 +99,8 @@ fn assert_location_targets_dependency_name(
 }
 
 #[test]
-fn dependency_field_queries_work_on_question_unwrapped_local_extend_method_result_projected_field_alias_method_result_members_without_semantic_analysis(
-) {
+fn dependency_field_queries_work_on_question_unwrapped_local_extend_method_result_projected_field_alias_method_result_members_without_semantic_analysis()
+ {
     let temp = TempDir::new(
         "ql-lsp-question-unwrapped-local-extend-method-projected-field-alias-method-result-query-broken",
     );

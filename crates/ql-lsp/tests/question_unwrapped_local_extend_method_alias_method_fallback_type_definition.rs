@@ -94,8 +94,8 @@ fn assert_targets_dependency_type(
 }
 
 #[test]
-fn type_definition_fallback_follows_question_unwrapped_local_extend_method_alias_method_member_types(
-) {
+fn type_definition_fallback_follows_question_unwrapped_local_extend_method_alias_method_member_types()
+ {
     let temp = TempDir::new(
         "ql-lsp-question-unwrapped-local-extend-method-alias-method-type-definition-broken",
     );
@@ -177,5 +177,9 @@ pub fn read(config: Cfg) -> Int {
     .expect(
         "dependency extend-method-result alias local method type definition should exist without semantic analysis",
     );
-    assert_targets_dependency_type(definition, &dep_qi, "pub struct Value {\n    value: Int,\n}");
+    assert_targets_dependency_type(
+        definition,
+        &dep_qi,
+        "pub struct Value {\n    value: Int,\n}",
+    );
 }

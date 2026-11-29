@@ -179,8 +179,8 @@ pub fn read(config: Cfg) -> Int {
 }
 
 #[test]
-fn dependency_field_completion_works_on_direct_indexed_question_iterable_field_receivers_without_semantic_analysis(
-) {
+fn dependency_field_completion_works_on_direct_indexed_question_iterable_field_receivers_without_semantic_analysis()
+ {
     let temp = TempDir::new("ql-lsp-direct-indexed-question-field-completion-broken");
     let app_root = temp.path().join("workspace").join("app");
 
@@ -330,8 +330,8 @@ pub fn read(config: Cfg) -> Int {
 }
 
 #[test]
-fn dependency_method_completion_works_on_direct_indexed_question_iterable_method_receivers_without_semantic_analysis(
-) {
+fn dependency_method_completion_works_on_direct_indexed_question_iterable_method_receivers_without_semantic_analysis()
+ {
     let temp = TempDir::new("ql-lsp-direct-indexed-question-method-completion-broken");
     let app_root = temp.path().join("workspace").join("app");
 
@@ -410,8 +410,8 @@ pub fn read(config: Cfg) -> Int {
 }
 
 #[test]
-fn dependency_field_member_completion_works_on_direct_indexed_question_iterable_receivers_without_semantic_analysis(
-) {
+fn dependency_field_member_completion_works_on_direct_indexed_question_iterable_receivers_without_semantic_analysis()
+ {
     let temp = TempDir::new("ql-lsp-direct-indexed-question-field-member-completion-broken");
     let app_root = temp.path().join("workspace").join("app");
 
@@ -646,8 +646,8 @@ pub fn read(config: Cfg) -> Int {
 }
 
 #[test]
-fn dependency_method_member_completion_works_on_direct_indexed_question_iterable_receivers_without_semantic_analysis(
-) {
+fn dependency_method_member_completion_works_on_direct_indexed_question_iterable_receivers_without_semantic_analysis()
+ {
     let temp = TempDir::new("ql-lsp-direct-indexed-question-method-member-completion-broken");
     let app_root = temp.path().join("workspace").join("app");
 
@@ -811,9 +811,10 @@ pub fn read(config: Cfg) -> Int {
 }
 
 #[test]
-fn dependency_method_result_member_completion_works_on_direct_indexed_question_iterable_receivers_without_semantic_analysis(
-) {
-    let temp = TempDir::new("ql-lsp-direct-indexed-question-method-result-member-completion-broken");
+fn dependency_method_result_member_completion_works_on_direct_indexed_question_iterable_receivers_without_semantic_analysis()
+ {
+    let temp =
+        TempDir::new("ql-lsp-direct-indexed-question-method-result-member-completion-broken");
     let app_root = temp.path().join("workspace").join("app");
 
     temp.write(
@@ -1010,9 +1011,11 @@ pub fn read(config: Cfg) -> Int {
     )
     .expect("direct indexed question iterable field references should exist without declaration");
     assert_eq!(without_declaration.len(), 2);
-    assert!(without_declaration
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        without_declaration
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 }
 
 #[test]
@@ -1132,9 +1135,11 @@ pub fn read(config: Cfg) -> Int {
     .expect("direct indexed question iterable field member references should exist");
     assert_eq!(with_declaration.len(), 3);
     assert_location_targets_dependency_name(&with_declaration[0], &dep_qi, "leaf: Leaf", "leaf");
-    assert!(with_declaration[1..]
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        with_declaration[1..]
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 
     let without_declaration = references_for_package_analysis(
         &uri,
@@ -1148,9 +1153,11 @@ pub fn read(config: Cfg) -> Int {
         "direct indexed question iterable field member references should exist without declaration",
     );
     assert_eq!(without_declaration.len(), 2);
-    assert!(without_declaration
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        without_declaration
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 }
 
 #[test]
@@ -1289,9 +1296,11 @@ pub fn read(config: Cfg) -> Int {
         "pub fn leaf(self) -> Leaf",
         "leaf",
     );
-    assert!(with_declaration[1..]
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        with_declaration[1..]
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 
     let without_declaration = references_for_package_analysis(
         &uri,
@@ -1303,14 +1312,16 @@ pub fn read(config: Cfg) -> Int {
     )
     .expect("direct indexed question iterable method member references should exist without declaration");
     assert_eq!(without_declaration.len(), 2);
-    assert!(without_declaration
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        without_declaration
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 }
 
 #[test]
-fn dependency_method_member_queries_work_on_direct_indexed_question_iterable_receivers_without_semantic_analysis(
-) {
+fn dependency_method_member_queries_work_on_direct_indexed_question_iterable_receivers_without_semantic_analysis()
+ {
     let temp = TempDir::new("ql-lsp-direct-indexed-question-method-member-queries-broken");
     let app_root = temp.path().join("workspace").join("app");
 
@@ -1459,9 +1470,11 @@ pub fn read(config: Cfg) -> Int {
         "direct indexed question iterable method member references should exist without declaration in fallback",
     );
     assert_eq!(without_declaration.len(), 2);
-    assert!(without_declaration
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        without_declaration
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 }
 
 #[test]
@@ -1585,9 +1598,11 @@ pub fn read(config: Cfg) -> Int {
     .expect("direct indexed question iterable method-result member references should exist");
     assert_eq!(with_declaration.len(), 3);
     assert_location_targets_dependency_name(&with_declaration[0], &dep_qi, "value: Int", "value");
-    assert!(with_declaration[1..]
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        with_declaration[1..]
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 
     let without_declaration = references_for_package_analysis(
         &uri,
@@ -1601,14 +1616,16 @@ pub fn read(config: Cfg) -> Int {
         "direct indexed question iterable method-result member references should exist without declaration",
     );
     assert_eq!(without_declaration.len(), 2);
-    assert!(without_declaration
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        without_declaration
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 }
 
 #[test]
-fn dependency_method_result_member_queries_work_on_direct_indexed_question_iterable_receivers_without_semantic_analysis(
-) {
+fn dependency_method_result_member_queries_work_on_direct_indexed_question_iterable_receivers_without_semantic_analysis()
+ {
     let temp = TempDir::new("ql-lsp-direct-indexed-question-method-result-member-queries-broken");
     let app_root = temp.path().join("workspace").join("app");
 
@@ -1703,12 +1720,7 @@ pub fn read(config: Cfg) -> Int {
     let GotoDefinitionResponse::Scalar(definition_location) = definition else {
         panic!("definition should be one location")
     };
-    assert_location_targets_dependency_name(
-        &definition_location,
-        &dep_qi,
-        "value: Int",
-        "value",
-    );
+    assert_location_targets_dependency_name(&definition_location, &dep_qi, "value: Int", "value");
 
     let declaration = declaration_for_dependency_struct_fields(
         source,
@@ -1721,12 +1733,7 @@ pub fn read(config: Cfg) -> Int {
     let GotoDeclarationResponse::Scalar(declaration_location) = declaration else {
         panic!("declaration should be one location")
     };
-    assert_location_targets_dependency_name(
-        &declaration_location,
-        &dep_qi,
-        "value: Int",
-        "value",
-    );
+    assert_location_targets_dependency_name(&declaration_location, &dep_qi, "value: Int", "value");
 
     let with_declaration = references_for_dependency_struct_fields(
         &uri,
@@ -1739,12 +1746,7 @@ pub fn read(config: Cfg) -> Int {
         "direct indexed question iterable method-result member references should exist without semantic analysis",
     );
     assert_eq!(with_declaration.len(), 3);
-    assert_location_targets_dependency_name(
-        &with_declaration[0],
-        &dep_qi,
-        "value: Int",
-        "value",
-    );
+    assert_location_targets_dependency_name(&with_declaration[0], &dep_qi, "value: Int", "value");
 
     let without_declaration = references_for_dependency_struct_fields(
         &uri,
@@ -1757,14 +1759,16 @@ pub fn read(config: Cfg) -> Int {
         "direct indexed question iterable method-result member references should exist without declaration in fallback",
     );
     assert_eq!(without_declaration.len(), 2);
-    assert!(without_declaration
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        without_declaration
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 }
 
 #[test]
-fn dependency_field_member_queries_work_on_direct_indexed_question_iterable_receivers_without_semantic_analysis(
-) {
+fn dependency_field_member_queries_work_on_direct_indexed_question_iterable_receivers_without_semantic_analysis()
+ {
     let temp = TempDir::new("ql-lsp-direct-indexed-question-field-member-queries-broken");
     let app_root = temp.path().join("workspace").join("app");
 
@@ -1868,12 +1872,7 @@ pub fn read(config: Cfg) -> Int {
     let GotoDeclarationResponse::Scalar(declaration_location) = declaration else {
         panic!("declaration should be one location")
     };
-    assert_location_targets_dependency_name(
-        &declaration_location,
-        &dep_qi,
-        "leaf: Leaf",
-        "leaf",
-    );
+    assert_location_targets_dependency_name(&declaration_location, &dep_qi, "leaf: Leaf", "leaf");
 
     let with_declaration = references_for_dependency_struct_fields(
         &uri,
@@ -2038,9 +2037,11 @@ pub fn read(config: Cfg) -> Int {
         "pub fn get(self) -> Int",
         "get",
     );
-    assert!(with_declaration[1..]
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        with_declaration[1..]
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 
     let without_declaration = references_for_package_analysis(
         &uri,
@@ -2052,14 +2053,16 @@ pub fn read(config: Cfg) -> Int {
     )
     .expect("direct indexed question iterable method references should exist without declaration");
     assert_eq!(without_declaration.len(), 2);
-    assert!(without_declaration
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        without_declaration
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 }
 
 #[test]
-fn dependency_method_queries_work_on_direct_indexed_question_iterable_method_receivers_without_semantic_analysis(
-) {
+fn dependency_method_queries_work_on_direct_indexed_question_iterable_method_receivers_without_semantic_analysis()
+ {
     let temp = TempDir::new("ql-lsp-direct-indexed-question-method-queries-broken");
     let app_root = temp.path().join("workspace").join("app");
 
@@ -2127,11 +2130,12 @@ pub fn read(config: Cfg) -> Int {
     let first_offset = nth_offset(source, "get", 1);
     let second_offset = nth_offset(source, "get", 2);
 
-    let hover =
-        hover_for_dependency_methods(source, &package, offset_to_position(source, first_offset))
-            .expect(
-            "direct indexed question iterable method hover should exist without semantic analysis",
-        );
+    let hover = hover_for_dependency_methods(
+        source,
+        &package,
+        offset_to_position(source, first_offset),
+    )
+    .expect("direct indexed question iterable method hover should exist without semantic analysis");
     let HoverContents::Markup(markup) = hover.contents else {
         panic!("hover should use markdown")
     };
@@ -2203,7 +2207,9 @@ pub fn read(config: Cfg) -> Int {
         "direct indexed question iterable method references should exist without declaration in fallback",
     );
     assert_eq!(without_declaration.len(), 2);
-    assert!(without_declaration
-        .iter()
-        .all(|location| location.uri == uri));
+    assert!(
+        without_declaration
+            .iter()
+            .all(|location| location.uri == uri)
+    );
 }

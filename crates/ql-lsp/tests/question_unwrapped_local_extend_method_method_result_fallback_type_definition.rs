@@ -94,8 +94,8 @@ fn assert_targets_dependency_type(
 }
 
 #[test]
-fn type_definition_fallback_follows_question_unwrapped_local_extend_method_method_result_member_types(
-) {
+fn type_definition_fallback_follows_question_unwrapped_local_extend_method_method_result_member_types()
+ {
     let temp = TempDir::new(
         "ql-lsp-question-unwrapped-local-extend-method-method-result-type-definition-broken",
     );
@@ -188,5 +188,9 @@ pub fn read(config: Cfg) -> Int {
     .expect(
         "dependency extend-method-result local method-result member type definition should exist without semantic analysis",
     );
-    assert_targets_dependency_type(definition, &dep_qi, "pub struct Scalar {\n    inner: Int,\n}");
+    assert_targets_dependency_type(
+        definition,
+        &dep_qi,
+        "pub struct Scalar {\n    inner: Int,\n}",
+    );
 }

@@ -96,7 +96,7 @@ fn assert_targets_dependency_type(
 
 #[test]
 fn type_definition_fallback_follows_dependency_question_unwrapped_local_extend_method_alias_roots()
- {
+{
     let temp = TempDir::new(
         "ql-lsp-question-unwrapped-local-extend-method-alias-value-root-fallback-type-definition",
     );

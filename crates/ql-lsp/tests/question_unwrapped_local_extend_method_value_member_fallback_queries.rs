@@ -99,9 +99,10 @@ fn assert_location_targets_dependency_name(
 }
 
 #[test]
-fn dependency_field_queries_work_on_question_unwrapped_local_extend_method_result_receivers_without_semantic_analysis(
-) {
-    let temp = TempDir::new("ql-lsp-question-unwrapped-local-extend-method-value-member-query-broken");
+fn dependency_field_queries_work_on_question_unwrapped_local_extend_method_result_receivers_without_semantic_analysis()
+ {
+    let temp =
+        TempDir::new("ql-lsp-question-unwrapped-local-extend-method-value-member-query-broken");
     let app_root = temp.path().join("workspace").join("app");
     let app_path = temp
         .path()
@@ -179,7 +180,9 @@ pub fn read(config: Cfg) -> Int {
         &package,
         offset_to_position(source, first_offset),
     )
-    .expect("dependency extend-method-result local member hover should exist without semantic analysis");
+    .expect(
+        "dependency extend-method-result local member hover should exist without semantic analysis",
+    );
     let HoverContents::Markup(markup) = hover.contents else {
         panic!("hover should use markdown")
     };
@@ -226,7 +229,9 @@ pub fn read(config: Cfg) -> Int {
         offset_to_position(source, first_offset),
         false,
     )
-    .expect("dependency extend-method-result local member references should exist without declaration");
+    .expect(
+        "dependency extend-method-result local member references should exist without declaration",
+    );
     assert_eq!(without_declaration.len(), 2);
     assert!(
         without_declaration

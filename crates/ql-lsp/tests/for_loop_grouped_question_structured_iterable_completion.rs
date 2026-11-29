@@ -12,7 +12,7 @@ use tower_lsp::lsp_types::{CompletionResponse, Position};
 
 mod common;
 
-use common::completion::{assert_member_completion_item, MemberKind};
+use common::completion::{MemberKind, assert_member_completion_item};
 
 struct TempDir {
     path: PathBuf,
@@ -270,8 +270,8 @@ fn dependency_field_completion_works_on_for_loop_if_grouped_question_structured_
 }
 
 #[test]
-fn dependency_field_completion_works_on_for_loop_if_grouped_question_structured_iterable_static_receivers(
-) {
+fn dependency_field_completion_works_on_for_loop_if_grouped_question_structured_iterable_static_receivers()
+ {
     run_completion_case(
         MemberKind::Field,
         RootKind::Static,
@@ -281,8 +281,8 @@ fn dependency_field_completion_works_on_for_loop_if_grouped_question_structured_
 }
 
 #[test]
-fn dependency_field_completion_works_on_for_loop_if_grouped_question_structured_iterable_receivers_without_semantic_analysis(
-) {
+fn dependency_field_completion_works_on_for_loop_if_grouped_question_structured_iterable_receivers_without_semantic_analysis()
+ {
     run_completion_case(
         MemberKind::Field,
         RootKind::Function,
@@ -292,8 +292,8 @@ fn dependency_field_completion_works_on_for_loop_if_grouped_question_structured_
 }
 
 #[test]
-fn dependency_field_completion_works_on_for_loop_if_grouped_question_structured_iterable_static_receivers_without_semantic_analysis(
-) {
+fn dependency_field_completion_works_on_for_loop_if_grouped_question_structured_iterable_static_receivers_without_semantic_analysis()
+ {
     run_completion_case(
         MemberKind::Field,
         RootKind::Static,
@@ -303,120 +303,10 @@ fn dependency_field_completion_works_on_for_loop_if_grouped_question_structured_
 }
 
 #[test]
-fn dependency_field_completion_works_on_for_loop_match_grouped_question_structured_iterable_receivers(
-) {
+fn dependency_field_completion_works_on_for_loop_match_grouped_question_structured_iterable_receivers()
+ {
     run_completion_case(
         MemberKind::Field,
-        RootKind::Function,
-        StructuredKind::Match,
-        false,
-    );
-}
-
-#[test]
-fn dependency_field_completion_works_on_for_loop_match_grouped_question_structured_iterable_receivers_without_semantic_analysis(
-) {
-    run_completion_case(
-        MemberKind::Field,
-        RootKind::Function,
-        StructuredKind::Match,
-        true,
-    );
-}
-
-#[test]
-fn dependency_field_completion_works_on_for_loop_match_grouped_question_structured_iterable_static_receivers(
-) {
-    run_completion_case(
-        MemberKind::Field,
-        RootKind::Static,
-        StructuredKind::Match,
-        false,
-    );
-}
-
-#[test]
-fn dependency_field_completion_works_on_for_loop_match_grouped_question_structured_iterable_static_receivers_without_semantic_analysis(
-) {
-    run_completion_case(
-        MemberKind::Field,
-        RootKind::Static,
-        StructuredKind::Match,
-        true,
-    );
-}
-
-#[test]
-fn dependency_method_completion_works_on_for_loop_if_grouped_question_structured_iterable_receivers(
-) {
-    run_completion_case(
-        MemberKind::Method,
-        RootKind::Function,
-        StructuredKind::If,
-        false,
-    );
-}
-
-#[test]
-fn dependency_method_completion_works_on_for_loop_if_grouped_question_structured_iterable_receivers_without_semantic_analysis(
-) {
-    run_completion_case(
-        MemberKind::Method,
-        RootKind::Function,
-        StructuredKind::If,
-        true,
-    );
-}
-
-#[test]
-fn dependency_method_completion_works_on_for_loop_if_grouped_question_structured_iterable_static_receivers(
-) {
-    run_completion_case(
-        MemberKind::Method,
-        RootKind::Static,
-        StructuredKind::If,
-        false,
-    );
-}
-
-#[test]
-fn dependency_method_completion_works_on_for_loop_if_grouped_question_structured_iterable_static_receivers_without_semantic_analysis(
-) {
-    run_completion_case(
-        MemberKind::Method,
-        RootKind::Static,
-        StructuredKind::If,
-        true,
-    );
-}
-
-#[test]
-fn dependency_method_completion_works_on_for_loop_match_grouped_question_structured_iterable_receivers(
-) {
-    run_completion_case(
-        MemberKind::Method,
-        RootKind::Static,
-        StructuredKind::Match,
-        false,
-    );
-}
-
-#[test]
-fn dependency_method_completion_works_on_for_loop_match_grouped_question_structured_iterable_receivers_without_semantic_analysis(
-) {
-    run_completion_case(
-        MemberKind::Method,
-        RootKind::Static,
-        StructuredKind::Match,
-        true,
-    );
-}
-
-#[test]
-fn dependency_method_completion_works_on_for_loop_match_grouped_question_structured_iterable_function_receivers(
-) {
-    run_completion_case(
-        MemberKind::Method,
         RootKind::Function,
         StructuredKind::Match,
         false,
@@ -424,8 +314,118 @@ fn dependency_method_completion_works_on_for_loop_match_grouped_question_structu
 }
 
 #[test]
-fn dependency_method_completion_works_on_for_loop_match_grouped_question_structured_iterable_function_receivers_without_semantic_analysis(
-) {
+fn dependency_field_completion_works_on_for_loop_match_grouped_question_structured_iterable_receivers_without_semantic_analysis()
+ {
+    run_completion_case(
+        MemberKind::Field,
+        RootKind::Function,
+        StructuredKind::Match,
+        true,
+    );
+}
+
+#[test]
+fn dependency_field_completion_works_on_for_loop_match_grouped_question_structured_iterable_static_receivers()
+ {
+    run_completion_case(
+        MemberKind::Field,
+        RootKind::Static,
+        StructuredKind::Match,
+        false,
+    );
+}
+
+#[test]
+fn dependency_field_completion_works_on_for_loop_match_grouped_question_structured_iterable_static_receivers_without_semantic_analysis()
+ {
+    run_completion_case(
+        MemberKind::Field,
+        RootKind::Static,
+        StructuredKind::Match,
+        true,
+    );
+}
+
+#[test]
+fn dependency_method_completion_works_on_for_loop_if_grouped_question_structured_iterable_receivers()
+ {
+    run_completion_case(
+        MemberKind::Method,
+        RootKind::Function,
+        StructuredKind::If,
+        false,
+    );
+}
+
+#[test]
+fn dependency_method_completion_works_on_for_loop_if_grouped_question_structured_iterable_receivers_without_semantic_analysis()
+ {
+    run_completion_case(
+        MemberKind::Method,
+        RootKind::Function,
+        StructuredKind::If,
+        true,
+    );
+}
+
+#[test]
+fn dependency_method_completion_works_on_for_loop_if_grouped_question_structured_iterable_static_receivers()
+ {
+    run_completion_case(
+        MemberKind::Method,
+        RootKind::Static,
+        StructuredKind::If,
+        false,
+    );
+}
+
+#[test]
+fn dependency_method_completion_works_on_for_loop_if_grouped_question_structured_iterable_static_receivers_without_semantic_analysis()
+ {
+    run_completion_case(
+        MemberKind::Method,
+        RootKind::Static,
+        StructuredKind::If,
+        true,
+    );
+}
+
+#[test]
+fn dependency_method_completion_works_on_for_loop_match_grouped_question_structured_iterable_receivers()
+ {
+    run_completion_case(
+        MemberKind::Method,
+        RootKind::Static,
+        StructuredKind::Match,
+        false,
+    );
+}
+
+#[test]
+fn dependency_method_completion_works_on_for_loop_match_grouped_question_structured_iterable_receivers_without_semantic_analysis()
+ {
+    run_completion_case(
+        MemberKind::Method,
+        RootKind::Static,
+        StructuredKind::Match,
+        true,
+    );
+}
+
+#[test]
+fn dependency_method_completion_works_on_for_loop_match_grouped_question_structured_iterable_function_receivers()
+ {
+    run_completion_case(
+        MemberKind::Method,
+        RootKind::Function,
+        StructuredKind::Match,
+        false,
+    );
+}
+
+#[test]
+fn dependency_method_completion_works_on_for_loop_match_grouped_question_structured_iterable_function_receivers_without_semantic_analysis()
+ {
     run_completion_case(
         MemberKind::Method,
         RootKind::Function,

@@ -58,8 +58,8 @@ fn offset_to_position(source: &str, offset: usize) -> Position {
 }
 
 #[test]
-fn dependency_field_completion_works_on_question_unwrapped_local_extend_method_result_method_result_members_without_semantic_analysis(
-) {
+fn dependency_field_completion_works_on_question_unwrapped_local_extend_method_result_method_result_members_without_semantic_analysis()
+ {
     let temp = TempDir::new(
         "ql-lsp-question-unwrapped-local-extend-method-method-result-completion-broken",
     );

@@ -318,9 +318,11 @@ pub fn read(flag: Bool) -> Int {{
             "pub fn get(self) -> Int",
             "get",
         );
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_dependency_methods(
             &uri,
@@ -333,9 +335,11 @@ pub fn read(flag: Bool) -> Int {{
             "structured question indexed method references without declaration should exist through package bridge without semantic analysis",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     } else {
         let package = analyze_package(&app_root).expect("package analysis should succeed");
         let analysis = analyze_source(&source).expect("source should analyze");
@@ -391,9 +395,11 @@ pub fn read(flag: Bool) -> Int {{
             "pub fn get(self) -> Int",
             "get",
         );
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_package_analysis(
             &uri,
@@ -407,9 +413,11 @@ pub fn read(flag: Bool) -> Int {{
             "structured question indexed method references without declaration should exist through package bridge",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     }
 }
 
@@ -1022,9 +1030,11 @@ pub fn read(flag: Bool) -> Int {{
             "value: Int",
             "value",
         );
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_dependency_struct_fields(
             &uri,
@@ -1037,9 +1047,11 @@ pub fn read(flag: Bool) -> Int {{
             "structured question indexed method-result member references without declaration should exist through package bridge without semantic analysis",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     } else {
         let package = analyze_package(&app_root).expect("package analysis should succeed");
         let analysis = analyze_source(&source).expect("source should analyze");
@@ -1115,9 +1127,11 @@ pub fn read(flag: Bool) -> Int {{
             "value: Int",
             "value",
         );
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_package_analysis(
             &uri,
@@ -1131,9 +1145,11 @@ pub fn read(flag: Bool) -> Int {{
             "structured question indexed method-result member references without declaration should exist through package bridge",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     }
 }
 
@@ -1928,9 +1944,11 @@ pub fn read(flag: Bool) -> Int {{
             "leaf: Leaf",
             "leaf",
         );
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_dependency_struct_fields(
             &uri,
@@ -1943,9 +1961,11 @@ pub fn read(flag: Bool) -> Int {{
             "structured question indexed bracket target field references without declaration should exist through package bridge without semantic analysis",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     } else {
         let package = analyze_package(&app_root).expect("package analysis should succeed");
         let analysis = analyze_source(&source).expect("source should analyze");
@@ -2021,9 +2041,11 @@ pub fn read(flag: Bool) -> Int {{
             "leaf: Leaf",
             "leaf",
         );
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_package_analysis(
             &uri,
@@ -2037,9 +2059,11 @@ pub fn read(flag: Bool) -> Int {{
             "structured question indexed bracket target field references without declaration should exist through package bridge",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     }
 }
 
@@ -2208,9 +2232,11 @@ pub fn read(flag: Bool) -> Int {{
             "pub fn leaf(self) -> Leaf",
             "leaf",
         );
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_dependency_methods(
             &uri,
@@ -2223,9 +2249,11 @@ pub fn read(flag: Bool) -> Int {{
             "structured question indexed bracket target method references without declaration should exist through package bridge without semantic analysis",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     } else {
         let package = analyze_package(&app_root).expect("package analysis should succeed");
         let analysis = analyze_source(&source).expect("source should analyze");
@@ -2303,9 +2331,11 @@ pub fn read(flag: Bool) -> Int {{
             "pub fn leaf(self) -> Leaf",
             "leaf",
         );
-        assert!(with_declaration[1..]
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            with_declaration[1..]
+                .iter()
+                .all(|location| location.uri == uri)
+        );
 
         let without_declaration = references_for_package_analysis(
             &uri,
@@ -2319,9 +2349,11 @@ pub fn read(flag: Bool) -> Int {{
             "structured question indexed bracket target method references without declaration should exist through package bridge",
         );
         assert_eq!(without_declaration.len(), 2);
-        assert!(without_declaration
-            .iter()
-            .all(|location| location.uri == uri));
+        assert!(
+            without_declaration
+                .iter()
+                .all(|location| location.uri == uri)
+        );
     }
 }
 
@@ -2724,14 +2756,14 @@ fn package_bridge_surfaces_match_direct_structured_question_indexed_method_queri
 }
 
 #[test]
-fn package_bridge_surfaces_if_direct_structured_question_indexed_method_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_if_direct_structured_question_indexed_method_queries_without_semantic_analysis()
+ {
     run_query_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_surfaces_match_direct_structured_question_indexed_method_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_match_direct_structured_question_indexed_method_queries_without_semantic_analysis()
+ {
     run_query_case(StructuredKind::Match, true);
 }
 
@@ -2746,14 +2778,14 @@ fn package_bridge_completes_match_direct_structured_question_indexed_methods() {
 }
 
 #[test]
-fn package_bridge_completes_if_direct_structured_question_indexed_methods_without_semantic_analysis(
-) {
+fn package_bridge_completes_if_direct_structured_question_indexed_methods_without_semantic_analysis()
+ {
     run_completion_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_completes_match_direct_structured_question_indexed_methods_without_semantic_analysis(
-) {
+fn package_bridge_completes_match_direct_structured_question_indexed_methods_without_semantic_analysis()
+ {
     run_completion_case(StructuredKind::Match, true);
 }
 
@@ -2768,38 +2800,38 @@ fn package_bridge_completes_match_direct_structured_question_indexed_bracket_tar
 }
 
 #[test]
-fn package_bridge_completes_if_direct_structured_question_indexed_bracket_target_methods_without_semantic_analysis(
-) {
+fn package_bridge_completes_if_direct_structured_question_indexed_bracket_target_methods_without_semantic_analysis()
+ {
     run_bracket_target_method_completion_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_completes_match_direct_structured_question_indexed_bracket_target_methods_without_semantic_analysis(
-) {
+fn package_bridge_completes_match_direct_structured_question_indexed_bracket_target_methods_without_semantic_analysis()
+ {
     run_bracket_target_method_completion_case(StructuredKind::Match, true);
 }
 
 #[test]
-fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_method_type_definitions(
-) {
+fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_method_type_definitions()
+ {
     run_bracket_target_method_type_definition_case(StructuredKind::If, false);
 }
 
 #[test]
-fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_method_type_definitions(
-) {
+fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_method_type_definitions()
+ {
     run_bracket_target_method_type_definition_case(StructuredKind::Match, false);
 }
 
 #[test]
-fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_method_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_method_type_definitions_without_semantic_analysis()
+ {
     run_bracket_target_method_type_definition_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_method_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_method_type_definitions_without_semantic_analysis()
+ {
     run_bracket_target_method_type_definition_case(StructuredKind::Match, true);
 }
 
@@ -2814,14 +2846,14 @@ fn package_bridge_follows_match_direct_structured_question_indexed_method_type_d
 }
 
 #[test]
-fn package_bridge_follows_if_direct_structured_question_indexed_method_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_if_direct_structured_question_indexed_method_type_definitions_without_semantic_analysis()
+ {
     run_type_definition_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_follows_match_direct_structured_question_indexed_method_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_match_direct_structured_question_indexed_method_type_definitions_without_semantic_analysis()
+ {
     run_type_definition_case(StructuredKind::Match, true);
 }
 
@@ -2842,56 +2874,56 @@ fn package_bridge_completes_match_direct_structured_question_indexed_bracket_tar
 }
 
 #[test]
-fn package_bridge_surfaces_match_direct_structured_question_indexed_bracket_target_value_root_queries(
-) {
+fn package_bridge_surfaces_match_direct_structured_question_indexed_bracket_target_value_root_queries()
+ {
     run_bracket_target_value_root_query_case(StructuredKind::Match, false);
 }
 
 #[test]
-fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_value_root_type_definitions(
-) {
+fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_value_root_type_definitions()
+ {
     run_bracket_target_value_root_type_definition_case(StructuredKind::If, false);
 }
 
 #[test]
-fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_value_root_type_definitions(
-) {
+fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_value_root_type_definitions()
+ {
     run_bracket_target_value_root_type_definition_case(StructuredKind::Match, false);
 }
 
 #[test]
-fn package_bridge_completes_if_direct_structured_question_indexed_bracket_target_value_roots_without_semantic_analysis(
-) {
+fn package_bridge_completes_if_direct_structured_question_indexed_bracket_target_value_roots_without_semantic_analysis()
+ {
     run_bracket_target_value_root_completion_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_surfaces_if_direct_structured_question_indexed_bracket_target_value_root_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_if_direct_structured_question_indexed_bracket_target_value_root_queries_without_semantic_analysis()
+ {
     run_bracket_target_value_root_query_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_completes_match_direct_structured_question_indexed_bracket_target_value_roots_without_semantic_analysis(
-) {
+fn package_bridge_completes_match_direct_structured_question_indexed_bracket_target_value_roots_without_semantic_analysis()
+ {
     run_bracket_target_value_root_completion_case(StructuredKind::Match, true);
 }
 
 #[test]
-fn package_bridge_surfaces_match_direct_structured_question_indexed_bracket_target_value_root_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_match_direct_structured_question_indexed_bracket_target_value_root_queries_without_semantic_analysis()
+ {
     run_bracket_target_value_root_query_case(StructuredKind::Match, true);
 }
 
 #[test]
-fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_value_root_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_value_root_type_definitions_without_semantic_analysis()
+ {
     run_bracket_target_value_root_type_definition_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_value_root_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_value_root_type_definitions_without_semantic_analysis()
+ {
     run_bracket_target_value_root_type_definition_case(StructuredKind::Match, true);
 }
 
@@ -2906,14 +2938,14 @@ fn package_bridge_completes_match_direct_structured_question_indexed_bracket_tar
 }
 
 #[test]
-fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_field_type_definitions(
-) {
+fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_field_type_definitions()
+ {
     run_bracket_target_field_type_definition_case(StructuredKind::If, false);
 }
 
 #[test]
-fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_field_type_definitions(
-) {
+fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_field_type_definitions()
+ {
     run_bracket_target_field_type_definition_case(StructuredKind::Match, false);
 }
 
@@ -2928,38 +2960,38 @@ fn package_bridge_surfaces_match_direct_structured_question_indexed_bracket_targ
 }
 
 #[test]
-fn package_bridge_completes_if_direct_structured_question_indexed_bracket_target_fields_without_semantic_analysis(
-) {
+fn package_bridge_completes_if_direct_structured_question_indexed_bracket_target_fields_without_semantic_analysis()
+ {
     run_bracket_target_field_completion_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_completes_match_direct_structured_question_indexed_bracket_target_fields_without_semantic_analysis(
-) {
+fn package_bridge_completes_match_direct_structured_question_indexed_bracket_target_fields_without_semantic_analysis()
+ {
     run_bracket_target_field_completion_case(StructuredKind::Match, true);
 }
 
 #[test]
-fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_field_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_if_direct_structured_question_indexed_bracket_target_field_type_definitions_without_semantic_analysis()
+ {
     run_bracket_target_field_type_definition_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_field_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_match_direct_structured_question_indexed_bracket_target_field_type_definitions_without_semantic_analysis()
+ {
     run_bracket_target_field_type_definition_case(StructuredKind::Match, true);
 }
 
 #[test]
-fn package_bridge_surfaces_if_direct_structured_question_indexed_bracket_target_field_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_if_direct_structured_question_indexed_bracket_target_field_queries_without_semantic_analysis()
+ {
     run_bracket_target_field_query_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_surfaces_match_direct_structured_question_indexed_bracket_target_field_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_match_direct_structured_question_indexed_bracket_target_field_queries_without_semantic_analysis()
+ {
     run_bracket_target_field_query_case(StructuredKind::Match, true);
 }
 
@@ -2975,14 +3007,14 @@ fn package_bridge_surfaces_match_direct_structured_question_indexed_bracket_targ
 }
 
 #[test]
-fn package_bridge_surfaces_if_direct_structured_question_indexed_bracket_target_method_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_if_direct_structured_question_indexed_bracket_target_method_queries_without_semantic_analysis()
+ {
     run_bracket_target_method_query_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_surfaces_match_direct_structured_question_indexed_bracket_target_method_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_match_direct_structured_question_indexed_bracket_target_method_queries_without_semantic_analysis()
+ {
     run_bracket_target_method_query_case(StructuredKind::Match, true);
 }
 
@@ -3007,26 +3039,26 @@ fn package_bridge_completes_match_direct_structured_question_indexed_method_valu
 }
 
 #[test]
-fn package_bridge_surfaces_if_direct_structured_question_indexed_method_value_root_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_if_direct_structured_question_indexed_method_value_root_queries_without_semantic_analysis()
+ {
     run_value_root_query_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_surfaces_match_direct_structured_question_indexed_method_value_root_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_match_direct_structured_question_indexed_method_value_root_queries_without_semantic_analysis()
+ {
     run_value_root_query_case(StructuredKind::Match, true);
 }
 
 #[test]
-fn package_bridge_completes_if_direct_structured_question_indexed_method_value_roots_without_semantic_analysis(
-) {
+fn package_bridge_completes_if_direct_structured_question_indexed_method_value_roots_without_semantic_analysis()
+ {
     run_value_root_completion_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_completes_match_direct_structured_question_indexed_method_value_roots_without_semantic_analysis(
-) {
+fn package_bridge_completes_match_direct_structured_question_indexed_method_value_roots_without_semantic_analysis()
+ {
     run_value_root_completion_case(StructuredKind::Match, true);
 }
 
@@ -3051,50 +3083,50 @@ fn package_bridge_surfaces_match_direct_structured_question_indexed_method_resul
 }
 
 #[test]
-fn package_bridge_follows_if_direct_structured_question_indexed_method_result_member_type_definitions(
-) {
+fn package_bridge_follows_if_direct_structured_question_indexed_method_result_member_type_definitions()
+ {
     run_method_result_member_type_definition_case(StructuredKind::If, false);
 }
 
 #[test]
-fn package_bridge_follows_match_direct_structured_question_indexed_method_result_member_type_definitions(
-) {
+fn package_bridge_follows_match_direct_structured_question_indexed_method_result_member_type_definitions()
+ {
     run_method_result_member_type_definition_case(StructuredKind::Match, false);
 }
 
 #[test]
-fn package_bridge_completes_if_direct_structured_question_indexed_method_result_members_without_semantic_analysis(
-) {
+fn package_bridge_completes_if_direct_structured_question_indexed_method_result_members_without_semantic_analysis()
+ {
     run_method_result_member_completion_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_completes_match_direct_structured_question_indexed_method_result_members_without_semantic_analysis(
-) {
+fn package_bridge_completes_match_direct_structured_question_indexed_method_result_members_without_semantic_analysis()
+ {
     run_method_result_member_completion_case(StructuredKind::Match, true);
 }
 
 #[test]
-fn package_bridge_surfaces_if_direct_structured_question_indexed_method_result_member_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_if_direct_structured_question_indexed_method_result_member_queries_without_semantic_analysis()
+ {
     run_method_result_member_query_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_surfaces_match_direct_structured_question_indexed_method_result_member_queries_without_semantic_analysis(
-) {
+fn package_bridge_surfaces_match_direct_structured_question_indexed_method_result_member_queries_without_semantic_analysis()
+ {
     run_method_result_member_query_case(StructuredKind::Match, true);
 }
 
 #[test]
-fn package_bridge_follows_if_direct_structured_question_indexed_method_result_member_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_if_direct_structured_question_indexed_method_result_member_type_definitions_without_semantic_analysis()
+ {
     run_method_result_member_type_definition_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_follows_match_direct_structured_question_indexed_method_result_member_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_match_direct_structured_question_indexed_method_result_member_type_definitions_without_semantic_analysis()
+ {
     run_method_result_member_type_definition_case(StructuredKind::Match, true);
 }
 
@@ -3105,19 +3137,19 @@ fn package_bridge_follows_if_direct_structured_question_indexed_method_value_roo
 }
 
 #[test]
-fn package_bridge_follows_match_direct_structured_question_indexed_method_value_root_type_definitions(
-) {
+fn package_bridge_follows_match_direct_structured_question_indexed_method_value_root_type_definitions()
+ {
     run_value_root_type_definition_case(StructuredKind::Match, false);
 }
 
 #[test]
-fn package_bridge_follows_if_direct_structured_question_indexed_method_value_root_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_if_direct_structured_question_indexed_method_value_root_type_definitions_without_semantic_analysis()
+ {
     run_value_root_type_definition_case(StructuredKind::If, true);
 }
 
 #[test]
-fn package_bridge_follows_match_direct_structured_question_indexed_method_value_root_type_definitions_without_semantic_analysis(
-) {
+fn package_bridge_follows_match_direct_structured_question_indexed_method_value_root_type_definitions_without_semantic_analysis()
+ {
     run_value_root_type_definition_case(StructuredKind::Match, true);
 }

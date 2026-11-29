@@ -94,8 +94,8 @@ fn assert_targets_dependency_type(
 }
 
 #[test]
-fn type_definition_fallback_follows_question_unwrapped_local_extend_method_alias_field_member_types(
-) {
+fn type_definition_fallback_follows_question_unwrapped_local_extend_method_alias_field_member_types()
+ {
     let temp = TempDir::new(
         "ql-lsp-question-unwrapped-local-extend-method-alias-value-member-type-definition-broken",
     );

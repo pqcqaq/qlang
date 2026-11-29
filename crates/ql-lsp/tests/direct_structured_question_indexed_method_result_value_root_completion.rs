@@ -197,6 +197,7 @@ fn completion_fallback_works_on_if_direct_structured_question_indexed_method_res
 }
 
 #[test]
-fn completion_fallback_works_on_match_direct_structured_question_indexed_method_result_value_roots() {
+fn completion_fallback_works_on_match_direct_structured_question_indexed_method_result_value_roots()
+{
     run_completion_case(StructuredKind::Match, true);
 }
