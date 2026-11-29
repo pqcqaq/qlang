@@ -23,6 +23,7 @@ pub fn resolve_module(module: &Module) -> ResolutionMap {
 struct LookupScope {
     values: HashMap<String, ValueResolution>,
     types: HashMap<String, TypeResolution>,
+    overloads: HashMap<String, Vec<FunctionRef>>,
 }
 
 struct Resolver<'module> {
@@ -84,6 +85,13 @@ impl<'module> Resolver<'module> {
     }
 
     fn seed_top_level_items(&mut self) {
+        let overload_groups = self.top_level_function_overload_groups();
+        for (name, group) in overload_groups {
+            self.lookups[self.module_scope.index()]
+                .overloads
+                .insert(name, group);
+        }
+
         for &item_id in &self.module.items {
             match &self.module.item(item_id).kind {
                 ItemKind::Function(function) => {
@@ -565,6 +573,7 @@ impl<'module> Resolver<'module> {
             ExprKind::Name(name) => match self.lookup_value_name(name, scope) {
                 Some(resolution) => {
                     self.resolution.value_paths.insert(expr_id, resolution);
+                    self.record_overload_group(expr_id, name);
                 }
                 None if name == "self" => self
                     .resolution
@@ -694,6 +703,7 @@ impl<'module> Resolver<'module> {
             ExprKind::Name(name) => match self.lookup_value_name(name, scope) {
                 Some(resolution) => {
                     self.resolution.value_paths.insert(expr_id, resolution);
+                    self.record_overload_group(expr_id, name);
                 }
                 None if name == "self" => self
                     .resolution
@@ -788,6 +798,48 @@ impl<'module> Resolver<'module> {
             .scope_mut(scope)
             .value_bindings
             .push(NamedValueBinding { name, resolution });
+    }
+
+    /// Collect the top-level functions of this module grouped by name, keeping only
+    /// the names that more than one declaration shares.
+    fn top_level_function_overload_groups(&self) -> HashMap<String, Vec<FunctionRef>> {
+        let mut groups = HashMap::<String, Vec<FunctionRef>>::new();
+        for &item_id in &self.module.items {
+            if let ItemKind::Function(function) = &self.module.item(item_id).kind {
+                groups
+                    .entry(function.name.clone())
+                    .or_default()
+                    .push(FunctionRef::Item(item_id));
+            }
+        }
+        groups.retain(|_, group| group.len() > 1);
+        groups
+    }
+
+    /// Record the overload group visible at `expr_id` so later phases can select
+    /// one declaration from the call arguments instead of trusting the single
+    /// binding that the value namespace keeps for the name.
+    fn record_overload_group(&mut self, expr_id: ExprId, name: &str) {
+        let Some(scope) = self.resolution.expr_scopes.get(&expr_id).copied() else {
+            return;
+        };
+        if let Some(group) = self.lookup_overload_group(name, scope) {
+            self.resolution.overload_candidates.insert(expr_id, group);
+        }
+    }
+
+    fn lookup_overload_group(&self, name: &str, scope: ScopeId) -> Option<Vec<FunctionRef>> {
+        for scope_id in self.lookup_scopes(scope) {
+            let lookup = &self.lookups[scope_id.index()];
+            match lookup.values.get(name) {
+                Some(ValueResolution::Function(_)) => {
+                    return lookup.overloads.get(name).cloned();
+                }
+                Some(_) => return None,
+                None => {}
+            }
+        }
+        None
     }
 
     fn bind_type(&mut self, scope: ScopeId, name: String, resolution: TypeResolution) {

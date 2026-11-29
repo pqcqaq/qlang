@@ -53,6 +53,58 @@ pub fn analyze_source(source: &str) -> Result<Analysis, Vec<Diagnostic>> {
     })
 }
 
+/// One call whose callee names an overloaded function, together with the
+/// declaration the type checker selected for it.
+///
+/// [`span`](Self::span) is the span of the callee expression (the name), not of
+/// the whole call, so a caller can compare it against a rewritten callee.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverloadSelection {
+    span: ql_span::Span,
+    name: String,
+    is_generic: bool,
+}
+
+impl OverloadSelection {
+    /// Span of the callee expression.
+    pub fn span(&self) -> ql_span::Span {
+        self.span
+    }
+
+    /// Name of the selected declaration.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether the selected declaration has its own generic parameters.
+    pub fn is_generic(&self) -> bool {
+        self.is_generic
+    }
+}
+
+/// Report every overloaded call in `source` together with the declaration the type
+/// checker selected for it.
+///
+/// A caller that rewrites calls by name can use this to leave calls that the type
+/// checker resolved to a non-generic declaration alone. Sources that fail to parse
+/// report no selections.
+pub fn collect_overload_selections(source: &str) -> Vec<OverloadSelection> {
+    let Ok(analysis) = analyze_source(source) else {
+        return Vec::new();
+    };
+    let mut selections = analysis
+        .typeck
+        .call_targets()
+        .map(|(callee, function)| OverloadSelection {
+            span: analysis.hir.expr(callee).span,
+            name: analysis.hir.function(function).name.clone(),
+            is_generic: !analysis.hir.function(function).generics.is_empty(),
+        })
+        .collect::<Vec<_>>();
+    selections.sort_by_key(|selection| (selection.span.start, selection.span.end));
+    selections
+}
+
 pub fn analyze_package(path: &Path) -> Result<PackageAnalysis, PackageAnalysisError> {
     let manifest = load_project_manifest(path).map_err(PackageAnalysisError::Project)?;
     let files = collect_package_sources(&manifest).map_err(PackageAnalysisError::Project)?;

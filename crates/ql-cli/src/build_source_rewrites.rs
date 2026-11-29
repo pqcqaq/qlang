@@ -55,8 +55,34 @@ pub(crate) fn render_local_generic_function_specializations(
 
     RenderedDependencyBridgeItems {
         declarations: declarations.join("\n\n"),
-        source_rewrites,
+        source_rewrites: drop_rewrites_of_resolved_overloads(source, source_rewrites),
     }
+}
+
+/// Drop the call rewrites that the type checker resolved to a non-generic
+/// declaration.
+///
+/// Generic local functions are specialized by rewriting their call sites, which
+/// happens before the type checker runs. When the same name is also declared for
+/// concrete parameter types and the arguments select that declaration, the rewrite
+/// would call the generic specialization instead, so the resolved call is left
+/// alone.
+fn drop_rewrites_of_resolved_overloads(
+    source: &str,
+    source_rewrites: Vec<dependency_generic_bridge::SourceRewrite>,
+) -> Vec<dependency_generic_bridge::SourceRewrite> {
+    if source_rewrites.is_empty() {
+        return source_rewrites;
+    }
+    let selections = ql_analysis::collect_overload_selections(source);
+    source_rewrites
+        .into_iter()
+        .filter(|rewrite| {
+            !selections
+                .iter()
+                .any(|selection| selection.span() == rewrite.span && !selection.is_generic())
+        })
+        .collect()
 }
 
 pub(crate) fn local_generic_source_override(source: &str) -> Option<String> {

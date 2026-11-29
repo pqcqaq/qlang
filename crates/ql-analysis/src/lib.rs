@@ -28,8 +28,9 @@ mod types;
 mod value_occurrences;
 
 pub use package::{
-    analyze_available_package_dependencies, analyze_package, analyze_package_dependencies,
-    analyze_package_with_available_dependencies, analyze_source,
+    OverloadSelection, analyze_available_package_dependencies, analyze_package,
+    analyze_package_dependencies, analyze_package_with_available_dependencies, analyze_source,
+    collect_overload_selections,
 };
 pub use query::{
     AsyncContextInfo, AsyncOperatorKind, CallHierarchyItem, CompletionItem, DefinitionTarget,

@@ -1,6 +1,6 @@
 use crate::ids::ScopeId;
 use ql_diagnostics::Diagnostic;
-use ql_hir::{BlockId, ExprId, ItemId, PatternId, TypeId};
+use ql_hir::{BlockId, ExprId, FunctionRef, ItemId, PatternId, TypeId};
 use ql_span::Span;
 use std::collections::{HashMap, HashSet};
 
@@ -23,6 +23,7 @@ pub struct ResolutionMap {
     pub(crate) item_scopes: HashMap<ItemId, ScopeId>,
     pub(crate) function_scopes: HashMap<Span, ScopeId>,
     pub(crate) async_function_scopes: HashSet<ScopeId>,
+    pub(crate) overload_candidates: HashMap<ExprId, Vec<FunctionRef>>,
 }
 
 impl ResolutionMap {
@@ -97,5 +98,15 @@ impl ResolutionMap {
         self.expr_scope(expr_id)
             .map(|scope| self.scope_is_in_async_function(scope))
             .unwrap_or(false)
+    }
+
+    /// Return every function declaration that shares the name written at `expr_id`.
+    ///
+    /// The value resolution of such an expression still points at one of the
+    /// declarations, so code that does not care about overloading keeps working.
+    /// The list is only present when the name is bound to more than one function
+    /// declaration in the same scope.
+    pub fn overload_candidates(&self, expr_id: ExprId) -> Option<&[FunctionRef]> {
+        self.overload_candidates.get(&expr_id).map(Vec::as_slice)
     }
 }

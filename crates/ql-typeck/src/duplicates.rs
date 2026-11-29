@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use ql_diagnostics::{Diagnostic, Label};
 use ql_hir::{
     ArrayLen, BlockId, CallArg, EnumVariant, ExprId, ExprKind, Field, Function, GenericParam,
-    ItemKind, LocalId, Module, Param, PatternField, PatternId, PatternKind, StmtKind,
+    ItemId, ItemKind, LocalId, Module, Param, PatternField, PatternId, PatternKind, StmtKind,
     StructLiteralField, TypeId, TypeKind, VariantFields,
 };
 use ql_span::Span;
@@ -82,12 +82,17 @@ impl Checker {
     }
 
     fn check_top_level_names(&mut self, module: &Module) {
+        let overloadable = self.overloadable_function_names(module);
+        self.check_overload_signatures(module, &overloadable);
         let mut seen = HashMap::<String, Span>::new();
 
         for &item_id in &module.items {
             let item = module.item(item_id);
             match &item.kind {
                 ItemKind::Function(function) => {
+                    if overloadable.contains_key(&function.name) {
+                        continue;
+                    }
                     self.record_named_span(
                         &mut seen,
                         "duplicate top-level definition",
@@ -533,6 +538,89 @@ impl Checker {
         }
     }
 
+    /// Collect the top-level names that only ever name `fn` items and that more
+    /// than one declaration shares. Those names form overload groups; every other
+    /// collision keeps reporting a duplicate definition.
+    fn overloadable_function_names(&self, module: &Module) -> HashMap<String, Vec<ItemId>> {
+        let mut groups = HashMap::<String, Vec<ItemId>>::new();
+        let mut non_function_names = HashSet::<String>::new();
+
+        for &item_id in &module.items {
+            match &module.item(item_id).kind {
+                ItemKind::Function(function) => {
+                    groups
+                        .entry(function.name.clone())
+                        .or_default()
+                        .push(item_id);
+                }
+                ItemKind::Const(global) | ItemKind::Static(global) => {
+                    non_function_names.insert(global.name.clone());
+                }
+                ItemKind::Struct(struct_decl) => {
+                    non_function_names.insert(struct_decl.name.clone());
+                }
+                ItemKind::Enum(enum_decl) => {
+                    non_function_names.insert(enum_decl.name.clone());
+                }
+                ItemKind::Trait(trait_decl) => {
+                    non_function_names.insert(trait_decl.name.clone());
+                }
+                ItemKind::TypeAlias(alias) => {
+                    non_function_names.insert(alias.name.clone());
+                }
+                ItemKind::ExternBlock(extern_block) => {
+                    for function in &extern_block.functions {
+                        non_function_names.insert(function.name.clone());
+                    }
+                }
+                ItemKind::Impl(_) | ItemKind::Extend(_) => {}
+            }
+        }
+
+        groups.retain(|name, group| group.len() > 1 && !non_function_names.contains(name));
+        groups
+    }
+
+    /// Overloads must differ in their parameter types or their parameter count.
+    /// Two declarations that share a name and a parameter list are reported here
+    /// because a return type alone cannot select between them.
+    fn check_overload_signatures(
+        &mut self,
+        module: &Module,
+        groups: &HashMap<String, Vec<ItemId>>,
+    ) {
+        let mut names: Vec<&String> = groups.keys().collect();
+        names.sort();
+
+        for name in names {
+            let mut seen = HashMap::<String, Span>::new();
+            for &item_id in &groups[name] {
+                let ItemKind::Function(function) = &module.item(item_id).kind else {
+                    continue;
+                };
+                let signature = render_parameter_list(module, function);
+                match seen.entry(signature.clone()) {
+                    Entry::Occupied(entry) => {
+                        self.diagnostics.push(
+                            Diagnostic::error(format!(
+                                "duplicate overload of `{name}`: parameter types are the same `{signature}`; overloads must differ in parameter types or parameter count"
+                            ))
+                            .with_label(
+                                Label::new(*entry.get())
+                                    .secondary()
+                                    .with_message("first seen here"),
+                            )
+                            .with_label(Label::new(function.name_span).with_message("duplicate here")),
+                        );
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert(function.name_span);
+                    }
+                }
+            }
+        }
+    }
+
     fn record_named_span(
         &mut self,
         seen: &mut HashMap<String, Span>,
@@ -556,5 +644,67 @@ impl Checker {
                 entry.insert(span);
             }
         }
+    }
+}
+
+/// Render a parameter list as `(Type, Type)` so two overloads can be compared
+/// without lowering the types into the type checker.
+fn render_parameter_list(module: &Module, function: &Function) -> String {
+    let params = function
+        .params
+        .iter()
+        .filter_map(|param| match param {
+            Param::Regular(param) => Some(render_type(module, param.ty)),
+            Param::Receiver(_) => None,
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("({params})")
+}
+
+fn render_type(module: &Module, type_id: TypeId) -> String {
+    match &module.ty(type_id).kind {
+        TypeKind::Pointer { is_const, inner } => {
+            let qualifier = if *is_const { "const" } else { "mut" };
+            format!("*{qualifier} {}", render_type(module, *inner))
+        }
+        TypeKind::Array { element, len } => {
+            format!("[{}; {}]", render_type(module, *element), len)
+        }
+        TypeKind::Named { path, args } => {
+            let name = path.segments.join(".");
+            if args.is_empty() {
+                name
+            } else {
+                format!(
+                    "{name}[{}]",
+                    args.iter()
+                        .map(|&arg| render_type(module, arg))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        }
+        TypeKind::Tuple(items) => match items.as_slice() {
+            [] => "()".to_owned(),
+            [item] => format!("({},)", render_type(module, *item)),
+            items => format!(
+                "({})",
+                items
+                    .iter()
+                    .map(|&item| render_type(module, item))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        },
+        TypeKind::Callable { params, ret } => format!(
+            "fn({}) -> {}",
+            params
+                .iter()
+                .map(|&param| render_type(module, param))
+                .collect::<Vec<_>>()
+                .join(", "),
+            render_type(module, *ret)
+        ),
     }
 }

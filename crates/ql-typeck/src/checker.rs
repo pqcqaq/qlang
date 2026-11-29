@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use ql_diagnostics::Diagnostic;
-use ql_hir::{ExprId, ItemId, LocalId, Module, PatternId};
+use ql_hir::{ExprId, FunctionRef, ItemId, LocalId, Module, PatternId};
 use ql_resolve::ResolutionMap;
 
 use crate::{duplicates, typing};
@@ -31,6 +31,7 @@ pub struct TypeckResult {
     pattern_types: HashMap<PatternId, crate::Ty>,
     local_types: HashMap<LocalId, crate::Ty>,
     member_targets: HashMap<ExprId, MemberTarget>,
+    call_targets: HashMap<ExprId, FunctionRef>,
 }
 
 impl TypeckResult {
@@ -57,6 +58,20 @@ impl TypeckResult {
     pub fn member_target(&self, expr_id: ExprId) -> Option<MemberTarget> {
         self.member_targets.get(&expr_id).copied()
     }
+
+    /// Return the overload candidate chosen for a call whose callee names an
+    /// overloaded function, so later phases call the selected declaration.
+    pub fn call_target(&self, callee: ExprId) -> Option<FunctionRef> {
+        self.call_targets.get(&callee).copied()
+    }
+
+    /// Iterate every call whose callee names an overloaded function together
+    /// with the declaration the type checker selected for it.
+    pub fn call_targets(&self) -> impl Iterator<Item = (ExprId, FunctionRef)> + '_ {
+        self.call_targets
+            .iter()
+            .map(|(&callee, &function)| (callee, function))
+    }
 }
 
 /// Run the current Phase 2 semantic checks over lowered HIR plus name-resolution data.
@@ -76,5 +91,6 @@ pub fn analyze_module(module: &Module, resolution: &ResolutionMap) -> TypeckResu
         pattern_types: typing.pattern_types,
         local_types: typing.local_types,
         member_targets: typing.member_targets,
+        call_targets: typing.call_targets,
     }
 }

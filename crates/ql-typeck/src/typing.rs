@@ -3,8 +3,9 @@ use std::collections::{HashMap, HashSet};
 use ql_ast::{BinaryOp, Path};
 use ql_diagnostics::{Diagnostic, Label};
 use ql_hir::{
-    BlockId, CallArg, EnumVariant, ExprId, ExprKind, Function, ItemId, ItemKind, LocalId, MatchArm,
-    Module, Param, PatternId, PatternKind, StmtId, StmtKind, TypeId, TypeKind, VariantFields,
+    BlockId, CallArg, EnumVariant, ExprId, ExprKind, Function, FunctionRef, ItemId, ItemKind,
+    LocalId, MatchArm, Module, Param, PatternId, PatternKind, StmtId, StmtKind, TypeId, TypeKind,
+    VariantFields,
 };
 use ql_resolve::{ParamBinding, ResolutionMap, TypeResolution, ValueResolution};
 use ql_span::Span;
@@ -22,6 +23,7 @@ pub(crate) struct TypingResult {
     pub pattern_types: HashMap<PatternId, Ty>,
     pub local_types: HashMap<LocalId, Ty>,
     pub member_targets: HashMap<ExprId, MemberTarget>,
+    pub call_targets: HashMap<ExprId, FunctionRef>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,6 +104,7 @@ pub(crate) fn analyze_module(module: &Module, resolution: &ResolutionMap) -> Typ
         pattern_types: checker.pattern_types,
         local_types: checker.local_types,
         member_targets: checker.member_targets,
+        call_targets: checker.call_targets,
     }
 }
 
@@ -115,6 +118,7 @@ struct Checker<'a> {
     immutable_local_values: HashMap<LocalId, ExprId>,
     mutable_locals: HashSet<LocalId>,
     member_targets: HashMap<ExprId, MemberTarget>,
+    call_targets: HashMap<ExprId, FunctionRef>,
     param_types: HashMap<ParamBinding, Ty>,
     self_type: Option<Ty>,
     self_is_mutable: bool,
@@ -139,6 +143,7 @@ impl<'a> Checker<'a> {
             immutable_local_values: HashMap::new(),
             mutable_locals: HashSet::new(),
             member_targets: HashMap::new(),
+            call_targets: HashMap::new(),
             param_types: HashMap::new(),
             self_type: None,
             self_is_mutable: false,
@@ -797,7 +802,7 @@ impl<'a> Checker<'a> {
     fn check_expr(&mut self, expr_id: ExprId, expected: Option<&Ty>) -> Ty {
         let expr = self.module.expr(expr_id);
         let ty = match &expr.kind {
-            ExprKind::Name(_) => self.type_of_name(expr_id),
+            ExprKind::Name(_) => self.check_name_expr(expr_id),
             ExprKind::Integer(value) => self.check_integer_literal(expr_id, value, expected),
             ExprKind::String { .. } => Ty::Builtin(ql_resolve::BuiltinType::String),
             ExprKind::Bool(_) => Ty::Builtin(ql_resolve::BuiltinType::Bool),
@@ -1177,6 +1182,34 @@ impl<'a> Checker<'a> {
         target_ty
     }
 
+    /// An overloaded name is only meaningful at a call site, where the argument
+    /// types pick one declaration.
+    fn check_name_expr(&mut self, expr_id: ExprId) -> Ty {
+        if let Some((name, candidates)) = self.overload_group_at(expr_id) {
+            let rendered = candidates
+                .iter()
+                .map(|&candidate| {
+                    let function = self.module.function(candidate);
+                    let signature =
+                        Signature::from_function(self.module, self.resolution, function);
+                    overload_signature_text(&name, function, &signature)
+                })
+                .collect::<Vec<_>>();
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "overloaded function `{name}` must be called; candidates are {}",
+                    render_candidate_list(&rendered)
+                ))
+                .with_label(
+                    Label::new(self.module.expr(expr_id).span)
+                        .with_message("overloaded name used here"),
+                ),
+            );
+            return Ty::Unknown;
+        }
+        self.type_of_name(expr_id)
+    }
+
     fn type_of_name(&self, expr_id: ExprId) -> Ty {
         match self.resolution.expr_resolution(expr_id) {
             Some(ValueResolution::Local(local_id)) => self
@@ -1373,7 +1406,7 @@ impl<'a> Checker<'a> {
         let index_expr = items[0];
 
         match &target_ty {
-            Ty::Array { element, .. } => {
+            Ty::Array { element, len } => {
                 let index_ty =
                     self.check_expr(index_expr, Some(&Ty::Builtin(ql_resolve::BuiltinType::Int)));
                 if !index_ty.is_unknown()
@@ -1389,6 +1422,27 @@ impl<'a> Checker<'a> {
                         ),
                     );
                     return Ty::Unknown;
+                }
+
+                // A constant index is checked against the declared length so an out-of-range
+                // subscript is reported here instead of silently reading past the array.
+                if let Some(index) = self.int_literal_expr(index_expr, &mut HashSet::new()) {
+                    let TyArrayLen::Known(length) = len else {
+                        return element.as_ref().clone();
+                    };
+                    let in_range = index >= 0 && (index as usize) < *length;
+                    if !in_range {
+                        self.diagnostics.push(
+                            Diagnostic::error(format!(
+                                "array index `{index}` is out of bounds for array of length {length}"
+                            ))
+                            .with_label(
+                                Label::new(self.module.expr(expr_id).span)
+                                    .with_message("index expression here"),
+                            ),
+                        );
+                        return Ty::Unknown;
+                    }
                 }
 
                 element.as_ref().clone()
@@ -2443,6 +2497,10 @@ impl<'a> Checker<'a> {
             return return_ty;
         }
 
+        if let Some((name, candidates)) = self.overload_group_at(callee) {
+            return self.check_overloaded_call(expr_id, callee, &name, &candidates, args);
+        }
+
         let mut callee_ty = self.check_expr(callee, None);
         if let Some(refined) = self.refine_closure_callee_type_from_args(callee, &callee_ty, args) {
             callee_ty = refined;
@@ -2808,6 +2866,231 @@ impl<'a> Checker<'a> {
                         Label::new(self.module.expr(expr_id).span).with_message("call here"),
                     ),
                 );
+            }
+        }
+    }
+
+    /// Return the overload group a call callee names, when the same name is bound
+    /// to more than one function declaration.
+    fn overload_group_at(&self, callee: ExprId) -> Option<(String, Vec<FunctionRef>)> {
+        let ExprKind::Name(name) = &self.module.expr(callee).kind else {
+            return None;
+        };
+        if let Some(candidates) = self.resolution.overload_candidates(callee) {
+            return Some((name.clone(), candidates.to_vec()));
+        }
+        let Some(ValueResolution::Import(binding)) = self.resolution.expr_resolution(callee) else {
+            return None;
+        };
+        let Some(imported_name) = binding.path.segments.last() else {
+            return None;
+        };
+        let candidates = self.local_overload_group(imported_name);
+        (candidates.len() > 1).then(|| (name.clone(), candidates))
+    }
+
+    /// Collect every local declaration of `name`, used when an imported name stands
+    /// for a whole overload group.
+    fn local_overload_group(&self, name: &str) -> Vec<FunctionRef> {
+        self.module
+            .items
+            .iter()
+            .filter_map(|&item_id| match &self.module.item(item_id).kind {
+                ItemKind::Function(function) if function.name == name => {
+                    Some(FunctionRef::Item(item_id))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Type every argument once, then pick the overload declaration whose
+    /// parameters accept those argument types.
+    fn check_overloaded_call(
+        &mut self,
+        expr_id: ExprId,
+        callee: ExprId,
+        name: &str,
+        candidates: &[FunctionRef],
+        args: &[CallArg],
+    ) -> Ty {
+        let argument_types = self.probe_call_argument_types(args);
+
+        let mut matching = Vec::new();
+        let mut rendered = Vec::new();
+        for &candidate in candidates {
+            let function = self.module.function(candidate);
+            let signature = Signature::from_function(self.module, self.resolution, function);
+            rendered.push(overload_signature_text(name, function, &signature));
+            if self.signature_accepts_arguments(&signature, args, &argument_types) {
+                matching.push(candidate);
+            }
+        }
+
+        let concrete: Vec<FunctionRef> = matching
+            .iter()
+            .copied()
+            .filter(|&candidate| self.overload_is_concrete(candidate))
+            .collect();
+        let ranked = if concrete.is_empty() {
+            matching.clone()
+        } else {
+            concrete
+        };
+
+        let selected = match ranked.as_slice() {
+            [selected] => Some(*selected),
+            [] => {
+                let arguments = render_argument_list(&argument_types);
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "no overload of `{name}` accepts arguments `{arguments}`; candidates are {}",
+                        render_candidate_list(&rendered)
+                    ))
+                    .with_label(
+                        Label::new(self.module.expr(expr_id).span).with_message("call here"),
+                    ),
+                );
+                None
+            }
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::error(format!("ambiguous call to `{name}`")).with_label(
+                        Label::new(self.module.expr(expr_id).span).with_message("call here"),
+                    ),
+                );
+                None
+            }
+        };
+
+        let Some(selected) = selected else {
+            return Ty::Unknown;
+        };
+        self.call_targets.insert(callee, selected);
+        let signature =
+            Signature::from_function(self.module, self.resolution, self.module.function(selected));
+        if signature.is_async {
+            Ty::TaskHandle(Box::new(signature.ret))
+        } else {
+            signature.ret
+        }
+    }
+
+    fn probe_call_argument_types(&mut self, args: &[CallArg]) -> Vec<(ExprId, Ty)> {
+        args.iter()
+            .map(|arg| {
+                let expr = match arg {
+                    CallArg::Positional(expr) => *expr,
+                    CallArg::Named { value, .. } => *value,
+                };
+                let ty = self.check_expr(expr, None);
+                (expr, ty)
+            })
+            .collect()
+    }
+
+    fn signature_accepts_arguments(
+        &self,
+        signature: &Signature,
+        args: &[CallArg],
+        argument_types: &[(ExprId, Ty)],
+    ) -> bool {
+        let named = args.iter().any(|arg| matches!(arg, CallArg::Named { .. }));
+        if !named {
+            if args.len() != signature.params.len() {
+                return false;
+            }
+            return signature
+                .params
+                .iter()
+                .zip(argument_types)
+                .all(|(param, (expr, actual))| {
+                    self.overload_argument_compatible(&param.ty, *expr, actual)
+                });
+        }
+
+        let mut matched = vec![false; signature.params.len()];
+        for (arg, (expr, actual)) in args.iter().zip(argument_types) {
+            let CallArg::Named { name, .. } = arg else {
+                return false;
+            };
+            let Some(index) = signature
+                .params
+                .iter()
+                .position(|param| param.name.as_deref() == Some(name.as_str()))
+            else {
+                return false;
+            };
+            if matched[index] {
+                return false;
+            }
+            matched[index] = true;
+            if !self.overload_argument_compatible(&signature.params[index].ty, *expr, actual) {
+                return false;
+            }
+        }
+        matched.iter().all(|matched| *matched)
+    }
+
+    fn overload_argument_compatible(&self, expected: &Ty, expr: ExprId, actual: &Ty) -> bool {
+        if self.value_compatible(expected, actual) {
+            return true;
+        }
+        let ExprKind::Integer(value) = &self.module.expr(expr).kind else {
+            return false;
+        };
+        let Some(parsed) = ql_ast::parse_i64_literal(value) else {
+            return false;
+        };
+        match self.transparent_value_ty(expected) {
+            Ty::Builtin(builtin) if integer_bit_width(builtin).is_some() => {
+                integer_value_fits(builtin, parsed)
+            }
+            _ => false,
+        }
+    }
+
+    /// A candidate is concrete when none of its parameter types mentions one of its
+    /// own generic parameters; concrete candidates are preferred over generic ones.
+    fn overload_is_concrete(&self, candidate: FunctionRef) -> bool {
+        let function = self.module.function(candidate);
+        if function.generics.is_empty() {
+            return true;
+        }
+        let names: HashSet<&str> = function
+            .generics
+            .iter()
+            .map(|generic| generic.name.as_str())
+            .collect();
+        !function.params.iter().any(|param| match param {
+            Param::Regular(param) => self.type_mentions_generic(param.ty, &names),
+            Param::Receiver(_) => false,
+        })
+    }
+
+    fn type_mentions_generic(&self, type_id: TypeId, names: &HashSet<&str>) -> bool {
+        match &self.module.ty(type_id).kind {
+            TypeKind::Pointer { inner, .. } => self.type_mentions_generic(*inner, names),
+            TypeKind::Array { element, len } => {
+                names.contains(array_length_generic_name(len).unwrap_or_default())
+                    || self.type_mentions_generic(*element, names)
+            }
+            TypeKind::Tuple(items) => items
+                .iter()
+                .any(|&item| self.type_mentions_generic(item, names)),
+            TypeKind::Callable { params, ret } => {
+                params
+                    .iter()
+                    .any(|&param| self.type_mentions_generic(param, names))
+                    || self.type_mentions_generic(*ret, names)
+            }
+            TypeKind::Named { args, path } => {
+                path.segments
+                    .iter()
+                    .any(|segment| names.contains(segment.as_str()))
+                    || args
+                        .iter()
+                        .any(|&arg| self.type_mentions_generic(arg, names))
             }
         }
     }
@@ -4381,6 +4664,66 @@ impl Signature {
 struct SignatureParam {
     name: Option<String>,
     ty: Ty,
+}
+
+fn array_length_generic_name(len: &ql_hir::ArrayLen) -> Option<&str> {
+    match len {
+        ql_hir::ArrayLen::Generic(name) => Some(name.as_str()),
+        ql_hir::ArrayLen::Known(_) => None,
+    }
+}
+
+fn render_argument_list(argument_types: &[(ExprId, Ty)]) -> String {
+    let joined = argument_types
+        .iter()
+        .map(|(_, ty)| ty.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("({joined})")
+}
+
+/// Render one overload candidate as `name(Param, Param)` / `name[N]([Param; N])`.
+fn overload_signature_text(name: &str, function: &Function, signature: &Signature) -> String {
+    let params = signature
+        .params
+        .iter()
+        .map(|param| param.ty.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let generics = function
+        .generics
+        .iter()
+        .map(|generic| generic.name.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let prefix = if generics.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}[{generics}]")
+    };
+    format!("{prefix}({params})")
+}
+
+fn render_candidate_list(candidates: &[String]) -> String {
+    match candidates {
+        [] => "none".to_owned(),
+        [only] => format!("`{only}`"),
+        [first, second] => format!("`{first}` and `{second}`"),
+        _ => {
+            let mut text = String::new();
+            for (index, candidate) in candidates.iter().enumerate() {
+                if index > 0 {
+                    text.push_str(if index == candidates.len() - 1 {
+                        ", and "
+                    } else {
+                        ", "
+                    });
+                }
+                text.push_str(&format!("`{candidate}`"));
+            }
+            text
+        }
+    }
 }
 
 fn function_scope(function: &Function, resolution: &ResolutionMap) -> Option<ql_resolve::ScopeId> {

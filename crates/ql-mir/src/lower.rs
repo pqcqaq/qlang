@@ -1780,6 +1780,7 @@ impl<'a> BodyBuilder<'a> {
             return (current, Rvalue::AggregateTupleStruct { path, items });
         }
 
+        let callee_expr = callee;
         let (mut current, callee, mut lowered) =
             if let Some((member_expr, target)) = self.resolve_method_value_expr(callee) {
                 let hir::ExprKind::Member { object, field, .. } = &self.hir.expr(member_expr).kind
@@ -1803,6 +1804,10 @@ impl<'a> BodyBuilder<'a> {
                 let (current, callee) = self.lower_expr_to_operand(callee, current, scope);
                 (current, callee, Vec::with_capacity(args.len()))
             };
+
+        // The type checker picks the overload whose parameters accept these
+        // arguments, so lower the call against that declaration.
+        let callee = self.select_overload_callee(callee_expr, callee);
 
         for arg in args {
             match arg {
@@ -1829,6 +1834,25 @@ impl<'a> BodyBuilder<'a> {
                 args: lowered,
             },
         )
+    }
+
+    /// Replace the callee of an overloaded call with the declaration the type
+    /// checker selected for it.
+    fn select_overload_callee(&self, callee_expr: ExprId, callee: Operand) -> Operand {
+        let Some(selected) = self.typeck.call_target(callee_expr) else {
+            return callee;
+        };
+        let Operand::Constant(Constant::Function { function, name }) = callee else {
+            return callee;
+        };
+        if function == selected {
+            return Operand::Constant(Constant::Function { function, name });
+        }
+        let name = self.hir.function(selected).name.clone();
+        Operand::Constant(Constant::Function {
+            function: selected,
+            name,
+        })
     }
 
     fn lower_call_arg_operands(

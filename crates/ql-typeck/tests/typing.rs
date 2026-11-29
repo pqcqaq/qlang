@@ -2231,6 +2231,78 @@ fn main() -> Int {
 }
 
 #[test]
+fn reports_array_index_out_of_bounds() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let values: [Int; 3] = [1, 2, 3]
+    return values[7]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(&"array index `7` is out of bounds for array of length 3".to_string())
+    );
+}
+
+#[test]
+fn reports_array_index_at_the_declared_length() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let values: [Int; 3] = [1, 2, 3]
+    return values[3]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(&"array index `3` is out of bounds for array of length 3".to_string())
+    );
+}
+
+#[test]
+fn reports_negative_array_index_out_of_bounds() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let values: [Int; 3] = [1, 2, 3]
+    return values[0 - 1]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .contains(&"array index `-1` is out of bounds for array of length 3".to_string())
+    );
+}
+
+#[test]
+fn keeps_dynamic_and_generic_length_array_indexing_deferred() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn first[T, N](values: [T; N]) -> T {
+    return values[0]
+}
+
+fn main(index: Int) -> Int {
+    let values: [Int; 3] = [1, 2, 3]
+    return values[index] + first(values)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.contains("is out of bounds")),
+        "dynamic and generic length array indexing should not report bounds, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn reports_tuple_index_out_of_bounds() {
     let diagnostics = diagnostic_messages(
         r#"
