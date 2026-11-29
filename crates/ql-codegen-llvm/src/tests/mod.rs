@@ -114,4 +114,5 @@ mod async_main_tail;
 mod basics;
 mod callable_values;
 mod cleanup;
+mod literals;
 mod match_lowering;

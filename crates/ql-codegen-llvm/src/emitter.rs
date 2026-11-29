@@ -49,6 +49,7 @@ use crate::layout::{
     StringLiteralKey, StructFieldLowering, TypeInferenceContext, callable_ty_from_signature,
     cleanup_call_result_ty, closure_llvm_name,
 };
+use crate::literals::check_integer_literals;
 use crate::naming::{
     backend_value_compatible, backend_value_is_bool, both_raw_pointers, dedupe_diagnostics,
     default_target_triple, for_iterable_slot_name, function_body_owner, function_sort_key,
@@ -94,6 +95,10 @@ impl<'a> ModuleEmitter<'a> {
             CodegenMode::Library => (None, self.collect_library_functions()),
         };
         let mut diagnostics = Vec::new();
+
+        // A literal no integer type can hold would otherwise be written into IR as its
+        // source text and reinterpreted by the assembler.
+        diagnostics.append(&mut check_integer_literals(self.input.hir));
 
         for function_ref in &reachable {
             match self.build_signature(*function_ref, entry == Some(*function_ref)) {

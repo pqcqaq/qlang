@@ -17,3 +17,4 @@ ql-typeck.workspace = true
 
 [dev-dependencies]
 ql-analysis.workspace = true
+ql-parser.workspace = true

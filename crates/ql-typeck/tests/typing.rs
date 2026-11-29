@@ -4131,6 +4131,103 @@ fn main() -> Int {
 }
 
 #[test]
+fn accepts_64_bit_literal_boundaries() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let signed_max: I64 = 9223372036854775807
+    let signed_min: I64 = -9223372036854775808
+    let unsigned_max: U64 = 18446744073709551615
+    let unsigned_max_hex: U64 = 0xFFFFFFFFFFFFFFFF
+    let size_max: USize = 18446744073709551615
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected every 64-bit boundary literal to type-check, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_64_bit_literals_one_past_the_boundary() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let too_large: I64 = 9223372036854775808
+    let too_small: I64 = -9223372036854775809
+    let unsigned_overflow: U64 = 18446744073709551616
+    let size_overflow: USize = 18446744073709551616
+    let unsigned_hex_overflow: U64 = 0xFFFFFFFFFFFFFFFFF
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .contains(&"integer literal `9223372036854775808` does not fit `I64`".to_string())
+    );
+    assert!(
+        diagnostics
+            .contains(&"integer literal `-9223372036854775809` does not fit `I64`".to_string())
+    );
+    assert!(
+        diagnostics
+            .contains(&"integer literal `18446744073709551616` does not fit `U64`".to_string())
+    );
+    assert!(
+        diagnostics
+            .contains(&"integer literal `18446744073709551616` does not fit `USize`".to_string())
+    );
+    assert!(
+        diagnostics
+            .contains(&"integer literal `0xFFFFFFFFFFFFFFFFF` does not fit `U64`".to_string())
+    );
+}
+
+#[test]
+fn rejects_integer_literals_beyond_every_integer_type() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let unannotated = 18446744073709551616
+    let huge = 99999999999999999999999
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .contains(&"integer literal `18446744073709551616` does not fit `Int`".to_string())
+    );
+    assert!(
+        diagnostics
+            .contains(&"integer literal `99999999999999999999999` does not fit `Int`".to_string())
+    );
+}
+
+#[test]
+fn rejects_integer_literals_used_as_array_indices() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let values: [Int; 3] = [11, 22, 33]
+    return values[99999999999999999999999]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .contains(&"integer literal `99999999999999999999999` does not fit `Int`".to_string())
+    );
+}
+
+#[test]
 fn accepts_raw_pointer_address_of_and_deref_inside_unsafe_blocks() {
     let diagnostics = diagnostic_messages(
         r#"

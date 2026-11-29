@@ -17,7 +17,7 @@ pub use items::{
     GlobalDecl, ImplBlock, Item, ItemKind, Module, PackageDecl, Param, ReceiverKind, StructDecl,
     TraitDecl, TypeAliasDecl, UseDecl, UseItem, VariantFields, Visibility, WherePredicate,
 };
-pub use literal::{parse_i64_literal, parse_usize_literal};
+pub use literal::{parse_i64_literal, parse_i128_literal, parse_usize_literal};
 pub use path::Path;
 pub use pattern::{ClosureParam, Pattern, PatternField, PatternKind};
 pub use stmt::{Block, Stmt, StmtKind};

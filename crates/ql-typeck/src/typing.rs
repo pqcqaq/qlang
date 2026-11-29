@@ -13,7 +13,8 @@ use ql_span::Span;
 use crate::checker::{FieldTarget, MemberTarget, MethodTarget};
 use crate::types::{
     Ty, TyArrayLen, generic_type_substitutions, integer_bit_width, integer_value_fits,
-    item_display_name, local_item_for_import_binding, lower_type, substitute_generic_ty, void_ty,
+    integer_value_fits_i128, item_display_name, local_item_for_import_binding, lower_type,
+    substitute_generic_ty, void_ty,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -127,6 +128,8 @@ struct Checker<'a> {
     in_async_function: bool,
     loop_depth: usize,
     unsafe_depth: usize,
+    /// Nonzero while a parent expression owns the range diagnostic of a nested literal.
+    literal_range_suppression: usize,
 }
 
 impl<'a> Checker<'a> {
@@ -152,6 +155,7 @@ impl<'a> Checker<'a> {
             in_async_function: false,
             loop_depth: 0,
             unsafe_depth: 0,
+            literal_range_suppression: 0,
         }
     }
 
@@ -1089,49 +1093,106 @@ impl<'a> Checker<'a> {
                 _ => None,
             });
 
-        let operand_ty = self.check_expr(operand, None);
+        // `-9223372036854775808` is only representable as a negation, so the range
+        // check has to look at the sign and its operand together.
+        let negated_literal = self.negated_integer_literal_value(operand);
+        let operand_ty = if negated_literal.is_some() {
+            self.literal_range_suppression += 1;
+            let operand_ty = self.check_expr(operand, None);
+            self.literal_range_suppression -= 1;
+            operand_ty
+        } else {
+            self.check_expr(operand, None)
+        };
 
+        let default_ty = Ty::Builtin(ql_resolve::BuiltinType::Int);
         let Some(builtin) = expected_integer else {
-            return operand_ty;
+            let Some(negated) = negated_literal else {
+                return operand_ty;
+            };
+            if integer_value_fits_i128(ql_resolve::BuiltinType::Int, negated) {
+                return default_ty;
+            }
+            self.report_integer_literal_out_of_range(
+                expr_id,
+                &negated.to_string(),
+                ql_resolve::BuiltinType::Int,
+            );
+            return default_ty;
         };
 
-        let Some(value) = self.int_literal(operand) else {
-            return operand_ty;
-        };
-        let Some(negated) = value.checked_neg() else {
-            return operand_ty;
+        let negated = match negated_literal {
+            Some(negated) => negated,
+            None => {
+                let Some(value) = self.int_literal(operand) else {
+                    return operand_ty;
+                };
+                let Some(negated) = value.checked_neg() else {
+                    return operand_ty;
+                };
+                i128::from(negated)
+            }
         };
 
-        if integer_value_fits(builtin, negated) {
+        if integer_value_fits_i128(builtin, negated) {
             return Ty::Builtin(builtin);
         }
 
-        self.report_integer_literal_out_of_range(expr_id, &format!("-{value}"), builtin);
+        self.report_integer_literal_out_of_range(expr_id, &negated.to_string(), builtin);
         Ty::Builtin(builtin)
+    }
+
+    /// The value of `-<integer literal>` when the operand is a written literal.
+    fn negated_integer_literal_value(&self, operand: ExprId) -> Option<i128> {
+        let ExprKind::Integer(value) = &self.module.expr(operand).kind else {
+            return None;
+        };
+        ql_ast::parse_i128_literal(value)?.checked_neg()
     }
 
     fn check_integer_literal(&mut self, expr_id: ExprId, value: &str, expected: Option<&Ty>) -> Ty {
         let default_ty = Ty::Builtin(ql_resolve::BuiltinType::Int);
-        let Some(expected_integer) =
-            expected
-                .map(|ty| self.transparent_value_ty(ty))
-                .and_then(|ty| match ty {
-                    Ty::Builtin(builtin) if integer_bit_width(builtin).is_some() => Some(builtin),
-                    _ => None,
-                })
-        else {
+        let expected_integer = expected
+            .map(|ty| self.transparent_value_ty(ty))
+            .and_then(|ty| match ty {
+                Ty::Builtin(builtin) if integer_bit_width(builtin).is_some() => Some(builtin),
+                _ => None,
+            });
+
+        // A literal that no integer type can represent is an error even where the
+        // expected type is not an integer, so it never silently becomes `Int`.
+        let Some(parsed) = ql_ast::parse_i128_literal(value) else {
+            if self.literal_range_suppression == 0 {
+                self.report_integer_literal_out_of_range(
+                    expr_id,
+                    value,
+                    expected_integer.unwrap_or(ql_resolve::BuiltinType::Int),
+                );
+            }
             return default_ty;
         };
 
-        let Some(parsed) = ql_ast::parse_i64_literal(value) else {
+        let Some(expected_integer) = expected_integer else {
+            if integer_value_fits_i128(ql_resolve::BuiltinType::Int, parsed) {
+                return default_ty;
+            }
+            if self.literal_range_suppression == 0 {
+                self.report_integer_literal_out_of_range(
+                    expr_id,
+                    value,
+                    ql_resolve::BuiltinType::Int,
+                );
+            }
             return default_ty;
         };
 
-        if integer_value_fits(expected_integer, parsed) {
+        if integer_value_fits_i128(expected_integer, parsed) {
             return Ty::Builtin(expected_integer);
         }
 
-        self.report_integer_literal_out_of_range(expr_id, value, expected_integer);
+        if self.literal_range_suppression == 0 {
+            self.report_integer_literal_out_of_range(expr_id, value, expected_integer);
+        }
         Ty::Builtin(expected_integer)
     }
 
@@ -1145,6 +1206,27 @@ impl<'a> Checker<'a> {
         self.diagnostics.push(
             Diagnostic::error(format!("integer literal `{value}` does not fit `{ty}`")).with_label(
                 Label::new(self.module.expr(expr_id).span).with_message("integer literal here"),
+            ),
+        );
+    }
+
+    /// Integer patterns match against `Int`, so their literal has to fit `Int`.
+    fn check_integer_pattern_literal(&mut self, pattern_id: PatternId, value: &str) {
+        let Some(parsed) = ql_ast::parse_i128_literal(value) else {
+            self.report_integer_pattern_out_of_range(pattern_id, value);
+            return;
+        };
+        if !integer_value_fits_i128(ql_resolve::BuiltinType::Int, parsed) {
+            self.report_integer_pattern_out_of_range(pattern_id, value);
+        }
+    }
+
+    fn report_integer_pattern_out_of_range(&mut self, pattern_id: PatternId, value: &str) {
+        let ty = Ty::Builtin(ql_resolve::BuiltinType::Int);
+        self.diagnostics.push(
+            Diagnostic::error(format!("integer literal `{value}` does not fit `{ty}`")).with_label(
+                Label::new(self.module.pattern(pattern_id).span)
+                    .with_message("integer literal here"),
             ),
         );
     }
@@ -4148,7 +4230,8 @@ impl<'a> Checker<'a> {
                     self.check_pattern_root(pattern_id, expected, "path pattern");
                 }
             }
-            PatternKind::Integer(_) => {
+            PatternKind::Integer(value) => {
+                self.check_integer_pattern_literal(pattern_id, value);
                 self.check_literal_pattern(
                     pattern_id,
                     expected,

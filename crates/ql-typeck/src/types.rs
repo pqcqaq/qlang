@@ -516,17 +516,29 @@ pub(crate) fn integer_is_signed(builtin: BuiltinType) -> bool {
 }
 
 pub(crate) fn integer_value_fits(builtin: BuiltinType, value: i64) -> bool {
+    integer_value_fits_i128(builtin, i128::from(value))
+}
+
+/// Range check over the full width of every integer type.
+///
+/// `i64` is not wide enough to describe the ranges of the 64-bit unsigned types,
+/// so the literal paths check the parsed value at `i128` width.
+pub(crate) fn integer_value_fits_i128(builtin: BuiltinType, value: i128) -> bool {
     let Some(width) = integer_bit_width(builtin) else {
         return false;
     };
     if width >= 64 {
-        return integer_is_signed(builtin) || value >= 0;
+        return if integer_is_signed(builtin) {
+            (i128::from(i64::MIN)..=i128::from(i64::MAX)).contains(&value)
+        } else {
+            (0..=i128::from(u64::MAX)).contains(&value)
+        };
     }
     if integer_is_signed(builtin) {
-        let limit = 1i64 << (width - 1);
+        let limit = 1i128 << (width - 1);
         (-limit..limit).contains(&value)
     } else {
-        value >= 0 && value < (1i64 << width)
+        value >= 0 && value < (1i128 << width)
     }
 }
 
