@@ -62,6 +62,7 @@ pub(crate) fn lower_llvm_type(ty: &Ty, span: Span, context: &str) -> Result<Stri
         Ty::Builtin(BuiltinType::F64) => Ok("double".to_owned()),
         Ty::Callable { .. } => Ok("ptr".to_owned()),
         Ty::TaskHandle(_) => Ok("ptr".to_owned()),
+        Ty::Pointer { .. } => Ok("ptr".to_owned()),
         Ty::Tuple(items) => {
             if items.iter().any(is_void_ty) {
                 return Err(Diagnostic::error(format!(
@@ -178,7 +179,8 @@ pub(crate) fn scalar_abi_layout(
         | Ty::Builtin(BuiltinType::ISize)
         | Ty::Builtin(BuiltinType::USize)
         | Ty::Builtin(BuiltinType::F64)
-        | Ty::TaskHandle(_) => Ok(ScalarAbiLayout { size: 8, align: 8 }),
+        | Ty::TaskHandle(_)
+        | Ty::Pointer { .. } => Ok(ScalarAbiLayout { size: 8, align: 8 }),
         Ty::Builtin(BuiltinType::String) => Ok(ScalarAbiLayout { size: 16, align: 8 }),
         _ => Err(Diagnostic::error(format!(
             "LLVM IR backend foundation does not support {context} `{ty}` yet"

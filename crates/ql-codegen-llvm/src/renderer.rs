@@ -5944,6 +5944,45 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 }
                 UnaryOp::Await => self.render_await(output, operand, span),
                 UnaryOp::Spawn => self.render_spawn(output, operand, span),
+                UnaryOp::Deref => {
+                    let pointer = self.render_operand(output, operand, span);
+                    let Ty::Pointer { inner, .. } = pointer.ty else {
+                        panic!("prepared raw pointer dereferences should have a pointer operand")
+                    };
+                    let pointee_llvm_ty = self
+                        .emitter
+                        .lower_llvm_type(&inner, span, "raw pointer dereference")
+                        .expect("supported raw pointer pointee types should lower to LLVM types");
+                    let temp = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {temp} = load {pointee_llvm_ty}, ptr {}",
+                        pointer.repr
+                    );
+                    Some(LoweredValue {
+                        ty: *inner,
+                        llvm_ty: pointee_llvm_ty,
+                        repr: temp,
+                    })
+                }
+                UnaryOp::AddressOf => {
+                    let value = self.render_operand(output, operand, span);
+                    let slot = self.fresh_temp();
+                    let _ = writeln!(output, "  {slot} = alloca {}", value.llvm_ty);
+                    let _ = writeln!(
+                        output,
+                        "  store {} {}, ptr {slot}",
+                        value.llvm_ty, value.repr
+                    );
+                    Some(LoweredValue {
+                        ty: Ty::Pointer {
+                            is_const: false,
+                            inner: Box::new(value.ty),
+                        },
+                        llvm_ty: "ptr".to_owned(),
+                        repr: slot,
+                    })
+                }
             },
             Rvalue::Cast { operand, ty } => {
                 let source = self.render_operand(output, operand, span);
@@ -7007,6 +7046,9 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 UnaryOp::Await | UnaryOp::Spawn => panic!(
                     "prepared const item lowering at {span:?} should not contain async unary expressions"
                 ),
+                UnaryOp::Deref | UnaryOp::AddressOf => panic!(
+                    "prepared const item lowering at {span:?} should not contain raw pointer expressions"
+                ),
             },
             hir::ExprKind::Binary { left, op, right } => {
                 let left = self.render_const_expr(output, *left, None, span);
@@ -7473,7 +7515,15 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         self.render_item_constant(output, *item, span)
                     }
                 }
-                Constant::None | Constant::UnresolvedName(_) => {
+                Constant::None => LoweredValue {
+                    ty: Ty::Pointer {
+                        is_const: true,
+                        inner: Box::new(Ty::Unknown),
+                    },
+                    llvm_ty: "ptr".to_owned(),
+                    repr: "null".to_owned(),
+                },
+                Constant::UnresolvedName(_) => {
                     panic!("prepared operands should not contain unsupported constants")
                 }
                 Constant::Import(path) => {

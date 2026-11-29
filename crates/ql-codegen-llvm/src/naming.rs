@@ -86,6 +86,13 @@ pub(crate) fn bitwise_opcode(op: BinaryOp, ty: &Ty) -> &'static str {
 }
 
 pub(crate) fn compare_opcode(op: BinaryOp, ty: &Ty) -> &'static str {
+    if is_pointer_ty(ty) {
+        return match op {
+            BinaryOp::EqEq => "icmp eq",
+            BinaryOp::BangEq => "icmp ne",
+            _ => unreachable!("validated pointer compares should only use equality operators"),
+        };
+    }
     if is_float_ty(ty) {
         match op {
             BinaryOp::EqEq => "fcmp oeq",
@@ -435,6 +442,27 @@ pub(crate) fn is_numeric_ty(ty: &Ty) -> bool {
 
 pub(crate) fn is_comparable_ty(ty: &Ty) -> bool {
     is_numeric_ty(ty) || matches!(ty, Ty::Builtin(BuiltinType::Bool))
+}
+
+pub(crate) fn is_pointer_ty(ty: &Ty) -> bool {
+    matches!(ty, Ty::Pointer { .. })
+}
+
+pub(crate) fn is_pointer_equality(op: BinaryOp) -> bool {
+    matches!(op, BinaryOp::EqEq | BinaryOp::BangEq)
+}
+
+/// True when both operands are raw pointers and at least one pointee type is
+/// unknown, which is how the untyped `none` null constant compares against a
+/// concrete pointer.
+pub(crate) fn both_raw_pointers(left: &Ty, right: &Ty) -> bool {
+    matches!(
+        (left, right),
+        (
+            Ty::Pointer { inner: left, .. },
+            Ty::Pointer { inner: right, .. }
+        ) if left.is_unknown() || right.is_unknown()
+    )
 }
 
 pub(crate) fn is_void_ty(ty: &Ty) -> bool {

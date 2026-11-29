@@ -50,11 +50,11 @@ use crate::layout::{
     cleanup_call_result_ty, closure_llvm_name,
 };
 use crate::naming::{
-    backend_value_compatible, backend_value_is_bool, dedupe_diagnostics, default_target_triple,
-    for_iterable_slot_name, function_body_owner, function_sort_key, is_comparable_ty,
-    is_integer_ty, is_numeric_ty, is_void_ty, library_function_refs, llvm_slot_name,
-    llvm_symbol_name, lowered_param_index, receiver_param_type, sanitize_symbol,
-    transparent_backend_value_ty, unsupported, void_ty,
+    backend_value_compatible, backend_value_is_bool, both_raw_pointers, dedupe_diagnostics,
+    default_target_triple, for_iterable_slot_name, function_body_owner, function_sort_key,
+    is_comparable_ty, is_integer_ty, is_numeric_ty, is_pointer_equality, is_pointer_ty, is_void_ty,
+    library_function_refs, llvm_slot_name, llvm_symbol_name, lowered_param_index,
+    receiver_param_type, sanitize_symbol, transparent_backend_value_ty, unsupported, void_ty,
 };
 use crate::renderer::FunctionRenderer;
 use crate::shapes::{
@@ -5822,6 +5822,44 @@ impl<'a> ModuleEmitter<'a> {
                         }
                     }
                 }
+                UnaryOp::Deref => {
+                    let operand_ty = self.infer_operand_type(
+                        ctx.body,
+                        operand,
+                        ctx.local_types,
+                        ctx.async_task_handles,
+                        ctx.diagnostics,
+                        span,
+                    )?;
+                    match transparent_backend_value_ty(
+                        self.input.hir,
+                        self.input.resolution,
+                        &operand_ty,
+                    ) {
+                        Ty::Pointer { inner, .. } => Some(*inner),
+                        _ => {
+                            ctx.diagnostics.push(unsupported(
+                                span,
+                                "LLVM IR backend foundation only supports dereferencing raw pointers",
+                            ));
+                            None
+                        }
+                    }
+                }
+                UnaryOp::AddressOf => {
+                    let operand_ty = self.infer_operand_type(
+                        ctx.body,
+                        operand,
+                        ctx.local_types,
+                        ctx.async_task_handles,
+                        ctx.diagnostics,
+                        span,
+                    )?;
+                    Some(Ty::Pointer {
+                        is_const: false,
+                        inner: Box::new(operand_ty),
+                    })
+                }
             },
             Rvalue::Tuple(items) => {
                 let mut item_types = Vec::with_capacity(items.len());
@@ -6250,13 +6288,10 @@ impl<'a> ModuleEmitter<'a> {
                         None
                     }
                 },
-                Constant::None => {
-                    diagnostics.push(unsupported(
-                        span,
-                        "LLVM IR backend foundation does not support `none` yet",
-                    ));
-                    None
-                }
+                Constant::None => Some(Ty::Pointer {
+                    is_const: true,
+                    inner: Box::new(Ty::Unknown),
+                }),
                 Constant::Import(path) => local_item_for_import_path(self.input.hir, path)
                     .and_then(|item_id| match &self.input.hir.item(item_id).kind {
                         ItemKind::Function(_) => self.infer_function_value_type(
@@ -6547,7 +6582,11 @@ impl<'a> ModuleEmitter<'a> {
         let right_ty =
             transparent_backend_value_ty(self.input.hir, self.input.resolution, right_ty);
 
-        if left_ty != right_ty {
+        // Raw pointer equality may compare a typed pointer against the untyped `none`
+        // null constant, so allow a pointer pair when either pointee is unknown.
+        if left_ty != right_ty
+            && !(is_pointer_equality(op) && both_raw_pointers(&left_ty, &right_ty))
+        {
             diagnostics.push(unsupported(
                 span,
                 "LLVM IR backend foundation currently requires binary operands to have the same lowered type",
@@ -6571,6 +6610,9 @@ impl<'a> ModuleEmitter<'a> {
                 }
             }
             BinaryOp::EqEq | BinaryOp::BangEq => {
+                if is_pointer_ty(&left_ty) {
+                    return Some(Ty::Builtin(BuiltinType::Bool));
+                }
                 if is_comparable_ty(&left_ty) || matches!(left_ty, Ty::Builtin(BuiltinType::String))
                 {
                     Some(Ty::Builtin(BuiltinType::Bool))
