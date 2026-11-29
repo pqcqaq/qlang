@@ -604,11 +604,18 @@ fn unsupported_surface_reports_documented_diagnostics() {
 
     // Each entry lists alternatives: the diagnostic must contain every group,
     // and may match any one fragment inside a group.
-    let cases: [(&str, &str, &[&[&str]]); 6] = [
+    let cases: [(&str, &str, &[&[&str]]); 7] = [
         (
-            "deref",
-            "fn main() -> Int {\n    let p = 0;\n    let v = *p;\n    return v\n}\n",
-            &[&["expected expression"]],
+            // Dereference parses now. What still rejects is using it outside
+            // an unsafe block, or on a value that is not a raw pointer.
+            "deref-outside-unsafe",
+            "fn main() -> Int {\n    let value = 1;\n    let p: *mut Int = unsafe { &value };\n    let v = *p;\n    return v\n}\n",
+            &[&["dereferencing a raw pointer requires an `unsafe` block"]],
+        ),
+        (
+            "deref-non-pointer",
+            "fn main() -> Int {\n    let p = 0;\n    let v = unsafe { *p };\n    return v\n}\n",
+            &[&["only raw pointers can be dereferenced"]],
         ),
         (
             "string-index",
