@@ -71,7 +71,7 @@ stdlib 是普通 workspace：`stdlib/qlang.toml` 列出 5 个包，用本地路�
 
 实测 `identity[Int](1)` 被当成索引访问并报错。长度泛型 `N` 可在函数体内作 `Int` 读取，`return N` 生成 `store i64 3`。
 
-trait 方法在 `check` 阶段可用；生成代码时 `Int` 上报 ``member access is not supported on type `Int` ``，struct 上可走通。
+trait 方法在 `check` 阶段可用；生成代码时内置类型上只能走 `extend`（`extend Int` 的 `3.double()` 端到端可用），struct 上 `impl` 与 `extend` 都可走通。
 
 期望类型上下文是工作项，属目标。完整泛型单态化与泛型 alias lowering 未完成，见[当前支持基线](/roadmap/current-supported-surface)。
 

@@ -228,7 +228,7 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 - `as` 转换与窄整数字面量已实现：整型之间互转，`let n: U8 = 200`、`let n: USize = 8` 直接落地并按范围检查。`Bool`、`Char`、`String`、struct、enum 与泛型一律显式拒绝。证据：`crates/ql-typeck/src/typing.rs:1055` 的 `fn check_cast`、`crates/ql-typeck/src/types.rs:518` 的 `integer_value_fits`、`crates/ql-codegen-llvm/src/naming.rs:423` 的 `integer_cast_opcode`。
 - 整数常量：十六进制、二进制、八进制、下划线写法已归一化成十进制再进 LLVM IR，`0xFF`/`0b1010`/`0o17`/`1_000` 均可 `--emit exe` 并运行。证据：`crates/ql-codegen-llvm/src/literals.rs`。
 - 位运算已实现：`& | ^ << >> ~` 在 `Int` 上端到端可用，优先级与 Rust 一致。证据：`crates/ql-lexer/src/token.rs:86` 起的 `Amp`/`Caret`/`Tilde`/`Shl`/`Shr`、`crates/ql-parser/src/parser/expr.rs:113-132` 的二元优先级表（`:125` 是 `BitAnd`）、`crates/ql-codegen-llvm/src/renderer.rs` 的整数渲染。回归：`ramdon_tests/executable_examples/62_sync_bitwise_and_shift_expressions.ql` 与 `tests/codegen/pass/bitwise_operators.ll`。
-- 集合只有定长：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:14`）；数组字面量不能拼接；`a.len()` 在数组上也报 `member access is not supported on type [Int; 3]`。
+- 集合只有定长：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:14`）；数组字面量不能拼接；`a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`（`extend [Int; 3]` 可自行补方法，泛型接收者还不能生成代码）。
 - `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
 - 泛型 struct 不进后端；泛型 struct 字面量连解析都过不去。
 - 无文件与进程 I/O 的 native 实现：`ql-runtime` 只有能力枚举与 hook 契约。

@@ -32,7 +32,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - LLVM 表示是 `{ ptr, i64 }`。证据：`crates/ql-codegen-llvm/src/abi.rs:22`。
 - 布局固定 16 字节。证据：`crates/ql-codegen-llvm/src/abi.rs:26`。
 - `s[0]` 报 `indexing is not supported on type String; only arrays and tuples are indexable`。
-- `s.len()` 报 `member access is not supported on type String`。
+- `s.len()` 报 `unknown member `len` on type `String``（`extend String` 能自己给 `String` 加方法，标准库还没这么写）。
 - `a + b` 报 `binary operator + expects numeric operands, found String and String`。
 - 能做的：当参数、当返回、`==`、字典序比较、放进 struct 字段。
 - `for c in s` 过 `ql check`，到 codegen 报 `does not support for lowering yet`。字符串扫描无处可写。
@@ -50,7 +50,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 - 数组类型只有 `{ element, len }`。证据：`crates/ql-typeck/src/types.rs:14`。
 - 数组字面量不能拼接：`[a, 4]` 报 `array literal item has type mismatch`。
-- `a.len()` 在数组上报 `member access is not supported on type [Int; 3]`。
+- `a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`；`extend [Int; N]` 能补上这类方法，但泛型接收者还不能生成代码。
 - `stdlib` 的 17 个 `std.array` 函数全是对定长数组的泛型包装。它们不是可增长容器。
 - 编译器需要可增长的 token 流、诊断表、符号表、图节点表。
 

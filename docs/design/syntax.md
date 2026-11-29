@@ -711,7 +711,9 @@ fn main() -> Int {
 }
 ```
 
-边界：对 `Int`、`String` 等内建类型未支持。`extend Int { ... }` 能解析，但 `3.double()` 会报 “member access is not supported on type `Int`”。
+`extend` 对内置类型同样可用：`extend Int { pub fn double(self) -> Int { return self + self } }` 之后 `3.double()` 走这条路，`extend String`、`extend [Int; 3]` 也一样。`extend [T; N]` 里的 `T` 与 `N` 由 target 隐式声明，但这种泛型方法**只能解析与检查、还不能生成代码**（后端对带泛型的接收者报 `does not support receiver parameter type`）。
+
+边界：`impl` 只对名义类型可用，内置类型上没有 `impl`，只能写 `extend`。方法不存在时报 ``unknown member `name` on type `T``。
 
 ## 8. 表达式系统
 
