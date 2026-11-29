@@ -1,0 +1,113 @@
+use std::fs;
+use std::path::PathBuf;
+
+use super::format_source;
+
+fn fixture(path: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/parser")
+        .join(path)
+}
+
+fn assert_format_stable(path: &str) {
+    let source = fs::read_to_string(fixture(path)).expect("read pass fixture");
+    let formatted = format_source(&source).expect("format first pass");
+    let reformatted = format_source(&formatted).expect("format second pass");
+
+    assert_eq!(formatted, reformatted);
+}
+
+#[test]
+fn formatting_is_stable_for_basic_fixture() {
+    assert_format_stable("pass/basic.ql");
+}
+
+#[test]
+fn formatting_is_stable_for_control_flow_fixture() {
+    assert_format_stable("pass/control_flow.ql");
+}
+
+#[test]
+fn formatting_is_stable_for_phase1_declarations_fixture() {
+    let source =
+        fs::read_to_string(fixture("pass/phase1_declarations.ql")).expect("read pass fixture");
+    let formatted = format_source(&source).expect("format first pass");
+    let reformatted = format_source(&formatted).expect("format second pass");
+
+    assert_eq!(formatted, reformatted);
+    assert!(formatted.contains("pub trait Writer[T: io.Flush]"));
+    assert!(formatted.contains("self.value = value"));
+    assert!(formatted.contains("pub extern \"c\" {"));
+    assert!(formatted.contains("fn strlen(ptr: *const U8) -> USize"));
+    assert!(formatted.contains("extern \"c\" pub unsafe fn q_add"));
+    assert!(formatted.contains("pub struct Tagged {\n    `type`: String,\n}"));
+    assert!(formatted.contains("let _value = `type`"));
+    assert!(formatted.contains("opaque type UserId = U64"));
+}
+
+#[test]
+fn formatter_round_trips_extern_function_definitions() {
+    let formatted = format_source(
+        r#"
+extern "c" pub fn q_add(left: Int, right: Int) -> Int {
+return left + right
+}
+"#,
+    )
+    .expect("format extern definition");
+    let reformatted = format_source(&formatted).expect("format extern definition again");
+
+    assert_eq!(formatted, reformatted);
+    assert!(formatted.contains("extern \"c\" pub fn q_add"));
+    assert!(formatted.contains("{\n    return left + right\n}"));
+}
+
+#[test]
+fn formatter_escapes_keyword_identifiers() {
+    let formatted = format_source(
+        r#"
+fn keyword_passthrough(`type`: String) -> String {
+let _value = `type`
+return _value
+}
+"#,
+    )
+    .expect("format keyword identifiers");
+
+    assert!(formatted.contains("fn keyword_passthrough(`type`: String) -> String"));
+    assert!(formatted.contains("let _value = `type`"));
+}
+
+#[test]
+fn formatter_preserves_single_element_tuples() {
+    let formatted = format_source(
+        r#"
+fn tupled(value: (Int,)) -> (Int,) {
+let single = (value,)
+return single
+}
+"#,
+    )
+    .expect("format tuple forms");
+    let reformatted = format_source(&formatted).expect("format tuple forms again");
+
+    assert_eq!(formatted, reformatted);
+    assert!(formatted.contains("fn tupled(value: (Int,)) -> (Int,)"));
+    assert!(formatted.contains("let single = (value,)"));
+}
+
+#[test]
+fn formatter_preserves_array_type_syntax() {
+    let formatted = format_source(
+        r#"
+fn takes(values:[Int;0x3])->[Int;0x3]{
+return values
+}
+"#,
+    )
+    .expect("format array types");
+    let reformatted = format_source(&formatted).expect("format array types again");
+
+    assert_eq!(formatted, reformatted);
+    assert!(formatted.contains("fn takes(values: [Int; 0x3]) -> [Int; 0x3]"));
+}
