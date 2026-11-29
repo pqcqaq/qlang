@@ -9,6 +9,7 @@ mod api;
 mod emitter;
 mod error;
 mod layout;
+mod literals;
 mod naming;
 mod renderer;
 mod shapes;

@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use crate::abi::{const_or_static_item_type, is_supported_capture_ty};
 use crate::emitter::ModuleEmitter;
 use crate::layout::{FunctionSignature, callable_ty_from_signature};
+use crate::literals::llvm_integer_literal;
 use crate::naming::is_void_ty;
 use crate::shapes::{
     CleanupCapturingClosureAssignment, CleanupCapturingClosureBinding,
@@ -703,7 +704,7 @@ pub(crate) fn supported_integer_match_pattern(
     pattern: hir::PatternId,
 ) -> Option<String> {
     match pattern_kind(module, pattern) {
-        PatternKind::Integer(value) => Some(value.clone()),
+        PatternKind::Integer(value) => Some(llvm_integer_literal(value)),
         PatternKind::Path(_) => {
             pattern_literal_int(module, resolution, pattern).map(|value| value.to_string())
         }
@@ -788,7 +789,9 @@ pub(crate) fn supported_cleanup_integer_match_pattern(
     pattern: hir::PatternId,
 ) -> Option<SupportedIntegerMatchPattern> {
     match pattern_kind(module, pattern) {
-        PatternKind::Integer(value) => Some(SupportedIntegerMatchPattern::Literal(value.clone())),
+        PatternKind::Integer(value) => {
+            Some(SupportedIntegerMatchPattern::Literal(llvm_integer_literal(value)))
+        }
         PatternKind::Path(_) => pattern_literal_int(module, resolution, pattern)
             .map(|value| SupportedIntegerMatchPattern::Literal(value.to_string())),
         PatternKind::Binding(_) => Some(SupportedIntegerMatchPattern::CatchAll),

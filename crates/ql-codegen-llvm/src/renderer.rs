@@ -36,6 +36,7 @@ use crate::layout::{
     PreparedFunction, ResolvedProjectionStep, StringLiteralKey, callable_ty_from_signature,
     cleanup_call_result_ty, closure_llvm_name,
 };
+use crate::literals::llvm_integer_literal;
 use crate::naming::{
     arithmetic_opcode, backend_value_compatible, bool_match_dispatch_block_name,
     bool_match_guard_block_name, compare_opcode, for_await_setup_block_name,
@@ -6863,7 +6864,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             hir::ExprKind::Integer(value) => LoweredValue {
                 ty: Ty::Builtin(BuiltinType::Int),
                 llvm_ty: "i64".to_owned(),
-                repr: value.clone(),
+                repr: llvm_integer_literal(value),
             },
             hir::ExprKind::String { value, is_format } => {
                 self.render_string_literal_value(output, value, *is_format, span)
@@ -7343,7 +7344,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 Constant::Integer(value) => LoweredValue {
                     ty: Ty::Builtin(BuiltinType::Int),
                     llvm_ty: "i64".to_owned(),
-                    repr: value.clone(),
+                    repr: llvm_integer_literal(value),
                 },
                 Constant::String { value, is_format } => {
                     self.render_string_literal_value(output, value, *is_format, span)
@@ -7740,7 +7741,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             hir::ExprKind::Integer(value) => LoweredValue {
                 ty: Ty::Builtin(BuiltinType::Int),
                 llvm_ty: "i64".to_owned(),
-                repr: value.clone(),
+                repr: llvm_integer_literal(value),
             },
             hir::ExprKind::Bool(value) => LoweredValue {
                 ty: Ty::Builtin(BuiltinType::Bool),
