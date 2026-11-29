@@ -52,8 +52,8 @@
 - test 已分成 command、discovery、execution、pipeline、reporting。
 - 已覆盖 package-under-test、direct dependency 和 local generic 三类桥接路径。
 - 还剩：与 build/run 对齐 selector、profile 和 JSON failure 合同。
-- `cargo test -p ql-cli --test executable_examples` 已绿：sync 61 例、async 222 例逐个构建并运行。
-- 已知失败：`cargo test -p ql-cli --test ffi` 有 2 例，Windows + MinGW 上 `--emit dylib` 导出符号用 MSVC 语法，GNU ld 不认。
+- `cargo test -p ql-cli --test executable_examples` 已绿：sync 65 例、async 222 例逐个构建并运行。
+- `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例是 Windows + MinGW 上 `--emit dylib` 导出符号用 MSVC 语法、GNU ld 不认，现在导出改走 `<stem>.export.def` 模块定义文件（`crates/ql-driver/src/toolchain.rs:192`）。
 
 ### project
 
@@ -65,7 +65,7 @@
 
 - 常驻请求已共享 workspace request context。diagnostics、semantic tokens、codeLens、documentLink、formatting、workspace/symbol 已拆成独立模块。
 - `crates/ql-lsp/tests/` 有 418 个请求级测试文件。
-- 还剩：统一 workspace index/cache 生命周期，避免重复扫描；把 `crates/ql-lsp/src/backend/tests.rs` 的内联用例外置（24014 行）。
+- 还剩：统一 workspace index/cache 生命周期，避免重复扫描；把 `crates/ql-lsp/src/backend/tests.rs` 的内联用例外置（23853 行）。
 
 ### stdlib
 

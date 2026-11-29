@@ -25,7 +25,7 @@ initialize 声明的能力见 `crates/ql-lsp/src/backend/capabilities.rs`：`tex
 
 - code action 只有 `QUICKFIX` 与 `source.organizeImports`。
 - organize imports 只排序去重连续 `use` 行，不删未使用导入（`crates/ql-lsp/src/backend.rs:561-590`）。
-- call hierarchy 与 type hierarchy 的邻居解析以 same-file 为主（`crates/ql-analysis/src/analysis_queries.rs:312`）。
+- call hierarchy 与 type hierarchy 的邻居解析以 same-file 为主（`crates/ql-analysis/src/analysis_queries.rs:314`）。
 
 ## 下一步顺序
 

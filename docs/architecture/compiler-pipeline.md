@@ -1,6 +1,6 @@
 # 编译器流水线
 
-> 最后同步：2026-11-29（提交口径 2026-11-29，2508 个提交）
+> 最后同步：2026-11-30（提交口径 2026-11-29，2529 个提交）
 
 ## 实现语言选择
 
@@ -299,23 +299,21 @@ package / workspace 的 library target 默认 `--emit staticlib`，见 `crates/q
 | --- | --- | --- |
 | crate 内回归 | `crates/*/tests/`、模块目录 `tests.rs`、`*_tests.rs`、`src/lib_tests.rs`、`src/tests/` | 按 crate 分组 |
 | UI diagnostics 快照 | 夹具 `tests/ui/`，驱动 `crates/ql-cli/tests/ui.rs` | 17 组 `.ql` + `.stderr` |
-| codegen 快照 | 夹具 `tests/codegen/{pass,fail}`，驱动 `crates/ql-cli/tests/` | 133 个黄金文件；失败侧 16 个 `.ql` 与 17 个 `.stderr` |
+| codegen 快照 | 夹具 `tests/codegen/{pass,fail}`，驱动 `crates/ql-cli/tests/` | 136 个黄金文件（123 个 `.ll` + 6 个 `.h` + 7 个 `.txt`）；失败侧 16 个 `.ql` 与 17 个 `.stderr` |
 | FFI 快照与集成 | `tests/ffi/`、`crates/ql-cli/tests/ffi*.rs` | 12 个 pass 文件 |
-| codegen 语料 | `fixtures/codegen/pass` | 405 个 `.ql` |
+| codegen 语料 | `fixtures/codegen/pass` | 408 个 `.ql` |
 | parser 语料 | `fixtures/parser/{pass,fail}` | 各 3 个 |
-| executable smoke | `ramdon_tests/` | 283 个 `.ql` |
+| executable smoke | `ramdon_tests/` | 287 个 `.ql`（sync 65 + async 222，另有 2 个 `README.md`） |
 
 - 黑盒用例驱动真实 `ql` 二进制，不直接调库函数。
 - `tests/ffi/pass/*.header-surface` 为单个夹具声明 header surface，避免特判散回测试源码。
 - 真实 FFI smoke 在同一次 `ql build --header-output` 里拿到 library artifact 与 C header，再让宿主消费生成的头文件。
 
-当前回归状态有两处已知不绿。
+当前回归状态只剩一处不绿：
 
-- `cargo test -p ql-cli --test ffi` 报 3 passed / 2 failed。失败用例是 `ffi_exports_load_from_c_dynamic_harnesses` 与 `ffi_committed_examples_run`。
 - 仓库根 `ql check .` 退出 1。它扫到有意保留的负例，见 [仓库目录结构](/architecture/repository-structure) 的扫描与跳过规则。
+- `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前失败的 `ffi_exports_load_from_c_dynamic_harnesses` 与 `ffi_committed_examples_run` 已修，原因是 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 现在按工具链分流：MSVC 走 `-Xlinker /EXPORT:<symbol>`（`:203-208`），MinGW 改写 `<stem>.export.def` 模块定义文件后当输入传给 ld（`:210-225`，路径在 `:701`）。
 
-第一条的边界：`crates/ql-driver/src/toolchain.rs` 的 `link_object_to_dynamic_library_with_inputs` 在 Windows 上无条件追加 `-Xlinker /EXPORT:<symbol>`。MinGW 的 ld 把这个参数当输入文件名。
-
-`default_target_triple()` 在 Windows 上固定返回 `x86_64-pc-windows-msvc`。它与 MinGW clang 的 triple 不一致，同样影响动态库链路。
+`default_target_triple()` 在 Windows 上固定返回 `x86_64-pc-windows-msvc`（`crates/ql-codegen-llvm/src/naming.rs:490-491`）。它与 MinGW clang 的 triple 不一致，因此导出规则不能只看 triple，还要看 clang 程序路径（`toolchain.rs:229` 的 `windows_dynamic_library_export_style` 先试 triple、再回落到 `windows_export_style_from_program_path`）。
 
 这也是目录结构设计要前置考虑的原因。目录职责见 [仓库目录结构](/architecture/repository-structure)。

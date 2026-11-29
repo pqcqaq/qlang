@@ -98,13 +98,12 @@ qlsp 0.1.0
 cargo build -p ql-cli -p ql-lsp
 ```
 
-## 已知不绿
+## 回归状态与已知不绿
 
-- `cargo test -p ql-cli --test ffi`：3 passed / 2 failed。
+- `cargo test -p ql-cli --test ffi`：5 passed / 0 failed（已修；此前 2 个失败来自 Windows + MinGW 的 dylib 导出，现在 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 按工具链分流：MSVC 走 `-Xlinker /EXPORT:`（`:202-225`），MinGW 改写 `<stem>.export.def` 模块定义文件（`:701`））。
 - `ql test stdlib`：6 passed / 0 failed（已修）。
-- `cargo test`：有 6 个 async spawn 用例失败。
-
-`ffi` 那两个失败来自 Windows + MinGW 的 dylib 导出缺陷。
+- `cargo test`：此前 6 个 async spawn 用例因临时目录路径超过 235 字符而失败，已修。
+- `ql test stdlib/packages/core`：1 passed / 5 failed。真因是单包入口把依赖包 smoke 一起跑，而 `std.option` / `std.result` 的泛型参数字类型、`std.array` 的 `__ql_bridge_local_*` 导入值后端还不支持。以 workspace 根入口为准。
 
 ## 常见问题
 

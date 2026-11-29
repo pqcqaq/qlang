@@ -32,8 +32,8 @@ Keep this file only when auditing why Phase 7 chose a conservative async/runtime
 ## Fact check (2026-11-29)
 
 - task-handle ownership is projection-sensitive: `MovePathSegment` covers field, tuple index, array index and dynamic array index (`crates/ql-borrowck/src/moves.rs:18`).
-- generic field / index projection is still rejected by codegen (`crates/ql-codegen-llvm/src/emitter.rs:5710`、`:5755`).
-- the async `dylib` slice has test coverage (`crates/ql-cli/tests/codegen_executable_dylibs.rs:72-160`), but linking fails on Windows + MinGW: `ld: cannot find /EXPORT:q_add`. The export flag uses MSVC syntax (`crates/ql-driver/src/toolchain.rs:168`).
+- generic field / index projection is still rejected by codegen (`crates/ql-codegen-llvm/src/emitter.rs:5764`、`:5809`).
+- the async `dylib` slice has test coverage (`crates/ql-cli/tests/codegen_executable_dylibs.rs:72-160`), and linking on Windows + MinGW is now fixed: exports used to emit MSVC syntax `ld: cannot find /EXPORT:q_add`; `crates/ql-driver/src/toolchain.rs:192` (`windows_export_arguments`) now splits by toolchain and MinGW gets a `<stem>.export.def` module definition file (`:701`).
 - `for await` is buildable; iterable shapes are limited to known-length `Array` / `Tuple` (`crates/ql-codegen-llvm/src/shapes.rs:140-143`).
 
-Remaining work: generic backend still rejects generic functions (`:1385`).
+Remaining work: generic backend still rejects generic functions (`crates/ql-codegen-llvm/src/emitter.rs:885`).

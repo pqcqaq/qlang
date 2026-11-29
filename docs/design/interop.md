@@ -24,9 +24,9 @@ C、C++、Rust 三个方向的第一层稳定互操作都围绕 C ABI 展开：A
 - `ql build --header` 只在 `dylib`、`staticlib` 旁生成头文件，其它产物类型报错
 - 宿主实测通过的是 `staticlib`：C 与 Rust 各一例
 
-`dylib` 在 Windows + MinGW 上导出失败：`crates/ql-driver/src/toolchain.rs` 用 `/EXPORT:` 传导出符号，MinGW 链接器不认。2 个 `ql-cli` 的 `ffi` 用例因此仍失败。
+`dylib` 导出按工具链分流：`crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 在 MSVC 下走 `-Xlinker /EXPORT:`（`:202-225`），MinGW 下改写 `<stem>.export.def` 模块定义文件（`:701`）。2 个 `ql-cli` 的 `ffi` 用例因此已修，当前 `cargo test -p ql-cli --test ffi` 是 5 passed / 0 failed。
 
-头文件形如 `int32_t q_add(int32_t left, int32_t right);`，带包含守卫与 `extern "C"` 包裹。只收 public 且带函数体的 `extern "c"` 函数，C 表达不了的签名直接报错。
+头文件形如 `QLANG_API int64_t q_add(int64_t left, int64_t right);`，带包含守卫与 `extern "C"` 包裹。`QLANG_API` 分三支展开：`QLANG_STATIC` 时为空、`QLANG_BUILDING` 时为 `__declspec(dllexport)`、其余为 `__declspec(dllimport)`（非 Windows 三支都为空）；静态库消费者要加 `-DQLANG_STATIC`，构建库自身用 `-DQLANG_BUILDING`。宏与三分支在 `crates/ql-driver/src/ffi.rs:470`（`C_HEADER_API_DECORATION`，`:473-485`）。只收 public 且带函数体的 `extern "c"` 函数，C 表达不了的签名直接报错。
 
 ### 结论二：C++ 必须分阶段推进
 
@@ -63,7 +63,7 @@ extern "c" pub fn q_add(left: I32, right: I32) -> I32 {
 - 必须显式写 ABI 字符串，漏写报 ``expected ABI string after `extern` ``
 - 指针类型可声明并往返使用：`*const T` / `*mut T`、`&x` 取地址、`*p` 解引用、`none` 空值，均需 `unsafe {}` 包裹。指针赋值与指针算术未实现
 - 自动生成安全包装层：未实现
-- 导出声明必须带函数体：只写 `extern "c" pub fn ...;` 报 `expected item declaration`
+- 无 body 的 `extern "c" { fn ... }` 是合法导入声明，但不能写成 `extern "c" pub fn ...;` —— 带 `;` 会报 `expected item declaration`；有 body 的导出定义同样不加 `;`
 
 ## 构建系统设计
 

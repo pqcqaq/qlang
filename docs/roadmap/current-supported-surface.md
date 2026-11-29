@@ -1,6 +1,6 @@
 # 当前支持基线
 
-> 最后同步：2026-11-29
+> 最后同步：2026-11-30
 
 这页是其它文档的唯一事实来源。每条能力写清生效范围和证据入口。没有证据的说法不写。
 
@@ -11,23 +11,22 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（145 个 .rs、685 个 `#[test]`） |
-| analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（418 个 .rs、1799 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（408 个 .ql）、`tests/codegen/pass/`（136 个 golden） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（145 个 .rs、696 个 `#[test]`） |
+| analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
+| 代码生成 golden | `fixtures/codegen/pass/`（408 个 .ql）、`tests/codegen/pass/`（136 个 golden：123 个 .ll + 6 个 .h + 7 个 .txt） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（17 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
 | 可执行 smoke | `ramdon_tests/`（289 个文件：`executable_examples` 65 个 .ql、`async_program_surface_examples` 222 个 .ql） |
 
-规模：`crates/` 下 1001 个 .rs、约 45.7 万行（456766 行，含测试）。提交 2522，最近提交 2026-11-29。
+规模：`crates/` 下 1001 个 .rs、约 45.7 万行（456773 行，含测试）。提交 2529，最近提交 2026-11-29。
 
-17 个 lib crate 的 `src/lib.rs` 是门面，合计 369 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
+17 个 lib crate 的 `src/lib.rs` 是门面，合计 373 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
 
 仓库没有 `.github/`、`spec/`、`rfcs/`、`benchmarks/`。因此没有 CI，也没有基准测试。
 
-当前已知不绿只有两条：
+当前已知不绿只剩一条：仓库根 `ql check .` 退出 1，报 47 条 error、28 个文件 ok，扫到的是有意保留的负例。
 
-- `cargo test -p ql-cli --test ffi`：3 passed / 2 failed。失败项是 `ffi_exports_load_from_c_dynamic_harnesses` 与 `ffi_committed_examples_run`。
-- 仓库根 `ql check .`：退出 1，报 47 条 error、28 个文件 ok。
+`cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前失败的是 `ffi_exports_load_from_c_dynamic_harnesses` 与 `ffi_committed_examples_run`，根因是 MinGW 链路不认 `-Xlinker /EXPORT:`；现在 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 按工具链分流，MinGW 改写 `<stem>.export.def`（`:701`）。
 
 `cargo test -p ql-cli --test executable_examples` 现在通过（2 passed）。
 
@@ -43,13 +42,13 @@
 
 `obj`、`exe`、`dylib`、`staticlib` 由 `ql-driver` 调外部 `clang` 与 `llvm-ar` / `llvm-lib` 完成。证据：`crates/ql-driver/src/toolchain.rs`。
 
-构建机器要有 clang。`QLANG_CLANG` 覆盖 clang 路径（`crates/ql-driver/src/toolchain.rs:297`）。
+构建机器要有 clang。`QLANG_CLANG` 覆盖 clang 路径（`crates/ql-driver/src/toolchain.rs:377`）。
 
-`QLANG_AR` 覆盖归档器路径（`crates/ql-driver/src/toolchain.rs:318`）。`QLANG_AR_STYLE` 选归档器风格（同文件 `:322`）。
+`QLANG_AR` 覆盖归档器路径（`crates/ql-driver/src/toolchain.rs:398`）。`QLANG_AR_STYLE` 选归档器风格（同文件 `:402`）。
 
-默认输出根是 `target/ql/<profile>/`。证据：`crates/ql-driver/src/build.rs:831-835`。
+默认输出根是 `target/ql/<profile>/`。证据：`crates/ql-driver/src/build.rs:814` 的 `default_output_path`（目录拼接在 `:825-829`）。
 
-单文件 `ql build x.ql` 默认 `--emit llvm-ir`，只写 `.ll`。证据：`crates/ql-driver/src/build.rs:126-128`（`BuildEmit` 的 `#[default]` 是 `LlvmIr`）。
+单文件 `ql build x.ql` 默认 `--emit llvm-ir`，只写 `.ll`。证据：`crates/ql-driver/src/build.rs:123-131`（`BuildEmit` 枚举 `:123-131`，`#[default]` 是 `LlvmIr`）。
 
 要产物必须显式写 `--emit exe|obj|dylib|staticlib|asm`。实测 `--emit exe`、`--emit obj`、`--emit asm`、`--emit staticlib` 均成功。
 
@@ -57,17 +56,17 @@
 
 缺了会报 `dynamic library emission currently requires at least one public top-level` 加 `extern "c"` 的提示。
 
-Windows 上导出符号用 MSVC 语法 `-Xlinker /EXPORT:<symbol>`。证据：`crates/ql-driver/src/toolchain.rs:165`。
+Windows 上导出符号按工具链分流：MSVC 用 `-Xlinker /EXPORT:<symbol>`（`crates/ql-driver/src/toolchain.rs:202-225`），MinGW 写 `<stem>.export.def` 模块定义文件（`:701`）。证据：`crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments`。
 
-MinGW 的 GNU ld 不认这个参数，报 `cannot find /EXPORT:q_add`。macOS 与 Linux 不走这个分支。
+MinGW 的 GNU ld 不认这个参数（报 `cannot find /EXPORT:q_add`），所以导出改走模块定义文件；macOS 与 Linux 不走这个分支。
 
-`ql build --header` 只支持 `dylib` 和 `staticlib`。证据：`crates/ql-driver/src/build.rs:289-293`。
+`ql build --header` 只支持 `dylib` 和 `staticlib`。证据：`crates/ql-driver/src/build.rs:289-291`。
 
 程序入口是 `fn main() -> Int`。返回值就是进程退出码。实测 `fn main() -> Int { 7 }` 经 `ql run` 退出 7。
 
 `struct` 按值传参可生成可执行文件。实测 `Point` 参数 + `--emit exe` 构建成功。
 
-`if` 表达式要求两个分支类型一致。不一致报 `if branches must produce a consistent type`。证据：`crates/ql-typeck/src/typing.rs:3738`。
+`if` 表达式要求两个分支类型一致。不一致报 `if branches must produce a consistent type`。证据：`crates/ql-typeck/src/typing.rs:4063` 的 `unify_branch_types`（消息模板在 `:4069`）。
 
 `for` 只在定长数组或元组 iterable 上可用。实测 `for value in [1, 2, 3]` 构建并运行成功。
 
@@ -75,13 +74,13 @@ MinGW 的 GNU ld 不认这个参数，报 `cannot find /EXPORT:q_add`。macOS �
 
 `while` 可用。实测 `while total < 3` 构建并运行成功。
 
-`match` 只有 guard 子集可 lower。其余形态报 ``does not support `match` lowering yet``。证据：`crates/ql-codegen-llvm/src/emitter.rs:3480`。
+`match` 只有 guard 子集可 lower。其余形态报 ``does not support `match` lowering yet``。证据：`crates/ql-codegen-llvm/src/emitter.rs:3492`。
 
 async 面已落地：`async fn` 体、`await`、`spawn`、`for await`、program-mode async `main`。
 
 实测 `async fn main` 加 `for await`、`spawn` 加 `await` 都能 `--emit exe` 并运行。
 
-泛型函数定义直接进后端会报 `does not support generic functions yet`。证据：`crates/ql-codegen-llvm/src/emitter.rs:881`。
+泛型函数定义直接进后端会报 `does not support generic functions yet`。证据：`crates/ql-codegen-llvm/src/emitter.rs:885`。
 
 specialization 先把调用点展开成具体实例，实例本身已无泛型参数，因此能 lower。
 
@@ -95,7 +94,7 @@ specialization 先把调用点展开成具体实例，实例本身已无泛型�
 
 task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定义写进产物。
 
-符号：`qlrt_async_frame_alloc`、`qlrt_async_task_create`、`qlrt_executor_spawn`、`qlrt_task_await`、`qlrt_task_result_release`。证据：`crates/ql-codegen-llvm/src/emitter.rs:6951`。
+符号：`qlrt_async_frame_alloc`、`qlrt_async_task_create`、`qlrt_executor_spawn`、`qlrt_task_await`、`qlrt_task_result_release`。证据：`crates/ql-codegen-llvm/src/emitter.rs:7118` 的 `render_program_runtime_support`。
 
 `ql-runtime` crate 本身只有能力枚举、hook 契约、trait 与 `InlineExecutor`。它不含任何 native 运行时实现。证据：`crates/ql-runtime/src/`（`capability.rs`、`hook.rs`、`executor.rs`）。
 
@@ -127,7 +126,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 `ql project emit-interface --check stdlib` 校验已提交的 `.qi` 是否最新。实测 5 个包全 ok，退出 0。
 
-并发写入有输出路径级跨进程锁。证据：`crates/ql-driver/src/build.rs:616`（`pub fn acquire_build_output_locks(`）。
+并发写入有输出路径级跨进程锁。证据：`crates/ql-driver/src/build.rs:614`（`pub fn acquire_build_output_locks(`）。
 
 加锁对象：最终产物、链接输入、build-side header、`ql ffi header` 输出、`.qi` 输出、manifest 与 lockfile。
 
@@ -170,13 +169,13 @@ trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包�
 
 调用侧：`first[T, N](values: [T; N])`，调用 `first([1, 2 + 3, 4])` 推得 `N = 3`。证据：`crates/ql-cli/src/dependency_generic_bridge/instantiations_arrays_tests.rs:65-88`。
 
-跨包后端仍保守。`imported value lowering` 与跨包泛型参数类型会被拒绝。证据：`crates/ql-codegen-llvm/src/emitter.rs:6221`。
+跨包后端仍保守。`imported value lowering` 与跨包泛型参数类型会被拒绝。证据：`crates/ql-codegen-llvm/src/emitter.rs:6310`。
 
 `ql test stdlib` 当前 6 passed / 0 failed。
 
 失败已修（2026-11-29）。此前报的是链接期缺 bridge 符号（`undefined reference to __ql_bridge_std_core_implies_bool` 等），但真因是**静态库链接顺序**（消费者要排在被依赖库之前，GNU ld 单遍顺序扫描），不是符号缺失——bridge 符号本身一直生成完整。
 
-按单包目录入口 `ql test stdlib/packages/core` 会跑整个 workspace，结果 1 passed / 5 failed。两种入口结果不同，以 workspace 根入口为准。
+按单包目录入口 `ql test stdlib/packages/core` 会跑整个 workspace，结果 1 passed / 5 failed。两种入口结果不同，以 workspace 根入口为准。真因是该入口把依赖包 smoke 一起跑，而 `std.option` / `std.result` 的泛型参数字类型、`std.array` 的 `__ql_bridge_local_*` 导入值后端还不支持。
 
 ## LSP 与编辑器
 
@@ -222,15 +221,14 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 
 语言目标是自举。下面这些是当前写不出编译器所缺的能力，状态与顺序见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 
-- 裸指针已可用：`*const T` / `*mut T` 类型、`&x` 取地址、`*p` 解引用、`none` 空值与指针 `==` / `!=` 比较（含与 `none` 比较）。解引用与取地址都要求 `unsafe {}`，块外分别报 `dereferencing a raw pointer requires an `unsafe` block` 与 `taking the address of a value requires an `unsafe` block`。证据：`crates/ql-ast/src/expr.rs:135` 的 `UnaryOp` 九个变体、`crates/ql-parser/src/parser/expr.rs:238` 与 `:250` 的一元产生式、`crates/ql-typeck/src/typing.rs:778` 的 `require_unsafe_context`、`crates/ql-codegen-llvm/src/abi.rs:65` 与 `:183` 的 `Ty::Pointer` 映射。回归：`ramdon_tests/executable_examples/64_sync_raw_pointer_address_and_deref.ql`（退出码 66）、`65_sync_raw_pointer_none_null_values.ql`（退出码 42）、`tests/codegen/pass/raw_pointers.ll`。尚未实现：`*p = v` 指针赋值、指针算术、`*mut` 与 `*const` 之间的隐式转换（`*const` 赋给 `*mut` 报 `expected `*mut Int`, found `*const Int``）。
-- 无堆：`malloc` 只在 codegen 内联 runtime 里出现（`crates/ql-codegen-llvm/src/emitter.rs:7014` 的 `render_runtime_heap_declarations`）。用户代码可 `extern "c"` 声明并调用，配合上一行的裸指针能读写这块内存；缺的是 `Box` / `Vec` 这类语言层容器。
+- 裸指针已可用：`*const T` / `*mut T` 类型、`&x` 取地址、`*p` 解引用、`none` 空值与指针 `==` / `!=` 比较（含与 `none` 比较）。解引用与取地址都要求 `unsafe {}`，块外分别报 `dereferencing a raw pointer requires an `unsafe` block` 与 `taking the address of a value requires an `unsafe` block`。证据：`crates/ql-ast/src/expr.rs:135-143` 的 `UnaryOp` 七个变体、`crates/ql-parser/src/parser/expr.rs:238` 与 `:250` 的一元产生式、`crates/ql-typeck/src/typing.rs:778` 的 `require_unsafe_context`、`crates/ql-codegen-llvm/src/abi.rs:65` 与 `:183` 的 `Ty::Pointer` 映射。回归：`ramdon_tests/executable_examples/64_sync_raw_pointer_address_and_deref.ql`（退出码 66）、`65_sync_raw_pointer_none_null_values.ql`（退出码 42）、`tests/codegen/pass/raw_pointers.ll`。尚未实现：`*p = v` 指针赋值、指针算术、`*mut` 与 `*const` 之间的隐式转换（`*const` 赋给 `*mut` 报 `expected `*mut Int`, found `*const Int``）。
+- 无堆：`malloc` 只在 codegen 内联 runtime 里出现（`crates/ql-codegen-llvm/src/emitter.rs:7056` 的 `render_runtime_heap_declarations`）。用户代码可 `extern "c"` 声明并调用，配合上一行的裸指针能读写这块内存；缺的是 `Box` / `Vec` 这类语言层容器。
 - `String` 是只读视图：LLVM 表示 `{ ptr, i64 }`、16 字节（`crates/ql-codegen-llvm/src/abi.rs:22`、`:26`）。`s[0]` 报 `indexing is not supported on type String`；`s.len()` 报 `member access is not supported on type String`；`a + b` 报 `binary operator + expects numeric operands`。
 - 字面量缺 `char` 与字节串：`'a'` 报 `unexpected character`；`b"abc"` 报 `unresolved value b`。
-- `as` 转换与窄整数字面量已实现：整型之间互转，`let n: U8 = 200`、`let n: USize = 8` 直接落地并按范围检查。`Bool`、`Char`、`String`、struct、enum 与泛型一律显式拒绝。证据：`crates/ql-typeck/src/typing.rs:942` 的 `fn check_cast`、`crates/ql-typeck/src/types.rs:515` 的 `integer_value_fits`、`crates/ql-codegen-llvm/src/naming.rs:416` 的 `integer_cast_opcode`。
+- `as` 转换与窄整数字面量已实现：整型之间互转，`let n: U8 = 200`、`let n: USize = 8` 直接落地并按范围检查。`Bool`、`Char`、`String`、struct、enum 与泛型一律显式拒绝。证据：`crates/ql-typeck/src/typing.rs:1055` 的 `fn check_cast`、`crates/ql-typeck/src/types.rs:518` 的 `integer_value_fits`、`crates/ql-codegen-llvm/src/naming.rs:423` 的 `integer_cast_opcode`。
 - 整数常量：十六进制、二进制、八进制、下划线写法已归一化成十进制再进 LLVM IR，`0xFF`/`0b1010`/`0o17`/`1_000` 均可 `--emit exe` 并运行。证据：`crates/ql-codegen-llvm/src/literals.rs`。
-- 位运算已实现：`& | ^ << >> ~` 在 `Int` 上端到端可用，优先级与 Rust 一致。证据：`crates/ql-lexer/src/token.rs:86` 起的 `Amp`/`Caret`/`Tilde`/`Shl`/`Shr`、`crates/ql-parser/src/parser/expr.rs:125` 起的二元优先级表、`crates/ql-codegen-llvm/src/renderer.rs` 的整数渲染。回归：`ramdon_tests/executable_examples/62_sync_bitwise_and_shift_expressions.ql` 与 `tests/codegen/pass/bitwise_operators.ll`。
+- 位运算已实现：`& | ^ << >> ~` 在 `Int` 上端到端可用，优先级与 Rust 一致。证据：`crates/ql-lexer/src/token.rs:86` 起的 `Amp`/`Caret`/`Tilde`/`Shl`/`Shr`、`crates/ql-parser/src/parser/expr.rs:113-132` 的二元优先级表（`:125` 是 `BitAnd`）、`crates/ql-codegen-llvm/src/renderer.rs` 的整数渲染。回归：`ramdon_tests/executable_examples/62_sync_bitwise_and_shift_expressions.ql` 与 `tests/codegen/pass/bitwise_operators.ll`。
 - 集合只有定长：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:14`）；数组字面量不能拼接；`a.len()` 在数组上也报 `member access is not supported on type [Int; 3]`。
-- 无取地址：`&` 现在只是二元位与，取地址语法尚无产生式。
 - `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
 - 泛型 struct 不进后端；泛型 struct 字面量连解析都过不去。
 - 无文件与进程 I/O 的 native 实现：`ql-runtime` 只有能力枚举与 hook 契约。
@@ -242,8 +240,8 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 
 ## 未支持
 
-- 跨包值 lowering：`imported value lowering` 被拒绝。见 `crates/ql-codegen-llvm/src/emitter.rs:6221`。
-- 泛型函数体直接 lower：带 `generics` 的函数进后端即报错。见 `crates/ql-codegen-llvm/src/emitter.rs:881`。
+- 跨包值 lowering：`imported value lowering` 被拒绝。见 `crates/ql-codegen-llvm/src/emitter.rs:6310`。
+- 泛型函数体直接 lower：带 `generics` 的函数进后端即报错。见 `crates/ql-codegen-llvm/src/emitter.rs:885`。
 - 完整 trait solver：目前只有直接 trait method 调用。
 - effect system：语言层没有 effect 类型。
 - 并行调度：异步在程序内联按同步顺序执行。
@@ -261,7 +259,7 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 - stdlib 测试：6 个 smoke 全部通过。此前失败的真因是静态库链接顺序，不是符号缺失。
 - generic backend：缺泛型函数体直接 lower。已做到 direct-call specialization 与长度泛型读 `Int`。
 - runtime：缺独立 runtime 库与并行调度。已做到 program mode 内联 `qlrt_*`，`ql runtime` 报告能力需求。
-- 测试基线：两条未绿。`-p ql-cli --test ffi` 2 个 dylib 用例、仓库根 `ql check .` 的负例扫描。
+- 测试基线：一条未绿。仓库根 `ql check .` 的负例扫描；此前 `-p ql-cli --test ffi` 的 2 个 dylib 用例已修。
 - 负例扫描：缺分级扫描开关。已做到跳过 `fixtures/`、`ramdon_tests`、`target` 等目录，`tests/` 负例仍会报错。
 - CI：缺流水线。目前只有本地 `cargo test` 与手工 CLI 验证。
 - 分发：缺 release 与 Marketplace 流程。已做到插件 thin client 加版本匹配约定。

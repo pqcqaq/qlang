@@ -23,7 +23,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 ### 没有容器
 
 - 没有 `Box`、`Vec`。编译器所有结构都在这两者上，树与链表无处可写。
-- `malloc` 只出现在 codegen 内联的 runtime 支持里。证据：`crates/ql-codegen-llvm/src/emitter.rs:7014` 的 `render_runtime_heap_declarations`。
+- `malloc` 只出现在 codegen 内联的 runtime 支持里。证据：`crates/ql-codegen-llvm/src/emitter.rs:7056` 的 `render_runtime_heap_declarations`。
 - 用户代码可以用 `extern "c"` 声明 `malloc` 并调用 `malloc(8)`，构建通过；配合裸指针可读写这块内存。这是唯一一条可用的堆入口。
 - 裸指针的剩余缺口是 `*p = v` 赋值与指针算术，写入仍需先转成数组或成员投影的赋值路径。
 

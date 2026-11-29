@@ -138,7 +138,7 @@ P6 现在已经把 same-file editor semantics 的主干收敛成一条稳定路�
 - code action 只有 QUICKFIX 与 `source.organizeImports`。
 - organize imports 只排序去重连续 `use` 行，不删未使用导入（`crates/ql-lsp/src/backend.rs:561-590`）。
 - call hierarchy 与 type hierarchy 的邻居解析仍以 same-file 为主
-  （`crates/ql-analysis/src/analysis_queries.rs:312`）。
+  （`crates/ql-analysis/src/analysis_queries.rs:314`；call hierarchy 在 `:174-212`）。
 
 ## 归档
 

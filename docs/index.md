@@ -18,13 +18,13 @@ hero:
 
 features:
   - title: 语言目标
-    details: 自举。判定分三档：stdlib 自举、前端自举、完全自举。当前未开工，阻塞项逐条列在路线图里。
+    details: 自举。判定分三档：stdlib 自举、前端自举、完全自举。B0 已开工：常量归一化、位运算、窄整数与 `as`、指针与 `none` 四条前置能力已修，其余阻塞项逐条列在路线图里。
   - title: 可用方式
     details: 目前只有源码构建和本地 VSIX。没有 release、Marketplace 或 registry。
   - title: 当前重点
     details: Phase 7 的 async/runtime/task-handle/Rust interop，Phase 8 的 package/workspace/`.qi`/dependency tooling，以及自举前置的语言能力。
   - title: 当前边界
-    details: 指针解引用、堆分配、字符串读写、位运算、可增长集合都还没有。完整 workspace LSP 和 generic monomorphization 也还没到位。
+    details: 堆分配、字符串读写、可增长集合、文件与进程 I/O 都还没有。完整 workspace LSP 和 generic monomorphization 也还没到位。
   - title: 真相源
     details: 文档与实现冲突时，以 crates、stdlib 和回归测试为准。
 ---

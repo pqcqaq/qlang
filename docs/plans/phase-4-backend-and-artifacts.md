@@ -94,11 +94,10 @@ P4 现在已经建立：
 - `match` 与 `for` 已进入后端。`match` 支持 guard 与 catch-all；`for` 与 `for await` 接受长度已知的 `Array` 或 `Tuple`
   （`crates/ql-codegen-llvm/src/shapes.rs:140-143`）。
 - `defer` 的 cleanup lowering 已落地，嵌套 `for` 的 cleanup 仍在拒绝用例里（`tests/codegen/fail`）。
-- 泛型函数仍拒绝：`LLVM IR backend foundation does not support generic functions yet`（`:1385`）。
-- field / index projection 仍拒绝（`:6204`、`:6249`）。
-- 已知缺口：Windows + MinGW 下 `ql build --emit dylib` 失败。导出参数用 MSVC 语法 `/EXPORT:`
-  （`crates/ql-driver/src/toolchain.rs:168`），GNU ld 报 `cannot find /EXPORT:q_add`。
-  `cargo test -p ql-cli --test ffi` 因此有 2 个用例失败。
+- 泛型函数仍拒绝：`LLVM IR backend foundation does not support generic functions yet`（`crates/ql-codegen-llvm/src/emitter.rs:885`）。
+- field / index projection 仍拒绝（`crates/ql-codegen-llvm/src/emitter.rs:5764`、`:5809`）。
+- 已修：Windows + MinGW 下 `ql build --emit dylib`。导出参数过去一律用 MSVC 语法 `/EXPORT:`（GNU ld 报 `cannot find /EXPORT:q_add`）；现在 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 按工具链分流，MinGW 改写成 `<stem>.export.def` 模块定义文件（`:701`）。
+  相关 `cargo test -p ql-cli --test ffi` 用例现在是 5 passed / 0 failed。
 
 ## 归档
 

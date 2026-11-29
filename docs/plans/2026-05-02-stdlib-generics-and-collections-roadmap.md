@@ -36,7 +36,7 @@
 
 ## 事实核对后的剩余工作
 
-- generic monomorphization 与 dependency-aware backend 仍缺。codegen 对泛型函数直接拒绝：`LLVM IR backend foundation does not support generic functions yet`（`crates/ql-codegen-llvm/src/emitter.rs:881`）。
+- generic monomorphization 与 dependency-aware backend 仍缺。codegen 对泛型函数直接拒绝：`LLVM IR backend foundation does not support generic functions yet`（`crates/ql-codegen-llvm/src/emitter.rs:885`）。
 - method generic 与 value generic import 仍未做。
 - `ql test stdlib` 的 1 个失败要先修掉。
 

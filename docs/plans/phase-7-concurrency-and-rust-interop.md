@@ -40,7 +40,7 @@
 ## 事实修正（2026-11-29）
 
 - runtime 不需要外部库。program 模式生成 IR 时会内联 `qlrt_*` 定义，函数在
-  `crates/ql-codegen-llvm/src/emitter.rs:6951` 的 `render_program_runtime_support`。生成的 `.ll` 自带这些定义，`exe` 可直接运行。
+  `crates/ql-codegen-llvm/src/emitter.rs:7118` 的 `render_program_runtime_support`。生成的 `.ll` 自带这些定义，`exe` 可直接运行。
 - hook 清单固定 6 个：`qlrt_async_frame_alloc`、`qlrt_async_task_create`、`qlrt_executor_spawn`、
   `qlrt_task_await`、`qlrt_task_result_release`、`qlrt_async_iter_next`。
 - 能力枚举在 `crates/ql-runtime/src/capability.rs:7`，4 项对应 stable name `async-function-bodies`、
@@ -49,9 +49,8 @@
   `cargo test -p ql-cli --test executable_examples` 通过。限制在可迭代对象形状：只接受长度已知的 `Array` 或 `Tuple`
   （`crates/ql-codegen-llvm/src/shapes.rs:140-143`）。
 - 单文件 `ql build` 只走 program 模式。library 目标要 `--lib`，且必须指向 package 或 workspace。
-- 仍不支持的 async 面：`async fn` 声明体（`:1542`）、泛型函数（`:1385`）、field / index projection（`:6204`、`:6249`）。
-- 已知缺口：Windows + MinGW 下 async `dylib` 链接失败。导出参数用 MSVC 语法（`crates/ql-driver/src/toolchain.rs:168`），
-  GNU ld 报 `cannot find /EXPORT:q_add`。
+- 仍不支持的 async 面：generic async body 形状（`async fn` 声明体拒绝消息在 `crates/ql-codegen-llvm/src/emitter.rs:1042`）、泛型函数（`:885`）、field / index projection（`:5764`、`:5809`）。
+- 已修：Windows + MinGW 下 async `dylib` 链接。导出原先一律用 MSVC 语法 `/EXPORT:`（GNU ld 报 `cannot find /EXPORT:q_add`）；现在 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 按工具链分流，MinGW 改写 `<stem>.export.def`（`:701`）。
 
 ## 当前下一步
 
