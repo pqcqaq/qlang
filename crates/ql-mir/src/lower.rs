@@ -1725,6 +1725,14 @@ impl<'a> BodyBuilder<'a> {
                 place.projections.push(ProjectionElem::Field(field.clone()));
                 (current, place)
             }
+            ExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: inner,
+            } => {
+                let (current, mut place) = self.lower_expr_to_place(*inner, current, scope);
+                place.projections.push(ProjectionElem::Deref);
+                (current, place)
+            }
             ExprKind::Bracket { target, items } => {
                 let (mut current, mut place) = self.lower_expr_to_place(*target, current, scope);
                 for item in items {

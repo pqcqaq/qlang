@@ -108,5 +108,11 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/raw_pointers.ll",
             context: "raw pointer address-of, dereference, and `none` LLVM IR regression",
         },
+        CoreIrCase {
+            name: "pointer_write_through_and_arithmetic_llvm_ir",
+            source_relative: "fixtures/codegen/pass/pointer_write_through_and_arithmetic.ql",
+            expected_relative: "tests/codegen/pass/pointer_write_through_and_arithmetic.ll",
+            context: "raw pointer write through, element-scaled offsets, pointer difference, and ordered comparisons LLVM IR regression",
+        },
     ]
 }

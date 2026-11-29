@@ -329,6 +329,103 @@ impl<'a> Checker<'a> {
         self.transparent_value_ty(ty) == Ty::Builtin(ql_resolve::BuiltinType::String)
     }
 
+    fn value_pointer(&self, ty: &Ty) -> Option<(bool, Ty)> {
+        match self.transparent_value_ty(ty) {
+            Ty::Pointer { is_const, inner } => Some((is_const, *inner)),
+            _ => None,
+        }
+    }
+
+    fn value_is_integer(&self, ty: &Ty) -> bool {
+        matches!(
+            self.transparent_value_ty(ty),
+            Ty::Builtin(
+                ql_resolve::BuiltinType::Int
+                    | ql_resolve::BuiltinType::UInt
+                    | ql_resolve::BuiltinType::I8
+                    | ql_resolve::BuiltinType::I16
+                    | ql_resolve::BuiltinType::I32
+                    | ql_resolve::BuiltinType::I64
+                    | ql_resolve::BuiltinType::ISize
+                    | ql_resolve::BuiltinType::U8
+                    | ql_resolve::BuiltinType::U16
+                    | ql_resolve::BuiltinType::U32
+                    | ql_resolve::BuiltinType::U64
+                    | ql_resolve::BuiltinType::USize
+            )
+        )
+    }
+
+    /// Raw pointer arithmetic keeps the pointer type: `*mut T + Int` is a `*mut T` whose offset
+    /// is measured in `T` elements, matching `getelementptr` on the lowered form.
+    fn pointer_arithmetic_result_ty(&self, pointer_ty: &Ty, offset_ty: &Ty) -> Option<Ty> {
+        let (is_const, pointee) = self.value_pointer(pointer_ty)?;
+        if !self.value_is_integer(offset_ty) && !offset_ty.is_unknown() {
+            return None;
+        }
+        Some(Ty::Pointer {
+            is_const,
+            inner: Box::new(pointee),
+        })
+    }
+
+    fn has_comparable_pointer_operands(&self, left_ty: &Ty, right_ty: &Ty) -> bool {
+        let Some((left_const, left_inner)) = self.value_pointer(left_ty) else {
+            return false;
+        };
+        let Some((right_const, right_inner)) = self.value_pointer(right_ty) else {
+            return false;
+        };
+        left_const == right_const
+            && (left_inner.is_unknown() || self.value_compatible(&left_inner, &right_inner))
+    }
+
+    /// Type checks `*p = value`, which stores through a raw pointer instead of assigning to a
+    /// place. The pointee type is the assignment's expected value type, and `*const T` is rejected
+    /// because it promises read-only access.
+    fn check_pointer_write_through(
+        &mut self,
+        expr_id: ExprId,
+        target: ExprId,
+        pointee_expr: ExprId,
+        value: ExprId,
+    ) -> Ty {
+        let pointer_ty = self.check_expr(pointee_expr, None);
+        if !self.require_unsafe_context(
+            expr_id,
+            "writing through a raw pointer requires an `unsafe` block",
+            "raw pointer write here",
+        ) {
+            return Ty::Unknown;
+        }
+        let Some((is_const, pointee_ty)) = self.value_pointer(&pointer_ty) else {
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "cannot write through `{pointer_ty}`; only raw pointers can be written through"
+                ))
+                .with_label(
+                    Label::new(self.module.expr(target).span).with_message("write target here"),
+                ),
+            );
+            return Ty::Unknown;
+        };
+        if is_const {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "cannot write through a `*const` pointer; it was not declared `*mut`",
+                )
+                .with_label(
+                    Label::new(self.module.expr(target).span).with_message("write target here"),
+                ),
+            );
+            return Ty::Unknown;
+        }
+        let value_ty = self.check_expr(value, Some(&pointee_ty));
+        self.report_type_mismatch(value, &pointee_ty, &value_ty, "assignment");
+        self.expr_types.insert(target, pointee_ty.clone());
+        pointee_ty
+    }
+
     fn check_module(&mut self) {
         for &item_id in &self.module.items {
             match &self.module.item(item_id).kind {
@@ -3024,6 +3121,19 @@ impl<'a> Checker<'a> {
     }
 
     fn check_binary(&mut self, expr_id: ExprId, left: ExprId, op: BinaryOp, right: ExprId) -> Ty {
+        // `*p = v` is a write through a raw pointer rather than a read of `*p`, so it gets its
+        // own unsafe message and its own pointee-type validation.
+        let write_through_pointee = match &self.module.expr(left).kind {
+            ExprKind::Unary {
+                op: ql_ast::UnaryOp::Deref,
+                expr,
+            } if op == BinaryOp::Assign => Some(*expr),
+            _ => None,
+        };
+        if let Some(pointee_expr) = write_through_pointee {
+            return self.check_pointer_write_through(expr_id, left, pointee_expr, right);
+        }
+
         let left_ty = self.check_expr(left, None);
 
         match op {
@@ -3067,6 +3177,46 @@ impl<'a> Checker<'a> {
             }
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
                 let right_ty = self.check_expr(right, None);
+                if matches!(op, BinaryOp::Add | BinaryOp::Sub) {
+                    if let Some(result_ty) = self.pointer_arithmetic_result_ty(&left_ty, &right_ty)
+                    {
+                        if !self.require_unsafe_context(
+                            expr_id,
+                            "raw pointer arithmetic requires an `unsafe` block",
+                            "raw pointer arithmetic here",
+                        ) {
+                            return Ty::Unknown;
+                        }
+                        return result_ty;
+                    }
+                    if self.value_pointer(&left_ty).is_some()
+                        && self.value_pointer(&right_ty).is_none()
+                        && !self.value_is_integer(&right_ty)
+                        && !right_ty.is_unknown()
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::error(format!(
+                                "pointer arithmetic expects an integer offset, found `{right_ty}`"
+                            ))
+                            .with_label(
+                                Label::new(self.module.expr(expr_id).span)
+                                    .with_message("expression here"),
+                            ),
+                        );
+                        return Ty::Unknown;
+                    }
+                }
+                if op == BinaryOp::Sub && self.has_comparable_pointer_operands(&left_ty, &right_ty)
+                {
+                    if !self.require_unsafe_context(
+                        expr_id,
+                        "raw pointer arithmetic requires an `unsafe` block",
+                        "raw pointer arithmetic here",
+                    ) {
+                        return Ty::Unknown;
+                    }
+                    return Ty::Builtin(ql_resolve::BuiltinType::Int);
+                }
                 if let Some(result_ty) = self.compatible_numeric_result_ty(&left_ty, &right_ty) {
                     return result_ty;
                 }
@@ -3138,6 +3288,15 @@ impl<'a> Checker<'a> {
                 if self.has_compatible_numeric_operands(&left_ty, &right_ty)
                     || (self.value_is_string(&left_ty) && self.value_is_string(&right_ty))
                 {
+                    Ty::Builtin(ql_resolve::BuiltinType::Bool)
+                } else if self.has_comparable_pointer_operands(&left_ty, &right_ty) {
+                    if !self.require_unsafe_context(
+                        expr_id,
+                        "comparing raw pointers requires an `unsafe` block",
+                        "raw pointer comparison here",
+                    ) {
+                        return Ty::Unknown;
+                    }
                     Ty::Builtin(ql_resolve::BuiltinType::Bool)
                 } else {
                     self.diagnostics.push(

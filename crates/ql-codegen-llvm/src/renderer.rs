@@ -5891,7 +5891,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             Rvalue::Binary { left, op, right } => {
                 let left = self.render_operand(output, left, span);
                 let right = self.render_operand(output, right, span);
-                self.render_binary(output, *op, left, right)
+                self.render_binary(output, *op, left, right, span)
             }
             Rvalue::Unary { op, operand } => match op {
                 UnaryOp::Not => {
@@ -5966,6 +5966,24 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     })
                 }
                 UnaryOp::AddressOf => {
+                    // `&x` must name the binding's own slot: copying the current value into a
+                    // fresh slot would freeze the pointer on a snapshot and silently lose later
+                    // writes to `x`. Type checking only admits bare locals and parameters here, so
+                    // those operands are always plain places. Constant-folded operands cannot
+                    // change afterwards, which keeps the copy below sound as a fallback.
+                    if let Operand::Place(place) = operand
+                        && place.projections.is_empty()
+                    {
+                        let (slot, pointee_ty) = self.render_place_pointer(output, place, span);
+                        return Some(LoweredValue {
+                            ty: Ty::Pointer {
+                                is_const: false,
+                                inner: Box::new(pointee_ty),
+                            },
+                            llvm_ty: "ptr".to_owned(),
+                            repr: slot,
+                        });
+                    }
                     let value = self.render_operand(output, operand, span);
                     let slot = self.fresh_temp();
                     let _ = writeln!(output, "  {slot} = alloca {}", value.llvm_ty);
@@ -6680,6 +6698,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         op: BinaryOp,
         mut left: LoweredValue,
         mut right: LoweredValue,
+        span: Span,
     ) -> Option<LoweredValue> {
         left.ty = transparent_backend_value_ty(
             self.emitter.input.hir,
@@ -6696,6 +6715,12 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 panic!("short-circuit boolean operators should lower structurally in MIR")
             }
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                if let Ty::Pointer { inner, .. } = left.ty.clone() {
+                    if op == BinaryOp::Sub && matches!(right.ty, Ty::Pointer { .. }) {
+                        return self.render_pointer_difference(output, left, right, &inner, span);
+                    }
+                    return self.render_pointer_offset(output, op, left, right, &inner, span);
+                }
                 let temp = self.fresh_temp();
                 let opcode = arithmetic_opcode(op, &left.ty);
                 let _ = writeln!(
@@ -6754,6 +6779,93 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 panic!("prepared functions should not contain assignment expressions")
             }
         }
+    }
+
+    /// Raw pointer arithmetic on `getelementptr`: the integer offset counts pointee-sized elements,
+    /// so `p + 1` steps exactly one `T` away from `p`.
+    fn render_pointer_offset(
+        &mut self,
+        output: &mut String,
+        op: BinaryOp,
+        left: LoweredValue,
+        right: LoweredValue,
+        pointee: &Ty,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let pointee_llvm_ty = self
+            .emitter
+            .lower_llvm_type(pointee, span, "raw pointer arithmetic pointee")
+            .expect("supported raw pointer pointee types should lower to LLVM types");
+        let offset = match op {
+            BinaryOp::Add => right,
+            BinaryOp::Sub => {
+                let temp = self.fresh_temp();
+                let _ = writeln!(output, "  {temp} = sub {} 0, {}", right.llvm_ty, right.repr);
+                LoweredValue {
+                    ty: right.ty,
+                    llvm_ty: right.llvm_ty,
+                    repr: temp,
+                }
+            }
+            _ => panic!("supported raw pointer arithmetic should only add or subtract an offset"),
+        };
+        let temp = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {temp} = getelementptr inbounds {pointee_llvm_ty}, ptr {}, {} {}",
+            left.repr, offset.llvm_ty, offset.repr
+        );
+        Some(LoweredValue {
+            ty: left.ty,
+            llvm_ty: "ptr".to_owned(),
+            repr: temp,
+        })
+    }
+
+    /// Subtracting two raw pointers yields the element count between them: the byte difference is
+    /// scaled down by `sizeof(T)`, which `getelementptr T, ptr null, i32 1` exposes as a value.
+    fn render_pointer_difference(
+        &mut self,
+        output: &mut String,
+        left: LoweredValue,
+        right: LoweredValue,
+        pointee: &Ty,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let pointee_llvm_ty = self
+            .emitter
+            .lower_llvm_type(pointee, span, "raw pointer arithmetic pointee")
+            .expect("supported raw pointer pointee types should lower to LLVM types");
+        let left_bytes = self.fresh_temp();
+        let right_bytes = self.fresh_temp();
+        let byte_delta = self.fresh_temp();
+        let element_bytes_ptr = self.fresh_temp();
+        let element_bytes = self.fresh_temp();
+        let _ = writeln!(output, "  {left_bytes} = ptrtoint ptr {} to i64", left.repr);
+        let _ = writeln!(
+            output,
+            "  {right_bytes} = ptrtoint ptr {} to i64",
+            right.repr
+        );
+        let _ = writeln!(
+            output,
+            "  {byte_delta} = sub i64 {left_bytes}, {right_bytes}"
+        );
+        let _ = writeln!(
+            output,
+            "  {element_bytes_ptr} = getelementptr inbounds {pointee_llvm_ty}, ptr null, i32 1"
+        );
+        let _ = writeln!(
+            output,
+            "  {element_bytes} = ptrtoint ptr {element_bytes_ptr} to i64"
+        );
+        let temp = self.fresh_temp();
+        let _ = writeln!(output, "  {temp} = sdiv i64 {byte_delta}, {element_bytes}");
+        Some(LoweredValue {
+            ty: Ty::Builtin(BuiltinType::Int),
+            llvm_ty: "i64".to_owned(),
+            repr: temp,
+        })
     }
 
     fn render_string_binary_comparison(
@@ -7053,7 +7165,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             hir::ExprKind::Binary { left, op, right } => {
                 let left = self.render_const_expr(output, *left, None, span);
                 let right = self.render_const_expr(output, *right, None, span);
-                self.render_binary(output, *op, left, right).unwrap_or_else(|| {
+                self.render_binary(output, *op, left, right, span).unwrap_or_else(|| {
                     panic!(
                         "prepared const item lowering at {span:?} should only use supported binary const expressions"
                     )
@@ -7817,7 +7929,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         && right.ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
                     "prepared bool guard lowering at {span:?} should only render Int arithmetic guard expressions"
                 );
-                self.render_binary(output, *op, left, right).unwrap_or_else(|| {
+                self.render_binary(output, *op, left, right, span).unwrap_or_else(|| {
                     panic!(
                         "prepared bool guard lowering at {span:?} should only render supported arithmetic guard expressions"
                     )
@@ -10178,6 +10290,13 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i64 0, {} {}",
                         rendered_index.llvm_ty, rendered_index.repr
                     );
+                    current_ptr = next;
+                }
+                (mir::ProjectionElem::Deref, ResolvedProjectionStep::PointerDeref { .. }) => {
+                    // The place slot holds the raw pointer value, so loading it yields the
+                    // address the remaining projections (and the store) apply to.
+                    let next = self.fresh_temp();
+                    let _ = writeln!(output, "  {next} = load ptr, ptr {current_ptr}");
                     current_ptr = next;
                 }
                 _ => {

@@ -189,17 +189,30 @@ pub(crate) struct StringLiteralKey {
 
 #[derive(Clone, Debug)]
 pub(crate) enum ResolvedProjectionStep {
-    Field { index: usize, ty: Ty },
-    TupleIndex { index: usize, ty: Ty },
-    ArrayIndex { ty: Ty },
+    Field {
+        index: usize,
+        ty: Ty,
+    },
+    TupleIndex {
+        index: usize,
+        ty: Ty,
+    },
+    ArrayIndex {
+        ty: Ty,
+    },
+    /// Loads the raw pointer held by the place so far and keeps projecting into the pointee.
+    PointerDeref {
+        ty: Ty,
+    },
 }
 
 impl ResolvedProjectionStep {
     pub(crate) fn output_ty(&self) -> Ty {
         match self {
-            Self::Field { ty, .. } | Self::TupleIndex { ty, .. } | Self::ArrayIndex { ty } => {
-                ty.clone()
-            }
+            Self::Field { ty, .. }
+            | Self::TupleIndex { ty, .. }
+            | Self::ArrayIndex { ty }
+            | Self::PointerDeref { ty } => ty.clone(),
         }
     }
 }

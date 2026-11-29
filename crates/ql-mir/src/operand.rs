@@ -23,6 +23,9 @@ pub enum ProjectionElem {
     Field(String),
     TupleIndex(usize),
     Index(Box<Operand>),
+    /// Reads the raw pointer stored in the place so far and projects to its pointee, so the
+    /// resulting place is an address computed at run time instead of a local slot.
+    Deref,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

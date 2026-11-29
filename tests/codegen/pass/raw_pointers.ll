@@ -62,51 +62,48 @@ entry:
   br label %bb0
 bb0:
   store i64 41, ptr %l1_value
-  %t0 = load i64, ptr %l1_value
-  %t1 = alloca i64
-  store i64 %t0, ptr %t1
-  store ptr %t1, ptr %l3__t1
-  %t2 = load ptr, ptr %l3__t1
-  store ptr %t2, ptr %l2__t0
+  store ptr %l1_value, ptr %l3__t1
+  %t0 = load ptr, ptr %l3__t1
+  store ptr %t0, ptr %l2__t0
   br label %bb2
 bb1:
-  %t3 = load i64, ptr %l0__return
-  ret i64 %t3
+  %t1 = load i64, ptr %l0__return
+  ret i64 %t1
 bb2:
-  %t4 = load ptr, ptr %l2__t0
-  store ptr %t4, ptr %l4_mutable
-  %t5 = load ptr, ptr %l4_mutable
-  store ptr %t5, ptr %l5_shared
-  %t6 = load ptr, ptr %l5_shared
-  %t7 = call i64 @ql_0_read(ptr %t6)
-  store i64 %t7, ptr %l6__t2
-  %t8 = load i64, ptr %l6__t2
-  store i64 %t8, ptr %l7_copy
-  %t9 = load ptr, ptr %l4_mutable
-  %t10 = load i64, ptr %t9
-  store i64 %t10, ptr %l9__t4
-  %t11 = load i64, ptr %l9__t4
-  store i64 %t11, ptr %l8__t3
+  %t2 = load ptr, ptr %l2__t0
+  store ptr %t2, ptr %l4_mutable
+  %t3 = load ptr, ptr %l4_mutable
+  store ptr %t3, ptr %l5_shared
+  %t4 = load ptr, ptr %l5_shared
+  %t5 = call i64 @ql_0_read(ptr %t4)
+  store i64 %t5, ptr %l6__t2
+  %t6 = load i64, ptr %l6__t2
+  store i64 %t6, ptr %l7_copy
+  %t7 = load ptr, ptr %l4_mutable
+  %t8 = load i64, ptr %t7
+  store i64 %t8, ptr %l9__t4
+  %t9 = load i64, ptr %l9__t4
+  store i64 %t9, ptr %l8__t3
   br label %bb3
 bb3:
-  %t12 = load i64, ptr %l8__t3
-  store i64 %t12, ptr %l10_current
-  %t13 = call ptr @ql_1_empty()
-  store ptr %t13, ptr %l11__t5
-  %t14 = load ptr, ptr %l11__t5
-  store ptr %t14, ptr %l12_missing
-  %t15 = load ptr, ptr %l12_missing
-  %t16 = icmp ne ptr %t15, null
-  store i1 %t16, ptr %l14__t7
-  %t17 = load i1, ptr %l14__t7
-  br i1 %t17, label %bb5, label %bb4
+  %t10 = load i64, ptr %l8__t3
+  store i64 %t10, ptr %l10_current
+  %t11 = call ptr @ql_1_empty()
+  store ptr %t11, ptr %l11__t5
+  %t12 = load ptr, ptr %l11__t5
+  store ptr %t12, ptr %l12_missing
+  %t13 = load ptr, ptr %l12_missing
+  %t14 = icmp ne ptr %t13, null
+  store i1 %t14, ptr %l14__t7
+  %t15 = load i1, ptr %l14__t7
+  br i1 %t15, label %bb5, label %bb4
 bb4:
   store ptr null, ptr %l15_dangling
-  %t18 = load ptr, ptr %l15_dangling
-  %t19 = icmp eq ptr %t18, null
-  store i1 %t19, ptr %l17__t9
-  %t20 = load i1, ptr %l17__t9
-  br i1 %t20, label %bb7, label %bb6
+  %t16 = load ptr, ptr %l15_dangling
+  %t17 = icmp eq ptr %t16, null
+  store i1 %t17, ptr %l17__t9
+  %t18 = load i1, ptr %l17__t9
+  br i1 %t18, label %bb7, label %bb6
 bb5:
   store i64 1, ptr %l0__return
   br label %bb1
@@ -114,15 +111,15 @@ bb6:
   store i64 2, ptr %l0__return
   br label %bb1
 bb7:
-  %t21 = load i64, ptr %l7_copy
-  %t22 = load i64, ptr %l10_current
-  %t23 = add i64 %t21, %t22
-  store i64 %t23, ptr %l18__t10
-  %t24 = load i64, ptr %l18__t10
-  %t25 = sub i64 %t24, 82
-  store i64 %t25, ptr %l19__t11
-  %t26 = load i64, ptr %l19__t11
-  store i64 %t26, ptr %l0__return
+  %t19 = load i64, ptr %l7_copy
+  %t20 = load i64, ptr %l10_current
+  %t21 = add i64 %t19, %t20
+  store i64 %t21, ptr %l18__t10
+  %t22 = load i64, ptr %l18__t10
+  %t23 = sub i64 %t22, 82
+  store i64 %t23, ptr %l19__t11
+  %t24 = load i64, ptr %l19__t11
+  store i64 %t24, ptr %l0__return
   br label %bb1
 }
 

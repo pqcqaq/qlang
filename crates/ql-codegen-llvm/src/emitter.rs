@@ -6466,6 +6466,17 @@ impl<'a> ModuleEmitter<'a> {
                     ),
                 )),
             },
+            mir::ProjectionElem::Deref => match current_ty {
+                Ty::Pointer { inner, .. } => Ok(ResolvedProjectionStep::PointerDeref {
+                    ty: inner.as_ref().clone(),
+                }),
+                _ => Err(unsupported(
+                    span,
+                    format!(
+                        "LLVM IR backend foundation does not support dereference projection on `{current_ty}` yet"
+                    ),
+                )),
+            },
         }
     }
 
@@ -6582,6 +6593,27 @@ impl<'a> ModuleEmitter<'a> {
         let right_ty =
             transparent_backend_value_ty(self.input.hir, self.input.resolution, right_ty);
 
+        // Subtracting two raw pointers yields an `Int` element count instead of a pointer, so it
+        // must also be classified before the same-lowered-type requirement below.
+        if op == BinaryOp::Sub && is_pointer_ty(&left_ty) && is_pointer_ty(&right_ty) {
+            return Some(Ty::Builtin(BuiltinType::Int));
+        }
+
+        // Raw pointer arithmetic mixes a pointer with an integer offset, so it must be classified
+        // before the same-lowered-type requirement below.
+        if matches!(op, BinaryOp::Add | BinaryOp::Sub) && is_pointer_ty(&left_ty) {
+            if is_integer_ty(&right_ty) || right_ty.is_unknown() {
+                return Some(left_ty);
+            }
+            diagnostics.push(unsupported(
+                span,
+                format!(
+                    "LLVM IR backend foundation does not support pointer arithmetic on `{left_ty}` and `{right_ty}` yet"
+                ),
+            ));
+            return None;
+        }
+
         // Raw pointer equality may compare a typed pointer against the untyped `none`
         // null constant, so allow a pointer pair when either pointee is unknown.
         if left_ty != right_ty
@@ -6628,10 +6660,12 @@ impl<'a> ModuleEmitter<'a> {
                 if is_comparable_ty(&left_ty) || matches!(left_ty, Ty::Builtin(BuiltinType::String))
                 {
                     Some(Ty::Builtin(BuiltinType::Bool))
+                } else if is_pointer_ty(&left_ty) && is_pointer_ty(&right_ty) {
+                    Some(Ty::Builtin(BuiltinType::Bool))
                 } else {
                     diagnostics.push(unsupported(
                         span,
-                        "LLVM IR backend foundation only supports integer, float, bool, or string ordered comparisons",
+                        "LLVM IR backend foundation only supports integer, float, bool, string, or raw pointer ordered comparisons",
                     ));
                     None
                 }
@@ -6730,6 +6764,26 @@ impl<'a> ModuleEmitter<'a> {
                 | (mir::ProjectionElem::TupleIndex(_), ResolvedProjectionStep::TupleIndex { .. })
                 | (mir::ProjectionElem::Index(_), ResolvedProjectionStep::TupleIndex { .. })
                 | (mir::ProjectionElem::Index(_), ResolvedProjectionStep::ArrayIndex { .. }) => {}
+                (mir::ProjectionElem::Deref, ResolvedProjectionStep::PointerDeref { .. }) => {
+                    // Writing through a pointer is only meaningful for mutable raw pointers; type
+                    // checking rejects the `*const` case first, so this guards the backend's own
+                    // invariant instead of silently storing into read-only memory.
+                    if !matches!(
+                        current_ty,
+                        Ty::Pointer {
+                            is_const: false,
+                            ..
+                        }
+                    ) {
+                        diagnostics.push(unsupported(
+                            span,
+                            format!(
+                                "LLVM IR backend foundation does not support writing through `{current_ty}` yet"
+                            ),
+                        ));
+                        return None;
+                    }
+                }
                 _ => {
                     diagnostics.push(unsupported(
                         span,

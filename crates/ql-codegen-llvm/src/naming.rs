@@ -90,7 +90,11 @@ pub(crate) fn compare_opcode(op: BinaryOp, ty: &Ty) -> &'static str {
         return match op {
             BinaryOp::EqEq => "icmp eq",
             BinaryOp::BangEq => "icmp ne",
-            _ => unreachable!("validated pointer compares should only use equality operators"),
+            BinaryOp::Gt => "icmp ugt",
+            BinaryOp::GtEq => "icmp uge",
+            BinaryOp::Lt => "icmp ult",
+            BinaryOp::LtEq => "icmp ule",
+            _ => unreachable!("validated pointer compares should only use comparison operators"),
         };
     }
     if is_float_ty(ty) {

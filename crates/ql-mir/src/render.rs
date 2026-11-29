@@ -379,6 +379,7 @@ fn render_place(body: &crate::MirBody, place: &Place) -> String {
             ProjectionElem::Index(index) => {
                 let _ = write!(text, "[{}]", render_operand(body, index));
             }
+            ProjectionElem::Deref => text.push_str(".*"),
         }
     }
     text

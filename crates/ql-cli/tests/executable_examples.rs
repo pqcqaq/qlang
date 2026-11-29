@@ -349,6 +349,16 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/65_sync_raw_pointer_none_null_values.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_raw_pointer_write_through_and_arithmetic",
+            source_relative: "ramdon_tests/executable_examples/66_sync_raw_pointer_write_through_and_arithmetic.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_raw_pointer_binding_address_identity",
+            source_relative: "ramdon_tests/executable_examples/67_sync_raw_pointer_binding_address_identity.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

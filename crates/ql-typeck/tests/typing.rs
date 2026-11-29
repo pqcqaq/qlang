@@ -4211,3 +4211,262 @@ fn main() -> Int {
         "expected a `*const` to `*mut` mismatch, got {diagnostics:?}"
     );
 }
+
+#[test]
+fn accepts_pointer_write_through_arithmetic_and_ordered_comparisons() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn forward(pointer: *mut Int, steps: Int) -> *mut Int {
+    return unsafe { pointer + steps }
+}
+
+fn apart(first: *const Int, second: *const Int) -> Int {
+    return unsafe { second - first }
+}
+
+fn main() -> Int {
+    var value: Int = 1;
+    let mutable: *mut Int = unsafe { &value };
+    unsafe {
+        *mutable = 2;
+    }
+    let read_back = unsafe { *mutable };
+    let shared: *const Int = mutable;
+    let ahead: *const Int = forward(mutable, 1);
+    let gap = apart(shared, ahead);
+    if unsafe { shared < ahead } && gap == 1 && read_back == 2 && value == 2 {
+        return 0
+    }
+    return 1
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_write_through_outside_unsafe_blocks() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var value: Int = 1;
+    let pointer: *mut Int = unsafe { &value };
+    *pointer = 2;
+    return value
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .contains(&"writing through a raw pointer requires an `unsafe` block".to_string()),
+        "expected a write-through unsafe diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_write_through_a_const_pointer() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var value: Int = 1;
+    let pointer: *const Int = unsafe { &value };
+    unsafe {
+        *pointer = 2
+    }
+    return value
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("cannot write through a `*const` pointer")),
+        "expected a `*const` write-through diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_write_through_a_non_pointer() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var value: Int = 1;
+    unsafe {
+        *value = 2
+    }
+    return value
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("only raw pointers can be written through")),
+        "expected a non-pointer write-through diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_write_through_with_a_mismatched_value() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var value: Int = 1;
+    let pointer: *mut Int = unsafe { &value };
+    unsafe {
+        *pointer = "text"
+    }
+    return value
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("assignment has type mismatch")),
+        "expected a write-through value mismatch, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_pointer_arithmetic_outside_unsafe_blocks() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var value: Int = 1;
+    let pointer: *mut Int = unsafe { &value };
+    let ahead = pointer + 1;
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(&"raw pointer arithmetic requires an `unsafe` block".to_string()),
+        "expected a pointer arithmetic unsafe diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_pointer_offsets_by_a_non_integer() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var value: Int = 1;
+    let pointer: *mut Int = unsafe { &value };
+    let ahead = unsafe { pointer + "one" };
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("pointer arithmetic expects an integer offset")),
+        "expected an integer offset requirement, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_ordered_comparison_of_incompatible_pointer_constness() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var value: Int = 1;
+    let mutable: *mut Int = unsafe { &value };
+    let shared: *const Int = mutable;
+    if shared < mutable {
+        return 1
+    }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("comparison operator `<` expects compatible")),
+        "expected a pointer comparison mismatch, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_pointer_comparison_outside_unsafe_blocks() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var value: Int = 1;
+    let first: *const Int = unsafe { &value };
+    let second: *const Int = first;
+    if first < second {
+        return 1
+    }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(&"comparing raw pointers requires an `unsafe` block".to_string()),
+        "expected a pointer comparison unsafe diagnostic, got {diagnostics:?}"
+    );
+}
+#[test]
+fn rejects_pointer_multiplication_and_integer_first_offsets() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var value: Int = 1;
+    let pointer: *mut Int = unsafe { &value };
+    let scaled = unsafe { pointer * 2 };
+    let flipped = unsafe { 1 + pointer };
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("binary operator `*` expects numeric operands")),
+        "expected pointer multiplication to stay rejected, got {diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("binary operator `+` expects numeric operands")),
+        "expected `Int + pointer` to stay rejected, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_adding_two_raw_pointers() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var value: Int = 1;
+    let first: *mut Int = unsafe { &value };
+    let second: *mut Int = first;
+    let joined = unsafe { first + second };
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("binary operator `+` expects numeric operands")),
+        "expected `p + q` to stay rejected, got {diagnostics:?}"
+    );
+}

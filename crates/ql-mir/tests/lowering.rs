@@ -230,3 +230,23 @@ fn main() -> Int {
     assert!(rendered.contains("assign l"));
     assert!(rendered.contains("= closure cl0 move [captures: base@"));
 }
+#[test]
+fn lowers_pointer_write_through_into_a_deref_projection() {
+    let rendered = render(
+        r#"
+fn main() -> Int {
+    var value = 1
+    let pointer: *mut Int = unsafe { &value }
+    unsafe {
+        *pointer = 2
+    }
+    return value
+}
+"#,
+    );
+
+    assert!(
+        rendered.contains(".*"),
+        "expected a deref projection in the write-through place: {rendered}"
+    );
+}
