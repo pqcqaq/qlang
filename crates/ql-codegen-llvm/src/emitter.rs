@@ -6967,6 +6967,11 @@ impl<'a> ModuleEmitter<'a> {
             self.render_function(&mut body, closure);
         }
 
+        if body.contains("call void @llvm.trap()") {
+            output.push('\n');
+            output.push_str("declare void @llvm.trap()\n");
+        }
+
         if body.contains("call i32 @memcmp(") {
             output.push('\n');
             output.push_str("declare i32 @memcmp(ptr, ptr, i64)\n");

@@ -41,8 +41,9 @@ use crate::naming::{
     arithmetic_opcode, backend_value_compatible, bitwise_opcode, bool_match_dispatch_block_name,
     bool_match_guard_block_name, compare_opcode, for_await_setup_block_name,
     for_await_tuple_check_block_name, for_await_tuple_item_block_name, for_iterable_slot_name,
-    integer_cast_opcode, integer_match_dispatch_block_name, integer_match_guard_block_name,
-    is_float_ty, is_integer_ty, is_void_ty, llvm_slot_name, transparent_backend_value_ty, void_ty,
+    integer_cast_opcode, integer_llvm_bit_width, integer_match_dispatch_block_name,
+    integer_match_guard_block_name, integer_ty_is_signed, is_float_ty, is_integer_ty, is_void_ty,
+    llvm_slot_name, signed_integer_min_literal, transparent_backend_value_ty, void_ty,
 };
 use crate::shapes::{
     CleanupCapturingClosureBinding, CleanupCapturingClosureBindingValue,
@@ -6692,6 +6693,106 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         self.render_spawn_handle(output, task, handle_info.result_ty)
     }
 
+    /// Emits the runtime checks for integer division and remainder.
+    ///
+    /// Qlang is default-safe: a zero divisor and the `INT_MIN / -1` overflow
+    /// abort the process through `llvm.trap` instead of raising a hardware
+    /// `SIGFPE` (and instead of producing the undefined `idiv` overflow
+    /// result).
+    fn render_division_by_zero_check(
+        &mut self,
+        output: &mut String,
+        left: &LoweredValue,
+        right: &LoweredValue,
+    ) {
+        let zero = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {zero} = icmp eq {} {}, 0",
+            right.llvm_ty, right.repr
+        );
+        let zero_trap = self.fresh_label("arith_trap");
+        let not_zero = self.fresh_label("arith_cont");
+        let _ = writeln!(
+            output,
+            "  br i1 {zero}, label %{zero_trap}, label %{not_zero}"
+        );
+        self.render_arithmetic_trap_block(output, &zero_trap);
+        let _ = writeln!(output, "{not_zero}:");
+
+        let overflow_min = if integer_ty_is_signed(&left.ty) {
+            integer_llvm_bit_width(&left.ty).and_then(signed_integer_min_literal)
+        } else {
+            None
+        };
+        let Some(overflow_min) = overflow_min else {
+            return;
+        };
+        let minus_one = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {minus_one} = icmp eq {} {}, -1",
+            right.llvm_ty, right.repr
+        );
+        let is_min = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {is_min} = icmp eq {} {}, {overflow_min}",
+            left.llvm_ty, left.repr
+        );
+        let overflow = self.fresh_temp();
+        let _ = writeln!(output, "  {overflow} = and i1 {minus_one}, {is_min}");
+        let overflow_trap = self.fresh_label("arith_trap");
+        let cont = self.fresh_label("arith_cont");
+        let _ = writeln!(
+            output,
+            "  br i1 {overflow}, label %{overflow_trap}, label %{cont}"
+        );
+        self.render_arithmetic_trap_block(output, &overflow_trap);
+        let _ = writeln!(output, "{cont}:");
+    }
+
+    /// Emits the runtime check for a shift amount outside `0..bit_width`.
+    fn render_shift_amount_check(
+        &mut self,
+        output: &mut String,
+        left: &LoweredValue,
+        right: &LoweredValue,
+    ) {
+        if !is_integer_ty(&left.ty) {
+            return;
+        }
+        let Some(width) = integer_llvm_bit_width(&left.ty) else {
+            return;
+        };
+        let negative = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {negative} = icmp slt {} {}, 0",
+            right.llvm_ty, right.repr
+        );
+        let too_large = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {too_large} = icmp uge {} {}, {width}",
+            right.llvm_ty, right.repr
+        );
+        let out_of_range = self.fresh_temp();
+        let _ = writeln!(output, "  {out_of_range} = or i1 {negative}, {too_large}");
+        let trap = self.fresh_label("arith_trap");
+        let cont = self.fresh_label("arith_cont");
+        let _ = writeln!(
+            output,
+            "  br i1 {out_of_range}, label %{trap}, label %{cont}"
+        );
+        self.render_arithmetic_trap_block(output, &trap);
+        let _ = writeln!(output, "{cont}:");
+    }
+
+    fn render_arithmetic_trap_block(&self, output: &mut String, trap: &str) {
+        let _ = write!(output, "{trap}:\n  call void @llvm.trap()\n  unreachable\n");
+    }
+
     fn render_binary(
         &mut self,
         output: &mut String,
@@ -6723,6 +6824,9 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 }
                 let temp = self.fresh_temp();
                 let opcode = arithmetic_opcode(op, &left.ty);
+                if matches!(op, BinaryOp::Div | BinaryOp::Rem) && is_integer_ty(&left.ty) {
+                    self.render_division_by_zero_check(output, &left, &right);
+                }
                 let _ = writeln!(
                     output,
                     "  {temp} = {opcode} {} {}, {}",
@@ -6741,6 +6845,9 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             | BinaryOp::Shr => {
                 let temp = self.fresh_temp();
                 let opcode = bitwise_opcode(op, &left.ty);
+                if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                    self.render_shift_amount_check(output, &left, &right);
+                }
                 let _ = writeln!(
                     output,
                     "  {temp} = {opcode} {} {}, {}",

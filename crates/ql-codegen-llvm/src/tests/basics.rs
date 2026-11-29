@@ -1377,3 +1377,74 @@ return 0
             == "entry function `main` must use the default Qlang ABI in the current native build pipeline"
     }));
 }
+
+#[test]
+fn emits_trap_blocks_for_integer_division_and_remainder() {
+    let rendered = emit(
+        r#"
+fn divide(left: Int, right: Int) -> Int {
+return left / right
+}
+
+fn modulo(left: Int, right: Int) -> Int {
+return left % right
+}
+
+fn main() -> Int {
+return divide(7, 1) + modulo(7, 2)
+}
+"#,
+    );
+
+    assert!(rendered.contains("declare void @llvm.trap()"));
+    assert!(rendered.contains("= icmp eq i64 %t1, 0"));
+    assert!(rendered.contains("call void @llvm.trap()"));
+    assert!(rendered.contains("unreachable"));
+    assert!(rendered.contains("= sdiv i64 %t0, %t1"));
+    assert!(rendered.contains("= srem i64 %t0, %t1"));
+    assert!(rendered.contains("= icmp eq i64 %t1, -1"));
+    assert!(rendered.contains("= icmp eq i64 %t0, -9223372036854775808"));
+}
+
+#[test]
+fn emits_trap_blocks_for_out_of_range_shift_amounts() {
+    let rendered = emit(
+        r#"
+fn shift_left(left: Int, right: Int) -> Int {
+return left << right
+}
+
+fn shift_right(left: Int, right: Int) -> Int {
+return left >> right
+}
+
+fn main() -> Int {
+return shift_left(1, 2) + shift_right(4, 1)
+}
+"#,
+    );
+
+    assert!(rendered.contains("declare void @llvm.trap()"));
+    assert!(rendered.contains("= icmp slt i64 %t1, 0"));
+    assert!(rendered.contains("= icmp uge i64 %t1, 64"));
+    assert!(rendered.contains("call void @llvm.trap()"));
+    assert!(rendered.contains("unreachable"));
+    assert!(rendered.contains("= shl i64 %t0, %t1"));
+    assert!(rendered.contains("= ashr i64 %t0, %t1"));
+}
+
+#[test]
+fn keeps_unchecked_arithmetic_for_add_sub_mul_overflow() {
+    let rendered = emit(
+        r#"
+fn main() -> Int {
+let value = 9223372036854775807 + 1
+return value
+}
+"#,
+    );
+
+    assert!(!rendered.contains("call void @llvm.trap()"));
+    assert!(!rendered.contains("sadd.with.overflow"));
+    assert!(rendered.contains("add i64"));
+}

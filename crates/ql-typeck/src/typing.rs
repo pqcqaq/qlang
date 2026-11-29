@@ -1914,14 +1914,18 @@ impl<'a> Checker<'a> {
                 expr,
             } => self
                 .int_literal_expr(*expr, visited)
-                .and_then(|value| value.checked_neg()),
+                .map(|value| value.wrapping_neg()),
             ExprKind::Binary { left, op, right } => {
                 let left = self.int_literal_expr(*left, visited)?;
                 let right = self.int_literal_expr(*right, visited)?;
                 match op {
-                    BinaryOp::Add => left.checked_add(right),
-                    BinaryOp::Sub => left.checked_sub(right),
-                    BinaryOp::Mul => left.checked_mul(right),
+                    // Signed integer arithmetic wraps in two's complement, matching the
+                    // runtime path for the same expression.
+                    BinaryOp::Add => Some(left.wrapping_add(right)),
+                    BinaryOp::Sub => Some(left.wrapping_sub(right)),
+                    BinaryOp::Mul => Some(left.wrapping_mul(right)),
+                    // A zero divisor or `INT64_MIN / -1` traps at runtime, so these
+                    // stay unfolded here.
                     BinaryOp::Div => left.checked_div(right),
                     BinaryOp::Rem => left.checked_rem(right),
                     _ => None,
@@ -3505,6 +3509,13 @@ impl<'a> Checker<'a> {
                     return Ty::Builtin(ql_resolve::BuiltinType::Int);
                 }
                 if let Some(result_ty) = self.compatible_numeric_result_ty(&left_ty, &right_ty) {
+                    if matches!(op, BinaryOp::Div | BinaryOp::Rem)
+                        && self.is_integer_value_ty(&result_ty)
+                        && self.int_literal(right) == Some(0)
+                    {
+                        self.report_zero_divisor(expr_id, op);
+                        return Ty::Unknown;
+                    }
                     return result_ty;
                 }
                 self.diagnostics.push(
@@ -3538,6 +3549,12 @@ impl<'a> Checker<'a> {
             BinaryOp::Shl | BinaryOp::Shr => {
                 let right_ty = self.check_expr(right, None);
                 if self.bitwise_int_operands(&left_ty, &right_ty) {
+                    if let Some(amount) = self.int_literal(right)
+                        && self.constant_shift_amount_is_out_of_range(amount, &left_ty)
+                    {
+                        self.report_shift_amount_out_of_range(expr_id, amount);
+                        return Ty::Unknown;
+                    }
                     return Ty::Builtin(ql_resolve::BuiltinType::Int);
                 }
                 let diagnostic = self.bitwise_operand_diagnostic(
@@ -3744,6 +3761,75 @@ impl<'a> Checker<'a> {
     fn bitwise_int_operand(&self, ty: &Ty) -> bool {
         let ty = self.transparent_value_ty(ty);
         ty.is_unknown() || ty == Ty::Builtin(ql_resolve::BuiltinType::Int)
+    }
+
+    fn is_integer_value_ty(&self, ty: &Ty) -> bool {
+        let ty = self.transparent_value_ty(ty);
+        matches!(
+            &ty,
+            Ty::Builtin(
+                ql_resolve::BuiltinType::Int
+                    | ql_resolve::BuiltinType::UInt
+                    | ql_resolve::BuiltinType::I8
+                    | ql_resolve::BuiltinType::I16
+                    | ql_resolve::BuiltinType::I32
+                    | ql_resolve::BuiltinType::I64
+                    | ql_resolve::BuiltinType::ISize
+                    | ql_resolve::BuiltinType::U8
+                    | ql_resolve::BuiltinType::U16
+                    | ql_resolve::BuiltinType::U32
+                    | ql_resolve::BuiltinType::U64
+                    | ql_resolve::BuiltinType::USize
+            )
+        )
+    }
+
+    fn integer_value_bit_width(&self, ty: &Ty) -> Option<i64> {
+        let ty = self.transparent_value_ty(ty);
+        match &ty {
+            Ty::Builtin(
+                ql_resolve::BuiltinType::Int
+                | ql_resolve::BuiltinType::UInt
+                | ql_resolve::BuiltinType::I64
+                | ql_resolve::BuiltinType::U64
+                | ql_resolve::BuiltinType::ISize
+                | ql_resolve::BuiltinType::USize,
+            ) => Some(64),
+            Ty::Builtin(ql_resolve::BuiltinType::I32 | ql_resolve::BuiltinType::U32) => Some(32),
+            Ty::Builtin(ql_resolve::BuiltinType::I16 | ql_resolve::BuiltinType::U16) => Some(16),
+            Ty::Builtin(ql_resolve::BuiltinType::I8 | ql_resolve::BuiltinType::U8) => Some(8),
+            _ => None,
+        }
+    }
+
+    /// Reports a statically known zero divisor. Integer division and remainder by
+    /// zero have no defined value, so `ql check` rejects them instead of letting
+    /// the generated code trap at runtime.
+    fn report_zero_divisor(&mut self, expr_id: ExprId, op: BinaryOp) {
+        let message = match op {
+            BinaryOp::Div => "division by zero",
+            _ => "remainder by zero",
+        };
+        self.diagnostics
+            .push(Diagnostic::error(message.to_string()).with_label(
+                Label::new(self.module.expr(expr_id).span).with_message("expression here"),
+            ));
+    }
+
+    /// Reports a statically known shift amount outside `0..bit_width`. The
+    /// runtime path traps on the same values, so the constant path is an error.
+    fn report_shift_amount_out_of_range(&mut self, expr_id: ExprId, amount: i64) {
+        self.diagnostics.push(
+            Diagnostic::error(format!("shift amount `{amount}` is out of range for `Int`"))
+                .with_label(
+                    Label::new(self.module.expr(expr_id).span).with_message("expression here"),
+                ),
+        );
+    }
+
+    fn constant_shift_amount_is_out_of_range(&self, amount: i64, left_ty: &Ty) -> bool {
+        let width = self.integer_value_bit_width(left_ty).unwrap_or(64);
+        amount < 0 || amount >= width
     }
 
     fn bitwise_int_operands(&self, left_ty: &Ty, right_ty: &Ty) -> bool {

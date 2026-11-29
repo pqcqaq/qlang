@@ -405,6 +405,10 @@ pub(crate) fn is_integer_ty(ty: &Ty) -> bool {
     integer_signedness(ty).is_some()
 }
 
+pub(crate) fn integer_ty_is_signed(ty: &Ty) -> bool {
+    matches!(integer_signedness(ty), Some(Signedness::Signed))
+}
+
 pub(crate) fn integer_llvm_bit_width(ty: &Ty) -> Option<u32> {
     match ty {
         Ty::Builtin(
@@ -418,6 +422,20 @@ pub(crate) fn integer_llvm_bit_width(ty: &Ty) -> Option<u32> {
         Ty::Builtin(BuiltinType::I32 | BuiltinType::U32) => Some(32),
         Ty::Builtin(BuiltinType::I16 | BuiltinType::U16) => Some(16),
         Ty::Builtin(BuiltinType::I8 | BuiltinType::U8) => Some(8),
+        _ => None,
+    }
+}
+
+/// Returns the LLVM literal for the smallest signed value of `width` bits.
+///
+/// The runtime division check needs it to detect the `INT_MIN / -1` overflow,
+/// which is undefined for `idiv` and therefore traps in Qlang.
+pub(crate) fn signed_integer_min_literal(width: u32) -> Option<&'static str> {
+    match width {
+        64 => Some("-9223372036854775808"),
+        32 => Some("-2147483648"),
+        16 => Some("-32768"),
+        8 => Some("-128"),
         _ => None,
     }
 }

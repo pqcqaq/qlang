@@ -163,7 +163,7 @@ fn fold_int_constant_expr(
             op: UnaryOp::Neg,
             expr,
         } => fold_int_constant_expr(module, resolution, immutable_local_values, *expr, visited)
-            .and_then(|value| value.checked_neg()),
+            .map(|value| value.wrapping_neg()),
         ExprKind::Unary {
             op: UnaryOp::BitNot,
             expr,
@@ -180,22 +180,21 @@ fn fold_int_constant_expr(
                 visited,
             )?;
             match op {
-                BinaryOp::Add => left.checked_add(right),
-                BinaryOp::Sub => left.checked_sub(right),
-                BinaryOp::Mul => left.checked_mul(right),
+                // Integer arithmetic on signed values wraps in two's complement, so
+                // constant folding uses the same wrapping semantics as the runtime path.
+                BinaryOp::Add => Some(left.wrapping_add(right)),
+                BinaryOp::Sub => Some(left.wrapping_sub(right)),
+                BinaryOp::Mul => Some(left.wrapping_mul(right)),
+                // Division and remainder trap at runtime for a zero divisor and for
+                // `INT64_MIN / -1`; folding keeps those unfolded so the runtime path
+                // (and its checks) stays the only behaviour.
                 BinaryOp::Div => left.checked_div(right),
                 BinaryOp::Rem => left.checked_rem(right),
                 BinaryOp::BitAnd => Some(left & right),
                 BinaryOp::BitOr => Some(left | right),
                 BinaryOp::BitXor => Some(left ^ right),
-                BinaryOp::Shl => {
-                    let shift = u32::try_from(right).ok()?;
-                    left.checked_shl(shift)
-                }
-                BinaryOp::Shr => {
-                    let shift = u32::try_from(right).ok()?;
-                    left.checked_shr(shift)
-                }
+                BinaryOp::Shl => constant_shift_amount(right).map(|shift| left.wrapping_shl(shift)),
+                BinaryOp::Shr => constant_shift_amount(right).map(|shift| left.wrapping_shr(shift)),
                 _ => None,
             }
         }
@@ -224,6 +223,16 @@ fn fold_int_constant_expr(
             fold_int_constant_expr(module, resolution, immutable_local_values, *expr, visited)
         }
         _ => None,
+    }
+}
+
+/// Shift amounts outside `0..64` are rejected during type checking, so folding
+/// declines them instead of inventing a wrapped amount.
+fn constant_shift_amount(amount: i64) -> Option<u32> {
+    if (0..64).contains(&amount) {
+        Some(amount as u32)
+    } else {
+        None
     }
 }
 

@@ -4764,3 +4764,100 @@ fn main(counter: Counter) -> Int {
         "an `impl` method must win over an `extend` method, got {diagnostics:?}"
     );
 }
+
+#[test]
+fn rejects_constant_division_by_zero() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    return 7 / 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("division by zero")),
+        "expected a division-by-zero diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_constant_remainder_by_zero() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    return 7 % 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("remainder by zero")),
+        "expected a remainder-by-zero diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_constant_shift_amount_at_bit_width() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    return 1 << 64
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("shift amount `64` is out of range")),
+        "expected a shift-amount diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_constant_negative_shift_amount() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    return 1 << (0 - 1)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("shift amount `-1` is out of range")),
+        "expected a negative shift-amount diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_dynamic_division_and_shift_operands() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn divide(left: Int, right: Int) -> Int {
+    return left / right
+}
+
+fn shift(left: Int, right: Int) -> Int {
+    return left << right
+}
+
+fn main() -> Int {
+    let zero = 0
+    return divide(7, zero) + shift(1, zero)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "dynamic divisors and shift amounts trap at runtime, got {diagnostics:?}"
+    );
+}

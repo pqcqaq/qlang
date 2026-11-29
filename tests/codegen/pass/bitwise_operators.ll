@@ -3,6 +3,8 @@
 source_filename = "bitwise_operators.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
+declare void @llvm.trap()
+
 define i64 @ql_0_mix(i64 %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i64
@@ -48,17 +50,33 @@ entry:
 bb0:
   %t0 = load i64, ptr %l1_value
   %t1 = load i64, ptr %l2_amount
+  %t3 = icmp slt i64 %t1, 0
+  %t4 = icmp uge i64 %t1, 64
+  %t5 = or i1 %t3, %t4
+  br i1 %t5, label %arith_trap_6, label %arith_cont_7
+arith_trap_6:
+  call void @llvm.trap()
+  unreachable
+arith_cont_7:
   %t2 = shl i64 %t0, %t1
   store i64 %t2, ptr %l3__t0
-  %t3 = load i64, ptr %l3__t0
-  %t4 = ashr i64 %t3, 1
-  store i64 %t4, ptr %l4__t1
-  %t5 = load i64, ptr %l4__t1
-  store i64 %t5, ptr %l0__return
+  %t8 = load i64, ptr %l3__t0
+  %t10 = icmp slt i64 1, 0
+  %t11 = icmp uge i64 1, 64
+  %t12 = or i1 %t10, %t11
+  br i1 %t12, label %arith_trap_13, label %arith_cont_14
+arith_trap_13:
+  call void @llvm.trap()
+  unreachable
+arith_cont_14:
+  %t9 = ashr i64 %t8, 1
+  store i64 %t9, ptr %l4__t1
+  %t15 = load i64, ptr %l4__t1
+  store i64 %t15, ptr %l0__return
   br label %bb1
 bb1:
-  %t6 = load i64, ptr %l0__return
-  ret i64 %t6
+  %t16 = load i64, ptr %l0__return
+  ret i64 %t16
 }
 
 define i64 @ql_2_main() {
@@ -96,47 +114,63 @@ bb0:
   store i64 %t4, ptr %l5__t2
   %t5 = load i64, ptr %l5__t2
   store i64 %t5, ptr %l6_xored
+  %t7 = icmp slt i64 6, 0
+  %t8 = icmp uge i64 6, 64
+  %t9 = or i1 %t7, %t8
+  br i1 %t9, label %arith_trap_10, label %arith_cont_11
+arith_trap_10:
+  call void @llvm.trap()
+  unreachable
+arith_cont_11:
   %t6 = shl i64 1, 6
   store i64 %t6, ptr %l7__t3
-  %t7 = load i64, ptr %l7__t3
-  %t8 = ashr i64 %t7, 2
-  store i64 %t8, ptr %l8__t4
-  %t9 = load i64, ptr %l8__t4
-  store i64 %t9, ptr %l9_shifted
-  %t10 = xor i64 7, -1
-  store i64 %t10, ptr %l10__t5
-  %t11 = load i64, ptr %l10__t5
-  store i64 %t11, ptr %l11_negated
-  %t12 = load i64, ptr %l2_anded
-  %t13 = load i64, ptr %l4_ored
-  %t14 = call i64 @ql_0_mix(i64 %t12, i64 %t13)
-  store i64 %t14, ptr %l12__t6
-  %t15 = load i64, ptr %l12__t6
-  %t16 = load i64, ptr %l6_xored
-  %t17 = add i64 %t15, %t16
-  store i64 %t17, ptr %l13__t7
-  %t18 = load i64, ptr %l9_shifted
-  %t19 = call i64 @ql_1_shifts(i64 %t18, i64 3)
-  store i64 %t19, ptr %l14__t8
-  %t20 = load i64, ptr %l13__t7
-  %t21 = load i64, ptr %l14__t8
-  %t22 = add i64 %t20, %t21
-  store i64 %t22, ptr %l15__t9
-  %t23 = load i64, ptr %l15__t9
-  %t24 = load i64, ptr %l11_negated
-  %t25 = add i64 %t23, %t24
-  store i64 %t25, ptr %l16__t10
-  %t26 = load i64, ptr %l16__t10
-  store i64 %t26, ptr %l17_total
-  %t27 = load i64, ptr %l17_total
-  %t28 = sub i64 %t27, 45
-  store i64 %t28, ptr %l18__t11
-  %t29 = load i64, ptr %l18__t11
-  store i64 %t29, ptr %l0__return
+  %t12 = load i64, ptr %l7__t3
+  %t14 = icmp slt i64 2, 0
+  %t15 = icmp uge i64 2, 64
+  %t16 = or i1 %t14, %t15
+  br i1 %t16, label %arith_trap_17, label %arith_cont_18
+arith_trap_17:
+  call void @llvm.trap()
+  unreachable
+arith_cont_18:
+  %t13 = ashr i64 %t12, 2
+  store i64 %t13, ptr %l8__t4
+  %t19 = load i64, ptr %l8__t4
+  store i64 %t19, ptr %l9_shifted
+  %t20 = xor i64 7, -1
+  store i64 %t20, ptr %l10__t5
+  %t21 = load i64, ptr %l10__t5
+  store i64 %t21, ptr %l11_negated
+  %t22 = load i64, ptr %l2_anded
+  %t23 = load i64, ptr %l4_ored
+  %t24 = call i64 @ql_0_mix(i64 %t22, i64 %t23)
+  store i64 %t24, ptr %l12__t6
+  %t25 = load i64, ptr %l12__t6
+  %t26 = load i64, ptr %l6_xored
+  %t27 = add i64 %t25, %t26
+  store i64 %t27, ptr %l13__t7
+  %t28 = load i64, ptr %l9_shifted
+  %t29 = call i64 @ql_1_shifts(i64 %t28, i64 3)
+  store i64 %t29, ptr %l14__t8
+  %t30 = load i64, ptr %l13__t7
+  %t31 = load i64, ptr %l14__t8
+  %t32 = add i64 %t30, %t31
+  store i64 %t32, ptr %l15__t9
+  %t33 = load i64, ptr %l15__t9
+  %t34 = load i64, ptr %l11_negated
+  %t35 = add i64 %t33, %t34
+  store i64 %t35, ptr %l16__t10
+  %t36 = load i64, ptr %l16__t10
+  store i64 %t36, ptr %l17_total
+  %t37 = load i64, ptr %l17_total
+  %t38 = sub i64 %t37, 45
+  store i64 %t38, ptr %l18__t11
+  %t39 = load i64, ptr %l18__t11
+  store i64 %t39, ptr %l0__return
   br label %bb1
 bb1:
-  %t30 = load i64, ptr %l0__return
-  ret i64 %t30
+  %t40 = load i64, ptr %l0__return
+  ret i64 %t40
 }
 
 define i32 @main() {
