@@ -1,3 +1,8 @@
+//! Driving a full build: code generation, the external toolchain, and artifact layout.
+//!
+//! [`build_file`] and friends take a source file through the backend and then through
+//! clang/ar to produce the requested artifact.
+
 mod atomic_write;
 mod build;
 mod ffi;

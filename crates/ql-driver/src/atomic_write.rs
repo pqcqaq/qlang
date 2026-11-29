@@ -20,7 +20,7 @@ pub(crate) fn replace_file_atomically(path: &Path, temp_path: &Path) -> io::Resu
         let _ = fs::remove_file(temp_path);
         return Err(error);
     }
-    match replace_file(path, &temp_path) {
+    match replace_file(path, temp_path) {
         Ok(()) => Ok(()),
         Err(error) => {
             let _ = fs::remove_file(temp_path);

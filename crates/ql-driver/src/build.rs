@@ -121,8 +121,9 @@ impl ToolchainEmissionWorkspace {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BuildEmit {
+    #[default]
     LlvmIr,
     Assembly,
     Object,
@@ -144,8 +145,9 @@ impl BuildEmit {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BuildProfile {
+    #[default]
     Debug,
     Release,
 }
@@ -172,18 +174,6 @@ pub struct BuildOptions {
 pub struct BuildCHeaderOptions {
     pub output: Option<PathBuf>,
     pub surface: CHeaderSurface,
-}
-
-impl Default for BuildEmit {
-    fn default() -> Self {
-        Self::LlvmIr
-    }
-}
-
-impl Default for BuildProfile {
-    fn default() -> Self {
-        Self::Debug
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
