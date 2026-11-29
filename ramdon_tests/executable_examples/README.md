@@ -1,6 +1,6 @@
 # Executable Examples
 
-The regression test `executable_examples_build_and_run` builds each of these 63 files with
+The regression test `executable_examples_build_and_run` builds each of these 65 files with
 `ql build --emit exe`, runs the binary, and asserts the recorded exit code.
 
 | File | Covers | Exit |
@@ -68,6 +68,8 @@ The regression test `executable_examples_build_and_run` builds each of these 63 
 | `61_sync_integer_literal_radix_normalization.ql` | integer literal radix normalization in match patterns | `42` |
 | `62_sync_bitwise_and_shift_expressions.ql` | bitwise and shift operators on Int | `24` |
 | `63_sync_integer_cast_and_narrow_literals.ql` | `as` integer casts and narrow integer literals | `7` |
+| `64_sync_raw_pointer_address_and_deref.ql` | `&x` / `*p` raw pointer round trip through `*mut` and `*const` parameters | `66` |
+| `65_sync_raw_pointer_none_null_values.ql` | `none` null raw pointer values and raw pointer `==` / `!=` `none` | `42` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

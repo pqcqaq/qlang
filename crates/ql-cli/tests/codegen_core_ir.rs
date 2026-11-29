@@ -102,5 +102,11 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/integer_cast_operators.ll",
             context: "integer cast and narrow literal LLVM IR regression",
         },
+        CoreIrCase {
+            name: "raw_pointers_llvm_ir",
+            source_relative: "fixtures/codegen/pass/raw_pointers.ql",
+            expected_relative: "tests/codegen/pass/raw_pointers.ll",
+            context: "raw pointer address-of, dereference, and `none` LLVM IR regression",
+        },
     ]
 }

@@ -339,6 +339,16 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/63_sync_integer_cast_and_narrow_literals.ql",
             expected_exit: 7,
         },
+        ExecutableExampleCase {
+            name: "sync_raw_pointer_address_and_deref",
+            source_relative: "ramdon_tests/executable_examples/64_sync_raw_pointer_address_and_deref.ql",
+            expected_exit: 66,
+        },
+        ExecutableExampleCase {
+            name: "sync_raw_pointer_none_null_values",
+            source_relative: "ramdon_tests/executable_examples/65_sync_raw_pointer_none_null_values.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
