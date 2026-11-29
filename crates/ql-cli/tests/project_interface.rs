@@ -4989,8 +4989,8 @@ name = "tool"
 }
 
 #[test]
-fn project_emit_interface_check_keeps_checking_other_workspace_members_when_one_member_manifest_is_invalid(
-) {
+fn project_emit_interface_check_keeps_checking_other_workspace_members_when_one_member_manifest_is_invalid()
+ {
     let workspace_root = workspace_root();
     let temp = TempDir::new("ql-project-interface-check-workspace-invalid-member");
     let project_root = temp.path().join("workspace-only");

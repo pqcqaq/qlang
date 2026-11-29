@@ -103,11 +103,8 @@ pub(crate) fn prepare_project_test_target_build(
         select_project_build_plan_root_members(workspace_members, &[manifest_path.to_path_buf()]);
     let build_plan =
         resolve_project_build_plan_members(workspace_members, &selected_members, command_label)?;
-    let additional_link_inputs = project_test_link_inputs(
-        &build_plan,
-        dependency_options,
-        profile_overridden,
-    );
+    let additional_link_inputs =
+        project_test_link_inputs(&build_plan, dependency_options, profile_overridden);
     let source = read_project_source_for_build(path, None, false, report_failure)?;
     let mut bridge_items = render_direct_dependency_bridge_items(
         command_label,
@@ -204,7 +201,12 @@ pub(crate) fn project_dependency_link_inputs(
         if plan_member.require_targets {
             continue;
         }
-        collect_library_link_inputs(&mut outputs, plan_member, dependency_options, profile_overridden);
+        collect_library_link_inputs(
+            &mut outputs,
+            plan_member,
+            dependency_options,
+            profile_overridden,
+        );
     }
     outputs
 }
@@ -222,7 +224,12 @@ pub(crate) fn project_test_link_inputs(
 ) -> Vec<PathBuf> {
     let mut outputs = Vec::new();
     for plan_member in build_plan.iter().rev() {
-        collect_library_link_inputs(&mut outputs, plan_member, dependency_options, profile_overridden);
+        collect_library_link_inputs(
+            &mut outputs,
+            plan_member,
+            dependency_options,
+            profile_overridden,
+        );
     }
     outputs
 }
