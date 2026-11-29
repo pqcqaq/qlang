@@ -1,0 +1,220 @@
+//! Package and dependency loading entry points.
+
+use std::fs;
+use std::path::Path;
+
+use ql_borrowck::analyze_module as analyze_borrowck;
+use ql_diagnostics::Diagnostic;
+use ql_hir::lower_module;
+use ql_mir::lower_module_with_typeck as lower_mir_with_typeck;
+use ql_parser::parse_source;
+use ql_project::InterfaceError;
+use ql_project::ProjectManifest;
+use ql_project::collect_package_sources;
+use ql_project::default_interface_path;
+use ql_project::load_interface_artifact;
+use ql_project::load_project_manifest;
+use ql_project::load_reference_manifests;
+use ql_resolve::resolve_module;
+use ql_typeck::analyze_module as analyze_types;
+
+use crate::query::QueryIndex;
+use crate::root_binding::parse_errors_to_diagnostics;
+use crate::runtime;
+use crate::symbol_index::index_dependency_symbols;
+use crate::types::{
+    Analysis, DependencyInterface, PackageAnalysis, PackageAnalysisError, PackageModuleAnalysis,
+};
+/// Analyze one source string. Parse failures are returned as diagnostics directly.
+/// Resolution and type diagnostics are stored on the returned [`Analysis`] even when errors exist.
+pub fn analyze_source(source: &str) -> Result<Analysis, Vec<Diagnostic>> {
+    let ast = parse_source(source).map_err(parse_errors_to_diagnostics)?;
+    let hir = lower_module(&ast);
+    let resolution = resolve_module(&hir);
+    let typeck = analyze_types(&hir, &resolution);
+    let mir = lower_mir_with_typeck(&hir, &resolution, &typeck);
+    let borrowck = analyze_borrowck(&hir, &resolution, &typeck, &mir);
+    let index = QueryIndex::build(source, &hir, &resolution, &typeck);
+    let runtime_requirements = runtime::collect_runtime_requirements(source, &hir);
+    let mut diagnostics = resolution.diagnostics.clone();
+    diagnostics.extend(typeck.diagnostics().iter().cloned());
+    diagnostics.extend(borrowck.diagnostics().iter().cloned());
+
+    Ok(Analysis {
+        ast,
+        hir,
+        mir,
+        resolution,
+        typeck,
+        borrowck,
+        index,
+        runtime_requirements,
+        diagnostics,
+    })
+}
+
+pub fn analyze_package(path: &Path) -> Result<PackageAnalysis, PackageAnalysisError> {
+    let manifest = load_project_manifest(path).map_err(PackageAnalysisError::Project)?;
+    let files = collect_package_sources(&manifest).map_err(PackageAnalysisError::Project)?;
+
+    let mut modules = Vec::with_capacity(files.len());
+    for file in files {
+        let source = fs::read_to_string(&file).map_err(|error| PackageAnalysisError::Read {
+            path: file.clone(),
+            error,
+        })?;
+        let analysis = analyze_source(&source).map_err(|diagnostics| {
+            PackageAnalysisError::SourceDiagnostics {
+                path: file.clone(),
+                source: source.clone(),
+                diagnostics,
+            }
+        })?;
+        if analysis.has_errors() {
+            return Err(PackageAnalysisError::SourceDiagnostics {
+                path: file,
+                source,
+                diagnostics: analysis.diagnostics().to_vec(),
+            });
+        }
+        modules.push(PackageModuleAnalysis {
+            path: file,
+            analysis,
+        });
+    }
+
+    let dependencies = load_package_dependencies(&manifest)?;
+
+    Ok(PackageAnalysis {
+        manifest,
+        modules,
+        dependencies,
+    })
+}
+
+pub fn analyze_package_dependencies(path: &Path) -> Result<PackageAnalysis, PackageAnalysisError> {
+    let manifest = load_project_manifest(path).map_err(PackageAnalysisError::Project)?;
+    let dependencies = load_package_dependencies(&manifest)?;
+    Ok(PackageAnalysis {
+        manifest,
+        modules: Vec::new(),
+        dependencies,
+    })
+}
+
+pub fn analyze_available_package_dependencies(
+    path: &Path,
+) -> Result<Vec<DependencyInterface>, PackageAnalysisError> {
+    let manifest = load_project_manifest(path).map_err(PackageAnalysisError::Project)?;
+    Ok(load_available_package_dependencies(&manifest))
+}
+
+pub fn analyze_package_with_available_dependencies(
+    path: &Path,
+) -> Result<PackageAnalysis, PackageAnalysisError> {
+    let manifest = load_project_manifest(path).map_err(PackageAnalysisError::Project)?;
+    let dependencies = load_available_package_dependencies(&manifest);
+    Ok(PackageAnalysis {
+        manifest,
+        modules: Vec::new(),
+        dependencies,
+    })
+}
+
+fn load_package_dependencies(
+    manifest: &ProjectManifest,
+) -> Result<Vec<DependencyInterface>, PackageAnalysisError> {
+    let dependency_manifests =
+        load_reference_manifests(manifest).map_err(PackageAnalysisError::Project)?;
+    let mut dependencies = Vec::with_capacity(dependency_manifests.len());
+    for dependency_manifest in dependency_manifests {
+        let interface_path =
+            default_interface_path(&dependency_manifest).map_err(PackageAnalysisError::Project)?;
+        if !interface_path.is_file() {
+            let package_name = dependency_manifest
+                .package
+                .as_ref()
+                .map(|package| package.name.clone())
+                .unwrap_or_else(|| "<unknown>".to_owned());
+            return Err(PackageAnalysisError::InterfaceNotFound {
+                package_name,
+                path: interface_path,
+            });
+        }
+        let artifact = load_interface_artifact(&interface_path).map_err(|error| match error {
+            InterfaceError::Read { path, error } => PackageAnalysisError::Read { path, error },
+            InterfaceError::Parse { path, message } => {
+                PackageAnalysisError::InterfaceParse { path, message }
+            }
+        })?;
+        let symbols = index_dependency_symbols(&artifact);
+        dependencies.push(DependencyInterface {
+            manifest: dependency_manifest,
+            interface_path,
+            artifact,
+            symbols,
+        });
+    }
+    Ok(dependencies)
+}
+
+fn load_available_package_dependencies(manifest: &ProjectManifest) -> Vec<DependencyInterface> {
+    let manifest_dir = manifest
+        .manifest_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    let mut dependencies = Vec::with_capacity(manifest.references.packages.len());
+
+    for package in &manifest.references.packages {
+        let dependency_manifest = match load_project_manifest(&manifest_dir.join(package)) {
+            Ok(manifest) => manifest,
+            Err(_) => continue,
+        };
+        let interface_path = match default_interface_path(&dependency_manifest) {
+            Ok(path) => path,
+            Err(_) => continue,
+        };
+        if !interface_path.is_file() {
+            continue;
+        }
+        let artifact = match load_interface_artifact(&interface_path) {
+            Ok(artifact) => artifact,
+            Err(_) => continue,
+        };
+        let symbols = index_dependency_symbols(&artifact);
+        dependencies.push(DependencyInterface {
+            manifest: dependency_manifest,
+            interface_path,
+            artifact,
+            symbols,
+        });
+    }
+
+    dependencies
+}
+
+fn normalized_relative_source_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+pub(crate) fn normalized_module_source_path(path: &str) -> String {
+    path.replace('\\', "/").trim_start_matches("./").to_owned()
+}
+
+pub(crate) fn package_module_source_path(
+    package: &PackageAnalysis,
+    module_path: &Path,
+) -> Option<String> {
+    let package_root = package.manifest.manifest_path.parent()?;
+    let relative_path = module_path.strip_prefix(package_root).ok()?;
+    Some(normalized_relative_source_path(relative_path))
+}
+
+pub(crate) fn package_module_matches_source_path(
+    package: &PackageAnalysis,
+    module_path: &Path,
+    source_path: &str,
+) -> bool {
+    package_module_source_path(package, module_path)
+        .is_some_and(|relative_path| relative_path == normalized_module_source_path(source_path))
+}
