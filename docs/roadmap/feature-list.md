@@ -15,7 +15,7 @@
 - generics：真实 direct-call specialization、数组长度泛型、stdlib 下游 smoke。
 - LSP：diagnostics、hover、definition、references、completion、semantic tokens、formatting、code actions、document symbols、workspace symbols、基础 hierarchy。
 - 质量：parser/codegen/diagnostics/LSP/stdlib/project 回归和真实项目 smoke。
-- 自举前置能力：整数常量归一化、位运算、窄整数与 `as`、指针与 `none`、堆分配、字符串读写与文件 I/O。
+- 自举前置能力：前四项（整数常量归一化、位运算、窄整数与 `as`、指针与 `none`）已完成；剩下堆分配、字符串读写与文件 I/O。
 
 ## P1：可用性扩面
 

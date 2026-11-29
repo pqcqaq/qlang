@@ -11,14 +11,14 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（144 个 .rs、685 个 `#[test]`） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（145 个 .rs、685 个 `#[test]`） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（418 个 .rs、1799 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（405 个 .ql）、`tests/codegen/pass/`（133 个 golden） |
+| 代码生成 golden | `fixtures/codegen/pass/`（408 个 .ql）、`tests/codegen/pass/`（136 个 golden） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（17 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
-| 可执行 smoke | `ramdon_tests/`（285 个文件：`executable_examples` 61 个 .ql、`async_program_surface_examples` 222 个 .ql） |
+| 可执行 smoke | `ramdon_tests/`（289 个文件：`executable_examples` 65 个 .ql、`async_program_surface_examples` 222 个 .ql） |
 
-规模：`crates/` 下 999 个 .rs、约 45.4 万行（453836 行，含测试）。提交 2508，最近提交 2026-11-29。
+规模：`crates/` 下 1001 个 .rs、约 45.7 万行（456766 行，含测试）。提交 2522，最近提交 2026-11-29。
 
 17 个 lib crate 的 `src/lib.rs` 是门面，合计 369 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
 
@@ -222,9 +222,8 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 
 语言目标是自举。下面这些是当前写不出编译器所缺的能力，状态与顺序见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 
-- 无解引用：`let v = *p` 报 `expected expression`。一元运算只有 `Not`/`Neg`/`Await`/`Spawn`。证据：`crates/ql-ast/src/expr.rs:125`。
-- 无堆：`malloc` 只在 codegen 内联 runtime 里出现（`crates/ql-codegen-llvm/src/emitter.rs:6947`）。用户代码可 `extern "c"` 声明并调用，但拿到地址也无法解引用。
-- 指针类型不进后端：`*const U8` 作为返回类型报 `does not support return type *const U8 yet`；`none` 报 `does not support none yet`。
+- 裸指针已可用：`*const T` / `*mut T` 类型、`&x` 取地址、`*p` 解引用、`none` 空值与指针 `==` / `!=` 比较（含与 `none` 比较）。解引用与取地址都要求 `unsafe {}`，块外分别报 `dereferencing a raw pointer requires an `unsafe` block` 与 `taking the address of a value requires an `unsafe` block`。证据：`crates/ql-ast/src/expr.rs:135` 的 `UnaryOp` 九个变体、`crates/ql-parser/src/parser/expr.rs:238` 与 `:250` 的一元产生式、`crates/ql-typeck/src/typing.rs:778` 的 `require_unsafe_context`、`crates/ql-codegen-llvm/src/abi.rs:65` 与 `:183` 的 `Ty::Pointer` 映射。回归：`ramdon_tests/executable_examples/64_sync_raw_pointer_address_and_deref.ql`（退出码 66）、`65_sync_raw_pointer_none_null_values.ql`（退出码 42）、`tests/codegen/pass/raw_pointers.ll`。尚未实现：`*p = v` 指针赋值、指针算术、`*mut` 与 `*const` 之间的隐式转换（`*const` 赋给 `*mut` 报 `expected `*mut Int`, found `*const Int``）。
+- 无堆：`malloc` 只在 codegen 内联 runtime 里出现（`crates/ql-codegen-llvm/src/emitter.rs:7014` 的 `render_runtime_heap_declarations`）。用户代码可 `extern "c"` 声明并调用，配合上一行的裸指针能读写这块内存；缺的是 `Box` / `Vec` 这类语言层容器。
 - `String` 是只读视图：LLVM 表示 `{ ptr, i64 }`、16 字节（`crates/ql-codegen-llvm/src/abi.rs:22`、`:26`）。`s[0]` 报 `indexing is not supported on type String`；`s.len()` 报 `member access is not supported on type String`；`a + b` 报 `binary operator + expects numeric operands`。
 - 字面量缺 `char` 与字节串：`'a'` 报 `unexpected character`；`b"abc"` 报 `unresolved value b`。
 - `as` 转换与窄整数字面量已实现：整型之间互转，`let n: U8 = 200`、`let n: USize = 8` 直接落地并按范围检查。`Bool`、`Char`、`String`、struct、enum 与泛型一律显式拒绝。证据：`crates/ql-typeck/src/typing.rs:942` 的 `fn check_cast`、`crates/ql-typeck/src/types.rs:515` 的 `integer_value_fits`、`crates/ql-codegen-llvm/src/naming.rs:416` 的 `integer_cast_opcode`。

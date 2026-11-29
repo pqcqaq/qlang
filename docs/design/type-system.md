@@ -97,7 +97,7 @@ trait 用于静态分发与能力约束。object-safe 动态分发未实现：�
 
 结论：P0 只显式化 `unsafe`、`async`、`ffi` 三类边界。
 
-- `unsafe`：`unsafe {}` 可解析与检查，门控未实现
+- `unsafe`：`unsafe {}` 已门控裸指针的解引用与取地址，块外使用报 `dereferencing a raw pointer requires an `unsafe` block`
 - `async`：`async fn`、`await`、`spawn`、`for await` 已落地
 - `ffi`：`extern "c"` 声明与导出已落地
 

@@ -20,19 +20,12 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 语言现在写不出编译器。这不是进度不够，而是缺几类构造。以下每条都在本仓库实测，报错原文照录。
 
-### 没有间接寻址
+### 没有容器
 
-- `let v = *p` 报 `expected expression`。解引用不是表达式。
-- 一元运算只有五个：`Not`、`BitNot`、`Neg`、`Await`、`Spawn`，没有解引用与取地址。证据：`crates/ql-ast/src/expr.rs:135`。
-- 指针类型能写进签名，但后端拒绝 lower：`*const U8` 作为返回类型报 `does not support return type *const U8 yet`。
-- 外部函数返回 `*const U8` 可以声明并通过 `ql check`，到 codegen 才拒绝。
-
-### 没有堆
-
-- 没有 `Box`、`Vec`、裸指针解引用。编译器所有结构都在这三者上。
+- 没有 `Box`、`Vec`。编译器所有结构都在这两者上，树与链表无处可写。
 - `malloc` 只出现在 codegen 内联的 runtime 支持里。证据：`crates/ql-codegen-llvm/src/emitter.rs:7014` 的 `render_runtime_heap_declarations`。
-- 用户代码可以用 `extern "c"` 声明 `malloc` 并调用 `malloc(8)`，构建通过。这是唯一一条可用的堆入口。
-- 但没有解引用，拿到地址也读不到内容。
+- 用户代码可以用 `extern "c"` 声明 `malloc` 并调用 `malloc(8)`，构建通过；配合裸指针可读写这块内存。这是唯一一条可用的堆入口。
+- 裸指针的剩余缺口是 `*p = v` 赋值与指针算术，写入仍需先转成数组或成员投影的赋值路径。
 
 ### 字符串是只读视图
 
@@ -98,6 +91,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 - 位运算（2026-11-29）。`& | ^ << >>` 与一元 `~` 已实现，优先级与 Rust 一致，作用在 `Int` 上。实现在 `crates/ql-lexer/src/token.rs`、`crates/ql-parser/src/parser/expr.rs`、`crates/ql-codegen-llvm/src/renderer.rs`。回归：`ramdon_tests/executable_examples/62_sync_bitwise_and_shift_expressions.ql` 与 `tests/codegen/pass/bitwise_operators.ll`。
 - `as` 转换与窄整数字面量（2026-11-29）。整型之间可互转，`let n: U8 = 200` 这类字面量按期望类型落地并做范围检查。实现在 `crates/ql-ast/src/expr.rs`、`crates/ql-parser/src/parser/expr.rs`、`crates/ql-typeck/src/typing.rs`、`crates/ql-codegen-llvm/src/naming.rs`。回归：`ramdon_tests/executable_examples/63_sync_integer_cast_and_narrow_literals.ql` 与 `tests/codegen/pass/integer_cast_operators.ll`。
+- 裸指针（2026-11-29）。`*const T` / `*mut T` 类型、`&x` 取地址、`*p` 解引用、`none` 空值、指针 `==` / `!=` 已实现，解引用与取地址要求 `unsafe {}`。实现在 `crates/ql-ast/src/expr.rs` 的 `UnaryOp::Deref` / `AddressOf`、`crates/ql-parser/src/parser/expr.rs` 的一元产生式、`crates/ql-typeck/src/typing.rs` 的 `require_unsafe_context`、`crates/ql-codegen-llvm/src/abi.rs` 的 `Ty::Pointer` 映射。回归：`ramdon_tests/executable_examples/64_sync_raw_pointer_address_and_deref.ql`（退出码 66）、`65_sync_raw_pointer_none_null_values.ql`（退出码 42）、`tests/codegen/pass/raw_pointers.ll`。未做的部分：`*p = v` 赋值、指针算术、`*const` 到 `*mut` 的隐式转换。
 - 整数常量归一化（2026-11-29）。十六进制、二进制、八进制、下划线写法现在先转成十进制再进 LLVM IR。实现在 `crates/ql-codegen-llvm/src/literals.rs`，接线在 `crates/ql-codegen-llvm/src/renderer.rs` 的三处常量渲染与 `src/analysis.rs` 的两处 match pattern 渲染。回归：`ramdon_tests/executable_examples/61_sync_integer_literal_radix_normalization.ql` 与 `tests/codegen/pass/integer_literal_radix_normalization.ll`。
 
 ## 已经能用的
@@ -117,6 +111,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - `?` 在 `Result` 返回位置上可解析。
 - 函数返回 struct 与返回定长数组，调用点取值可用。
 - 函数返回 `Option` 与 `Result` 只在不被调用时能 lower；一旦有调用点就报 `does not support return type std.result.Result[Int, Int] yet`，与 `### 没有 prelude` 同一根因。
+- 裸指针：`*const T` / `*mut T`、`&x` 取地址、`*p` 解引用、`none` 空值、指针 `==` / `!=`（含与 `none`）。多级指针与 struct 字段里的指针同样可用。`*p = v` 与指针算术仍报错。
 
 ## 阶段
 
@@ -128,7 +123,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 - 窄整数字面量与 `as` 转换：`USize`、`U8`、`I32` 等。已于 2026-11-29 完成，见 `## 已修的阻塞项`。
 - 位运算：`&`、`|`、`^`、`<<`、`>>`、`~`。已于 2026-11-29 完成，见 `## 已修的阻塞项`。
-- 指针：`*const T` / `*mut T` 的类型、`none` 空值、`*p` 解引用、`&x` 取地址、`unsafe` 门控。
+- 指针：`*const T` / `*mut T` 的类型、`none` 空值、`*p` 解引用、`&x` 取地址、`unsafe` 门控。已于 2026-11-29 完成，见 `## 已修的阻塞项`。剩余 `*p = v` 赋值与指针算术尚未实现。
 - 堆：`Box[T]` 或等价的 `alloc` / `dealloc` 内置，加上 `malloc`/`free` 的 C ABI 路径。
 - 字符串：索引、`len`、切片、拼接、与 `Bytes` 互转。
 - 文件 I/O：`open`/`read`/`write`/`close` 走 C ABI，加一个 `ql-runtime` 的受控封装。

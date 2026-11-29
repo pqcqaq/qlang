@@ -61,7 +61,7 @@ extern "c" pub fn q_add(left: I32, right: I32) -> I32 {
 边界规则：
 
 - 必须显式写 ABI 字符串，漏写报 ``expected ABI string after `extern` ``
-- 指针类型可声明；`unsafe` 门控与解引用未实现
+- 指针类型可声明并往返使用：`*const T` / `*mut T`、`&x` 取地址、`*p` 解引用、`none` 空值，均需 `unsafe {}` 包裹。指针赋值与指针算术未实现
 - 自动生成安全包装层：未实现
 - 导出声明必须带函数体：只写 `extern "c" pub fn ...;` 报 `expected item declaration`
 
