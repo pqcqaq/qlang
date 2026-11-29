@@ -1,0 +1,422 @@
+# 标准库设计
+
+本文给 `stdlib/` 定一份最终形状：Go 标准库的「简洁」是怎么做到的，Qlang 现在偏离在哪，五个包各自应该导出什么，命名怎么定，怎么迁过去，以及哪些 Go 风格在今天的 Qlang 上做不到、缺哪种语言能力。
+
+判定基线：`ql 0.1.0`，`target/lead/debug/ql.exe`。文中每个 `.ql` 示例都用 `ql check <file>` 实跑过，回 `ok` 才写进来。示例跑在一个镜像了本文的五包布局的草稿工作区里（`target/agent-stdlib2/`，包名 `core`/`array`/`option`/`result`/`test`）；按本文落地后仓库里同样的调用前缀会变成 `std.core` 等。
+
+## 1. Go 标准库简洁在哪
+
+`strings`/`slices`/`strconv` 的「简洁」不是写得短，是四条判据同时成立：
+
+1. **一包一职责，且职责是「对什么做操作」**。`strings` 管字符串，`slices` 管切片，`strconv` 管字符串与数值互转。包边界是数据类型，不是操作种类，也不是数值类型。
+2. **函数名是动词或纯名词，不带类型**。`strings.TrimSpace`、`slices.Sort`、`strconv.Atoi`。名字里出现 `Int`/`String` 就是信号：这要么该被泛型消掉，要么本来就不该是独立函数。
+3. **不转发，不包装语言运算符**。`slices` 不提供 `slices.Len`（`len` 是语言内建），不提供 `slices.Max` 的 `int` 专版。`strconv.Atoi` 是确有独立语义的转换，不是 `+` 的别名。
+4. **一物一名，全库唯一**。Go 有包限定调用，`strings.Index` 与 `slices.Index` 同名不冲突，所以「一物一名」不会被包边界打乱。
+
+判据落地成一条可执行的自检：**导出名里出现类型后缀、与另一个包的导出名重名、或者函数体只有一行转调别的包 —— 三者中任一成立，这个函数就该删或该改名**。
+
+## 2. 现状：把「包」拆成了「类型后缀函数族」
+
+当前 `stdlib/` 五个包共 **171** 个 `pub fn`：`core` 55、`array` 17、`option` 6、`result` 10、`test` 83。
+
+四条判据每条都被违反过：
+
+| 判据 | 现状 | 例 |
+| --- | --- | --- |
+| 名字不带类型 | `core` 55 个里 55 个都带 `_int`/`_ints`/`_bool`/`_bools` | `max_int`、`sum_ints`、`all_bools` |
+| 不转发 | `array` 17 个里 8 个只转调 `core` | `sum_int_array` → `sum_ints` |
+| 不包装运算符 | `core` 有 9 个布尔 wrapper | `not_bool`、`and_bool`、`xor_bool` |
+| 一物一名 | 同一个 `max` 被拆成 `max_int`（两参）与 `max_ints`（数组） | 见 §6「不能重载」 |
+
+`core` 内部还有三处纯别名：`lower_bound_int`/`upper_bound_int` 与 `min_int`/`max_int` 等价，`range_span_int` 与 `abs_diff_int` 等价，`*_bounds_*` 与把两个边界先排序再调 `*_range_*` 等价。`median_ints` 内联了 12 行冒泡排序 —— 排序属于 `array`，不属于数值。
+
+`test` 的 83 个里 **77 个是 `expect_<core 或 array 函数名>` 的转发**，剩下 6 个是真断言。它的前 54 行是 `use std.core.*` 的重导出。
+
+## 3. 目标 API 表
+
+五包 **55** 个导出函数，净删 **116**。
+
+### `std.core`：55 → 16
+
+职责收窄为「标量与数值数组的算术与比较」，不做数组结构操作（那归 `array`），不做断言（归 `test`）。
+
+| 函数 | 签名 | 作用 | 对应今天的函数 | 新能力 |
+| --- | --- | --- | --- | --- |
+| `abs` | `(Int) -> Int` | 绝对值 | `abs_int` | 无 |
+| `min` | `(Int, Int) -> Int` | 两值较小者 | `min_int`（兼 `lower_bound_int`） | 无 |
+| `max` | `(Int, Int) -> Int` | 两值较大者 | `max_int`（兼 `upper_bound_int`） | 无 |
+| `clamp` | `(Int, Int, Int) -> Int` | 截到闭区间 | `clamp_int`（兼 `clamp_min_int`/`clamp_max_int`/`clamp_bounds_int`） | 无 |
+| `sign` | `(Int) -> Int` | -1 / 0 / 1 | `sign_int` | 无 |
+| `compare` | `(Int, Int) -> Int` | 三路比较 | `compare_int` | 无 |
+| `diff` | `(Int, Int) -> Int` | 无符号差 | `abs_diff_int`（兼 `range_span_int`） | 无 |
+| `distance` | `(Int, Int, Int) -> Int` | 到区间距离，区间内为 0 | `distance_to_range_int`（兼 `distance_to_bounds_int`） | 无 |
+| `div` | `(Int, Int) -> (Int, Bool)` | 商 + 是否可除 | `quotient_or_zero_int` | 无（元组解构已有） |
+| `rem` | `(Int, Int) -> (Int, Bool)` | 余 + 是否可除 | `remainder_or_zero_int` | 无 |
+| `sum` | `[Int; N] -> Int` | 求和 | `sum_ints` | 无 |
+| `product` | `[Int; N] -> Int` | 连乘 | `product_ints` | 无 |
+| `average` | `[Int; N] -> Int` | 均值（`N == 0` 回 0） | `average_ints` | 无 |
+| `min_of` | `[Int; N] -> Int` | 最小元素 | `min_ints` | 无 |
+| `max_of` | `[Int; N] -> Int` | 最大元素 | `max_ints` | 无 |
+| `median` | `[Int; N] -> Int` | 中位数（内部做原地交换，不跨包调 `array`） | `median_ints` | 无 |
+
+删除 39 个：`*_bounds_*` 5 个、`lower_bound`/`upper_bound`/`range_span`/`abs_diff` 4 个、`is_*` 谓词 16 个、`in_*`/`is_outside_*` 6 个、`is_ascending/descending` 4 个、布尔 wrapper 9 个。`is_*` 全部可由调用方一行写出（`value % 2 == 0`、`value > 0`），布尔 wrapper 全部是运算符别名。
+
+```ql
+use core.abs as abs
+use core.average as average
+use core.clamp as clamp
+use core.div as div
+use core.median as median
+use core.min_of as min_of
+
+fn main() -> Int {
+    let deviation = abs(0 - 12)
+    let bounded = clamp(deviation, 0, 10)
+    let coldest = min_of([4, 0 - 3, 9])
+    let middle = median([7, 1, 3])
+    let typical = average([2, 4, 6])
+    let (share, split) = div(bounded, 4)
+    if split {
+        return share + coldest + middle + typical
+    }
+    return 0
+}
+```
+
+`div` 用 `(Int, Bool)` 而不是 `Option[Int]`：解释器返回值是二元组，`(Int, Bool)` 的失败值 0 是确定的商 0，不是需要标记的缺省。
+
+### `std.array`：17 → 12
+
+职责是「任意元素类型的切片结构操作」，与 `core` 的分界是：**结构归 `array`，算术归 `core`**。
+
+| 函数 | 签名 | 作用 | 对应今天的函数 | 新能力 |
+| --- | --- | --- | --- | --- |
+| `len` | `[T; N] -> Int` | 长度 | `len_array` | 无 |
+| `is_empty` | `[T; N] -> Bool` | 是否空 | 无 | 无 |
+| `at` | `[T; N], Int -> Option[T]` | 越界安全索引 | `at_array_or`（签名改） | 无 |
+| `first_or` | `[T; N], T -> T` | 首元素或回退值 | `first_array`（加回退值） | 无 |
+| `last_or` | `[T; N], T -> T` | 末元素或回退值 | `last_array`（加回退值） | 无 |
+| `contains` | `[T; N], T -> Bool` | 是否含该值 | `contains_array` | 无 |
+| `index_of` | `[T; N], T -> Int` | 首次下标，无则 -1 | 无 | 无 |
+| `count` | `[T; N], T -> Int` | 出现次数 | `count_array` | 无 |
+| `any` | `[T; N], (T) -> Bool -> Bool` | 任一满足 | `any_bool_array`（泛型化） | 无（函数类型可用） |
+| `all` | `[T; N], (T) -> Bool -> Bool` | 全部满足 | `all_bool_array`（泛型化） | 无 |
+| `reverse` | `[T; N] -> [T; N]` | 反转 | `reverse_array` | 无 |
+| `sort` | `[T; N], (T, T) -> Bool -> [T; N]` | 按比较器排序 | 无（`median_ints` 里那份冒泡的内联版） | 无（函数类型可用） |
+
+删除 12 个：`first_array`/`last_array`（并入 `first_or`/`last_or`）、`count_mismatches_array`（`expect_eq` 的重复计数不该在库里）、`repeat_array`（`[value; N]` 是字面量语法）、`sum_int_array`/`product_int_array`/`average_int_array`/`max_int_array`/`min_int_array` 五个纯转发（数值归 `core`）、`all_bool_array`/`any_bool_array`/`none_bool_array`（布尔数组谓词，用 `any`/`all` 加一个 `(Bool) -> Bool` 即可）。`at` 由 `(values, index, fallback) -> T` 改为 `(values, index) -> Option[T]`：三参版本无法区分「值是 fallback」与「命中了等于 fallback 的值」。
+
+```ql
+use array.at as at
+use array.contains as contains
+use array.first_or as first_or
+use array.index_of as index_of
+use array.is_empty as is_empty
+use array.last_or as last_or
+use array.len as len
+use array.reverse as reverse
+use array.sort as sort
+use option.Option as Option
+use option.unwrap_or as unwrap_or
+
+fn ascending(left: Int, right: Int) -> Bool {
+    return left < right
+}
+
+fn main() -> Int {
+    let sizes = [3, 1, 2]
+    let sorted = sort(sizes, ascending)
+    let flipped = reverse(sorted)
+    let middle = unwrap_or(at(flipped, 1), 0)
+    let missing = unwrap_or(at(flipped, 9), 0 - 1)
+    let empty: [Int; 0] = []
+    let empty_first = unwrap_or(at(empty, 0), 0 - 2)
+    if is_empty(empty) {
+        if contains(flipped, 2) {
+            return first_or(flipped, 0) + last_or(flipped, 0) + middle + missing + empty_first
+        }
+    }
+    return len(flipped) + index_of(flipped, 2)
+}
+```
+
+`sort` 收 `(T, T) -> Bool` 比较器，所以一个函数同时服务 `Int` 与 `String` —— 这是「不把类型塞进名字」在 Qlang 上现在就能做到的形态（见 §6）。`at` 在 `[T; 0]` 上返回 `Option.None` 而不是编译器报下标越界，是它相对三参版本的第二个好处。
+
+### `std.option`：6 → 10
+
+| 函数 | 签名 | 作用 | 对应今天的函数 | 新能力 |
+| --- | --- | --- | --- | --- |
+| `is_some` | `Option[T] -> Bool` | 是否为 `Some` | `is_some` | 无 |
+| `is_none` | `Option[T] -> Bool` | 是否为 `None` | `is_none` | 无 |
+| `unwrap_or` | `Option[T], T -> T` | 取值或回退 | `unwrap_or` | 无 |
+| `unwrap` | `Option[T] -> T` | 取值，`None` 直接退出进程 | 无 | `Never`（暂用 `extern exit` + 自递归 `halt`） |
+| `expect` | `Option[T], Int -> T` | 取值，`None` 以给定退出码退出 | 无 | 同上 |
+| `map` | `Option[T], (T) -> T -> Option[T]` | 值上映射 | 无 | 跨包泛型桥接（受限：同入同出） |
+| `and_then` | `Option[T], (T) -> Option[T] -> Option[T]` | 链式 | 无 | 同上 |
+| `filter` | `Option[T], (T) -> Bool -> Option[T]` | 谓词保留 | 无 | 无（函数类型可用） |
+| `or` | `Option[T], Option[T] -> Option[T]` | 取首个 `Some` | `or_option`（改名） | 无 |
+| `flatten` | `Option[Option[T]] -> Option[T]` | 压平一层 | 无 | 无 |
+
+删除构造器函数 `some`/`none_option`（构造用 `Option.Some(v)`/`Option.None`），`or_option` 改名 `or`。新增 `map`/`and_then`/`filter`/`flatten`/`unwrap`/`expect` 六个。
+
+`unwrap` 与 `expect` 的实现依赖 `extern "c" fn exit(code: Int)` 加一个自递归的 `halt` 助手把「必然不返回」表达出来：
+
+```ql
+extern "c" fn exit(code: Int)
+
+fn halt[T](code: Int, value: Option[T]) -> T {
+    exit(code);
+    return match value {
+        Option.Some(inner) => inner,
+        Option.None => halt(code, value),
+    }
+}
+```
+
+`map`/`and_then` 的变换函数写成 `(T) -> T` 而不是 `(T) -> U`：跨包调用未标注类型的泛型函数目前报 `cannot synthesize direct dependency public function bridge for generic function`，写成同入同出就不需要调用点标注。代价是 `Option[Int] -> Option[String]` 这类映射得由调用方自己写 match。等跨包泛型落地后应放宽为 `(T) -> U`。
+
+```ql
+use option.Option as Option
+use option.and_then as and_then
+use option.filter as filter
+use option.map as map
+use option.unwrap_or as unwrap_or
+
+fn parse_digit(value: Int) -> Option[Int] {
+    if value >= 0 {
+        if value <= 9 {
+            return Option.Some(value)
+        }
+    }
+    return Option.None
+}
+
+fn double(value: Int) -> Int {
+    return value * 2
+}
+
+fn is_large(value: Int) -> Bool {
+    return value > 10
+}
+
+fn main() -> Int {
+    let parsed = parse_digit(7)
+    let doubled: Option[Int] = map(parsed, double)
+    let large: Option[Int] = filter(doubled, is_large)
+    let chained: Option[Int] = and_then(parsed, parse_digit)
+    let fallback: Option[Int] = Option.None
+    return unwrap_or(chained, 0) + unwrap_or(large, 0) + unwrap_or(parsed, 0) + unwrap_or(fallback, 0)
+}
+```
+
+### `std.result`：10 → 11
+
+| 函数 | 签名 | 作用 | 对应今天的函数 | 新能力 |
+| --- | --- | --- | --- | --- |
+| `is_ok` | `Result[T, E] -> Bool` | 是否 `Ok` | `is_ok` | 无 |
+| `is_err` | `Result[T, E] -> Bool` | 是否 `Err` | `is_err` | 无 |
+| `unwrap_ok_or` | `Result[T, E], T -> T` | 取值或回退 | `unwrap_result_or`（改名） | 无 |
+| `unwrap_ok` | `Result[T, E] -> T` | 取值，`Err` 直接退出进程 | 无 | `Never`（暂用 `extern exit` + `halt`） |
+| `expect_ok` | `Result[T, E], Int -> T` | 取值，`Err` 以给定退出码退出 | 无 | 同上 |
+| `map_ok` | `Result[T, Int], (T) -> T -> Result[T, Int]` | 成功侧映射 | 无 | 跨包泛型桥接（受限） |
+| `map_err` | `Result[T, E], (E) -> E -> Result[T, E]` | 失败侧映射 | `error_or`（语义改） | 跨包泛型桥接（受限） |
+| `and_then_ok` | `Result[T, Int], (T) -> Result[T, Int] -> Result[T, Int]` | 成功侧链式 | 无 | 同上 |
+| `ok_or` | `Option[T], E -> Result[T, E]` | `Option` 转 `Result` | `ok_or` | 无 |
+| `to_option` | `Result[T, E] -> Option[T]` | 留成功侧 | `to_option` | 无 |
+| `error_to_option` | `Result[T, E] -> Option[E]` | 留失败侧 | `error_to_option` | 无 |
+
+删除构造器 `ok`/`err`（用 `Result.Ok`/`Result.Err`），`or_result` 改名 `or_ok`，`error_or` 由 `error_to_option` 取代。新增 `map_ok`/`map_err`/`and_then_ok`/`unwrap_ok`/`expect_ok`。
+
+`map`/`and_then` 加 `_ok` 后缀、错误类型钉在 `Int`，是被两条运行时限制逼出来的（§6）：跨包同名导出冲突禁止 `option.map` 与 `result.map` 并存于同一依赖图，泛型桥接又要求调用点标注。`_ok` 后缀在这里不是类型后缀，而是「成功侧」的方向标记，和 `map_err` 成对。
+
+```ql
+use option.Option as Option
+use result.Result as Result
+use result.and_then_ok as and_then_ok
+use result.is_ok as is_ok
+use result.map_err as map_err
+use result.map_ok as map_ok
+use result.unwrap_ok_or as unwrap_ok_or
+
+fn halve(value: Int) -> Result[Int, Int] {
+    if value % 2 == 0 {
+        return Result.Ok(value / 2)
+    }
+    return Result.Err(13)
+}
+
+fn double(value: Int) -> Int {
+    return value * 2
+}
+
+fn relabel(code: Int) -> Int {
+    return code + 1
+}
+
+fn main() -> Int {
+    let start = halve(8)
+    let doubled: Result[Int, Int] = map_ok(start, double)
+    let chained: Result[Int, Int] = and_then_ok(doubled, halve)
+    let relabelled: Result[Int, Int] = map_err(halve(7), relabel)
+    let recovered = unwrap_ok_or(relabelled, 0)
+    if is_ok(chained) {
+        return recovered + unwrap_ok_or(chained, 0)
+    }
+    return 0
+}
+```
+
+### `std.test`：83 → 6
+
+| 函数 | 签名 | 作用 | 对应今天的函数 | 新能力 |
+| --- | --- | --- | --- | --- |
+| `assert_eq` | `T, T -> Int` | 相等则 0，否则 1 | `expect_eq`（改名，兼 77 个 `expect_*` 转发） | 聚合 `==`（见 §6 第 3 条） |
+| `assert_ne` | `T, T -> Int` | 不等则 0，否则 1 | `expect_ne`（改名） | 同上 |
+| `assert_some` | `Option[T] -> Int` | `Some` 则 0 | `expect_option_some` | 无 |
+| `assert_none` | `Option[T] -> Int` | `None` 则 0 | `expect_option_none` | 无 |
+| `assert_ok` | `Result[T, E] -> Int` | `Ok` 则 0 | `expect_result_ok` | 无 |
+| `assert_err` | `Result[T, E] -> Int` | `Err` 则 0 | `expect_result_err` | 无 |
+
+删 77 个。原 `expect_<x>` 转发族全部消失：断言只回答「这个谓词成不成立」，不回答「`core.max_int(a, b) == c` 成不成立」—— 后者是 `assert_eq(max(a, b), c)`。前缀由 `expect_` 改为 `assert_`，因为 `expect` 已经是 `option`/`result` 的「取值失败即退出」，两者同名会跨包冲突。`merge_statuses` 不是断言（它把状态加和），移出断言包。
+
+```ql
+use array.at as at
+use array.len as len
+use option.Option as Option
+use result.Result as Result
+use test.assert_eq as assert_eq
+use test.assert_err as assert_err
+use test.assert_none as assert_none
+use test.assert_some as assert_some
+
+fn total(values: [Int; 3]) -> Int {
+    return values[0] + values[1] + values[2]
+}
+
+fn main() -> Int {
+    let scores = [4, 5, 6]
+    if assert_eq(len(scores), 3) != 0 { return 1 }
+    if assert_eq(total(scores), 15) != 0 { return 2 }
+    let missing: Option[Int] = at(scores, 9)
+    if assert_none(missing) != 0 { return 3 }
+    let present: Option[Int] = at(scores, 0)
+    if assert_some(present) != 0 { return 4 }
+    let failure: Result[Int, Int] = Result.Err(9)
+    if assert_err(failure) != 0 { return 5 }
+    return 0
+}
+```
+
+`assert_eq` 对数组和枚举**目前只在 `ql check` 阶段通过，`ql build` 会拒绝**（§6），所以断言数组相等要用 `assert_eq(array.len(a), array.len(b))` 加逐元素断言，直到结构相等性落地。
+
+### 汇总
+
+| 包 | 原 | 现 | 净变化 |
+| --- | --- | --- | --- |
+| `std.core` | 55 | 16 | -39 |
+| `std.array` | 17 | 12 | -5 |
+| `std.option` | 6 | 10 | +4 |
+| `std.result` | 10 | 11 | +1 |
+| `std.test` | 83 | 6 | -77 |
+| 合计 | 171 | 55 | **-116** |
+
+## 4. 命名规则
+
+按优先级适用，先满足先命中：
+
+1. **动词开头表操作，名词表取值**。`sort`/`reverse`/`contains`/`count` 是动词；`len`/`first`/`last` 是名词。`is_`/`has_`/`in_` 只用于返回 `Bool` 的谓词。
+2. **不出现类型名**。`_int`/`_ints`/`_bool`/`_bools`/`_array`/`_string` 一律禁止。类型差异由泛型参数或函数类型承担；承担不了时先看第 3 条。
+3. **一物一名，全库唯一**。跨包也不能重名 —— 当前工具链在 `ql run` 阶段报 `found conflicting direct dependency public function imports for <name>`，而两个包都是同一个程序的直接依赖时几乎必然重名。因此：`option` 与 `result` 的映射族用 `map`/`map_ok`、`and_then`/`and_then_ok` 区分方向，取值族用 `unwrap_or`/`unwrap_ok_or` 区分容器。
+4. **同族后缀表示方向或变体，不表示类型**。`_ok`/`_err` 表成功侧/失败侧，`_or` 表「带回退值」，`_of` 表「作用于集合求一个标量」（`min_of`/`max_of`）。
+5. **构造走枚举变体，不走函数**。`Option.Some(v)`/`Option.None`/`Result.Ok(v)`/`Result.Err(e)`。只有需要类型推断帮助时才留构造器函数。
+6. **一个函数只做一件事，不做跨包转调**。函数体只有一行且是调另一个包的导出函数 —— 删掉调用方直接调那个包。
+7. **不包装语言运算符**。`==`/`!=`/`&&`/`||`/`!` 不提供库函数版本；`+`/`-`/`*` 只在有额外语义时（饱和、越界检查、容错）才进库。
+
+## 5. 迁移
+
+### 三个方案
+
+| 方案 | 做法 | 代价 | 风险 |
+| --- | --- | --- | --- |
+| A 一次性重写 | 一个提交里改完五个包与全部 13 个调用文件 | 单次改动 171 → 55，diff 大 | 中途无法验证；`ql test stdlib` 与 `.qi` 一致性只能在末尾一次性对齐，出问题时难定位 |
+| B 分层替换（推荐） | 按「叶子 → 主干」分三次：先 `std.test`（83→6，它只依赖别人，不影响别人），再 `std.core` + `std.array`，最后 `std.option` + `std.result` | 每次都要临时保留一层旧名 | 每步都能跑 `ql test stdlib` 与 `emit-interface --check`，失败面被切小 |
+| C 并行新包 | 新建 `std2.*` 五个包，旧 `std.*` 标为弃用 | 长期两套 API 并存，且工具链没有 `#[deprecated]` | 命名冲突在直接依赖图里立刻暴露（§6 第 5 条），实际做不下去 |
+
+### 推荐：B，三步
+
+**第一步 `std.test` 83 → 6。** 它只被 `examples/starter/tests/smoke.ql` 与各包 `tests/smoke.ql` 使用，改完立刻能跑通 `ql test stdlib`。这一步同时删掉 `test` 里 54 行的 `use std.core.*` 重导出 —— 那 77 个转发正是「名字带类型」的最大来源，先清掉它，后两步的命名空间就不挤了。
+
+**第二步 `std.core` 55 → 16 与 `std.array` 17 → 12。** 两者互相独立，可同批。`core` 的 `median_ints` 内联排序改为调用 `array` 的等价逻辑，于是 `core` 需要新增对 `array` 的依赖 —— 这与现有依赖方向（`array` 依赖 `core`）冲突，是**必须先解掉的环**：把排序留在 `array`，`median` 由「`core` 提供、内部调 `array`」改为「`core` 只提供 `sum`/`min_of`/`max_of`，`median` 归 `array`」。若要求 `median` 留在数值包，则第二步要拆成 2a（`array` 先做，`core` 后做）。
+
+**第三步 `std.option` 6 → 10 与 `std.result` 10 → 11。** 新增的 `map`/`and_then`/`unwrap`/`expect` 依赖 §6 里 `extern "c" fn exit` 的写法；`result` 的 `_ok` 后缀必须与 `option` 的裸名同时落地，否则第三步结束时直接依赖图里仍有同名冲突。
+
+### 每一步的验收
+
+- `ql test stdlib` 必须是 `6 passed; 0 failed`（当前实测就是这个值；`stdlib/README.md` 写的 5/1 已经过期）。
+- `ql project emit-interface --check stdlib` 必须 6 个 `ok interface`（`std.core`/`std.option`/`std.result`/`std.array`/`std.test`/`stdlib.starter`）。
+- 三步都不动 `stdlib/examples/starter/` 的对外语义：它是 `stdlib` 的唯一「用户视角」样本，两个文件 `src/lib.ql`/`src/main.ql` 与 `tests/smoke.ql` 要在最后一步同步改完。
+- 全仓需要同步改写的调用文件只有 13 个：`stdlib/packages/*/src/lib.ql`（5）、`stdlib/packages/*/tests/smoke.ql`（5）、`stdlib/examples/starter/src/{lib,main}.ql` 与 `tests/smoke.ql`（3）。
+
+## 6. 哪些 Go 风格做不到，以及为什么要什么语言能力
+
+下面每条都在 `target/lead/debug/ql.exe` 上实测过，`check` 与 `run`/`build` 分开验。
+
+**1. 泛型函数不能对类型参数做算术或比较。** 想写一个同时服务 `Int`/`Float` 的 `min`，只能写成 `fn min[T](a: T, b: T) -> T`，正文一旦写 `a < b` 就报：
+
+```
+error: comparison operator `<` expects compatible numeric or string operands, found `T` and `T`
+```
+
+`a + b` 同样报 `binary operator + expects numeric operands, found T and T`。这就是 `max_int`/`max_ints` 拆成两个名字、`sum_int_array` 与 `sum_ints` 并存的根因 —— **不是有人喜欢加类型后缀，而是不加就编不过**。要 `min`/`max`/`sum` 真正泛型化，语言需要**类型参数上的能力约束**（标量/可加/可比较），而不只是「类型参数」。
+
+**2. 不能重载。** 同一模块里写 `fn max(Int, Int)` 与 `fn max[N]([Int; N])` 报：
+
+```
+error: duplicate top-level definition `max`
+```
+
+Go 也没有重载，但 Go 靠包限定调用让 `slices.Max` 与 `math.Max` 并存；Qlang 现在两条路都堵（见第 4、5 条）。要「一个 `max` 服务标量与集合」，需要**同名多签名（重载或基于参数类型的重载解析）**，或**包限定调用**。
+
+**3. 数组与枚举的 `==` 在 `check` 通过、在 `build` 被拒。** `fn same[T](l: T, r: T) -> Bool { return l == r }` 配 `same([1, 2], [1, 2])`：`ql check` 回 `ok`，`ql build` 报：
+
+```
+error: LLVM IR backend foundation only supports integer, float, bool, or string equality comparisons
+```
+
+这条决定了 `std.test` 不能只留 6 个 `assert_eq[T]` 就宣称「断言通用」：它对数组/枚举是**假通过**。要 `assert_eq` 真正可用于聚合值，需要**派生结构相等性（structural equality derive）**，或至少让 `==` 对聚合类型在类型检查阶段报错而不是留到 codegen。
+
+**4. 限定调用 `core.max_int(...)` 不可用。** `ql check` 回 `ok`，`ql run` 报：
+
+```
+error: LLVM IR backend foundation cannot lower unresolved names
+```
+
+所以调用方必须 `use core.max_int as max_int` 平铺导入，而平铺导入正是第 5 条冲突的来源。Go 的 `strings.TrimSpace` 风格依赖**包限定调用的 lowering**；缺了它，「一物一名」只能靠全库唯一来保障，`option.map` 与 `result.map` 就不能同名。
+
+**5. 跨包的公开函数名必须全图唯一。** `option` 与 `result` 都导出 `unwrap_or` 时，两个包作为同一程序的直接依赖，`ql run` 报：
+
+```
+error: ql run found conflicting direct dependency public function imports for `unwrap_or`
+note: conflicting package: `result`
+hint: keep direct dependency public function names unique until package-qualified dependency call lowering lands
+```
+
+诊断自己写出了出路：**在包限定调用落地前，导出名必须全库唯一**。这是本设计里 `map_ok`/`and_then_ok`/`unwrap_ok_or`/`unwrap_ok`/`expect_ok` 这套 `_ok` 后缀的直接原因 —— 它们是让位给工具链，不是设计偏好。这也是推荐方案 B 而不是 C 的原因之一。
+
+**6. 跨包调用未标注类型的泛型函数会失败。** `let v: Option[String] = opt_map(x, f)` 这种带标注的可以；不标注直接 `opt_map(x, f)` 报 `cannot synthesize direct dependency public function bridge for generic function`，提示是 `use a non-generic wrapper with concrete parameter and return types`。这解释了为什么 `option.map` 现在写 `(T) -> T` 而不是 `(T) -> U`：`(T) -> T` 时入参已经定了返回类型，调用点不必标注。要 `map` 能改类型，需要**真正的 monomorphization**（现在 `crates/ql-cli/src/dependency_generic_bridge/` 的做法是按源码文本替换泛型标识符再生成转调函数，`crates/ql-codegen-llvm/src/emitter.rs:885` 对含泛型的函数直接拒绝）。
+
+**7. 没有 `Never` 类型，没有 `panic`/`abort`。** `fn halt[T](...) -> T` 靠 `extern "c" fn exit(Int)` 加自递归表达「必然不返回」；直接声明 `-> Never` 会报 `match arms must produce a consistent type, found Int and Never`。`fn boom() -> Never { loop { } }` 甚至会把 borrowck 打挂（`crates/ql-borrowck/src/analyze.rs:483` 的 `borrowck block transfer should be stable` 断言失败）。`unwrap`/`expect` 之所以能成立，靠的是这条拒绝被运行时规避的写法；要写干净的 `panic`/`unreachable`/`?` 运算符，需要**发散类型 `Never` 与其类型规则**。
+
+**8. 没有属性系统。** `#[deprecated]`、`#[inline]`、`#[test]` 都不存在，所以方案 C（并行新包 + 弃用标记）在今天的工具链上没有落地形式 —— 旧名无法在编译期提示迁移。
+
+**9. 一些小的、但影响 API 形态的限制。** 空数组下标是编译期错误（`array index 0 is out of bounds for array of length 0`），所以 `at` 不能写成「先取 `values[0]` 再标记失败」，只能返回 `Option`；`let x: Int` 没有初始化器（`expected = after pattern`），所以没有「先声明后分支赋值」的写法；`extern` 只能是 `extern "c" fn name(...)` 声明，没有 `extern "c" { ... }` 块；被 `extern` 声明引入的名字在同一模块里若被当作值引用（例如把 `exit` 写进 `halt` 的递归分支外）会报 `unresolved value`，所以 `halt` 必须把 `exit(code)` 放在递归前的语句位置。
+
+### 需要补的语言能力（按对标准库形状的影响排序）
+
+1. **包限定调用在 codegen 落地**（第 4 条）——解掉「全库唯一」的枷锁，`option.map` 与 `result.map` 才能同名，`core.max_int` 才能不靠针平铺导入。**这是唯一一条会让本文表格里若干名字立刻回到「不带后缀」的能力。**
+2. **类型参数的能力约束**（第 1 条）——`min`/`max`/`sum`/`abs` 真正泛型化，`_int`/`_ints` 永远不必回来。
+3. **真正的泛型跨包 monomorphization**（第 6 条）——`map` 从 `(T) -> T` 放宽到 `(T) -> U`。
+4. **发散类型 `Never` 与 `panic`/`unreachable`**（第 7 条）——`unwrap`/`expect` 不必再依赖 `extern exit` + 自递归，`?` 运算符才有承载物。
+5. **聚合类型的结构相等性**（第 3 条）——`assert_eq` 对数组/枚举成立，而不再「check 通过、build 失败」。
+6. **属性系统**（第 8 条）——给迁移留出弃用通道。
+7. **重载**（第 2 条）——优先级最低：有了 1 和 5 之后，`max` 的两种形态都能用泛型表达，重载不再必需。

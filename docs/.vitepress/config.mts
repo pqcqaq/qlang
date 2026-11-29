@@ -51,7 +51,9 @@ export default defineConfig({
           { text: "类型系统", link: "/design/type-system" },
           { text: "运行时与内存", link: "/design/runtime-memory" },
           { text: "并发模型", link: "/design/concurrency" },
-          { text: "互操作设计", link: "/design/interop" }
+          { text: "互操作设计", link: "/design/interop" },
+          { text: "标准库设计", link: "/design/standard-library" },
+          { text: "内置类型的方法扩展", link: "/design/builtin-methods" }
         ]
       },
       {
