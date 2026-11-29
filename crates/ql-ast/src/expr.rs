@@ -1,0 +1,130 @@
+use ql_span::Span;
+
+use crate::path::Path;
+use crate::pattern::{ClosureParam, Pattern};
+use crate::stmt::Block;
+
+/// Expression nodes preserved by the AST before HIR lowering.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Expr {
+    pub span: Span,
+    pub kind: ExprKind,
+}
+
+impl Expr {
+    pub const fn new(span: Span, kind: ExprKind) -> Self {
+        Self { span, kind }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExprKind {
+    Name(String),
+    Integer(String),
+    String {
+        value: String,
+        is_format: bool,
+    },
+    Bool(bool),
+    NoneLiteral,
+    Tuple(Vec<Expr>),
+    Array(Vec<Expr>),
+    RepeatArray {
+        value: Box<Expr>,
+        len: String,
+        len_span: Span,
+    },
+    Block(Block),
+    Unsafe(Block),
+    If {
+        condition: Box<Expr>,
+        then_branch: Block,
+        else_branch: Option<Box<Expr>>,
+    },
+    Match {
+        value: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
+    Closure {
+        is_move: bool,
+        params: Vec<ClosureParam>,
+        body: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<CallArg>,
+    },
+    Member {
+        object: Box<Expr>,
+        field: String,
+        field_span: Span,
+    },
+    Bracket {
+        target: Box<Expr>,
+        items: Vec<Expr>,
+    },
+    StructLiteral {
+        path: Path,
+        fields: Vec<StructLiteralField>,
+    },
+    Binary {
+        left: Box<Expr>,
+        op: BinaryOp,
+        right: Box<Expr>,
+    },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Question(Box<Expr>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Expr,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallArg {
+    Positional(Expr),
+    Named {
+        name: String,
+        name_span: Span,
+        value: Expr,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructLiteralField {
+    pub name: String,
+    pub name_span: Span,
+    pub value: Option<Expr>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryOp {
+    Assign,
+    OrOr,
+    AndAnd,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    EqEq,
+    BangEq,
+    Gt,
+    GtEq,
+    Lt,
+    LtEq,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnaryOp {
+    Not,
+    Neg,
+    Await,
+    Spawn,
+}
