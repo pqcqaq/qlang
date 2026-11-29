@@ -4057,3 +4057,157 @@ fn main() -> Int {
 
     assert!(diagnostics.contains(&"integer literal `0x100` does not fit `U8`".to_string()));
 }
+
+#[test]
+fn accepts_raw_pointer_address_of_and_deref_inside_unsafe_blocks() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn read(pointer: *const Int) -> Int {
+    return unsafe { *pointer }
+}
+
+fn main() -> Int {
+    let value: Int = 41
+    let mutable: *mut Int = unsafe { &value }
+    let shared: *const Int = mutable
+    let direct = unsafe { *mutable }
+    return read(shared) + direct - 82
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_none_as_a_raw_pointer_value() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn empty() -> *const Int {
+    return none
+}
+
+fn main() -> Int {
+    let missing: *const U8 = none
+    let returned: *const Int = empty()
+    if missing == none && returned != none {
+        return 1
+    }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_address_of_outside_unsafe_blocks() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let value: Int = 1
+    let pointer: *mut Int = &value
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .contains(&"taking the address of a value requires an `unsafe` block".to_string()),
+        "expected an address-of unsafe diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_deref_outside_unsafe_blocks() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let value: Int = 1
+    let pointer: *mut Int = unsafe { &value }
+    let read_back = *pointer
+    return read_back
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(&"dereferencing a raw pointer requires an `unsafe` block".to_string()),
+        "expected a deref unsafe diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_deref_of_a_non_pointer() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let value: Int = 1
+    let read_back = unsafe { *value }
+    return read_back
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("only raw pointers can be dereferenced")),
+        "expected a non-pointer deref diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_none_outside_pointer_contexts() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let value: Int = none
+    return value
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("`none` is only supported as a raw pointer value")),
+        "expected a non-pointer `none` diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_mut_pointer_where_const_pointer_is_required() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn read(pointer: *const Int) -> Int {
+    return unsafe { *pointer }
+}
+
+fn write(pointer: *mut Int) -> Int {
+    return unsafe { *pointer }
+}
+
+fn main() -> Int {
+    let value: Int = 1
+    let shared: *const Int = unsafe { &value }
+    return read(unsafe { &value }) + write(shared) - 2
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("call argument has type mismatch")),
+        "expected a `*const` to `*mut` mismatch, got {diagnostics:?}"
+    );
+}
