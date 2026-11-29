@@ -3029,7 +3029,7 @@ pub fn main() -> Int {
     let actions = auto_import_code_actions_for_source(
         &app_uri,
         app_source,
-        &[diagnostic.clone()],
+        std::slice::from_ref(&diagnostic),
         vec![(app_uri.clone(), app_source.to_owned())],
         &[workspace_root],
     );
@@ -3101,7 +3101,7 @@ pub fn main() -> Int {
     let actions = auto_import_code_actions_for_source(
         &app_uri,
         app_source,
-        &[diagnostic.clone()],
+        std::slice::from_ref(&diagnostic),
         vec![(app_uri.clone(), app_source.to_owned())],
         &[workspace_root],
     );
@@ -3300,6 +3300,8 @@ fn assert_single_dependency_method_symbol(
     );
 }
 
+// Test matrix helper: the argument list mirrors the LSP request shape under test.
+#[allow(clippy::too_many_arguments)]
 fn assert_single_dependency_symbol(
     symbols: Vec<SymbolInformation>,
     name: &str,
@@ -4092,6 +4094,8 @@ beta = { path = "../../vendor/dep-interface" }
     }
 }
 
+// Test matrix helper: the argument list mirrors the LSP request shape under test.
+#[allow(clippy::too_many_arguments)]
 fn assert_source_and_dependency_method_symbols(
     symbols: Vec<SymbolInformation>,
     name: &str,
@@ -4147,6 +4151,8 @@ fn assert_source_and_dependency_method_symbols(
     );
 }
 
+// Test matrix helper: the argument list mirrors the LSP request shape under test.
+#[allow(clippy::too_many_arguments)]
 fn assert_source_and_dependency_symbols(
     symbols: Vec<SymbolInformation>,
     name: &str,
@@ -8433,10 +8439,16 @@ pub fn main() -> Int {
 
     let dependency_source =
         fs::read_to_string(&dependency_source_path).expect("dependency source should read");
-    let get_symbols =
-        workspace_symbols_for_documents_and_roots(Vec::new(), &[workspace_root.clone()], "get");
-    let trait_symbols =
-        workspace_symbols_for_documents_and_roots(Vec::new(), &[workspace_root.clone()], "poll");
+    let get_symbols = workspace_symbols_for_documents_and_roots(
+        Vec::new(),
+        std::slice::from_ref(&workspace_root),
+        "get",
+    );
+    let trait_symbols = workspace_symbols_for_documents_and_roots(
+        Vec::new(),
+        std::slice::from_ref(&workspace_root),
+        "poll",
+    );
     let extend_symbols =
         workspace_symbols_for_documents_and_roots(Vec::new(), &[workspace_root], "twice");
 
@@ -8487,12 +8499,12 @@ fn workspace_symbol_search_uses_workspace_roots_and_keeps_same_named_dependency_
 
     let config_symbols = workspace_symbols_for_documents_and_roots(
         Vec::new(),
-        &[fixture.workspace_root.clone()],
+        std::slice::from_ref(&fixture.workspace_root),
         "Config",
     );
     let reader_symbols = workspace_symbols_for_documents_and_roots(
         Vec::new(),
-        &[fixture.workspace_root.clone()],
+        std::slice::from_ref(&fixture.workspace_root),
         "Reader",
     );
     let buffer_symbols =
@@ -8551,7 +8563,7 @@ fn workspace_symbol_search_uses_workspace_roots_and_keeps_same_named_dependency_
 
     let enum_symbols = workspace_symbols_for_documents_and_roots(
         Vec::new(),
-        &[fixture.workspace_root.clone()],
+        std::slice::from_ref(&fixture.workspace_root),
         "Command",
     );
     let variant_symbols =
@@ -8761,8 +8773,11 @@ extend Buffer {
 
     let dependency_source =
         fs::read_to_string(&dependency_source_path).expect("dependency source should read");
-    let trait_symbols =
-        workspace_symbols_for_documents_and_roots(Vec::new(), &[workspace_root.clone()], "poll");
+    let trait_symbols = workspace_symbols_for_documents_and_roots(
+        Vec::new(),
+        std::slice::from_ref(&workspace_root),
+        "poll",
+    );
     let extend_symbols =
         workspace_symbols_for_documents_and_roots(Vec::new(), &[workspace_root], "twice");
 
@@ -8891,12 +8906,12 @@ fn workspace_symbol_search_uses_workspace_roots_and_keeps_same_named_dependency_
 
     let get_symbols = workspace_symbols_for_documents_and_roots(
         Vec::new(),
-        &[fixture.workspace_root.clone()],
+        std::slice::from_ref(&fixture.workspace_root),
         "get",
     );
     let trait_symbols = workspace_symbols_for_documents_and_roots(
         Vec::new(),
-        &[fixture.workspace_root.clone()],
+        std::slice::from_ref(&fixture.workspace_root),
         "poll",
     );
     let extend_symbols =
@@ -8972,12 +8987,12 @@ fn workspace_symbol_search_uses_workspace_roots_and_keeps_same_named_dependency_
 
     let config_symbols = workspace_symbols_for_documents_and_roots(
         Vec::new(),
-        &[fixture.workspace_root.clone()],
+        std::slice::from_ref(&fixture.workspace_root),
         "Config",
     );
     let reader_symbols = workspace_symbols_for_documents_and_roots(
         Vec::new(),
-        &[fixture.workspace_root.clone()],
+        std::slice::from_ref(&fixture.workspace_root),
         "Reader",
     );
     let buffer_symbols =
@@ -9036,7 +9051,7 @@ fn workspace_symbol_search_uses_workspace_roots_and_keeps_same_named_dependency_
 
     let enum_symbols = workspace_symbols_for_documents_and_roots(
         Vec::new(),
-        &[fixture.workspace_root.clone()],
+        std::slice::from_ref(&fixture.workspace_root),
         "Command",
     );
     let variant_symbols =

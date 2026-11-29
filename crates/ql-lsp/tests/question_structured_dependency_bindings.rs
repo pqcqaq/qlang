@@ -290,6 +290,8 @@ pub fn read(config: Cfg, flag: Bool) -> Int {{
     )
 }
 
+// Test matrix helper: the argument list mirrors the LSP request shape under test.
+#[allow(clippy::too_many_arguments)]
 fn assert_member_queries(
     member: MemberKind,
     source: &str,

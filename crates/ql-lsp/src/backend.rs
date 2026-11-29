@@ -1042,10 +1042,12 @@ fn top_level_import_paths_in_tokens(tokens: &[Token]) -> Vec<Vec<String>> {
     paths
 }
 
+type ImportPathSegments = Vec<(String, Span)>;
+
 fn top_level_import_paths_after_use(
     tokens: &[Token],
     index: usize,
-) -> Option<(usize, Vec<Vec<(String, Span)>>)> {
+) -> Option<(usize, Vec<ImportPathSegments>)> {
     let (prefix, mut index) = top_level_import_path_in_tokens(tokens, index)?;
     if tokens.get(index).map(|token| token.kind) == Some(TokenKind::Dot)
         && tokens.get(index + 1).map(|token| token.kind) == Some(TokenKind::LBrace)
@@ -1226,6 +1228,8 @@ struct WorkspaceSourceSymbolMatch {
     kind: ql_analysis::SymbolKind,
 }
 
+// Multi-parameter query helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn extend_workspace_import_symbol_matches_with_open_docs(
     package: &ql_analysis::PackageAnalysis,
     current_path: Option<&Path>,
@@ -1347,6 +1351,8 @@ struct BrokenSourceImportBinding {
     definition_span: Span,
 }
 
+// Multi-parameter query helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn workspace_source_symbol_matches_for_import_binding_with_open_docs(
     uri: &Url,
     source: &str,
@@ -1402,6 +1408,8 @@ fn workspace_source_symbol_matches_for_import_binding_with_open_docs(
     matches
 }
 
+// Multi-parameter query helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn workspace_source_locations_for_import_binding_with_open_docs(
     uri: &Url,
     source: &str,
@@ -1491,6 +1499,8 @@ fn workspace_source_type_definition_location_for_import_binding_with_open_docs(
     (matches.len() == 1).then(|| matches[0].clone())
 }
 
+// Multi-parameter query helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn workspace_source_kind_for_import_binding_with_open_docs(
     uri: &Url,
     source: &str,
@@ -2446,12 +2456,8 @@ fn broken_source_public_struct_method_return_type_span_in_source(
                                 method_index += 1;
                                 continue;
                             }
-                            let Some(params_open_index) = ((fn_index + 2)
-                                ..close_index.saturating_sub(1))
-                                .find(|candidate| tokens[*candidate].kind == TokenKind::LParen)
-                            else {
-                                return None;
-                            };
+                            let params_open_index = ((fn_index + 2)..close_index.saturating_sub(1))
+                                .find(|candidate| tokens[*candidate].kind == TokenKind::LParen)?;
                             let mut params_depth = 0usize;
                             let mut after_params_index = None;
                             let mut cursor = params_open_index;
@@ -2469,13 +2475,11 @@ fn broken_source_public_struct_method_return_type_span_in_source(
                                 }
                                 cursor += 1;
                             }
-                            let Some(type_start) = after_params_index.and_then(|cursor| {
+                            let type_start = after_params_index.and_then(|cursor| {
                                 (tokens.get(cursor).map(|token| token.kind)
                                     == Some(TokenKind::Arrow))
                                 .then_some(cursor + 1)
-                            }) else {
-                                return None;
-                            };
+                            })?;
                             let mut type_end = close_index.saturating_sub(1);
                             let mut type_depth = 0usize;
                             let mut cursor = type_start;
@@ -3853,7 +3857,7 @@ enum PackageSourceSnapshot {
     Analyzed {
         uri: Url,
         source: String,
-        analysis: Analysis,
+        analysis: Box<Analysis>,
     },
     BrokenOpen {
         uri: Url,
@@ -3871,7 +3875,7 @@ fn package_source_snapshot_with_open_docs(
         return Some(PackageSourceSnapshot::Analyzed {
             uri,
             source,
-            analysis,
+            analysis: Box::new(analysis),
         });
     }
     if let Some((uri, source)) = open_docs.get(&canonical_source_path) {
@@ -3893,7 +3897,7 @@ fn package_source_snapshot_with_open_docs(
     Some(PackageSourceSnapshot::Analyzed {
         uri,
         source,
-        analysis,
+        analysis: Box::new(analysis),
     })
 }
 
@@ -4167,6 +4171,8 @@ fn trait_method_call_receiver_type_id(
     }
 }
 
+// Multi-parameter query helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn trait_method_call_implementation_query_for_member(
     current_path: &Path,
     source: &str,

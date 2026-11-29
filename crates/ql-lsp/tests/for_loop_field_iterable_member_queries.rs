@@ -239,6 +239,8 @@ fn assert_location_targets_dependency_name(
     assert_eq!(location.range, dependency_name_range(dep_qi, anchor, name));
 }
 
+// Test matrix helper: the argument list mirrors the LSP request shape under test.
+#[allow(clippy::too_many_arguments)]
 fn assert_member_queries(
     member: MemberKind,
     source: &str,
