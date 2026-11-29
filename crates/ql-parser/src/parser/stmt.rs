@@ -1,4 +1,4 @@
-use ql_ast::{Block, Stmt, StmtKind};
+use ql_ast::{Block, Expr, ExprKind, Stmt, StmtKind};
 use ql_lexer::TokenKind;
 
 use super::Parser;
@@ -128,7 +128,7 @@ impl Parser {
             } else if self.at(TokenKind::RBrace) {
                 tail = Some(Box::new(expr));
                 break;
-            } else if self.starts_statement() {
+            } else if is_block_shaped_expr(&expr) || self.starts_statement() {
                 statements.push(Stmt::new(
                     self.span_from(stmt_start),
                     StmtKind::Expr {
@@ -157,6 +157,9 @@ impl Parser {
     }
 
     fn starts_statement(&self) -> bool {
+        if matches!(self.current().kind, TokenKind::Ident | TokenKind::SelfKw) {
+            return self.starts_assignment();
+        }
         matches!(
             self.current().kind,
             TokenKind::Let
@@ -170,7 +173,52 @@ impl Parser {
                 | TokenKind::For
                 | TokenKind::If
                 | TokenKind::Match
+                | TokenKind::Unsafe
+                | TokenKind::LBrace
         )
+    }
+
+    /// Recognize a place followed by `=` (an assignment statement head), such as
+    /// `a = 1` or `self.items[0] = 1`, so that the statement before it ends
+    /// instead of swallowing the assignment as a binary operand of that value.
+    fn starts_assignment(&self) -> bool {
+        let mut offset = 1;
+        loop {
+            match self.nth_kind(offset) {
+                TokenKind::Dot => {
+                    if !matches!(
+                        self.nth_kind(offset + 1),
+                        TokenKind::Ident | TokenKind::SelfKw
+                    ) {
+                        return false;
+                    }
+                    offset += 2;
+                }
+                TokenKind::LBracket => {
+                    let mut depth = 0usize;
+                    loop {
+                        match self.nth_kind(offset) {
+                            TokenKind::LBracket => depth += 1,
+                            TokenKind::RBracket => {
+                                if depth == 0 {
+                                    return false;
+                                }
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            TokenKind::Eof => return false,
+                            _ => {}
+                        }
+                        offset += 1;
+                    }
+                    offset += 1;
+                }
+                TokenKind::Eq => return true,
+                _ => return false,
+            }
+        }
     }
 
     fn can_start_expr(&self) -> bool {
@@ -198,4 +246,13 @@ impl Parser {
                 | TokenKind::Minus
         )
     }
+}
+
+/// Expressions that end with their own `}` are complete statements and need no
+/// `;` after them, unlike value expressions.
+fn is_block_shaped_expr(expr: &Expr) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Block(_) | ExprKind::Unsafe(_) | ExprKind::If { .. } | ExprKind::Match { .. }
+    )
 }

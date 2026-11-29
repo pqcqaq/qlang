@@ -836,3 +836,116 @@ use std.io.{Reader, Writer as StreamWriter}
         "StreamWriter"
     );
 }
+#[test]
+fn accepts_block_shaped_expression_statements_without_semicolons() {
+    let source = r#"
+fn main() -> Int {
+    var s = 0
+    var items = [1, 2, 3]
+    if s == 0 { s = 1 }
+    s = 2
+    match s { _ => { s = 3 } }
+    s = 4
+    unsafe { s = 5 }
+    s = 6
+    { s = 7 }
+    s = 8
+    loop { break }
+    s = 9
+    for item in items { s = item }
+    s = 10
+    while s < 11 { s = 11 }
+    s = 12
+    return s
+}
+"#;
+    let module = parse_source(source).expect("block-shaped statements should need no semicolon");
+    let function = match &module.items[0].kind {
+        ItemKind::Function(function) => function,
+        other => panic!("expected function item, got {other:?}"),
+    };
+    let body = function.body.as_ref().expect("function body");
+
+    let block_shaped = body
+        .statements
+        .iter()
+        .filter(|stmt| match &stmt.kind {
+            StmtKind::Expr { expr, terminated } => !*terminated && is_block_shaped(expr),
+            _ => false,
+        })
+        .count();
+    assert_eq!(
+        block_shaped, 4,
+        "`if`, `match`, `unsafe` and bare blocks are statement-terminating expressions"
+    );
+    assert!(
+        body.statements
+            .iter()
+            .any(|stmt| matches!(stmt.kind, StmtKind::Loop { .. })),
+        "`loop` should stay a dedicated statement"
+    );
+    assert!(
+        body.statements
+            .iter()
+            .any(|stmt| matches!(stmt.kind, StmtKind::For { .. })),
+        "`for` should stay a dedicated statement"
+    );
+    assert!(
+        body.statements
+            .iter()
+            .any(|stmt| matches!(stmt.kind, StmtKind::While { .. })),
+        "`while` should stay a dedicated statement"
+    );
+    assert!(
+        body.statements.iter().any(|stmt| matches!(
+            stmt.kind,
+            StmtKind::Expr {
+                terminated: false,
+                ..
+            }
+        )),
+        "the assignment after a block-shaped statement should parse as a statement"
+    );
+}
+
+#[test]
+fn accepts_block_shaped_expression_statements_before_return_and_close() {
+    let source = r#"
+fn before_return(flag: Bool) -> Int {
+    var s = 0
+    if flag { s = 1 }
+    return s
+}
+
+fn before_close(flag: Bool) {
+    var s = 0
+    match s { _ => { s = 1 } }
+}
+"#;
+    parse_source(source).expect("block-shaped statements before `return` and `}` should parse");
+}
+
+#[test]
+fn rejects_value_statement_not_followed_by_semicolon() {
+    let source = r#"
+fn main() {
+    var s = 0
+    s
+    s
+}
+"#;
+    let errors = parse_source(source).expect_err("a value statement still needs a semicolon");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.message.contains("expected `;` or end of block")),
+        "expected missing-semicolon diagnostic, got {errors:?}"
+    );
+}
+
+fn is_block_shaped(expr: &ql_ast::Expr) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Block(_) | ExprKind::Unsafe(_) | ExprKind::If { .. } | ExprKind::Match { .. }
+    )
+}

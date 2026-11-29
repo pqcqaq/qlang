@@ -111,3 +111,26 @@ return values
     assert_eq!(formatted, reformatted);
     assert!(formatted.contains("fn takes(values: [Int; 0x3]) -> [Int; 0x3]"));
 }
+#[test]
+fn formatter_keeps_block_shaped_statements_semicolon_free() {
+    let formatted = format_source(
+        r#"
+fn main() -> Int {
+    var s = 0
+    if s == 0 { s = 1 }
+    s = 2
+    match s { _ => { s = 3 } }
+    unsafe { s = 4 }
+    { s = 5 }
+    return s
+}
+"#,
+    )
+    .expect("format block-shaped statements");
+    let reformatted = format_source(&formatted).expect("format block-shaped statements again");
+
+    assert_eq!(formatted, reformatted);
+    assert!(formatted.contains("    if s == 0 {\n        s = 1\n    }\n    s = 2"));
+    assert!(formatted.contains("    unsafe {\n        s = 4\n    }\n    {\n        s = 5\n    }"));
+    assert!(!formatted.contains("};"));
+}
