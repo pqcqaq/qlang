@@ -50,11 +50,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - `let b: Bytes = "abc"` 报 `local binding value has type mismatch`。
 - 没有 `as` 转换：`3 as U8` 报 `expected expression`。
 - 没有窄整数字面量：`let n: USize = 8` 报类型不匹配。
-- 十六进制、二进制、八进制、下划线写法能过解析，但到 LLVM IR 原样保留，clang 拒绝。
-- `0xFF` 得到 `store i64 0xFF`，clang 报 `floating point constant invalid for type`。
-- `1_000` 得到 `store i64 1_000`，clang 报 `expected ',' after store operand`。
-- 根因：常量渲染直接拿原文。证据：`crates/ql-codegen-llvm/src/renderer.rs:6863`。
-- 仓库已有 `parse_i64_literal` 做归一化，但这条路径没有用它。证据：`crates/ql-ast/src/literal.rs:25`。
+- 十六进制、二进制、八进制、下划线写法到 2026-11-29 之前原样进 LLVM IR，clang 直接拒绝。这一条已修，见 `## 已修的阻塞项`。
 
 ### 没有位运算
 
@@ -99,6 +95,12 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 必须写 `use std.result.{Result}`。
 - 编译器内部类型用起来会很啰嗦。这不是阻塞项，但会一直挂着。
 
+## 已修的阻塞项
+
+开工后已修掉的条目，留档用于说明“阻塞项清单不长在”：
+
+- 整数常量归一化（2026-11-29）。十六进制、二进制、八进制、下划线写法现在先转成十进制再进 LLVM IR。实现在 `crates/ql-codegen-llvm/src/literals.rs`，接线在 `crates/ql-codegen-llvm/src/renderer.rs` 的三处常量渲染与 `src/analysis.rs` 的两处 match pattern 渲染。回归：`ramdon_tests/executable_examples/61_sync_integer_literal_radix_normalization.ql` 与 `tests/codegen/pass/integer_literal_radix_normalization.ll`。
+
 ## 已经能用的
 
 这些是自举的地基，不需要重做：
@@ -124,7 +126,6 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 目标：一段几千行的 Qlang 代码能编译、运行、不靠 Rust 侧桥接。
 
-- 整数常量归一化：十六进制、二进制、八进制、下划线在 codegen 前转成十进制。这一条现在就是坏的，最先修。
 - 窄整数字面量与 `as` 转换：`USize`、`U8`、`I32` 等。
 - 位运算：`&`、`|`、`^`、`<<`、`>>`、`~`。
 - 指针：`*const T` / `*mut T` 的类型、`none` 空值、`*p` 解引用、`&x` 取地址、`unsafe` 门控。

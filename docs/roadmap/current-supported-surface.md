@@ -229,7 +229,7 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 - `String` 是只读视图：LLVM 表示 `{ ptr, i64 }`、16 字节（`crates/ql-codegen-llvm/src/abi.rs:22`、`:26`）。`s[0]` 报 `indexing is not supported on type String`；`s.len()` 报 `member access is not supported on type String`；`a + b` 报 `binary operator + expects numeric operands`。
 - 字面量缺 `char` 与字节串：`'a'` 报 `unexpected character`；`b"abc"` 报 `unresolved value b`。
 - 无 `as` 转换，无窄整数字面量：`3 as U8` 报 `expected expression`；`let n: USize = 8` 报类型不匹配。
-- 整数常量不归一化：十六进制、二进制、八进制、下划线写法原样进 LLVM IR，clang 报 `floating point constant invalid for type`（`0xFF`）与 `expected ',' after store operand`（`1_000`）。仓库已有 `parse_i64_literal` 但该路径未用。证据：`crates/ql-codegen-llvm/src/renderer.rs:6863`、`crates/ql-ast/src/literal.rs:25`。
+- 整数常量：十六进制、二进制、八进制、下划线写法已归一化成十进制再进 LLVM IR，`0xFF`/`0b1010`/`0o17`/`1_000` 均可 `--emit exe` 并运行。证据：`crates/ql-codegen-llvm/src/literals.rs`。
 - 无位运算：`6 & 3` 报 ``unexpected `&`; only `&&` is currently supported``；`1 << 4` 报 `expected expression`。
 - 集合只有定长：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:14`）；数组字面量不能拼接；`a.len()` 在数组上也报 `member access is not supported on type [Int; 3]`。
 - 无取地址：`&n` 报 ``unexpected `&`; only `&&` is currently supported``。
