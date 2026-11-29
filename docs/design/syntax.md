@@ -27,7 +27,7 @@
 | `struct`、`data struct`、`enum`、`trait`、`impl` | 已实现 |
 | `self` / `var self` / `move self` | 已实现 |
 | `extend`（用户定义类型） | 已实现 |
-| `extend`（`Int`、`String` 等内建类型） | 未支持 |
+| `extend`（`Int`、`String` 等内建类型） | 已实现（2026-11-30）；方法只在声明模块内可见 |
 | 命名参数 | 已实现 |
 | 参数默认值 | 未支持 |
 | `for` / `while` / `loop` / `break` / `continue` / `defer` | 已实现 |
@@ -40,7 +40,7 @@
 | `extern "c"` 块与顶层声明 | 已实现 |
 | `unsafe fn` / `unsafe` 块 | 已实现 |
 | `pub` | 已实现 |
-| `as` 整型转换 | 已实现（只有整型互转） |
+| `as` 整型转换 | 已实现（整型互转，以及指针互转与指针转整数） |
 | `is` / `satisfies` | 未支持 |
 | `cleanup {}` 块 | 未支持 |
 | `@test` 等属性 | 未支持 |
@@ -182,7 +182,7 @@ fn main() -> Int {
 }
 ```
 
-整数、字符串与布尔字面量的类型按期望类型落地：`let small: U8 = 200` 通过；超出范围报 ``integer literal `300` does not fit `U8``。
+整数、字符串与布尔字面量的类型按期望类型落地：`let small: U8 = 200` 通过；超出范围报 ``integer literal `300` does not fit `U8``。**没有类型注解时按 `Int` 检查**：`let big = 18446744073709551616` 报 ``integer literal `18446744073709551616` does not fit `Int``，不会静默截断成 0；`match` 的整型模式同样按被匹配类型检查范围。`-9223372036854775808` 与 `18446744073709551615` 分别是 `I64` 与 `U64` / `USize` 的合法取值。
 
 `none` 只作裸指针的空值，类型由上下文给出（落在 `Ty::Pointer` 上）。
 
@@ -303,7 +303,7 @@ pub struct Socket {
 - 字段可声明默认值
 - 未给默认值的字段必须在实例化时显式给出
 
-注意：省略带默认值字段的 struct 字面量能过 `ql check`。但 LLVM 后端目前会 panic（`crates/ql-codegen-llvm/src/renderer.rs:6202-6204`，`panic!` 在 `:6203`）。要 `ql build` 就先写全字段。
+注意：省略带默认值字段的 struct 字面量能过 `ql check`。但 LLVM 后端目前会 panic（`crates/ql-codegen-llvm/src/renderer.rs:6312`）。要 `ql build` 就先写全字段。
 
 ### `data struct`
 
@@ -1225,10 +1225,10 @@ extern "c" pub fn q_add(left: I32, right: I32) -> I32 {
 | --- | --- | --- |
 | `?` 错误传播 | 仅词法接受 | 类型是原值，需 `match` 展开 |
 | `is` / `satisfies` | 保留字占位 | 无表达式语法 |
-| `as` 非整型转换 | 只有整型互转 | 指针、`Bool`、opaque 别名都报 “only integer to integer casts” |
+| `as` 非整型转换 | 指针互转与指针转整数已实现 | `Bool`、opaque 别名仍报 “only integer to integer, pointer to pointer, and pointer to integer casts” |
 | `f"..."` 插值 | 仅词法接受 | 文本原样输出，`{...}` 不展开 |
 | 参数默认值 | 未支持 | 只支持 struct 字段默认值 |
-| 内建类型的 `extend` | 未支持 | 仅用户定义类型可用 |
+| 内建类型的 `extend` | 已实现 | `Int` / `String` / 数组 / 指针 / 元组 / 函数类型都能挂方法；泛型接收者能检查不能生成；方法只在声明模块内可见 |
 | `copy(...)`、`Debug`、`to_string` | 未支持 | `data struct` 只有 `==` |
 | map 字面量与 `std.collections` | 未支持 | 只有数组、重复数组、元组 |
 | 浮点与字符字面量 | 未支持 | 只有整数、字符串、布尔、`none` |

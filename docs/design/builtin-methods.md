@@ -1,134 +1,156 @@
 # 内置类型的方法扩展
 
-结论：内置类型（`Int`、`Bool`、`String`、数组 `[T; N]`、元组、指针、`Callable`）上的方法，一律由 `extend` 块定义，语言不新增“内建方法”语法，也不在编译器里另建硬编码方法表。`self` 取值语义，`var self` 是唯一的可写回形式，借用由编译器在 ABI 层推断、不暴露语法。当前的全部差距集中在成员解析只认 `Ty::Item` 这一处（`crates/ql-typeck/src/typing.rs:2502-2571` 的 else 分支）：把 `Ty::Builtin`/`Ty::Array` 纳入已有方法解析，`arr.first()`、`text.len()` 就能过检查。
+结论：内置类型（`Int`、`Bool`、`String`、数组 `[T; N]`、元组、指针、`Callable`）上的方法，一律由 `extend` 块定义，语言不新增“内建方法”语法，也不在编译器里另建硬编码方法表。`self` 取值语义，`var self` 是唯一的可写回形式，借用由编译器在 ABI 层推断、不暴露语法。机制已在 2026-11-30 落地（`c0bf4455 feat: call extend methods declared for built in types and generic arrays`）：成员解析对这些接收者放行（`crates/ql-typeck/src/typing.rs:2609` 的 `supports_extend_methods`），`arr.first()`、`text.len()`、`value.doubled()` 已能检查、能生成、能跑出正确结果。当前剩下的四道差距：泛型接收者（`extend [T; N]`、`extend[T] Option[T]`）能检查不能生成代码；`var self` 的写回仍静默丢失（task-33）；方法不能重载（同名不同签名也报 duplicate/ambiguous）；`extend` 方法跨模块、跨包不可见。
 
 本文定义“方法机制”与“哪些 API 做成方法”。具体签名的最终形态归 `docs/design/standard-library.md`（包 API 表），本文不重复那张表。
 
 ## 0. 实测基线
 
-以下每条都用 `D:\Develop\Projects\qlang\target\lead\debug\ql.exe check <file>` 实跑过（探针文件放在 `target\docs-methods\`，用完已删）。
+以下每条都用 `D:\Develop\Projects\qlang\target\lead2\debug\ql.exe` 实跑过（`ql check <file>` → `ql build <file> --emit exe -o <exe>` → 运行取退出码）；探针文件在 `target\docs-methods2\`，下表“证据”列的文件名即探针文件名。
+
+状态分四档：**可用**（`check` 与 `build` 都过，运行得到期望值）；**可用但需自己声明 `extend`**（机制可用，但标准库还没提供该方法，不写 `extend` 就只是 `unknown member`）；**能检查不能生成**（`ql check` exit 0、`ql build` 报后端限制）；**不可用**（`ql check` 即失败）。
 
 | 事实 | 状态 | 证据 |
 | --- | --- | --- |
-| `extend Int { pub fn doubled(self) -> Int { ... } }` 单块声明 | 可用 | `probe01_extend_int_only.ql` exit 0 |
-| `extend [Int; N]` / `extend String` / `extend Bool` 的**声明**（方法体不引用 `N`、且无调用点） | 可用 | `probe49_extend_array_len_decl_only.ql`/`probe16`/`probe34` exit 0 |
-| `extend` 方法接收闭包参数 `transform: (Int) -> Int` 并调用 | 可用 | `probe22` exit 0，`ql build` + 运行 exit 3 |
-| 用户 struct 的 `impl` 方法调用 `c.get()` | 可用 | `probe08` exit 0，运行 exit 42 |
-| 方法返回元组并解构 `let (value, ok) = pair.at(0)` | 可用 | `probe38_tuple_return_method.ql` exit 0，`ql build` 成功 |
-| 函数类型作参数/返回/局部变量，传 `(x) => x + 1` | 可用 | `probe09`（`check` exit 0，运行 exit 2）/`probe12`（运行 exit 42）/`probe14`（运行 exit 0）/`probe24`（运行 exit 42） |
-| `impl Trait for Int` 的声明与实现 | 可用（纯检查） | `probe46_trait_for_int.ql` exit 0 |
-| 两个不同名的 `extend` 作用同一类型 | 可用 | `probe18` exit 0 |
-| 自由函数泛型数组 `fn array_first[N](values: [Int; N]) -> Int` | 可用（现有绕过写法） | `probe48_workaround_free_fn.ql` exit 0 |
-| `extend Int` 后调用 `value.doubled()` | **不可用** | `probe02` exit 1 |
-| 数组方法 `values.first()` / `values.total()` | **不可用** | `probe07`/`probe03` exit 1 |
-| `String` 方法 `text.len()` / `text.split(",")` | **不可用** | `probe05`/`probe33` exit 1 |
-| `Int` 方法 `value.abs()`、字面量接收者 `5.doubled()` | **不可用** | `probe32`/`probe41` exit 1 |
-| `impl Int { pub fn doubled ... }` + 调用 | **不可用**（内置类型只认 `extend`） | `probe25` exit 1 |
-| `extend [T; N]`（类型参数与长度参数） | **可用**（2026-11-30） | `extend [T; N]` 可解析可检查，方法体内不能对 `T` 做算术 |
-| `extend [Int; N]` 方法体引用 `N` 或 `self[index]` | **不可用** | `probe39`/`probe43` exit 1 |
-| 方法值 `let f = value.doubled`（不调用） | **不可用** | `probe37` exit 1 |
-| 泛型体算术 `T + T` | **不可用** | `probe11` exit 1 |
-| 同名自由函数重载 | **可用**（2026-11-30，task-28） | `68_sync_function_overload_dispatch.ql` exit 0 |
+| `extend Int { pub fn doubled(self) -> Int { ... } }` + `value.doubled()` | 可用（2026-11-30，`c0bf4455`） | `p01_int_call` check/build exit 0，运行 42 |
+| 字面量接收者 `3.doubled()`、`(21).doubled()`、裸 `5.doubled()` | 可用 | `p02_int_literal_receiver` 运行 48；`p37_literal_bare` 运行 10 |
+| `extend [Int; 3]` + `values.first()` | 可用 | `p03_array_call` 运行 7 |
+| `extend String` + `text.len()` | 可用但需自己声明 `extend` | `p04_string_call` 运行 3；不写 `extend` 时 `p56_string_no_extend` exit 1 |
+| 带参数方法 `clamp_to(self, low: Int, high: Int)` + `value.clamp_to(3, 5)` | 可用 | `p05_params` 运行 5 |
+| `impl` 与 `extend` 同名 | 可用（`impl` 胜） | `p06_impl_vs_extend` 运行 42 |
+| `extend Bool` / `extend (Int, Int)` / `extend *Int` / `extend (Int) -> Int` 接收者 | 可用 | `p39_bool_extend` 运行 9；`p27_tuple_receiver` 运行 7；`p28_pointer_receiver` 声明 exit 0；`p29_callable_receiver` 运行 42 |
+| `extend` 方法接收闭包参数 `transform: (Int) -> Int` 并调用 | 可用 | `p19_closure_param` 运行 42 |
+| 方法返回元组并解构 `let (value, ok) = values.at(1)` | 可用 | `p20_tuple_return` 运行 8 |
+| 两个不同名的 `extend` 作用同一类型 | 可用 | `p24_two_extends_different_names` 运行 35；`p44_extend_int_split_blocks` 运行 12 |
+| 用户 struct 的 `impl` 方法调用 `c.get()` | 可用 | `p42_struct_impl_example_a` 运行 42 |
+| `extend Counter`（名义类型）上补方法 | 可用 | `p50_extend_named_struct_method` 运行 42 |
+| 自由函数泛型数组 `fn array_first[N](values: [Int; N]) -> Int` | 可用（对照写法，不再是唯一选择） | `p41_free_fn_workaround` 运行 7 |
+| `impl Trait for Int` 的声明 | 可用（纯声明能过 `check`/`build`） | `p21b_trait_for_int_decl` exit 0 |
+| `impl Trait for Int` 的方法调用 | 不可用 | `p21_trait_for_int` exit 1（`unknown member`） |
+| `extend [T; N]` / `extend [Int; N]` / `extend[T] Boxed[T]` / `extend[T] Option[T]` | 能检查不能生成 | `p08_generic_array_decl`/`p09_generic_array_len_only`/`p10e_boxed_annotated`/`p26_extend_option` `check` exit 0、`build` exit 1 |
+| `extend Option[Int]`（具体化，不带类型参数） | 可用 | `p26b_extend_option_concrete` 运行 3 |
+| `impl Int { pub fn tripled ... }` + 调用 | 不可用（内置类型只认 `extend`；声明本身能过：`p40_impl_int_decl_only` exit 0） | `p07_impl_builtin` exit 1 |
+| 方法值 `let f = value.doubled`（不调用与调用） | 可用但需自己声明 `extend`（`f()` 可用，但捕获的是接收者的**位置**而非取值，且不能当 `() -> Int` 实参传） | `p14_method_value` 运行 42；`p14b` 不调用 exit 0；`p53_builtin_method_value_capture` 运行 6（`value` 改为 3 后 `3 + 3`）；`p54_*` 传参运行得垃圾值 |
+| 同名方法不同签名（重载） | 不可用 | `p46_method_overload_same_block`/`p47_method_overload_split_blocks` exit 1 |
+| 同名自由函数重载 | 可用（2026-11-30，`a93fbf1a`） | `p22_overload` 运行 9；同签名仍报错 `p52_same_type_redefinition` |
+| 泛型体算术 `T + T` | 不可用 | `p15_generic_arith` exit 1 |
+| `var self` 写回 | 不可用（编译通过、静默丢弃写回，task-33） | `p16_var_self_writeback` 运行 42（期望 82）；`p23_nonplace_var_self` 字面量接收者不报错、运行 6 |
+| 泛型函数体里调方法（`fn call_it[T](value: T) { value.doubled() }`） | 能检查不能生成 | `p48_generic_body_member` `check` exit 0、`build` exit 1 |
+| `extend` 方法跨模块 / 跨包可见 | 不可用 | 见 §0.2 的 `mpkg`/`pkgprobe` |
+| `String` 连下标都不支持，这是“方法面”之外的另一条缺口 | 不可用 | `p25_string_index` exit 1 |
 
-报错原文（按顺序对应上表，逐字；以 `check target/docs-methods/<file>` 的相对路径形式调用时报出）。
+报错原文（逐字；2026-11-30 之后的行为，措辞已由 `member access is not supported on type` 统一改为 `unknown member` `name` on type `T`；以 `check target/docs-methods2/<file>` 的相对路径形式调用时报出）。
 
-`extend Int` 后调用方法：
+方法不存在（`Int` 上没有 `extend` 声明它，或接收者类型与 `extend` 目标不匹配）：
 
 ```text
-error: target/docs-methods/probe02_extend_int_call.ql:11:12: member access is not supported on type `Int`
-      return value.doubled()
+error: target/docs-methods2/p11_missing_method.ql:9:12: unknown member `tripled` on type `Int`
+      return value.tripled()
              ^^^^^^^^ member access here
 ```
 
-数组方法：
-
 ```text
-error: target/docs-methods/probe07_array_first.ql:5:12: member access is not supported on type `[Int; 3]`
+error: target/docs-methods2/p12_receiver_len_mismatch.ql:9:12: unknown member `first` on type `[Int; 2]`
       return values.first()
              ^^^^^^^^ member access here
 ```
 
-```text
-error: target/docs-methods/probe03_extend_array_call.ql:11:12: member access is not supported on type `[Int; 3]`
-      return values.total()
-             ^^^^^^^^ member access here
-```
-
-`String` 方法：
+`String` 不写 `extend` 就没有方法（`String` 自身不带方法）：
 
 ```text
-error: target/docs-methods/probe05_string_len.ql:5:12: member access is not supported on type `String`
+error: target/docs-methods2/p56_string_no_extend.ql:3:12: unknown member `len` on type `String`
       return text.len()
              ^^^^^^^^ member access here
 ```
 
-`impl Int` 后调用：
+`impl Int` / `impl Trait for Int` 的方法不进内置类型的方法解析：
 
 ```text
-error: target/docs-methods/probe25_impl_builtin_int.ql:11:12: member access is not supported on type `Int`
-      return value.doubled()
+error: target/docs-methods2/p07_impl_builtin.ql:9:12: unknown member `tripled` on type `Int`
+      return value.tripled()
              ^^^^^^^^ member access here
 ```
 
-`extend [T; N]`（类型参数与长度参数都进不去）：
-
 ```text
-error: target/docs-methods/probe04_extend_generic_array.ql:3:9: unresolved type `T`
-  extend [T; N] {
-          ^ could not resolve this type in the current scope
-error: target/docs-methods/probe04_extend_generic_array.ql:4:27: unresolved type `T`
-      pub fn total(self) -> T {
-                            ^ could not resolve this type in the current scope
+error: target/docs-methods2/p21_trait_for_int.ql:13:12: unknown member `show` on type `Int`
+      return value.show()
+             ^^^^^^^^ member access here
 ```
 
-`extend [Int; N]` 的方法体引用 `N`（长度参数在方法体里也不可见）：
+`extend [T; N]`（`check` 过，`build` 卡在接收者与返回类型上的类型参数）：
 
 ```text
-error: target/docs-methods/probe39_extend_len_generic_nonly.ql:5:20: unresolved value `N`
-          if index < N {
-                     ^ could not resolve this value in the current scope
-error: target/docs-methods/probe39_extend_len_generic_nonly.ql:14:23: member access is not supported on type `[Int; 2]`
-      let (value, ok) = values.at(1)
-                        ^^^^^^^^ member access here
+error: target/docs-methods2/p08_generic_array_decl.ql:2:26: LLVM IR backend foundation does not support receiver parameter type `T` yet
+      pub fn first_generic(self) -> T {
+                           ^^^^
+error: target/docs-methods2/p08_generic_array_decl.ql:2:9: LLVM IR backend foundation does not support return type `T` yet
+      pub fn first_generic(self) -> T {
+          ^^^^^^^^
+```
+
+`extend [Int; N]`（方法体读 `N` 已能通过 `check`，`build` 要具体长度）：
+
+```text
+error: target/docs-methods2/p09_generic_array_len_only.ql:2:18: LLVM IR backend foundation requires concrete array length for receiver parameter type `[Int; N]`
+      pub fn count(self) -> Int {
+                   ^^^^
 ```
 
 泛型体算术：
 
 ```text
-error: target/docs-methods/probe11_generic_arith.ql:4:12: binary operator `+` expects numeric operands, found `T` and `T`
-      return value + value
-             ^^^^^^^^ expression here
+error: target/docs-methods2/p15_generic_arith.ql:3:16: binary operator `+` expects numeric operands, found `T` and `T`
+          return self[0] + self[1]
+                 ^^^^^^^^ expression here
 ```
 
 跨两个 `extend` 块同名方法（声明通过、调用报歧义）与同一 `extend` 块内同名：
 
 ```text
-error: target/docs-methods/probe20_two_extend_same_name_call.ql:21:12: ambiguous method `bump` on type `Point4`; multiple matching methods found
-      return point.bump()
+error: target/docs-methods2/p13_ambiguous.ql:15:12: ambiguous method `doubled` on type `Int`; multiple matching methods found
+      return value.doubled()
              ^^^^^^^^ member access here
 ```
 
 ```text
-error: target/docs-methods/probe45_same_block_dup.ql:12:8: duplicate method in extend block `bump`
-      fn bump(self) -> Int {
-         ^^^^ first seen here
-      fn bump(self) -> Int {
-         ^^^^ duplicate here
+error: target/docs-methods2/p18_same_block_dup.ql:6:12: duplicate method in extend block `bump`
+      pub fn bump(self) -> Int {
+             ^^^^ first seen here
+      pub fn bump(self) -> Int {
+             ^^^^ duplicate here
 ```
 
-`String` 连下标都不支持，这是“方法面”之外的另一条缺口：
+同名方法即使签名不同也报同一对错（`p46` 同块、`p47` 跨块）——方法不支持重载：
 
 ```text
-error: target/docs-methods/probe06_string_index.ql:5:12: indexing is not supported on type `String`; only arrays and tuples are indexable
+error: target/docs-methods2/p46_method_overload_same_block.ql:6:12: duplicate method in extend block `scaled`
+      pub fn scaled(self) -> Int {
+             ^^^^^^ first seen here
+      pub fn scaled(self, factor: Int) -> Int {
+             ^^^^^^ duplicate here
+```
+
+方法值（`let f = value.doubled`）的类型是 `() -> Int`（接收者已绑定），不能当 `(Int) -> Int` 用：
+
+```text
+error: target/docs-methods2/p14c_method_value_typed.ql:14:18: call argument has type mismatch: expected `(Int) -> Int`, found `() -> Int`
+      return apply(f)
+                   ^ expression here
+```
+
+`String` 连下标都不支持：
+
+```text
+error: target/docs-methods2/p25_string_index.ql:3:12: indexing is not supported on type `String`; only arrays and tuples are indexable
       return text[0]
              ^^^^^^^ index access here
 ```
 
-与 `docs/design/syntax.md:29-30`、`docs/design/syntax.md:702` 的记载一致（“`extend`（用户定义类型）已实现 / `extend`（`Int`、`String` 等内建类型）未支持”）。本文的目标就是消掉那一行的“未支持”。
+与 `docs/design/syntax.md:714-716` 的记载一致（“`extend` 对内置类型同样可用……泛型方法只能解析与检查、还不能生成代码”）。注意 `docs/design/syntax.md:30` 的“已实现/未支持”表那行仍写 `extend`（内建类型）“未支持”，尚未回改（不在本文写域内）。
 
 ### 0.1 三个完整示例（实跑）
 
-示例 A（可用）：用户 struct 的 `impl` 方法——今天已经端到端可用，是内置类型方法要对齐的目标形态。
+示例 A（可用）：用户 struct 的 `impl` 方法——端到端可用，也是内置类型方法对齐的目标形态。
 
 ```ql
 package sample.impl_method
@@ -151,7 +173,7 @@ fn main() -> Int {
 
 `ql check` exit 0，`ql build --emit exe` exit 0，运行 exit 42。
 
-示例 B（可用）：绕开方法调用的现有写法——泛型自由函数拿长度与首元素。
+示例 B（可用，但已降级为对照写法）：泛型自由函数拿长度与首元素。示例 C 可用之后，这条不再是“唯一能做的方法形态”。
 
 ```ql
 package sample.workaround_free_fn
@@ -168,7 +190,7 @@ fn main() -> Int {
 
 `ql check` exit 0，`ql build --emit exe` exit 0，运行 exit 7。
 
-示例 C（**当前不可用**）：同样的意图写成方法形式——声明能过，调用过不去。
+示例 C（**2026-11-30 起可用**）：同样的意图写成方法形式——同一个文件在本文写下第一版时 `check` exit 1，现在端到端可用。
 
 ```ql
 package sample.method_missing
@@ -185,15 +207,21 @@ fn main() -> Int {
 }
 ```
 
-`ql check` exit 1，原文：
+`ql check` exit 0，`ql build --emit exe` exit 0，运行 exit 7（`p35_example_c`）。
 
-```text
-error: target/docs-methods/sample03_method_missing.ql:11:12: member access is not supported on type `[Int; 3]`
-      return values.first()
-             ^^^^^^^^ member access here
-```
+复跑方式：把上面任一段存成 `target\docs-methods2\<name>.ql`（注意存成 LF），再 `D:\Develop\Projects\qlang\target\lead2\debug\ql.exe check target\docs-methods2\<name>.ql`；`build` 加 `--emit exe -o target\docs-methods2\<name>.exe`，然后直接运行该 exe 取退出码。本文引用的探针文件在 `target\docs-methods2\` 保留，文件名与行号与上文一致。
 
-阶段 1+2 做完后，示例 C 应当变成「可用」（返回 7），并把示例 B 的绕过写法从推荐写法降级为对照。复跑方式：把上面任一段存成 `target\docs-methods\<name>.ql`（注意存成 LF），再 `D:\Develop\Projects\qlang\target\lead\debug\ql.exe check target\docs-methods\<name>.ql`；本文引用过的探针文件在写完本文后已删除，报错里的路径以当时的相对路径为准，文件名与行号不变。
+### 0.2 跨模块与跨包的可见性（新实测）
+
+`extend` 方法目前只对**声明所在的模块内**可见，跨模块、跨包都解析不到，与自由函数不一致：
+
+- 跨包：`pkgprobe` 里 `pkga` 的 `extend Int { pub fn doubled }` 确实写进了 `pkga.qi` 接口，`pkgb` 里 `use pkga.doubled`、`use pkga.{twice, doubled}` 之后 `value.doubled()` 仍报 ``unknown member `doubled` on type `Int```；同文件里 `use pkga.twice` 调自由函数正常。
+- 同包跨模块：`mpkg` 里 `mpkg`（`src/lib.ql`）声明的 `extend Int`，在 `mpkg.extra`（`src/extra.ql`）里 `use mpkg.doubled` + `21.doubled()` 同样报 `unknown member`；同一对文件里 `use mpkg.twice` 调自由函数 exit 0。
+- 对照：`impl` 方法跨包可用（`pkgprobe` 里 `pkga` 的 `pub struct Counter` + `impl Counter { fn get }`，`pkgb` `use pkga.Counter` 后 `counter.get()` exit 0）。
+
+另一条相关边界：`use pkga.*` 这种写法本身不是这个语言的语法（报 `expected `{` after `.` in grouped use`），分组导入要写 `use pkga.{twice}`。
+
+复跑：`ql check target\docs-methods2\pkgprobe\pkgB`（跨包）与 `ql check target\docs-methods2\mpkg`（同包跨模块），两条现在都 exit 1、报上面那句 `unknown member`。`pkgA/pkga.qi` 需要时用 `ql project emit-interface target\docs-methods2\pkgprobe\pkgA` 重生成（这条命令会连同 workspace 里其它成员一起检查，所以 `pkgB` 那个坏文件也会被报一遍，但 `wrote interface: ...pkga.qi` 仍会先写出来；看 `.qi` 里的 `extend` 块用 `Get-Content target\docs-methods2\pkgprobe\pkgA\pkga.qi`）。`pkgB` 的 `src/lib.ql` 现在停在“跨包 extend 方法”那一版（`use pkga.{twice, doubled}` + `value.doubled()`）；把它改成 `use pkga.twice` + `twice(value)` 或 `use pkga.Counter` + `counter.get()` 就是上文的两个对照。
 
 ## A. 语言级设计
 
@@ -204,12 +232,12 @@ error: target/docs-methods/sample03_method_missing.ql:11:12: member access is no
 1. `arr.first()`、`text.len()`、`value.abs()` 的写法与用户 struct 的 `user.twice()` 完全同构：声明用 `extend`，调用用 `.`，语义用同一套规则。
 2. 方法集可被标准库与用户以同一方式扩展，不存在“编译器认识、用户写不出”的方法。
 3. `self` 不引入生命周期与借用语法（与 `docs/design/runtime-memory.md:23-26` 的“值语义优先”一致）。
-4. 同一类型的同名方法有唯一、可预测的裁决规则，并与 task-28 的函数重载同一口径。
+4. 同一类型的同名方法有唯一、可预测的裁决规则，并与函数重载同一口径。
 
 非目标：
 
-- 不做运算符重载。`a + b` 走 `Ty` 的数字规则，`probe11` 的报错就是它的边界；运算符重载是另一份设计。
-- 不做 trait 的默认方法、泛型约束求解（`docs/design/syntax.md:326-350` 已写“完整 trait solver / 泛型约束求解未支持”）。
+- 不做运算符重载。`a + b` 走 `Ty` 的数字规则，`p15` 的报错就是它的边界；运算符重载是另一份设计。
+- 不做 trait 的默认方法、泛型约束求解（`docs/design/syntax.md:362` 已写“完整 trait solver / 泛型约束求解未支持”）。
 - 不做 `&self` 显式借用接收者（语言没有借用语法，见 `docs/design/runtime-memory.md:24`）。
 
 ### A.2 机制选择：`extend` 是唯一入口
@@ -222,12 +250,13 @@ error: target/docs-methods/sample03_method_missing.ql:11:12: member access is no
 - 标准库已经用自由函数写了同一批能力（`stdlib/packages/array/src/lib.ql` 的 `first_array`、`len_array`、`at_array_or`；`stdlib/packages/core/src/lib.ql` 的 `abs_int`、`clamp_int`、`sign_int` 等）。会形成“编译器内建表 + 标准库自由函数”两份实现，改一处漏一处。
 - 用户无法给 `String` 补方法，只能改编译器；这与“诊断要告诉用户怎么改”的原则（`docs/design/principles.md`）冲突。
 
-因此：方法一律是 `extend` 块里的函数，编译器只负责把“`extend` 的目标类型”从 `Ty::Item` 放宽到所有可命名类型。收益是三处复用——解析器不新增语法、`ql-typeck` 的 `select_method_target` 不新增表、`ql-analysis` 的成员补全不新增数据源。
+因此：方法一律是 `extend` 块里的函数，编译器只负责把“`extend` 的目标类型”从 `Ty::Item` 放宽到所有可命名类型。收益是三处复用——解析器不新增语法、`ql-typeck` 的 `select_member_target`/`select_method_target` 不新增表、`ql-analysis` 的成员补全不新增数据源。
 
-代价要认：
+代价（三条都已发生，前两条已还清）：
 
-- `extend Int` 必须落地 `Impl`/`Extend` 的接收者 ABI。`crates/ql-codegen-llvm/src/naming.rs:558-576` 的 `receiver_param_type` 对 `Ty::Builtin` 能返回 `Ty`，但 `Ty::Item` 的 `Holder` 会在 `crates/ql-codegen-llvm/src/emitter.rs:925-943` 报“does not support ... yet”。
-- `extend [T; N]` 需要 `Extend` 节点带泛型参数。当前 `crates/ql-hir/src/node.rs:297-302` 的 `Extend` 只有 `span`/`target`/`methods`，没有 `generics`（对照 `crates/ql-hir/src/node.rs:290-295` 的 `Impl` 有 `generics: Vec<GenericParam>`）。这是 `probe04`、`probe39` 失败的结构性根因。
+- 接收者 ABI：`impl`/`extend` 的方法要靠 `receiver_param_type`（`crates/ql-codegen-llvm/src/naming.rs:576-594`）从 `Impl`/`Extend` 的 `target` 拿到接收者 `Ty`，再在 `crates/ql-codegen-llvm/src/emitter.rs:925-943` 转成 LLVM 类型。具体接收者（`Int`、`Bool`、`String`、`[Int; 3]`、`Counter`……）已通；带类型参数的接收者还卡在这里（`p08`/`p09`/`p26` 的 `does not support receiver parameter type` / `requires concrete array length`）。
+- `extend` 块的泛型参数：`Extend` 节点必须带 `generics`，否则 `extend [T; N]` 的 `T`/`N` 无处绑定。现已补上：`crates/ql-ast/src/items.rs:195` 的 `ExtendBlock { generics, target, where_clause, methods }`、`crates/ql-hir/src/node.rs:298-304` 的 `Extend { span, generics, target, where_clause, methods }`（与 `:288-295` 的 `Impl` 对齐），`crates/ql-resolve/src/resolver.rs:329` 的 `implicit_extend_generics` 从 target 隐式收集 `T`、`N`（裸名字做 target 时不收集，所以 `extend T { .. }` 仍报 ``unresolved type `T```，`p43`）。
+- 后端单态化：泛型接收者要按调用点单态化才能生成代码，这一步还没做（见 C 阶段 3）。
 
 ### A.3 `self` 的语义（核心）
 
@@ -247,7 +276,7 @@ error: target/docs-methods/sample03_method_missing.ql:11:12: member access is no
 
 值语义的真实代价必须写清：`self` 按值传入时聚合值会被复制，`[Int; 1024]` 上一次 `values.first()` 就是 O(n)。缓解方式是 ABI 层的接收者借用优化，不是语言语义：当方法体没有 `move self`、没有 `var self`、也没有把 `self` 存进容器或闭包时，codegen 可以按地址传入接收者而不复制，语义上仍然是值。这是“编译器负责的复杂工作”（`docs/design/runtime-memory.md:28-36` 表格里“自动借用：未实现”那一行），也是本设计里唯一允许编译器自由发挥的地方。
 
-为什么 `var self` 必须是 place：写回需要一个可写地址。`5.bump()` 这类临时接收者上调用 `var self` 方法必须报错，而不是悄悄丢掉写回。当前实现正好是“悄悄丢掉”——`probe29_var_self_extend.ql` 的 `check` 与 `ql build` 都是 exit 0，运行结果 exit 42 而非预期的 exit 82：`crates/ql-mir/src/lower.rs:1789` 把 `ExprKind::Member` 的 `object` 经 `lower_expr_to_operand`（取值，不是取地址）降成第 0 个实参，写回无处落地。这是 task-33 的已知缺陷，本文把它列为阶段 4 的验收对象；在它修好之前，标准库里任何修改接收者的方法都不能上线，所以 `arr.push`/`arr.sort` 这类就地修改方法不在第一版方法集里。
+为什么 `var self` 必须是 place：写回需要一个可写地址。`5.bump()` 这类临时接收者上调用 `var self` 方法必须报错，而不是悄悄丢掉写回。机制落地之后这个缺陷仍在：`p16_var_self_writeback` 的 `impl Counter { fn bump(var self) }` 把字段加了 40，调用方读回仍是 42；`p23_nonplace_var_self` 的 `5.bump()` 连报错都没有，运行返回 6。根因是 `crates/ql-mir/src/lower.rs:1799` 把方法调用的接收者（`ExprKind::Member` 的 `object`）经 `lower_expr_to_operand` 一率按取值降成第 0 个 `CallArgument`，没有按 `ReceiverKind` 分流到取地址 + 写回。这是 task-33 的已知缺陷，本文把它列为 C 阶段 4 的验收对象；在它修好之前，标准库里任何修改接收者的方法都不能上线，所以 `arr.push`/`arr.sort` 这类就地修改方法不在第一版方法集里。
 
 `move self` 沿用已有移动检查（`ql-borrowck`）：``local `x` was used after move`` 的现有诊断不用改。方法集第一版不使用 `move self`：内置类型的值小且可复制，没有“必须消耗”的理由。
 
@@ -256,22 +285,22 @@ error: target/docs-methods/sample03_method_missing.ql:11:12: member access is no
 结论：方法表有两层，但只有一层是真源。
 
 - 真源：`extend` 块所在的 `.ql` 源码，包括标准库包（`stdlib/packages/*`）。方法集就是 `Module.items` 里 `ItemKind::Extend` 的并集，没有第二份副本。
-- 索引：`ql-typeck` 的既有线性扫描。`crates/ql-typeck/src/typing.rs:2636-2692` 的 `select_method_target` 遍历 `self.module.items`，用 `lower_type` + `compatible_with` 筛 `Impl`/`Extend` 的 `methods`。本文只把它的目标类型判断从 `Ty::Item` 放宽到“任何成员类型”，不新建表。
-- 可见性：由 `use` 决定。`std.array` 的方法要 `use std.array.*` 才在作用域内；这一点与自由函数完全一致，不做“内置类型方法自动全局可见”的特例——否则 `std.core`/`std.array` 的方法会与用户自己的 `extend Int` 无条件撞名。
+- 索引：`ql-typeck` 的既有线性扫描。`crates/ql-typeck/src/typing.rs:2627` 的 `select_member_target` 定“字段还是方法”，`:2681` 的 `select_method_target` 遍历 `self.module.items`，用 `lower_type` + `compatible_with` 筛 `Impl`/`Extend` 的 `methods`。本文只把它的目标类型判断从 `Ty::Item` 放宽到“任何成员类型”（`:2609` 的 `supports_extend_methods`），不新建表。
+- 可见性：**目前只有“同一模块内可见”**。`.qi` 接口里带上了 `extend` 块，但跨包/跨模块的方法表没有接起来（§0.2 实测），这与自由函数“`use` 到才可见”的规则还不一致。目标仍是与自由函数同一套可见性：`use std.array.{first, len}` 之后 `arr.first` 在作用域内（分组导入要写 `{..}`，`use std.array.*` 这种通配写法不是本语言的语法，`pkgprobe` 实测报 ``expected `{` after `.` in grouped use``），不做“内置类型方法自动全局可见”的特例——否则 `std.core`/`std.array` 的方法会与用户自己的 `extend Int` 无条件撞名。这条是本设计当前最大的未完成项（C 阶段 6 的前置）。
 
 被否掉的备选是“在 `Ty::Builtin` 上挂 `methods` 字段”。它会让 `Ty` 从纯类型变成带环境的对象：`Ty`（`crates/ql-typeck/src/types.rs:10-41`）被大量按值比较与克隆（`compatible_with`、诊断格式化），挂方法集会让每次类型比较都带上方法表，且每次新增 `extend` 块都要回填所有已存在的 `Ty` 实例。线性扫描在单模块规模下足够快，且现有实现已经证明它对 `impl`/`extend` 成立。
 
 ### A.5 命名与表面
 
-结论：方法名对标 TypeScript，但**只保留 Qlang 今天或阶段 1–3 能表示的那部分**；返回“可能不存在”的一律 Go 式 `(v, ok)`，`Option[T]` 版本另起名字，不让 `.first()` 隐式依赖 `use std.option.*`。
+结论：方法名对标 TypeScript，但**只保留 Qlang 今天或阶段 1–3 能表示的那部分**；返回“可能不存在”的一律 Go 式 `(v, ok)`，`Option[T]` 版本另起名字，不让 `.first()` 隐式依赖 `use std.option.{some, none_option}`。
 
 | 目标类型 | 第一版方法面 | 状态与阻塞 |
 | --- | --- | --- |
-| `Int` | `abs`、`min(other)`、`max(other)`、`clamp(low, high)`、`sign`、`compare(other)` | 机制上无阻塞（阶段 1+2 即可）；`std.core` 的 `abs_int`/`min_int`/`max_int`/`clamp_int`/`sign_int`/`compare_int` 一一对应 |
+| `Int` | `abs`、`min(other)`、`max(other)`、`clamp(low, high)`、`sign`、`compare(other)` | 机制上无阻塞（具体接收者已通）；`std.core` 的 `abs_int`/`min_int`/`max_int`/`clamp_int`/`sign_int`/`compare_int` 一一对应，尚未迁移（C 阶段 6） |
 | `Bool` | 不加方法 | 布尔能力全被 `!`/`&&`/`\|\|`/`^` 覆盖，加方法是噪声；`std.core` 的 9 个布尔 wrapper 直接删（与 `docs/design/standard-library.md` 同口径） |
-| `[T; N]` | `len()`、`first()`、`last()`、`at(index) -> (T, Bool)`、`contains(value) -> Bool`、`index_of(value) -> (Int, Bool)`、`reverse()`、`repeat`（自由函数）、`sort()`、`slice(start, end)` | `len`/`first`/`last`/`at`/`contains`/`reverse` 只需阶段 1+2（长度参数 `N` 的读取要阶段 3，或先按具体长度写）；`sort` 第一版返回**新数组**（值语义下可写），原地版要阶段 4 的 `var self`；`slice` 需要长度泛型运算，阶段 3 后另议 |
-| `String` | `len()`、`is_empty()`、`contains(sub)`、`starts_with`、`ends_with`、`trim()`、`to_upper()`、`to_lower()`、`split(sep)`、`at(index)` | `len()` 为字节长度（UTF-8），需要 codegen 内建读长度——见 A.8 的例外；`split` 要返回 `[String; N]` 或视图类型，阶段 3 后另议；`at(index)` 与 `probe06` 的下标缺口同源，暂缓 |
-| `Option[T]` / `Result[T, E]` | `is_some`/`is_none`/`unwrap_or(fallback)`/`unwrap`/`expect(msg)`/`map(transform)`；Result 侧 `is_ok`/`is_err`/`unwrap_or`/`map`/`map_err` | 只需阶段 1+3（`extend Option[T]` 要泛型 `extend`）；`map` **不受函数类型限制**（`probe22` 已实测 `extend` 方法可以接收 `(Int) -> Int` 并调用），但返回 `Option[U]` 需要两个类型参数，阶段 3 后另议 |
+| `[T; N]` | `len()`、`first()`、`last()`、`at(index) -> (T, Bool)`、`contains(value) -> Bool`、`index_of(value) -> (Int, Bool)`、`reverse()`、`repeat`（自由函数）、`sort()`、`slice(start, end)` | 按**具体长度**写的 `extend [Int; 3]` 已通（`p03`）；`len`/`first`/`last`/`at`/`contains`/`reverse` 要真正“一份服务所有长度”还需阶段 3 的单态化，现在只能 `check`；`sort` 第一版返回**新数组**（值语义下可写），原地版要阶段 4 的 `var self`；`slice` 需要长度泛型运算，阶段 3 后另议 |
+| `String` | `len()`、`is_empty()`、`contains(sub)`、`starts_with`、`ends_with`、`trim()`、`to_upper()`、`to_lower()`、`split(sep)`、`at(index)` | 方法机制已通（`extend String` + `self == other` 可用，`p38`）；`len()` 为字节长度（UTF-8），需要 codegen 内建读长度——见 A.8 的例外；`split` 要返回 `[String; N]` 或视图类型，阶段 3 后另议；`at(index)` 与 `p25` 的下标缺口同源，暂缓 |
+| `Option[T]` / `Result[T, E]` | `is_some`/`is_none`/`unwrap_or(fallback)`/`unwrap`/`expect(msg)`/`map(transform)`；Result 侧 `is_ok`/`is_err`/`unwrap_or`/`map`/`map_err` | 具体化版本可用（`extend Option[Int]`，`p26b` 运行 3）；`extend Option[T]` 只到 `check`（`p26` 的 `build` 卡在接收者 `T`），阶段 3 后可用；`map` **不受函数类型限制**（`p19` 已实测 `extend` 方法可以接收 `(Int) -> Int` 并调用），但返回 `Option[U]` 需要两个类型参数，阶段 3 后另议 |
 
 几条硬规则：
 
@@ -282,25 +311,22 @@ error: target/docs-methods/sample03_method_missing.ql:11:12: member access is no
 
 ### A.6 同名方法与重载
 
-结论：同一目标类型上，同名方法由签名区分（重载），签名完全相同则是编译错误；跨 `extend` 块的重名同样算“同一类型上的同名方法”，不合并、不遮蔽。裁决顺序固定为 `impl` → `extend`。
+结论：同一目标类型上，同名方法**目前一律不许**——同签名不同签名都算冲突；裁决顺序固定为 `impl` → `extend`。这与**自由函数**已经不同：自由函数自 `a93fbf1a`（2026-11-30）起支持按参数类型/个数重载（`p22` 运行 9，只有签名完全相同时报 `duplicate overload of`，`p52`），方法侧的重载还没做（C 阶段 5）。
 
-与 task-28（函数重载）同一口径，理由是同一条：`.ql` 的顶层没有命名空间层级，重名若允许“后定义覆盖前定义”，跨包 `use` 的顺序就会改变语义；而 overload 是用户真正需要的能力（`arr.first()` 与 `arr.first(predicate)`）。所以：
-
-- 允许：同名、不同参数类型或个数（依赖 task-28 的重载解析）。
-- 报错：同名、同签名，在声明处报，不是调用处。
-- 现状偏差两处：
-  - 同一 `extend` 块内同名：已在声明处报 ``duplicate method in extend block `bump```（`probe45`，原文见 §0），保留。
-  - 跨两个 `extend` 块同名：现在声明通过、调用报 ``ambiguous method `bump` on type `Point4`; multiple matching methods found``（`probe20`）。这是错的方向——错误应前移到声明处。理由：调用处报 ambiguous 时用户已经写完实现，而重名在声明时就是确定的；同时 “ambiguous” 这个措辞会与未来的重载解析歧义混淆（重载歧义该说“which overload”，重名该说“already defined”）。
-- `impl` 与 `extend` 同名冲突：`impl` 胜（`probe21_impl_and_extend_same_name.ql` 的 `check` 与 `ql build` 都是 exit 0，运行 exit 2，走的是 `impl` 的 `self.x + 1`）。理由：`impl` 是类型自己的方法，`extend` 是外部延展；“内在优先”的自然读法，也与 Rust 的 inherent-over-trait 一致。这条不报错，但要在 `docs/design/syntax.md` 的“扩展方法”节补一句“`impl` 优先于 `extend`”。
+- 现状（方法）：同一 `extend` 块内同名，无论签名是否相同，都在声明处报 ``duplicate method in extend block `scaled```（`p18`、`p46`）；跨两个 `extend` 块同名，声明通过、调用报 ``ambiguous method `bump` on type `Point`; multiple matching methods found``（`p13`、`p34`、`p47`）。`p46`/`p47` 说明“靠签名区分”这条路现在一点都没走通：`scaled()` 与 `scaled(factor: Int)` 也报同一对错。
+- 现状（自由函数）：允许同名、不同参数类型或个数（`p22`）；同名同签名报 `duplicate overload of `max`: parameter types are the same `(Int, Int)`; overloads must differ in parameter types or parameter count`（`p52`）。
+- 结论（目标口径）：方法重载解析应当与函数重载共用同一套签名匹配（阶段 5），因为 `.ql` 的顶层没有命名空间层级，重名若允许“后定义覆盖前定义”，跨包 `use` 的顺序就会改变语义；而 overload 是用户真正需要的能力（`arr.first()` 与 `arr.first(predicate)`）。
+- 错的方向（跨块同名现在报调用处 `ambiguous`）：应当前移到声明处。理由：调用处报 ambiguous 时用户已经写完实现，而重名在声明时就是确定的；同时 “ambiguous” 这个措辞会与未来的重载解析歧义混淆（重载歧义该说“which overload”，重名该说“already defined”）。
+- `impl` 与 `extend` 同名冲突：`impl` 胜（`p06_impl_vs_extend` 的 `check` 与 `ql build` 都是 exit 0，运行 exit 42，走的是 `impl` 的实现）。理由：`impl` 是类型自己的方法，`extend` 是外部延展；“内在优先”的自然读法，也与 Rust 的 inherent-over-trait 一致。这条不报错，但要在 `docs/design/syntax.md` 的“扩展方法”节补一句“`impl` 优先于 `extend`”。
 
 ### A.7 与 trait 的关系
 
 结论：`extend` 不实现 trait；trait 方法只经 `impl Trait for Type` 进入方法解析。三者的分工是“`impl` 管类型自身、`extend` 管外部延展、trait 管契约”。
 
 - 语法上不提供 `extend Type impl Trait`。`extend` 的语义是“给一个已有类型加方法”，不是“声明它满足某契约”；把两者混在一起会让“某类型是否满足 trait”取决于谁在什么时候写了哪个 `extend`，跨包不可判定。
-- `impl Trait for Int` 目前能通过 `check`（`probe46`），但方法调用仍不可用（`probe25` 的 `impl Int` 报 ``member access is not supported on type `Int```）。纳入 A.2 的放宽后，`impl Trait for Builtin` 的方法会作为 `FunctionRef::ImplMethod` 进入同一条解析路径（`crates/ql-hir/src/node.rs:9-15`）。
-- 冲突裁决顺序固定为 `impl`（含 `impl Trait for T`）→ `extend`，与 A.6 一致。当前 `MethodSource` 只有 `Impl`/`Extend` 两个变体（`crates/ql-typeck/src/typing.rs:4356` 附近），trait 方法实际以 `Impl` 的身份出现，不需要第三档。
-- trait 的默认方法体、泛型约束求解不在本设计（`docs/design/syntax.md:326-350` 已记“未支持”）。
+- `impl Trait for Int` 目前能通过 `check` 与 `build`（`p21b`），但方法调用仍不可用（`p07` 的 `impl Int`、`p21` 的 `impl Show for Int` 都报 ``unknown member``）。纳入成员解析的放行范围（`:2609` 的 `supports_extend_methods`）**刻意只含 `extend` 侧**：`impl` 方法的目标仍是名义类型，内置类型上的 `impl` 尚未进解析路径。
+- 冲突裁决顺序固定为 `impl`（含 `impl Trait for T`）→ `extend`，与 A.6 一致。当前 `MethodSource` 只有 `Impl`/`Extend` 两个变体（`crates/ql-typeck/src/typing.rs:4708`），trait 方法实际以 `Impl` 的身份出现，不需要第三档。
+- trait 的默认方法体、泛型约束求解不在本设计（`docs/design/syntax.md:362` 已记“未支持”）。
 
 ### A.8 例外：确实无法用 `extend` 表达的少数
 
@@ -316,44 +342,48 @@ error: target/docs-methods/sample03_method_missing.ql:11:12: member access is no
 ```text
 extend 目标可为：Ty::Item、Ty::Builtin、Ty::Array、Ty::Tuple、Ty::Pointer、Ty::Callable
 extend 不支持：Ty::Generic（未单态化）、Ty::Unknown、未 use 的跨包名义类型
-接收者：self（值）/ var self（place 写回）/ move self（消耗）
-方法解析顺序：同一目标类型上 impl > extend；同层同签名 = 声明处错误
-方法值：暂不支持（见 D.2）
+接收者：self（值）/ var self（place 写回，写回仍静默丢失）/ move self（消耗）
+方法解析顺序：同一目标类型上 impl > extend；同层同名 = 错误（同块在声明处、跨块在调用处）
+方法不支持重载；自由函数支持重载
+方法值：`let f = x.m` 可用（捕获接收者位置，类型 `() -> Int`），不能当 `(Int) -> T` 传
+可见性：仅同一模块内（跨模块/跨包未接起来）
 ```
 
 ## B. 分层实现方案
 
 ### B.1 分层视图
 
+下文 `crates/...:NN` 的行号以提交 `c8ea8ad5` 为准（`crates/ql-typeck/src/typing.rs` 在该提交上 4856 行）；工作区若带着别的未提交改动，行号会整体偏移，按符号名（`check_member`、`supports_extend_methods`、`select_method_target`、`receiver_param_type`）搜更稳。
+
 | 层 | 现状锚点 | 本设计要改的事 |
 | --- | --- | --- |
-| `ql-ast` | `crates/ql-ast/src/items.rs:194-198` `ExtendBlock { target, methods }` | 加 `generics`（与 `Impl` 对齐） |
-| `ql-hir` | `crates/ql-hir/src/node.rs:297-302` `Extend { span, target, methods }` | 加 `generics: Vec<GenericParam>` |
-| `ql-resolve` | 泛型与长度参数的作用域 | `extend [T; N]` 的 `T`、`N` 进入方法体作用域 |
-| `ql-typeck` | `crates/ql-typeck/src/typing.rs:2502-2571` `check_member` 的 `else` 分支；`:2636-2692` `select_method_target`；`:2573-2582` `should_report_invalid_member_receiver` | 把 `Ty::Builtin`/`Ty::Array`/`Ty::Tuple`/`Ty::Pointer`/`Ty::Callable` 纳入解析；消息面改成 `unknown member` |
-| `ql-mir` | `crates/ql-mir/src/lower.rs:1771-1832` `lower_call_rvalue`；`crates/ql-mir/src/lower.rs:1313-1338` `ExprKind::Member` | `var self` 的接收者从“取值”改成“取地址 + 写回” |
-| `ql-codegen-llvm` | `crates/ql-codegen-llvm/src/naming.rs:558-576` `receiver_param_type`；`crates/ql-codegen-llvm/src/emitter.rs:925-943` | 内置、数组、字符串接收者的参数与返回值 ABI |
-| `ql-analysis` | `crates/ql-analysis/src/query.rs:3091-3110` `member_completion_items` 的 `let Ty::Item { .. } = object_ty else { return Vec::new(); }` | 内置类型接收者也返回候选 |
-| `ql-fmt` | `crates/ql-fmt/src/items.rs:213-215` 已渲染三种接收者 | 无需改（`ql fmt --write` 对 `extend` 块正常：`extend   Int   {` 被规整为 `extend Int {`，方法体缩进与 `+` 两侧空格一并规整；`ql fmt` 默认只打印到 stdout，改盘要 `--write`） |
+| `ql-ast` | `crates/ql-ast/src/items.rs:195` `ExtendBlock { generics, target, where_clause, methods }` | 无（`generics` 已加） |
+| `ql-hir` | `crates/ql-hir/src/node.rs:298-304` `Extend { span, generics, target, where_clause, methods }` | 无（与 `:288-295` 的 `Impl` 已对齐） |
+| `ql-resolve` | `crates/ql-resolve/src/resolver.rs:329` `implicit_extend_generics`（`:219` 调用处） | 只剩“裸名字 target 不收集”的有意限制（`p43`） |
+| `ql-typeck` | `crates/ql-typeck/src/typing.rs:2543` `check_member`（`:2563` 用 `:2609` 的 `supports_extend_methods` 放行）、`:2627` `select_member_target`、`:2681` `select_method_target` | 已完成：内置/数组/元组/指针/`Callable` 接收者纳入解析，消息面统一为 `unknown member`（`:2595`） |
+| `ql-mir` | `crates/ql-mir/src/lower.rs:1780-1845` `lower_call_rvalue`（接收者在 `:1794-1811`）；`:1322-1347` `ExprKind::Member` → 方法值 | `var self` 的接收者从“取值”改成“取地址 + 写回”（未做） |
+| `ql-codegen-llvm` | `crates/ql-codegen-llvm/src/naming.rs:576-594` `receiver_param_type`；`crates/ql-codegen-llvm/src/emitter.rs:925-943` | 具体接收者 ABI 已通；泛型接收者/返回类型要单态化（未做） |
+| `ql-analysis` | `crates/ql-analysis/src/query.rs:3091-3110` `member_completion_items` 的 `let Ty::Item { .. } = object_ty else { return Vec::new(); }`（`:3092-3094`） | 内置类型接收者也返回候选（未做，仍是唯一堵点） |
+| `ql-fmt` | `crates/ql-fmt/src/items.rs:132` `format_extend`、`:220-224` 三种接收者渲染 | 无需改（`ql fmt` 对 `extend` 块正常：`extend   Int   {` 被规整为 `extend Int {`，`pub fn   doubled( self )` 规整为 `pub fn doubled(self) -> Int {`，`self+self` 规整为 `self + self`，`p36_fmt`；`ql fmt` 默认只打印到 stdout，改盘要 `--write`） |
 
-### B.2 `ql-typeck`：把内置类型纳入成员解析
+### B.2 `ql-typeck`：把内置类型纳入成员解析（已完成）
 
-三个改动点，全部在同一个函数族里：
+`check_member`（`crates/ql-typeck/src/typing.rs:2543`）现在这样分工：
 
-1. `crates/ql-typeck/src/typing.rs:2502-2571` 的 `check_member`：删掉“非 `Ty::Item` 直接返回 `Ty::Unknown`”的早退，改为先查方法、再查字段、最后报未知成员。内置类型没有字段（`String` 的长度要做成方法不是字段），所以顺序不影响行为，但能让 `Ty::Array` 的 `.len` 日后要做成字段时有位置可放。
-2. `crates/ql-typeck/src/typing.rs:2636-2692` 的 `select_method_target`：`object_ty` 与 `extend_block.target` 的比较已用 `compatible_with`，对 `[Int; 3]` 与 `[Int; 3]` 成立、对 `[Int; 3]` 与 `[Int; N]` 需要长度泛型可统一（阶段 3）。`MethodSource::Impl` 的扫描对 `Ty::Builtin` 要保留（`impl Int` 应当合法），`Extend` 扫描直接生效。
-3. `crates/ql-typeck/src/typing.rs:2573-2582` 的 `should_report_invalid_member_receiver`：方法表未命中后不再报 ``member access is not supported on type``，改为与 enum 一致的 `unknown member`（`probe35` 的原文是 ``unknown member `is_some` on type `Maybe3```）。理由：``member access is not supported`` 是“这个类型还不支持成员访问”的临时口子，方法面放开后它只会误导用户去找编译器 bug。
+1. `:2563` 用 `if !matches!(object_ty, Ty::Item { .. }) && !self.supports_extend_methods(&object_ty) { return Ty::Unknown; }` 守住入口，`supports_extend_methods`（`:2609`）的白名单是 `Ty::Builtin(_) | Ty::Array { .. } | Ty::Pointer { .. } | Ty::Tuple(_) | Ty::Callable { .. }`。`Ty::Unknown` **刻意不放行**（`:2606-2608` 的注释）：它必须静默，否则会随手匹配到第一个 `extend` 块。
+2. 之后走 `select_member_target`（`:2627`）：先查方法（`select_method_target`，`:2681`，`MethodSource::Impl` 与 `Extend` 都扫）、再查字段、最后 `SelectedMember::Missing`。
+3. 消息面：`SelectedMember::Missing` 报 ``unknown member `field` on type `T```（`:2595`），`AmbiguousMethod` 报 ``ambiguous method ...``（`:2584`）。旧的 `should_report_invalid_member_receiver` 已删，只剩 `should_report_invalid_index_target`（`:2620`）。理由：`member access is not supported` 是“这个类型还不支持成员访问”的临时口子，方法面放开后它只会误导用户去找编译器 bug。
 
-签名侧不用改：`Signature::from_function`（`crates/ql-typeck/src/typing.rs:4380-4399`）已经过滤 `Param::Receiver(_)`，接收者不计入实参个数；方法调用的接收者由 MIR 侧补成第 0 个 `CallArgument`。这意味着 `arr.first()` 在 typeck 眼里是“零实参调用”，`arr.at(1)` 是“一实参调用”——`probe38` 的元组返回已经验证这条路走得通。
+签名侧不用改：`Signature::from_function`（`crates/ql-typeck/src/typing.rs:4732-4752`）已经过滤 `Param::Receiver(_)`（`:4743`），接收者不计入实参个数；方法调用的接收者由 MIR 侧补成第 0 个 `CallArgument`。这意味着 `arr.first()` 在 typeck 眼里是“零实参调用”，`arr.at(1)` 是“一实参调用”——`p20` 的元组返回已经验证这条路走得通。
 
 ### B.3 `ql-mir` + `ql-codegen-llvm`：接收者 ABI
 
-`extend Int { fn doubled(self) -> Int }` 编译失败的位置不在 typeck 而在 codegen：`receiver_param_type`（`crates/ql-codegen-llvm/src/naming.rs:558-576`）对 `FunctionRef::ExtendMethod` 返回 `lower_type(extend_block.target)`，`Ty::Item` 会在 `crates/ql-codegen-llvm/src/emitter.rs:925-943` 报“does not support ... yet”，`Ty::Builtin` 则能走到 `lower_llvm_type`。所以：
+`extend Int { fn doubled(self) -> Int }` 现在能生成代码：`receiver_param_type`（`crates/ql-codegen-llvm/src/naming.rs:576-594`）对 `FunctionRef::ImplMethod`/`ExtendMethod` 返回 `lower_type(target)`，`crates/ql-codegen-llvm/src/emitter.rs:925-943` 先试它、拿不到才报 `only supports receiver methods with a concrete impl/extend target type`，拿得到就 `lower_llvm_type`。所以：
 
-- `Ty::Builtin(i64/bool)` 接收者：直接用标量参数，无新增工作。
-- `Ty::Builtin(String)` 接收者：走已有 `llvm_string_aggregate_ty()` / `string_loadable_abi_layout()`（`crates/ql-codegen-llvm/src/abi.rs` 的值布局），与按值传参的既有路径一致。
-- `Ty::Array` 接收者：按聚合值传入（值与 `alloca` 的取舍见 A.3 的借用优化）。第一版不做借用优化，先按值传，并把 `[Int; N]` 的 `N` 限制在小规模；数组按值传参本身可用：`sample04_array_param.ql`（`fn total(values: [Int; 3])`）`check`/`build` 均 exit 0，运行 exit 6。
-- `var self` 写回：`crates/ql-mir/src/lower.rs:1789` 需要区分接收者形态——`ReceiverKind::Mutable` 时对 `object` 取 place 地址，并在调用后把结果写回；`ReceiverKind::ReadOnly`/`Move` 维持现在取值。这一步与 task-33 是同一处代码，必须一起做，否则修改型方法一上线就是静默错值。
+- `Ty::Builtin(i64/bool)` 接收者：直接用标量参数，无新增工作（`p01`/`p39`）。
+- `Ty::Builtin(String)` 接收者：走已有 `llvm_string_aggregate_ty()` / `string_loadable_abi_layout()`（`crates/ql-codegen-llvm/src/abi.rs:21`、`:25`），与按值传参的既有路径一致（`p04`/`p38`）。
+- `Ty::Array` 接收者：按聚合值传入，具体长度可用（`p03`）；泛型长度在 `lower_llvm_type` 与 `loadable_abi_layout` 两处就被拒（`crates/ql-codegen-llvm/src/emitter.rs:7664`、`:7721` 的 `Ty::Array` 分支，报 `requires concrete array length`），要等阶段 3 的单态化。第一版不做借用优化，先按值传，并把 `[Int; N]` 的 `N` 限制在小规模。
+- `var self` 写回：`crates/ql-mir/src/lower.rs:1799` 需要区分接收者形态——`ReceiverKind::Mutable` 时对 `object` 取 place 地址，并在调用后把结果写回；`ReceiverKind::ReadOnly`/`Move` 维持现在取值。这一步与 task-33 是同一处代码，必须一起做，否则修改型方法一上线就是静默错值（`p16`/`p23` 现在就是这个状态）。
 
 ### B.4 哪些 API 做成方法（与 `standard-library.md` 分工）
 
@@ -363,73 +393,76 @@ extend 不支持：Ty::Generic（未单态化）、Ty::Unknown、未 use 的跨�
 
 1. 第一个参数是接收者本身的自由函数 → 做成方法。`stdlib/packages/core/src/lib.ql` 的 `abs_int(value)`、`clamp_int(value)`、`sign_int(value)`、`is_even_int(value)`；`stdlib/packages/array/src/lib.ql` 的 `first_array`、`last_array`、`len_array`、`contains_array`、`count_array`、`reverse_array`、`sum_int_array`/`max_int_array`/`min_int_array`/`all_bool_array`/`any_bool_array`/`none_bool_array`、`at_array_or`。
 2. 接收者不是第一个参数的（构造、二元、作用于两个值的）留在自由函数：`repeat_array[T, N](value)`、`distance_to_range_int`、`lower_bound_int`；`std.option`/`std.result` 的 `some`/`none_option`/`ok`/`err` 是构造，留在自由函数。
-3. 返回“可能不存在”的方法用已实测可用的 `(T, Bool)` 元组（`probe38` 验证），`Option[T]` 形态另设一个名字，避免 `.first()` 隐式依赖 `use std.option.*`。具体叫什么由 `docs/design/standard-library.md` 定。
+3. 返回“可能不存在”的方法用已实测可用的 `(T, Bool)` 元组（`p20` 验证），`Option[T]` 形态另设一个名字，避免 `.first()` 隐式依赖 `use std.option.{some, none_option}`。具体叫什么由 `docs/design/standard-library.md` 定。
 
-`std.option`/`std.result` 的 `is_some`/`is_none`/`unwrap_or`/`is_ok` 是“接收者就是枚举值”的典型，应由 `extend Option[T]` 提供——这需要阶段 3 的 `extend` 块泛型（`extend Option[T]`）。
+`std.option`/`std.result` 的 `is_some`/`is_none`/`unwrap_or`/`is_ok` 是“接收者就是枚举值”的典型，应由 `extend Option[T]` 提供——这需要阶段 3 的单态化（`extend Option[T]` 现在只能 `check`，`p26`）。
 
 ### B.5 诊断与补全
 
-- 补全：`crates/ql-analysis/src/query.rs:3091-3110` 的 `member_completion_items` 开头 `let Ty::Item { item_id, .. } = object_ty else { return Vec::new(); }` 是唯一堵点。内置与数组接收者要复用 `MemberCompletionSource::{Impl,Extend}`（`crates/ql-analysis/src/query.rs:3107`）的现有分支，只把“按目标类型筛 `extend_block.target`”的既有遍历（`crates/ql-analysis/src/member_completion.rs:240-260` 对 `AstItemKind::Extend` 已按 `extend_block.target` 建接收者绑定）从 `Ty::Item` 放宽。
-- 诊断文本新增三种：方法存在于未 `use` 的包时提示 `use std.array.*`（`probe36` 的非 `use` 场景报 ``unresolved value `some````，方法面应有对应提示）；接收者不是 place 却调 `var self` 方法；重名在声明处报 `already defined`。
-- 方法值（`let f = value.doubled`，`probe37` 现在报 ``member access is not supported on type `Int```）不在第一版。原因：方法值要回答“捕获的是接收者的值还是位置”，值语义下 `let f = a.first` 会隐式复制一次 `a`，用户难看出成本；`docs/design/syntax.md:661` 已写“实例方法引用已实现”（`user.get_id` 可用），内置类型要与它对齐，等阶段 4 之后单独评估。
+- 补全：`crates/ql-analysis/src/query.rs:3091-3110` 的 `member_completion_items` 开头 `let Ty::Item { item_id, .. } = object_ty else { return Vec::new(); }`（`:3092-3094`）**仍是唯一堵点**：类型检查放开了、补全没放开，所以内置接收者上按一个 `.` 什么都列不出来。内置与数组接收者要复用 `MemberCompletionSource::{Impl,Extend}`（`crates/ql-analysis/src/query.rs:694`、`:3101`/`:3107`）的现有分支，只把“按目标类型筛 `extend_block.target`”的既有遍历（`crates/ql-analysis/src/member_completion.rs:240` 对 `AstItemKind::Extend` 已按 `extend_block.target` 建接收者绑定）从 `Ty::Item` 放宽。
+- 诊断文本：`unknown member` 已统一（B.2）；`ambiguous method` 与 `duplicate method in extend block` 已存在。还缺三种：方法存在于未 `use` 的包时提示 `use std.array.{first, len}`；接收者不是 place 却调 `var self` 方法（现在静默，`p23`）；重名在声明处报 `already defined`（现在跨块只在调用处报）。
+- 方法值（`let f = value.doubled`）：类型检查与 codegen 都已放行（`p14` 运行 42、`p14b` 不调用也过），但语义还没定死、且有一个正确性缺陷——捕获的是接收者的**位置**（`p53`：`value` 改成 3 之后 `f()` 得 6），类型是 `() -> Int`（`p14c`）。把它当实参跨调用边界传时**编译通过、运行得垃圾值**（`p54_method_value_zero_arg_param`/`p54b`/`p54d` 运行返回随机大数）。所以第一版方法集不依赖方法值，这条列为 D.2 的第一个未决。
 
 ## C. 分步实施计划
 
-六个阶段，每阶段都能独立验收；阶段 6 依赖 `docs/design/standard-library.md` 的最终签名表，可以最后做。
+六个阶段，每阶段都能独立验收；阶段 6 依赖 `docs/design/standard-library.md` 的最终签名表，可以最后做。阶段 1、2 已完成，其余按新暴露的差距重排。
 
-### 阶段 1：成员解析放开（`arr.first()` 通过检查）
+### 阶段 1：成员解析放开（`arr.first()` 通过检查）——已完成（2026-11-30，`c0bf4455`）
 
-- 改：`crates/ql-typeck`（`crates/ql-typeck/src/typing.rs` 的 `check_member`/`select_method_target`/`should_report_invalid_member_receiver`）、`crates/ql-analysis`（`crates/ql-analysis/src/query.rs` 的 `member_completion_items`）。
-- 验收：`target\lead\debug\ql.exe check` 一份 `use std.array` + `extend [Int; 3] { fn total(self) -> Int }` + `values.total()` 的文件，exit 0；`probe07` 那类 `values.first()` 的报错从 ``member access is not supported`` 变为 `unknown member`（`use std.array` 后应为 exit 0）。
-- 完成标志：`check` 层对 `extend` 目标为 `Ty::Builtin`/`Ty::Array`/`Ty::Builtin(String)` 的方法调用全部通过；`docs/design/syntax.md:30` 的那行“未支持”可以改写。
-- 前置：无。这是唯一能立刻开工的阶段。
+- 改：`crates/ql-typeck`（`check_member` 的早退改走 `supports_extend_methods`）、`crates/ql-ast`/`crates/ql-hir`/`crates/ql-parser`/`crates/ql-resolve`（`extend` 块的泛型与隐式收集）。
+- 验收（已达成）：`p01_int_call`（`extend Int` + `value.doubled()`）exit 0；`p11_missing_method` 那类报错从 `member access is not supported` 变为 `unknown member`；`p03_array_call`/`p04_string_call` exit 0。
+- 未随本阶段完成的两件：`ql-analysis` 的成员补全（B.5，仍是 `Ty::Item` 才出候选）、`docs/design/syntax.md:30` 的“未支持”那行还没回改。
 
-### 阶段 2：接收者 ABI 与内置接收者的代码生成
+### 阶段 2：接收者 ABI 与内置接收者的代码生成——已完成（2026-11-30，`c0bf4455`）
 
-- 改：`crates/ql-codegen-llvm`（`crates/ql-codegen-llvm/src/naming.rs:558-576` 的 `receiver_param_type`、`crates/ql-codegen-llvm/src/emitter.rs:925-943` 的接收者参数、`crates/ql-codegen-llvm/src/abi.rs` 的数组与字符串值布局）、`crates/ql-mir`（确认 `lower_call_rvalue` 已把接收者降成第 0 个 `CallArgument`）。
-- 验收：`ql build <file> --emit exe` 后运行，退出码即期望值（`extend Int { fn doubled }` → `42`；`extend [Int; 3] { fn total }` → `6`）。
-- 完成标志：`check` 通过的文件能 `build` 并运行出正确结果；`Ty::Item` 的 `Holder` 之外没有新的“does not support ... yet”。
-- 前置：阶段 1。
+- 改：`crates/ql-codegen-llvm`（`receiver_param_type` 对 `Impl`/`Extend` 取 target、`emitter.rs` 的接收者参数与返回类型）、`crates/ql-mir`（确认 `lower_call_rvalue` 已把接收者降成第 0 个 `CallArgument`）。
+- 验收（已达成）：`ql build --emit exe` 后运行，`extend Int { fn doubled }` → 42（`p01`）、`extend [Int; 3] { fn first }` → 7（`p03`）、示例 C → 7（`p35`）、`extend String` → 3（`p04`）、`extend Int { fn clamp_to(self, low, high) }` → 5（`p05`）。
+- 遗留：`impl Trait for Int` 的方法仍不进解析（A.7）。
 
-### 阶段 3：`extend` 块泛型（`extend [T; N]`、`extend Option[T]`）
+### 阶段 3：泛型接收者的单态化（`extend [T; N]`、`extend Option[T]`）——未做（能检查不能生成）
 
-- 改：`crates/ql-ast`（`crates/ql-ast/src/items.rs:194-198` 加 `generics`）、`crates/ql-hir`（`crates/ql-hir/src/node.rs:297-302` 加 `generics`）、`crates/ql-resolve`（`T` 与长度参数 `N` 进入方法体作用域）、`crates/ql-typeck`（`lower_type` 对 `Ty::Generic`、数组 `TyArrayLen::Generic`）、`crates/ql-codegen-llvm`（单态化）。
-- 验收：`probe04`（`extend [T; N]`）与 `probe39`/`probe43`（方法体用 `N`）从 ``unresolved type `T``` / ``unresolved value `N``` 变为 exit 0。
-- 完成标志：`extend [T; N]`、`extend Option[T]` 可声明，方法体可读 `N`、可下标 `self[index]`，泛型 struct 的 `impl` 与泛型 `extend` 都可用。
-- 前置：task-12（`Vec`）——`Vec` 与 `[T; N]` 的泛型表示需要先定；泛型算术未实现（`probe11` 的 ``binary operator `+` expects numeric operands, found `T` and `T```）会卡住“泛型方法体里做 `T` 运算”的写法，例如 `extend [T; N] { fn sum(self) -> T }` 不成立；若方法只做转发（`self[0]`、`return N`）则不受影响，可以先把转发类方法放出来。
+- 现状：`extend [T; N]`、`extend[T] Boxed[T]`、`extend[T] Option[T]` 都能 `check` exit 0，方法体里 `return N`（`p09`）与 `return self[0]`（`p30`）也能过检查；`ql build` 报 `does not support receiver parameter type `T` yet`（`p08`/`p10e`/`p26`）或 `requires concrete array length for receiver parameter type `[Int; N]``（`p09`/`p30`）。具体化版本已能用：`extend Option[Int]`（`p26b` 运行 3）。
+- 改：`crates/ql-codegen-llvm`（按调用点单态化 `Impl`/`Extend` 的方法，`lower_llvm_type` 对 `TyArrayLen::Generic` 的路径）——`ql-resolve` 与 `ql-typeck` 侧已完成。
+- 验收：`p08`/`p09`/`p10e`/`p26` 的 `ql build` 从 exit 1 变为 exit 0，运行得到期望值。
+- 前置：泛型算术未实现（`p15` 的 ``binary operator `+` expects numeric operands, found `T` and `T```）会卡住“泛型方法体里做 `T` 运算”的写法，例如 `extend [T; N] { fn sum(self) -> T }` 不成立；若方法只做转发（`self[0]`、`return N`）则不受影响，可以先把转发类方法放出来。
 
-### 阶段 4：`var self` 写回与接收者形态诊断
+### 阶段 4：`var self` 写回与接收者形态诊断——未做
 
-- 改：`crates/ql-mir`（`crates/ql-mir/src/lower.rs:1789` 的 `lower_expr_to_operand` 按接收者形态切换为取 place 地址 + 写回；`crates/ql-mir/src/lower.rs:1313-1338` 的 `ExprKind::Member` 降级保持）、`crates/ql-codegen-llvm`（写回后的 SSA）、`crates/ql-typeck`（`var self` 方法对非 place 接收者报错）。
-- 验收：`probe29_var_self_extend.ql` 的 `ql build` + 运行退出码从 `42` 变为 `82`；`5.bump()` 这类字面量接收者调 `var self` 方法报错，而不是静默丢弃。
+- 现状：`p16_var_self_writeback`（`impl Counter { fn bump(var self) }`）`check`/`build` exit 0、运行 42（期望 82，静默丢写回）；`p23_nonplace_var_self`（`5.bump()`）连报错都没有、运行 6。
+- 改：`crates/ql-mir`（`crates/ql-mir/src/lower.rs:1799` 的接收者降级按 `ReceiverKind` 切换为取 place 地址 + 写回；`:1322-1347` 的 `ExprKind::Member` 降级保持）、`crates/ql-codegen-llvm`（写回后的 SSA）、`crates/ql-typeck`（`var self` 方法对非 place 接收者报错）。
+- 验收：`p16` 的运行结果从 `42` 变为 `82`；`p23` 这类字面量接收者调 `var self` 方法**报错**，而不是静默丢弃写回。
 - 完成标志：`var self` 的写回在 `impl` 与 `extend`（含内置目标）上一致；错误信息给出“接收者不是可写位置”。
-- 前置：无硬前置（与 task-33 是同一处代码），但必须在阶段 2 之后，否则无内置接收者可测。
+- 前置：与 task-33 是同一处代码，必须先于任何修改型方法上线。
 
-### 阶段 5：同名方法裁决与重载
+### 阶段 5：同名方法裁决与重载——未做（自由函数重载已完成，方法侧未做）
 
-- 改：`crates/ql-resolve`（声明处重名检查，含跨 `extend` 块）、`crates/ql-typeck`（`select_method_target` 返回多候选时按签名筛、按 `impl > extend` 排序、剩余歧义报“which overload”）。
-- 验收：`probe20`（跨块同名）从“调用处 `ambiguous method`”变为“声明处重名错误”；`probe45`（同块同名）保持 ``duplicate method in extend block``；`probe21`（`impl` 与 `extend` 同名）保持 exit 0 且运行 exit 2。
+- 现状：`p46`（同块 `scaled()` 与 `scaled(factor: Int)`）报 `duplicate method in extend block`；`p47`（跨块同名不同签名）报两处 `ambiguous method`；`p18`/`p34` 同签名的情形同样。自由函数侧已按签名重载（`p22` 运行 9，`p52` 同签名才报 `duplicate overload`）。
+- 改：`crates/ql-resolve`（声明处重名检查，含跨 `extend` 块；把函数重载那套签名比较复用到方法上）、`crates/ql-typeck`（`select_method_target` 返回多候选时按签名筛、按 `impl > extend` 排序、剩余歧义报“which overload”）。
+- 验收：`p47`（跨块同名）从“调用处 `ambiguous method`”变为“声明处重名错误”；`p46` 的两个不同签名能共存并各自解析到正确实现；`p18`（同块同签名）保持 ``duplicate method in extend block``；`p06`（`impl` 与 `extend` 同名）保持 exit 0 且运行 42。
 - 完成标志：`arr.first()` 与 `arr.first(predicate)` 两个重载共存；`arr.first()` 只指向零参那个。
-- 前置：task-28（函数重载）——方法重载解析必须与函数重载共用同一套签名匹配，否则两套规则会分叉。
+- 前置：无硬前置（函数重载已落地 `a93fbf1a`），但方法重载解析必须与函数重载共用同一套签名匹配，否则两套规则会分叉。
 
-### 阶段 6：标准库迁移与接口同步
+### 阶段 6：可见性接通与标准库迁移——未做
 
-- 改：`stdlib/packages/core/src/lib.ql`、`stdlib/packages/array/src/lib.ql`、`stdlib/packages/option`/`result` 的 `extend` 块；`stdlib/*/*.qi` 接口重生成。
-- 验收：`ql project emit-interface stdlib --check` exit 0；每个迁移后的方法有对应的 `check` 通过示例，原自由函数名在过渡期保留（或按 `docs/design/standard-library.md` 的废弃策略处理）。
+- 现状：`extend` 方法跨模块/跨包不可见（§0.2）；`stdlib/` 五个包里**没有任何 `extend` 块**（`Select-String -Pattern '^extend'` 在 `stdlib/` 下命中 0），所以 §3 目标表里的方法形态一个都还没提供。
+- 改：先接跨模块/跨包的方法表（`.qi` 已带 `extend` 块，缺的是读取侧把方法并进 `use` 到的方法集），再改 `stdlib/packages/core/src/lib.ql`、`stdlib/packages/array/src/lib.ql`、`stdlib/packages/option`/`result` 的 `extend` 块；`stdlib/*/*.qi` 接口重生成。
+- 验收：`ql project emit-interface stdlib --check` exit 0；`mpkg`/`pkgprobe` 那两份跨模块、跨包用例从 `unknown member` 变为 exit 0；每个迁移后的方法有对应的 `check` 通过示例，原自由函数名在过渡期保留。
 - 完成标志：`std.array` 的 `first_array`/`len_array`/`contains_array` 等有方法形态，`std.option` 的 `is_some`/`unwrap_or` 以 `extend Option[T]` 形式存在；`docs/design/standard-library.md` 的 API 表与本文的方法清单一一对应。
-- 前置：阶段 1–5；`docs/design/standard-library.md` 定稿。
+- 前置：阶段 3（`Option[T]`/`Result[T, E]` 的方法要泛型接收者）、阶段 4（修改型方法）；`docs/design/standard-library.md` 定稿。
 
 ## D. 未决问题与已知风险
 
 ### D.1 已定但需要复述的风险
 
 1. 值语义的复制成本：`[Int; N]` 上的 `self` 方法按值传，大数组上每次读方法都是 O(n)。缓解是 A.3 的接收者借用优化（ABI 层），它是“编译器负责的复杂工作”的新增一项，不是本设计能省的。
-2. `var self` 必须先修：`probe29` 的静默丢写回是正确性缺陷，任何修改型方法上线前必须先到阶段 4。
-3. 方法可见性随 `use`：`std.core` 的 `abs` 若做成方法，用户必须 `use std.core.*`——不自动全局可见。这会出现“内置类型方法感觉不像内置”的反馈，但不做特例的理由见 A.4。
+2. `var self` 必须先修：`p16`/`p23` 的静默丢写回是正确性缺陷，任何修改型方法上线前必须先到阶段 4。
+3. 方法可见性随 `use`：`std.core` 的 `abs` 若做成方法，用户必须 `use std.core.{abs}`——不自动全局可见。这会出现“内置类型方法感觉不像内置”的反馈，但不做特例的理由见 A.4。**在跨模块/跨包的方法表接通（§0.2）之前，这条连“随 `use`”都还做不到，只有同模块可用。**
+4. 方法值现在“能跑但语义未定”：`p53` 捕获的是接收者位置（写后读新值），`p54*` 跨调用边界传参生成错误代码。任何设计只按 `p14` 的 exit 0 就宣称方法值可用，都会踩到这两条。
 
 ### D.2 未决
 
-- 方法值（`let f = value.doubled`）：`docs/design/syntax.md:661` 已写“实例方法引用已实现”，内置目标上要对齐到“捕获值还是捕获位置”。值语义下倾向“捕获值（隐式复制一次）”，但成本不显式，等阶段 4 后单独评估。
-- `String` 的下标与迭代：`probe06` 的 ``indexing is not supported on type `String```` 与方法面没有直接关系，但 `text.split()`/`text.chars()` 要落地就得先有字符串视图类型；不在本设计范围，需要在 `docs/design/standard-library.md` 的 `std.string` 部分单独定。
-- `extend` 的孤儿规则：跨包给别人的类型加方法要不要限制（Rust 的 orphan rule）？当前 `use` 即可 `extend`，不做限制。代价是两个包给同一类型加同名方法时，重名裁决落不到“声明处”（编译期看不到彼此），可能需要按“包内先声明者优先 + 冲突报错”再定。
-- 泛型算术（`probe11`）：`extend [T; N] { fn total(self) -> T }` 需要 `T` 的 `+`，这是独立缺口，不属本设计但会限制方法集的上限。
+- 方法值（`let f = value.doubled`）：现在是“部分可用”——`let f = x.m` + `f()` 可用，接收者按位置捕获（`p53`：`var value = 21; let f = value.doubled; value = 3; f()` 得 6）；类型是 `() -> Int`（`p14c`），与 `docs/design/syntax.md:673` 的“实例方法引用也已实现”对齐。要定的是“捕获值还是捕获位置”（值语义下捕获值会隐式复制一次，成本不显式）与**跨调用边界传参的正确性**（`p54*` 现在生成错误代码），这两条都归 C 阶段 4 之后单独评估。
+- `String` 的下标与迭代：`p25` 的 ``indexing is not supported on type `String``` 与方法面没有直接关系，但 `text.split()`/`text.chars()` 要落地就得先有字符串视图类型；不在本设计范围，需要在 `docs/design/standard-library.md` 的 `std.string` 部分单独定。
+- `extend` 的孤儿规则：跨包给别人的类型加方法要不要限制（Rust 的 orphan rule）？当前**跨包根本不可见**（§0.2），所以这个问题暂时不会以“冲突”的形式出现；等可见性接通后要定“包内先声明者优先 + 冲突报错”。
+- 泛型算术（`p15`）：`extend [T; N] { fn total(self) -> T }` 需要 `T` 的 `+`，这是独立缺口，不属本设计但会限制方法集的上限。
+- 内置类型上的 `impl`（A.7）：`impl Int { fn tripled }` 声明合法但不进解析（`p07`），`impl Show for Int` 同理（`p21`）。要么明确“内置类型只能 `extend`，`impl Int` 报错”，要么让 `impl` 也进解析；现在是“声明放过、调用报 `unknown member`”，三者都不理想。

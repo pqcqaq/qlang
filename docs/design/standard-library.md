@@ -26,7 +26,7 @@
 | 名字不带类型 | `core` 55 个里 55 个都带 `_int`/`_ints`/`_bool`/`_bools` | `max_int`、`sum_ints`、`all_bools` |
 | 不转发 | `array` 17 个里 8 个只转调 `core` | `sum_int_array` → `sum_ints` |
 | 不包装运算符 | `core` 有 9 个布尔 wrapper | `not_bool`、`and_bool`、`xor_bool` |
-| 一物一名 | 同一个 `max` 被拆成 `max_int`（两参）与 `max_ints`（数组） | 见 §6「不能重载」 |
+| 一物一名 | 同一个 `max` 被拆成 `max_int`（两参）与 `max_ints`（数组） | 见 §6「不能重载」（2026-11-30 起同名自由函数重载已可用，拆分不再必要，迁移待做） |
 
 `core` 内部还有三处纯别名：`lower_bound_int`/`upper_bound_int` 与 `min_int`/`max_int` 等价，`range_span_int` 与 `abs_diff_int` 等价，`*_bounds_*` 与把两个边界先排序再调 `*_range_*` 等价。`median_ints` 内联了 12 行冒泡排序 —— 排序属于 `array`，不属于数值。
 
@@ -369,13 +369,13 @@ error: comparison operator `<` expects compatible numeric or string operands, fo
 
 `a + b` 同样报 `binary operator + expects numeric operands, found T and T`。这就是 `max_int`/`max_ints` 拆成两个名字、`sum_int_array` 与 `sum_ints` 并存的根因 —— **不是有人喜欢加类型后缀，而是不加就编不过**。要 `min`/`max`/`sum` 真正泛型化，语言需要**类型参数上的能力约束**（标量/可加/可比较），而不只是「类型参数」。
 
-**2. 不能重载。** 同一模块里写 `fn max(Int, Int)` 与 `fn max[N]([Int; N])` 报：
+**2. 曾不能重载（2026-11-30 起自由函数已支持，方法仍不）。** 这份文档成稿时，同一模块里写 `fn max(Int, Int)` 与 `fn max[N]([Int; N])` 报 ``error: duplicate top-level definition `max```；自 `a93fbf1a feat: allow a function name to be overloaded by parameter types` 起这条**已可用**：两个 `max` 能共存、按实参类型与个数分派（`target\docs-methods2\p57_stdlib_overload_shape.ql` 的 `max(1, 2) + max(values)` `ql check`/`ql build` exit 0、运行 9）。只有签名完全相同时才报，措辞也变了：
 
 ```
-error: duplicate top-level definition `max`
+error: duplicate overload of `max`: parameter types are the same `(Int, Int)`; overloads must differ in parameter types or parameter count
 ```
 
-Go 也没有重载，但 Go 靠包限定调用让 `slices.Max` 与 `math.Max` 并存；Qlang 现在两条路都堵（见第 4、5 条）。要「一个 `max` 服务标量与集合」，需要**同名多签名（重载或基于参数类型的重载解析）**，或**包限定调用**。
+所以「一物一名」不再需要为 `max_int`/`max_ints` 的拆分让路：同名多签名这条路已经通了，缺的是包限定调用（第 4、5 条）——Go 正是靠它在 `slices.Max` 与 `math.Max` 之间区分。方法侧（`extend`/`impl` 里的同名方法）**还不支持重载**：同块报 ``duplicate method in extend block``、跨块报 ``ambiguous method `x` on type `T``，见 `docs/design/builtin-methods.md` 的 A.6。迁移后 `arr.first()` 与 `arr.first(predicate)` 这种同名多签名要等那一侧落地。
 
 **3. 数组与枚举的 `==` 在 `check` 通过、在 `build` 被拒。** `fn same[T](l: T, r: T) -> Bool { return l == r }` 配 `same([1, 2], [1, 2])`：`ql check` 回 `ok`，`ql build` 报：
 
@@ -419,4 +419,4 @@ hint: keep direct dependency public function names unique until package-qualifie
 4. **发散类型 `Never` 与 `panic`/`unreachable`**（第 7 条）——`unwrap`/`expect` 不必再依赖 `extern exit` + 自递归，`?` 运算符才有承载物。
 5. **聚合类型的结构相等性**（第 3 条）——`assert_eq` 对数组/枚举成立，而不再「check 通过、build 失败」。
 6. **属性系统**（第 8 条）——给迁移留出弃用通道。
-7. **重载**（第 2 条）——优先级最低：有了 1 和 5 之后，`max` 的两种形态都能用泛型表达，重载不再必需。
+7. **重载**（第 2 条）——**自由函数侧已于 2026-11-30 落地**（`a93fbf1a`），`max_int`/`max_ints` 不再必须拆成两个名字；剩的是方法侧的重载（`extend`/`impl` 里的同名方法，见 `docs/design/builtin-methods.md` 的 A.6）与第 1 条的能力约束：没有「标量/可加/可比较」约束，`min`/`max`/`sum` 仍写不出一个泛型实现，只能靠同名多签名各写一份。
