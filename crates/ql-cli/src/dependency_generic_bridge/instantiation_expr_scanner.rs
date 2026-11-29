@@ -57,7 +57,9 @@ impl ExprInstantiationScanner<'_, '_> {
             ExprKind::Binary { left, right, .. } => {
                 self.scan_binary_expr(left, right, return_expected_ty, bindings);
             }
-            ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => {
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Question(expr)
+            | ExprKind::Cast { expr, .. } => {
                 self.scan_child_expr(expr, return_expected_ty, bindings);
             }
             ExprKind::Member { object, .. } => {
