@@ -51,7 +51,7 @@ fn dependency_link_inputs_skip_selected_members() {
 }
 
 #[test]
-fn selected_library_link_inputs_skip_dependency_members() {
+fn test_link_inputs_place_dependents_before_dependencies() {
     let plan = vec![
         plan_member("dep", false, BuildTargetKind::Library, "dep/src/lib.ql"),
         plan_member("app", true, BuildTargetKind::Library, "app/src/lib.ql"),
@@ -63,11 +63,15 @@ fn selected_library_link_inputs_skip_dependency_members() {
         ..BuildOptions::default()
     };
 
-    let inputs = project_selected_library_link_inputs(&plan, &options, false);
+    let inputs = project_test_link_inputs(&plan, &options, false);
 
-    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs.len(), 2);
     assert_eq!(
         path_components(&inputs[0]),
         ["app", "target", "ql", "release", "lib.lib"]
+    );
+    assert_eq!(
+        path_components(&inputs[1]),
+        ["dep", "target", "ql", "release", "lib.lib"]
     );
 }

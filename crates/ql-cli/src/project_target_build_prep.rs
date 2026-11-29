@@ -103,13 +103,11 @@ pub(crate) fn prepare_project_test_target_build(
         select_project_build_plan_root_members(workspace_members, &[manifest_path.to_path_buf()]);
     let build_plan =
         resolve_project_build_plan_members(workspace_members, &selected_members, command_label)?;
-    let mut additional_link_inputs =
-        project_dependency_link_inputs(&build_plan, dependency_options, profile_overridden);
-    additional_link_inputs.extend(project_selected_library_link_inputs(
+    let additional_link_inputs = project_test_link_inputs(
         &build_plan,
         dependency_options,
         profile_overridden,
-    ));
+    );
     let source = read_project_source_for_build(path, None, false, report_failure)?;
     let mut bridge_items = render_direct_dependency_bridge_items(
         command_label,
@@ -201,45 +199,55 @@ pub(crate) fn project_dependency_link_inputs(
     dependency_options: &BuildOptions,
     profile_overridden: bool,
 ) -> Vec<PathBuf> {
-    library_link_inputs(build_plan, dependency_options, profile_overridden, false)
+    let mut outputs = Vec::new();
+    for plan_member in build_plan.iter().rev() {
+        if plan_member.require_targets {
+            continue;
+        }
+        collect_library_link_inputs(&mut outputs, plan_member, dependency_options, profile_overridden);
+    }
+    outputs
 }
 
-pub(crate) fn project_selected_library_link_inputs(
+/// Collects every library artifact needed by a test executable in one pass.
+///
+/// Static archives are scanned once and in order, so every consumer archive must
+/// precede the archives providing the symbols it references. The build plan is
+/// post-ordered (dependencies first), so a single reversed pass yields exactly
+/// that order: the package under test first, then its transitive dependencies.
+pub(crate) fn project_test_link_inputs(
     build_plan: &[ProjectBuildPlanMember],
     dependency_options: &BuildOptions,
     profile_overridden: bool,
-) -> Vec<PathBuf> {
-    library_link_inputs(build_plan, dependency_options, profile_overridden, true)
-}
-
-fn library_link_inputs(
-    build_plan: &[ProjectBuildPlanMember],
-    dependency_options: &BuildOptions,
-    profile_overridden: bool,
-    selected_members: bool,
 ) -> Vec<PathBuf> {
     let mut outputs = Vec::new();
     for plan_member in build_plan.iter().rev() {
-        if plan_member.require_targets != selected_members {
-            continue;
-        }
-        for target in &plan_member.member.targets {
-            if target.kind != BuildTargetKind::Library {
-                continue;
-            }
-            let target_options = project_dependency_target_build_options(
-                &plan_member.member,
-                target,
-                dependency_options,
-                false,
-                profile_overridden,
-            );
-            if let Some(path) = target_options.output {
-                outputs.push(path);
-            }
-        }
+        collect_library_link_inputs(&mut outputs, plan_member, dependency_options, profile_overridden);
     }
     outputs
+}
+
+fn collect_library_link_inputs(
+    outputs: &mut Vec<PathBuf>,
+    plan_member: &ProjectBuildPlanMember,
+    dependency_options: &BuildOptions,
+    profile_overridden: bool,
+) {
+    for target in &plan_member.member.targets {
+        if target.kind != BuildTargetKind::Library {
+            continue;
+        }
+        let target_options = project_dependency_target_build_options(
+            &plan_member.member,
+            target,
+            dependency_options,
+            false,
+            profile_overridden,
+        );
+        if let Some(path) = target_options.output {
+            outputs.push(path);
+        }
+    }
 }
 
 #[cfg(test)]
