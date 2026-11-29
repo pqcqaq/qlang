@@ -108,12 +108,11 @@ pub(crate) fn dependency_value_occurrence_rename_replacement(
     occurrence: &DependencyValueOccurrence,
     new_name: &str,
 ) -> String {
-    if occurrence.is_definition {
-        if let DependencyValueDefinitionRename::StructShorthandField { field_name } =
+    if occurrence.is_definition
+        && let DependencyValueDefinitionRename::StructShorthandField { field_name } =
             &occurrence.definition_rename
-        {
-            return format!("{field_name}: {new_name}");
-        }
+    {
+        return format!("{field_name}: {new_name}");
     }
 
     new_name.to_owned()

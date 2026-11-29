@@ -344,6 +344,16 @@ fn collect_dependency_method_occurrences_in_expr(
                 occurrences,
             );
         }
+        ql_ast::ExprKind::Cast { expr, .. } => {
+            collect_dependency_method_occurrences_in_expr(
+                package,
+                module,
+                expr,
+                scopes,
+                iterable_scopes,
+                occurrences,
+            );
+        }
         ql_ast::ExprKind::Block(block) | ql_ast::ExprKind::Unsafe(block) => {
             collect_dependency_method_occurrences_in_block(
                 package,
@@ -681,6 +691,8 @@ pub(crate) fn collect_dependency_value_occurrences_in_item(
     }
 }
 
+// Multi-parameter analysis helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn collect_dependency_value_occurrences_in_function(
     package: &PackageAnalysis,
     module: &ql_ast::Module,
@@ -929,6 +941,17 @@ fn collect_dependency_value_occurrences_in_expr(
                 package,
                 module,
                 value,
+                binding_scopes,
+                iterable_scopes,
+                value_scopes,
+                occurrences,
+            );
+        }
+        ql_ast::ExprKind::Cast { expr, .. } => {
+            collect_dependency_value_occurrences_in_expr(
+                package,
+                module,
+                expr,
                 binding_scopes,
                 iterable_scopes,
                 value_scopes,

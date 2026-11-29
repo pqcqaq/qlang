@@ -448,6 +448,9 @@ fn dependency_type_import_occurrence_in_expr(
         ql_ast::ExprKind::RepeatArray { value, .. } => {
             dependency_type_import_occurrence_in_expr(value, offset)
         }
+        ql_ast::ExprKind::Cast { expr, .. } => {
+            dependency_type_import_occurrence_in_expr(expr, offset)
+        }
         ql_ast::ExprKind::Block(block) | ql_ast::ExprKind::Unsafe(block) => {
             dependency_type_import_occurrence_in_block(block, offset)
         }
@@ -572,6 +575,7 @@ fn dependency_import_occurrence_in_expr(
         ql_ast::ExprKind::RepeatArray { value, .. } => {
             dependency_import_occurrence_in_expr(value, offset)
         }
+        ql_ast::ExprKind::Cast { expr, .. } => dependency_import_occurrence_in_expr(expr, offset),
         ql_ast::ExprKind::Block(block) | ql_ast::ExprKind::Unsafe(block) => {
             dependency_import_occurrence_in_block(block, offset)
         }
@@ -669,9 +673,7 @@ pub(crate) fn dependency_value_root_binding_for_path(
     path: &ql_ast::Path,
     offset: usize,
 ) -> Option<DependencyStructBinding> {
-    let Some(root_name) = path.segments.first() else {
-        return None;
-    };
+    let root_name = path.segments.first()?;
     let span = path.first_segment_span()?;
     dependency_struct_field_completion_span_contains(span, offset)
         .then(|| dependency_struct_binding_for_local_name(package, module, root_name))

@@ -306,6 +306,8 @@ pub(crate) fn push_dependency_indexed_value_root_occurrence_for_bracket_target(
     }
 }
 
+// Multi-parameter analysis helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn bind_dependency_value_local(
     kind: SymbolKind,
     local_name: String,
@@ -478,6 +480,8 @@ pub(crate) fn bind_dependency_value_pattern(
     }
 }
 
+// Multi-parameter analysis helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn bind_dependency_value_let(
     package: &PackageAnalysis,
     module: &ql_ast::Module,

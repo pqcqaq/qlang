@@ -190,6 +190,9 @@ fn dependency_value_root_iterable_binding_in_expr(
         ql_ast::ExprKind::RepeatArray { value, .. } => {
             dependency_value_root_iterable_binding_in_expr(package, module, value, offset)
         }
+        ql_ast::ExprKind::Cast { expr, .. } => {
+            dependency_value_root_iterable_binding_in_expr(package, module, expr, offset)
+        }
         ql_ast::ExprKind::Block(block) | ql_ast::ExprKind::Unsafe(block) => {
             dependency_value_root_iterable_binding_in_block(package, module, block, offset)
         }
@@ -375,6 +378,9 @@ fn dependency_value_root_binding_in_expr(
             .find_map(|expr| dependency_value_root_binding_in_expr(package, module, expr, offset)),
         ql_ast::ExprKind::RepeatArray { value, .. } => {
             dependency_value_root_binding_in_expr(package, module, value, offset)
+        }
+        ql_ast::ExprKind::Cast { expr, .. } => {
+            dependency_value_root_binding_in_expr(package, module, expr, offset)
         }
         ql_ast::ExprKind::Block(block) | ql_ast::ExprKind::Unsafe(block) => {
             dependency_value_root_binding_in_block(package, module, block, offset)

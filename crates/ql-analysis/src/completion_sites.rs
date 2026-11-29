@@ -159,6 +159,9 @@ fn local_struct_field_completion_site_in_expr(
         ql_ast::ExprKind::RepeatArray { value, .. } => {
             local_struct_field_completion_site_in_expr(value, offset)
         }
+        ql_ast::ExprKind::Cast { expr, .. } => {
+            local_struct_field_completion_site_in_expr(expr, offset)
+        }
         ql_ast::ExprKind::Block(block) | ql_ast::ExprKind::Unsafe(block) => {
             local_struct_field_completion_site_in_block(block, offset)
         }
@@ -423,6 +426,9 @@ fn dependency_struct_field_completion_site_in_expr(
         ql_ast::ExprKind::RepeatArray { value, .. } => {
             dependency_struct_field_completion_site_in_expr(value, offset)
         }
+        ql_ast::ExprKind::Cast { expr, .. } => {
+            dependency_struct_field_completion_site_in_expr(expr, offset)
+        }
         ql_ast::ExprKind::Block(block) | ql_ast::ExprKind::Unsafe(block) => {
             dependency_struct_field_completion_site_in_block(block, offset)
         }
@@ -506,9 +512,7 @@ fn dependency_struct_pattern_field_completion_site(
     fields: &[ql_ast::PatternField],
     offset: usize,
 ) -> Option<DependencyStructFieldCompletionSite> {
-    let Some(root_name) = path.segments.first() else {
-        return None;
-    };
+    let root_name = path.segments.first()?;
     let current = fields.iter().find(|field| {
         field.pattern.is_some()
             && dependency_struct_field_completion_span_contains(field.name_span, offset)
@@ -531,9 +535,7 @@ fn dependency_struct_literal_field_completion_site(
     fields: &[ql_ast::StructLiteralField],
     offset: usize,
 ) -> Option<DependencyStructFieldCompletionSite> {
-    let Some(root_name) = path.segments.first() else {
-        return None;
-    };
+    let root_name = path.segments.first()?;
     let current = fields.iter().find(|field| {
         field.value.is_some()
             && dependency_struct_field_completion_span_contains(field.name_span, offset)

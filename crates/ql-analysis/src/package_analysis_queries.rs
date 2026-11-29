@@ -411,17 +411,16 @@ impl PackageAnalysis {
                         })
                 });
         };
-        if let Some(occurrence) = dependency_import_occurrence_in_module(&module, offset) {
-            if let Some(binding) =
+        if let Some(occurrence) = dependency_import_occurrence_in_module(&module, offset)
+            && let Some(binding) =
                 dependency_unique_import_binding_for_local_name(&module, &occurrence.local_name)
-                && self.resolve_dependency_import_binding(&binding).is_some()
-            {
-                return Some(RenameTarget {
-                    kind: SymbolKind::Import,
-                    name: occurrence.local_name,
-                    span: occurrence.span,
-                });
-            }
+            && self.resolve_dependency_import_binding(&binding).is_some()
+        {
+            return Some(RenameTarget {
+                kind: SymbolKind::Import,
+                name: occurrence.local_name,
+                span: occurrence.span,
+            });
         }
 
         if let Some(occurrence) = self.dependency_value_occurrence_in_module(&module, offset)
@@ -481,68 +480,68 @@ impl PackageAnalysis {
                     }));
             }
         };
-        if let Some(target_occurrence) = dependency_import_occurrence_in_module(&module, offset) {
-            if let Some(target_binding) = dependency_unique_import_binding_for_local_name(
+        if let Some(target_occurrence) = dependency_import_occurrence_in_module(&module, offset)
+            && let Some(target_binding) = dependency_unique_import_binding_for_local_name(
                 &module,
                 &target_occurrence.local_name,
-            ) && let Some((dependency, symbol)) =
+            )
+            && let Some((dependency, symbol)) =
                 self.resolve_dependency_import_binding(&target_binding)
-            {
-                let mut edits = source
-                    .match_indices(&target_occurrence.local_name)
-                    .filter_map(|(start, _)| {
-                        let occurrence = dependency_import_occurrence_in_module(&module, start)?;
-                        if occurrence.span.start != start
-                            || occurrence.local_name != target_occurrence.local_name
-                        {
-                            return None;
-                        }
+        {
+            let mut edits = source
+                .match_indices(&target_occurrence.local_name)
+                .filter_map(|(start, _)| {
+                    let occurrence = dependency_import_occurrence_in_module(&module, start)?;
+                    if occurrence.span.start != start
+                        || occurrence.local_name != target_occurrence.local_name
+                    {
+                        return None;
+                    }
 
-                        let occurrence_binding = dependency_unique_import_binding_for_local_name(
-                            &module,
-                            &occurrence.local_name,
-                        )?;
-                        let (occurrence_dependency, occurrence_symbol) =
-                            self.resolve_dependency_import_binding(&occurrence_binding)?;
-                        if occurrence_dependency.interface_path != dependency.interface_path
-                            || occurrence_dependency.artifact.package_name
-                                != dependency.artifact.package_name
-                            || occurrence_symbol.source_path != symbol.source_path
-                            || occurrence_symbol.kind != symbol.kind
-                            || occurrence_symbol.name != symbol.name
-                        {
-                            return None;
-                        }
+                    let occurrence_binding = dependency_unique_import_binding_for_local_name(
+                        &module,
+                        &occurrence.local_name,
+                    )?;
+                    let (occurrence_dependency, occurrence_symbol) =
+                        self.resolve_dependency_import_binding(&occurrence_binding)?;
+                    if occurrence_dependency.interface_path != dependency.interface_path
+                        || occurrence_dependency.artifact.package_name
+                            != dependency.artifact.package_name
+                        || occurrence_symbol.source_path != symbol.source_path
+                        || occurrence_symbol.kind != symbol.kind
+                        || occurrence_symbol.name != symbol.name
+                    {
+                        return None;
+                    }
 
-                        let replacement = if occurrence.is_definition
-                            && dependency_import_binding_uses_direct_local_name(&occurrence_binding)
-                        {
-                            format!(
-                                "{} as {}",
-                                dependency_import_binding_imported_name(&occurrence_binding)?,
-                                new_name
-                            )
-                        } else {
-                            new_name.to_owned()
-                        };
-                        Some(RenameEdit {
-                            span: occurrence.span,
-                            replacement,
-                        })
+                    let replacement = if occurrence.is_definition
+                        && dependency_import_binding_uses_direct_local_name(&occurrence_binding)
+                    {
+                        format!(
+                            "{} as {}",
+                            dependency_import_binding_imported_name(&occurrence_binding)?,
+                            new_name
+                        )
+                    } else {
+                        new_name.to_owned()
+                    };
+                    Some(RenameEdit {
+                        span: occurrence.span,
+                        replacement,
                     })
-                    .collect::<Vec<_>>();
-                if edits.is_empty() {
-                    return Ok(None);
-                }
-                edits.sort_by_key(|edit| (edit.span.start, edit.span.end));
-
-                return Ok(Some(RenameResult {
-                    kind: SymbolKind::Import,
-                    old_name: target_occurrence.local_name,
-                    new_name: new_name.to_owned(),
-                    edits,
-                }));
+                })
+                .collect::<Vec<_>>();
+            if edits.is_empty() {
+                return Ok(None);
             }
+            edits.sort_by_key(|edit| (edit.span.start, edit.span.end));
+
+            return Ok(Some(RenameResult {
+                kind: SymbolKind::Import,
+                old_name: target_occurrence.local_name,
+                new_name: new_name.to_owned(),
+                edits,
+            }));
         }
 
         let Some(target_occurrence) = self.dependency_value_occurrence_in_module(&module, offset)

@@ -141,6 +141,9 @@ impl<'a> RuntimeRequirementCollector<'a> {
             ExprKind::RepeatArray { value, .. } => {
                 self.visit_expr(*value);
             }
+            ExprKind::Cast { expr, .. } => {
+                self.visit_expr(*expr);
+            }
             ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => self.visit_block(*block_id),
             ExprKind::If {
                 condition,
@@ -198,6 +201,7 @@ impl<'a> RuntimeRequirementCollector<'a> {
                         self.push(RuntimeCapability::TaskSpawn, self.root_span(expr.span));
                     }
                     ql_ast::UnaryOp::Neg => {}
+                    ql_ast::UnaryOp::BitNot => {}
                 }
                 self.visit_expr(*inner);
             }

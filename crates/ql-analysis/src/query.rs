@@ -1083,6 +1083,9 @@ impl<'a> QueryIndexBuilder<'a> {
             ExprKind::RepeatArray { value, .. } => {
                 self.index_expr_async_contexts(*value);
             }
+            ExprKind::Cast { expr, .. } => {
+                self.index_expr_async_contexts(*expr);
+            }
             ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
                 self.index_block_async_contexts(*block_id);
             }
@@ -1139,6 +1142,7 @@ impl<'a> QueryIndexBuilder<'a> {
                     UnaryOp::Await => Some(AsyncOperatorKind::Await),
                     UnaryOp::Spawn => Some(AsyncOperatorKind::Spawn),
                     UnaryOp::Not => None,
+                    UnaryOp::BitNot => None,
                     UnaryOp::Neg => None,
                 };
                 if let Some(operator) = operator {
@@ -1223,6 +1227,9 @@ impl<'a> QueryIndexBuilder<'a> {
             }
             ExprKind::RepeatArray { value, .. } => {
                 self.index_expr_loop_control_contexts(*value, loop_depth);
+            }
+            ExprKind::Cast { expr, .. } => {
+                self.index_expr_loop_control_contexts(*expr, loop_depth);
             }
             ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
                 self.index_block_loop_control_contexts(*block_id, loop_depth);
@@ -1869,6 +1876,9 @@ impl<'a> QueryIndexBuilder<'a> {
             ExprKind::RepeatArray { value, .. } => {
                 self.index_expr_completion_sites(*value);
             }
+            ExprKind::Cast { expr, .. } => {
+                self.index_expr_completion_sites(*expr);
+            }
             ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
                 self.index_block_completion_sites(*block_id);
             }
@@ -2135,6 +2145,9 @@ impl<'a> QueryIndexBuilder<'a> {
             ExprKind::RepeatArray { value, .. } => {
                 self.index_expr_local_definitions(*value);
             }
+            ExprKind::Cast { expr, .. } => {
+                self.index_expr_local_definitions(*expr);
+            }
             ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
                 self.index_block_local_definitions(*block_id);
             }
@@ -2346,6 +2359,9 @@ impl<'a> QueryIndexBuilder<'a> {
             }
             ExprKind::RepeatArray { value, .. } => {
                 self.index_expr_use(*value);
+            }
+            ExprKind::Cast { expr, .. } => {
+                self.index_expr_use(*expr);
             }
             ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
                 self.index_block_use(*block_id)

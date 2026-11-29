@@ -211,8 +211,6 @@ fn collect_dependency_struct_field_occurrences_in_stmt(
                 package,
                 module,
                 pattern,
-                scopes,
-                iterable_scopes,
                 occurrences,
             );
             collect_dependency_struct_field_occurrences_in_expr(
@@ -291,8 +289,6 @@ fn collect_dependency_struct_field_occurrences_in_stmt(
                 package,
                 module,
                 pattern,
-                scopes,
-                iterable_scopes,
                 occurrences,
             );
             collect_dependency_struct_field_occurrences_in_expr(
@@ -328,8 +324,6 @@ fn collect_dependency_struct_field_occurrences_in_pattern(
     package: &PackageAnalysis,
     module: &ql_ast::Module,
     pattern: &ql_ast::Pattern,
-    scopes: &mut Vec<HashMap<String, DependencyStructBinding>>,
-    iterable_scopes: &mut DependencyIterableScopes,
     occurrences: &mut Vec<DependencyStructFieldOccurrence>,
 ) {
     match &pattern.kind {
@@ -341,8 +335,6 @@ fn collect_dependency_struct_field_occurrences_in_pattern(
                     package,
                     module,
                     item,
-                    scopes,
-                    iterable_scopes,
                     occurrences,
                 );
             }
@@ -362,8 +354,6 @@ fn collect_dependency_struct_field_occurrences_in_pattern(
                         package,
                         module,
                         pattern,
-                        scopes,
-                        iterable_scopes,
                         occurrences,
                     );
                 }
@@ -405,6 +395,16 @@ fn collect_dependency_struct_field_occurrences_in_expr(
                 package,
                 module,
                 value,
+                scopes,
+                iterable_scopes,
+                occurrences,
+            );
+        }
+        ql_ast::ExprKind::Cast { expr, .. } => {
+            collect_dependency_struct_field_occurrences_in_expr(
+                package,
+                module,
+                expr,
                 scopes,
                 iterable_scopes,
                 occurrences,
@@ -473,8 +473,6 @@ fn collect_dependency_struct_field_occurrences_in_expr(
                     package,
                     module,
                     &arm.pattern,
-                    scopes,
-                    iterable_scopes,
                     occurrences,
                 );
                 if let Some(guard) = &arm.guard {

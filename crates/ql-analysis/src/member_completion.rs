@@ -99,6 +99,8 @@ pub(crate) fn dependency_member_completion_binding_in_broken_source(
     .then_some(binding)
 }
 
+// Multi-parameter analysis helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn dependency_member_completion_binding_in_function(
     package: &PackageAnalysis,
     module: &ql_ast::Module,
@@ -145,6 +147,8 @@ fn dependency_member_completion_binding_in_function(
     binding
 }
 
+// Multi-parameter analysis helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn dependency_member_completion_binding_in_item(
     package: &PackageAnalysis,
     module: &ql_ast::Module,
@@ -340,6 +344,8 @@ fn dependency_member_completion_binding_for_pattern(
     }
 }
 
+// Multi-parameter analysis helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn dependency_member_completion_binding_in_block(
     package: &PackageAnalysis,
     module: &ql_ast::Module,
@@ -385,6 +391,8 @@ fn dependency_member_completion_binding_in_block(
     binding
 }
 
+// Multi-parameter analysis helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn dependency_member_completion_binding_in_stmt(
     package: &PackageAnalysis,
     module: &ql_ast::Module,
@@ -532,6 +540,8 @@ fn dependency_member_completion_binding_in_stmt(
     }
 }
 
+// Multi-parameter analysis helper: the argument list mirrors the caller's available context.
+#[allow(clippy::too_many_arguments)]
 fn dependency_member_completion_binding_in_expr(
     package: &PackageAnalysis,
     module: &ql_ast::Module,
@@ -569,6 +579,16 @@ fn dependency_member_completion_binding_in_expr(
                 iterable_scopes,
             )
         }
+        ql_ast::ExprKind::Cast { expr, .. } => dependency_member_completion_binding_in_expr(
+            package,
+            module,
+            expr,
+            source,
+            offset,
+            kind,
+            scopes,
+            iterable_scopes,
+        ),
         ql_ast::ExprKind::Block(block) | ql_ast::ExprKind::Unsafe(block) => {
             dependency_member_completion_binding_in_block(
                 package,
@@ -1149,6 +1169,9 @@ fn dependency_question_wrapped_reference_in_expr(
             .any(|item| dependency_question_wrapped_reference_in_expr(item, offset, kind)),
         ql_ast::ExprKind::RepeatArray { value, .. } => {
             dependency_question_wrapped_reference_in_expr(value, offset, kind)
+        }
+        ql_ast::ExprKind::Cast { expr, .. } => {
+            dependency_question_wrapped_reference_in_expr(expr, offset, kind)
         }
         ql_ast::ExprKind::Block(block) | ql_ast::ExprKind::Unsafe(block) => {
             dependency_question_wrapped_reference_in_block(block, offset, kind)
