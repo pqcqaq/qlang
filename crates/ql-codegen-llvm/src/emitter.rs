@@ -1,0 +1,8019 @@
+//! `ModuleEmitter`: whole-module discovery, signature collection, and IR assembly.
+
+use crate::error::CodegenError;
+use ql_ast::{BinaryOp, UnaryOp};
+use ql_diagnostics::{Diagnostic, Label};
+use ql_hir::{self as hir};
+use ql_hir::{FunctionRef, ItemId, ItemKind, Param, PatternKind};
+use ql_mir::{self as mir};
+use ql_mir::{
+    BodyOwner, Constant, LocalOrigin, Operand, Place, Rvalue, StatementKind, TerminatorKind,
+};
+use ql_resolve::{BuiltinType, TypeResolution, ValueResolution};
+use ql_runtime::{RuntimeHook, RuntimeHookSignature};
+use ql_span::Span;
+use ql_typeck::{Ty, TyArrayLen, lower_type};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fmt::Write;
+
+use crate::abi::{
+    align_to, const_or_static_item_integer_literal, const_or_static_item_type,
+    for_await_index_slot_name, is_supported_capture_ty, llvm_string_aggregate_ty,
+    llvm_string_literal_bytes, lower_llvm_type, scalar_abi_layout, seed_inferred_local_type,
+    string_loadable_abi_layout,
+};
+use crate::analysis::{
+    GuardScalarKind, SupportedBoolGuardAnalysis, callable_elided_block_tail_expr,
+    cleanup_expr_mentions_binding_local_outside_direct_local_capturing_closure_call,
+    collect_immutable_place_aliases, const_expr_sync_function_ref,
+    const_or_static_callable_closure_target, const_or_static_callable_function_ref,
+    control_flow_capturing_closure_block_assignment,
+    direct_local_capturing_closure_assignment_source, enum_variant_index_for_pattern,
+    guard_call_arg_expr, guard_direct_callee_function, guard_expr_place_with_ty,
+    guard_literal_source_expr, guard_scalar_kind_for_ty, local_item_for_import_binding,
+    local_item_for_import_path, local_item_for_value_resolution, mir_local_for_hir_local,
+    ordered_guard_call_args, ordinary_control_flow_capturing_closure_block_reassigns_local,
+    ordinary_control_flow_capturing_closure_predecessors, pattern_kind, pattern_literal_bool,
+    pattern_literal_int, pattern_literal_string, resolved_enum_variant_index_for_pattern,
+    runtime_task_backed_item_value, runtime_task_iterable_item_value, supported_bool_guard,
+    supported_bool_match_pattern, supported_cleanup_bool_match_pattern,
+    supported_cleanup_integer_match_pattern, supported_cleanup_string_match_pattern,
+    supported_integer_match_pattern, supported_string_match_pattern, task_backed_item_root_expr,
+    task_iterable_item_root_expr,
+};
+use crate::api::{CodegenInput, CodegenMode};
+use crate::layout::{
+    AsyncFrameField, AsyncFrameLayout, AsyncTaskHandleInfo, AsyncTaskResultLayout, EnumLowering,
+    EnumPayloadStorageLowering, EnumVariantFieldLowering, EnumVariantLowering, FunctionBodyStyle,
+    FunctionSignature, LoadableAbiLayout, ParamSignature, PreparedFunction, ResolvedProjectionStep,
+    StringLiteralKey, StructFieldLowering, TypeInferenceContext, callable_ty_from_signature,
+    cleanup_call_result_ty, closure_llvm_name,
+};
+use crate::naming::{
+    backend_value_compatible, backend_value_is_bool, dedupe_diagnostics, default_target_triple,
+    for_iterable_slot_name, function_body_owner, function_sort_key, is_comparable_ty,
+    is_numeric_ty, is_void_ty, library_function_refs, llvm_slot_name, llvm_symbol_name,
+    lowered_param_index, receiver_param_type, sanitize_symbol, transparent_backend_value_ty,
+    unsupported, void_ty,
+};
+use crate::renderer::FunctionRenderer;
+use crate::shapes::{
+    SupportedBoolGuard, SupportedBoolMatchArm, SupportedBoolMatchPattern, SupportedEnumMatchArm,
+    SupportedForLoopIterableKind, SupportedForLoopIterableRoot, SupportedForLoopLowering,
+    SupportedGuardOnlyMatchArm, SupportedGuardedIntegerMatchArm, SupportedGuardedStringMatchArm,
+    SupportedIntegerMatchArm, SupportedIntegerMatchPattern, SupportedMatchLowering,
+    SupportedOrdinaryCapturingClosureCall, SupportedOrdinaryGuardedStringCapturingClosureCallArm,
+    SupportedOrdinaryIntegerCapturingClosureCallArm,
+    SupportedOrdinaryStringCapturingClosureCallArm, SupportedStringMatchArm,
+    SupportedStringMatchPattern, cleanup_for_iterable_shape, known_array_len,
+};
+
+pub(crate) struct ModuleEmitter<'a> {
+    pub(crate) input: CodegenInput<'a>,
+    pub(crate) signatures: HashMap<FunctionRef, FunctionSignature>,
+    pub(crate) const_closure_llvm_names: HashMap<hir::ExprId, String>,
+    pub(crate) string_literal_llvm_names: HashMap<StringLiteralKey, String>,
+}
+
+impl<'a> ModuleEmitter<'a> {
+    pub(crate) fn new(input: CodegenInput<'a>) -> Self {
+        Self {
+            input,
+            signatures: HashMap::new(),
+            const_closure_llvm_names: HashMap::new(),
+            string_literal_llvm_names: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn emit(mut self) -> Result<String, CodegenError> {
+        let (entry, reachable) = match self.input.mode {
+            CodegenMode::Program => {
+                let entry = self.find_entry_function()?;
+                (Some(entry), self.collect_reachable_functions(vec![entry]))
+            }
+            CodegenMode::Library => (None, self.collect_library_functions()),
+        };
+        let mut diagnostics = Vec::new();
+
+        for function_ref in &reachable {
+            match self.build_signature(*function_ref, entry == Some(*function_ref)) {
+                Ok(signature) => {
+                    self.signatures.insert(*function_ref, signature);
+                }
+                Err(mut errors) => diagnostics.append(&mut errors),
+            }
+        }
+
+        if !diagnostics.is_empty() {
+            return Err(CodegenError::new(dedupe_diagnostics(diagnostics)));
+        }
+
+        let mut prepared = Vec::new();
+        for function_ref in &reachable {
+            let Some(signature) = self.signatures.get(function_ref) else {
+                continue;
+            };
+            if signature.body_style != FunctionBodyStyle::Definition {
+                continue;
+            }
+
+            match self.prepare_function(*function_ref) {
+                Ok(function) => prepared.push(function),
+                Err(mut errors) => diagnostics.append(&mut errors),
+            }
+        }
+
+        if !diagnostics.is_empty() {
+            return Err(CodegenError::new(dedupe_diagnostics(diagnostics)));
+        }
+
+        let mut prepared_closures = Vec::new();
+        for function in &prepared {
+            self.collect_prepared_closures(
+                function.signature.function_ref,
+                &function.signature.llvm_name,
+                function,
+                &mut prepared_closures,
+                &mut diagnostics,
+            );
+        }
+
+        let mut const_closure_targets = VecDeque::new();
+        let mut seen_const_closures = HashSet::new();
+        for function in &prepared {
+            self.collect_const_closure_targets_in_body(
+                &function.body,
+                &mut const_closure_targets,
+                &mut seen_const_closures,
+            );
+        }
+        for closure in &prepared_closures {
+            self.collect_const_closure_targets_in_body(
+                &closure.body,
+                &mut const_closure_targets,
+                &mut seen_const_closures,
+            );
+        }
+
+        while let Some((item_id, closure_expr)) = const_closure_targets.pop_front() {
+            match self.prepare_const_closure(item_id, closure_expr) {
+                Ok(prepared_const_closure) => {
+                    self.const_closure_llvm_names.insert(
+                        closure_expr,
+                        prepared_const_closure.signature.llvm_name.clone(),
+                    );
+
+                    let previous_len = prepared_closures.len();
+                    self.collect_prepared_closures(
+                        FunctionRef::Item(item_id),
+                        &prepared_const_closure.signature.llvm_name,
+                        &prepared_const_closure,
+                        &mut prepared_closures,
+                        &mut diagnostics,
+                    );
+                    self.collect_const_closure_targets_in_body(
+                        &prepared_const_closure.body,
+                        &mut const_closure_targets,
+                        &mut seen_const_closures,
+                    );
+                    for closure in &prepared_closures[previous_len..] {
+                        self.collect_const_closure_targets_in_body(
+                            &closure.body,
+                            &mut const_closure_targets,
+                            &mut seen_const_closures,
+                        );
+                    }
+                    prepared_closures.push(prepared_const_closure);
+                }
+                Err(mut errors) => diagnostics.append(&mut errors),
+            }
+        }
+
+        if !diagnostics.is_empty() {
+            return Err(CodegenError::new(dedupe_diagnostics(diagnostics)));
+        }
+
+        self.string_literal_llvm_names = self.collect_string_literal_llvm_names();
+
+        Ok(self.render_module(&reachable, &prepared, &prepared_closures, entry))
+    }
+
+    fn collect_string_literal_llvm_names(&self) -> HashMap<StringLiteralKey, String> {
+        let mut literals = HashMap::new();
+        let mut next_index = 0usize;
+
+        for &item_id in &self.input.hir.items {
+            self.collect_string_literals_in_item(item_id, &mut literals, &mut next_index);
+        }
+
+        literals
+    }
+
+    fn collect_string_literals_in_item(
+        &self,
+        item_id: ItemId,
+        literals: &mut HashMap<StringLiteralKey, String>,
+        next_index: &mut usize,
+    ) {
+        match &self.input.hir.item(item_id).kind {
+            ItemKind::Function(function) => {
+                self.collect_string_literals_in_function(function, literals, next_index);
+            }
+            ItemKind::Const(global) | ItemKind::Static(global) => {
+                self.collect_string_literals_in_expr(global.value, literals, next_index);
+            }
+            ItemKind::Struct(struct_decl) => {
+                for field in &struct_decl.fields {
+                    if let Some(default) = field.default {
+                        self.collect_string_literals_in_expr(default, literals, next_index);
+                    }
+                }
+            }
+            ItemKind::Enum(enum_decl) => {
+                for variant in &enum_decl.variants {
+                    let hir::VariantFields::Struct(fields) = &variant.fields else {
+                        continue;
+                    };
+                    for field in fields {
+                        if let Some(default) = field.default {
+                            self.collect_string_literals_in_expr(default, literals, next_index);
+                        }
+                    }
+                }
+            }
+            ItemKind::Trait(trait_decl) => {
+                for method in &trait_decl.methods {
+                    self.collect_string_literals_in_function(method, literals, next_index);
+                }
+            }
+            ItemKind::Impl(impl_decl) => {
+                for method in &impl_decl.methods {
+                    self.collect_string_literals_in_function(method, literals, next_index);
+                }
+            }
+            ItemKind::Extend(extend_decl) => {
+                for method in &extend_decl.methods {
+                    self.collect_string_literals_in_function(method, literals, next_index);
+                }
+            }
+            ItemKind::TypeAlias(_) | ItemKind::ExternBlock(_) => {}
+        }
+    }
+
+    fn collect_string_literals_in_function(
+        &self,
+        function: &hir::Function,
+        literals: &mut HashMap<StringLiteralKey, String>,
+        next_index: &mut usize,
+    ) {
+        let Some(body) = function.body else {
+            return;
+        };
+        self.collect_string_literals_in_block(body, literals, next_index);
+    }
+
+    fn collect_string_literals_in_block(
+        &self,
+        block_id: hir::BlockId,
+        literals: &mut HashMap<StringLiteralKey, String>,
+        next_index: &mut usize,
+    ) {
+        let block = self.input.hir.block(block_id);
+        for &statement_id in &block.statements {
+            self.collect_string_literals_in_stmt(statement_id, literals, next_index);
+        }
+        if let Some(tail) = block.tail {
+            self.collect_string_literals_in_expr(tail, literals, next_index);
+        }
+    }
+
+    fn collect_string_literals_in_stmt(
+        &self,
+        statement_id: hir::StmtId,
+        literals: &mut HashMap<StringLiteralKey, String>,
+        next_index: &mut usize,
+    ) {
+        match &self.input.hir.stmt(statement_id).kind {
+            hir::StmtKind::Let { value, .. } | hir::StmtKind::Defer(value) => {
+                self.collect_string_literals_in_expr(*value, literals, next_index);
+            }
+            hir::StmtKind::Return(value) => {
+                if let Some(value) = value {
+                    self.collect_string_literals_in_expr(*value, literals, next_index);
+                }
+            }
+            hir::StmtKind::While { condition, body } => {
+                self.collect_string_literals_in_expr(*condition, literals, next_index);
+                self.collect_string_literals_in_block(*body, literals, next_index);
+            }
+            hir::StmtKind::Loop { body } => {
+                self.collect_string_literals_in_block(*body, literals, next_index);
+            }
+            hir::StmtKind::For { iterable, body, .. } => {
+                self.collect_string_literals_in_expr(*iterable, literals, next_index);
+                self.collect_string_literals_in_block(*body, literals, next_index);
+            }
+            hir::StmtKind::Expr { expr, .. } => {
+                self.collect_string_literals_in_expr(*expr, literals, next_index);
+            }
+            hir::StmtKind::Break | hir::StmtKind::Continue => {}
+        }
+    }
+
+    fn collect_string_literals_in_expr(
+        &self,
+        expr_id: hir::ExprId,
+        literals: &mut HashMap<StringLiteralKey, String>,
+        next_index: &mut usize,
+    ) {
+        match &self.input.hir.expr(expr_id).kind {
+            hir::ExprKind::String { value, is_format } => {
+                let key = StringLiteralKey {
+                    value: value.clone(),
+                    is_format: *is_format,
+                };
+                literals.entry(key).or_insert_with(|| {
+                    let llvm_name = format!("ql_str_{}", *next_index);
+                    *next_index += 1;
+                    llvm_name
+                });
+            }
+            hir::ExprKind::Tuple(items) | hir::ExprKind::Array(items) => {
+                for &item in items {
+                    self.collect_string_literals_in_expr(item, literals, next_index);
+                }
+            }
+            hir::ExprKind::RepeatArray { value, .. } => {
+                self.collect_string_literals_in_expr(*value, literals, next_index);
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
+                self.collect_string_literals_in_block(*block_id, literals, next_index);
+            }
+            hir::ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.collect_string_literals_in_expr(*condition, literals, next_index);
+                self.collect_string_literals_in_block(*then_branch, literals, next_index);
+                if let Some(other) = else_branch {
+                    self.collect_string_literals_in_expr(*other, literals, next_index);
+                }
+            }
+            hir::ExprKind::Match { value, arms } => {
+                self.collect_string_literals_in_expr(*value, literals, next_index);
+                for arm in arms {
+                    self.collect_string_literals_in_pattern(arm.pattern, literals, next_index);
+                    if let Some(guard) = arm.guard {
+                        self.collect_string_literals_in_expr(guard, literals, next_index);
+                    }
+                    self.collect_string_literals_in_expr(arm.body, literals, next_index);
+                }
+            }
+            hir::ExprKind::Closure { body, .. } | hir::ExprKind::Question(body) => {
+                self.collect_string_literals_in_expr(*body, literals, next_index);
+            }
+            hir::ExprKind::Call { callee, args } => {
+                self.collect_string_literals_in_expr(*callee, literals, next_index);
+                for arg in args {
+                    match arg {
+                        hir::CallArg::Positional(value) => {
+                            self.collect_string_literals_in_expr(*value, literals, next_index);
+                        }
+                        hir::CallArg::Named { value, .. } => {
+                            self.collect_string_literals_in_expr(*value, literals, next_index);
+                        }
+                    }
+                }
+            }
+            hir::ExprKind::Member { object, .. } => {
+                self.collect_string_literals_in_expr(*object, literals, next_index);
+            }
+            hir::ExprKind::Bracket { target, items } => {
+                self.collect_string_literals_in_expr(*target, literals, next_index);
+                for &item in items {
+                    self.collect_string_literals_in_expr(item, literals, next_index);
+                }
+            }
+            hir::ExprKind::StructLiteral { fields, .. } => {
+                for field in fields {
+                    self.collect_string_literals_in_expr(field.value, literals, next_index);
+                }
+            }
+            hir::ExprKind::Binary { left, right, .. } => {
+                self.collect_string_literals_in_expr(*left, literals, next_index);
+                self.collect_string_literals_in_expr(*right, literals, next_index);
+            }
+            hir::ExprKind::Unary { expr, .. } => {
+                self.collect_string_literals_in_expr(*expr, literals, next_index);
+            }
+            hir::ExprKind::Name(_)
+            | hir::ExprKind::Integer(_)
+            | hir::ExprKind::Bool(_)
+            | hir::ExprKind::NoneLiteral => {}
+        }
+    }
+
+    fn collect_string_literals_in_pattern(
+        &self,
+        pattern_id: hir::PatternId,
+        literals: &mut HashMap<StringLiteralKey, String>,
+        next_index: &mut usize,
+    ) {
+        match pattern_kind(self.input.hir, pattern_id) {
+            PatternKind::String(value) => {
+                let key = StringLiteralKey {
+                    value: value.clone(),
+                    is_format: false,
+                };
+                literals.entry(key).or_insert_with(|| {
+                    let llvm_name = format!("ql_str_{}", *next_index);
+                    *next_index += 1;
+                    llvm_name
+                });
+            }
+            PatternKind::Tuple(items)
+            | PatternKind::Array(items)
+            | PatternKind::TupleStruct { items, .. } => {
+                for item in items {
+                    self.collect_string_literals_in_pattern(*item, literals, next_index);
+                }
+            }
+            PatternKind::Struct { fields, .. } => {
+                for field in fields {
+                    self.collect_string_literals_in_pattern(field.pattern, literals, next_index);
+                }
+            }
+            PatternKind::Binding(_)
+            | PatternKind::Path(_)
+            | PatternKind::Integer(_)
+            | PatternKind::Bool(_)
+            | PatternKind::NoneLiteral
+            | PatternKind::Wildcard => {}
+        }
+    }
+
+    fn find_entry_function(&self) -> Result<FunctionRef, CodegenError> {
+        self.input
+            .hir
+            .items
+            .iter()
+            .copied()
+            .find(|&item_id| {
+                matches!(
+                    &self.input.hir.item(item_id).kind,
+                    ItemKind::Function(function) if function.name == "main"
+                )
+            })
+            .map(FunctionRef::Item)
+            .ok_or_else(|| {
+                CodegenError::new(vec![
+                    Diagnostic::error("missing entry function `main`").with_note(
+                        "program-mode codegen currently builds single-file native-style modules from a top-level `main` function",
+                    ),
+                ])
+            })
+    }
+
+    fn collect_library_functions(&self) -> Vec<FunctionRef> {
+        let mut roots = self
+            .input
+            .hir
+            .items
+            .iter()
+            .copied()
+            .flat_map(|item_id| library_function_refs(self.input.hir, item_id))
+            .collect::<Vec<_>>();
+        roots.sort_by_key(|function_ref| function_sort_key(*function_ref));
+        self.collect_reachable_functions(roots)
+    }
+
+    fn collect_reachable_functions(&self, roots: Vec<FunctionRef>) -> Vec<FunctionRef> {
+        let mut queue = VecDeque::from(roots);
+        let mut visited = HashSet::new();
+        let mut ordered = Vec::new();
+
+        while let Some(function_ref) = queue.pop_front() {
+            if !visited.insert(function_ref) {
+                continue;
+            }
+
+            ordered.push(function_ref);
+
+            let FunctionBodyStyle::Definition = self
+                .signatures
+                .get(&function_ref)
+                .map(|signature| signature.body_style)
+                .unwrap_or_else(|| {
+                    if self.input.hir.function(function_ref).body.is_some() {
+                        FunctionBodyStyle::Definition
+                    } else {
+                        FunctionBodyStyle::Declaration
+                    }
+                })
+            else {
+                continue;
+            };
+            let Some(body) = self
+                .input
+                .mir
+                .body_for_owner(function_body_owner(function_ref))
+            else {
+                continue;
+            };
+
+            for block in body.blocks() {
+                for statement_id in &block.statements {
+                    match &body.statement(*statement_id).kind {
+                        StatementKind::Assign { value, .. } | StatementKind::Eval { value } => {
+                            self.collect_rvalue_callees(value, &mut queue);
+                        }
+                        StatementKind::BindPattern { source, .. } => {
+                            self.collect_operand_function_values(source, &mut queue);
+                        }
+                        StatementKind::RegisterCleanup { cleanup } => {
+                            let cleanup = body.cleanup(*cleanup);
+                            match &cleanup.kind {
+                                mir::CleanupKind::Defer { expr } => {
+                                    self.collect_guard_expr_callees(*expr, &mut queue);
+                                }
+                            }
+                        }
+                        StatementKind::StorageLive { .. }
+                        | StatementKind::StorageDead { .. }
+                        | StatementKind::RunCleanup { .. } => {}
+                    }
+                }
+                if let TerminatorKind::ForLoop { iterable, .. } = &block.terminator.kind {
+                    let item_id = match iterable {
+                        Operand::Constant(Constant::Item { item, .. }) => Some(*item),
+                        Operand::Constant(Constant::Import(path)) => {
+                            local_item_for_import_path(self.input.hir, path)
+                        }
+                        _ => None,
+                    };
+                    if let Some(item_id) = item_id
+                        && let Some((value_expr, _)) = runtime_task_iterable_item_value(
+                            self.input.hir,
+                            self.input.resolution,
+                            item_id,
+                        )
+                    {
+                        self.collect_guard_expr_callees(value_expr, &mut queue);
+                    }
+                }
+                if let TerminatorKind::Match { arms, .. } = &block.terminator.kind {
+                    for arm in arms {
+                        if let Some(guard) = arm.guard {
+                            self.collect_guard_expr_callees(guard, &mut queue);
+                        }
+                    }
+                }
+            }
+        }
+
+        ordered.sort_by_key(|function_ref| function_sort_key(*function_ref));
+        ordered
+    }
+
+    fn collect_rvalue_callees(&self, value: &Rvalue, queue: &mut VecDeque<FunctionRef>) {
+        match value {
+            Rvalue::Use(operand) | Rvalue::Question(operand) => {
+                self.collect_operand_function_values(operand, queue);
+            }
+            Rvalue::Tuple(items) | Rvalue::Array(items) => {
+                for item in items {
+                    self.collect_operand_function_values(item, queue);
+                }
+            }
+            Rvalue::RepeatArray { value, .. } => {
+                self.collect_operand_function_values(value, queue);
+            }
+            Rvalue::Call { callee, args } => {
+                if let Some(function) = self.resolve_direct_callee_function(callee) {
+                    queue.push_back(function);
+                }
+                self.collect_operand_function_values(callee, queue);
+                for arg in args {
+                    self.collect_operand_function_values(&arg.value, queue);
+                }
+            }
+            Rvalue::Binary { left, right, .. } => {
+                self.collect_operand_function_values(left, queue);
+                self.collect_operand_function_values(right, queue);
+            }
+            Rvalue::Unary { operand, .. } => {
+                self.collect_operand_function_values(operand, queue);
+            }
+            Rvalue::AggregateTupleStruct { items, .. } => {
+                for item in items {
+                    self.collect_operand_function_values(item, queue);
+                }
+            }
+            Rvalue::AggregateStruct { fields, .. } => {
+                for field in fields {
+                    self.collect_operand_function_values(&field.value, queue);
+                }
+            }
+            Rvalue::Closure { .. } | Rvalue::OpaqueExpr(_) => {}
+        }
+    }
+
+    fn collect_operand_function_values(
+        &self,
+        operand: &Operand,
+        queue: &mut VecDeque<FunctionRef>,
+    ) {
+        match operand {
+            Operand::Constant(Constant::Function { function, .. }) => queue.push_back(*function),
+            Operand::Constant(Constant::Item { item, .. }) => {
+                if let Some((value_expr, _)) =
+                    runtime_task_backed_item_value(self.input.hir, self.input.resolution, *item)
+                {
+                    self.collect_guard_expr_callees(value_expr, queue);
+                    return;
+                }
+                match &self.input.hir.item(*item).kind {
+                    ItemKind::Function(_) => {
+                        queue.push_back(FunctionRef::Item(*item));
+                    }
+                    ItemKind::Const(global) | ItemKind::Static(global) => {
+                        self.collect_guard_expr_callees(global.value, queue);
+                    }
+                    _ => {}
+                }
+            }
+            Operand::Constant(Constant::Import(path)) => {
+                let Some(item_id) = local_item_for_import_path(self.input.hir, path) else {
+                    return;
+                };
+                if let Some((value_expr, _)) =
+                    runtime_task_backed_item_value(self.input.hir, self.input.resolution, item_id)
+                {
+                    self.collect_guard_expr_callees(value_expr, queue);
+                    return;
+                }
+                if matches!(&self.input.hir.item(item_id).kind, ItemKind::Function(_)) {
+                    queue.push_back(FunctionRef::Item(item_id));
+                    return;
+                }
+                match &self.input.hir.item(item_id).kind {
+                    ItemKind::Const(global) | ItemKind::Static(global) => {
+                        self.collect_guard_expr_callees(global.value, queue);
+                    }
+                    _ => {}
+                }
+            }
+            Operand::Place(_)
+            | Operand::Constant(
+                Constant::Integer(_)
+                | Constant::String { .. }
+                | Constant::Bool(_)
+                | Constant::None
+                | Constant::Void
+                | Constant::UnresolvedName(_),
+            ) => {}
+        }
+    }
+
+    fn collect_guard_expr_callees(&self, expr_id: hir::ExprId, queue: &mut VecDeque<FunctionRef>) {
+        let mut visited_items = HashSet::new();
+        self.collect_guard_expr_callees_with_const_items(expr_id, queue, &mut visited_items);
+    }
+
+    fn collect_guard_expr_callees_with_const_items(
+        &self,
+        expr_id: hir::ExprId,
+        queue: &mut VecDeque<FunctionRef>,
+        visited_items: &mut HashSet<ItemId>,
+    ) {
+        let mut visited = HashSet::new();
+        if let Some(function) = const_expr_sync_function_ref(
+            self.input.hir,
+            self.input.resolution,
+            expr_id,
+            &mut visited,
+        ) {
+            queue.push_back(function);
+        }
+
+        match &self.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Call { callee, args } => {
+                if let Some(function) =
+                    guard_direct_callee_function(self.input.hir, self.input.resolution, *callee)
+                {
+                    queue.push_back(function);
+                }
+                self.collect_guard_expr_callees_with_const_items(*callee, queue, visited_items);
+                for arg in args {
+                    self.collect_guard_expr_callees_with_const_items(
+                        guard_call_arg_expr(arg),
+                        queue,
+                        visited_items,
+                    );
+                }
+            }
+            hir::ExprKind::Unary { expr, .. } => {
+                self.collect_guard_expr_callees_with_const_items(*expr, queue, visited_items)
+            }
+            hir::ExprKind::Binary { left, right, .. } => {
+                self.collect_guard_expr_callees_with_const_items(*left, queue, visited_items);
+                self.collect_guard_expr_callees_with_const_items(*right, queue, visited_items);
+            }
+            hir::ExprKind::Member { object, .. } => {
+                self.collect_guard_expr_callees_with_const_items(*object, queue, visited_items);
+            }
+            hir::ExprKind::Bracket { target, items } => {
+                self.collect_guard_expr_callees_with_const_items(*target, queue, visited_items);
+                for item in items {
+                    self.collect_guard_expr_callees_with_const_items(*item, queue, visited_items);
+                }
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
+                self.collect_guard_block_callees(*block_id, queue);
+            }
+            hir::ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.collect_guard_expr_callees_with_const_items(*condition, queue, visited_items);
+                self.collect_guard_block_callees(*then_branch, queue);
+                if let Some(other) = else_branch {
+                    self.collect_guard_expr_callees_with_const_items(*other, queue, visited_items);
+                }
+            }
+            hir::ExprKind::Match { value, arms } => {
+                self.collect_guard_expr_callees_with_const_items(*value, queue, visited_items);
+                for arm in arms {
+                    if let Some(guard) = arm.guard {
+                        self.collect_guard_expr_callees_with_const_items(
+                            guard,
+                            queue,
+                            visited_items,
+                        );
+                    }
+                    self.collect_guard_expr_callees_with_const_items(
+                        arm.body,
+                        queue,
+                        visited_items,
+                    );
+                }
+            }
+            hir::ExprKind::Tuple(items) | hir::ExprKind::Array(items) => {
+                for item in items {
+                    self.collect_guard_expr_callees_with_const_items(*item, queue, visited_items);
+                }
+            }
+            hir::ExprKind::RepeatArray { value, .. } => {
+                self.collect_guard_expr_callees_with_const_items(*value, queue, visited_items);
+            }
+            hir::ExprKind::StructLiteral { fields, .. } => {
+                for field in fields {
+                    self.collect_guard_expr_callees_with_const_items(
+                        field.value,
+                        queue,
+                        visited_items,
+                    );
+                }
+            }
+            hir::ExprKind::Closure { body, .. } | hir::ExprKind::Question(body) => {
+                self.collect_guard_expr_callees_with_const_items(*body, queue, visited_items);
+            }
+            hir::ExprKind::Name(_) => {
+                if let Some(item_id) =
+                    task_backed_item_root_expr(self.input.hir, self.input.resolution, expr_id)
+                    && let Some((value_expr, _)) = runtime_task_backed_item_value(
+                        self.input.hir,
+                        self.input.resolution,
+                        item_id,
+                    )
+                {
+                    self.collect_guard_expr_callees_with_const_items(
+                        value_expr,
+                        queue,
+                        visited_items,
+                    );
+                    return;
+                }
+                if let Some(value_resolution) = self.input.resolution.expr_resolution(expr_id)
+                    && let Some(item_id) =
+                        local_item_for_value_resolution(self.input.hir, value_resolution)
+                    && visited_items.insert(item_id)
+                {
+                    match &self.input.hir.item(item_id).kind {
+                        ItemKind::Function(_) => queue.push_back(FunctionRef::Item(item_id)),
+                        ItemKind::Const(global) | ItemKind::Static(global) => {
+                            self.collect_guard_expr_callees_with_const_items(
+                                global.value,
+                                queue,
+                                visited_items,
+                            );
+                        }
+                        _ => {}
+                    }
+                    visited_items.remove(&item_id);
+                }
+            }
+            hir::ExprKind::Integer(_)
+            | hir::ExprKind::String { .. }
+            | hir::ExprKind::Bool(_)
+            | hir::ExprKind::NoneLiteral => {}
+        }
+    }
+
+    fn collect_guard_block_callees(
+        &self,
+        block_id: hir::BlockId,
+        queue: &mut VecDeque<FunctionRef>,
+    ) {
+        let block = self.input.hir.block(block_id);
+        for statement_id in &block.statements {
+            self.collect_guard_statement_callees(*statement_id, queue);
+        }
+        if let Some(tail) = block.tail {
+            self.collect_guard_expr_callees(tail, queue);
+        }
+    }
+
+    fn collect_guard_statement_callees(
+        &self,
+        statement_id: hir::StmtId,
+        queue: &mut VecDeque<FunctionRef>,
+    ) {
+        match &self.input.hir.stmt(statement_id).kind {
+            hir::StmtKind::Expr { expr, .. } => self.collect_guard_expr_callees(*expr, queue),
+            hir::StmtKind::Let { value, .. } => self.collect_guard_expr_callees(*value, queue),
+            hir::StmtKind::While { condition, body } => {
+                self.collect_guard_expr_callees(*condition, queue);
+                self.collect_guard_block_callees(*body, queue);
+            }
+            hir::StmtKind::Loop { body } => {
+                self.collect_guard_block_callees(*body, queue);
+            }
+            hir::StmtKind::For { iterable, body, .. } => {
+                self.collect_guard_expr_callees(*iterable, queue);
+                self.collect_guard_block_callees(*body, queue);
+            }
+            hir::StmtKind::Return(_)
+            | hir::StmtKind::Defer(_)
+            | hir::StmtKind::Break
+            | hir::StmtKind::Continue => {}
+        }
+    }
+
+    fn build_signature(
+        &self,
+        function_ref: FunctionRef,
+        is_entry: bool,
+    ) -> Result<FunctionSignature, Vec<Diagnostic>> {
+        let function = self.lookup_function(function_ref)?;
+        let mut diagnostics = Vec::new();
+        let body_style = if function.body.is_some() {
+            FunctionBodyStyle::Definition
+        } else {
+            FunctionBodyStyle::Declaration
+        };
+
+        if !function.generics.is_empty() {
+            diagnostics.push(unsupported(
+                function.span,
+                "LLVM IR backend foundation does not support generic functions yet",
+            ));
+        }
+        if body_style == FunctionBodyStyle::Definition {
+            match function.abi.as_deref() {
+                Some("c") | None => {}
+                Some(_) => diagnostics.push(unsupported(
+                    function.span,
+                    "LLVM IR backend foundation only supports `extern \"c\"` function definitions yet",
+                )),
+            }
+        }
+        if body_style == FunctionBodyStyle::Declaration {
+            match function.abi.as_deref() {
+                Some("c") => {}
+                Some(_) => diagnostics.push(unsupported(
+                    function.span,
+                    "LLVM IR backend foundation only supports `extern \"c\"` declarations yet",
+                )),
+                None => diagnostics.push(
+                    Diagnostic::error(format!("function `{}` has no body to lower", function.name))
+                        .with_label(Label::new(function.span)),
+                ),
+            }
+        }
+
+        let mut params = Vec::new();
+        for param in &function.params {
+            match param {
+                Param::Regular(param) => {
+                    let ty = lower_type(self.input.hir, self.input.resolution, param.ty);
+                    match self.lower_llvm_type(&ty, param.name_span, "parameter type") {
+                        Ok(llvm_ty) => params.push(ParamSignature {
+                            name: param.name.clone(),
+                            ty,
+                            llvm_ty,
+                        }),
+                        Err(error) => diagnostics.push(error),
+                    }
+                }
+                Param::Receiver(receiver) => {
+                    let Some(ty) =
+                        receiver_param_type(self.input.hir, self.input.resolution, function_ref)
+                    else {
+                        diagnostics.push(unsupported(
+                            receiver.span,
+                            "LLVM IR backend foundation only supports receiver methods with a concrete impl/extend target type",
+                        ));
+                        continue;
+                    };
+                    match self.lower_llvm_type(&ty, receiver.span, "receiver parameter type") {
+                        Ok(llvm_ty) => params.push(ParamSignature {
+                            name: "self".to_owned(),
+                            ty,
+                            llvm_ty,
+                        }),
+                        Err(error) => diagnostics.push(error),
+                    }
+                }
+            }
+        }
+
+        let llvm_name = match body_style {
+            FunctionBodyStyle::Definition => match function.abi.as_deref() {
+                Some("c") => sanitize_symbol(&function.name),
+                _ => llvm_symbol_name(
+                    self.input.hir.function_owner_item(function_ref),
+                    &function.name,
+                ),
+            },
+            FunctionBodyStyle::Declaration => sanitize_symbol(&function.name),
+        };
+
+        let body_return_ty = function
+            .return_type
+            .map(|type_id| lower_type(self.input.hir, self.input.resolution, type_id))
+            .unwrap_or_else(void_ty);
+        let (body_return_llvm_ty, async_result_layout) =
+            if function.is_async && body_style == FunctionBodyStyle::Definition {
+                match self.build_async_task_result_layout(&body_return_ty, function.span) {
+                    Ok(layout) => (layout.body_llvm_ty().to_owned(), Some(layout)),
+                    Err(error) => {
+                        diagnostics.push(error);
+                        (String::new(), None)
+                    }
+                }
+            } else {
+                match self.lower_llvm_type(&body_return_ty, function.span, "return type") {
+                    Ok(llvm_ty) => (llvm_ty, None),
+                    Err(error) => {
+                        diagnostics.push(error);
+                        (String::new(), None)
+                    }
+                }
+            };
+        let mut return_ty = body_return_ty.clone();
+        let mut return_llvm_ty = body_return_llvm_ty.clone();
+        let mut async_body_llvm_name = None;
+        let mut async_frame_layout = None;
+
+        if function.is_async {
+            match body_style {
+                FunctionBodyStyle::Definition => {
+                    // async fn main is now supported in program mode: the host entry wrapper
+                    // (render_host_entry_wrapper) drives the full task lifecycle
+                    // (task_create → executor_spawn → task_await → load result →
+                    // task_result_release) and returns an i32 exit code to the OS.
+                    // These extra hooks are only required when lowering the host entry.
+                    if is_entry
+                        && self.input.mode == CodegenMode::Program
+                        && (self.has_runtime_hook(RuntimeHook::TaskAwait)
+                            || self.has_runtime_hook(RuntimeHook::TaskResultRelease))
+                    {
+                        if !self.has_runtime_hook(RuntimeHook::ExecutorSpawn) {
+                            diagnostics.push(unsupported(
+                                function.span,
+                                "LLVM IR backend foundation requires the `executor-spawn` runtime hook before lowering `async fn main`",
+                            ));
+                        }
+                        if !self.has_runtime_hook(RuntimeHook::TaskAwait) {
+                            diagnostics.push(unsupported(
+                                function.span,
+                                "LLVM IR backend foundation requires the `task-await` runtime hook before lowering `async fn main`",
+                            ));
+                        }
+                        if !self.has_runtime_hook(RuntimeHook::TaskResultRelease) {
+                            diagnostics.push(unsupported(
+                                function.span,
+                                "LLVM IR backend foundation requires the `task-result-release` runtime hook before lowering `async fn main`",
+                            ));
+                        }
+                    }
+                    if !self.has_runtime_hook(RuntimeHook::AsyncTaskCreate) {
+                        diagnostics.push(unsupported(
+                            function.span,
+                            "LLVM IR backend foundation requires the `async-task-create` runtime hook before lowering `async fn` bodies",
+                        ));
+                    }
+                    if !params.is_empty() && !self.has_runtime_hook(RuntimeHook::AsyncFrameAlloc) {
+                        diagnostics.push(unsupported(
+                            function.span,
+                            "LLVM IR backend foundation requires the `async-frame-alloc` runtime hook before lowering parameterized `async fn` bodies",
+                        ));
+                    }
+                    if !params.is_empty() {
+                        match self.build_async_frame_layout(&params, function.span) {
+                            Ok(layout) => async_frame_layout = Some(layout),
+                            Err(error) => diagnostics.push(error),
+                        }
+                    }
+
+                    return_ty = Ty::Unknown;
+                    return_llvm_ty = "ptr".to_owned();
+                    async_body_llvm_name = Some(format!("{llvm_name}__async_body"));
+                }
+                FunctionBodyStyle::Declaration => diagnostics.push(unsupported(
+                    function.span,
+                    "LLVM IR backend foundation does not support `async fn` declarations yet",
+                )),
+            }
+        }
+
+        if is_entry {
+            if body_style != FunctionBodyStyle::Definition {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "entry function `main` must have a body in the P4 backend foundation",
+                    )
+                    .with_label(Label::new(function.span)),
+                );
+            }
+            if !params.is_empty() {
+                diagnostics.push(Diagnostic::error(
+                    "entry function `main` must not take parameters in the P4 backend foundation",
+                )
+                .with_label(Label::new(function.span))
+                .with_note("future phases will extend `ql build` to package-aware entry signatures"));
+            }
+            if function.abi.is_some() {
+                diagnostics.push(Diagnostic::error(
+                    "entry function `main` must use the default Qlang ABI in the current native build pipeline",
+                )
+                .with_label(Label::new(function.span))
+                .with_note("use a separate `extern \"c\"` helper when you need a stable exported C symbol"));
+            }
+            if !matches!(
+                body_return_ty,
+                Ty::Builtin(BuiltinType::Int) | Ty::Builtin(BuiltinType::Void)
+            ) {
+                diagnostics.push(Diagnostic::error(
+                    "entry function `main` must return `Int` or `Void` in the P4 backend foundation",
+                )
+                .with_label(Label::new(function.span)));
+            }
+        }
+
+        if !diagnostics.is_empty() {
+            return Err(diagnostics);
+        }
+
+        Ok(FunctionSignature {
+            function_ref,
+            name: function.name.clone(),
+            llvm_name,
+            span: function.span,
+            body_return_ty,
+            body_return_llvm_ty,
+            return_ty,
+            return_llvm_ty,
+            params,
+            body_style,
+            is_async: function.is_async,
+            async_body_llvm_name,
+            async_frame_layout,
+            async_result_layout,
+        })
+    }
+
+    fn prepare_function(
+        &self,
+        function_ref: FunctionRef,
+    ) -> Result<PreparedFunction, Vec<Diagnostic>> {
+        let signature = self
+            .signatures
+            .get(&function_ref)
+            .cloned()
+            .expect("signatures should be built before preparation");
+        debug_assert_eq!(signature.body_style, FunctionBodyStyle::Definition);
+        let body = self
+            .input
+            .mir
+            .body_for_owner(function_body_owner(function_ref))
+            .ok_or_else(|| {
+                vec![
+                    Diagnostic::error(format!(
+                        "function `{}` has no MIR body to lower",
+                        signature.name
+                    ))
+                    .with_label(Label::new(signature.span)),
+                ]
+            })?;
+
+        self.prepare_body(signature, body)
+    }
+
+    fn prepare_closure(
+        &self,
+        root_function_ref: FunctionRef,
+        parent_llvm_name: &str,
+        parent: &PreparedFunction,
+        closure_id: mir::ClosureId,
+        closure: &mir::ClosureDecl,
+    ) -> Result<PreparedFunction, Vec<Diagnostic>> {
+        let body = closure.lowered_body.as_deref().ok_or_else(|| {
+            vec![unsupported(
+                closure.span,
+                "LLVM IR backend foundation currently only supports a narrow non-`move` capturing-closure subset with immutable same-function scalar, `String`, and task-handle captures",
+            )]
+        })?;
+        let closure_ty = self
+            .input
+            .typeck
+            .expr_ty(closure.expr)
+            .cloned()
+            .ok_or_else(|| {
+                vec![unsupported(
+                    closure.span,
+                    "LLVM IR backend foundation could not resolve the callable type for this closure value",
+                )]
+            })?;
+        let Ty::Callable { params, ret } = closure_ty else {
+            return Err(vec![unsupported(
+                closure.span,
+                "LLVM IR backend foundation expected closures to lower as callable values",
+            )]);
+        };
+        if params.len() != closure.param_locals.len() {
+            return Err(vec![unsupported(
+                closure.span,
+                "LLVM IR backend foundation encountered a closure whose lowered parameter list no longer matches the inferred callable arity",
+            )]);
+        }
+
+        let return_ty = ret.as_ref().clone();
+        let return_llvm_ty =
+            match self.lower_llvm_type(&return_ty, closure.span, "closure return type") {
+                Ok(llvm_ty) => llvm_ty,
+                Err(error) => return Err(vec![error]),
+            };
+        let mut param_signatures =
+            Vec::with_capacity(closure.capture_binding_locals.len() + params.len());
+        for (capture_local, hir_local) in closure
+            .captures
+            .iter()
+            .zip(closure.capture_binding_locals.iter())
+        {
+            let Some(ty) = parent.local_types.get(&capture_local.local) else {
+                return Err(vec![unsupported(
+                    closure.span,
+                    "LLVM IR backend foundation could not resolve a captured local type for this closure value",
+                )]);
+            };
+            let local = self.input.hir.local(*hir_local);
+            let llvm_ty = match self.lower_llvm_type(ty, local.span, "closure capture type") {
+                Ok(llvm_ty) => llvm_ty,
+                Err(error) => return Err(vec![error]),
+            };
+            param_signatures.push(ParamSignature {
+                name: format!("capture_{}", local.name),
+                ty: ty.clone(),
+                llvm_ty,
+            });
+        }
+        for (local_id, ty) in closure.param_locals.iter().zip(params.iter()) {
+            let local = self.input.hir.local(*local_id);
+            let llvm_ty = match self.lower_llvm_type(ty, local.span, "closure parameter type") {
+                Ok(llvm_ty) => llvm_ty,
+                Err(error) => return Err(vec![error]),
+            };
+            param_signatures.push(ParamSignature {
+                name: local.name.clone(),
+                ty: ty.clone(),
+                llvm_ty,
+            });
+        }
+
+        let mut prepared = self.prepare_body(
+            FunctionSignature {
+                function_ref: root_function_ref,
+                name: format!("{}::closure{}", parent_llvm_name, closure_id.index()),
+                llvm_name: closure_llvm_name(parent_llvm_name, closure_id),
+                span: closure.span,
+                body_return_ty: return_ty.clone(),
+                body_return_llvm_ty: return_llvm_ty.clone(),
+                return_ty,
+                return_llvm_ty,
+                params: param_signatures,
+                body_style: FunctionBodyStyle::Definition,
+                is_async: false,
+                async_body_llvm_name: None,
+                async_frame_layout: None,
+                async_result_layout: None,
+            },
+            body,
+        )?;
+        prepared.param_binding_locals = closure
+            .capture_binding_locals
+            .iter()
+            .chain(closure.param_locals.iter())
+            .filter_map(|local_id| mir_local_for_hir_local(&prepared.body, *local_id))
+            .collect();
+        Ok(prepared)
+    }
+
+    fn prepare_const_closure(
+        &self,
+        item_id: ItemId,
+        closure_expr: hir::ExprId,
+    ) -> Result<PreparedFunction, Vec<Diagnostic>> {
+        let (ItemKind::Const(global) | ItemKind::Static(global)) =
+            &self.input.hir.item(item_id).kind
+        else {
+            return Err(vec![unsupported(
+                self.input.hir.item(item_id).span,
+                "LLVM IR backend foundation expected closure-backed callable const/static items",
+            )]);
+        };
+        let hir::ExprKind::Closure { params, body, .. } = &self.input.hir.expr(closure_expr).kind
+        else {
+            return Err(vec![unsupported(
+                global.span,
+                "LLVM IR backend foundation expected closure-backed callable const/static items",
+            )]);
+        };
+        let closure_ty = self
+            .input
+            .typeck
+            .expr_ty(closure_expr)
+            .cloned()
+            .ok_or_else(|| {
+                vec![unsupported(
+                    global.span,
+                    "LLVM IR backend foundation could not resolve the callable type for this const/static closure value",
+                )]
+            })?;
+        let Ty::Callable {
+            params: param_tys,
+            ret,
+        } = closure_ty
+        else {
+            return Err(vec![unsupported(
+                global.span,
+                "LLVM IR backend foundation expected callable const/static closure values to lower as callable values",
+            )]);
+        };
+        if param_tys.len() != params.len() {
+            return Err(vec![unsupported(
+                global.span,
+                "LLVM IR backend foundation encountered a const/static closure whose lowered parameter list no longer matches the inferred callable arity",
+            )]);
+        }
+
+        let return_ty = ret.as_ref().clone();
+        let return_llvm_ty =
+            match self.lower_llvm_type(&return_ty, global.span, "closure return type") {
+                Ok(llvm_ty) => llvm_ty,
+                Err(error) => return Err(vec![error]),
+            };
+        let mut param_signatures = Vec::with_capacity(params.len());
+        for (&local_id, ty) in params.iter().zip(param_tys.iter()) {
+            let local = self.input.hir.local(local_id);
+            let llvm_ty = match self.lower_llvm_type(ty, local.span, "closure parameter type") {
+                Ok(llvm_ty) => llvm_ty,
+                Err(error) => return Err(vec![error]),
+            };
+            param_signatures.push(ParamSignature {
+                name: local.name.clone(),
+                ty: ty.clone(),
+                llvm_ty,
+            });
+        }
+
+        let llvm_name = format!("{}__closure0", llvm_symbol_name(item_id, &global.name));
+        let body = ql_mir::lower_standalone_non_capturing_closure_body(
+            self.input.hir,
+            self.input.resolution,
+            self.input.typeck,
+            ql_mir::NonCapturingClosureBody {
+                owner: BodyOwner::Item(item_id),
+                name: format!("{}::closure0", global.name),
+                span: self.input.hir.expr(closure_expr).span,
+                params: params.clone(),
+                body_expr: *body,
+            },
+        );
+        let mut prepared = self.prepare_body(
+            FunctionSignature {
+                function_ref: FunctionRef::Item(item_id),
+                name: format!("{}::closure0", global.name),
+                llvm_name,
+                span: self.input.hir.expr(closure_expr).span,
+                body_return_ty: return_ty.clone(),
+                body_return_llvm_ty: return_llvm_ty.clone(),
+                return_ty,
+                return_llvm_ty,
+                params: param_signatures,
+                body_style: FunctionBodyStyle::Definition,
+                is_async: false,
+                async_body_llvm_name: None,
+                async_frame_layout: None,
+                async_result_layout: None,
+            },
+            &body,
+        )?;
+        prepared.param_binding_locals = params
+            .iter()
+            .filter_map(|local_id| mir_local_for_hir_local(&prepared.body, *local_id))
+            .collect();
+        Ok(prepared)
+    }
+
+    fn collect_prepared_closures(
+        &self,
+        root_function_ref: FunctionRef,
+        parent_llvm_name: &str,
+        parent: &PreparedFunction,
+        prepared: &mut Vec<PreparedFunction>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        for closure_id in parent.body.closure_ids() {
+            let closure = parent.body.closure(closure_id);
+            let Some(_) = closure.lowered_body.as_ref() else {
+                continue;
+            };
+            match self.prepare_closure(
+                root_function_ref,
+                parent_llvm_name,
+                parent,
+                closure_id,
+                closure,
+            ) {
+                Ok(prepared_closure) => {
+                    self.collect_prepared_closures(
+                        root_function_ref,
+                        &prepared_closure.signature.llvm_name,
+                        &prepared_closure,
+                        prepared,
+                        diagnostics,
+                    );
+                    prepared.push(prepared_closure);
+                }
+                Err(mut errors) => diagnostics.append(&mut errors),
+            }
+        }
+    }
+
+    fn capturing_closure_diagnostic(&self, span: Span) -> Diagnostic {
+        unsupported(
+            span,
+            "LLVM IR backend foundation currently only supports a narrow non-`move` capturing-closure subset: immutable same-function scalar, `String`, and task-handle captures through the currently shipped ordinary/control-flow and cleanup/guard-call roots",
+        )
+    }
+
+    fn collect_supported_direct_local_capturing_closures(
+        &self,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+        supported_matches: &HashMap<mir::BasicBlockId, SupportedMatchLowering>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> (
+        HashMap<mir::LocalId, mir::ClosureId>,
+        HashMap<(mir::BasicBlockId, mir::LocalId), SupportedOrdinaryCapturingClosureCall>,
+    ) {
+        let mut staged = HashMap::new();
+        let mut supported = HashMap::new();
+        let mut closure_spans = HashMap::new();
+        let mut conflicting_temps = HashSet::new();
+
+        for statement in body.statements() {
+            let StatementKind::Assign { place, value } = &statement.kind else {
+                continue;
+            };
+            if !place.projections.is_empty() {
+                continue;
+            }
+            let Rvalue::Closure { closure } = value else {
+                continue;
+            };
+            let closure_decl = body.closure(*closure);
+            if closure_decl.capture_binding_locals.is_empty() {
+                continue;
+            }
+
+            let closure_supported = closure_decl.captures.iter().all(|capture| {
+                local_types
+                    .get(&capture.local)
+                    .is_some_and(is_supported_capture_ty)
+            });
+            if !closure_supported {
+                diagnostics.push(self.capturing_closure_diagnostic(closure_decl.span));
+                continue;
+            }
+
+            if staged.insert(place.base, *closure).is_some() {
+                diagnostics.push(self.capturing_closure_diagnostic(closure_decl.span));
+                continue;
+            }
+            closure_spans.insert(place.base, closure_decl.span);
+        }
+
+        for statement in body.statements() {
+            match &statement.kind {
+                StatementKind::Assign { place, value } => {
+                    let forwarded_closure = if place.projections.is_empty() {
+                        direct_local_capturing_closure_assignment_source(
+                            value,
+                            &staged,
+                            &supported,
+                            &closure_spans,
+                        )
+                    } else {
+                        None
+                    };
+                    let temp_forwarded_closure =
+                        if matches!(body.local(place.base).origin, LocalOrigin::Temp { .. }) {
+                            forwarded_closure
+                        } else {
+                            None
+                        };
+                    let same_supported_forwarded_closure = matches!(
+                        forwarded_closure,
+                        Some((closure_id, _))
+                            if supported
+                                .get(&place.base)
+                                .is_some_and(|current| *current == closure_id)
+                    );
+                    let supported_forwarded_closure = if temp_forwarded_closure.is_none() {
+                        forwarded_closure.filter(|_| supported.contains_key(&place.base))
+                    } else {
+                        None
+                    };
+                    if supported.contains_key(&place.base)
+                        && !matches!(value, Rvalue::Closure { .. })
+                        && !same_supported_forwarded_closure
+                        && temp_forwarded_closure.is_none()
+                        && supported_forwarded_closure.is_none()
+                    {
+                        diagnostics.push(
+                            self.capturing_closure_diagnostic(
+                                *closure_spans
+                                    .get(&place.base)
+                                    .expect("capturing closure local should preserve its span"),
+                            ),
+                        );
+                    }
+                    if same_supported_forwarded_closure {
+                        continue;
+                    }
+                    if let Some((closure_id, closure_span)) = temp_forwarded_closure {
+                        match supported.get(&place.base).copied() {
+                            Some(current) if current != closure_id => {
+                                supported.remove(&place.base);
+                                conflicting_temps.insert(place.base);
+                                closure_spans.entry(place.base).or_insert(closure_span);
+                            }
+                            Some(_) => {}
+                            None if !conflicting_temps.contains(&place.base) => {
+                                supported.insert(place.base, closure_id);
+                                closure_spans.insert(place.base, closure_span);
+                            }
+                            None => {}
+                        }
+                        continue;
+                    }
+                    if let Some((closure_id, closure_span)) = supported_forwarded_closure {
+                        supported.insert(place.base, closure_id);
+                        closure_spans.insert(place.base, closure_span);
+                        continue;
+                    }
+                    self.validate_direct_local_capturing_closure_rvalue(
+                        value,
+                        &supported,
+                        &closure_spans,
+                        diagnostics,
+                    );
+                }
+                StatementKind::BindPattern {
+                    pattern, source, ..
+                } => {
+                    if let Operand::Place(place) = source
+                        && place.projections.is_empty()
+                    {
+                        if let Some(closure_id) = staged
+                            .get(&place.base)
+                            .copied()
+                            .or_else(|| supported.get(&place.base).copied())
+                        {
+                            let closure_span = *closure_spans.get(&place.base).expect(
+                                "capturing closure source local should preserve its source span",
+                            );
+                            let Some(binding_local) =
+                                self.binding_local_for_pattern(body, *pattern)
+                            else {
+                                diagnostics.push(self.capturing_closure_diagnostic(closure_span));
+                                continue;
+                            };
+                            if supported.insert(binding_local, closure_id).is_some() {
+                                diagnostics.push(self.capturing_closure_diagnostic(closure_span));
+                            } else {
+                                closure_spans.insert(binding_local, closure_span);
+                            }
+                            continue;
+                        }
+                    }
+                    self.validate_direct_local_capturing_closure_operand(
+                        source,
+                        false,
+                        &supported,
+                        &closure_spans,
+                        diagnostics,
+                    );
+                }
+                StatementKind::Eval { value } => {
+                    self.validate_direct_local_capturing_closure_rvalue(
+                        value,
+                        &supported,
+                        &closure_spans,
+                        diagnostics,
+                    );
+                }
+                StatementKind::RegisterCleanup { cleanup }
+                | StatementKind::RunCleanup { cleanup } => {
+                    let mir::CleanupKind::Defer { expr } = &body.cleanup(*cleanup).kind;
+                    if self.cleanup_expr_mentions_supported_capturing_closure_local(
+                        *expr, body, &supported,
+                    ) {
+                        diagnostics
+                            .push(self.capturing_closure_diagnostic(body.cleanup(*cleanup).span));
+                    }
+                }
+                StatementKind::StorageLive { .. } | StatementKind::StorageDead { .. } => {}
+            }
+        }
+
+        for block in body.blocks() {
+            match &block.terminator.kind {
+                TerminatorKind::Branch { condition, .. } => {
+                    self.validate_direct_local_capturing_closure_operand(
+                        condition,
+                        false,
+                        &supported,
+                        &closure_spans,
+                        diagnostics,
+                    );
+                }
+                TerminatorKind::Match { scrutinee, .. } => {
+                    self.validate_direct_local_capturing_closure_operand(
+                        scrutinee,
+                        false,
+                        &supported,
+                        &closure_spans,
+                        diagnostics,
+                    );
+                }
+                TerminatorKind::ForLoop { iterable, .. } => {
+                    self.validate_direct_local_capturing_closure_operand(
+                        iterable,
+                        false,
+                        &supported,
+                        &closure_spans,
+                        diagnostics,
+                    );
+                }
+                TerminatorKind::Goto { .. }
+                | TerminatorKind::Return
+                | TerminatorKind::Terminate => {}
+            }
+        }
+
+        let ordinary_control_flow_capturing_closure_calls = self
+            .collect_supported_ordinary_control_flow_capturing_closure_calls(
+                body,
+                supported_matches,
+                &staged,
+                &supported,
+                &mut closure_spans,
+                &mut conflicting_temps,
+            );
+        let mut ordinary_control_flow_capturing_closure_calls =
+            ordinary_control_flow_capturing_closure_calls;
+        self.propagate_supported_ordinary_control_flow_capturing_closure_calls(
+            body,
+            &mut ordinary_control_flow_capturing_closure_calls,
+            &mut conflicting_temps,
+            &mut closure_spans,
+        );
+        self.validate_ordinary_control_flow_capturing_closure_candidates(
+            body,
+            &ordinary_control_flow_capturing_closure_calls,
+            &conflicting_temps,
+            &closure_spans,
+            diagnostics,
+        );
+
+        (supported, ordinary_control_flow_capturing_closure_calls)
+    }
+
+    fn validate_direct_local_capturing_closure_rvalue(
+        &self,
+        value: &Rvalue,
+        supported: &HashMap<mir::LocalId, mir::ClosureId>,
+        closure_spans: &HashMap<mir::LocalId, Span>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        match value {
+            Rvalue::Use(operand) | Rvalue::Question(operand) | Rvalue::Unary { operand, .. } => {
+                self.validate_direct_local_capturing_closure_operand(
+                    operand,
+                    false,
+                    supported,
+                    closure_spans,
+                    diagnostics,
+                );
+            }
+            Rvalue::Tuple(items) | Rvalue::Array(items) => {
+                for item in items {
+                    self.validate_direct_local_capturing_closure_operand(
+                        item,
+                        false,
+                        supported,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+            }
+            Rvalue::RepeatArray { value, .. } => {
+                self.validate_direct_local_capturing_closure_operand(
+                    value,
+                    false,
+                    supported,
+                    closure_spans,
+                    diagnostics,
+                );
+            }
+            Rvalue::AggregateTupleStruct { items, .. } => {
+                for item in items {
+                    self.validate_direct_local_capturing_closure_operand(
+                        item,
+                        false,
+                        supported,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+            }
+            Rvalue::AggregateStruct { fields, .. } => {
+                for field in fields {
+                    self.validate_direct_local_capturing_closure_operand(
+                        &field.value,
+                        false,
+                        supported,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+            }
+            Rvalue::Call { callee, args } => {
+                self.validate_direct_local_capturing_closure_operand(
+                    callee,
+                    true,
+                    supported,
+                    closure_spans,
+                    diagnostics,
+                );
+                for arg in args {
+                    self.validate_direct_local_capturing_closure_operand(
+                        &arg.value,
+                        false,
+                        supported,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+            }
+            Rvalue::Binary { left, right, .. } => {
+                self.validate_direct_local_capturing_closure_operand(
+                    left,
+                    false,
+                    supported,
+                    closure_spans,
+                    diagnostics,
+                );
+                self.validate_direct_local_capturing_closure_operand(
+                    right,
+                    false,
+                    supported,
+                    closure_spans,
+                    diagnostics,
+                );
+            }
+            Rvalue::Closure { .. } | Rvalue::OpaqueExpr(_) => {}
+        }
+    }
+
+    fn validate_direct_local_capturing_closure_operand(
+        &self,
+        operand: &Operand,
+        allow_direct_call_callee: bool,
+        supported: &HashMap<mir::LocalId, mir::ClosureId>,
+        closure_spans: &HashMap<mir::LocalId, Span>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let Operand::Place(place) = operand else {
+            return;
+        };
+        if place.projections.is_empty()
+            && supported.contains_key(&place.base)
+            && !allow_direct_call_callee
+        {
+            diagnostics.push(
+                self.capturing_closure_diagnostic(
+                    *closure_spans
+                        .get(&place.base)
+                        .expect("capturing closure local should preserve its span"),
+                ),
+            );
+        }
+        for projection in &place.projections {
+            if let mir::ProjectionElem::Index(index) = projection {
+                self.validate_direct_local_capturing_closure_operand(
+                    index,
+                    false,
+                    supported,
+                    closure_spans,
+                    diagnostics,
+                );
+            }
+        }
+    }
+
+    fn collect_supported_ordinary_control_flow_capturing_closure_calls(
+        &self,
+        body: &mir::MirBody,
+        supported_matches: &HashMap<mir::BasicBlockId, SupportedMatchLowering>,
+        staged: &HashMap<mir::LocalId, mir::ClosureId>,
+        supported: &HashMap<mir::LocalId, mir::ClosureId>,
+        closure_spans: &mut HashMap<mir::LocalId, Span>,
+        conflicting_temps: &mut HashSet<mir::LocalId>,
+    ) -> HashMap<(mir::BasicBlockId, mir::LocalId), SupportedOrdinaryCapturingClosureCall> {
+        let mut ordinary_calls = HashMap::new();
+
+        for block_id in body.block_ids() {
+            let block = body.block(block_id);
+            match &block.terminator.kind {
+                TerminatorKind::Branch {
+                    condition,
+                    then_target,
+                    else_target,
+                } => {
+                    let Some((join_target, local, then_closure)) =
+                        control_flow_capturing_closure_block_assignment(
+                            body,
+                            *then_target,
+                            staged,
+                            supported,
+                            closure_spans,
+                        )
+                    else {
+                        continue;
+                    };
+                    let Some((other_join_target, other_local, else_closure)) =
+                        control_flow_capturing_closure_block_assignment(
+                            body,
+                            *else_target,
+                            staged,
+                            supported,
+                            closure_spans,
+                        )
+                    else {
+                        continue;
+                    };
+                    if join_target != other_join_target
+                        || local != other_local
+                        || !conflicting_temps.contains(&local)
+                    {
+                        continue;
+                    }
+                    self.record_supported_ordinary_control_flow_capturing_closure_call(
+                        body,
+                        join_target,
+                        local,
+                        SupportedOrdinaryCapturingClosureCall::Branch {
+                            condition: condition.clone(),
+                            then_closure,
+                            else_closure,
+                        },
+                        &mut ordinary_calls,
+                        conflicting_temps,
+                        closure_spans,
+                    );
+                }
+                TerminatorKind::Match { scrutinee, .. } => {
+                    let Some(match_lowering) = supported_matches.get(&block_id) else {
+                        continue;
+                    };
+                    match match_lowering {
+                        SupportedMatchLowering::Bool {
+                            true_target,
+                            false_target,
+                        } => {
+                            let Some((join_target, local, true_closure)) =
+                                control_flow_capturing_closure_block_assignment(
+                                    body,
+                                    *true_target,
+                                    staged,
+                                    supported,
+                                    closure_spans,
+                                )
+                            else {
+                                continue;
+                            };
+                            let Some((other_join_target, other_local, false_closure)) =
+                                control_flow_capturing_closure_block_assignment(
+                                    body,
+                                    *false_target,
+                                    staged,
+                                    supported,
+                                    closure_spans,
+                                )
+                            else {
+                                continue;
+                            };
+                            if join_target != other_join_target
+                                || local != other_local
+                                || !conflicting_temps.contains(&local)
+                            {
+                                continue;
+                            }
+                            self.record_supported_ordinary_control_flow_capturing_closure_call(
+                                body,
+                                join_target,
+                                local,
+                                SupportedOrdinaryCapturingClosureCall::BoolMatch {
+                                    scrutinee: scrutinee.clone(),
+                                    true_closure,
+                                    false_closure,
+                                },
+                                &mut ordinary_calls,
+                                conflicting_temps,
+                                closure_spans,
+                            );
+                        }
+                        SupportedMatchLowering::Integer {
+                            arms,
+                            fallback_target,
+                        } => {
+                            let Some((join_target, local, fallback_closure)) =
+                                control_flow_capturing_closure_block_assignment(
+                                    body,
+                                    *fallback_target,
+                                    staged,
+                                    supported,
+                                    closure_spans,
+                                )
+                            else {
+                                continue;
+                            };
+                            if !conflicting_temps.contains(&local) {
+                                continue;
+                            }
+
+                            let mut lowered_arms = Vec::with_capacity(arms.len());
+                            let mut supported_join = true;
+                            for arm in arms {
+                                let Some((arm_join_target, arm_local, arm_closure)) =
+                                    control_flow_capturing_closure_block_assignment(
+                                        body,
+                                        arm.target,
+                                        staged,
+                                        supported,
+                                        closure_spans,
+                                    )
+                                else {
+                                    supported_join = false;
+                                    break;
+                                };
+                                if arm_join_target != join_target || arm_local != local {
+                                    supported_join = false;
+                                    break;
+                                }
+                                lowered_arms.push(
+                                    SupportedOrdinaryIntegerCapturingClosureCallArm {
+                                        value: arm.value.clone(),
+                                        closure_id: arm_closure,
+                                    },
+                                );
+                            }
+                            if !supported_join {
+                                continue;
+                            }
+
+                            self.record_supported_ordinary_control_flow_capturing_closure_call(
+                                body,
+                                join_target,
+                                local,
+                                SupportedOrdinaryCapturingClosureCall::IntegerMatch {
+                                    scrutinee: scrutinee.clone(),
+                                    arms: lowered_arms,
+                                    fallback_closure,
+                                },
+                                &mut ordinary_calls,
+                                conflicting_temps,
+                                closure_spans,
+                            );
+                        }
+                        SupportedMatchLowering::String {
+                            arms,
+                            fallback_target,
+                        } => {
+                            let Some((join_target, local, fallback_closure)) =
+                                control_flow_capturing_closure_block_assignment(
+                                    body,
+                                    *fallback_target,
+                                    staged,
+                                    supported,
+                                    closure_spans,
+                                )
+                            else {
+                                continue;
+                            };
+                            if !conflicting_temps.contains(&local) {
+                                continue;
+                            }
+
+                            let mut lowered_arms = Vec::with_capacity(arms.len());
+                            let mut supported_join = true;
+                            for arm in arms {
+                                let Some((arm_join_target, arm_local, arm_closure)) =
+                                    control_flow_capturing_closure_block_assignment(
+                                        body,
+                                        arm.target,
+                                        staged,
+                                        supported,
+                                        closure_spans,
+                                    )
+                                else {
+                                    supported_join = false;
+                                    break;
+                                };
+                                if arm_join_target != join_target || arm_local != local {
+                                    supported_join = false;
+                                    break;
+                                }
+                                lowered_arms.push(SupportedOrdinaryStringCapturingClosureCallArm {
+                                    value: arm.value.clone(),
+                                    closure_id: arm_closure,
+                                });
+                            }
+                            if !supported_join {
+                                continue;
+                            }
+
+                            self.record_supported_ordinary_control_flow_capturing_closure_call(
+                                body,
+                                join_target,
+                                local,
+                                SupportedOrdinaryCapturingClosureCall::StringMatch {
+                                    scrutinee: scrutinee.clone(),
+                                    arms: lowered_arms,
+                                    fallback_closure,
+                                },
+                                &mut ordinary_calls,
+                                conflicting_temps,
+                                closure_spans,
+                            );
+                        }
+                        SupportedMatchLowering::StringGuarded {
+                            arms,
+                            fallback_target,
+                        } => {
+                            let Some((join_target, local, fallback_closure)) =
+                                control_flow_capturing_closure_block_assignment(
+                                    body,
+                                    *fallback_target,
+                                    staged,
+                                    supported,
+                                    closure_spans,
+                                )
+                            else {
+                                continue;
+                            };
+                            if !conflicting_temps.contains(&local) {
+                                continue;
+                            }
+
+                            let mut lowered_arms = Vec::with_capacity(arms.len());
+                            let mut supported_join = true;
+                            for arm in arms {
+                                let Some((arm_join_target, arm_local, arm_closure)) =
+                                    control_flow_capturing_closure_block_assignment(
+                                        body,
+                                        arm.target,
+                                        staged,
+                                        supported,
+                                        closure_spans,
+                                    )
+                                else {
+                                    supported_join = false;
+                                    break;
+                                };
+                                if arm_join_target != join_target || arm_local != local {
+                                    supported_join = false;
+                                    break;
+                                }
+                                lowered_arms.push(
+                                    SupportedOrdinaryGuardedStringCapturingClosureCallArm {
+                                        pattern: arm.pattern.clone(),
+                                        binding_local: arm.binding_local,
+                                        guard: arm.guard,
+                                        closure_id: arm_closure,
+                                    },
+                                );
+                            }
+                            if !supported_join {
+                                continue;
+                            }
+
+                            self.record_supported_ordinary_control_flow_capturing_closure_call(
+                                body,
+                                join_target,
+                                local,
+                                SupportedOrdinaryCapturingClosureCall::StringGuardedMatch {
+                                    scrutinee: scrutinee.clone(),
+                                    arms: lowered_arms,
+                                    fallback_closure,
+                                },
+                                &mut ordinary_calls,
+                                conflicting_temps,
+                                closure_spans,
+                            );
+                        }
+                        SupportedMatchLowering::GuardOnly { .. }
+                        | SupportedMatchLowering::BoolGuarded { .. }
+                        | SupportedMatchLowering::IntegerGuarded { .. }
+                        | SupportedMatchLowering::Enum { .. } => {}
+                    }
+                }
+                TerminatorKind::Goto { .. }
+                | TerminatorKind::Return
+                | TerminatorKind::Terminate
+                | TerminatorKind::ForLoop { .. } => {}
+            }
+        }
+
+        ordinary_calls
+    }
+
+    fn record_supported_ordinary_control_flow_capturing_closure_call(
+        &self,
+        body: &mir::MirBody,
+        join_target: mir::BasicBlockId,
+        local: mir::LocalId,
+        lowering: SupportedOrdinaryCapturingClosureCall,
+        ordinary_calls: &mut HashMap<
+            (mir::BasicBlockId, mir::LocalId),
+            SupportedOrdinaryCapturingClosureCall,
+        >,
+        conflicting_temps: &mut HashSet<mir::LocalId>,
+        closure_spans: &mut HashMap<mir::LocalId, Span>,
+    ) {
+        ordinary_calls.insert((join_target, local), lowering.clone());
+
+        let Some(closure_span) = closure_spans.get(&local).copied() else {
+            return;
+        };
+        for binding_local in
+            self.ordinary_control_flow_capturing_closure_binding_locals(body, join_target, local)
+        {
+            ordinary_calls.insert((join_target, binding_local), lowering.clone());
+            conflicting_temps.insert(binding_local);
+            closure_spans.insert(binding_local, closure_span);
+        }
+    }
+
+    fn ordinary_control_flow_capturing_closure_binding_locals(
+        &self,
+        body: &mir::MirBody,
+        block_id: mir::BasicBlockId,
+        source_local: mir::LocalId,
+    ) -> Vec<mir::LocalId> {
+        let mut binding_locals = Vec::new();
+        for statement_id in &body.block(block_id).statements {
+            let statement = body.statement(*statement_id);
+            let StatementKind::BindPattern {
+                pattern, source, ..
+            } = &statement.kind
+            else {
+                continue;
+            };
+            let Operand::Place(place) = source else {
+                continue;
+            };
+            if !place.projections.is_empty() || place.base != source_local {
+                continue;
+            }
+            let Some(binding_local) = self.binding_local_for_pattern(body, *pattern) else {
+                continue;
+            };
+            binding_locals.push(binding_local);
+        }
+        binding_locals
+    }
+
+    fn validate_ordinary_control_flow_capturing_closure_candidates(
+        &self,
+        body: &mir::MirBody,
+        ordinary_calls: &HashMap<
+            (mir::BasicBlockId, mir::LocalId),
+            SupportedOrdinaryCapturingClosureCall,
+        >,
+        conflicting_temps: &HashSet<mir::LocalId>,
+        closure_spans: &HashMap<mir::LocalId, Span>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        for block_id in body.block_ids() {
+            let block = body.block(block_id);
+            for statement_id in &block.statements {
+                let statement = body.statement(*statement_id);
+                match &statement.kind {
+                    StatementKind::Assign { value, .. } | StatementKind::Eval { value } => {
+                        self.validate_ordinary_control_flow_capturing_closure_rvalue(
+                            block_id,
+                            value,
+                            ordinary_calls,
+                            conflicting_temps,
+                            closure_spans,
+                            diagnostics,
+                        );
+                    }
+                    StatementKind::BindPattern {
+                        pattern, source, ..
+                    } => {
+                        let supported_binding = if let Operand::Place(place) = source {
+                            place.projections.is_empty()
+                                && conflicting_temps.contains(&place.base)
+                                && self.binding_local_for_pattern(body, *pattern).is_some_and(
+                                    |binding_local| {
+                                        ordinary_calls.contains_key(&(block_id, binding_local))
+                                    },
+                                )
+                        } else {
+                            false
+                        };
+                        if supported_binding {
+                            continue;
+                        }
+                        self.validate_ordinary_control_flow_capturing_closure_operand(
+                            block_id,
+                            source,
+                            false,
+                            ordinary_calls,
+                            conflicting_temps,
+                            closure_spans,
+                            diagnostics,
+                        );
+                    }
+                    StatementKind::RegisterCleanup { .. }
+                    | StatementKind::RunCleanup { .. }
+                    | StatementKind::StorageLive { .. }
+                    | StatementKind::StorageDead { .. } => {}
+                }
+            }
+
+            match &block.terminator.kind {
+                TerminatorKind::Branch { condition, .. } => {
+                    self.validate_ordinary_control_flow_capturing_closure_operand(
+                        block_id,
+                        condition,
+                        false,
+                        ordinary_calls,
+                        conflicting_temps,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+                TerminatorKind::Match { scrutinee, .. } => {
+                    self.validate_ordinary_control_flow_capturing_closure_operand(
+                        block_id,
+                        scrutinee,
+                        false,
+                        ordinary_calls,
+                        conflicting_temps,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+                TerminatorKind::ForLoop { iterable, .. } => {
+                    self.validate_ordinary_control_flow_capturing_closure_operand(
+                        block_id,
+                        iterable,
+                        false,
+                        ordinary_calls,
+                        conflicting_temps,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+                TerminatorKind::Goto { .. }
+                | TerminatorKind::Return
+                | TerminatorKind::Terminate => {}
+            }
+        }
+    }
+
+    fn propagate_supported_ordinary_control_flow_capturing_closure_calls(
+        &self,
+        body: &mir::MirBody,
+        ordinary_calls: &mut HashMap<
+            (mir::BasicBlockId, mir::LocalId),
+            SupportedOrdinaryCapturingClosureCall,
+        >,
+        conflicting_temps: &mut HashSet<mir::LocalId>,
+        closure_spans: &mut HashMap<mir::LocalId, Span>,
+    ) {
+        let predecessors = ordinary_control_flow_capturing_closure_predecessors(body);
+        if ordinary_calls.is_empty() {
+            return;
+        }
+
+        loop {
+            let mut changed = false;
+            let locals = ordinary_calls
+                .keys()
+                .map(|(_, local)| *local)
+                .collect::<HashSet<_>>();
+            for block_id in body.block_ids() {
+                let Some(block_predecessors) = predecessors.get(&block_id) else {
+                    continue;
+                };
+                if block_predecessors.is_empty() {
+                    continue;
+                }
+
+                for local in &locals {
+                    if ordinary_calls.contains_key(&(block_id, *local))
+                        || ordinary_control_flow_capturing_closure_block_reassigns_local(
+                            self, body, block_id, *local,
+                        )
+                    {
+                        continue;
+                    }
+
+                    let mut propagated = None;
+                    for predecessor in block_predecessors {
+                        let Some(lowering) = ordinary_calls.get(&(*predecessor, *local)) else {
+                            propagated = None;
+                            break;
+                        };
+                        match &propagated {
+                            Some(current) if current != lowering => {
+                                propagated = None;
+                                break;
+                            }
+                            Some(_) => {}
+                            None => propagated = Some(lowering.clone()),
+                        }
+                    }
+
+                    if let Some(lowering) = propagated {
+                        ordinary_calls.insert((block_id, *local), lowering);
+                        changed = true;
+                    }
+                }
+            }
+
+            for block_id in body.block_ids() {
+                if self.propagate_supported_ordinary_control_flow_capturing_closure_block_bindings(
+                    body,
+                    block_id,
+                    ordinary_calls,
+                    conflicting_temps,
+                    closure_spans,
+                ) {
+                    changed = true;
+                }
+            }
+
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    fn propagate_supported_ordinary_control_flow_capturing_closure_block_bindings(
+        &self,
+        body: &mir::MirBody,
+        block_id: mir::BasicBlockId,
+        ordinary_calls: &mut HashMap<
+            (mir::BasicBlockId, mir::LocalId),
+            SupportedOrdinaryCapturingClosureCall,
+        >,
+        conflicting_temps: &mut HashSet<mir::LocalId>,
+        closure_spans: &mut HashMap<mir::LocalId, Span>,
+    ) -> bool {
+        let mut changed = false;
+
+        loop {
+            let mut block_changed = false;
+            for statement_id in &body.block(block_id).statements {
+                let statement = body.statement(*statement_id);
+                let StatementKind::BindPattern {
+                    pattern, source, ..
+                } = &statement.kind
+                else {
+                    continue;
+                };
+                let Operand::Place(place) = source else {
+                    continue;
+                };
+                if !place.projections.is_empty() {
+                    continue;
+                }
+                let Some(lowering) = ordinary_calls.get(&(block_id, place.base)).cloned() else {
+                    continue;
+                };
+                let Some(binding_local) = self.binding_local_for_pattern(body, *pattern) else {
+                    continue;
+                };
+                if ordinary_calls.contains_key(&(block_id, binding_local)) {
+                    continue;
+                }
+
+                ordinary_calls.insert((block_id, binding_local), lowering);
+                conflicting_temps.insert(binding_local);
+                if let Some(closure_span) = closure_spans.get(&place.base).copied() {
+                    closure_spans.insert(binding_local, closure_span);
+                }
+                block_changed = true;
+                changed = true;
+            }
+
+            if !block_changed {
+                break;
+            }
+        }
+
+        changed
+    }
+
+    fn validate_ordinary_control_flow_capturing_closure_rvalue(
+        &self,
+        block_id: mir::BasicBlockId,
+        value: &Rvalue,
+        ordinary_calls: &HashMap<
+            (mir::BasicBlockId, mir::LocalId),
+            SupportedOrdinaryCapturingClosureCall,
+        >,
+        conflicting_temps: &HashSet<mir::LocalId>,
+        closure_spans: &HashMap<mir::LocalId, Span>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        match value {
+            Rvalue::Use(operand) | Rvalue::Question(operand) | Rvalue::Unary { operand, .. } => {
+                self.validate_ordinary_control_flow_capturing_closure_operand(
+                    block_id,
+                    operand,
+                    false,
+                    ordinary_calls,
+                    conflicting_temps,
+                    closure_spans,
+                    diagnostics,
+                );
+            }
+            Rvalue::Tuple(items) | Rvalue::Array(items) => {
+                for item in items {
+                    self.validate_ordinary_control_flow_capturing_closure_operand(
+                        block_id,
+                        item,
+                        false,
+                        ordinary_calls,
+                        conflicting_temps,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+            }
+            Rvalue::RepeatArray { value, .. } => {
+                self.validate_ordinary_control_flow_capturing_closure_operand(
+                    block_id,
+                    value,
+                    false,
+                    ordinary_calls,
+                    conflicting_temps,
+                    closure_spans,
+                    diagnostics,
+                );
+            }
+            Rvalue::AggregateTupleStruct { items, .. } => {
+                for item in items {
+                    self.validate_ordinary_control_flow_capturing_closure_operand(
+                        block_id,
+                        item,
+                        false,
+                        ordinary_calls,
+                        conflicting_temps,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+            }
+            Rvalue::AggregateStruct { fields, .. } => {
+                for field in fields {
+                    self.validate_ordinary_control_flow_capturing_closure_operand(
+                        block_id,
+                        &field.value,
+                        false,
+                        ordinary_calls,
+                        conflicting_temps,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+            }
+            Rvalue::Call { callee, args } => {
+                self.validate_ordinary_control_flow_capturing_closure_operand(
+                    block_id,
+                    callee,
+                    true,
+                    ordinary_calls,
+                    conflicting_temps,
+                    closure_spans,
+                    diagnostics,
+                );
+                for arg in args {
+                    self.validate_ordinary_control_flow_capturing_closure_operand(
+                        block_id,
+                        &arg.value,
+                        false,
+                        ordinary_calls,
+                        conflicting_temps,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+            }
+            Rvalue::Binary { left, right, .. } => {
+                self.validate_ordinary_control_flow_capturing_closure_operand(
+                    block_id,
+                    left,
+                    false,
+                    ordinary_calls,
+                    conflicting_temps,
+                    closure_spans,
+                    diagnostics,
+                );
+                self.validate_ordinary_control_flow_capturing_closure_operand(
+                    block_id,
+                    right,
+                    false,
+                    ordinary_calls,
+                    conflicting_temps,
+                    closure_spans,
+                    diagnostics,
+                );
+            }
+            Rvalue::Closure { .. } | Rvalue::OpaqueExpr(_) => {}
+        }
+    }
+
+    fn validate_ordinary_control_flow_capturing_closure_operand(
+        &self,
+        block_id: mir::BasicBlockId,
+        operand: &Operand,
+        allow_direct_call_callee: bool,
+        ordinary_calls: &HashMap<
+            (mir::BasicBlockId, mir::LocalId),
+            SupportedOrdinaryCapturingClosureCall,
+        >,
+        conflicting_temps: &HashSet<mir::LocalId>,
+        closure_spans: &HashMap<mir::LocalId, Span>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let Operand::Place(place) = operand else {
+            return;
+        };
+        if place.projections.is_empty() && conflicting_temps.contains(&place.base) {
+            let supported_direct_call =
+                allow_direct_call_callee && ordinary_calls.contains_key(&(block_id, place.base));
+            if !supported_direct_call {
+                diagnostics.push(
+                    self.capturing_closure_diagnostic(
+                        *closure_spans
+                            .get(&place.base)
+                            .expect("capturing closure local should preserve its span"),
+                    ),
+                );
+            }
+        }
+        for projection in &place.projections {
+            if let mir::ProjectionElem::Index(index) = projection {
+                self.validate_ordinary_control_flow_capturing_closure_operand(
+                    block_id,
+                    index,
+                    false,
+                    ordinary_calls,
+                    conflicting_temps,
+                    closure_spans,
+                    diagnostics,
+                );
+            }
+        }
+    }
+
+    fn cleanup_expr_mentions_supported_capturing_closure_local(
+        &self,
+        expr_id: hir::ExprId,
+        body: &mir::MirBody,
+        supported: &HashMap<mir::LocalId, mir::ClosureId>,
+    ) -> bool {
+        let body_binding_locals = supported
+            .keys()
+            .filter_map(|local_id| match body.local(*local_id).origin {
+                LocalOrigin::Binding(hir_local) => Some(hir_local),
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
+        cleanup_expr_mentions_binding_local_outside_direct_local_capturing_closure_call(
+            self.input.hir,
+            self.input.resolution,
+            body,
+            supported,
+            expr_id,
+            &body_binding_locals,
+            &[],
+        )
+    }
+
+    fn collect_const_closure_targets_in_body(
+        &self,
+        body: &mir::MirBody,
+        queue: &mut VecDeque<(ItemId, hir::ExprId)>,
+        seen: &mut HashSet<hir::ExprId>,
+    ) {
+        for block in body.blocks() {
+            for statement_id in &block.statements {
+                match &body.statement(*statement_id).kind {
+                    StatementKind::Assign { value, .. } | StatementKind::Eval { value } => {
+                        self.collect_const_closure_targets_in_rvalue(value, queue, seen);
+                    }
+                    StatementKind::BindPattern { source, .. } => {
+                        self.collect_const_closure_targets_in_operand(source, queue, seen);
+                    }
+                    StatementKind::RegisterCleanup { cleanup } => {
+                        let mir::CleanupKind::Defer { expr } = &body.cleanup(*cleanup).kind;
+                        let mut visited_items = HashSet::new();
+                        self.collect_const_closure_targets_in_expr(
+                            *expr,
+                            queue,
+                            seen,
+                            &mut visited_items,
+                        );
+                    }
+                    StatementKind::StorageLive { .. }
+                    | StatementKind::StorageDead { .. }
+                    | StatementKind::RunCleanup { .. } => {}
+                }
+            }
+            if let TerminatorKind::Match { arms, .. } = &block.terminator.kind {
+                for arm in arms {
+                    if let Some(guard) = arm.guard {
+                        let mut visited_items = HashSet::new();
+                        self.collect_const_closure_targets_in_expr(
+                            guard,
+                            queue,
+                            seen,
+                            &mut visited_items,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn collect_const_closure_targets_in_rvalue(
+        &self,
+        value: &Rvalue,
+        queue: &mut VecDeque<(ItemId, hir::ExprId)>,
+        seen: &mut HashSet<hir::ExprId>,
+    ) {
+        match value {
+            Rvalue::Use(operand) | Rvalue::Question(operand) => {
+                self.collect_const_closure_targets_in_operand(operand, queue, seen);
+            }
+            Rvalue::Tuple(items) | Rvalue::Array(items) => {
+                for item in items {
+                    self.collect_const_closure_targets_in_operand(item, queue, seen);
+                }
+            }
+            Rvalue::RepeatArray { value, .. } => {
+                self.collect_const_closure_targets_in_operand(value, queue, seen);
+            }
+            Rvalue::Call { callee, args } => {
+                self.collect_const_closure_targets_in_operand(callee, queue, seen);
+                for arg in args {
+                    self.collect_const_closure_targets_in_operand(&arg.value, queue, seen);
+                }
+            }
+            Rvalue::Binary { left, right, .. } => {
+                self.collect_const_closure_targets_in_operand(left, queue, seen);
+                self.collect_const_closure_targets_in_operand(right, queue, seen);
+            }
+            Rvalue::Unary { operand, .. } => {
+                self.collect_const_closure_targets_in_operand(operand, queue, seen);
+            }
+            Rvalue::AggregateTupleStruct { items, .. } => {
+                for item in items {
+                    self.collect_const_closure_targets_in_operand(item, queue, seen);
+                }
+            }
+            Rvalue::AggregateStruct { fields, .. } => {
+                for field in fields {
+                    self.collect_const_closure_targets_in_operand(&field.value, queue, seen);
+                }
+            }
+            Rvalue::Closure { .. } | Rvalue::OpaqueExpr(_) => {}
+        }
+    }
+
+    fn collect_const_closure_targets_in_operand(
+        &self,
+        operand: &Operand,
+        queue: &mut VecDeque<(ItemId, hir::ExprId)>,
+        seen: &mut HashSet<hir::ExprId>,
+    ) {
+        match operand {
+            Operand::Constant(Constant::Item { item, .. }) => {
+                let mut visited_items = HashSet::new();
+                if let Some((item_id, closure_expr)) = const_or_static_callable_closure_target(
+                    self.input.hir,
+                    self.input.resolution,
+                    *item,
+                    &mut visited_items,
+                ) && seen.insert(closure_expr)
+                {
+                    queue.push_back((item_id, closure_expr));
+                }
+            }
+            Operand::Constant(Constant::Import(path)) => {
+                let Some(item_id) = local_item_for_import_path(self.input.hir, path) else {
+                    return;
+                };
+                let mut visited_items = HashSet::new();
+                if let Some((item_id, closure_expr)) = const_or_static_callable_closure_target(
+                    self.input.hir,
+                    self.input.resolution,
+                    item_id,
+                    &mut visited_items,
+                ) && seen.insert(closure_expr)
+                {
+                    queue.push_back((item_id, closure_expr));
+                }
+            }
+            Operand::Place(_)
+            | Operand::Constant(
+                Constant::Integer(_)
+                | Constant::String { .. }
+                | Constant::Bool(_)
+                | Constant::None
+                | Constant::Void
+                | Constant::Function { .. }
+                | Constant::UnresolvedName(_),
+            ) => {}
+        }
+    }
+
+    fn collect_const_closure_targets_in_expr(
+        &self,
+        expr_id: hir::ExprId,
+        queue: &mut VecDeque<(ItemId, hir::ExprId)>,
+        seen: &mut HashSet<hir::ExprId>,
+        visited_items: &mut HashSet<ItemId>,
+    ) {
+        let expr = self.input.hir.expr(expr_id);
+        match &expr.kind {
+            hir::ExprKind::Name(_) => {
+                let item_id = match self.input.resolution.expr_resolution(expr_id) {
+                    Some(ValueResolution::Item(item_id)) => Some(*item_id),
+                    Some(ValueResolution::Import(import_binding)) => {
+                        local_item_for_import_binding(self.input.hir, import_binding)
+                    }
+                    _ => None,
+                };
+                if let Some(item_id) = item_id {
+                    if let Some((item_id, closure_expr)) = const_or_static_callable_closure_target(
+                        self.input.hir,
+                        self.input.resolution,
+                        item_id,
+                        visited_items,
+                    ) && seen.insert(closure_expr)
+                    {
+                        queue.push_back((item_id, closure_expr));
+                    }
+                }
+            }
+            hir::ExprKind::Tuple(items) | hir::ExprKind::Array(items) => {
+                for &item in items {
+                    self.collect_const_closure_targets_in_expr(item, queue, seen, visited_items);
+                }
+            }
+            hir::ExprKind::RepeatArray { value, .. } => {
+                self.collect_const_closure_targets_in_expr(*value, queue, seen, visited_items);
+            }
+            hir::ExprKind::Block(block) | hir::ExprKind::Unsafe(block) => {
+                self.collect_const_closure_targets_in_block(*block, queue, seen, visited_items)
+            }
+            hir::ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.collect_const_closure_targets_in_expr(*condition, queue, seen, visited_items);
+                self.collect_const_closure_targets_in_block(
+                    *then_branch,
+                    queue,
+                    seen,
+                    visited_items,
+                );
+                if let Some(other) = else_branch {
+                    self.collect_const_closure_targets_in_expr(*other, queue, seen, visited_items);
+                }
+            }
+            hir::ExprKind::Match { value, arms } => {
+                self.collect_const_closure_targets_in_expr(*value, queue, seen, visited_items);
+                for arm in arms {
+                    if let Some(guard) = arm.guard {
+                        self.collect_const_closure_targets_in_expr(
+                            guard,
+                            queue,
+                            seen,
+                            visited_items,
+                        );
+                    }
+                    self.collect_const_closure_targets_in_expr(
+                        arm.body,
+                        queue,
+                        seen,
+                        visited_items,
+                    );
+                }
+            }
+            hir::ExprKind::Closure { body, .. } | hir::ExprKind::Question(body) => {
+                self.collect_const_closure_targets_in_expr(*body, queue, seen, visited_items);
+            }
+            hir::ExprKind::Call { callee, args } => {
+                self.collect_const_closure_targets_in_expr(*callee, queue, seen, visited_items);
+                for arg in args {
+                    match arg {
+                        hir::CallArg::Positional(value) => self
+                            .collect_const_closure_targets_in_expr(
+                                *value,
+                                queue,
+                                seen,
+                                visited_items,
+                            ),
+                        hir::CallArg::Named { value, .. } => self
+                            .collect_const_closure_targets_in_expr(
+                                *value,
+                                queue,
+                                seen,
+                                visited_items,
+                            ),
+                    }
+                }
+            }
+            hir::ExprKind::Member { object, .. } => {
+                self.collect_const_closure_targets_in_expr(*object, queue, seen, visited_items);
+            }
+            hir::ExprKind::Bracket { target, items } => {
+                self.collect_const_closure_targets_in_expr(*target, queue, seen, visited_items);
+                for &item in items {
+                    self.collect_const_closure_targets_in_expr(item, queue, seen, visited_items);
+                }
+            }
+            hir::ExprKind::StructLiteral { fields, .. } => {
+                for field in fields {
+                    self.collect_const_closure_targets_in_expr(
+                        field.value,
+                        queue,
+                        seen,
+                        visited_items,
+                    );
+                }
+            }
+            hir::ExprKind::Binary { left, right, .. } => {
+                self.collect_const_closure_targets_in_expr(*left, queue, seen, visited_items);
+                self.collect_const_closure_targets_in_expr(*right, queue, seen, visited_items);
+            }
+            hir::ExprKind::Unary { expr, .. } => {
+                self.collect_const_closure_targets_in_expr(*expr, queue, seen, visited_items);
+            }
+            hir::ExprKind::Integer(_)
+            | hir::ExprKind::String { .. }
+            | hir::ExprKind::Bool(_)
+            | hir::ExprKind::NoneLiteral => {}
+        }
+    }
+
+    fn collect_const_closure_targets_in_block(
+        &self,
+        block_id: hir::BlockId,
+        queue: &mut VecDeque<(ItemId, hir::ExprId)>,
+        seen: &mut HashSet<hir::ExprId>,
+        visited_items: &mut HashSet<ItemId>,
+    ) {
+        let block = self.input.hir.block(block_id);
+        for &stmt_id in &block.statements {
+            match &self.input.hir.stmt(stmt_id).kind {
+                hir::StmtKind::Let { value, .. } | hir::StmtKind::Defer(value) => {
+                    self.collect_const_closure_targets_in_expr(*value, queue, seen, visited_items);
+                }
+                hir::StmtKind::Return(expr) => {
+                    if let Some(expr) = expr {
+                        self.collect_const_closure_targets_in_expr(
+                            *expr,
+                            queue,
+                            seen,
+                            visited_items,
+                        );
+                    }
+                }
+                hir::StmtKind::While { condition, body } => {
+                    self.collect_const_closure_targets_in_expr(
+                        *condition,
+                        queue,
+                        seen,
+                        visited_items,
+                    );
+                    self.collect_const_closure_targets_in_block(*body, queue, seen, visited_items);
+                }
+                hir::StmtKind::Loop { body } => {
+                    self.collect_const_closure_targets_in_block(*body, queue, seen, visited_items);
+                }
+                hir::StmtKind::For { iterable, body, .. } => {
+                    self.collect_const_closure_targets_in_expr(
+                        *iterable,
+                        queue,
+                        seen,
+                        visited_items,
+                    );
+                    self.collect_const_closure_targets_in_block(*body, queue, seen, visited_items);
+                }
+                hir::StmtKind::Expr { expr, .. } => {
+                    self.collect_const_closure_targets_in_expr(*expr, queue, seen, visited_items);
+                }
+                hir::StmtKind::Break | hir::StmtKind::Continue => {}
+            }
+        }
+        if let Some(tail) = block.tail {
+            self.collect_const_closure_targets_in_expr(tail, queue, seen, visited_items);
+        }
+    }
+
+    fn prepare_body(
+        &self,
+        signature: FunctionSignature,
+        body: &mir::MirBody,
+    ) -> Result<PreparedFunction, Vec<Diagnostic>> {
+        let mut diagnostics = Vec::new();
+        let mut local_types = self.seed_local_types(body, &signature);
+        let async_task_handles = self.collect_async_task_handles(body);
+        let immutable_place_aliases = collect_immutable_place_aliases(self.input.hir, body);
+        let task_handle_place_aliases =
+            self.collect_task_handle_place_aliases(body, &local_types, &mut diagnostics);
+        let mut supported_for_loops = HashMap::new();
+        let mut supported_matches = HashMap::new();
+        self.propagate_expected_temp_local_types(body, &mut local_types, &async_task_handles);
+
+        for block_id in body.block_ids() {
+            let block = body.block(block_id);
+            for statement_id in &block.statements {
+                let statement = body.statement(*statement_id);
+                match &statement.kind {
+                    StatementKind::Assign { place, value } => {
+                        let expected_ty = self.assignment_place_type(
+                            body,
+                            place,
+                            &local_types,
+                            &async_task_handles,
+                            statement.span,
+                            &mut diagnostics,
+                        );
+                        let mut infer = TypeInferenceContext {
+                            body,
+                            local_types: &local_types,
+                            async_task_handles: &async_task_handles,
+                            diagnostics: &mut diagnostics,
+                        };
+                        if let Some(ty) = self.infer_rvalue_type(
+                            value,
+                            expected_ty.as_ref(),
+                            &mut infer,
+                            statement.span,
+                        ) {
+                            if place.projections.is_empty() {
+                                local_types.entry(place.base).or_insert(ty);
+                            }
+                        }
+                    }
+                    StatementKind::BindPattern {
+                        pattern, source, ..
+                    } => {
+                        self.require_supported_bind_pattern(
+                            *pattern,
+                            statement.span,
+                            &mut diagnostics,
+                        );
+                        let source_ty = self.infer_operand_type(
+                            body,
+                            source,
+                            &local_types,
+                            &async_task_handles,
+                            &mut diagnostics,
+                            statement.span,
+                        );
+                        if let (Some(binding_local), Some(source_ty)) =
+                            (self.binding_local_for_pattern(body, *pattern), source_ty)
+                        {
+                            seed_inferred_local_type(&mut local_types, binding_local, source_ty);
+                        }
+                    }
+                    StatementKind::Eval { value } => {
+                        let mut infer = TypeInferenceContext {
+                            body,
+                            local_types: &local_types,
+                            async_task_handles: &async_task_handles,
+                            diagnostics: &mut diagnostics,
+                        };
+                        let _ = self.infer_rvalue_type(value, None, &mut infer, statement.span);
+                    }
+                    StatementKind::StorageLive { .. } | StatementKind::StorageDead { .. } => {}
+                    StatementKind::RegisterCleanup { cleanup } => {
+                        if !self.supports_cleanup_action(body.cleanup(*cleanup), body, &local_types)
+                        {
+                            diagnostics.push(unsupported(
+                                statement.span,
+                                "LLVM IR backend foundation does not support cleanup lowering yet",
+                            ));
+                        }
+                    }
+                    StatementKind::RunCleanup { .. } => {}
+                }
+            }
+
+            match &block.terminator.kind {
+                TerminatorKind::Goto { .. }
+                | TerminatorKind::Return
+                | TerminatorKind::Terminate => {}
+                TerminatorKind::Branch { condition, .. } => {
+                    let Some(condition_ty) = self.infer_operand_type(
+                        body,
+                        condition,
+                        &local_types,
+                        &async_task_handles,
+                        &mut diagnostics,
+                        block.terminator.span,
+                    ) else {
+                        continue;
+                    };
+                    if !condition_ty.is_bool() {
+                        diagnostics.push(unsupported(
+                            block.terminator.span,
+                            "LLVM IR backend foundation currently requires branch conditions to lower to `Bool`",
+                        ));
+                    }
+                }
+                TerminatorKind::Match {
+                    scrutinee,
+                    arms,
+                    else_target,
+                } => {
+                    let mut scratch = Vec::new();
+                    let scrutinee_ty = self.infer_operand_type(
+                        body,
+                        scrutinee,
+                        &local_types,
+                        &async_task_handles,
+                        &mut scratch,
+                        block.terminator.span,
+                    );
+                    let Some(match_lowering) = (match scrutinee_ty {
+                        Some(Ty::Builtin(BuiltinType::Bool)) => {
+                            let mut true_target = None;
+                            let mut false_target = None;
+                            let mut ordered_arms = Vec::new();
+                            let mut guaranteed_true = false;
+                            let mut guaranteed_false = false;
+                            let mut dynamic_guard_seen = false;
+                            let mut supported = true;
+                            for arm in arms {
+                                let guard = match arm.guard {
+                                    None => SupportedBoolGuard::Always,
+                                    Some(guard) => match supported_bool_guard(
+                                        self.input.hir,
+                                        self.input.resolution,
+                                        self.input.typeck,
+                                        &self.signatures,
+                                        body,
+                                        &local_types,
+                                        &immutable_place_aliases,
+                                        scrutinee,
+                                        arm.pattern,
+                                        guard,
+                                    ) {
+                                        Some(SupportedBoolGuardAnalysis::Always) => {
+                                            SupportedBoolGuard::Always
+                                        }
+                                        Some(SupportedBoolGuardAnalysis::Skip) => continue,
+                                        Some(SupportedBoolGuardAnalysis::Dynamic(expr_id)) => {
+                                            dynamic_guard_seen = true;
+                                            SupportedBoolGuard::Dynamic(expr_id)
+                                        }
+                                        None => {
+                                            supported = false;
+                                            break;
+                                        }
+                                    },
+                                };
+                                let Some(pattern) = supported_bool_match_pattern(
+                                    self.input.hir,
+                                    self.input.resolution,
+                                    arm.pattern,
+                                ) else {
+                                    supported = false;
+                                    break;
+                                };
+
+                                if matches!(guard, SupportedBoolGuard::Always) {
+                                    match pattern {
+                                        SupportedBoolMatchPattern::True => {
+                                            true_target.get_or_insert(arm.target);
+                                            guaranteed_true = true;
+                                        }
+                                        SupportedBoolMatchPattern::False => {
+                                            false_target.get_or_insert(arm.target);
+                                            guaranteed_false = true;
+                                        }
+                                        SupportedBoolMatchPattern::CatchAll => {
+                                            true_target.get_or_insert(arm.target);
+                                            false_target.get_or_insert(arm.target);
+                                            guaranteed_true = true;
+                                            guaranteed_false = true;
+                                        }
+                                    }
+                                }
+
+                                ordered_arms.push(SupportedBoolMatchArm {
+                                    pattern,
+                                    binding_local: match pattern_kind(self.input.hir, arm.pattern) {
+                                        PatternKind::Binding(local) => Some(*local),
+                                        _ => None,
+                                    },
+                                    guard,
+                                    target: arm.target,
+                                });
+
+                                if dynamic_guard_seen {
+                                    if guaranteed_true && guaranteed_false {
+                                        break;
+                                    }
+                                } else if true_target.is_some() && false_target.is_some() {
+                                    break;
+                                }
+                            }
+
+                            if supported {
+                                if dynamic_guard_seen {
+                                    Some(SupportedMatchLowering::BoolGuarded {
+                                        arms: ordered_arms,
+                                        fallback_target: *else_target,
+                                    })
+                                } else {
+                                    Some(SupportedMatchLowering::Bool {
+                                        true_target: true_target.unwrap_or(*else_target),
+                                        false_target: false_target.unwrap_or(*else_target),
+                                    })
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                        Some(Ty::Builtin(BuiltinType::Int)) => {
+                            let mut lowered_arms = Vec::new();
+                            let mut ordered_arms = Vec::new();
+                            let mut fallback_target = *else_target;
+                            let mut dynamic_guard_seen = false;
+                            let mut supported = true;
+
+                            for arm in arms {
+                                let guard = match arm.guard {
+                                    None => SupportedBoolGuard::Always,
+                                    Some(guard) => match supported_bool_guard(
+                                        self.input.hir,
+                                        self.input.resolution,
+                                        self.input.typeck,
+                                        &self.signatures,
+                                        body,
+                                        &local_types,
+                                        &immutable_place_aliases,
+                                        scrutinee,
+                                        arm.pattern,
+                                        guard,
+                                    ) {
+                                        Some(SupportedBoolGuardAnalysis::Always) => {
+                                            SupportedBoolGuard::Always
+                                        }
+                                        Some(SupportedBoolGuardAnalysis::Skip) => continue,
+                                        Some(SupportedBoolGuardAnalysis::Dynamic(expr_id)) => {
+                                            dynamic_guard_seen = true;
+                                            SupportedBoolGuard::Dynamic(expr_id)
+                                        }
+                                        None => {
+                                            supported = false;
+                                            break;
+                                        }
+                                    },
+                                };
+                                match pattern_kind(self.input.hir, arm.pattern) {
+                                    PatternKind::Integer(_) | PatternKind::Path(_) => {
+                                        let Some(value) = supported_integer_match_pattern(
+                                            self.input.hir,
+                                            self.input.resolution,
+                                            arm.pattern,
+                                        ) else {
+                                            supported = false;
+                                            break;
+                                        };
+                                        ordered_arms.push(SupportedGuardedIntegerMatchArm {
+                                            pattern: SupportedIntegerMatchPattern::Literal(value),
+                                            binding_local: None,
+                                            guard,
+                                            target: arm.target,
+                                        });
+                                    }
+                                    PatternKind::Binding(local) => {
+                                        if matches!(guard, SupportedBoolGuard::Always) {
+                                            fallback_target = arm.target;
+                                            break;
+                                        }
+                                        ordered_arms.push(SupportedGuardedIntegerMatchArm {
+                                            pattern: SupportedIntegerMatchPattern::CatchAll,
+                                            binding_local: Some(*local),
+                                            guard,
+                                            target: arm.target,
+                                        });
+                                    }
+                                    PatternKind::Wildcard => {
+                                        if matches!(guard, SupportedBoolGuard::Always) {
+                                            fallback_target = arm.target;
+                                            break;
+                                        }
+                                        ordered_arms.push(SupportedGuardedIntegerMatchArm {
+                                            pattern: SupportedIntegerMatchPattern::CatchAll,
+                                            binding_local: None,
+                                            guard,
+                                            target: arm.target,
+                                        });
+                                    }
+                                    _ => {
+                                        supported = false;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if supported {
+                                if dynamic_guard_seen {
+                                    Some(SupportedMatchLowering::IntegerGuarded {
+                                        arms: ordered_arms,
+                                        fallback_target,
+                                    })
+                                } else {
+                                    lowered_arms.extend(ordered_arms.into_iter().map(|arm| {
+                                        SupportedIntegerMatchArm {
+                                            value: match arm.pattern {
+                                                SupportedIntegerMatchPattern::Literal(value) => value,
+                                                SupportedIntegerMatchPattern::CatchAll => unreachable!(
+                                                    "non-dynamic integer match lowering should stop at the first unguarded catch-all arm"
+                                                ),
+                                            },
+                                            target: arm.target,
+                                        }
+                                    }));
+                                    Some(SupportedMatchLowering::Integer {
+                                        arms: lowered_arms,
+                                        fallback_target,
+                                    })
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                        Some(Ty::Builtin(BuiltinType::String)) => {
+                            let mut lowered_arms = Vec::new();
+                            let mut ordered_arms = Vec::new();
+                            let mut fallback_target = *else_target;
+                            let mut dynamic_guard_seen = false;
+                            let mut supported = true;
+
+                            for arm in arms {
+                                let guard = match arm.guard {
+                                    None => SupportedBoolGuard::Always,
+                                    Some(guard) => match supported_bool_guard(
+                                        self.input.hir,
+                                        self.input.resolution,
+                                        self.input.typeck,
+                                        &self.signatures,
+                                        body,
+                                        &local_types,
+                                        &immutable_place_aliases,
+                                        scrutinee,
+                                        arm.pattern,
+                                        guard,
+                                    ) {
+                                        Some(SupportedBoolGuardAnalysis::Always) => {
+                                            SupportedBoolGuard::Always
+                                        }
+                                        Some(SupportedBoolGuardAnalysis::Skip) => continue,
+                                        Some(SupportedBoolGuardAnalysis::Dynamic(expr_id)) => {
+                                            dynamic_guard_seen = true;
+                                            SupportedBoolGuard::Dynamic(expr_id)
+                                        }
+                                        None => {
+                                            supported = false;
+                                            break;
+                                        }
+                                    },
+                                };
+                                match pattern_kind(self.input.hir, arm.pattern) {
+                                    PatternKind::String(_) | PatternKind::Path(_) => {
+                                        let Some(value) = supported_string_match_pattern(
+                                            self.input.hir,
+                                            self.input.resolution,
+                                            arm.pattern,
+                                        ) else {
+                                            supported = false;
+                                            break;
+                                        };
+                                        ordered_arms.push(SupportedGuardedStringMatchArm {
+                                            pattern: SupportedStringMatchPattern::Literal(value),
+                                            binding_local: None,
+                                            guard,
+                                            target: arm.target,
+                                        });
+                                    }
+                                    PatternKind::Binding(local) => {
+                                        if matches!(guard, SupportedBoolGuard::Always) {
+                                            fallback_target = arm.target;
+                                            break;
+                                        }
+                                        ordered_arms.push(SupportedGuardedStringMatchArm {
+                                            pattern: SupportedStringMatchPattern::CatchAll,
+                                            binding_local: Some(*local),
+                                            guard,
+                                            target: arm.target,
+                                        });
+                                    }
+                                    PatternKind::Wildcard => {
+                                        if matches!(guard, SupportedBoolGuard::Always) {
+                                            fallback_target = arm.target;
+                                            break;
+                                        }
+                                        ordered_arms.push(SupportedGuardedStringMatchArm {
+                                            pattern: SupportedStringMatchPattern::CatchAll,
+                                            binding_local: None,
+                                            guard,
+                                            target: arm.target,
+                                        });
+                                    }
+                                    _ => {
+                                        supported = false;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if supported {
+                                if dynamic_guard_seen {
+                                    Some(SupportedMatchLowering::StringGuarded {
+                                        arms: ordered_arms,
+                                        fallback_target,
+                                    })
+                                } else {
+                                    lowered_arms.extend(ordered_arms.into_iter().map(|arm| {
+                                        SupportedStringMatchArm {
+                                            value: match arm.pattern {
+                                                SupportedStringMatchPattern::Literal(value) => value,
+                                                SupportedStringMatchPattern::CatchAll => unreachable!(
+                                                    "non-dynamic string match lowering should stop at the first unguarded catch-all arm"
+                                                ),
+                                            },
+                                            target: arm.target,
+                                        }
+                                    }));
+                                    Some(SupportedMatchLowering::String {
+                                        arms: lowered_arms,
+                                        fallback_target,
+                                    })
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                        Some(scrutinee_ty) => {
+                            if matches!(
+                                scrutinee_ty,
+                                Ty::Item { item_id, .. }
+                                    if matches!(&self.input.hir.item(item_id).kind, ItemKind::Enum(_))
+                            ) {
+                                let mut ordered_arms = Vec::new();
+                                let mut fallback_target = *else_target;
+                                let mut supported = true;
+
+                                for arm in arms {
+                                    let guard = match arm.guard {
+                                        None => SupportedBoolGuard::Always,
+                                        Some(guard) => match supported_bool_guard(
+                                            self.input.hir,
+                                            self.input.resolution,
+                                            self.input.typeck,
+                                            &self.signatures,
+                                            body,
+                                            &local_types,
+                                            &immutable_place_aliases,
+                                            scrutinee,
+                                            arm.pattern,
+                                            guard,
+                                        ) {
+                                            Some(SupportedBoolGuardAnalysis::Always) => {
+                                                SupportedBoolGuard::Always
+                                            }
+                                            Some(SupportedBoolGuardAnalysis::Skip) => continue,
+                                            Some(SupportedBoolGuardAnalysis::Dynamic(expr_id)) => {
+                                                SupportedBoolGuard::Dynamic(expr_id)
+                                            }
+                                            None => {
+                                                supported = false;
+                                                break;
+                                            }
+                                        },
+                                    };
+
+                                    match pattern_kind(self.input.hir, arm.pattern) {
+                                        PatternKind::Binding(_) | PatternKind::Wildcard => {
+                                            if matches!(guard, SupportedBoolGuard::Always) {
+                                                fallback_target = arm.target;
+                                                break;
+                                            }
+                                            ordered_arms.push(SupportedEnumMatchArm {
+                                                variant_index: None,
+                                                pattern: arm.pattern,
+                                                guard,
+                                                target: arm.target,
+                                            });
+                                        }
+                                        PatternKind::Path(_)
+                                        | PatternKind::TupleStruct { .. }
+                                        | PatternKind::Struct { .. } => {
+                                            let Some(variant_index) =
+                                                enum_variant_index_for_pattern(
+                                                    self.input.hir,
+                                                    self.input.resolution,
+                                                    &scrutinee_ty,
+                                                    arm.pattern,
+                                                )
+                                            else {
+                                                supported = false;
+                                                break;
+                                            };
+                                            ordered_arms.push(SupportedEnumMatchArm {
+                                                variant_index: Some(variant_index),
+                                                pattern: arm.pattern,
+                                                guard,
+                                                target: arm.target,
+                                            });
+                                        }
+                                        _ => {
+                                            supported = false;
+                                            break;
+                                        }
+                                    }
+                                }
+
+                                supported.then_some(SupportedMatchLowering::Enum {
+                                    arms: ordered_arms,
+                                    fallback_target,
+                                })
+                            } else {
+                                let mut ordered_arms = Vec::new();
+                                let mut fallback_target = *else_target;
+                                let mut supported = true;
+
+                                for arm in arms {
+                                    let guard = match arm.guard {
+                                        None => SupportedBoolGuard::Always,
+                                        Some(guard) => match supported_bool_guard(
+                                            self.input.hir,
+                                            self.input.resolution,
+                                            self.input.typeck,
+                                            &self.signatures,
+                                            body,
+                                            &local_types,
+                                            &immutable_place_aliases,
+                                            scrutinee,
+                                            arm.pattern,
+                                            guard,
+                                        ) {
+                                            Some(SupportedBoolGuardAnalysis::Always) => {
+                                                SupportedBoolGuard::Always
+                                            }
+                                            Some(SupportedBoolGuardAnalysis::Skip) => continue,
+                                            Some(SupportedBoolGuardAnalysis::Dynamic(expr_id)) => {
+                                                SupportedBoolGuard::Dynamic(expr_id)
+                                            }
+                                            None => {
+                                                supported = false;
+                                                break;
+                                            }
+                                        },
+                                    };
+
+                                    if self.supports_match_catch_all_pattern(
+                                        arm.pattern,
+                                        &scrutinee_ty,
+                                    ) {
+                                        if matches!(guard, SupportedBoolGuard::Always) {
+                                            fallback_target = arm.target;
+                                            break;
+                                        }
+                                        ordered_arms.push(SupportedGuardOnlyMatchArm {
+                                            pattern: arm.pattern,
+                                            guard,
+                                            target: arm.target,
+                                        });
+                                    } else {
+                                        supported = false;
+                                        break;
+                                    }
+                                }
+
+                                supported.then_some(SupportedMatchLowering::GuardOnly {
+                                    arms: ordered_arms,
+                                    fallback_target,
+                                })
+                            }
+                        }
+                        None => None,
+                    }) else {
+                        diagnostics.push(unsupported(
+                            block.terminator.span,
+                            "LLVM IR backend foundation does not support `match` lowering yet",
+                        ));
+                        continue;
+                    };
+
+                    supported_matches.insert(block_id, match_lowering);
+                }
+                TerminatorKind::ForLoop {
+                    iterable,
+                    item_local,
+                    is_await,
+                    body_target,
+                    ..
+                } => {
+                    let mut scratch = Vec::new();
+                    let iterable_ty = self.infer_operand_type(
+                        body,
+                        iterable,
+                        &local_types,
+                        &async_task_handles,
+                        &mut scratch,
+                        block.terminator.span,
+                    );
+                    let unsupported_message = if *is_await {
+                        "LLVM IR backend foundation does not support `for await` lowering yet"
+                    } else {
+                        "LLVM IR backend foundation does not support `for` lowering yet"
+                    };
+                    let Some((iterable_root, iterable_kind, element_ty, iterable_len)) =
+                        (match (iterable, iterable_ty) {
+                            (Operand::Place(iterable_place), Some(Ty::Array { element, len })) => {
+                                known_array_len(&len).map(|len| {
+                                    (
+                                        SupportedForLoopIterableRoot::Place(iterable_place.clone()),
+                                        SupportedForLoopIterableKind::Array,
+                                        element.as_ref().clone(),
+                                        len,
+                                    )
+                                })
+                            }
+                            (Operand::Place(iterable_place), Some(Ty::Tuple(items)))
+                                if !items.is_empty()
+                                    && !items.iter().any(is_void_ty)
+                                    && items.iter().skip(1).all(|item| {
+                                        item.compatible_with(&items[0])
+                                            && items[0].compatible_with(item)
+                                    }) =>
+                            {
+                                Some((
+                                    SupportedForLoopIterableRoot::Place(iterable_place.clone()),
+                                    SupportedForLoopIterableKind::Tuple,
+                                    items[0].clone(),
+                                    items.len(),
+                                ))
+                            }
+                            (
+                                Operand::Constant(Constant::Item { item, .. }),
+                                Some(Ty::Array { element, len }),
+                            ) if const_or_static_item_type(
+                                self.input.hir,
+                                self.input.resolution,
+                                *item,
+                            )
+                            .is_some() =>
+                            {
+                                known_array_len(&len).map(|len| {
+                                    (
+                                        SupportedForLoopIterableRoot::Item(*item),
+                                        SupportedForLoopIterableKind::Array,
+                                        element.as_ref().clone(),
+                                        len,
+                                    )
+                                })
+                            }
+                            (
+                                Operand::Constant(Constant::Item { item, .. }),
+                                Some(Ty::Tuple(items)),
+                            ) if const_or_static_item_type(
+                                self.input.hir,
+                                self.input.resolution,
+                                *item,
+                            )
+                            .is_some()
+                                && !items.is_empty()
+                                && !items.iter().any(is_void_ty)
+                                && items.iter().skip(1).all(|item| {
+                                    item.compatible_with(&items[0])
+                                        && items[0].compatible_with(item)
+                                }) =>
+                            {
+                                Some((
+                                    SupportedForLoopIterableRoot::Item(*item),
+                                    SupportedForLoopIterableKind::Tuple,
+                                    items[0].clone(),
+                                    items.len(),
+                                ))
+                            }
+                            (
+                                Operand::Constant(Constant::Import(path)),
+                                Some(Ty::Array { element, len }),
+                            ) => local_item_for_import_path(self.input.hir, path).and_then(
+                                |item_id| {
+                                    const_or_static_item_type(
+                                        self.input.hir,
+                                        self.input.resolution,
+                                        item_id,
+                                    )
+                                    .and_then(|_| {
+                                        let len = known_array_len(&len)?;
+                                        Some((
+                                            SupportedForLoopIterableRoot::Item(item_id),
+                                            SupportedForLoopIterableKind::Array,
+                                            element.as_ref().clone(),
+                                            len,
+                                        ))
+                                    })
+                                },
+                            ),
+                            (Operand::Constant(Constant::Import(path)), Some(Ty::Tuple(items)))
+                                if !items.is_empty()
+                                    && !items.iter().any(is_void_ty)
+                                    && items.iter().skip(1).all(|item| {
+                                        item.compatible_with(&items[0])
+                                            && items[0].compatible_with(item)
+                                    }) =>
+                            {
+                                local_item_for_import_path(self.input.hir, path).and_then(
+                                    |item_id| {
+                                        const_or_static_item_type(
+                                            self.input.hir,
+                                            self.input.resolution,
+                                            item_id,
+                                        )
+                                        .map(|_| {
+                                            (
+                                                SupportedForLoopIterableRoot::Item(item_id),
+                                                SupportedForLoopIterableKind::Tuple,
+                                                items[0].clone(),
+                                                items.len(),
+                                            )
+                                        })
+                                    },
+                                )
+                            }
+                            _ => None,
+                        })
+                    else {
+                        diagnostics.push(unsupported(block.terminator.span, unsupported_message));
+                        continue;
+                    };
+                    if *is_await && matches!(&element_ty, Ty::TaskHandle(_)) {
+                        if !self.has_runtime_hook(RuntimeHook::TaskAwait) {
+                            diagnostics.push(unsupported(
+                                block.terminator.span,
+                                "LLVM IR backend foundation requires the `task-await` runtime hook before lowering task-backed `for await` loops",
+                            ));
+                            continue;
+                        }
+                        if !self.has_runtime_hook(RuntimeHook::TaskResultRelease) {
+                            diagnostics.push(unsupported(
+                                block.terminator.span,
+                                "LLVM IR backend foundation requires the `task-result-release` runtime hook before lowering task-backed `for await` loops",
+                            ));
+                            continue;
+                        }
+                    }
+                    let (item_ty, auto_await_task_elements) = if *is_await {
+                        match &element_ty {
+                            Ty::TaskHandle(result_ty) => ((**result_ty).clone(), true),
+                            _ => (element_ty.clone(), false),
+                        }
+                    } else {
+                        (element_ty.clone(), false)
+                    };
+                    seed_inferred_local_type(&mut local_types, *item_local, item_ty.clone());
+                    supported_for_loops.insert(
+                        block_id,
+                        SupportedForLoopLowering {
+                            iterable_root,
+                            item_local: *item_local,
+                            element_ty,
+                            item_ty,
+                            auto_await_task_elements,
+                            iterable_kind,
+                            iterable_len,
+                            body_target: *body_target,
+                        },
+                    );
+                }
+            }
+        }
+
+        let (direct_local_capturing_closures, ordinary_control_flow_capturing_closure_calls) = self
+            .collect_supported_direct_local_capturing_closures(
+                body,
+                &local_types,
+                &supported_matches,
+                &mut diagnostics,
+            );
+        let should_validate_local_types = diagnostics.is_empty();
+        for local_id in body.local_ids() {
+            if async_task_handles.contains_key(&local_id) {
+                continue;
+            }
+            let Some(ty) = local_types.get(&local_id) else {
+                if diagnostics.is_empty() {
+                    diagnostics.push(Diagnostic::error(format!(
+                        "could not infer LLVM type for MIR local `{}`",
+                        body.local(local_id).name
+                    ))
+                    .with_label(Label::new(body.local(local_id).span))
+                    .with_note("this usually means the current MIR shape is not part of the P4 backend foundation support matrix"));
+                }
+                continue;
+            };
+
+            if !should_validate_local_types || is_void_ty(ty) {
+                continue;
+            }
+            if let Err(error) = self.lower_llvm_type(ty, body.local(local_id).span, "local type") {
+                diagnostics.push(error);
+            }
+        }
+
+        if diagnostics.is_empty() {
+            Ok(PreparedFunction {
+                signature,
+                body: body.clone(),
+                local_types,
+                async_task_handles,
+                task_handle_place_aliases,
+                supported_for_loops,
+                supported_matches,
+                param_binding_locals: Vec::new(),
+                direct_local_capturing_closures,
+                ordinary_control_flow_capturing_closure_calls,
+            })
+        } else {
+            Err(dedupe_diagnostics(diagnostics))
+        }
+    }
+
+    fn propagate_expected_temp_local_types(
+        &self,
+        body: &mir::MirBody,
+        local_types: &mut HashMap<mir::LocalId, Ty>,
+        async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+    ) {
+        let max_passes = body.locals().len().max(1);
+        for _ in 0..max_passes {
+            let before = local_types.len();
+            for block in body.blocks() {
+                for statement_id in &block.statements {
+                    let statement = body.statement(*statement_id);
+                    self.propagate_expected_temp_types_from_statement(
+                        body,
+                        statement,
+                        local_types,
+                        async_task_handles,
+                    );
+                    self.propagate_inferred_local_types_from_statement(
+                        body,
+                        statement,
+                        local_types,
+                        async_task_handles,
+                    );
+                }
+            }
+            if local_types.len() == before {
+                break;
+            }
+        }
+    }
+
+    fn propagate_expected_temp_types_from_statement(
+        &self,
+        body: &mir::MirBody,
+        statement: &mir::Statement,
+        local_types: &mut HashMap<mir::LocalId, Ty>,
+        async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+    ) {
+        match &statement.kind {
+            StatementKind::Assign { place, value } => {
+                let mut diagnostics = Vec::new();
+                if let Some(expected_ty) = self.infer_place_type(
+                    body,
+                    place,
+                    local_types,
+                    async_task_handles,
+                    &mut diagnostics,
+                    statement.span,
+                ) {
+                    self.seed_expected_temp_from_rvalue(body, value, &expected_ty, local_types);
+                }
+                self.seed_expected_temp_from_call_args(
+                    body,
+                    value,
+                    local_types,
+                    async_task_handles,
+                    statement.span,
+                );
+            }
+            StatementKind::BindPattern {
+                pattern, source, ..
+            } => {
+                if let Some(expected_ty) = self
+                    .binding_local_for_pattern(body, *pattern)
+                    .and_then(|binding_local| local_types.get(&binding_local).cloned())
+                {
+                    self.seed_expected_temp_from_operand(body, source, &expected_ty, local_types);
+                }
+            }
+            StatementKind::Eval { value } => {
+                self.seed_expected_temp_from_call_args(
+                    body,
+                    value,
+                    local_types,
+                    async_task_handles,
+                    statement.span,
+                );
+            }
+            StatementKind::StorageLive { .. }
+            | StatementKind::StorageDead { .. }
+            | StatementKind::RegisterCleanup { .. }
+            | StatementKind::RunCleanup { .. } => {}
+        }
+    }
+
+    fn propagate_inferred_local_types_from_statement(
+        &self,
+        body: &mir::MirBody,
+        statement: &mir::Statement,
+        local_types: &mut HashMap<mir::LocalId, Ty>,
+        async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+    ) {
+        match &statement.kind {
+            StatementKind::Assign { place, value } => {
+                let mut scratch = Vec::new();
+                let expected_ty = self.assignment_place_type(
+                    body,
+                    place,
+                    local_types,
+                    async_task_handles,
+                    statement.span,
+                    &mut scratch,
+                );
+                let mut infer = TypeInferenceContext {
+                    body,
+                    local_types,
+                    async_task_handles,
+                    diagnostics: &mut scratch,
+                };
+                if let Some(ty) =
+                    self.infer_rvalue_type(value, expected_ty.as_ref(), &mut infer, statement.span)
+                {
+                    if place.projections.is_empty() {
+                        seed_inferred_local_type(local_types, place.base, ty);
+                    }
+                }
+            }
+            StatementKind::BindPattern {
+                pattern, source, ..
+            } => {
+                let mut scratch = Vec::new();
+                let source_ty = self.infer_operand_type(
+                    body,
+                    source,
+                    local_types,
+                    async_task_handles,
+                    &mut scratch,
+                    statement.span,
+                );
+                if let (Some(binding_local), Some(source_ty)) =
+                    (self.binding_local_for_pattern(body, *pattern), source_ty)
+                {
+                    seed_inferred_local_type(local_types, binding_local, source_ty);
+                }
+            }
+            StatementKind::Eval { .. }
+            | StatementKind::StorageLive { .. }
+            | StatementKind::StorageDead { .. }
+            | StatementKind::RegisterCleanup { .. }
+            | StatementKind::RunCleanup { .. } => {}
+        }
+    }
+
+    fn seed_expected_temp_from_rvalue(
+        &self,
+        body: &mir::MirBody,
+        value: &Rvalue,
+        expected_ty: &Ty,
+        local_types: &mut HashMap<mir::LocalId, Ty>,
+    ) {
+        match value {
+            Rvalue::Use(operand) => {
+                self.seed_expected_temp_from_operand(body, operand, expected_ty, local_types);
+            }
+            Rvalue::Question(operand) => {
+                self.seed_expected_temp_from_operand(body, operand, expected_ty, local_types);
+            }
+            Rvalue::Tuple(items) => {
+                self.seed_expected_temp_from_tuple_items(body, items, expected_ty, local_types);
+            }
+            Rvalue::Array(items) => {
+                self.seed_expected_temp_from_array_items(body, items, expected_ty, local_types);
+            }
+            Rvalue::RepeatArray { value, .. } => {
+                if let Ty::Array { element, .. } = expected_ty {
+                    self.seed_expected_temp_from_operand(body, value, element, local_types);
+                }
+            }
+            Rvalue::AggregateTupleStruct { .. } => {}
+            Rvalue::AggregateStruct { fields, .. } => {
+                self.seed_expected_temp_from_struct_fields(body, fields, expected_ty, local_types);
+            }
+            Rvalue::Call { .. }
+            | Rvalue::Binary { .. }
+            | Rvalue::Unary { .. }
+            | Rvalue::Closure { .. }
+            | Rvalue::OpaqueExpr(_) => {}
+        }
+    }
+
+    fn seed_expected_temp_from_call_args(
+        &self,
+        body: &mir::MirBody,
+        value: &Rvalue,
+        local_types: &mut HashMap<mir::LocalId, Ty>,
+        async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+        span: Span,
+    ) {
+        let Rvalue::Call { callee, args } = value else {
+            return;
+        };
+        if let Some(function) = self.resolve_direct_callee_function(callee)
+            && let Some(signature) = self.signatures.get(&function)
+            && let Some(ordered_args) = self.ordered_call_args(args, signature)
+        {
+            for (arg, param) in ordered_args.into_iter().zip(signature.params.iter()) {
+                self.seed_expected_temp_from_operand(body, &arg.value, &param.ty, local_types);
+            }
+            return;
+        }
+
+        let mut diagnostics = Vec::new();
+        let Some(callee_ty) = self.infer_operand_type(
+            body,
+            callee,
+            local_types,
+            async_task_handles,
+            &mut diagnostics,
+            span,
+        ) else {
+            return;
+        };
+        let Ty::Callable { params, .. } = callee_ty else {
+            return;
+        };
+        if args.iter().any(|arg| arg.name.is_some()) || args.len() != params.len() {
+            return;
+        }
+
+        for (arg, param_ty) in args.iter().zip(params.iter()) {
+            self.seed_expected_temp_from_operand(body, &arg.value, param_ty, local_types);
+        }
+    }
+
+    pub(crate) fn resolve_direct_callee_function(&self, callee: &Operand) -> Option<FunctionRef> {
+        match callee {
+            Operand::Constant(Constant::Function { function, .. }) => Some(*function),
+            Operand::Constant(Constant::Import(path)) => {
+                let item_id = local_item_for_import_path(self.input.hir, path)?;
+                match &self.input.hir.item(item_id).kind {
+                    ItemKind::Function(_) => Some(FunctionRef::Item(item_id)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn infer_function_value_type(
+        &self,
+        function: FunctionRef,
+        diagnostics: &mut Vec<Diagnostic>,
+        span: Span,
+    ) -> Option<Ty> {
+        let Some(signature) = self.signatures.get(&function) else {
+            diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation could not resolve the function declaration for this value",
+            ));
+            return None;
+        };
+        Some(callable_ty_from_signature(signature))
+    }
+
+    fn infer_const_or_static_item_type(
+        &self,
+        item_id: ItemId,
+        diagnostics: &mut Vec<Diagnostic>,
+        span: Span,
+    ) -> Option<Ty> {
+        let (ItemKind::Const(global) | ItemKind::Static(global)) =
+            &self.input.hir.item(item_id).kind
+        else {
+            return None;
+        };
+        let ty = lower_type(self.input.hir, self.input.resolution, global.ty);
+        if !matches!(ty, Ty::Callable { .. }) {
+            return Some(ty);
+        }
+
+        let mut visited = HashSet::new();
+        let Some(function) = const_or_static_callable_function_ref(
+            self.input.hir,
+            self.input.resolution,
+            item_id,
+            &mut visited,
+        ) else {
+            if const_or_static_callable_closure_target(
+                self.input.hir,
+                self.input.resolution,
+                item_id,
+                &mut visited,
+            )
+            .is_some()
+            {
+                return Some(ty);
+            }
+            diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation does not support callable const/static values yet",
+            ));
+            return None;
+        };
+
+        self.infer_function_value_type(function, diagnostics, span)
+    }
+
+    pub(crate) fn ordered_call_args<'b>(
+        &self,
+        args: &'b [mir::CallArgument],
+        signature: &FunctionSignature,
+    ) -> Option<Vec<&'b mir::CallArgument>> {
+        if args.iter().all(|arg| arg.name.is_none()) {
+            return (args.len() == signature.params.len()).then(|| args.iter().collect());
+        }
+
+        let mut ordered = vec![None; signature.params.len()];
+        let mut next_positional = 0usize;
+
+        for arg in args {
+            let index = if let Some(name) = arg.name.as_deref() {
+                signature
+                    .params
+                    .iter()
+                    .position(|param| param.name == name)?
+            } else {
+                while next_positional < ordered.len() && ordered[next_positional].is_some() {
+                    next_positional += 1;
+                }
+                if next_positional == ordered.len() {
+                    return None;
+                }
+                let index = next_positional;
+                next_positional += 1;
+                index
+            };
+
+            if ordered[index].is_some() {
+                return None;
+            }
+            ordered[index] = Some(arg);
+        }
+
+        ordered.into_iter().collect()
+    }
+
+    fn supports_cleanup_action(
+        &self,
+        cleanup: &mir::CleanupAction,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        match &cleanup.kind {
+            mir::CleanupKind::Defer { expr } => {
+                self.supports_cleanup_expr(*expr, body, local_types)
+            }
+        }
+    }
+
+    fn supports_cleanup_expr(
+        &self,
+        expr_id: hir::ExprId,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        self.supports_cleanup_expr_with_loop(expr_id, false, body, local_types)
+    }
+
+    fn supports_cleanup_expr_with_loop(
+        &self,
+        expr_id: hir::ExprId,
+        in_cleanup_loop: bool,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        match &self.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Call { callee, args } => {
+                self.supports_cleanup_call_expr(*callee, args, None, body, local_types)
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => self
+                .supports_cleanup_block_expr_with_loop(
+                    *block_id,
+                    in_cleanup_loop,
+                    body,
+                    local_types,
+                ),
+            hir::ExprKind::Question(inner) => {
+                self.supports_cleanup_expr_with_loop(*inner, in_cleanup_loop, body, local_types)
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Await,
+                expr,
+            } => {
+                let Some(task_ty) = self.input.typeck.expr_ty(*expr) else {
+                    return false;
+                };
+                matches!(task_ty, Ty::TaskHandle(_))
+                    && self.supports_cleanup_value_expr(*expr, task_ty, body, local_types)
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Spawn,
+                expr,
+            } => {
+                let Some(task_ty) = self.input.typeck.expr_ty(*expr) else {
+                    return false;
+                };
+                matches!(task_ty, Ty::TaskHandle(_))
+                    && self.supports_cleanup_value_expr(*expr, task_ty, body, local_types)
+            }
+            hir::ExprKind::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => self.supports_cleanup_assignment_expr(*left, *right, body, local_types),
+            hir::ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.supports_cleanup_bool_expr(*condition, body, local_types)
+                    && self.supports_cleanup_block_expr_with_loop(
+                        *then_branch,
+                        in_cleanup_loop,
+                        body,
+                        local_types,
+                    )
+                    && else_branch.is_none_or(|expr| {
+                        self.supports_cleanup_expr_with_loop(
+                            expr,
+                            in_cleanup_loop,
+                            body,
+                            local_types,
+                        )
+                    })
+            }
+            hir::ExprKind::Match { value, arms } => self.supports_cleanup_match_expr_with_loop(
+                *value,
+                arms,
+                in_cleanup_loop,
+                body,
+                local_types,
+            ),
+            _ => false,
+        }
+    }
+
+    fn supports_cleanup_block_expr_with_loop(
+        &self,
+        block_id: hir::BlockId,
+        in_cleanup_loop: bool,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        self.supports_cleanup_block_with_tail(
+            block_id,
+            false,
+            in_cleanup_loop,
+            body,
+            local_types,
+            |this, tail, loop_scope, cleanup_body, cleanup_local_types| {
+                this.supports_cleanup_expr_with_loop(
+                    tail,
+                    loop_scope,
+                    cleanup_body,
+                    cleanup_local_types,
+                )
+            },
+        )
+    }
+
+    fn supports_cleanup_block_with_tail(
+        &self,
+        block_id: hir::BlockId,
+        require_tail: bool,
+        in_cleanup_loop: bool,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+        tail_support: impl Fn(
+            &Self,
+            hir::ExprId,
+            bool,
+            &mir::MirBody,
+            &HashMap<mir::LocalId, Ty>,
+        ) -> bool,
+    ) -> bool {
+        let block = self.input.hir.block(block_id);
+        block.statements.iter().all(|statement_id| {
+            self.supports_cleanup_statement_with_loop(
+                *statement_id,
+                in_cleanup_loop,
+                body,
+                local_types,
+            )
+        }) && match block.tail {
+            Some(tail) => tail_support(self, tail, in_cleanup_loop, body, local_types),
+            None => !require_tail,
+        }
+    }
+
+    fn supports_cleanup_statement_with_loop(
+        &self,
+        statement_id: hir::StmtId,
+        in_cleanup_loop: bool,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        match &self.input.hir.stmt(statement_id).kind {
+            hir::StmtKind::Let { pattern, value, .. } => {
+                self.supports_cleanup_let_pattern(*pattern)
+                    && self
+                        .cleanup_let_expected_ty(*pattern, *value)
+                        .is_some_and(|expected_ty| {
+                            self.supports_cleanup_value_expr(*value, expected_ty, body, local_types)
+                        })
+            }
+            hir::StmtKind::Expr { expr, .. } => {
+                if let hir::ExprKind::Binary {
+                    left,
+                    op: BinaryOp::Assign,
+                    right,
+                } = &self.input.hir.expr(*expr).kind
+                    && self.supports_cleanup_callable_assignment_expr(*left, *right)
+                {
+                    return true;
+                }
+                self.supports_cleanup_expr_with_loop(*expr, in_cleanup_loop, body, local_types)
+            }
+            hir::StmtKind::While {
+                condition,
+                body: while_body,
+            } => {
+                self.supports_cleanup_bool_expr(*condition, body, local_types)
+                    && self.supports_cleanup_block_expr_with_loop(
+                        *while_body,
+                        true,
+                        body,
+                        local_types,
+                    )
+            }
+            hir::StmtKind::Loop { body: loop_body } => {
+                self.supports_cleanup_block_expr_with_loop(*loop_body, true, body, local_types)
+            }
+            hir::StmtKind::For {
+                is_await,
+                pattern,
+                iterable,
+                body: for_body,
+            } => {
+                let supports_cleanup_for_await = if *is_await {
+                    let Some(iterable_ty) = self.input.typeck.expr_ty(*iterable) else {
+                        return false;
+                    };
+                    let Some((_, element_ty, _)) = cleanup_for_iterable_shape(iterable_ty) else {
+                        return false;
+                    };
+                    !matches!(element_ty, Ty::TaskHandle(_))
+                        || (self.has_runtime_hook(RuntimeHook::TaskAwait)
+                            && self.has_runtime_hook(RuntimeHook::TaskResultRelease))
+                } else {
+                    true
+                };
+                supports_cleanup_for_await
+                    && self.supports_cleanup_for_pattern(*pattern)
+                    && self.supports_cleanup_for_iterable(*iterable, body, local_types)
+                    && self.supports_cleanup_block_expr_with_loop(
+                        *for_body,
+                        true,
+                        body,
+                        local_types,
+                    )
+            }
+            hir::StmtKind::Break | hir::StmtKind::Continue => in_cleanup_loop,
+            hir::StmtKind::Return(_) | hir::StmtKind::Defer(_) => false,
+        }
+    }
+
+    fn supports_cleanup_callable_assignment_expr(
+        &self,
+        target_expr: hir::ExprId,
+        value_expr: hir::ExprId,
+    ) -> bool {
+        let Some(target_ty) = self.input.typeck.expr_ty(target_expr) else {
+            return false;
+        };
+        if is_void_ty(target_ty) || !matches!(target_ty, Ty::Callable { .. }) {
+            return false;
+        }
+        self.input
+            .typeck
+            .expr_ty(value_expr)
+            .is_some_and(|value_ty| target_ty.compatible_with(value_ty))
+    }
+
+    fn supports_cleanup_let_pattern(&self, pattern: hir::PatternId) -> bool {
+        match pattern_kind(self.input.hir, pattern) {
+            PatternKind::Binding(_) | PatternKind::Wildcard => true,
+            PatternKind::Tuple(items) => items
+                .iter()
+                .all(|item| self.supports_cleanup_let_pattern(*item)),
+            PatternKind::Array(items) => items
+                .iter()
+                .all(|item| self.supports_cleanup_let_pattern(*item)),
+            PatternKind::Struct { fields, .. } => fields
+                .iter()
+                .all(|field| self.supports_cleanup_let_pattern(field.pattern)),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn cleanup_let_expected_ty(
+        &self,
+        pattern: hir::PatternId,
+        value: hir::ExprId,
+    ) -> Option<&Ty> {
+        match pattern_kind(self.input.hir, pattern) {
+            PatternKind::Binding(local) => self.input.typeck.local_ty(*local),
+            PatternKind::Tuple(_)
+            | PatternKind::Array(_)
+            | PatternKind::Struct { .. }
+            | PatternKind::Wildcard => self.input.typeck.expr_ty(value),
+            _ => None,
+        }
+    }
+
+    fn supports_cleanup_for_pattern(&self, pattern: hir::PatternId) -> bool {
+        match pattern_kind(self.input.hir, pattern) {
+            PatternKind::Binding(_) | PatternKind::Wildcard => true,
+            PatternKind::Tuple(items) => items
+                .iter()
+                .all(|item| self.supports_cleanup_for_pattern(*item)),
+            PatternKind::Array(items) => items
+                .iter()
+                .all(|item| self.supports_cleanup_for_pattern(*item)),
+            PatternKind::Struct { fields, .. } => fields
+                .iter()
+                .all(|field| self.supports_cleanup_for_pattern(field.pattern)),
+            _ => false,
+        }
+    }
+
+    fn supports_match_catch_all_pattern(&self, pattern: hir::PatternId, scrutinee_ty: &Ty) -> bool {
+        match pattern_kind(self.input.hir, pattern) {
+            PatternKind::Binding(_) | PatternKind::Wildcard => true,
+            PatternKind::Tuple(items) => {
+                let Ty::Tuple(item_tys) = scrutinee_ty else {
+                    return false;
+                };
+                items.len() == item_tys.len()
+                    && items.iter().zip(item_tys.iter()).all(|(item, item_ty)| {
+                        self.supports_match_catch_all_pattern(*item, item_ty)
+                    })
+            }
+            PatternKind::Array(items) => {
+                let Ty::Array { element, len } = scrutinee_ty else {
+                    return false;
+                };
+                known_array_len(len).is_some_and(|len| items.len() == len)
+                    && items
+                        .iter()
+                        .all(|item| self.supports_match_catch_all_pattern(*item, element))
+            }
+            PatternKind::Struct { fields, .. } => {
+                let Ok(field_layouts) = self.struct_field_lowerings(
+                    scrutinee_ty,
+                    Span::default(),
+                    "cleanup match pattern",
+                ) else {
+                    return false;
+                };
+                fields.iter().all(|field| {
+                    field_layouts
+                        .iter()
+                        .find(|layout| layout.name == field.name)
+                        .is_some_and(|layout| {
+                            self.supports_match_catch_all_pattern(field.pattern, &layout.ty)
+                        })
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn supports_destructuring_bind_pattern(&self, pattern: hir::PatternId) -> bool {
+        match pattern_kind(self.input.hir, pattern) {
+            PatternKind::Binding(_) | PatternKind::Wildcard => true,
+            PatternKind::Tuple(items) => items
+                .iter()
+                .all(|item| self.supports_destructuring_bind_pattern(*item)),
+            PatternKind::Array(items) => items
+                .iter()
+                .all(|item| self.supports_destructuring_bind_pattern(*item)),
+            PatternKind::TupleStruct { items, .. } => items
+                .iter()
+                .all(|item| self.supports_destructuring_bind_pattern(*item)),
+            PatternKind::Struct { fields, .. } => fields
+                .iter()
+                .all(|field| self.supports_destructuring_bind_pattern(field.pattern)),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn literal_source_expr(&self, expr_id: hir::ExprId) -> Option<hir::ExprId> {
+        let mut visited = HashSet::new();
+        let source = guard_literal_source_expr(
+            self.input.hir,
+            self.input.resolution,
+            expr_id,
+            &mut visited,
+        )?;
+        (source != expr_id).then_some(source)
+    }
+
+    fn supports_cleanup_for_iterable(
+        &self,
+        expr_id: hir::ExprId,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        let Some(iterable_ty) = self.input.typeck.expr_ty(expr_id) else {
+            return false;
+        };
+        let Some(_) = cleanup_for_iterable_shape(iterable_ty) else {
+            return false;
+        };
+        if task_iterable_item_root_expr(self.input.hir, self.input.resolution, expr_id).is_some() {
+            return self
+                .lower_llvm_type(
+                    iterable_ty,
+                    self.input.hir.expr(expr_id).span,
+                    "cleanup for iterable",
+                )
+                .is_ok();
+        }
+        self.supports_cleanup_value_expr(expr_id, iterable_ty, body, local_types)
+    }
+
+    fn supports_cleanup_match_expr_with_loop(
+        &self,
+        value_expr: hir::ExprId,
+        arms: &[hir::MatchArm],
+        in_cleanup_loop: bool,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        let Some(scrutinee_ty) = self.input.typeck.expr_ty(value_expr) else {
+            return false;
+        };
+
+        if scrutinee_ty.is_bool() {
+            return self.supports_cleanup_bool_expr(value_expr, body, local_types)
+                && arms.iter().all(|arm| {
+                    supported_cleanup_bool_match_pattern(
+                        self.input.hir,
+                        self.input.resolution,
+                        arm.pattern,
+                    )
+                    .is_some()
+                        && arm.guard.is_none_or(|guard| {
+                            self.supports_cleanup_bool_expr(guard, body, local_types)
+                        })
+                        && self.supports_cleanup_expr_with_loop(
+                            arm.body,
+                            in_cleanup_loop,
+                            body,
+                            local_types,
+                        )
+                });
+        }
+
+        if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+            return self.supports_cleanup_scalar_expr(value_expr, body, local_types)
+                && arms.iter().all(|arm| {
+                    supported_cleanup_integer_match_pattern(
+                        self.input.hir,
+                        self.input.resolution,
+                        arm.pattern,
+                    )
+                    .is_some()
+                        && arm.guard.is_none_or(|guard| {
+                            self.supports_cleanup_bool_expr(guard, body, local_types)
+                        })
+                        && self.supports_cleanup_expr_with_loop(
+                            arm.body,
+                            in_cleanup_loop,
+                            body,
+                            local_types,
+                        )
+                });
+        }
+
+        if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::String)) {
+            return self.supports_cleanup_value_expr(value_expr, scrutinee_ty, body, local_types)
+                && arms.iter().all(|arm| {
+                    supported_cleanup_string_match_pattern(
+                        self.input.hir,
+                        self.input.resolution,
+                        arm.pattern,
+                    )
+                    .is_some()
+                        && arm.guard.is_none_or(|guard| {
+                            self.supports_cleanup_bool_expr(guard, body, local_types)
+                        })
+                        && self.supports_cleanup_expr_with_loop(
+                            arm.body,
+                            in_cleanup_loop,
+                            body,
+                            local_types,
+                        )
+                });
+        }
+
+        self.supports_cleanup_value_expr(value_expr, scrutinee_ty, body, local_types)
+            && arms.iter().all(|arm| {
+                self.supports_match_catch_all_pattern(arm.pattern, scrutinee_ty)
+                    && arm.guard.is_none_or(|guard| {
+                        self.supports_cleanup_bool_expr(guard, body, local_types)
+                    })
+                    && self.supports_cleanup_expr_with_loop(
+                        arm.body,
+                        in_cleanup_loop,
+                        body,
+                        local_types,
+                    )
+            })
+    }
+
+    fn cleanup_assignment_target_ty(
+        &self,
+        target_expr: hir::ExprId,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> Option<Ty> {
+        let (_, target_ty) = guard_expr_place_with_ty(
+            self.input.hir,
+            self.input.resolution,
+            body,
+            local_types,
+            None,
+            target_expr,
+        )?;
+
+        if is_void_ty(&target_ty)
+            || self
+                .lower_llvm_type(
+                    &target_ty,
+                    self.input.hir.expr(target_expr).span,
+                    "cleanup assignment target",
+                )
+                .is_err()
+        {
+            return None;
+        }
+
+        Some(target_ty)
+    }
+
+    fn supports_cleanup_assignment_expr_as_scalar_kind(
+        &self,
+        target_expr: hir::ExprId,
+        value_expr: hir::ExprId,
+        expected_kind: GuardScalarKind,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        let Some(target_ty) = self.cleanup_assignment_target_ty(target_expr, body, local_types)
+        else {
+            return false;
+        };
+        if guard_scalar_kind_for_ty(&target_ty) != Some(expected_kind) {
+            return false;
+        }
+
+        match expected_kind {
+            GuardScalarKind::Bool => self.supports_cleanup_bool_expr(value_expr, body, local_types),
+            GuardScalarKind::Int => {
+                self.supports_cleanup_scalar_expr(value_expr, body, local_types)
+            }
+        }
+    }
+
+    fn supports_cleanup_assignment_expr(
+        &self,
+        target_expr: hir::ExprId,
+        value_expr: hir::ExprId,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        let Some(target_ty) = self.cleanup_assignment_target_ty(target_expr, body, local_types)
+        else {
+            return false;
+        };
+
+        self.supports_cleanup_value_expr(value_expr, &target_ty, body, local_types)
+    }
+
+    fn supports_cleanup_call_expr(
+        &self,
+        callee_expr: hir::ExprId,
+        args: &[hir::CallArg],
+        expected_ty: Option<&Ty>,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        if let Some(function) =
+            guard_direct_callee_function(self.input.hir, self.input.resolution, callee_expr)
+        {
+            let Some(signature) = self.signatures.get(&function) else {
+                return false;
+            };
+            let actual_ty = cleanup_call_result_ty(signature);
+            if let Some(expected_ty) = expected_ty
+                && (is_void_ty(&actual_ty) || !expected_ty.compatible_with(&actual_ty))
+            {
+                return false;
+            }
+            let Some(ordered_args) = ordered_guard_call_args(args, signature) else {
+                return false;
+            };
+            return ordered_args
+                .into_iter()
+                .zip(signature.params.iter())
+                .all(|(arg, param)| {
+                    self.supports_cleanup_value_expr(
+                        guard_call_arg_expr(arg),
+                        &param.ty,
+                        body,
+                        local_types,
+                    )
+                });
+        }
+
+        let Some(callee_ty) = self.input.typeck.expr_ty(callee_expr) else {
+            return false;
+        };
+        let Ty::Callable { params, ret } = callee_ty else {
+            return false;
+        };
+        if !self.supports_cleanup_value_expr(callee_expr, callee_ty, body, local_types) {
+            return false;
+        }
+        if let Some(expected_ty) = expected_ty
+            && (is_void_ty(ret.as_ref()) || !expected_ty.compatible_with(ret.as_ref()))
+        {
+            return false;
+        }
+        if args.len() != params.len()
+            || args
+                .iter()
+                .any(|arg| matches!(arg, hir::CallArg::Named { .. }))
+        {
+            return false;
+        }
+        args.iter().zip(params.iter()).all(|(arg, param_ty)| {
+            self.supports_cleanup_value_expr(guard_call_arg_expr(arg), param_ty, body, local_types)
+        })
+    }
+
+    fn supports_cleanup_value_expr(
+        &self,
+        expr_id: hir::ExprId,
+        expected_ty: &Ty,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        if is_void_ty(expected_ty) {
+            return false;
+        }
+
+        match &self.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Call { callee, args } => {
+                return self.supports_cleanup_call_expr(
+                    *callee,
+                    args,
+                    Some(expected_ty),
+                    body,
+                    local_types,
+                );
+            }
+            hir::ExprKind::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => {
+                let Some(target_ty) = self.cleanup_assignment_target_ty(*left, body, local_types)
+                else {
+                    return false;
+                };
+                return expected_ty.compatible_with(&target_ty)
+                    && self.supports_cleanup_value_expr(*right, &target_ty, body, local_types);
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
+                if matches!(expected_ty, Ty::Callable { .. })
+                    && let Some(tail) = callable_elided_block_tail_expr(
+                        self.input.hir,
+                        self.input.resolution,
+                        *block_id,
+                    )
+                {
+                    return self.supports_cleanup_value_expr(tail, expected_ty, body, local_types);
+                }
+                return self.supports_cleanup_block_with_tail(
+                    *block_id,
+                    true,
+                    false,
+                    body,
+                    local_types,
+                    |this: &Self, tail, _, _, _| {
+                        this.supports_cleanup_value_expr(tail, expected_ty, body, local_types)
+                    },
+                );
+            }
+            hir::ExprKind::Question(inner) => {
+                return self.supports_cleanup_value_expr(*inner, expected_ty, body, local_types);
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Await,
+                expr,
+            } => {
+                let Some(task_ty) = self.input.typeck.expr_ty(*expr) else {
+                    return false;
+                };
+                let Ty::TaskHandle(result_ty) = task_ty else {
+                    return false;
+                };
+                return expected_ty.compatible_with(result_ty.as_ref())
+                    && self.supports_cleanup_value_expr(*expr, task_ty, body, local_types);
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Spawn,
+                expr,
+            } => {
+                let Some(task_ty) = self.input.typeck.expr_ty(*expr) else {
+                    return false;
+                };
+                let Ty::TaskHandle(_) = task_ty else {
+                    return false;
+                };
+                return expected_ty.compatible_with(task_ty)
+                    && self.supports_cleanup_value_expr(*expr, task_ty, body, local_types);
+            }
+            hir::ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                return self.supports_cleanup_bool_expr(*condition, body, local_types)
+                    && self.supports_cleanup_block_with_tail(
+                        *then_branch,
+                        true,
+                        false,
+                        body,
+                        local_types,
+                        |this, tail, _, cleanup_body, cleanup_local_types| {
+                            this.supports_cleanup_value_expr(
+                                tail,
+                                expected_ty,
+                                cleanup_body,
+                                cleanup_local_types,
+                            )
+                        },
+                    )
+                    && else_branch.is_some_and(|other| {
+                        self.supports_cleanup_value_expr(other, expected_ty, body, local_types)
+                    });
+            }
+            hir::ExprKind::Match { value, arms } => {
+                let Some(scrutinee_ty) = self.input.typeck.expr_ty(*value) else {
+                    return false;
+                };
+
+                if scrutinee_ty.is_bool() {
+                    return self.supports_cleanup_bool_expr(*value, body, local_types)
+                        && arms.iter().all(|arm| {
+                            supported_cleanup_bool_match_pattern(
+                                self.input.hir,
+                                self.input.resolution,
+                                arm.pattern,
+                            )
+                            .is_some()
+                                && arm.guard.is_none_or(|guard| {
+                                    self.supports_cleanup_bool_expr(guard, body, local_types)
+                                })
+                                && self.supports_cleanup_value_expr(
+                                    arm.body,
+                                    expected_ty,
+                                    body,
+                                    local_types,
+                                )
+                        });
+                }
+
+                if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+                    return self.supports_cleanup_scalar_expr(*value, body, local_types)
+                        && arms.iter().all(|arm| {
+                            supported_cleanup_integer_match_pattern(
+                                self.input.hir,
+                                self.input.resolution,
+                                arm.pattern,
+                            )
+                            .is_some()
+                                && arm.guard.is_none_or(|guard| {
+                                    self.supports_cleanup_bool_expr(guard, body, local_types)
+                                })
+                                && self.supports_cleanup_value_expr(
+                                    arm.body,
+                                    expected_ty,
+                                    body,
+                                    local_types,
+                                )
+                        });
+                }
+
+                if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::String)) {
+                    return self.supports_cleanup_value_expr(
+                        *value,
+                        scrutinee_ty,
+                        body,
+                        local_types,
+                    ) && arms.iter().all(|arm| {
+                        supported_cleanup_string_match_pattern(
+                            self.input.hir,
+                            self.input.resolution,
+                            arm.pattern,
+                        )
+                        .is_some()
+                            && arm.guard.is_none_or(|guard| {
+                                self.supports_cleanup_bool_expr(guard, body, local_types)
+                            })
+                            && self.supports_cleanup_value_expr(
+                                arm.body,
+                                expected_ty,
+                                body,
+                                local_types,
+                            )
+                    });
+                }
+
+                return self.supports_cleanup_value_expr(*value, scrutinee_ty, body, local_types)
+                    && arms.iter().all(|arm| {
+                        self.supports_match_catch_all_pattern(arm.pattern, scrutinee_ty)
+                            && arm.guard.is_none_or(|guard| {
+                                self.supports_cleanup_bool_expr(guard, body, local_types)
+                            })
+                            && self.supports_cleanup_value_expr(
+                                arm.body,
+                                expected_ty,
+                                body,
+                                local_types,
+                            )
+                    });
+            }
+            hir::ExprKind::Tuple(items) => {
+                let Some(actual_ty) = self.input.typeck.expr_ty(expr_id) else {
+                    return false;
+                };
+                let Ty::Tuple(expected_items) = actual_ty else {
+                    return false;
+                };
+                return expected_ty.compatible_with(actual_ty)
+                    && expected_items.len() == items.len()
+                    && items
+                        .iter()
+                        .zip(expected_items.iter())
+                        .all(|(item, item_ty)| {
+                            self.supports_cleanup_value_expr(*item, item_ty, body, local_types)
+                        });
+            }
+            hir::ExprKind::Array(items) => {
+                let Some(actual_ty) = self.input.typeck.expr_ty(expr_id) else {
+                    return false;
+                };
+                let Ty::Array { element, len } = actual_ty else {
+                    return false;
+                };
+                return expected_ty.compatible_with(actual_ty)
+                    && known_array_len(len).is_some_and(|len| len == items.len())
+                    && items.iter().all(|item| {
+                        self.supports_cleanup_value_expr(*item, element.as_ref(), body, local_types)
+                    });
+            }
+            hir::ExprKind::RepeatArray { value, .. } => {
+                let Some(actual_ty) = self.input.typeck.expr_ty(expr_id) else {
+                    return false;
+                };
+                let Ty::Array { element, len } = actual_ty else {
+                    return false;
+                };
+                return expected_ty.compatible_with(actual_ty)
+                    && known_array_len(len).is_some()
+                    && self.supports_cleanup_value_expr(
+                        *value,
+                        element.as_ref(),
+                        body,
+                        local_types,
+                    );
+            }
+            hir::ExprKind::StructLiteral { fields, .. } => {
+                let Some(actual_ty) = self.input.typeck.expr_ty(expr_id) else {
+                    return false;
+                };
+                let Ok(field_layouts) = self.struct_field_lowerings(
+                    actual_ty,
+                    self.input.hir.expr(expr_id).span,
+                    "cleanup value",
+                ) else {
+                    return false;
+                };
+                return expected_ty.compatible_with(actual_ty)
+                    && fields.iter().all(|field| {
+                        field_layouts
+                            .iter()
+                            .find(|layout| layout.name == field.name)
+                            .is_some_and(|layout| {
+                                self.supports_cleanup_value_expr(
+                                    field.value,
+                                    &layout.ty,
+                                    body,
+                                    local_types,
+                                )
+                            })
+                    });
+            }
+            _ => {}
+        }
+
+        if let Some(source_expr) = self.literal_source_expr(expr_id) {
+            return self.supports_cleanup_value_expr(source_expr, expected_ty, body, local_types);
+        }
+
+        let Some(actual_ty) = self.input.typeck.expr_ty(expr_id) else {
+            return false;
+        };
+        if !expected_ty.compatible_with(actual_ty)
+            || self
+                .lower_llvm_type(
+                    actual_ty,
+                    self.input.hir.expr(expr_id).span,
+                    "cleanup value",
+                )
+                .is_err()
+        {
+            return false;
+        }
+
+        if expected_ty.is_bool() {
+            self.supports_cleanup_bool_expr(expr_id, body, local_types)
+        } else if expected_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+            self.supports_cleanup_scalar_expr(expr_id, body, local_types)
+        } else {
+            matches!(
+                &self.input.hir.expr(expr_id).kind,
+                hir::ExprKind::Name(_)
+                    | hir::ExprKind::Member { .. }
+                    | hir::ExprKind::Bracket { .. }
+                    | hir::ExprKind::Tuple(_)
+                    | hir::ExprKind::Array(_)
+                    | hir::ExprKind::StructLiteral { .. }
+            )
+        }
+    }
+
+    fn supports_cleanup_bool_expr(
+        &self,
+        expr_id: hir::ExprId,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        if let hir::ExprKind::Binary {
+            left,
+            op: BinaryOp::Assign,
+            right,
+        } = &self.input.hir.expr(expr_id).kind
+        {
+            return self.supports_cleanup_assignment_expr_as_scalar_kind(
+                *left,
+                *right,
+                GuardScalarKind::Bool,
+                body,
+                local_types,
+            );
+        }
+
+        let Some(actual_ty) = self.input.typeck.expr_ty(expr_id) else {
+            return false;
+        };
+        if !actual_ty.is_bool() {
+            return false;
+        }
+
+        if let Some(source_expr) = self.literal_source_expr(expr_id) {
+            return self.supports_cleanup_bool_expr(source_expr, body, local_types);
+        }
+
+        match &self.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Bool(_)
+            | hir::ExprKind::Name(_)
+            | hir::ExprKind::Member { .. }
+            | hir::ExprKind::Bracket { .. } => true,
+            hir::ExprKind::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => self.supports_cleanup_assignment_expr_as_scalar_kind(
+                *left,
+                *right,
+                GuardScalarKind::Bool,
+                body,
+                local_types,
+            ),
+            hir::ExprKind::Call { callee, args } => {
+                self.supports_cleanup_call_expr(*callee, args, Some(actual_ty), body, local_types)
+            }
+            hir::ExprKind::Binary { left, op, right } => match op {
+                BinaryOp::AndAnd | BinaryOp::OrOr => {
+                    self.supports_cleanup_bool_expr(*left, body, local_types)
+                        && self.supports_cleanup_bool_expr(*right, body, local_types)
+                }
+                BinaryOp::EqEq
+                | BinaryOp::BangEq
+                | BinaryOp::Lt
+                | BinaryOp::LtEq
+                | BinaryOp::Gt
+                | BinaryOp::GtEq => {
+                    self.supports_cleanup_scalar_expr(*left, body, local_types)
+                        && self.supports_cleanup_scalar_expr(*right, body, local_types)
+                }
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Rem
+                | BinaryOp::Assign => false,
+            },
+            hir::ExprKind::Unary {
+                op: UnaryOp::Not,
+                expr,
+            } => self.supports_cleanup_bool_expr(*expr, body, local_types),
+            hir::ExprKind::Unary {
+                op: UnaryOp::Await,
+                expr,
+            } => {
+                let Some(task_ty) = self.input.typeck.expr_ty(*expr) else {
+                    return false;
+                };
+                let Ty::TaskHandle(result_ty) = task_ty else {
+                    return false;
+                };
+                actual_ty.compatible_with(result_ty.as_ref())
+                    && self.supports_cleanup_value_expr(*expr, task_ty, body, local_types)
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => self
+                .supports_cleanup_block_with_tail(
+                    *block_id,
+                    true,
+                    false,
+                    body,
+                    local_types,
+                    |this: &Self, tail, _, _, _| {
+                        this.supports_cleanup_bool_expr(tail, body, local_types)
+                    },
+                ),
+            hir::ExprKind::Question(inner) => {
+                self.supports_cleanup_bool_expr(*inner, body, local_types)
+            }
+            _ => false,
+        }
+    }
+
+    fn supports_cleanup_scalar_expr(
+        &self,
+        expr_id: hir::ExprId,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+    ) -> bool {
+        if let hir::ExprKind::Binary {
+            left,
+            op: BinaryOp::Assign,
+            right,
+        } = &self.input.hir.expr(expr_id).kind
+        {
+            return self.supports_cleanup_assignment_expr_as_scalar_kind(
+                *left,
+                *right,
+                GuardScalarKind::Int,
+                body,
+                local_types,
+            );
+        }
+
+        let Some(actual_ty) = self.input.typeck.expr_ty(expr_id) else {
+            return false;
+        };
+        if !actual_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+            return false;
+        }
+
+        if let Some(source_expr) = self.literal_source_expr(expr_id) {
+            return self.supports_cleanup_scalar_expr(source_expr, body, local_types);
+        }
+
+        match &self.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Integer(_)
+            | hir::ExprKind::Name(_)
+            | hir::ExprKind::Member { .. }
+            | hir::ExprKind::Bracket { .. } => true,
+            hir::ExprKind::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => self.supports_cleanup_assignment_expr_as_scalar_kind(
+                *left,
+                *right,
+                GuardScalarKind::Int,
+                body,
+                local_types,
+            ),
+            hir::ExprKind::Call { callee, args } => {
+                self.supports_cleanup_call_expr(*callee, args, Some(actual_ty), body, local_types)
+            }
+            hir::ExprKind::Binary { left, op, right } => match op {
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                    self.supports_cleanup_scalar_expr(*left, body, local_types)
+                        && self.supports_cleanup_scalar_expr(*right, body, local_types)
+                }
+                BinaryOp::AndAnd
+                | BinaryOp::OrOr
+                | BinaryOp::EqEq
+                | BinaryOp::BangEq
+                | BinaryOp::Lt
+                | BinaryOp::LtEq
+                | BinaryOp::Gt
+                | BinaryOp::GtEq
+                | BinaryOp::Assign => false,
+            },
+            hir::ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            } => self.supports_cleanup_scalar_expr(*expr, body, local_types),
+            hir::ExprKind::Unary {
+                op: UnaryOp::Await,
+                expr,
+            } => {
+                let Some(task_ty) = self.input.typeck.expr_ty(*expr) else {
+                    return false;
+                };
+                let Ty::TaskHandle(result_ty) = task_ty else {
+                    return false;
+                };
+                actual_ty.compatible_with(result_ty.as_ref())
+                    && self.supports_cleanup_value_expr(*expr, task_ty, body, local_types)
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => self
+                .supports_cleanup_block_with_tail(
+                    *block_id,
+                    true,
+                    false,
+                    body,
+                    local_types,
+                    |this: &Self, tail, _, _, _| {
+                        this.supports_cleanup_scalar_expr(tail, body, local_types)
+                    },
+                ),
+            hir::ExprKind::Question(inner) => {
+                self.supports_cleanup_scalar_expr(*inner, body, local_types)
+            }
+            _ => false,
+        }
+    }
+
+    fn seed_expected_temp_from_operand(
+        &self,
+        body: &mir::MirBody,
+        operand: &Operand,
+        expected_ty: &Ty,
+        local_types: &mut HashMap<mir::LocalId, Ty>,
+    ) {
+        let Operand::Place(place) = operand else {
+            return;
+        };
+        if !place.projections.is_empty() {
+            return;
+        }
+        self.seed_direct_temp_local_type(body, place.base, expected_ty, local_types);
+    }
+
+    fn seed_expected_temp_from_tuple_items(
+        &self,
+        body: &mir::MirBody,
+        items: &[Operand],
+        expected_ty: &Ty,
+        local_types: &mut HashMap<mir::LocalId, Ty>,
+    ) {
+        let Ty::Tuple(expected_items) = expected_ty else {
+            return;
+        };
+        for (item, expected_item_ty) in items.iter().zip(expected_items.iter()) {
+            self.seed_expected_temp_from_operand(body, item, expected_item_ty, local_types);
+        }
+    }
+
+    fn seed_expected_temp_from_array_items(
+        &self,
+        body: &mir::MirBody,
+        items: &[Operand],
+        expected_ty: &Ty,
+        local_types: &mut HashMap<mir::LocalId, Ty>,
+    ) {
+        let Ty::Array { element, .. } = expected_ty else {
+            return;
+        };
+        for item in items {
+            self.seed_expected_temp_from_operand(body, item, element, local_types);
+        }
+    }
+
+    fn seed_expected_temp_from_struct_fields(
+        &self,
+        body: &mir::MirBody,
+        fields: &[mir::AggregateField],
+        expected_ty: &Ty,
+        local_types: &mut HashMap<mir::LocalId, Ty>,
+    ) {
+        let Ok(field_layouts) =
+            self.struct_field_lowerings(expected_ty, Span::default(), "expected struct value type")
+        else {
+            return;
+        };
+        for field in fields {
+            let Some(expected_field_ty) = field_layouts
+                .iter()
+                .find(|info| info.name == field.name)
+                .map(|info| &info.ty)
+            else {
+                continue;
+            };
+            self.seed_expected_temp_from_operand(
+                body,
+                &field.value,
+                expected_field_ty,
+                local_types,
+            );
+        }
+    }
+
+    fn seed_direct_temp_local_type(
+        &self,
+        body: &mir::MirBody,
+        local_id: mir::LocalId,
+        expected_ty: &Ty,
+        local_types: &mut HashMap<mir::LocalId, Ty>,
+    ) {
+        if !Self::is_useful_expected_temp_type(expected_ty) {
+            return;
+        }
+        if local_types.contains_key(&local_id) {
+            return;
+        }
+        if matches!(body.local(local_id).origin, LocalOrigin::Temp { .. }) {
+            local_types.insert(local_id, expected_ty.clone());
+        }
+    }
+
+    fn is_useful_expected_temp_type(ty: &Ty) -> bool {
+        match ty {
+            Ty::Unknown | Ty::Generic(_) => false,
+            Ty::Builtin(_) => true,
+            Ty::Array { element, .. } => Self::is_useful_expected_temp_type(element),
+            Ty::Item { args, .. } | Ty::Import { args, .. } | Ty::Named { args, .. } => {
+                args.iter().all(Self::is_useful_expected_temp_type)
+            }
+            Ty::Pointer { inner, .. } | Ty::TaskHandle(inner) => {
+                Self::is_useful_expected_temp_type(inner)
+            }
+            Ty::Tuple(items) => items.iter().all(Self::is_useful_expected_temp_type),
+            Ty::Callable { params, ret } => {
+                params.iter().all(Self::is_useful_expected_temp_type)
+                    && Self::is_useful_expected_temp_type(ret)
+            }
+        }
+    }
+
+    pub(crate) fn binding_local_for_pattern(
+        &self,
+        body: &mir::MirBody,
+        pattern: hir::PatternId,
+    ) -> Option<mir::LocalId> {
+        let PatternKind::Binding(local) = pattern_kind(self.input.hir, pattern) else {
+            return None;
+        };
+        body.local_ids().find(|candidate| {
+            matches!(
+                body.local(*candidate).origin,
+                LocalOrigin::Binding(hir_local) if hir_local == *local
+            )
+        })
+    }
+
+    fn seed_local_types(
+        &self,
+        body: &mir::MirBody,
+        signature: &FunctionSignature,
+    ) -> HashMap<mir::LocalId, Ty> {
+        let mut local_types = HashMap::new();
+
+        for local_id in body.local_ids() {
+            let local = body.local(local_id);
+            let ty = match &local.origin {
+                LocalOrigin::ReturnSlot => Some(signature.body_return_ty.clone()),
+                LocalOrigin::Param { index } => {
+                    signature.params.get(*index).map(|param| param.ty.clone())
+                }
+                LocalOrigin::Binding(hir_local) => self.input.typeck.local_ty(*hir_local).cloned(),
+                LocalOrigin::Receiver => signature.params.first().map(|param| param.ty.clone()),
+                LocalOrigin::Temp { .. } => None,
+            };
+
+            if let Some(ty) = ty {
+                local_types.insert(local_id, ty);
+            }
+        }
+
+        local_types
+    }
+
+    fn collect_async_task_handles(
+        &self,
+        body: &mir::MirBody,
+    ) -> HashMap<mir::LocalId, AsyncTaskHandleInfo> {
+        let mut handles = HashMap::new();
+
+        for block in body.blocks() {
+            for statement_id in &block.statements {
+                let statement = body.statement(*statement_id);
+                let StatementKind::Assign { place, value } = &statement.kind else {
+                    continue;
+                };
+                if !place.projections.is_empty() {
+                    continue;
+                }
+                let Rvalue::Call { callee, .. } = value else {
+                    continue;
+                };
+                let Some(function) = self.resolve_direct_callee_function(callee) else {
+                    continue;
+                };
+                let Some(signature) = self.signatures.get(&function) else {
+                    continue;
+                };
+                if !signature.is_async {
+                    continue;
+                }
+                let Some(result_layout) = signature.async_result_layout.clone() else {
+                    continue;
+                };
+
+                handles.insert(
+                    place.base,
+                    AsyncTaskHandleInfo {
+                        result_ty: signature.body_return_ty.clone(),
+                        result_layout,
+                    },
+                );
+            }
+        }
+
+        handles
+    }
+
+    fn collect_task_handle_place_aliases(
+        &self,
+        body: &mir::MirBody,
+        local_types: &HashMap<mir::LocalId, Ty>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> HashMap<mir::LocalId, mir::Place> {
+        let mut aliases = HashMap::new();
+
+        for block in body.blocks() {
+            for statement_id in &block.statements {
+                let statement = body.statement(*statement_id);
+                let StatementKind::BindPattern {
+                    pattern,
+                    source: Operand::Place(source_place),
+                    mutable,
+                } = &statement.kind
+                else {
+                    continue;
+                };
+                if *mutable {
+                    continue;
+                }
+                let Some(binding_local) = self.binding_local_for_pattern(body, *pattern) else {
+                    continue;
+                };
+                let Some(binding_ty) = local_types.get(&binding_local) else {
+                    continue;
+                };
+                if !self.ty_contains_task_handles(binding_ty, statement.span, diagnostics) {
+                    continue;
+                }
+                aliases.insert(binding_local, source_place.clone());
+            }
+        }
+
+        aliases
+    }
+
+    fn ty_contains_task_handles(
+        &self,
+        ty: &Ty,
+        span: Span,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> bool {
+        match ty {
+            Ty::TaskHandle(_) => true,
+            Ty::Array { element, .. } | Ty::Pointer { inner: element, .. } => {
+                self.ty_contains_task_handles(element, span, diagnostics)
+            }
+            Ty::Tuple(items) => items
+                .iter()
+                .any(|item| self.ty_contains_task_handles(item, span, diagnostics)),
+            Ty::Item { item_id, args, .. } => match &self.input.hir.item(*item_id).kind {
+                ItemKind::Struct(_) => {
+                    match self.struct_field_lowerings(ty, span, "task-handle alias analysis") {
+                        Ok(fields) => fields.iter().any(|field| {
+                            self.ty_contains_task_handles(&field.ty, span, diagnostics)
+                        }),
+                        Err(error) => {
+                            diagnostics.push(error);
+                            false
+                        }
+                    }
+                }
+                ItemKind::Enum(_) => {
+                    match self.enum_lowering(ty, span, "task-handle alias analysis") {
+                        Ok(lowering) => lowering
+                            .variants
+                            .iter()
+                            .flat_map(|variant| variant.fields.iter())
+                            .any(|field| {
+                                self.ty_contains_task_handles(&field.ty, span, diagnostics)
+                            }),
+                        Err(error) => {
+                            diagnostics.push(error);
+                            false
+                        }
+                    }
+                }
+                ItemKind::TypeAlias(alias) if args.is_empty() => {
+                    let target_ty = lower_type(self.input.hir, self.input.resolution, alias.ty);
+                    self.ty_contains_task_handles(&target_ty, span, diagnostics)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn infer_rvalue_type(
+        &self,
+        value: &Rvalue,
+        expected_ty: Option<&Ty>,
+        ctx: &mut TypeInferenceContext<'_>,
+        span: Span,
+    ) -> Option<Ty> {
+        match value {
+            Rvalue::Use(operand) => self.infer_operand_type(
+                ctx.body,
+                operand,
+                ctx.local_types,
+                ctx.async_task_handles,
+                ctx.diagnostics,
+                span,
+            ),
+            Rvalue::Question(operand) => self.infer_operand_type(
+                ctx.body,
+                operand,
+                ctx.local_types,
+                ctx.async_task_handles,
+                ctx.diagnostics,
+                span,
+            ),
+            Rvalue::Call { callee, args } => {
+                if let Some(function) = self.resolve_direct_callee_function(callee) {
+                    let Some(signature) = self.signatures.get(&function) else {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation could not resolve the direct callee declaration",
+                        ));
+                        return None;
+                    };
+
+                    let Some(ordered_args) = self.ordered_call_args(args, signature) else {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation could not map call arguments to direct callee parameters",
+                        ));
+                        return None;
+                    };
+
+                    for arg in ordered_args {
+                        let _ = self.infer_operand_type(
+                            ctx.body,
+                            &arg.value,
+                            ctx.local_types,
+                            ctx.async_task_handles,
+                            ctx.diagnostics,
+                            span,
+                        );
+                    }
+
+                    if signature.is_async {
+                        None
+                    } else {
+                        Some(signature.return_ty.clone())
+                    }
+                } else {
+                    let Some(callee_ty) = self.infer_operand_type(
+                        ctx.body,
+                        callee,
+                        ctx.local_types,
+                        ctx.async_task_handles,
+                        ctx.diagnostics,
+                        span,
+                    ) else {
+                        return None;
+                    };
+                    let Ty::Callable { params, ret } = callee_ty else {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation only supports direct resolved function calls or callable operands",
+                        ));
+                        return None;
+                    };
+                    if args.iter().any(|arg| arg.name.is_some()) || args.len() != params.len() {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation could not map call arguments to callable parameters",
+                        ));
+                        return None;
+                    }
+
+                    for (arg, param_ty) in args.iter().zip(params.iter()) {
+                        let _ = self.infer_operand_type(
+                            ctx.body,
+                            &arg.value,
+                            ctx.local_types,
+                            ctx.async_task_handles,
+                            ctx.diagnostics,
+                            span,
+                        );
+                        let _ = param_ty;
+                    }
+
+                    Some(ret.as_ref().clone())
+                }
+            }
+            Rvalue::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => {
+                let Operand::Place(place) = left else {
+                    ctx.diagnostics.push(unsupported(
+                        span,
+                        "LLVM IR backend foundation currently requires assignment expressions to target a mutable place",
+                    ));
+                    return None;
+                };
+                let target_ty = self.assignment_place_type(
+                    ctx.body,
+                    place,
+                    ctx.local_types,
+                    ctx.async_task_handles,
+                    span,
+                    ctx.diagnostics,
+                )?;
+                let value_ty = self.infer_operand_type(
+                    ctx.body,
+                    right,
+                    ctx.local_types,
+                    ctx.async_task_handles,
+                    ctx.diagnostics,
+                    span,
+                )?;
+                if !backend_value_compatible(
+                    self.input.hir,
+                    self.input.resolution,
+                    &target_ty,
+                    &value_ty,
+                ) {
+                    ctx.diagnostics.push(unsupported(
+                        span,
+                        "LLVM IR backend foundation currently requires assignment expressions to store a value compatible with the target place",
+                    ));
+                    return None;
+                }
+                Some(target_ty)
+            }
+            Rvalue::Binary { left, op, right } => {
+                let left_ty = self.infer_operand_type(
+                    ctx.body,
+                    left,
+                    ctx.local_types,
+                    ctx.async_task_handles,
+                    ctx.diagnostics,
+                    span,
+                )?;
+                let right_ty = self.infer_operand_type(
+                    ctx.body,
+                    right,
+                    ctx.local_types,
+                    ctx.async_task_handles,
+                    ctx.diagnostics,
+                    span,
+                )?;
+                self.validate_binary_operands(*op, &left_ty, &right_ty, span, ctx.diagnostics)
+            }
+            Rvalue::Unary { op, operand } => match op {
+                UnaryOp::Not => {
+                    let operand_ty = self.infer_operand_type(
+                        ctx.body,
+                        operand,
+                        ctx.local_types,
+                        ctx.async_task_handles,
+                        ctx.diagnostics,
+                        span,
+                    )?;
+                    if backend_value_is_bool(self.input.hir, self.input.resolution, &operand_ty) {
+                        Some(Ty::Builtin(BuiltinType::Bool))
+                    } else {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation only supports `!` on `Bool` operands",
+                        ));
+                        None
+                    }
+                }
+                UnaryOp::Neg => {
+                    let operand_ty = self.infer_operand_type(
+                        ctx.body,
+                        operand,
+                        ctx.local_types,
+                        ctx.async_task_handles,
+                        ctx.diagnostics,
+                        span,
+                    )?;
+                    let operand_ty = transparent_backend_value_ty(
+                        self.input.hir,
+                        self.input.resolution,
+                        &operand_ty,
+                    );
+                    if is_numeric_ty(&operand_ty) {
+                        Some(operand_ty)
+                    } else {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation only supports numeric negation",
+                        ));
+                        None
+                    }
+                }
+                UnaryOp::Await => {
+                    if !self.has_runtime_hook(RuntimeHook::TaskAwait) {
+                        ctx.diagnostics.push(unsupported(
+                                span,
+                                "LLVM IR backend foundation requires the `task-await` runtime hook before lowering `await` expressions",
+                            ));
+                        return None;
+                    }
+                    if !self.has_runtime_hook(RuntimeHook::TaskResultRelease) {
+                        ctx.diagnostics.push(unsupported(
+                                span,
+                                "LLVM IR backend foundation requires the `task-result-release` runtime hook before lowering `await` expressions",
+                            ));
+                        return None;
+                    }
+
+                    let Operand::Place(place) = operand else {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation currently requires `await` operands to lower through a task-handle place",
+                        ));
+                        return None;
+                    };
+                    let Some(operand_ty) = self.infer_operand_type(
+                        ctx.body,
+                        operand,
+                        ctx.local_types,
+                        ctx.async_task_handles,
+                        ctx.diagnostics,
+                        span,
+                    ) else {
+                        return None;
+                    };
+                    if !place.projections.is_empty() && !matches!(operand_ty, Ty::TaskHandle(_)) {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation does not support field or index projections yet",
+                        ));
+                        return None;
+                    }
+
+                    match operand_ty {
+                        Ty::TaskHandle(result_ty) => Some(*result_ty),
+                        _ => {
+                            ctx.diagnostics.push(unsupported(
+                                span,
+                                "LLVM IR backend foundation could not resolve the async task handle consumed by `await`",
+                            ));
+                            None
+                        }
+                    }
+                }
+                UnaryOp::Spawn => {
+                    if !self.has_runtime_hook(RuntimeHook::ExecutorSpawn) {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation requires the `executor-spawn` runtime hook before lowering `spawn` expressions",
+                        ));
+                        return None;
+                    }
+
+                    let Operand::Place(place) = operand else {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation currently requires `spawn` operands to lower through a task-handle place",
+                        ));
+                        return None;
+                    };
+                    let Some(operand_ty) = self.infer_operand_type(
+                        ctx.body,
+                        operand,
+                        ctx.local_types,
+                        ctx.async_task_handles,
+                        ctx.diagnostics,
+                        span,
+                    ) else {
+                        return None;
+                    };
+                    if !place.projections.is_empty() && !matches!(operand_ty, Ty::TaskHandle(_)) {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation does not support field or index projections yet",
+                        ));
+                        return None;
+                    }
+
+                    match operand_ty {
+                        Ty::TaskHandle(result_ty) => Some(Ty::TaskHandle(result_ty)),
+                        _ => {
+                            ctx.diagnostics.push(unsupported(
+                                span,
+                                "LLVM IR backend foundation could not resolve the async task handle consumed by `spawn`",
+                            ));
+                            None
+                        }
+                    }
+                }
+            },
+            Rvalue::Tuple(items) => {
+                let mut item_types = Vec::with_capacity(items.len());
+                for item in items {
+                    item_types.push(self.infer_operand_type(
+                        ctx.body,
+                        item,
+                        ctx.local_types,
+                        ctx.async_task_handles,
+                        ctx.diagnostics,
+                        span,
+                    )?);
+                }
+                Some(Ty::Tuple(item_types))
+            }
+            Rvalue::Array(items) => self.infer_array_rvalue_type(items, expected_ty, ctx, span),
+            Rvalue::RepeatArray { value, len } => {
+                self.infer_repeat_array_rvalue_type(value, len, expected_ty, ctx, span)
+            }
+            Rvalue::AggregateTupleStruct { path, items } => {
+                self.infer_tuple_struct_rvalue_type(path, items, expected_ty, ctx, span)
+            }
+            Rvalue::AggregateStruct { path, fields } => {
+                self.infer_struct_rvalue_type(path, fields, expected_ty, ctx, span)
+            }
+            Rvalue::Closure { closure } => {
+                let closure = ctx.body.closure(*closure);
+                if closure.lowered_body.is_none() {
+                    ctx.diagnostics
+                        .push(self.capturing_closure_diagnostic(closure.span));
+                    None
+                } else {
+                    self.input.typeck.expr_ty(closure.expr).cloned()
+                }
+            }
+            Rvalue::OpaqueExpr(_) => {
+                ctx.diagnostics.push(unsupported(
+                    span,
+                    "LLVM IR backend foundation encountered an opaque expression that still needs MIR elaboration",
+                ));
+                None
+            }
+        }
+    }
+
+    fn infer_struct_rvalue_type(
+        &self,
+        path: &ql_ast::Path,
+        fields: &[mir::AggregateField],
+        expected_ty: Option<&Ty>,
+        ctx: &mut TypeInferenceContext<'_>,
+        span: Span,
+    ) -> Option<Ty> {
+        let struct_ty = expected_ty
+            .filter(|ty| matches!(ty, Ty::Item { .. }))
+            .cloned()
+            .or_else(|| self.resolve_local_struct_path(path));
+        let Some(struct_ty) = struct_ty else {
+            ctx.diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation could not resolve the struct type for this aggregate value",
+            ));
+            return None;
+        };
+
+        let field_layouts = match &struct_ty {
+            Ty::Item { item_id, .. } => match &self.input.hir.item(*item_id).kind {
+                ItemKind::Struct(_) => {
+                    match self.struct_field_lowerings(&struct_ty, span, "struct value type") {
+                        Ok(layouts) => layouts,
+                        Err(error) => {
+                            ctx.diagnostics.push(error);
+                            return None;
+                        }
+                    }
+                }
+                ItemKind::Enum(_) => {
+                    let enum_lowering =
+                        match self.enum_lowering(&struct_ty, span, "enum value type") {
+                            Ok(lowering) => lowering,
+                            Err(error) => {
+                                ctx.diagnostics.push(error);
+                                return None;
+                            }
+                        };
+                    let (_, variant) = match self.enum_variant_lowering_for_path(
+                        &enum_lowering,
+                        path,
+                        &struct_ty,
+                        span,
+                        "enum value type",
+                    ) {
+                        Ok(variant) => variant,
+                        Err(error) => {
+                            ctx.diagnostics.push(error);
+                            return None;
+                        }
+                    };
+                    if variant.fields.iter().any(|field| field.name.is_none()) {
+                        ctx.diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation only supports enum struct-variant literals here",
+                        ));
+                        return None;
+                    }
+                    variant
+                        .fields
+                        .iter()
+                        .map(|field| StructFieldLowering {
+                            name: field.name.clone().expect("checked named enum field"),
+                            ty: field.ty.clone(),
+                            llvm_ty: field.llvm_ty.clone(),
+                        })
+                        .collect()
+                }
+                _ => {
+                    ctx.diagnostics.push(unsupported(
+                        span,
+                        "LLVM IR backend foundation could not resolve the struct type for this aggregate value",
+                    ));
+                    return None;
+                }
+            },
+            _ => {
+                ctx.diagnostics.push(unsupported(
+                    span,
+                    "LLVM IR backend foundation could not resolve the struct type for this aggregate value",
+                ));
+                return None;
+            }
+        };
+
+        for field in fields {
+            let Some(expected_field) = field_layouts.iter().find(|info| info.name == field.name)
+            else {
+                ctx.diagnostics.push(unsupported(
+                    span,
+                    "LLVM IR backend foundation encountered a struct field that was not present in the lowered declaration",
+                ));
+                continue;
+            };
+            let Some(actual_ty) = self.infer_operand_type(
+                ctx.body,
+                &field.value,
+                ctx.local_types,
+                ctx.async_task_handles,
+                ctx.diagnostics,
+                span,
+            ) else {
+                continue;
+            };
+            if !backend_value_compatible(
+                self.input.hir,
+                self.input.resolution,
+                &expected_field.ty,
+                &actual_ty,
+            ) {
+                ctx.diagnostics.push(unsupported(
+                    span,
+                    "LLVM IR backend foundation encountered a struct field value whose lowered type did not match the declaration",
+                ));
+            }
+        }
+
+        Some(struct_ty)
+    }
+
+    fn infer_tuple_struct_rvalue_type(
+        &self,
+        path: &ql_ast::Path,
+        items: &[Operand],
+        expected_ty: Option<&Ty>,
+        ctx: &mut TypeInferenceContext<'_>,
+        span: Span,
+    ) -> Option<Ty> {
+        let enum_ty = expected_ty
+            .filter(|ty| matches!(ty, Ty::Item { .. }))
+            .cloned()
+            .or_else(|| self.resolve_local_struct_path(path));
+        let Some(enum_ty) = enum_ty else {
+            ctx.diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation could not resolve the enum type for this aggregate value",
+            ));
+            return None;
+        };
+
+        let enum_lowering = match self.enum_lowering(&enum_ty, span, "enum value type") {
+            Ok(lowering) => lowering,
+            Err(error) => {
+                ctx.diagnostics.push(error);
+                return None;
+            }
+        };
+        let (_, variant) = match self.enum_variant_lowering_for_path(
+            &enum_lowering,
+            path,
+            &enum_ty,
+            span,
+            "enum value type",
+        ) {
+            Ok(variant) => variant,
+            Err(error) => {
+                ctx.diagnostics.push(error);
+                return None;
+            }
+        };
+        if variant.fields.iter().any(|field| field.name.is_some()) {
+            ctx.diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation only supports enum unit/tuple-variant literals here",
+            ));
+            return None;
+        }
+        if items.len() != variant.fields.len() {
+            ctx.diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation encountered an enum variant literal with the wrong arity",
+            ));
+            return None;
+        }
+
+        for (item, expected_field) in items.iter().zip(variant.fields.iter()) {
+            let Some(actual_ty) = self.infer_operand_type(
+                ctx.body,
+                item,
+                ctx.local_types,
+                ctx.async_task_handles,
+                ctx.diagnostics,
+                span,
+            ) else {
+                continue;
+            };
+            if !backend_value_compatible(
+                self.input.hir,
+                self.input.resolution,
+                &expected_field.ty,
+                &actual_ty,
+            ) {
+                ctx.diagnostics.push(unsupported(
+                    span,
+                    "LLVM IR backend foundation encountered an enum variant value whose lowered type did not match the declaration",
+                ));
+            }
+        }
+
+        Some(enum_ty)
+    }
+
+    fn infer_array_rvalue_type(
+        &self,
+        items: &[Operand],
+        expected_ty: Option<&Ty>,
+        ctx: &mut TypeInferenceContext<'_>,
+        span: Span,
+    ) -> Option<Ty> {
+        let expected_array = match expected_ty {
+            Some(Ty::Array { element, len }) => Some((element.as_ref().clone(), len.clone())),
+            _ => None,
+        };
+        if let Some((_, expected_len)) = expected_array.as_ref()
+            && let Some(expected_len) = known_array_len(expected_len)
+            && items.len() != expected_len
+        {
+            ctx.diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation encountered an array literal whose length no longer matches the expected array type",
+            ));
+            return None;
+        }
+        if items.is_empty() && expected_array.is_none() {
+            ctx.diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation cannot infer the element type of an empty array literal without an expected array type",
+            ));
+            return None;
+        }
+
+        let mut element_ty = expected_array
+            .as_ref()
+            .map(|(element, _)| element.clone())
+            .unwrap_or(Ty::Unknown);
+        for item in items {
+            let item_ty = self.infer_operand_type(
+                ctx.body,
+                item,
+                ctx.local_types,
+                ctx.async_task_handles,
+                ctx.diagnostics,
+                span,
+            )?;
+
+            if expected_array.is_none() && element_ty.is_unknown() && !item_ty.is_unknown() {
+                element_ty = item_ty;
+                continue;
+            }
+
+            if item_ty.is_unknown() {
+                continue;
+            }
+
+            let expected_element = expected_array
+                .as_ref()
+                .map(|(element, _)| element)
+                .unwrap_or(&element_ty);
+            if !backend_value_compatible(
+                self.input.hir,
+                self.input.resolution,
+                expected_element,
+                &item_ty,
+            ) {
+                ctx.diagnostics.push(unsupported(
+                    span,
+                    "LLVM IR backend foundation currently requires array literals to lower to one compatible element type",
+                ));
+                return None;
+            }
+        }
+
+        if element_ty.is_unknown() {
+            ctx.diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation could not resolve the element type of this array literal",
+            ));
+            return None;
+        }
+
+        Some(Ty::Array {
+            element: Box::new(element_ty),
+            len: TyArrayLen::Known(items.len()),
+        })
+    }
+
+    fn infer_repeat_array_rvalue_type(
+        &self,
+        value: &Operand,
+        len: &hir::ArrayLen,
+        expected_ty: Option<&Ty>,
+        ctx: &mut TypeInferenceContext<'_>,
+        span: Span,
+    ) -> Option<Ty> {
+        let expected_array = match expected_ty {
+            Some(Ty::Array { element, len }) => Some((element.as_ref().clone(), len.clone())),
+            _ => None,
+        };
+        let repeat_len = match len {
+            hir::ArrayLen::Known(len) => TyArrayLen::Known(*len),
+            hir::ArrayLen::Generic(name) => TyArrayLen::Generic(name.clone()),
+        };
+        if let Some((_, expected_len)) = expected_array.as_ref()
+            && !expected_len.compatible_with(&repeat_len)
+        {
+            ctx.diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation encountered a repeat-array literal whose length no longer matches the expected array type",
+            ));
+            return None;
+        }
+
+        let value_ty = self.infer_operand_type(
+            ctx.body,
+            value,
+            ctx.local_types,
+            ctx.async_task_handles,
+            ctx.diagnostics,
+            span,
+        )?;
+        let element_ty = expected_array
+            .as_ref()
+            .map(|(element, _)| element.clone())
+            .unwrap_or_else(|| value_ty.clone());
+        if !backend_value_compatible(
+            self.input.hir,
+            self.input.resolution,
+            &element_ty,
+            &value_ty,
+        ) {
+            ctx.diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation currently requires repeat-array values to match the expected element type",
+            ));
+            return None;
+        }
+
+        Some(Ty::Array {
+            element: Box::new(element_ty),
+            len: repeat_len,
+        })
+    }
+
+    fn infer_operand_type(
+        &self,
+        body: &mir::MirBody,
+        operand: &Operand,
+        local_types: &HashMap<mir::LocalId, Ty>,
+        async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+        diagnostics: &mut Vec<Diagnostic>,
+        span: Span,
+    ) -> Option<Ty> {
+        match operand {
+            Operand::Place(place) => self.infer_place_type(
+                body,
+                place,
+                local_types,
+                async_task_handles,
+                diagnostics,
+                span,
+            ),
+            Operand::Constant(constant) => match constant {
+                Constant::Integer(_) => Some(Ty::Builtin(BuiltinType::Int)),
+                Constant::String { .. } => Some(Ty::Builtin(BuiltinType::String)),
+                Constant::Bool(_) => Some(Ty::Builtin(BuiltinType::Bool)),
+                Constant::Void => Some(void_ty()),
+                Constant::Function { function, .. } => {
+                    self.infer_function_value_type(*function, diagnostics, span)
+                }
+                Constant::Item { item, .. } => match &self.input.hir.item(*item).kind {
+                    ItemKind::Const(_) | ItemKind::Static(_) => {
+                        self.infer_const_or_static_item_type(*item, diagnostics, span)
+                    }
+                    _ => {
+                        diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation does not support item values here",
+                        ));
+                        None
+                    }
+                },
+                Constant::None => {
+                    diagnostics.push(unsupported(
+                        span,
+                        "LLVM IR backend foundation does not support `none` yet",
+                    ));
+                    None
+                }
+                Constant::Import(path) => local_item_for_import_path(self.input.hir, path)
+                    .and_then(|item_id| match &self.input.hir.item(item_id).kind {
+                        ItemKind::Function(_) => self.infer_function_value_type(
+                            FunctionRef::Item(item_id),
+                            diagnostics,
+                            span,
+                        ),
+                        ItemKind::Const(_) | ItemKind::Static(_) => {
+                            self.infer_const_or_static_item_type(item_id, diagnostics, span)
+                        }
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        diagnostics.push(unsupported(
+                            span,
+                            "LLVM IR backend foundation does not support imported value lowering yet",
+                        ));
+                        None
+                    }),
+                Constant::UnresolvedName(_) => {
+                    diagnostics.push(unsupported(
+                        span,
+                        "LLVM IR backend foundation cannot lower unresolved names",
+                    ));
+                    None
+                }
+            },
+        }
+    }
+
+    pub(crate) fn infer_place_type(
+        &self,
+        body: &mir::MirBody,
+        place: &Place,
+        local_types: &HashMap<mir::LocalId, Ty>,
+        async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+        diagnostics: &mut Vec<Diagnostic>,
+        span: Span,
+    ) -> Option<Ty> {
+        let mut current_ty = self.resolve_place_base_type(
+            body,
+            place,
+            local_types,
+            async_task_handles,
+            diagnostics,
+            span,
+        )?;
+
+        for projection in &place.projections {
+            if let mir::ProjectionElem::Index(index) = projection {
+                let index_ty = self.infer_operand_type(
+                    body,
+                    index,
+                    local_types,
+                    async_task_handles,
+                    diagnostics,
+                    span,
+                )?;
+                if !index_ty.is_unknown()
+                    && !backend_value_compatible(
+                        self.input.hir,
+                        self.input.resolution,
+                        &Ty::Builtin(BuiltinType::Int),
+                        &index_ty,
+                    )
+                {
+                    diagnostics.push(unsupported(
+                        span,
+                        format!(
+                            "LLVM IR backend foundation currently requires index projections to use `Int`, found `{index_ty}`"
+                        ),
+                    ));
+                    return None;
+                }
+            }
+
+            let step = match self.resolve_projection_step(&current_ty, projection, span) {
+                Ok(step) => step,
+                Err(error) => {
+                    diagnostics.push(error);
+                    return None;
+                }
+            };
+            current_ty = step.output_ty();
+        }
+
+        Some(current_ty)
+    }
+
+    fn resolve_place_base_type(
+        &self,
+        body: &mir::MirBody,
+        place: &Place,
+        local_types: &HashMap<mir::LocalId, Ty>,
+        async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+        diagnostics: &mut Vec<Diagnostic>,
+        span: Span,
+    ) -> Option<Ty> {
+        local_types.get(&place.base).cloned().or_else(|| {
+            if let Some(handle) = async_task_handles.get(&place.base) {
+                return Some(Ty::TaskHandle(Box::new(handle.result_ty.clone())));
+            }
+            if diagnostics.is_empty() {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "could not resolve LLVM type for local `{}`",
+                        body.local(place.base).name
+                    ))
+                    .with_label(Label::new(span)),
+                );
+            }
+            None
+        })
+    }
+
+    pub(crate) fn resolve_projection_step(
+        &self,
+        current_ty: &Ty,
+        projection: &mir::ProjectionElem,
+        span: Span,
+    ) -> Result<ResolvedProjectionStep, Diagnostic> {
+        match projection {
+            mir::ProjectionElem::Field(field) => {
+                let (index, field) = self.struct_field_projection(current_ty, field, span)?;
+                Ok(ResolvedProjectionStep::Field {
+                    index,
+                    ty: field.ty,
+                })
+            }
+            mir::ProjectionElem::TupleIndex(index) => match current_ty {
+                Ty::Tuple(items) => items
+                    .get(*index)
+                    .cloned()
+                    .map(|ty| ResolvedProjectionStep::TupleIndex { index: *index, ty })
+                    .ok_or_else(|| {
+                        unsupported(
+                            span,
+                            format!(
+                                "LLVM IR backend foundation could not project tuple index `{index}` from `{current_ty}`"
+                            ),
+                        )
+                    }),
+                _ => Err(unsupported(
+                    span,
+                    format!(
+                        "LLVM IR backend foundation does not support tuple projection on `{current_ty}` yet"
+                    ),
+                )),
+            },
+            mir::ProjectionElem::Index(index) => match current_ty {
+                Ty::Array { element, .. } => Ok(ResolvedProjectionStep::ArrayIndex {
+                    ty: element.as_ref().clone(),
+                }),
+                Ty::Tuple(items) => {
+                    let index = self.parse_tuple_projection_index(index, current_ty, span)?;
+                    items.get(index).cloned().map_or_else(
+                        || {
+                            Err(unsupported(
+                                span,
+                                format!(
+                                    "LLVM IR backend foundation could not project tuple index `{index}` from `{current_ty}`"
+                                ),
+                            ))
+                        },
+                        |ty| Ok(ResolvedProjectionStep::TupleIndex { index, ty }),
+                    )
+                }
+                _ => Err(unsupported(
+                    span,
+                    format!(
+                        "LLVM IR backend foundation does not support index projection on `{current_ty}` yet"
+                    ),
+                )),
+            },
+        }
+    }
+
+    fn struct_field_projection(
+        &self,
+        ty: &Ty,
+        field: &str,
+        span: Span,
+    ) -> Result<(usize, StructFieldLowering), Diagnostic> {
+        let fields = self.struct_field_lowerings(ty, span, "field projection")?;
+        fields
+            .into_iter()
+            .enumerate()
+            .find(|(_, candidate)| candidate.name == field)
+            .ok_or_else(|| {
+                unsupported(
+                    span,
+                    format!(
+                        "LLVM IR backend foundation could not resolve field `{field}` on `{ty}`"
+                    ),
+                )
+            })
+    }
+
+    fn parse_tuple_projection_index(
+        &self,
+        index: &Operand,
+        current_ty: &Ty,
+        span: Span,
+    ) -> Result<usize, Diagnostic> {
+        let raw = match index {
+            Operand::Constant(Constant::Integer(raw)) => raw.as_str(),
+            Operand::Constant(Constant::Item { item, .. }) => {
+                let Some(value) = const_or_static_item_integer_literal(
+                    self.input.hir,
+                    self.input.resolution,
+                    *item,
+                ) else {
+                    return Err(unsupported(
+                        span,
+                        format!(
+                            "LLVM IR backend foundation currently requires tuple projection on `{current_ty}` to use an integer literal index"
+                        ),
+                    ));
+                };
+                return ql_ast::parse_usize_literal(&value.to_string()).ok_or_else(|| {
+                    unsupported(
+                        span,
+                        format!(
+                            "LLVM IR backend foundation currently requires tuple projection on `{current_ty}` to use a non-negative integer literal index"
+                        ),
+                    )
+                });
+            }
+            Operand::Constant(Constant::Import(path)) => {
+                let Some(item_id) = local_item_for_import_path(self.input.hir, path) else {
+                    return Err(unsupported(
+                        span,
+                        format!(
+                            "LLVM IR backend foundation currently requires tuple projection on `{current_ty}` to use an integer literal index"
+                        ),
+                    ));
+                };
+                let Some(value) = const_or_static_item_integer_literal(
+                    self.input.hir,
+                    self.input.resolution,
+                    item_id,
+                ) else {
+                    return Err(unsupported(
+                        span,
+                        format!(
+                            "LLVM IR backend foundation currently requires tuple projection on `{current_ty}` to use an integer literal index"
+                        ),
+                    ));
+                };
+                return ql_ast::parse_usize_literal(&value.to_string()).ok_or_else(|| {
+                    unsupported(
+                        span,
+                        format!(
+                            "LLVM IR backend foundation currently requires tuple projection on `{current_ty}` to use a non-negative integer literal index"
+                        ),
+                    )
+                });
+            }
+            _ => {
+                return Err(unsupported(
+                    span,
+                    format!(
+                        "LLVM IR backend foundation currently requires tuple projection on `{current_ty}` to use an integer literal index"
+                    ),
+                ));
+            }
+        };
+
+        ql_ast::parse_usize_literal(raw).ok_or_else(|| {
+            unsupported(
+                span,
+                format!(
+                    "LLVM IR backend foundation currently requires tuple projection on `{current_ty}` to use a non-negative integer literal index"
+                ),
+            )
+        })
+    }
+
+    fn validate_binary_operands(
+        &self,
+        op: BinaryOp,
+        left_ty: &Ty,
+        right_ty: &Ty,
+        span: Span,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<Ty> {
+        let left_ty = transparent_backend_value_ty(self.input.hir, self.input.resolution, left_ty);
+        let right_ty =
+            transparent_backend_value_ty(self.input.hir, self.input.resolution, right_ty);
+
+        if left_ty != right_ty {
+            diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation currently requires binary operands to have the same lowered type",
+            ));
+            return None;
+        }
+
+        match op {
+            BinaryOp::OrOr | BinaryOp::AndAnd => {
+                panic!("short-circuit boolean operators should lower structurally in MIR")
+            }
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                if is_numeric_ty(&left_ty) {
+                    Some(left_ty)
+                } else {
+                    diagnostics.push(unsupported(
+                        span,
+                        "LLVM IR backend foundation only supports numeric arithmetic",
+                    ));
+                    None
+                }
+            }
+            BinaryOp::EqEq | BinaryOp::BangEq => {
+                if is_comparable_ty(&left_ty) || matches!(left_ty, Ty::Builtin(BuiltinType::String))
+                {
+                    Some(Ty::Builtin(BuiltinType::Bool))
+                } else {
+                    diagnostics.push(unsupported(
+                        span,
+                        "LLVM IR backend foundation only supports integer, float, bool, or string equality comparisons",
+                    ));
+                    None
+                }
+            }
+            BinaryOp::Gt | BinaryOp::GtEq | BinaryOp::Lt | BinaryOp::LtEq => {
+                if is_comparable_ty(&left_ty) || matches!(left_ty, Ty::Builtin(BuiltinType::String))
+                {
+                    Some(Ty::Builtin(BuiltinType::Bool))
+                } else {
+                    diagnostics.push(unsupported(
+                        span,
+                        "LLVM IR backend foundation only supports integer, float, bool, or string ordered comparisons",
+                    ));
+                    None
+                }
+            }
+            BinaryOp::Assign => {
+                diagnostics.push(unsupported(
+                    span,
+                    "LLVM IR backend foundation does not support assignment expressions yet",
+                ));
+                None
+            }
+        }
+    }
+
+    fn assignment_place_type(
+        &self,
+        body: &mir::MirBody,
+        place: &Place,
+        local_types: &HashMap<mir::LocalId, Ty>,
+        async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+        span: Span,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<Ty> {
+        if place.projections.is_empty() {
+            return local_types.get(&place.base).cloned().or_else(|| {
+                async_task_handles
+                    .get(&place.base)
+                    .map(|handle| Ty::TaskHandle(Box::new(handle.result_ty.clone())))
+            });
+        }
+
+        let mut current_ty = self.resolve_place_base_type(
+            body,
+            place,
+            local_types,
+            async_task_handles,
+            diagnostics,
+            span,
+        )?;
+
+        for projection in &place.projections {
+            if let mir::ProjectionElem::Index(index) = projection {
+                let index_ty = self.infer_operand_type(
+                    body,
+                    index,
+                    local_types,
+                    async_task_handles,
+                    diagnostics,
+                    span,
+                )?;
+                if !index_ty.is_unknown()
+                    && !backend_value_compatible(
+                        self.input.hir,
+                        self.input.resolution,
+                        &Ty::Builtin(BuiltinType::Int),
+                        &index_ty,
+                    )
+                {
+                    diagnostics.push(unsupported(
+                        span,
+                        format!(
+                            "LLVM IR backend foundation currently requires index projections to use `Int`, found `{index_ty}`"
+                        ),
+                    ));
+                    return None;
+                }
+            }
+
+            let step = match self.resolve_projection_step(&current_ty, projection, span) {
+                Ok(step) => step,
+                Err(error) => {
+                    diagnostics.push(error);
+                    return None;
+                }
+            };
+
+            match (&projection, &step) {
+                (mir::ProjectionElem::Field(_), ResolvedProjectionStep::Field { .. })
+                | (mir::ProjectionElem::TupleIndex(_), ResolvedProjectionStep::TupleIndex { .. })
+                | (mir::ProjectionElem::Index(_), ResolvedProjectionStep::TupleIndex { .. })
+                | (mir::ProjectionElem::Index(_), ResolvedProjectionStep::ArrayIndex { .. }) => {}
+                _ => {
+                    diagnostics.push(unsupported(
+                        span,
+                        "LLVM IR backend foundation does not support this assignment place yet",
+                    ));
+                    return None;
+                }
+            }
+
+            current_ty = step.output_ty();
+        }
+
+        Some(current_ty)
+    }
+
+    fn require_supported_bind_pattern(
+        &self,
+        pattern: hir::PatternId,
+        span: Span,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let supported = match pattern_kind(self.input.hir, pattern) {
+            PatternKind::Binding(_)
+            | PatternKind::Integer(_)
+            | PatternKind::String(_)
+            | PatternKind::Bool(_)
+            | PatternKind::Wildcard => true,
+            PatternKind::Path(_) => {
+                pattern_literal_bool(self.input.hir, self.input.resolution, pattern).is_some()
+                    || pattern_literal_int(self.input.hir, self.input.resolution, pattern).is_some()
+                    || pattern_literal_string(self.input.hir, self.input.resolution, pattern)
+                        .is_some()
+                    || resolved_enum_variant_index_for_pattern(
+                        self.input.hir,
+                        self.input.resolution,
+                        pattern,
+                    )
+                    .is_some()
+            }
+            PatternKind::Tuple(items) => items
+                .iter()
+                .all(|item| self.supports_destructuring_bind_pattern(*item)),
+            PatternKind::Array(items) => items
+                .iter()
+                .all(|item| self.supports_destructuring_bind_pattern(*item)),
+            PatternKind::TupleStruct { items, .. } => items
+                .iter()
+                .all(|item| self.supports_destructuring_bind_pattern(*item)),
+            PatternKind::Struct { fields, .. } => fields
+                .iter()
+                .all(|field| self.supports_destructuring_bind_pattern(field.pattern)),
+            _ => false,
+        };
+
+        if !supported {
+            diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation only supports binding, wildcard, literal, or tuple/tuple-struct/struct/fixed-array destructuring binding patterns",
+            ));
+        }
+    }
+
+    fn lookup_function(
+        &self,
+        function_ref: FunctionRef,
+    ) -> Result<&hir::Function, Vec<Diagnostic>> {
+        match function_ref {
+            FunctionRef::Item(item_id) => match &self.input.hir.item(item_id).kind {
+                ItemKind::Function(function) => Ok(function),
+                _ => Err(vec![
+                    Diagnostic::error(
+                        "LLVM IR backend foundation can only lower free function declarations",
+                    )
+                    .with_label(Label::new(self.input.hir.item(item_id).span)),
+                ]),
+            },
+            FunctionRef::TraitMethod { item, index } => match &self.input.hir.item(item).kind {
+                ItemKind::Trait(trait_decl) => Ok(trait_decl
+                    .methods
+                    .get(index)
+                    .expect("trait method index should be valid")),
+                _ => Err(vec![
+                    Diagnostic::error(
+                        "LLVM IR backend foundation expected a trait method declaration",
+                    )
+                    .with_label(Label::new(self.input.hir.item(item).span)),
+                ]),
+            },
+            FunctionRef::ImplMethod { item, index } => match &self.input.hir.item(item).kind {
+                ItemKind::Impl(impl_block) => Ok(impl_block
+                    .methods
+                    .get(index)
+                    .expect("impl method index should be valid")),
+                _ => Err(vec![
+                    Diagnostic::error(
+                        "LLVM IR backend foundation expected an impl method declaration",
+                    )
+                    .with_label(Label::new(self.input.hir.item(item).span)),
+                ]),
+            },
+            FunctionRef::ExtendMethod { item, index } => match &self.input.hir.item(item).kind {
+                ItemKind::Extend(extend_block) => Ok(extend_block
+                    .methods
+                    .get(index)
+                    .expect("extend method index should be valid")),
+                _ => Err(vec![
+                    Diagnostic::error(
+                        "LLVM IR backend foundation expected an extend method declaration",
+                    )
+                    .with_label(Label::new(self.input.hir.item(item).span)),
+                ]),
+            },
+            FunctionRef::ExternBlockMember { block, index } => {
+                match &self.input.hir.item(block).kind {
+                    ItemKind::ExternBlock(extern_block) => Ok(extern_block
+                        .functions
+                        .get(index)
+                        .expect("extern function index should be valid")),
+                    _ => Err(vec![
+                    Diagnostic::error(
+                        "LLVM IR backend foundation expected an extern block function declaration",
+                    )
+                    .with_label(Label::new(self.input.hir.item(block).span)),
+                ]),
+                }
+            }
+        }
+    }
+
+    fn render_module(
+        &self,
+        reachable: &[FunctionRef],
+        functions: &[PreparedFunction],
+        closures: &[PreparedFunction],
+        entry: Option<FunctionRef>,
+    ) -> String {
+        let mut output = String::new();
+        let _ = writeln!(
+            output,
+            "; generated by ql-codegen-llvm P4 backend foundation"
+        );
+        let _ = writeln!(output, "; ModuleID = '{}'", self.input.module_name);
+        let _ = writeln!(
+            output,
+            "source_filename = \"{}.ql\"",
+            self.input.module_name
+        );
+        let _ = writeln!(output, "target triple = \"{}\"", default_target_triple());
+
+        let mut body = String::new();
+        for function_ref in reachable {
+            body.push('\n');
+            if let Some(function) = functions
+                .iter()
+                .find(|function| function.signature.function_ref == *function_ref)
+            {
+                self.render_function(&mut body, function);
+                continue;
+            }
+
+            let signature = self
+                .signatures
+                .get(function_ref)
+                .expect("reachable functions should have signatures");
+            self.render_declaration(&mut body, signature);
+        }
+
+        if let Some(entry) = entry
+            && let Some(entry_function) = functions
+                .iter()
+                .find(|function| function.signature.function_ref == entry)
+        {
+            body.push('\n');
+            self.render_host_entry_wrapper(&mut body, entry_function);
+        }
+
+        let mut closures = closures.iter().collect::<Vec<_>>();
+        closures.sort_by(|left, right| left.signature.llvm_name.cmp(&right.signature.llvm_name));
+        for closure in closures {
+            body.push('\n');
+            self.render_function(&mut body, closure);
+        }
+
+        if body.contains("call i32 @memcmp(") {
+            output.push('\n');
+            output.push_str("declare i32 @memcmp(ptr, ptr, i64)\n");
+        }
+
+        if !self.input.runtime_hooks.is_empty() {
+            output.push('\n');
+            self.render_runtime_hook_declarations(&mut output);
+            self.render_runtime_heap_declarations(&mut output);
+            self.render_program_runtime_support(&mut output);
+        }
+
+        if !self.string_literal_llvm_names.is_empty() {
+            output.push('\n');
+            self.render_string_literal_globals(&mut output);
+        }
+
+        output.push_str(&body);
+        output
+    }
+
+    fn render_string_literal_globals(&self, output: &mut String) {
+        let mut literals = self.string_literal_llvm_names.iter().collect::<Vec<_>>();
+        literals.sort_by(|left, right| left.1.cmp(right.1));
+
+        for (key, llvm_name) in literals {
+            let llvm_bytes = llvm_string_literal_bytes(&key.value);
+            let len = key.value.as_bytes().len() + 1;
+            let _ = writeln!(
+                output,
+                "@{llvm_name} = private unnamed_addr constant [{len} x i8] c\"{llvm_bytes}\""
+            );
+        }
+    }
+
+    fn render_host_entry_wrapper(&self, output: &mut String, entry: &PreparedFunction) {
+        output.push_str("define i32 @main() {\n");
+        output.push_str("entry:\n");
+
+        if entry.signature.is_async
+            && self.has_runtime_hook(RuntimeHook::ExecutorSpawn)
+            && self.has_runtime_hook(RuntimeHook::TaskAwait)
+            && self.has_runtime_hook(RuntimeHook::TaskResultRelease)
+        {
+            // async fn main: drive the full task lifecycle to get the exit code.
+            //
+            // Sequence (per RuntimeHook contracts in ql-runtime/src/lib.rs):
+            //   task    = @ql_N_main()                             ← task_create wrapper
+            //   join    = qlrt_executor_spawn(null, task)          ← submit to default executor
+            //   res_ptr = qlrt_task_await(join)                    ← block until done
+            //   ret_val = load <RetTy>, ptr res_ptr                ← extract payload
+            //             qlrt_task_result_release(res_ptr)        ← free payload buffer
+            //             ret i32 (trunc ret_val / 0 for void)
+            let spawn_hook = self
+                .runtime_hook_signature(RuntimeHook::ExecutorSpawn)
+                .expect("async fn main lowering should require the executor-spawn runtime hook");
+            let await_hook = self
+                .runtime_hook_signature(RuntimeHook::TaskAwait)
+                .expect("async fn main lowering should require the task-await runtime hook");
+            let release_hook = self
+                .runtime_hook_signature(RuntimeHook::TaskResultRelease)
+                .expect(
+                    "async fn main lowering should require the task-result-release runtime hook",
+                );
+
+            // Call the task-create wrapper (returns opaque task ptr).
+            let _ = writeln!(
+                output,
+                "  %async_main_task = call ptr @{}()",
+                entry.signature.llvm_name
+            );
+            // Spawn into the default executor (null = implicit executor placeholder).
+            let _ = writeln!(
+                output,
+                "  %async_main_join = call {} @{}(ptr null, ptr %async_main_task)",
+                spawn_hook.return_type.llvm_ir(),
+                spawn_hook.hook.symbol_name(),
+            );
+            // Await the join handle; returns result_ptr.
+            let _ = writeln!(
+                output,
+                "  %async_main_res = call {} @{}(ptr %async_main_join)",
+                await_hook.return_type.llvm_ir(),
+                await_hook.hook.symbol_name(),
+            );
+
+            if is_void_ty(&entry.signature.body_return_ty) {
+                // Void async main: release the (empty) payload and return 0.
+                let _ = writeln!(
+                    output,
+                    "  call {} @{}(ptr %async_main_res)",
+                    release_hook.return_type.llvm_ir(),
+                    release_hook.hook.symbol_name(),
+                );
+                output.push_str("  ret i32 0\n");
+            } else {
+                // Load the result payload, release it, then return exit code.
+                let _ = writeln!(
+                    output,
+                    "  %async_main_ret = load {}, ptr %async_main_res",
+                    entry.signature.body_return_llvm_ty,
+                );
+                let _ = writeln!(
+                    output,
+                    "  call {} @{}(ptr %async_main_res)",
+                    release_hook.return_type.llvm_ir(),
+                    release_hook.hook.symbol_name(),
+                );
+                output.push_str("  %async_main_exit = trunc i64 %async_main_ret to i32\n");
+                output.push_str("  ret i32 %async_main_exit\n");
+            }
+        } else if is_void_ty(&entry.signature.return_ty) {
+            let _ = writeln!(
+                output,
+                "  call {} @{}()",
+                entry.signature.return_llvm_ty, entry.signature.llvm_name
+            );
+            output.push_str("  ret i32 0\n");
+        } else {
+            let _ = writeln!(
+                output,
+                "  %entry_ret = call {} @{}()",
+                entry.signature.return_llvm_ty, entry.signature.llvm_name
+            );
+            output.push_str("  %entry_exit = trunc i64 %entry_ret to i32\n");
+            output.push_str("  ret i32 %entry_exit\n");
+        }
+
+        output.push_str("}\n");
+    }
+
+    fn render_runtime_hook_declarations(&self, output: &mut String) {
+        for signature in self.input.runtime_hooks {
+            if self.should_inline_runtime_hook(signature.hook) {
+                continue;
+            }
+            let _ = writeln!(output, "{}", signature.render_llvm_declaration());
+        }
+    }
+
+    fn render_runtime_heap_declarations(&self, output: &mut String) {
+        if self.input.runtime_hooks.is_empty() {
+            return;
+        }
+        output.push_str("declare ptr @malloc(i64)\n");
+        output.push_str("declare void @free(ptr)\n");
+    }
+
+    fn render_program_runtime_support(&self, output: &mut String) {
+        if !self.should_inline_runtime_support() {
+            return;
+        }
+        let needs_task_runtime = self.has_runtime_hook(RuntimeHook::AsyncTaskCreate)
+            || self.has_runtime_hook(RuntimeHook::ExecutorSpawn)
+            || self.has_runtime_hook(RuntimeHook::TaskAwait)
+            || self.has_runtime_hook(RuntimeHook::TaskResultRelease);
+        let needs_async_iter_stub = self.has_runtime_hook(RuntimeHook::AsyncIterNext);
+
+        if !needs_task_runtime && !needs_async_iter_stub {
+            return;
+        }
+
+        output.push('\n');
+
+        if needs_task_runtime {
+            output.push_str("define ptr @qlrt_async_frame_alloc(i64 %size, i64 %align) {\n");
+            output.push_str("entry:\n");
+            output.push_str("  %frame_is_zero = icmp eq i64 %size, 0\n");
+            output.push_str("  %frame_alloc_size = select i1 %frame_is_zero, i64 1, i64 %size\n");
+            output.push_str("  %frame = call ptr @malloc(i64 %frame_alloc_size)\n");
+            output.push_str("  ret ptr %frame\n");
+            output.push_str("}\n\n");
+
+            output.push_str("define ptr @qlrt_async_task_create(ptr %entry_fn, ptr %frame) {\n");
+            output.push_str("entry:\n");
+            output.push_str("  %task_end = getelementptr { ptr, ptr, ptr }, ptr null, i32 1\n");
+            output.push_str("  %task_size = ptrtoint ptr %task_end to i64\n");
+            output.push_str("  %task = call ptr @malloc(i64 %task_size)\n");
+            output.push_str(
+                "  %task_entry_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 0\n",
+            );
+            output.push_str("  store ptr %entry_fn, ptr %task_entry_ptr\n");
+            output.push_str(
+                "  %task_frame_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 1\n",
+            );
+            output.push_str("  store ptr %frame, ptr %task_frame_ptr\n");
+            output.push_str(
+                "  %task_result_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 2\n",
+            );
+            output.push_str("  store ptr null, ptr %task_result_ptr\n");
+            output.push_str("  ret ptr %task\n");
+            output.push_str("}\n\n");
+
+            output.push_str("define ptr @qlrt_executor_spawn(ptr %executor, ptr %task) {\n");
+            output.push_str("entry:\n");
+            output.push_str(
+                "  %task_entry_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 0\n",
+            );
+            output.push_str("  %task_entry = load ptr, ptr %task_entry_ptr\n");
+            output.push_str("  %task_started = icmp eq ptr %task_entry, null\n");
+            output.push_str("  br i1 %task_started, label %done, label %start\n\n");
+            output.push_str("start:\n");
+            output.push_str(
+                "  %task_frame_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 1\n",
+            );
+            output.push_str("  %task_frame = load ptr, ptr %task_frame_ptr\n");
+            output.push_str("  %task_result = call ptr %task_entry(ptr %task_frame)\n");
+            output.push_str("  call void @free(ptr %task_frame)\n");
+            output.push_str("  store ptr null, ptr %task_entry_ptr\n");
+            output.push_str("  store ptr null, ptr %task_frame_ptr\n");
+            output.push_str(
+                "  %task_result_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 2\n",
+            );
+            output.push_str("  store ptr %task_result, ptr %task_result_ptr\n");
+            output.push_str("  br label %done\n\n");
+            output.push_str("done:\n");
+            output.push_str("  ret ptr %task\n");
+            output.push_str("}\n\n");
+
+            output.push_str("define ptr @qlrt_task_await(ptr %handle) {\n");
+            output.push_str("entry:\n");
+            output.push_str("  %started = call ptr @qlrt_executor_spawn(ptr null, ptr %handle)\n");
+            output.push_str(
+                "  %result_ptr_slot = getelementptr inbounds { ptr, ptr, ptr }, ptr %started, i32 0, i32 2\n",
+            );
+            output.push_str("  %result_ptr = load ptr, ptr %result_ptr_slot\n");
+            output.push_str("  call void @free(ptr %started)\n");
+            output.push_str("  ret ptr %result_ptr\n");
+            output.push_str("}\n\n");
+
+            output.push_str("define void @qlrt_task_result_release(ptr %result) {\n");
+            output.push_str("entry:\n");
+            output.push_str("  call void @free(ptr %result)\n");
+            output.push_str("  ret void\n");
+            output.push_str("}\n");
+        }
+
+        if needs_async_iter_stub {
+            if needs_task_runtime {
+                output.push('\n');
+            }
+            output.push_str("define ptr @qlrt_async_iter_next(ptr %iterator) {\n");
+            output.push_str("entry:\n");
+            output.push_str("  ret ptr null\n");
+            output.push_str("}\n");
+        }
+    }
+
+    fn has_runtime_hook(&self, hook: RuntimeHook) -> bool {
+        self.input
+            .runtime_hooks
+            .iter()
+            .any(|signature| signature.hook == hook)
+    }
+
+    fn should_inline_runtime_support(&self) -> bool {
+        self.input.mode == CodegenMode::Program || self.input.inline_runtime_support
+    }
+
+    fn should_inline_runtime_hook(&self, hook: RuntimeHook) -> bool {
+        self.should_inline_runtime_support()
+            && matches!(
+                hook,
+                RuntimeHook::AsyncFrameAlloc
+                    | RuntimeHook::AsyncTaskCreate
+                    | RuntimeHook::ExecutorSpawn
+                    | RuntimeHook::TaskAwait
+                    | RuntimeHook::TaskResultRelease
+                    | RuntimeHook::AsyncIterNext
+            )
+    }
+
+    pub(crate) fn runtime_hook_signature(&self, hook: RuntimeHook) -> Option<RuntimeHookSignature> {
+        self.input
+            .runtime_hooks
+            .iter()
+            .copied()
+            .find(|signature| signature.hook == hook)
+    }
+
+    fn render_declaration(&self, output: &mut String, function: &FunctionSignature) {
+        let params = function
+            .params
+            .iter()
+            .map(|param| param.llvm_ty.clone())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            output,
+            "declare {} @{}({params})",
+            function.return_llvm_ty, function.llvm_name
+        );
+    }
+
+    fn render_function(&self, output: &mut String, function: &PreparedFunction) {
+        if function.signature.is_async {
+            self.render_async_function(output, function);
+            return;
+        }
+        self.render_function_body(output, function, &function.signature.llvm_name);
+    }
+
+    fn render_async_function(&self, output: &mut String, function: &PreparedFunction) {
+        let body_name = function
+            .signature
+            .async_body_llvm_name
+            .as_deref()
+            .expect("async functions should have a dedicated body symbol");
+        let entry_name = format!("{}__async_entry", function.signature.llvm_name);
+        self.render_function_body(output, function, body_name);
+        output.push('\n');
+        self.render_async_task_entry_thunk(output, function, body_name, &entry_name);
+        output.push('\n');
+        self.render_async_task_wrapper(output, function, &entry_name);
+    }
+
+    fn render_async_task_entry_thunk(
+        &self,
+        output: &mut String,
+        function: &PreparedFunction,
+        body_name: &str,
+        entry_name: &str,
+    ) {
+        let result_layout = function
+            .signature
+            .async_result_layout
+            .as_ref()
+            .expect("async functions should precompute a task result layout");
+        let _ = writeln!(output, "define ptr @{entry_name}(ptr %frame) {{");
+        output.push_str("entry:\n");
+        match result_layout {
+            AsyncTaskResultLayout::Void => {
+                let _ = writeln!(
+                    output,
+                    "  call {} @{}(ptr %frame)",
+                    function.signature.body_return_llvm_ty, body_name
+                );
+                output.push_str("  %async_result_ptr = call ptr @malloc(i64 1)\n");
+            }
+            AsyncTaskResultLayout::Loadable { llvm_ty, align, .. } => {
+                let _ = writeln!(
+                    output,
+                    "  %async_result = call {} @{}(ptr %frame)",
+                    llvm_ty, body_name
+                );
+                let _ = writeln!(
+                    output,
+                    "  %async_result_ptr = call ptr @malloc(i64 {})",
+                    result_layout.storage_size()
+                );
+                let _ = writeln!(
+                    output,
+                    "  store {} %async_result, ptr %async_result_ptr, align {}",
+                    llvm_ty, align
+                );
+            }
+        }
+        output.push_str("  ret ptr %async_result_ptr\n");
+        output.push_str("}\n");
+    }
+
+    fn render_async_task_wrapper(
+        &self,
+        output: &mut String,
+        function: &PreparedFunction,
+        entry_name: &str,
+    ) {
+        let task_create_hook = self
+            .runtime_hook_signature(RuntimeHook::AsyncTaskCreate)
+            .expect("async body lowering should require the async-task-create runtime hook");
+        let params = function
+            .signature
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, param)| {
+                let _ = &param.name;
+                format!("{} %arg{index}", param.llvm_ty)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            output,
+            "define {} @{}({params}) {{",
+            function.signature.return_llvm_ty, function.signature.llvm_name
+        );
+        output.push_str("entry:\n");
+        let frame = if let Some(layout) = &function.signature.async_frame_layout {
+            let frame_alloc_hook = self
+                .runtime_hook_signature(RuntimeHook::AsyncFrameAlloc)
+                .expect(
+                    "parameterized async body lowering should require the async-frame-alloc runtime hook",
+                );
+            output.push_str(&format!(
+                "  %async_frame = call {} @{}(i64 {}, i64 {})\n",
+                frame_alloc_hook.return_type.llvm_ir(),
+                frame_alloc_hook.hook.symbol_name(),
+                layout.size,
+                layout.align
+            ));
+            for field in &layout.fields {
+                output.push_str(&format!(
+                    "  %async_frame_field{} = getelementptr inbounds {}, ptr %async_frame, i32 0, i32 {}\n",
+                    field.param_index, layout.llvm_ty, field.param_index
+                ));
+                output.push_str(&format!(
+                    "  store {} %arg{}, ptr %async_frame_field{}\n",
+                    field.llvm_ty, field.param_index, field.param_index
+                ));
+            }
+            "%async_frame"
+        } else {
+            "null"
+        };
+        let temp = "%async_task";
+        let _ = writeln!(
+            output,
+            "  {temp} = call {} @{}(ptr @{}, ptr {frame})",
+            task_create_hook.return_type.llvm_ir(),
+            task_create_hook.hook.symbol_name(),
+            entry_name
+        );
+        let _ = writeln!(output, "  ret {} {temp}", function.signature.return_llvm_ty);
+        output.push_str("}\n");
+    }
+
+    fn render_function_body(
+        &self,
+        output: &mut String,
+        function: &PreparedFunction,
+        llvm_name: &str,
+    ) {
+        let body = &function.body;
+        let params = if function.signature.is_async {
+            "ptr %frame".to_owned()
+        } else {
+            function
+                .signature
+                .params
+                .iter()
+                .enumerate()
+                .map(|(index, param)| {
+                    let _ = &param.name;
+                    format!("{} %arg{index}", param.llvm_ty)
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(
+            output,
+            "define {} @{}({params}) {{",
+            function.signature.body_return_llvm_ty, llvm_name
+        );
+        output.push_str("entry:\n");
+        if function.signature.is_async {
+            match function.signature.async_result_layout.as_ref() {
+                Some(AsyncTaskResultLayout::Void) => {
+                    debug_assert!(is_void_ty(&function.signature.body_return_ty));
+                }
+                Some(AsyncTaskResultLayout::Loadable {
+                    llvm_ty,
+                    _size: _,
+                    align,
+                }) => {
+                    // Zero-sized fixed arrays and recursive aggregates containing only
+                    // zero-sized fields are still valid loadable async results.
+                    debug_assert!(*align > 0);
+                    debug_assert_eq!(llvm_ty, &function.signature.body_return_llvm_ty);
+                }
+                None => debug_assert!(false, "async definitions should precompute a result layout"),
+            }
+        }
+
+        for local_id in body.local_ids() {
+            if function.async_task_handles.contains_key(&local_id) {
+                let _ = writeln!(output, "  {} = alloca ptr", llvm_slot_name(body, local_id));
+                continue;
+            }
+            let ty = function
+                .local_types
+                .get(&local_id)
+                .expect("prepared locals should all have types");
+            if is_void_ty(ty) {
+                continue;
+            }
+            let llvm_ty = self
+                .lower_llvm_type(ty, body.local(local_id).span, "local type")
+                .expect("prepared local types should already be supported");
+            let _ = writeln!(
+                output,
+                "  {} = alloca {}",
+                llvm_slot_name(body, local_id),
+                llvm_ty
+            );
+        }
+        for block_id in body.block_ids() {
+            if function.supported_for_loops.contains_key(&block_id) {
+                let _ = writeln!(
+                    output,
+                    "  {} = alloca i64",
+                    for_await_index_slot_name(block_id)
+                );
+            }
+        }
+        for block_id in body.block_ids() {
+            let Some(loop_lowering) = function.supported_for_loops.get(&block_id) else {
+                continue;
+            };
+            let SupportedForLoopIterableRoot::Item(item_id) = &loop_lowering.iterable_root else {
+                continue;
+            };
+            let Some(ty) =
+                const_or_static_item_type(self.input.hir, self.input.resolution, *item_id)
+            else {
+                panic!(
+                    "prepared `for` lowering for block {:?} should only materialize const/static iterable roots",
+                    block_id
+                );
+            };
+            let llvm_ty = self
+                .lower_llvm_type(
+                    &ty,
+                    body.block(block_id).terminator.span,
+                    "for iterable type",
+                )
+                .expect("prepared const/static `for` iterable should have a lowered LLVM type");
+            let _ = writeln!(
+                output,
+                "  {} = alloca {}",
+                for_iterable_slot_name(block_id),
+                llvm_ty
+            );
+        }
+
+        for local_id in body.local_ids() {
+            let local = body.local(local_id);
+            let Some(index) = lowered_param_index(local) else {
+                continue;
+            };
+            if let Some(layout) = &function.signature.async_frame_layout {
+                let field = layout
+                    .fields
+                    .get(index)
+                    .expect("async frame layout should cover every lowered parameter");
+                let _ = writeln!(
+                    output,
+                    "  %async_body_frame_field{index} = getelementptr inbounds {}, ptr %frame, i32 0, i32 {}",
+                    layout.llvm_ty, field.param_index
+                );
+                let _ = writeln!(
+                    output,
+                    "  %async_body_frame_value{index} = load {}, ptr %async_body_frame_field{index}",
+                    field.llvm_ty
+                );
+                let _ = writeln!(
+                    output,
+                    "  store {} %async_body_frame_value{index}, ptr {}",
+                    field.llvm_ty,
+                    llvm_slot_name(body, local_id)
+                );
+                continue;
+            }
+            let param = &function.signature.params[index];
+            let _ = writeln!(
+                output,
+                "  store {} %arg{}, ptr {}",
+                param.llvm_ty,
+                index,
+                llvm_slot_name(body, local_id)
+            );
+        }
+        for (index, local_id) in function.param_binding_locals.iter().enumerate() {
+            let param = &function.signature.params[index];
+            let _ = writeln!(
+                output,
+                "  store {} %arg{}, ptr {}",
+                param.llvm_ty,
+                index,
+                llvm_slot_name(body, *local_id)
+            );
+        }
+        for block_id in body.block_ids() {
+            if function.supported_for_loops.contains_key(&block_id) {
+                let _ = writeln!(
+                    output,
+                    "  store i64 -1, ptr {}",
+                    for_await_index_slot_name(block_id)
+                );
+            }
+        }
+
+        let mut renderer = FunctionRenderer {
+            emitter: self,
+            body,
+            prepared: function,
+            next_temp: 0,
+            cleanup_loop_labels: Vec::new(),
+            cleanup_path_open: true,
+            cleanup_bindings: Vec::new(),
+            cleanup_capturing_closure_bindings: Vec::new(),
+        };
+        for block_id in body.block_ids() {
+            let Some(loop_lowering) = renderer
+                .prepared
+                .supported_for_loops
+                .get(&block_id)
+                .cloned()
+            else {
+                continue;
+            };
+            renderer.render_for_loop_iterable_initialization(output, block_id, &loop_lowering);
+        }
+
+        let _ = writeln!(output, "  br label %bb{}", body.entry.index());
+
+        for block_id in body.block_ids() {
+            let block = body.block(block_id);
+            let _ = writeln!(output, "bb{}:", block_id.index());
+            for statement_id in &block.statements {
+                renderer.render_statement(output, block_id, body.statement(*statement_id));
+            }
+            renderer.render_terminator(output, block_id, &block.terminator);
+        }
+        for block_id in body.block_ids() {
+            let Some(loop_lowering) = function.supported_for_loops.get(&block_id) else {
+                continue;
+            };
+            renderer.render_for_await_setup_block(output, block_id, loop_lowering);
+        }
+
+        output.push_str("}\n");
+    }
+
+    pub(crate) fn build_async_task_result_layout(
+        &self,
+        ty: &Ty,
+        span: Span,
+    ) -> Result<AsyncTaskResultLayout, Diagnostic> {
+        if is_void_ty(ty) {
+            return Ok(AsyncTaskResultLayout::Void);
+        }
+
+        let llvm_ty = self.lower_llvm_type(ty, span, "async task result type")?;
+        let layout = self.loadable_abi_layout(ty, span, "async task result type")?;
+
+        Ok(AsyncTaskResultLayout::Loadable {
+            llvm_ty,
+            _size: layout.size,
+            align: layout.align,
+        })
+    }
+
+    fn build_async_frame_layout(
+        &self,
+        params: &[ParamSignature],
+        span: Span,
+    ) -> Result<AsyncFrameLayout, Diagnostic> {
+        let mut fields = Vec::with_capacity(params.len());
+        let mut field_types = Vec::with_capacity(params.len());
+        let mut size = 0;
+        let mut align = 1;
+
+        for (index, param) in params.iter().enumerate() {
+            let layout = self.loadable_abi_layout(&param.ty, span, "async fn frame field type")?;
+            size = align_to(size, layout.align);
+            size += layout.size;
+            align = align.max(layout.align);
+            field_types.push(param.llvm_ty.clone());
+            fields.push(AsyncFrameField {
+                param_index: index,
+                llvm_ty: param.llvm_ty.clone(),
+            });
+        }
+
+        Ok(AsyncFrameLayout {
+            llvm_ty: format!("{{ {} }}", field_types.join(", ")),
+            size: align_to(size, align),
+            align,
+            fields,
+        })
+    }
+
+    pub(crate) fn lower_llvm_type(
+        &self,
+        ty: &Ty,
+        span: Span,
+        context: &str,
+    ) -> Result<String, Diagnostic> {
+        match ty {
+            Ty::Array { element, len } => {
+                let element_llvm_ty = self.lower_llvm_type(element, span, context)?;
+                let Some(len) = known_array_len(len) else {
+                    return Err(unsupported(
+                        span,
+                        format!(
+                            "LLVM IR backend foundation requires concrete array length for {context} `{ty}`"
+                        ),
+                    ));
+                };
+                Ok(format!("[{len} x {element_llvm_ty}]"))
+            }
+            Ty::Builtin(BuiltinType::String) => Ok(llvm_string_aggregate_ty().to_owned()),
+            Ty::Tuple(items) => {
+                if items.iter().any(is_void_ty) {
+                    return Err(Diagnostic::error(format!(
+                        "LLVM IR backend foundation does not support {context} `{ty}` yet"
+                    ))
+                    .with_label(Label::new(span)));
+                }
+
+                let field_types = items
+                    .iter()
+                    .map(|item| self.lower_llvm_type(item, span, context))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(format!("{{ {} }}", field_types.join(", ")))
+            }
+            Ty::Item { item_id, args, .. } => match &self.input.hir.item(*item_id).kind {
+                ItemKind::Struct(_) => {
+                    let fields = self.struct_field_lowerings(ty, span, context)?;
+                    Ok(format!(
+                        "{{ {} }}",
+                        fields
+                            .iter()
+                            .map(|field| field.llvm_ty.clone())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))
+                }
+                ItemKind::Enum(_) => Ok(self.enum_lowering(ty, span, context)?.llvm_ty),
+                ItemKind::TypeAlias(alias) if args.is_empty() => {
+                    let target_ty = lower_type(self.input.hir, self.input.resolution, alias.ty);
+                    self.lower_llvm_type(&target_ty, span, context)
+                }
+                _ => lower_llvm_type(ty, span, context),
+            },
+            _ => lower_llvm_type(ty, span, context),
+        }
+    }
+
+    fn loadable_abi_layout(
+        &self,
+        ty: &Ty,
+        span: Span,
+        context: &str,
+    ) -> Result<LoadableAbiLayout, Diagnostic> {
+        match ty {
+            Ty::Array { element, len } => {
+                let element = self.loadable_abi_layout(element, span, context)?;
+                let Some(len) = known_array_len(len) else {
+                    return Err(unsupported(
+                        span,
+                        format!(
+                            "LLVM IR backend foundation requires concrete array length for {context} `{ty}`"
+                        ),
+                    ));
+                };
+                Ok(LoadableAbiLayout {
+                    size: element.size * (len as u64),
+                    align: element.align,
+                })
+            }
+            Ty::Builtin(BuiltinType::String) => Ok(string_loadable_abi_layout()),
+            Ty::Tuple(items) => {
+                if items.iter().any(is_void_ty) {
+                    return Err(Diagnostic::error(format!(
+                        "LLVM IR backend foundation does not support {context} `{ty}` yet"
+                    ))
+                    .with_label(Label::new(span)));
+                }
+
+                let mut size = 0;
+                let mut align = 1;
+                for item in items {
+                    let layout = self.loadable_abi_layout(item, span, context)?;
+                    size = align_to(size, layout.align);
+                    size += layout.size;
+                    align = align.max(layout.align);
+                }
+                Ok(LoadableAbiLayout {
+                    size: align_to(size, align),
+                    align,
+                })
+            }
+            Ty::Item { item_id, args, .. } => match &self.input.hir.item(*item_id).kind {
+                ItemKind::Struct(_) => {
+                    // Keep struct layout recursive so async payloads and projected reads share
+                    // one aggregate contract instead of growing per-shape special cases.
+                    let mut size = 0;
+                    let mut align = 1;
+                    for field in self.struct_field_lowerings(ty, span, context)? {
+                        let layout = self.loadable_abi_layout(&field.ty, span, context)?;
+                        size = align_to(size, layout.align);
+                        size += layout.size;
+                        align = align.max(layout.align);
+                    }
+                    Ok(LoadableAbiLayout {
+                        size: align_to(size, align),
+                        align,
+                    })
+                }
+                ItemKind::Enum(_) => Ok(self.enum_lowering(ty, span, context)?.layout),
+                ItemKind::TypeAlias(alias) if args.is_empty() => {
+                    let target_ty = lower_type(self.input.hir, self.input.resolution, alias.ty);
+                    self.loadable_abi_layout(&target_ty, span, context)
+                }
+                _ => {
+                    let layout = scalar_abi_layout(ty, span, context)?;
+                    Ok(LoadableAbiLayout {
+                        size: layout.size,
+                        align: layout.align,
+                    })
+                }
+            },
+            _ => {
+                let layout = scalar_abi_layout(ty, span, context)?;
+                Ok(LoadableAbiLayout {
+                    size: layout.size,
+                    align: layout.align,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn struct_field_lowerings(
+        &self,
+        ty: &Ty,
+        span: Span,
+        context: &str,
+    ) -> Result<Vec<StructFieldLowering>, Diagnostic> {
+        let Ty::Item { item_id, args, .. } = ty else {
+            return Err(Diagnostic::error(format!(
+                "LLVM IR backend foundation does not support {context} `{ty}` yet"
+            ))
+            .with_label(Label::new(span)));
+        };
+        let item = self.input.hir.item(*item_id);
+        let ItemKind::Struct(struct_decl) = &item.kind else {
+            return Err(Diagnostic::error(format!(
+                "LLVM IR backend foundation does not support {context} `{ty}` yet"
+            ))
+            .with_label(Label::new(span)));
+        };
+        let substitutions =
+            self.generic_type_substitutions(&struct_decl.generics, args, ty, span, context)?;
+
+        struct_decl
+            .fields
+            .iter()
+            .map(|field| {
+                let ty = self.substitute_generic_ty(
+                    lower_type(self.input.hir, self.input.resolution, field.ty),
+                    &substitutions,
+                );
+                if is_void_ty(&ty) {
+                    return Err(Diagnostic::error(format!(
+                        "LLVM IR backend foundation does not support {context} `{ty}` yet"
+                    ))
+                    .with_label(Label::new(span)));
+                }
+                let llvm_ty = self.lower_llvm_type(&ty, span, context)?;
+                Ok(StructFieldLowering {
+                    name: field.name.clone(),
+                    ty,
+                    llvm_ty,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn enum_lowering(
+        &self,
+        ty: &Ty,
+        span: Span,
+        context: &str,
+    ) -> Result<EnumLowering, Diagnostic> {
+        let Ty::Item { item_id, args, .. } = ty else {
+            return Err(Diagnostic::error(format!(
+                "LLVM IR backend foundation does not support {context} `{ty}` yet"
+            ))
+            .with_label(Label::new(span)));
+        };
+        let item = self.input.hir.item(*item_id);
+        let ItemKind::Enum(enum_decl) = &item.kind else {
+            return Err(Diagnostic::error(format!(
+                "LLVM IR backend foundation does not support {context} `{ty}` yet"
+            ))
+            .with_label(Label::new(span)));
+        };
+        let substitutions =
+            self.generic_type_substitutions(&enum_decl.generics, args, ty, span, context)?;
+
+        let mut variants = Vec::with_capacity(enum_decl.variants.len());
+        let mut max_payload_size = 0;
+        let mut max_payload_align = 1;
+
+        for variant in &enum_decl.variants {
+            let mut fields = Vec::new();
+            let mut payload_size = 0;
+            let mut payload_align = 1;
+
+            match &variant.fields {
+                hir::VariantFields::Unit => {}
+                hir::VariantFields::Tuple(items) => {
+                    for &type_id in items {
+                        let ty = self.substitute_generic_ty(
+                            lower_type(self.input.hir, self.input.resolution, type_id),
+                            &substitutions,
+                        );
+                        if is_void_ty(&ty) {
+                            return Err(Diagnostic::error(format!(
+                                "LLVM IR backend foundation does not support {context} `{ty}` yet"
+                            ))
+                            .with_label(Label::new(span)));
+                        }
+                        let llvm_ty = self.lower_llvm_type(&ty, span, context)?;
+                        let layout = self.loadable_abi_layout(&ty, span, context)?;
+                        payload_size = align_to(payload_size, layout.align);
+                        payload_size += layout.size;
+                        payload_align = payload_align.max(layout.align);
+                        fields.push(EnumVariantFieldLowering {
+                            name: None,
+                            ty,
+                            llvm_ty,
+                        });
+                    }
+                }
+                hir::VariantFields::Struct(named_fields) => {
+                    for field in named_fields {
+                        let ty = self.substitute_generic_ty(
+                            lower_type(self.input.hir, self.input.resolution, field.ty),
+                            &substitutions,
+                        );
+                        if is_void_ty(&ty) {
+                            return Err(Diagnostic::error(format!(
+                                "LLVM IR backend foundation does not support {context} `{ty}` yet"
+                            ))
+                            .with_label(Label::new(span)));
+                        }
+                        let llvm_ty = self.lower_llvm_type(&ty, span, context)?;
+                        let layout = self.loadable_abi_layout(&ty, span, context)?;
+                        payload_size = align_to(payload_size, layout.align);
+                        payload_size += layout.size;
+                        payload_align = payload_align.max(layout.align);
+                        fields.push(EnumVariantFieldLowering {
+                            name: Some(field.name.clone()),
+                            ty,
+                            llvm_ty,
+                        });
+                    }
+                }
+            }
+
+            let payload_llvm_ty = (!fields.is_empty()).then(|| {
+                format!(
+                    "{{ {} }}",
+                    fields
+                        .iter()
+                        .map(|field| field.llvm_ty.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            });
+            if !fields.is_empty() {
+                max_payload_size = max_payload_size.max(align_to(payload_size, payload_align));
+                max_payload_align = max_payload_align.max(payload_align);
+            }
+
+            variants.push(EnumVariantLowering {
+                name: variant.name.clone(),
+                fields,
+                payload_llvm_ty,
+            });
+        }
+
+        let storage = if max_payload_size == 0 {
+            None
+        } else {
+            Some(self.enum_payload_storage_lowering(
+                max_payload_size,
+                max_payload_align,
+                span,
+                context,
+            )?)
+        };
+
+        let layout = if let Some(storage) = &storage {
+            let size = align_to(8, storage.align) + storage.size;
+            let align = 8u64.max(storage.align);
+            LoadableAbiLayout {
+                size: align_to(size, align),
+                align,
+            }
+        } else {
+            LoadableAbiLayout { size: 8, align: 8 }
+        };
+        let llvm_ty = if let Some(storage) = &storage {
+            format!("{{ i64, {} }}", storage.llvm_ty)
+        } else {
+            "{ i64 }".to_owned()
+        };
+
+        Ok(EnumLowering {
+            llvm_ty,
+            layout,
+            storage,
+            variants,
+        })
+    }
+
+    fn enum_payload_storage_lowering(
+        &self,
+        size: u64,
+        align: u64,
+        span: Span,
+        context: &str,
+    ) -> Result<EnumPayloadStorageLowering, Diagnostic> {
+        let element_llvm_ty = match align {
+            1 => "i8",
+            2 => "i16",
+            4 => "i32",
+            8 => "i64",
+            _ => {
+                return Err(Diagnostic::error(format!(
+                    "LLVM IR backend foundation does not support {context} payload alignment `{align}` yet"
+                ))
+                .with_label(Label::new(span)))
+            }
+        };
+        let count = size.div_ceil(align);
+        Ok(EnumPayloadStorageLowering {
+            llvm_ty: format!("[{count} x {element_llvm_ty}]"),
+            size: count * align,
+            align,
+        })
+    }
+
+    fn generic_type_substitutions(
+        &self,
+        generics: &[hir::GenericParam],
+        args: &[Ty],
+        ty: &Ty,
+        span: Span,
+        context: &str,
+    ) -> Result<BTreeMap<String, Ty>, Diagnostic> {
+        if generics.is_empty() && args.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        if generics.len() != args.len() {
+            return Err(Diagnostic::error(format!(
+                "LLVM IR backend foundation does not support {context} `{ty}` yet"
+            ))
+            .with_label(Label::new(span)));
+        }
+        Ok(generics
+            .iter()
+            .zip(args.iter())
+            .map(|(generic, arg)| (generic.name.clone(), arg.clone()))
+            .collect())
+    }
+
+    fn substitute_generic_ty(&self, ty: Ty, substitutions: &BTreeMap<String, Ty>) -> Ty {
+        if substitutions.is_empty() {
+            return ty;
+        }
+        match ty {
+            Ty::Generic(name) => substitutions
+                .get(&name)
+                .cloned()
+                .unwrap_or(Ty::Generic(name)),
+            Ty::Array { element, len } => Ty::Array {
+                element: Box::new(self.substitute_generic_ty(*element, substitutions)),
+                len,
+            },
+            Ty::Item {
+                item_id,
+                name,
+                args,
+            } => Ty::Item {
+                item_id,
+                name,
+                args: args
+                    .into_iter()
+                    .map(|arg| self.substitute_generic_ty(arg, substitutions))
+                    .collect(),
+            },
+            Ty::Import { path, args } => Ty::Import {
+                path,
+                args: args
+                    .into_iter()
+                    .map(|arg| self.substitute_generic_ty(arg, substitutions))
+                    .collect(),
+            },
+            Ty::Named { path, args } => Ty::Named {
+                path,
+                args: args
+                    .into_iter()
+                    .map(|arg| self.substitute_generic_ty(arg, substitutions))
+                    .collect(),
+            },
+            Ty::Pointer { is_const, inner } => Ty::Pointer {
+                is_const,
+                inner: Box::new(self.substitute_generic_ty(*inner, substitutions)),
+            },
+            Ty::Tuple(items) => Ty::Tuple(
+                items
+                    .into_iter()
+                    .map(|item| self.substitute_generic_ty(item, substitutions))
+                    .collect(),
+            ),
+            Ty::TaskHandle(output) => {
+                Ty::TaskHandle(Box::new(self.substitute_generic_ty(*output, substitutions)))
+            }
+            Ty::Callable { params, ret } => Ty::Callable {
+                params: params
+                    .into_iter()
+                    .map(|param| self.substitute_generic_ty(param, substitutions))
+                    .collect(),
+                ret: Box::new(self.substitute_generic_ty(*ret, substitutions)),
+            },
+            other => other,
+        }
+    }
+
+    pub(crate) fn enum_variant_lowering_for_path<'b>(
+        &self,
+        enum_lowering: &'b EnumLowering,
+        path: &ql_ast::Path,
+        ty: &Ty,
+        span: Span,
+        context: &str,
+    ) -> Result<(usize, &'b EnumVariantLowering), Diagnostic> {
+        let Some(variant_name) = path.segments.last() else {
+            return Err(Diagnostic::error(format!(
+                "LLVM IR backend foundation does not support {context} `{ty}` yet"
+            ))
+            .with_label(Label::new(span)));
+        };
+        enum_lowering
+            .variants
+            .iter()
+            .enumerate()
+            .find(|(_, variant)| variant.name == *variant_name)
+            .ok_or_else(|| {
+                Diagnostic::error(format!(
+                    "LLVM IR backend foundation could not resolve enum variant `{variant_name}` on `{ty}`"
+                ))
+                .with_label(Label::new(span))
+            })
+    }
+
+    fn resolve_local_struct_path(&self, path: &ql_ast::Path) -> Option<Ty> {
+        let name = path.segments.first()?;
+        let mut candidates = HashSet::new();
+
+        for item_id in self.input.hir.items.iter().copied() {
+            if matches!(
+                &self.input.hir.item(item_id).kind,
+                ItemKind::Struct(struct_decl) if path.segments.len() == 1 && struct_decl.name == *name
+            ) || matches!(
+                &self.input.hir.item(item_id).kind,
+                ItemKind::Enum(enum_decl) if enum_decl.name == *name
+            ) {
+                candidates.insert(item_id);
+            }
+        }
+
+        for scope in self.input.resolution.scopes.scopes() {
+            for binding in &scope.type_bindings {
+                if binding.name != *name {
+                    continue;
+                }
+                match &binding.resolution {
+                    TypeResolution::Item(item_id) => {
+                        candidates.insert(*item_id);
+                    }
+                    TypeResolution::Import(import_binding) => {
+                        let Some(target_name) = import_binding.path.segments.last() else {
+                            continue;
+                        };
+                        for item_id in self.input.hir.items.iter().copied() {
+                            if matches!(
+                                &self.input.hir.item(item_id).kind,
+                                ItemKind::Struct(struct_decl) if struct_decl.name == *target_name
+                            ) || matches!(
+                                &self.input.hir.item(item_id).kind,
+                                ItemKind::Enum(enum_decl) if enum_decl.name == *target_name
+                            ) {
+                                candidates.insert(item_id);
+                            }
+                        }
+                    }
+                    TypeResolution::Builtin(_) | TypeResolution::Generic(_) => {}
+                }
+            }
+        }
+
+        let mut candidates = candidates.into_iter();
+        let item_id = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+
+        match &self.input.hir.item(item_id).kind {
+            ItemKind::Struct(struct_decl) => Some(Ty::Item {
+                item_id,
+                name: struct_decl.name.clone(),
+                args: Vec::new(),
+            }),
+            ItemKind::Enum(enum_decl) => Some(Ty::Item {
+                item_id,
+                name: enum_decl.name.clone(),
+                args: Vec::new(),
+            }),
+            _ => None,
+        }
+    }
+}

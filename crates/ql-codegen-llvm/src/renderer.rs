@@ -1,0 +1,10315 @@
+//! `FunctionRenderer`: per-function body rendering into textual LLVM IR.
+
+use ql_ast::{BinaryOp, UnaryOp};
+use ql_hir::{self as hir};
+use ql_hir::{FunctionRef, ItemId, ItemKind, PatternKind};
+use ql_mir::{self as mir};
+use ql_mir::{Constant, LocalOrigin, Operand, Place, Rvalue, StatementKind, TerminatorKind};
+use ql_resolve::{BuiltinType, ValueResolution};
+use ql_runtime::RuntimeHook;
+use ql_span::Span;
+use ql_typeck::{Ty, TyArrayLen, lower_type};
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+
+use crate::abi::{const_or_static_item_type, for_await_index_slot_name, llvm_string_aggregate_ty};
+use crate::analysis::{
+    GuardScalarKind, callable_elided_block_tail_expr,
+    cleanup_bound_capturing_closure_value_for_expr, cleanup_capturing_closure_assignment,
+    cleanup_capturing_closure_binding_requires_runtime_eval,
+    cleanup_direct_capturing_closure_callee_expr,
+    cleanup_supported_capturing_closure_callee_closure,
+    cleanup_supported_shared_local_if_capturing_closure_binding,
+    cleanup_supported_shared_local_match_capturing_closure_binding,
+    direct_local_capturing_closure_for_expr, guard_call_arg_expr, guard_direct_callee_function,
+    guard_expr_place_with_ty, guard_literal_bool, guard_literal_int, guard_literal_source_expr,
+    guard_scalar_kind_for_ty, local_item_for_import_binding, local_item_for_import_path,
+    mir_local_for_hir_local, ordered_guard_call_args, pattern_kind, runtime_task_backed_item_value,
+    runtime_task_iterable_item_value, supported_bool_match_pattern,
+    supported_cleanup_bool_match_pattern, supported_cleanup_integer_match_pattern,
+    supported_cleanup_string_match_pattern,
+    supported_direct_local_capturing_closure_callee_closure,
+};
+use crate::emitter::ModuleEmitter;
+use crate::layout::{
+    AsyncTaskHandleInfo, AsyncTaskResultLayout, EnumLowering, EnumVariantLowering, LoweredValue,
+    PreparedFunction, ResolvedProjectionStep, StringLiteralKey, callable_ty_from_signature,
+    cleanup_call_result_ty, closure_llvm_name,
+};
+use crate::naming::{
+    arithmetic_opcode, backend_value_compatible, bool_match_dispatch_block_name,
+    bool_match_guard_block_name, compare_opcode, for_await_setup_block_name,
+    for_await_tuple_check_block_name, for_await_tuple_item_block_name, for_iterable_slot_name,
+    integer_match_dispatch_block_name, integer_match_guard_block_name, is_float_ty, is_void_ty,
+    llvm_slot_name, transparent_backend_value_ty, void_ty,
+};
+use crate::shapes::{
+    CleanupCapturingClosureBinding, CleanupCapturingClosureBindingValue,
+    CleanupDirectCapturingClosureExpr, CleanupIntegerCapturingClosureMatchArm, GuardBindingValue,
+    SupportedBoolGuard, SupportedBoolMatchPattern, SupportedCleanupSharedLocalIfBinding,
+    SupportedCleanupSharedLocalMatchBinding, SupportedForLoopIterableKind,
+    SupportedForLoopIterableRoot, SupportedForLoopLowering, SupportedIntegerMatchPattern,
+    SupportedMatchLowering, SupportedOrdinaryCapturingClosureCall, SupportedStringMatchPattern,
+    cleanup_for_iterable_shape, known_array_len,
+};
+
+pub(crate) struct FunctionRenderer<'a, 'b> {
+    pub(crate) emitter: &'a ModuleEmitter<'b>,
+    pub(crate) body: &'a mir::MirBody,
+    pub(crate) prepared: &'a PreparedFunction,
+    pub(crate) next_temp: usize,
+    pub(crate) cleanup_loop_labels: Vec<CleanupLoopLabels>,
+    pub(crate) cleanup_path_open: bool,
+    pub(crate) cleanup_bindings: Vec<GuardBindingValue>,
+    pub(crate) cleanup_capturing_closure_bindings: Vec<CleanupCapturingClosureBinding>,
+}
+
+pub(crate) struct CleanupLoopLabels {
+    continue_label: String,
+    break_label: String,
+}
+
+impl<'a, 'b> FunctionRenderer<'a, 'b> {
+    fn cleanup_binding(&self, local: hir::LocalId) -> Option<&LoweredValue> {
+        self.cleanup_bindings
+            .iter()
+            .rev()
+            .find(|binding| binding.local == local)
+            .map(|binding| &binding.value)
+    }
+
+    fn materialize_cleanup_binding_root(
+        &mut self,
+        output: &mut String,
+        local: hir::LocalId,
+    ) -> Option<(String, Ty)> {
+        let value = self.cleanup_binding(local)?.clone();
+        let slot = self.fresh_temp();
+        let _ = writeln!(output, "  {slot} = alloca {}", value.llvm_ty);
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {slot}",
+            value.llvm_ty, value.repr
+        );
+        Some((slot, value.ty))
+    }
+
+    pub(crate) fn render_statement(
+        &mut self,
+        output: &mut String,
+        block_id: mir::BasicBlockId,
+        statement: &mir::Statement,
+    ) {
+        match &statement.kind {
+            StatementKind::Assign { place, value } => {
+                let expected_ty = self.prepared_place_type(place, statement.span);
+                let target_is_void = expected_ty.as_ref().is_some_and(is_void_ty);
+                if let Some(rendered) = self.render_rvalue(
+                    output,
+                    block_id,
+                    value,
+                    expected_ty.as_ref(),
+                    statement.span,
+                ) && !target_is_void
+                    && !is_void_ty(&rendered.ty)
+                {
+                    let target_ptr = if place.projections.is_empty() {
+                        llvm_slot_name(self.body, place.base)
+                    } else {
+                        self.render_place_pointer(output, place, statement.span).0
+                    };
+                    let _ = writeln!(
+                        output,
+                        "  store {} {}, ptr {}",
+                        rendered.llvm_ty, rendered.repr, target_ptr
+                    );
+                }
+            }
+            StatementKind::BindPattern {
+                pattern, source, ..
+            } => match pattern_kind(self.emitter.input.hir, *pattern) {
+                PatternKind::Binding(_)
+                | PatternKind::Tuple(_)
+                | PatternKind::Array(_)
+                | PatternKind::TupleStruct { .. }
+                | PatternKind::Struct { .. } => {
+                    let rendered = self.render_operand(output, source, statement.span);
+                    self.bind_pattern_value(output, *pattern, rendered, statement.span);
+                }
+                PatternKind::Path(_)
+                | PatternKind::Integer(_)
+                | PatternKind::String(_)
+                | PatternKind::Bool(_)
+                | PatternKind::Wildcard => {}
+                _ => panic!("prepared patterns should only contain supported bind patterns"),
+            },
+            StatementKind::Eval { value } => {
+                let _ = self.render_rvalue(output, block_id, value, None, statement.span);
+            }
+            StatementKind::StorageLive { .. } | StatementKind::StorageDead { .. } => {}
+            StatementKind::RegisterCleanup { .. } => {}
+            StatementKind::RunCleanup { cleanup } => {
+                self.render_cleanup_action(output, *cleanup, statement.span);
+            }
+        }
+    }
+
+    fn render_cleanup_action(&mut self, output: &mut String, cleanup: mir::CleanupId, span: Span) {
+        self.cleanup_loop_labels.clear();
+        self.cleanup_path_open = true;
+        match &self.body.cleanup(cleanup).kind {
+            mir::CleanupKind::Defer { expr } => self.render_cleanup_expr(output, *expr, span),
+        }
+    }
+
+    fn render_cleanup_block_prefix(
+        &mut self,
+        output: &mut String,
+        block_id: hir::BlockId,
+        span: Span,
+    ) -> Option<hir::ExprId> {
+        let block = self.emitter.input.hir.block(block_id);
+        for statement_id in &block.statements {
+            if !self.cleanup_path_open {
+                return None;
+            }
+            self.render_cleanup_statement(output, *statement_id, span);
+        }
+        if self.cleanup_path_open {
+            block.tail
+        } else {
+            None
+        }
+    }
+
+    fn render_cleanup_block(&mut self, output: &mut String, block_id: hir::BlockId, span: Span) {
+        let binding_depth = self.cleanup_bindings.len();
+        let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+        if let Some(tail) = self.render_cleanup_block_prefix(output, block_id, span) {
+            self.render_cleanup_expr(output, tail, span);
+        }
+        self.cleanup_bindings.truncate(binding_depth);
+        self.cleanup_capturing_closure_bindings
+            .truncate(closure_binding_depth);
+    }
+
+    fn render_cleanup_statement(
+        &mut self,
+        output: &mut String,
+        statement_id: hir::StmtId,
+        span: Span,
+    ) {
+        match &self.emitter.input.hir.stmt(statement_id).kind {
+            hir::StmtKind::Let { pattern, value, .. } => {
+                self.render_cleanup_let(output, *pattern, *value, span)
+            }
+            hir::StmtKind::Expr { expr, .. } => {
+                if let hir::ExprKind::Binary {
+                    left,
+                    op: BinaryOp::Assign,
+                    right,
+                } = &self.emitter.input.hir.expr(*expr).kind
+                    && let Some(binding) = cleanup_capturing_closure_assignment(
+                        self.emitter.input.hir,
+                        self.emitter.input.resolution,
+                        self.body,
+                        &self.prepared.direct_local_capturing_closures,
+                        &self.cleanup_capturing_closure_bindings,
+                        *left,
+                        *right,
+                    )
+                {
+                    self.cleanup_capturing_closure_bindings.push(
+                        CleanupCapturingClosureBinding::direct(binding.local, binding.closure_id),
+                    );
+                    return;
+                }
+                self.render_cleanup_expr(output, *expr, span)
+            }
+            hir::StmtKind::While { condition, body } => {
+                self.render_cleanup_while(output, *condition, *body, span)
+            }
+            hir::StmtKind::Loop { body } => self.render_cleanup_loop(output, *body, span),
+            hir::StmtKind::For {
+                is_await,
+                pattern,
+                iterable,
+                body,
+            } => self.render_cleanup_for(output, *is_await, *pattern, *iterable, *body, span),
+            hir::StmtKind::Break => {
+                let labels = self.cleanup_loop_labels.last().unwrap_or_else(|| {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should only render `break` inside cleanup loops"
+                    )
+                });
+                let _ = writeln!(output, "  br label %{}", labels.break_label);
+                self.cleanup_path_open = false;
+            }
+            hir::StmtKind::Continue => {
+                let labels = self.cleanup_loop_labels.last().unwrap_or_else(|| {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should only render `continue` inside cleanup loops"
+                    )
+                });
+                let _ = writeln!(output, "  br label %{}", labels.continue_label);
+                self.cleanup_path_open = false;
+            }
+            hir::StmtKind::Return(_) | hir::StmtKind::Defer(_) => {
+                panic!(
+                    "supported cleanup lowering at {span:?} should only render let, expr, while, loop, for, break, or continue statements inside cleanup blocks"
+                )
+            }
+        }
+    }
+
+    fn render_cleanup_let(
+        &mut self,
+        output: &mut String,
+        pattern: hir::PatternId,
+        value: hir::ExprId,
+        span: Span,
+    ) {
+        if let PatternKind::Binding(local) = pattern_kind(self.emitter.input.hir, pattern) {
+            if let Some(binding_value) = cleanup_bound_capturing_closure_value_for_expr(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                &self.cleanup_capturing_closure_bindings,
+                value,
+            ) {
+                self.cleanup_capturing_closure_bindings
+                    .push(CleanupCapturingClosureBinding {
+                        local: *local,
+                        value: binding_value,
+                    });
+                return;
+            }
+            if let Some(callee) =
+                self.supported_direct_cleanup_capturing_closure_callee_for_expr(value)
+            {
+                if let CleanupDirectCapturingClosureExpr::Assignment(binding) = callee {
+                    self.cleanup_capturing_closure_bindings.push(
+                        CleanupCapturingClosureBinding::direct(binding.local, binding.closure_id),
+                    );
+                }
+                self.cleanup_capturing_closure_bindings.push(
+                    CleanupCapturingClosureBinding::direct(*local, callee.closure_id()),
+                );
+                return;
+            }
+            if let Some(binding) = cleanup_supported_shared_local_if_capturing_closure_binding(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                self.body,
+                &self.prepared.direct_local_capturing_closures,
+                &self.cleanup_capturing_closure_bindings,
+                value,
+            ) {
+                let rendered_binding = self
+                    .render_cleanup_shared_local_if_capturing_closure_binding(
+                        output, binding, span,
+                    );
+                self.cleanup_capturing_closure_bindings
+                    .push(CleanupCapturingClosureBinding {
+                        local: binding.target_local,
+                        value: rendered_binding.clone(),
+                    });
+                self.cleanup_capturing_closure_bindings
+                    .push(CleanupCapturingClosureBinding {
+                        local: *local,
+                        value: rendered_binding,
+                    });
+                return;
+            }
+            if let Some(binding) = cleanup_supported_shared_local_match_capturing_closure_binding(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                self.body,
+                &self.prepared.direct_local_capturing_closures,
+                &self.cleanup_capturing_closure_bindings,
+                value,
+            ) {
+                let target_local = match &binding {
+                    SupportedCleanupSharedLocalMatchBinding::Tagged { target_local, .. }
+                    | SupportedCleanupSharedLocalMatchBinding::Bool { target_local, .. }
+                    | SupportedCleanupSharedLocalMatchBinding::Integer { target_local, .. } => {
+                        *target_local
+                    }
+                };
+                let rendered_binding = self
+                    .render_cleanup_shared_local_match_capturing_closure_binding(
+                        output, &binding, span,
+                    );
+                self.cleanup_capturing_closure_bindings
+                    .push(CleanupCapturingClosureBinding {
+                        local: target_local,
+                        value: rendered_binding.clone(),
+                    });
+                self.cleanup_capturing_closure_bindings
+                    .push(CleanupCapturingClosureBinding {
+                        local: *local,
+                        value: rendered_binding,
+                    });
+                return;
+            }
+            if let Some(closure_id) = cleanup_supported_capturing_closure_callee_closure(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                self.body,
+                &self.prepared.direct_local_capturing_closures,
+                &self.cleanup_capturing_closure_bindings,
+                value,
+            ) {
+                if cleanup_capturing_closure_binding_requires_runtime_eval(
+                    self.emitter.input.hir,
+                    value,
+                ) {
+                    self.render_cleanup_capturing_closure_binding_expr(output, value, span);
+                }
+                self.cleanup_capturing_closure_bindings
+                    .push(CleanupCapturingClosureBinding::direct(*local, closure_id));
+                return;
+            }
+            if let Some(closure_id) = self.supported_direct_local_capturing_closure_for_expr(value)
+            {
+                self.cleanup_capturing_closure_bindings
+                    .push(CleanupCapturingClosureBinding::direct(*local, closure_id));
+                return;
+            }
+        }
+        let expected_ty = self
+            .emitter
+            .cleanup_let_expected_ty(pattern, value)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should only render binding, wildcard, tuple, or struct cleanup patterns"
+                )
+            });
+        let rendered = self.render_cleanup_value_expr(output, value, &expected_ty, span);
+        self.bind_cleanup_pattern(output, pattern, rendered, span);
+    }
+
+    fn render_cleanup_shared_local_if_capturing_closure_binding(
+        &mut self,
+        output: &mut String,
+        binding: SupportedCleanupSharedLocalIfBinding,
+        span: Span,
+    ) -> CleanupCapturingClosureBindingValue {
+        let condition = self.render_bool_guard_expr(output, binding.condition_expr, span, None);
+        let then_label = self.fresh_label("cleanup_then");
+        let else_label = self.fresh_label("cleanup_else");
+        let end_label = self.fresh_label("cleanup_end");
+        let _ = writeln!(
+            output,
+            "  br i1 {}, label %{then_label}, label %{else_label}",
+            condition.repr
+        );
+
+        let _ = writeln!(output, "{then_label}:");
+        self.cleanup_path_open = true;
+        let binding_depth = self.cleanup_bindings.len();
+        let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+        if let Some(tail) = self.render_cleanup_block_prefix(output, binding.then_branch, span) {
+            self.render_cleanup_capturing_closure_binding_expr(output, tail, span);
+        }
+        self.cleanup_bindings.truncate(binding_depth);
+        self.cleanup_capturing_closure_bindings
+            .truncate(closure_binding_depth);
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{else_label}:");
+        self.cleanup_path_open = true;
+        self.render_cleanup_capturing_closure_binding_expr(output, binding.else_expr, span);
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+
+        CleanupCapturingClosureBindingValue::IfBranch {
+            condition: Some(condition),
+            then_closure: binding.then_closure,
+            else_closure: binding.else_closure,
+        }
+    }
+
+    fn render_cleanup_shared_local_match_capturing_closure_binding(
+        &mut self,
+        output: &mut String,
+        binding: &SupportedCleanupSharedLocalMatchBinding,
+        span: Span,
+    ) -> CleanupCapturingClosureBindingValue {
+        match binding {
+            SupportedCleanupSharedLocalMatchBinding::Tagged {
+                expr_id, closures, ..
+            } => {
+                let tag_ty = Ty::Builtin(BuiltinType::Int);
+                let tag_llvm_ty = self
+                    .emitter
+                    .lower_llvm_type(&tag_ty, span, "cleanup match tag")
+                    .expect("supported cleanup lowering should lower cleanup match tags");
+                let tag_slot = self.fresh_temp();
+                let _ = writeln!(output, "  {tag_slot} = alloca {tag_llvm_ty}");
+                let hir::ExprKind::Match { value, arms } =
+                    &self.emitter.input.hir.expr(*expr_id).kind
+                else {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should preserve tagged match binding shape"
+                    )
+                };
+                self.render_cleanup_capturing_closure_binding_match_expr(
+                    output,
+                    *value,
+                    arms,
+                    span,
+                    Some(&tag_slot),
+                );
+                let tag = self.render_loaded_pointer_value(output, tag_slot, tag_ty, span);
+                CleanupCapturingClosureBindingValue::TaggedMatch {
+                    tag: Some(tag),
+                    closures: closures.clone(),
+                }
+            }
+            SupportedCleanupSharedLocalMatchBinding::Bool {
+                expr_id,
+                true_closure,
+                false_closure,
+                ..
+            } => {
+                let hir::ExprKind::Match { value, arms } =
+                    &self.emitter.input.hir.expr(*expr_id).kind
+                else {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should preserve bool match binding shape"
+                    )
+                };
+                let scrutinee = self.render_cleanup_value_expr(
+                    output,
+                    *value,
+                    &Ty::Builtin(BuiltinType::Bool),
+                    span,
+                );
+                self.render_cleanup_capturing_closure_binding_bool_match_expr(
+                    output,
+                    scrutinee.clone(),
+                    arms,
+                    span,
+                    None,
+                );
+                CleanupCapturingClosureBindingValue::BoolMatch {
+                    scrutinee: Some(scrutinee),
+                    true_closure: *true_closure,
+                    false_closure: *false_closure,
+                }
+            }
+            SupportedCleanupSharedLocalMatchBinding::Integer {
+                expr_id,
+                arms,
+                fallback_closure,
+                ..
+            } => {
+                let hir::ExprKind::Match {
+                    value,
+                    arms: match_arms,
+                } = &self.emitter.input.hir.expr(*expr_id).kind
+                else {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should preserve integer match binding shape"
+                    )
+                };
+                let scrutinee = self.render_cleanup_value_expr(
+                    output,
+                    *value,
+                    &Ty::Builtin(BuiltinType::Int),
+                    span,
+                );
+                self.render_cleanup_capturing_closure_binding_integer_match_expr(
+                    output,
+                    scrutinee.clone(),
+                    match_arms,
+                    span,
+                    None,
+                );
+                CleanupCapturingClosureBindingValue::IntegerMatch {
+                    scrutinee: Some(scrutinee),
+                    arms: arms.clone(),
+                    fallback_closure: *fallback_closure,
+                }
+            }
+        }
+    }
+
+    fn render_cleanup_capturing_closure_binding_expr(
+        &mut self,
+        output: &mut String,
+        expr_id: hir::ExprId,
+        span: Span,
+    ) {
+        match &self.emitter.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Question(inner) => {
+                self.render_cleanup_capturing_closure_binding_expr(output, *inner, span);
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
+                let binding_depth = self.cleanup_bindings.len();
+                let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+                if let Some(tail) = self.render_cleanup_block_prefix(output, *block_id, span) {
+                    self.render_cleanup_capturing_closure_binding_expr(output, tail, span);
+                }
+                self.cleanup_bindings.truncate(binding_depth);
+                self.cleanup_capturing_closure_bindings
+                    .truncate(closure_binding_depth);
+            }
+            hir::ExprKind::If {
+                condition,
+                then_branch,
+                else_branch: Some(other),
+            } => {
+                let condition = self.render_bool_guard_expr(output, *condition, span, None);
+                let then_label = self.fresh_label("cleanup_then");
+                let else_label = self.fresh_label("cleanup_else");
+                let end_label = self.fresh_label("cleanup_end");
+                let _ = writeln!(
+                    output,
+                    "  br i1 {}, label %{then_label}, label %{else_label}",
+                    condition.repr
+                );
+
+                let _ = writeln!(output, "{then_label}:");
+                self.cleanup_path_open = true;
+                let binding_depth = self.cleanup_bindings.len();
+                let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+                if let Some(tail) = self.render_cleanup_block_prefix(output, *then_branch, span) {
+                    self.render_cleanup_capturing_closure_binding_expr(output, tail, span);
+                }
+                self.cleanup_bindings.truncate(binding_depth);
+                self.cleanup_capturing_closure_bindings
+                    .truncate(closure_binding_depth);
+                let _ = writeln!(output, "  br label %{end_label}");
+
+                let _ = writeln!(output, "{else_label}:");
+                self.cleanup_path_open = true;
+                self.render_cleanup_capturing_closure_binding_expr(output, *other, span);
+                let _ = writeln!(output, "  br label %{end_label}");
+
+                let _ = writeln!(output, "{end_label}:");
+                self.cleanup_path_open = true;
+            }
+            hir::ExprKind::Match { value, arms } => {
+                self.render_cleanup_capturing_closure_binding_match_expr(
+                    output, *value, arms, span, None,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn render_cleanup_capturing_closure_binding_match_expr(
+        &mut self,
+        output: &mut String,
+        value_expr: hir::ExprId,
+        arms: &[hir::MatchArm],
+        span: Span,
+        match_tag_slot: Option<&str>,
+    ) {
+        let Some(scrutinee_ty) = self.emitter.input.typeck.expr_ty(value_expr) else {
+            panic!(
+                "supported cleanup lowering at {span:?} should type-check cleanup binding matches"
+            )
+        };
+
+        if scrutinee_ty.is_bool() {
+            let scrutinee = self.render_cleanup_value_expr(
+                output,
+                value_expr,
+                &Ty::Builtin(BuiltinType::Bool),
+                span,
+            );
+            self.render_cleanup_capturing_closure_binding_bool_match_expr(
+                output,
+                scrutinee,
+                arms,
+                span,
+                match_tag_slot,
+            );
+            return;
+        }
+
+        if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+            let scrutinee = self.render_cleanup_value_expr(
+                output,
+                value_expr,
+                &Ty::Builtin(BuiltinType::Int),
+                span,
+            );
+            self.render_cleanup_capturing_closure_binding_integer_match_expr(
+                output,
+                scrutinee,
+                arms,
+                span,
+                match_tag_slot,
+            );
+            return;
+        }
+
+        let scrutinee = self.render_cleanup_value_expr(output, value_expr, scrutinee_ty, span);
+        self.render_cleanup_capturing_closure_binding_guard_only_match_expr(
+            output,
+            scrutinee,
+            arms,
+            span,
+            match_tag_slot,
+        );
+    }
+
+    fn render_cleanup_capturing_closure_binding_bool_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        span: Span,
+        match_tag_slot: Option<&str>,
+    ) {
+        let end_label = self.fresh_label("cleanup_match_end");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_bool_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should only render supported bool cleanup-match patterns"
+                )
+            });
+            let body_label = self.fresh_label("cleanup_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_match_next")
+            };
+
+            match pattern {
+                SupportedBoolMatchPattern::True | SupportedBoolMatchPattern::False => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("cleanup_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = match pattern {
+                        SupportedBoolMatchPattern::True => scrutinee.repr.clone(),
+                        SupportedBoolMatchPattern::False => {
+                            let temp = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {temp} = icmp eq {} {}, false",
+                                scrutinee.llvm_ty, scrutinee.repr
+                            );
+                            temp
+                        }
+                        SupportedBoolMatchPattern::CatchAll => unreachable!(),
+                    };
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedBoolMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            if let Some(tag_slot) = match_tag_slot {
+                let _ = writeln!(output, "  store i64 {index}, ptr {tag_slot}");
+            }
+            self.render_cleanup_capturing_closure_binding_expr(output, arm.body, span);
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedBoolMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    fn render_cleanup_capturing_closure_binding_integer_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        span: Span,
+        match_tag_slot: Option<&str>,
+    ) {
+        let end_label = self.fresh_label("cleanup_match_end");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_integer_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should only render supported integer cleanup-match patterns"
+                )
+            });
+            let body_label = self.fresh_label("cleanup_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_match_next")
+            };
+
+            match &pattern {
+                SupportedIntegerMatchPattern::Literal(value) => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("cleanup_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {condition} = icmp eq {} {}, {}",
+                        scrutinee.llvm_ty, scrutinee.repr, value
+                    );
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedIntegerMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            if let Some(tag_slot) = match_tag_slot {
+                let _ = writeln!(output, "  store i64 {index}, ptr {tag_slot}");
+            }
+            self.render_cleanup_capturing_closure_binding_expr(output, arm.body, span);
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedIntegerMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    fn render_cleanup_capturing_closure_binding_guard_only_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        span: Span,
+        match_tag_slot: Option<&str>,
+    ) {
+        let end_label = self.fresh_label("cleanup_match_end");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let body_label = self.fresh_label("cleanup_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_match_next")
+            };
+            let binding_depth = self.cleanup_bindings.len();
+            let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+            self.bind_cleanup_pattern(output, arm.pattern, scrutinee.clone(), span);
+
+            if let Some(guard) = arm.guard {
+                let guard = self.render_bool_guard_expr(output, guard, span, None);
+                let _ = writeln!(
+                    output,
+                    "  br i1 {}, label %{body_label}, label %{next_label}",
+                    guard.repr
+                );
+            } else {
+                let _ = writeln!(output, "  br label %{body_label}");
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            if let Some(tag_slot) = match_tag_slot {
+                let _ = writeln!(output, "  store i64 {index}, ptr {tag_slot}");
+            }
+            self.render_cleanup_capturing_closure_binding_expr(output, arm.body, span);
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            self.cleanup_bindings.truncate(binding_depth);
+            self.cleanup_capturing_closure_bindings
+                .truncate(closure_binding_depth);
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    fn bind_cleanup_pattern(
+        &mut self,
+        output: &mut String,
+        pattern: hir::PatternId,
+        value: LoweredValue,
+        span: Span,
+    ) {
+        match pattern_kind(self.emitter.input.hir, pattern) {
+            PatternKind::Binding(local) => {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local: *local,
+                    value,
+                });
+            }
+            PatternKind::Tuple(items) => {
+                let Ty::Tuple(item_tys) = &value.ty else {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should only destructure tuple cleanup values with tuple patterns"
+                    );
+                };
+                assert_eq!(
+                    items.len(),
+                    item_tys.len(),
+                    "supported cleanup lowering at {span:?} should only destructure tuple cleanup values with matching arity"
+                );
+                for (index, (item, item_ty)) in items.iter().zip(item_tys.iter()).enumerate() {
+                    let item_llvm_ty = self
+                        .emitter
+                        .lower_llvm_type(item_ty, span, "cleanup tuple pattern item")
+                        .expect(
+                            "supported cleanup lowering should lower cleanup tuple pattern items",
+                        );
+                    let item_value = self.extract_aggregate_value(
+                        output,
+                        &value,
+                        index,
+                        item_ty.clone(),
+                        item_llvm_ty,
+                    );
+                    self.bind_cleanup_pattern(output, *item, item_value, span);
+                }
+            }
+            PatternKind::Array(items) => {
+                let Ty::Array { element, len } = &value.ty else {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should only destructure fixed-array cleanup values with fixed-array patterns"
+                    );
+                };
+                let len = known_array_len(len).expect(
+                    "supported cleanup lowering should only destructure concrete fixed-array values",
+                );
+                assert_eq!(
+                    items.len(),
+                    len,
+                    "supported cleanup lowering at {span:?} should only destructure fixed-array cleanup values with matching arity"
+                );
+                let item_llvm_ty = self
+                    .emitter
+                    .lower_llvm_type(element, span, "cleanup fixed-array pattern item")
+                    .expect(
+                        "supported cleanup lowering should lower cleanup fixed-array pattern items",
+                    );
+                for (index, item) in items.iter().enumerate() {
+                    let item_value = self.extract_aggregate_value(
+                        output,
+                        &value,
+                        index,
+                        element.as_ref().clone(),
+                        item_llvm_ty.clone(),
+                    );
+                    self.bind_cleanup_pattern(output, *item, item_value, span);
+                }
+            }
+            PatternKind::Struct { fields, .. } => {
+                let field_layouts = self
+                    .emitter
+                    .struct_field_lowerings(&value.ty, span, "cleanup struct pattern")
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "supported cleanup lowering at {span:?} should only destructure struct cleanup values with struct patterns"
+                        )
+                    });
+                for field in fields {
+                    let (index, field_layout) = field_layouts
+                        .iter()
+                        .enumerate()
+                        .find(|(_, candidate)| candidate.name == field.name)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "supported cleanup lowering at {span:?} should only destructure cleanup struct patterns with known fields"
+                            )
+                        });
+                    let field_value = self.extract_aggregate_value(
+                        output,
+                        &value,
+                        index,
+                        field_layout.ty.clone(),
+                        field_layout.llvm_ty.clone(),
+                    );
+                    self.bind_cleanup_pattern(output, field.pattern, field_value, span);
+                }
+            }
+            PatternKind::Wildcard => {}
+            _ => panic!(
+                "supported cleanup lowering at {span:?} should only destructure binding, wildcard, tuple, fixed-array, or struct cleanup patterns"
+            ),
+        }
+    }
+
+    fn bind_pattern_value(
+        &mut self,
+        output: &mut String,
+        pattern: hir::PatternId,
+        value: LoweredValue,
+        span: Span,
+    ) {
+        match pattern_kind(self.emitter.input.hir, pattern) {
+            PatternKind::Binding(local) => {
+                let binding_local = self
+                    .body
+                    .local_ids()
+                    .find(|candidate| {
+                        matches!(
+                            self.body.local(*candidate).origin,
+                            LocalOrigin::Binding(hir_local) if hir_local == *local
+                        )
+                    })
+                    .expect("binding local should exist in MIR body");
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {}",
+                    value.llvm_ty,
+                    value.repr,
+                    llvm_slot_name(self.body, binding_local)
+                );
+            }
+            PatternKind::Tuple(items) => {
+                let Ty::Tuple(item_tys) = &value.ty else {
+                    panic!(
+                        "supported bind-pattern lowering at {span:?} should only destructure tuple values with tuple patterns"
+                    );
+                };
+                assert_eq!(
+                    items.len(),
+                    item_tys.len(),
+                    "supported bind-pattern lowering at {span:?} should only destructure tuple values with matching arity"
+                );
+                for (index, (item, item_ty)) in items.iter().zip(item_tys.iter()).enumerate() {
+                    let item_llvm_ty = self
+                        .emitter
+                        .lower_llvm_type(item_ty, span, "tuple pattern item")
+                        .expect("supported bind-pattern lowering should lower tuple pattern items");
+                    let item_value = self.extract_aggregate_value(
+                        output,
+                        &value,
+                        index,
+                        item_ty.clone(),
+                        item_llvm_ty,
+                    );
+                    self.bind_pattern_value(output, *item, item_value, span);
+                }
+            }
+            PatternKind::Array(items) => {
+                let Ty::Array { element, len } = &value.ty else {
+                    panic!(
+                        "supported bind-pattern lowering at {span:?} should only destructure fixed-array values with fixed-array patterns"
+                    );
+                };
+                let len = known_array_len(len).expect(
+                    "supported bind-pattern lowering should only destructure concrete fixed-array values",
+                );
+                assert_eq!(
+                    items.len(),
+                    len,
+                    "supported bind-pattern lowering at {span:?} should only destructure fixed-array values with matching arity"
+                );
+                let item_llvm_ty = self
+                    .emitter
+                    .lower_llvm_type(element, span, "fixed-array pattern item")
+                    .expect(
+                        "supported bind-pattern lowering should lower fixed-array pattern items",
+                    );
+                for (index, item) in items.iter().enumerate() {
+                    let item_value = self.extract_aggregate_value(
+                        output,
+                        &value,
+                        index,
+                        element.as_ref().clone(),
+                        item_llvm_ty.clone(),
+                    );
+                    self.bind_pattern_value(output, *item, item_value, span);
+                }
+            }
+            PatternKind::TupleStruct { path, items } => {
+                let enum_lowering = self
+                    .emitter
+                    .enum_lowering(&value.ty, span, "tuple-struct pattern")
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "supported bind-pattern lowering at {span:?} should only destructure enum values with tuple-struct patterns"
+                        )
+                    });
+                let (_, variant) = self
+                    .emitter
+                    .enum_variant_lowering_for_path(
+                        &enum_lowering,
+                        path,
+                        &value.ty,
+                        span,
+                        "tuple-struct pattern",
+                    )
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "supported bind-pattern lowering at {span:?} should only destructure known enum variants"
+                        )
+                    });
+                assert_eq!(
+                    items.len(),
+                    variant.fields.len(),
+                    "supported bind-pattern lowering at {span:?} should only destructure tuple-struct patterns with matching arity"
+                );
+                let enum_slot = self.materialize_loadable_value_slot(output, &value);
+                let payload_ptr =
+                    self.enum_variant_payload_ptr(output, &enum_slot, &enum_lowering, variant);
+                for (index, (item, field)) in items.iter().zip(variant.fields.iter()).enumerate() {
+                    let field_ptr = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {field_ptr} = getelementptr inbounds {}, ptr {payload_ptr}, i32 0, i32 {index}",
+                        variant
+                            .payload_llvm_ty
+                            .as_ref()
+                            .expect("tuple enum patterns should have payloads")
+                    );
+                    let field_value =
+                        self.render_loaded_pointer_value(output, field_ptr, field.ty.clone(), span);
+                    self.bind_pattern_value(output, *item, field_value, span);
+                }
+            }
+            PatternKind::Struct { fields, .. } => {
+                if matches!(
+                    &value.ty,
+                    Ty::Item { item_id, .. }
+                        if matches!(&self.emitter.input.hir.item(*item_id).kind, ItemKind::Enum(_))
+                ) {
+                    let enum_lowering = self
+                        .emitter
+                        .enum_lowering(&value.ty, span, "struct pattern")
+                        .unwrap_or_else(|_| {
+                            panic!(
+                                "supported bind-pattern lowering at {span:?} should only destructure enum values with struct patterns"
+                            )
+                        });
+                    let path = match pattern_kind(self.emitter.input.hir, pattern) {
+                        PatternKind::Struct { path, .. } => path,
+                        _ => unreachable!("checked struct pattern"),
+                    };
+                    let (_, variant) = self
+                        .emitter
+                        .enum_variant_lowering_for_path(
+                            &enum_lowering,
+                            path,
+                            &value.ty,
+                            span,
+                            "struct pattern",
+                        )
+                        .unwrap_or_else(|_| {
+                            panic!(
+                                "supported bind-pattern lowering at {span:?} should only destructure known enum variants"
+                            )
+                        });
+                    let enum_slot = self.materialize_loadable_value_slot(output, &value);
+                    let payload_ptr =
+                        self.enum_variant_payload_ptr(output, &enum_slot, &enum_lowering, variant);
+                    for field in fields {
+                        let (index, field_layout) = variant
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .find(|(_, candidate)| candidate.name.as_deref() == Some(field.name.as_str()))
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "supported bind-pattern lowering at {span:?} should only destructure struct patterns with known fields"
+                                )
+                            });
+                        let field_ptr = self.fresh_temp();
+                        let _ = writeln!(
+                            output,
+                            "  {field_ptr} = getelementptr inbounds {}, ptr {payload_ptr}, i32 0, i32 {index}",
+                            variant
+                                .payload_llvm_ty
+                                .as_ref()
+                                .expect("struct enum patterns should have payloads")
+                        );
+                        let field_value = self.render_loaded_pointer_value(
+                            output,
+                            field_ptr,
+                            field_layout.ty.clone(),
+                            span,
+                        );
+                        self.bind_pattern_value(output, field.pattern, field_value, span);
+                    }
+                } else {
+                    let field_layouts = self
+                        .emitter
+                        .struct_field_lowerings(&value.ty, span, "struct pattern")
+                        .unwrap_or_else(|_| {
+                            panic!(
+                                "supported bind-pattern lowering at {span:?} should only destructure struct values with struct patterns"
+                            )
+                        });
+                    for field in fields {
+                        let (index, field_layout) = field_layouts
+                            .iter()
+                            .enumerate()
+                            .find(|(_, candidate)| candidate.name == field.name)
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "supported bind-pattern lowering at {span:?} should only destructure struct patterns with known fields"
+                                )
+                            });
+                        let field_value = self.extract_aggregate_value(
+                            output,
+                            &value,
+                            index,
+                            field_layout.ty.clone(),
+                            field_layout.llvm_ty.clone(),
+                        );
+                        self.bind_pattern_value(output, field.pattern, field_value, span);
+                    }
+                }
+            }
+            PatternKind::Path(_)
+            | PatternKind::Integer(_)
+            | PatternKind::String(_)
+            | PatternKind::Bool(_)
+            | PatternKind::Wildcard => {}
+            _ => panic!(
+                "supported bind-pattern lowering at {span:?} should only destructure binding, wildcard, tuple, tuple-struct, fixed-array, or struct patterns"
+            ),
+        }
+    }
+
+    fn materialize_loadable_value_slot(
+        &mut self,
+        output: &mut String,
+        value: &LoweredValue,
+    ) -> String {
+        let slot = self.fresh_temp();
+        let _ = writeln!(output, "  {slot} = alloca {}", value.llvm_ty);
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {slot}",
+            value.llvm_ty, value.repr
+        );
+        slot
+    }
+
+    fn enum_variant_payload_ptr(
+        &mut self,
+        output: &mut String,
+        enum_slot: &str,
+        enum_lowering: &EnumLowering,
+        variant: &EnumVariantLowering,
+    ) -> String {
+        assert!(
+            variant.payload_llvm_ty.is_some() && enum_lowering.storage.is_some(),
+            "enum payload pointer requests should only happen for payload-bearing variants"
+        );
+        let payload_storage_ptr = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {payload_storage_ptr} = getelementptr inbounds {}, ptr {enum_slot}, i32 0, i32 1",
+            enum_lowering.llvm_ty
+        );
+        payload_storage_ptr
+    }
+
+    fn extract_aggregate_value(
+        &mut self,
+        output: &mut String,
+        aggregate: &LoweredValue,
+        index: usize,
+        ty: Ty,
+        llvm_ty: String,
+    ) -> LoweredValue {
+        let temp = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {temp} = extractvalue {} {}, {index}",
+            aggregate.llvm_ty, aggregate.repr
+        );
+        LoweredValue {
+            ty,
+            llvm_ty,
+            repr: temp,
+        }
+    }
+
+    fn render_cleanup_while(
+        &mut self,
+        output: &mut String,
+        condition: hir::ExprId,
+        body: hir::BlockId,
+        span: Span,
+    ) {
+        let cond_label = self.fresh_label("cleanup_while_cond");
+        let body_label = self.fresh_label("cleanup_while_body");
+        let end_label = self.fresh_label("cleanup_while_end");
+        let _ = writeln!(output, "  br label %{cond_label}");
+        let _ = writeln!(output, "{cond_label}:");
+        let condition = self.render_bool_guard_expr(output, condition, span, None);
+        let _ = writeln!(
+            output,
+            "  br i1 {}, label %{body_label}, label %{end_label}",
+            condition.repr
+        );
+        let _ = writeln!(output, "{body_label}:");
+        self.cleanup_loop_labels.push(CleanupLoopLabels {
+            continue_label: cond_label.clone(),
+            break_label: end_label.clone(),
+        });
+        self.cleanup_path_open = true;
+        self.render_cleanup_block(output, body, span);
+        let body_falls_through = self.cleanup_path_open;
+        self.cleanup_loop_labels.pop();
+        if body_falls_through {
+            let _ = writeln!(output, "  br label %{cond_label}");
+        }
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    fn render_cleanup_loop(&mut self, output: &mut String, body: hir::BlockId, span: Span) {
+        let body_label = self.fresh_label("cleanup_loop_body");
+        let end_label = self.fresh_label("cleanup_loop_end");
+        let _ = writeln!(output, "  br label %{body_label}");
+        let _ = writeln!(output, "{body_label}:");
+        self.cleanup_loop_labels.push(CleanupLoopLabels {
+            continue_label: body_label.clone(),
+            break_label: end_label.clone(),
+        });
+        self.cleanup_path_open = true;
+        self.render_cleanup_block(output, body, span);
+        let body_falls_through = self.cleanup_path_open;
+        self.cleanup_loop_labels.pop();
+        if body_falls_through {
+            let _ = writeln!(output, "  br label %{body_label}");
+        }
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    fn render_cleanup_for(
+        &mut self,
+        output: &mut String,
+        is_await: bool,
+        pattern: hir::PatternId,
+        iterable: hir::ExprId,
+        body: hir::BlockId,
+        span: Span,
+    ) {
+        let iterable_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(iterable)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!("supported cleanup lowering at {span:?} should type-check cleanup `for` iterables")
+            });
+        let (iterable_kind, element_ty, iterable_len) =
+            cleanup_for_iterable_shape(&iterable_ty).unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should only render fixed-shape cleanup `for` iterables"
+                )
+            });
+        let (item_ty, auto_await_task_elements) = if is_await {
+            match &element_ty {
+                Ty::TaskHandle(result_ty) => ((**result_ty).clone(), true),
+                _ => (element_ty.clone(), false),
+            }
+        } else {
+            (element_ty.clone(), false)
+        };
+        let rendered_iterable =
+            self.render_cleanup_value_expr(output, iterable, &iterable_ty, span);
+        let iterable_slot = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {iterable_slot} = alloca {}",
+            rendered_iterable.llvm_ty
+        );
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {iterable_slot}",
+            rendered_iterable.llvm_ty, rendered_iterable.repr
+        );
+
+        match iterable_kind {
+            SupportedForLoopIterableKind::Array => {
+                self.render_cleanup_array_for(
+                    output,
+                    iterable_slot,
+                    &iterable_ty,
+                    &element_ty,
+                    &item_ty,
+                    auto_await_task_elements,
+                    iterable_len,
+                    pattern,
+                    body,
+                    span,
+                );
+            }
+            SupportedForLoopIterableKind::Tuple => {
+                self.render_cleanup_tuple_for(
+                    output,
+                    iterable_slot,
+                    &iterable_ty,
+                    &element_ty,
+                    &item_ty,
+                    auto_await_task_elements,
+                    iterable_len,
+                    pattern,
+                    body,
+                    span,
+                );
+            }
+        }
+    }
+
+    fn render_cleanup_array_for(
+        &mut self,
+        output: &mut String,
+        iterable_slot: String,
+        iterable_ty: &Ty,
+        element_ty: &Ty,
+        item_ty: &Ty,
+        auto_await_task_elements: bool,
+        iterable_len: usize,
+        pattern: hir::PatternId,
+        body: hir::BlockId,
+        span: Span,
+    ) {
+        let iterable_llvm_ty = self
+            .emitter
+            .lower_llvm_type(iterable_ty, span, "cleanup for iterable")
+            .expect("supported cleanup lowering should lower cleanup `for` array iterables");
+        let element_llvm_ty = self
+            .emitter
+            .lower_llvm_type(element_ty, span, "cleanup for item")
+            .expect("supported cleanup lowering should lower cleanup `for` array items");
+        let index_slot = self.fresh_temp();
+        let cond_label = self.fresh_label("cleanup_for_cond");
+        let body_label = self.fresh_label("cleanup_for_body");
+        let step_label = self.fresh_label("cleanup_for_step");
+        let end_label = self.fresh_label("cleanup_for_end");
+        let _ = writeln!(output, "  {index_slot} = alloca i64");
+        let _ = writeln!(output, "  store i64 0, ptr {index_slot}");
+        let _ = writeln!(output, "  br label %{cond_label}");
+        let _ = writeln!(output, "{cond_label}:");
+        let index = self.fresh_temp();
+        let continue_flag = self.fresh_temp();
+        let _ = writeln!(output, "  {index} = load i64, ptr {index_slot}");
+        let _ = writeln!(
+            output,
+            "  {continue_flag} = icmp ult i64 {index}, {iterable_len}"
+        );
+        let _ = writeln!(
+            output,
+            "  br i1 {continue_flag}, label %{body_label}, label %{end_label}"
+        );
+        let _ = writeln!(output, "{body_label}:");
+        let item_ptr = self.fresh_temp();
+        let item_repr = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {item_ptr} = getelementptr inbounds {iterable_llvm_ty}, ptr {iterable_slot}, i64 0, i64 {index}"
+        );
+        let _ = writeln!(
+            output,
+            "  {item_repr} = load {element_llvm_ty}, ptr {item_ptr}"
+        );
+        self.render_cleanup_for_item(
+            output,
+            pattern,
+            LoweredValue {
+                ty: element_ty.clone(),
+                llvm_ty: element_llvm_ty.clone(),
+                repr: item_repr,
+            },
+            item_ty,
+            auto_await_task_elements,
+            step_label.clone(),
+            end_label.clone(),
+            body,
+            span,
+        );
+        let body_falls_through = self.cleanup_path_open;
+        if body_falls_through {
+            let _ = writeln!(output, "  br label %{step_label}");
+        }
+        let _ = writeln!(output, "{step_label}:");
+        let next_index = self.fresh_temp();
+        let _ = writeln!(output, "  {next_index} = add i64 {index}, 1");
+        let _ = writeln!(output, "  store i64 {next_index}, ptr {index_slot}");
+        let _ = writeln!(output, "  br label %{cond_label}");
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    fn render_cleanup_tuple_for(
+        &mut self,
+        output: &mut String,
+        iterable_slot: String,
+        iterable_ty: &Ty,
+        element_ty: &Ty,
+        item_ty: &Ty,
+        auto_await_task_elements: bool,
+        iterable_len: usize,
+        pattern: hir::PatternId,
+        body: hir::BlockId,
+        span: Span,
+    ) {
+        let iterable_llvm_ty = self
+            .emitter
+            .lower_llvm_type(iterable_ty, span, "cleanup for iterable")
+            .expect("supported cleanup lowering should lower cleanup `for` tuple iterables");
+        let element_llvm_ty = self
+            .emitter
+            .lower_llvm_type(element_ty, span, "cleanup for item")
+            .expect("supported cleanup lowering should lower cleanup `for` tuple items");
+        let end_label = self.fresh_label("cleanup_for_end");
+        let mut item_label = self.fresh_label("cleanup_for_tuple_item");
+        let _ = writeln!(output, "  br label %{item_label}");
+
+        for index in 0..iterable_len {
+            let _ = writeln!(output, "{item_label}:");
+            let item_ptr = self.fresh_temp();
+            let item_repr = self.fresh_temp();
+            let next_label = if index + 1 < iterable_len {
+                self.fresh_label("cleanup_for_tuple_item")
+            } else {
+                end_label.clone()
+            };
+            let _ = writeln!(
+                output,
+                "  {item_ptr} = getelementptr inbounds {iterable_llvm_ty}, ptr {iterable_slot}, i32 0, i32 {index}"
+            );
+            let _ = writeln!(
+                output,
+                "  {item_repr} = load {element_llvm_ty}, ptr {item_ptr}"
+            );
+            self.render_cleanup_for_item(
+                output,
+                pattern,
+                LoweredValue {
+                    ty: element_ty.clone(),
+                    llvm_ty: element_llvm_ty.clone(),
+                    repr: item_repr,
+                },
+                item_ty,
+                auto_await_task_elements,
+                next_label.clone(),
+                end_label.clone(),
+                body,
+                span,
+            );
+            let body_falls_through = self.cleanup_path_open;
+            if body_falls_through {
+                let _ = writeln!(output, "  br label %{next_label}");
+            }
+            item_label = next_label;
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    fn render_cleanup_for_item(
+        &mut self,
+        output: &mut String,
+        pattern: hir::PatternId,
+        element: LoweredValue,
+        item_ty: &Ty,
+        auto_await_task_elements: bool,
+        continue_label: String,
+        break_label: String,
+        body: hir::BlockId,
+        span: Span,
+    ) {
+        let item = if auto_await_task_elements {
+            let handle_info = self.task_handle_info_for_ty(&element.ty, span);
+            self.render_await_handle(output, element, handle_info, span)
+                .expect("prepared cleanup `for await` lowering should produce an item value")
+        } else {
+            element
+        };
+        assert!(
+            item_ty.compatible_with(&item.ty),
+            "supported cleanup lowering at {span:?} should only bind compatible cleanup `for` items"
+        );
+        let binding_depth = self.cleanup_bindings.len();
+        self.bind_cleanup_pattern(output, pattern, item, span);
+        self.cleanup_loop_labels.push(CleanupLoopLabels {
+            continue_label,
+            break_label,
+        });
+        self.cleanup_path_open = true;
+        let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+        self.render_cleanup_block(output, body, span);
+        self.cleanup_loop_labels.pop();
+        self.cleanup_bindings.truncate(binding_depth);
+        self.cleanup_capturing_closure_bindings
+            .truncate(closure_binding_depth);
+    }
+
+    fn render_cleanup_expr(&mut self, output: &mut String, expr_id: hir::ExprId, span: Span) {
+        match &self.emitter.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Call { callee, args } => {
+                let _ = self.render_cleanup_call(output, *callee, args, span);
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
+                self.render_cleanup_block(output, *block_id, span);
+            }
+            hir::ExprKind::Question(inner) => {
+                self.render_cleanup_expr(output, *inner, span);
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Await,
+                expr,
+            } => {
+                let _ = self.render_cleanup_await_expr(output, *expr, span);
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Spawn,
+                expr,
+            } => {
+                let _ = self.render_cleanup_spawn_expr(output, *expr, span);
+            }
+            hir::ExprKind::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => {
+                let _ = self.render_cleanup_assignment_expr(output, *left, *right, span);
+            }
+            hir::ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                let condition = self.render_bool_guard_expr(output, *condition, span, None);
+                let then_label = self.fresh_label("cleanup_then");
+                let else_label = self.fresh_label("cleanup_else");
+                let end_label = self.fresh_label("cleanup_end");
+                let _ = writeln!(
+                    output,
+                    "  br i1 {}, label %{then_label}, label %{else_label}",
+                    condition.repr
+                );
+                let _ = writeln!(output, "{then_label}:");
+                self.cleanup_path_open = true;
+                self.render_cleanup_block(output, *then_branch, span);
+                if self.cleanup_path_open {
+                    let _ = writeln!(output, "  br label %{end_label}");
+                }
+                let _ = writeln!(output, "{else_label}:");
+                self.cleanup_path_open = true;
+                if let Some(other) = else_branch {
+                    self.render_cleanup_expr(output, *other, span);
+                }
+                if self.cleanup_path_open {
+                    let _ = writeln!(output, "  br label %{end_label}");
+                }
+                let _ = writeln!(output, "{end_label}:");
+                self.cleanup_path_open = true;
+            }
+            hir::ExprKind::Match { value, arms } => {
+                self.render_cleanup_match_expr(output, *value, arms, span);
+            }
+            _ => panic!("prepared functions should not contain unsupported cleanup expressions"),
+        }
+    }
+
+    fn render_cleanup_assignment_expr(
+        &mut self,
+        output: &mut String,
+        target_expr: hir::ExprId,
+        value_expr: hir::ExprId,
+        span: Span,
+    ) -> LoweredValue {
+        let (place, target_ty) = guard_expr_place_with_ty(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            self.body,
+            &self.prepared.local_types,
+            None,
+            target_expr,
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "supported cleanup lowering at {span:?} should only assign through supported cleanup local/projection places"
+            )
+        });
+        let rendered = self.render_cleanup_value_expr(output, value_expr, &target_ty, span);
+        assert!(
+            target_ty.compatible_with(&rendered.ty),
+            "supported cleanup lowering at {span:?} should only store compatible cleanup assignment values"
+        );
+        let target_ptr = self.render_place_pointer(output, &place, span).0;
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {}",
+            rendered.llvm_ty, rendered.repr, target_ptr
+        );
+        rendered
+    }
+
+    fn render_cleanup_match_expr(
+        &mut self,
+        output: &mut String,
+        value_expr: hir::ExprId,
+        arms: &[hir::MatchArm],
+        span: Span,
+    ) {
+        let Some(scrutinee_ty) = self.emitter.input.typeck.expr_ty(value_expr) else {
+            panic!("supported cleanup lowering at {span:?} should type-check cleanup matches")
+        };
+
+        if scrutinee_ty.is_bool() {
+            let scrutinee = self.render_cleanup_value_expr(
+                output,
+                value_expr,
+                &Ty::Builtin(BuiltinType::Bool),
+                span,
+            );
+            self.render_cleanup_bool_match_expr(output, scrutinee, arms, span);
+            return;
+        }
+
+        if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+            let scrutinee = self.render_cleanup_value_expr(
+                output,
+                value_expr,
+                &Ty::Builtin(BuiltinType::Int),
+                span,
+            );
+            self.render_cleanup_integer_match_expr(output, scrutinee, arms, span);
+            return;
+        }
+
+        if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::String)) {
+            let scrutinee = self.render_cleanup_value_expr(
+                output,
+                value_expr,
+                &Ty::Builtin(BuiltinType::String),
+                span,
+            );
+            self.render_cleanup_string_match_expr(output, scrutinee, arms, span);
+            return;
+        }
+
+        let scrutinee = self.render_cleanup_value_expr(output, value_expr, scrutinee_ty, span);
+        self.render_cleanup_guard_only_match_expr(output, scrutinee, arms, span);
+    }
+
+    fn render_cleanup_guard_only_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        span: Span,
+    ) {
+        let end_label = self.fresh_label("cleanup_match_end");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let body_label = self.fresh_label("cleanup_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_match_next")
+            };
+            let binding_depth = self.cleanup_bindings.len();
+            let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+            self.bind_cleanup_pattern(output, arm.pattern, scrutinee.clone(), span);
+
+            if let Some(guard) = arm.guard {
+                let guard = self.render_bool_guard_expr(output, guard, span, None);
+                let _ = writeln!(
+                    output,
+                    "  br i1 {}, label %{body_label}, label %{next_label}",
+                    guard.repr
+                );
+            } else {
+                let _ = writeln!(output, "  br label %{body_label}");
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            self.render_cleanup_expr(output, arm.body, span);
+            if self.cleanup_path_open {
+                let _ = writeln!(output, "  br label %{end_label}");
+            }
+
+            self.cleanup_bindings.truncate(binding_depth);
+            self.cleanup_capturing_closure_bindings
+                .truncate(closure_binding_depth);
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    fn render_cleanup_value_guard_only_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        expected_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        let result_llvm_ty = self
+            .emitter
+            .lower_llvm_type(expected_ty, span, "cleanup match value")
+            .expect("supported cleanup lowering should lower cleanup match values");
+        let result_slot = self.fresh_temp();
+        let end_label = self.fresh_label("cleanup_match_end");
+        let _ = writeln!(output, "  {result_slot} = alloca {result_llvm_ty}");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let body_label = self.fresh_label("cleanup_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_match_next")
+            };
+            let binding_depth = self.cleanup_bindings.len();
+            let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+            self.bind_cleanup_pattern(output, arm.pattern, scrutinee.clone(), span);
+
+            if let Some(guard) = arm.guard {
+                let guard = self.render_bool_guard_expr(output, guard, span, None);
+                let _ = writeln!(
+                    output,
+                    "  br i1 {}, label %{body_label}, label %{next_label}",
+                    guard.repr
+                );
+            } else {
+                let _ = writeln!(output, "  br label %{body_label}");
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            let arm_value = self.render_cleanup_value_expr(output, arm.body, expected_ty, span);
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                arm_value.llvm_ty, arm_value.repr
+            );
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            self.cleanup_bindings.truncate(binding_depth);
+            self.cleanup_capturing_closure_bindings
+                .truncate(closure_binding_depth);
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+        self.render_loaded_pointer_value(output, result_slot, expected_ty.clone(), span)
+    }
+
+    fn render_cleanup_value_if_expr(
+        &mut self,
+        output: &mut String,
+        condition_expr: hir::ExprId,
+        then_branch: hir::BlockId,
+        else_expr: hir::ExprId,
+        expected_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        let condition = self.render_bool_guard_expr(output, condition_expr, span, None);
+        let result_llvm_ty = self
+            .emitter
+            .lower_llvm_type(expected_ty, span, "cleanup if value")
+            .expect("supported cleanup lowering should lower cleanup if values");
+        let result_slot = self.fresh_temp();
+        let then_label = self.fresh_label("cleanup_then");
+        let else_label = self.fresh_label("cleanup_else");
+        let end_label = self.fresh_label("cleanup_end");
+        let _ = writeln!(output, "  {result_slot} = alloca {result_llvm_ty}");
+        let _ = writeln!(
+            output,
+            "  br i1 {}, label %{then_label}, label %{else_label}",
+            condition.repr
+        );
+
+        let _ = writeln!(output, "{then_label}:");
+        self.cleanup_path_open = true;
+        let binding_depth = self.cleanup_bindings.len();
+        let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+        let then_tail = self
+            .render_cleanup_block_prefix(output, then_branch, span)
+            .unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should only render valued cleanup `if` branches with tails"
+                )
+            });
+        let then_value = self.render_cleanup_value_expr(output, then_tail, expected_ty, span);
+        self.cleanup_bindings.truncate(binding_depth);
+        self.cleanup_capturing_closure_bindings
+            .truncate(closure_binding_depth);
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {result_slot}",
+            then_value.llvm_ty, then_value.repr
+        );
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{else_label}:");
+        self.cleanup_path_open = true;
+        let else_value = self.render_cleanup_value_expr(output, else_expr, expected_ty, span);
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {result_slot}",
+            else_value.llvm_ty, else_value.repr
+        );
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+        self.render_loaded_pointer_value(output, result_slot, expected_ty.clone(), span)
+    }
+
+    fn render_cleanup_value_match_expr(
+        &mut self,
+        output: &mut String,
+        value_expr: hir::ExprId,
+        arms: &[hir::MatchArm],
+        expected_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        let Some(scrutinee_ty) = self.emitter.input.typeck.expr_ty(value_expr) else {
+            panic!("supported cleanup lowering at {span:?} should type-check cleanup value matches")
+        };
+
+        if scrutinee_ty.is_bool() {
+            let scrutinee = self.render_cleanup_value_expr(
+                output,
+                value_expr,
+                &Ty::Builtin(BuiltinType::Bool),
+                span,
+            );
+            return self.render_cleanup_value_bool_match_expr(
+                output,
+                scrutinee,
+                arms,
+                expected_ty,
+                span,
+            );
+        }
+
+        if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+            let scrutinee = self.render_cleanup_value_expr(
+                output,
+                value_expr,
+                &Ty::Builtin(BuiltinType::Int),
+                span,
+            );
+            return self.render_cleanup_value_integer_match_expr(
+                output,
+                scrutinee,
+                arms,
+                expected_ty,
+                span,
+            );
+        }
+
+        if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::String)) {
+            let scrutinee = self.render_cleanup_value_expr(
+                output,
+                value_expr,
+                &Ty::Builtin(BuiltinType::String),
+                span,
+            );
+            return self.render_cleanup_value_string_match_expr(
+                output,
+                scrutinee,
+                arms,
+                expected_ty,
+                span,
+            );
+        }
+
+        let scrutinee = self.render_cleanup_value_expr(output, value_expr, scrutinee_ty, span);
+        self.render_cleanup_value_guard_only_match_expr(output, scrutinee, arms, expected_ty, span)
+    }
+
+    fn render_cleanup_value_bool_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        expected_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        let result_llvm_ty = self
+            .emitter
+            .lower_llvm_type(expected_ty, span, "cleanup match value")
+            .expect("supported cleanup lowering should lower cleanup match values");
+        let result_slot = self.fresh_temp();
+        let end_label = self.fresh_label("cleanup_match_end");
+        let _ = writeln!(output, "  {result_slot} = alloca {result_llvm_ty}");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_bool_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("supported cleanup lowering at {span:?} should only render supported bool cleanup-match patterns")
+            });
+            let body_label = self.fresh_label("cleanup_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match pattern {
+                SupportedBoolMatchPattern::True | SupportedBoolMatchPattern::False => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("cleanup_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = match pattern {
+                        SupportedBoolMatchPattern::True => scrutinee.repr.clone(),
+                        SupportedBoolMatchPattern::False => {
+                            let temp = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {temp} = icmp eq {} {}, false",
+                                scrutinee.llvm_ty, scrutinee.repr
+                            );
+                            temp
+                        }
+                        SupportedBoolMatchPattern::CatchAll => unreachable!(
+                            "bool cleanup-match rendering should have handled catch-all separately"
+                        ),
+                    };
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedBoolMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            let arm_value = self.render_cleanup_value_expr(output, arm.body, expected_ty, span);
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                arm_value.llvm_ty, arm_value.repr
+            );
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedBoolMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+        self.render_loaded_pointer_value(output, result_slot, expected_ty.clone(), span)
+    }
+
+    fn render_cleanup_value_integer_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        expected_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        let result_llvm_ty = self
+            .emitter
+            .lower_llvm_type(expected_ty, span, "cleanup match value")
+            .expect("supported cleanup lowering should lower cleanup match values");
+        let result_slot = self.fresh_temp();
+        let end_label = self.fresh_label("cleanup_match_end");
+        let _ = writeln!(output, "  {result_slot} = alloca {result_llvm_ty}");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_integer_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("supported cleanup lowering at {span:?} should only render supported integer cleanup-match patterns")
+            });
+            let body_label = self.fresh_label("cleanup_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match &pattern {
+                SupportedIntegerMatchPattern::Literal(value) => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("cleanup_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {condition} = icmp eq {} {}, {}",
+                        scrutinee.llvm_ty, scrutinee.repr, value
+                    );
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedIntegerMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            let arm_value = self.render_cleanup_value_expr(output, arm.body, expected_ty, span);
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                arm_value.llvm_ty, arm_value.repr
+            );
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedIntegerMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+        self.render_loaded_pointer_value(output, result_slot, expected_ty.clone(), span)
+    }
+
+    fn render_cleanup_value_string_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        expected_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        let result_llvm_ty = self
+            .emitter
+            .lower_llvm_type(expected_ty, span, "cleanup match value")
+            .expect("supported cleanup lowering should lower cleanup match values");
+        let result_slot = self.fresh_temp();
+        let end_label = self.fresh_label("cleanup_match_end");
+        let _ = writeln!(output, "  {result_slot} = alloca {result_llvm_ty}");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_string_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("supported cleanup lowering at {span:?} should only render supported string cleanup-match patterns")
+            });
+            let body_label = self.fresh_label("cleanup_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match &pattern {
+                SupportedStringMatchPattern::Literal(value) => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("cleanup_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = self
+                        .render_string_match_literal_condition(
+                            output,
+                            scrutinee.clone(),
+                            value,
+                            span,
+                        )
+                        .repr;
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedStringMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            let arm_value = self.render_cleanup_value_expr(output, arm.body, expected_ty, span);
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                arm_value.llvm_ty, arm_value.repr
+            );
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedStringMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+        self.render_loaded_pointer_value(output, result_slot, expected_ty.clone(), span)
+    }
+
+    fn render_cleanup_bool_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        span: Span,
+    ) {
+        let end_label = self.fresh_label("cleanup_match_end");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_bool_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("supported cleanup lowering at {span:?} should only render supported bool cleanup-match patterns")
+            });
+            let body_label = self.fresh_label("cleanup_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match pattern {
+                SupportedBoolMatchPattern::True | SupportedBoolMatchPattern::False => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("cleanup_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = match pattern {
+                        SupportedBoolMatchPattern::True => scrutinee.repr.clone(),
+                        SupportedBoolMatchPattern::False => {
+                            let temp = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {temp} = icmp eq {} {}, false",
+                                scrutinee.llvm_ty, scrutinee.repr
+                            );
+                            temp
+                        }
+                        SupportedBoolMatchPattern::CatchAll => unreachable!(
+                            "bool cleanup-match rendering should have handled catch-all separately"
+                        ),
+                    };
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedBoolMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            self.render_cleanup_expr(output, arm.body, span);
+            if self.cleanup_path_open {
+                let _ = writeln!(output, "  br label %{end_label}");
+            }
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedBoolMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    fn render_cleanup_integer_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        span: Span,
+    ) {
+        let end_label = self.fresh_label("cleanup_match_end");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_integer_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("supported cleanup lowering at {span:?} should only render supported integer cleanup-match patterns")
+            });
+            let body_label = self.fresh_label("cleanup_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match &pattern {
+                SupportedIntegerMatchPattern::Literal(value) => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("cleanup_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {condition} = icmp eq {} {}, {}",
+                        scrutinee.llvm_ty, scrutinee.repr, value
+                    );
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedIntegerMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            self.render_cleanup_expr(output, arm.body, span);
+            if self.cleanup_path_open {
+                let _ = writeln!(output, "  br label %{end_label}");
+            }
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedIntegerMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    fn render_cleanup_string_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        span: Span,
+    ) {
+        let end_label = self.fresh_label("cleanup_match_end");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_string_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("supported cleanup lowering at {span:?} should only render supported string cleanup-match patterns")
+            });
+            let body_label = self.fresh_label("cleanup_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match &pattern {
+                SupportedStringMatchPattern::Literal(value) => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("cleanup_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = self
+                        .render_string_match_literal_condition(
+                            output,
+                            scrutinee.clone(),
+                            value,
+                            span,
+                        )
+                        .repr;
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedStringMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            self.render_cleanup_expr(output, arm.body, span);
+            if self.cleanup_path_open {
+                let _ = writeln!(output, "  br label %{end_label}");
+            }
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedStringMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    fn render_cleanup_await_expr(
+        &mut self,
+        output: &mut String,
+        task_expr: hir::ExprId,
+        span: Span,
+    ) -> LoweredValue {
+        let task_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(task_expr)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should type-check awaited cleanup task values"
+                )
+            });
+        let handle_info = self.task_handle_info_for_ty(&task_ty, span);
+        let rendered = self.render_cleanup_value_expr(output, task_expr, &task_ty, span);
+        self.render_await_handle(output, rendered, handle_info, span)
+            .expect("prepared cleanup await lowering should produce a value")
+    }
+
+    fn render_cleanup_spawn_expr(
+        &mut self,
+        output: &mut String,
+        task_expr: hir::ExprId,
+        span: Span,
+    ) -> LoweredValue {
+        let task_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(task_expr)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should type-check spawned cleanup task values"
+                )
+            });
+        let handle_info = self.task_handle_info_for_ty(&task_ty, span);
+        let rendered = self.render_cleanup_value_expr(output, task_expr, &task_ty, span);
+        self.render_spawn_handle(output, rendered, handle_info.result_ty)
+            .expect("prepared cleanup spawn lowering should produce a value")
+    }
+
+    fn supported_direct_local_capturing_closure_for_expr(
+        &self,
+        expr_id: hir::ExprId,
+    ) -> Option<mir::ClosureId> {
+        direct_local_capturing_closure_for_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            self.body,
+            &self.prepared.direct_local_capturing_closures,
+            &self.cleanup_capturing_closure_bindings,
+            expr_id,
+        )
+    }
+
+    fn supported_direct_cleanup_capturing_closure_callee_for_expr(
+        &self,
+        expr_id: hir::ExprId,
+    ) -> Option<CleanupDirectCapturingClosureExpr> {
+        cleanup_direct_capturing_closure_callee_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            self.body,
+            &self.prepared.direct_local_capturing_closures,
+            &self.cleanup_capturing_closure_bindings,
+            expr_id,
+        )
+    }
+
+    fn cleanup_call_callee_return_ty(&self, callee_expr: hir::ExprId, span: Span) -> Ty {
+        let callee_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(callee_expr)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should type-check callable cleanup callees"
+                )
+            });
+        let Ty::Callable { ret, .. } = callee_ty else {
+            panic!(
+                "supported cleanup lowering at {span:?} should only recurse through callable cleanup callees"
+            );
+        };
+        ret.as_ref().clone()
+    }
+
+    fn render_cleanup_call_block_expr(
+        &mut self,
+        output: &mut String,
+        block_id: hir::BlockId,
+        args: &[hir::CallArg],
+        span: Span,
+    ) -> Option<LoweredValue> {
+        if let Some(tail) = callable_elided_block_tail_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            block_id,
+        ) {
+            return self.render_cleanup_call(output, tail, args, span);
+        }
+
+        let binding_depth = self.cleanup_bindings.len();
+        let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+        let tail = self
+            .render_cleanup_block_prefix(output, block_id, span)
+            .unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should only render callable cleanup blocks with tails"
+                )
+            });
+        let value = self.render_cleanup_call(output, tail, args, span);
+        self.cleanup_bindings.truncate(binding_depth);
+        self.cleanup_capturing_closure_bindings
+            .truncate(closure_binding_depth);
+        value
+    }
+
+    fn render_cleanup_call_if_expr(
+        &mut self,
+        output: &mut String,
+        condition_expr: hir::ExprId,
+        then_branch: hir::BlockId,
+        else_expr: hir::ExprId,
+        args: &[hir::CallArg],
+        return_ty: &Ty,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let condition = self.render_bool_guard_expr(output, condition_expr, span, None);
+        let return_llvm_ty = (!is_void_ty(return_ty)).then(|| {
+            self.emitter
+                .lower_llvm_type(return_ty, span, "cleanup call result")
+                .expect("supported cleanup lowering should lower cleanup-call if results")
+        });
+        let result_slot = return_llvm_ty.as_ref().map(|llvm_ty| {
+            let slot = self.fresh_temp();
+            let _ = writeln!(output, "  {slot} = alloca {llvm_ty}");
+            slot
+        });
+        let then_label = self.fresh_label("cleanup_call_if_then");
+        let else_label = self.fresh_label("cleanup_call_if_else");
+        let end_label = self.fresh_label("cleanup_call_if_end");
+        let _ = writeln!(
+            output,
+            "  br i1 {}, label %{then_label}, label %{else_label}",
+            condition.repr
+        );
+
+        let _ = writeln!(output, "{then_label}:");
+        self.cleanup_path_open = true;
+        let then_value = self.render_cleanup_call_block_expr(output, then_branch, args, span);
+        if let Some(result_slot) = result_slot.as_ref() {
+            let then_value = then_value.unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should only render valued cleanup-call `if` branches"
+                )
+            });
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                then_value.llvm_ty, then_value.repr
+            );
+        }
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{else_label}:");
+        self.cleanup_path_open = true;
+        let else_value = self.render_cleanup_call(output, else_expr, args, span);
+        if let Some(result_slot) = result_slot.as_ref() {
+            let else_value = else_value.unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should only render valued cleanup-call `if` branches"
+                )
+            });
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                else_value.llvm_ty, else_value.repr
+            );
+        }
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+        result_slot
+            .map(|slot| self.render_loaded_pointer_value(output, slot, return_ty.clone(), span))
+    }
+
+    fn render_cleanup_call_match_expr(
+        &mut self,
+        output: &mut String,
+        value_expr: hir::ExprId,
+        arms: &[hir::MatchArm],
+        args: &[hir::CallArg],
+        return_ty: &Ty,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let Some(scrutinee_ty) = self.emitter.input.typeck.expr_ty(value_expr) else {
+            panic!("supported cleanup lowering at {span:?} should type-check cleanup call matches")
+        };
+
+        if scrutinee_ty.is_bool() {
+            let scrutinee = self.render_cleanup_value_expr(
+                output,
+                value_expr,
+                &Ty::Builtin(BuiltinType::Bool),
+                span,
+            );
+            return self.render_cleanup_call_bool_match_expr(
+                output, scrutinee, arms, args, return_ty, span,
+            );
+        }
+
+        if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+            let scrutinee = self.render_cleanup_value_expr(
+                output,
+                value_expr,
+                &Ty::Builtin(BuiltinType::Int),
+                span,
+            );
+            return self.render_cleanup_call_integer_match_expr(
+                output, scrutinee, arms, args, return_ty, span,
+            );
+        }
+
+        if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::String)) {
+            let scrutinee = self.render_cleanup_value_expr(
+                output,
+                value_expr,
+                &Ty::Builtin(BuiltinType::String),
+                span,
+            );
+            return self.render_cleanup_call_string_match_expr(
+                output, scrutinee, arms, args, return_ty, span,
+            );
+        }
+
+        panic!(
+            "supported cleanup lowering at {span:?} should only render supported cleanup call matches"
+        );
+    }
+
+    fn render_cleanup_call_bool_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        args: &[hir::CallArg],
+        return_ty: &Ty,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let result_llvm_ty = (!is_void_ty(return_ty)).then(|| {
+            self.emitter
+                .lower_llvm_type(return_ty, span, "cleanup call result")
+                .expect("supported cleanup lowering should lower cleanup-call match results")
+        });
+        let result_slot = result_llvm_ty.as_ref().map(|llvm_ty| {
+            let slot = self.fresh_temp();
+            let _ = writeln!(output, "  {slot} = alloca {llvm_ty}");
+            slot
+        });
+        let end_label = self.fresh_label("cleanup_call_match_end");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_bool_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("supported cleanup lowering at {span:?} should only render supported bool cleanup-call match patterns")
+            });
+            let body_label = self.fresh_label("cleanup_call_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_call_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match pattern {
+                SupportedBoolMatchPattern::True | SupportedBoolMatchPattern::False => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("cleanup_call_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = match pattern {
+                        SupportedBoolMatchPattern::True => scrutinee.repr.clone(),
+                        SupportedBoolMatchPattern::False => {
+                            let temp = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {temp} = icmp eq {} {}, false",
+                                scrutinee.llvm_ty, scrutinee.repr
+                            );
+                            temp
+                        }
+                        SupportedBoolMatchPattern::CatchAll => unreachable!(),
+                    };
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedBoolMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            let arm_value = self.render_cleanup_call(output, arm.body, args, span);
+            if let Some(result_slot) = result_slot.as_ref() {
+                let arm_value = arm_value.unwrap_or_else(|| {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should only render valued cleanup-call match arms"
+                    )
+                });
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {result_slot}",
+                    arm_value.llvm_ty, arm_value.repr
+                );
+            }
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedBoolMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+        result_slot
+            .map(|slot| self.render_loaded_pointer_value(output, slot, return_ty.clone(), span))
+    }
+
+    fn render_cleanup_call_integer_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        args: &[hir::CallArg],
+        return_ty: &Ty,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let result_llvm_ty = (!is_void_ty(return_ty)).then(|| {
+            self.emitter
+                .lower_llvm_type(return_ty, span, "cleanup call result")
+                .expect("supported cleanup lowering should lower cleanup-call match results")
+        });
+        let result_slot = result_llvm_ty.as_ref().map(|llvm_ty| {
+            let slot = self.fresh_temp();
+            let _ = writeln!(output, "  {slot} = alloca {llvm_ty}");
+            slot
+        });
+        let end_label = self.fresh_label("cleanup_call_match_end");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_integer_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("supported cleanup lowering at {span:?} should only render supported integer cleanup-call match patterns")
+            });
+            let body_label = self.fresh_label("cleanup_call_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_call_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match &pattern {
+                SupportedIntegerMatchPattern::Literal(value) => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("cleanup_call_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {condition} = icmp eq {} {}, {}",
+                        scrutinee.llvm_ty, scrutinee.repr, value
+                    );
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedIntegerMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            let arm_value = self.render_cleanup_call(output, arm.body, args, span);
+            if let Some(result_slot) = result_slot.as_ref() {
+                let arm_value = arm_value.unwrap_or_else(|| {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should only render valued cleanup-call match arms"
+                    )
+                });
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {result_slot}",
+                    arm_value.llvm_ty, arm_value.repr
+                );
+            }
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedIntegerMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+        result_slot
+            .map(|slot| self.render_loaded_pointer_value(output, slot, return_ty.clone(), span))
+    }
+
+    fn render_cleanup_call_string_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        args: &[hir::CallArg],
+        return_ty: &Ty,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let result_llvm_ty = (!is_void_ty(return_ty)).then(|| {
+            self.emitter
+                .lower_llvm_type(return_ty, span, "cleanup call result")
+                .expect("supported cleanup lowering should lower cleanup-call match results")
+        });
+        let result_slot = result_llvm_ty.as_ref().map(|llvm_ty| {
+            let slot = self.fresh_temp();
+            let _ = writeln!(output, "  {slot} = alloca {llvm_ty}");
+            slot
+        });
+        let end_label = self.fresh_label("cleanup_call_match_end");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_string_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("supported cleanup lowering at {span:?} should only render supported string cleanup-call match patterns")
+            });
+            let body_label = self.fresh_label("cleanup_call_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("cleanup_call_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match &pattern {
+                SupportedStringMatchPattern::Literal(value) => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("cleanup_call_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = self
+                        .render_string_match_literal_condition(
+                            output,
+                            scrutinee.clone(),
+                            value,
+                            span,
+                        )
+                        .repr;
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedStringMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, None);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            self.cleanup_path_open = true;
+            let arm_value = self.render_cleanup_call(output, arm.body, args, span);
+            if let Some(result_slot) = result_slot.as_ref() {
+                let arm_value = arm_value.unwrap_or_else(|| {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should only render valued cleanup-call match arms"
+                    )
+                });
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {result_slot}",
+                    arm_value.llvm_ty, arm_value.repr
+                );
+            }
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedStringMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+        result_slot
+            .map(|slot| self.render_loaded_pointer_value(output, slot, return_ty.clone(), span))
+    }
+
+    fn render_cleanup_direct_capturing_closure_call(
+        &mut self,
+        output: &mut String,
+        closure_id: mir::ClosureId,
+        args: &[hir::CallArg],
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let closure = self.body.closure(closure_id);
+        let closure_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(closure.expr)
+            .cloned()
+            .expect(
+                "supported cleanup lowering should preserve direct local capturing closure callable types",
+            );
+        let Ty::Callable { params, ret } = &closure_ty else {
+            panic!(
+                "supported cleanup lowering at {span:?} should only treat callable capturing closures as cleanup callees"
+            );
+        };
+        assert!(
+            args.len() == params.len()
+                && args
+                    .iter()
+                    .all(|arg| matches!(arg, hir::CallArg::Positional(_))),
+            "supported cleanup lowering at {span:?} should only render positional capturing-closure cleanup arguments matching the callable arity"
+        );
+
+        let mut rendered_args = Vec::with_capacity(closure.captures.len() + args.len());
+        for capture in &closure.captures {
+            let rendered =
+                self.render_operand(output, &Operand::Place(Place::local(capture.local)), span);
+            rendered_args.push(format!("{} {}", rendered.llvm_ty, rendered.repr));
+        }
+        for (arg, param_ty) in args.iter().zip(params.iter()) {
+            let rendered =
+                self.render_cleanup_value_expr(output, guard_call_arg_expr(arg), param_ty, span);
+            assert!(
+                param_ty.compatible_with(&rendered.ty),
+                "supported cleanup lowering at {span:?} should only render compatible capturing-closure cleanup arguments"
+            );
+            rendered_args.push(format!("{} {}", rendered.llvm_ty, rendered.repr));
+        }
+
+        let rendered_args = rendered_args.join(", ");
+        let return_ty = ret.as_ref().clone();
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(&return_ty, span, "cleanup call result")
+            .expect(
+                "supported cleanup lowering should only emit lowered capturing-closure cleanup results",
+            );
+        let callee_name = closure_llvm_name(&self.prepared.signature.llvm_name, closure_id);
+
+        if is_void_ty(&return_ty) {
+            let _ = writeln!(
+                output,
+                "  call {return_llvm_ty} @{callee_name}({rendered_args})"
+            );
+            None
+        } else {
+            let temp = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {temp} = call {return_llvm_ty} @{callee_name}({rendered_args})"
+            );
+            Some(LoweredValue {
+                ty: return_ty,
+                llvm_ty: return_llvm_ty,
+                repr: temp,
+            })
+        }
+    }
+
+    fn render_cleanup_bound_if_capturing_closure_call(
+        &mut self,
+        output: &mut String,
+        condition: LoweredValue,
+        then_closure: mir::ClosureId,
+        else_closure: mir::ClosureId,
+        args: &[hir::CallArg],
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let return_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(self.body.closure(then_closure).expr)
+            .and_then(|ty| match ty {
+                Ty::Callable { ret, .. } => Some(ret.as_ref().clone()),
+                _ => None,
+            })
+            .expect(
+                "supported cleanup lowering should preserve callable return types for shared-local control-flow bindings",
+            );
+        let return_llvm_ty = (!is_void_ty(&return_ty)).then(|| {
+            self.emitter
+                .lower_llvm_type(&return_ty, span, "cleanup call result")
+                .expect("supported cleanup lowering should lower cleanup call results")
+        });
+        let result_slot = return_llvm_ty.as_ref().map(|llvm_ty| {
+            let slot = self.fresh_temp();
+            let _ = writeln!(output, "  {slot} = alloca {llvm_ty}");
+            slot
+        });
+        let then_label = self.fresh_label("cleanup_call_if_then");
+        let else_label = self.fresh_label("cleanup_call_if_else");
+        let end_label = self.fresh_label("cleanup_call_if_end");
+        let _ = writeln!(
+            output,
+            "  br i1 {}, label %{then_label}, label %{else_label}",
+            condition.repr
+        );
+
+        let _ = writeln!(output, "{then_label}:");
+        if let Some(value) =
+            self.render_cleanup_direct_capturing_closure_call(output, then_closure, args, span)
+            && let Some(result_slot) = result_slot.as_ref()
+        {
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                value.llvm_ty, value.repr
+            );
+        }
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{else_label}:");
+        if let Some(value) =
+            self.render_cleanup_direct_capturing_closure_call(output, else_closure, args, span)
+            && let Some(result_slot) = result_slot.as_ref()
+        {
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                value.llvm_ty, value.repr
+            );
+        }
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{end_label}:");
+        result_slot.map(|slot| self.render_loaded_pointer_value(output, slot, return_ty, span))
+    }
+
+    fn render_cleanup_bound_integer_match_capturing_closure_call(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[CleanupIntegerCapturingClosureMatchArm],
+        fallback_closure: mir::ClosureId,
+        args: &[hir::CallArg],
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let return_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(self.body.closure(fallback_closure).expr)
+            .and_then(|ty| match ty {
+                Ty::Callable { ret, .. } => Some(ret.as_ref().clone()),
+                _ => None,
+            })
+            .expect(
+                "supported cleanup lowering should preserve callable return types for shared-local match bindings",
+            );
+        let return_llvm_ty = (!is_void_ty(&return_ty)).then(|| {
+            self.emitter
+                .lower_llvm_type(&return_ty, span, "cleanup call result")
+                .expect("supported cleanup lowering should lower cleanup call results")
+        });
+        let result_slot = return_llvm_ty.as_ref().map(|llvm_ty| {
+            let slot = self.fresh_temp();
+            let _ = writeln!(output, "  {slot} = alloca {llvm_ty}");
+            slot
+        });
+        let end_label = self.fresh_label("cleanup_call_match_end");
+        let fallback_label = self.fresh_label("cleanup_call_match_fallback");
+        let dispatch_labels = (0..arms.len())
+            .map(|_| self.fresh_label("cleanup_call_match_dispatch"))
+            .collect::<Vec<_>>();
+        let arm_labels = (0..arms.len())
+            .map(|_| self.fresh_label("cleanup_call_match_arm"))
+            .collect::<Vec<_>>();
+        let opcode = compare_opcode(BinaryOp::EqEq, &scrutinee.ty);
+
+        if arms.is_empty() {
+            let _ = writeln!(output, "  br label %{fallback_label}");
+        } else {
+            for (index, arm) in arms.iter().enumerate() {
+                if index > 0 {
+                    let _ = writeln!(output, "{}:", dispatch_labels[index]);
+                }
+                let compare = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {compare} = {opcode} {} {}, {}",
+                    scrutinee.llvm_ty, scrutinee.repr, arm.value
+                );
+                let false_target = if index + 1 == arms.len() {
+                    fallback_label.clone()
+                } else {
+                    dispatch_labels[index + 1].clone()
+                };
+                let _ = writeln!(
+                    output,
+                    "  br i1 {compare}, label %{}, label %{false_target}",
+                    arm_labels[index]
+                );
+            }
+        }
+
+        for (arm, arm_label) in arms.iter().zip(arm_labels.iter()) {
+            let _ = writeln!(output, "{arm_label}:");
+            if let Some(value) = self.render_cleanup_direct_capturing_closure_call(
+                output,
+                arm.closure_id,
+                args,
+                span,
+            ) && let Some(result_slot) = result_slot.as_ref()
+            {
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {result_slot}",
+                    value.llvm_ty, value.repr
+                );
+            }
+            let _ = writeln!(output, "  br label %{end_label}");
+        }
+
+        let _ = writeln!(output, "{fallback_label}:");
+        if let Some(value) =
+            self.render_cleanup_direct_capturing_closure_call(output, fallback_closure, args, span)
+            && let Some(result_slot) = result_slot.as_ref()
+        {
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                value.llvm_ty, value.repr
+            );
+        }
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{end_label}:");
+        result_slot.map(|slot| self.render_loaded_pointer_value(output, slot, return_ty, span))
+    }
+
+    fn render_cleanup_bound_tagged_match_capturing_closure_call(
+        &mut self,
+        output: &mut String,
+        tag: LoweredValue,
+        closures: &[mir::ClosureId],
+        args: &[hir::CallArg],
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let fallback_closure = *closures
+            .last()
+            .expect("supported cleanup tagged match bindings should preserve at least one arm");
+        let return_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(self.body.closure(fallback_closure).expr)
+            .and_then(|ty| match ty {
+                Ty::Callable { ret, .. } => Some(ret.as_ref().clone()),
+                _ => None,
+            })
+            .expect(
+                "supported cleanup lowering should preserve callable return types for tagged match bindings",
+            );
+        let return_llvm_ty = (!is_void_ty(&return_ty)).then(|| {
+            self.emitter
+                .lower_llvm_type(&return_ty, span, "cleanup call result")
+                .expect("supported cleanup lowering should lower cleanup call results")
+        });
+        let result_slot = return_llvm_ty.as_ref().map(|llvm_ty| {
+            let slot = self.fresh_temp();
+            let _ = writeln!(output, "  {slot} = alloca {llvm_ty}");
+            slot
+        });
+        let end_label = self.fresh_label("cleanup_call_match_end");
+        let fallback_label = self.fresh_label("cleanup_call_match_fallback");
+        let dispatch_labels = (0..closures.len())
+            .map(|_| self.fresh_label("cleanup_call_match_dispatch"))
+            .collect::<Vec<_>>();
+        let arm_labels = (0..closures.len())
+            .map(|_| self.fresh_label("cleanup_call_match_arm"))
+            .collect::<Vec<_>>();
+        let opcode = compare_opcode(BinaryOp::EqEq, &tag.ty);
+
+        if closures.is_empty() {
+            let _ = writeln!(output, "  br label %{fallback_label}");
+        } else {
+            for index in 0..closures.len() {
+                if index > 0 {
+                    let _ = writeln!(output, "{}:", dispatch_labels[index]);
+                }
+                let compare = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {compare} = {opcode} {} {}, {}",
+                    tag.llvm_ty, tag.repr, index
+                );
+                let false_target = if index + 1 == closures.len() {
+                    fallback_label.clone()
+                } else {
+                    dispatch_labels[index + 1].clone()
+                };
+                let _ = writeln!(
+                    output,
+                    "  br i1 {compare}, label %{}, label %{false_target}",
+                    arm_labels[index]
+                );
+            }
+        }
+
+        for (closure_id, arm_label) in closures.iter().zip(arm_labels.iter()) {
+            let _ = writeln!(output, "{arm_label}:");
+            if let Some(value) =
+                self.render_cleanup_direct_capturing_closure_call(output, *closure_id, args, span)
+                && let Some(result_slot) = result_slot.as_ref()
+            {
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {result_slot}",
+                    value.llvm_ty, value.repr
+                );
+            }
+            let _ = writeln!(output, "  br label %{end_label}");
+        }
+
+        let _ = writeln!(output, "{fallback_label}:");
+        if let Some(value) =
+            self.render_cleanup_direct_capturing_closure_call(output, fallback_closure, args, span)
+            && let Some(result_slot) = result_slot.as_ref()
+        {
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                value.llvm_ty, value.repr
+            );
+        }
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{end_label}:");
+        result_slot.map(|slot| self.render_loaded_pointer_value(output, slot, return_ty, span))
+    }
+
+    fn render_cleanup_call(
+        &mut self,
+        output: &mut String,
+        callee_expr: hir::ExprId,
+        args: &[hir::CallArg],
+        span: Span,
+    ) -> Option<LoweredValue> {
+        if let Some(CleanupCapturingClosureBindingValue::TaggedMatch {
+            tag: Some(tag),
+            closures,
+        }) = cleanup_bound_capturing_closure_value_for_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            &self.cleanup_capturing_closure_bindings,
+            callee_expr,
+        ) {
+            return self.render_cleanup_bound_tagged_match_capturing_closure_call(
+                output, tag, &closures, args, span,
+            );
+        }
+
+        if let Some(CleanupCapturingClosureBindingValue::BoolMatch {
+            scrutinee: Some(scrutinee),
+            true_closure,
+            false_closure,
+        }) = cleanup_bound_capturing_closure_value_for_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            &self.cleanup_capturing_closure_bindings,
+            callee_expr,
+        ) {
+            return self.render_cleanup_bound_if_capturing_closure_call(
+                output,
+                scrutinee,
+                true_closure,
+                false_closure,
+                args,
+                span,
+            );
+        }
+
+        if let Some(CleanupCapturingClosureBindingValue::IntegerMatch {
+            scrutinee: Some(scrutinee),
+            arms,
+            fallback_closure,
+        }) = cleanup_bound_capturing_closure_value_for_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            &self.cleanup_capturing_closure_bindings,
+            callee_expr,
+        ) {
+            return self.render_cleanup_bound_integer_match_capturing_closure_call(
+                output,
+                scrutinee,
+                &arms,
+                fallback_closure,
+                args,
+                span,
+            );
+        }
+
+        if let Some(CleanupCapturingClosureBindingValue::IfBranch {
+            condition: Some(condition),
+            then_closure,
+            else_closure,
+        }) = cleanup_bound_capturing_closure_value_for_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            &self.cleanup_capturing_closure_bindings,
+            callee_expr,
+        ) {
+            return self.render_cleanup_bound_if_capturing_closure_call(
+                output,
+                condition,
+                then_closure,
+                else_closure,
+                args,
+                span,
+            );
+        }
+
+        if let hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) =
+            &self.emitter.input.hir.expr(callee_expr).kind
+        {
+            return self.render_cleanup_call_block_expr(output, *block_id, args, span);
+        }
+
+        if let hir::ExprKind::If {
+            condition,
+            then_branch,
+            else_branch: Some(other),
+        } = &self.emitter.input.hir.expr(callee_expr).kind
+        {
+            let return_ty = self.cleanup_call_callee_return_ty(callee_expr, span);
+            return self.render_cleanup_call_if_expr(
+                output,
+                *condition,
+                *then_branch,
+                *other,
+                args,
+                &return_ty,
+                span,
+            );
+        }
+
+        if let hir::ExprKind::Match { value, arms } = &self.emitter.input.hir.expr(callee_expr).kind
+        {
+            let return_ty = self.cleanup_call_callee_return_ty(callee_expr, span);
+            return self
+                .render_cleanup_call_match_expr(output, *value, arms, args, &return_ty, span);
+        }
+
+        if let Some(function) = guard_direct_callee_function(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            callee_expr,
+        ) {
+            let signature = self.emitter.signatures.get(&function).unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should resolve cleanup-call signatures"
+                )
+            });
+            let ordered_args = ordered_guard_call_args(args, signature).unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should preserve direct cleanup-call argument mapping"
+                )
+            });
+            let rendered_args = ordered_args
+                .into_iter()
+                .zip(signature.params.iter())
+                .map(|(arg, param)| {
+                    let expr_id = guard_call_arg_expr(arg);
+                    let rendered = self.render_cleanup_value_expr(output, expr_id, &param.ty, span);
+                    format!("{} {}", rendered.llvm_ty, rendered.repr)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            if is_void_ty(&signature.return_ty) {
+                let _ = writeln!(
+                    output,
+                    "  call {} @{}({rendered_args})",
+                    signature.return_llvm_ty, signature.llvm_name
+                );
+                return None;
+            }
+
+            let temp = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {temp} = call {} @{}({rendered_args})",
+                signature.return_llvm_ty, signature.llvm_name
+            );
+            return Some(LoweredValue {
+                ty: cleanup_call_result_ty(signature),
+                llvm_ty: signature.return_llvm_ty.clone(),
+                repr: temp,
+            });
+        }
+
+        if let Some(callee) =
+            self.supported_direct_cleanup_capturing_closure_callee_for_expr(callee_expr)
+        {
+            let closure_id = match callee {
+                CleanupDirectCapturingClosureExpr::Direct(closure_id) => closure_id,
+                CleanupDirectCapturingClosureExpr::Assignment(binding) => {
+                    self.cleanup_capturing_closure_bindings.push(
+                        CleanupCapturingClosureBinding::direct(binding.local, binding.closure_id),
+                    );
+                    binding.closure_id
+                }
+            };
+            return self
+                .render_cleanup_direct_capturing_closure_call(output, closure_id, args, span);
+        }
+
+        if let Some(closure_id) = supported_direct_local_capturing_closure_callee_closure(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            self.body,
+            &self.prepared.direct_local_capturing_closures,
+            &self.cleanup_capturing_closure_bindings,
+            callee_expr,
+        ) {
+            return self
+                .render_cleanup_direct_capturing_closure_call(output, closure_id, args, span);
+        }
+
+        let callee_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(callee_expr)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should type-check callable cleanup callees"
+                )
+            });
+        let callee = self.render_cleanup_value_expr(output, callee_expr, &callee_ty, span);
+        let Ty::Callable { params, ret } = &callee.ty else {
+            panic!(
+                "supported cleanup lowering at {span:?} should only render direct resolved calls or callable cleanup values"
+            );
+        };
+        assert!(
+            args.len() == params.len()
+                && args
+                    .iter()
+                    .all(|arg| matches!(arg, hir::CallArg::Positional(_))),
+            "supported cleanup lowering at {span:?} should only render positional callable cleanup arguments matching the callable arity"
+        );
+        let rendered_args = args
+            .iter()
+            .zip(params.iter())
+            .map(|(arg, param_ty)| {
+                let rendered =
+                    self.render_cleanup_value_expr(output, guard_call_arg_expr(arg), param_ty, span);
+                assert!(
+                    param_ty.compatible_with(&rendered.ty),
+                    "supported cleanup lowering at {span:?} should only render compatible callable cleanup arguments"
+                );
+                format!("{} {}", rendered.llvm_ty, rendered.repr)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let return_ty = ret.as_ref().clone();
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(&return_ty, span, "cleanup call result")
+            .expect("supported cleanup lowering should only emit lowered callable cleanup results");
+
+        if is_void_ty(&return_ty) {
+            let _ = writeln!(
+                output,
+                "  call {return_llvm_ty} {}({rendered_args})",
+                callee.repr
+            );
+            None
+        } else {
+            let temp = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {temp} = call {return_llvm_ty} {}({rendered_args})",
+                callee.repr
+            );
+            Some(LoweredValue {
+                ty: return_ty,
+                llvm_ty: return_llvm_ty,
+                repr: temp,
+            })
+        }
+    }
+
+    fn render_cleanup_tuple_expr(
+        &mut self,
+        output: &mut String,
+        items: &[hir::ExprId],
+        expected_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        let tuple_ty = match expected_ty {
+            Ty::Tuple(items) => Ty::Tuple(items.clone()),
+            other => panic!(
+                "supported cleanup lowering at {span:?} should only render tuple literals with tuple expected types, found `{other}`"
+            ),
+        };
+        let Ty::Tuple(expected_items) = &tuple_ty else {
+            unreachable!();
+        };
+        assert_eq!(
+            expected_items.len(),
+            items.len(),
+            "supported cleanup lowering at {span:?} should preserve cleanup tuple literal arity"
+        );
+        let rendered_items = items
+            .iter()
+            .zip(expected_items.iter())
+            .map(|(item, item_ty)| self.render_cleanup_value_expr(output, *item, item_ty, span))
+            .collect::<Vec<_>>();
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&tuple_ty, span, "cleanup tuple value")
+            .expect("supported cleanup lowering should lower cleanup tuple values");
+
+        if rendered_items.is_empty() {
+            return LoweredValue {
+                ty: tuple_ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            };
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for (index, item) in rendered_items.iter().enumerate() {
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                item.llvm_ty, item.repr, index
+            );
+            aggregate = next;
+        }
+
+        LoweredValue {
+            ty: tuple_ty,
+            llvm_ty,
+            repr: aggregate,
+        }
+    }
+
+    fn render_cleanup_array_expr(
+        &mut self,
+        output: &mut String,
+        items: &[hir::ExprId],
+        expected_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        let array_ty = match expected_ty {
+            Ty::Array { element, len } => {
+                let known_len = known_array_len(len).expect(
+                    "supported cleanup lowering should only render concrete fixed-array literals",
+                );
+                assert_eq!(
+                    known_len,
+                    items.len(),
+                    "supported cleanup lowering at {span:?} should preserve cleanup array literal length"
+                );
+                Ty::Array {
+                    element: element.clone(),
+                    len: len.clone(),
+                }
+            }
+            other => panic!(
+                "supported cleanup lowering at {span:?} should only render array literals with array expected types, found `{other}`"
+            ),
+        };
+        let Ty::Array { element, .. } = &array_ty else {
+            unreachable!();
+        };
+        let rendered_items = items
+            .iter()
+            .map(|item| self.render_cleanup_value_expr(output, *item, element.as_ref(), span))
+            .collect::<Vec<_>>();
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&array_ty, span, "cleanup array value")
+            .expect("supported cleanup lowering should lower cleanup array values");
+
+        if rendered_items.is_empty() {
+            return LoweredValue {
+                ty: array_ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            };
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for (index, item) in rendered_items.iter().enumerate() {
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                item.llvm_ty, item.repr, index
+            );
+            aggregate = next;
+        }
+
+        LoweredValue {
+            ty: array_ty,
+            llvm_ty,
+            repr: aggregate,
+        }
+    }
+
+    fn render_cleanup_repeat_array_expr(
+        &mut self,
+        output: &mut String,
+        value: hir::ExprId,
+        len: &hir::ArrayLen,
+        expected_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        let array_ty = match expected_ty {
+            Ty::Array { element, len } => Ty::Array {
+                element: element.clone(),
+                len: len.clone(),
+            },
+            other => panic!(
+                "supported cleanup lowering at {span:?} should only render repeat-array literals with array expected types, found `{other}`"
+            ),
+        };
+        let Ty::Array {
+            element,
+            len: expected_len,
+        } = &array_ty
+        else {
+            unreachable!();
+        };
+        let repeat_len = match len {
+            hir::ArrayLen::Known(len) => *len,
+            hir::ArrayLen::Generic(_) => known_array_len(expected_len)
+                .expect("supported cleanup repeat-array lowering should use concrete lengths"),
+        };
+        assert!(
+            known_array_len(expected_len).is_some_and(|expected| expected == repeat_len),
+            "supported cleanup repeat-array lowering at {span:?} should preserve array length"
+        );
+        let rendered = self.render_cleanup_value_expr(output, value, element.as_ref(), span);
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&array_ty, span, "cleanup repeat-array value")
+            .expect("supported cleanup lowering should lower cleanup repeat-array values");
+
+        if repeat_len == 0 {
+            return LoweredValue {
+                ty: array_ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            };
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for index in 0..repeat_len {
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                rendered.llvm_ty, rendered.repr, index
+            );
+            aggregate = next;
+        }
+
+        LoweredValue {
+            ty: array_ty,
+            llvm_ty,
+            repr: aggregate,
+        }
+    }
+
+    fn render_cleanup_struct_expr(
+        &mut self,
+        output: &mut String,
+        fields: &[hir::StructLiteralField],
+        expected_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        let struct_ty = expected_ty.clone();
+        let field_layouts = self
+            .emitter
+            .struct_field_lowerings(&struct_ty, span, "cleanup struct value")
+            .unwrap_or_else(|_| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should have a loadable struct literal layout"
+                )
+            });
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&struct_ty, span, "cleanup struct value")
+            .unwrap_or_else(|_| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should have a lowered struct literal type"
+                )
+            });
+        let mut rendered_fields = HashMap::with_capacity(fields.len());
+        for field in fields {
+            let field_ty = field_layouts
+                .iter()
+                .find(|layout| layout.name == field.name)
+                .map(|layout| &layout.ty)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should provide declared struct literal field `{}`",
+                        field.name
+                    )
+                });
+            let rendered = self.render_cleanup_value_expr(output, field.value, field_ty, span);
+            rendered_fields.insert(field.name.clone(), rendered);
+        }
+
+        if field_layouts.is_empty() {
+            return LoweredValue {
+                ty: struct_ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            };
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for (index, field) in field_layouts.iter().enumerate() {
+            let rendered = rendered_fields.remove(&field.name).unwrap_or_else(|| {
+                panic!(
+                    "supported cleanup lowering at {span:?} should provide every declared struct literal field"
+                )
+            });
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                rendered.llvm_ty, rendered.repr, index
+            );
+            aggregate = next;
+        }
+
+        LoweredValue {
+            ty: struct_ty,
+            llvm_ty,
+            repr: aggregate,
+        }
+    }
+
+    fn render_cleanup_projection_pointer(
+        &mut self,
+        output: &mut String,
+        expr_id: hir::ExprId,
+        span: Span,
+    ) -> Option<(String, Ty)> {
+        match &self.emitter.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Tuple(items) => {
+                let tuple_ty = self.emitter.input.typeck.expr_ty(expr_id)?.clone();
+                let rendered = self.render_cleanup_tuple_expr(output, items, &tuple_ty, span);
+                let slot = self.fresh_temp();
+                let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}",
+                    rendered.llvm_ty, rendered.repr
+                );
+                Some((slot, rendered.ty))
+            }
+            hir::ExprKind::Array(items) => {
+                let array_ty = self.emitter.input.typeck.expr_ty(expr_id)?.clone();
+                let rendered = self.render_cleanup_array_expr(output, items, &array_ty, span);
+                let slot = self.fresh_temp();
+                let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}",
+                    rendered.llvm_ty, rendered.repr
+                );
+                Some((slot, rendered.ty))
+            }
+            hir::ExprKind::RepeatArray { value, len, .. } => {
+                let array_ty = self.emitter.input.typeck.expr_ty(expr_id)?.clone();
+                let rendered =
+                    self.render_cleanup_repeat_array_expr(output, *value, len, &array_ty, span);
+                let slot = self.fresh_temp();
+                let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}",
+                    rendered.llvm_ty, rendered.repr
+                );
+                Some((slot, rendered.ty))
+            }
+            hir::ExprKind::StructLiteral { fields, .. } => {
+                let struct_ty = self.emitter.input.typeck.expr_ty(expr_id)?.clone();
+                let rendered = self.render_cleanup_struct_expr(output, fields, &struct_ty, span);
+                let slot = self.fresh_temp();
+                let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}",
+                    rendered.llvm_ty, rendered.repr
+                );
+                Some((slot, rendered.ty))
+            }
+            hir::ExprKind::If {
+                condition,
+                then_branch,
+                else_branch: Some(other),
+            } => {
+                let value_ty = self.emitter.input.typeck.expr_ty(expr_id)?.clone();
+                let rendered = self.render_cleanup_value_if_expr(
+                    output,
+                    *condition,
+                    *then_branch,
+                    *other,
+                    &value_ty,
+                    span,
+                );
+                let slot = self.fresh_temp();
+                let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}",
+                    rendered.llvm_ty, rendered.repr
+                );
+                Some((slot, rendered.ty))
+            }
+            hir::ExprKind::Match { value, arms } => {
+                let value_ty = self.emitter.input.typeck.expr_ty(expr_id)?.clone();
+                let rendered =
+                    self.render_cleanup_value_match_expr(output, *value, arms, &value_ty, span);
+                let slot = self.fresh_temp();
+                let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}",
+                    rendered.llvm_ty, rendered.repr
+                );
+                Some((slot, rendered.ty))
+            }
+            hir::ExprKind::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => {
+                let rendered = self.render_cleanup_assignment_expr(output, *left, *right, span);
+                let slot = self.fresh_temp();
+                let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}",
+                    rendered.llvm_ty, rendered.repr
+                );
+                Some((slot, rendered.ty))
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Await,
+                expr,
+            } => {
+                let rendered = self.render_cleanup_await_expr(output, *expr, span);
+                if is_void_ty(&rendered.ty) {
+                    return None;
+                }
+                let slot = self.fresh_temp();
+                let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}",
+                    rendered.llvm_ty, rendered.repr
+                );
+                Some((slot, rendered.ty))
+            }
+            hir::ExprKind::Member { object, field, .. } => {
+                let (current_ptr, current_ty) =
+                    self.render_cleanup_projection_pointer(output, *object, span)?;
+                let aggregate_llvm_ty = self
+                    .emitter
+                    .lower_llvm_type(&current_ty, span, "projection base type")
+                    .ok()?;
+                let step = self
+                    .emitter
+                    .resolve_projection_step(
+                        &current_ty,
+                        &mir::ProjectionElem::Field(field.clone()),
+                        span,
+                    )
+                    .ok()?;
+                let ResolvedProjectionStep::Field { index, ty } = step else {
+                    return None;
+                };
+                let next = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i32 0, i32 {index}"
+                );
+                Some((next, ty))
+            }
+            hir::ExprKind::Bracket { target, items } => {
+                let (mut current_ptr, mut current_ty) =
+                    self.render_cleanup_projection_pointer(output, *target, span)?;
+                for item in items {
+                    let aggregate_llvm_ty = self
+                        .emitter
+                        .lower_llvm_type(&current_ty, span, "projection base type")
+                        .ok()?;
+                    match &current_ty {
+                        Ty::Array { element, .. } => {
+                            let rendered_index =
+                                self.render_guard_scalar_expr(output, *item, span, None);
+                            assert!(
+                                rendered_index
+                                    .ty
+                                    .compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                                "prepared array index at {span:?} should have type Int"
+                            );
+                            let next = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i64 0, {} {}",
+                                rendered_index.llvm_ty, rendered_index.repr
+                            );
+                            current_ptr = next;
+                            current_ty = element.as_ref().clone();
+                        }
+                        Ty::Tuple(_) => {
+                            let index = guard_literal_int(
+                                self.emitter.input.hir,
+                                self.emitter.input.resolution,
+                                *item,
+                            )?;
+                            if index < 0 {
+                                return None;
+                            }
+                            let step = self
+                                .emitter
+                                .resolve_projection_step(
+                                    &current_ty,
+                                    &mir::ProjectionElem::Index(Box::new(Operand::Constant(
+                                        Constant::Integer(index.to_string()),
+                                    ))),
+                                    span,
+                                )
+                                .ok()?;
+                            let ResolvedProjectionStep::TupleIndex { index, ty } = step else {
+                                return None;
+                            };
+                            let next = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i32 0, i32 {index}"
+                            );
+                            current_ptr = next;
+                            current_ty = ty;
+                        }
+                        _ => return None,
+                    }
+                }
+                Some((current_ptr, current_ty))
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
+                let binding_depth = self.cleanup_bindings.len();
+                let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+                let projected = self
+                    .render_cleanup_block_prefix(output, *block_id, span)
+                    .and_then(|tail| self.render_cleanup_projection_pointer(output, tail, span));
+                self.cleanup_bindings.truncate(binding_depth);
+                self.cleanup_capturing_closure_bindings
+                    .truncate(closure_binding_depth);
+                projected
+            }
+            hir::ExprKind::Question(inner) => {
+                self.render_cleanup_projection_pointer(output, *inner, span)
+            }
+            _ => self.render_guard_projection_pointer(output, expr_id, span, None),
+        }
+    }
+
+    fn render_cleanup_value_expr(
+        &mut self,
+        output: &mut String,
+        expr_id: hir::ExprId,
+        expected_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        if let Some(source_expr) = self.emitter.literal_source_expr(expr_id) {
+            return self.render_cleanup_value_expr(output, source_expr, expected_ty, span);
+        }
+
+        match &self.emitter.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Call { callee, args } => {
+                let rendered = self
+                    .render_cleanup_call(output, *callee, args, span)
+                    .expect("cleanup call arguments should produce a value");
+                assert!(
+                    expected_ty.compatible_with(&rendered.ty),
+                    "supported cleanup lowering at {span:?} should only render compatible cleanup-call values"
+                );
+                rendered
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
+                let binding_depth = self.cleanup_bindings.len();
+                let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+                let tail = self
+                    .render_cleanup_block_prefix(output, *block_id, span)
+                    .unwrap_or_else(|| {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should only render valued cleanup blocks with tails"
+                    )
+                });
+                let rendered = self.render_cleanup_value_expr(output, tail, expected_ty, span);
+                self.cleanup_bindings.truncate(binding_depth);
+                self.cleanup_capturing_closure_bindings
+                    .truncate(closure_binding_depth);
+                rendered
+            }
+            hir::ExprKind::Question(inner) => {
+                self.render_cleanup_value_expr(output, *inner, expected_ty, span)
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Await,
+                expr,
+            } => {
+                let rendered = self.render_cleanup_await_expr(output, *expr, span);
+                assert!(
+                    expected_ty.compatible_with(&rendered.ty),
+                    "supported cleanup lowering at {span:?} should only render compatible cleanup await values"
+                );
+                rendered
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Spawn,
+                expr,
+            } => {
+                let rendered = self.render_cleanup_spawn_expr(output, *expr, span);
+                assert!(
+                    expected_ty.compatible_with(&rendered.ty),
+                    "supported cleanup lowering at {span:?} should only render compatible cleanup spawn values"
+                );
+                rendered
+            }
+            hir::ExprKind::If {
+                condition,
+                then_branch,
+                else_branch: Some(other),
+            } => self.render_cleanup_value_if_expr(
+                output,
+                *condition,
+                *then_branch,
+                *other,
+                expected_ty,
+                span,
+            ),
+            hir::ExprKind::Match { value, arms } => {
+                self.render_cleanup_value_match_expr(output, *value, arms, expected_ty, span)
+            }
+            hir::ExprKind::Tuple(items) => {
+                let rendered = self.render_cleanup_tuple_expr(output, items, expected_ty, span);
+                assert!(
+                    expected_ty.compatible_with(&rendered.ty),
+                    "supported cleanup lowering at {span:?} should only render compatible cleanup tuple values"
+                );
+                rendered
+            }
+            hir::ExprKind::Array(items) => {
+                let rendered = self.render_cleanup_array_expr(output, items, expected_ty, span);
+                assert!(
+                    expected_ty.compatible_with(&rendered.ty),
+                    "supported cleanup lowering at {span:?} should only render compatible cleanup array values"
+                );
+                rendered
+            }
+            hir::ExprKind::RepeatArray { value, len, .. } => {
+                let rendered =
+                    self.render_cleanup_repeat_array_expr(output, *value, len, expected_ty, span);
+                assert!(
+                    expected_ty.compatible_with(&rendered.ty),
+                    "supported cleanup lowering at {span:?} should only render compatible cleanup repeat-array values"
+                );
+                rendered
+            }
+            hir::ExprKind::StructLiteral { fields, .. } => {
+                let rendered = self.render_cleanup_struct_expr(output, fields, expected_ty, span);
+                assert!(
+                    expected_ty.compatible_with(&rendered.ty),
+                    "supported cleanup lowering at {span:?} should only render compatible cleanup struct values"
+                );
+                rendered
+            }
+            hir::ExprKind::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => {
+                let rendered = self.render_cleanup_assignment_expr(output, *left, *right, span);
+                assert!(
+                    expected_ty.compatible_with(&rendered.ty),
+                    "supported cleanup lowering at {span:?} should only render compatible cleanup assignment values"
+                );
+                rendered
+            }
+            _ => {
+                let rendered = if expected_ty.is_bool() {
+                    self.render_bool_guard_expr(output, expr_id, span, None)
+                } else if expected_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+                    self.render_guard_scalar_expr(output, expr_id, span, None)
+                } else {
+                    match self.render_cleanup_projection_pointer(output, expr_id, span) {
+                        Some((ptr, ty)) => self.render_loaded_pointer_value(output, ptr, ty, span),
+                        None => self.render_guard_loadable_expr(output, expr_id, span, None),
+                    }
+                };
+                assert!(
+                    expected_ty.compatible_with(&rendered.ty),
+                    "supported cleanup lowering at {span:?} should only render compatible cleanup values"
+                );
+                rendered
+            }
+        }
+    }
+
+    pub(crate) fn render_terminator(
+        &mut self,
+        output: &mut String,
+        block_id: mir::BasicBlockId,
+        terminator: &mir::Terminator,
+    ) {
+        match &terminator.kind {
+            TerminatorKind::Goto { target } => {
+                if self.prepared.supported_for_loops.contains_key(target) {
+                    let current = self.fresh_temp();
+                    let next = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {current} = load i64, ptr {}",
+                        for_await_index_slot_name(*target)
+                    );
+                    let _ = writeln!(output, "  {next} = add i64 {current}, 1");
+                    let _ = writeln!(
+                        output,
+                        "  store i64 {next}, ptr {}",
+                        for_await_index_slot_name(*target)
+                    );
+                }
+                let _ = writeln!(output, "  br label %bb{}", target.index());
+            }
+            TerminatorKind::Branch {
+                condition,
+                then_target,
+                else_target,
+            } => {
+                let rendered = self.render_operand(output, condition, terminator.span);
+                let _ = writeln!(
+                    output,
+                    "  br i1 {}, label %bb{}, label %bb{}",
+                    rendered.repr,
+                    then_target.index(),
+                    else_target.index()
+                );
+            }
+            TerminatorKind::Return => {
+                if is_void_ty(&self.prepared.signature.body_return_ty) {
+                    output.push_str("  ret void\n");
+                } else {
+                    let temp = self.fresh_temp();
+                    let slot = llvm_slot_name(self.body, self.body.return_local);
+                    let _ = writeln!(
+                        output,
+                        "  {temp} = load {}, ptr {}",
+                        self.prepared.signature.body_return_llvm_ty, slot
+                    );
+                    let _ = writeln!(
+                        output,
+                        "  ret {} {temp}",
+                        self.prepared.signature.body_return_llvm_ty
+                    );
+                }
+            }
+            TerminatorKind::Terminate => {
+                output.push_str("  unreachable\n");
+            }
+            TerminatorKind::Match { scrutinee, .. } => {
+                let Some(match_lowering) = self.prepared.supported_matches.get(&block_id) else {
+                    panic!(
+                        "prepared `match` at block {:?} should have lowering metadata",
+                        block_id
+                    )
+                };
+                let rendered = self.render_operand(output, scrutinee, terminator.span);
+                match match_lowering {
+                    SupportedMatchLowering::Bool {
+                        true_target,
+                        false_target,
+                    } => {
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %bb{}, label %bb{}",
+                            rendered.repr,
+                            true_target.index(),
+                            false_target.index()
+                        );
+                    }
+                    SupportedMatchLowering::GuardOnly {
+                        arms,
+                        fallback_target,
+                    } => {
+                        if arms.is_empty() {
+                            let _ = writeln!(output, "  br label %bb{}", fallback_target.index());
+                            return;
+                        }
+
+                        for (index, arm) in arms.iter().enumerate() {
+                            if index > 0 {
+                                let _ = writeln!(
+                                    output,
+                                    "{}:",
+                                    integer_match_dispatch_block_name(block_id, index)
+                                );
+                            }
+
+                            let false_target = if index + 1 == arms.len() {
+                                format!("bb{}", fallback_target.index())
+                            } else {
+                                integer_match_dispatch_block_name(block_id, index + 1)
+                            };
+
+                            match arm.guard {
+                                SupportedBoolGuard::Always => {
+                                    let _ =
+                                        writeln!(output, "  br label %bb{}", arm.target.index());
+                                }
+                                SupportedBoolGuard::Dynamic(expr_id) => {
+                                    let guard_target =
+                                        integer_match_guard_block_name(block_id, index);
+                                    let _ = writeln!(output, "  br label %{guard_target}");
+                                    let _ = writeln!(output, "{guard_target}:");
+                                    self.bind_pattern_value(
+                                        output,
+                                        arm.pattern,
+                                        rendered.clone(),
+                                        terminator.span,
+                                    );
+                                    let condition = self.render_bool_guard_expr(
+                                        output,
+                                        expr_id,
+                                        terminator.span,
+                                        None,
+                                    );
+                                    let _ = writeln!(
+                                        output,
+                                        "  br i1 {}, label %bb{}, label %{false_target}",
+                                        condition.repr,
+                                        arm.target.index()
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    SupportedMatchLowering::BoolGuarded {
+                        arms,
+                        fallback_target,
+                    } => {
+                        if arms.is_empty() {
+                            let _ = writeln!(output, "  br label %bb{}", fallback_target.index());
+                            return;
+                        }
+
+                        for (index, arm) in arms.iter().enumerate() {
+                            if index > 0 {
+                                let _ = writeln!(
+                                    output,
+                                    "{}:",
+                                    bool_match_dispatch_block_name(block_id, index)
+                                );
+                            }
+
+                            let next_target = if index + 1 == arms.len() {
+                                format!("bb{}", fallback_target.index())
+                            } else {
+                                bool_match_dispatch_block_name(block_id, index + 1)
+                            };
+                            let guard_target = match arm.guard {
+                                SupportedBoolGuard::Always => format!("bb{}", arm.target.index()),
+                                SupportedBoolGuard::Dynamic(_) => {
+                                    bool_match_guard_block_name(block_id, index)
+                                }
+                            };
+
+                            match arm.pattern {
+                                SupportedBoolMatchPattern::True => {
+                                    let _ = writeln!(
+                                        output,
+                                        "  br i1 {}, label %{guard_target}, label %{next_target}",
+                                        rendered.repr
+                                    );
+                                }
+                                SupportedBoolMatchPattern::False => {
+                                    let _ = writeln!(
+                                        output,
+                                        "  br i1 {}, label %{next_target}, label %{guard_target}",
+                                        rendered.repr
+                                    );
+                                }
+                                SupportedBoolMatchPattern::CatchAll => match arm.guard {
+                                    SupportedBoolGuard::Always => {
+                                        let _ = writeln!(
+                                            output,
+                                            "  br label %bb{}",
+                                            arm.target.index()
+                                        );
+                                    }
+                                    SupportedBoolGuard::Dynamic(_) => {
+                                        let _ = writeln!(output, "  br label %{guard_target}");
+                                    }
+                                },
+                            }
+
+                            if let SupportedBoolGuard::Dynamic(expr_id) = arm.guard {
+                                let _ = writeln!(output, "{guard_target}:");
+                                let guard_binding =
+                                    arm.binding_local.map(|local| GuardBindingValue {
+                                        local,
+                                        value: rendered.clone(),
+                                    });
+                                if let Some(binding) = guard_binding.as_ref()
+                                    && let Some(local) =
+                                        mir_local_for_hir_local(self.body, binding.local)
+                                {
+                                    let _ = writeln!(
+                                        output,
+                                        "  store {} {}, ptr {}",
+                                        binding.value.llvm_ty,
+                                        binding.value.repr,
+                                        llvm_slot_name(self.body, local)
+                                    );
+                                }
+                                let condition = self.render_bool_guard_expr(
+                                    output,
+                                    expr_id,
+                                    terminator.span,
+                                    guard_binding.as_ref(),
+                                );
+                                let _ = writeln!(
+                                    output,
+                                    "  br i1 {}, label %bb{}, label %{next_target}",
+                                    condition.repr,
+                                    arm.target.index()
+                                );
+                            }
+                        }
+                    }
+                    SupportedMatchLowering::Integer {
+                        arms,
+                        fallback_target,
+                    } => {
+                        if arms.is_empty() {
+                            let _ = writeln!(output, "  br label %bb{}", fallback_target.index());
+                            return;
+                        }
+
+                        let opcode = compare_opcode(BinaryOp::EqEq, &rendered.ty);
+                        for (index, arm) in arms.iter().enumerate() {
+                            if index > 0 {
+                                let _ = writeln!(
+                                    output,
+                                    "{}:",
+                                    integer_match_dispatch_block_name(block_id, index)
+                                );
+                            }
+                            let compare = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {compare} = {opcode} {} {}, {}",
+                                rendered.llvm_ty, rendered.repr, arm.value
+                            );
+                            let false_target = if index + 1 == arms.len() {
+                                format!("bb{}", fallback_target.index())
+                            } else {
+                                integer_match_dispatch_block_name(block_id, index + 1)
+                            };
+                            let _ = writeln!(
+                                output,
+                                "  br i1 {compare}, label %bb{}, label %{false_target}",
+                                arm.target.index()
+                            );
+                        }
+                    }
+                    SupportedMatchLowering::IntegerGuarded {
+                        arms,
+                        fallback_target,
+                    } => {
+                        if arms.is_empty() {
+                            let _ = writeln!(output, "  br label %bb{}", fallback_target.index());
+                            return;
+                        }
+
+                        let opcode = compare_opcode(BinaryOp::EqEq, &rendered.ty);
+                        for (index, arm) in arms.iter().enumerate() {
+                            if index > 0 {
+                                let _ = writeln!(
+                                    output,
+                                    "{}:",
+                                    integer_match_dispatch_block_name(block_id, index)
+                                );
+                            }
+                            let false_target = if index + 1 == arms.len() {
+                                format!("bb{}", fallback_target.index())
+                            } else {
+                                integer_match_dispatch_block_name(block_id, index + 1)
+                            };
+                            let guard_target = match arm.guard {
+                                SupportedBoolGuard::Always => format!("bb{}", arm.target.index()),
+                                SupportedBoolGuard::Dynamic(_) => {
+                                    integer_match_guard_block_name(block_id, index)
+                                }
+                            };
+
+                            match &arm.pattern {
+                                SupportedIntegerMatchPattern::Literal(value) => {
+                                    let compare = self.fresh_temp();
+                                    let _ = writeln!(
+                                        output,
+                                        "  {compare} = {opcode} {} {}, {}",
+                                        rendered.llvm_ty, rendered.repr, value
+                                    );
+                                    match arm.guard {
+                                        SupportedBoolGuard::Always => {
+                                            let _ = writeln!(
+                                                output,
+                                                "  br i1 {compare}, label %bb{}, label %{false_target}",
+                                                arm.target.index()
+                                            );
+                                        }
+                                        SupportedBoolGuard::Dynamic(_) => {
+                                            let _ = writeln!(
+                                                output,
+                                                "  br i1 {compare}, label %{guard_target}, label %{false_target}"
+                                            );
+                                        }
+                                    }
+                                }
+                                SupportedIntegerMatchPattern::CatchAll => match arm.guard {
+                                    SupportedBoolGuard::Always => {
+                                        let _ = writeln!(
+                                            output,
+                                            "  br label %bb{}",
+                                            arm.target.index()
+                                        );
+                                    }
+                                    SupportedBoolGuard::Dynamic(_) => {
+                                        let _ = writeln!(output, "  br label %{guard_target}");
+                                    }
+                                },
+                            }
+
+                            if let SupportedBoolGuard::Dynamic(expr_id) = arm.guard {
+                                let _ = writeln!(output, "{guard_target}:");
+                                let guard_binding =
+                                    arm.binding_local.map(|local| GuardBindingValue {
+                                        local,
+                                        value: rendered.clone(),
+                                    });
+                                if let Some(binding) = guard_binding.as_ref()
+                                    && let Some(local) =
+                                        mir_local_for_hir_local(self.body, binding.local)
+                                {
+                                    let _ = writeln!(
+                                        output,
+                                        "  store {} {}, ptr {}",
+                                        binding.value.llvm_ty,
+                                        binding.value.repr,
+                                        llvm_slot_name(self.body, local)
+                                    );
+                                }
+                                let condition = self.render_bool_guard_expr(
+                                    output,
+                                    expr_id,
+                                    terminator.span,
+                                    guard_binding.as_ref(),
+                                );
+                                let _ = writeln!(
+                                    output,
+                                    "  br i1 {}, label %bb{}, label %{false_target}",
+                                    condition.repr,
+                                    arm.target.index()
+                                );
+                            }
+                        }
+                    }
+                    SupportedMatchLowering::String {
+                        arms,
+                        fallback_target,
+                    } => {
+                        if arms.is_empty() {
+                            let _ = writeln!(output, "  br label %bb{}", fallback_target.index());
+                            return;
+                        }
+
+                        for (index, arm) in arms.iter().enumerate() {
+                            if index > 0 {
+                                let _ = writeln!(
+                                    output,
+                                    "{}:",
+                                    integer_match_dispatch_block_name(block_id, index)
+                                );
+                            }
+                            let compare = self
+                                .render_string_match_literal_condition(
+                                    output,
+                                    rendered.clone(),
+                                    &arm.value,
+                                    terminator.span,
+                                )
+                                .repr;
+                            let false_target = if index + 1 == arms.len() {
+                                format!("bb{}", fallback_target.index())
+                            } else {
+                                integer_match_dispatch_block_name(block_id, index + 1)
+                            };
+                            let _ = writeln!(
+                                output,
+                                "  br i1 {compare}, label %bb{}, label %{false_target}",
+                                arm.target.index()
+                            );
+                        }
+                    }
+                    SupportedMatchLowering::StringGuarded {
+                        arms,
+                        fallback_target,
+                    } => {
+                        if arms.is_empty() {
+                            let _ = writeln!(output, "  br label %bb{}", fallback_target.index());
+                            return;
+                        }
+
+                        for (index, arm) in arms.iter().enumerate() {
+                            if index > 0 {
+                                let _ = writeln!(
+                                    output,
+                                    "{}:",
+                                    integer_match_dispatch_block_name(block_id, index)
+                                );
+                            }
+                            let false_target = if index + 1 == arms.len() {
+                                format!("bb{}", fallback_target.index())
+                            } else {
+                                integer_match_dispatch_block_name(block_id, index + 1)
+                            };
+                            let guard_target = match arm.guard {
+                                SupportedBoolGuard::Always => format!("bb{}", arm.target.index()),
+                                SupportedBoolGuard::Dynamic(_) => {
+                                    integer_match_guard_block_name(block_id, index)
+                                }
+                            };
+
+                            match &arm.pattern {
+                                SupportedStringMatchPattern::Literal(value) => {
+                                    let compare = self
+                                        .render_string_match_literal_condition(
+                                            output,
+                                            rendered.clone(),
+                                            value,
+                                            terminator.span,
+                                        )
+                                        .repr;
+                                    match arm.guard {
+                                        SupportedBoolGuard::Always => {
+                                            let _ = writeln!(
+                                                output,
+                                                "  br i1 {compare}, label %bb{}, label %{false_target}",
+                                                arm.target.index()
+                                            );
+                                        }
+                                        SupportedBoolGuard::Dynamic(_) => {
+                                            let _ = writeln!(
+                                                output,
+                                                "  br i1 {compare}, label %{guard_target}, label %{false_target}"
+                                            );
+                                        }
+                                    }
+                                }
+                                SupportedStringMatchPattern::CatchAll => match arm.guard {
+                                    SupportedBoolGuard::Always => {
+                                        let _ = writeln!(
+                                            output,
+                                            "  br label %bb{}",
+                                            arm.target.index()
+                                        );
+                                    }
+                                    SupportedBoolGuard::Dynamic(_) => {
+                                        let _ = writeln!(output, "  br label %{guard_target}");
+                                    }
+                                },
+                            }
+
+                            if let SupportedBoolGuard::Dynamic(expr_id) = arm.guard {
+                                let _ = writeln!(output, "{guard_target}:");
+                                let guard_binding =
+                                    arm.binding_local.map(|local| GuardBindingValue {
+                                        local,
+                                        value: rendered.clone(),
+                                    });
+                                if let Some(binding) = guard_binding.as_ref()
+                                    && let Some(local) =
+                                        mir_local_for_hir_local(self.body, binding.local)
+                                {
+                                    let _ = writeln!(
+                                        output,
+                                        "  store {} {}, ptr {}",
+                                        binding.value.llvm_ty,
+                                        binding.value.repr,
+                                        llvm_slot_name(self.body, local)
+                                    );
+                                }
+                                let condition = self.render_bool_guard_expr(
+                                    output,
+                                    expr_id,
+                                    terminator.span,
+                                    guard_binding.as_ref(),
+                                );
+                                let _ = writeln!(
+                                    output,
+                                    "  br i1 {}, label %bb{}, label %{false_target}",
+                                    condition.repr,
+                                    arm.target.index()
+                                );
+                            }
+                        }
+                    }
+                    SupportedMatchLowering::Enum {
+                        arms,
+                        fallback_target,
+                    } => {
+                        if arms.is_empty() {
+                            let _ = writeln!(output, "  br label %bb{}", fallback_target.index());
+                            return;
+                        }
+
+                        let tag = self.fresh_temp();
+                        let _ = writeln!(
+                            output,
+                            "  {tag} = extractvalue {} {}, 0",
+                            rendered.llvm_ty, rendered.repr
+                        );
+
+                        for (index, arm) in arms.iter().enumerate() {
+                            if index > 0 {
+                                let _ = writeln!(
+                                    output,
+                                    "{}:",
+                                    integer_match_dispatch_block_name(block_id, index)
+                                );
+                            }
+                            let false_target = if index + 1 == arms.len() {
+                                format!("bb{}", fallback_target.index())
+                            } else {
+                                integer_match_dispatch_block_name(block_id, index + 1)
+                            };
+                            let guard_target = match arm.guard {
+                                SupportedBoolGuard::Always => format!("bb{}", arm.target.index()),
+                                SupportedBoolGuard::Dynamic(_) => {
+                                    integer_match_guard_block_name(block_id, index)
+                                }
+                            };
+
+                            match arm.variant_index {
+                                Some(variant_index) => {
+                                    let compare = self.fresh_temp();
+                                    let _ = writeln!(
+                                        output,
+                                        "  {compare} = icmp eq i64 {tag}, {variant_index}"
+                                    );
+                                    match arm.guard {
+                                        SupportedBoolGuard::Always => {
+                                            let _ = writeln!(
+                                                output,
+                                                "  br i1 {compare}, label %bb{}, label %{false_target}",
+                                                arm.target.index()
+                                            );
+                                        }
+                                        SupportedBoolGuard::Dynamic(_) => {
+                                            let _ = writeln!(
+                                                output,
+                                                "  br i1 {compare}, label %{guard_target}, label %{false_target}"
+                                            );
+                                        }
+                                    }
+                                }
+                                None => match arm.guard {
+                                    SupportedBoolGuard::Always => {
+                                        let _ = writeln!(
+                                            output,
+                                            "  br label %bb{}",
+                                            arm.target.index()
+                                        );
+                                    }
+                                    SupportedBoolGuard::Dynamic(_) => {
+                                        let _ = writeln!(output, "  br label %{guard_target}");
+                                    }
+                                },
+                            }
+
+                            if let SupportedBoolGuard::Dynamic(expr_id) = arm.guard {
+                                let _ = writeln!(output, "{guard_target}:");
+                                self.bind_pattern_value(
+                                    output,
+                                    arm.pattern,
+                                    rendered.clone(),
+                                    terminator.span,
+                                );
+                                let condition = self.render_bool_guard_expr(
+                                    output,
+                                    expr_id,
+                                    terminator.span,
+                                    None,
+                                );
+                                let _ = writeln!(
+                                    output,
+                                    "  br i1 {}, label %bb{}, label %{false_target}",
+                                    condition.repr,
+                                    arm.target.index()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            TerminatorKind::ForLoop { exit_target, .. } => {
+                let loop_lowering = self
+                    .prepared
+                    .supported_for_loops
+                    .get(&block_id)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "prepared `for await` at block {:?} should have lowering metadata",
+                            block_id
+                        )
+                    });
+                let index = self.fresh_temp();
+                let continue_flag = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {index} = load i64, ptr {}",
+                    for_await_index_slot_name(block_id)
+                );
+                let _ = writeln!(
+                    output,
+                    "  {continue_flag} = icmp ult i64 {index}, {}",
+                    loop_lowering.iterable_len
+                );
+                let _ = writeln!(
+                    output,
+                    "  br i1 {continue_flag}, label %{}, label %bb{}",
+                    for_await_setup_block_name(block_id),
+                    exit_target.index()
+                );
+            }
+        }
+    }
+
+    fn render_direct_local_capturing_closure_call(
+        &mut self,
+        output: &mut String,
+        closure_id: mir::ClosureId,
+        args: &[mir::CallArgument],
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let closure = self.body.closure(closure_id);
+        let closure_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(closure.expr)
+            .cloned()
+            .expect("prepared direct local capturing-closure calls should preserve callable types");
+        let Ty::Callable { params, ret } = closure_ty else {
+            panic!(
+                "prepared direct local capturing-closure calls at {span:?} should only target callable values"
+            );
+        };
+        assert!(
+            args.iter().all(|arg| arg.name.is_none()) && args.len() == params.len(),
+            "prepared direct local capturing-closure calls at {span:?} should only contain positional arguments matching the callable arity"
+        );
+
+        let mut rendered_args = Vec::with_capacity(closure.captures.len() + args.len());
+        for capture in &closure.captures {
+            let value =
+                self.render_operand(output, &Operand::Place(Place::local(capture.local)), span);
+            rendered_args.push(format!("{} {}", value.llvm_ty, value.repr));
+        }
+        for (arg, param_ty) in args.iter().zip(params.iter()) {
+            let value = self.render_operand(output, &arg.value, span);
+            assert!(
+                param_ty.compatible_with(&value.ty),
+                "prepared direct local capturing-closure calls at {span:?} should preserve callable argument types"
+            );
+            rendered_args.push(format!("{} {}", value.llvm_ty, value.repr));
+        }
+
+        let rendered_args = rendered_args.join(", ");
+        let return_ty = ret.as_ref().clone();
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(&return_ty, span, "call result")
+            .expect(
+                "prepared direct local capturing-closure calls should only produce lowered callable result types",
+            );
+        let callee_name = closure_llvm_name(&self.prepared.signature.llvm_name, closure_id);
+
+        if is_void_ty(&return_ty) {
+            let _ = writeln!(
+                output,
+                "  call {return_llvm_ty} @{callee_name}({rendered_args})"
+            );
+            None
+        } else {
+            let temp = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {temp} = call {return_llvm_ty} @{callee_name}({rendered_args})"
+            );
+            Some(LoweredValue {
+                ty: return_ty,
+                llvm_ty: return_llvm_ty,
+                repr: temp,
+            })
+        }
+    }
+
+    fn ordinary_control_flow_capturing_closure_call(
+        &self,
+        block_id: mir::BasicBlockId,
+        callee: &Operand,
+    ) -> Option<SupportedOrdinaryCapturingClosureCall> {
+        let Operand::Place(place) = callee else {
+            return None;
+        };
+        if !place.projections.is_empty() {
+            return None;
+        }
+        self.prepared
+            .ordinary_control_flow_capturing_closure_calls
+            .get(&(block_id, place.base))
+            .cloned()
+    }
+
+    fn direct_local_capturing_closure_call_return_ty(
+        &self,
+        closure_id: mir::ClosureId,
+        span: Span,
+    ) -> Ty {
+        let closure = self.body.closure(closure_id);
+        let closure_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(closure.expr)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "prepared direct local capturing-closure calls at {span:?} should preserve callable types"
+                )
+            });
+        let Ty::Callable { ret, .. } = closure_ty else {
+            panic!(
+                "prepared direct local capturing-closure calls at {span:?} should only target callable values"
+            );
+        };
+        ret.as_ref().clone()
+    }
+
+    fn render_ordinary_control_flow_capturing_closure_call(
+        &mut self,
+        output: &mut String,
+        lowering: &SupportedOrdinaryCapturingClosureCall,
+        args: &[mir::CallArgument],
+        span: Span,
+    ) -> Option<LoweredValue> {
+        match lowering {
+            SupportedOrdinaryCapturingClosureCall::Branch {
+                condition,
+                then_closure,
+                else_closure,
+            } => {
+                let condition = self.render_operand(output, condition, span);
+                assert!(
+                    condition.ty.is_bool(),
+                    "prepared ordinary capturing-closure control-flow calls at {span:?} should branch on `Bool` conditions"
+                );
+                let return_ty =
+                    self.direct_local_capturing_closure_call_return_ty(*then_closure, span);
+                let return_llvm_ty = (!is_void_ty(&return_ty)).then(|| {
+                    self.emitter
+                        .lower_llvm_type(&return_ty, span, "call result")
+                        .expect(
+                            "prepared ordinary capturing-closure control-flow calls should lower callable result types",
+                        )
+                });
+                let result_slot = return_llvm_ty.as_ref().map(|llvm_ty| {
+                    let slot = self.fresh_temp();
+                    let _ = writeln!(output, "  {slot} = alloca {llvm_ty}");
+                    slot
+                });
+                let then_label = self.fresh_label("ordinary_call_if_then");
+                let else_label = self.fresh_label("ordinary_call_if_else");
+                let end_label = self.fresh_label("ordinary_call_if_end");
+                let _ = writeln!(
+                    output,
+                    "  br i1 {}, label %{then_label}, label %{else_label}",
+                    condition.repr
+                );
+
+                let _ = writeln!(output, "{then_label}:");
+                if let Some(value) = self.render_direct_local_capturing_closure_call(
+                    output,
+                    *then_closure,
+                    args,
+                    span,
+                ) && let Some(result_slot) = result_slot.as_ref()
+                {
+                    let _ = writeln!(
+                        output,
+                        "  store {} {}, ptr {result_slot}",
+                        value.llvm_ty, value.repr
+                    );
+                }
+                let _ = writeln!(output, "  br label %{end_label}");
+
+                let _ = writeln!(output, "{else_label}:");
+                if let Some(value) = self.render_direct_local_capturing_closure_call(
+                    output,
+                    *else_closure,
+                    args,
+                    span,
+                ) && let Some(result_slot) = result_slot.as_ref()
+                {
+                    let _ = writeln!(
+                        output,
+                        "  store {} {}, ptr {result_slot}",
+                        value.llvm_ty, value.repr
+                    );
+                }
+                let _ = writeln!(output, "  br label %{end_label}");
+
+                let _ = writeln!(output, "{end_label}:");
+                result_slot.map(|slot| {
+                    self.render_loaded_pointer_value(output, slot, return_ty.clone(), span)
+                })
+            }
+            SupportedOrdinaryCapturingClosureCall::BoolMatch {
+                scrutinee,
+                true_closure,
+                false_closure,
+            } => self.render_ordinary_control_flow_capturing_closure_call(
+                output,
+                &SupportedOrdinaryCapturingClosureCall::Branch {
+                    condition: scrutinee.clone(),
+                    then_closure: *true_closure,
+                    else_closure: *false_closure,
+                },
+                args,
+                span,
+            ),
+            SupportedOrdinaryCapturingClosureCall::IntegerMatch {
+                scrutinee,
+                arms,
+                fallback_closure,
+            } => {
+                let scrutinee = self.render_operand(output, scrutinee, span);
+                let return_ty =
+                    self.direct_local_capturing_closure_call_return_ty(*fallback_closure, span);
+                let return_llvm_ty = (!is_void_ty(&return_ty)).then(|| {
+                    self.emitter
+                        .lower_llvm_type(&return_ty, span, "call result")
+                        .expect(
+                            "prepared ordinary capturing-closure control-flow calls should lower callable result types",
+                        )
+                });
+                let result_slot = return_llvm_ty.as_ref().map(|llvm_ty| {
+                    let slot = self.fresh_temp();
+                    let _ = writeln!(output, "  {slot} = alloca {llvm_ty}");
+                    slot
+                });
+                let end_label = self.fresh_label("ordinary_call_match_end");
+                let fallback_label = self.fresh_label("ordinary_call_match_fallback");
+                let dispatch_labels = (0..arms.len())
+                    .map(|_| self.fresh_label("ordinary_call_match_dispatch"))
+                    .collect::<Vec<_>>();
+                let arm_labels = (0..arms.len())
+                    .map(|_| self.fresh_label("ordinary_call_match_arm"))
+                    .collect::<Vec<_>>();
+                let opcode = compare_opcode(BinaryOp::EqEq, &scrutinee.ty);
+
+                if arms.is_empty() {
+                    let _ = writeln!(output, "  br label %{fallback_label}");
+                } else {
+                    for (index, arm) in arms.iter().enumerate() {
+                        if index > 0 {
+                            let _ = writeln!(output, "{}:", dispatch_labels[index]);
+                        }
+                        let compare = self.fresh_temp();
+                        let _ = writeln!(
+                            output,
+                            "  {compare} = {opcode} {} {}, {}",
+                            scrutinee.llvm_ty, scrutinee.repr, arm.value
+                        );
+                        let false_target = if index + 1 == arms.len() {
+                            fallback_label.clone()
+                        } else {
+                            dispatch_labels[index + 1].clone()
+                        };
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {compare}, label %{}, label %{false_target}",
+                            arm_labels[index]
+                        );
+                    }
+                }
+
+                for (arm, arm_label) in arms.iter().zip(arm_labels.iter()) {
+                    let _ = writeln!(output, "{arm_label}:");
+                    if let Some(value) = self.render_direct_local_capturing_closure_call(
+                        output,
+                        arm.closure_id,
+                        args,
+                        span,
+                    ) && let Some(result_slot) = result_slot.as_ref()
+                    {
+                        let _ = writeln!(
+                            output,
+                            "  store {} {}, ptr {result_slot}",
+                            value.llvm_ty, value.repr
+                        );
+                    }
+                    let _ = writeln!(output, "  br label %{end_label}");
+                }
+
+                let _ = writeln!(output, "{fallback_label}:");
+                if let Some(value) = self.render_direct_local_capturing_closure_call(
+                    output,
+                    *fallback_closure,
+                    args,
+                    span,
+                ) && let Some(result_slot) = result_slot.as_ref()
+                {
+                    let _ = writeln!(
+                        output,
+                        "  store {} {}, ptr {result_slot}",
+                        value.llvm_ty, value.repr
+                    );
+                }
+                let _ = writeln!(output, "  br label %{end_label}");
+
+                let _ = writeln!(output, "{end_label}:");
+                result_slot.map(|slot| {
+                    self.render_loaded_pointer_value(output, slot, return_ty.clone(), span)
+                })
+            }
+            SupportedOrdinaryCapturingClosureCall::StringMatch {
+                scrutinee,
+                arms,
+                fallback_closure,
+            } => {
+                let scrutinee = self.render_operand(output, scrutinee, span);
+                let return_ty =
+                    self.direct_local_capturing_closure_call_return_ty(*fallback_closure, span);
+                let return_llvm_ty = (!is_void_ty(&return_ty)).then(|| {
+                    self.emitter
+                        .lower_llvm_type(&return_ty, span, "call result")
+                        .expect(
+                            "prepared ordinary capturing-closure control-flow calls should lower callable result types",
+                        )
+                });
+                let result_slot = return_llvm_ty.as_ref().map(|llvm_ty| {
+                    let slot = self.fresh_temp();
+                    let _ = writeln!(output, "  {slot} = alloca {llvm_ty}");
+                    slot
+                });
+                let end_label = self.fresh_label("ordinary_call_match_end");
+                let fallback_label = self.fresh_label("ordinary_call_match_fallback");
+                let dispatch_labels = (0..arms.len())
+                    .map(|_| self.fresh_label("ordinary_call_match_dispatch"))
+                    .collect::<Vec<_>>();
+                let arm_labels = (0..arms.len())
+                    .map(|_| self.fresh_label("ordinary_call_match_arm"))
+                    .collect::<Vec<_>>();
+
+                if arms.is_empty() {
+                    let _ = writeln!(output, "  br label %{fallback_label}");
+                } else {
+                    for (index, arm) in arms.iter().enumerate() {
+                        if index > 0 {
+                            let _ = writeln!(output, "{}:", dispatch_labels[index]);
+                        }
+                        let compare = self
+                            .render_string_match_literal_condition(
+                                output,
+                                scrutinee.clone(),
+                                &arm.value,
+                                span,
+                            )
+                            .repr;
+                        let false_target = if index + 1 == arms.len() {
+                            fallback_label.clone()
+                        } else {
+                            dispatch_labels[index + 1].clone()
+                        };
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {compare}, label %{}, label %{false_target}",
+                            arm_labels[index]
+                        );
+                    }
+                }
+
+                for (arm, arm_label) in arms.iter().zip(arm_labels.iter()) {
+                    let _ = writeln!(output, "{arm_label}:");
+                    if let Some(value) = self.render_direct_local_capturing_closure_call(
+                        output,
+                        arm.closure_id,
+                        args,
+                        span,
+                    ) && let Some(result_slot) = result_slot.as_ref()
+                    {
+                        let _ = writeln!(
+                            output,
+                            "  store {} {}, ptr {result_slot}",
+                            value.llvm_ty, value.repr
+                        );
+                    }
+                    let _ = writeln!(output, "  br label %{end_label}");
+                }
+
+                let _ = writeln!(output, "{fallback_label}:");
+                if let Some(value) = self.render_direct_local_capturing_closure_call(
+                    output,
+                    *fallback_closure,
+                    args,
+                    span,
+                ) && let Some(result_slot) = result_slot.as_ref()
+                {
+                    let _ = writeln!(
+                        output,
+                        "  store {} {}, ptr {result_slot}",
+                        value.llvm_ty, value.repr
+                    );
+                }
+                let _ = writeln!(output, "  br label %{end_label}");
+
+                let _ = writeln!(output, "{end_label}:");
+                result_slot.map(|slot| {
+                    self.render_loaded_pointer_value(output, slot, return_ty.clone(), span)
+                })
+            }
+            SupportedOrdinaryCapturingClosureCall::StringGuardedMatch {
+                scrutinee,
+                arms,
+                fallback_closure,
+            } => {
+                let scrutinee = self.render_operand(output, scrutinee, span);
+                let return_ty =
+                    self.direct_local_capturing_closure_call_return_ty(*fallback_closure, span);
+                let return_llvm_ty = (!is_void_ty(&return_ty)).then(|| {
+                    self.emitter
+                        .lower_llvm_type(&return_ty, span, "call result")
+                        .expect(
+                            "prepared ordinary capturing-closure control-flow calls should lower callable result types",
+                        )
+                });
+                let result_slot = return_llvm_ty.as_ref().map(|llvm_ty| {
+                    let slot = self.fresh_temp();
+                    let _ = writeln!(output, "  {slot} = alloca {llvm_ty}");
+                    slot
+                });
+                let end_label = self.fresh_label("ordinary_call_match_end");
+                let fallback_label = self.fresh_label("ordinary_call_match_fallback");
+                let dispatch_labels = (0..arms.len())
+                    .map(|_| self.fresh_label("ordinary_call_match_dispatch"))
+                    .collect::<Vec<_>>();
+                let guard_labels = (0..arms.len())
+                    .map(|_| self.fresh_label("ordinary_call_match_guard"))
+                    .collect::<Vec<_>>();
+                let arm_labels = (0..arms.len())
+                    .map(|_| self.fresh_label("ordinary_call_match_arm"))
+                    .collect::<Vec<_>>();
+
+                if arms.is_empty() {
+                    let _ = writeln!(output, "  br label %{fallback_label}");
+                } else {
+                    for (index, arm) in arms.iter().enumerate() {
+                        if index > 0 {
+                            let _ = writeln!(output, "{}:", dispatch_labels[index]);
+                        }
+                        let false_target = if index + 1 == arms.len() {
+                            fallback_label.clone()
+                        } else {
+                            dispatch_labels[index + 1].clone()
+                        };
+                        let guard_target = match arm.guard {
+                            SupportedBoolGuard::Always => arm_labels[index].clone(),
+                            SupportedBoolGuard::Dynamic(_) => guard_labels[index].clone(),
+                        };
+
+                        match &arm.pattern {
+                            SupportedStringMatchPattern::Literal(value) => {
+                                let compare = self
+                                    .render_string_match_literal_condition(
+                                        output,
+                                        scrutinee.clone(),
+                                        value,
+                                        span,
+                                    )
+                                    .repr;
+                                let _ = writeln!(
+                                    output,
+                                    "  br i1 {compare}, label %{guard_target}, label %{false_target}"
+                                );
+                            }
+                            SupportedStringMatchPattern::CatchAll => {
+                                let _ = writeln!(output, "  br label %{guard_target}");
+                            }
+                        }
+
+                        if let SupportedBoolGuard::Dynamic(expr_id) = arm.guard {
+                            let _ = writeln!(output, "{}:", guard_labels[index]);
+                            let guard_binding = arm.binding_local.map(|local| GuardBindingValue {
+                                local,
+                                value: scrutinee.clone(),
+                            });
+                            if let Some(binding) = guard_binding.as_ref()
+                                && let Some(local) =
+                                    mir_local_for_hir_local(self.body, binding.local)
+                            {
+                                let _ = writeln!(
+                                    output,
+                                    "  store {} {}, ptr {}",
+                                    binding.value.llvm_ty,
+                                    binding.value.repr,
+                                    llvm_slot_name(self.body, local)
+                                );
+                            }
+                            let condition = self.render_bool_guard_expr(
+                                output,
+                                expr_id,
+                                span,
+                                guard_binding.as_ref(),
+                            );
+                            let _ = writeln!(
+                                output,
+                                "  br i1 {}, label %{}, label %{false_target}",
+                                condition.repr, arm_labels[index]
+                            );
+                        }
+                    }
+                }
+
+                for (arm, arm_label) in arms.iter().zip(arm_labels.iter()) {
+                    let _ = writeln!(output, "{arm_label}:");
+                    if let Some(value) = self.render_direct_local_capturing_closure_call(
+                        output,
+                        arm.closure_id,
+                        args,
+                        span,
+                    ) && let Some(result_slot) = result_slot.as_ref()
+                    {
+                        let _ = writeln!(
+                            output,
+                            "  store {} {}, ptr {result_slot}",
+                            value.llvm_ty, value.repr
+                        );
+                    }
+                    let _ = writeln!(output, "  br label %{end_label}");
+                }
+
+                let _ = writeln!(output, "{fallback_label}:");
+                if let Some(value) = self.render_direct_local_capturing_closure_call(
+                    output,
+                    *fallback_closure,
+                    args,
+                    span,
+                ) && let Some(result_slot) = result_slot.as_ref()
+                {
+                    let _ = writeln!(
+                        output,
+                        "  store {} {}, ptr {result_slot}",
+                        value.llvm_ty, value.repr
+                    );
+                }
+                let _ = writeln!(output, "  br label %{end_label}");
+
+                let _ = writeln!(output, "{end_label}:");
+                result_slot.map(|slot| {
+                    self.render_loaded_pointer_value(output, slot, return_ty.clone(), span)
+                })
+            }
+        }
+    }
+
+    fn render_rvalue(
+        &mut self,
+        output: &mut String,
+        block_id: mir::BasicBlockId,
+        value: &Rvalue,
+        expected_ty: Option<&Ty>,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        match value {
+            Rvalue::Use(operand) => Some(self.render_operand(output, operand, span)),
+            Rvalue::Question(operand) => Some(self.render_operand(output, operand, span)),
+            Rvalue::Call { callee, args } => {
+                if let Operand::Place(place) = callee
+                    && place.projections.is_empty()
+                    && let Some(closure_id) = self
+                        .prepared
+                        .direct_local_capturing_closures
+                        .get(&place.base)
+                        .copied()
+                {
+                    self.render_direct_local_capturing_closure_call(output, closure_id, args, span)
+                } else if let Some(lowering) =
+                    self.ordinary_control_flow_capturing_closure_call(block_id, callee)
+                {
+                    self.render_ordinary_control_flow_capturing_closure_call(
+                        output, &lowering, args, span,
+                    )
+                } else if let Some(function) = self.emitter.resolve_direct_callee_function(callee) {
+                    let signature = self
+                        .emitter
+                        .signatures
+                        .get(&function)
+                        .expect("callee signatures should exist");
+                    let rendered_args = self
+                        .emitter
+                        .ordered_call_args(args, signature)
+                        .expect("prepared direct calls should preserve callee argument mapping")
+                        .iter()
+                        .map(|arg| {
+                            let value = self.render_operand(output, &arg.value, span);
+                            format!("{} {}", value.llvm_ty, value.repr)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+
+                    if is_void_ty(&signature.return_ty) {
+                        let _ = writeln!(
+                            output,
+                            "  call {} @{}({rendered_args})",
+                            signature.return_llvm_ty, signature.llvm_name
+                        );
+                        None
+                    } else {
+                        let temp = self.fresh_temp();
+                        let _ = writeln!(
+                            output,
+                            "  {temp} = call {} @{}({rendered_args})",
+                            signature.return_llvm_ty, signature.llvm_name
+                        );
+                        let ty = if signature.is_async {
+                            Ty::TaskHandle(Box::new(signature.body_return_ty.clone()))
+                        } else {
+                            signature.return_ty.clone()
+                        };
+                        Some(LoweredValue {
+                            ty,
+                            llvm_ty: signature.return_llvm_ty.clone(),
+                            repr: temp,
+                        })
+                    }
+                } else {
+                    let callee = self.render_operand(output, callee, span);
+                    let Ty::Callable { params, ret } = &callee.ty else {
+                        panic!(
+                            "prepared calls should only contain direct resolved callees or callable operands"
+                        );
+                    };
+                    assert!(
+                        args.iter().all(|arg| arg.name.is_none()) && args.len() == params.len(),
+                        "prepared indirect calls at {span:?} should only contain positional arguments matching the callable arity"
+                    );
+                    let rendered_args = args
+                        .iter()
+                        .zip(params.iter())
+                        .map(|(arg, param_ty)| {
+                            let value = self.render_operand(output, &arg.value, span);
+                            assert!(
+                                backend_value_compatible(
+                                    self.emitter.input.hir,
+                                    self.emitter.input.resolution,
+                                    param_ty,
+                                    &value.ty,
+                                ),
+                                "prepared indirect calls at {span:?} should preserve callable argument types"
+                            );
+                            format!("{} {}", value.llvm_ty, value.repr)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let return_ty = ret.as_ref().clone();
+                    let return_llvm_ty = self
+                        .emitter
+                        .lower_llvm_type(&return_ty, span, "call result")
+                        .expect(
+                            "prepared indirect calls should only produce lowered callable result types",
+                        );
+
+                    if is_void_ty(&return_ty) {
+                        let _ = writeln!(
+                            output,
+                            "  call {return_llvm_ty} {}({rendered_args})",
+                            callee.repr
+                        );
+                        None
+                    } else {
+                        let temp = self.fresh_temp();
+                        let _ = writeln!(
+                            output,
+                            "  {temp} = call {return_llvm_ty} {}({rendered_args})",
+                            callee.repr
+                        );
+                        Some(LoweredValue {
+                            ty: return_ty,
+                            llvm_ty: return_llvm_ty,
+                            repr: temp,
+                        })
+                    }
+                }
+            }
+            Rvalue::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => {
+                let Operand::Place(place) = left else {
+                    panic!(
+                        "prepared assignment expressions at {span:?} should only target mutable places"
+                    );
+                };
+                let target_ty = self.prepared_place_type(place, span).unwrap_or_else(|| {
+                    panic!(
+                        "prepared assignment expressions at {span:?} should have a resolved target type"
+                    )
+                });
+                let rendered = self.render_operand(output, right, span);
+                assert!(
+                    backend_value_compatible(
+                        self.emitter.input.hir,
+                        self.emitter.input.resolution,
+                        &target_ty,
+                        &rendered.ty,
+                    ),
+                    "prepared assignment expressions at {span:?} should preserve value compatibility with the target place"
+                );
+                let target_ptr = if place.projections.is_empty() {
+                    llvm_slot_name(self.body, place.base)
+                } else {
+                    self.render_place_pointer(output, place, span).0
+                };
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {}",
+                    rendered.llvm_ty, rendered.repr, target_ptr
+                );
+                Some(rendered)
+            }
+            Rvalue::Binary { left, op, right } => {
+                let left = self.render_operand(output, left, span);
+                let right = self.render_operand(output, right, span);
+                self.render_binary(output, *op, left, right)
+            }
+            Rvalue::Unary { op, operand } => match op {
+                UnaryOp::Not => {
+                    let operand = self.render_operand(output, operand, span);
+                    let temp = self.fresh_temp();
+                    let _ = writeln!(output, "  {temp} = xor i1 {}, true", operand.repr);
+                    Some(LoweredValue {
+                        ty: Ty::Builtin(BuiltinType::Bool),
+                        llvm_ty: "i1".to_owned(),
+                        repr: temp,
+                    })
+                }
+                UnaryOp::Neg => {
+                    let operand = self.render_operand(output, operand, span);
+                    let temp = self.fresh_temp();
+                    if is_float_ty(&operand.ty) {
+                        let _ = writeln!(
+                            output,
+                            "  {temp} = fneg {} {}",
+                            operand.llvm_ty, operand.repr
+                        );
+                    } else {
+                        let _ = writeln!(
+                            output,
+                            "  {temp} = sub {} 0, {}",
+                            operand.llvm_ty, operand.repr
+                        );
+                    }
+                    Some(LoweredValue {
+                        ty: operand.ty,
+                        llvm_ty: operand.llvm_ty,
+                        repr: temp,
+                    })
+                }
+                UnaryOp::Await => self.render_await(output, operand, span),
+                UnaryOp::Spawn => self.render_spawn(output, operand, span),
+            },
+            Rvalue::Tuple(items) => self.render_tuple_rvalue(output, items, expected_ty, span),
+            Rvalue::Array(items) => self.render_array_rvalue(output, items, expected_ty, span),
+            Rvalue::RepeatArray { value, len } => {
+                self.render_repeat_array_rvalue(output, value, len, expected_ty, span)
+            }
+            Rvalue::AggregateTupleStruct { path, items } => {
+                self.render_tuple_struct_rvalue(output, path, items, expected_ty, span)
+            }
+            Rvalue::AggregateStruct { path, fields } => {
+                self.render_struct_rvalue(output, path, fields, expected_ty, span)
+            }
+            Rvalue::Closure { closure } => {
+                let closure_id = *closure;
+                let closure = self.body.closure(closure_id);
+                assert!(
+                    closure.lowered_body.is_some(),
+                    "prepared functions should only contain supported closure values"
+                );
+                let ty = self
+                    .emitter
+                    .input
+                    .typeck
+                    .expr_ty(closure.expr)
+                    .cloned()
+                    .expect("prepared closure values should preserve callable types");
+                Some(LoweredValue {
+                    ty,
+                    llvm_ty: "ptr".to_owned(),
+                    repr: if closure.capture_binding_locals.is_empty() {
+                        format!(
+                            "@{}",
+                            closure_llvm_name(&self.prepared.signature.llvm_name, closure_id)
+                        )
+                    } else {
+                        "null".to_owned()
+                    },
+                })
+            }
+            Rvalue::OpaqueExpr(_) => {
+                panic!("prepared functions should not contain unsupported rvalues")
+            }
+        }
+    }
+
+    fn render_tuple_rvalue(
+        &mut self,
+        output: &mut String,
+        items: &[Operand],
+        expected_ty: Option<&Ty>,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let rendered_items = items
+            .iter()
+            .map(|item| self.render_operand(output, item, span))
+            .collect::<Vec<_>>();
+        let ty = match expected_ty {
+            Some(Ty::Tuple(expected_items)) if expected_items.len() == rendered_items.len() => {
+                Ty::Tuple(expected_items.clone())
+            }
+            _ => Ty::Tuple(rendered_items.iter().map(|item| item.ty.clone()).collect()),
+        };
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&ty, span, "tuple value")
+            .expect("prepared tuple values should already have supported LLVM types");
+
+        if rendered_items.is_empty() {
+            return Some(LoweredValue {
+                ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            });
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for (index, item) in rendered_items.iter().enumerate() {
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                item.llvm_ty, item.repr, index
+            );
+            aggregate = next;
+        }
+
+        Some(LoweredValue {
+            ty,
+            llvm_ty,
+            repr: aggregate,
+        })
+    }
+
+    fn render_array_rvalue(
+        &mut self,
+        output: &mut String,
+        items: &[Operand],
+        expected_ty: Option<&Ty>,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let rendered_items = items
+            .iter()
+            .map(|item| self.render_operand(output, item, span))
+            .collect::<Vec<_>>();
+        let ty = if let Some(Ty::Array { .. }) = expected_ty {
+            expected_ty.cloned().expect("checked array expected type")
+        } else {
+            let mut element_ty = Ty::Unknown;
+            for item in &rendered_items {
+                if element_ty.is_unknown() && !item.ty.is_unknown() {
+                    element_ty = item.ty.clone();
+                    continue;
+                }
+                if item.ty.is_unknown() {
+                    continue;
+                }
+                assert!(
+                    element_ty.compatible_with(&item.ty),
+                    "prepared array literal at {span:?} should contain one compatible element type"
+                );
+            }
+            assert!(
+                !element_ty.is_unknown(),
+                "prepared array literal at {span:?} should have a resolved element type"
+            );
+            Ty::Array {
+                element: Box::new(element_ty),
+                len: TyArrayLen::Known(rendered_items.len()),
+            }
+        };
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&ty, span, "array value")
+            .expect("prepared array values should already have supported LLVM types");
+
+        if rendered_items.is_empty() {
+            return Some(LoweredValue {
+                ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            });
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for (index, item) in rendered_items.iter().enumerate() {
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                item.llvm_ty, item.repr, index
+            );
+            aggregate = next;
+        }
+
+        Some(LoweredValue {
+            ty,
+            llvm_ty,
+            repr: aggregate,
+        })
+    }
+
+    fn render_repeat_array_rvalue(
+        &mut self,
+        output: &mut String,
+        value: &Operand,
+        len: &hir::ArrayLen,
+        expected_ty: Option<&Ty>,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let repeat_len = match len {
+            hir::ArrayLen::Known(len) => *len,
+            hir::ArrayLen::Generic(_) => known_array_len(match expected_ty {
+                Some(Ty::Array { len, .. }) => len,
+                _ => return None,
+            })
+            .expect("prepared repeat-array values should have concrete expected lengths"),
+        };
+        let rendered = self.render_operand(output, value, span);
+        let element_ty = match expected_ty {
+            Some(Ty::Array { element, .. }) => element.as_ref().clone(),
+            _ => rendered.ty.clone(),
+        };
+        assert!(
+            backend_value_compatible(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                &element_ty,
+                &rendered.ty,
+            ),
+            "prepared repeat-array at {span:?} should preserve compatible element type"
+        );
+
+        let ty = Ty::Array {
+            element: Box::new(element_ty),
+            len: TyArrayLen::Known(repeat_len),
+        };
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&ty, span, "repeat-array value")
+            .expect("prepared repeat-array values should already have supported LLVM types");
+
+        if repeat_len == 0 {
+            return Some(LoweredValue {
+                ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            });
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for index in 0..repeat_len {
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                rendered.llvm_ty, rendered.repr, index
+            );
+            aggregate = next;
+        }
+
+        Some(LoweredValue {
+            ty,
+            llvm_ty,
+            repr: aggregate,
+        })
+    }
+
+    fn render_struct_rvalue(
+        &mut self,
+        output: &mut String,
+        path: &ql_ast::Path,
+        fields: &[mir::AggregateField],
+        expected_ty: Option<&Ty>,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let struct_ty = expected_ty.cloned().or_else(|| {
+            panic!("prepared struct aggregate at {span:?} should have an expected lowered type")
+        })?;
+        if matches!(
+            &struct_ty,
+            Ty::Item { item_id, .. } if matches!(&self.emitter.input.hir.item(*item_id).kind, ItemKind::Enum(_))
+        ) {
+            return self.render_enum_struct_rvalue(output, path, fields, struct_ty, span);
+        }
+        let field_layouts = self
+            .emitter
+            .struct_field_lowerings(&struct_ty, span, "struct value")
+            .unwrap_or_else(|_| panic!("prepared struct aggregate at {span:?} should have a loadable declaration layout"));
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&struct_ty, span, "struct value")
+            .unwrap_or_else(|_| {
+                panic!("prepared struct aggregate at {span:?} should have a lowered LLVM type")
+            });
+
+        let mut rendered_fields = HashMap::with_capacity(fields.len());
+        for field in fields {
+            let rendered = self.render_operand(output, &field.value, span);
+            rendered_fields.insert(field.name.clone(), rendered);
+        }
+
+        if field_layouts.is_empty() {
+            return Some(LoweredValue {
+                ty: struct_ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            });
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for (index, field) in field_layouts.iter().enumerate() {
+            let rendered = rendered_fields.remove(&field.name).unwrap_or_else(|| {
+                panic!("prepared struct aggregate at {span:?} should provide every declared field")
+            });
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                rendered.llvm_ty, rendered.repr, index
+            );
+            aggregate = next;
+        }
+
+        Some(LoweredValue {
+            ty: struct_ty,
+            llvm_ty,
+            repr: aggregate,
+        })
+    }
+
+    fn render_tuple_struct_rvalue(
+        &mut self,
+        output: &mut String,
+        path: &ql_ast::Path,
+        items: &[Operand],
+        expected_ty: Option<&Ty>,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let enum_ty = expected_ty.cloned().or_else(|| {
+            panic!("prepared enum aggregate at {span:?} should have an expected lowered type")
+        })?;
+        self.render_enum_tuple_rvalue(output, path, items, enum_ty, span)
+    }
+
+    fn render_enum_struct_rvalue(
+        &mut self,
+        output: &mut String,
+        path: &ql_ast::Path,
+        fields: &[mir::AggregateField],
+        enum_ty: Ty,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let enum_lowering = self
+            .emitter
+            .enum_lowering(&enum_ty, span, "enum value")
+            .unwrap_or_else(|_| {
+                panic!(
+                    "prepared enum aggregate at {span:?} should have a lowered declaration layout"
+                )
+            });
+        let (variant_index, variant) = self
+            .emitter
+            .enum_variant_lowering_for_path(&enum_lowering, path, &enum_ty, span, "enum value")
+            .unwrap_or_else(|_| {
+                panic!("prepared enum aggregate at {span:?} should reference a known variant")
+            });
+        assert!(
+            variant.fields.iter().all(|field| field.name.is_some()),
+            "prepared enum aggregate at {span:?} should only use struct-style variants"
+        );
+
+        let slot = self.fresh_temp();
+        let _ = writeln!(output, "  {slot} = alloca {}", enum_lowering.llvm_ty);
+        let _ = writeln!(
+            output,
+            "  store {} zeroinitializer, ptr {slot}",
+            enum_lowering.llvm_ty
+        );
+
+        let tag_ptr = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {tag_ptr} = getelementptr inbounds {}, ptr {slot}, i32 0, i32 0",
+            enum_lowering.llvm_ty
+        );
+        let _ = writeln!(output, "  store i64 {variant_index}, ptr {tag_ptr}");
+
+        let mut rendered_fields = HashMap::with_capacity(fields.len());
+        for field in fields {
+            let rendered = self.render_operand(output, &field.value, span);
+            rendered_fields.insert(field.name.clone(), rendered);
+        }
+
+        if !variant.fields.is_empty() {
+            let payload_storage_ptr = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {payload_storage_ptr} = getelementptr inbounds {}, ptr {slot}, i32 0, i32 1",
+                enum_lowering.llvm_ty
+            );
+            let payload_ptr = payload_storage_ptr;
+
+            for (index, field) in variant.fields.iter().enumerate() {
+                let rendered = rendered_fields
+                    .remove(field.name.as_ref().expect("checked named enum field"))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "prepared enum aggregate at {span:?} should provide every declared field"
+                        )
+                    });
+                let field_ptr = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {field_ptr} = getelementptr inbounds {}, ptr {payload_ptr}, i32 0, i32 {index}",
+                    variant
+                        .payload_llvm_ty
+                        .as_ref()
+                        .expect("checked enum payload type")
+                );
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {field_ptr}",
+                    rendered.llvm_ty, rendered.repr
+                );
+            }
+        }
+
+        Some(self.render_loaded_pointer_value(output, slot, enum_ty, span))
+    }
+
+    fn render_enum_tuple_rvalue(
+        &mut self,
+        output: &mut String,
+        path: &ql_ast::Path,
+        items: &[Operand],
+        enum_ty: Ty,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let enum_lowering = self
+            .emitter
+            .enum_lowering(&enum_ty, span, "enum value")
+            .unwrap_or_else(|_| {
+                panic!(
+                    "prepared enum aggregate at {span:?} should have a lowered declaration layout"
+                )
+            });
+        let (variant_index, variant) = self
+            .emitter
+            .enum_variant_lowering_for_path(&enum_lowering, path, &enum_ty, span, "enum value")
+            .unwrap_or_else(|_| {
+                panic!("prepared enum aggregate at {span:?} should reference a known variant")
+            });
+        assert!(
+            variant.fields.iter().all(|field| field.name.is_none()),
+            "prepared enum aggregate at {span:?} should only use unit/tuple-style variants"
+        );
+        assert_eq!(
+            items.len(),
+            variant.fields.len(),
+            "prepared enum aggregate at {span:?} should provide every declared tuple field"
+        );
+
+        let slot = self.fresh_temp();
+        let _ = writeln!(output, "  {slot} = alloca {}", enum_lowering.llvm_ty);
+        let _ = writeln!(
+            output,
+            "  store {} zeroinitializer, ptr {slot}",
+            enum_lowering.llvm_ty
+        );
+
+        let tag_ptr = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {tag_ptr} = getelementptr inbounds {}, ptr {slot}, i32 0, i32 0",
+            enum_lowering.llvm_ty
+        );
+        let _ = writeln!(output, "  store i64 {variant_index}, ptr {tag_ptr}");
+
+        if !items.is_empty() {
+            let payload_storage_ptr = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {payload_storage_ptr} = getelementptr inbounds {}, ptr {slot}, i32 0, i32 1",
+                enum_lowering.llvm_ty
+            );
+            let payload_ptr = payload_storage_ptr;
+
+            for (index, item) in items.iter().enumerate() {
+                let rendered = self.render_operand(output, item, span);
+                let field_ptr = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {field_ptr} = getelementptr inbounds {}, ptr {payload_ptr}, i32 0, i32 {index}",
+                    variant
+                        .payload_llvm_ty
+                        .as_ref()
+                        .expect("checked enum payload type")
+                );
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {field_ptr}",
+                    rendered.llvm_ty, rendered.repr
+                );
+            }
+        }
+
+        Some(self.render_loaded_pointer_value(output, slot, enum_ty, span))
+    }
+
+    fn task_handle_info_for_local(
+        &self,
+        local_id: mir::LocalId,
+        span: Span,
+    ) -> AsyncTaskHandleInfo {
+        if let Some(handle) = self.prepared.async_task_handles.get(&local_id) {
+            return handle.clone();
+        }
+
+        match self.prepared.local_types.get(&local_id) {
+            Some(Ty::TaskHandle(result_ty)) => AsyncTaskHandleInfo {
+                result_ty: (**result_ty).clone(),
+                result_layout: self.emitter.build_async_task_result_layout(result_ty, span).unwrap_or_else(
+                    |_| panic!("prepared task-handle local at {span:?} should have a loadable async result layout"),
+                ),
+            },
+            _ => panic!("prepared local at {span:?} should be an async task handle"),
+        }
+    }
+
+    fn task_handle_info_for_place(&self, place: &Place, span: Span) -> AsyncTaskHandleInfo {
+        if place.projections.is_empty() {
+            return self.task_handle_info_for_local(place.base, span);
+        }
+
+        let mut diagnostics = Vec::new();
+        let place_ty = self
+            .emitter
+            .infer_place_type(
+                self.body,
+                place,
+                &self.prepared.local_types,
+                &self.prepared.async_task_handles,
+                &mut diagnostics,
+                span,
+            )
+            .unwrap_or_else(|| {
+                panic!("prepared task-handle place at {span:?} should have a resolved type")
+            });
+
+        match place_ty {
+            Ty::TaskHandle(result_ty) => AsyncTaskHandleInfo {
+                result_ty: (*result_ty).clone(),
+                result_layout: self
+                    .emitter
+                    .build_async_task_result_layout(&result_ty, span)
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "prepared projected task-handle place at {span:?} should have a loadable async result layout"
+                        )
+                    }),
+            },
+            other => panic!(
+                "prepared projected task-handle place at {span:?} should resolve to a task handle, found `{other}`"
+            ),
+        }
+    }
+
+    fn task_handle_info_for_ty(&self, ty: &Ty, span: Span) -> AsyncTaskHandleInfo {
+        match ty {
+            Ty::TaskHandle(result_ty) => AsyncTaskHandleInfo {
+                result_ty: result_ty.as_ref().clone(),
+                result_layout: self
+                    .emitter
+                    .build_async_task_result_layout(result_ty, span)
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "prepared task-handle value at {span:?} should have a loadable async result layout"
+                        )
+                    }),
+            },
+            other => panic!(
+                "prepared task-handle value at {span:?} should resolve to a task handle, found `{other}`"
+            ),
+        }
+    }
+
+    fn render_await_handle(
+        &mut self,
+        output: &mut String,
+        handle: LoweredValue,
+        handle_info: AsyncTaskHandleInfo,
+        _span: Span,
+    ) -> Option<LoweredValue> {
+        let await_hook = self
+            .emitter
+            .runtime_hook_signature(RuntimeHook::TaskAwait)
+            .expect("prepared await lowering should require the task-await runtime hook");
+        let release_hook = self
+            .emitter
+            .runtime_hook_signature(RuntimeHook::TaskResultRelease)
+            .expect("prepared await lowering should require the task-result-release runtime hook");
+        let result_ptr = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {result_ptr} = call {} @{}({} {})",
+            await_hook.return_type.llvm_ir(),
+            await_hook.hook.symbol_name(),
+            handle.llvm_ty,
+            handle.repr
+        );
+
+        match &handle_info.result_layout {
+            AsyncTaskResultLayout::Void => {
+                let _ = writeln!(
+                    output,
+                    "  call {} @{}(ptr {result_ptr})",
+                    release_hook.return_type.llvm_ir(),
+                    release_hook.hook.symbol_name()
+                );
+                Some(LoweredValue {
+                    ty: void_ty(),
+                    llvm_ty: "void".to_owned(),
+                    repr: "void".to_owned(),
+                })
+            }
+            AsyncTaskResultLayout::Loadable { llvm_ty, .. } => {
+                // INVARIANT (RuntimeHook::TaskAwait contract): result_ptr points to a
+                // contiguous, naturally aligned payload of the async return type.  The
+                // backend may immediately load the value before calling
+                // qlrt_task_result_release.  Any runtime implementation of qlrt_task_await
+                // must uphold this layout guarantee.  See RuntimeHook::TaskAwait in
+                // ql-runtime/src/lib.rs for the authoritative contract documentation.
+                let loaded = self.fresh_temp();
+                let _ = writeln!(output, "  {loaded} = load {llvm_ty}, ptr {result_ptr}");
+                let _ = writeln!(
+                    output,
+                    "  call {} @{}(ptr {result_ptr})",
+                    release_hook.return_type.llvm_ir(),
+                    release_hook.hook.symbol_name()
+                );
+                Some(LoweredValue {
+                    ty: handle_info.result_ty.clone(),
+                    llvm_ty: llvm_ty.clone(),
+                    repr: loaded,
+                })
+            }
+        }
+    }
+
+    fn render_spawn_handle(
+        &mut self,
+        output: &mut String,
+        task: LoweredValue,
+        result_ty: Ty,
+    ) -> Option<LoweredValue> {
+        let spawn_hook = self
+            .emitter
+            .runtime_hook_signature(RuntimeHook::ExecutorSpawn)
+            .expect("prepared spawn lowering should require the executor-spawn runtime hook");
+        let submitted = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {submitted} = call {} @{}(ptr null, {} {})",
+            spawn_hook.return_type.llvm_ir(),
+            spawn_hook.hook.symbol_name(),
+            task.llvm_ty,
+            task.repr
+        );
+        Some(LoweredValue {
+            ty: Ty::TaskHandle(Box::new(result_ty)),
+            llvm_ty: "ptr".to_owned(),
+            repr: submitted,
+        })
+    }
+
+    fn render_await(
+        &mut self,
+        output: &mut String,
+        operand: &Operand,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let Operand::Place(place) = operand else {
+            panic!("prepared await operands should lower through task-handle places");
+        };
+        let handle_info = self.task_handle_info_for_place(place, span);
+        let handle = self.render_operand(output, operand, span);
+        self.render_await_handle(output, handle, handle_info, span)
+    }
+
+    fn render_spawn(
+        &mut self,
+        output: &mut String,
+        operand: &Operand,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let Operand::Place(place) = operand else {
+            panic!("prepared spawn operands should lower through task-handle places");
+        };
+        let handle_info = self.task_handle_info_for_place(place, span);
+        let task = self.render_operand(output, operand, span);
+        self.render_spawn_handle(output, task, handle_info.result_ty)
+    }
+
+    fn render_binary(
+        &mut self,
+        output: &mut String,
+        op: BinaryOp,
+        mut left: LoweredValue,
+        mut right: LoweredValue,
+    ) -> Option<LoweredValue> {
+        left.ty = transparent_backend_value_ty(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            &left.ty,
+        );
+        right.ty = transparent_backend_value_ty(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            &right.ty,
+        );
+        match op {
+            BinaryOp::OrOr | BinaryOp::AndAnd => {
+                panic!("short-circuit boolean operators should lower structurally in MIR")
+            }
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                let temp = self.fresh_temp();
+                let opcode = arithmetic_opcode(op, &left.ty);
+                let _ = writeln!(
+                    output,
+                    "  {temp} = {opcode} {} {}, {}",
+                    left.llvm_ty, left.repr, right.repr
+                );
+                Some(LoweredValue {
+                    ty: left.ty,
+                    llvm_ty: left.llvm_ty,
+                    repr: temp,
+                })
+            }
+            BinaryOp::EqEq
+            | BinaryOp::BangEq
+            | BinaryOp::Gt
+            | BinaryOp::GtEq
+            | BinaryOp::Lt
+            | BinaryOp::LtEq => {
+                if matches!(left.ty, Ty::Builtin(BuiltinType::String)) {
+                    return self.render_string_binary_comparison(output, op, left, right);
+                }
+
+                let temp = self.fresh_temp();
+                let opcode = compare_opcode(op, &left.ty);
+                let _ = writeln!(
+                    output,
+                    "  {temp} = {opcode} {} {}, {}",
+                    left.llvm_ty, left.repr, right.repr
+                );
+                Some(LoweredValue {
+                    ty: Ty::Builtin(BuiltinType::Bool),
+                    llvm_ty: "i1".to_owned(),
+                    repr: temp,
+                })
+            }
+            BinaryOp::Assign => {
+                panic!("prepared functions should not contain assignment expressions")
+            }
+        }
+    }
+
+    fn render_string_binary_comparison(
+        &mut self,
+        output: &mut String,
+        op: BinaryOp,
+        left: LoweredValue,
+        right: LoweredValue,
+    ) -> Option<LoweredValue> {
+        debug_assert!(matches!(left.ty, Ty::Builtin(BuiltinType::String)));
+        debug_assert!(matches!(
+            op,
+            BinaryOp::EqEq
+                | BinaryOp::BangEq
+                | BinaryOp::Gt
+                | BinaryOp::GtEq
+                | BinaryOp::Lt
+                | BinaryOp::LtEq
+        ));
+
+        let left_ptr = self.fresh_temp();
+        let left_len = self.fresh_temp();
+        let right_ptr = self.fresh_temp();
+        let right_len = self.fresh_temp();
+
+        let _ = writeln!(
+            output,
+            "  {left_ptr} = extractvalue {} {}, 0",
+            left.llvm_ty, left.repr
+        );
+        let _ = writeln!(
+            output,
+            "  {left_len} = extractvalue {} {}, 1",
+            left.llvm_ty, left.repr
+        );
+        let _ = writeln!(
+            output,
+            "  {right_ptr} = extractvalue {} {}, 0",
+            right.llvm_ty, right.repr
+        );
+        let _ = writeln!(
+            output,
+            "  {right_len} = extractvalue {} {}, 1",
+            right.llvm_ty, right.repr
+        );
+
+        let temp = match op {
+            BinaryOp::EqEq | BinaryOp::BangEq => {
+                let len_eq = self.fresh_temp();
+                let memcmp_label = self.fresh_label("string_cmp_memcmp");
+                let mismatch_label = self.fresh_label("string_cmp_mismatch");
+                let end_label = self.fresh_label("string_cmp_end");
+                let memcmp_result = self.fresh_temp();
+                let bytes_compare = self.fresh_temp();
+                let temp = self.fresh_temp();
+                let mismatch_value = match op {
+                    BinaryOp::EqEq => "false",
+                    BinaryOp::BangEq => "true",
+                    _ => unreachable!("validated string comparisons should only use == or !="),
+                };
+                let memcmp_opcode = match op {
+                    BinaryOp::EqEq => "icmp eq",
+                    BinaryOp::BangEq => "icmp ne",
+                    _ => unreachable!("validated string comparisons should only use == or !="),
+                };
+
+                let _ = writeln!(output, "  {len_eq} = icmp eq i64 {left_len}, {right_len}");
+                let _ = writeln!(
+                    output,
+                    "  br i1 {len_eq}, label %{memcmp_label}, label %{mismatch_label}"
+                );
+                let _ = writeln!(output, "{memcmp_label}:");
+                let _ = writeln!(
+                    output,
+                    "  {memcmp_result} = call i32 @memcmp(ptr {left_ptr}, ptr {right_ptr}, i64 {left_len})"
+                );
+                let _ = writeln!(
+                    output,
+                    "  {bytes_compare} = {memcmp_opcode} i32 {memcmp_result}, 0"
+                );
+                let _ = writeln!(output, "  br label %{end_label}");
+                let _ = writeln!(output, "{mismatch_label}:");
+                let _ = writeln!(output, "  br label %{end_label}");
+                let _ = writeln!(output, "{end_label}:");
+                let _ = writeln!(
+                    output,
+                    "  {temp} = phi i1 [ {mismatch_value}, %{mismatch_label} ], [ {bytes_compare}, %{memcmp_label} ]"
+                );
+
+                temp
+            }
+            BinaryOp::Gt | BinaryOp::GtEq | BinaryOp::Lt | BinaryOp::LtEq => {
+                let left_shorter = self.fresh_temp();
+                let min_len = self.fresh_temp();
+                let memcmp_result = self.fresh_temp();
+                let memcmp_eq = self.fresh_temp();
+                let bytes_label = self.fresh_label("string_ord_bytes");
+                let len_label = self.fresh_label("string_ord_len");
+                let end_label = self.fresh_label("string_ord_end");
+                let bytes_compare = self.fresh_temp();
+                let len_compare = self.fresh_temp();
+                let temp = self.fresh_temp();
+                let bytes_opcode = match op {
+                    BinaryOp::Gt | BinaryOp::GtEq => "icmp sgt",
+                    BinaryOp::Lt | BinaryOp::LtEq => "icmp slt",
+                    _ => unreachable!(
+                        "validated string comparisons should only use ordering operators"
+                    ),
+                };
+                let len_opcode = match op {
+                    BinaryOp::Gt => "icmp ugt",
+                    BinaryOp::GtEq => "icmp uge",
+                    BinaryOp::Lt => "icmp ult",
+                    BinaryOp::LtEq => "icmp ule",
+                    _ => unreachable!(
+                        "validated string comparisons should only use ordering operators"
+                    ),
+                };
+
+                let _ = writeln!(
+                    output,
+                    "  {left_shorter} = icmp ult i64 {left_len}, {right_len}"
+                );
+                let _ = writeln!(
+                    output,
+                    "  {min_len} = select i1 {left_shorter}, i64 {left_len}, i64 {right_len}"
+                );
+                let _ = writeln!(
+                    output,
+                    "  {memcmp_result} = call i32 @memcmp(ptr {left_ptr}, ptr {right_ptr}, i64 {min_len})"
+                );
+                let _ = writeln!(output, "  {memcmp_eq} = icmp eq i32 {memcmp_result}, 0");
+                let _ = writeln!(
+                    output,
+                    "  br i1 {memcmp_eq}, label %{len_label}, label %{bytes_label}"
+                );
+                let _ = writeln!(output, "{bytes_label}:");
+                let _ = writeln!(
+                    output,
+                    "  {bytes_compare} = {bytes_opcode} i32 {memcmp_result}, 0"
+                );
+                let _ = writeln!(output, "  br label %{end_label}");
+                let _ = writeln!(output, "{len_label}:");
+                let _ = writeln!(
+                    output,
+                    "  {len_compare} = {len_opcode} i64 {left_len}, {right_len}"
+                );
+                let _ = writeln!(output, "  br label %{end_label}");
+                let _ = writeln!(output, "{end_label}:");
+                let _ = writeln!(
+                    output,
+                    "  {temp} = phi i1 [ {bytes_compare}, %{bytes_label} ], [ {len_compare}, %{len_label} ]"
+                );
+
+                temp
+            }
+            _ => unreachable!("validated string comparisons should only use comparison operators"),
+        };
+
+        Some(LoweredValue {
+            ty: Ty::Builtin(BuiltinType::Bool),
+            llvm_ty: "i1".to_owned(),
+            repr: temp,
+        })
+    }
+
+    fn render_string_match_literal_condition(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        value: &str,
+        span: Span,
+    ) -> LoweredValue {
+        let literal = self.render_string_literal_value(output, value, false, span);
+        self.render_string_binary_comparison(output, BinaryOp::EqEq, scrutinee, literal)
+            .expect("string match literal comparison should lower to Bool")
+    }
+
+    fn render_item_constant(
+        &mut self,
+        output: &mut String,
+        item_id: ItemId,
+        span: Span,
+    ) -> LoweredValue {
+        let (ItemKind::Const(global) | ItemKind::Static(global)) =
+            &self.emitter.input.hir.item(item_id).kind
+        else {
+            panic!(
+                "prepared const item lowering at {span:?} should only materialize const/static items"
+            );
+        };
+        let ty = lower_type(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            global.ty,
+        );
+        self.render_const_expr(output, global.value, Some(&ty), span)
+    }
+
+    fn render_const_expr(
+        &mut self,
+        output: &mut String,
+        expr_id: hir::ExprId,
+        expected_ty: Option<&Ty>,
+        span: Span,
+    ) -> LoweredValue {
+        let expr = self.emitter.input.hir.expr(expr_id);
+        match &expr.kind {
+            hir::ExprKind::Integer(value) => LoweredValue {
+                ty: Ty::Builtin(BuiltinType::Int),
+                llvm_ty: "i64".to_owned(),
+                repr: value.clone(),
+            },
+            hir::ExprKind::String { value, is_format } => {
+                self.render_string_literal_value(output, value, *is_format, span)
+            }
+            hir::ExprKind::Bool(value) => LoweredValue {
+                ty: Ty::Builtin(BuiltinType::Bool),
+                llvm_ty: "i1".to_owned(),
+                repr: if *value { "true" } else { "false" }.to_owned(),
+            },
+            hir::ExprKind::Unary { op, expr } => match op {
+                UnaryOp::Not => {
+                    let operand = self.render_const_expr(output, *expr, expected_ty, span);
+                    let temp = self.fresh_temp();
+                    let _ = writeln!(output, "  {temp} = xor i1 {}, true", operand.repr);
+                    LoweredValue {
+                        ty: Ty::Builtin(BuiltinType::Bool),
+                        llvm_ty: "i1".to_owned(),
+                        repr: temp,
+                    }
+                }
+                UnaryOp::Neg => {
+                    let operand = self.render_const_expr(output, *expr, expected_ty, span);
+                    let temp = self.fresh_temp();
+                    if is_float_ty(&operand.ty) {
+                        let _ = writeln!(
+                            output,
+                            "  {temp} = fneg {} {}",
+                            operand.llvm_ty, operand.repr
+                        );
+                    } else {
+                        let _ = writeln!(
+                            output,
+                            "  {temp} = sub {} 0, {}",
+                            operand.llvm_ty, operand.repr
+                        );
+                    }
+                    LoweredValue {
+                        ty: operand.ty,
+                        llvm_ty: operand.llvm_ty,
+                        repr: temp,
+                    }
+                }
+                UnaryOp::Await | UnaryOp::Spawn => panic!(
+                    "prepared const item lowering at {span:?} should not contain async unary expressions"
+                ),
+            },
+            hir::ExprKind::Binary { left, op, right } => {
+                let left = self.render_const_expr(output, *left, None, span);
+                let right = self.render_const_expr(output, *right, None, span);
+                self.render_binary(output, *op, left, right).unwrap_or_else(|| {
+                    panic!(
+                        "prepared const item lowering at {span:?} should only use supported binary const expressions"
+                    )
+                })
+            }
+            hir::ExprKind::Member { .. }
+            | hir::ExprKind::Bracket { .. }
+            | hir::ExprKind::If { .. }
+            | hir::ExprKind::Match { .. } => {
+                let mut visited = HashSet::new();
+                let source = guard_literal_source_expr(
+                    self.emitter.input.hir,
+                    self.emitter.input.resolution,
+                    expr_id,
+                    &mut visited,
+                )
+                .unwrap_or_else(|| {
+                    panic!(
+                        "prepared const item lowering at {span:?} should only use foldable projected or branch-selected const expressions"
+                    )
+                });
+                if source == expr_id {
+                    panic!(
+                        "prepared const item lowering at {span:?} should resolve projected or branch-selected const expressions to their folded source"
+                    );
+                }
+                self.render_const_expr(output, source, expected_ty, span)
+            }
+            hir::ExprKind::Name(_) => {
+                match self.emitter.input.resolution.expr_resolution(expr_id) {
+                    Some(ValueResolution::Function(function)) => {
+                        self.render_function_constant(*function, span)
+                    }
+                    Some(ValueResolution::Item(item_id)) => {
+                        match &self.emitter.input.hir.item(*item_id).kind {
+                            ItemKind::Function(_) => {
+                                self.render_function_constant(FunctionRef::Item(*item_id), span)
+                            }
+                            ItemKind::Const(_) | ItemKind::Static(_) => {
+                                self.render_item_constant(output, *item_id, span)
+                            }
+                            _ => panic!(
+                                "prepared const item lowering at {span:?} should only reference resolved local function/const/static items"
+                            ),
+                        }
+                    }
+                    Some(ValueResolution::Import(import_binding)) => {
+                        let item_id =
+                            local_item_for_import_binding(self.emitter.input.hir, import_binding)
+                                .unwrap_or_else(|| {
+                                    panic!(
+                                        "prepared const item lowering at {span:?} should only reference resolved local function/const/static imports"
+                                    )
+                                });
+                        match &self.emitter.input.hir.item(item_id).kind {
+                            ItemKind::Function(_) => {
+                                self.render_function_constant(FunctionRef::Item(item_id), span)
+                            }
+                            ItemKind::Const(_) | ItemKind::Static(_) => {
+                                self.render_item_constant(output, item_id, span)
+                            }
+                            _ => panic!(
+                                "prepared const item lowering at {span:?} should only reference resolved local function/const/static imports"
+                            ),
+                        }
+                    }
+                    _ => panic!(
+                        "prepared const item lowering at {span:?} should only reference resolved local function/const/static items"
+                    ),
+                }
+            }
+            hir::ExprKind::Block(block) | hir::ExprKind::Unsafe(block) => {
+                let tail = self
+                    .emitter
+                    .input
+                    .hir
+                    .block(*block)
+                    .tail
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "prepared const item lowering at {span:?} should only use block constants with tails"
+                        )
+                    });
+                self.render_const_expr(output, tail, expected_ty, span)
+            }
+            hir::ExprKind::Question(inner) => {
+                self.render_const_expr(output, *inner, expected_ty, span)
+            }
+            hir::ExprKind::Call { callee, args } => {
+                let rendered = self.render_cleanup_call(output, *callee, args, span).unwrap_or_else(
+                    || {
+                        panic!(
+                            "prepared const item lowering at {span:?} should only use non-void call expressions"
+                        )
+                    },
+                );
+                if let Some(expected_ty) = expected_ty {
+                    assert!(
+                        expected_ty.compatible_with(&rendered.ty),
+                        "prepared const item lowering at {span:?} should only render compatible call expressions"
+                    );
+                }
+                rendered
+            }
+            hir::ExprKind::Closure { .. } => {
+                let ty = self
+                    .emitter
+                    .input
+                    .typeck
+                    .expr_ty(expr_id)
+                    .cloned()
+                    .or_else(|| expected_ty.cloned())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "prepared const item lowering at {span:?} should preserve callable types for closure-backed const/static values"
+                        )
+                    });
+                let llvm_name = self
+                    .emitter
+                    .const_closure_llvm_names
+                    .get(&expr_id)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "prepared const item lowering at {span:?} should prepare closure-backed const/static values before rendering"
+                        )
+                    });
+                LoweredValue {
+                    ty,
+                    llvm_ty: "ptr".to_owned(),
+                    repr: format!("@{llvm_name}"),
+                }
+            }
+            hir::ExprKind::Tuple(items) => {
+                self.render_const_tuple_expr(output, items, expected_ty, expr.span)
+            }
+            hir::ExprKind::Array(items) => {
+                self.render_const_array_expr(output, items, expected_ty, expr.span)
+            }
+            hir::ExprKind::RepeatArray { value, len, .. } => {
+                self.render_const_repeat_array_expr(output, *value, len, expected_ty, expr.span)
+            }
+            hir::ExprKind::StructLiteral { fields, .. } => {
+                self.render_const_struct_expr(output, fields, expected_ty, expr.span)
+            }
+            _ => panic!(
+                "prepared const item lowering at {span:?} should not contain unsupported const expressions"
+            ),
+        }
+    }
+
+    fn render_const_tuple_expr(
+        &mut self,
+        output: &mut String,
+        items: &[hir::ExprId],
+        expected_ty: Option<&Ty>,
+        span: Span,
+    ) -> LoweredValue {
+        let tuple_ty = match expected_ty {
+            Some(Ty::Tuple(items)) => Ty::Tuple(items.clone()),
+            Some(other) => panic!(
+                "prepared const tuple lowering at {span:?} should have tuple expected type, found `{other}`"
+            ),
+            None => {
+                panic!("prepared const tuple lowering at {span:?} should have an expected type")
+            }
+        };
+        let Ty::Tuple(expected_items) = &tuple_ty else {
+            unreachable!();
+        };
+        assert_eq!(
+            expected_items.len(),
+            items.len(),
+            "prepared const tuple lowering at {span:?} should preserve tuple arity"
+        );
+        let rendered_items = items
+            .iter()
+            .zip(expected_items.iter())
+            .map(|(item, item_ty)| self.render_const_expr(output, *item, Some(item_ty), span))
+            .collect::<Vec<_>>();
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&tuple_ty, span, "tuple value")
+            .expect("prepared const tuple values should already have supported LLVM types");
+
+        if rendered_items.is_empty() {
+            return LoweredValue {
+                ty: tuple_ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            };
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for (index, item) in rendered_items.iter().enumerate() {
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                item.llvm_ty, item.repr, index
+            );
+            aggregate = next;
+        }
+
+        LoweredValue {
+            ty: tuple_ty,
+            llvm_ty,
+            repr: aggregate,
+        }
+    }
+
+    fn render_const_array_expr(
+        &mut self,
+        output: &mut String,
+        items: &[hir::ExprId],
+        expected_ty: Option<&Ty>,
+        span: Span,
+    ) -> LoweredValue {
+        let array_ty = match expected_ty {
+            Some(Ty::Array { element, len }) => {
+                let known_len = known_array_len(len).expect(
+                    "prepared const array lowering should only render concrete fixed-array literals",
+                );
+                assert_eq!(
+                    known_len,
+                    items.len(),
+                    "prepared const array lowering at {span:?} should preserve array length"
+                );
+                Ty::Array {
+                    element: element.clone(),
+                    len: len.clone(),
+                }
+            }
+            Some(other) => panic!(
+                "prepared const array lowering at {span:?} should have array expected type, found `{other}`"
+            ),
+            None => {
+                panic!("prepared const array lowering at {span:?} should have an expected type")
+            }
+        };
+        let Ty::Array { element, .. } = &array_ty else {
+            unreachable!();
+        };
+        let rendered_items = items
+            .iter()
+            .map(|item| self.render_const_expr(output, *item, Some(element.as_ref()), span))
+            .collect::<Vec<_>>();
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&array_ty, span, "array value")
+            .expect("prepared const array values should already have supported LLVM types");
+
+        if rendered_items.is_empty() {
+            return LoweredValue {
+                ty: array_ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            };
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for (index, item) in rendered_items.iter().enumerate() {
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                item.llvm_ty, item.repr, index
+            );
+            aggregate = next;
+        }
+
+        LoweredValue {
+            ty: array_ty,
+            llvm_ty,
+            repr: aggregate,
+        }
+    }
+
+    fn render_const_repeat_array_expr(
+        &mut self,
+        output: &mut String,
+        value: hir::ExprId,
+        len: &hir::ArrayLen,
+        expected_ty: Option<&Ty>,
+        span: Span,
+    ) -> LoweredValue {
+        let array_ty = match expected_ty {
+            Some(Ty::Array { element, len }) => Ty::Array {
+                element: element.clone(),
+                len: len.clone(),
+            },
+            Some(other) => panic!(
+                "prepared const repeat-array lowering at {span:?} should have array expected type, found `{other}`"
+            ),
+            None => {
+                panic!(
+                    "prepared const repeat-array lowering at {span:?} should have an expected type"
+                )
+            }
+        };
+        let Ty::Array {
+            element,
+            len: expected_len,
+        } = &array_ty
+        else {
+            unreachable!();
+        };
+        let repeat_len = match len {
+            hir::ArrayLen::Known(len) => *len,
+            hir::ArrayLen::Generic(_) => known_array_len(expected_len)
+                .expect("prepared const repeat-array lowering should use concrete lengths"),
+        };
+        assert!(
+            known_array_len(expected_len).is_some_and(|expected| expected == repeat_len),
+            "prepared const repeat-array lowering at {span:?} should preserve array length"
+        );
+        let rendered = self.render_const_expr(output, value, Some(element.as_ref()), span);
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&array_ty, span, "repeat-array value")
+            .expect("prepared const repeat-array values should already have supported LLVM types");
+
+        if repeat_len == 0 {
+            return LoweredValue {
+                ty: array_ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            };
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for index in 0..repeat_len {
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                rendered.llvm_ty, rendered.repr, index
+            );
+            aggregate = next;
+        }
+
+        LoweredValue {
+            ty: array_ty,
+            llvm_ty,
+            repr: aggregate,
+        }
+    }
+
+    fn render_const_struct_expr(
+        &mut self,
+        output: &mut String,
+        fields: &[hir::StructLiteralField],
+        expected_ty: Option<&Ty>,
+        span: Span,
+    ) -> LoweredValue {
+        let struct_ty = expected_ty.cloned().unwrap_or_else(|| {
+            panic!("prepared const struct lowering at {span:?} should have an expected type")
+        });
+        let field_layouts = self
+            .emitter
+            .struct_field_lowerings(&struct_ty, span, "struct value")
+            .unwrap_or_else(|_| {
+                panic!("prepared const struct lowering at {span:?} should have a loadable declaration layout")
+            });
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&struct_ty, span, "struct value")
+            .unwrap_or_else(|_| {
+                panic!("prepared const struct lowering at {span:?} should have a lowered LLVM type")
+            });
+
+        let mut rendered_fields = HashMap::with_capacity(fields.len());
+        for field in fields {
+            let field_ty = field_layouts
+                .iter()
+                .find(|layout| layout.name == field.name)
+                .map(|layout| &layout.ty)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "prepared const struct lowering at {span:?} should provide declared field `{}`",
+                        field.name
+                    )
+                });
+            let rendered = self.render_const_expr(output, field.value, Some(field_ty), span);
+            rendered_fields.insert(field.name.clone(), rendered);
+        }
+
+        if field_layouts.is_empty() {
+            return LoweredValue {
+                ty: struct_ty,
+                llvm_ty,
+                repr: "zeroinitializer".to_owned(),
+            };
+        }
+
+        let mut aggregate = "undef".to_owned();
+        for (index, field) in field_layouts.iter().enumerate() {
+            let rendered = rendered_fields.remove(&field.name).unwrap_or_else(|| {
+                panic!(
+                    "prepared const struct lowering at {span:?} should provide every declared field"
+                )
+            });
+            let next = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                rendered.llvm_ty, rendered.repr, index
+            );
+            aggregate = next;
+        }
+
+        LoweredValue {
+            ty: struct_ty,
+            llvm_ty,
+            repr: aggregate,
+        }
+    }
+
+    fn render_operand(
+        &mut self,
+        output: &mut String,
+        operand: &Operand,
+        span: Span,
+    ) -> LoweredValue {
+        match operand {
+            Operand::Place(place) => self.render_place_operand(output, place, span),
+            Operand::Constant(constant) => match constant {
+                Constant::Integer(value) => LoweredValue {
+                    ty: Ty::Builtin(BuiltinType::Int),
+                    llvm_ty: "i64".to_owned(),
+                    repr: value.clone(),
+                },
+                Constant::String { value, is_format } => {
+                    self.render_string_literal_value(output, value, *is_format, span)
+                }
+                Constant::Bool(value) => LoweredValue {
+                    ty: Ty::Builtin(BuiltinType::Bool),
+                    llvm_ty: "i1".to_owned(),
+                    repr: if *value { "true" } else { "false" }.to_owned(),
+                },
+                Constant::Void => LoweredValue {
+                    ty: void_ty(),
+                    llvm_ty: "void".to_owned(),
+                    repr: "void".to_owned(),
+                },
+                Constant::Function { function, .. } => {
+                    self.render_function_constant(*function, span)
+                }
+                Constant::Item { item, .. } => {
+                    if let Some((value_expr, ty)) = runtime_task_backed_item_value(
+                        self.emitter.input.hir,
+                        self.emitter.input.resolution,
+                        *item,
+                    ) {
+                        self.render_cleanup_value_expr(output, value_expr, &ty, span)
+                    } else {
+                        self.render_item_constant(output, *item, span)
+                    }
+                }
+                Constant::None | Constant::UnresolvedName(_) => {
+                    panic!("prepared operands should not contain unsupported constants")
+                }
+                Constant::Import(path) => {
+                    let item_id = local_item_for_import_path(self.emitter.input.hir, path)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "prepared operands should only contain local function/const/static imports"
+                            )
+                        });
+                    match &self.emitter.input.hir.item(item_id).kind {
+                        ItemKind::Function(_) => {
+                            self.render_function_constant(FunctionRef::Item(item_id), span)
+                        }
+                        ItemKind::Const(_) | ItemKind::Static(_) => {
+                            if let Some((value_expr, ty)) = runtime_task_backed_item_value(
+                                self.emitter.input.hir,
+                                self.emitter.input.resolution,
+                                item_id,
+                            ) {
+                                self.render_cleanup_value_expr(output, value_expr, &ty, span)
+                            } else {
+                                self.render_item_constant(output, item_id, span)
+                            }
+                        }
+                        _ => panic!(
+                            "prepared operands should only contain local function/const/static imports"
+                        ),
+                    }
+                }
+            },
+        }
+    }
+
+    fn render_string_literal_value(
+        &mut self,
+        output: &mut String,
+        value: &str,
+        is_format: bool,
+        span: Span,
+    ) -> LoweredValue {
+        let key = StringLiteralKey {
+            value: value.to_owned(),
+            is_format,
+        };
+        let llvm_name = self
+            .emitter
+            .string_literal_llvm_names
+            .get(&key)
+            .unwrap_or_else(|| {
+                panic!(
+                    "prepared string literal lowering at {span:?} should predeclare the module string global"
+                )
+            });
+        let bytes_len = value.as_bytes().len();
+        let llvm_ty = llvm_string_aggregate_ty().to_owned();
+        let ptr = self.fresh_temp();
+        let with_ptr = self.fresh_temp();
+        let with_len = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {ptr} = getelementptr inbounds [{} x i8], ptr @{llvm_name}, i32 0, i32 0",
+            bytes_len + 1
+        );
+        let _ = writeln!(
+            output,
+            "  {with_ptr} = insertvalue {llvm_ty} undef, ptr {ptr}, 0"
+        );
+        let _ = writeln!(
+            output,
+            "  {with_len} = insertvalue {llvm_ty} {with_ptr}, i64 {bytes_len}, 1"
+        );
+        LoweredValue {
+            ty: Ty::Builtin(BuiltinType::String),
+            llvm_ty,
+            repr: with_len,
+        }
+    }
+
+    fn render_function_constant(&mut self, function: FunctionRef, span: Span) -> LoweredValue {
+        let signature = self.emitter.signatures.get(&function).unwrap_or_else(|| {
+            panic!(
+                "prepared function-value lowering at {span:?} should resolve the function signature"
+            )
+        });
+        LoweredValue {
+            ty: callable_ty_from_signature(signature),
+            llvm_ty: "ptr".to_owned(),
+            repr: format!("@{}", signature.llvm_name),
+        }
+    }
+
+    fn render_guard_await_expr(
+        &mut self,
+        output: &mut String,
+        task_expr: hir::ExprId,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let task_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(task_expr)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "prepared bool guard lowering at {span:?} should type-check awaited guard task values"
+                )
+            });
+        let handle_info = self.task_handle_info_for_ty(&task_ty, span);
+        let rendered =
+            self.render_guard_expr_as_type(output, task_expr, &task_ty, span, guard_binding);
+        self.render_await_handle(output, rendered, handle_info, span)
+            .expect("prepared bool guard await lowering should produce a value")
+    }
+
+    fn render_bool_guard_expr(
+        &mut self,
+        output: &mut String,
+        expr_id: hir::ExprId,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        if let Some(source_expr) = self.emitter.literal_source_expr(expr_id) {
+            return self.render_bool_guard_expr(output, source_expr, span, guard_binding);
+        }
+
+        match &self.emitter.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => {
+                let rendered =
+                    self.render_guard_assignment_expr(output, *left, *right, span, guard_binding);
+                assert!(
+                    rendered.ty.is_bool(),
+                    "prepared bool guard lowering at {span:?} should only render bool-valued guard assignments"
+                );
+                rendered
+            }
+            hir::ExprKind::Binary { left, op, right } => match op {
+                BinaryOp::AndAnd | BinaryOp::OrOr => {
+                    let left = self.render_bool_guard_expr(output, *left, span, guard_binding);
+                    let right = self.render_bool_guard_expr(output, *right, span, guard_binding);
+                    assert!(
+                        left.ty.is_bool() && right.ty.is_bool(),
+                        "prepared bool guard lowering at {span:?} should only combine bool guard expressions with &&/||"
+                    );
+                    let temp = self.fresh_temp();
+                    let opcode = match op {
+                        BinaryOp::AndAnd => "and",
+                        BinaryOp::OrOr => "or",
+                        _ => unreachable!("logical guard rendering should only handle &&/||"),
+                    };
+                    let _ = writeln!(
+                        output,
+                        "  {temp} = {opcode} i1 {}, {}",
+                        left.repr, right.repr
+                    );
+                    LoweredValue {
+                        ty: Ty::Builtin(BuiltinType::Bool),
+                        llvm_ty: "i1".to_owned(),
+                        repr: temp,
+                    }
+                }
+                _ => {
+                    let left = self.render_guard_scalar_expr(output, *left, span, guard_binding);
+                    let right = self.render_guard_scalar_expr(output, *right, span, guard_binding);
+                    assert_eq!(
+                        left.ty, right.ty,
+                        "prepared bool guard lowering at {span:?} should only compare same-typed supported guard operands"
+                    );
+                    let compare = self.fresh_temp();
+                    let opcode = match &left.ty {
+                        Ty::Builtin(BuiltinType::Bool) => match op {
+                            BinaryOp::EqEq | BinaryOp::BangEq => compare_opcode(*op, &left.ty),
+                            _ => panic!(
+                                "prepared bool guard lowering at {span:?} should only render supported bool guard comparisons"
+                            ),
+                        },
+                        Ty::Builtin(BuiltinType::Int) => match op {
+                            BinaryOp::EqEq
+                            | BinaryOp::BangEq
+                            | BinaryOp::Gt
+                            | BinaryOp::GtEq
+                            | BinaryOp::Lt
+                            | BinaryOp::LtEq => compare_opcode(*op, &left.ty),
+                            _ => panic!(
+                                "prepared bool guard lowering at {span:?} should only render supported integer guard comparisons"
+                            ),
+                        },
+                        _ => panic!(
+                            "prepared bool guard lowering at {span:?} should only render supported scalar guard comparisons"
+                        ),
+                    };
+                    let _ = writeln!(
+                        output,
+                        "  {compare} = {opcode} {} {}, {}",
+                        left.llvm_ty, left.repr, right.repr
+                    );
+                    LoweredValue {
+                        ty: Ty::Builtin(BuiltinType::Bool),
+                        llvm_ty: "i1".to_owned(),
+                        repr: compare,
+                    }
+                }
+            },
+            _ => {
+                let rendered = self.render_guard_scalar_expr(output, expr_id, span, guard_binding);
+                assert!(
+                    rendered.ty.is_bool(),
+                    "prepared bool guard lowering at {span:?} should only render bool-valued guard expressions"
+                );
+                rendered
+            }
+        }
+    }
+
+    fn render_guard_assignment_expr(
+        &mut self,
+        output: &mut String,
+        target_expr: hir::ExprId,
+        value_expr: hir::ExprId,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let (place, target_ty) = guard_expr_place_with_ty(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            self.body,
+            &self.prepared.local_types,
+            None,
+            target_expr,
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "prepared bool guard lowering at {span:?} should only assign through supported guard places"
+            )
+        });
+        let rendered =
+            self.render_guard_expr_as_type(output, value_expr, &target_ty, span, guard_binding);
+        assert!(
+            target_ty.compatible_with(&rendered.ty),
+            "prepared bool guard lowering at {span:?} should only store compatible guard assignment values"
+        );
+        let target_ptr = self.render_place_pointer(output, &place, span).0;
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {}",
+            rendered.llvm_ty, rendered.repr, target_ptr
+        );
+        rendered
+    }
+
+    fn render_guard_scalar_expr(
+        &mut self,
+        output: &mut String,
+        expr_id: hir::ExprId,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        if let Some(source_expr) = self.emitter.literal_source_expr(expr_id) {
+            return self.render_guard_scalar_expr(output, source_expr, span, guard_binding);
+        }
+
+        match &self.emitter.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => {
+                return self.render_guard_assignment_expr(
+                    output,
+                    *left,
+                    *right,
+                    span,
+                    guard_binding,
+                );
+            }
+            hir::ExprKind::Binary { left, op, right }
+                if matches!(
+                    op,
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
+                ) =>
+            {
+                let left = self.render_guard_scalar_expr(output, *left, span, guard_binding);
+                let right = self.render_guard_scalar_expr(output, *right, span, guard_binding);
+                assert!(
+                    left.ty.compatible_with(&Ty::Builtin(BuiltinType::Int))
+                        && right.ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                    "prepared bool guard lowering at {span:?} should only render Int arithmetic guard expressions"
+                );
+                self.render_binary(output, *op, left, right).unwrap_or_else(|| {
+                    panic!(
+                        "prepared bool guard lowering at {span:?} should only render supported arithmetic guard expressions"
+                    )
+                })
+            }
+            hir::ExprKind::Binary {
+                op:
+                    BinaryOp::AndAnd
+                    | BinaryOp::OrOr
+                    | BinaryOp::EqEq
+                    | BinaryOp::BangEq
+                    | BinaryOp::Gt
+                    | BinaryOp::GtEq
+                    | BinaryOp::Lt
+                    | BinaryOp::LtEq,
+                ..
+            } => {
+                let rendered = self.render_bool_guard_expr(output, expr_id, span, guard_binding);
+                assert!(
+                    rendered.ty.is_bool(),
+                    "prepared bool guard lowering at {span:?} should only render bool-valued binary guard expressions"
+                );
+                rendered
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Not,
+                expr,
+            } => {
+                let inner = self.render_bool_guard_expr(output, *expr, span, guard_binding);
+                assert!(
+                    inner.ty.is_bool(),
+                    "prepared bool guard lowering at {span:?} should only negate bool guard expressions"
+                );
+                let temp = self.fresh_temp();
+                let _ = writeln!(output, "  {temp} = xor i1 {}, true", inner.repr);
+                LoweredValue {
+                    ty: Ty::Builtin(BuiltinType::Bool),
+                    llvm_ty: "i1".to_owned(),
+                    repr: temp,
+                }
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            } => {
+                let inner = self.render_guard_scalar_expr(output, *expr, span, guard_binding);
+                assert!(
+                    inner.ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                    "prepared bool guard lowering at {span:?} should only negate Int scalar guard expressions"
+                );
+                let temp = self.fresh_temp();
+                let _ = writeln!(output, "  {temp} = sub i64 0, {}", inner.repr);
+                LoweredValue {
+                    ty: Ty::Builtin(BuiltinType::Int),
+                    llvm_ty: "i64".to_owned(),
+                    repr: temp,
+                }
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Await,
+                expr,
+            } => {
+                let rendered = self.render_guard_await_expr(output, *expr, span, guard_binding);
+                assert!(
+                    rendered.ty.is_bool()
+                        || rendered.ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                    "prepared bool guard lowering at {span:?} should only render scalar awaited guard expressions"
+                );
+                rendered
+            }
+            hir::ExprKind::Integer(value) => LoweredValue {
+                ty: Ty::Builtin(BuiltinType::Int),
+                llvm_ty: "i64".to_owned(),
+                repr: value.clone(),
+            },
+            hir::ExprKind::Bool(value) => LoweredValue {
+                ty: Ty::Builtin(BuiltinType::Bool),
+                llvm_ty: "i1".to_owned(),
+                repr: if *value { "true" } else { "false" }.to_owned(),
+            },
+            hir::ExprKind::Call { callee, args } => {
+                let rendered =
+                    self.render_guard_call_value(output, *callee, args, span, guard_binding);
+                assert!(
+                    rendered.ty.is_bool()
+                        || rendered.ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                    "prepared bool guard lowering at {span:?} should only render scalar guard-call results"
+                );
+                rendered
+            }
+            hir::ExprKind::Name(_) => {
+                match self.emitter.input.resolution.expr_resolution(expr_id) {
+                    Some(ValueResolution::Local(local))
+                        if guard_binding.is_some_and(|binding| binding.local == *local) =>
+                    {
+                        guard_binding.expect("checked above").value.clone()
+                    }
+                    Some(ValueResolution::Local(local))
+                        if self.cleanup_binding(*local).is_some() =>
+                    {
+                        self.cleanup_binding(*local).expect("checked above").clone()
+                    }
+                    Some(ValueResolution::Item(_)) | Some(ValueResolution::Import(_)) => {
+                        if let Some(value) = guard_literal_bool(
+                            self.emitter.input.hir,
+                            self.emitter.input.resolution,
+                            expr_id,
+                        ) {
+                            LoweredValue {
+                                ty: Ty::Builtin(BuiltinType::Bool),
+                                llvm_ty: "i1".to_owned(),
+                                repr: if value { "true" } else { "false" }.to_owned(),
+                            }
+                        } else if let Some(value) = guard_literal_int(
+                            self.emitter.input.hir,
+                            self.emitter.input.resolution,
+                            expr_id,
+                        ) {
+                            LoweredValue {
+                                ty: Ty::Builtin(BuiltinType::Int),
+                                llvm_ty: "i64".to_owned(),
+                                repr: value.to_string(),
+                            }
+                        } else {
+                            panic!(
+                                "prepared bool guard lowering at {span:?} should only render supported item-backed guards"
+                            )
+                        }
+                    }
+                    Some(ValueResolution::Local(_))
+                    | Some(ValueResolution::Param(_))
+                    | Some(ValueResolution::ArrayLengthGeneric(_))
+                    | Some(ValueResolution::SelfValue)
+                    | Some(ValueResolution::Function(_))
+                    | None => {
+                        let rendered = if let Some((place, ty)) = guard_expr_place_with_ty(
+                            self.emitter.input.hir,
+                            self.emitter.input.resolution,
+                            self.body,
+                            &self.prepared.local_types,
+                            None,
+                            expr_id,
+                        ) {
+                            let rendered =
+                                self.render_operand(output, &Operand::Place(place), span);
+                            assert!(
+                                ty.is_bool() || ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                                "prepared bool guard lowering at {span:?} should only render bool or Int guard places"
+                            );
+                            rendered
+                        } else {
+                            let (ptr, ty) = self
+                                .render_guard_projection_pointer(
+                                    output,
+                                    expr_id,
+                                    span,
+                                    guard_binding,
+                                )
+                                .unwrap_or_else(|| {
+                                    panic!(
+                                        "prepared bool guard lowering at {span:?} should only render resolved scalar guard places"
+                                    )
+                                });
+                            assert!(
+                                ty.is_bool() || ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                                "prepared bool guard lowering at {span:?} should only render bool or Int guard places"
+                            );
+                            self.render_loaded_pointer_value(output, ptr, ty, span)
+                        };
+                        assert!(
+                            rendered.ty.is_bool()
+                                || rendered.ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                            "prepared bool guard lowering at {span:?} should only render bool or Int guard places"
+                        );
+                        rendered
+                    }
+                }
+            }
+            hir::ExprKind::Member { .. } | hir::ExprKind::Bracket { .. } => {
+                if let Some(value) = guard_literal_bool(
+                    self.emitter.input.hir,
+                    self.emitter.input.resolution,
+                    expr_id,
+                ) {
+                    LoweredValue {
+                        ty: Ty::Builtin(BuiltinType::Bool),
+                        llvm_ty: "i1".to_owned(),
+                        repr: if value { "true" } else { "false" }.to_owned(),
+                    }
+                } else if let Some(value) = guard_literal_int(
+                    self.emitter.input.hir,
+                    self.emitter.input.resolution,
+                    expr_id,
+                ) {
+                    LoweredValue {
+                        ty: Ty::Builtin(BuiltinType::Int),
+                        llvm_ty: "i64".to_owned(),
+                        repr: value.to_string(),
+                    }
+                } else {
+                    let rendered = if let Some((place, ty)) = guard_expr_place_with_ty(
+                        self.emitter.input.hir,
+                        self.emitter.input.resolution,
+                        self.body,
+                        &self.prepared.local_types,
+                        None,
+                        expr_id,
+                    ) {
+                        let rendered = self.render_operand(output, &Operand::Place(place), span);
+                        assert!(
+                            ty.is_bool() || ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                            "prepared bool guard lowering at {span:?} should only render bool or Int projection guards"
+                        );
+                        rendered
+                    } else {
+                        let (ptr, ty) = self
+                            .render_guard_projection_pointer(
+                                output,
+                                expr_id,
+                                span,
+                                guard_binding,
+                            )
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "prepared bool guard lowering at {span:?} should only render supported scalar projection guards"
+                                )
+                            });
+                        assert!(
+                            ty.is_bool() || ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                            "prepared bool guard lowering at {span:?} should only render bool or Int projection guards"
+                        );
+                        self.render_loaded_pointer_value(output, ptr, ty, span)
+                    };
+                    assert!(
+                        rendered.ty.is_bool()
+                            || rendered.ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                        "prepared bool guard lowering at {span:?} should only render bool or Int projection guards"
+                    );
+                    rendered
+                }
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
+                let tail = self
+                    .render_cleanup_block_prefix(output, *block_id, span)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "prepared bool guard lowering at {span:?} should only render block guard operands with tails"
+                        )
+                    });
+                self.render_guard_scalar_expr(output, tail, span, guard_binding)
+            }
+            hir::ExprKind::Question(inner) => {
+                self.render_guard_scalar_expr(output, *inner, span, guard_binding)
+            }
+            _ => panic!(
+                "prepared bool guard lowering at {span:?} should only render supported scalar guard expressions"
+            ),
+        }
+    }
+
+    fn render_loaded_pointer_value(
+        &mut self,
+        output: &mut String,
+        ptr: String,
+        ty: Ty,
+        span: Span,
+    ) -> LoweredValue {
+        if is_void_ty(&ty) {
+            return LoweredValue {
+                ty,
+                llvm_ty: "void".to_owned(),
+                repr: "void".to_owned(),
+            };
+        }
+
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(&ty, span, "operand type")
+            .expect("prepared operand types should already be supported");
+        let temp = self.fresh_temp();
+        let _ = writeln!(output, "  {temp} = load {llvm_ty}, ptr {ptr}");
+        LoweredValue {
+            ty,
+            llvm_ty,
+            repr: temp,
+        }
+    }
+
+    fn render_guard_loadable_expr(
+        &mut self,
+        output: &mut String,
+        expr_id: hir::ExprId,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        if let Some(source_expr) = self.emitter.literal_source_expr(expr_id) {
+            return self.render_guard_loadable_expr(output, source_expr, span, guard_binding);
+        }
+
+        match &self.emitter.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Binary {
+                left,
+                op: BinaryOp::Assign,
+                right,
+            } => {
+                return self.render_guard_assignment_expr(
+                    output,
+                    *left,
+                    *right,
+                    span,
+                    guard_binding,
+                );
+            }
+            hir::ExprKind::Tuple(items) => {
+                let tuple_ty = self
+                    .emitter
+                    .input
+                    .typeck
+                    .expr_ty(expr_id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "prepared bool guard lowering at {span:?} should have a resolved tuple literal type"
+                        )
+                    });
+                let Ty::Tuple(expected_items) = &tuple_ty else {
+                    panic!(
+                        "prepared bool guard lowering at {span:?} should preserve tuple literal types"
+                    );
+                };
+                assert_eq!(
+                    expected_items.len(),
+                    items.len(),
+                    "prepared bool guard lowering at {span:?} should preserve tuple literal arity"
+                );
+                let rendered_items = items
+                    .iter()
+                    .zip(expected_items.iter())
+                    .map(|(item, item_ty)| {
+                        self.render_guard_expr_as_type(output, *item, item_ty, span, guard_binding)
+                    })
+                    .collect::<Vec<_>>();
+                let llvm_ty = self
+                    .emitter
+                    .lower_llvm_type(&tuple_ty, span, "guard tuple value")
+                    .expect("prepared guard tuple values should already have supported LLVM types");
+                if rendered_items.is_empty() {
+                    return LoweredValue {
+                        ty: tuple_ty,
+                        llvm_ty,
+                        repr: "zeroinitializer".to_owned(),
+                    };
+                }
+                let mut aggregate = "undef".to_owned();
+                for (index, item) in rendered_items.iter().enumerate() {
+                    let next = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                        item.llvm_ty, item.repr, index
+                    );
+                    aggregate = next;
+                }
+                return LoweredValue {
+                    ty: tuple_ty,
+                    llvm_ty,
+                    repr: aggregate,
+                };
+            }
+            hir::ExprKind::Array(items) => {
+                let array_ty = self
+                    .emitter
+                    .input
+                    .typeck
+                    .expr_ty(expr_id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "prepared bool guard lowering at {span:?} should have a resolved array literal type"
+                        )
+                    });
+                let Ty::Array { element, len } = &array_ty else {
+                    panic!(
+                        "prepared bool guard lowering at {span:?} should preserve array literal types"
+                    );
+                };
+                let known_len = known_array_len(len).expect(
+                    "prepared bool guard lowering should only render concrete fixed-array literals",
+                );
+                assert_eq!(
+                    known_len,
+                    items.len(),
+                    "prepared bool guard lowering at {span:?} should preserve array literal length"
+                );
+                let rendered_items = items
+                    .iter()
+                    .map(|item| {
+                        self.render_guard_expr_as_type(
+                            output,
+                            *item,
+                            element.as_ref(),
+                            span,
+                            guard_binding,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let llvm_ty = self
+                    .emitter
+                    .lower_llvm_type(&array_ty, span, "guard array value")
+                    .expect("prepared guard array values should already have supported LLVM types");
+                if rendered_items.is_empty() {
+                    return LoweredValue {
+                        ty: array_ty,
+                        llvm_ty,
+                        repr: "zeroinitializer".to_owned(),
+                    };
+                }
+                let mut aggregate = "undef".to_owned();
+                for (index, item) in rendered_items.iter().enumerate() {
+                    let next = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                        item.llvm_ty, item.repr, index
+                    );
+                    aggregate = next;
+                }
+                return LoweredValue {
+                    ty: array_ty,
+                    llvm_ty,
+                    repr: aggregate,
+                };
+            }
+            hir::ExprKind::StructLiteral { fields, .. } => {
+                let struct_ty = self
+                    .emitter
+                    .input
+                    .typeck
+                    .expr_ty(expr_id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "prepared bool guard lowering at {span:?} should have a resolved struct literal type"
+                        )
+                    });
+                let field_layouts = self
+                    .emitter
+                    .struct_field_lowerings(&struct_ty, span, "guard struct value")
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "prepared bool guard lowering at {span:?} should have a loadable struct literal layout"
+                        )
+                    });
+                let llvm_ty = self
+                    .emitter
+                    .lower_llvm_type(&struct_ty, span, "guard struct value")
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "prepared bool guard lowering at {span:?} should have a lowered struct literal type"
+                        )
+                    });
+                let mut rendered_fields = HashMap::with_capacity(fields.len());
+                for field in fields {
+                    let field_ty = field_layouts
+                        .iter()
+                        .find(|layout| layout.name == field.name)
+                        .map(|layout| &layout.ty)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "prepared bool guard lowering at {span:?} should provide declared struct literal field `{}`",
+                                field.name
+                            )
+                        });
+                    let rendered = self.render_guard_expr_as_type(
+                        output,
+                        field.value,
+                        field_ty,
+                        span,
+                        guard_binding,
+                    );
+                    rendered_fields.insert(field.name.clone(), rendered);
+                }
+                if field_layouts.is_empty() {
+                    return LoweredValue {
+                        ty: struct_ty,
+                        llvm_ty,
+                        repr: "zeroinitializer".to_owned(),
+                    };
+                }
+                let mut aggregate = "undef".to_owned();
+                for (index, field) in field_layouts.iter().enumerate() {
+                    let rendered = rendered_fields.remove(&field.name).unwrap_or_else(|| {
+                        panic!(
+                            "prepared bool guard lowering at {span:?} should provide every declared struct literal field"
+                        )
+                    });
+                    let next = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {next} = insertvalue {llvm_ty} {aggregate}, {} {}, {}",
+                        rendered.llvm_ty, rendered.repr, index
+                    );
+                    aggregate = next;
+                }
+                return LoweredValue {
+                    ty: struct_ty,
+                    llvm_ty,
+                    repr: aggregate,
+                };
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
+                let tail = self
+                    .emitter
+                    .input
+                    .hir
+                    .block(*block_id)
+                    .tail
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "prepared bool guard lowering at {span:?} should only render block loadable guard expressions with tails"
+                        )
+                    });
+                return self.render_guard_loadable_expr(output, tail, span, guard_binding);
+            }
+            hir::ExprKind::Question(inner) => {
+                return self.render_guard_loadable_expr(output, *inner, span, guard_binding);
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Await,
+                expr,
+            } => {
+                return self.render_guard_await_expr(output, *expr, span, guard_binding);
+            }
+            _ => {}
+        }
+
+        if let Some((place, ty)) = guard_expr_place_with_ty(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            self.body,
+            &self.prepared.local_types,
+            None,
+            expr_id,
+        ) {
+            assert!(
+                !is_void_ty(&ty),
+                "prepared bool guard lowering at {span:?} should only render valued loadable guard expressions"
+            );
+            return self.render_operand(output, &Operand::Place(place), span);
+        }
+
+        let (ptr, ty) = self
+            .render_guard_projection_pointer(output, expr_id, span, guard_binding)
+            .unwrap_or_else(|| {
+                panic!(
+                    "prepared bool guard lowering at {span:?} should only render supported loadable guard expressions"
+                )
+            });
+        assert!(
+            !is_void_ty(&ty),
+            "prepared bool guard lowering at {span:?} should only render valued loadable guard expressions"
+        );
+        self.render_loaded_pointer_value(output, ptr, ty, span)
+    }
+
+    fn render_guard_callable_block_expr_as_type(
+        &mut self,
+        output: &mut String,
+        block_id: hir::BlockId,
+        expected_ty: &Ty,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let binding_depth = self.cleanup_bindings.len();
+        let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+        let tail = self
+            .render_cleanup_block_prefix(output, block_id, span)
+            .unwrap_or_else(|| {
+                panic!(
+                    "prepared bool guard lowering at {span:?} should only render callable block guard expressions with tails"
+                )
+            });
+        let value = self.render_guard_expr_as_type(output, tail, expected_ty, span, guard_binding);
+        self.cleanup_bindings.truncate(binding_depth);
+        self.cleanup_capturing_closure_bindings
+            .truncate(closure_binding_depth);
+        value
+    }
+
+    fn render_guard_value_if_expr(
+        &mut self,
+        output: &mut String,
+        condition_expr: hir::ExprId,
+        then_branch: hir::BlockId,
+        else_expr: hir::ExprId,
+        expected_ty: &Ty,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let condition = self.render_bool_guard_expr(output, condition_expr, span, guard_binding);
+        let result_llvm_ty = self
+            .emitter
+            .lower_llvm_type(expected_ty, span, "guard if value")
+            .expect("prepared bool guard lowering should lower guard if values");
+        let result_slot = self.fresh_temp();
+        let then_label = self.fresh_label("guard_if_then");
+        let else_label = self.fresh_label("guard_if_else");
+        let end_label = self.fresh_label("guard_if_end");
+        let _ = writeln!(output, "  {result_slot} = alloca {result_llvm_ty}");
+        let _ = writeln!(
+            output,
+            "  br i1 {}, label %{then_label}, label %{else_label}",
+            condition.repr
+        );
+
+        let _ = writeln!(output, "{then_label}:");
+        let binding_depth = self.cleanup_bindings.len();
+        let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+        let then_tail = self
+            .render_cleanup_block_prefix(output, then_branch, span)
+            .unwrap_or_else(|| {
+                panic!(
+                    "prepared bool guard lowering at {span:?} should only render valued guard `if` branches with tails"
+                )
+            });
+        let then_value =
+            self.render_guard_expr_as_type(output, then_tail, expected_ty, span, guard_binding);
+        self.cleanup_bindings.truncate(binding_depth);
+        self.cleanup_capturing_closure_bindings
+            .truncate(closure_binding_depth);
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {result_slot}",
+            then_value.llvm_ty, then_value.repr
+        );
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{else_label}:");
+        let else_value =
+            self.render_guard_expr_as_type(output, else_expr, expected_ty, span, guard_binding);
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {result_slot}",
+            else_value.llvm_ty, else_value.repr
+        );
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{end_label}:");
+        self.render_loaded_pointer_value(output, result_slot, expected_ty.clone(), span)
+    }
+
+    fn render_guard_value_match_expr(
+        &mut self,
+        output: &mut String,
+        value_expr: hir::ExprId,
+        arms: &[hir::MatchArm],
+        expected_ty: &Ty,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let Some(scrutinee_ty) = self.emitter.input.typeck.expr_ty(value_expr) else {
+            panic!("prepared bool guard lowering at {span:?} should type-check guard value matches")
+        };
+
+        if scrutinee_ty.is_bool() {
+            let scrutinee = self.render_bool_guard_expr(output, value_expr, span, guard_binding);
+            return self.render_guard_value_bool_match_expr(
+                output,
+                scrutinee,
+                arms,
+                expected_ty,
+                span,
+                guard_binding,
+            );
+        }
+
+        if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+            let scrutinee = self.render_guard_scalar_expr(output, value_expr, span, guard_binding);
+            return self.render_guard_value_integer_match_expr(
+                output,
+                scrutinee,
+                arms,
+                expected_ty,
+                span,
+                guard_binding,
+            );
+        }
+
+        panic!("prepared functions should not contain unsupported guard value matches");
+    }
+
+    fn render_guard_value_bool_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        expected_ty: &Ty,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let result_llvm_ty = self
+            .emitter
+            .lower_llvm_type(expected_ty, span, "guard match value")
+            .expect("prepared bool guard lowering should lower guard match values");
+        let result_slot = self.fresh_temp();
+        let end_label = self.fresh_label("guard_match_end");
+        let _ = writeln!(output, "  {result_slot} = alloca {result_llvm_ty}");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_bool_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("prepared bool guard lowering at {span:?} should only render supported bool guard-match patterns")
+            });
+            let body_label = self.fresh_label("guard_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("guard_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match pattern {
+                SupportedBoolMatchPattern::True | SupportedBoolMatchPattern::False => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("guard_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = match pattern {
+                        SupportedBoolMatchPattern::True => scrutinee.repr.clone(),
+                        SupportedBoolMatchPattern::False => {
+                            let temp = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {temp} = icmp eq {} {}, false",
+                                scrutinee.llvm_ty, scrutinee.repr
+                            );
+                            temp
+                        }
+                        SupportedBoolMatchPattern::CatchAll => unreachable!(
+                            "guard match-value lowering should handle bool catch-all separately"
+                        ),
+                    };
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, guard_binding);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedBoolMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, guard_binding);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            let arm_value =
+                self.render_guard_expr_as_type(output, arm.body, expected_ty, span, guard_binding);
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                arm_value.llvm_ty, arm_value.repr
+            );
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedBoolMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.render_loaded_pointer_value(output, result_slot, expected_ty.clone(), span)
+    }
+
+    fn render_guard_value_integer_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        expected_ty: &Ty,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let result_llvm_ty = self
+            .emitter
+            .lower_llvm_type(expected_ty, span, "guard match value")
+            .expect("prepared bool guard lowering should lower guard match values");
+        let result_slot = self.fresh_temp();
+        let end_label = self.fresh_label("guard_match_end");
+        let _ = writeln!(output, "  {result_slot} = alloca {result_llvm_ty}");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_integer_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("prepared bool guard lowering at {span:?} should only render supported integer guard-match patterns")
+            });
+            let body_label = self.fresh_label("guard_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("guard_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match &pattern {
+                SupportedIntegerMatchPattern::Literal(value) => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("guard_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {condition} = icmp eq {} {}, {}",
+                        scrutinee.llvm_ty, scrutinee.repr, value
+                    );
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, guard_binding);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedIntegerMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, guard_binding);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            let arm_value =
+                self.render_guard_expr_as_type(output, arm.body, expected_ty, span, guard_binding);
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                arm_value.llvm_ty, arm_value.repr
+            );
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedIntegerMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.render_loaded_pointer_value(output, result_slot, expected_ty.clone(), span)
+    }
+
+    fn render_guard_expr_as_type(
+        &mut self,
+        output: &mut String,
+        expr_id: hir::ExprId,
+        expected_ty: &Ty,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        if matches!(expected_ty, Ty::Callable { .. }) {
+            if let hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) =
+                &self.emitter.input.hir.expr(expr_id).kind
+            {
+                return self.render_guard_callable_block_expr_as_type(
+                    output,
+                    *block_id,
+                    expected_ty,
+                    span,
+                    guard_binding,
+                );
+            }
+        }
+
+        if let hir::ExprKind::If {
+            condition,
+            then_branch,
+            else_branch: Some(other),
+        } = &self.emitter.input.hir.expr(expr_id).kind
+        {
+            return self.render_guard_value_if_expr(
+                output,
+                *condition,
+                *then_branch,
+                *other,
+                expected_ty,
+                span,
+                guard_binding,
+            );
+        }
+
+        if let hir::ExprKind::Match { value, arms } = &self.emitter.input.hir.expr(expr_id).kind {
+            return self.render_guard_value_match_expr(
+                output,
+                *value,
+                arms,
+                expected_ty,
+                span,
+                guard_binding,
+            );
+        }
+
+        if expected_ty.is_bool() {
+            let rendered = self.render_bool_guard_expr(output, expr_id, span, guard_binding);
+            assert!(
+                expected_ty.compatible_with(&rendered.ty),
+                "prepared bool guard lowering at {span:?} should only render compatible bool guard literal elements"
+            );
+            rendered
+        } else if expected_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+            let rendered = self.render_guard_scalar_expr(output, expr_id, span, guard_binding);
+            assert!(
+                expected_ty.compatible_with(&rendered.ty),
+                "prepared bool guard lowering at {span:?} should only render compatible Int guard literal elements"
+            );
+            rendered
+        } else {
+            let rendered = self.render_guard_loadable_expr(output, expr_id, span, guard_binding);
+            assert!(
+                expected_ty.compatible_with(&rendered.ty),
+                "prepared bool guard lowering at {span:?} should only render compatible loadable guard literal elements"
+            );
+            rendered
+        }
+    }
+
+    fn render_guard_call_arg(
+        &mut self,
+        output: &mut String,
+        arg: &hir::CallArg,
+        param_ty: &Ty,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> String {
+        let expr_id = guard_call_arg_expr(arg);
+        let rendered = match guard_scalar_kind_for_ty(param_ty) {
+            Some(GuardScalarKind::Bool) => {
+                let rendered = self.render_bool_guard_expr(output, expr_id, span, guard_binding);
+                assert!(
+                    rendered.ty.is_bool(),
+                    "prepared bool guard lowering at {span:?} should only render compatible bool guard-call arguments"
+                );
+                rendered
+            }
+            Some(GuardScalarKind::Int) => {
+                let rendered = self.render_guard_scalar_expr(output, expr_id, span, guard_binding);
+                assert!(
+                    rendered.ty.compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                    "prepared bool guard lowering at {span:?} should only render compatible Int guard-call arguments"
+                );
+                rendered
+            }
+            None => self.render_guard_expr_as_type(output, expr_id, param_ty, span, guard_binding),
+        };
+        assert!(
+            param_ty.compatible_with(&rendered.ty),
+            "prepared bool guard lowering at {span:?} should only render compatible guard-call arguments"
+        );
+        format!("{} {}", rendered.llvm_ty, rendered.repr)
+    }
+
+    fn render_guard_direct_capturing_closure_call(
+        &mut self,
+        output: &mut String,
+        closure_id: mir::ClosureId,
+        args: &[hir::CallArg],
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let closure = self.body.closure(closure_id);
+        let closure_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(closure.expr)
+            .cloned()
+            .expect(
+                "prepared bool guard lowering should preserve direct local capturing closure callable types",
+            );
+        let Ty::Callable { params, ret } = &closure_ty else {
+            panic!(
+                "prepared bool guard lowering at {span:?} should only treat callable capturing closures as guard callees"
+            );
+        };
+        assert!(
+            params.len() == args.len()
+                && args
+                    .iter()
+                    .all(|arg| matches!(arg, hir::CallArg::Positional(_))),
+            "prepared bool guard lowering at {span:?} should only render positional capturing-closure guard-call arguments matching the callable arity"
+        );
+        let return_ty = ret.as_ref().clone();
+        assert!(
+            !is_void_ty(&return_ty),
+            "prepared bool guard lowering at {span:?} should only render valued capturing-closure guard calls"
+        );
+
+        let mut rendered_args = Vec::with_capacity(closure.captures.len() + args.len());
+        for capture in &closure.captures {
+            let rendered =
+                self.render_operand(output, &Operand::Place(Place::local(capture.local)), span);
+            rendered_args.push(format!("{} {}", rendered.llvm_ty, rendered.repr));
+        }
+        for (arg, param_ty) in args.iter().zip(params.iter()) {
+            rendered_args.push(self.render_guard_call_arg(
+                output,
+                arg,
+                param_ty,
+                span,
+                guard_binding,
+            ));
+        }
+
+        let rendered_args = rendered_args.join(", ");
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(&return_ty, span, "guard call result")
+            .expect(
+                "prepared bool guard lowering should only emit lowered capturing-closure guard results",
+            );
+        let callee_name = closure_llvm_name(&self.prepared.signature.llvm_name, closure_id);
+        let temp = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {temp} = call {return_llvm_ty} @{callee_name}({rendered_args})"
+        );
+        LoweredValue {
+            ty: return_ty,
+            llvm_ty: return_llvm_ty,
+            repr: temp,
+        }
+    }
+
+    fn render_guard_bound_if_capturing_closure_call(
+        &mut self,
+        output: &mut String,
+        condition: LoweredValue,
+        then_closure: mir::ClosureId,
+        else_closure: mir::ClosureId,
+        args: &[hir::CallArg],
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let return_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(self.body.closure(then_closure).expr)
+            .and_then(|ty| match ty {
+                Ty::Callable { ret, .. } => Some(ret.as_ref().clone()),
+                _ => None,
+            })
+            .expect(
+                "prepared bool guard lowering should preserve callable return types for shared-local control-flow bindings",
+            );
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(&return_ty, span, "guard call result")
+            .expect("prepared bool guard lowering should only emit lowered guard call results");
+        let result_slot = self.fresh_temp();
+        let _ = writeln!(output, "  {result_slot} = alloca {return_llvm_ty}");
+        let then_label = self.fresh_label("guard_call_if_then");
+        let else_label = self.fresh_label("guard_call_if_else");
+        let end_label = self.fresh_label("guard_call_if_end");
+        let _ = writeln!(
+            output,
+            "  br i1 {}, label %{then_label}, label %{else_label}",
+            condition.repr
+        );
+
+        let _ = writeln!(output, "{then_label}:");
+        let then_value = self.render_guard_direct_capturing_closure_call(
+            output,
+            then_closure,
+            args,
+            span,
+            guard_binding,
+        );
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {result_slot}",
+            then_value.llvm_ty, then_value.repr
+        );
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{else_label}:");
+        let else_value = self.render_guard_direct_capturing_closure_call(
+            output,
+            else_closure,
+            args,
+            span,
+            guard_binding,
+        );
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {result_slot}",
+            else_value.llvm_ty, else_value.repr
+        );
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{end_label}:");
+        self.render_loaded_pointer_value(output, result_slot, return_ty, span)
+    }
+
+    fn render_guard_bound_integer_match_capturing_closure_call(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[CleanupIntegerCapturingClosureMatchArm],
+        fallback_closure: mir::ClosureId,
+        args: &[hir::CallArg],
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let return_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(self.body.closure(fallback_closure).expr)
+            .and_then(|ty| match ty {
+                Ty::Callable { ret, .. } => Some(ret.as_ref().clone()),
+                _ => None,
+            })
+            .expect(
+                "prepared bool guard lowering should preserve callable return types for shared-local match bindings",
+            );
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(&return_ty, span, "guard call result")
+            .expect("prepared bool guard lowering should only emit lowered guard call results");
+        let result_slot = self.fresh_temp();
+        let _ = writeln!(output, "  {result_slot} = alloca {return_llvm_ty}");
+        let end_label = self.fresh_label("guard_call_match_end");
+        let fallback_label = self.fresh_label("guard_call_match_fallback");
+        let dispatch_labels = (0..arms.len())
+            .map(|_| self.fresh_label("guard_call_match_dispatch"))
+            .collect::<Vec<_>>();
+        let arm_labels = (0..arms.len())
+            .map(|_| self.fresh_label("guard_call_match_arm"))
+            .collect::<Vec<_>>();
+        let opcode = compare_opcode(BinaryOp::EqEq, &scrutinee.ty);
+
+        if arms.is_empty() {
+            let _ = writeln!(output, "  br label %{fallback_label}");
+        } else {
+            for (index, arm) in arms.iter().enumerate() {
+                if index > 0 {
+                    let _ = writeln!(output, "{}:", dispatch_labels[index]);
+                }
+                let compare = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {compare} = {opcode} {} {}, {}",
+                    scrutinee.llvm_ty, scrutinee.repr, arm.value
+                );
+                let false_target = if index + 1 == arms.len() {
+                    fallback_label.clone()
+                } else {
+                    dispatch_labels[index + 1].clone()
+                };
+                let _ = writeln!(
+                    output,
+                    "  br i1 {compare}, label %{}, label %{false_target}",
+                    arm_labels[index]
+                );
+            }
+        }
+
+        for (arm, arm_label) in arms.iter().zip(arm_labels.iter()) {
+            let _ = writeln!(output, "{arm_label}:");
+            let value = self.render_guard_direct_capturing_closure_call(
+                output,
+                arm.closure_id,
+                args,
+                span,
+                guard_binding,
+            );
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                value.llvm_ty, value.repr
+            );
+            let _ = writeln!(output, "  br label %{end_label}");
+        }
+
+        let _ = writeln!(output, "{fallback_label}:");
+        let value = self.render_guard_direct_capturing_closure_call(
+            output,
+            fallback_closure,
+            args,
+            span,
+            guard_binding,
+        );
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {result_slot}",
+            value.llvm_ty, value.repr
+        );
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{end_label}:");
+        self.render_loaded_pointer_value(output, result_slot, return_ty, span)
+    }
+
+    fn render_guard_bound_tagged_match_capturing_closure_call(
+        &mut self,
+        output: &mut String,
+        tag: LoweredValue,
+        closures: &[mir::ClosureId],
+        args: &[hir::CallArg],
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let fallback_closure = *closures
+            .last()
+            .expect("supported cleanup tagged match bindings should preserve at least one arm");
+        let return_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(self.body.closure(fallback_closure).expr)
+            .and_then(|ty| match ty {
+                Ty::Callable { ret, .. } => Some(ret.as_ref().clone()),
+                _ => None,
+            })
+            .expect(
+                "prepared bool guard lowering should preserve callable return types for tagged match bindings",
+            );
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(&return_ty, span, "guard call result")
+            .expect("prepared bool guard lowering should only emit lowered guard call results");
+        let result_slot = self.fresh_temp();
+        let _ = writeln!(output, "  {result_slot} = alloca {return_llvm_ty}");
+        let end_label = self.fresh_label("guard_call_match_end");
+        let fallback_label = self.fresh_label("guard_call_match_fallback");
+        let dispatch_labels = (0..closures.len())
+            .map(|_| self.fresh_label("guard_call_match_dispatch"))
+            .collect::<Vec<_>>();
+        let arm_labels = (0..closures.len())
+            .map(|_| self.fresh_label("guard_call_match_arm"))
+            .collect::<Vec<_>>();
+        let opcode = compare_opcode(BinaryOp::EqEq, &tag.ty);
+
+        if closures.is_empty() {
+            let _ = writeln!(output, "  br label %{fallback_label}");
+        } else {
+            for index in 0..closures.len() {
+                if index > 0 {
+                    let _ = writeln!(output, "{}:", dispatch_labels[index]);
+                }
+                let compare = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {compare} = {opcode} {} {}, {}",
+                    tag.llvm_ty, tag.repr, index
+                );
+                let false_target = if index + 1 == closures.len() {
+                    fallback_label.clone()
+                } else {
+                    dispatch_labels[index + 1].clone()
+                };
+                let _ = writeln!(
+                    output,
+                    "  br i1 {compare}, label %{}, label %{false_target}",
+                    arm_labels[index]
+                );
+            }
+        }
+
+        for (closure_id, arm_label) in closures.iter().zip(arm_labels.iter()) {
+            let _ = writeln!(output, "{arm_label}:");
+            let value = self.render_guard_direct_capturing_closure_call(
+                output,
+                *closure_id,
+                args,
+                span,
+                guard_binding,
+            );
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                value.llvm_ty, value.repr
+            );
+            let _ = writeln!(output, "  br label %{end_label}");
+        }
+
+        let _ = writeln!(output, "{fallback_label}:");
+        let value = self.render_guard_direct_capturing_closure_call(
+            output,
+            fallback_closure,
+            args,
+            span,
+            guard_binding,
+        );
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {result_slot}",
+            value.llvm_ty, value.repr
+        );
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{end_label}:");
+        self.render_loaded_pointer_value(output, result_slot, return_ty, span)
+    }
+
+    fn render_guard_call_value(
+        &mut self,
+        output: &mut String,
+        callee_expr: hir::ExprId,
+        args: &[hir::CallArg],
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        if let Some(CleanupCapturingClosureBindingValue::TaggedMatch {
+            tag: Some(tag),
+            closures,
+        }) = cleanup_bound_capturing_closure_value_for_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            &self.cleanup_capturing_closure_bindings,
+            callee_expr,
+        ) {
+            return self.render_guard_bound_tagged_match_capturing_closure_call(
+                output,
+                tag,
+                &closures,
+                args,
+                span,
+                guard_binding,
+            );
+        }
+
+        if let Some(CleanupCapturingClosureBindingValue::BoolMatch {
+            scrutinee: Some(scrutinee),
+            true_closure,
+            false_closure,
+        }) = cleanup_bound_capturing_closure_value_for_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            &self.cleanup_capturing_closure_bindings,
+            callee_expr,
+        ) {
+            return self.render_guard_bound_if_capturing_closure_call(
+                output,
+                scrutinee,
+                true_closure,
+                false_closure,
+                args,
+                span,
+                guard_binding,
+            );
+        }
+
+        if let Some(CleanupCapturingClosureBindingValue::IntegerMatch {
+            scrutinee: Some(scrutinee),
+            arms,
+            fallback_closure,
+        }) = cleanup_bound_capturing_closure_value_for_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            &self.cleanup_capturing_closure_bindings,
+            callee_expr,
+        ) {
+            return self.render_guard_bound_integer_match_capturing_closure_call(
+                output,
+                scrutinee,
+                &arms,
+                fallback_closure,
+                args,
+                span,
+                guard_binding,
+            );
+        }
+
+        if let Some(CleanupCapturingClosureBindingValue::IfBranch {
+            condition: Some(condition),
+            then_closure,
+            else_closure,
+        }) = cleanup_bound_capturing_closure_value_for_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            &self.cleanup_capturing_closure_bindings,
+            callee_expr,
+        ) {
+            return self.render_guard_bound_if_capturing_closure_call(
+                output,
+                condition,
+                then_closure,
+                else_closure,
+                args,
+                span,
+                guard_binding,
+            );
+        }
+
+        if let hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) =
+            &self.emitter.input.hir.expr(callee_expr).kind
+        {
+            return self.render_guard_call_block_expr(output, *block_id, args, span, guard_binding);
+        }
+
+        if let hir::ExprKind::If {
+            condition,
+            then_branch,
+            else_branch: Some(other),
+        } = &self.emitter.input.hir.expr(callee_expr).kind
+        {
+            let return_ty = self
+                .guard_call_callee_return_ty(callee_expr, span)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "prepared bool guard lowering at {span:?} should only recurse through callable guard-if callees"
+                    )
+                });
+            return self.render_guard_call_if_expr(
+                output,
+                *condition,
+                *then_branch,
+                *other,
+                args,
+                &return_ty,
+                span,
+                guard_binding,
+            );
+        }
+
+        if let hir::ExprKind::Match { value, arms } = &self.emitter.input.hir.expr(callee_expr).kind
+        {
+            let return_ty = self
+                .guard_call_callee_return_ty(callee_expr, span)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "prepared bool guard lowering at {span:?} should only recurse through callable guard-match callees"
+                    )
+                });
+            return self.render_guard_call_match_expr(
+                output,
+                *value,
+                arms,
+                args,
+                &return_ty,
+                span,
+                guard_binding,
+            );
+        }
+
+        if let Some(function) = guard_direct_callee_function(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            callee_expr,
+        ) {
+            let signature = self.emitter.signatures.get(&function).unwrap_or_else(|| {
+                panic!(
+                    "prepared bool guard lowering at {span:?} should resolve guard-call signatures"
+                )
+            });
+            assert!(
+                !is_void_ty(&signature.return_ty),
+                "prepared bool guard lowering at {span:?} should only render valued guard calls"
+            );
+            let ordered_args = ordered_guard_call_args(args, signature).unwrap_or_else(|| {
+                panic!(
+                    "prepared bool guard lowering at {span:?} should preserve direct guard-call argument mapping"
+                )
+            });
+            let rendered_args = ordered_args
+                .into_iter()
+                .zip(signature.params.iter())
+                .map(|(arg, param)| {
+                    self.render_guard_call_arg(output, arg, &param.ty, span, guard_binding)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let temp = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {temp} = call {} @{}({rendered_args})",
+                signature.return_llvm_ty, signature.llvm_name
+            );
+            let ty = if signature.is_async {
+                Ty::TaskHandle(Box::new(signature.body_return_ty.clone()))
+            } else {
+                signature.return_ty.clone()
+            };
+            return LoweredValue {
+                ty,
+                llvm_ty: signature.return_llvm_ty.clone(),
+                repr: temp,
+            };
+        }
+
+        if let Some(closure_id) =
+            self.supported_direct_local_capturing_closure_for_expr(callee_expr)
+        {
+            return self.render_guard_direct_capturing_closure_call(
+                output,
+                closure_id,
+                args,
+                span,
+                guard_binding,
+            );
+        }
+
+        if let Some(closure_id) = supported_direct_local_capturing_closure_callee_closure(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            self.body,
+            &self.prepared.direct_local_capturing_closures,
+            &self.cleanup_capturing_closure_bindings,
+            callee_expr,
+        ) {
+            return self.render_guard_direct_capturing_closure_call(
+                output,
+                closure_id,
+                args,
+                span,
+                guard_binding,
+            );
+        }
+
+        let callee_ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(callee_expr)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "prepared bool guard lowering at {span:?} should type-check callable guard callees"
+                )
+            });
+        let callee =
+            self.render_guard_expr_as_type(output, callee_expr, &callee_ty, span, guard_binding);
+        let Ty::Callable { params, ret } = &callee.ty else {
+            panic!(
+                "prepared bool guard lowering at {span:?} should only render direct resolved guard calls or callable guard values"
+            );
+        };
+        assert!(
+            params.len() == args.len()
+                && args
+                    .iter()
+                    .all(|arg| matches!(arg, hir::CallArg::Positional(_))),
+            "prepared bool guard lowering at {span:?} should only render positional callable guard-call arguments matching the callable arity"
+        );
+        let return_ty = ret.as_ref().clone();
+        assert!(
+            !is_void_ty(&return_ty),
+            "prepared bool guard lowering at {span:?} should only render valued callable guard calls"
+        );
+        let rendered_args = args
+            .iter()
+            .zip(params.iter())
+            .map(|(arg, param_ty)| {
+                self.render_guard_call_arg(output, arg, param_ty, span, guard_binding)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(&return_ty, span, "guard call result")
+            .expect("prepared bool guard lowering should only emit lowered callable guard results");
+        let temp = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {temp} = call {return_llvm_ty} {}({rendered_args})",
+            callee.repr
+        );
+        LoweredValue {
+            ty: return_ty,
+            llvm_ty: return_llvm_ty,
+            repr: temp,
+        }
+    }
+
+    fn guard_call_callee_return_ty(&self, callee_expr: hir::ExprId, span: Span) -> Option<Ty> {
+        let callee_ty = self.emitter.input.typeck.expr_ty(callee_expr)?.clone();
+        let Ty::Callable { ret, .. } = callee_ty else {
+            panic!(
+                "prepared bool guard lowering at {span:?} should only recurse through callable guard callees"
+            );
+        };
+        let return_ty = ret.as_ref().clone();
+        assert!(
+            !is_void_ty(&return_ty),
+            "prepared bool guard lowering at {span:?} should only recurse through valued guard callees"
+        );
+        Some(return_ty)
+    }
+
+    fn render_guard_call_block_expr(
+        &mut self,
+        output: &mut String,
+        block_id: hir::BlockId,
+        args: &[hir::CallArg],
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        if let Some(tail) = callable_elided_block_tail_expr(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            block_id,
+        ) {
+            return self.render_guard_call_value(output, tail, args, span, guard_binding);
+        }
+
+        let binding_depth = self.cleanup_bindings.len();
+        let closure_binding_depth = self.cleanup_capturing_closure_bindings.len();
+        let tail = self
+            .render_cleanup_block_prefix(output, block_id, span)
+            .unwrap_or_else(|| {
+                panic!(
+                    "prepared bool guard lowering at {span:?} should only render callable guard blocks with tails"
+                )
+            });
+        let value = self.render_guard_call_value(output, tail, args, span, guard_binding);
+        self.cleanup_bindings.truncate(binding_depth);
+        self.cleanup_capturing_closure_bindings
+            .truncate(closure_binding_depth);
+        value
+    }
+
+    fn render_guard_call_if_expr(
+        &mut self,
+        output: &mut String,
+        condition_expr: hir::ExprId,
+        then_branch: hir::BlockId,
+        else_expr: hir::ExprId,
+        args: &[hir::CallArg],
+        return_ty: &Ty,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let condition = self.render_bool_guard_expr(output, condition_expr, span, guard_binding);
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(return_ty, span, "guard call result")
+            .expect("prepared bool guard lowering should lower guard-call if results");
+        let result_slot = self.fresh_temp();
+        let then_label = self.fresh_label("guard_call_if_then");
+        let else_label = self.fresh_label("guard_call_if_else");
+        let end_label = self.fresh_label("guard_call_if_end");
+        let _ = writeln!(output, "  {result_slot} = alloca {return_llvm_ty}");
+        let _ = writeln!(
+            output,
+            "  br i1 {}, label %{then_label}, label %{else_label}",
+            condition.repr
+        );
+
+        let _ = writeln!(output, "{then_label}:");
+        let then_value =
+            self.render_guard_call_block_expr(output, then_branch, args, span, guard_binding);
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {result_slot}",
+            then_value.llvm_ty, then_value.repr
+        );
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{else_label}:");
+        let else_value = self.render_guard_call_value(output, else_expr, args, span, guard_binding);
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {result_slot}",
+            else_value.llvm_ty, else_value.repr
+        );
+        let _ = writeln!(output, "  br label %{end_label}");
+
+        let _ = writeln!(output, "{end_label}:");
+        self.render_loaded_pointer_value(output, result_slot, return_ty.clone(), span)
+    }
+
+    fn render_guard_call_match_expr(
+        &mut self,
+        output: &mut String,
+        value_expr: hir::ExprId,
+        arms: &[hir::MatchArm],
+        args: &[hir::CallArg],
+        return_ty: &Ty,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let Some(scrutinee_ty) = self.emitter.input.typeck.expr_ty(value_expr) else {
+            panic!("prepared bool guard lowering at {span:?} should type-check guard call matches")
+        };
+
+        if scrutinee_ty.is_bool() {
+            let scrutinee = self.render_bool_guard_expr(output, value_expr, span, guard_binding);
+            return self.render_guard_call_bool_match_expr(
+                output,
+                scrutinee,
+                arms,
+                args,
+                return_ty,
+                span,
+                guard_binding,
+            );
+        }
+
+        if scrutinee_ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
+            let scrutinee = self.render_guard_scalar_expr(output, value_expr, span, guard_binding);
+            return self.render_guard_call_integer_match_expr(
+                output,
+                scrutinee,
+                arms,
+                args,
+                return_ty,
+                span,
+                guard_binding,
+            );
+        }
+
+        panic!("prepared functions should not contain unsupported guard call matches");
+    }
+
+    fn render_guard_call_bool_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        args: &[hir::CallArg],
+        return_ty: &Ty,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(return_ty, span, "guard call result")
+            .expect("prepared bool guard lowering should lower guard-call match results");
+        let result_slot = self.fresh_temp();
+        let end_label = self.fresh_label("guard_call_match_end");
+        let _ = writeln!(output, "  {result_slot} = alloca {return_llvm_ty}");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_bool_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("prepared bool guard lowering at {span:?} should only render supported bool guard-call match patterns")
+            });
+            let body_label = self.fresh_label("guard_call_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("guard_call_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match pattern {
+                SupportedBoolMatchPattern::True | SupportedBoolMatchPattern::False => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("guard_call_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = match pattern {
+                        SupportedBoolMatchPattern::True => scrutinee.repr.clone(),
+                        SupportedBoolMatchPattern::False => {
+                            let temp = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {temp} = icmp eq {} {}, false",
+                                scrutinee.llvm_ty, scrutinee.repr
+                            );
+                            temp
+                        }
+                        SupportedBoolMatchPattern::CatchAll => unreachable!(),
+                    };
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, guard_binding);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedBoolMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, guard_binding);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            let arm_value =
+                self.render_guard_call_value(output, arm.body, args, span, guard_binding);
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                arm_value.llvm_ty, arm_value.repr
+            );
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedBoolMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.render_loaded_pointer_value(output, result_slot, return_ty.clone(), span)
+    }
+
+    fn render_guard_call_integer_match_expr(
+        &mut self,
+        output: &mut String,
+        scrutinee: LoweredValue,
+        arms: &[hir::MatchArm],
+        args: &[hir::CallArg],
+        return_ty: &Ty,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> LoweredValue {
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(return_ty, span, "guard call result")
+            .expect("prepared bool guard lowering should lower guard-call match results");
+        let result_slot = self.fresh_temp();
+        let end_label = self.fresh_label("guard_call_match_end");
+        let _ = writeln!(output, "  {result_slot} = alloca {return_llvm_ty}");
+
+        for (index, arm) in arms.iter().enumerate() {
+            let pattern = supported_cleanup_integer_match_pattern(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                arm.pattern,
+            )
+            .unwrap_or_else(|| {
+                panic!("prepared bool guard lowering at {span:?} should only render supported integer guard-call match patterns")
+            });
+            let body_label = self.fresh_label("guard_call_match_arm");
+            let next_label = if index + 1 == arms.len() {
+                end_label.clone()
+            } else {
+                self.fresh_label("guard_call_match_next")
+            };
+            let binding_local = match pattern_kind(self.emitter.input.hir, arm.pattern) {
+                PatternKind::Binding(local) => Some(*local),
+                _ => None,
+            };
+
+            if let Some(local) = binding_local {
+                self.cleanup_bindings.push(GuardBindingValue {
+                    local,
+                    value: scrutinee.clone(),
+                });
+            }
+
+            match &pattern {
+                SupportedIntegerMatchPattern::Literal(value) => {
+                    let matched_label = if arm.guard.is_some() {
+                        self.fresh_label("guard_call_match_guard")
+                    } else {
+                        body_label.clone()
+                    };
+                    let condition = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {condition} = icmp eq {} {}, {}",
+                        scrutinee.llvm_ty, scrutinee.repr, value
+                    );
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {condition}, label %{matched_label}, label %{next_label}"
+                    );
+                    if let Some(guard) = arm.guard {
+                        let _ = writeln!(output, "{matched_label}:");
+                        let guard = self.render_bool_guard_expr(output, guard, span, guard_binding);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    }
+                }
+                SupportedIntegerMatchPattern::CatchAll => {
+                    if let Some(guard) = arm.guard {
+                        let guard = self.render_bool_guard_expr(output, guard, span, guard_binding);
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {}, label %{body_label}, label %{next_label}",
+                            guard.repr
+                        );
+                    } else {
+                        let _ = writeln!(output, "  br label %{body_label}");
+                    }
+                }
+            }
+
+            let _ = writeln!(output, "{body_label}:");
+            let arm_value =
+                self.render_guard_call_value(output, arm.body, args, span, guard_binding);
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {result_slot}",
+                arm_value.llvm_ty, arm_value.repr
+            );
+            let _ = writeln!(output, "  br label %{end_label}");
+
+            if binding_local.is_some() {
+                self.cleanup_bindings.pop();
+            }
+
+            if next_label != end_label {
+                let _ = writeln!(output, "{next_label}:");
+            }
+
+            if matches!(pattern, SupportedIntegerMatchPattern::CatchAll) && arm.guard.is_none() {
+                break;
+            }
+        }
+
+        let _ = writeln!(output, "{end_label}:");
+        self.render_loaded_pointer_value(output, result_slot, return_ty.clone(), span)
+    }
+
+    fn materialize_guard_item_root(
+        &mut self,
+        output: &mut String,
+        item_id: ItemId,
+        span: Span,
+    ) -> Option<(String, Ty)> {
+        let rendered = match &self.emitter.input.hir.item(item_id).kind {
+            ItemKind::Function(_) => {
+                self.render_function_constant(FunctionRef::Item(item_id), span)
+            }
+            ItemKind::Const(_) | ItemKind::Static(_) => {
+                self.render_item_constant(output, item_id, span)
+            }
+            _ => return None,
+        };
+        let slot = self.fresh_temp();
+        let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {slot}",
+            rendered.llvm_ty, rendered.repr
+        );
+        Some((slot, rendered.ty))
+    }
+
+    fn render_guard_projection_pointer(
+        &mut self,
+        output: &mut String,
+        expr_id: hir::ExprId,
+        span: Span,
+        guard_binding: Option<&GuardBindingValue>,
+    ) -> Option<(String, Ty)> {
+        if let Some((place, _)) = guard_expr_place_with_ty(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            self.body,
+            &self.prepared.local_types,
+            None,
+            expr_id,
+        ) {
+            return Some(self.render_place_pointer(output, &place, span));
+        }
+
+        match &self.emitter.input.hir.expr(expr_id).kind {
+            hir::ExprKind::Call { callee, args } => {
+                let rendered =
+                    self.render_guard_call_value(output, *callee, args, span, guard_binding);
+                let slot = self.fresh_temp();
+                let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}",
+                    rendered.llvm_ty, rendered.repr
+                );
+                Some((slot, rendered.ty))
+            }
+            hir::ExprKind::Unary {
+                op: UnaryOp::Await,
+                expr,
+            } => {
+                let rendered = self.render_guard_await_expr(output, *expr, span, guard_binding);
+                if is_void_ty(&rendered.ty) {
+                    return None;
+                }
+                let slot = self.fresh_temp();
+                let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}",
+                    rendered.llvm_ty, rendered.repr
+                );
+                Some((slot, rendered.ty))
+            }
+            hir::ExprKind::Tuple(_)
+            | hir::ExprKind::Array(_)
+            | hir::ExprKind::StructLiteral { .. } => {
+                let rendered =
+                    self.render_guard_loadable_expr(output, expr_id, span, guard_binding);
+                let slot = self.fresh_temp();
+                let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}",
+                    rendered.llvm_ty, rendered.repr
+                );
+                Some((slot, rendered.ty))
+            }
+            hir::ExprKind::Name(_) => {
+                match self.emitter.input.resolution.expr_resolution(expr_id) {
+                    Some(ValueResolution::Function(function)) => {
+                        let rendered = self.render_function_constant(*function, span);
+                        let slot = self.fresh_temp();
+                        let _ = writeln!(output, "  {slot} = alloca {}", rendered.llvm_ty);
+                        let _ = writeln!(
+                            output,
+                            "  store {} {}, ptr {slot}",
+                            rendered.llvm_ty, rendered.repr
+                        );
+                        Some((slot, rendered.ty))
+                    }
+                    Some(ValueResolution::Local(local))
+                        if guard_binding.is_some_and(|binding| binding.local == *local) =>
+                    {
+                        let binding_local = mir_local_for_hir_local(self.body, *local)?;
+                        let ty = self.prepared.local_types.get(&binding_local)?.clone();
+                        Some((llvm_slot_name(self.body, binding_local), ty))
+                    }
+                    Some(ValueResolution::Local(local))
+                        if self.cleanup_binding(*local).is_some() =>
+                    {
+                        self.materialize_cleanup_binding_root(output, *local)
+                    }
+                    Some(ValueResolution::Item(item_id)) => {
+                        self.materialize_guard_item_root(output, *item_id, span)
+                    }
+                    Some(ValueResolution::Import(import_binding)) => {
+                        let item_id =
+                            local_item_for_import_binding(self.emitter.input.hir, import_binding)?;
+                        self.materialize_guard_item_root(output, item_id, span)
+                    }
+                    _ => None,
+                }
+            }
+            hir::ExprKind::Member { object, field, .. } => {
+                let (current_ptr, current_ty) =
+                    self.render_guard_projection_pointer(output, *object, span, guard_binding)?;
+                let aggregate_llvm_ty = self
+                    .emitter
+                    .lower_llvm_type(&current_ty, span, "projection base type")
+                    .ok()?;
+                let step = self
+                    .emitter
+                    .resolve_projection_step(
+                        &current_ty,
+                        &mir::ProjectionElem::Field(field.clone()),
+                        span,
+                    )
+                    .ok()?;
+                let ResolvedProjectionStep::Field { index, ty } = step else {
+                    return None;
+                };
+                let next = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i32 0, i32 {index}"
+                );
+                Some((next, ty))
+            }
+            hir::ExprKind::Bracket { target, items } => {
+                let (mut current_ptr, mut current_ty) =
+                    self.render_guard_projection_pointer(output, *target, span, guard_binding)?;
+                for item in items {
+                    let aggregate_llvm_ty = self
+                        .emitter
+                        .lower_llvm_type(&current_ty, span, "projection base type")
+                        .ok()?;
+                    match &current_ty {
+                        Ty::Array { element, .. } => {
+                            let rendered_index =
+                                self.render_guard_scalar_expr(output, *item, span, guard_binding);
+                            assert!(
+                                rendered_index
+                                    .ty
+                                    .compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                                "prepared array index at {span:?} should have type Int"
+                            );
+                            let next = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i64 0, {} {}",
+                                rendered_index.llvm_ty, rendered_index.repr
+                            );
+                            current_ptr = next;
+                            current_ty = element.as_ref().clone();
+                        }
+                        Ty::Tuple(_) => {
+                            let index = guard_literal_int(
+                                self.emitter.input.hir,
+                                self.emitter.input.resolution,
+                                *item,
+                            )?;
+                            if index < 0 {
+                                return None;
+                            }
+                            let step = self
+                                .emitter
+                                .resolve_projection_step(
+                                    &current_ty,
+                                    &mir::ProjectionElem::Index(Box::new(Operand::Constant(
+                                        Constant::Integer(index.to_string()),
+                                    ))),
+                                    span,
+                                )
+                                .ok()?;
+                            let ResolvedProjectionStep::TupleIndex { index, ty } = step else {
+                                return None;
+                            };
+                            let next = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i32 0, i32 {index}"
+                            );
+                            current_ptr = next;
+                            current_ty = ty;
+                        }
+                        _ => return None,
+                    }
+                }
+                Some((current_ptr, current_ty))
+            }
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => self
+                .emitter
+                .input
+                .hir
+                .block(*block_id)
+                .tail
+                .and_then(|tail| {
+                    self.render_guard_projection_pointer(output, tail, span, guard_binding)
+                }),
+            hir::ExprKind::Question(inner) => {
+                self.render_guard_projection_pointer(output, *inner, span, guard_binding)
+            }
+            _ => None,
+        }
+    }
+
+    fn render_place_operand(
+        &mut self,
+        output: &mut String,
+        place: &Place,
+        span: Span,
+    ) -> LoweredValue {
+        if place.projections.is_empty()
+            && self.prepared.async_task_handles.contains_key(&place.base)
+        {
+            let temp = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {temp} = load ptr, ptr {}",
+                llvm_slot_name(self.body, place.base)
+            );
+            return LoweredValue {
+                ty: Ty::Unknown,
+                llvm_ty: "ptr".to_owned(),
+                repr: temp,
+            };
+        }
+
+        let (ptr, ty) = self.render_place_pointer(output, place, span);
+        if is_void_ty(&ty) {
+            return LoweredValue {
+                ty,
+                llvm_ty: "void".to_owned(),
+                repr: "void".to_owned(),
+            };
+        }
+
+        self.render_loaded_pointer_value(output, ptr, ty, span)
+    }
+
+    fn prepared_place_type(&self, place: &Place, span: Span) -> Option<Ty> {
+        let mut diagnostics = Vec::new();
+        let ty = self.emitter.infer_place_type(
+            self.body,
+            place,
+            &self.prepared.local_types,
+            &self.prepared.async_task_handles,
+            &mut diagnostics,
+            span,
+        );
+        assert!(
+            diagnostics.is_empty(),
+            "prepared place at {span:?} should have a resolved type without diagnostics: {diagnostics:?}"
+        );
+        ty
+    }
+
+    fn render_place_pointer(
+        &mut self,
+        output: &mut String,
+        place: &Place,
+        span: Span,
+    ) -> (String, Ty) {
+        let place = self.canonical_task_handle_alias_place(place);
+        let mut current_ptr = llvm_slot_name(self.body, place.base);
+        let mut current_ty = self
+            .prepared
+            .local_types
+            .get(&place.base)
+            .cloned()
+            .unwrap_or_else(|| panic!("prepared place at {span:?} should have a type"));
+
+        for projection in &place.projections {
+            // Project through the slot pointer directly so nested struct/tuple/array reads all
+            // reuse one lowering path and we do not have to materialize intermediate aggregates.
+            let aggregate_llvm_ty = self
+                .emitter
+                .lower_llvm_type(&current_ty, span, "projection base type")
+                .unwrap_or_else(|_| {
+                    panic!("prepared projection base at {span:?} should have a lowered LLVM type")
+                });
+            let step = self
+                .emitter
+                .resolve_projection_step(&current_ty, projection, span)
+                .unwrap_or_else(|_| {
+                    panic!("prepared projection at {span:?} should have a supported place type")
+                });
+
+            match (projection, &step) {
+                (mir::ProjectionElem::Field(_), ResolvedProjectionStep::Field { index, .. })
+                | (
+                    mir::ProjectionElem::TupleIndex(_),
+                    ResolvedProjectionStep::TupleIndex { index, .. },
+                )
+                | (
+                    mir::ProjectionElem::Index(_),
+                    ResolvedProjectionStep::TupleIndex { index, .. },
+                ) => {
+                    let next = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i32 0, i32 {index}"
+                    );
+                    current_ptr = next;
+                }
+                (mir::ProjectionElem::Index(index), ResolvedProjectionStep::ArrayIndex { .. }) => {
+                    let rendered_index = self.render_operand(output, index, span);
+                    assert!(
+                        rendered_index
+                            .ty
+                            .compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                        "prepared array index at {span:?} should have type Int"
+                    );
+                    let next = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i64 0, {} {}",
+                        rendered_index.llvm_ty, rendered_index.repr
+                    );
+                    current_ptr = next;
+                }
+                _ => {
+                    panic!("prepared projection at {span:?} should lower through a matching step")
+                }
+            }
+
+            current_ty = step.output_ty();
+        }
+
+        (current_ptr, current_ty)
+    }
+
+    fn canonical_task_handle_alias_place(&self, place: &Place) -> Place {
+        let mut canonical = place.clone();
+        while let Some(source_place) = self.prepared.task_handle_place_aliases.get(&canonical.base)
+        {
+            let mut projections = source_place.projections.clone();
+            projections.extend(canonical.projections);
+            canonical = Place {
+                base: source_place.base,
+                projections,
+            };
+        }
+        canonical
+    }
+
+    fn fresh_temp(&mut self) -> String {
+        let index = self.next_temp;
+        self.next_temp += 1;
+        format!("%t{index}")
+    }
+
+    fn fresh_label(&mut self, prefix: &str) -> String {
+        let index = self.next_temp;
+        self.next_temp += 1;
+        format!("{prefix}_{index}")
+    }
+
+    pub(crate) fn render_for_loop_iterable_initialization(
+        &mut self,
+        output: &mut String,
+        block_id: mir::BasicBlockId,
+        loop_lowering: &SupportedForLoopLowering,
+    ) {
+        let SupportedForLoopIterableRoot::Item(item_id) = &loop_lowering.iterable_root else {
+            return;
+        };
+        let span = self.body.block(block_id).terminator.span;
+        let rendered = self.render_for_loop_item_root_value(output, *item_id, span);
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {}",
+            rendered.llvm_ty,
+            rendered.repr,
+            for_iterable_slot_name(block_id)
+        );
+    }
+
+    fn render_for_loop_item_root_value(
+        &mut self,
+        output: &mut String,
+        item_id: ItemId,
+        span: Span,
+    ) -> LoweredValue {
+        let Some((value_expr, ty)) = runtime_task_iterable_item_value(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            item_id,
+        ) else {
+            return self.render_item_constant(output, item_id, span);
+        };
+        self.render_cleanup_value_expr(output, value_expr, &ty, span)
+    }
+
+    fn render_for_loop_iterable_pointer(
+        &mut self,
+        output: &mut String,
+        block_id: mir::BasicBlockId,
+        loop_lowering: &SupportedForLoopLowering,
+        span: Span,
+    ) -> (String, Ty) {
+        match &loop_lowering.iterable_root {
+            SupportedForLoopIterableRoot::Place(place) => {
+                self.render_place_pointer(output, place, span)
+            }
+            SupportedForLoopIterableRoot::Item(item_id) => (
+                for_iterable_slot_name(block_id),
+                const_or_static_item_type(
+                    self.emitter.input.hir,
+                    self.emitter.input.resolution,
+                    *item_id,
+                )
+                .unwrap_or_else(|| {
+                    panic!(
+                        "prepared `for` lowering at {span:?} should only materialize const/static iterable roots"
+                    )
+                }),
+            ),
+        }
+    }
+
+    pub(crate) fn render_for_await_setup_block(
+        &mut self,
+        output: &mut String,
+        block_id: mir::BasicBlockId,
+        loop_lowering: &SupportedForLoopLowering,
+    ) {
+        let span = self.body.block(block_id).terminator.span;
+        let _ = writeln!(output, "{}:", for_await_setup_block_name(block_id));
+        let index = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {index} = load i64, ptr {}",
+            for_await_index_slot_name(block_id)
+        );
+        let (iterable_ptr, iterable_ty) =
+            self.render_for_loop_iterable_pointer(output, block_id, loop_lowering, span);
+        let iterable_llvm_ty = self
+            .emitter
+            .lower_llvm_type(&iterable_ty, span, "for-await iterable type")
+            .expect("prepared for-await iterable should have a lowered LLVM type");
+        let element_llvm_ty = self
+            .emitter
+            .lower_llvm_type(&loop_lowering.element_ty, span, "for-await item type")
+            .expect("prepared for-await item should have a lowered LLVM type");
+
+        match loop_lowering.iterable_kind {
+            SupportedForLoopIterableKind::Array => {
+                let element_ptr = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {element_ptr} = getelementptr inbounds {iterable_llvm_ty}, ptr {iterable_ptr}, i64 0, i64 {index}"
+                );
+                let element = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {element} = load {element_llvm_ty}, ptr {element_ptr}"
+                );
+                self.render_loaded_for_loop_item(
+                    output,
+                    loop_lowering,
+                    &element_llvm_ty,
+                    &element,
+                    span,
+                );
+            }
+            SupportedForLoopIterableKind::Tuple => {
+                if loop_lowering.iterable_len == 1 {
+                    let _ = writeln!(
+                        output,
+                        "  br label %{}",
+                        for_await_tuple_item_block_name(block_id, 0)
+                    );
+                } else {
+                    let compare = self.fresh_temp();
+                    let _ = writeln!(output, "  {compare} = icmp eq i64 {index}, 0");
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {compare}, label %{}, label %{}",
+                        for_await_tuple_item_block_name(block_id, 0),
+                        for_await_tuple_check_block_name(block_id, 1)
+                    );
+                }
+
+                for item_index in 1..loop_lowering.iterable_len {
+                    let _ = writeln!(
+                        output,
+                        "{}:",
+                        for_await_tuple_check_block_name(block_id, item_index)
+                    );
+                    if item_index + 1 < loop_lowering.iterable_len {
+                        let compare = self.fresh_temp();
+                        let _ = writeln!(output, "  {compare} = icmp eq i64 {index}, {item_index}");
+                        let _ = writeln!(
+                            output,
+                            "  br i1 {compare}, label %{}, label %{}",
+                            for_await_tuple_item_block_name(block_id, item_index),
+                            for_await_tuple_check_block_name(block_id, item_index + 1)
+                        );
+                    } else {
+                        let _ = writeln!(
+                            output,
+                            "  br label %{}",
+                            for_await_tuple_item_block_name(block_id, item_index)
+                        );
+                    }
+                }
+
+                for item_index in 0..loop_lowering.iterable_len {
+                    let _ = writeln!(
+                        output,
+                        "{}:",
+                        for_await_tuple_item_block_name(block_id, item_index)
+                    );
+                    let element_ptr = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {element_ptr} = getelementptr inbounds {iterable_llvm_ty}, ptr {iterable_ptr}, i32 0, i32 {item_index}"
+                    );
+                    let element = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {element} = load {element_llvm_ty}, ptr {element_ptr}"
+                    );
+                    self.render_loaded_for_loop_item(
+                        output,
+                        loop_lowering,
+                        &element_llvm_ty,
+                        &element,
+                        span,
+                    );
+                }
+            }
+        }
+    }
+
+    fn render_loaded_for_loop_item(
+        &mut self,
+        output: &mut String,
+        loop_lowering: &SupportedForLoopLowering,
+        element_llvm_ty: &str,
+        element: &str,
+        span: Span,
+    ) {
+        if loop_lowering.auto_await_task_elements {
+            let await_hook = self
+                .emitter
+                .runtime_hook_signature(RuntimeHook::TaskAwait)
+                .expect("prepared for-await task element lowering should require the task-await runtime hook");
+            let release_hook = self
+                .emitter
+                .runtime_hook_signature(RuntimeHook::TaskResultRelease)
+                .expect("prepared for-await task element lowering should require the task-result-release runtime hook");
+            let result_layout = self
+                .emitter
+                .build_async_task_result_layout(&loop_lowering.item_ty, span)
+                .expect(
+                    "prepared for-await task element should have a supported async result layout",
+                );
+            let result_ptr = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {result_ptr} = call {} @{}({element_llvm_ty} {element})",
+                await_hook.return_type.llvm_ir(),
+                await_hook.hook.symbol_name(),
+            );
+            match result_layout {
+                AsyncTaskResultLayout::Void => {
+                    let _ = writeln!(
+                        output,
+                        "  call {} @{}(ptr {result_ptr})",
+                        release_hook.return_type.llvm_ir(),
+                        release_hook.hook.symbol_name()
+                    );
+                }
+                AsyncTaskResultLayout::Loadable { llvm_ty, .. } => {
+                    let awaited = self.fresh_temp();
+                    let _ = writeln!(output, "  {awaited} = load {llvm_ty}, ptr {result_ptr}");
+                    let _ = writeln!(
+                        output,
+                        "  call {} @{}(ptr {result_ptr})",
+                        release_hook.return_type.llvm_ir(),
+                        release_hook.hook.symbol_name()
+                    );
+                    let _ = writeln!(
+                        output,
+                        "  store {llvm_ty} {awaited}, ptr {}",
+                        llvm_slot_name(self.body, loop_lowering.item_local)
+                    );
+                }
+            }
+        } else if !is_void_ty(&loop_lowering.item_ty) {
+            let _ = writeln!(
+                output,
+                "  store {element_llvm_ty} {element}, ptr {}",
+                llvm_slot_name(self.body, loop_lowering.item_local)
+            );
+        }
+        let _ = writeln!(
+            output,
+            "  br label %bb{}",
+            loop_lowering.body_target.index()
+        );
+    }
+}
