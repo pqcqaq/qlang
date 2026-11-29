@@ -324,6 +324,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/60_sync_const_backed_tuple_assignment_expressions.ql",
             expected_exit: 20,
         },
+        ExecutableExampleCase {
+            name: "sync_integer_literal_radix_normalization",
+            source_relative: "ramdon_tests/executable_examples/61_sync_integer_literal_radix_normalization.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

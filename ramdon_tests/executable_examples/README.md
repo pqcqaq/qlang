@@ -1,6 +1,6 @@
 # Executable Examples
 
-The regression test `executable_examples_build_and_run` builds each of these 60 files with
+The regression test `executable_examples_build_and_run` builds each of these 61 files with
 `ql build --emit exe`, runs the binary, and asserts the recorded exit code.
 
 | File | Covers | Exit |
@@ -65,6 +65,7 @@ The regression test `executable_examples_build_and_run` builds each of these 60 
 | `58_sync_import_alias_call_root_nested_projected_tuple_assignment_expressions.ql` | import alias call root nested projected tuple assignment expressions | `20` |
 | `59_sync_inline_nested_projected_tuple_assignment_expressions.ql` | inline nested projected tuple assignment expressions | `20` |
 | `60_sync_const_backed_tuple_assignment_expressions.ql` | const backed tuple assignment expressions | `20` |
+| `61_sync_integer_literal_radix_normalization.ql` | integer literal radix normalization in match patterns | `42` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

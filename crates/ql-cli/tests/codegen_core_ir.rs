@@ -84,5 +84,11 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/for_array.ll",
             context: "for-array LLVM IR regression",
         },
+        CoreIrCase {
+            name: "integer_literal_radix_normalization_llvm_ir",
+            source_relative: "fixtures/codegen/pass/integer_literal_radix_normalization.ql",
+            expected_relative: "tests/codegen/pass/integer_literal_radix_normalization.ll",
+            context: "integer literal radix normalization LLVM IR regression",
+        },
     ]
 }
