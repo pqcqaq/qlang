@@ -69,7 +69,7 @@ V1 明确不覆盖：
 - workspace-wide index。
 - 更完整的 workspace rename / code actions。
 - `.qi` 与 doc generation / build cache 的复用。
-- `ql test stdlib` 有 1 个用例失败：`stdlib/packages/test/tests/smoke.ql` 缺 `__ql_bridge_std_core_implies_bool`。
+- `ql test stdlib` 有 1 个用例失败：`stdlib/packages/test/tests/smoke.ql` 缺 `__ql_bridge_std_core_implies_bool`（2026-11-29 已修：真因是静态库链接顺序，不是符号缺失）。
 
 ## Boundaries
 

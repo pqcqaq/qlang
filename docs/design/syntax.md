@@ -291,7 +291,7 @@ pub struct Socket {
 - 字段可声明默认值
 - 未给默认值的字段必须在实例化时显式给出
 
-注意：省略带默认值字段的 struct 字面量能过 `ql check`。但 LLVM 后端目前会 panic（`crates/ql-codegen-llvm/src/renderer.rs:6202`）。要 `ql build` 就先写全字段。
+注意：省略带默认值字段的 struct 字面量能过 `ql check`。但 LLVM 后端目前会 panic（`crates/ql-codegen-llvm/src/renderer.rs:6202-6204`，`panic!` 在 `:6203`）。要 `ql build` 就先写全字段。
 
 ### `data struct`
 

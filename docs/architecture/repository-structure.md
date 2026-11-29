@@ -1,6 +1,6 @@
 # 仓库目录结构
 
-> 最后同步：2026-11-29（提交口径 2026-11-29，2502 个提交）
+> 最后同步：2026-11-29（提交口径 2026-11-29，2508 个提交）
 
 ## 设计目标
 
@@ -58,7 +58,7 @@ crates/
 
 每个 crate 的 `src/lib.rs` 是门面：`//!` crate 文档加 `mod` 声明，加一组显式 `pub use` 白名单。实现放在按职责命名的子模块里，子模块默认私有。`ql-cli` 没有 `src/lib.rs`，它是纯 bin crate，入口在 `src/main.rs`。`ql-lsp` 同时有 lib 与 bin：`src/lib.rs` 只声明模块并导出 `Backend`，`src/main.rs` 是 `qlsp` 入口。
 
-门面拆分进度（`src/lib.rs` 行数，17 个 lib crate 合计 368 行）：
+门面拆分进度（`src/lib.rs` 行数，17 个 lib crate 合计 369 行）：
 
 | crate | `src/lib.rs` 行数 | 子模块 |
 | --- | --- | --- |
@@ -78,7 +78,7 @@ crates/
 | `ql-driver` | 25 | `build/`、`ffi/`、`toolchain.rs`、`atomic_write.rs` |
 | `ql-parser` | 10 | `error.rs`、`parser/` |
 | `ql-lsp` | 11 | `backend.rs`、`bridge.rs`、`editor_features.rs`、`store.rs` |
-| `ql-codegen-llvm` | 25 | `api.rs`、`layout.rs`、`shapes.rs`、`abi.rs`、`analysis.rs`、`naming.rs`、`emitter.rs`、`renderer.rs`、`error.rs` |
+| `ql-codegen-llvm` | 26 | `api.rs`、`layout.rs`、`literals.rs`、`shapes.rs`、`abi.rs`、`analysis.rs`、`naming.rs`、`emitter.rs`、`renderer.rs`、`error.rs` |
 
 依赖方向自下而上：
 
@@ -230,7 +230,7 @@ fixtures/
 │  ├─ pass/            # 3 个 .ql
 │  └─ fail/            # 3 个 .ql
 └─ codegen/
-   └─ pass/            # 404 个 .ql
+   └─ pass/            # 405 个 .ql
 ```
 
 `fixtures/codegen` 只有 `pass`，没有 `fail`。失败用例在 `tests/codegen/fail/`。
@@ -243,11 +243,11 @@ fixtures/
 
 ```text
 ramdon_tests/
-├─ executable_examples/                # 60 个 .ql
+├─ executable_examples/                # 61 个 .ql
 └─ async_program_surface_examples/       # 222 个 .ql
 ```
 
-共 282 个 `.ql`。两个目录各另有 1 个 `README.md`，`git ls-files` 合计 284 个文件。这些用例编译并执行真实程序，校验退出码。
+共 283 个 `.ql`。两个目录各另有 1 个 `README.md`，`git ls-files` 合计 285 个文件。这些用例编译并执行真实程序，校验退出码。
 
 `ramdon_tests/` 当前被 `.gitignore` 排除，但文件已提交。
 
@@ -281,10 +281,9 @@ skip 规则在 `crates/ql-cli/src/cli_scan.rs`。扫描目录时跳过：
 - 门面级回归写在 `src/lib_tests.rs`，由 `src/lib.rs` 的 `#[path]` 引入，不堆回 `lib.rs`。
 - 仓库根 `tests/` 只放 CLI 黑盒、UI diagnostics、codegen 与 FFI 这类跨 crate 测试。
 
-当前回归状态有三处已知不绿。
+当前回归状态有两处已知不绿。
 
 - `cargo test -p ql-cli --test ffi` 报 3 passed / 2 failed，属 Windows + MinGW 组合的链接问题。
-- `ql test stdlib` 报 5 passed / 1 failed，`stdlib/packages/test/tests/smoke.ql` 链接期缺 `std.core` 的 bridge 符号。
 - 仓库根 `ql check .` 退出 1，见上一节的扫描规则。
 
 ## 未落地的顶层目录

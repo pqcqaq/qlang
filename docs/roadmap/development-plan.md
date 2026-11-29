@@ -30,8 +30,8 @@
 ### CLI 模块化
 
 - `ql-cli` 主入口已收口到命令分发。check、build、run、test、project 的 pipeline 已各自成模块。
-- 内联测试已外置 82 个 `*_tests.rs`：`ql-cli` 81 个，`ql-lsp` 1 个。
-- `crates/ql-cli/tests/` 有 138 个集成测试文件，`crates/ql-lsp/tests/` 有 402 个。
+- 内联测试已外置 82 个 `*_tests.rs`（在 ql-cli 与 ql-lsp 两个 crate 内）：`ql-cli` 81 个，`ql-lsp` 1 个。
+- `crates/ql-cli/tests/` 有 144 个集成测试文件，`crates/ql-lsp/tests/` 有 418 个。
 - 还剩：继续拆 CLI 大边界，外置剩余内联测试。每次移动都必须行为不变，并跑真实 workspace smoke。
 
 ### build
@@ -52,7 +52,7 @@
 - test 已分成 command、discovery、execution、pipeline、reporting。
 - 已覆盖 package-under-test、direct dependency 和 local generic 三类桥接路径。
 - 还剩：与 build/run 对齐 selector、profile 和 JSON failure 合同。
-- `cargo test -p ql-cli --test executable_examples` 已绿：sync 60 例、async 222 例逐个构建并运行。
+- `cargo test -p ql-cli --test executable_examples` 已绿：sync 61 例、async 222 例逐个构建并运行。
 - 已知失败：`cargo test -p ql-cli --test ffi` 有 2 例，Windows + MinGW 上 `--emit dylib` 导出符号用 MSVC 语法，GNU ld 不认。
 
 ### project
@@ -64,7 +64,7 @@
 ### LSP
 
 - 常驻请求已共享 workspace request context。diagnostics、semantic tokens、codeLens、documentLink、formatting、workspace/symbol 已拆成独立模块。
-- `crates/ql-lsp/tests/` 有 402 个请求级测试文件。
+- `crates/ql-lsp/tests/` 有 418 个请求级测试文件。
 - 还剩：统一 workspace index/cache 生命周期，避免重复扫描；把 `crates/ql-lsp/src/backend/tests.rs` 的内联用例外置（24014 行）。
 
 ### stdlib
@@ -76,7 +76,7 @@
 
 ### 自举前置能力
 
-- 阶段 A 的第一项是整数常量归一化：十六进制、二进制、八进制、下划线写法现在会原样进 LLVM IR，clang 直接拒绝。
+- 阶段 A 的第一项整数常量归一化已修（2026-11-29）：先归一化成十进制再进 LLVM IR，见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap) 的「已修的阻塞项」。
 - 顺序是：常量归一化、位运算、窄整数与 `as`、指针与 `none`、堆、字符串读写、文件 I/O。
 - 每条都先在 `crates/ql-typeck` 与 `crates/ql-codegen-llvm` 落地，再进 stdlib。
 - 完整判断、阻塞项清单与四阶段拆分见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。

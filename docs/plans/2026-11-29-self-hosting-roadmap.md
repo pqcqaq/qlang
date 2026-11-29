@@ -57,7 +57,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - `6 & 3` 报 ``unexpected `&`; only `&&` is currently supported``。
 - `1 << 4` 报 `expected expression`。
 - `&n` 取地址报同一个 `&` 错误。
-- 哈希、位图、长度编码都要位运算。
+- 哈希、位图、长度编码都要位运算。（2026-11-29 正在实现中，本段会随实现更新）
 
 ### 集合只有定长
 
@@ -82,11 +82,11 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 ### 表达式面偏窄
 
-- 闭包 `|x: Int| x` 报 ``unexpected `|`; only `||` is currently supported``。
+- 闭包用 `(x: Int) => x`；`|x: Int| x` 不是 Qlang 写法，报 ``unexpected `|`; only `||` is currently supported``。
 - 或模式 `1 | 2 =>` 报同一个错。
 - 元组字段访问 `p.0` 报 `expected expression`。
 - `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
-- 块后紧跟赋值的语句要手写 `;`。`if ... { }` 后面写 `b = 2` 报 ``expected `;` or end of block``。证据：`crates/ql-parser/src/parser/stmt.rs:159`。
+- 块后紧跟赋值的语句要手写 `;`。`if ... { }` 后面写 `b = 2` 报 ``expected `;` or end of block``。证据：`crates/ql-parser/src/parser/stmt.rs:140`。
 - `loop` 只是语句。`let x = loop { break 1 }` 报 `expected expression`。
 
 ### 没有 prelude
@@ -126,7 +126,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 目标：一段几千行的 Qlang 代码能编译、运行、不靠 Rust 侧桥接。
 
-- 窄整数字面量与 `as` 转换：`USize`、`U8`、`I32` 等。
+- 窄整数字面量与 `as` 转换：`USize`、`U8`、`I32` 等。（2026-11-29 正在实现中，本段会随实现更新）
 - 位运算：`&`、`|`、`^`、`<<`、`>>`、`~`。
 - 指针：`*const T` / `*mut T` 的类型、`none` 空值、`*p` 解引用、`&x` 取地址、`unsafe` 门控。
 - 堆：`Box[T]` 或等价的 `alloc` / `dealloc` 内置，加上 `malloc`/`free` 的 C ABI 路径。

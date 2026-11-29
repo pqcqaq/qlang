@@ -29,7 +29,7 @@
 - `ql check --sync-interfaces stdlib` 通过，exit 0，并逐包输出 `ok interface`。
 - 6 个 `.qi` 已提交进 git：5 个包各一个，加 `stdlib/examples/starter/stdlib.starter.qi`。
 - `ql project init --stdlib <stdlib 路径>` 生成 `qlang.toml`、`src/lib.ql`、`src/main.ql`、`tests/smoke.ql`。生成后 `check` / `run` / `test` 都能走通。
-- `ql test stdlib` 是 5 passed / 1 failed。失败在 `stdlib/packages/test/tests/smoke.ql`，缺 `__ql_bridge_std_core_implies_bool`。
+- `ql test stdlib` 是 6 passed / 0 failed（2026-11-29 修好；此前失败的真因是静态库链接顺序）。
 - 标准库用本地路径依赖消费，不是 prelude。
 
 已从实现移除的 API 不要当现状写：`first3_array` / `reverse3_array` / `repeat3_array`、`sum3_int` / `max4_int` / `median3_int` / `all5_bool` / `is_ascending4_int`、`expect_*3/4/5`、`merge_status3/4/5/6`。全仓库已无引用。

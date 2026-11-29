@@ -94,7 +94,7 @@ P5 现在已经建立：
 P5 当时没写清三条约束：
 
 - `ql build --header` 只支持 `dylib` 与 `staticlib`。其他 emit 直接报错，判定在
-  `crates/ql-driver/src/build.rs:762` 的 `build_emit_supports_c_header`。
+  `crates/ql-driver/src/build.rs:758` 的 `build_emit_supports_c_header`。
 - header 只收 `public` 且带函数体的 `extern "c"` 定义。分类在 `crates/ql-driver/src/ffi.rs:436`。
   非 `pub` 定义报 `does not define any public exported 'extern "c"' functions with bodies`。
 - receiver method 不进 header：`C header generation does not support receiver methods on {role} functions yet`

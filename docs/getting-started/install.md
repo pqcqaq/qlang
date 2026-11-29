@@ -101,7 +101,7 @@ cargo build -p ql-cli -p ql-lsp
 ## 已知不绿
 
 - `cargo test -p ql-cli --test ffi`：3 passed / 2 failed。
-- `ql test stdlib`：5 passed / 1 failed。
+- `ql test stdlib`：6 passed / 0 failed（已修）。
 - `cargo test`：有 6 个 async spawn 用例失败。
 
 `ffi` 那两个失败来自 Windows + MinGW 的 dylib 导出缺陷。

@@ -48,7 +48,7 @@
 内部各层始终用 byte offset。行列换算只在两个边界发生。
 
 - diagnostics 渲染走 `ql_span::locate`（`crates/ql-diagnostics/src/render.rs:30`）。
-- LSP 桥接用自己的 `line_starts` 与 UTF-16 换算（`crates/ql-lsp/src/bridge.rs:51`、`:2172`）。
+- LSP 桥接用自己的 `line_starts`（`crates/ql-lsp/src/bridge.rs:2172`）与 UTF-16 换算（`crates/ql-lsp/src/bridge.rs:51` 的 `position_to_offset` 为换算入口）。
 
 ### Lexer
 
@@ -93,7 +93,7 @@
 8. 结构体字面量歧义由 `StructLiteralMode` 控制：`Allow` 与 `HeadProjected` 两种（`:8-11`）。
 9. `parse_expr` 用 `Allow`，`parse_head_expr` 用 `HeadProjected`（`:14`、`:18`）。
 10. `if` 条件与 match scrutinee 走 `HeadProjected`（`:40`、`:69`）。
-11. `while` 条件与 `for` iterable 同样走 `HeadProjected`（`crates/ql-parser/src/parser/stmt.rs:80`、`:104`）。
+11. `while` 条件与 `for` iterable 都调用 `parse_head_expr`（`crates/ql-parser/src/parser/stmt.rs:80`、`:104`）。`parse_head_expr` 内部用 `StructLiteralMode::HeadProjected`，见 `crates/ql-parser/src/parser/expr.rs:18-20`。
 12. `HeadProjected` 下先试吃 struct literal，后面没有 `.` 或 `[` 就回滚（`:361-370`）。
 13. `parse_paren_or_closure` 也是回溯点：closure 解析失败就回滚，按括号表达式重解析（`:219-232`）。
 14. `looks_like_struct_literal` 只看 `{` 后两个 token（`:554-566`）。
@@ -247,7 +247,7 @@ HIR 不做名称解析与约束求解。查询系统与增量分析要能拆走�
 - import alias 用 source-backed `ImportBinding`。
 - builtin type 用可稳定分组的轻量 key。
 
-查询入口都在 `Analysis` 上（`crates/ql-analysis/src/analysis_queries.rs:94-290`）：
+查询入口都在 `Analysis` 上（`crates/ql-analysis/src/analysis_queries.rs:32-290`）：
 `symbol_at`、`hover_at`、`definition_at`、`references_at`、`completions_at`。
 另外五个：`call_hierarchy_item_at`、`type_hierarchy_item_at`、`prepare_rename_at`、`rename_at`、`semantic_tokens`。
 
@@ -325,7 +325,7 @@ semantic tokens 直接投影 occurrence（`crates/ql-analysis/src/query.rs:588`�
 - `new_block` 先给 `TerminatorKind::Terminate` 占位，后续由 CFG 结构覆盖；未接上的块就停在这里（`crates/ql-mir/src/lower.rs:2303-2312`）。
 
 已 lower 成显式 CFG 的结构：block tail value、`if`、`while`、`loop`、`break`、`continue`、`return`。
-`if` / `while` / `loop` 用 `Branch` 与 `Goto` 拼块（`crates/ql-mir/src/lower.rs:1006` 起）。
+`if` / `while` / `loop` 用 `Branch` 与 `Goto` 拼块（`crates/ql-mir/src/lower.rs:1000` 起）。
 
 仍保留为结构化 terminator 的结构（`crates/ql-mir/src/decl.rs:82-105`）：
 
@@ -414,7 +414,7 @@ async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状�
 3. 入口按需检查 hook：`ExecutorSpawn`、`TaskAwait`、`TaskResultRelease`、`AsyncTaskCreate`、`AsyncFrameAlloc`（`:990-1044`）。
 4. 缺 hook 时返回 unsupported diagnostic，不 panic。
 5. `async fn main` 的宿主包装按 `task_create → executor_spawn → task_await → load → task_result_release` 取退出码（`:6838-6932`）。
-6. hook 的返回类型、参数与调用约定来自 `ql-runtime`（`crates/ql-runtime/src/hook.rs:223`），约定为 `ccc`。
+6. hook 的返回类型、参数与调用约定来自 `ql-runtime`（`crates/ql-runtime/src/hook.rs:223-235`，`"ccc"` 在 `:231`），约定为 `ccc`。
 
 `ql-runtime` 只声明契约，不实现任何函数：
 
@@ -432,7 +432,7 @@ async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状�
 
 类型映射写在 `crates/ql-codegen-llvm/src/abi.rs:38-82`；`Ty::Item` 的分支在 `crates/ql-codegen-llvm/src/emitter.rs:7485-7539`。
 已支持的控制流：分支、`while`、`loop`、`break` / `continue`、`return`、白名单内 `match` 与 `for`、直接调用。
-`Char`、`Bytes`、`Pointer`、`Never` 落到默认分支报 unsupported（`crates/ql-codegen-llvm/src/abi.rs:79`）。
+`Char`、`Bytes`、`Pointer`、`Never` 落 `_` 默认分支报 unsupported（`crates/ql-codegen-llvm/src/abi.rs:79-82`）。
 
 这几条 diagnostic 是“该形状超出受控子矩阵”的兜底，不是整类语法一律不做：
 
@@ -456,7 +456,7 @@ async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状�
 
 `ql-driver` 把“分析成功”变成“产物成功”。它不做 CLI 参数解析，也不做语义分析。
 
-`build_file` 调用链（`crates/ql-driver/src/build.rs:263`、`:267`、`:287`）：
+`build_file` 调用链（`crates/ql-driver/src/build.rs:259`、`:263`、`:283`）：
 
 1. 校验输入是单文件，读源码。
 2. 若带 C header 请求，先确认 `emit` 是 `dylib` 或 `staticlib`，否则返回 invalid input（`:293-295`）。
@@ -469,7 +469,7 @@ async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状�
 9. `emit_build_artifact` 按 `BuildEmit` 分派（`:525`）。
    `llvm-ir` 走 `write_file_atomically`（`crates/ql-driver/src/atomic_write.rs:8`），其余走外部工具链。
 
-展开 `BuildEmit` 的 6 种输出（`crates/ql-driver/src/build.rs:126`）：
+展开 `BuildEmit` 的 6 种输出（`crates/ql-driver/src/build.rs:125-133`）：
 
 | emit | 产物 | 步骤 |
 | --- | --- | --- |
@@ -514,7 +514,7 @@ async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状�
 8. 默认路径按 surface 分：`target/ql/ffi/{stem}.h`、`{stem}.imports.h`、`{stem}.ffi.h`（`:232-256`）。
 9. include guard 按最终头文件名生成，三份头可以并存（`:625`）。
 10. `ql ffi header` 默认写 `target/ql/ffi/`（`:232-251`）。
-   `ql build --header*` 默认写主产物同目录（`crates/ql-driver/src/build.rs:782-800`）。
+   `ql build --header*` 默认写主产物同目录（`crates/ql-driver/src/build.rs:778-799`）。
 
 头文件生成建立在 analysis 之后。CLI 不重新扫语法树，也不手写第二套类型映射。
 
@@ -645,9 +645,8 @@ CLI 必须保持薄：分析、构建、格式化写回 CLI 后，LSP 与测试�
 - 名称解析、类型检查、MIR、borrowck、codegen 各自先有 crate-local 回归。
 - 仓库根 `tests/` 放黑盒回归：`tests/codegen/pass/*.ll`、`tests/codegen/fail/*.ql` 与 `.stderr`、`tests/ui/`、`tests/ffi/`。
 - 引用测试状态时按实际跑出的结果写。
-- 当前已知不绿三处，引用时必须写清。
+- 当前已知不绿两处，引用时必须写清。
 - `cargo test -p ql-cli --test ffi`：Windows + MinGW 组合失败。
-- `ql test stdlib`：缺 `__ql_bridge_std_core_implies_bool` 桥接。
 - 仓库根 `ql check .`：会扫到负例目录。
 
 ## 当前最适合作为下一步的扩展点
