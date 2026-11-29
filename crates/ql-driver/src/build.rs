@@ -15,9 +15,7 @@ use crate::ffi::{
     CHeaderArtifact, CHeaderError, CHeaderOptions, CHeaderSurface, emit_c_header_from_analysis,
     exported_c_symbol_names,
 };
-use crate::toolchain::{
-    DiscoveredToolchain, ToolchainError, ToolchainOptions, discover_toolchain,
-};
+use crate::toolchain::{DiscoveredToolchain, ToolchainError, ToolchainOptions, discover_toolchain};
 use crate::{replace_file_atomically, write_file_atomically};
 
 const BUILD_OUTPUT_LOCK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -527,12 +525,12 @@ fn emit_build_artifact(
     toolchain_options: &ToolchainOptions,
 ) -> Result<(), BuildError> {
     match emit {
-        BuildEmit::LlvmIr => write_file_atomically(output_path, ir).map_err(|error| {
-            BuildError::Io {
+        BuildEmit::LlvmIr => {
+            write_file_atomically(output_path, ir).map_err(|error| BuildError::Io {
                 path: output_path.to_path_buf(),
                 error,
-            }
-        }),
+            })
+        }
         BuildEmit::Assembly => build_assembly_file(output_path, ir, toolchain_options),
         BuildEmit::Object => build_object_file(output_path, ir, toolchain_options),
         BuildEmit::Executable => {
@@ -836,12 +834,17 @@ fn build_assembly_file(
     ir: &str,
     toolchain_options: &ToolchainOptions,
 ) -> Result<(), BuildError> {
-    run_ir_to_final_artifact(output_path, ir, toolchain_options, |toolchain, workspace| {
-        toolchain.compile_llvm_ir_to_assembly(
-            &workspace.intermediate_ir,
-            &workspace.temp_output_path,
-        )
-    })
+    run_ir_to_final_artifact(
+        output_path,
+        ir,
+        toolchain_options,
+        |toolchain, workspace| {
+            toolchain.compile_llvm_ir_to_assembly(
+                &workspace.intermediate_ir,
+                &workspace.temp_output_path,
+            )
+        },
+    )
 }
 
 fn build_object_file(
@@ -849,9 +852,15 @@ fn build_object_file(
     ir: &str,
     toolchain_options: &ToolchainOptions,
 ) -> Result<(), BuildError> {
-    run_ir_to_final_artifact(output_path, ir, toolchain_options, |toolchain, workspace| {
-        toolchain.compile_llvm_ir_to_object(&workspace.intermediate_ir, &workspace.temp_output_path)
-    })
+    run_ir_to_final_artifact(
+        output_path,
+        ir,
+        toolchain_options,
+        |toolchain, workspace| {
+            toolchain
+                .compile_llvm_ir_to_object(&workspace.intermediate_ir, &workspace.temp_output_path)
+        },
+    )
 }
 
 fn run_ir_to_final_artifact(
@@ -948,10 +957,7 @@ fn run_object_backed_final_artifact(
     output_path: &Path,
     ir: &str,
     toolchain_options: &ToolchainOptions,
-    prepare: impl FnOnce(
-        &DiscoveredToolchain,
-        &ToolchainEmissionWorkspace,
-    ) -> Result<(), BuildError>,
+    prepare: impl FnOnce(&DiscoveredToolchain, &ToolchainEmissionWorkspace) -> Result<(), BuildError>,
     emit: impl FnOnce(&DiscoveredToolchain, &ToolchainEmissionWorkspace) -> Result<(), ToolchainError>,
 ) -> Result<(), BuildError> {
     let workspace = ToolchainEmissionWorkspace::with_object(output_path);

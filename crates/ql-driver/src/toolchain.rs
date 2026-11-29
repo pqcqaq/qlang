@@ -1,7 +1,20 @@
 use std::env;
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Linker convention used to export symbols from a Windows dynamic library.
+///
+/// MSVC-style linkers accept `/EXPORT:<symbol>`, while MinGW-style `ld` treats
+/// such an argument as an input file name and fails with
+/// `ld: cannot find /EXPORT:<symbol>`. MinGW `ld` instead imports a module
+/// definition file (`.def`) whose `EXPORTS` section lists the symbols.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowsDynamicLibraryExportStyle {
+    Msvc,
+    MinGw,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProgramInvocation {
@@ -162,14 +175,81 @@ impl DiscoveredToolchain {
         args.push("-o".to_owned());
         args.push(output_dynamic_library.display().to_string());
 
-        if cfg!(windows) {
-            for symbol in exported_symbols {
-                args.push("-Xlinker".to_owned());
-                args.push(format!("/EXPORT:{symbol}"));
-            }
+        let export_module_definition =
+            self.windows_export_arguments(&mut args, output_dynamic_library, exported_symbols)?;
+
+        let result = self.run_clang(args);
+        if let Some(path) = export_module_definition {
+            let _ = fs::remove_file(path);
+        }
+        result
+    }
+
+    /// Adds the linker arguments that mark `exported_symbols` as dynamic-library exports.
+    ///
+    /// Returns the generated module definition file when the active toolchain needs
+    /// one, so the caller can delete it after the link finishes.
+    fn windows_export_arguments(
+        &self,
+        args: &mut Vec<String>,
+        output_dynamic_library: &Path,
+        exported_symbols: &[String],
+    ) -> Result<Option<PathBuf>, ToolchainError> {
+        if !cfg!(windows) || exported_symbols.is_empty() {
+            return Ok(None);
         }
 
-        self.run_clang(args)
+        match self.windows_dynamic_library_export_style() {
+            WindowsDynamicLibraryExportStyle::Msvc => {
+                for symbol in exported_symbols {
+                    args.push("-Xlinker".to_owned());
+                    args.push(format!("/EXPORT:{symbol}"));
+                }
+                Ok(None)
+            }
+            WindowsDynamicLibraryExportStyle::MinGw => {
+                let definition_path =
+                    dynamic_library_export_definition_path(output_dynamic_library);
+                let rendered = render_module_definition_exports(exported_symbols);
+                fs::write(&definition_path, rendered).map_err(|error| {
+                    ToolchainError::InvocationFailed {
+                        program: definition_path.display().to_string(),
+                        status: None,
+                        stderr: format!(
+                            "failed to write dynamic-library module definition file: {error}"
+                        ),
+                    }
+                })?;
+                args.push(definition_path.display().to_string());
+                Ok(Some(definition_path))
+            }
+        }
+    }
+
+    fn windows_dynamic_library_export_style(&self) -> WindowsDynamicLibraryExportStyle {
+        if let Some(style) = self
+            .probe_target_triple()
+            .and_then(|triple| windows_export_style_from_target_triple(&triple))
+        {
+            return style;
+        }
+        windows_export_style_from_program_path(&self.clang.program)
+    }
+
+    fn probe_target_triple(&self) -> Option<String> {
+        let mut command = Command::new(&self.clang.program);
+        command.args(&self.clang.args_prefix);
+        command.arg("-print-target-triple");
+        let output = command.output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if stdout.is_empty() {
+            None
+        } else {
+            Some(stdout)
+        }
     }
 
     pub fn archive_object_to_static_library(
@@ -564,6 +644,70 @@ fn missing_clang_hint() -> String {
         hint.push_str("; Scoop users can install LLVM with `scoop install llvm`");
     }
     hint
+}
+
+/// Picks the Windows export convention for a target triple reported by the compiler.
+///
+/// Windows triples ending in `-gnu` and MinGW/Cygwin triples link with MinGW
+/// `ld`; `-msvc` triples link with the MSVC-style linker. Non-Windows triples
+/// return `None` so the caller falls back to the compiler path.
+fn windows_export_style_from_target_triple(
+    target_triple: &str,
+) -> Option<WindowsDynamicLibraryExportStyle> {
+    let normalized = target_triple.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    if normalized.contains("-msvc") {
+        return Some(WindowsDynamicLibraryExportStyle::Msvc);
+    }
+    let targets_windows = normalized.contains("windows")
+        || normalized.contains("mingw")
+        || normalized.contains("cygwin");
+    if targets_windows && normalized.ends_with("-gnu") {
+        return Some(WindowsDynamicLibraryExportStyle::MinGw);
+    }
+    if normalized.contains("mingw") || normalized.contains("cygwin") {
+        return Some(WindowsDynamicLibraryExportStyle::MinGw);
+    }
+    None
+}
+
+/// Falls back to the compiler path when the target triple probe is unavailable.
+///
+/// A compiler installed under a MinGW/MSYS2 tree links with MinGW `ld`; any
+/// other Windows compiler is assumed to be the MSVC-style toolchain.
+fn windows_export_style_from_program_path(program: &Path) -> WindowsDynamicLibraryExportStyle {
+    let display = program.display().to_string().to_ascii_lowercase();
+    let mingw_markers = ["mingw", "msys", "cygwin", "windows-gnu"];
+    if mingw_markers
+        .into_iter()
+        .any(|marker| display.contains(marker))
+    {
+        return WindowsDynamicLibraryExportStyle::MinGw;
+    }
+    WindowsDynamicLibraryExportStyle::Msvc
+}
+
+fn dynamic_library_export_definition_path(output_dynamic_library: &Path) -> PathBuf {
+    let parent = output_dynamic_library
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    let stem = output_dynamic_library
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("module");
+    parent.join(format!("{stem}.export.def"))
+}
+
+fn render_module_definition_exports(exported_symbols: &[String]) -> String {
+    let mut rendered = String::from("EXPORTS\n");
+    for symbol in exported_symbols {
+        rendered.push_str(symbol);
+        rendered.push('\n');
+    }
+    rendered
 }
 
 fn infer_archiver_flavor(program: &Path) -> ArchiverFlavor {
