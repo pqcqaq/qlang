@@ -18,7 +18,9 @@ Qlang 的设计标准是工程可用性与长期可维护性。每节先给结�
 
 缺失值用 `Option[T]`，错误用 `Result[T, E]`，原始指针与 FFI 危险段放进 `unsafe`，并发共享走受控容器或 actor。
 
-现状：`Option[T]` 与 `Result[T, E]` 来自 `std.option` / `std.result` 包，不是内建 prelude。`unsafe` 门控、并发容器与 actor 仍是设计方向。
+现状：`Option[T]` 与 `Result[T, E]` 来自 `std.option` / `std.result` 包，不是内建 prelude。`unsafe` 已门控裸指针的解引用、取地址、写穿与指针算术。并发容器与 actor 仍是设计方向。
+
+整数算术的失败边界：`/` 与 `%` 的分母为 0（以及有符号的 `INT_MIN / -1`、`INT_MIN % -1`）、`<<` 与 `>>` 的位数超出 `0..位宽` —— 编译期可知时是编译错误（`division by zero`、`remainder by zero`、`shift amount `N` is out of range for `Int``），运行期才可知时是 trap（`llvm.trap`，进程以 `0xC000001D` 终止），不会静默回绕或裸崩。有符号的 `+`、`-`、`*` 溢出一律按二补数回绕，不做运行期检查；常量折叠与运行期用同一套 wrapping 语义。
 
 ## 3. 简单的表面语法，强约束的语义
 
