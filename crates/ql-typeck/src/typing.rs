@@ -122,6 +122,7 @@ struct Checker<'a> {
     current_return: Option<Ty>,
     in_async_function: bool,
     loop_depth: usize,
+    unsafe_depth: usize,
 }
 
 impl<'a> Checker<'a> {
@@ -145,6 +146,7 @@ impl<'a> Checker<'a> {
             current_return: None,
             in_async_function: false,
             loop_depth: 0,
+            unsafe_depth: 0,
         }
     }
 
@@ -397,6 +399,7 @@ impl<'a> Checker<'a> {
         let old_return = self.current_return.clone();
         let old_in_async_function = self.in_async_function;
         let old_loop_depth = self.loop_depth;
+        let old_unsafe_depth = self.unsafe_depth;
         let old_array_length_generics = std::mem::take(&mut self.current_array_length_generics);
         let old_param_types = std::mem::take(&mut self.param_types);
 
@@ -419,6 +422,7 @@ impl<'a> Checker<'a> {
         );
         self.in_async_function = function.is_async;
         self.loop_depth = 0;
+        self.unsafe_depth = 0;
         self.current_array_length_generics = self.array_length_generics_for_function(function);
 
         if let Some(scope) = function_scope(function, self.resolution) {
@@ -457,6 +461,7 @@ impl<'a> Checker<'a> {
         self.current_return = old_return;
         self.in_async_function = old_in_async_function;
         self.loop_depth = old_loop_depth;
+        self.unsafe_depth = old_unsafe_depth;
         self.current_array_length_generics = old_array_length_generics;
         self.param_types = old_param_types;
     }
@@ -642,8 +647,13 @@ impl<'a> Checker<'a> {
 
     fn check_expr_statement(&mut self, expr_id: ExprId) {
         match &self.module.expr(expr_id).kind {
-            ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
+            ExprKind::Block(block_id) => {
                 self.check_block_statement(*block_id);
+                self.expr_types.insert(expr_id, void_ty());
+            }
+            ExprKind::Unsafe(block_id) => {
+                let block_id = *block_id;
+                self.check_unsafe_block_statement(block_id);
                 self.expr_types.insert(expr_id, void_ty());
             }
             ExprKind::If {
@@ -664,6 +674,19 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_unsafe_block(&mut self, block_id: BlockId) -> Ty {
+        self.unsafe_depth += 1;
+        let ty = self.check_block(block_id);
+        self.unsafe_depth -= 1;
+        ty
+    }
+
+    fn check_unsafe_block_statement(&mut self, block_id: BlockId) {
+        self.unsafe_depth += 1;
+        self.check_block_statement(block_id);
+        self.unsafe_depth -= 1;
+    }
+
     fn check_block_statement(&mut self, block_id: BlockId) {
         let block = self.module.block(block_id);
         for &stmt_id in &block.statements {
@@ -681,7 +704,22 @@ impl<'a> Checker<'a> {
             ExprKind::Integer(value) => self.check_integer_literal(expr_id, value, expected),
             ExprKind::String { .. } => Ty::Builtin(ql_resolve::BuiltinType::String),
             ExprKind::Bool(_) => Ty::Builtin(ql_resolve::BuiltinType::Bool),
-            ExprKind::NoneLiteral => Ty::Unknown,
+            ExprKind::NoneLiteral => match expected {
+                Some(expected) if matches!(expected, Ty::Pointer { .. }) => expected.clone(),
+                Some(expected) if !expected.is_unknown() => {
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "`none` is only supported as a raw pointer value, found `{expected}`"
+                        ))
+                        .with_label(
+                            Label::new(self.module.expr(expr_id).span)
+                                .with_message("`none` used here"),
+                        ),
+                    );
+                    Ty::Unknown
+                }
+                _ => Ty::Unknown,
+            },
             ExprKind::Tuple(items) => Ty::Tuple(
                 items
                     .iter()
@@ -694,7 +732,8 @@ impl<'a> Checker<'a> {
                 len,
                 len_span,
             } => self.check_repeat_array_literal(expr_id, *value, len, *len_span, expected),
-            ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => self.check_block(*block_id),
+            ExprKind::Block(block_id) => self.check_block(*block_id),
+            ExprKind::Unsafe(block_id) => self.check_unsafe_block(*block_id),
             ExprKind::If {
                 condition,
                 then_branch,
@@ -734,6 +773,17 @@ impl<'a> Checker<'a> {
         };
         self.expr_types.insert(expr_id, ty.clone());
         ty
+    }
+
+    fn require_unsafe_context(&mut self, expr_id: ExprId, message: &str, label: &str) -> bool {
+        if self.unsafe_depth > 0 {
+            return true;
+        }
+        self.diagnostics
+            .push(Diagnostic::error(message.to_string()).with_label(
+                Label::new(self.module.expr(expr_id).span).with_message(label.to_string()),
+            ));
+        false
     }
 
     fn check_unary(
@@ -863,6 +913,69 @@ impl<'a> Checker<'a> {
                     Ty::Unknown
                 }
             }
+            ql_ast::UnaryOp::Deref => {
+                let operand_ty = self.check_expr(operand, None);
+                if !self.require_unsafe_context(
+                    expr_id,
+                    "dereferencing a raw pointer requires an `unsafe` block",
+                    "raw pointer dereference here",
+                ) {
+                    return Ty::Unknown;
+                }
+                match self.transparent_value_ty(&operand_ty) {
+                    Ty::Pointer { inner, .. } => inner.as_ref().clone(),
+                    _ => {
+                        self.diagnostics.push(
+                            Diagnostic::error(format!(
+                                "cannot dereference `{operand_ty}`; only raw pointers can be dereferenced"
+                            ))
+                            .with_label(
+                                Label::new(self.module.expr(expr_id).span)
+                                    .with_message("dereference here"),
+                            ),
+                        );
+                        Ty::Unknown
+                    }
+                }
+            }
+            ql_ast::UnaryOp::AddressOf => {
+                let operand_ty = self.check_expr(operand, None);
+                if !self.require_unsafe_context(
+                    expr_id,
+                    "taking the address of a value requires an `unsafe` block",
+                    "address-of expression here",
+                ) {
+                    return Ty::Unknown;
+                }
+                if self.address_of_place(operand) {
+                    Ty::Pointer {
+                        is_const: false,
+                        inner: Box::new(operand_ty),
+                    }
+                } else {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "cannot take the address of this expression; only local bindings can be borrowed into a raw pointer"
+                                .to_string(),
+                        )
+                        .with_label(
+                            Label::new(self.module.expr(expr_id).span)
+                                .with_message("address-of expression here"),
+                        ),
+                    );
+                    Ty::Unknown
+                }
+            }
+        }
+    }
+
+    fn address_of_place(&self, expr_id: ExprId) -> bool {
+        match &self.module.expr(expr_id).kind {
+            ExprKind::Name(_) => matches!(
+                self.resolution.expr_resolution(expr_id),
+                Some(ValueResolution::Local(_)) | Some(ValueResolution::Param(_))
+            ),
+            _ => false,
         }
     }
 
@@ -1277,15 +1390,18 @@ impl<'a> Checker<'a> {
         let old_return = self.current_return.clone();
         let old_in_async_function = self.in_async_function;
         let old_loop_depth = self.loop_depth;
+        let old_unsafe_depth = self.unsafe_depth;
         // Closures are not `async` today, so their bodies must not inherit an outer
         // function's async context or loop-control statements.
         self.current_return = expected_ret.cloned();
         self.in_async_function = false;
         self.loop_depth = 0;
+        self.unsafe_depth = 0;
         let body_ty = self.check_expr(body, expected_ret);
         self.current_return = old_return;
         self.in_async_function = old_in_async_function;
         self.loop_depth = old_loop_depth;
+        self.unsafe_depth = old_unsafe_depth;
         let body_guarantees_return = self.expr_flow(body).guarantees_return();
         let closure_ret = match expected_ret {
             // Explicit `return` statements are checked against the callable

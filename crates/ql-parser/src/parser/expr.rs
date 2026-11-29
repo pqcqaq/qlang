@@ -228,6 +228,30 @@ impl Parser {
                     },
                 ))
             }
+            TokenKind::Star => {
+                let start = self.current_start();
+                self.bump();
+                let expr = self.parse_prefix_expr(struct_literal_mode)?;
+                Ok(Expr::new(
+                    self.span_from(start),
+                    ExprKind::Unary {
+                        op: ql_ast::UnaryOp::Deref,
+                        expr: Box::new(expr),
+                    },
+                ))
+            }
+            TokenKind::Amp => {
+                let start = self.current_start();
+                self.bump();
+                let expr = self.parse_prefix_expr(struct_literal_mode)?;
+                Ok(Expr::new(
+                    self.span_from(start),
+                    ExprKind::Unary {
+                        op: ql_ast::UnaryOp::AddressOf,
+                        expr: Box::new(expr),
+                    },
+                ))
+            }
             TokenKind::LParen => self.parse_paren_or_closure(struct_literal_mode),
             _ => self.parse_postfix_expr(struct_literal_mode),
         }

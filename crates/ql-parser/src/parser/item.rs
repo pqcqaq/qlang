@@ -609,7 +609,15 @@ impl Parser {
     pub(super) fn parse_type(&mut self) -> Result<TypeExpr, ()> {
         let start = self.current_start();
         if self.eat(TokenKind::Star) {
-            let is_const = self.eat(TokenKind::Const);
+            // `mut` is a contextual word, not a keyword token, so match it by text.
+            let is_const = if self.eat(TokenKind::Const) {
+                true
+            } else {
+                if self.at(TokenKind::Ident) && self.current().text == "mut" {
+                    self.bump();
+                }
+                false
+            };
             let inner = self.parse_type()?;
             return Ok(TypeExpr::new(
                 self.span_from(start),

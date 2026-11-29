@@ -138,4 +138,6 @@ pub enum UnaryOp {
     Neg,
     Await,
     Spawn,
+    Deref,
+    AddressOf,
 }

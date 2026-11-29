@@ -179,7 +179,10 @@ impl Ty {
                     is_const: right_const,
                     inner: right_inner,
                 },
-            ) => left_const == right_const && left_inner.compatible_with(right_inner),
+            ) => {
+                // A `*mut T` value coerces to `*const T`, but not the reverse.
+                (!right_const || *left_const) && left_inner.compatible_with(right_inner)
+            }
             (Ty::Tuple(left_items), Ty::Tuple(right_items)) => {
                 left_items.len() == right_items.len()
                     && left_items
@@ -255,7 +258,7 @@ impl fmt::Display for Ty {
                 if *is_const {
                     write!(f, "*const {inner}")
                 } else {
-                    write!(f, "*{inner}")
+                    write!(f, "*mut {inner}")
                 }
             }
             Ty::Tuple(items) => {
@@ -501,15 +504,15 @@ pub(crate) fn integer_bit_width(builtin: BuiltinType) -> Option<u32> {
 }
 
 pub(crate) fn integer_is_signed(builtin: BuiltinType) -> bool {
-    match builtin {
+    matches!(
+        builtin,
         BuiltinType::Int
-        | BuiltinType::I8
-        | BuiltinType::I16
-        | BuiltinType::I32
-        | BuiltinType::I64
-        | BuiltinType::ISize => true,
-        _ => false,
-    }
+            | BuiltinType::I8
+            | BuiltinType::I16
+            | BuiltinType::I32
+            | BuiltinType::I64
+            | BuiltinType::ISize
+    )
 }
 
 pub(crate) fn integer_value_fits(builtin: BuiltinType, value: i64) -> bool {
