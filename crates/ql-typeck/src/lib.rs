@@ -1,3 +1,8 @@
+//! Type checking and the type representation used by every later pass.
+//!
+//! [`analyze_module`] returns a [`TypeckResult`] holding diagnostics plus the type of
+//! every expression, pattern, and local. [`Ty`] is the type itself.
+
 mod checker;
 mod duplicates;
 mod types;

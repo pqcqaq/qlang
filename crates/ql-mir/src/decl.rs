@@ -1,0 +1,112 @@
+use crate::ids::{BasicBlockId, CleanupId, LocalId, ScopeId, StatementId};
+use ql_hir::{ExprId, PatternId};
+use ql_span::Span;
+
+use crate::operand::{Operand, Place, Rvalue};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalDecl {
+    pub name: String,
+    pub span: Span,
+    pub mutable: bool,
+    pub kind: LocalKind,
+    pub origin: LocalOrigin,
+    pub scope: ScopeId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalKind {
+    Return,
+    Param,
+    Binding,
+    Temp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalOrigin {
+    ReturnSlot,
+    Receiver,
+    Param { index: usize },
+    Binding(ql_hir::LocalId),
+    Temp { ordinal: usize },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BasicBlock {
+    pub span: Span,
+    pub statements: Vec<StatementId>,
+    pub terminator: Terminator,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Statement {
+    pub span: Span,
+    pub kind: StatementKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StatementKind {
+    Assign {
+        place: Place,
+        value: Rvalue,
+    },
+    BindPattern {
+        pattern: PatternId,
+        source: Operand,
+        mutable: bool,
+    },
+    Eval {
+        value: Rvalue,
+    },
+    StorageLive {
+        local: LocalId,
+    },
+    StorageDead {
+        local: LocalId,
+    },
+    RegisterCleanup {
+        cleanup: CleanupId,
+    },
+    RunCleanup {
+        cleanup: CleanupId,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Terminator {
+    pub span: Span,
+    pub kind: TerminatorKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TerminatorKind {
+    Goto {
+        target: BasicBlockId,
+    },
+    Branch {
+        condition: Operand,
+        then_target: BasicBlockId,
+        else_target: BasicBlockId,
+    },
+    Match {
+        scrutinee: Operand,
+        arms: Vec<MatchArmTarget>,
+        else_target: BasicBlockId,
+    },
+    ForLoop {
+        iterable: Operand,
+        item_local: LocalId,
+        is_await: bool,
+        body_target: BasicBlockId,
+        exit_target: BasicBlockId,
+    },
+    Return,
+    Terminate,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchArmTarget {
+    pub pattern: PatternId,
+    pub guard: Option<ExprId>,
+    pub target: BasicBlockId,
+}

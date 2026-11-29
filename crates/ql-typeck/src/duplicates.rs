@@ -9,7 +9,7 @@ use ql_hir::{
 use ql_span::Span;
 
 /// Run the duplicate-oriented bootstrap semantic checks over lowered HIR.
-pub fn check_module(module: &Module) -> Vec<Diagnostic> {
+pub(crate) fn check_module(module: &Module) -> Vec<Diagnostic> {
     let mut checker = Checker::default();
     checker.check_module(module);
     checker.diagnostics

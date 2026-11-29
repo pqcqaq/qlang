@@ -364,7 +364,7 @@ pub fn lower_type(module: &Module, resolution: &ResolutionMap, type_id: TypeId) 
     }
 }
 
-pub fn generic_type_substitutions(
+pub(crate) fn generic_type_substitutions(
     generics: &[GenericParam],
     args: &[Ty],
 ) -> Option<BTreeMap<String, Ty>> {
@@ -384,7 +384,7 @@ pub fn generic_type_substitutions(
     )
 }
 
-pub fn substitute_generic_ty(ty: Ty, substitutions: &BTreeMap<String, Ty>) -> Ty {
+pub(crate) fn substitute_generic_ty(ty: Ty, substitutions: &BTreeMap<String, Ty>) -> Ty {
     if substitutions.is_empty() {
         return ty;
     }
@@ -469,7 +469,7 @@ pub(crate) fn local_item_for_import_binding(
         })
 }
 
-pub fn item_display_name(module: &Module, item_id: ItemId) -> String {
+pub(crate) fn item_display_name(module: &Module, item_id: ItemId) -> String {
     match &module.item(item_id).kind {
         ItemKind::Function(function) => function.name.clone(),
         ItemKind::Const(global) | ItemKind::Static(global) => global.name.clone(),
@@ -481,7 +481,7 @@ pub fn item_display_name(module: &Module, item_id: ItemId) -> String {
     }
 }
 
-pub fn void_ty() -> Ty {
+pub(crate) fn void_ty() -> Ty {
     Ty::Builtin(BuiltinType::Void)
 }
 
