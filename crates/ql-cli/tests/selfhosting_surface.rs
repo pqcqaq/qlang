@@ -625,7 +625,7 @@ fn unsupported_surface_reports_documented_diagnostics() {
         (
             "string-member",
             "fn main() -> Int {\n    let s = \"abc\";\n    return s.len()\n}\n",
-            &[&["member access is not supported on type"]],
+            &[&["unknown member `len` on type `String`"]],
         ),
         (
             "string-add",

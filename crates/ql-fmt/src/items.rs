@@ -131,9 +131,17 @@ pub(crate) fn format_impl(impl_block: &ImplBlock, indent: usize, out: &mut Strin
 
 pub(crate) fn format_extend(extend_block: &ExtendBlock, indent: usize, out: &mut String) {
     write_indent(indent, out);
-    out.push_str("extend ");
+    out.push_str("extend");
+    format_generic_params(&extend_block.generics, out);
+    out.push(' ');
     format_type(&extend_block.target, out);
-    out.push_str(" {\n");
+    format_where_clause(&extend_block.where_clause, indent, out);
+    if extend_block.where_clause.is_empty() {
+        out.push_str(" {\n");
+    } else {
+        write_indent(indent, out);
+        out.push_str("{\n");
+    }
     for (idx, method) in extend_block.methods.iter().enumerate() {
         if idx > 0 {
             out.push('\n');

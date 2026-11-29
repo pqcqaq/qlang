@@ -250,7 +250,9 @@ impl Lowerer {
     fn lower_extend(&mut self, extend_block: &ast::ExtendBlock, span: Span) -> Extend {
         Extend {
             span,
+            generics: self.lower_generics(&extend_block.generics, span),
             target: self.lower_type_expr(&extend_block.target),
+            where_clause: self.lower_where_clause(&extend_block.where_clause),
             methods: extend_block
                 .methods
                 .iter()

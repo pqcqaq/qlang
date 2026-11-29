@@ -193,7 +193,9 @@ pub struct ImplBlock {
 /// Extension method block for attaching methods outside the nominal type definition.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtendBlock {
+    pub generics: Vec<GenericParam>,
     pub target: TypeExpr,
+    pub where_clause: Vec<WherePredicate>,
     pub methods: Vec<FunctionDecl>,
 }
 

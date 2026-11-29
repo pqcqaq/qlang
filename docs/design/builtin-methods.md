@@ -23,12 +23,12 @@
 | 数组方法 `values.first()` / `values.total()` | **不可用** | `probe07`/`probe03` exit 1 |
 | `String` 方法 `text.len()` / `text.split(",")` | **不可用** | `probe05`/`probe33` exit 1 |
 | `Int` 方法 `value.abs()`、字面量接收者 `5.doubled()` | **不可用** | `probe32`/`probe41` exit 1 |
-| `impl Int { pub fn doubled ... }` + 调用 | **不可用** | `probe25` exit 1 |
-| `extend [T; N]`（类型参数与长度参数） | **不可用** | `probe04` exit 1 |
+| `impl Int { pub fn doubled ... }` + 调用 | **不可用**（内置类型只认 `extend`） | `probe25` exit 1 |
+| `extend [T; N]`（类型参数与长度参数） | **可用**（2026-11-30） | `extend [T; N]` 可解析可检查，方法体内不能对 `T` 做算术 |
 | `extend [Int; N]` 方法体引用 `N` 或 `self[index]` | **不可用** | `probe39`/`probe43` exit 1 |
 | 方法值 `let f = value.doubled`（不调用） | **不可用** | `probe37` exit 1 |
 | 泛型体算术 `T + T` | **不可用** | `probe11` exit 1 |
-| 同名自由函数重载 | **不可用**（task-28 未做） | `probe47` exit 1 |
+| 同名自由函数重载 | **可用**（2026-11-30，task-28） | `68_sync_function_overload_dispatch.ql` exit 0 |
 
 报错原文（按顺序对应上表，逐字；以 `check target/docs-methods/<file>` 的相对路径形式调用时报出）。
 

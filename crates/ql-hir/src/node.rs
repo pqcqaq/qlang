@@ -297,7 +297,9 @@ pub struct Impl {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Extend {
     pub span: Span,
+    pub generics: Vec<GenericParam>,
     pub target: TypeId,
+    pub where_clause: Vec<WherePredicate>,
     pub methods: Vec<Function>,
 }
 

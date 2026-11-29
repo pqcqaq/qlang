@@ -212,7 +212,19 @@ impl<'module> Resolver<'module> {
             ItemKind::Extend(extend_block) => {
                 let scope = self.alloc_scope(ScopeKind::Item, Some(parent_scope));
                 self.resolution.item_scopes.insert(item_id, scope);
+                self.bind_generics(scope, &extend_block.generics);
+                // `extend [T; N]` declares its type and length parameters
+                // implicitly through the target type, so names that the target
+                // uses in those positions become generics of the block.
+                let implicit_generics = self.implicit_extend_generics(scope, extend_block.target);
+                self.bind_generics(scope, &implicit_generics);
                 self.resolve_type(extend_block.target, scope);
+                self.resolve_where_clause(&extend_block.where_clause, scope);
+                let mut generics = extend_block.generics.clone();
+                generics.extend(implicit_generics);
+                // Length generics of the target (`[T; N]`'s `N`) are values
+                // in the method bodies, so they belong to the block scope.
+                self.bind_array_length_generic_values_for(scope, &generics, vec![extend_block.target]);
                 for method in &extend_block.methods {
                     self.resolve_function(method, scope);
                 }
@@ -306,9 +318,94 @@ impl<'module> Resolver<'module> {
         }
     }
 
+    /// Collects the generics that an `extend` target declares implicitly.
+    ///
+    /// `extend [T; N]` is written without a parameter list: the target names
+    /// `T` in an element position and `N` in a length position, and both become
+    /// generics of the block. Names already visible in `scope` (declared
+    /// explicitly, or a builtin) are not collected, and a bare name as the whole
+    /// target is not collected either, so `extend Strng { .. }` still reports
+    /// `unresolved type `Strng`` instead of silently becoming generic.
+    fn implicit_extend_generics(&self, scope: ScopeId, target: TypeId) -> Vec<GenericParam> {
+        let mut generics = Vec::new();
+        let mut names = HashSet::new();
+        let mut pending = vec![target];
+        while let Some(type_id) = pending.pop() {
+            match &self.module.ty(type_id).kind {
+                TypeKind::Named { path, args } => {
+                    let is_root = type_id == target;
+                    if !(is_root && args.is_empty())
+                        && self.lookup_type_path(path, scope).is_none()
+                        && let Some((name, span)) = single_segment_path_root(path)
+                    {
+                        Self::push_implicit_generic(&mut generics, &mut names, name, span);
+                    }
+                    pending.extend(args.iter().rev().copied());
+                }
+                TypeKind::Array { element, len } => {
+                    if let ArrayLen::Generic(name) = len {
+                        Self::push_implicit_generic(
+                            &mut generics,
+                            &mut names,
+                            name,
+                            self.module.ty(type_id).span,
+                        );
+                    }
+                    pending.push(*element);
+                }
+                TypeKind::Pointer { inner, .. } => pending.push(*inner),
+                TypeKind::Tuple(items) => pending.extend(items.iter().rev().copied()),
+                TypeKind::Callable { params, ret } => {
+                    pending.push(*ret);
+                    pending.extend(params.iter().rev().copied());
+                }
+            }
+        }
+        generics
+    }
+
+    fn push_implicit_generic(
+        generics: &mut Vec<GenericParam>,
+        names: &mut HashSet<String>,
+        name: &str,
+        span: ql_span::Span,
+    ) {
+        if names.insert(name.to_owned()) {
+            generics.push(GenericParam {
+                name: name.to_owned(),
+                name_span: span,
+                bounds: Vec::new(),
+            });
+        }
+    }
+
     fn bind_array_length_generic_values(&mut self, scope: ScopeId, function: &Function) {
-        let generic_indices = function
-            .generics
+        let mut types = Vec::new();
+        for param in &function.params {
+            if let Param::Regular(param) = param {
+                types.push(param.ty);
+            }
+        }
+        if let Some(return_type) = function.return_type {
+            types.push(return_type);
+        }
+        for predicate in &function.where_clause {
+            types.push(predicate.target);
+        }
+        self.bind_array_length_generic_values_for(scope, &function.generics, types);
+    }
+
+    /// Binds array length generics (`[T; N]`'s `N`) as values in `scope`.
+    ///
+    /// Length generics are only bound when a length position of one of `types`
+    /// names them, which mirrors how they appear in function signatures.
+    fn bind_array_length_generic_values_for(
+        &mut self,
+        scope: ScopeId,
+        generics: &[GenericParam],
+        types: Vec<TypeId>,
+    ) {
+        let generic_indices = generics
             .iter()
             .enumerate()
             .map(|(index, generic)| (generic.name.as_str(), index))
@@ -318,20 +415,8 @@ impl<'module> Resolver<'module> {
         }
 
         let mut length_names = HashSet::new();
-        for param in &function.params {
-            if let Param::Regular(param) = param {
-                self.collect_array_length_generics(param.ty, &generic_indices, &mut length_names);
-            }
-        }
-        if let Some(return_type) = function.return_type {
-            self.collect_array_length_generics(return_type, &generic_indices, &mut length_names);
-        }
-        for predicate in &function.where_clause {
-            self.collect_array_length_generics(
-                predicate.target,
-                &generic_indices,
-                &mut length_names,
-            );
+        for ty in types {
+            self.collect_array_length_generics(ty, &generic_indices, &mut length_names);
         }
 
         for name in length_names {

@@ -2556,20 +2556,12 @@ impl<'a> Checker<'a> {
         }
 
         let object_ty = self.check_expr(object, None);
-        let Ty::Item { .. } = &object_ty else {
-            if self.should_report_invalid_member_receiver(&object_ty) {
-                self.diagnostics.push(
-                    Diagnostic::error(format!(
-                        "member access is not supported on type `{object_ty}`"
-                    ))
-                    .with_label(
-                        Label::new(self.module.expr(expr_id).span)
-                            .with_message("member access here"),
-                    ),
-                );
-            }
+        if !matches!(object_ty, Ty::Item { .. }) && !self.supports_extend_methods(&object_ty) {
+            // Receivers that cannot carry methods stay silent; `Ty::Unknown` is
+            // deliberately included so it does not start resolving `extend`
+            // methods by accident.
             return Ty::Unknown;
-        };
+        }
 
         match self.select_member_target(&object_ty, field) {
             SelectedMember::Field { target, ty } => {
@@ -2607,7 +2599,10 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn should_report_invalid_member_receiver(&self, ty: &Ty) -> bool {
+    /// Receivers that may carry methods declared by `extend` blocks even though
+    /// they are not nominal items. `Ty::Unknown` is excluded on purpose: it must
+    /// stay silent instead of resolving to whichever `extend` block matches first.
+    fn supports_extend_methods(&self, ty: &Ty) -> bool {
         matches!(
             ty,
             Ty::Builtin(_)
@@ -2627,7 +2622,16 @@ impl<'a> Checker<'a> {
 
     fn select_member_target(&self, object_ty: &Ty, field: &str) -> SelectedMember {
         let Ty::Item { item_id, args, .. } = object_ty else {
-            return SelectedMember::Missing;
+            // Non-nominal receivers have no `impl` blocks and no fields, so only
+            // `extend` methods can match them.
+            if !self.supports_extend_methods(object_ty) {
+                return SelectedMember::Missing;
+            }
+            match self.select_method_target(object_ty, field, MethodSource::Extend) {
+                MethodSelection::Unique(target) => return SelectedMember::Method(target),
+                MethodSelection::Ambiguous => return SelectedMember::AmbiguousMethod,
+                MethodSelection::None => return SelectedMember::Missing,
+            }
         };
 
         match self.select_method_target(object_ty, field, MethodSource::Impl) {

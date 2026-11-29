@@ -326,7 +326,22 @@ impl Parser {
     }
 
     fn parse_extend(&mut self) -> Result<ExtendBlock, ()> {
+        // `extend [T; N] { .. }` names its generics implicitly through the
+        // target, so a bracket that starts the target must not be consumed as a
+        // generic parameter list. Both readings start with `[`, so the parameter
+        // list is parsed speculatively and rolled back when it does not fit.
+        let checkpoint = self.idx;
+        let error_count = self.errors.len();
+        let generics = match self.parse_generic_params() {
+            Ok(generics) => generics,
+            Err(()) => {
+                self.idx = checkpoint;
+                self.errors.truncate(error_count);
+                Vec::new()
+            }
+        };
         let target = self.parse_type()?;
+        let where_clause = self.parse_where_clause()?;
         self.expect(TokenKind::LBrace, "expected `{` after extend target")?;
         let mut methods = Vec::new();
 
@@ -354,7 +369,12 @@ impl Parser {
         }
 
         self.expect(TokenKind::RBrace, "expected `}` after extend block")?;
-        Ok(ExtendBlock { target, methods })
+        Ok(ExtendBlock {
+            generics,
+            target,
+            where_clause,
+            methods,
+        })
     }
 
     fn parse_extern_item(

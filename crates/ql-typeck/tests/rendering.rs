@@ -224,9 +224,7 @@ fn main() -> Int {
 "#;
     let rendered = rendered_diagnostics(source);
 
-    assert!(
-        rendered.contains("error: sample.ql:4:5: member access is not supported on type `Int`")
-    );
+    assert!(rendered.contains("error: sample.ql:4:5: unknown member `name` on type `Int`"));
     assert!(rendered.contains(
         "error: sample.ql:5:5: indexing is not supported on type `Int`; only arrays and tuples are indexable"
     ));
@@ -251,7 +249,7 @@ fn main() -> Int {
 
     assert_eq!(
         rendered
-            .matches("member access is not supported on type `(Int) -> Int`")
+            .matches("unknown member `scope` on type `(Int) -> Int`")
             .count(),
         2,
         "expected both invalid member receiver calls to render as projection errors\n{rendered}"

@@ -1716,7 +1716,7 @@ fn main() -> Int {
 "#,
     );
 
-    assert!(diagnostics.contains(&"member access is not supported on type `Int`".to_string()));
+    assert!(diagnostics.contains(&"unknown member `name` on type `Int`".to_string()));
 }
 
 #[test]
@@ -1741,7 +1741,7 @@ fn main() -> Int {
         diagnostics
             .iter()
             .filter(|message| {
-                message == &&"member access is not supported on type `(Int) -> Int`".to_string()
+                message == &&"unknown member `scope` on type `(Int) -> Int`".to_string()
             })
             .count(),
         2,
@@ -4540,5 +4540,227 @@ fn main() -> Int {
             .iter()
             .any(|message| message.contains("binary operator `+` expects numeric operands")),
         "expected `p + q` to stay rejected, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_extend_methods_on_builtin_int_receivers() {
+    let diagnostics = diagnostic_messages(
+        r#"
+extend Int {
+    pub fn doubled(self) -> Int {
+        return self + self
+    }
+
+    pub fn clamp_to(self, low: Int, high: Int) -> Int {
+        if self < low {
+            return low
+        }
+        if self > high {
+            return high
+        }
+        return self
+    }
+}
+
+fn main() -> Int {
+    let value: Int = 21
+    let literal = (21).doubled()
+    let bare = 21.doubled()
+    let clamped = value.clamp_to(3, 5)
+    return value.doubled() + literal + bare + clamped
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_extend_methods_on_array_receivers() {
+    let diagnostics = diagnostic_messages(
+        r#"
+extend [Int; 3] {
+    pub fn first(self) -> Int {
+        return self[0]
+    }
+}
+
+extend [Int; 3] {
+    pub fn total(self) -> Int {
+        return self[0] + self[1] + self[2]
+    }
+}
+
+fn main() -> Int {
+    let values: [Int; 3] = [7, 8, 9]
+    return values.first() + values.total()
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_extend_methods_on_string_receivers() {
+    let diagnostics = diagnostic_messages(
+        r#"
+extend String {
+    pub fn is_empty_text(self) -> Bool {
+        return false
+    }
+}
+
+fn main() -> Bool {
+    let text = "abc"
+    return text.is_empty_text()
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_generic_extend_block_with_implicit_parameters() {
+    let diagnostics = diagnostic_messages(
+        r#"
+extend [T; N] {
+    pub fn first_generic(self) -> T {
+        return self[0]
+    }
+
+    pub fn count(self) -> Int {
+        return N
+    }
+}
+
+fn main() -> Int {
+    let values: [Int; 3] = [7, 8, 9]
+    let first_value: Int = values.first_generic()
+    return first_value + values.count()
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_unknown_extend_method_on_builtin_receiver() {
+    let diagnostics = diagnostic_messages(
+        r#"
+extend Int {
+    pub fn doubled(self) -> Int {
+        return self + self
+    }
+}
+
+fn main() -> Int {
+    let value: Int = 21
+    return value.nonexistent()
+}
+"#,
+    );
+
+    assert!(diagnostics.contains(&"unknown member `nonexistent` on type `Int`".to_string()));
+}
+
+#[test]
+fn reports_ambiguous_extend_method_on_builtin_receiver() {
+    let diagnostics = diagnostic_messages(
+        r#"
+extend Int {
+    pub fn doubled(self) -> Int {
+        return self + self
+    }
+}
+
+extend Int {
+    pub fn doubled(self) -> Int {
+        return self * self
+    }
+}
+
+fn main() -> Int {
+    let value: Int = 21
+    return value.doubled()
+}
+"#,
+    );
+
+    assert!(diagnostics.contains(
+        &"ambiguous method `doubled` on type `Int`; multiple matching methods found".to_string()
+    ));
+}
+
+#[test]
+fn reports_extend_method_argument_type_mismatch_on_builtin_receiver() {
+    let diagnostics = diagnostic_messages(
+        r#"
+extend Int {
+    pub fn clamp_to(self, low: Int, high: Int) -> Int {
+        return self
+    }
+}
+
+fn main() -> Int {
+    let value: Int = 21
+    return value.clamp_to("a", "b")
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(
+            &"call argument has type mismatch: expected `Int`, found `String`".to_string()
+        )
+    );
+}
+
+#[test]
+fn impl_methods_are_selected_before_extend_methods_on_the_same_target() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Counter {
+    total: Int,
+}
+
+impl Counter {
+    fn doubled(self) -> Int {
+        return self.total * 2
+    }
+}
+
+extend Counter {
+    fn doubled(self) -> Int {
+        return self.total * 100
+    }
+}
+
+fn main(counter: Counter) -> Int {
+    return counter.doubled()
+}
+"#,
+    );
+
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|message| message.contains("ambiguous method")),
+        "an `impl` method must win over an `extend` method, got {diagnostics:?}"
     );
 }
