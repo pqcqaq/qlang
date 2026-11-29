@@ -45,19 +45,12 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 ### 字面量缺一半
 
+`as` 转换与窄整数字面量已于 2026-11-29 补齐（见 `## 已修的阻塞项`）。剩下的是字面量种类与字符串内容：
+
 - `char` 与 `Bytes` 类型存在于 `Ty`，但 `'a'` 报 `unexpected character`。
 - `b"abc"` 报 `unresolved value b`。
 - `let b: Bytes = "abc"` 报 `local binding value has type mismatch`。
-- 没有 `as` 转换：`3 as U8` 报 `expected expression`。
-- 没有窄整数字面量：`let n: USize = 8` 报类型不匹配。
 - 十六进制、二进制、八进制、下划线写法到 2026-11-29 之前原样进 LLVM IR，clang 直接拒绝。这一条已修，见 `## 已修的阻塞项`。
-
-### 没有位运算
-
-- `6 & 3` 报 ``unexpected `&`; only `&&` is currently supported``。
-- `1 << 4` 报 `expected expression`。
-- `&n` 取地址报同一个 `&` 错误。
-- 哈希、位图、长度编码都要位运算。（2026-11-29 正在实现中，本段会随实现更新）
 
 ### 集合只有定长
 
@@ -99,6 +92,8 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 开工后已修掉的条目，留档用于说明“阻塞项清单不长在”：
 
+- 位运算（2026-11-29）。`& | ^ << >>` 与一元 `~` 已实现，优先级与 Rust 一致，作用在 `Int` 上。实现在 `crates/ql-lexer/src/token.rs`、`crates/ql-parser/src/parser/expr.rs`、`crates/ql-codegen-llvm/src/renderer.rs`。回归：`ramdon_tests/executable_examples/62_sync_bitwise_and_shift_expressions.ql` 与 `tests/codegen/pass/bitwise_operators.ll`。
+- `as` 转换与窄整数字面量（2026-11-29）。整型之间可互转，`let n: U8 = 200` 这类字面量按期望类型落地并做范围检查。实现在 `crates/ql-ast/src/expr.rs`、`crates/ql-parser/src/parser/expr.rs`、`crates/ql-typeck/src/typing.rs`、`crates/ql-codegen-llvm/src/naming.rs`。回归：`ramdon_tests/executable_examples/63_sync_integer_cast_and_narrow_literals.ql` 与 `tests/codegen/pass/integer_cast_operators.ll`。
 - 整数常量归一化（2026-11-29）。十六进制、二进制、八进制、下划线写法现在先转成十进制再进 LLVM IR。实现在 `crates/ql-codegen-llvm/src/literals.rs`，接线在 `crates/ql-codegen-llvm/src/renderer.rs` 的三处常量渲染与 `src/analysis.rs` 的两处 match pattern 渲染。回归：`ramdon_tests/executable_examples/61_sync_integer_literal_radix_normalization.ql` 与 `tests/codegen/pass/integer_literal_radix_normalization.ll`。
 
 ## 已经能用的
@@ -126,8 +121,8 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 目标：一段几千行的 Qlang 代码能编译、运行、不靠 Rust 侧桥接。
 
-- 窄整数字面量与 `as` 转换：`USize`、`U8`、`I32` 等。（2026-11-29 正在实现中，本段会随实现更新）
-- 位运算：`&`、`|`、`^`、`<<`、`>>`、`~`。
+- 窄整数字面量与 `as` 转换：`USize`、`U8`、`I32` 等。已于 2026-11-29 完成，见 `## 已修的阻塞项`。
+- 位运算：`&`、`|`、`^`、`<<`、`>>`、`~`。已于 2026-11-29 完成，见 `## 已修的阻塞项`。
 - 指针：`*const T` / `*mut T` 的类型、`none` 空值、`*p` 解引用、`&x` 取地址、`unsafe` 门控。
 - 堆：`Box[T]` 或等价的 `alloc` / `dealloc` 内置，加上 `malloc`/`free` 的 C ABI 路径。
 - 字符串：索引、`len`、切片、拼接、与 `Bytes` 互转。

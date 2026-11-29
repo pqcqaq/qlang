@@ -227,11 +227,11 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 - 指针类型不进后端：`*const U8` 作为返回类型报 `does not support return type *const U8 yet`；`none` 报 `does not support none yet`。
 - `String` 是只读视图：LLVM 表示 `{ ptr, i64 }`、16 字节（`crates/ql-codegen-llvm/src/abi.rs:22`、`:26`）。`s[0]` 报 `indexing is not supported on type String`；`s.len()` 报 `member access is not supported on type String`；`a + b` 报 `binary operator + expects numeric operands`。
 - 字面量缺 `char` 与字节串：`'a'` 报 `unexpected character`；`b"abc"` 报 `unresolved value b`。
-- 无 `as` 转换，无窄整数字面量：`3 as U8` 报 `expected expression`；`let n: USize = 8` 报类型不匹配。（2026-11-29 正在实现中，本段会随实现更新）
+- `as` 转换与窄整数字面量已实现：整型之间互转，`let n: U8 = 200`、`let n: USize = 8` 直接落地并按范围检查。`Bool`、`Char`、`String`、struct、enum 与泛型一律显式拒绝。证据：`crates/ql-typeck/src/typing.rs:942` 的 `fn check_cast`、`crates/ql-typeck/src/types.rs:515` 的 `integer_value_fits`、`crates/ql-codegen-llvm/src/naming.rs:416` 的 `integer_cast_opcode`。
 - 整数常量：十六进制、二进制、八进制、下划线写法已归一化成十进制再进 LLVM IR，`0xFF`/`0b1010`/`0o17`/`1_000` 均可 `--emit exe` 并运行。证据：`crates/ql-codegen-llvm/src/literals.rs`。
-- 无位运算：`6 & 3` 报 ``unexpected `&`; only `&&` is currently supported``；`1 << 4` 报 `expected expression`。（2026-11-29 正在实现中，本段会随实现更新）
+- 位运算已实现：`& | ^ << >> ~` 在 `Int` 上端到端可用，优先级与 Rust 一致。证据：`crates/ql-lexer/src/token.rs:86` 起的 `Amp`/`Caret`/`Tilde`/`Shl`/`Shr`、`crates/ql-parser/src/parser/expr.rs:125` 起的二元优先级表、`crates/ql-codegen-llvm/src/renderer.rs` 的整数渲染。回归：`ramdon_tests/executable_examples/62_sync_bitwise_and_shift_expressions.ql` 与 `tests/codegen/pass/bitwise_operators.ll`。
 - 集合只有定长：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:14`）；数组字面量不能拼接；`a.len()` 在数组上也报 `member access is not supported on type [Int; 3]`。
-- 无取地址：`&n` 报 ``unexpected `&`; only `&&` is currently supported``。（2026-11-29 正在实现中，本段会随实现更新）
+- 无取地址：`&` 现在只是二元位与，取地址语法尚无产生式。
 - `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
 - 泛型 struct 不进后端；泛型 struct 字面量连解析都过不去。
 - 无文件与进程 I/O 的 native 实现：`ql-runtime` 只有能力枚举与 hook 契约。
