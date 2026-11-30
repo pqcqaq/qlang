@@ -12,9 +12,10 @@ use ql_span::Span;
 
 use crate::checker::{FieldTarget, MemberTarget, MethodTarget};
 use crate::types::{
-    Ty, TyArrayLen, generic_type_substitutions, integer_bit_width, integer_value_fits,
-    integer_value_fits_i128, item_display_name, local_item_for_import_binding, lower_type,
-    none_null_pointer_ty, substitute_generic_ty, void_ty,
+    GenericBindings, Ty, TyArrayLen, generic_type_substitutions, infer_generic_bindings,
+    integer_bit_width, integer_value_fits, integer_value_fits_i128, item_display_name,
+    local_item_for_import_binding, lower_type, none_null_pointer_ty, substitute_generic_bindings,
+    substitute_generic_ty, void_ty,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1522,24 +1523,36 @@ impl<'a> Checker<'a> {
             Some(Ty::Array { element, len }) => Some((element.as_ref().clone(), len.clone())),
             _ => None,
         };
-        let mut element_ty = expected_array
-            .as_ref()
-            .map(|(element, _)| element.clone())
-            .unwrap_or(Ty::Unknown);
+        // A generic element type is what the items of the literal are meant to pin
+        // down, so it is not an expectation the items are compared against: the
+        // element type comes from the items instead, and items that disagree stay
+        // unreported because a caller's generic parameter accepts any of them.
+        let generic_element = matches!(
+            expected_array.as_ref().map(|(element, _)| element),
+            Some(Ty::Generic(_))
+        );
+        let mut element_ty = match expected_array.as_ref() {
+            Some((element, _)) if !generic_element => element.clone(),
+            _ => Ty::Unknown,
+        };
 
         for &item in items {
-            let item_expected = expected_array
-                .as_ref()
-                .map(|(element, _)| element)
-                .or_else(|| (!element_ty.is_unknown()).then_some(&element_ty));
+            let item_expected = if generic_element {
+                (!element_ty.is_unknown()).then_some(&element_ty)
+            } else {
+                expected_array
+                    .as_ref()
+                    .map(|(element, _)| element)
+                    .or_else(|| (!element_ty.is_unknown()).then_some(&element_ty))
+            };
             let item_ty = self.check_expr(item, item_expected);
 
-            if expected_array.is_none() && element_ty.is_unknown() {
+            if (generic_element || expected_array.is_none()) && element_ty.is_unknown() {
                 element_ty = item_ty;
                 continue;
             }
 
-            if item_ty.is_unknown() {
+            if item_ty.is_unknown() || generic_element {
                 continue;
             }
 
@@ -2783,12 +2796,9 @@ impl<'a> Checker<'a> {
             return Ty::Unknown;
         };
 
-        self.check_call_args(expr_id, &signature, args);
-        if signature.is_async {
-            Ty::TaskHandle(Box::new(signature.ret))
-        } else {
-            signature.ret
-        }
+        let argument_types = self.check_call_args(expr_id, &signature, args);
+        let bindings = self.call_generic_bindings(&signature, argument_types.as_deref());
+        self.call_return_ty(&signature, &bindings)
     }
 
     fn check_member(
@@ -3028,6 +3038,7 @@ impl<'a> Checker<'a> {
         match callee_ty {
             Ty::Callable { params, ret } => Some(Signature {
                 is_async: false,
+                generics: Vec::new(),
                 params: params
                     .iter()
                     .cloned()
@@ -3059,7 +3070,16 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_call_args(&mut self, expr_id: ExprId, signature: &Signature, args: &[CallArg]) {
+    /// Type every argument and report the usual arity and mismatch diagnostics.
+    /// Returns one actual type per declared parameter when the call names every
+    /// parameter exactly once, and `None` otherwise so a partial or reordered
+    /// argument list is never used to infer generic parameters.
+    fn check_call_args(
+        &mut self,
+        expr_id: ExprId,
+        signature: &Signature,
+        args: &[CallArg],
+    ) -> Option<Vec<Ty>> {
         let named = args.iter().any(|arg| matches!(arg, CallArg::Named { .. }));
         if !named {
             if args.len() != signature.params.len() {
@@ -3075,17 +3095,24 @@ impl<'a> Checker<'a> {
                 );
             }
 
+            let mut actual_types = Vec::with_capacity(args.len());
             for (arg, param) in args.iter().zip(&signature.params) {
                 let CallArg::Positional(arg_expr) = arg else {
-                    continue;
+                    return None;
                 };
                 let actual = self.check_expr(*arg_expr, Some(&param.ty));
                 self.report_type_mismatch(*arg_expr, &param.ty, &actual, "call argument");
+                actual_types.push(actual);
             }
-            return;
+            if actual_types.len() != signature.params.len() {
+                return None;
+            }
+            return Some(actual_types);
         }
 
         let mut seen = HashSet::new();
+        let mut actual_types = vec![Ty::Unknown; signature.params.len()];
+        let mut aligned = true;
         for arg in args {
             let CallArg::Named {
                 name,
@@ -3098,31 +3125,37 @@ impl<'a> Checker<'a> {
                     CallArg::Named { value, .. } => *value,
                 };
                 self.check_expr(expr, None);
+                aligned = false;
                 continue;
             };
 
-            let Some(param) = signature
+            let Some(index) = signature
                 .params
                 .iter()
-                .find(|param| param.name.as_deref() == Some(name.as_str()))
+                .position(|param| param.name.as_deref() == Some(name.as_str()))
             else {
                 self.diagnostics.push(
                     Diagnostic::error(format!("unknown named argument `{name}`"))
                         .with_label(Label::new(*name_span).with_message("argument label here")),
                 );
                 self.check_expr(*value, None);
+                aligned = false;
                 continue;
             };
 
             seen.insert(name.clone());
-            let actual = self.check_expr(*value, Some(&param.ty));
-            self.report_type_mismatch(*value, &param.ty, &actual, "named call argument");
+            let param_ty = signature.params[index].ty.clone();
+            let actual = self.check_expr(*value, Some(&param_ty));
+            self.report_type_mismatch(*value, &param_ty, &actual, "named call argument");
+            actual_types[index] = actual;
         }
 
+        let mut missing = false;
         for param in &signature.params {
             if let Some(name) = &param.name
                 && !seen.contains(name)
             {
+                missing = true;
                 self.diagnostics.push(
                     Diagnostic::error(format!("missing argument `{name}`")).with_label(
                         Label::new(self.module.expr(expr_id).span).with_message("call here"),
@@ -3130,6 +3163,8 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+
+        (aligned && !missing).then_some(actual_types)
     }
 
     /// Return the overload group a call callee names, when the same name is bound
@@ -3231,11 +3266,76 @@ impl<'a> Checker<'a> {
         self.call_targets.insert(callee, selected);
         let signature =
             Signature::from_function(self.module, self.resolution, self.module.function(selected));
-        if signature.is_async {
-            Ty::TaskHandle(Box::new(signature.ret))
-        } else {
-            signature.ret
+        let aligned_argument_types =
+            self.signature_argument_types(&signature, args, &argument_types);
+        let bindings = self.call_generic_bindings(&signature, aligned_argument_types.as_deref());
+        self.call_return_ty(&signature, &bindings)
+    }
+
+    /// Infer the generic parameter bindings of one call from its declared
+    /// parameter types and the actual argument types. A signature without
+    /// generics, or a call whose argument types are not known, binds nothing.
+    fn call_generic_bindings(
+        &self,
+        signature: &Signature,
+        argument_types: Option<&[Ty]>,
+    ) -> GenericBindings {
+        let Some(argument_types) = argument_types else {
+            return GenericBindings::default();
+        };
+        if signature.generics.is_empty() || argument_types.len() != signature.params.len() {
+            return GenericBindings::default();
         }
+        let param_types: Vec<Ty> = signature
+            .params
+            .iter()
+            .map(|param| param.ty.clone())
+            .collect();
+        infer_generic_bindings(&signature.generics, &param_types, argument_types)
+    }
+
+    /// The type of a call: the declared return type with the type parameters
+    /// its arguments pinned down substituted in.
+    fn call_return_ty(&self, signature: &Signature, bindings: &GenericBindings) -> Ty {
+        let ret = substitute_generic_bindings(signature.ret.clone(), bindings);
+        if signature.is_async {
+            Ty::TaskHandle(Box::new(ret))
+        } else {
+            ret
+        }
+    }
+
+    /// Line the probed argument types up with `signature.params`, for a call
+    /// whose arguments all name a distinct parameter. Positional calls and calls
+    /// that repeat or miss a parameter give `None`.
+    fn signature_argument_types(
+        &self,
+        signature: &Signature,
+        args: &[CallArg],
+        argument_types: &[(ExprId, Ty)],
+    ) -> Option<Vec<Ty>> {
+        if !args.iter().any(|arg| matches!(arg, CallArg::Named { .. })) {
+            let types: Vec<Ty> = argument_types.iter().map(|(_, ty)| ty.clone()).collect();
+            return (types.len() == signature.params.len()).then_some(types);
+        }
+
+        let mut aligned = vec![Ty::Unknown; signature.params.len()];
+        let mut seen = vec![false; signature.params.len()];
+        for (arg, (_, ty)) in args.iter().zip(argument_types) {
+            let CallArg::Named { name, .. } = arg else {
+                return None;
+            };
+            let index = signature
+                .params
+                .iter()
+                .position(|param| param.name.as_deref() == Some(name.as_str()))?;
+            if seen[index] {
+                return None;
+            }
+            seen[index] = true;
+            aligned[index] = ty.clone();
+        }
+        seen.iter().all(|seen| *seen).then_some(aligned)
     }
 
     fn probe_call_argument_types(&mut self, args: &[CallArg]) -> Vec<(ExprId, Ty)> {
@@ -3459,6 +3559,7 @@ impl<'a> Checker<'a> {
 
         Ok(Some(Signature {
             is_async: false,
+            generics: Vec::new(),
             params: types
                 .iter()
                 .map(|&type_id| SignatureParam {
@@ -5218,6 +5319,8 @@ enum AssignmentTargetPolicy {
 
 struct Signature {
     is_async: bool,
+    /// Declared type parameter names, still unsubstituted in `params` and `ret`.
+    generics: Vec<String>,
     params: Vec<SignatureParam>,
     ret: Ty,
 }
@@ -5226,6 +5329,11 @@ impl Signature {
     fn from_function(module: &Module, resolution: &ResolutionMap, function: &Function) -> Self {
         Self {
             is_async: function.is_async,
+            generics: function
+                .generics
+                .iter()
+                .map(|generic| generic.name.clone())
+                .collect(),
             params: function
                 .params
                 .iter()

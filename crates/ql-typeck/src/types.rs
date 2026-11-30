@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use ql_hir::{
     ArrayLen, Function, FunctionRef, GenericParam, ItemId, ItemKind, Module, Param, TypeId,
@@ -452,6 +455,296 @@ pub(crate) fn substitute_generic_ty(ty: Ty, substitutions: &BTreeMap<String, Ty>
                 .map(|param| substitute_generic_ty(param, substitutions))
                 .collect(),
             ret: Box::new(substitute_generic_ty(*ret, substitutions)),
+        },
+        other => other,
+    }
+}
+
+/// Generic arguments inferred for one call: type parameters bound to actual types
+/// and array length parameters bound to actual lengths.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GenericBindings {
+    types: BTreeMap<String, Ty>,
+    lengths: BTreeMap<String, usize>,
+}
+
+/// Infer the substitutions for a call by structurally matching each declared
+/// parameter type against the actual argument type. A type parameter that no
+/// argument pins down, or that two arguments pin down differently, stays unbound,
+/// so its occurrences keep the original `Ty::Generic` instead of widening to
+/// `Ty::Unknown`.
+pub(crate) fn infer_generic_bindings(
+    generics: &[String],
+    params: &[Ty],
+    args: &[Ty],
+) -> GenericBindings {
+    let declared: BTreeSet<&str> = generics.iter().map(String::as_str).collect();
+    let mut bindings = GenericBindings::default();
+    let mut conflicts = BTreeSet::new();
+
+    for (param, actual) in params.iter().zip(args.iter()) {
+        collect_generic_bindings(param, actual, &declared, &mut bindings, &mut conflicts);
+    }
+
+    for name in conflicts {
+        bindings.types.remove(&name);
+        bindings.lengths.remove(&name);
+    }
+    bindings
+}
+
+fn collect_generic_bindings(
+    param: &Ty,
+    actual: &Ty,
+    declared: &BTreeSet<&str>,
+    bindings: &mut GenericBindings,
+    conflicts: &mut BTreeSet<String>,
+) {
+    if actual.is_unknown() {
+        return;
+    }
+
+    match (param, actual) {
+        (Ty::Generic(name), actual) => {
+            if declared.contains(name.as_str()) {
+                bind_generic_type(name, actual, bindings, conflicts);
+            }
+        }
+        (
+            Ty::Array {
+                element: param_element,
+                len: param_len,
+            },
+            Ty::Array {
+                element: actual_element,
+                len: actual_len,
+            },
+        ) => {
+            // Only a known length pins an array length generic; a length that is
+            // itself unknown or generic says nothing about this parameter.
+            if let (TyArrayLen::Generic(name), TyArrayLen::Known(len)) = (param_len, actual_len)
+                && declared.contains(name.as_str())
+            {
+                bind_generic_length(name, *len, bindings, conflicts);
+            }
+            collect_generic_bindings(param_element, actual_element, declared, bindings, conflicts);
+        }
+        (
+            Ty::Item {
+                item_id: param_item,
+                args: param_args,
+                ..
+            },
+            Ty::Item {
+                item_id: actual_item,
+                args: actual_args,
+                ..
+            },
+        ) => {
+            if param_item == actual_item {
+                collect_generic_arg_bindings(
+                    param_args,
+                    actual_args,
+                    declared,
+                    bindings,
+                    conflicts,
+                );
+            }
+        }
+        (
+            Ty::Import {
+                path: param_path,
+                args: param_args,
+            },
+            Ty::Import {
+                path: actual_path,
+                args: actual_args,
+            },
+        )
+        | (
+            Ty::Named {
+                path: param_path,
+                args: param_args,
+            },
+            Ty::Named {
+                path: actual_path,
+                args: actual_args,
+            },
+        ) => {
+            if param_path == actual_path {
+                collect_generic_arg_bindings(
+                    param_args,
+                    actual_args,
+                    declared,
+                    bindings,
+                    conflicts,
+                );
+            }
+        }
+        (
+            Ty::Pointer {
+                inner: param_inner, ..
+            },
+            Ty::Pointer {
+                inner: actual_inner,
+                ..
+            },
+        ) => {
+            collect_generic_bindings(param_inner, actual_inner, declared, bindings, conflicts);
+        }
+        (Ty::Tuple(param_items), Ty::Tuple(actual_items)) => {
+            collect_generic_arg_bindings(param_items, actual_items, declared, bindings, conflicts);
+        }
+        (Ty::TaskHandle(param_output), Ty::TaskHandle(actual_output)) => {
+            collect_generic_bindings(param_output, actual_output, declared, bindings, conflicts);
+        }
+        (
+            Ty::Callable {
+                params: param_params,
+                ret: param_ret,
+            },
+            Ty::Callable {
+                params: actual_params,
+                ret: actual_ret,
+            },
+        ) => {
+            collect_generic_arg_bindings(
+                param_params,
+                actual_params,
+                declared,
+                bindings,
+                conflicts,
+            );
+            collect_generic_bindings(param_ret, actual_ret, declared, bindings, conflicts);
+        }
+        _ => {}
+    }
+}
+
+fn collect_generic_arg_bindings(
+    param_args: &[Ty],
+    actual_args: &[Ty],
+    declared: &BTreeSet<&str>,
+    bindings: &mut GenericBindings,
+    conflicts: &mut BTreeSet<String>,
+) {
+    if param_args.len() != actual_args.len() {
+        return;
+    }
+    for (param, actual) in param_args.iter().zip(actual_args.iter()) {
+        collect_generic_bindings(param, actual, declared, bindings, conflicts);
+    }
+}
+
+fn bind_generic_type(
+    name: &str,
+    actual: &Ty,
+    bindings: &mut GenericBindings,
+    conflicts: &mut BTreeSet<String>,
+) {
+    // An unknown or still-generic argument does not pin this parameter down, and
+    // binding it to a placeholder would only hide later mismatches.
+    if matches!(actual, Ty::Unknown | Ty::Generic(_)) || conflicts.contains(name) {
+        return;
+    }
+    match bindings.types.get(name) {
+        Some(existing) if existing == actual => {}
+        Some(_) => {
+            conflicts.insert(name.to_string());
+        }
+        None => {
+            bindings.types.insert(name.to_string(), actual.clone());
+        }
+    }
+}
+
+fn bind_generic_length(
+    name: &str,
+    len: usize,
+    bindings: &mut GenericBindings,
+    conflicts: &mut BTreeSet<String>,
+) {
+    if conflicts.contains(name) {
+        return;
+    }
+    match bindings.lengths.get(name) {
+        Some(existing) if *existing == len => {}
+        Some(_) => {
+            conflicts.insert(name.to_string());
+        }
+        None => {
+            bindings.lengths.insert(name.to_string(), len);
+        }
+    }
+}
+
+/// Substitute inferred type parameters and inferred array lengths into `ty`.
+pub(crate) fn substitute_generic_bindings(ty: Ty, bindings: &GenericBindings) -> Ty {
+    let ty = substitute_generic_ty(ty, &bindings.types);
+    substitute_generic_array_lengths(ty, &bindings.lengths)
+}
+
+fn substitute_generic_array_lengths(ty: Ty, lengths: &BTreeMap<String, usize>) -> Ty {
+    if lengths.is_empty() {
+        return ty;
+    }
+
+    match ty {
+        Ty::Array { element, len } => Ty::Array {
+            element: Box::new(substitute_generic_array_lengths(*element, lengths)),
+            len: match len {
+                TyArrayLen::Generic(name) => lengths
+                    .get(&name)
+                    .map(|len| TyArrayLen::Known(*len))
+                    .unwrap_or(TyArrayLen::Generic(name)),
+                len => len,
+            },
+        },
+        Ty::Item {
+            item_id,
+            name,
+            args,
+        } => Ty::Item {
+            item_id,
+            name,
+            args: args
+                .into_iter()
+                .map(|arg| substitute_generic_array_lengths(arg, lengths))
+                .collect(),
+        },
+        Ty::Import { path, args } => Ty::Import {
+            path,
+            args: args
+                .into_iter()
+                .map(|arg| substitute_generic_array_lengths(arg, lengths))
+                .collect(),
+        },
+        Ty::Named { path, args } => Ty::Named {
+            path,
+            args: args
+                .into_iter()
+                .map(|arg| substitute_generic_array_lengths(arg, lengths))
+                .collect(),
+        },
+        Ty::Pointer { is_const, inner } => Ty::Pointer {
+            is_const,
+            inner: Box::new(substitute_generic_array_lengths(*inner, lengths)),
+        },
+        Ty::Tuple(items) => Ty::Tuple(
+            items
+                .into_iter()
+                .map(|item| substitute_generic_array_lengths(item, lengths))
+                .collect(),
+        ),
+        Ty::TaskHandle(output) => {
+            Ty::TaskHandle(Box::new(substitute_generic_array_lengths(*output, lengths)))
+        }
+        Ty::Callable { params, ret } => Ty::Callable {
+            params: params
+                .into_iter()
+                .map(|param| substitute_generic_array_lengths(param, lengths))
+                .collect(),
+            ret: Box::new(substitute_generic_array_lengths(*ret, lengths)),
         },
         other => other,
     }
