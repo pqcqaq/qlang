@@ -5332,3 +5332,49 @@ fn run(command: Command, ready: Bool) -> Int {
         "expected guarded arms to leave variants uncovered, got {diagnostics:?}"
     );
 }
+
+#[test]
+fn const_cycle_detection_reports_self_and_mutual_references() {
+    let direct = diagnostic_messages(
+        r#"
+const A: Int = A
+"#,
+    );
+    assert!(
+        direct
+            .iter()
+            .any(|message| message.contains("cyclic constant definition `A`")),
+        "expected a self-referential constant to be reported, got {direct:?}"
+    );
+
+    let mutual = diagnostic_messages(
+        r#"
+const A: Int = B
+const B: Int = A
+"#,
+    );
+    assert!(
+        mutual
+            .iter()
+            .any(|message| message.contains("cyclic constant definition `A`"))
+            && mutual
+                .iter()
+                .any(|message| message.contains("cyclic constant definition `B`")),
+        "expected both sides of a mutual constant cycle to be reported, got {mutual:?}"
+    );
+}
+
+#[test]
+fn const_cycle_detection_accepts_acyclic_references() {
+    let messages = diagnostic_messages(
+        r#"
+const BASE: Int = 2
+const DOUBLE: Int = BASE
+const CHAIN: Int = DOUBLE
+"#,
+    );
+    assert!(
+        messages.is_empty(),
+        "expected an acyclic constant chain to stay accepted, got {messages:?}"
+    );
+}

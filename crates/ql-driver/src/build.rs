@@ -1,7 +1,9 @@
+use std::any::Any;
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -348,11 +350,23 @@ fn prepare_build_codegen(
     emit: BuildEmit,
 ) -> Result<BuildCodegenPreparation, BuildError> {
     let source = source.to_owned();
-    let analysis = analyze_source(&source).map_err(|diagnostics| BuildError::Diagnostics {
-        path: path.to_path_buf(),
-        source: source.clone(),
-        diagnostics,
-    })?;
+    let analysis = match catch_unwind(AssertUnwindSafe(|| analyze_source(&source))) {
+        Ok(Ok(analysis)) => analysis,
+        Ok(Err(diagnostics)) => {
+            return Err(BuildError::Diagnostics {
+                path: path.to_path_buf(),
+                source,
+                diagnostics,
+            });
+        }
+        Err(payload) => {
+            return Err(BuildError::Diagnostics {
+                path: path.to_path_buf(),
+                source: source.clone(),
+                diagnostics: vec![internal_compiler_error(&panic_message(payload.as_ref()))],
+            });
+        }
+    };
 
     if analysis.has_errors() {
         return Err(BuildError::Diagnostics {
@@ -366,17 +380,19 @@ fn prepare_build_codegen(
     let runtime_diagnostics = runtime_requirement_diagnostics(&analysis, emit);
     let runtime_hooks = collect_runtime_hooks_for_codegen(&analysis, emit);
     let module_name = default_module_name(path);
-    let ir = match emit_module(CodegenInput {
-        module_name: &module_name,
-        mode: codegen_mode(emit),
-        inline_runtime_support: emit == BuildEmit::DynamicLibrary,
-        hir: analysis.hir(),
-        mir: analysis.mir(),
-        resolution: analysis.resolution(),
-        typeck: analysis.typeck(),
-        runtime_hooks: &runtime_hooks,
-    }) {
-        Ok(ir) => {
+    let ir = match catch_unwind(AssertUnwindSafe(|| {
+        emit_module(CodegenInput {
+            module_name: &module_name,
+            mode: codegen_mode(emit),
+            inline_runtime_support: emit == BuildEmit::DynamicLibrary,
+            hir: analysis.hir(),
+            mir: analysis.mir(),
+            resolution: analysis.resolution(),
+            typeck: analysis.typeck(),
+            runtime_hooks: &runtime_hooks,
+        })
+    })) {
+        Ok(Ok(ir)) => {
             if !runtime_diagnostics.is_empty() {
                 return Err(BuildError::Diagnostics {
                     path: path.to_path_buf(),
@@ -386,7 +402,7 @@ fn prepare_build_codegen(
             }
             ir
         }
-        Err(error) => {
+        Ok(Err(error)) => {
             return Err(BuildError::Diagnostics {
                 path: path.to_path_buf(),
                 source,
@@ -394,6 +410,13 @@ fn prepare_build_codegen(
                     error.into_diagnostics(),
                     &runtime_diagnostics,
                 ),
+            });
+        }
+        Err(payload) => {
+            return Err(BuildError::Diagnostics {
+                path: path.to_path_buf(),
+                source,
+                diagnostics: vec![internal_compiler_error(&panic_message(payload.as_ref()))],
             });
         }
     };
@@ -406,6 +429,34 @@ fn prepare_build_codegen(
     })
 }
 
+/// Report a compiler panic that would otherwise take the whole build process down.
+fn internal_compiler_error(detail: &str) -> Diagnostic {
+    Diagnostic::error(format!("internal compiler error: {detail}"))
+        .with_label(
+            Label::new(ql_span::Span::new(0, 0))
+                .with_message("internal compiler error triggered here"),
+        )
+        .with_note(
+            "this is a compiler bug: the file above crashed instead of reporting a diagnostic",
+        )
+}
+
+/// Collapse a panic payload into a single line of diagnostic text.
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    let text = if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_owned()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "panic without a string payload".to_owned()
+    };
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        "panic without a message".to_owned()
+    } else {
+        collapsed
+    }
+}
 fn exported_symbols_for_emit(
     analysis: &ql_analysis::Analysis,
     emit: BuildEmit,

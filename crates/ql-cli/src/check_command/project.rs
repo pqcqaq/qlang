@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ql_analysis::{PackageAnalysisError, analyze_package};
+use ql_analysis::PackageAnalysisError;
 use ql_project::{load_project_manifest, package_name, package_source_root};
 
 use crate::check_json_report::CheckJsonReport;
@@ -18,7 +18,7 @@ use crate::check_reporting::{
     report_workspace_member_package_check_source_diagnostics_failure,
     report_workspace_member_package_check_source_root_failure,
 };
-use crate::cli_analysis::print_package_analysis_error;
+use crate::cli_analysis::{analyze_package_behind_panic_boundary, print_package_analysis_error};
 use crate::cli_utils::{
     normalize_path, package_check_manifest_path_from_project_error,
     package_missing_name_manifest_path_from_project_error,
@@ -127,7 +127,7 @@ fn check_package_path(
         }
     }
 
-    match analyze_package(path) {
+    match analyze_package_behind_panic_boundary(path) {
         Ok(package) => {
             if package.modules().is_empty() {
                 let source_root = package_source_root(package.manifest())
@@ -427,7 +427,7 @@ fn check_workspace_member_package(
     mut json_report: Option<&mut CheckJsonReport>,
     json_supported_failure_only: &mut bool,
 ) -> bool {
-    match analyze_package(member_path) {
+    match analyze_package_behind_panic_boundary(member_path) {
         Ok(package) => {
             if package.modules().is_empty() {
                 *json_supported_failure_only = false;

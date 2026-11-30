@@ -100,8 +100,10 @@ impl ControlFlowSummary {
 pub(crate) fn analyze_module(module: &Module, resolution: &ResolutionMap) -> TypingResult {
     let mut checker = Checker::new(module, resolution);
     checker.check_module();
+    let mut diagnostics = cyclic_global_diagnostics(module, resolution);
+    diagnostics.extend(checker.diagnostics);
     TypingResult {
-        diagnostics: checker.diagnostics,
+        diagnostics,
         expr_types: checker.expr_types,
         pattern_types: checker.pattern_types,
         local_types: checker.local_types,
@@ -5353,5 +5355,219 @@ fn op_text(op: BinaryOp) -> &'static str {
         BinaryOp::GtEq => ">=",
         BinaryOp::Lt => "<",
         BinaryOp::LtEq => "<=",
+    }
+}
+
+
+/// Report constant and static items whose initializer refers back to itself, directly
+/// or through other globals. Code generation evaluates such initializers
+/// recursively, so a cycle must be diagnosed before any backend runs.
+pub(crate) fn cyclic_global_diagnostics(
+    module: &Module,
+    resolution: &ResolutionMap,
+) -> Vec<Diagnostic> {
+    let globals = module
+        .items
+        .iter()
+        .copied()
+        .filter(|&item_id| is_global_item(module, item_id))
+        .collect::<Vec<_>>();
+    let mut references: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
+    for &item_id in &globals {
+        let (ItemKind::Const(global) | ItemKind::Static(global)) = &module.item(item_id).kind
+        else {
+            continue;
+        };
+        let mut collected = Vec::new();
+        collect_global_references(module, resolution, global.value, &mut collected);
+        references.insert(item_id, collected);
+    }
+
+    let mut diagnostics = Vec::new();
+    for &item_id in &globals {
+        if !global_reaches_itself(item_id, &references) {
+            continue;
+        }
+        let (ItemKind::Const(global) | ItemKind::Static(global)) = &module.item(item_id).kind
+        else {
+            continue;
+        };
+        let kind = match &module.item(item_id).kind {
+            ItemKind::Const(_) => "constant",
+            _ => "static",
+        };
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "cyclic {kind} definition `{}`: its initializer refers back to itself",
+                global.name
+            ))
+            .with_label(
+                Label::new(global.name_span).with_message("cyclic initializer defined here"),
+            )
+            .with_note("break the cycle by removing the reference back to this item"),
+        );
+    }
+    diagnostics
+}
+
+fn is_global_item(module: &Module, item_id: ItemId) -> bool {
+    matches!(
+        &module.item(item_id).kind,
+        ItemKind::Const(_) | ItemKind::Static(_)
+    )
+}
+
+fn global_reaches_itself(item_id: ItemId, references: &HashMap<ItemId, Vec<ItemId>>) -> bool {
+    let mut pending = Vec::new();
+    let mut visited = HashSet::new();
+    if let Some(edges) = references.get(&item_id) {
+        pending.extend(edges.iter().copied());
+    }
+    while let Some(current) = pending.pop() {
+        if current == item_id {
+            return true;
+        }
+        if !visited.insert(current) {
+            continue;
+        }
+        if let Some(edges) = references.get(&current) {
+            pending.extend(edges.iter().copied());
+        }
+    }
+    false
+}
+
+fn collect_global_references(
+    module: &Module,
+    resolution: &ResolutionMap,
+    expr_id: ExprId,
+    out: &mut Vec<ItemId>,
+) {
+    collect_global_references_in_expr(module, resolution, expr_id, out);
+}
+
+fn collect_global_references_in_expr(
+    module: &Module,
+    resolution: &ResolutionMap,
+    expr_id: ExprId,
+    out: &mut Vec<ItemId>,
+) {
+    let expr = module.expr(expr_id);
+    match &expr.kind {
+        ExprKind::Name(_) => {
+            if let Some(ValueResolution::Item(item_id)) = resolution.expr_resolution(expr_id)
+                && is_global_item(module, *item_id)
+                && !out.contains(item_id)
+            {
+                out.push(*item_id);
+            }
+        }
+        ExprKind::Integer(_)
+        | ExprKind::String { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::NoneLiteral => {}
+        ExprKind::Tuple(items) | ExprKind::Array(items) => {
+            for &item in items {
+                collect_global_references_in_expr(module, resolution, item, out);
+            }
+        }
+        ExprKind::RepeatArray { value, .. } => {
+            collect_global_references_in_expr(module, resolution, *value, out);
+        }
+        ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
+            collect_global_references_in_block(module, resolution, *block_id, out);
+        }
+        ExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            collect_global_references_in_expr(module, resolution, *condition, out);
+            collect_global_references_in_block(module, resolution, *then_branch, out);
+            if let Some(else_branch) = else_branch {
+                collect_global_references_in_expr(module, resolution, *else_branch, out);
+            }
+        }
+        ExprKind::Match { value, arms } => {
+            collect_global_references_in_expr(module, resolution, *value, out);
+            for arm in arms {
+                if let Some(guard) = arm.guard {
+                    collect_global_references_in_expr(module, resolution, guard, out);
+                }
+                collect_global_references_in_expr(module, resolution, arm.body, out);
+            }
+        }
+        ExprKind::Closure { body, .. } => {
+            collect_global_references_in_expr(module, resolution, *body, out);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_global_references_in_expr(module, resolution, *callee, out);
+            for arg in args {
+                let value = match arg {
+                    CallArg::Positional(expr_id) => *expr_id,
+                    CallArg::Named { value, .. } => *value,
+                };
+                collect_global_references_in_expr(module, resolution, value, out);
+            }
+        }
+        ExprKind::Member { object, .. } => {
+            collect_global_references_in_expr(module, resolution, *object, out);
+        }
+        ExprKind::Bracket { target, items } => {
+            collect_global_references_in_expr(module, resolution, *target, out);
+            for &item in items {
+                collect_global_references_in_expr(module, resolution, item, out);
+            }
+        }
+        ExprKind::StructLiteral { fields, .. } => {
+            for field in fields {
+                collect_global_references_in_expr(module, resolution, field.value, out);
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_global_references_in_expr(module, resolution, *left, out);
+            collect_global_references_in_expr(module, resolution, *right, out);
+        }
+        ExprKind::Unary { expr, .. } | ExprKind::Question(expr) | ExprKind::Cast { expr, .. } => {
+            collect_global_references_in_expr(module, resolution, *expr, out);
+        }
+    }
+}
+
+fn collect_global_references_in_block(
+    module: &Module,
+    resolution: &ResolutionMap,
+    block_id: BlockId,
+    out: &mut Vec<ItemId>,
+) {
+    let block = module.block(block_id);
+    for &stmt_id in &block.statements {
+        let stmt = module.stmt(stmt_id);
+        match &stmt.kind {
+            StmtKind::Let { value, .. } => {
+                collect_global_references_in_expr(module, resolution, *value, out);
+            }
+            StmtKind::Return(Some(expr_id)) | StmtKind::Defer(expr_id) => {
+                collect_global_references_in_expr(module, resolution, *expr_id, out);
+            }
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::While { condition, body } => {
+                collect_global_references_in_expr(module, resolution, *condition, out);
+                collect_global_references_in_block(module, resolution, *body, out);
+            }
+            StmtKind::Loop { body } => {
+                collect_global_references_in_block(module, resolution, *body, out);
+            }
+            StmtKind::For { iterable, body, .. } => {
+                collect_global_references_in_expr(module, resolution, *iterable, out);
+                collect_global_references_in_block(module, resolution, *body, out);
+            }
+            StmtKind::Expr { expr, .. } => {
+                collect_global_references_in_expr(module, resolution, *expr, out);
+            }
+        }
+    }
+    if let Some(tail) = block.tail {
+        collect_global_references_in_expr(module, resolution, tail, out);
     }
 }

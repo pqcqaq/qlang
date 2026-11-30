@@ -110,3 +110,59 @@ fn main() -> Int {
     )
     .expect("unknown option failure should identify the rejected option");
 }
+
+#[test]
+fn check_reports_a_cyclic_constant_and_keeps_checking_other_files() {
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-check-command-cyclic-constant");
+    temp.write(
+        "src/a_ok.ql",
+        r#"
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+    temp.write(
+        "src/b_cycle.ql",
+        r#"
+const A: Int = A
+"#,
+    );
+    temp.write(
+        "src/c_ok.ql",
+        r#"
+fn main() -> Int {
+    return 1
+}
+"#,
+    );
+
+    let mut command = ql_command(&workspace_root);
+    command.arg("check").arg(temp.path().join("src"));
+    let output = run_command_capture(
+        &mut command,
+        "`ql check` over a directory with a cyclic constant",
+    );
+    let (stdout, stderr) = expect_exit_code(
+        "check-command-cyclic-constant",
+        "`ql check` over a directory with a cyclic constant",
+        &output,
+        1,
+    )
+    .expect("a cyclic constant should fail the check");
+
+    expect_stdout_contains_all(
+        "check-command-cyclic-constant",
+        &stdout,
+        &["ok:", "a_ok.ql", "c_ok.ql"],
+    )
+    .expect("the files around a cyclic constant should still be checked");
+    expect_stderr_contains(
+        "check-command-cyclic-constant",
+        "`ql check` over a directory with a cyclic constant",
+        &stderr,
+        "cyclic constant definition `A`",
+    )
+    .expect("a cyclic constant should be reported as a diagnostic");
+}

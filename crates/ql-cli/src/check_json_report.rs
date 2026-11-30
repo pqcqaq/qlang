@@ -15,6 +15,7 @@ pub(crate) struct CheckJsonReport {
     loaded_interfaces: Vec<String>,
     written_interfaces: Vec<String>,
     diagnostic_files: Vec<JsonValue>,
+    unreadable_files: Vec<JsonValue>,
     failing_manifests: Vec<String>,
 }
 
@@ -32,6 +33,7 @@ impl CheckJsonReport {
             loaded_interfaces: Vec::new(),
             written_interfaces: Vec::new(),
             diagnostic_files: Vec::new(),
+            unreadable_files: Vec::new(),
             failing_manifests: Vec::new(),
         }
     }
@@ -73,13 +75,18 @@ impl CheckJsonReport {
         ));
     }
 
+    pub(crate) fn record_unreadable_file(&mut self, path: &Path, message: &str) {
+        self.unreadable_files
+            .push(json!({ "path": normalize_path(path), "message": message }));
+    }
+
     pub(crate) fn into_json(self) -> String {
-        let status = if self.diagnostic_files.is_empty() {
+        let status = if self.diagnostic_files.is_empty() && self.unreadable_files.is_empty() {
             "ok"
         } else {
             "diagnostics"
         };
-        let rendered = serde_json::to_string_pretty(&json!({
+        let mut report = json!({
             "schema": "ql.check.v1",
             "scope": self.scope,
             "sync_interfaces": self.sync_interfaces,
@@ -90,8 +97,16 @@ impl CheckJsonReport {
             "written_interfaces": self.written_interfaces,
             "diagnostic_files": self.diagnostic_files,
             "failing_manifests": self.failing_manifests,
-        }))
-        .expect("check json report should serialize");
+        });
+        // Only reported when some file could not be read, so the usual report
+        // keeps the exact shape every consumer already expects.
+        if !self.unreadable_files.is_empty()
+            && let Some(fields) = report.as_object_mut()
+        {
+            fields.insert("unreadable_files".to_owned(), json!(self.unreadable_files));
+        }
+        let rendered =
+            serde_json::to_string_pretty(&report).expect("check json report should serialize");
         format!("{rendered}\n")
     }
 }

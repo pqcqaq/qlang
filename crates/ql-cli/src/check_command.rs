@@ -136,10 +136,19 @@ fn check_files_path(path: &Path, sync_interfaces: bool, json: bool) -> Result<()
     let mut json_report = json.then(|| CheckJsonReport::new("files", sync_interfaces, None));
 
     for file in files {
-        let source = fs::read_to_string(&file).map_err(|error| {
-            eprintln!("error: failed to read `{}`: {error}", file.display());
-            1
-        })?;
+        let source = match fs::read_to_string(&file) {
+            Ok(source) => source,
+            Err(error) => {
+                has_errors = true;
+                let message = format!("failed to read `{}`: {error}", file.display());
+                if let Some(report) = json_report.as_mut() {
+                    report.record_unreadable_file(&file, &message);
+                } else {
+                    eprintln!("error: {message}");
+                }
+                continue;
+            }
+        };
 
         match analyze_source(&source) {
             Ok(()) => {
