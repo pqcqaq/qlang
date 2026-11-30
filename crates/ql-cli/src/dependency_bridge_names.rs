@@ -1,6 +1,7 @@
 use ql_ast::{FunctionDecl, Param, ReceiverKind, Visibility};
 
 pub(crate) use self::externs::{DependencyExternOwner, record_dependency_extern_declaration};
+pub(crate) use self::identifiers::dependency_public_function_value_alias_name;
 use self::identifiers::{
     dependency_public_function_export_name, dependency_public_function_local_forwarder_name,
     dependency_public_method_export_name,
@@ -57,6 +58,31 @@ pub(crate) fn render_imported_dependency_public_function_forwarder(
         function.name
     ));
     Some(rendered)
+}
+
+/// Aliases one imported bridge forwarder under a module-qualified name.
+///
+/// A `use <package> as <alias>` import reaches the resolver as a member
+/// expression (`alias.symbol`), and the resolver folds that back to the package
+/// path instead of the symbol. The bridge therefore rewrites those member
+/// expressions to this alias, which resolves like any other local callable while
+/// still pointing at the package export symbol.
+pub(crate) fn render_imported_dependency_public_function_value_alias(
+    module_import_path: &[String],
+    function: &FunctionDecl,
+    contents: &str,
+) -> Option<String> {
+    if !supports_dependency_public_function_import_bridge(function) {
+        return None;
+    }
+    let callable_type = render_dependency_bridge_callable_type(function, contents);
+    let local_forwarder_name =
+        dependency_public_function_local_forwarder_name(module_import_path, function.name.as_str());
+    let value_alias_name =
+        dependency_public_function_value_alias_name(module_import_path, function.name.as_str());
+    Some(format!(
+        "const {value_alias_name}: {callable_type} = {local_forwarder_name}"
+    ))
 }
 
 pub(crate) fn render_dependency_public_function_export_wrapper(

@@ -11,6 +11,7 @@ use crate::dependency_bridge_names::{
     render_imported_dependency_public_function_forwarder,
     supports_dependency_public_function_import_bridge,
 };
+use crate::dependency_bridge_package_import_values::collect_package_import_value_aliases;
 use crate::dependency_bridge_public_function_errors::DependencyPublicFunctionForwarderError;
 use crate::dependency_bridge_public_types::{
     collect_dependency_public_function_type_dependencies, dependency_public_type_bridge_candidates,
@@ -178,6 +179,18 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
                 .or_default()
                 .extend(type_dependencies);
         }
+        collect_package_import_value_aliases(
+            dependency_package,
+            dependency_manifest_path,
+            &module_import_path,
+            function,
+            contents,
+            root_module,
+            occupied_root_names,
+            owners_by_symbol,
+            forwarders,
+            source_rewrites,
+        )?;
     }
 
     Ok(())

@@ -24,6 +24,19 @@ pub(super) fn dependency_public_function_local_forwarder_name(
     rendered
 }
 
+pub(crate) fn dependency_public_function_value_alias_name(
+    module_import_path: &[String],
+    symbol_name: &str,
+) -> String {
+    let mut rendered = String::from("__ql_bridge_value_");
+    for segment in module_import_path {
+        rendered.push_str(&sanitize_dependency_bridge_identifier_fragment(segment));
+        rendered.push('_');
+    }
+    rendered.push_str(&sanitize_dependency_bridge_identifier_fragment(symbol_name));
+    rendered
+}
+
 pub(super) fn dependency_public_method_export_name(
     module_import_path: &[String],
     struct_name: &str,
