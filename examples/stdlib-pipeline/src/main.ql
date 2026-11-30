@@ -1,7 +1,7 @@
 use std.io.create_dir as create_dir
 use std.io.exists as exists
 use std.io.free_string as free_string
-use std.io.read_all as read_all
+use std.io.read_file as read_file
 use std.io.write_file as write_file
 use std.string.byte_at as byte_at
 use std.string.len as len
@@ -733,7 +733,7 @@ fn main() -> Int {
     let input_path: String = "examples/stdlib-pipeline/data/sales.tsv"
     let output_path: String = "target/examples/stdlib-pipeline/summary.tsv"
 
-    let (source, source_len) = read_all(input_path)
+    let (source, source_len) = read_file(input_path)
     if source_len < 0 {
         return STATUS_INPUT_UNREADABLE
     }

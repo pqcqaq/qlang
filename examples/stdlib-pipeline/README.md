@@ -81,7 +81,7 @@ Gamma	100
 
 流水线本身按顺序做六件事：
 
-1. **读**——`std.io.read_all` 一次读成 `(String, Int)`；`Int` 是字节数，
+1. **读**——`std.io.read_file` 一次读成 `(String, Int)`；`Int` 是字节数，
    `-1` 表示失败。空文件单独识别，不当作错误。
 2. **切行**——`find_byte` 找 `\n`；没有 `\n` 的末行用文本长度收尾，所以
    末尾没有换行的文件照样正确。`\r`（CRLF 文件）和行尾空格由 `trim_right`
@@ -114,7 +114,7 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 `std.array` 与 `std.string` 都导出 `len` / `is_empty` / `contains` / `index_of`，
 `std.array.at` 又与 `std.memory.at` 同名。于是可选集合很小：`std.string`（`len`、
-`byte_at`）与 `std.io`（`read_all`、`write_file`、`create_dir`、`exists`、
+`byte_at`）与 `std.io`（`read_file`、`write_file`、`create_dir`、`exists`、
 `free_string`）的导出名完全不相交，这就是最终的两个依赖。
 
 代价是**不能依赖 `std.memory`**（它会和 `std.string` 撞 `at`），所以本模块
@@ -143,7 +143,7 @@ hint: keep direct dependency public function names unique until package-qualifie
    * 行扫描用 `cursor = end + 1` 单向前进，靠 `cursor < width` 收尾。
 4. **`unsafe { *p } as Int` 不行**——`as` 直接跟在块表达式后面报
    `expected expression`。要先 `let b: U8 = unsafe { *p }`，再 `b as Int`。
-5. **跨包不能返回 `Option[T]` / `Result[T, E]`**（元组可以，`read_all` 的
+5. **跨包不能返回 `Option[T]` / `Result[T, E]`**（元组可以，`read_file` 的
    `(String, Int)` 就是证明）。所以全部可失败路径都是 `Int` 状态码或哨兵值，
    和 `std.io` 自己的约定一致。
 6. **`main` 没有打印**。没有 `println` / `eprintln`，`ql run` 也不回显返回值。
@@ -159,5 +159,5 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 `stdlib/examples/starter/` 是 `ql test` 的冒烟素材，一个函数把所有公开 API 串一遍；
 这个示例相反：一个**能跑出文件**的完整程序，用到的 API 反而很少
-（`read_all` / `write_file` / `create_dir` / `exists` / `free_string` / `len` /
+（`read_file` / `write_file` / `create_dir` / `exists` / `free_string` / `len` /
 `byte_at`），其余全是在语言层手写的。两者不重叠。
