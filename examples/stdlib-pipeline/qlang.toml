@@ -1,0 +1,6 @@
+[package]
+name = "examples.stdlib-pipeline"
+
+[dependencies]
+"std.string" = "../../stdlib/packages/string"
+"std.io" = "../../stdlib/packages/io"

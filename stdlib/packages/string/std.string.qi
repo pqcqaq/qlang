@@ -25,3 +25,25 @@ pub fn contains(text: String, needle: String) -> Bool
 pub fn concat(left: String, right: String) -> String
 
 pub fn slice(text: String, start: Int, end: Int) -> String
+
+pub fn last_index_of(text: String, needle: String) -> Int
+
+pub fn repeat(text: String, count: Int) -> String
+
+pub fn trim(text: String) -> String
+
+pub fn to_upper(text: String) -> String
+
+pub fn to_lower(text: String) -> String
+
+pub fn join(values: *String, count: Int, separator: String) -> String
+
+pub fn join_tail(values: *String, offset: Int, count: Int, separator: String) -> String
+
+pub fn join_two(left: String, right: String, separator: String) -> String
+
+pub fn replace(text: String, needle: String, replacement: String) -> String
+
+pub fn split_count(text: String, separator: String) -> Int
+
+pub fn split_into(text: String, separator: String, buffer: *String, capacity: Int) -> Int

@@ -1,0 +1,20 @@
+// qlang interface v1
+// package: std.strconv
+
+// source: src/lib.ql
+package std.strconv
+
+use std.string.byte_at as string_byte_at
+use std.string.len as string_len
+
+pub fn format_int_radix(value: Int, radix: Int) -> String
+
+pub fn format_int(value: Int) -> String
+
+pub fn format_hex(value: Int) -> String
+
+pub fn format_bool(value: Bool) -> String
+
+pub fn parse_int_radix(text: String, radix: Int) -> (Int, Bool)
+
+pub fn parse_int(text: String) -> (Int, Bool)

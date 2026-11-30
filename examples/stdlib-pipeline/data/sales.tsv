@@ -1,0 +1,12 @@
+zeta	7
+# a comment line
+alpha	10
+beta	 20 
+alpha	5
+
+missing-tab
+	99
+bad-amount	xx
+beta	-3
+zeta	0
+Gamma	100

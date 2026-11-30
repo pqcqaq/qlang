@@ -9,6 +9,17 @@ use std.string.is_empty as is_empty
 use std.string.len as len
 use std.string.slice as slice
 use std.string.starts_with as starts_with
+use std.string.join as join
+use std.string.join_tail as join_tail
+use std.string.join_two as join_two
+use std.string.last_index_of as last_index_of
+use std.string.repeat as repeat
+use std.string.replace as replace
+use std.string.split_count as split_count
+use std.string.split_into as split_into
+use std.string.to_lower as to_lower
+use std.string.to_upper as to_upper
+use std.string.trim as trim
 
 fn check_int(actual: Int, expected: Int) -> Int {
     if actual == expected {
@@ -166,6 +177,176 @@ fn ended_comma(text: String) -> Bool {
     return ends_with(text, "lang")
 }
 
+extern "c" {
+    fn malloc(bytes: Int) -> *mut U8;
+}
+
+fn last_index_status() -> Int {
+    let repeated = sum_statuses([
+        check_int(last_index_of("hello", "l"), 3),
+        check_int(last_index_of("hello", "lo"), 3),
+        check_int(last_index_of("hello", "hello"), 0),
+        check_int(last_index_of("hello", ""), 5),
+        check_int(last_index_of("hello", "z"), 0 - 1),
+        check_int(last_index_of("hello", "helloo"), 0 - 1),
+        check_int(last_index_of("", ""), 0),
+        check_int(last_index_of("", "a"), 0 - 1),
+        check_int(last_index_of("aaaa", "aa"), 2),
+    ])
+    return repeated
+}
+
+fn repeat_status() -> Int {
+    let tripled = repeat("ab", 3)
+    let repeated = sum_statuses([
+        check_int(len(tripled), 6),
+        check_bool(equal(tripled, "ababab"), true),
+        check_int(byte_at(tripled, 4), 97),
+        check_int(len(repeat("ab", 0)), 0),
+        check_bool(equal(repeat("ab", 0), ""), true),
+        check_int(len(repeat("ab", 0 - 2)), 0),
+        check_int(len(repeat("", 5)), 0),
+        check_int(len(repeat("a", 1)), 1),
+        check_bool(equal(repeat("x", 1), "x"), true),
+        check_int(len("ab"), 2),
+    ])
+    return repeated
+}
+
+fn trim_status() -> Int {
+    let spaced = trim("  hi  ")
+    let tabbed = trim("	hi	")
+    let body = trim("abc")
+    let edge = trim("  	 ")
+    let statuses = sum_statuses([
+        check_int(len(spaced), 2),
+        check_bool(equal(spaced, "hi"), true),
+        check_int(byte_at(spaced, 0), 104),
+        check_bool(equal(tabbed, "hi"), true),
+        check_int(len(tabbed), 2),
+        check_bool(equal(body, "abc"), true),
+        check_int(len(trim(body)), 3),
+        check_int(len(edge), 0),
+        check_bool(equal(edge, ""), true),
+        check_int(len(trim("")), 0),
+        check_int(len(trim(" x")), 1),
+        check_int(len(trim("x ")), 1),
+        check_int(len(trim(" a b ")), 3),
+        check_int(len(trim("	x")), 1),
+        check_int(len(trim("x	")), 1),
+    ])
+    return statuses
+}
+
+fn case_status() -> Int {
+    let upper = to_upper("aBz9_")
+    let lower = to_lower("aBz9_")
+    let statuses = sum_statuses([
+        check_bool(equal(upper, "ABZ9_"), true),
+        check_int(len(upper), 5),
+        check_int(byte_at(upper, 0), 65),
+        check_int(byte_at(upper, 1), 66),
+        check_int(byte_at(upper, 2), 90),
+        check_int(byte_at(upper, 3), 57),
+        check_bool(equal(lower, "abz9_"), true),
+        check_int(byte_at(lower, 0), 97),
+        check_int(byte_at(lower, 1), 98),
+        check_int(byte_at(lower, 2), 122),
+        check_bool(equal(to_upper(""), ""), true),
+        check_int(len(to_lower("")), 0),
+        check_bool(equal(to_upper(to_lower("MiXeD")), "MIXED"), true),
+    ])
+    return statuses
+}
+
+fn join_status() -> Int {
+    let raw = malloc(64)
+    let buffer: *mut String = unsafe { raw as *mut String }
+    let slot0: *mut String = unsafe { buffer }
+    let slot1: *mut String = unsafe { buffer + 1 }
+    let slot2: *mut String = unsafe { buffer + 2 }
+    unsafe { *slot0 = "a" }
+    unsafe { *slot1 = "bb" }
+    unsafe { *slot2 = "ccc" }
+    let joined = join(buffer, 3, "-")
+    let joined_empty_separator = join(buffer, 3, "")
+    let joined_one = join(buffer, 1, "-")
+    let joined_none = join(buffer, 0, "-")
+    let tailed = join_tail(buffer, 1, 2, "-")
+    let paired = join_two("a", "bb", "-")
+    let statuses = sum_statuses([
+        check_int(len(joined), 8),
+        check_bool(equal(joined, "a-bb-ccc"), true),
+        check_int(byte_at(joined, 1), 45),
+        check_int(byte_at(joined, 2), 98),
+        check_bool(equal(joined_empty_separator, "abbccc"), true),
+        check_bool(equal(joined_one, "a"), true),
+        check_int(len(joined_none), 0),
+        check_bool(equal(joined_none, ""), true),
+        check_bool(equal(tailed, "bb-ccc"), true),
+        check_int(len(tailed), 6),
+        check_bool(equal(paired, "a-bb"), true),
+        check_int(len(join_two("", "", "--")), 2),
+        check_int(len(join_two("a", "", "-")), 2),
+    ])
+    return statuses
+}
+
+fn replace_status() -> Int {
+    let swapped = replace("a-b-c", "-", "_")
+    let dropped = replace("hello", "l", "")
+    let grown = replace("hello", "l", "LL")
+    let absent = replace("hello", "z", "!")
+    let statuses = sum_statuses([
+        check_bool(equal(swapped, "a_b_c"), true),
+        check_int(len(swapped), 5),
+        check_bool(equal(dropped, "heo"), true),
+        check_int(len(dropped), 3),
+        check_bool(equal(grown, "heLLLLo"), true),
+        check_int(len(grown), 7),
+        check_bool(equal(absent, "hello"), true),
+        check_int(len(absent), 5),
+        check_bool(equal(replace("aaa", "aa", "b"), "ba"), true),
+        check_bool(equal(replace("", "a", "b"), ""), true),
+        check_bool(equal(replace("ab", "", "-"), "-a-b-"), true),
+        check_int(len(replace("ab", "", "-")), 5),
+        check_bool(equal(replace("hello", "hello", "hi"), "hi"), true),
+    ])
+    return statuses
+}
+
+fn split_status() -> Int {
+    let counting = sum_statuses([
+        check_int(split_count("a-b-c", "-"), 3),
+        check_int(split_count("hello", "z"), 1),
+        check_int(split_count("", "-"), 1),
+        check_int(split_count("--", "-"), 3),
+        check_int(split_count("a--b", "-"), 3),
+        check_int(split_count("hello", ""), 6),
+        check_int(split_count("", ""), 1),
+    ])
+    let raw = malloc(64)
+    let buffer: *mut String = unsafe { raw as *mut String }
+    let written = split_into("a-bb-c", "-", buffer, 4)
+    let first_slot: *mut String = unsafe { buffer }
+    let third_slot: *mut String = unsafe { buffer + 2 }
+    let first: String = unsafe { *first_slot }
+    let third: String = unsafe { *third_slot }
+    let too_small = split_into("a-b-c", "-", buffer, 2)
+    let empty_separator = split_into("ab", "", buffer, 3)
+    let second_slot: *mut String = unsafe { buffer + 1 }
+    let second: String = unsafe { *second_slot }
+    let splitting = sum_statuses([
+        check_int(written, 3),
+        check_bool(equal(first, "a"), true),
+        check_bool(equal(third, "c"), true),
+        check_int(too_small, 0 - 1),
+        check_int(empty_separator, 3),
+        check_bool(equal(second, "b"), true),
+    ])
+    return counting + splitting
+}
+
 fn main() -> Int {
-    return shape_status() + equality_status() + affix_status() + search_status() + concat_status() + slice_status() + composition_status()
+    return shape_status() + equality_status() + affix_status() + search_status() + concat_status() + slice_status() + composition_status() + last_index_status() + repeat_status() + trim_status() + case_status() + join_status() + replace_status() + split_status()
 }

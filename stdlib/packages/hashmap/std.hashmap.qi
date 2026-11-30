@@ -1,0 +1,50 @@
+// qlang interface v1
+// package: std.hashmap
+
+// source: src/lib.ql
+package std.hashmap
+
+pub struct MapState {
+    capacity: Int,
+    len: Int,
+    tombstones: Int,
+    keys: *Int,
+    values: *Int,
+    tags: *U8,
+}
+
+pub struct MapIntInt {
+    state: *MapState,
+}
+
+pub fn hash_int(value: Int) -> Int
+
+pub fn hash_string(text: String) -> Int
+
+pub fn map_new(capacity: Int) -> MapIntInt
+
+pub fn map_len(map: MapIntInt) -> Int
+
+pub fn map_capacity(map: MapIntInt) -> Int
+
+pub fn map_is_empty(map: MapIntInt) -> Bool
+
+pub fn map_tombstones(map: MapIntInt) -> Int
+
+pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Int
+
+pub fn map_get(map: MapIntInt, key: Int, fallback: Int) -> Int
+
+pub fn map_contains(map: MapIntInt, key: Int) -> Bool
+
+pub fn map_remove(map: MapIntInt, key: Int) -> Int
+
+pub fn map_slot_used(map: MapIntInt, slot: Int) -> Bool
+
+pub fn map_slot_key(map: MapIntInt, slot: Int, fallback: Int) -> Int
+
+pub fn map_slot_value(map: MapIntInt, slot: Int, fallback: Int) -> Int
+
+pub fn map_occupied(map: MapIntInt) -> Int
+
+pub fn map_free(map: MapIntInt) -> Int

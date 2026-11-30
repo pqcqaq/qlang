@@ -4753,6 +4753,83 @@ fn main() -> Int {
 }
 
 #[test]
+fn accepts_std_memory_element_size_trick_and_heap_allocation() {
+    let diagnostics = diagnostic_messages(
+        r#"
+extern "c" {
+    fn malloc(bytes: Int) -> *mut U8;
+    fn free(block: *mut U8);
+}
+
+fn type_size[T](witness: *mut T) -> Int {
+    let next: *mut T = unsafe { witness + 1 }
+    let next_bytes: Int = unsafe { next as Int }
+    let base_bytes: Int = unsafe { witness as Int }
+    return next_bytes - base_bytes
+}
+
+fn alloc[T](witness: *mut T, count: Int) -> *mut T {
+    let bytes: Int = type_size(witness) * count
+    let raw: *mut U8 = unsafe { malloc(bytes) }
+    return unsafe { raw as *mut T }
+}
+
+fn write[T](pointer: *mut T, value: T) -> Int {
+    unsafe {
+        *pointer = value;
+    }
+    return 0
+}
+
+fn read[T](pointer: *mut T) -> T {
+    return unsafe { *pointer }
+}
+
+fn release[T](pointer: *mut T) -> Int {
+    let raw: *mut U8 = unsafe { pointer as *mut U8 }
+    unsafe {
+        free(raw);
+    }
+    return 0
+}
+
+fn main() -> Int {
+    let witness: *mut Int = none
+    let pointer: *mut Int = alloc(witness, 1)
+    let written = write(pointer, 41)
+    let read_back = read(pointer)
+    let released = release(pointer)
+    return read_back + written + released - 41
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected the std.memory element-size trick and typed heap allocation to type-check, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_address_of_a_non_place_expression() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let pointer: *mut Int = unsafe { &(1 + 2) }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| {
+            message.contains("cannot take the address of this expression")
+        }),
+        "expected a non-place address-of diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn rejects_a_bare_none_escaped_from_a_local_binding() {
     let diagnostics = diagnostic_messages(
         r#"

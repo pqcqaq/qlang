@@ -222,3 +222,344 @@ pub fn slice(text: String, start: Int, end: Int) -> String {
 }
 
 
+/// `matches_at` reports whether `needle` (with pre-computed `needle_width`)
+/// starts at `start`; an empty needle matches at every in-range start.
+fn matches_at(text: String, start: Int, needle: String, needle_width: Int) -> Bool {
+    var offset = 0
+    while offset < needle_width {
+        if byte_at_or(text, start + offset) != byte_at_or(needle, offset) {
+            return false
+        }
+        offset = offset + 1
+    }
+    return true
+}
+
+/// `put_byte` writes one byte into a fresh block; the value is masked by the
+/// `U8` store, so callers pass the `0..=255` byte they want.
+fn put_byte(block: *mut U8, index: Int, value: Int) -> Int {
+    let slot: *mut U8 = unsafe { block + index }
+    unsafe { *slot = value as U8; }
+    return 0
+}
+
+/// `copy_range` copies `bytes` bytes from `source[source_offset..]` to
+/// `target[target_offset..]`; a zero length copy touches nothing.
+fn copy_range(target: *mut U8, target_offset: Int, source: String, source_offset: Int, bytes: Int) -> Int {
+    if bytes > 0 {
+        let destination: *mut U8 = unsafe { target + target_offset }
+        let origin: *const U8 = unsafe { address_of(source) + source_offset }
+        let copied = memcpy(destination, origin, bytes)
+    }
+    return 0
+}
+
+fn is_space_byte(value: Int) -> Bool {
+    if value == 32 {
+        return true
+    }
+    if value == 9 {
+        return true
+    }
+    if value == 10 {
+        return true
+    }
+    if value == 13 {
+        return true
+    }
+    return false
+}
+
+/// `last_index_of` reports the last byte offset where `needle` matches, or `-1`.
+/// An empty needle reports the byte length, the last position the empty
+/// substring matches at, mirroring `index_of`'s opening match at `0`.
+pub fn last_index_of(text: String, needle: String) -> Int {
+    let needle_width = len(needle)
+    let text_width = len(text)
+    if needle_width > text_width {
+        return 0 - 1
+    }
+    var start = text_width - needle_width
+    while start >= 0 {
+        if matches_at(text, start, needle, needle_width) {
+            return start
+        }
+        start = start - 1
+    }
+    return 0 - 1
+}
+
+/// `repeat` concatenates `count` copies of `text` into one fresh block; a
+/// non-positive count yields the empty string.
+pub fn repeat(text: String, count: Int) -> String {
+    let width = len(text)
+    if count <= 0 {
+        return build(reserve(0), 0)
+    }
+    if width == 0 {
+        return build(reserve(0), 0)
+    }
+    let total = width * count
+    let block = reserve(total)
+    var index = 0
+    while index < count {
+        let copied = copy_range(block, index * width, text, 0, width)
+        index = index + 1
+    }
+    return build(block, total)
+}
+
+/// `trim` drops the ASCII whitespace (space, tab, newline, carriage return)
+/// around `text` and returns the remaining bytes as a fresh block; a text that
+/// is all whitespace yields the empty string.
+pub fn trim(text: String) -> String {
+    let width = len(text)
+    var low = 0
+    while low < width && is_space_byte(byte_at_or(text, low)) {
+        low = low + 1
+    }
+    var high = width
+    while high > low && is_space_byte(byte_at_or(text, high - 1)) {
+        high = high - 1
+    }
+    return slice(text, low, high)
+}
+
+/// `to_upper` maps `a..z` to `A..Z` and leaves every other byte alone: the
+/// transform is ASCII only and never changes the byte length.
+pub fn to_upper(text: String) -> String {
+    let width = len(text)
+    let block = reserve(width)
+    var index = 0
+    while index < width {
+        var value = byte_at_or(text, index)
+        if value >= 97 && value <= 122 {
+            value = value - 32
+        }
+        let stored = put_byte(block, index, value)
+        index = index + 1
+    }
+    return build(block, width)
+}
+
+/// `to_lower` maps `A..Z` to `a..z` and leaves every other byte alone: the
+/// transform is ASCII only and never changes the byte length.
+pub fn to_lower(text: String) -> String {
+    let width = len(text)
+    let block = reserve(width)
+    var index = 0
+    while index < width {
+        var value = byte_at_or(text, index)
+        if value >= 65 && value <= 90 {
+            value = value + 32
+        }
+        let stored = put_byte(block, index, value)
+        index = index + 1
+    }
+    return build(block, width)
+}
+
+/// `join` copies the `count` strings reached through `values` into one fresh
+/// block with `separator` between neighbours, reporting the block through the
+/// return value; `count` of `0` yields the empty string and one value is
+/// copied without a separator.
+///
+/// The array is passed as a pointer plus a runtime count because a generic
+/// `join[N]([String; N])` cannot be exported: the toolchain refuses a bridge
+/// for a public generic function whose parameter is a fixed-length array.
+/// Each slot holds one `String` (`{ ptr, i64 }`) and the strings
+/// themselves stay valid.
+pub fn join(values: *mut String, count: Int, separator: String) -> String {
+    return join_window(values, 0, count, separator)
+}
+
+/// `join_tail` is `join` over the `count` strings starting at `offset`,
+/// which lets a caller join into the middle of a slot array.
+pub fn join_tail(values: *mut String, offset: Int, count: Int, separator: String) -> String {
+    return join_window(values, offset, count, separator)
+}
+
+fn join_window(values: *mut String, offset: Int, count: Int, separator: String) -> String {
+    if count <= 0 {
+        return build(reserve(0), 0)
+    }
+    let separator_width = len(separator)
+    var total = 0
+    var index = 0
+    while index < count {
+        if index > 0 {
+            total = total + separator_width
+        }
+        let slot: *mut String = unsafe { values + offset + index }
+        let value: String = unsafe { *slot }
+        total = total + len(value)
+        index = index + 1
+    }
+    let block = reserve(total)
+    var position = 0
+    index = 0
+    while index < count {
+        if index > 0 {
+            let separator_copied = copy_range(block, position, separator, 0, separator_width)
+            position = position + separator_width
+        }
+        let slot: *mut String = unsafe { values + offset + index }
+        let value: String = unsafe { *slot }
+        let width = len(value)
+        let value_copied = copy_range(block, position, value, 0, width)
+        position = position + width
+        index = index + 1
+    }
+    return build(block, total)
+}
+
+/// `join_two` is `join` for the common two value case, so callers that do
+/// not already hold a slot array skip the allocation.
+pub fn join_two(left: String, right: String, separator: String) -> String {
+    let left_width = len(left)
+    let separator_width = len(separator)
+    let right_width = len(right)
+    let total = left_width + separator_width + right_width
+    let block = reserve(total)
+    var position = 0
+    let left_copied = copy_range(block, position, left, 0, left_width)
+    position = position + left_width
+    let separator_copied = copy_range(block, position, separator, 0, separator_width)
+    position = position + separator_width
+    let right_copied = copy_range(block, position, right, 0, right_width)
+    position = position + right_width
+    return build(block, position)
+}
+
+/// `count_matches` reports the number of non-overlapping occurrences, scanning
+/// left to right; an empty needle matches between every byte, so the count is
+/// `len(text) + 1`.
+fn count_matches(text: String, needle: String) -> Int {
+    let needle_width = len(needle)
+    let text_width = len(text)
+    if needle_width == 0 {
+        return text_width + 1
+    }
+    var matches = 0
+    var start = 0
+    while start + needle_width <= text_width {
+        if matches_at(text, start, needle, needle_width) {
+            matches = matches + 1
+            start = start + needle_width
+        } else {
+            start = start + 1
+        }
+    }
+    return matches
+}
+
+/// `replace` rewrites every non-overlapping occurrence of `needle` with
+/// `replacement` into one fresh block, scanning left to right; the inputs stay
+/// valid. An empty needle inserts `replacement` between every byte and at both
+/// ends, the same empty-substring convention `index_of` uses.
+pub fn replace(text: String, needle: String, replacement: String) -> String {
+    let needle_width = len(needle)
+    let replacement_width = len(replacement)
+    let text_width = len(text)
+    let matches = count_matches(text, needle)
+    if matches == 0 {
+        return slice(text, 0, text_width)
+    }
+    let total = text_width + matches * replacement_width - matches * needle_width
+    let block = reserve(total)
+    var cursor = 0
+    var position = 0
+    while cursor < text_width {
+        var hit = false
+        if needle_width == 0 {
+            hit = true
+        } else if cursor + needle_width <= text_width {
+            hit = matches_at(text, cursor, needle, needle_width)
+        }
+        if hit {
+            let replacement_copied = copy_range(block, position, replacement, 0, replacement_width)
+            position = position + replacement_width
+            if needle_width == 0 {
+                let kept = byte_at_or(text, cursor)
+                let stored = put_byte(block, position, kept)
+                position = position + 1
+                cursor = cursor + 1
+            } else {
+                cursor = cursor + needle_width
+            }
+        } else {
+            let kept = byte_at_or(text, cursor)
+            let stored = put_byte(block, position, kept)
+            position = position + 1
+            cursor = cursor + 1
+        }
+    }
+    if needle_width == 0 {
+        let trailing_copied = copy_range(block, position, replacement, 0, replacement_width)
+        position = position + replacement_width
+    }
+    return build(block, total)
+}
+
+/// `split_count` reports how many pieces `split_into` would produce: one more
+/// than the non-overlapping occurrence count, so a separator that never appears
+/// yields `1`. An empty separator cuts between every byte, yielding
+/// `len(text) + 1` pieces, the same convention `replace` uses for an empty
+/// needle.
+pub fn split_count(text: String, separator: String) -> Int {
+    if len(separator) == 0 {
+        return len(text) + 1
+    }
+    return count_matches(text, separator) + 1
+}
+
+/// `split_into` writes the pieces of `text` split on `separator` into the
+/// caller's buffer of `String` slots, each piece a freshly allocated block, and
+/// reports how many slots it used. It reports `-1` without writing anything
+/// when `capacity` is smaller than `split_count`. This out-parameter shape
+/// stands in for a `[String; N]` return, which cannot have a dynamic length.
+pub fn split_into(text: String, separator: String, buffer: *mut String, capacity: Int) -> Int {
+    let pieces = split_count(text, separator)
+    if capacity < pieces {
+        return 0 - 1
+    }
+    let separator_width = len(separator)
+    let text_width = len(text)
+    if separator_width == 0 {
+        var index = 0
+        while index < text_width {
+            let piece = slice(text, index, index + 1)
+            let slot: *mut String = unsafe { buffer + index }
+            unsafe { *slot = piece }
+            index = index + 1
+        }
+        let trailing = slice(text, text_width, text_width)
+        let trailing_slot: *mut String = unsafe { buffer + text_width }
+        unsafe { *trailing_slot = trailing }
+        return pieces
+    }
+    var written = 0
+    var start = 0
+    var cursor = 0
+    while cursor < text_width {
+        var hit = false
+        if cursor + separator_width <= text_width {
+            hit = matches_at(text, cursor, separator, separator_width)
+        }
+        if hit {
+            let piece = slice(text, start, cursor)
+            let slot: *mut String = unsafe { buffer + written }
+            unsafe { *slot = piece }
+            written = written + 1
+            cursor = cursor + separator_width
+            start = cursor
+        } else {
+            cursor = cursor + 1
+        }
+    }
+    let tail = slice(text, start, text_width)
+    let tail_slot: *mut String = unsafe { buffer + written }
+    unsafe { *tail_slot = tail }
+    written = written + 1
+    return written
+}

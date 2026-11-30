@@ -1,0 +1,206 @@
+package std.strconv
+
+// Number <-> text conversion in pure Qlang, byte oriented.
+//
+// `format_*` synthesize a `String` the way `std.string` does: `malloc` a block,
+// fill it, then stamp the block and its byte length into a `String` value. Every
+// block handed out is caller owned and never freed here, because the language has
+// no destructor.
+//
+// `parse_*` report failure through the `(value, ok)` tuple rather than trapping
+// or returning `Option`: `std.core.div` already reports a zero divisor that way,
+// and a tuple survives a cross-package call where `Option` does not.
+//
+// Magnitudes are carried in `U64`, not `Int`: the smallest `Int` cannot be
+// negated inside `Int`, but its magnitude (`2^63`) is a perfectly good `U64`,
+// so `Int` minimum formats without a special case.
+
+use std.string.byte_at as string_byte_at
+use std.string.len as string_len
+
+extern "c" {
+    fn malloc(bytes: Int) -> *mut U8;
+}
+
+fn reserve(bytes: Int) -> *mut U8 {
+    if bytes > 0 {
+        return malloc(bytes)
+    }
+    return malloc(1)
+}
+
+fn build(block: *mut U8, bytes: Int) -> String {
+    var out: String = "x"
+    let out_slot: *mut *const U8 = unsafe { (&out) as *mut *const U8 }
+    unsafe { *out_slot = block; }
+    let out_len: *mut Int = unsafe { (out_slot as *mut Int) + 1 }
+    unsafe { *out_len = bytes; }
+    return out
+}
+
+fn store_byte(block: *mut U8, index: Int, byte: Int) -> Int {
+    let cursor: *mut U8 = unsafe { block + index }
+    let narrowed: U8 = byte as U8
+    unsafe { *cursor = narrowed; }
+    return 0
+}
+
+/// `normalized_radix` folds an unsupported base into `10` so that every public
+/// formatting function stays total instead of returning a bogus empty string.
+fn normalized_radix(radix: Int) -> Int {
+    if radix < 2 {
+        return 10
+    }
+    if radix > 36 {
+        return 10
+    }
+    return radix
+}
+
+/// `magnitude` is the unsigned counterpart of `value`; `-2^63` maps to `2^63`,
+/// which is why the digits are counted in `U64`.
+fn magnitude(value: Int) -> U64 {
+    if value < 0 {
+        let narrowed: U64 = value as U64
+        return 0 as U64 - narrowed
+    }
+    return value as U64
+}
+
+fn digit_count(value: U64, radix: U64) -> Int {
+    var count = 1
+    var remaining = value
+    while remaining >= radix {
+        remaining = remaining / radix
+        count = count + 1
+    }
+    return count
+}
+
+fn digit_byte(digit: Int) -> Int {
+    if digit < 10 {
+        return 48 + digit
+    }
+    return 87 + digit
+}
+
+/// `format_int_radix` writes lower case digits and a leading `-`, following the
+/// usual sign-then-magnitude spelling; a radix outside `2..=36` formats decimal.
+pub fn format_int_radix(value: Int, radix: Int) -> String {
+    let base = normalized_radix(radix)
+    let wide_radix: U64 = base as U64
+    let wide_value = magnitude(value)
+    let digits = digit_count(wide_value, wide_radix)
+    var width = digits
+    if value < 0 {
+        width = width + 1
+    }
+    let block = reserve(width)
+    var cursor = width
+    var remaining = wide_value
+    while remaining > 0 as U64 {
+        let digit: U64 = remaining % wide_radix
+        remaining = remaining / wide_radix
+        cursor = cursor - 1
+        let ignored = store_byte(block, cursor, digit_byte(digit as Int))
+    }
+    if cursor == width {
+        cursor = width - 1
+        let ignored = store_byte(block, cursor, 48)
+    }
+    if value < 0 {
+        cursor = cursor - 1
+        let ignored = store_byte(block, cursor, 45)
+    }
+    return build(block, width)
+}
+
+pub fn format_int(value: Int) -> String {
+    return format_int_radix(value, 10)
+}
+
+pub fn format_hex(value: Int) -> String {
+    return format_int_radix(value, 16)
+}
+
+/// `format_bool` returns one of two constant literals, which are static data and
+/// so are not owned by the caller.
+pub fn format_bool(value: Bool) -> String {
+    if value {
+        return "true"
+    }
+    return "false"
+}
+
+fn digit_value(byte: Int) -> Int {
+    if byte >= 48 && byte <= 57 {
+        return byte - 48
+    }
+    if byte >= 97 && byte <= 122 {
+        return byte - 87
+    }
+    if byte >= 65 && byte <= 90 {
+        return byte - 55
+    }
+    return 0 - 1
+}
+
+/// `parse_int_radix` accepts an optional single `+` or `-` and then one or
+/// more digits of `radix`; it does not trim whitespace and does not accept an
+/// underscore separator. Overflow of `Int` is a failure, not a wrapped value.
+pub fn parse_int_radix(text: String, radix: Int) -> (Int, Bool) {
+    if radix < 2 {
+        return (0, false)
+    }
+    if radix > 36 {
+        return (0, false)
+    }
+    let width = string_len(text)
+    if width == 0 {
+        return (0, false)
+    }
+    let wide_radix: U64 = radix as U64
+    var cursor = 0
+    var negative = false
+    let first = string_byte_at(text, 0)
+    if first == 45 {
+        negative = true
+        cursor = 1
+    }
+    if first == 43 {
+        cursor = 1
+    }
+    if cursor == width {
+        return (0, false)
+    }
+    var limit: U64 = 9223372036854775807
+    if negative {
+        limit = limit + 1 as U64
+    }
+    var total: U64 = 0
+    while cursor < width {
+        let byte = string_byte_at(text, cursor)
+        let digit = digit_value(byte)
+        if digit < 0 {
+            return (0, false)
+        }
+        if digit >= radix {
+            return (0, false)
+        }
+        let wide_digit: U64 = digit as U64
+        if total > (limit - wide_digit) / wide_radix {
+            return (0, false)
+        }
+        total = total * wide_radix + wide_digit
+        cursor = cursor + 1
+    }
+    if negative {
+        let signed: U64 = 0 as U64 - total
+        return (signed as Int, true)
+    }
+    return (total as Int, true)
+}
+
+pub fn parse_int(text: String) -> (Int, Bool) {
+    return parse_int_radix(text, 10)
+}

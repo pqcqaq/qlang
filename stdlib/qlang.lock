@@ -104,6 +104,50 @@
     {
       "default_profile": null,
       "dependencies": [
+        "packages/core/qlang.toml"
+      ],
+      "manifest_path": "packages/memory/qlang.toml",
+      "package_name": "std.memory",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/memory/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [
+        "packages/core/qlang.toml",
+        "packages/string/qlang.toml"
+      ],
+      "manifest_path": "packages/strconv/qlang.toml",
+      "package_name": "std.strconv",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/strconv/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [],
+      "manifest_path": "packages/hashmap/qlang.toml",
+      "package_name": "std.hashmap",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/hashmap/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [
         "packages/array/qlang.toml",
         "packages/core/qlang.toml",
         "packages/option/qlang.toml",
@@ -138,6 +182,9 @@
     "packages/test/qlang.toml",
     "packages/string/qlang.toml",
     "packages/io/qlang.toml",
+    "packages/memory/qlang.toml",
+    "packages/strconv/qlang.toml",
+    "packages/hashmap/qlang.toml",
     "examples/starter/qlang.toml"
   ]
 }

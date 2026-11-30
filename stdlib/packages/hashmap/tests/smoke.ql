@@ -1,0 +1,330 @@
+use std.hashmap.hash_int as hash_int
+use std.hashmap.hash_string as hash_string
+use std.hashmap.map_capacity as map_capacity
+use std.hashmap.map_contains as map_contains
+use std.hashmap.map_free as map_free
+use std.hashmap.map_get as map_get
+use std.hashmap.map_insert as map_insert
+use std.hashmap.map_is_empty as map_is_empty
+use std.hashmap.map_len as map_len
+use std.hashmap.map_new as map_new
+use std.hashmap.map_occupied as map_occupied
+use std.hashmap.map_remove as map_remove
+use std.hashmap.map_slot_key as map_slot_key
+use std.hashmap.map_slot_used as map_slot_used
+use std.hashmap.map_slot_value as map_slot_value
+use std.hashmap.map_tombstones as map_tombstones
+use std.hashmap.MapIntInt as MapIntInt
+
+// Assertions return 0 on success; `check_*` returns 1 on failure so a test can
+// sum them and report the first failure code.
+fn check_int(actual: Int, expected: Int) -> Int {
+    if actual == expected {
+        return 0
+    }
+    return 1
+}
+
+fn check_bool(actual: Bool, expected: Bool) -> Int {
+    if actual == expected {
+        return 0
+    }
+    return 1
+}
+
+fn check_insert(actual: Int, expected: Int) -> Int {
+    if actual == expected {
+        return 0
+    }
+    return 1
+}
+
+/// Hashes must be deterministic, and distinct across a small key set.
+fn hash_status() -> Int {
+    let first: Int = hash_int(1)
+    let again: Int = hash_int(1)
+    let other: Int = hash_int(2)
+    let negatives: Int = hash_int(0 - 1)
+    let zero: Int = hash_int(0)
+    let status = check_int(first, again) + check_bool(first != other, true) + check_bool(negatives != zero, true)
+    let width: Int = hash_string("hello")
+    let width_again: Int = hash_string("hello")
+    let different: Int = hash_string("world")
+    return status + check_int(width, width_again) + check_bool(width != different, true)
+}
+
+/// A fresh map: eight buckets, empty, absent keys read as the fallback.
+fn new_status() -> Int {
+    let map: MapIntInt = map_new(4)
+    let status = check_int(map_capacity(map), 8) + check_int(map_len(map), 0) + check_bool(map_is_empty(map), true)
+    let absent: Int = map_get(map, 7, 0 - 1)
+    let missing: Int = map_get(map, 7, 0)
+    let freed: Int = map_free(map)
+    return status + check_int(absent, 0 - 1) + check_int(missing, 0) + check_bool(map_contains(map, 7), false) + check_int(freed, 0)
+}
+
+/// One insert, then a read, then an overwrite that keeps the length at one.
+fn insert_status() -> Int {
+    let map: MapIntInt = map_new(8)
+    let first: Int = map_insert(map, 42, 100)
+    let read_back: Int = map_get(map, 42, 0 - 1)
+    let present: Bool = map_contains(map, 42)
+    let status = check_insert(first, 0) + check_int(read_back, 100) + check_bool(present, true) + check_int(map_len(map), 1)
+    let again: Int = map_insert(map, 42, 200)
+    let replaced: Int = map_get(map, 42, 0 - 1)
+    let other_missing: Int = map_get(map, 41, 0 - 2)
+    let freed: Int = map_free(map)
+    return status + check_insert(again, 1) + check_int(replaced, 200) + check_int(other_missing, 0 - 2) + check_int(freed, 0)
+}
+
+/// Capacity is a power of two of at least eight whatever the caller asked for.
+fn capacity_status() -> Int {
+    let tiny: MapIntInt = map_new(0)
+    let negative: MapIntInt = map_new(0 - 3)
+    let odd: MapIntInt = map_new(5)
+    let exact: MapIntInt = map_new(16)
+    let status = check_int(map_capacity(tiny), 8) + check_int(map_capacity(negative), 8) + check_int(map_capacity(odd), 8) + check_int(map_capacity(exact), 16)
+    let first: Int = map_free(tiny)
+    let second: Int = map_free(negative)
+    let third: Int = map_free(odd)
+    let fourth: Int = map_free(exact)
+    return status + first + second + third + fourth
+}
+
+/// Collisions: keys that share `hash_int(key) & 7` must all be reachable.
+/// This is the case open addressing exists for, so it is asserted explicitly.
+fn collision_status() -> Int {
+    // With an eight bucket table, `bucket_of` is `hash & 7`. Collect the first
+    // five keys landing in bucket 0 so the walk crosses real collisions.
+    var found: Int = 0
+    var first: Int = 0
+    var second: Int = 0
+    var third: Int = 0
+    var fourth: Int = 0
+    var fifth: Int = 0
+    var candidate: Int = 0
+    while found < 5 {
+        let bucket: Int = hash_int(candidate) & 7
+        if bucket == 0 {
+            if found == 0 {
+                first = candidate
+            } else {
+                if found == 1 {
+                    second = candidate
+                } else {
+                    if found == 2 {
+                        third = candidate
+                    } else {
+                        if found == 3 {
+                            fourth = candidate
+                        } else {
+                            fifth = candidate
+                        }
+                    }
+                }
+            }
+            found = found + 1
+        }
+        candidate = candidate + 1
+    }
+    let map: MapIntInt = map_new(8)
+    let s1: Int = map_insert(map, first, 10)
+    let s2: Int = map_insert(map, second, 20)
+    let s3: Int = map_insert(map, third, 30)
+    let s4: Int = map_insert(map, fourth, 40)
+    let s5: Int = map_insert(map, fifth, 50)
+    let status = check_int(map_len(map), 5) + check_int(s1 + s2 + s3 + s4 + s5, 0)
+    let reads = check_int(map_get(map, first, 0 - 1), 10) + check_int(map_get(map, second, 0 - 1), 20) + check_int(map_get(map, third, 0 - 1), 30) + check_int(map_get(map, fourth, 0 - 1), 40) + check_int(map_get(map, fifth, 0 - 1), 50)
+    let occupied: Int = map_occupied(map)
+    let freed: Int = map_free(map)
+    return status + reads + check_int(occupied, 5) + check_int(freed, 0)
+}
+
+/// Growth: a hundred sequential inserts all survive the doubling, and the
+/// capacity really grew past the initial eight.
+fn growth_status() -> Int {
+    var map: MapIntInt = map_new(8)
+    var index: Int = 0
+    var insert_status_total: Int = 0
+    while index < 100 {
+        insert_status_total = insert_status_total + map_insert(map, index, index * 3)
+        index = index + 1
+    }
+    let status = check_int(map_len(map), 100) + check_int(insert_status_total, 0) + check_bool(map_capacity(map) > 8, true)
+    var read_status: Int = 0
+    index = 0
+    while index < 100 {
+        read_status = read_status + check_int(map_get(map, index, 0 - 1), index * 3)
+        index = index + 1
+    }
+    let occupied: Int = map_occupied(map)
+    let freed: Int = map_free(map)
+    return status + read_status + check_int(occupied, 100) + check_int(freed, 0)
+}
+
+/// Deletion leaves a tombstone, a later insert reuses it, and lookups past a
+/// tombstone still find their key.
+fn removal_status() -> Int {
+    // Three keys in the same bucket, so removing the middle one leaves a
+    // tombstone between two live entries of one probe run.
+    var found: Int = 0
+    var first: Int = 0
+    var second: Int = 0
+    var third: Int = 0
+    var candidate: Int = 0
+    while found < 3 {
+        let bucket: Int = hash_int(candidate) & 7
+        if bucket == 5 {
+            if found == 0 {
+                first = candidate
+            } else {
+                if found == 1 {
+                    second = candidate
+                } else {
+                    third = candidate
+                }
+            }
+            found = found + 1
+        }
+        candidate = candidate + 1
+    }
+    let map: MapIntInt = map_new(8)
+    let s1: Int = map_insert(map, first, 1)
+    let s2: Int = map_insert(map, second, 2)
+    let s3: Int = map_insert(map, third, 3)
+    let removed: Int = map_remove(map, second)
+    let after_status = check_int(map_len(map), 2) + check_int(map_tombstones(map), 1) + check_bool(map_contains(map, second), false)
+    // Both neighbours of the tombstone must still be reachable.
+    let neighbours = check_int(map_get(map, first, 0 - 1), 1) + check_int(map_get(map, third, 0 - 1), 3)
+    let absent_removal: Int = map_remove(map, second)
+    let absent_status = check_int(absent_removal, 1)
+    // Reusing the tombstone: the same key comes back and the tombstone count
+    // returns to zero.
+    let reinstated: Int = map_insert(map, second, 22)
+    let reused_status = check_int(reinstated, 0) + check_int(map_tombstones(map), 0) + check_int(map_get(map, second, 0 - 1), 22) + check_int(map_len(map), 3)
+    let freed: Int = map_free(map)
+    return s1 + s2 + s3 + check_int(removed, 0) + after_status + neighbours + absent_status + reused_status + check_int(freed, 0)
+}
+
+/// Iteration over the slots visits exactly the live entries.
+fn iteration_status() -> Int {
+    let map: MapIntInt = map_new(8)
+    let status = check_int(map_insert(map, 11, 110), 0) + check_int(map_insert(map, 22, 220), 0) + check_int(map_insert(map, 33, 330), 0)
+    let capacity: Int = map_capacity(map)
+    var seen: Int = 0
+    var summed_keys: Int = 0
+    var summed_values: Int = 0
+    var slot: Int = 0
+    while slot < capacity {
+        let used: Bool = map_slot_used(map, slot)
+        if used {
+            seen = seen + 1
+            summed_keys = summed_keys + map_slot_key(map, slot, 0)
+            summed_values = summed_values + map_slot_value(map, slot, 0)
+        }
+        slot = slot + 1
+    }
+    let out_of_range = check_bool(map_slot_used(map, capacity), false) + check_bool(map_slot_used(map, 0 - 1), false) + check_int(map_slot_key(map, capacity, 0 - 9), 0 - 9) + check_int(map_slot_value(map, 0 - 1, 0 - 9), 0 - 9)
+    let freed: Int = map_free(map)
+    return status + check_int(seen, 3) + check_int(summed_keys, 66) + check_int(summed_values, 660) + out_of_range + check_int(freed, 0)
+}
+
+/// Clear by removing everything: length returns to zero and every key is gone.
+fn clear_status() -> Int {
+    let map: MapIntInt = map_new(8)
+    var index: Int = 0
+    var inserted: Int = 0
+    while index < 12 {
+        inserted = inserted + map_insert(map, index, index)
+        index = index + 1
+    }
+    index = 0
+    var removed: Int = 0
+    while index < 12 {
+        removed = removed + map_remove(map, index)
+        index = index + 1
+    }
+    let status = check_int(inserted, 0) + check_int(removed, 0) + check_int(map_len(map), 0) + check_bool(map_is_empty(map), true) + check_int(map_occupied(map), 0)
+    let freed: Int = map_free(map)
+    return status + check_int(freed, 0)
+}
+
+/// Adversarial clustering: forty keys forced into the same bucket of the initial
+/// table, so the probe walk — not key spread — is what has to stay correct.
+fn clustering_status() -> Int {
+    let map: MapIntInt = map_new(8)
+    var found: Int = 0
+    var candidate: Int = 0
+    var inserted: Int = 0
+    while found < 40 {
+        let bucket: Int = hash_int(candidate) & 7
+        if bucket == 3 {
+            inserted = inserted + map_insert(map, candidate, candidate)
+            found = found + 1
+        }
+        candidate = candidate + 1
+    }
+    let status = check_int(inserted, 0) + check_int(map_len(map), 40) + check_bool(map_capacity(map) >= 64, true)
+    found = 0
+    candidate = 0
+    var read_status: Int = 0
+    while found < 40 {
+        let bucket: Int = hash_int(candidate) & 7
+        if bucket == 3 {
+            read_status = read_status + check_int(map_get(map, candidate, 0 - 1), candidate)
+            found = found + 1
+        }
+        candidate = candidate + 1
+    }
+    // Remove the first twenty: they leave tombstones inside one probe run.
+    found = 0
+    candidate = 0
+    var removed_status: Int = 0
+    while found < 20 {
+        let bucket: Int = hash_int(candidate) & 7
+        if bucket == 3 {
+            removed_status = removed_status + check_int(map_remove(map, candidate), 0)
+            found = found + 1
+        }
+        candidate = candidate + 1
+    }
+    let after = check_int(map_tombstones(map), 20) + check_int(map_len(map), 20) + check_int(map_occupied(map), 20)
+    // Re-insert all forty: survivors overwrite, removed keys reuse tombstones.
+    found = 0
+    candidate = 0
+    var rewrote: Int = 0
+    var revived: Int = 0
+    while found < 40 {
+        let bucket: Int = hash_int(candidate) & 7
+        if bucket == 3 {
+            let outcome: Int = map_insert(map, candidate, candidate + 2)
+            if outcome == 1 {
+                rewrote = rewrote + 1
+            }
+            if outcome == 0 {
+                revived = revived + 1
+            }
+            found = found + 1
+        }
+        candidate = candidate + 1
+    }
+    let reuse_status = check_int(rewrote, 20) + check_int(revived, 20) + check_int(map_tombstones(map), 0) + check_int(map_len(map), 40)
+    found = 0
+    candidate = 0
+    var final_status: Int = 0
+    while found < 40 {
+        let bucket: Int = hash_int(candidate) & 7
+        if bucket == 3 {
+            final_status = final_status + check_int(map_get(map, candidate, 0 - 1), candidate + 2)
+            found = found + 1
+        }
+        candidate = candidate + 1
+    }
+    let freed: Int = map_free(map)
+    return status + read_status + removed_status + after + reuse_status + final_status + check_int(freed, 0)
+}
+
+fn main() -> Int {
+    let total = hash_status() + new_status() + insert_status() + capacity_status() + collision_status() + growth_status() + removal_status() + iteration_status() + clear_status() + clustering_status()
+    return total
+}

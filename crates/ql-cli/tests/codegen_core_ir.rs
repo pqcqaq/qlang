@@ -139,6 +139,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "raw pointer write through, element-scaled offsets, pointer difference, and ordered comparisons LLVM IR regression",
         },
         CoreIrCase {
+            name: "raw_pointer_heap_allocation_llvm_ir",
+            source_relative: "fixtures/codegen/pass/raw_pointer_heap_allocation.ql",
+            expected_relative: "tests/codegen/pass/raw_pointer_heap_allocation.ll",
+            context: "C-ABI `malloc`/`free` declarations with heap allocation, write through a retyped raw pointer, read back, and release LLVM IR regression",
+        },
+        CoreIrCase {
             name: "var_self_receiver_write_back_llvm_ir",
             source_relative: "fixtures/codegen/pass/var_self_receiver_write_back.ql",
             expected_relative: "tests/codegen/pass/var_self_receiver_write_back.ll",

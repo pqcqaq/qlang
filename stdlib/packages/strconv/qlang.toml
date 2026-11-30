@@ -1,0 +1,6 @@
+[package]
+name = "std.strconv"
+
+[dependencies]
+"std.core" = "../core"
+"std.string" = "../string"
