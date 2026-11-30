@@ -90,6 +90,19 @@
     },
     {
       "default_profile": null,
+      "dependencies": [],
+      "manifest_path": "packages/io/qlang.toml",
+      "package_name": "std.io",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/io/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
       "dependencies": [
         "packages/array/qlang.toml",
         "packages/core/qlang.toml",
@@ -124,6 +137,7 @@
     "packages/array/qlang.toml",
     "packages/test/qlang.toml",
     "packages/string/qlang.toml",
+    "packages/io/qlang.toml",
     "examples/starter/qlang.toml"
   ]
 }

@@ -1,0 +1,31 @@
+// qlang interface v1
+// package: std.io
+
+// source: src/lib.ql
+package std.io
+
+pub fn write_file(path: String, contents: String) -> Int
+
+pub fn append_file(path: String, contents: String) -> Int
+
+pub fn read_file(path: String, buffer: *U8, capacity: Int) -> Int
+
+pub fn create_file(path: String) -> Int
+
+pub fn file_size(path: String) -> Int
+
+pub fn exists(path: String) -> Bool
+
+pub fn remove_file(path: String) -> Int
+
+pub fn rename_file(from: String, to: String) -> Int
+
+pub fn create_dir(path: String) -> Int
+
+pub fn remove_dir(path: String) -> Int
+
+pub fn read_all(path: String) -> (String, Int)
+
+pub fn join_path(parent: String, child: String) -> String
+
+pub fn free_string(text: String) -> Int
