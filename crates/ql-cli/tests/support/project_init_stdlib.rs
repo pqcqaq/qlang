@@ -6,7 +6,7 @@ use serde_json::Value as JsonValue;
 
 use super::{
     TempDir, executable_output_path, expect_empty_stderr, expect_stdout_contains_all,
-    expect_success, ql_command, run_command_capture, static_library_output_path,
+    expect_success, ql_command, run_command_capture, static_library_output_path, workspace_root,
 };
 
 pub const STDLIB_PACKAGES: [(&str, &str); 5] = [
@@ -672,23 +672,39 @@ pub fn assert_repo_stdlib_starter_check_json(
     assert_eq!(check_json["failing_manifests"], serde_json::json!([]));
     assert_eq!(check_json["sync_interfaces"], false);
     assert_eq!(check_json["written_interfaces"], serde_json::json!([]));
+    let starter_member = repo_stdlib_member_of_package(stdlib_root, "stdlib.starter");
+    // The selected package is checked on its own; its dependency interfaces are
+    // loaded, so both sets follow the starter manifest.
+    let starter_sources: Vec<String> = repo_stdlib_member_targets(stdlib_root, &starter_member)
+        .into_iter()
+        .map(|(_, path)| json_path(&stdlib_root.join(&starter_member).join(path)))
+        .collect();
     assert_eq!(
         check_json["checked_files"],
-        serde_json::json!([
-            json_path(&stdlib_root.join("examples/starter/src/lib.ql")),
-            json_path(&stdlib_root.join("examples/starter/src/main.ql")),
-        ]),
+        serde_json::json!(starter_sources),
         "{context} should check only the selected starter package sources"
     );
+    let mut dependency_interfaces: Vec<String> =
+        repo_stdlib_dependency_closure(stdlib_root, &starter_member)
+            .into_iter()
+            .map(|(member, package_name)| {
+                json_path(&stdlib_root.join(member).join(format!("{package_name}.qi")))
+            })
+            .collect();
+    dependency_interfaces.sort();
+    let mut loaded_interfaces: Vec<String> = check_json["loaded_interfaces"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{context} should load dependency interfaces: {check_json}"))
+        .iter()
+        .map(|path| {
+            path.as_str()
+                .unwrap_or_else(|| panic!("{context} should report string interface paths"))
+                .to_owned()
+        })
+        .collect();
+    loaded_interfaces.sort();
     assert_eq!(
-        check_json["loaded_interfaces"],
-        serde_json::json!([
-            json_path(&stdlib_root.join("packages/array/std.array.qi")),
-            json_path(&stdlib_root.join("packages/core/std.core.qi")),
-            json_path(&stdlib_root.join("packages/option/std.option.qi")),
-            json_path(&stdlib_root.join("packages/result/std.result.qi")),
-            json_path(&stdlib_root.join("packages/test/std.test.qi")),
-        ]),
+        loaded_interfaces, dependency_interfaces,
         "{context} should load the starter dependency interfaces"
     );
 }
@@ -706,28 +722,29 @@ pub fn assert_repo_stdlib_status_json(context: &str, status_json: &JsonValue, st
     let members = status_json["members"]
         .as_array()
         .unwrap_or_else(|| panic!("{context} should expose workspace members: {status_json}"));
-    assert_eq!(
-        members.len(),
-        6,
-        "{context} should expose every stdlib member"
+    assert_repo_stdlib_members_report_every_declared_member(
+        context,
+        members.iter().map(|member| {
+            member["member"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{context} should report member paths: {member}"))
+        }),
+        stdlib_root,
     );
 
-    for (member_path, package_name, interface_path) in [
-        ("packages/core", "std.core", "std.core.qi"),
-        ("packages/option", "std.option", "std.option.qi"),
-        ("packages/result", "std.result", "std.result.qi"),
-        ("packages/array", "std.array", "std.array.qi"),
-        ("packages/test", "std.test", "std.test.qi"),
-        ("examples/starter", "stdlib.starter", "stdlib.starter.qi"),
-    ] {
-        let member = members
-            .iter()
-            .find(|actual| actual["member"] == member_path)
-            .unwrap_or_else(|| panic!("{context} should expose member `{member_path}`"));
-        assert_eq!(member["package_name"], package_name);
+    for member in members {
+        let member_path = member["member"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{context} should report a member path: {member}"));
+        let package_name = stdlib_member_package_name(stdlib_root, member_path);
+        assert_eq!(member["package_name"], package_name.as_str());
         assert_eq!(
             member["interface"]["path"],
-            json_path(&stdlib_root.join(member_path).join(interface_path))
+            json_path(
+                &stdlib_root
+                    .join(member_path)
+                    .join(format!("{package_name}.qi"))
+            )
         );
         assert_eq!(member["interface"]["status"], "valid");
         assert_eq!(member["interface"]["detail"], JsonValue::Null);
@@ -757,57 +774,50 @@ pub fn assert_repo_stdlib_starter_status_json(
         1,
         "{context} should expose only the selected starter member"
     );
+    let starter_member = repo_stdlib_member_of_package(stdlib_root, "stdlib.starter");
     let starter = &members[0];
-    assert_eq!(starter["member"], "examples/starter");
+    assert_eq!(starter["member"], starter_member.as_str());
     assert_eq!(starter["package_name"], "stdlib.starter");
     assert_eq!(
         starter["manifest_path"],
-        json_path(&stdlib_root.join("examples/starter/qlang.toml"))
+        json_path(&stdlib_root.join(&starter_member).join("qlang.toml"))
     );
     assert_eq!(
         starter["interface"]["path"],
-        json_path(&stdlib_root.join("examples/starter/stdlib.starter.qi"))
+        json_path(&stdlib_root.join(&starter_member).join("stdlib.starter.qi"))
     );
     assert_eq!(starter["interface"]["status"], "valid");
     assert_eq!(starter["interface"]["detail"], JsonValue::Null);
     assert_eq!(starter["interface"]["stale_reasons"], serde_json::json!([]));
     assert_eq!(
         starter["targets"],
-        serde_json::json!([
-            {
-                "kind": "lib",
-                "path": "src/lib.ql",
-            },
-            {
-                "kind": "bin",
-                "path": "src/main.ql",
-            }
-        ])
+        serde_json::json!(
+            repo_stdlib_member_targets(stdlib_root, &starter_member)
+                .into_iter()
+                .map(|(kind, path)| serde_json::json!({ "kind": kind, "path": path }))
+                .collect::<Vec<_>>()
+        )
     );
 
     let dependencies = starter["dependencies"]
         .as_array()
         .unwrap_or_else(|| panic!("{context} should expose starter dependencies: {status_json}"));
+    let expected_dependencies = repo_stdlib_starter_dependencies(stdlib_root);
     assert_eq!(
         dependencies.len(),
-        5,
+        expected_dependencies.len(),
         "{context} should expose every starter dependency"
     );
-    for (package_name, member, dependency_path) in [
-        ("std.array", "packages/array", "../../packages/array"),
-        ("std.core", "packages/core", "../../packages/core"),
-        ("std.option", "packages/option", "../../packages/option"),
-        ("std.result", "packages/result", "../../packages/result"),
-        ("std.test", "packages/test", "../../packages/test"),
-    ] {
+    for (package_name, dependency_path) in &expected_dependencies {
+        let member = dependency_path.trim_start_matches("../../");
         assert!(
             dependencies.iter().any(|actual| {
                 actual["kind"] == "workspace"
-                    && actual["package_name"] == package_name
+                    && actual["package_name"] == package_name.as_str()
                     && actual["member"] == member
-                    && actual["dependency_path"] == dependency_path
+                    && actual["dependency_path"] == dependency_path.as_str()
                     && actual["manifest_path"]
-                        == json_path(&stdlib_root.join(format!("{member}/qlang.toml")))
+                        == json_path(&stdlib_root.join(member).join("qlang.toml"))
             }),
             "{context} should expose dependency `{package_name}`: {status_json}"
         );
@@ -824,26 +834,48 @@ pub fn assert_repo_stdlib_graph_json(context: &str, graph_json: &JsonValue, stdl
     assert_eq!(graph_json["interface"], JsonValue::Null);
     assert_eq!(graph_json["references"], serde_json::json!([]));
     assert_eq!(graph_json["reference_interfaces"], serde_json::json!([]));
-    assert_eq!(
-        graph_json["workspace_members"],
-        serde_json::json!([
-            "packages/core",
-            "packages/option",
-            "packages/result",
-            "packages/array",
-            "packages/test",
-            "examples/starter"
-        ])
+    assert_repo_stdlib_members_report_every_declared_member(
+        context,
+        graph_json["workspace_members"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{context} should expose workspace members: {graph_json}"))
+            .iter()
+            .map(|member| {
+                member
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{context} should report member paths: {member}"))
+            }),
+        stdlib_root,
     );
 
     let packages = graph_json["workspace_packages"]
         .as_array()
         .unwrap_or_else(|| panic!("{context} should expose workspace packages: {graph_json}"));
+    let declared_members = repo_stdlib_members(stdlib_root);
     assert_eq!(
         packages.len(),
-        6,
+        declared_members.len(),
         "{context} should expose every stdlib workspace package"
     );
+    for member in &declared_members {
+        let package_name = stdlib_member_package_name(stdlib_root, member);
+        let package = packages
+            .iter()
+            .find(|actual| actual["package_name"] == package_name.as_str())
+            .unwrap_or_else(|| {
+                panic!("{context} should expose workspace package `{package_name}`")
+            });
+        assert_eq!(package["member"], member.as_str());
+        // `ql project graph` reports a workspace package's interface path
+        // relative to the member, unlike `ql project status`.
+        assert_eq!(
+            package["interface"]["path"],
+            format!("{member}/{package_name}.qi")
+        );
+        assert_eq!(package["interface"]["status"], "valid");
+        assert_eq!(package["interface"]["detail"], JsonValue::Null);
+        assert_eq!(package["interface"]["stale_reasons"], serde_json::json!([]));
+    }
 
     let starter = packages
         .iter()
@@ -859,28 +891,16 @@ pub fn assert_repo_stdlib_graph_json(context: &str, graph_json: &JsonValue, stdl
     assert_eq!(starter["interface"]["stale_reasons"], serde_json::json!([]));
     assert_eq!(
         starter["references"],
-        serde_json::json!([
-            "../../packages/array",
-            "../../packages/core",
-            "../../packages/option",
-            "../../packages/result",
-            "../../packages/test"
-        ])
+        serde_json::json!(repo_stdlib_starter_references(stdlib_root))
     );
-    for (package_name, reference) in [
-        ("std.array", "../../packages/array"),
-        ("std.core", "../../packages/core"),
-        ("std.option", "../../packages/option"),
-        ("std.result", "../../packages/result"),
-        ("std.test", "../../packages/test"),
-    ] {
+    for (package_name, reference) in repo_stdlib_starter_dependencies(stdlib_root) {
         let references = starter["reference_interfaces"]
             .as_array()
             .unwrap_or_else(|| panic!("{context} should expose starter reference interfaces"));
         assert!(
             references.iter().any(|actual| {
-                actual["package_name"] == package_name
-                    && actual["reference"] == reference
+                actual["package_name"] == package_name.as_str()
+                    && actual["reference"] == reference.as_str()
                     && actual["status"] == "valid"
                     && actual["detail"] == JsonValue::Null
                     && actual["stale_reasons"] == serde_json::json!([])
@@ -890,6 +910,14 @@ pub fn assert_repo_stdlib_graph_json(context: &str, graph_json: &JsonValue, stdl
             "{context} should expose valid starter dependency `{package_name}`: {graph_json}"
         );
     }
+    assert_eq!(
+        starter["reference_interfaces"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or_default(),
+        repo_stdlib_starter_dependencies(stdlib_root).len(),
+        "{context} should expose exactly the starter's declared dependency interfaces"
+    );
 }
 
 pub fn assert_repo_stdlib_starter_graph_json(
@@ -898,9 +926,10 @@ pub fn assert_repo_stdlib_starter_graph_json(
     stdlib_root: &Path,
 ) {
     assert_eq!(graph_json["schema"], "ql.project.graph.v1");
+    let starter_member = repo_stdlib_member_of_package(stdlib_root, "stdlib.starter");
     assert_eq!(
         graph_json["manifest_path"],
-        json_path(&stdlib_root.join("examples/starter/qlang.toml"))
+        json_path(&stdlib_root.join(&starter_member).join("qlang.toml"))
     );
     assert_eq!(graph_json["package_name"], "stdlib.starter");
     assert_eq!(graph_json["interface"]["path"], "stdlib.starter.qi");
@@ -914,61 +943,30 @@ pub fn assert_repo_stdlib_starter_graph_json(
     assert_eq!(graph_json["workspace_packages"], serde_json::json!([]));
     assert_eq!(
         graph_json["references"],
-        serde_json::json!([
-            "../../packages/array",
-            "../../packages/core",
-            "../../packages/option",
-            "../../packages/result",
-            "../../packages/test",
-        ])
+        serde_json::json!(repo_stdlib_starter_references(stdlib_root))
     );
 
     let reference_interfaces = graph_json["reference_interfaces"]
         .as_array()
         .unwrap_or_else(|| panic!("{context} should expose reference interfaces: {graph_json}"));
+    let expected_references = repo_stdlib_starter_dependencies(stdlib_root);
     assert_eq!(
         reference_interfaces.len(),
-        5,
+        expected_references.len(),
         "{context} should expose every starter reference interface"
     );
-    for (package_name, reference, manifest_path, interface_path) in [
-        (
-            "std.array",
-            "../../packages/array",
-            "packages/array/qlang.toml",
-            "packages/array/std.array.qi",
-        ),
-        (
-            "std.core",
-            "../../packages/core",
-            "packages/core/qlang.toml",
-            "packages/core/std.core.qi",
-        ),
-        (
-            "std.option",
-            "../../packages/option",
-            "packages/option/qlang.toml",
-            "packages/option/std.option.qi",
-        ),
-        (
-            "std.result",
-            "../../packages/result",
-            "packages/result/qlang.toml",
-            "packages/result/std.result.qi",
-        ),
-        (
-            "std.test",
-            "../../packages/test",
-            "packages/test/qlang.toml",
-            "packages/test/std.test.qi",
-        ),
-    ] {
+    for (package_name, reference) in &expected_references {
+        let dependency_member = reference.trim_start_matches("../../");
         assert!(
             reference_interfaces.iter().any(|actual| {
-                actual["package_name"] == package_name
-                    && actual["reference"] == reference
-                    && actual["manifest_path"] == manifest_path
-                    && actual["path"] == interface_path
+                actual["package_name"] == package_name.as_str()
+                    && actual["reference"] == reference.as_str()
+                    && actual["manifest_path"]
+                        == json_path(&Path::new(dependency_member).join("qlang.toml"))
+                    && actual["path"]
+                        == json_path(
+                            &Path::new(dependency_member).join(format!("{package_name}.qi")),
+                        )
                     && actual["status"] == "valid"
                     && actual["detail"] == JsonValue::Null
                     && actual["stale_reasons"] == serde_json::json!([])
@@ -986,22 +984,17 @@ pub fn assert_repo_stdlib_starter_targets_json(
     stdlib_root: &Path,
 ) {
     assert_eq!(targets_json["schema"], "ql.project.targets.v1");
+    let starter_member = repo_stdlib_member_of_package(stdlib_root, "stdlib.starter");
     assert_eq!(
         targets_json["members"],
         serde_json::json!([
             {
-                "manifest_path": json_path(&stdlib_root.join("examples/starter/qlang.toml")),
+                "manifest_path": json_path(&stdlib_root.join(&starter_member).join("qlang.toml")),
                 "package_name": "stdlib.starter",
-                "targets": [
-                    {
-                        "kind": "lib",
-                        "path": "src/lib.ql",
-                    },
-                    {
-                        "kind": "bin",
-                        "path": "src/main.ql",
-                    }
-                ],
+                "targets": repo_stdlib_member_targets(stdlib_root, &starter_member)
+                    .into_iter()
+                    .map(|(kind, path)| serde_json::json!({ "kind": kind, "path": path }))
+                    .collect::<Vec<_>>(),
             }
         ]),
         "{context} should expose only the selected starter targets"
@@ -1023,29 +1016,22 @@ pub fn assert_repo_stdlib_build_json(context: &str, build_json: &JsonValue, stdl
     assert_eq!(build_json["status"], "ok");
     assert_eq!(build_json["failure"], JsonValue::Null);
 
+    let members = repo_stdlib_packages(stdlib_root);
     let interfaces = build_json["interfaces"]
         .as_array()
         .unwrap_or_else(|| panic!("{context} should expose interface writes: {build_json}"));
     assert_eq!(
         interfaces.len(),
-        6,
+        members.len(),
         "{context} should rewrite every stdlib interface"
     );
-    for (package_name, package_dir, interface_file) in [
-        ("std.core", "packages/core", "std.core.qi"),
-        ("std.option", "packages/option", "std.option.qi"),
-        ("std.result", "packages/result", "std.result.qi"),
-        ("std.array", "packages/array", "std.array.qi"),
-        ("std.test", "packages/test", "std.test.qi"),
-        ("stdlib.starter", "examples/starter", "stdlib.starter.qi"),
-    ] {
+    for (member, package_name) in &members {
         assert!(
             interfaces.iter().any(|actual| {
-                actual["manifest_path"]
-                    == json_path(&stdlib_root.join(format!("{package_dir}/qlang.toml")))
-                    && actual["package_name"] == package_name
+                actual["manifest_path"] == json_path(&stdlib_root.join(member).join("qlang.toml"))
+                    && actual["package_name"] == package_name.as_str()
                     && actual["path"]
-                        == json_path(&stdlib_root.join(format!("{package_dir}/{interface_file}")))
+                        == json_path(&stdlib_root.join(member).join(format!("{package_name}.qi")))
                     && actual["selected"] == true
                     && actual["status"] == "wrote"
             }),
@@ -1056,52 +1042,38 @@ pub fn assert_repo_stdlib_build_json(context: &str, build_json: &JsonValue, stdl
     let built_targets = build_json["built_targets"]
         .as_array()
         .unwrap_or_else(|| panic!("{context} should expose built targets: {build_json}"));
+    let mut expected_built_targets = 0usize;
+    for (member, package_name) in &members {
+        for (kind, path) in repo_stdlib_member_targets(stdlib_root, member) {
+            let (emit, artifact_kind, stem) = match kind.as_str() {
+                "lib" => ("staticlib", "staticlib", "lib"),
+                "bin" => ("llvm-ir", "llvm-ir", "main"),
+                other => panic!("unexpected stdlib target kind `{other}` for `{package_name}`"),
+            };
+            expected_built_targets += 1;
+            assert!(
+                built_targets.iter().any(|actual| {
+                    actual["manifest_path"]
+                        == json_path(&stdlib_root.join(member).join("qlang.toml"))
+                        && actual["package_name"] == package_name.as_str()
+                        && actual["selected"] == true
+                        && actual["dependency_only"] == false
+                        && actual["kind"] == kind.as_str()
+                        && actual["path"] == path.as_str()
+                        && actual["emit"] == emit
+                        && actual["profile"] == "debug"
+                        && actual["artifact_path"]
+                            == repo_stdlib_artifact_path(stdlib_root, member, artifact_kind, stem)
+                        && actual["c_header_path"] == JsonValue::Null
+                }),
+                "{context} should build `{kind}` target of `{package_name}`: {build_json}"
+            );
+        }
+    }
     assert_eq!(
         built_targets.len(),
-        7,
-        "{context} should build every stdlib lib target and starter bin"
-    );
-    for (package_name, package_dir) in [
-        ("std.core", "packages/core"),
-        ("std.option", "packages/option"),
-        ("std.result", "packages/result"),
-        ("std.array", "packages/array"),
-        ("std.test", "packages/test"),
-        ("stdlib.starter", "examples/starter"),
-    ] {
-        assert!(
-            built_targets.iter().any(|actual| {
-                actual["manifest_path"]
-                    == json_path(&stdlib_root.join(format!("{package_dir}/qlang.toml")))
-                    && actual["package_name"] == package_name
-                    && actual["selected"] == true
-                    && actual["dependency_only"] == false
-                    && actual["kind"] == "lib"
-                    && actual["path"] == "src/lib.ql"
-                    && actual["emit"] == "staticlib"
-                    && actual["profile"] == "debug"
-                    && actual["artifact_path"]
-                        == repo_stdlib_artifact_path(stdlib_root, package_dir, "staticlib", "lib")
-                    && actual["c_header_path"] == JsonValue::Null
-            }),
-            "{context} should include lib build target for `{package_name}`: {build_json}"
-        );
-    }
-    assert!(
-        built_targets.iter().any(|actual| {
-            actual["manifest_path"] == json_path(&stdlib_root.join("examples/starter/qlang.toml"))
-                && actual["package_name"] == "stdlib.starter"
-                && actual["selected"] == true
-                && actual["dependency_only"] == false
-                && actual["kind"] == "bin"
-                && actual["path"] == "src/main.ql"
-                && actual["emit"] == "llvm-ir"
-                && actual["profile"] == "debug"
-                && actual["artifact_path"]
-                    == repo_stdlib_artifact_path(stdlib_root, "examples/starter", "llvm-ir", "main")
-                && actual["c_header_path"] == JsonValue::Null
-        }),
-        "{context} should include starter bin llvm-ir target: {build_json}"
+        expected_built_targets,
+        "{context} should build every stdlib target"
     );
 }
 
@@ -1124,13 +1096,14 @@ pub fn assert_repo_stdlib_starter_build_json(
     assert_eq!(build_json["status"], "ok");
     assert_eq!(build_json["failure"], JsonValue::Null);
 
+    let starter_member = repo_stdlib_member_of_package(stdlib_root, "stdlib.starter");
     assert_eq!(
         build_json["interfaces"],
         serde_json::json!([
             {
-                "manifest_path": json_path(&stdlib_root.join("examples/starter/qlang.toml")),
+                "manifest_path": json_path(&stdlib_root.join(&starter_member).join("qlang.toml")),
                 "package_name": "stdlib.starter",
-                "path": json_path(&stdlib_root.join("examples/starter/stdlib.starter.qi")),
+                "path": json_path(&stdlib_root.join(&starter_member).join("stdlib.starter.qi")),
                 "selected": true,
                 "status": "wrote",
             }
@@ -1141,23 +1114,21 @@ pub fn assert_repo_stdlib_starter_build_json(
     let built_targets = build_json["built_targets"]
         .as_array()
         .unwrap_or_else(|| panic!("{context} should expose built targets: {build_json}"));
+    // The selected package is built together with its dependency closure, so both
+    // sets come from the manifests rather than a fixed package list.
+    let dependency_closure = repo_stdlib_dependency_closure(stdlib_root, &starter_member);
+    let starter_targets = repo_stdlib_member_targets(stdlib_root, &starter_member);
     assert_eq!(
         built_targets.len(),
-        7,
+        dependency_closure.len() + starter_targets.len(),
         "{context} should build the selected starter plus dependency closure"
     );
-    for (package_name, package_dir) in [
-        ("std.array", "packages/array"),
-        ("std.core", "packages/core"),
-        ("std.option", "packages/option"),
-        ("std.result", "packages/result"),
-        ("std.test", "packages/test"),
-    ] {
+    for (package_dir, package_name) in &dependency_closure {
         assert!(
             built_targets.iter().any(|actual| {
                 actual["manifest_path"]
-                    == json_path(&stdlib_root.join(format!("{package_dir}/qlang.toml")))
-                    && actual["package_name"] == package_name
+                    == json_path(&stdlib_root.join(package_dir).join("qlang.toml"))
+                    && actual["package_name"] == package_name.as_str()
                     && actual["selected"] == false
                     && actual["dependency_only"] == true
                     && actual["kind"] == "lib"
@@ -1171,25 +1142,27 @@ pub fn assert_repo_stdlib_starter_build_json(
             "{context} should build dependency-only target for `{package_name}`: {build_json}"
         );
     }
-    for (kind, path, emit, artifact_kind, stem) in [
-        ("lib", "src/lib.ql", "staticlib", "staticlib", "lib"),
-        ("bin", "src/main.ql", "llvm-ir", "llvm-ir", "main"),
-    ] {
+    for (kind, path) in &starter_targets {
+        let (emit, artifact_kind, stem) = match kind.as_str() {
+            "lib" => ("staticlib", "staticlib", "lib"),
+            "bin" => ("llvm-ir", "llvm-ir", "main"),
+            other => panic!("unexpected starter target kind `{other}`"),
+        };
         assert!(
             built_targets.iter().any(|actual| {
                 actual["manifest_path"]
-                    == json_path(&stdlib_root.join("examples/starter/qlang.toml"))
+                    == json_path(&stdlib_root.join(&starter_member).join("qlang.toml"))
                     && actual["package_name"] == "stdlib.starter"
                     && actual["selected"] == true
                     && actual["dependency_only"] == false
-                    && actual["kind"] == kind
-                    && actual["path"] == path
+                    && actual["kind"] == kind.as_str()
+                    && actual["path"] == path.as_str()
                     && actual["emit"] == emit
                     && actual["profile"] == "debug"
                     && actual["artifact_path"]
                         == repo_stdlib_artifact_path(
                             stdlib_root,
-                            "examples/starter",
+                            &starter_member,
                             artifact_kind,
                             stem,
                         )
@@ -1286,49 +1259,25 @@ pub fn assert_repo_stdlib_targets_json(
     let members = targets_json["members"]
         .as_array()
         .unwrap_or_else(|| panic!("{context} should expose target members: {targets_json}"));
+    // Derived from the workspace manifest the CLI itself reads, so a package added
+    // to the repo's stdlib never leaves a stale member count behind here.
+    let expected_members = repo_stdlib_packages(stdlib_root);
     assert_eq!(
         members.len(),
-        6,
+        expected_members.len(),
         "{context} should expose every stdlib target member"
     );
 
-    for (package_name, manifest_path, expected_targets) in [
-        (
-            "std.core",
-            json_path(&stdlib_root.join("packages/core/qlang.toml")),
-            vec![("lib", "src/lib.ql")],
-        ),
-        (
-            "std.option",
-            json_path(&stdlib_root.join("packages/option/qlang.toml")),
-            vec![("lib", "src/lib.ql")],
-        ),
-        (
-            "std.result",
-            json_path(&stdlib_root.join("packages/result/qlang.toml")),
-            vec![("lib", "src/lib.ql")],
-        ),
-        (
-            "std.array",
-            json_path(&stdlib_root.join("packages/array/qlang.toml")),
-            vec![("lib", "src/lib.ql")],
-        ),
-        (
-            "std.test",
-            json_path(&stdlib_root.join("packages/test/qlang.toml")),
-            vec![("lib", "src/lib.ql")],
-        ),
-        (
-            "stdlib.starter",
-            json_path(&stdlib_root.join("examples/starter/qlang.toml")),
-            vec![("lib", "src/lib.ql"), ("bin", "src/main.ql")],
-        ),
-    ] {
+    for (member_path, package_name) in &expected_members {
+        let expected_targets = repo_stdlib_member_targets(stdlib_root, member_path);
         let member = members
             .iter()
-            .find(|actual| actual["package_name"] == package_name)
+            .find(|actual| actual["package_name"] == package_name.as_str())
             .unwrap_or_else(|| panic!("{context} should expose targets for `{package_name}`"));
-        assert_eq!(member["manifest_path"], manifest_path);
+        assert_eq!(
+            member["manifest_path"],
+            json_path(&stdlib_root.join(member_path).join("qlang.toml"))
+        );
         let targets = member["targets"]
             .as_array()
             .unwrap_or_else(|| panic!("{context} should expose targets for `{package_name}`"));
@@ -1337,11 +1286,11 @@ pub fn assert_repo_stdlib_targets_json(
             expected_targets.len(),
             "{context} should expose expected target count for `{package_name}`"
         );
-        for (kind, path) in expected_targets {
+        for (kind, path) in &expected_targets {
             assert!(
-                targets
-                    .iter()
-                    .any(|actual| actual["kind"] == kind && actual["path"] == path),
+                targets.iter().any(
+                    |actual| actual["kind"] == kind.as_str() && actual["path"] == path.as_str()
+                ),
                 "{context} should expose `{kind}` target `{path}` for `{package_name}`: {targets_json}"
             );
         }
@@ -1354,18 +1303,17 @@ pub fn assert_repo_stdlib_starter_run_list_json(
     stdlib_root: &Path,
 ) {
     assert_eq!(targets_json["schema"], "ql.project.targets.v1");
+    let starter_member = repo_stdlib_member_of_package(stdlib_root, "stdlib.starter");
     assert_eq!(
         targets_json["members"],
         serde_json::json!([
             {
-                "manifest_path": json_path(&stdlib_root.join("examples/starter/qlang.toml")),
+                "manifest_path": json_path(&stdlib_root.join(&starter_member).join("qlang.toml")),
                 "package_name": "stdlib.starter",
-                "targets": [
-                    {
-                        "kind": "bin",
-                        "path": "src/main.ql",
-                    }
-                ],
+                "targets": repo_stdlib_member_runnable_targets(stdlib_root, &starter_member)
+                    .into_iter()
+                    .map(|(kind, path)| serde_json::json!({ "kind": kind, "path": path }))
+                    .collect::<Vec<_>>(),
             }
         ]),
         "{context} should expose only the selected starter runnable target"
@@ -1381,49 +1329,24 @@ pub fn assert_repo_stdlib_run_list_json(
     let members = targets_json["members"].as_array().unwrap_or_else(|| {
         panic!("{context} should expose runnable target members: {targets_json}")
     });
+    // Every member is listed; only those with a runnable target carry one.
+    let expected_members = repo_stdlib_packages(stdlib_root);
     assert_eq!(
         members.len(),
-        6,
+        expected_members.len(),
         "{context} should expose every stdlib workspace member"
     );
 
-    for (package_name, manifest_path, expected_targets) in [
-        (
-            "std.core",
-            json_path(&stdlib_root.join("packages/core/qlang.toml")),
-            Vec::<(&str, &str)>::new(),
-        ),
-        (
-            "std.option",
-            json_path(&stdlib_root.join("packages/option/qlang.toml")),
-            Vec::new(),
-        ),
-        (
-            "std.result",
-            json_path(&stdlib_root.join("packages/result/qlang.toml")),
-            Vec::new(),
-        ),
-        (
-            "std.array",
-            json_path(&stdlib_root.join("packages/array/qlang.toml")),
-            Vec::new(),
-        ),
-        (
-            "std.test",
-            json_path(&stdlib_root.join("packages/test/qlang.toml")),
-            Vec::new(),
-        ),
-        (
-            "stdlib.starter",
-            json_path(&stdlib_root.join("examples/starter/qlang.toml")),
-            vec![("bin", "src/main.ql")],
-        ),
-    ] {
+    for (member_path, package_name) in &expected_members {
+        let expected_targets = repo_stdlib_member_runnable_targets(stdlib_root, member_path);
         let member = members
             .iter()
-            .find(|actual| actual["package_name"] == package_name)
+            .find(|actual| actual["package_name"] == package_name.as_str())
             .unwrap_or_else(|| panic!("{context} should expose run-list member `{package_name}`"));
-        assert_eq!(member["manifest_path"], manifest_path);
+        assert_eq!(
+            member["manifest_path"],
+            json_path(&stdlib_root.join(member_path).join("qlang.toml"))
+        );
         let targets = member["targets"].as_array().unwrap_or_else(|| {
             panic!("{context} should expose runnable targets for `{package_name}`")
         });
@@ -1432,11 +1355,11 @@ pub fn assert_repo_stdlib_run_list_json(
             expected_targets.len(),
             "{context} should expose runnable target count for `{package_name}`"
         );
-        for (kind, path) in expected_targets {
+        for (kind, path) in &expected_targets {
             assert!(
-                targets
-                    .iter()
-                    .any(|actual| actual["kind"] == kind && actual["path"] == path),
+                targets.iter().any(
+                    |actual| actual["kind"] == kind.as_str() && actual["path"] == path.as_str()
+                ),
                 "{context} should expose runnable `{kind}` target `{path}` for `{package_name}`: {targets_json}"
             );
         }
@@ -1448,7 +1371,7 @@ pub fn assert_repo_stdlib_test_list_json(
     test_json: &JsonValue,
     stdlib_root: &Path,
     package_name: Option<&str>,
-    expected_targets: &[&str],
+    expected_targets: &[impl AsRef<str>],
 ) {
     assert_eq!(test_json["schema"], "ql.test.v1");
     assert_eq!(test_json["path"], json_path(stdlib_root));
@@ -1476,7 +1399,7 @@ pub fn assert_repo_stdlib_test_list_json(
                 .iter()
                 .map(|path| {
                     serde_json::json!({
-                        "path": *path,
+                        "path": path.as_ref(),
                         "kind": "smoke",
                         "profile": "debug",
                     })
@@ -1506,24 +1429,20 @@ pub fn assert_repo_stdlib_starter_dependencies_json(
     let dependencies = dependencies_json["dependencies"]
         .as_array()
         .unwrap_or_else(|| panic!("{context} should expose dependencies: {dependencies_json}"));
+    let expected_dependencies = repo_stdlib_starter_dependencies(stdlib_root);
     assert_eq!(
         dependencies.len(),
-        5,
+        expected_dependencies.len(),
         "{context} should expose every stdlib starter dependency"
     );
-    for (package_name, member, dependency_path) in [
-        ("std.array", "packages/array", "../../packages/array"),
-        ("std.core", "packages/core", "../../packages/core"),
-        ("std.option", "packages/option", "../../packages/option"),
-        ("std.result", "packages/result", "../../packages/result"),
-        ("std.test", "packages/test", "../../packages/test"),
-    ] {
+    for (package_name, dependency_path) in &expected_dependencies {
+        let member = dependency_path.trim_start_matches("../../");
         assert!(
             dependencies.iter().any(|actual| {
                 actual["kind"] == "workspace"
-                    && actual["package_name"] == package_name
+                    && actual["package_name"] == package_name.as_str()
                     && actual["member"] == member
-                    && actual["dependency_path"] == dependency_path
+                    && actual["dependency_path"] == dependency_path.as_str()
                     && actual["manifest_path"]
                         == json_path(&stdlib_root.join(format!("{member}/qlang.toml")))
             }),
@@ -1537,7 +1456,6 @@ pub fn assert_repo_stdlib_dependents_json(
     dependents_json: &JsonValue,
     stdlib_root: &Path,
     package_name: &str,
-    expected_dependents: &[(&str, &str)],
 ) {
     assert_eq!(dependents_json["schema"], "ql.project.dependents.v1");
     assert_eq!(dependents_json["path"], json_path(stdlib_root));
@@ -1549,19 +1467,22 @@ pub fn assert_repo_stdlib_dependents_json(
     let dependents = dependents_json["dependents"]
         .as_array()
         .unwrap_or_else(|| panic!("{context} should expose dependents: {dependents_json}"));
+    // Inverted from every member's `[dependencies]` table, so a package that
+    // gains a new dependent never leaves a stale expected list behind here.
+    let expected_dependents = repo_stdlib_dependents(stdlib_root, package_name);
     assert_eq!(
         dependents.len(),
         expected_dependents.len(),
         "{context} should expose expected dependent count for `{package_name}`"
     );
 
-    for (dependent_name, member_path) in expected_dependents {
+    for (dependent_name, member_path) in &expected_dependents {
         assert!(
             dependents.iter().any(|actual| {
-                actual["package_name"] == *dependent_name
-                    && actual["member"] == *member_path
+                actual["package_name"] == dependent_name.as_str()
+                    && actual["member"] == member_path.as_str()
                     && actual["manifest_path"]
-                        == json_path(&stdlib_root.join(format!("{member_path}/qlang.toml")))
+                        == json_path(&stdlib_root.join(member_path).join("qlang.toml"))
             }),
             "{context} should expose dependent `{dependent_name}`: {dependents_json}"
         );
@@ -1637,10 +1558,7 @@ pub fn assert_repo_stdlib_lock_json(
         (
             "std.array",
             "packages/array/qlang.toml",
-            vec![
-                "packages/core/qlang.toml",
-                "packages/option/qlang.toml",
-            ],
+            vec!["packages/core/qlang.toml", "packages/option/qlang.toml"],
             vec![("lib", "packages/array/src/lib.ql")],
         ),
         (
@@ -1696,35 +1614,433 @@ pub fn assert_repo_stdlib_lock_json(
     }
 }
 
+/// Files this fixture copies out of the repo's real `stdlib/` directory.
+///
+/// Deliberately fixed: the fixture models the five-package matrix (see
+/// `STDLIB_PACKAGES`), so tests keep asserting against a stable, small workspace
+/// no matter how many packages the repo's own stdlib grows to.
+const REPO_STDLIB_FIXTURE_FILES: [&str; 19] = [
+    "packages/core/qlang.toml",
+    "packages/core/src/lib.ql",
+    "packages/core/tests/smoke.ql",
+    "packages/array/qlang.toml",
+    "packages/array/src/lib.ql",
+    "packages/array/tests/smoke.ql",
+    "packages/option/qlang.toml",
+    "packages/option/src/lib.ql",
+    "packages/option/tests/smoke.ql",
+    "packages/result/qlang.toml",
+    "packages/result/src/lib.ql",
+    "packages/result/tests/smoke.ql",
+    "packages/test/qlang.toml",
+    "packages/test/src/lib.ql",
+    "packages/test/tests/smoke.ql",
+    "examples/starter/qlang.toml",
+    "examples/starter/src/lib.ql",
+    "examples/starter/src/main.ql",
+    "examples/starter/tests/smoke.ql",
+];
+
 pub fn write_repo_stdlib_fixture(temp: &TempDir, repo_root: &Path) -> PathBuf {
     let source_root = repo_root.join("stdlib");
-    for relative in [
-        "qlang.toml",
-        "packages/core/qlang.toml",
-        "packages/core/src/lib.ql",
-        "packages/core/tests/smoke.ql",
-        "packages/array/qlang.toml",
-        "packages/array/src/lib.ql",
-        "packages/array/tests/smoke.ql",
-        "packages/option/qlang.toml",
-        "packages/option/src/lib.ql",
-        "packages/option/tests/smoke.ql",
-        "packages/result/qlang.toml",
-        "packages/result/src/lib.ql",
-        "packages/result/tests/smoke.ql",
-        "packages/test/qlang.toml",
-        "packages/test/src/lib.ql",
-        "packages/test/tests/smoke.ql",
-        "examples/starter/qlang.toml",
-        "examples/starter/src/lib.ql",
-        "examples/starter/src/main.ql",
-        "examples/starter/tests/smoke.ql",
-    ] {
+    for relative in REPO_STDLIB_FIXTURE_FILES {
         let source_path = source_root.join(relative);
         let contents = fs::read_to_string(&source_path).unwrap_or_else(|error| {
             panic!("read stdlib fixture `{}`: {error}", source_path.display())
         });
         temp.write(&format!("stdlib/{relative}"), &contents);
     }
+    let manifest = filtered_repo_stdlib_manifest(&source_root, &temp.path().join("stdlib"));
+    temp.write("stdlib/qlang.toml", &manifest);
     temp.path().join("stdlib")
+}
+
+/// The repo's `stdlib/qlang.toml` is copied through a member filter.
+///
+/// The repo's stdlib keeps gaining packages, but `write_repo_stdlib_fixture`
+/// deliberately copies only the five-package matrix this file's assertions are
+/// written against. Copying the source manifest verbatim would make the temp
+/// workspace declare members whose directories were never copied, so the fixture
+/// would silently drift out of sync with itself. Filtering keeps the temp
+/// workspace self-consistent by construction: it grows only when the copy list
+/// grows, and both are derived from `REPO_STDLIB_FIXTURE_FILES`.
+///
+/// Every member is a quoted directory path on the single `members = [...]` line,
+/// so the filter preserves the source manifest's layout, key order and quoting
+/// and only drops the entries that were not copied.
+fn filtered_repo_stdlib_manifest(source_root: &Path, fixture_root: &Path) -> String {
+    let source_path = source_root.join("qlang.toml");
+    let source = fs::read_to_string(&source_path)
+        .unwrap_or_else(|error| panic!("read stdlib fixture `{}`: {error}", source_path.display()));
+    let members_line = repo_stdlib_members_line(&source, &source_path);
+    let kept: Vec<String> = stdlib_manifest_members(&source, &source_path)
+        .into_iter()
+        .filter(|member| fixture_root.join(member).is_dir())
+        .map(|member| format!("\"{member}\""))
+        .collect();
+    let (prefix, rest) = members_line
+        .split_once("members = [")
+        .expect("members line should contain `members = [`");
+    let (_, suffix) = rest
+        .split_once(']')
+        .expect("members line should close the array with `]`");
+    let filtered_line = format!("{prefix}members = [{}]{suffix}", kept.join(", "));
+    // Replace only the `members` line, so `[workspace]` above it, the key
+    // order and the file's line endings stay exactly as the source has them.
+    source.replacen(members_line, &filtered_line, 1)
+}
+
+/// A stdlib root resolved for filesystem access.
+///
+/// Tests over the repo's own stdlib request it as the workspace-relative path
+/// `stdlib`, so reading it needs the workspace root prepended; a fixture root is
+/// already absolute and is used as given.
+fn repo_stdlib_root(stdlib_root: &Path) -> PathBuf {
+    if stdlib_root.is_absolute() {
+        stdlib_root.to_path_buf()
+    } else {
+        workspace_root().join(stdlib_root)
+    }
+}
+
+/// The single `members = [...]` line of a stdlib workspace manifest.
+fn repo_stdlib_members_line<'source>(source: &'source str, source_path: &Path) -> &'source str {
+    source
+        .lines()
+        .find(|line| line.trim_start().starts_with("members = ["))
+        .unwrap_or_else(|| {
+            panic!(
+                "stdlib manifest `{}` should declare a single `members = [...]` line",
+                source_path.display()
+            )
+        })
+}
+
+/// The member paths a stdlib workspace manifest declares, in declaration order.
+///
+/// Tests assert against the repo's own `stdlib/qlang.toml` instead of a
+/// hardcoded member list, so adding a package to the repo's stdlib cannot leave
+/// a stale expectation behind in the suite.
+fn stdlib_manifest_members(source: &str, source_path: &Path) -> Vec<String> {
+    let members_line = repo_stdlib_members_line(source, source_path);
+    let (_, rest) = members_line
+        .split_once("members = [")
+        .expect("members line should contain `members = [`");
+    let (body, _) = rest
+        .split_once(']')
+        .expect("members line should close the array with `]`");
+    let mut members = Vec::new();
+    for member in body.split(',') {
+        let member = member.trim();
+        if member.is_empty() {
+            continue;
+        }
+        let Some(relative) = member
+            .strip_prefix('"')
+            .and_then(|quoted| quoted.strip_suffix('"'))
+        else {
+            panic!("stdlib manifest member `{member}` should be a quoted path");
+        };
+        members.push(relative.to_owned());
+    }
+    members
+}
+
+/// The member paths the repo's own `stdlib/qlang.toml` declares.
+pub fn repo_stdlib_members(stdlib_root: &Path) -> Vec<String> {
+    let source_path = repo_stdlib_manifest_path(stdlib_root);
+    let source = fs::read_to_string(&source_path).unwrap_or_else(|error| {
+        panic!("read stdlib manifest `{}`: {error}", source_path.display())
+    });
+    stdlib_manifest_members(&source, &source_path)
+}
+
+/// Resolve a stdlib root for filesystem access.
+///
+/// The repo's own stdlib is requested by the tests as the workspace-relative
+/// path `stdlib`, so reading it needs the workspace root prepended; a fixture
+/// root is already absolute and is used as given.
+fn repo_stdlib_manifest_path(stdlib_root: &Path) -> PathBuf {
+    let root = if stdlib_root.is_absolute() {
+        stdlib_root.to_path_buf()
+    } else {
+        workspace_root().join(stdlib_root)
+    };
+    root.join("qlang.toml")
+}
+
+/// The `[package].name` of a stdlib workspace member.
+fn stdlib_member_package_name(stdlib_root: &Path, member: &str) -> String {
+    let manifest_path = repo_stdlib_manifest_path(&stdlib_root.join(member));
+    let manifest = fs::read_to_string(&manifest_path).unwrap_or_else(|error| {
+        panic!("read stdlib member `{}`: {error}", manifest_path.display())
+    });
+    manifest
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("name = "))
+        .map(|value| value.trim().trim_matches('"').to_owned())
+        .unwrap_or_else(|| {
+            panic!(
+                "stdlib member `{}` should declare `[package].name`",
+                manifest_path.display()
+            )
+        })
+}
+
+/// Shared membership check: every declared member is reported and nothing else is.
+fn assert_repo_stdlib_members_report_every_declared_member<'member>(
+    context: &str,
+    reported_members: impl IntoIterator<Item = &'member str>,
+    stdlib_root: &Path,
+) {
+    let mut declared: Vec<String> = repo_stdlib_members(stdlib_root);
+    let mut reported: Vec<String> = reported_members.into_iter().map(str::to_owned).collect();
+    declared.sort();
+    reported.sort();
+    assert_eq!(
+        reported, declared,
+        "{context} should expose exactly the members the stdlib manifest declares"
+    );
+}
+
+/// The starter's dependencies as (package name, reference) pairs.
+fn repo_stdlib_starter_dependencies(stdlib_root: &Path) -> Vec<(String, String)> {
+    repo_stdlib_manifest_dependencies(&repo_stdlib_manifest_path(
+        &stdlib_root.join("examples/starter"),
+    ))
+}
+
+/// The `[dependencies]` table of a package manifest as (package name, reference)
+/// pairs, sorted by name.
+///
+/// Tests derive their expectations from the manifests the CLI actually reads, so a
+/// new package or dependency in the repo's stdlib cannot leave a stale expected
+/// list behind in the suite.
+fn repo_stdlib_manifest_dependencies(manifest_path: &Path) -> Vec<(String, String)> {
+    let manifest = fs::read_to_string(manifest_path).unwrap_or_else(|error| {
+        panic!(
+            "read stdlib manifest `{}`: {error}",
+            manifest_path.display()
+        )
+    });
+    let mut dependencies = Vec::new();
+    let mut in_dependencies = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_dependencies = line == "[dependencies]";
+            continue;
+        }
+        if !in_dependencies || line.is_empty() {
+            continue;
+        }
+        let (name, reference) = line
+            .split_once('=')
+            .unwrap_or_else(|| panic!("dependency `{line}` should be `name = path`"));
+        dependencies.push((
+            name.trim().trim_matches('"').to_owned(),
+            reference.trim().trim_matches('"').to_owned(),
+        ));
+    }
+    dependencies.sort();
+    dependencies
+}
+
+/// The starter's dependency references, sorted the way `ql project graph` lists them.
+fn repo_stdlib_starter_references(stdlib_root: &Path) -> Vec<String> {
+    let mut references: Vec<String> = repo_stdlib_starter_dependencies(stdlib_root)
+        .into_iter()
+        .map(|(_, reference)| reference)
+        .collect();
+    references.sort();
+    references
+}
+
+/// The filesystem path of a stdlib member directory.
+fn repo_stdlib_member_dir(stdlib_root: &Path, member: &str) -> PathBuf {
+    repo_stdlib_root(stdlib_root).join(member)
+}
+
+/// The build targets a stdlib member exposes.
+///
+/// The repo's stdlib manifests never declare `[lib]`/`[[bin]]`, so targets are
+/// the conventional `src/lib.ql` and `src/main.ql` sources — the same rule
+/// `ql-project`'s target discovery applies. A member that starts declaring
+/// targets explicitly is rejected here, so this convention cannot silently rot.
+fn repo_stdlib_member_targets(stdlib_root: &Path, member: &str) -> Vec<(String, String)> {
+    let dir = repo_stdlib_member_dir(stdlib_root, member);
+    let manifest_path = dir.join("qlang.toml");
+    let manifest = fs::read_to_string(&manifest_path).unwrap_or_else(|error| {
+        panic!(
+            "read stdlib member manifest `{}`: {error}",
+            manifest_path.display()
+        )
+    });
+    assert!(
+        !manifest
+            .lines()
+            .any(|line| matches!(line.trim(), "[lib]" | "[[bin]]")),
+        "stdlib member `{}` declares explicit build targets; teach `repo_stdlib_member_targets` about them",
+        manifest_path.display()
+    );
+    let mut targets = Vec::new();
+    if dir.join("src/lib.ql").is_file() {
+        targets.push(("lib".to_owned(), "src/lib.ql".to_owned()));
+    }
+    if dir.join("src/main.ql").is_file() {
+        targets.push(("bin".to_owned(), "src/main.ql".to_owned()));
+    }
+    targets
+}
+
+/// The member path a package name belongs to.
+fn repo_stdlib_member_of_package(stdlib_root: &Path, package_name: &str) -> String {
+    repo_stdlib_packages(stdlib_root)
+        .into_iter()
+        .find(|(_, name)| name == package_name)
+        .unwrap_or_else(|| panic!("repo stdlib should declare package `{package_name}`"))
+        .0
+}
+
+/// The runnable targets a stdlib member exposes (`ql run --list`).
+fn repo_stdlib_member_runnable_targets(stdlib_root: &Path, member: &str) -> Vec<(String, String)> {
+    repo_stdlib_member_targets(stdlib_root, member)
+        .into_iter()
+        .filter(|(kind, _)| kind == "bin")
+        .collect()
+}
+
+/// Every member's member path paired with its package name, in manifest order.
+fn repo_stdlib_packages(stdlib_root: &Path) -> Vec<(String, String)> {
+    repo_stdlib_members(stdlib_root)
+        .into_iter()
+        .map(|member| {
+            let package_name = stdlib_member_package_name(stdlib_root, &member);
+            (member, package_name)
+        })
+        .collect()
+}
+
+/// The `.ql` test files the workspace discovers, relative to the stdlib root.
+///
+/// Mirrors `ql test`'s discovery: every `.ql` file under a member's `tests/`
+/// tree, skipping hidden entries and the `target`/`fixtures` trees.
+/// Every `.ql` test file under the stdlib members' `tests/` directories, in the
+/// order `ql test` lists them: member order from the workspace manifest, files
+/// sorted within each member.
+pub fn repo_stdlib_test_files(stdlib_root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    for member in repo_stdlib_members(stdlib_root) {
+        let tests_root = repo_stdlib_member_dir(stdlib_root, &member).join("tests");
+        collect_repo_stdlib_test_files(stdlib_root, &tests_root, &mut files);
+    }
+    files
+}
+
+/// The `.ql` test files of one stdlib package, in `ql test --package` order.
+pub fn repo_stdlib_package_test_files(stdlib_root: &Path, package_name: &str) -> Vec<String> {
+    let member = repo_stdlib_member_of_package(stdlib_root, package_name);
+    let mut files = Vec::new();
+    collect_repo_stdlib_test_files(
+        stdlib_root,
+        &repo_stdlib_member_dir(stdlib_root, &member).join("tests"),
+        &mut files,
+    );
+    files
+}
+
+fn collect_repo_stdlib_test_files(stdlib_root: &Path, path: &Path, files: &mut Vec<String>) {
+    if !path.is_dir() {
+        return;
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(path)
+        .unwrap_or_else(|error| panic!("read `{}`: {error}", path.display()))
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|error| panic!("read `{}`: {error}", path.display()))
+                .path()
+        })
+        .collect();
+    entries.sort();
+    for entry in entries {
+        let name = entry
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        if entry.is_dir() {
+            if matches!(
+                name.as_str(),
+                "target" | "node_modules" | "dist" | "build" | "coverage" | "fixtures"
+            ) {
+                continue;
+            }
+            collect_repo_stdlib_test_files(stdlib_root, &entry, files);
+            continue;
+        }
+        if entry.extension().and_then(|ext| ext.to_str()) != Some("ql") {
+            continue;
+        }
+        files.push(repo_stdlib_relative_path(stdlib_root, &entry));
+    }
+}
+
+/// A path under the stdlib root as a `/`-separated string.
+fn repo_stdlib_relative_path(stdlib_root: &Path, path: &Path) -> String {
+    let root = repo_stdlib_root(stdlib_root);
+    let relative = path.strip_prefix(&root).unwrap_or(path);
+    json_path(relative)
+}
+
+/// The workspace members that depend on `package_name`, as (package name, member)
+/// pairs.
+///
+/// Inverted from every member's `[dependencies]` table, so a package that gains
+/// a new dependent never leaves a stale expected list behind in the suite.
+fn repo_stdlib_dependents(stdlib_root: &Path, package_name: &str) -> Vec<(String, String)> {
+    let mut dependents = Vec::new();
+    for (member, name) in repo_stdlib_packages(stdlib_root) {
+        let manifest_path = repo_stdlib_member_dir(stdlib_root, &member).join("qlang.toml");
+        let dependencies = repo_stdlib_manifest_dependencies(&manifest_path);
+        if dependencies
+            .iter()
+            .any(|(dependency, _)| dependency == package_name)
+        {
+            dependents.push((name, member));
+        }
+    }
+    dependents
+}
+
+/// The transitive dependency closure of a package, as member paths.
+fn repo_stdlib_dependency_closure(stdlib_root: &Path, member: &str) -> Vec<(String, String)> {
+    let packages = repo_stdlib_packages(stdlib_root);
+    let member_of_package = |package_name: &str| {
+        packages
+            .iter()
+            .find(|(_, name)| name == package_name)
+            .map(|(member, _)| member.clone())
+    };
+    let mut closure: Vec<(String, String)> = Vec::new();
+    let mut pending = vec![member.to_owned()];
+    let mut seen: Vec<String> = vec![member.to_owned()];
+    while let Some(current) = pending.pop() {
+        let manifest_path = repo_stdlib_member_dir(stdlib_root, &current).join("qlang.toml");
+        for (dependency, _) in repo_stdlib_manifest_dependencies(&manifest_path) {
+            let Some(dependency_member) = member_of_package(&dependency) else {
+                continue;
+            };
+            if seen.contains(&dependency_member) {
+                continue;
+            }
+            seen.push(dependency_member.clone());
+            pending.push(dependency_member.clone());
+            let package_name = stdlib_member_package_name(stdlib_root, &dependency_member);
+            closure.push((dependency_member, package_name));
+        }
+    }
+    closure
 }

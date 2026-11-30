@@ -69,12 +69,6 @@ fn repo_stdlib_fixture_dependency_selectors_use_copied_workspace_paths() {
         &actual,
         &stdlib_root,
         "std.option",
-        &[
-            ("std.result", "packages/result"),
-            ("std.array", "packages/array"),
-            ("std.test", "packages/test"),
-            ("stdlib.starter", "examples/starter"),
-        ],
     );
 
     let mut core_dependents = ql_command(&workspace_root);
@@ -104,10 +98,5 @@ fn repo_stdlib_fixture_dependency_selectors_use_copied_workspace_paths() {
         &actual,
         &stdlib_root,
         "std.core",
-        &[
-            ("std.array", "packages/array"),
-            ("std.test", "packages/test"),
-            ("stdlib.starter", "examples/starter"),
-        ],
     );
 }

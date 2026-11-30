@@ -242,14 +242,22 @@ fn repo_stdlib_workspace_lockfile_is_current() {
     )
     .unwrap();
     let actual = parse_json_output("repo-stdlib-workspace-lock", &stdout);
-    assert_repo_stdlib_lock_json(
-        "repo stdlib workspace lock check json",
-        &actual,
-        Path::new("stdlib"),
-        Path::new("stdlib"),
-        true,
-        "up-to-date",
-    );
+    // The repo's own stdlib is not the five-package fixture: it keeps gaining
+    // packages, so its lockfile legitimately carries every member the repo
+    // manifest declares. Asserting the fixture's member matrix here would make
+    // this test fail every time the stdlib grows. What this test is about is
+    // that the tracked `stdlib/qlang.lock` is exactly what the CLI writes,
+    // which is asserted against the tracked file below.
+    assert_eq!(actual["schema"], "ql.project.lock.result.v1");
+    assert_eq!(actual["path"], json_path(Path::new("stdlib")));
+    assert_eq!(actual["project_manifest_path"], "stdlib/qlang.toml");
+    assert_eq!(actual["lockfile_path"], "stdlib/qlang.lock");
+    assert_eq!(actual["check_only"], true);
+    assert_eq!(actual["status"], "up-to-date");
+    assert_eq!(actual["failure"], JsonValue::Null);
+    assert_eq!(actual["lockfile"]["schema"], "ql.project.lock.v1");
+    assert_eq!(actual["lockfile"]["root"]["kind"], "workspace");
+    assert_eq!(actual["lockfile"]["root"]["manifest_path"], "qlang.toml");
 
     let lockfile_source = read_normalized_file(
         &workspace_root.join("stdlib/qlang.lock"),

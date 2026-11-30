@@ -66,12 +66,6 @@ fn repo_stdlib_workspace_targets_and_dependents_are_current() {
         &actual,
         Path::new("stdlib"),
         "std.option",
-        &[
-            ("std.result", "packages/result"),
-            ("std.array", "packages/array"),
-            ("std.test", "packages/test"),
-            ("stdlib.starter", "examples/starter"),
-        ],
     );
 
     let mut option_package_dependents = ql_command(&workspace_root);
@@ -105,12 +99,6 @@ fn repo_stdlib_workspace_targets_and_dependents_are_current() {
         &actual,
         Path::new("stdlib"),
         "std.option",
-        &[
-            ("std.result", "packages/result"),
-            ("std.array", "packages/array"),
-            ("std.test", "packages/test"),
-            ("stdlib.starter", "examples/starter"),
-        ],
     );
 
     let mut core_dependents = ql_command(&workspace_root);
@@ -144,10 +132,5 @@ fn repo_stdlib_workspace_targets_and_dependents_are_current() {
         &actual,
         Path::new("stdlib"),
         "std.core",
-        &[
-            ("std.array", "packages/array"),
-            ("std.test", "packages/test"),
-            ("stdlib.starter", "examples/starter"),
-        ],
     );
 }

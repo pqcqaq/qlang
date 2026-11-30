@@ -4,7 +4,8 @@ use std::path::Path;
 
 use support::project_init_stdlib::{
     assert_repo_stdlib_run_list_json, assert_repo_stdlib_targets_json,
-    assert_repo_stdlib_test_list_json, parse_json_output,
+    assert_repo_stdlib_test_list_json, parse_json_output, repo_stdlib_package_test_files,
+    repo_stdlib_test_files,
 };
 use support::{
     expect_empty_stderr, expect_success, ql_command, run_command_capture, workspace_root,
@@ -50,14 +51,9 @@ fn repo_stdlib_workspace_lists_build_run_and_tests() {
     let actual = parse_json_output("repo-stdlib-workspace-list", &stdout);
     assert_repo_stdlib_run_list_json("repo stdlib run list json", &actual, Path::new("stdlib"));
 
-    let all_smoke_targets = [
-        "packages/core/tests/smoke.ql",
-        "packages/option/tests/smoke.ql",
-        "packages/result/tests/smoke.ql",
-        "packages/array/tests/smoke.ql",
-        "packages/test/tests/smoke.ql",
-        "examples/starter/tests/smoke.ql",
-    ];
+    // Derived from the repo stdlib's own test directories so a new stdlib package
+    // never leaves a stale smoke-target list behind here.
+    let all_smoke_targets = repo_stdlib_test_files(Path::new("stdlib"));
 
     let mut test_list = ql_command(&workspace_root);
     test_list.args(["test", "stdlib", "--list", "--json"]);
@@ -114,6 +110,6 @@ fn repo_stdlib_workspace_lists_build_run_and_tests() {
         &actual,
         Path::new("stdlib"),
         Some("stdlib.starter"),
-        &["examples/starter/tests/smoke.ql"],
+        &repo_stdlib_package_test_files(Path::new("stdlib"), "stdlib.starter"),
     );
 }
