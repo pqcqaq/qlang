@@ -15,6 +15,7 @@ use std.array.product_int_array as product_int_array
 use std.array.repeat_array as repeat_array
 use std.array.reverse_array as reverse_array
 use std.array.sum_int_array as sum_int_array
+use std.array.Vec as Vec
 use std.array.vec_alloc as vec_alloc
 use std.array.vec_release as vec_release
 use std.array.vec_at_or as vec_at_or
