@@ -63,6 +63,20 @@ fn vec_at[T](vector: Vec[T], index: Int) -> T {
     return unsafe { *slot }
 }
 
+fn vec_set[T](vector: Vec[T], index: Int, value: T) -> Int {
+    if index < 0 {
+        return 1
+    }
+    if index >= vector.length {
+        return 1
+    }
+    let slot: *mut T = unsafe { vector.store + index }
+    unsafe {
+        *slot = value;
+    }
+    return 0
+}
+
 fn vec_free[T](vector: Vec[T]) -> Int {
     let raw: *mut U8 = vector.store as *mut U8
     free(raw)
@@ -122,6 +136,16 @@ fn main() -> Int {
     let total: Int = first_value + second_value + third_value + fourth_value + fifth_value
     if total != 165 {
         return 12
+    }
+    if vec_set(vector, 0, 99) != 0 {
+        return 14
+    }
+    let replaced: Int = vec_at(vector, 0)
+    if replaced != 99 {
+        return 15
+    }
+    if vec_set(vector, 9, 99) != 1 {
+        return 16
     }
     if vec_free(vector) != 0 {
         return 13
