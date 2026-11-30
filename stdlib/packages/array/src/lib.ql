@@ -1,38 +1,47 @@
 package std.array
 
-use std.core.all_bools as core_all_bools
-use std.core.any_bools as core_any_bools
-use std.core.average_ints as core_average_ints
-use std.core.max_ints as core_max_ints
-use std.core.min_ints as core_min_ints
-use std.core.none_bools as core_none_bools
-use std.core.product_ints as core_product_ints
-use std.core.sum_ints as core_sum_ints
+use std.option.Option as Option
 
-pub fn first_array[T, N](values: [T; N]) -> T {
-    return values[0]
+pub fn len[T, N](values: [T; N]) -> Int {
+    return N
 }
 
-pub fn last_array[T, N](values: [T; N]) -> T {
-    var last = values[0]
+pub fn is_empty[T, N](values: [T; N]) -> Bool {
+    return N == 0
+}
+
+/// `at` reports an out of range index as `Option.None`: a fallback parameter
+/// could not tell "the index missed" from "the element equals the fallback".
+pub fn at[T, N](values: [T; N], index: Int) -> Option[T] {
+    if index < 0 {
+        return Option.None
+    }
+    var current_index = 0
+    for value in values {
+        if current_index == index {
+            return Option.Some(value)
+        };
+        current_index = current_index + 1
+    }
+    return Option.None
+}
+
+pub fn first_or[T, N](values: [T; N], fallback: T) -> T {
+    for value in values {
+        return value
+    }
+    return fallback
+}
+
+pub fn last_or[T, N](values: [T; N], fallback: T) -> T {
+    var last = fallback
     for value in values {
         last = value
     }
     return last
 }
 
-pub fn at_array_or[T, N](values: [T; N], index: Int, fallback: T) -> T {
-    var current_index = 0
-    for value in values {
-        if current_index == index {
-            return value
-        };
-        current_index = current_index + 1
-    }
-    return fallback
-}
-
-pub fn contains_array[T, N](values: [T; N], needle: T) -> Bool {
+pub fn contains[T, N](values: [T; N], needle: T) -> Bool {
     for value in values {
         if value == needle {
             return true
@@ -41,33 +50,46 @@ pub fn contains_array[T, N](values: [T; N], needle: T) -> Bool {
     return false
 }
 
-pub fn count_array[T, N](values: [T; N], needle: T) -> Int {
-    var count = 0
+pub fn index_of[T, N](values: [T; N], needle: T) -> Int {
+    var index = 0
     for value in values {
         if value == needle {
-            count = count + 1
-        }
-    }
-    return count
-}
-
-pub fn count_mismatches_array[T, N](actual: [T; N], expected: [T; N]) -> Int {
-    var count = 0
-    var index = 0
-    for value in actual {
-        if value != expected[index] {
-            count = count + 1
+            return index
         };
         index = index + 1
     }
-    return count
+    return 0 - 1
 }
 
-pub fn len_array[T, N](values: [T; N]) -> Int {
-    return N
+pub fn count[T, N](values: [T; N], needle: T) -> Int {
+    var matches = 0
+    for value in values {
+        if value == needle {
+            matches = matches + 1
+        }
+    }
+    return matches
 }
 
-pub fn reverse_array[T, N](values: [T; N]) -> [T; N] {
+pub fn any[T, N](values: [T; N], matches: (T) -> Bool) -> Bool {
+    for value in values {
+        if matches(value) {
+            return true
+        }
+    }
+    return false
+}
+
+pub fn all[T, N](values: [T; N], matches: (T) -> Bool) -> Bool {
+    for value in values {
+        if !matches(value) {
+            return false
+        }
+    }
+    return true
+}
+
+pub fn reverse[T, N](values: [T; N]) -> [T; N] {
     var result = values
     var index = 0
     for value in values {
@@ -77,41 +99,26 @@ pub fn reverse_array[T, N](values: [T; N]) -> [T; N] {
     return result
 }
 
-pub fn repeat_array[T, N](value: T) -> [T; N] {
-    return [value; N]
+/// `sort` orders a copy with a caller supplied comparator, so one function
+/// serves every element type.
+pub fn sort[T, N](values: [T; N], before: (T, T) -> Bool) -> [T; N] {
+    var ordered = values
+    var outer = 0
+    while outer < N {
+        var inner = outer + 1
+        while inner < N {
+            if before(ordered[inner], ordered[outer]) {
+                let current = ordered[outer]
+                ordered[outer] = ordered[inner];
+                ordered[inner] = current
+            };
+            inner = inner + 1
+        }
+        outer = outer + 1
+    }
+    return ordered
 }
 
-pub fn sum_int_array[N](values: [Int; N]) -> Int {
-    return core_sum_ints(values)
-}
-
-pub fn product_int_array[N](values: [Int; N]) -> Int {
-    return core_product_ints(values)
-}
-
-pub fn average_int_array[N](values: [Int; N]) -> Int {
-    return core_average_ints(values)
-}
-
-pub fn max_int_array[N](values: [Int; N]) -> Int {
-    return core_max_ints(values)
-}
-
-pub fn min_int_array[N](values: [Int; N]) -> Int {
-    return core_min_ints(values)
-}
-
-pub fn all_bool_array[N](values: [Bool; N]) -> Bool {
-    return core_all_bools(values)
-}
-
-pub fn any_bool_array[N](values: [Bool; N]) -> Bool {
-    return core_any_bools(values)
-}
-
-pub fn none_bool_array[N](values: [Bool; N]) -> Bool {
-    return core_none_bools(values)
-}
 extern "c" {
     fn realloc(block: *mut U8, bytes: Int) -> *mut U8;
     fn free(block: *mut U8);

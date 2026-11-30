@@ -18,11 +18,12 @@ pub fn main() -> Int {
     let open_app_source = r#"
 package demo.app
 
-use std.option.some as option_some
-use std.core.clamp_int as clamp_int
+use std.option.Option as Option
+use std.option.is_some as option_is_some
+use std.core.clamp as clamp
 
 pub fn main() -> Int {
-    return clamp_int(option_some(42).unwrap_or(0), 0, 100)
+    return clamp(if option_is_some(Option.Some(42)) { 42 } else { 0 }, 0, 100)
 }
 "#;
     let (mut service, app_uri, stdlib_root) =
@@ -34,13 +35,13 @@ pub fn main() -> Int {
     assert_import_link(
         &links,
         open_app_source,
-        "std.option.some",
+        "std.option.is_some",
         &real_stdlib_interface_path(&stdlib_root, "option"),
     );
     assert_import_link(
         &links,
         open_app_source,
-        "std.core.clamp_int",
+        "std.core.clamp",
         &real_stdlib_interface_path(&stdlib_root, "core"),
     );
 }

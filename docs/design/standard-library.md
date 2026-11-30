@@ -17,7 +17,9 @@
 
 ## 2. 现状：把「包」拆成了「类型后缀函数族」
 
-当前 `stdlib/` 五个包共 **171** 个 `pub fn`：`core` 55、`array` 17、`option` 6、`result` 10、`test` 83。
+迁移前 `stdlib/` 五个包共 **171** 个 `pub fn`：`core` 55、`array` 17、`option` 6、`result` 10、`test` 83。
+
+迁移已落地（2026-11-30）：五包现共 **69** 个 `pub fn`（本文 §3 的 55 个目标函数 + `array` 后来新增的 13 个 `vec_*` + `result` 的 `or_ok`、`option` 的 `is_some`/`is_none` 等按表实现后的实际数目，逐包见 §3 各表）。
 
 四条判据每条都被违反过：
 
@@ -34,7 +36,7 @@
 
 ## 3. 目标 API 表
 
-五包 **55** 个导出函数，净删 **116**。
+五包 **56** 个导出函数（含 `result` 的 `or_ok`），净删 **115**。叠加后加的 `array` 13 个 `vec_*` 后是 184 → **69**，同样净删 **115**。
 
 ### `std.core`：55 → 16
 
@@ -85,7 +87,7 @@ fn main() -> Int {
 
 `div` 用 `(Int, Bool)` 而不是 `Option[Int]`：解释器返回值是二元组，`(Int, Bool)` 的失败值 0 是确定的商 0，不是需要标记的缺省。
 
-### `std.array`：17 → 12
+### `std.array`：17 → 12（另加 13 个 `vec_*` 与 `Vec[T]`）
 
 职责是「任意元素类型的切片结构操作」，与 `core` 的分界是：**结构归 `array`，算术归 `core`**。
 
@@ -209,7 +211,7 @@ fn main() -> Int {
 }
 ```
 
-### `std.result`：10 → 11
+### `std.result`：10 → 12
 
 | 函数 | 签名 | 作用 | 对应今天的函数 | 新能力 |
 | --- | --- | --- | --- | --- |
@@ -221,6 +223,7 @@ fn main() -> Int {
 | `map_ok` | `Result[T, Int], (T) -> T -> Result[T, Int]` | 成功侧映射 | 无 | 跨包泛型桥接（受限） |
 | `map_err` | `Result[T, E], (E) -> E -> Result[T, E]` | 失败侧映射 | `error_or`（语义改） | 跨包泛型桥接（受限） |
 | `and_then_ok` | `Result[T, Int], (T) -> Result[T, Int] -> Result[T, Int]` | 成功侧链式 | 无 | 同上 |
+| `or_ok` | `Result[T, E], Result[T, E] -> Result[T, E]` | 首个 `Ok` | `or_result`（改名） | 无 |
 | `ok_or` | `Option[T], E -> Result[T, E]` | `Option` 转 `Result` | `ok_or` | 无 |
 | `to_option` | `Result[T, E] -> Option[T]` | 留成功侧 | `to_option` | 无 |
 | `error_to_option` | `Result[T, E] -> Option[E]` | 留失败侧 | `error_to_option` | 无 |
@@ -314,11 +317,13 @@ fn main() -> Int {
 | 包 | 原 | 现 | 净变化 |
 | --- | --- | --- | --- |
 | `std.core` | 55 | 16 | -39 |
-| `std.array` | 17 | 12 | -5 |
+| `std.array` | 17 | 12（+13 个 `vec_*`） | -5 |
 | `std.option` | 6 | 10 | +4 |
-| `std.result` | 10 | 11 | +1 |
+| `std.result` | 10 | 12 | +2 |
 | `std.test` | 83 | 6 | -77 |
-| 合计 | 171 | 55 | **-116** |
+| 合计 | 171 | 69 | **-102** |
+
+`std.array` 的 13 个 `vec_*` 与 `Vec[T]` 是在本文成稿后新增的堆容器层，不在 §3 表内；上表「现」列计入它们后 `std.array` 实际是 25 个 `pub fn`，五包合计 69。迁移完成后的实测：`ql test stdlib` 6 passed / 0 failed、`ql project emit-interface --check stdlib` 6 个 `ok interface`。
 
 ## 4. 命名规则
 

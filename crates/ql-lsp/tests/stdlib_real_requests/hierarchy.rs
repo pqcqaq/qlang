@@ -15,11 +15,11 @@ async fn hierarchy_requests_use_current_real_stdlib_sources() {
     let app_source = r#"
 package demo.app
 
-use std.core.clamp_bounds_int as clamp_bounds_int
+use std.core.average as average
 use std.option.Option as Option
 
 pub fn main() -> Int {
-    return clamp_bounds_int(42, 0, 100)
+    return average([1, 2, 3])
 }
 "#;
     let (mut service, _, stdlib_root) = open_real_stdlib_workspace(&temp, app_source).await;
@@ -31,39 +31,36 @@ pub fn main() -> Int {
         Url::from_file_path(&core_source_path).expect("std.core source path should convert to URI");
     did_open_via_request(&mut service, core_uri.clone(), core_source.clone()).await;
 
-    let clamp_bounds_items = prepare_call_hierarchy_via_request(
+    let average_items = prepare_call_hierarchy_via_request(
         &mut service,
         core_uri.clone(),
-        offset_to_position(
-            &core_source,
-            nth_offset(&core_source, "clamp_bounds_int", 1),
-        ),
+        offset_to_position(&core_source, nth_offset(&core_source, "average", 1)),
     )
     .await
-    .expect("real std.core prepareCallHierarchy should return clamp_bounds_int");
-    assert_eq!(clamp_bounds_items.len(), 1);
-    assert_eq!(clamp_bounds_items[0].name, "clamp_bounds_int");
+    .expect("real std.core prepareCallHierarchy should return average");
+    assert_eq!(average_items.len(), 1);
+    assert_eq!(average_items[0].name, "average");
 
-    let outgoing = outgoing_calls_via_request(&mut service, clamp_bounds_items[0].clone())
+    let outgoing = outgoing_calls_via_request(&mut service, average_items[0].clone())
         .await
         .expect("real std.core outgoingCalls should return callees");
-    assert_call_hierarchy_targets(&outgoing, &["clamp_int", "max_int", "min_int"]);
+    assert_call_hierarchy_targets(&outgoing, &["sum"]);
 
-    let clamp_int_items = prepare_call_hierarchy_via_request(
+    let sum_items = prepare_call_hierarchy_via_request(
         &mut service,
         core_uri.clone(),
-        offset_to_position(&core_source, nth_offset(&core_source, "clamp_int", 1)),
+        offset_to_position(&core_source, nth_offset(&core_source, "sum", 1)),
     )
     .await
-    .expect("real std.core prepareCallHierarchy should return clamp_int");
-    let incoming = incoming_calls_via_request(&mut service, clamp_int_items[0].clone())
+    .expect("real std.core prepareCallHierarchy should return sum");
+    let incoming = incoming_calls_via_request(&mut service, sum_items[0].clone())
         .await
         .expect("real std.core incomingCalls should return callers");
     assert!(
         incoming
             .iter()
-            .any(|call| call.from.name == "clamp_bounds_int" && call.from_ranges.len() == 1),
-        "clamp_int incomingCalls should include clamp_bounds_int: {incoming:#?}",
+            .any(|call| call.from.name == "average" && call.from_ranges.len() == 1),
+        "sum incomingCalls should include average: {incoming:#?}",
     );
 
     let option_source_path = real_stdlib_source_path(&stdlib_root, "option");

@@ -233,10 +233,10 @@ async fn code_lens_request_counts_real_stdlib_consumers() {
     let app_source = r#"
 package demo.app
 
-use std.core.max_int as max_int
+use std.core.max as max
 
 pub fn main() -> Int {
-    return max_int(1, 2)
+    return max(1, 2)
 }
 "#;
     let workspace = write_real_stdlib_workspace(&temp, app_source);
@@ -261,11 +261,11 @@ pub fn main() -> Int {
         .await
         .expect("real stdlib codeLens request should return source lenses");
 
-    let max_int_position = offset_to_position(&core_source, nth_offset(&core_source, "max_int", 1));
-    let max_int_lens = reference_lens_at(&lenses, max_int_position).unwrap_or_else(|| {
-        panic!("std.core max_int reference code lens should exist: {lenses:#?}")
+    let max_position = offset_to_position(&core_source, nth_offset(&core_source, "max", 1));
+    let max_lens = reference_lens_at(&lenses, max_position).unwrap_or_else(|| {
+        panic!("std.core max reference code lens should exist: {lenses:#?}")
     });
-    let locations = max_int_lens
+    let locations = max_lens
         .command
         .as_ref()
         .and_then(|command| command.arguments.as_ref())
@@ -293,10 +293,10 @@ pub fn main() -> Int {
     let open_app_source = r#"
 package demo.app
 
-use std.core.max_int as max_int
+use std.core.max as max
 
 pub fn main() -> Int {
-    return max_int(1, 2)
+    return max(1, 2)
 }
 "#;
     let workspace = write_real_stdlib_workspace(&temp, disk_app_source);
@@ -321,11 +321,11 @@ pub fn main() -> Int {
         .await
         .expect("real stdlib codeLens request should return source lenses");
 
-    let max_int_position = offset_to_position(&core_source, nth_offset(&core_source, "max_int", 1));
-    let max_int_lens = reference_lens_at(&lenses, max_int_position).unwrap_or_else(|| {
-        panic!("std.core max_int open-doc reference code lens should exist: {lenses:#?}")
+    let max_position = offset_to_position(&core_source, nth_offset(&core_source, "max", 1));
+    let max_lens = reference_lens_at(&lenses, max_position).unwrap_or_else(|| {
+        panic!("std.core max open-doc reference code lens should exist: {lenses:#?}")
     });
-    let locations = max_int_lens
+    let locations = max_lens
         .command
         .as_ref()
         .and_then(|command| command.arguments.as_ref())

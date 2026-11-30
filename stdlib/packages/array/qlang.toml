@@ -3,3 +3,4 @@ name = "std.array"
 
 [dependencies]
 "std.core" = "../core"
+"std.option" = "../option"

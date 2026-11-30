@@ -113,7 +113,7 @@ pub fn main() -> Int {
         .await
         .expect("real stdlib documentSymbol should return source symbols");
     assert_document_symbol(&symbols, "Option", SymbolKind::ENUM);
-    assert_document_symbol(&symbols, "some", SymbolKind::FUNCTION);
+    assert_document_symbol(&symbols, "is_some", SymbolKind::FUNCTION);
     assert_document_symbol(&symbols, "unwrap_or", SymbolKind::FUNCTION);
-    assert_document_symbol(&symbols, "or_option", SymbolKind::FUNCTION);
+    assert_document_symbol(&symbols, "or", SymbolKind::FUNCTION);
 }

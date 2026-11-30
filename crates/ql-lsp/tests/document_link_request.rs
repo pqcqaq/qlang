@@ -15,11 +15,11 @@ async fn document_link_request_links_dependency_imports_to_interfaces() {
     let app_source = r#"
 package demo.app
 
-use std.option.some as option_some
-use std.core.clamp_int as clamp_int
+use std.option.is_some as option_is_some
+use std.core.clamp as clamp
 
 pub fn main() -> Int {
-    return clamp_int(42, 0, 100)
+    return clamp(42, 0, 100)
 }
 "#;
     let workspace = write_real_stdlib_workspace(&temp, app_source);
@@ -40,13 +40,13 @@ pub fn main() -> Int {
     assert_import_link(
         &links,
         app_source,
-        "std.option.some",
+        "std.option.is_some",
         &real_stdlib_interface_path(&workspace.stdlib_root, "option"),
     );
     assert_import_link(
         &links,
         app_source,
-        "std.core.clamp_int",
+        "std.core.clamp",
         &real_stdlib_interface_path(&workspace.stdlib_root, "core"),
     );
 }

@@ -303,17 +303,17 @@ async fn diagnostics_notifications_accept_current_real_stdlib_workspace() {
 package demo.app
 
 use std.option.Option as Option
-use std.option.some as option_some
-use std.result.ok_or as result_ok_or
-use std.array.repeat_array as repeat_array
-use std.core.clamp_int as clamp_int
+use std.option.is_some as option_is_some
+use std.result.ok_or as ok_or
+use std.array.reverse as reverse
+use std.core.clamp as clamp
 use std.test.assert_eq as assert_eq
 
 pub fn main() -> Int {
-    let option_value: Option[Int] = option_some(42)
-    let result_value = result_ok_or(option_value, 5)
-    let values: [Int; 3] = repeat_array(2)
-    return assert_eq(clamp_int(42, 0, 100), 42)
+    let option_value: Option[Int] = Option.Some(42)
+    let result_value = ok_or(option_value, 5)
+    let values: [Int; 3] = reverse([1, 2, 3])
+    return assert_eq(clamp(42, 0, 100), 42)
 }
 "#;
     let workspace = write_real_stdlib_workspace(&temp, app_source);
@@ -342,10 +342,12 @@ async fn diagnostics_notifications_accept_current_real_stdlib_package_sources() 
     let app_source = r#"
 package demo.app
 
-use std.result.ok as result_ok
+use std.option.Option as Option
+use std.result.ok_or as ok_or
 
 pub fn main() -> Int {
-    let value = result_ok(1)
+    let maybe: Option[Int] = Option.None
+    let value: Result[Int, Int] = ok_or(maybe, 0)
     return 0
 }
 "#;
@@ -377,10 +379,10 @@ async fn diagnostics_notifications_prefer_open_buffer_in_real_stdlib_workspace()
 package demo.app
 
 use std.option.Option as Option
-use std.option.some as option_some
+use std.option.is_some as option_is_some
 
 pub fn main() -> Int {
-    let option_value: Option[Int] = option_some(42)
+    let option_value: Option[Int] = Option.Some(42)
     return 1
 }
 "#;
@@ -388,10 +390,10 @@ pub fn main() -> Int {
 package demo.app
 
 use std.option.Option as Option
-use std.option.some as option_some
+use std.option.is_some as option_is_some
 
 pub fn main( {
-    let option_value: Option[Int] = option_some(42)
+    let option_value: Option[Int] = Option.Some(42)
     return 1
 }
 "#;

@@ -11,19 +11,23 @@ pub enum Result[T, E] {
     Err(E),
 }
 
-pub fn ok[T, E](value: T) -> Result[T, E]
-
-pub fn err[T, E](error: E) -> Result[T, E]
-
 pub fn is_ok[T, E](value: Result[T, E]) -> Bool
 
 pub fn is_err[T, E](value: Result[T, E]) -> Bool
 
-pub fn unwrap_result_or[T, E](value: Result[T, E], fallback: T) -> T
+pub fn unwrap_ok_or[T, E](value: Result[T, E], fallback: T) -> T
 
-pub fn or_result[T, E](value: Result[T, E], fallback: Result[T, E]) -> Result[T, E]
+pub fn unwrap_ok[T, E](value: Result[T, E]) -> T
 
-pub fn error_or[T, E](value: Result[T, E], fallback: E) -> E
+pub fn expect_ok[T, E](value: Result[T, E], code: Int) -> T
+
+pub fn map_ok[T](value: Result[T, Int], transform: (T) -> T) -> Result[T, Int]
+
+pub fn map_err[T, E](value: Result[T, E], transform: (E) -> E) -> Result[T, E]
+
+pub fn and_then_ok[T](value: Result[T, Int], transform: (T) -> Result[T, Int]) -> Result[T, Int]
+
+pub fn or_ok[T, E](value: Result[T, E], fallback: Result[T, E]) -> Result[T, E]
 
 pub fn ok_or[T, E](value: Option[T], error: E) -> Result[T, E]
 

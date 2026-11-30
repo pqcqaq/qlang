@@ -13,10 +13,10 @@ async fn rename_request_updates_current_real_stdlib_source_roots() {
     let app_source = r#"
 package demo.app
 
-use std.core.max_int as maximum
+use std.core.sum as summarize
 
 pub fn main() -> Int {
-    return maximum(1, 2)
+    return summarize([1, 2, 3])
 }
 "#;
     let (mut service, app_uri, stdlib_root) = open_real_stdlib_workspace(&temp, app_source).await;
@@ -26,7 +26,7 @@ pub fn main() -> Int {
         .replace("\r\n", "\n");
     let core_uri = Url::from_file_path(&core_source_path)
         .expect("temp std.core source path should convert to URI");
-    let import_position = offset_to_position(app_source, nth_offset(app_source, "max_int", 1));
+    let import_position = offset_to_position(app_source, nth_offset(app_source, "sum", 1));
 
     let prepare = prepare_rename_via_request(&mut service, app_uri.clone(), import_position)
         .await
@@ -34,14 +34,14 @@ pub fn main() -> Int {
     let PrepareRenameResponse::RangeWithPlaceholder { range, placeholder } = prepare else {
         panic!("prepareRename should return range plus placeholder")
     };
-    assert_eq!(range, range_for(app_source, "max_int", 1));
-    assert_eq!(placeholder, "max_int");
+    assert_eq!(range, range_for(app_source, "sum", 1));
+    assert_eq!(placeholder, "sum");
 
     let edit = rename_via_request(
         &mut service,
         app_uri.clone(),
         import_position,
-        "largest_int",
+        "summarize_values",
     )
     .await
     .expect("real stdlib rename should return workspace edit");
@@ -53,26 +53,21 @@ pub fn main() -> Int {
         changes
             .get(&app_uri)
             .expect("rename should edit importing app source"),
-        range_for(app_source, "max_int", 1),
-        "largest_int",
+        range_for(app_source, "sum", 1),
+        "summarize_values",
     );
     assert_edit(
         changes
             .get(&core_uri)
             .expect("rename should edit temp std.core source"),
-        range_for(&core_source, "max_int", 1),
-        "largest_int",
+        range_for(&core_source, "sum", 1),
+        "summarize_values",
     );
     assert_edit(
         changes
             .get(&core_uri)
             .expect("rename should edit std.core call sites"),
-        range_for_in_context(
-            &core_source,
-            "max_int",
-            "max_int(first_bound, second_bound)",
-            1,
-        ),
-        "largest_int",
+        range_for_in_context(&core_source, "sum", "sum(values) / N", 1),
+        "summarize_values",
     );
 }

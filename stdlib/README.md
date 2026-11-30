@@ -1,6 +1,6 @@
 # Qlang Stdlib
 
-> 最后同步：2026-11-29
+> 最后同步：2026-11-30（按 `docs/design/standard-library.md` 迁到目标 API 后）
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
 
@@ -8,13 +8,13 @@
 
 ## 包
 
-| 包 | 内容 |
-| --- | --- |
-| `std.core` | Int/Bool 基础运算、区间判断、数组聚合与顺序判断 |
-| `std.option` | `Option[T]` 及 `some` / `none_option[T]` |
-| `std.result` | `Result[T, E]` 及 `ok` / `err` |
-| `std.array` | 数组长度泛型 helpers |
-| `std.test` | 6 个泛型断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err` |
+| 包 | 导出函数 | 内容 |
+| --- | --- | --- |
+| `std.core` | 16 | 标量算术与比较、Int 数组聚合（`sum` / `product` / `average` / `min_of` / `max_of` / `median`） |
+| `std.option` | 10 | `Option[T]` 及取值、映射、链式、压平 |
+| `std.result` | 12 | `Result[T, E]` 及取值、成功侧/失败侧映射、与 `Option` 互转 |
+| `std.array` | 25 | 12 个数组结构 helper（`len` / `at` / `sort` …）+ `Vec[T]` 与 13 个 `vec_*` |
+| `std.test` | 6 | 泛型断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err` |
 
 ## 示例
 
@@ -24,22 +24,66 @@
 
 ## 推荐 API
 
-`std.core` 只导出泛型与标量 helper。数组聚合与顺序判断按 length-generic 写：
+命名规则见 `docs/design/standard-library.md` §4：不带类型后缀、一物一名全库唯一、`_ok`/`_err` 表方向、`_or` 表带回退、`_of` 表集合求标量、构造走枚举变体。
 
-- 聚合：`sum_ints`、`product_ints`、`average_ints`、`max_ints`、`min_ints`、`median_ints`
-- 顺序：`is_ascending_ints`、`is_strictly_ascending_ints`、`is_descending_ints`、`is_strictly_descending_ints`
-- 布尔聚合：`all_bools`、`any_bools`、`none_bools`
+### `std.core`
 
-`std.array` 导出数组 helper：
+标量：
 
-- 访问：`first_array`、`last_array`、`at_array_or`、`len_array`
-- 查询：`contains_array`、`count_array`、`count_mismatches_array`
-- 变换：`reverse_array`、`repeat_array`
-- Int/Bool 聚合：`sum_int_array`、`product_int_array`、`average_int_array`、`max_int_array`、`min_int_array`、`all_bool_array`、`any_bool_array`、`none_bool_array`
+- `abs(Int) -> Int`、`sign(Int) -> Int`（-1 / 0 / 1）、`compare(Int, Int) -> Int`（三路）
+- `min` / `max`（`(Int, Int)` 与 `[Int; N]` 两个重载各自分开：`min`/`max` 收两值，`min_of`/`max_of` 收数组）
+- `clamp(value, low, high) -> Int`
+- `diff(left, right) -> Int`（无符号差）、`distance(value, low, high) -> Int`（到区间距离）
+- `div(value, divisor) -> (Int, Bool)`、`rem(value, divisor) -> (Int, Bool)`：第二项是「除数非零」，用 `let (q, ok) = div(a, b)` 解构
 
-`std.test` 只导出 6 个断言，全部返回 `0` 通过、`1` 失败：`assert_eq`、`assert_ne`、`assert_some`、`assert_none`、`assert_ok`、`assert_err`。
+数组：
 
-它**不包装** `std.core` / `std.array` 的函数——对某个库函数结果的断言由调用方自己写 `assert_eq(max_ints(values), 9)`。断言只回答「这个谓词成不成立」。
+- `sum`、`product`、`average`（`N == 0` 回 0）、`min_of`、`max_of`、`median`（内部就地交换，不跨包调 `array`）
+
+### `std.array`
+
+结构 helper（`T` 与 `N` 都泛型）：
+
+- 形状：`len`、`is_empty`
+- 访问：`at(values, index) -> Option[T]`（越界回 `Option.None`）、`first_or(values, fallback)`、`last_or(values, fallback)`
+- 查询：`contains`、`index_of`（无则 -1）、`count`
+- 谓词：`any(values, (T) -> Bool)`、`all(values, (T) -> Bool)`
+- 变换：`reverse`、`sort(values, (T, T) -> Bool)`（比较器收「是否应排在前面」）
+
+`Vec[T]` 是堆上的可增长容器，比数组多出运行期长度：
+
+- 分配：`vec_alloc` / `vec_release` / `vec_element_size`（后两者与 `realloc` / `free` 直接对应，**非泛型**）
+- 容器：`vec_new(capacity)`、`vec_len`、`vec_capacity`、`vec_is_empty`、`vec_at_or`、`vec_set`、`vec_push`（容量从 4 起步翻倍）、`vec_pop`、`vec_clear`、`vec_free`
+
+`vec_set` 与 `vec_push` 通过共享存储写元素，`vec_set` 只回状态（`0` 写成、`1` 下标越界）。
+
+### `std.option`
+
+`Option[T]` 的构造走枚举变体：`Option.Some(v)`、`Option.None`。
+
+- 判断：`is_some`、`is_none`
+- 取值：`unwrap_or(value, fallback)`、`unwrap(value)`（`None` 退出进程）、`expect(value, code)`（`None` 以给定码退出）
+- 映射：`map(value, (T) -> T)`、`and_then(value, (T) -> Option[T])`、`filter(value, (T) -> Bool)`
+- 组合：`or(value, fallback)`（首个 `Some`）、`flatten(Option[Option[T]])`
+
+`map` / `and_then` 的变换是**同入同出** `(T) -> T`，不是 `(T) -> U`：跨包泛型桥接在调用点无法合成新的结果类型（`docs/design/standard-library.md` §6 第 6 条）。`Option[Int] -> Option[String]` 这类映射由调用方自己写 `match`。
+
+### `std.result`
+
+`Result[T, E]` 的构造走枚举变体：`Result.Ok(v)`、`Result.Err(e)`。
+
+- 判断：`is_ok`、`is_err`
+- 取值：`unwrap_ok_or(value, fallback)`、`unwrap_ok(value)`（`Err` 退出进程）、`expect_ok(value, code)`
+- 映射：`map_ok(Result[T, Int], (T) -> T)`、`map_err(Result[T, E], (E) -> E)`、`and_then_ok(Result[T, Int], (T) -> Result[T, Int])`
+- 组合与转换：`or_ok(value, fallback)`、`ok_or(Option[T], error)`、`to_option`、`error_to_option`
+
+`map_ok` / `and_then_ok` 把**错误类型钉在 `Int`**：跨包同名导出必须全库唯一、泛型桥接又要求调用点标注（§6 第 5、6 条），钉住错误侧后这两个函数只需要标注成功侧。失败侧改类型用 `map_err`。
+
+### `std.test`
+
+6 个断言全部返回 `0` 通过、`1` 失败：`assert_eq`、`assert_ne`、`assert_some`、`assert_none`、`assert_ok`、`assert_err`。
+
+它**不包装** `std.core` / `std.array` 的函数——对某个库函数结果的断言由调用方自己写 `assert_eq(max_of(values), 9)`。断言只回答「这个谓词成不成立」。
 
 **`assert_eq` / `assert_ne` 目前只对 `Int` / `Float` / `Bool` / `String` 可靠。** 数组与枚举的 `==` 在 `ql check` 阶段通过、在 `ql build` 阶段被后端拒绝：
 
@@ -47,22 +91,25 @@
 error: LLVM IR backend foundation only supports integer, float, bool, or string equality comparisons
 ```
 
-所以断言两个数组相等要拆成逐元素断言（`assert_eq(left[0], right[0])`）或 `assert_eq(len_array(a), len_array(b))` 加逐元素比较，直到结构相等性落地。
+所以断言两个数组相等要拆成逐元素断言（`assert_eq(left[0], right[0])`）或 `assert_eq(len(a), len(b))` 加逐元素比较，直到结构相等性落地。
 
 ## 已删除的历史 API
 
-- `std.array` 不再导出 `first3_array`、`reverse3_array`、`repeat3_array` 这类固定长度 helper。
-- `std.core` 不再导出 `sum3_int`、`max4_int`、`median3_int`、`all5_bool`、`is_ascending4_int`。
-- `std.test` 不再导出固定 arity 的 `expect_*3/4/5`、`merge_status3/4/5/6`，以及 `is_status_*` / `expect_status_*` / `merge_status` 薄封装。
-- `std.test` 不再导出整套 `expect_*` 转发（83 → 6）：`expect_eq` / `expect_ne` 改名 `assert_eq` / `assert_ne`，`expect_option_some` / `expect_option_none` / `expect_result_ok` / `expect_result_err` 改名 `assert_some` / `assert_none` / `assert_ok` / `assert_err`，其余 77 个转发删除。`merge_statuses` 删除（等价物是 `std.core.sum_ints`）。
+迁移前的 `stdlib` 是「按类型后缀拆函数族」：五包共 171 个导出（`core` 55、`array` 17、`option` 6、`result` 10、`test` 83），名字全部带 `_int` / `_ints` / `_bool` / `_bools` / `_array`。现在净删 115 个（计入 `array` 后来新增的 13 个 `vec_*` 后 184 → 69）。
 
-新代码只用 length-generic API。重复数组用语言级 `[value; N]`，或 `repeat_array[T, N](value) -> [T; N]`。
+- `std.core` 删 39 个：`*_bounds_*` 5 个、`lower_bound_int` / `upper_bound_int` / `range_span_int` / `abs_diff_int` 4 个（等价物是 `min` / `max` / `diff`）、`is_*` 16 个、`in_*` / `is_outside_*` 6 个、`is_ascending_ints` / `is_strictly_ascending_ints` / `is_descending_ints` / `is_strictly_descending_ints` 4 个、9 个布尔 wrapper（`not_bool` / `and_bool` / `or_bool` / `xor_bool` / `implies_bool` / `all_bools` / `any_bools` / `none_bools` / `bool_to_int`）。谓词现在由调用方一行写出（`value % 2 == 0`），数组布尔谓词用 `array.any` / `array.all` 加一个 `(Bool) -> Bool`。
+- `std.array` 删 14 个结构 helper 与纯转发：`first_array` / `last_array`（并入 `first_or` / `last_or`）、`count_mismatches_array`、`repeat_array`（语言级 `[value; N]`）、`sum_int_array` / `product_int_array` / `average_int_array` / `max_int_array` / `min_int_array`（数值归 `core`）、`all_bool_array` / `any_bool_array` / `none_bool_array`（用 `any` / `all`）。`at_array_or` 由三参改名 `at` 并改为返回 `Option[T]`。
+- `std.option` 删构造器 `some` / `none_option`（改走 `Option.Some` / `Option.None`），`or_option` 改名 `or`。
+- `std.result` 删构造器 `ok` / `err`，`unwrap_result_or` 改名 `unwrap_ok_or`，`or_result` 改名 `or_ok`，`error_or` 删除（语义由 `error_to_option` 取代）。
+- `std.test` 83 → 6：`expect_eq` / `expect_ne` 改名 `assert_eq` / `assert_ne`，`expect_option_some` / `expect_option_none` / `expect_result_ok` / `expect_result_err` 改名 `assert_some` / `assert_none` / `assert_ok` / `assert_err`，其余 77 个转发删除（`merge_statuses` 的等价物是 `std.core.sum`）。
+- 早前还删过固定 arity 的 helper：`first3_array` / `reverse3_array` / `repeat3_array`、`sum3_int` / `max4_int` / `median3_int` / `all5_bool` / `is_ascending4_int`、`std.test` 的 `expect_*3/4/5` 与 `merge_status3/4/5/6`。
 
 ## 类型推断边界
 
 - 带载荷的 `Option.Some(...)`、`Result.Ok(...)`、`Result.Err(...)` 可从 payload 推断。
 - 零载荷的 `Option.None` 需要显式上下文。
-- `none_option[T]()` 可从 typed initializer、typed array item、repeat-array item、tuple item 和 struct field 推断。
+- 跨包调用泛型函数时调用点要带类型标注：`let mapped: Option[Int] = map(parsed, double)`。不标注直接 `map(parsed, double)` 报 `cannot synthesize direct dependency public function bridge for generic function`。
+- 把跨包泛型调用的结果直接嵌进另一层调用（`unwrap_or(map(x, f), 0)`）在 `ql build` 阶段会被拒（`LLVM IR backend foundation does not support imported value lowering yet`），先落到带标注的 `let` 再传进去。
 
 ## 本地依赖
 
@@ -77,12 +124,12 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 "std.test" = "../stdlib/packages/test"
 ```
 
-源码按 package path 导入：
+源码按 package path 平铺导入（包限定调用在 codegen 阶段仍不支持，`core.max(...)` 会报 `LLVM IR backend foundation cannot lower unresolved names`）：
 
 ```ql
-use std.array.len_array as len_array
-use std.option.some as option_some
-use std.result.ok as result_ok
+use std.array.len as len
+use std.option.Option as Option
+use std.result.Result as Result
 use std.test.assert_eq as assert_eq
 ```
 
@@ -108,19 +155,17 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib
 ```
 
-四条都应退出 0。第四条现在是 6 passed、0 failed（2026-11-30 实测）。
-
-`stdlib/packages/test/tests/smoke.ql` 曾经链接失败，缺 `std.core` 的 bridge 符号，
-报 `undefined reference to __ql_bridge_std_core_implies_bool`；链接输入顺序改成
-消费方在前之后已修。
+四条都应退出 0。四条现在实测：`check` 7 个 `ok`、0 error；`emit-interface --check` 6 个 `ok interface`；`test` 是 6 passed、0 failed（2026-11-30 实测）。
 
 单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
 
 ```powershell
-.\\target\\debug\\ql.exe test stdlib/packages/core --package std.core
+.\target\debug\ql.exe test stdlib/packages/core --package std.core
 ```
 
-不带 `--package` 的 `ql test stdlib/packages/core` 会跑 6 个包、5 个 fail。
+不带 `--package` 的 `ql test stdlib/packages/core` 会跑 6 个包。
+
+`unwrap` / `expect` / `unwrap_ok` / `expect_ok` 在失败分支调 `extern "c" fn exit`。`std.option` 把它声明为 `pub extern "c" fn exit(code: Int)`，所以消费方不必自己声明；`std.result` 保持私有（两个直接依赖不能导出同名符号），只调 `std.result` 取值族的程序要在自己的源码里写一份 `extern "c" fn exit(code: Int)`。
 
 ## `.qi` 接口产物
 

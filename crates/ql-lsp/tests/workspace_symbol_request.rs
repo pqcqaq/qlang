@@ -415,8 +415,8 @@ async fn workspace_symbol_request_indexes_real_stdlib_workspace_root() {
     initialize_service_with_workspace_roots(&mut service, vec![workspace_root_uri]).await;
 
     assert_stdlib_symbol(
-        &workspace_symbol_via_request(&mut service, "max_int").await,
-        "max_int",
+        &workspace_symbol_via_request(&mut service, "max").await,
+        "max",
         SymbolKind::FUNCTION,
         &stdlib_root.join("packages/core/src/lib.ql"),
     );
@@ -454,7 +454,7 @@ async fn workspace_symbol_request_prefers_open_real_stdlib_source() {
     let app_source = r#"
 package demo.app
 
-use std.core.max_int as largest_int
+use std.core.max as largest_int
 
 pub fn main() -> Int {
     return largest_int(1, 2)

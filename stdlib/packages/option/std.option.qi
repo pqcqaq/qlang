@@ -9,9 +9,7 @@ pub enum Option[T] {
     None,
 }
 
-pub fn some[T](value: T) -> Option[T]
-
-pub fn none_option[T]() -> Option[T]
+extern "c" pub fn exit(code: Int)
 
 pub fn is_some[T](value: Option[T]) -> Bool
 
@@ -19,4 +17,16 @@ pub fn is_none[T](value: Option[T]) -> Bool
 
 pub fn unwrap_or[T](value: Option[T], fallback: T) -> T
 
-pub fn or_option[T](value: Option[T], fallback: Option[T]) -> Option[T]
+pub fn unwrap[T](value: Option[T]) -> T
+
+pub fn expect[T](value: Option[T], code: Int) -> T
+
+pub fn map[T](value: Option[T], transform: (T) -> T) -> Option[T]
+
+pub fn and_then[T](value: Option[T], transform: (T) -> Option[T]) -> Option[T]
+
+pub fn filter[T](value: Option[T], keep: (T) -> Bool) -> Option[T]
+
+pub fn or[T](value: Option[T], fallback: Option[T]) -> Option[T]
+
+pub fn flatten[T](value: Option[Option[T]]) -> Option[T]

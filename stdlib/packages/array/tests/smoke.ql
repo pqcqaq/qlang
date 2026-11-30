@@ -1,32 +1,31 @@
-use std.array.all_bool_array as all_bool_array
-use std.array.any_bool_array as any_bool_array
-use std.array.at_array_or as at_array_or
-use std.array.average_int_array as average_int_array
-use std.array.contains_array as contains_array
-use std.array.count_array as count_array
-use std.array.count_mismatches_array as count_mismatches_array
-use std.array.first_array as first_array
-use std.array.last_array as last_array
-use std.array.len_array as len_array
-use std.array.max_int_array as max_int_array
-use std.array.min_int_array as min_int_array
-use std.array.none_bool_array as none_bool_array
-use std.array.product_int_array as product_int_array
-use std.array.repeat_array as repeat_array
-use std.array.reverse_array as reverse_array
-use std.array.sum_int_array as sum_int_array
+use std.array.all as all
+use std.array.any as any
+use std.array.at as at
+use std.array.contains as contains
+use std.array.count as count
+use std.array.first_or as first_or
+use std.array.index_of as index_of
+use std.array.is_empty as is_empty
+use std.array.last_or as last_or
+use std.array.len as len
+use std.array.reverse as reverse
+use std.array.sort as sort
 use std.array.Vec as Vec
 use std.array.vec_alloc as vec_alloc
-use std.array.vec_release as vec_release
 use std.array.vec_at_or as vec_at_or
 use std.array.vec_capacity as vec_capacity
 use std.array.vec_clear as vec_clear
+use std.array.vec_element_size as vec_element_size
 use std.array.vec_free as vec_free
 use std.array.vec_is_empty as vec_is_empty
 use std.array.vec_len as vec_len
 use std.array.vec_new as vec_new
 use std.array.vec_pop as vec_pop
 use std.array.vec_push as vec_push
+use std.array.vec_release as vec_release
+use std.array.vec_set as vec_set
+use std.option.Option as Option
+use std.option.unwrap_or as unwrap_or
 
 fn check_int(actual: Int, expected: Int) -> Int {
     if actual == expected {
@@ -50,47 +49,82 @@ fn sum_statuses[N](statuses: [Int; N]) -> Int {
     return total
 }
 
-fn front_back_status() -> Int {
-    let int_status = sum_statuses([check_int(first_array([2, 3, 4]), 2), check_int(first_array([2, 3, 4, 5]), 2), check_int(first_array([2, 3, 4, 5, 6]), 2), check_int(last_array([2, 3, 4]), 4), check_int(last_array([2, 3, 4, 5]), 5), check_int(last_array([2, 3, 4, 5, 6]), 6)])
-    let bool_status = sum_statuses([check_bool(first_array([true, false, false]), true), check_bool(first_array([false, true, true, true]), false), check_bool(first_array([true, false, true, false, true]), true), check_bool(last_array([true, false, true]), true), check_bool(last_array([true, true, false, false]), false), check_bool(last_array([false, true, false, true, false]), false)])
-    return int_status + bool_status
+fn ascending(left: Int, right: Int) -> Bool {
+    return left < right
 }
 
-fn at_status() -> Int {
-    let int_status = sum_statuses([check_int(at_array_or([2, 3, 4], 1, 99), 3), check_int(at_array_or([2, 3, 4, 5], 3, 99), 5), check_int(at_array_or([2, 3, 4, 5, 6], 4, 99), 6), check_int(at_array_or([2, 3, 4], 5, 99), 99), check_int(at_array_or([2, 3, 4, 5], 0, 99), 2), check_int(at_array_or([2, 3, 4, 5, 6], 2, 99), 4)])
-    let bool_status = sum_statuses([check_bool(at_array_or([true, false, true], 1, true), false), check_bool(at_array_or([false, true, true, false], 3, true), false), check_bool(at_array_or([true, false, true, false, true], 4, false), true), check_bool(at_array_or([true, false, true], 5, false), false), check_bool(at_array_or([false, true, true, false], 0, true), false), check_bool(at_array_or([true, false, true, false, true], 2, false), true)])
-    return int_status + bool_status
+fn descending(left: Int, right: Int) -> Bool {
+    return left > right
 }
 
-fn len_reverse_status() -> Int {
-    let len_status = sum_statuses([check_int(len_array([2, 3, 4]), 3), check_int(len_array([2, 3, 4, 5]), 4), check_int(len_array([true, false, true, false, true]), 5), check_int(len_array(["red", "blue", "green"]), 3), check_int(len_array([1, 2, 3, 4, 5, 6]), 6), check_int(len_array([false]), 1)])
-    let reversed_int: [Int; 4] = reverse_array([2, 3, 4, 5])
-    let reversed_bool: [Bool; 5] = reverse_array([true, false, true, false, false])
-    let reverse_status = sum_statuses([check_int(first_array(reversed_int), 5), check_int(last_array(reversed_int), 2), check_bool(first_array(reversed_bool), false), check_bool(last_array(reversed_bool), true), check_int(reversed_int[1], 4), check_bool(reversed_bool[2], true)])
-    let repeated_int: [Int; 4] = repeat_array(7)
-    let repeated_bool: [Bool; 5] = repeat_array(false)
-    let repeat_status = sum_statuses([check_int(first_array(repeated_int), 7), check_int(last_array(repeated_int), 7), check_int(count_array(repeated_int, 7), 4), check_bool(first_array(repeated_bool), false), check_bool(last_array(repeated_bool), false), check_int(count_array(repeated_bool, false), 5)])
-    return len_status + reverse_status + repeat_status
+fn is_large(value: Int) -> Bool {
+    return value > 3
 }
 
-fn contains_count_status() -> Int {
-    let contains_status = sum_statuses([check_bool(contains_array([2, 3, 4], 3), true), check_bool(contains_array([2, 3, 4, 5], 9), false), check_bool(contains_array([true, false, true, false, true], false), true), check_bool(contains_array(["red", "blue", "green"], "blue"), true), check_bool(contains_array(["a", "b", "c", "d"], "z"), false)])
-    let count_status = sum_statuses([check_int(count_array([2, 3, 2], 2), 2), check_int(count_array([2, 3, 2, 2], 2), 3), check_int(count_array([true, false, true, false, true], true), 3), check_int(count_array([1, 2, 3, 4, 5], 9), 0), check_int(count_array(["same", "other", "same"], "same"), 2), check_int(count_array([false, true, false, false], false), 3)])
-    let mismatch_status = sum_statuses([check_int(count_mismatches_array([1, 2, 3], [1, 2, 3]), 0), check_int(count_mismatches_array([1, 2, 3], [1, 9, 8]), 2), check_int(count_mismatches_array([true, false, true], [true, true, false]), 2), check_int(count_mismatches_array(["a", "b", "c"], ["a", "x", "c"]), 1)])
-    return contains_status + count_status + mismatch_status
+fn is_true(value: Bool) -> Bool {
+    return value
 }
 
-fn numeric_status() -> Int {
-    let aggregate_status = sum_statuses([check_int(sum_int_array([2, 3, 4]), 9), check_int(sum_int_array([2, 3, 4, 5]), 14), check_int(sum_int_array([2, 3, 4, 5, 6]), 20), check_int(product_int_array([2, 3, 4]), 24), check_int(product_int_array([2, 3, 4, 5]), 120), check_int(product_int_array([2, 3, 4, 5, 6]), 720)])
-    let average_status = sum_statuses([check_int(average_int_array([5, 8]), 6), check_int(average_int_array([3, 6, 9]), 6), check_int(average_int_array([2, 4, 6, 8]), 5), check_int(average_int_array([2, 4, 6, 8, 10]), 6), check_int(average_int_array([0 - 6, 0 - 3]), 0 - 4), check_int(average_int_array([0 - 9, 0, 9]), 0)])
-    let extrema_status = sum_statuses([check_int(max_int_array([3, 9, 5]), 9), check_int(max_int_array([3, 9, 5, 7]), 9), check_int(max_int_array([3, 9, 5, 7, 11]), 11), check_int(min_int_array([3, 9, 5]), 3), check_int(min_int_array([3, 9, 5, 7]), 3), check_int(min_int_array([3, 9, 5, 7, 1]), 1)])
-    return aggregate_status + average_status + extrema_status
+fn option_int_or(value: Option[Int], fallback: Int) -> Int {
+    return unwrap_or(value, fallback)
 }
 
-fn bool_status() -> Int {
-    let truthy_status = sum_statuses([check_bool(all_bool_array([true, true, true]), true), check_bool(all_bool_array([true, true, true, false]), false), check_bool(any_bool_array([false, false, true]), true), check_bool(any_bool_array([false, false, false, false]), false), check_bool(any_bool_array([false, false, false, false, true]), true)])
-    let none_status = sum_statuses([check_bool(none_bool_array([false, false, false]), true), check_bool(none_bool_array([false, false, true, false]), false), check_bool(none_bool_array([false, false, false, false, false]), true), check_bool(none_bool_array([true]), false), check_bool(none_bool_array([false, true, false, true]), false), check_bool(none_bool_array([false]), true)])
-    return truthy_status + none_status
+fn option_bool_or(value: Option[Bool], fallback: Bool) -> Bool {
+    return unwrap_or(value, fallback)
+}
+
+fn shape_status() -> Int {
+    let four: [Int; 4] = [2, 3, 4, 5]
+    let empty: [Int; 0] = []
+    let flags: [Bool; 3] = [true, false, true]
+    let len_status = sum_statuses([check_int(len(four), 4), check_int(len(flags), 3), check_int(len(empty), 0), check_int(len(["red", "blue"]), 2)])
+    let empty_status = sum_statuses([check_bool(is_empty(four), false), check_bool(is_empty(empty), true)])
+    let edge_status = sum_statuses([check_int(first_or(four, 0 - 1), 2), check_int(first_or(empty, 0 - 1), 0 - 1), check_int(last_or(four, 0 - 1), 5), check_int(last_or(empty, 0 - 1), 0 - 1), check_bool(first_or(flags, false), true), check_bool(last_or(flags, true), true)])
+    let at_status = sum_statuses([
+        check_int(option_int_or(at(four, 0), 99), 2),
+        check_int(option_int_or(at(four, 3), 99), 5),
+        check_int(option_int_or(at(four, 4), 99), 99),
+        check_int(option_int_or(at(four, 0 - 1), 99), 99),
+        check_int(option_int_or(at(empty, 0), 99), 99),
+        check_bool(option_bool_or(at(flags, 1), true), false),
+    ])
+    return len_status + empty_status + edge_status + at_status
+}
+
+fn search_status() -> Int {
+    let values: [Int; 5] = [2, 3, 2, 7, 2]
+    let words: [String; 3] = ["red", "blue", "green"]
+    let contains_status = sum_statuses([check_bool(contains(values, 3), true), check_bool(contains(values, 9), false), check_bool(contains(words, "blue"), true), check_bool(contains(words, "z"), false)])
+    let index_status = sum_statuses([check_int(index_of(values, 2), 0), check_int(index_of(values, 7), 3), check_int(index_of(values, 9), 0 - 1), check_int(index_of(words, "green"), 2)])
+    let count_status = sum_statuses([check_int(count(values, 2), 3), check_int(count(values, 9), 0), check_int(count(words, "red"), 1), check_int(count(words, "z"), 0)])
+    return contains_status + index_status + count_status
+}
+
+fn predicate_status() -> Int {
+    let values: [Int; 5] = [2, 3, 7, 9, 11]
+    let small: [Int; 3] = [1, 2, 3]
+    let large: [Int; 3] = [5, 7, 9]
+    let flags: [Bool; 4] = [true, false, true, true]
+    let any_status = sum_statuses([check_bool(any(values, is_large), true), check_bool(any(small, is_large), false), check_bool(any(flags, is_true), true)])
+    let all_status = sum_statuses([check_bool(all(large, is_large), true), check_bool(all(small, is_large), false), check_bool(all(flags, is_true), false)])
+    return any_status + all_status
+}
+
+fn ordering_status() -> Int {
+    let values: [Int; 4] = [2, 3, 4, 5]
+    let flipped: [Int; 4] = reverse(values)
+    let reverse_status = sum_statuses([check_int(flipped[0], 5), check_int(flipped[3], 2), check_int(len(flipped), 4)])
+    let ascending_values: [Int; 5] = sort([9, 3, 5, 3, 7], ascending)
+    let descending_values: [Int; 5] = sort([9, 3, 5, 3, 7], descending)
+    let sort_status = sum_statuses([check_int(ascending_values[0], 3), check_int(ascending_values[4], 9), check_int(descending_values[0], 9), check_int(descending_values[4], 3)])
+    let flags: [Bool; 4] = [true, false, true, false]
+    let ordered_flags: [Bool; 4] = sort(flags, false_first)
+    let text_status = sum_statuses([check_int(len(ordered_flags), 4), check_bool(ordered_flags[0], false), check_bool(ordered_flags[3], true)])
+    return reverse_status + sort_status + text_status
+}
+
+fn false_first(left: Bool, right: Bool) -> Bool {
+    return !left && right
 }
 
 fn vec_status() -> Int {
@@ -98,21 +132,24 @@ fn vec_status() -> Int {
     let empty_status = sum_statuses([check_bool(vec_is_empty(ints), true), check_int(vec_len(ints), 0), check_int(vec_capacity(ints), 2)])
     ints = vec_push(ints, 11)
     ints = vec_push(ints, 22)
-    let filled_status = sum_statuses([check_bool(vec_is_empty(ints), false), check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 2), check_int(vec_at_or(ints, 0, 0), 11), check_int(vec_at_or(ints, 1, 0), 22), check_int(vec_at_or(ints, 2, 99), 99), check_int(vec_at_or(ints, 0 - 1, 99), 99)])
+    let filled_status = sum_statuses([check_bool(vec_is_empty(ints), false), check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 2), check_int(vec_at_or(ints, 0, 0), 11), check_int(vec_at_or(ints, 1, 0), 22), check_int(vec_at_or(ints, 2, 99), 99), check_int(vec_at_or(ints, 0 - 1, 99), 99), check_int(vec_set(ints, 1, 44), 0), check_int(vec_set(ints, 5, 44), 1)])
+    let written_status = check_int(vec_at_or(ints, 1, 0), 44)
     ints = vec_push(ints, 33)
-    let grown_status = sum_statuses([check_int(vec_len(ints), 3), check_int(vec_capacity(ints), 4), check_int(vec_at_or(ints, 0, 0), 11), check_int(vec_at_or(ints, 1, 0), 22), check_int(vec_at_or(ints, 2, 0), 33)])
+    let grown_status = sum_statuses([check_int(vec_len(ints), 3), check_int(vec_capacity(ints), 4), check_int(vec_at_or(ints, 0, 0), 11), check_int(vec_at_or(ints, 1, 0), 44), check_int(vec_at_or(ints, 2, 0), 33)])
     ints = vec_pop(ints)
-    let pop_status = sum_statuses([check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 4), check_int(vec_at_or(ints, 1, 0), 22)])
+    let pop_status = sum_statuses([check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 4), check_int(vec_at_or(ints, 1, 0), 44)])
     ints = vec_clear(ints)
     let clear_status = sum_statuses([check_int(vec_len(ints), 0), check_int(vec_capacity(ints), 4), check_int(vec_at_or(ints, 0, 77), 77)])
+    let size_status = check_int(vec_element_size(ints.store), 8)
     var flags: Vec[Bool] = vec_new(0)
     flags = vec_push(flags, true)
     flags = vec_push(flags, false)
     let bool_status = sum_statuses([check_int(vec_len(flags), 2), check_bool(vec_at_or(flags, 0, false), true), check_bool(vec_at_or(flags, 1, true), false)])
+    let alloc_status = check_int(vec_release(vec_alloc(16)), 0)
     let free_status = sum_statuses([check_int(vec_free(ints), 0), check_int(vec_free(flags), 0)])
-    return empty_status + filled_status + grown_status + pop_status + clear_status + bool_status + free_status
+    return empty_status + filled_status + written_status + grown_status + pop_status + clear_status + size_status + bool_status + alloc_status + free_status
 }
 
 fn main() -> Int {
-    return front_back_status() + at_status() + len_reverse_status() + contains_count_status() + numeric_status() + bool_status() + vec_status()
+    return shape_status() + search_status() + predicate_status() + ordering_status() + vec_status()
 }

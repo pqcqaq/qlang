@@ -68,6 +68,7 @@ fn repo_stdlib_workspace_targets_and_dependents_are_current() {
         "std.option",
         &[
             ("std.result", "packages/result"),
+            ("std.array", "packages/array"),
             ("std.test", "packages/test"),
             ("stdlib.starter", "examples/starter"),
         ],
@@ -106,6 +107,7 @@ fn repo_stdlib_workspace_targets_and_dependents_are_current() {
         "std.option",
         &[
             ("std.result", "packages/result"),
+            ("std.array", "packages/array"),
             ("std.test", "packages/test"),
             ("stdlib.starter", "examples/starter"),
         ],

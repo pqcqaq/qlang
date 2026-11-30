@@ -1,58 +1,19 @@
-use std.core.abs_diff_int as abs_diff_int
-use std.core.abs_int as abs_int
-use std.core.all_bools as all_bools
-use std.core.any_bools as any_bools
-use std.core.average_ints as average_ints
-use std.core.and_bool as and_bool
-use std.core.bool_to_int as bool_to_int
-use std.core.clamp_int as clamp_int
-use std.core.clamp_bounds_int as clamp_bounds_int
-use std.core.clamp_max_int as clamp_max_int
-use std.core.clamp_min_int as clamp_min_int
-use std.core.compare_int as compare_int
-use std.core.distance_to_bounds_int as distance_to_bounds_int
-use std.core.distance_to_range_int as distance_to_range_int
-use std.core.has_remainder_int as has_remainder_int
-use std.core.in_bounds_int as in_bounds_int
-use std.core.in_exclusive_bounds_int as in_exclusive_bounds_int
-use std.core.in_exclusive_range_int as in_exclusive_range_int
-use std.core.in_range_int as in_range_int
-use std.core.is_descending_ints as is_descending_ints
-use std.core.is_divisible_by_int as is_divisible_by_int
-use std.core.is_even_int as is_even_int
-use std.core.is_factor_of_int as is_factor_of_int
-use std.core.is_negative_int as is_negative_int
-use std.core.is_nonnegative_int as is_nonnegative_int
-use std.core.is_nonpositive_int as is_nonpositive_int
-use std.core.is_nonzero_int as is_nonzero_int
-use std.core.is_not_within_int as is_not_within_int
-use std.core.is_odd_int as is_odd_int
-use std.core.is_outside_bounds_int as is_outside_bounds_int
-use std.core.is_outside_range_int as is_outside_range_int
-use std.core.is_positive_int as is_positive_int
-use std.core.is_strictly_descending_ints as is_strictly_descending_ints
-use std.core.is_ascending_ints as is_ascending_ints
-use std.core.is_strictly_ascending_ints as is_strictly_ascending_ints
-use std.core.is_within_int as is_within_int
-use std.core.is_zero_int as is_zero_int
-use std.core.lower_bound_int as lower_bound_int
-use std.core.max_int as max_int
-use std.core.max_ints as max_ints
-use std.core.median_ints as median_ints
-use std.core.min_int as min_int
-use std.core.min_ints as min_ints
-use std.core.none_bools as none_bools
-use std.core.not_bool as not_bool
-use std.core.or_bool as or_bool
-use std.core.product_ints as product_ints
-use std.core.quotient_or_zero_int as quotient_or_zero_int
-use std.core.range_span_int as range_span_int
-use std.core.remainder_or_zero_int as remainder_or_zero_int
-use std.core.sign_int as sign_int
-use std.core.sum_ints as sum_ints
-use std.core.upper_bound_int as upper_bound_int
-use std.core.xor_bool as xor_bool
-use std.core.implies_bool as implies_bool
+use std.core.abs as abs
+use std.core.average as average
+use std.core.clamp as clamp
+use std.core.compare as compare
+use std.core.diff as diff
+use std.core.distance as distance
+use std.core.div as div
+use std.core.max as max
+use std.core.max_of as max_of
+use std.core.median as median
+use std.core.min as min
+use std.core.min_of as min_of
+use std.core.product as product
+use std.core.rem as rem
+use std.core.sign as sign
+use std.core.sum as sum
 
 fn check_int(actual: Int, expected: Int) -> Int {
     if actual == expected {
@@ -77,27 +38,24 @@ fn sum_statuses[N](statuses: [Int; N]) -> Int {
 }
 
 fn main() -> Int {
-    let extrema_status = sum_statuses([check_int(max_ints([3, 9, 5]), 9), check_int(max_ints([3, 9, 5, 7]), 9), check_int(max_ints([3, 9, 5, 7, 11]), 11), check_int(min_ints([3, 9, 5]), 3), check_int(min_ints([3, 9, 5, 7]), 3), check_int(min_ints([3, 9, 5, 7, 1]), 1)])
-    let compare_status = sum_statuses([check_int(median_ints([9, 3, 5]), 5), check_int(median_ints([9, 3, 5, 7]), 7), check_int(compare_int(9, 3), 1), check_int(compare_int(3, 9), 0 - 1), check_int(compare_int(9, 9), 0), check_int(median_ints([9, 3, 5, 7, 11]), 7)])
-    let range_status = sum_statuses([check_bool(in_bounds_int(5, 9, 3), true), check_bool(is_outside_range_int(2, 3, 9), true), check_bool(is_outside_range_int(5, 3, 9), false), check_bool(is_outside_bounds_int(10, 9, 3), true), check_bool(is_outside_bounds_int(5, 9, 3), false), check_bool(is_within_int(11, 10, 1), true)])
-    let order_status = sum_statuses([check_bool(is_not_within_int(12, 10, 1), true), check_bool(is_not_within_int(10, 10, 0), false), check_bool(is_descending_ints([9, 9, 3]), true), check_bool(is_descending_ints([3, 9, 5]), false), check_bool(is_strictly_descending_ints([9, 5, 3]), true), check_bool(is_strictly_descending_ints([9, 9, 3]), false)])
-    let ascending_multi_status = sum_statuses([check_bool(is_ascending_ints([3, 5, 5, 9]), true), check_bool(is_ascending_ints([3, 5, 5, 9, 10]), true), check_bool(is_strictly_ascending_ints([3, 5, 7, 9]), true), check_bool(is_strictly_ascending_ints([3, 5, 7, 9, 11]), true), check_bool(is_strictly_ascending_ints([3, 5, 5, 9]), false), check_bool(is_strictly_ascending_ints([3, 5, 7, 9, 9]), false)])
-    let descending_multi_status = sum_statuses([check_bool(is_descending_ints([9, 7, 7, 3]), true), check_bool(is_descending_ints([11, 9, 7, 7, 3]), true), check_bool(is_strictly_descending_ints([9, 7, 5, 3]), true), check_bool(is_strictly_descending_ints([11, 9, 7, 5, 3]), true), check_bool(is_strictly_descending_ints([9, 7, 7, 3]), false), check_bool(is_strictly_descending_ints([11, 9, 7, 7, 3]), false)])
-    let generic_order_status = sum_statuses([check_bool(is_ascending_ints([3, 5, 5, 9, 10, 10]), true), check_bool(is_ascending_ints([3, 9, 5, 7, 8, 9]), false), check_bool(is_strictly_ascending_ints([3, 5, 7, 9, 11, 13]), true), check_bool(is_strictly_ascending_ints([3, 5, 5, 9, 11, 13]), false), check_bool(is_descending_ints([13, 11, 11, 7, 5, 3]), true), check_bool(is_descending_ints([13, 7, 11, 5, 3, 2]), false)])
-    let generic_strict_order_status = sum_statuses([check_bool(is_strictly_descending_ints([13, 11, 9, 7, 5, 3]), true), check_bool(is_strictly_descending_ints([13, 11, 11, 7, 5, 3]), false), check_bool(is_ascending_ints([2, 3, 4, 5, 6, 7]), true), check_bool(is_descending_ints([7, 6, 5, 4, 3, 2]), true), check_bool(is_ascending_ints([0 - 5, 0 - 5, 0 - 1]), true), check_bool(is_descending_ints([0 - 1, 0 - 5, 0 - 5]), true)])
-    let transform_status = sum_statuses([check_int(clamp_bounds_int(12, 9, 3), 9), check_int(abs_int(0 - 7), 7), check_int(abs_diff_int(3, 9), 6), check_int(range_span_int(9, 3), 6), check_int(lower_bound_int(9, 3), 3), check_int(upper_bound_int(9, 3), 9)])
-    let scalar_clamp_status = sum_statuses([check_int(max_int(3, 9), 9), check_int(min_int(3, 9), 3), check_int(clamp_int(12, 3, 9), 9), check_int(clamp_int(5, 3, 9), 5), check_int(clamp_min_int(2, 3), 3), check_int(clamp_max_int(12, 9), 9)])
-    let boundary_status = sum_statuses([check_int(distance_to_range_int(2, 3, 9), 1), check_int(distance_to_bounds_int(10, 9, 3), 1), check_int(distance_to_range_int(5, 3, 9), 0), check_int(sign_int(0 - 5), 0 - 1), check_int(sign_int(0), 0), check_int(sign_int(5), 1)])
-    let int_predicate_status = sum_statuses([check_bool(is_zero_int(0), true), check_bool(is_nonzero_int(5), true), check_bool(is_positive_int(5), true), check_bool(is_nonnegative_int(0), true), check_bool(is_negative_int(0 - 5), true), check_bool(is_nonpositive_int(0), true)])
-    let parity_status = sum_statuses([check_bool(is_even_int(8), true), check_bool(is_even_int(7), false), check_bool(is_odd_int(7), true), check_bool(is_odd_int(8), false), check_bool(is_divisible_by_int(21, 7), true), check_bool(is_divisible_by_int(21, 0), false)])
-    let range_predicate_status = sum_statuses([check_bool(in_range_int(5, 3, 9), true), check_bool(in_range_int(10, 3, 9), false), check_bool(in_exclusive_range_int(5, 3, 9), true), check_bool(in_exclusive_range_int(3, 3, 9), false), check_bool(in_exclusive_bounds_int(5, 9, 3), true), check_bool(in_exclusive_bounds_int(9, 9, 3), false)])
-    let aggregate_status = sum_statuses([check_int(sum_ints([2, 3, 4]), 9), check_int(sum_ints([2, 3, 4, 5]), 14), check_int(sum_ints([2, 3, 4, 5, 6]), 20), check_int(product_ints([2, 3, 4]), 24), check_int(product_ints([2, 3, 4, 5]), 120), check_int(product_ints([2, 3, 4, 5, 6]), 720)])
-    let average_status = sum_statuses([check_int(average_ints([5, 8]), 6), check_int(average_ints([3, 6, 9]), 6), check_int(average_ints([2, 4, 6, 8]), 5), check_int(average_ints([2, 4, 6, 8, 10]), 6), check_int(average_ints([0 - 6, 0 - 3]), 0 - 4), check_int(average_ints([0 - 9, 0, 9]), 0)])
-    let generic_aggregate_status = sum_statuses([check_int(sum_ints([2, 3, 4, 5]), 14), check_int(product_ints([2, 3, 4]), 24), check_int(max_ints([3, 9, 5, 7]), 9), check_int(min_ints([3, 9, 5, 7]), 3), check_int(average_ints([2, 4, 6, 8]), 5), check_int(sum_ints([0 - 2, 3, 4]), 5)])
-    let division_status = sum_statuses([check_int(quotient_or_zero_int(21, 7), 3), check_int(quotient_or_zero_int(21, 0), 0), check_int(remainder_or_zero_int(22, 7), 1), check_int(remainder_or_zero_int(22, 0), 0), check_bool(has_remainder_int(22, 7), true), check_bool(is_factor_of_int(7, 21), true)])
-    let bool_aggregate_status = sum_statuses([check_bool(all_bools([true, true, true]), true), check_bool(all_bools([true, true, true, false]), false), check_bool(all_bools([true, true, true, true, true]), true), check_bool(any_bools([false, false, true]), true), check_bool(any_bools([false, false, false, false]), false), check_bool(any_bools([false, false, false, false, true]), true)])
-    let bool_none_status = sum_statuses([check_bool(none_bools([false, false, false]), true), check_bool(none_bools([false, false, true, false]), false), check_bool(none_bools([false, false, false, false, false]), true), check_bool(none_bools([true]), false), check_bool(none_bools([false, true, false, true]), false), check_bool(none_bools([false]), true)])
-    let bool_operator_status = sum_statuses([check_bool(not_bool(false), true), check_bool(and_bool(true, false), false), check_bool(or_bool(false, true), true), check_bool(xor_bool(true, false), true), check_bool(xor_bool(true, true), false), check_bool(implies_bool(true, false), false)])
-    let generic_bool_status = sum_statuses([check_bool(all_bools([true, true, true]), true), check_bool(all_bools([true, false, true, true]), false), check_bool(any_bools([false, false, true]), true), check_bool(any_bools([false, false, false, false]), false), check_bool(none_bools([false, false, false]), true), check_bool(none_bools([false, true, false]), false)])
-    return extrema_status + compare_status + range_status + order_status + ascending_multi_status + descending_multi_status + generic_order_status + generic_strict_order_status + transform_status + scalar_clamp_status + boundary_status + int_predicate_status + parity_status + range_predicate_status + aggregate_status + average_status + generic_aggregate_status + division_status + bool_aggregate_status + bool_none_status + bool_operator_status + generic_bool_status + check_int(bool_to_int(true), 1)
+    let abs_status = sum_statuses([check_int(abs(0 - 7), 7), check_int(abs(7), 7), check_int(abs(0), 0)])
+    let minmax_status = sum_statuses([check_int(min(3, 9), 3), check_int(min(9, 3), 3), check_int(max(3, 9), 9), check_int(max(9, 3), 9), check_int(min(5, 5), 5)])
+    let clamp_status = sum_statuses([check_int(clamp(12, 3, 9), 9), check_int(clamp(5, 3, 9), 5), check_int(clamp(2, 3, 9), 3), check_int(clamp(9, 3, 9), 9)])
+    let sign_status = sum_statuses([check_int(sign(0 - 5), 0 - 1), check_int(sign(0), 0), check_int(sign(5), 1)])
+    let compare_status = sum_statuses([check_int(compare(3, 9), 0 - 1), check_int(compare(9, 3), 1), check_int(compare(9, 9), 0)])
+    let diff_status = sum_statuses([check_int(diff(9, 3), 6), check_int(diff(3, 9), 6), check_int(diff(5, 5), 0)])
+    let distance_status = sum_statuses([check_int(distance(2, 3, 9), 1), check_int(distance(10, 3, 9), 1), check_int(distance(5, 3, 9), 0)])
+    let aggregate_status = sum_statuses([check_int(sum([2, 3, 4]), 9), check_int(sum([2, 3, 4, 5]), 14), check_int(product([2, 3, 4]), 24), check_int(product([2, 3, 4, 5]), 120), check_int(average([5, 8]), 6), check_int(average([3, 6, 9]), 6)])
+    let extreme_status = sum_statuses([check_int(min_of([3, 9, 5]), 3), check_int(min_of([3, 9, 5, 1]), 1), check_int(max_of([3, 9, 5]), 9), check_int(max_of([3, 9, 5, 11]), 11)])
+    let median_status = sum_statuses([check_int(median([9, 3, 5]), 5), check_int(median([9, 3, 5, 7]), 7), check_int(median([9, 3, 5, 7, 11]), 7)])
+
+    let (quotient, quotient_ok) = div(21, 7)
+    let (zero_quotient, zero_quotient_ok) = div(21, 0)
+    let (remainder, remainder_ok) = rem(22, 7)
+    let (zero_remainder, zero_remainder_ok) = rem(22, 0)
+    let division_status = sum_statuses([check_bool(quotient_ok, true), check_int(quotient, 3), check_bool(zero_quotient_ok, false), check_int(zero_quotient, 0), check_bool(remainder_ok, true), check_int(remainder, 1), check_bool(zero_remainder_ok, false), check_int(zero_remainder, 0)])
+
+    let negative_status = sum_statuses([check_int(sum([0 - 2, 3, 4]), 5), check_int(average([0 - 6, 0 - 3]), 0 - 4), check_int(min_of([0 - 5, 0 - 1]), 0 - 5), check_int(max_of([0 - 5, 0 - 1]), 0 - 1), check_int(median([0 - 9, 0 - 3, 0 - 5]), 0 - 5)])
+
+    return abs_status + minmax_status + clamp_status + sign_status + compare_status + diff_status + distance_status + aggregate_status + extreme_status + median_status + division_status + negative_status
 }

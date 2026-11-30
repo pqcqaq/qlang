@@ -15,7 +15,7 @@ async fn workspace_symbol_request_uses_current_real_stdlib_workspace() {
     let app_source = r#"
 package demo.app
 
-use std.core.max_int as largest_int
+use std.core.max as largest_int
 
 pub fn main() -> Int {
     return largest_int(1, 2)
@@ -24,8 +24,8 @@ pub fn main() -> Int {
     let (mut service, _, stdlib_root) = open_real_stdlib_workspace(&temp, app_source).await;
 
     assert_symbol(
-        &workspace_symbol_via_request(&mut service, "max_int").await,
-        "max_int",
+        &workspace_symbol_via_request(&mut service, "max").await,
+        "max",
         SymbolKind::FUNCTION,
         &real_stdlib_source_path(&stdlib_root, "core"),
     );

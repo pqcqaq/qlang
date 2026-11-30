@@ -146,7 +146,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 成员是 5 个包加 1 个示例：`packages/{core,option,result,array,test}` 与 `examples/starter`。
 
-各包规模（`src/lib.ql`）：`std.core` 303 行 / 55 个 fn，`std.option` 35 / 6，`std.result` 60 / 10，`std.array` 96 / 17，`std.test` 569 / 83。
+各包规模（`src/lib.ql`）：`std.core` 151 行 / 16 个 fn，`std.option` 90 / 10，`std.result` 112 / 12，`std.array` 267 / 25（12 个数组 helper + 13 个 `vec_*`），`std.test` 53 / 6。按 `docs/design/standard-library.md` §3 迁移后实测（2026-11-30）。
 
 每个包有 `qlang.toml`、`std.<pkg>.qi`、`src/lib.ql`、`tests/smoke.ql`。
 

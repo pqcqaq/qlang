@@ -62,6 +62,7 @@ fn repo_stdlib_loaded_interfaces(stdlib_root: &Path) -> Vec<PathBuf> {
     vec![
         stdlib_root.join("packages/option/std.option.qi"),
         stdlib_root.join("packages/core/std.core.qi"),
+        stdlib_root.join("packages/option/std.option.qi"),
         stdlib_root.join("packages/array/std.array.qi"),
         stdlib_root.join("packages/core/std.core.qi"),
         stdlib_root.join("packages/option/std.option.qi"),
@@ -355,13 +356,19 @@ pub fn assert_stdlib_status_member_dependencies(
 
 pub fn expect_stdlib_starter_source(source: &str, context: &str) {
     for needle in [
-        "use std.array.repeat_array as repeat_array",
+        "use std.core.clamp as clamp",
+        "use std.core.sum as sum",
+        "use std.array.at as at",
+        "use std.array.contains as contains",
+        "use std.array.count as count",
+        "use std.array.first_or as first_or",
         "use std.option.Option as Option",
-        "use std.result.error_to_option as result_error_to_option",
-        "use std.result.ok_or as result_ok_or",
-        "use std.result.to_option as result_to_option",
-        "let repeated: [Int; 3] = repeat_array(1)",
-        "let failed: Result[Int, Int] = result_ok_or(missing, 7)",
+        "use std.option.unwrap_or as unwrap_or",
+        "use std.result.error_to_option as error_to_option",
+        "use std.result.ok_or as ok_or",
+        "use std.result.to_option as to_option",
+        "let repeated: [Int; 3] = [1; 3]",
+        "let failed: Result[Int, Int] = ok_or(missing, 7)",
     ] {
         assert!(
             source.contains(needle),
@@ -374,6 +381,11 @@ pub fn expect_stdlib_starter_source(source: &str, context: &str) {
         "some_int",
         "ok_int",
         "unwrap_result_or as result_unwrap_result_or",
+        "repeat_array",
+        "at_array_or",
+        "sum_int_array",
+        "clamp_int",
+        "option_some",
     ] {
         assert!(
             !source.contains(legacy),
@@ -384,17 +396,28 @@ pub fn expect_stdlib_starter_source(source: &str, context: &str) {
 
 pub fn expect_stdlib_starter_main_source(source: &str, context: &str) {
     for needle in [
-        "use std.array.repeat_array as repeat_array",
-        "use std.result.to_option as result_to_option",
-        "let repeated_false: [Bool; 3] = repeat_array(false)",
-        "let repeated_enabled: [Bool; 3] = [option_unwrap_or(enabled, false); 3]",
+        "use std.array.all as all",
+        "use std.array.contains as contains",
+        "use std.option.unwrap_or as unwrap_or",
+        "use std.result.to_option as to_option",
+        "use std.result.unwrap_ok_or as unwrap_ok_or",
+        "let repeated_false: [Bool; 3] = [false; 3]",
+        "let repeated_enabled: [Bool; 3] = [unwrap_or(enabled, false); 3]",
     ] {
         assert!(
             source.contains(needle),
             "{context} should contain `{needle}`\n{source}"
         );
     }
-    for legacy in ["repeat3_array", "reverse3_array", "some_bool", "ok_bool"] {
+    for legacy in [
+        "repeat3_array",
+        "reverse3_array",
+        "some_bool",
+        "ok_bool",
+        "repeat_array",
+        "all_bool_array",
+        "option_unwrap_or",
+    ] {
         assert!(
             !source.contains(legacy),
             "{context} should not contain legacy API `{legacy}`\n{source}"
@@ -404,20 +427,21 @@ pub fn expect_stdlib_starter_main_source(source: &str, context: &str) {
 
 pub fn expect_stdlib_starter_smoke_source(source: &str, context: &str) {
     for needle in [
-        "use std.array.repeat_array as repeat_array",
-        "use std.array.reverse_array as reverse_array",
-        "use std.result.ok_or as result_ok_or",
-        "use std.result.to_option as result_to_option",
+        "use std.array.len as len",
+        "use std.array.reverse as reverse",
+        "use std.core.sum as sum",
+        "use std.result.ok_or as ok_or",
+        "use std.result.to_option as to_option",
         "use std.test.assert_eq as assert_eq",
         "use std.test.assert_err as assert_err",
         "use std.test.assert_none as assert_none",
         "use std.test.assert_ok as assert_ok",
         "use std.test.assert_some as assert_some",
-        "let repeated: [Int; 3] = repeat_array(2)",
-        "let reversed: [Int; 3] = reverse_array(numbers)",
-        "let result_value: Result[Int, Int] = result_ok_or(option_value, 9)",
-        "let failed: Result[Int, Int] = result_ok_or(missing, 4)",
-        "let total = clamp_int(option_unwrap_or(result_to_option(result_value), 0), 0, 10)",
+        "let repeated: [Int; 3] = [2; 3]",
+        "let reversed: [Int; 3] = reverse(numbers)",
+        "let result_value: Result[Int, Int] = ok_or(option_value, 9)",
+        "let failed: Result[Int, Int] = ok_or(missing, 4)",
+        "let total = clamp(unwrap_or(to_option(result_value), 0), 0, 10)",
         "if assert_eq(total, 6) != 0 { return 1 }",
         "if assert_some(option_value) != 0 { return 7 }",
         "if assert_none(missing) != 0 { return 8 }",
@@ -458,10 +482,10 @@ pub fn expect_stdlib_starter_interface(source: &str, package_name: &str, context
         "// qlang interface v1".to_owned(),
         format!("// package: {package_name}"),
         "// source: src/lib.ql".to_owned(),
-        "use std.array.repeat_array as repeat_array".to_owned(),
+        "use std.array.at as at".to_owned(),
         "use std.option.Option as Option".to_owned(),
         "use std.result.Result as Result".to_owned(),
-        "use std.result.ok_or as result_ok_or".to_owned(),
+        "use std.result.ok_or as ok_or".to_owned(),
         "pub fn run() -> Int".to_owned(),
     ] {
         assert!(
@@ -469,7 +493,14 @@ pub fn expect_stdlib_starter_interface(source: &str, package_name: &str, context
             "{context} should contain `{needle}`\n{source}"
         );
     }
-    for legacy in ["repeat3_array", "reverse3_array", "some_int", "ok_int"] {
+    for legacy in [
+        "repeat3_array",
+        "reverse3_array",
+        "some_int",
+        "ok_int",
+        "repeat_array",
+        "result_ok_or",
+    ] {
         assert!(
             !source.contains(legacy),
             "{context} should not contain legacy API `{legacy}`\n{source}"
@@ -1606,7 +1637,10 @@ pub fn assert_repo_stdlib_lock_json(
         (
             "std.array",
             "packages/array/qlang.toml",
-            vec!["packages/core/qlang.toml"],
+            vec![
+                "packages/core/qlang.toml",
+                "packages/option/qlang.toml",
+            ],
             vec![("lib", "packages/array/src/lib.ql")],
         ),
         (

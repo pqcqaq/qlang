@@ -25,24 +25,24 @@ pub fn main() -> Int {
     let core = completion_labels(
         completion_at(&mut service, app_uri.clone(), app_source, "std.core.").await,
     );
-    assert_contains_all(&core, &["max_int", "is_even_int", "not_bool"]);
+    assert_contains_all(&core, &["max", "clamp", "sign", "median"]);
 
     let option = completion_labels(
         completion_at(&mut service, app_uri.clone(), app_source, "std.option.").await,
     );
-    assert_contains_all(&option, &["Option", "some", "none_option"]);
-    assert_not_contains_any(&option, &["IntOption", "some_int"]);
+    assert_contains_all(&option, &["Option", "is_some", "unwrap_or"]);
+    assert_not_contains_any(&option, &["IntOption", "some_int", "some", "none_option"]);
 
     let result = completion_labels(
         completion_at(&mut service, app_uri.clone(), app_source, "std.result.").await,
     );
-    assert_contains_all(&result, &["Result", "ok", "ok_or"]);
-    assert_not_contains_any(&result, &["IntResult", "ok_int"]);
+    assert_contains_all(&result, &["Result", "is_ok", "ok_or"]);
+    assert_not_contains_any(&result, &["IntResult", "ok_int", "ok", "err"]);
 
     let array = completion_labels(
         completion_at(&mut service, app_uri.clone(), app_source, "std.array.").await,
     );
-    assert_contains_all(&array, &["repeat_array", "sum_int_array", "reverse_array"]);
+    assert_contains_all(&array, &["len", "reverse", "sort", "at"]);
 
     let test =
         completion_labels(completion_at(&mut service, app_uri, app_source, "std.test.").await);
@@ -67,16 +67,16 @@ pub fn main() -> Int {
         completion_items(completion_at(&mut service, app_uri, app_source, "std.option.").await);
     let some = items
         .into_iter()
-        .find(|item| item.label == "some")
-        .expect("real std.option.some completion item should exist");
+        .find(|item| item.label == "is_some")
+        .expect("real std.option.is_some completion item should exist");
     let original_detail = some
         .detail
         .clone()
-        .expect("real std.option.some should carry inline detail");
+        .expect("real std.option.is_some should carry inline detail");
     let original_documentation = completion_documentation(&some);
     assert!(
-        original_detail.contains("fn some") && original_detail.contains("Option"),
-        "completion should be for the real std.option.some function: {some:#?}",
+        original_detail.contains("fn is_some") && original_detail.contains("Option"),
+        "completion should be for the real std.option.is_some function: {some:#?}",
     );
     assert!(
         some.data.is_some(),

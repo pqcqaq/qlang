@@ -11,7 +11,7 @@ async fn implementation_request_uses_current_real_stdlib_workspace_local_type_su
     let app_source = r#"
 package demo.app
 
-use std.core.max_int as largest_int
+use std.core.max as largest_int
 
 pub struct Worker {
     value: Int,

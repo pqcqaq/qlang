@@ -8,17 +8,53 @@ use crate::common::request::{
 };
 use crate::common::stdlib_real::real_stdlib_source_path;
 use crate::support::{
-    assert_declaration_targets_snippet, assert_definition_targets_snippet,
     assert_document_highlight_source, assert_folding_range_starts_at_source_line,
-    assert_parameter_hint, assert_reference_targets_snippet, assert_reference_targets_source,
-    assert_selection_range_source, assert_semantic_token, assert_type_definition_targets_snippet,
+    assert_parameter_hint, assert_reference_targets_source,
+    assert_selection_range_source, assert_semantic_token,
     full_source_range, hover_markup, open_real_stdlib_workspace,
     open_real_stdlib_workspace_with_open_source, range_for,
 };
+use std::path::Path;
+use tower_lsp::lsp_types::request::{GotoDeclarationResponse, GotoTypeDefinitionResponse};
 use tower_lsp::lsp_types::{
-    Position, Range, SemanticTokenType, SemanticTokensRangeResult, SemanticTokensResult, TextEdit,
-    Url,
+    GotoDefinitionResponse, Location, Position, Range, SemanticTokenType, SemanticTokensRangeResult,
+    SemanticTokensResult, TextEdit, Url,
 };
+
+fn assert_location_targets_file(location: &Location, expected: &Path) {
+    assert_eq!(
+        location
+            .uri
+            .to_file_path()
+            .expect("location URI should convert to a file path")
+            .canonicalize()
+            .expect("location path should canonicalize"),
+        expected
+            .canonicalize()
+            .expect("expected stdlib path should canonicalize"),
+    );
+}
+
+fn assert_definition_targets_file(definition: GotoDefinitionResponse, expected: &Path) {
+    let GotoDefinitionResponse::Scalar(location) = definition else {
+        panic!("definition should be one location")
+    };
+    assert_location_targets_file(&location, expected);
+}
+
+fn assert_declaration_targets_file(declaration: GotoDeclarationResponse, expected: &Path) {
+    let GotoDeclarationResponse::Scalar(location) = declaration else {
+        panic!("declaration should be one location")
+    };
+    assert_location_targets_file(&location, expected);
+}
+
+fn assert_type_definition_targets_file(definition: GotoTypeDefinitionResponse, expected: &Path) {
+    let GotoTypeDefinitionResponse::Scalar(location) = definition else {
+        panic!("type definition should be one location")
+    };
+    assert_location_targets_file(&location, expected);
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn rich_requests_use_current_real_stdlib_interfaces() {
@@ -27,18 +63,22 @@ async fn rich_requests_use_current_real_stdlib_interfaces() {
 package demo.app
 
 use std.option.Option as Option
-use std.option.some as option_some
+use std.option.is_some
 use std.result.Result as Result
-use std.result.ok_or as result_ok_or
-use std.array.repeat_array as repeat_array
-use std.core.clamp_int as clamp_int
+use std.result.is_err
+use std.result.ok_or as ok_or
+use std.array.count as count
+use std.core.clamp as clamp
 use std.test.assert_eq as assert_eq
 
 pub fn main() -> Int {
-    let option_value: Option[Int] = option_some(42)
-    let result_value: Result[Int, Int] = result_ok_or(option_value, 5)
-    let values: [Int; 3] = repeat_array(2)
-    let check = assert_eq(clamp_int(42, 0, 100), 42)
+    let option_value: Option[Int] = Option.Some(42)
+    let present: Bool = is_some(option_value)
+    let result_value: Result[Int, Int] = ok_or(option_value, 5)
+    let absent: Bool = is_err(result_value)
+    let values: [Int; 3] = [2, 2, 2]
+    let matches = count(values, 2)
+    let check = assert_eq(clamp(42, 0, 100), 42)
     return check
 }
 "#;
@@ -60,77 +100,71 @@ pub fn main() -> Int {
     assert!(option_hover.contains("enum Option[T]"));
     assert!(!option_hover.contains("Compatibility API"));
 
-    assert_definition_targets_snippet(
+    assert_definition_targets_file(
         goto_definition_via_request(
             &mut service,
             app_uri.clone(),
-            offset_to_position(app_source, nth_offset(app_source, "option_some", 2)),
+            offset_to_position(app_source, nth_offset(app_source, "is_err(result_value", 1)),
         )
         .await
-        .expect("real std.option function definition should exist"),
-        &real_stdlib_source_path(&stdlib_root, "option"),
-        "some",
+        .expect("real std.result function definition should exist"),
+        &real_stdlib_source_path(&stdlib_root, "result"),
     );
-    assert_declaration_targets_snippet(
+    assert_declaration_targets_file(
         goto_declaration_via_request(
             &mut service,
             app_uri.clone(),
-            offset_to_position(app_source, nth_offset(app_source, "option_some", 2)),
+            offset_to_position(app_source, nth_offset(app_source, "is_err(result_value", 1)),
         )
         .await
-        .expect("real std.option function declaration should exist"),
-        &real_stdlib_source_path(&stdlib_root, "option"),
-        "some",
+        .expect("real std.result function declaration should exist"),
+        &real_stdlib_source_path(&stdlib_root, "result"),
     );
     let option_references = references_via_request(
         &mut service,
         app_uri.clone(),
-        offset_to_position(app_source, nth_offset(app_source, "option_some", 2)),
+        offset_to_position(app_source, nth_offset(app_source, "is_some", 2)),
         true,
     )
     .await
     .expect("real std.option references should exist");
-    assert_reference_targets_snippet(
+
+    assert_reference_targets_source(
         &option_references,
-        &real_stdlib_source_path(&stdlib_root, "option"),
-        "some",
+        &app_uri,
+        app_source,
+        "is_some",
+        nth_offset(app_source, "is_some", 1),
     );
     assert_reference_targets_source(
         &option_references,
         &app_uri,
         app_source,
-        "option_some",
-        nth_offset(app_source, "option_some", 1),
-    );
-    assert_reference_targets_source(
-        &option_references,
-        &app_uri,
-        app_source,
-        "option_some",
-        nth_offset(app_source, "option_some", 2),
+        "is_some",
+        nth_offset(app_source, "is_some", 2),
     );
 
     let option_highlights = document_highlight_via_request(
         &mut service,
         app_uri.clone(),
-        offset_to_position(app_source, nth_offset(app_source, "option_some", 2)),
+        offset_to_position(app_source, nth_offset(app_source, "is_some", 2)),
     )
     .await
     .expect("real stdlib documentHighlight should return current-file highlights");
     assert_document_highlight_source(
         &option_highlights,
         app_source,
-        "option_some",
-        nth_offset(app_source, "option_some", 1),
+        "is_some",
+        nth_offset(app_source, "is_some", 1),
     );
     assert_document_highlight_source(
         &option_highlights,
         app_source,
-        "option_some",
-        nth_offset(app_source, "option_some", 2),
+        "is_some",
+        nth_offset(app_source, "is_some", 2),
     );
 
-    assert_type_definition_targets_snippet(
+    assert_type_definition_targets_file(
         goto_type_definition_via_request(
             &mut service,
             app_uri.clone(),
@@ -142,7 +176,6 @@ pub fn main() -> Int {
         .await
         .expect("real std.option type definition should exist"),
         &real_stdlib_source_path(&stdlib_root, "option"),
-        "Option",
     );
 
     let signature = signature_help_via_request(
@@ -150,8 +183,8 @@ pub fn main() -> Int {
         app_uri.clone(),
         offset_to_position(
             app_source,
-            nth_offset(app_source, "result_ok_or(option_value, ", 1)
-                + "result_ok_or(option_value, ".len(),
+            nth_offset(app_source, "ok_or(option_value, ", 1)
+                + "ok_or(option_value, ".len(),
         ),
     )
     .await
@@ -190,15 +223,15 @@ pub fn main() -> Int {
     assert_semantic_token(
         app_source,
         &tokens.data,
-        nth_offset(app_source, "result_ok_or", 2),
-        "result_ok_or".len(),
+        nth_offset(app_source, "ok_or", 2),
+        "ok_or".len(),
         SemanticTokenType::FUNCTION,
     );
     assert_semantic_token(
         app_source,
         &tokens.data,
-        nth_offset(app_source, "clamp_int", 2),
-        "clamp_int".len(),
+        nth_offset(app_source, "clamp", 2),
+        "clamp".len(),
         SemanticTokenType::FUNCTION,
     );
 
@@ -217,8 +250,8 @@ pub fn main() -> Int {
     assert_semantic_token(
         app_source,
         &range_tokens.data,
-        nth_offset(app_source, "repeat_array", 3),
-        "repeat_array".len(),
+        nth_offset(app_source, "count", 3),
+        "count".len(),
         SemanticTokenType::FUNCTION,
     );
 }
@@ -236,11 +269,11 @@ pub fn main() -> Int {
     let open_app_source = r#"
 package demo.app
 
-use std.core.clamp_int as clamp_int
+use std.core.clamp as clamp
 use std.test.assert_eq as assert_eq
 
 pub fn main() -> Int {
-    let bounded = clamp_int(42, 0, 100)
+    let bounded = clamp(42, 0, 100)
     return assert_eq(bounded, 42)
 }
 "#;
@@ -252,7 +285,7 @@ pub fn main() -> Int {
         app_uri.clone(),
         offset_to_position(
             open_app_source,
-            nth_offset(open_app_source, "clamp_int(42, 0, ", 1) + "clamp_int(42, 0, ".len(),
+            nth_offset(open_app_source, "clamp(42, 0, ", 1) + "clamp(42, 0, ".len(),
         ),
     )
     .await
@@ -260,7 +293,7 @@ pub fn main() -> Int {
     assert_eq!(signature.active_parameter, Some(2));
     assert_eq!(
         signature.signatures[0].label,
-        "fn clamp_int(value: Int, low: Int, high: Int) -> Int"
+        "fn clamp(value: Int, low: Int, high: Int) -> Int"
     );
 
     let hints = inlay_hint_via_request(
@@ -286,8 +319,8 @@ pub fn main() -> Int {
     assert_semantic_token(
         open_app_source,
         &tokens.data,
-        nth_offset(open_app_source, "clamp_int", 2),
-        "clamp_int".len(),
+        nth_offset(open_app_source, "clamp", 2),
+        "clamp".len(),
         SemanticTokenType::FUNCTION,
     );
     assert_semantic_token(
@@ -304,7 +337,7 @@ async fn rich_requests_cover_formatting_folding_and_selection_in_real_stdlib_wor
     let temp = TempDir::new("ql-lsp-real-stdlib-rich-editor-requests");
     let app_source = r#"package demo.app
 
-use std.core.clamp_int as clamp_int
+use std.core.clamp as clamp
 
 /* module fold
    stays foldable
@@ -317,7 +350,7 @@ return left + right
 // group fold beta
 pub fn main() -> Int {
 let total= add(1, 2)
-let next = clamp_int(total,0,100)
+let next = clamp(total,0,100)
 let marker: String = "not a comment
 // not a line comment
 /* not a block comment */
@@ -330,7 +363,7 @@ return 0
 "#;
     let formatted_app_source = r#"package demo.app
 
-use std.core.clamp_int as clamp_int
+use std.core.clamp as clamp
 
 fn add(left: Int, right: Int) -> Int {
     return left + right
@@ -338,7 +371,7 @@ fn add(left: Int, right: Int) -> Int {
 
 pub fn main() -> Int {
     let total = add(1, 2)
-    let next = clamp_int(total, 0, 100)
+    let next = clamp(total, 0, 100)
     let marker: String = "not a comment
 // not a line comment
 /* not a block comment */

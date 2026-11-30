@@ -14,7 +14,7 @@ async fn code_lens_request_uses_current_real_stdlib_workspace() {
     let app_source = r#"
 package demo.app
 
-use std.core.max_int as max_int
+use std.core.max as max
 
 trait Runner {
     fn run(self) -> Int
@@ -24,7 +24,7 @@ struct Worker {}
 
 impl Runner for Worker {
     fn run(self) -> Int {
-        return max_int(1, 2)
+        return max(1, 2)
     }
 }
 
@@ -63,14 +63,14 @@ pub fn main(worker: Worker) -> Int {
     let core_lenses = code_lens_via_request(&mut service, core_uri)
         .await
         .expect("real stdlib source codeLens request should return dependency source lenses");
-    let max_int_position = offset_to_position(&core_source, nth_offset(&core_source, "max_int", 1));
-    let reference_lens = code_lens_at(&core_lenses, max_int_position, &["reference", "references"]);
+    let max_position = offset_to_position(&core_source, nth_offset(&core_source, "max", 1));
+    let reference_lens = code_lens_at(&core_lenses, max_position, &["reference", "references"]);
     let reference_locations = code_lens_locations(reference_lens);
     assert!(
         reference_locations.iter().any(|location| {
             location.uri == app_uri
                 && location.range.start
-                    == offset_to_position(app_source, nth_offset(app_source, "max_int", 3))
+                    == offset_to_position(app_source, nth_offset(app_source, "max", 3))
         }),
         "real stdlib source codeLens should count app consumer references: {reference_locations:#?}",
     );
