@@ -74,6 +74,7 @@ mod project_manifest_edit;
 mod project_manifest_paths;
 mod project_members;
 mod project_query_commands;
+mod project_reference_closure;
 mod project_reference_interfaces;
 mod project_reporting;
 mod project_status;

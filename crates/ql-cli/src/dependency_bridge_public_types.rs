@@ -64,6 +64,155 @@ pub(crate) fn dependency_public_type_bridge_candidates<'a>(
     candidates
 }
 
+/// Maps each name one dependency module imports *and then writes in a signature
+/// type position* to the module import path it came from
+/// (`use std.option.Option as Option` yields `Option` -> `std.option`).
+///
+/// A dependency's public signature may name a type it imported rather than one it
+/// declares. Copying that signature into a consumer keeps the name but not the
+/// declaration, so the name stays an imported type at code generation and the
+/// backend rejects the aggregate. The bridge forwards the declaration from the
+/// package named here instead.
+///
+/// A `use` alone does not say what it binds: `use std.array` binds a module and
+/// `use std.core.{max_int}` binds a function. Only a name the module then writes
+/// as a type has a declaration to forward, so the map stays a type-name map.
+pub(crate) fn dependency_module_imported_type_owners(
+    module: &Module,
+) -> BTreeMap<String, Vec<String>> {
+    let type_position_names = collect_module_type_position_names(module);
+    let mut owners = BTreeMap::new();
+    for use_decl in &module.uses {
+        let prefix = &use_decl.prefix.segments;
+        if let Some(group) = &use_decl.group {
+            for item in group {
+                let local_name = item.alias.as_ref().unwrap_or(&item.name);
+                if type_position_names.contains(local_name) {
+                    owners.insert(local_name.clone(), prefix.clone());
+                }
+            }
+            continue;
+        }
+        if prefix.len() < 2 {
+            continue;
+        }
+        let module_path = prefix[..prefix.len() - 1].to_vec();
+        let Some(symbol_name) = prefix.last() else {
+            continue;
+        };
+        let local_name = use_decl.alias.as_ref().unwrap_or(symbol_name);
+        if type_position_names.contains(local_name) {
+            owners.insert(local_name.clone(), module_path);
+        }
+    }
+    owners
+}
+
+/// Names the module writes in a signature type position.
+///
+/// A `use` declaration binds a name without saying whether it names a type, a
+/// function, or a whole module (`use std.array`). Only a name the module then
+/// writes as a type is forwarded, so a module import never makes the module
+/// itself look like an imported type owner, and a grouped import that also
+/// carries functions forwards only the types among them.
+fn collect_module_type_position_names(module: &Module) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for item in &module.items {
+        match &item.kind {
+            ItemKind::Function(function) => collect_function_type_names(function, &mut names),
+            ItemKind::Const(global) | ItemKind::Static(global) => {
+                collect_type_expr_names(&global.ty, &mut names);
+            }
+            ItemKind::Struct(decl) => {
+                for field in &decl.fields {
+                    collect_type_expr_names(&field.ty, &mut names);
+                }
+            }
+            ItemKind::Enum(decl) => {
+                for variant in &decl.variants {
+                    match &variant.fields {
+                        ql_ast::VariantFields::Unit => {}
+                        ql_ast::VariantFields::Tuple(types) => {
+                            for ty in types {
+                                collect_type_expr_names(ty, &mut names);
+                            }
+                        }
+                        ql_ast::VariantFields::Struct(fields) => {
+                            for field in fields {
+                                collect_type_expr_names(&field.ty, &mut names);
+                            }
+                        }
+                    }
+                }
+            }
+            ItemKind::Trait(decl) => {
+                for method in &decl.methods {
+                    collect_function_type_names(method, &mut names);
+                }
+            }
+            ItemKind::Impl(block) => {
+                if let Some(trait_ty) = &block.trait_ty {
+                    collect_type_expr_names(trait_ty, &mut names);
+                }
+                collect_type_expr_names(&block.target, &mut names);
+                for method in &block.methods {
+                    collect_function_type_names(method, &mut names);
+                }
+            }
+            ItemKind::Extend(block) => {
+                collect_type_expr_names(&block.target, &mut names);
+                for method in &block.methods {
+                    collect_function_type_names(method, &mut names);
+                }
+            }
+            ItemKind::TypeAlias(alias) => collect_type_expr_names(&alias.ty, &mut names),
+            ItemKind::ExternBlock(block) => {
+                for function in &block.functions {
+                    collect_function_type_names(function, &mut names);
+                }
+            }
+        }
+    }
+    names
+}
+
+fn collect_function_type_names(function: &FunctionDecl, names: &mut BTreeSet<String>) {
+    for param in &function.params {
+        if let Param::Regular { ty, .. } = param {
+            collect_type_expr_names(ty, names);
+        }
+    }
+    if let Some(return_type) = &function.return_type {
+        collect_type_expr_names(return_type, names);
+    }
+}
+
+fn collect_type_expr_names(ty: &ql_ast::TypeExpr, names: &mut BTreeSet<String>) {
+    match &ty.kind {
+        ql_ast::TypeExprKind::Pointer { inner, .. } => collect_type_expr_names(inner, names),
+        ql_ast::TypeExprKind::Array { element, .. } => collect_type_expr_names(element, names),
+        ql_ast::TypeExprKind::Named { path, args } => {
+            if let [name] = path.segments.as_slice() {
+                names.insert(name.clone());
+            }
+            for arg in args {
+                collect_type_expr_names(arg, names);
+            }
+        }
+        ql_ast::TypeExprKind::Tuple(items) => {
+            for item in items {
+                collect_type_expr_names(item, names);
+            }
+        }
+        ql_ast::TypeExprKind::Callable { params, ret } => {
+            for param in params {
+                collect_type_expr_names(param, names);
+            }
+            collect_type_expr_names(ret, names);
+        }
+    }
+}
+
 pub(crate) fn dependency_public_struct_method_bridge_candidates<'a>(
     module: &'a Module,
     struct_name: &str,
@@ -215,6 +364,99 @@ pub(crate) fn dependency_public_type_bridge_order<'a>(
     }
 }
 
+/// Records the packages that must supply a declaration for every type name a
+/// bridged signature imported rather than declared.
+///
+/// `dependencies` is keyed by the importing module's own import path, the same
+/// key the type declaration pass uses, so a declaration is forwarded from exactly
+/// the package whose module the dependency's `use` named.
+pub(crate) fn collect_dependency_imported_type_expr_dependencies(
+    ty: &ql_ast::TypeExpr,
+    imported_type_owners: &BTreeMap<String, Vec<String>>,
+    dependencies: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
+) {
+    match &ty.kind {
+        ql_ast::TypeExprKind::Pointer { inner, .. } => {
+            collect_dependency_imported_type_expr_dependencies(
+                inner,
+                imported_type_owners,
+                dependencies,
+            );
+        }
+        ql_ast::TypeExprKind::Array { element, .. } => {
+            collect_dependency_imported_type_expr_dependencies(
+                element,
+                imported_type_owners,
+                dependencies,
+            );
+        }
+        ql_ast::TypeExprKind::Named { path, args } => {
+            if let [name] = path.segments.as_slice()
+                && let Some(owner_module_path) = imported_type_owners.get(name)
+            {
+                dependencies
+                    .entry(owner_module_path.clone())
+                    .or_default()
+                    .insert(name.clone());
+            }
+            for arg in args {
+                collect_dependency_imported_type_expr_dependencies(
+                    arg,
+                    imported_type_owners,
+                    dependencies,
+                );
+            }
+        }
+        ql_ast::TypeExprKind::Tuple(items) => {
+            for item in items {
+                collect_dependency_imported_type_expr_dependencies(
+                    item,
+                    imported_type_owners,
+                    dependencies,
+                );
+            }
+        }
+        ql_ast::TypeExprKind::Callable { params, ret } => {
+            for param in params {
+                collect_dependency_imported_type_expr_dependencies(
+                    param,
+                    imported_type_owners,
+                    dependencies,
+                );
+            }
+            collect_dependency_imported_type_expr_dependencies(
+                ret,
+                imported_type_owners,
+                dependencies,
+            );
+        }
+    }
+}
+
+pub(crate) fn collect_dependency_public_function_imported_type_dependencies(
+    function: &FunctionDecl,
+    imported_type_owners: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<Vec<String>, BTreeSet<String>> {
+    let mut dependencies = BTreeMap::new();
+    for param in &function.params {
+        if let Param::Regular { ty, .. } = param {
+            collect_dependency_imported_type_expr_dependencies(
+                ty,
+                imported_type_owners,
+                &mut dependencies,
+            );
+        }
+    }
+    if let Some(return_type) = &function.return_type {
+        collect_dependency_imported_type_expr_dependencies(
+            return_type,
+            imported_type_owners,
+            &mut dependencies,
+        );
+    }
+    dependencies
+}
+
 pub(crate) fn collect_dependency_public_function_type_dependencies<'a>(
     function: &FunctionDecl,
     type_candidates: &BTreeMap<String, DependencyPublicTypeBridgeCandidate<'a>>,
@@ -341,3 +583,7 @@ fn collect_dependency_public_type_bridge_order<'a>(
     ordered.push(symbol_name.to_owned());
     true
 }
+
+#[cfg(test)]
+#[path = "dependency_bridge_public_types_tests.rs"]
+mod tests;

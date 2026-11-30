@@ -14,7 +14,9 @@ use crate::dependency_bridge_names::{
 use crate::dependency_bridge_package_import_values::collect_package_import_value_aliases;
 use crate::dependency_bridge_public_function_errors::DependencyPublicFunctionForwarderError;
 use crate::dependency_bridge_public_types::{
-    collect_dependency_public_function_type_dependencies, dependency_public_type_bridge_candidates,
+    collect_dependency_public_function_imported_type_dependencies,
+    collect_dependency_public_function_type_dependencies, dependency_module_imported_type_owners,
+    dependency_public_type_bridge_candidates,
 };
 use crate::dependency_bridge_source_modules::collect_dependency_source_module_bridge_items;
 use crate::dependency_generic_bridge;
@@ -83,6 +85,7 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
 ) -> Result<(), DependencyPublicFunctionForwarderError> {
     let module_import_path = dependency_interface_module_import_path(dependency_package, module);
     let type_candidates = dependency_public_type_bridge_candidates(module);
+    let imported_type_owners = dependency_module_imported_type_owners(module);
 
     for item in &module.items {
         let ItemKind::Function(function) = &item.kind else {
@@ -142,6 +145,11 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
                     .or_default()
                     .extend(type_dependencies);
             }
+            extend_imported_type_requirements(
+                function,
+                &imported_type_owners,
+                required_types_by_module_path,
+            );
             source_rewrites.extend(rendered.call_rewrites);
             continue;
         }
@@ -179,6 +187,11 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
                 .or_default()
                 .extend(type_dependencies);
         }
+        extend_imported_type_requirements(
+            function,
+            &imported_type_owners,
+            required_types_by_module_path,
+        );
         collect_package_import_value_aliases(
             dependency_package,
             dependency_manifest_path,
@@ -194,6 +207,26 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
     }
 
     Ok(())
+}
+
+/// Requires the declaration of every type name the bridged signature imported
+/// rather than declared from the importing module itself.
+fn extend_imported_type_requirements(
+    function: &ql_ast::FunctionDecl,
+    imported_type_owners: &BTreeMap<String, Vec<String>>,
+    required_types_by_module_path: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
+) {
+    for (owner_module_path, type_names) in
+        collect_dependency_public_function_imported_type_dependencies(
+            function,
+            imported_type_owners,
+        )
+    {
+        required_types_by_module_path
+            .entry(owner_module_path)
+            .or_default()
+            .extend(type_names);
+    }
 }
 
 #[cfg(test)]

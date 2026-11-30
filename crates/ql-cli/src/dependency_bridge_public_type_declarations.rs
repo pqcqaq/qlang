@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use ql_parser::parse_source;
-use ql_project::{load_project_manifest, load_reference_manifests};
+use ql_project::load_project_manifest;
 
 use crate::build_plan::{
     PrepareProjectTargetBuildError, report_project_build_dependency_error,
@@ -21,7 +21,7 @@ use crate::dependency_bridge_reporting::{
     report_dependency_source_read_failure,
 };
 use crate::dependency_bridge_source_modules::collect_direct_dependency_source_module_bridge_items;
-use crate::project_manifest_paths::reference_manifest_path;
+use crate::project_reference_closure::load_reference_manifest_closure;
 
 pub(crate) fn render_direct_dependency_public_type_declarations(
     command_label: &str,
@@ -36,7 +36,7 @@ pub(crate) fn render_direct_dependency_public_type_declarations(
         }
         1
     })?;
-    let direct_dependencies = load_reference_manifests(&manifest).map_err(|error| {
+    let direct_dependencies = load_reference_manifest_closure(&manifest).map_err(|error| {
         if report_failure {
             report_project_build_dependency_error(command_label, Some(manifest_path), &error);
         }
@@ -145,31 +145,23 @@ pub(crate) fn render_direct_dependency_public_type_declarations_quiet(
 ) -> Result<String, PrepareProjectTargetBuildError> {
     let manifest = load_project_manifest(manifest_path)
         .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
-    let manifest_dir = manifest.manifest_path.parent().unwrap_or(Path::new("."));
     let root_source_module = match parse_source(source) {
         Ok(module) => module,
         Err(_) => return Ok(String::new()),
     };
     let occupied_root_names = collect_top_level_definition_names(&root_source_module);
-    let direct_dependencies = manifest
-        .references
-        .packages
-        .iter()
-        .map(|reference| {
-            let reference_manifest_path = reference_manifest_path(&manifest, reference);
-            let dependency_manifest = load_project_manifest(&manifest_dir.join(reference))
-                .map_err(|error| {
-                    target_prep_dependency_manifest_failure(Some(&reference_manifest_path), &error)
-                })?;
-            Ok::<_, PrepareProjectTargetBuildError>(dependency_manifest)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    // A bridged signature may name a type its package imported rather than
+    // declared, so the declaration can live beyond the direct references. Walk
+    // the whole reference closure and let the required-type filter decide which
+    // declarations are actually forwarded.
+    let dependencies = load_reference_manifest_closure(&manifest)
+        .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
 
     let mut declarations = Vec::new();
     let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
 
     collect_direct_dependency_source_module_bridge_items(
-        &direct_dependencies,
+        &dependencies,
         &root_source_module,
         |dependency_manifest, error| {
             target_prep_dependency_manifest_failure(Some(&dependency_manifest.manifest_path), error)
