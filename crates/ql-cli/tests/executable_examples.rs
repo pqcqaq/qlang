@@ -389,6 +389,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/73_sync_stdlib_string_operations.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_associated_function_calls",
+            source_relative: "ramdon_tests/executable_examples/75_sync_associated_function_calls.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
