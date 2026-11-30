@@ -250,3 +250,51 @@ fn main() -> Int {
         "expected a deref projection in the write-through place: {rendered}"
     );
 }
+
+#[test]
+fn traps_instead_of_falling_through_a_nonexhaustive_match() {
+    let rendered = render(
+        r#"
+fn choose(value: Int) -> Int {
+    return match value {
+        1 => 10,
+        2 => 20,
+    }
+}
+"#,
+    );
+
+    let dispatch = rendered
+        .lines()
+        .find(|line| line.trim_start().starts_with("match "))
+        .expect("expected a match terminator");
+    let else_block = dispatch
+        .split("else bb")
+        .nth(1)
+        .expect("expected an else target")
+        .trim()
+        .to_owned();
+    assert!(
+        rendered.contains(&format!("bb{else_block}:\n      terminate")),
+        "expected the match fallthrough to trap, got:\n{rendered}"
+    );
+}
+
+#[test]
+fn keeps_falling_through_an_exhaustive_match() {
+    let rendered = render(
+        r#"
+fn choose(value: Int) -> Int {
+    return match value {
+        1 => 10,
+        _ => 20,
+    }
+}
+"#,
+    );
+
+    assert!(
+        !rendered.contains("terminate"),
+        "an exhaustive match should not trap, got:\n{rendered}"
+    );
+}

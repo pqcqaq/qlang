@@ -25,6 +25,7 @@ pub(crate) struct TypingResult {
     pub local_types: HashMap<LocalId, Ty>,
     pub member_targets: HashMap<ExprId, MemberTarget>,
     pub call_targets: HashMap<ExprId, FunctionRef>,
+    pub nonexhaustive_matches: HashSet<ExprId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,6 +107,7 @@ pub(crate) fn analyze_module(module: &Module, resolution: &ResolutionMap) -> Typ
         local_types: checker.local_types,
         member_targets: checker.member_targets,
         call_targets: checker.call_targets,
+        nonexhaustive_matches: checker.nonexhaustive_matches,
     }
 }
 
@@ -130,6 +132,7 @@ struct Checker<'a> {
     unsafe_depth: usize,
     /// Nonzero while a parent expression owns the range diagnostic of a nested literal.
     literal_range_suppression: usize,
+    nonexhaustive_matches: HashSet<ExprId>,
 }
 
 impl<'a> Checker<'a> {
@@ -156,6 +159,7 @@ impl<'a> Checker<'a> {
             loop_depth: 0,
             unsafe_depth: 0,
             literal_range_suppression: 0,
+            nonexhaustive_matches: HashSet::new(),
         }
     }
 
@@ -863,7 +867,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Match { value, arms } => {
                 let value_ty = self.check_expr(*value, None);
-                self.check_match(expr_id, &value_ty, arms, expected)
+                self.check_match(expr_id, *value, &value_ty, arms, expected)
             }
             ExprKind::Closure { params, body, .. } => self.check_closure(params, *body, expected),
             ExprKind::Call { callee, args } => self.check_call(expr_id, *callee, args, expected),
@@ -4012,6 +4016,7 @@ impl<'a> Checker<'a> {
     fn check_match(
         &mut self,
         expr_id: ExprId,
+        value: ExprId,
         value_ty: &Ty,
         arms: &[MatchArm],
         expected: Option<&Ty>,
@@ -4028,7 +4033,244 @@ impl<'a> Checker<'a> {
                 None => arm_ty,
             });
         }
+        self.report_match_exhaustiveness(expr_id, value, value_ty, arms);
         result_ty.unwrap_or(Ty::Unknown)
+    }
+
+    /// Report a `match` whose arms cannot cover every value of the scrutinee type.
+    ///
+    /// Without this diagnostic the checker accepted a non-exhaustive `match`, so
+    /// later stages generated code that fell through to an uninitialized temporary.
+    fn report_match_exhaustiveness(
+        &mut self,
+        expr_id: ExprId,
+        value: ExprId,
+        value_ty: &Ty,
+        arms: &[MatchArm],
+    ) {
+        let scrutinee_ty = self.transparent_value_ty(value_ty);
+        let scrutinee_span = self.module.expr(expr_id).span;
+
+        if scrutinee_ty.is_unknown() {
+            return;
+        }
+
+        // A pattern that the checker could not type makes the arm set unknowable, so
+        // stay silent instead of stacking a second diagnostic on the broken pattern.
+        if arms.iter().any(|arm| {
+            self.pattern_types
+                .get(&arm.pattern)
+                .is_none_or(|ty| ty.is_unknown())
+        }) {
+            return;
+        }
+
+        let missing = match &scrutinee_ty {
+            Ty::Builtin(builtin) => {
+                self.missing_builtin_match_cases(*builtin, value, &scrutinee_ty, arms)
+            }
+            Ty::Item { item_id, .. } => self.missing_item_match_cases(*item_id, arms),
+            Ty::Tuple(_) => {
+                if arms.iter().any(|arm| self.pattern_is_total(arm.pattern)) {
+                    None
+                } else {
+                    Some(format!(
+                        "`{}` is not exhaustively matchable without a catch-all arm",
+                        scrutinee_ty
+                    ))
+                }
+            }
+            Ty::Array { .. } => {
+                if arms.iter().any(|arm| self.pattern_is_total(arm.pattern)) {
+                    None
+                } else {
+                    Some(
+                        "an array is not exhaustively matchable without a catch-all arm".to_owned(),
+                    )
+                }
+            }
+            // Imported and still-generic types do not expose their variant set here.
+            Ty::Unknown
+            | Ty::Generic(_)
+            | Ty::Import { .. }
+            | Ty::Named { .. }
+            | Ty::Pointer { .. }
+            | Ty::TaskHandle(_)
+            | Ty::Callable { .. } => return,
+        };
+
+        if let Some(missing) = missing {
+            self.nonexhaustive_matches.insert(expr_id);
+            self.diagnostics.push(
+                Diagnostic::error(format!("match is not exhaustive: {missing}"))
+                    .with_label(Label::new(scrutinee_span).with_message("this match"))
+                    .with_note(
+                        "add the missing arm or a `_` arm; an unmatched value has no arm to run"
+                            .to_owned(),
+                    ),
+            );
+        }
+    }
+
+    fn missing_builtin_match_cases(
+        &self,
+        builtin: ql_resolve::BuiltinType,
+        value: ExprId,
+        scrutinee_ty: &Ty,
+        arms: &[MatchArm],
+    ) -> Option<String> {
+        if self.match_has_catch_all_arm(arms) {
+            return None;
+        }
+
+        match builtin {
+            ql_resolve::BuiltinType::Bool => {
+                // A literal scrutinee has exactly one value, so an arm whose pattern names
+                // that value leaves no other value unmatched. Guards stay out of the check
+                // here because a dynamic guard is accepted for literal scrutinees today.
+                if let Some(literal) = self.bool_literal(value) {
+                    if arms
+                        .iter()
+                        .any(|arm| self.pattern_matches_bool_literal(arm.pattern, literal))
+                    {
+                        return None;
+                    }
+                    return Some(format!(
+                        "`Bool` value `{literal}` is not covered by any arm"
+                    ));
+                }
+                if self.match_covers_all_bool_patterns(arms) {
+                    return None;
+                }
+                let mut missing = Vec::new();
+                for case in [true, false] {
+                    if !arms
+                        .iter()
+                        .any(|arm| self.pattern_matches_bool_literal(arm.pattern, case))
+                    {
+                        missing.push(if case { "true" } else { "false" });
+                    }
+                }
+                if missing.is_empty() {
+                    return None;
+                }
+                Some(format!(
+                    "`Bool` value `{}` is not covered by any arm",
+                    missing.join("` and `")
+                ))
+            }
+            ql_resolve::BuiltinType::Int
+            | ql_resolve::BuiltinType::UInt
+            | ql_resolve::BuiltinType::I8
+            | ql_resolve::BuiltinType::I16
+            | ql_resolve::BuiltinType::I32
+            | ql_resolve::BuiltinType::I64
+            | ql_resolve::BuiltinType::ISize
+            | ql_resolve::BuiltinType::U8
+            | ql_resolve::BuiltinType::U16
+            | ql_resolve::BuiltinType::U32
+            | ql_resolve::BuiltinType::U64
+            | ql_resolve::BuiltinType::USize
+            | ql_resolve::BuiltinType::Char
+            | ql_resolve::BuiltinType::String
+            | ql_resolve::BuiltinType::Bytes
+            | ql_resolve::BuiltinType::F32
+            | ql_resolve::BuiltinType::F64 => Some(format!(
+                "`{scrutinee_ty}` is not exhaustively matchable without a catch-all arm"
+            )),
+            // `Void` and `Never` have no value to leave unmatched.
+            ql_resolve::BuiltinType::Void | ql_resolve::BuiltinType::Never => None,
+        }
+    }
+
+    fn missing_item_match_cases(&self, item_id: ItemId, arms: &[MatchArm]) -> Option<String> {
+        let item = self.module.item(item_id);
+        let ItemKind::Enum(enum_decl) = &item.kind else {
+            // A struct has a single shape, so it needs one arm that destructures totally.
+            if arms.iter().any(|arm| self.pattern_is_total(arm.pattern)) {
+                return None;
+            }
+            return Some(format!(
+                "`{}` is not exhaustively matchable without a catch-all arm",
+                item_display_name(self.module, item_id)
+            ));
+        };
+
+        if self.match_has_catch_all_arm(arms) {
+            return None;
+        }
+
+        let mut covered = HashSet::new();
+        for arm in arms {
+            if !self.arm_counts_for_exhaustiveness(arm) {
+                continue;
+            }
+            if let Some(variant_name) = self.enum_variant_name_for_pattern(item_id, arm.pattern)
+                && self.variant_payload_is_total(arm.pattern)
+            {
+                covered.insert(variant_name.to_owned());
+            }
+        }
+
+        let missing = enum_decl
+            .variants
+            .iter()
+            .filter(|variant| !covered.contains(&variant.name))
+            .map(|variant| variant.name.clone())
+            .collect::<Vec<_>>();
+
+        if missing.is_empty() {
+            return None;
+        }
+
+        let missing = missing
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>();
+        let noun = if missing.len() == 1 {
+            "variant"
+        } else {
+            "variants"
+        };
+        Some(format!(
+            "enum `{}` {noun} {} {} not covered by any arm",
+            item_display_name(self.module, item_id),
+            missing.join(", "),
+            if missing.len() == 1 { "is" } else { "are" },
+        ))
+    }
+
+    /// Report whether a variant arm leaves no value of that variant unmatched.
+    ///
+    /// The arm names one variant, so it covers that variant as long as its payload
+    /// sub-patterns cannot reject a value (a literal or a nested variant can).
+    fn variant_payload_is_total(&self, pattern_id: PatternId) -> bool {
+        match &self.module.pattern(pattern_id).kind {
+            // A path arm is the unit-variant reference the caller already resolved.
+            PatternKind::Path(_) => true,
+            _ => self.pattern_is_total(pattern_id),
+        }
+    }
+
+    /// Report whether a pattern accepts every value of its scrutinee type.
+    fn pattern_is_total(&self, pattern_id: PatternId) -> bool {
+        match &self.module.pattern(pattern_id).kind {
+            PatternKind::Binding(_) | PatternKind::Wildcard => true,
+            PatternKind::Tuple(items) | PatternKind::Array(items) => {
+                items.iter().all(|item| self.pattern_is_total(*item))
+            }
+            PatternKind::TupleStruct { items, .. } => {
+                items.iter().all(|item| self.pattern_is_total(*item))
+            }
+            PatternKind::Struct { fields, .. } => fields
+                .iter()
+                .all(|field| self.pattern_is_total(field.pattern)),
+            PatternKind::Integer(_)
+            | PatternKind::String(_)
+            | PatternKind::Bool(_)
+            | PatternKind::NoneLiteral
+            | PatternKind::Path(_) => false,
+        }
     }
 
     fn iterable_item_ty(&self, iterable_ty: &Ty, auto_await_task_elements: bool) -> Ty {

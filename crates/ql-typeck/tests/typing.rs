@@ -5018,3 +5018,103 @@ fn main() -> Int {
         "dynamic divisors and shift amounts trap at runtime, got {diagnostics:?}"
     );
 }
+
+#[test]
+fn accepts_matches_with_catch_all_arms_as_exhaustive() {
+    let diagnostics = diagnostic_messages(
+        r#"
+enum Command {
+    Quit,
+    Value(Int),
+}
+
+fn run(command: Command, other: Int) -> Int {
+    let first = match command {
+        Command.Quit => 0,
+        Command.Value(count) => count,
+    }
+    let second = match other {
+        1 => 10,
+        _ => 20,
+    }
+    return first + second
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_integer_matches_without_catch_all_arms() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn choose(value: Int) -> Int {
+    return match value {
+        1 => 10,
+        2 => 20,
+    }
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| message
+            == "match is not exhaustive: `Int` is not exhaustively matchable without a catch-all arm"),
+        "expected a non-exhaustive `Int` diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_enum_matches_that_omit_variants() {
+    let diagnostics = diagnostic_messages(
+        r#"
+enum Command {
+    Quit,
+    Value(Int),
+    Config { retries: Int },
+}
+
+fn run(command: Command) -> Int {
+    return match command {
+        Command.Quit => 0,
+        Command.Value(count) => count,
+    }
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| message
+            == "match is not exhaustive: enum `Command` variant `Config` is not covered by any arm"),
+        "expected a missing-variant diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_enum_matches_with_guarded_arms_as_non_exhaustive() {
+    let diagnostics = diagnostic_messages(
+        r#"
+enum Command {
+    Quit,
+    Value(Int),
+}
+
+fn run(command: Command, ready: Bool) -> Int {
+    return match command {
+        Command.Quit if ready => 0,
+        Command.Value(count) if ready => count,
+    }
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| message
+            == "match is not exhaustive: enum `Command` variants `Quit`, `Value` are not covered by any arm"),
+        "expected guarded arms to leave variants uncovered, got {diagnostics:?}"
+    );
+}

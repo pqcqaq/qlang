@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ql_diagnostics::Diagnostic;
 use ql_hir::{ExprId, FunctionRef, ItemId, LocalId, Module, PatternId};
@@ -32,6 +32,7 @@ pub struct TypeckResult {
     local_types: HashMap<LocalId, crate::Ty>,
     member_targets: HashMap<ExprId, MemberTarget>,
     call_targets: HashMap<ExprId, FunctionRef>,
+    nonexhaustive_matches: HashSet<ExprId>,
 }
 
 impl TypeckResult {
@@ -72,6 +73,12 @@ impl TypeckResult {
             .iter()
             .map(|(&callee, &function)| (callee, function))
     }
+
+    /// Reports whether a `match` was already diagnosed as non-exhaustive, so later stages can
+    /// keep a fallthrough from reading a value that no arm produced.
+    pub fn match_is_nonexhaustive(&self, expr_id: ExprId) -> bool {
+        self.nonexhaustive_matches.contains(&expr_id)
+    }
 }
 
 /// Run the current Phase 2 semantic checks over lowered HIR plus name-resolution data.
@@ -92,5 +99,6 @@ pub fn analyze_module(module: &Module, resolution: &ResolutionMap) -> TypeckResu
         local_types: typing.local_types,
         member_targets: typing.member_targets,
         call_targets: typing.call_targets,
+        nonexhaustive_matches: typing.nonexhaustive_matches,
     }
 }

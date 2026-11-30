@@ -641,13 +641,14 @@ return match value {
 }
 
 #[test]
-fn emits_integer_guarded_match_lowering_without_catch_all_fallback() {
+fn emits_integer_guarded_match_lowering_with_catch_all_fallback() {
     let rendered = emit_with_mode(
         r#"
 fn choose(value: Int, enabled: Bool) -> Int {
 return match value {
     1 if enabled => 10,
     2 => 20,
+    _ => 0,
 }
 }
 

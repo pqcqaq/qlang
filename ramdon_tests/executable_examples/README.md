@@ -18,7 +18,7 @@ The regression test `executable_examples_build_and_run` builds each of these 68 
 | `11_sync_match_scrutinee_self_guard.ql` | match scrutinee self guard | `42` |
 | `12_sync_match_scrutinee_bool_comparison_guard.ql` | match scrutinee bool comparison guard | `42` |
 | `13_sync_match_partial_dynamic_guard.ql` | match partial dynamic guard | `42` |
-| `14_sync_match_partial_integer_dynamic_guard.ql` | match partial integer dynamic guard | `42` |
+| `14_sync_match_partial_integer_dynamic_guard.ql` | match partial integer dynamic guard, with the catch-all arm that exhaustiveness checking requires | `42` |
 | `15_sync_match_guard_binding_projection_roots.ql` | match guard binding projection roots | `42` |
 | `16_sync_match_binding_catch_all_aggregate_scrutinees.ql` | match binding catch all aggregate scrutinees | `42` |
 | `17_sync_match_guard_runtime_index_item_roots.ql` | match guard runtime index item roots | `42` |

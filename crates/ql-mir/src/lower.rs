@@ -1648,13 +1648,20 @@ impl<'a> BodyBuilder<'a> {
                     });
                 }
 
+                // A match that typeck already rejected leaves no arm to run when no pattern
+                // matches, so the fallthrough traps instead of reading an uninitialized local.
+                let else_target = if self.typeck.match_is_nonexhaustive(expr_id) {
+                    self.new_block(expr.span)
+                } else {
+                    join
+                };
                 self.set_terminator(
                     dispatch,
                     expr.span,
                     TerminatorKind::Match {
                         scrutinee: Operand::Place(Place::local(scrutinee)),
                         arms: lowered_arms,
-                        else_target: join,
+                        else_target,
                     },
                 );
             }
