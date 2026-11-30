@@ -4,9 +4,9 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 仓库内容：编译器、CLI、LSP、VSCode 插件、文档站和仓库内 `stdlib`。
 
-语言目标是自举：用 Qlang 写 Qlang 编译器。当前压缩机自身仍是 Rust 实现，自举尚未开工，前置能力见 [自举路线图](docs/plans/2026-11-29-self-hosting-roadmap.md)。
+语言目标是自举：用 Qlang 写 Qlang 编译器。当前编译器自身仍是 Rust 实现，自举尚未完成，前置能力见 [自举路线图](docs/plans/2026-11-29-self-hosting-roadmap.md)。
 
-> 最后同步：2026-11-29
+> 最后同步：2026-11-30
 
 ## 当前状态
 
@@ -19,11 +19,15 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 已知不绿：
 
-- `cargo test -p ql-cli --test ffi` 有 2 个失败：Windows + MinGW 上 `--emit dylib` 导出符号走的是 MSVC 语法，GNU ld 不认。
-- `ql test stdlib` 有 1 个失败：`std.test` 的 smoke 在链接期缺 `std.core` bridge 符号。其余 5 个通过。
-- `ql check .` 在仓库根退出 1。原因是 `tests/ui` 和 `tests/codegen` 里有意留的负例被扫到。
+只剩一条，且是预期行为：
 
-`cargo test -p ql-cli --test executable_examples` 是绿的：sync 60 例、async 222 例逐个构建并运行。
+- `ql check .` 在仓库根退出 1。它报 47 条 error、28 个文件 ok，扫到的是 `tests/ui` 和 `tests/codegen` 里有意留的负例。
+
+其余检查在 2026-11-30 实测全绿：
+
+- `cargo test -p ql-cli --test ffi` 5 passed / 0 failed。此前 Windows + MinGW 上 `--emit dylib` 的导出符号已改走模块定义文件。
+- `ql test stdlib` 6 passed / 0 failed。
+- `cargo test -p ql-cli --test executable_examples` 通过：sync 72 例、async 222 例逐个构建并运行。
 
 事实以代码和回归测试为准。文档只记录入口、边界和开发顺序。
 
@@ -52,10 +56,10 @@ cargo build -p ql-cli -p ql-lsp
 创建并验证项目：
 
 ```powershell
-.\target\debug\ql.exe project init D:\Projects\my-qlang-app --stdlib D:\Develop\Projects\qlang\stdlib
-.\target\debug\ql.exe check D:\Projects\my-qlang-app
-.\target\debug\ql.exe run D:\Projects\my-qlang-app
-.\target\debug\ql.exe test D:\Projects\my-qlang-app
+.\target\debug\ql.exe project init .\target\probe-app --stdlib .\stdlib
+.\target\debug\ql.exe check .\target\probe-app
+.\target\debug\ql.exe run .\target\probe-app
+.\target\debug\ql.exe test .\target\probe-app
 ```
 
 `project init` 生成 `qlang.toml`、`src/lib.ql`、`src/main.ql` 和 `tests/smoke.ql`。
@@ -69,7 +73,7 @@ cargo build -p ql-cli -p ql-lsp
 .\target\debug\ql.exe test stdlib
 ```
 
-前两条应退出 0。第三条见上面的“已知不绿”。
+三条都应退出 0。`ql check .` 在仓库根退出 1 是预期的，见上面的“已知不绿”。
 
 文档站：
 
@@ -88,13 +92,13 @@ editors/vscode/qlang/  VSCode thin client，启动 qlsp
 examples/               已提交的 C / Rust 宿主互操作示例
 fixtures/               parser / codegen 夹具
 tests/                  跨 crate 黑盒测试：ui、codegen、ffi
-ramdon_tests/           已提交的 executable smoke 语料（284 个文件）
+ramdon_tests/           已提交的 executable smoke 语料（296 个文件）
 docs/                   VitePress 文档站、路线图、设计稿
 ```
 
-`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 284 个文件都受版本控制。
+`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 296 个文件都受版本控制。
 
-规模参考：`crates/` 下约 41 万行 Rust（含测试），`ql-cli` 400 个 `.rs`，`ql-lsp` 437 个 `.rs`。
+规模参考：`crates/` 下 465423 行 Rust（约 46.5 万，含测试），`ql-cli` 408 个 `.rs`，`ql-lsp` 437 个 `.rs`。
 
 ## 后端
 

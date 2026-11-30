@@ -1,6 +1,6 @@
 # 开发计划
 
-> 最后同步：2026-11-29
+> 最后同步：2026-11-30
 
 只记录当前开发顺序和可执行约束。不写日期承诺，不写流水账。
 
@@ -52,7 +52,7 @@
 - test 已分成 command、discovery、execution、pipeline、reporting。
 - 已覆盖 package-under-test、direct dependency 和 local generic 三类桥接路径。
 - 还剩：与 build/run 对齐 selector、profile 和 JSON failure 合同。
-- `cargo test -p ql-cli --test executable_examples` 已绿：sync 65 例、async 222 例逐个构建并运行。
+- `cargo test -p ql-cli --test executable_examples` 已绿：sync 72 例、async 222 例逐个构建并运行。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例是 Windows + MinGW 上 `--emit dylib` 导出符号用 MSVC 语法、GNU ld 不认，现在导出改走 `<stem>.export.def` 模块定义文件（`crates/ql-driver/src/toolchain.rs:192`）。
 
 ### project
