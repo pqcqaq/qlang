@@ -365,6 +365,11 @@ fn executable_examples_build_and_run() {
             expected_exit: 0,
         },
         ExecutableExampleCase {
+            name: "sync_growable_vec_with_heap_allocation",
+            source_relative: "ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql",
+            expected_exit: 142,
+        },
+        ExecutableExampleCase {
             name: "sync_raw_pointer_retype_and_address_casts",
             source_relative: "ramdon_tests/executable_examples/70_sync_raw_pointer_retype_and_address_casts.ql",
             expected_exit: 42,
