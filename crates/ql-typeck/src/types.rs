@@ -180,8 +180,14 @@ impl Ty {
                     inner: right_inner,
                 },
             ) => {
-                // A `*mut T` value coerces to `*const T`, but not the reverse.
-                (!right_const || *left_const) && left_inner.compatible_with(right_inner)
+                // A `*mut T` value coerces to `*const T`, but not the reverse. An untyped raw
+                // null pointer, which is how a bare `none` lowers, carries neither a pointee nor a
+                // mutability, so it is compatible with every raw pointer.
+                let left_is_untyped_null = *left_const && left_inner.is_unknown();
+                let right_is_untyped_null = *right_const && right_inner.is_unknown();
+                left_is_untyped_null
+                    || right_is_untyped_null
+                    || ((!right_const || *left_const) && left_inner.compatible_with(right_inner))
             }
             (Ty::Tuple(left_items), Ty::Tuple(right_items)) => {
                 left_items.len() == right_items.len()
@@ -486,6 +492,19 @@ pub(crate) fn item_display_name(module: &Module, item_id: ItemId) -> String {
 
 pub(crate) fn void_ty() -> Ty {
     Ty::Builtin(BuiltinType::Void)
+}
+
+/// The type of a bare `none` literal: an untyped `*const` raw null pointer.
+///
+/// Typing a bare `none` as [`Ty::Unknown`] would let it satisfy every expected type, so it
+/// could reach the backend as a pointer stored into a non-pointer slot. Giving it the untyped raw
+/// pointer type keeps it out of every non-pointer slot while still letting it be compared against
+/// any raw pointer and stored into any raw pointer slot.
+pub(crate) fn none_null_pointer_ty() -> Ty {
+    Ty::Pointer {
+        is_const: true,
+        inner: Box::new(Ty::Unknown),
+    }
 }
 
 pub(crate) fn integer_bit_width(builtin: BuiltinType) -> Option<u32> {

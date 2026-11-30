@@ -5499,6 +5499,34 @@ impl<'a> ModuleEmitter<'a> {
         }
     }
 
+    /// Defense in depth for the type checker. A bare `none` lowers to a raw null pointer value, so
+    /// landing it in a slot whose type is not a raw pointer would emit IR whose value type does not
+    /// match the slot. Report that as unsupported instead of emitting mistyped IR.
+    fn reject_none_in_non_pointer_slot(
+        &self,
+        operand: &Operand,
+        expected_ty: Option<&Ty>,
+        diagnostics: &mut Vec<Diagnostic>,
+        span: Span,
+    ) {
+        if !matches!(operand, Operand::Constant(Constant::None)) {
+            return;
+        }
+        let Some(expected_ty) = expected_ty else {
+            return;
+        };
+        let expected_ty =
+            transparent_backend_value_ty(self.input.hir, self.input.resolution, expected_ty);
+        if is_pointer_ty(&expected_ty) {
+            return;
+        }
+        diagnostics.push(unsupported(
+            span,
+            format!(
+                "LLVM IR backend foundation does not support `none` in a non-pointer slot yet, found `{expected_ty}`"
+            ),
+        ));
+    }
     fn infer_rvalue_type(
         &self,
         value: &Rvalue,
@@ -5507,14 +5535,17 @@ impl<'a> ModuleEmitter<'a> {
         span: Span,
     ) -> Option<Ty> {
         match value {
-            Rvalue::Use(operand) => self.infer_operand_type(
-                ctx.body,
-                operand,
-                ctx.local_types,
-                ctx.async_task_handles,
-                ctx.diagnostics,
-                span,
-            ),
+            Rvalue::Use(operand) => {
+                self.reject_none_in_non_pointer_slot(operand, expected_ty, ctx.diagnostics, span);
+                self.infer_operand_type(
+                    ctx.body,
+                    operand,
+                    ctx.local_types,
+                    ctx.async_task_handles,
+                    ctx.diagnostics,
+                    span,
+                )
+            }
             Rvalue::Question(operand) => self.infer_operand_type(
                 ctx.body,
                 operand,

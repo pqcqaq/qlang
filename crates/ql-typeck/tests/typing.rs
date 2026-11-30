@@ -4628,6 +4628,147 @@ fn main() -> Int {
 }
 
 #[test]
+fn rejects_a_bare_none_escaped_from_a_local_binding() {
+    let diagnostics = diagnostic_messages(
+        r#"
+package test.none_escape
+
+fn take(value: Int) -> Int {
+    return value
+}
+
+fn main() -> Int {
+    let escaped = none
+    let binding_int: Int = escaped
+    let binding_u8: U8 = escaped
+    let binding_string: String = escaped
+    let binding_array: [Int; 1] = [escaped]
+    let argument = take(escaped)
+    return escaped
+}
+"#,
+    );
+
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|message| message.contains("has type mismatch"))
+            .count(),
+        6,
+        "{diagnostics:?}"
+    );
+    for message in &diagnostics {
+        assert!(message.contains("`*const <unknown>`"), "{message}");
+    }
+}
+#[test]
+fn rejects_a_bare_none_inside_aggregate_and_argument_slots() {
+    let diagnostics = diagnostic_messages(
+        r#"
+package test.none_aggregate
+
+fn take_pair(pair: (Int, Int)) -> Int {
+    return pair[0] + pair[1]
+}
+
+fn main() -> Int {
+    let pair: (Int, Int) = (none, 1)
+    return take_pair((none, 1)) + pair[0]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(
+            |message| message.contains("local binding value has type mismatch")
+                && message.contains("`(Int, Int)`")
+                && message.contains("`(*const <unknown>, Int)`")
+        ),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics.iter().any(
+            |message| message.contains("call argument has type mismatch")
+                && message.contains("`(Int, Int)`")
+                && message.contains("`(*const <unknown>, Int)`")
+        ),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_a_bare_none_in_pointer_slots_and_comparisons() {
+    let diagnostics = diagnostic_messages(
+        r#"
+package test.none_pointer_slots
+
+extern "c" {
+    fn clear(ptr: *mut U8) -> Int
+}
+
+struct Holder {
+    shared: *const U8,
+    exclusive: *mut Int,
+}
+
+const EMPTY: *const Int = none
+
+fn empty() -> *const U8 {
+    return none
+}
+
+fn main() -> Int {
+    let missing: *const U8 = none
+    let exclusive: *mut Int = none
+    let returned: *const U8 = empty()
+    let holder = Holder { shared: none, exclusive: none }
+    if missing != none {
+        return 1
+    }
+    if exclusive == none {
+        return 2
+    }
+    if none == exclusive && none == none {
+        return 3
+    }
+    if holder.shared != none {
+        return 4
+    }
+    if EMPTY == none {
+        return 5
+    }
+    if returned != none {
+        return 6
+    }
+    return clear(none)
+}
+"#,
+    );
+
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn accepts_a_bare_none_flowing_through_a_local_into_a_pointer_slot() {
+    let diagnostics = diagnostic_messages(
+        r#"
+package test.none_through_local
+
+fn main() -> Int {
+    let untyped = none
+    let missing: *const U8 = untyped
+    if missing != none {
+        return 1
+    }
+    let unused: *const Int = untyped
+    return 0
+}
+"#,
+    );
+
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+#[test]
 fn rejects_mut_pointer_where_const_pointer_is_required() {
     let diagnostics = diagnostic_messages(
         r#"

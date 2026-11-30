@@ -14,7 +14,7 @@ use crate::checker::{FieldTarget, MemberTarget, MethodTarget};
 use crate::types::{
     Ty, TyArrayLen, generic_type_substitutions, integer_bit_width, integer_value_fits,
     integer_value_fits_i128, item_display_name, local_item_for_import_binding, lower_type,
-    substitute_generic_ty, void_ty,
+    none_null_pointer_ty, substitute_generic_ty, void_ty,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -980,7 +980,10 @@ impl<'a> Checker<'a> {
                     );
                     Ty::Unknown
                 }
-                _ => Ty::Unknown,
+                // A bare `none` is a raw null constant. Typing it as `<unknown>` would let it
+                // satisfy every expected type and reach the backend as a pointer stored into a
+                // non-pointer slot, so it gets the untyped raw pointer type instead.
+                _ => none_null_pointer_ty(),
             },
             ExprKind::Tuple(items) => Ty::Tuple(
                 items
