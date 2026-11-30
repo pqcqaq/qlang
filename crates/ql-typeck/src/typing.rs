@@ -298,20 +298,169 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Receiver matching for `impl`/`extend` method lookup. Aliases are
+    /// transparent here, so a method declared on `S` also applies to `type A = S`
+    /// while every other receiver rule stays exact.
+    fn receiver_compatible(&self, object_ty: &Ty, target_ty: &Ty) -> bool {
+        object_ty.compatible_with(target_ty)
+            || self
+                .transparent_receiver_ty(object_ty)
+                .compatible_with(&self.transparent_receiver_ty(target_ty))
+    }
+
+    /// Expand one step of a non-opaque `type` alias. Generic aliases keep their
+    /// arguments substituted so `Pair[Int]` expands to the concrete target.
+    /// Opaque aliases stay nominal: their values never equal the target type.
     fn transparent_value_alias_target(&self, ty: &Ty) -> Option<Ty> {
         let Ty::Item { item_id, args, .. } = ty else {
             return None;
         };
-        if !args.is_empty() {
+
+        let ItemKind::TypeAlias(alias) = &self.module.item(*item_id).kind else {
+            return None;
+        };
+        if alias.is_opaque || alias.generics.len() != args.len() {
             return None;
         }
 
-        match &self.module.item(*item_id).kind {
-            ItemKind::TypeAlias(alias) if !alias.is_opaque && alias.generics.is_empty() => {
-                Some(lower_type(self.module, self.resolution, alias.ty))
+        let substitutions = generic_type_substitutions(&alias.generics, args)?;
+        Some(substitute_generic_ty(
+            lower_type(self.module, self.resolution, alias.ty),
+            &substitutions,
+        ))
+    }
+
+    /// Expand aliases once more than `value_compatible` needs: member lookup and
+    /// indexing see through aliases, while diagnostics keep the alias spelling
+    /// captured in `Ty::Item::name`.
+    fn transparent_receiver_ty(&self, ty: &Ty) -> Ty {
+        self.transparent_value_ty(ty)
+    }
+
+    /// Report every alias cycle once, anchored at the alias declaration that
+    /// closes it, so a cyclic declaration fails in bounded steps instead of
+    /// recursing until the depth guard silently stops expanding. Cycles are found
+    /// through the whole type structure, so a cycle that only shows up under an
+    /// array, pointer or tuple (`type A = [A; 3]`) is caught as well.
+    fn check_alias_cycles(&mut self) {
+        for &item_id in &self.module.items {
+            let ItemKind::TypeAlias(alias) = &self.module.item(item_id).kind else {
+                continue;
+            };
+            if alias.is_opaque {
+                continue;
             }
-            _ => None,
+
+            let Some(chain) = self.alias_cycle_chain(item_id) else {
+                continue;
+            };
+            // Every alias of a cycle finds the same cycle; only the smallest
+            // member reports it so one broken declaration yields one diagnostic.
+            let members = &chain[..chain.len() - 1];
+            if members
+                .iter()
+                .any(|member| member.index() < item_id.index())
+            {
+                continue;
+            }
+            let first = chain[0];
+            let Some(position) = chain.iter().position(|member| *member == first) else {
+                continue;
+            };
+            self.report_alias_cycle(&chain[position..]);
         }
+    }
+
+    /// The alias chain that closes a cycle reachable from `item_id`, for example
+    /// `A -> B -> A`. Containers are looked through so a cycle hidden under an
+    /// array, pointer or tuple is found too.
+    fn alias_cycle_chain(&self, item_id: ItemId) -> Option<Vec<ItemId>> {
+        let mut path = Vec::new();
+        self.alias_cycle_inner(item_id, &mut path)
+    }
+
+    fn alias_cycle_inner(&self, item_id: ItemId, path: &mut Vec<ItemId>) -> Option<Vec<ItemId>> {
+        if path.contains(&item_id) {
+            let mut chain = path.clone();
+            chain.push(item_id);
+            return Some(chain);
+        }
+
+        let ItemKind::TypeAlias(alias) = &self.module.item(item_id).kind else {
+            return None;
+        };
+        if alias.is_opaque {
+            return None;
+        }
+
+        path.push(item_id);
+        let target = lower_type(self.module, self.resolution, alias.ty);
+        let mut nested = Vec::new();
+        self.collect_alias_items_in_type(&target, &mut nested);
+        let mut found = None;
+        for nested_item in nested {
+            if let Some(chain) = self.alias_cycle_inner(nested_item, path) {
+                found = Some(chain);
+                break;
+            }
+        }
+        path.pop();
+        found
+    }
+
+    /// Every alias item mentioned anywhere in `ty`, including inside containers.
+    fn collect_alias_items_in_type(&self, ty: &Ty, out: &mut Vec<ItemId>) {
+        match ty {
+            Ty::Item { item_id, args, .. } => {
+                if matches!(self.module.item(*item_id).kind, ItemKind::TypeAlias(_)) {
+                    out.push(*item_id);
+                }
+                for arg in args {
+                    self.collect_alias_items_in_type(arg, out);
+                }
+            }
+            Ty::Array { element, .. } => self.collect_alias_items_in_type(element, out),
+            Ty::Tuple(items) => {
+                for item in items {
+                    self.collect_alias_items_in_type(item, out);
+                }
+            }
+            Ty::Pointer { inner, .. } | Ty::TaskHandle(inner) => {
+                self.collect_alias_items_in_type(inner, out);
+            }
+            Ty::Import { args, .. } | Ty::Named { args, .. } => {
+                for arg in args {
+                    self.collect_alias_items_in_type(arg, out);
+                }
+            }
+            Ty::Callable { params, ret } => {
+                for param in params {
+                    self.collect_alias_items_in_type(param, out);
+                }
+                self.collect_alias_items_in_type(ret, out);
+            }
+            Ty::Builtin(_) | Ty::Generic(_) | Ty::Unknown => {}
+        }
+    }
+
+    fn report_alias_cycle(&mut self, chain: &[ItemId]) {
+        let start = chain[0];
+        let closing = *chain.last().unwrap();
+        let ItemKind::TypeAlias(closing_alias) = &self.module.item(closing).kind else {
+            return;
+        };
+        let names = chain
+            .iter()
+            .map(|member| item_display_name(self.module, *member))
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        self.diagnostics.push(
+            Diagnostic::error(format!(
+                "cyclic type alias `{}`; the chain is {names}",
+                item_display_name(self.module, start)
+            ))
+            .with_label(Label::new(closing_alias.name_span).with_message("cyclic alias here")),
+        );
     }
 
     fn transparent_value_ty(&self, ty: &Ty) -> Ty {
@@ -440,6 +589,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_module(&mut self) {
+        self.check_alias_cycles();
         for &item_id in &self.module.items {
             match &self.module.item(item_id).kind {
                 ItemKind::Function(function) => self.check_function(function, None),
@@ -1488,6 +1638,9 @@ impl<'a> Checker<'a> {
 
     fn check_bracket(&mut self, expr_id: ExprId, target: ExprId, items: &[ExprId]) -> Ty {
         let target_ty = self.check_expr(target, None);
+        // Aliases are transparent for indexing, so `type A = [Int; 3]` indexes
+        // like `[Int; 3]` and keeps the array bounds check.
+        let target_ty = self.transparent_receiver_ty(&target_ty);
 
         if items.len() != 1 {
             for &item in items {
@@ -2653,14 +2806,17 @@ impl<'a> Checker<'a> {
         }
 
         let object_ty = self.check_expr(object, None);
-        if !matches!(object_ty, Ty::Item { .. }) && !self.supports_extend_methods(&object_ty) {
+        // Aliases are transparent for member lookup: the receiver is expanded to its
+        // target for selection while diagnostics keep the alias spelling.
+        let lookup_ty = self.transparent_receiver_ty(&object_ty);
+        if !matches!(lookup_ty, Ty::Item { .. }) && !self.supports_extend_methods(&lookup_ty) {
             // Receivers that cannot carry methods stay silent; `Ty::Unknown` is
             // deliberately included so it does not start resolving `extend`
             // methods by accident.
             return Ty::Unknown;
         }
 
-        match self.select_member_target(&object_ty, field) {
+        match self.select_member_target(&lookup_ty, field) {
             SelectedMember::Field { target, ty } => {
                 self.member_targets
                     .insert(expr_id, MemberTarget::Field(target));
@@ -2784,7 +2940,7 @@ impl<'a> Checker<'a> {
             match &self.module.item(candidate_item_id).kind {
                 ItemKind::Impl(impl_block) if source == MethodSource::Impl => {
                     let target_ty = lower_type(self.module, self.resolution, impl_block.target);
-                    if object_ty.compatible_with(&target_ty) {
+                    if self.receiver_compatible(object_ty, &target_ty) {
                         for (method_index, method) in impl_block.methods.iter().enumerate() {
                             if method.name == field {
                                 if matched_method.is_some() {
@@ -2801,7 +2957,7 @@ impl<'a> Checker<'a> {
                 }
                 ItemKind::Extend(extend_block) if source == MethodSource::Extend => {
                     let target_ty = lower_type(self.module, self.resolution, extend_block.target);
-                    if object_ty.compatible_with(&target_ty) {
+                    if self.receiver_compatible(object_ty, &target_ty) {
                         for (method_index, method) in extend_block.methods.iter().enumerate() {
                             if method.name == field {
                                 if matched_method.is_some() {
@@ -3817,7 +3973,8 @@ impl<'a> Checker<'a> {
                     return AssignmentTargetPolicy::SkipValueType;
                 }
 
-                match target_ty {
+                let target_ty = self.transparent_receiver_ty(target_ty);
+                match &target_ty {
                     Ty::Tuple(_) if items.len() == 1 => {
                         let supported_index = self
                             .int_literal_expr(items[0], &mut HashSet::new())

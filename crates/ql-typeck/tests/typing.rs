@@ -3189,7 +3189,7 @@ fn reveal_user_id(value: UserId) -> Int {
 }
 
 #[test]
-fn non_opaque_type_alias_values_do_not_inherit_target_methods() {
+fn non_opaque_type_aliases_are_transparent_for_member_lookup() {
     let diagnostics = diagnostic_messages(
         r#"
 struct Meter {
@@ -3198,9 +3198,15 @@ struct Meter {
 
 type Distance = Meter
 
-extend Meter {
+impl Meter {
     fn read(self) -> Int {
         return self.value
+    }
+}
+
+extend Meter {
+    fn scaled(self) -> Int {
+        return self.value * 2
     }
 }
 
@@ -3209,14 +3215,222 @@ fn unwrap(value: Distance) -> Meter {
 }
 
 fn main(value: Distance) -> Int {
-    return value.read()
+    return value.read() + value.scaled() + value.value
 }
 "#,
     );
 
     assert!(
-        diagnostics.contains(&"unknown member `read` on type `Distance`".to_string()),
-        "expected alias method lookup to stay alias-specific, got {diagnostics:?}"
+        diagnostics.is_empty(),
+        "expected alias member lookup to see through to `Meter`, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn opaque_aliases_still_hide_target_members() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Meter {
+    value: Int,
+}
+
+opaque type Distance = Meter
+
+fn main(value: Distance) -> Int {
+    return value.value
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.starts_with("unknown member `value` on type `Distance`")),
+        "expected opaque alias member lookup to stay hidden, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn array_type_alias_is_indexable() {
+    let diagnostics = diagnostic_messages(
+        r#"
+type A = [Int; 3]
+
+fn main() -> Int {
+    let v: A = [11, 22, 33]
+    return v[1] + 20
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected array alias to be indexable, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn tuple_type_alias_is_indexable() {
+    let diagnostics = diagnostic_messages(
+        r#"
+type Pair = (Int, Bool)
+
+fn main() -> Int {
+    let p: Pair = (7, true)
+    return p[0]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected tuple alias to be indexable, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn multi_layer_type_alias_is_transparent() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct S {
+    a: Int,
+}
+
+type A = S
+type B = A
+
+fn main() -> Int {
+    let v = S { a: 40 }
+    let w: B = v
+    return w.a + 2
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected nested aliases to stay transparent, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn generic_type_alias_is_transparent() {
+    let diagnostics = diagnostic_messages(
+        r#"
+type Pair[T] = (T, T)
+
+fn make() -> Pair[Int] {
+    return (1, 2)
+}
+
+fn first(pair: Pair[Int]) -> Int {
+    return pair[0]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected generic alias to expand with substituted arguments, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn cyclic_type_aliases_are_reported_once() {
+    let diagnostics = diagnostic_messages(
+        r#"
+type A = B
+type B = A
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "expected exactly one cycle diagnostic, got {diagnostics:?}"
+    );
+    assert!(
+        diagnostics[0].starts_with("cyclic type alias "),
+        "expected a cyclic alias diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn self_referential_type_alias_is_reported() {
+    let diagnostics = diagnostic_messages(
+        r#"
+type A = A
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "expected exactly one cycle diagnostic, got {diagnostics:?}"
+    );
+    assert!(
+        diagnostics[0].starts_with("cyclic type alias "),
+        "expected a cyclic alias diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn type_alias_cycle_through_a_container_is_reported() {
+    let diagnostics = diagnostic_messages(
+        r#"
+type A = [A; 3]
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "expected exactly one cycle diagnostic, got {diagnostics:?}"
+    );
+    assert!(
+        diagnostics[0].starts_with("cyclic type alias "),
+        "expected a cyclic alias diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn long_type_alias_chain_still_expands() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct S {
+    a: Int,
+}
+
+type L0 = S
+type L1 = L0
+type L2 = L1
+type L3 = L2
+type L4 = L3
+type L5 = L4
+
+fn main() -> Int {
+    let v = S { a: 9 }
+    let w: L5 = v
+    return w.a
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected a long alias chain to expand, got {diagnostics:?}"
     );
 }
 
