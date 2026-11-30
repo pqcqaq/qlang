@@ -1,8 +1,8 @@
 # 标准库设计
 
-本文给 `stdlib/` 定一份最终形状：Go 标准库的「简洁」是怎么做到的，Qlang 现在偏离在哪，五个包各自应该导出什么，命名怎么定，怎么迁过去，以及哪些 Go 风格在今天的 Qlang 上做不到、缺哪种语言能力。
+本文给 `stdlib/` 定一份最终形状：Go 标准库的「简洁」是怎么做到的，Qlang 现在偏离在哪，各个包应该导出什么，命名怎么定，怎么迁过去，以及哪些 Go 风格在今天的 Qlang 上做不到、缺哪种语言能力。前六节讲 Go 风格的五包（标量、数组、可选、结果、断言）；第 7 节讲后来落地的三个**不属 Go 形状**的包（`std.string` / `std.memory` / `std.io`）：它们是拿 C ABI 补语言缺口的库层实现，不是新的语言能力。
 
-判定基线：`ql 0.1.0`，`target/lead/debug/ql.exe`。文中每个 `.ql` 示例都用 `ql check <file>` 实跑过，回 `ok` 才写进来。示例跑在一个镜像了本文的五包布局的草稿工作区里（`target/agent-stdlib2/`，包名 `core`/`array`/`option`/`result`/`test`）；按本文落地后仓库里同样的调用前缀会变成 `std.core` 等。
+判定基线：`ql 0.1.0`，`target/debug/ql.exe`。文中每个 `.ql` 示例都用 `ql check <file>` 实跑过，回 `ok` 才写进来。前六节的示例跑在一个镜像了当时五包布局的草稿工作区里（包名 `core`/`array`/`option`/`result`/`test`，该草稿目录已不在仓库里）；第 7 节的示例跑在镜像 `std.string`/`std.memory`/`std.io` 三包布局的草稿工程里，判定版本、`sha256` 与测量时间写在该节开头。按本文落地后仓库里同样的调用前缀是 `std.core` 等。
 
 ## 1. Go 标准库简洁在哪
 
@@ -323,7 +323,7 @@ fn main() -> Int {
 | `std.test` | 83 | 6 | -77 |
 | 合计 | 171 | 69 | **-102** |
 
-`std.array` 的 13 个 `vec_*` 与 `Vec[T]` 是在本文成稿后新增的堆容器层，不在 §3 表内；上表「现」列计入它们后 `std.array` 实际是 25 个 `pub fn`，五包合计 69。迁移完成后的实测：`ql test stdlib` 6 passed / 0 failed、`ql project emit-interface --check stdlib` 6 个 `ok interface`。
+`std.array` 的 13 个 `vec_*` 与 `Vec[T]` 是在本文成稿后新增的堆容器层，不在 §3 表内；上表「现」列计入它们后 `std.array` 实际是 25 个 `pub fn`，五包合计 69。迁移完成后的实测（2026-11-30）：`ql test stdlib` 6 passed / 0 failed、`ql project emit-interface --check stdlib` 6 个 `ok interface`。这两个数在包数扩到 11 个 target 后变了，现况见 §7。
 
 ## 4. 命名规则
 
@@ -364,7 +364,7 @@ fn main() -> Int {
 
 ## 6. 哪些 Go 风格做不到，以及为什么要什么语言能力
 
-下面每条都在 `target/lead/debug/ql.exe` 上实测过，`check` 与 `run`/`build` 分开验。
+下面每条都在当时的 `ql 0.1.0` 上实测过（`target/lead/debug/ql.exe` 是那一轮的构建产物，现已不在仓库里），`check` 与 `run`/`build` 分开验。
 
 **1. 泛型函数不能对类型参数做算术或比较。** 想写一个同时服务 `Int`/`Float` 的 `min`，只能写成 `fn min[T](a: T, b: T) -> T`，正文一旦写 `a < b` 就报：
 
@@ -414,7 +414,7 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 **8. 没有属性系统。** `#[deprecated]`、`#[inline]`、`#[test]` 都不存在，所以方案 C（并行新包 + 弃用标记）在今天的工具链上没有落地形式 —— 旧名无法在编译期提示迁移。
 
-**9. 一些小的、但影响 API 形态的限制。** 空数组下标是编译期错误（`array index 0 is out of bounds for array of length 0`），所以 `at` 不能写成「先取 `values[0]` 再标记失败」，只能返回 `Option`；`let x: Int` 没有初始化器（`expected = after pattern`），所以没有「先声明后分支赋值」的写法；`extern` 只能是 `extern "c" fn name(...)` 声明，没有 `extern "c" { ... }` 块；被 `extern` 声明引入的名字在同一模块里若被当作值引用（例如把 `exit` 写进 `halt` 的递归分支外）会报 `unresolved value`，所以 `halt` 必须把 `exit(code)` 放在递归前的语句位置。
+**9. 一些小的、但影响 API 形态的限制。** 空数组下标是编译期错误（`array index 0 is out of bounds for array of length 0`），所以 `at` 不能写成「先取 `values[0]` 再标记失败」，只能返回 `Option`；`let x: Int` 没有初始化器（`expected = after pattern`），所以没有「先声明后分支赋值」的写法；`extern "c"` 两种声明形式都在（`extern "c" fn name(...)` 与 `extern "c" { ... }` 块，2026-12-01 两种各 `ql run` 退出 42 实测，见 §7）；被 `extern` 声明引入的名字在同一模块里若被当作值引用（例如把 `exit` 写进 `halt` 的递归分支外）会报 `unresolved value`，所以 `halt` 必须把 `exit(code)` 放在递归前的语句位置。
 
 ### 需要补的语言能力（按对标准库形状的影响排序）
 
@@ -425,3 +425,122 @@ hint: keep direct dependency public function names unique until package-qualifie
 5. **聚合类型的结构相等性**（第 3 条）——`assert_eq` 对数组/枚举成立，而不再「check 通过、build 失败」。
 6. **属性系统**（第 8 条）——给迁移留出弃用通道。
 7. **重载**（第 2 条）——**自由函数侧已于 2026-11-30 落地**（`a93fbf1a`），`max_int`/`max_ints` 不再必须拆成两个名字；剩的是方法侧的重载（`extend`/`impl` 里的同名方法，见 `docs/design/builtin-methods.md` 的 A.6）与第 1 条的能力约束：没有「标量/可加/可比较」约束，`min`/`max`/`sum` 仍写不出一个泛型实现，只能靠同名多签名各写一份。
+
+## 7. 已落地的 C-ABI 层：`std.string` / `std.memory` / `std.io`
+
+前六节讲的是五个 Go 风格包（标量、数组、可选、结果、断言）的形状。本节的三个包不是同类东西：它们的职责是**通过 C ABI 拿到语言本身还没有的能力**——堆、被释放的字节、文件。三个包全部用 Qlang 写成，只靠 `extern "c"` 声明与裸指针，**没有改编译器一行**。
+
+判定：`ql 0.1.0`，`target/debug/ql.exe`（sha256 `936F2232DBA929DEFD99EDA5EC9F27851B0CE54E80D80E76CAB2AD9570DFF317`），HEAD `de441c76`，测量时间 2026-12-01 01:38–02:03。本节每个数字都是这一版实测的，命令写在对应位置。
+
+| 包 | `src/lib.ql` | `pub fn` | `extern "c"` 声明 | `tests/smoke.ql` |
+| --- | --- | --- | --- | --- |
+| `std.string` | 565 行 | 22 | 2（`malloc`、`memcpy`） | 352 行 |
+| `std.memory` | 236 行 | 29 | 7（`malloc`、`calloc`、`realloc`、`free`、`memset`、`memcpy`、`memmove`） | 249 行 |
+| `std.io` | 478 行 | 13 | 13（`fopen`、`fwrite`、`fread`、`fclose`、`fseek`、`ftell`、`remove`、`rename`、`_mkdir`、`_rmdir`、`_access`、`malloc`、`free`） | 332 行 |
+
+规模命令：`(Get-Content stdlib/packages/<pkg>/src/lib.ql).Count`、`(Select-String -Path ... -Pattern '^pub fn ').Count`、`(Select-String -Path ... -Pattern '^\s{4}fn [a-z_0-9]+\(').Count`。工作区现况（`stdlib/qlang.toml` 十个 std 包加 `examples/starter`）：`ql test stdlib` **11 passed / 0 failed**、`ql project emit-interface --check stdlib` **11 个 `ok interface`**、`ql check stdlib` 退出 0；十包合计 **155** 个 `pub fn`。
+
+### `std.string`：按字节，不按字符
+
+`String` 的 ABI 是 `{ ptr, i64 }`（字节指针 + 字节长度，见 [当前支持基线](/roadmap/current-supported-surface) 的「`String` 是只读视图」条）。`std.string` 不下探 UTF-8：**所有下标与长度都是字节**。实测（下面 `.ql` 与本节末示例同法构建，程序退出码 42）：
+
+| 调用 | 结果 | 说明 |
+| --- | --- | --- |
+| `len("abc")` | `3` | ASCII 上字节数等于字符数 |
+| `len("你好")` | `6` | 两个三字节码位，**不是** `2` |
+| `byte_at("你好", 0)` | `228` | `U+4F60` 的 UTF-8 首字节 `0xE4` |
+| `byte_at("abc", 3)` | `-1` | 越界；字节值域 `0..=255`，`-1` 不会被真实字节撞上 |
+| `slice("你好", 0, 1)` | 长度 `1` | **切断了 UTF-8 序列**，`slice` 不报错也不回退 |
+| `index_of("你好", "好")` | `3` | 返回值是**字节**偏移 |
+| `index_of("abc", "")` | `0` | 空针从 0 处匹配 |
+| `last_index_of("abc", "")` | `3` | 空针的最后一处在末尾，与 `index_of` 的 0 对称 |
+| `slice("abc", 1, 99)` | 长度 `2` | 两端夹到范围内 |
+| `slice("abc", 2, 1)` | 长度 `0` | 反向区间给空串 |
+
+三路比较叫 **`order`，不叫 `compare`**：`std.core` 已经有 `compare(Int, Int)`，而跨包直接依赖的公开函数导入是**按原始符号名**判重的（`crates/ql-cli/src/dependency_bridge_public_function_errors.rs:31-40` 的 `DependencyConflict` 分支），两个包同时进依赖图就在 `ql run` 阶段报错。`order` 是字典序折成 `-1`/`0`/`1`，调用方只该依赖符号。
+
+分配：`concat`/`slice`/`repeat`/`trim`/`to_upper`/`to_lower`/`join`/`join_tail`/`join_two`/`replace`/`split_into` 的每个结果都是**新分配的一块 `malloc` 内存**，由调用方拥有。语言没有析构函数，也没有把外来块的所有权转出去的形式，所以**库不释放、也不能释放**——`std.memory` 的 `release_bytes` 或 `std.io` 的 `free_string` 是调用方的责任。
+
+### `std.memory`：分配原语
+
+七个 `*_bytes` 是非泛型薄封装，状态一律用 `Int` 返回（`0` 成功），不是 `Bool` 也不是 `Option`：
+
+| 函数 | 签名 | 作用 |
+| --- | --- | --- |
+| `alloc_bytes` | `(Int) -> *mut U8` | `malloc` |
+| `alloc_zeroed_bytes` | `(Int, Int) -> *mut U8` | `calloc(count, bytes)` |
+| `realloc_bytes` | `(*mut U8, Int) -> *mut U8` | `realloc` |
+| `release_bytes` | `(*mut U8) -> Int` | `free`，回 0 |
+| `zero_bytes` / `copy_bytes` / `move_bytes` | `(*mut U8, ..., Int) -> Int` | `memset` / `memcpy` / `memmove`，回 0 |
+
+没有 `sizeof`，所以元素大小由**见证指针**算：`type_size[T](witness: *mut T) -> Int` 做 `(witness + 1) as Int - witness as Int`。实测 `type_size` 配 `*mut Int` 得 `8`、配 `*mut U8` 得 `1`。泛型入口 `alloc[T]`/`alloc_zeroed[T]`/`realloc_typed[T]` 都用这条算字节数；`at`/`read`/`write`/`get`/`set`/`fill`/`swap`/`release` 是类型化的指针操作；`Box[T]` 与 `Block` 是两个 `pub struct`（`box_new`/`box_get`/`box_set`/`box_pointer`/`box_release`，`block_new`/`block_address`/`block_size`/`block_is_empty`/`block_release`）。`block_is_empty` 看的是**地址为 `none`**，不是 `size == 0`。
+
+跨包用这层有一条实测限制：泛型函数体是**照源码复制**进消费包的，复制体既不带本包的 `extern "c"` 块，也解析不到本包自己的非泛型 helper。所以调用 `box_new`/`release`/`alloc`/`alloc_zeroed`/`realloc_typed`/`box_release` 这类**体内要调 helper 的泛型函数**时，消费方必须**同时 import 它用到的具体 helper**（`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`），否则 `ql run` 报 `unresolved value `alloc_bytes`` 之类。只做指针算术的几个（`type_size`/`read`/`write`/`at`/`get`/`set`/`fill`/`swap`/`box_get`/`box_set`/`box_pointer`）不需要。这条与 `std.array` 的 `vec_alloc`/`vec_release` 同源。
+
+### `std.io`：文件
+
+读写走 C 的 `stdio`，`Int` 失败约定是 **`-1` 失败、`0` 成功**（写入类返回**写入字节数**，读类返回**读到的字节数**）。
+
+| 函数 | 签名 | 语义 |
+| --- | --- | --- |
+| `write_file` / `append_file` | `(String, String) -> Int` | 回写入字节数；失败 `-1` |
+| `read_file` | `(String, *mut U8, Int) -> Int` | 读进调用方缓冲，回读到的字节数 |
+| `read_all` | `(String) -> (String, Int)` | 整个文件读进**本包分配**的 `String`，第二个是长度；读不到回 `("", -1)` |
+| `create_file` / `remove_file` / `rename_file` | `(String, ...) -> Int` | `0`/`-1` |
+| `create_dir` / `remove_dir` | `(String) -> Int` | `create_dir` **不建中间目录** |
+| `file_size` / `exists` | `(String) -> Int` / `Bool` | `file_size` 对不存在与非普通文件回 `-1`，**对目录也回 `-1`**（实测）；`exists` 把**目录算存在**（所以「存在」要配 `file_size` 区分文件与目录） |
+| `join_path` | `(String, String) -> String` | `/` 拼接，父串已尾随分隔符就不重复插 |
+| `free_string` | `(String) -> Int` | 释放 `read_all`/`join_path` 分配的 `String` |
+
+路径必须是 **NUL 结尾**的 C 串，而 `String` 的 ABI 不带终结符，所以每个入口先把路径 `malloc` 复制成 C 串、用完释放——这是这层唯一非「薄封装」的地方（`c_string` 是包内非导出 helper）。`read_all` 返回的 `String` 由本包分配，**必须**用 `free_string` 释放；对字面量调用 `free_string` 是调用方错误（字面量在只读数据段，不是堆块）。
+
+### 为什么这不是语言特性
+
+三个包拿到的能力全部来自 `extern "c"` 加裸指针，**没有任何一条进了编译器**：没有新增语法，没有新增内建类型，没有改类型检查，也没有改 codegen。代价是要碰裸指针的地方都得进 `unsafe {}`（不是调用这些函数时进：`extern` 调用本身不要求 `unsafe`）——`ql check` 实测：`*p` 报 `dereferencing a raw pointer requires an `unsafe` block`，`p + 1` 报 `raw pointer arithmetic requires an `unsafe` block`。所以这层给的是**库能力**，不是**语言能力**：它没有给语言加析构函数、没有加所有权转移、没有加 prelude（`Result`/`Option` 仍要 `use`），也没有让 `String` 变得可索引——`s[0]` 仍报 `indexing is not supported on type `String``、`s.len()` 仍报 `unknown member `len` on type `String``、`a + b` 仍报 `binary operator + expects numeric operands`，这三条 2026-12-01 复测仍成立，见 [当前支持基线](/roadmap/current-supported-surface)。
+
+这层带来的新约束只有一条，但它会咬人：**导出名仍必须全库唯一**。十个包合计 155 个 `pub fn`，实测有 5 组重名——`at`（`std.array` 对 `std.memory`）、`contains`/`index_of`/`is_empty`/`len`（`std.array` 对 `std.string`）。两个包同时在直接依赖图里、且这些同名函数真被调用到时，`ql run` 报：
+
+```
+error: `ql run` found conflicting direct dependency public function imports for `len`
+note: first package: `std.array`
+note: conflicting package: `std.string`
+hint: keep direct dependency public function names unique until package-qualified dependency call lowering lands
+```
+
+`ql check` 不报，只有 `ql run`/`ql test` 报；改名导入也不救——判重按**原始符号名**，与 `as` 后的别名无关。这与 §4 第 3 条、§6 第 5 条是同一件事，`std.string` 的 `order` 让位 `compare` 就是它的第一次实战。要真正解开，仍等 §6「需要补的语言能力」第 1 条（包限定调用在 codegen 落地）。
+
+### 还在的东西
+
+- 三个包的 `.qi` 已提交，`ql project emit-interface --check stdlib` 对十一个成员各回 `ok interface`。
+- 本节所有行为由 `stdlib/packages/{string,memory,io}/tests/smoke.ql` 覆盖（352 / 249 / 332 行），`ql test stdlib` 全绿。
+- 下面这段在镜像这三包布局的草稿工程里 `ql check` 回 `ok:`、`ql run` 退出 **42**：
+
+```ql
+use std.io.free_string as free_string
+use std.io.read_all as read_all
+use std.io.write_file as write_file
+use std.memory.alloc_bytes as alloc_bytes
+use std.memory.release_bytes as release_bytes
+use std.string.byte_at as byte_at
+use std.string.len as len
+
+fn main() -> Int {
+    let text = "你好"
+    if len(text) != 6 {
+        return 1
+    }
+    let raw = alloc_bytes(8)
+    let released = release_bytes(raw)
+    let wrote = write_file("target/notes.txt", "abcd")
+    let loaded = read_all("target/notes.txt")
+    let (contents, length) = loaded
+    let first = byte_at(contents, 0)
+    let freed = free_string(contents)
+    if released == 0 && wrote == 4 && length == 4 && first == 97 && freed == 0 {
+        return 42
+    }
+    return 0
+}
+```
+
+示例里 `你好` 的 `len(text)` 是 `6`，`write_file` 回 `4`、`read_all` 的第二项 `4`、首字节 `97`（`a`）——四个数都是这一版实测值，不是估计。

@@ -65,6 +65,10 @@
 
 现状：`defer expr` 可解析、可检查，并进入 MIR 的 cleanup。没有析构器与 `Drop`，MIR 里没有对应节点。FFI 资源包装类型未实现。文件句柄、套接字、锁与映射内存的自动释放要等这些机制补齐。
 
+`defer` 的可观测行为已实测（2026-12-01，`ql.exe run`）：作用域退出按逆注册序执行；`return`、`break` 路径都会执行；循环体内每轮注册每轮执行。`impl Drop for X` 今天能编译、能显式 `b.drop()`，但编译器不认识 `Drop` 这个名字（不写自己的 trait 声明会报 ``unresolved type `Drop` ``），也没有任何退出作用域的自动调用（`ql mir` 里 `cleanups=[]`）。
+
+析构器、`Drop` 顺序、条件析构、FFI 句柄的完整设计见 [析构与确定性释放](destructors.md)。
+
 ## 与 GC 的关系
 
 结论：核心语言不引入必选 GC。
