@@ -1,0 +1,27 @@
+// qlang interface v1
+// package: std.string
+
+// source: src/lib.ql
+package std.string
+
+pub fn len(text: String) -> Int
+
+pub fn is_empty(text: String) -> Bool
+
+pub fn byte_at(text: String, index: Int) -> Int
+
+pub fn equal(left: String, right: String) -> Bool
+
+pub fn order(left: String, right: String) -> Int
+
+pub fn starts_with(text: String, prefix: String) -> Bool
+
+pub fn ends_with(text: String, suffix: String) -> Bool
+
+pub fn index_of(text: String, needle: String) -> Int
+
+pub fn contains(text: String, needle: String) -> Bool
+
+pub fn concat(left: String, right: String) -> String
+
+pub fn slice(text: String, start: Int, end: Int) -> String

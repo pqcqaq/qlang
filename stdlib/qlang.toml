@@ -1,2 +1,3 @@
 [workspace]
-members = ["packages/core", "packages/option", "packages/result", "packages/array", "packages/test", "examples/starter"]
+members = ["packages/core", "packages/option", "packages/result", "packages/array", "packages/test", "packages/string", "examples/starter"]
+
