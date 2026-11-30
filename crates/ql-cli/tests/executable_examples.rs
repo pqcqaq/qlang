@@ -374,6 +374,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/70_sync_raw_pointer_retype_and_address_casts.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_raw_pointer_loop_address_of",
+            source_relative: "ramdon_tests/executable_examples/71_sync_raw_pointer_loop_address_of.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

@@ -4510,7 +4510,7 @@ fn read(pointer: *const Int) -> Int {
 }
 
 fn main() -> Int {
-    let value: Int = 41
+    var value: Int = 41
     let mutable: *mut Int = unsafe { &value }
     let shared: *const Int = mutable
     let direct = unsafe { *mutable }
@@ -5517,5 +5517,177 @@ const CHAIN: Int = DOUBLE
     assert!(
         messages.is_empty(),
         "expected an acyclic constant chain to stay accepted, got {messages:?}"
+    );
+}
+
+#[test]
+fn rejects_mutable_pointer_borrowed_from_immutable_binding() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let value: Int = 1
+    let pointer: *mut Int = unsafe { &value }
+    return pointer as Int
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| message
+            == "local binding value has type mismatch: expected `*mut Int`, found `*const Int`"),
+        "expected `&immutable` to yield `*const Int`, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_pointer_borrows_that_match_binding_mutability() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let value: Int = 1
+    var other: Int = 2
+    let shared: *const Int = unsafe { &value }
+    let mutable: *mut Int = unsafe { &other }
+    let widened: *const Int = mutable
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected `&let` to be `*const` and `&var` to be `*mut`, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_raw_pointer_equality_in_both_operand_orders() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn shared() -> *const Int {
+    return none
+}
+
+fn mutable() -> *mut Int {
+    return none
+}
+
+fn main() -> Int {
+    if shared() == mutable() {
+        return 1
+    }
+    if mutable() == shared() {
+        return 2
+    }
+    if shared() != mutable() {
+        return 3
+    }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "equality should not depend on operand order, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_none_equality_against_non_pointer_in_both_operand_orders() {
+    for source in [
+        r#"
+fn main() -> Int {
+    let value: Int = 1
+    if value == none {
+        return 1
+    }
+    return 0
+}
+"#,
+        r#"
+fn main() -> Int {
+    let value: Int = 1
+    if none == value {
+        return 1
+    }
+    return 0
+}
+"#,
+    ] {
+        let diagnostics = diagnostic_messages(source);
+        assert!(
+            diagnostics.iter().any(|message| message
+                == "`none` can only be compared against a raw pointer, found `Int`"),
+            "expected `none` against `Int` to be rejected in both orders, got {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn accepts_mutable_pointer_where_alias_pointee_const_pointer_is_expected() {
+    let diagnostics = diagnostic_messages(
+        r#"
+type Alias = Int
+
+struct Holder {
+    pointer: *const Alias,
+}
+
+fn take(pointer: *const Alias) -> *const Alias {
+    return pointer
+}
+
+fn main() -> Int {
+    var value: Int = 1
+    let mutable: *mut Int = unsafe { &value }
+    let holder = Holder { pointer: mutable }
+    let from_call = take(mutable)
+    let items: [*const Alias; 2] = [mutable, mutable]
+    let local: *const Alias = mutable
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected `*mut Int` to coerce to `*const Alias` in every position, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_const_pointer_where_alias_pointee_mutable_pointer_is_expected() {
+    let diagnostics = diagnostic_messages(
+        r#"
+type Alias = Int
+
+struct Holder {
+    pointer: *mut Alias,
+}
+
+fn take(pointer: *mut Alias) -> *mut Alias {
+    return pointer
+}
+
+fn main() -> Int {
+    let value: Int = 1
+    let shared: *const Int = unsafe { &value }
+    let holder = Holder { pointer: shared }
+    let from_call = take(shared)
+    let items: [*mut Alias; 2] = [shared, shared]
+    let local: *mut Alias = shared
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .filter(|message| message.contains("type mismatch"))
+            .count()
+            >= 4,
+        "expected `*const Int` to be rejected for `*mut Alias` in every position, got {diagnostics:?}"
     );
 }

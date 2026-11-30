@@ -7247,6 +7247,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 llvm_ty: "i1".to_owned(),
                 repr: if *value { "true" } else { "false" }.to_owned(),
             },
+            hir::ExprKind::NoneLiteral => self.render_const_none_value(expected_ty),
             hir::ExprKind::Unary { op, expr } => match op {
                 UnaryOp::Not => {
                     let operand = self.render_const_expr(output, *expr, expected_ty, span);
@@ -7451,9 +7452,23 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             hir::ExprKind::StructLiteral { fields, .. } => {
                 self.render_const_struct_expr(output, fields, expected_ty, expr.span)
             }
-            _ => panic!(
-                "prepared const item lowering at {span:?} should not contain unsupported const expressions"
-            ),
+        }
+    }
+
+    /// The untyped `none` null constant lowers to a `null` of LLVM `ptr`; a `const`
+    /// or `static` initializer therefore lowers without an "unsupported const
+    /// expression" panic.
+    fn render_const_none_value(&self, expected_ty: Option<&Ty>) -> LoweredValue {
+        LoweredValue {
+            ty: match expected_ty {
+                Some(ty) if matches!(ty, Ty::Pointer { .. }) => ty.clone(),
+                _ => Ty::Pointer {
+                    is_const: true,
+                    inner: Box::new(Ty::Unknown),
+                },
+            },
+            llvm_ty: "ptr".to_owned(),
+            repr: "null".to_owned(),
         }
     }
 

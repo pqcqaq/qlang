@@ -609,7 +609,7 @@ fn unsupported_surface_reports_documented_diagnostics() {
             // Dereference parses now. What still rejects is using it outside
             // an unsafe block, or on a value that is not a raw pointer.
             "deref-outside-unsafe",
-            "fn main() -> Int {\n    let value = 1;\n    let p: *mut Int = unsafe { &value };\n    let v = *p;\n    return v\n}\n",
+            "fn main() -> Int {\n    var value = 1;\n    let p: *mut Int = unsafe { &value };\n    let v = *p;\n    return v\n}\n",
             &[&["dereferencing a raw pointer requires an `unsafe` block"]],
         ),
         (

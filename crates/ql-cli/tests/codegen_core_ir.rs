@@ -121,10 +121,62 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "raw pointer retyping, pointer to integer casts, and element offsets LLVM IR regression",
         },
         CoreIrCase {
+            name: "pointer_equality_and_const_none_llvm_ir",
+            source_relative: "fixtures/codegen/pass/pointer_equality_and_const_none.ql",
+            expected_relative: "tests/codegen/pass/pointer_equality_and_const_none.ll",
+            context: "raw pointer equality across constness and `none` const initializers LLVM IR regression",
+        },
+        CoreIrCase {
+            name: "pointer_address_of_in_loop_llvm_ir",
+            source_relative: "fixtures/codegen/pass/pointer_address_of_in_loop.ql",
+            expected_relative: "tests/codegen/pass/pointer_address_of_in_loop.ll",
+            context: "raw pointer address-of inside loop bodies keeps every alloca in the entry block",
+        },
+        CoreIrCase {
             name: "pointer_write_through_and_arithmetic_llvm_ir",
             source_relative: "fixtures/codegen/pass/pointer_write_through_and_arithmetic.ql",
             expected_relative: "tests/codegen/pass/pointer_write_through_and_arithmetic.ll",
             context: "raw pointer write through, element-scaled offsets, pointer difference, and ordered comparisons LLVM IR regression",
         },
     ]
+}
+
+#[test]
+fn pointer_ir_keeps_every_alloca_in_the_entry_block() {
+    let workspace_root = workspace_root();
+    let mut failures = Vec::new();
+
+    for case in core_ir_cases() {
+        if !case.context.contains("alloca in the entry block") {
+            continue;
+        }
+        let path = workspace_root.join(case.expected_relative);
+        let text = support::read_normalized_file(&path, "generated artifact");
+        let mut block = String::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("define ") || trimmed.starts_with("declare ") {
+                block = "signature".to_owned();
+                continue;
+            }
+            if trimmed.ends_with(':') && !trimmed.starts_with(';') {
+                block = trimmed.trim_end_matches(':').to_owned();
+                continue;
+            }
+            if trimmed.starts_with("alloca ") || trimmed.contains(" = alloca ") {
+                if block != "entry" {
+                    failures.push(format!(
+                        "{}: `{}` lowered outside the entry block (in `{}`)",
+                        case.context, trimmed, block
+                    ));
+                }
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "alloca placement regressions:\n\n{}",
+        failures.join("\n\n")
+    );
 }

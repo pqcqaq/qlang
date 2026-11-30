@@ -7,7 +7,7 @@ fn empty() -> *const Int {
 }
 
 fn main() -> Int {
-    let value: Int = 41
+    var value: Int = 41
     let mutable: *mut Int = unsafe { &value }
     let shared: *const Int = mutable
     let copy = read(shared)

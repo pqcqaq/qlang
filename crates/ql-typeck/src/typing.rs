@@ -170,6 +170,46 @@ impl<'a> Checker<'a> {
         self.value_compatible_inner(expected, actual, 0)
     }
 
+    /// Equality reads no operand as the expected type, so it has to be symmetric:
+    /// `a == b` and `b == a` must reach the same verdict. Assignment and call
+    /// arguments keep the directed `value_compatible` rules.
+    fn equality_compatible(&self, left: &Ty, right: &Ty) -> bool {
+        self.value_compatible(left, right) || self.value_compatible(right, left)
+    }
+
+    /// `none` is a raw pointer value only, so comparing it against a non-pointer is
+    /// rejected here instead of being accepted by the type checker and then failing in
+    /// codegen on two different lowered types. Returns true when it reported, so the
+    /// caller can stop for this operator.
+    fn report_none_equality_without_pointer(
+        &mut self,
+        left: ExprId,
+        right: ExprId,
+        left_ty: &Ty,
+        right_ty: &Ty,
+    ) -> bool {
+        let pairs = [(left, right_ty), (right, left_ty)];
+        let mut reported = false;
+        for (expr_id, other_ty) in pairs {
+            if !matches!(self.module.expr(expr_id).kind, ExprKind::NoneLiteral) {
+                continue;
+            }
+            if matches!(other_ty, Ty::Pointer { .. }) || other_ty.is_unknown() {
+                continue;
+            }
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "`none` can only be compared against a raw pointer, found `{other_ty}`"
+                ))
+                .with_label(
+                    Label::new(self.module.expr(expr_id).span).with_message("`none` compared here"),
+                ),
+            );
+            reported = true;
+        }
+        reported
+    }
+
     fn value_compatible_inner(&self, expected: &Ty, actual: &Ty, depth: usize) -> bool {
         if expected.compatible_with(actual) {
             return true;
@@ -263,7 +303,9 @@ impl<'a> Checker<'a> {
                     inner: actual_inner,
                 },
             ) => {
-                expected_const == actual_const
+                // Keep this in sync with `Ty::compatible_with`: a `*mut T` value coerces
+                // to `*const T` but never the reverse.
+                (!*actual_const || *expected_const)
                     && self.value_compatible_inner(expected_inner, actual_inner, depth + 1)
             }
             (Ty::Tuple(expected_items), Ty::Tuple(actual_items)) => {
@@ -1215,7 +1257,7 @@ impl<'a> Checker<'a> {
                 }
                 if self.address_of_place(operand) {
                     Ty::Pointer {
-                        is_const: false,
+                        is_const: self.address_of_binding_is_const(operand),
                         inner: Box::new(operand_ty),
                     }
                 } else {
@@ -1242,6 +1284,17 @@ impl<'a> Checker<'a> {
                 Some(ValueResolution::Local(_)) | Some(ValueResolution::Param(_))
             ),
             _ => false,
+        }
+    }
+
+    /// `&x` borrows the binding's own slot, so the pointer's constness has to follow
+    /// the binding rather than default to `*mut`: only a `var` binding (or `var self`)
+    /// can be written through. Parameters are never assignable, so they stay `*const`.
+    fn address_of_binding_is_const(&self, expr_id: ExprId) -> bool {
+        match self.resolution.expr_resolution(expr_id) {
+            Some(ValueResolution::Local(local_id)) => !self.mutable_locals.contains(local_id),
+            Some(ValueResolution::SelfValue) => !self.self_is_mutable,
+            _ => true,
         }
     }
 
@@ -3924,7 +3977,10 @@ impl<'a> Checker<'a> {
             }
             BinaryOp::EqEq | BinaryOp::BangEq => {
                 let right_ty = self.check_expr(right, None);
-                if self.value_compatible(&left_ty, &right_ty) {
+                if self.report_none_equality_without_pointer(left, right, &left_ty, &right_ty) {
+                    return Ty::Unknown;
+                }
+                if self.equality_compatible(&left_ty, &right_ty) {
                     Ty::Builtin(ql_resolve::BuiltinType::Bool)
                 } else {
                     self.diagnostics.push(
@@ -5468,7 +5524,6 @@ fn op_text(op: BinaryOp) -> &'static str {
         BinaryOp::LtEq => "<=",
     }
 }
-
 
 /// Report constant and static items whose initializer refers back to itself, directly
 /// or through other globals. Code generation evaluates such initializers

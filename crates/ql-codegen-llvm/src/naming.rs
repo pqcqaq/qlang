@@ -474,17 +474,20 @@ pub(crate) fn is_pointer_equality(op: BinaryOp) -> bool {
     matches!(op, BinaryOp::EqEq | BinaryOp::BangEq)
 }
 
-/// True when both operands are raw pointers and at least one pointee type is
-/// unknown, which is how the untyped `none` null constant compares against a
-/// concrete pointer.
+/// True when both operands are raw pointers that lower to the same LLVM `ptr`, so an
+/// `==`/`!=` between them is representable even though the two `Ty::Pointer` values
+/// differ: constness is not part of the lowered type, and the untyped `none` null
+/// constant compares against a concrete pointee.
 pub(crate) fn both_raw_pointers(left: &Ty, right: &Ty) -> bool {
-    matches!(
-        (left, right),
-        (
-            Ty::Pointer { inner: left, .. },
-            Ty::Pointer { inner: right, .. }
-        ) if left.is_unknown() || right.is_unknown()
-    )
+    match (left, right) {
+        (Ty::Pointer { inner: left, .. }, Ty::Pointer { inner: right, .. }) => {
+            left.is_unknown()
+                || right.is_unknown()
+                || left.compatible_with(right)
+                || right.compatible_with(left)
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn is_void_ty(ty: &Ty) -> bool {

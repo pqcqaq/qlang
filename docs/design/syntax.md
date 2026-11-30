@@ -1143,7 +1143,7 @@ async fn run() -> Int {
 
 ### `unsafe`
 
-已实现 `unsafe fn` 与 `unsafe` 块。它门控的具体语法是裸指针的解引用 `*p`、取地址 `&x`、写穿 `*p = v`，以及指针算术与指针比较。`unsafe fn` 并不免除块内门控：在 `unsafe fn` 体内直接 `return *pointer` 仍报 `dereferencing a raw pointer requires an `unsafe` block`，要在函数体里再包一层 `unsafe {}`。
+已实现 `unsafe fn` 与 `unsafe` 块。它门控的具体语法是裸指针的解引用 `*p`、取地址 `&x`、写穿 `*p = v`，以及指针算术与指针比较。`unsafe fn` 并不免除块内门控：在 `unsafe fn` 体内直接 `return *pointer` 仍报 `dereferencing a raw pointer requires an `unsafe` block`，要在函数体里再包一层 `unsafe {}`。`unsafe` 是词法作用域，不传进闭包体与 `spawn` 的实参表达式：外层 `unsafe { let read = () => *pointer }` 与 `unsafe { spawn work(*pointer) }` 里放在闭包/实参位置的 `*pointer` 都仍报同一条诊断，要在闭包体或实参处再包一层 `unsafe {}`（`let read = () => unsafe { *pointer }`、`spawn work(unsafe { *pointer })`）。这与闭包不继承异步上下文的既有设计一致。
 
 ```ql
 unsafe fn raw() -> Int {
