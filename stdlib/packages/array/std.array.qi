@@ -46,3 +46,35 @@ pub fn all_bool_array[N](values: [Bool; N]) -> Bool
 pub fn any_bool_array[N](values: [Bool; N]) -> Bool
 
 pub fn none_bool_array[N](values: [Bool; N]) -> Bool
+
+pub fn vec_alloc(bytes: Int) -> *U8
+
+pub fn vec_release(block: *U8) -> Int
+
+pub struct Vec[T] {
+    store: *T,
+    length: Int,
+    capacity: Int,
+}
+
+pub fn vec_element_size[T](pointer: *T) -> Int
+
+pub fn vec_new[T](capacity: Int) -> Vec[T]
+
+pub fn vec_len[T](vector: Vec[T]) -> Int
+
+pub fn vec_capacity[T](vector: Vec[T]) -> Int
+
+pub fn vec_is_empty[T](vector: Vec[T]) -> Bool
+
+pub fn vec_at_or[T](vector: Vec[T], index: Int, fallback: T) -> T
+
+pub fn vec_set[T](vector: Vec[T], index: Int, value: T) -> Int
+
+pub fn vec_push[T](vector: Vec[T], value: T) -> Vec[T]
+
+pub fn vec_pop[T](vector: Vec[T]) -> Vec[T]
+
+pub fn vec_clear[T](vector: Vec[T]) -> Vec[T]
+
+pub fn vec_free[T](vector: Vec[T]) -> Int

@@ -15,6 +15,17 @@ use std.array.product_int_array as product_int_array
 use std.array.repeat_array as repeat_array
 use std.array.reverse_array as reverse_array
 use std.array.sum_int_array as sum_int_array
+use std.array.vec_alloc as vec_alloc
+use std.array.vec_release as vec_release
+use std.array.vec_at_or as vec_at_or
+use std.array.vec_capacity as vec_capacity
+use std.array.vec_clear as vec_clear
+use std.array.vec_free as vec_free
+use std.array.vec_is_empty as vec_is_empty
+use std.array.vec_len as vec_len
+use std.array.vec_new as vec_new
+use std.array.vec_pop as vec_pop
+use std.array.vec_push as vec_push
 
 fn check_int(actual: Int, expected: Int) -> Int {
     if actual == expected {
@@ -81,6 +92,26 @@ fn bool_status() -> Int {
     return truthy_status + none_status
 }
 
+fn vec_status() -> Int {
+    var ints: Vec[Int] = vec_new(2)
+    let empty_status = sum_statuses([check_bool(vec_is_empty(ints), true), check_int(vec_len(ints), 0), check_int(vec_capacity(ints), 2)])
+    ints = vec_push(ints, 11)
+    ints = vec_push(ints, 22)
+    let filled_status = sum_statuses([check_bool(vec_is_empty(ints), false), check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 2), check_int(vec_at_or(ints, 0, 0), 11), check_int(vec_at_or(ints, 1, 0), 22), check_int(vec_at_or(ints, 2, 99), 99), check_int(vec_at_or(ints, 0 - 1, 99), 99)])
+    ints = vec_push(ints, 33)
+    let grown_status = sum_statuses([check_int(vec_len(ints), 3), check_int(vec_capacity(ints), 4), check_int(vec_at_or(ints, 0, 0), 11), check_int(vec_at_or(ints, 1, 0), 22), check_int(vec_at_or(ints, 2, 0), 33)])
+    ints = vec_pop(ints)
+    let pop_status = sum_statuses([check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 4), check_int(vec_at_or(ints, 1, 0), 22)])
+    ints = vec_clear(ints)
+    let clear_status = sum_statuses([check_int(vec_len(ints), 0), check_int(vec_capacity(ints), 4), check_int(vec_at_or(ints, 0, 77), 77)])
+    var flags: Vec[Bool] = vec_new(0)
+    flags = vec_push(flags, true)
+    flags = vec_push(flags, false)
+    let bool_status = sum_statuses([check_int(vec_len(flags), 2), check_bool(vec_at_or(flags, 0, false), true), check_bool(vec_at_or(flags, 1, true), false)])
+    let free_status = sum_statuses([check_int(vec_free(ints), 0), check_int(vec_free(flags), 0)])
+    return empty_status + filled_status + grown_status + pop_status + clear_status + bool_status + free_status
+}
+
 fn main() -> Int {
-    return front_back_status() + at_status() + len_reverse_status() + contains_count_status() + numeric_status() + bool_status()
+    return front_back_status() + at_status() + len_reverse_status() + contains_count_status() + numeric_status() + bool_status() + vec_status()
 }
