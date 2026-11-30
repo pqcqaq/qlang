@@ -2849,9 +2849,86 @@ impl<'a> Checker<'a> {
             return Ty::Unknown;
         };
 
+        self.check_var_self_receiver_place(callee);
         let argument_types = self.check_call_args(expr_id, &signature, args);
         let bindings = self.call_generic_bindings(&signature, argument_types.as_deref());
         self.call_return_ty(&signature, &bindings)
+    }
+
+    /// `var self` methods write through to the caller's place, so the receiver
+    /// must be an assignable place instead of a temporary or a read-only binding.
+    fn check_var_self_receiver_place(&mut self, callee: ExprId) {
+        let Some(MemberTarget::Method(target)) = self.member_targets.get(&callee).copied() else {
+            return;
+        };
+        let Some(Param::Receiver(receiver)) = self.method(target).params.first() else {
+            return;
+        };
+        if receiver.kind != ql_ast::ReceiverKind::Mutable {
+            return;
+        }
+        let ExprKind::Member { object, .. } = &self.module.expr(callee).kind else {
+            return;
+        };
+        let object = *object;
+        let place_mutability = self.receiver_place_mutability(object);
+        if place_mutability == Some(true) {
+            return;
+        }
+
+        let span = self.module.expr(object).span;
+        let message = if place_mutability == Some(false) {
+            match self.place_root_name(object) {
+                Some(name) => format!(
+                    "cannot call a `var self` method through immutable binding `{name}`; declare it with `var`"
+                ),
+                None => "cannot call a `var self` method through an immutable binding; declare it with `var`"
+                    .to_string(),
+            }
+        } else {
+            "cannot call a `var self` method on a temporary value; bind it to a mutable variable first"
+                .to_string()
+        };
+        self.diagnostics.push(
+            Diagnostic::error(message).with_label(Label::new(span).with_message("receiver here")),
+        );
+    }
+
+    /// Name of the binding a place expression is rooted at, when it has one.
+    fn place_root_name(&self, expr_id: ExprId) -> Option<String> {
+        match &self.module.expr(expr_id).kind {
+            ExprKind::Name(name) => Some(name.clone()),
+            ExprKind::Member { object, .. } | ExprKind::Bracket { target: object, .. } => {
+                self.place_root_name(*object)
+            }
+            ExprKind::Unary {
+                op: ql_ast::UnaryOp::Deref,
+                expr: inner,
+            } => self.place_root_name(*inner),
+            _ => None,
+        }
+    }
+
+    /// `Some(true)` for a place rooted at a mutable binding, `Some(false)` for a
+    /// place rooted at a read-only one, and `None` when `expr_id` is not a
+    /// place at all (call results, literals, and other temporaries).
+    fn receiver_place_mutability(&self, expr_id: ExprId) -> Option<bool> {
+        match &self.module.expr(expr_id).kind {
+            ExprKind::Name(_) => Some(match self.resolution.expr_resolution(expr_id) {
+                Some(ValueResolution::Local(local_id)) => self.mutable_locals.contains(local_id),
+                Some(ValueResolution::SelfValue) => self.self_is_mutable,
+                Some(ValueResolution::Param(_)) => false,
+                _ => false,
+            }),
+            ExprKind::Member { object, .. } | ExprKind::Bracket { target: object, .. } => {
+                self.receiver_place_mutability(*object)
+            }
+            ExprKind::Unary {
+                op: ql_ast::UnaryOp::Deref,
+                expr: inner,
+            } => self.receiver_place_mutability(*inner),
+            _ => None,
+        }
     }
 
     fn check_member(

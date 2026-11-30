@@ -138,6 +138,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/pointer_write_through_and_arithmetic.ll",
             context: "raw pointer write through, element-scaled offsets, pointer difference, and ordered comparisons LLVM IR regression",
         },
+        CoreIrCase {
+            name: "var_self_receiver_write_back_llvm_ir",
+            source_relative: "fixtures/codegen/pass/var_self_receiver_write_back.ql",
+            expected_relative: "tests/codegen/pass/var_self_receiver_write_back.ll",
+            context: "`var self` receiver passed by reference with caller-visible write back through bindings, member projections, and array elements LLVM IR regression",
+        },
     ]
 }
 

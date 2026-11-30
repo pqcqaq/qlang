@@ -115,11 +115,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 ) && !target_is_void
                     && !is_void_ty(&rendered.ty)
                 {
-                    let target_ptr = if place.projections.is_empty() {
-                        llvm_slot_name(self.body, place.base)
-                    } else {
-                        self.render_place_pointer(output, place, statement.span).0
-                    };
+                    let target_ptr = self.store_target_pointer(output, place, statement.span);
                     let _ = writeln!(
                         output,
                         "  store {} {}, ptr {}",
@@ -5756,17 +5752,32 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         .signatures
                         .get(&function)
                         .expect("callee signatures should exist");
-                    let rendered_args = self
+                    let ordered_args = self
                         .emitter
                         .ordered_call_args(args, signature)
-                        .expect("prepared direct calls should preserve callee argument mapping")
-                        .iter()
-                        .map(|arg| {
-                            let value = self.render_operand(output, &arg.value, span);
-                            format!("{} {}", value.llvm_ty, value.repr)
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                        .expect("prepared direct calls should preserve callee argument mapping");
+                    let mut rendered_args = Vec::with_capacity(ordered_args.len());
+                    for (index, arg) in ordered_args.iter().enumerate() {
+                        let by_reference = signature
+                            .params
+                            .get(index)
+                            .is_some_and(|param| param.by_reference);
+                        if by_reference {
+                            // Pass the address of the receiver place so the method
+                            // writes through to the caller's binding.
+                            let Operand::Place(place) = &arg.value else {
+                                panic!(
+                                    "prepared `var self` receivers at {span:?} should lower to places"
+                                );
+                            };
+                            let (ptr, _) = self.render_place_pointer(output, place, span);
+                            rendered_args.push(format!("ptr {ptr}"));
+                            continue;
+                        }
+                        let value = self.render_operand(output, &arg.value, span);
+                        rendered_args.push(format!("{} {}", value.llvm_ty, value.repr));
+                    }
+                    let rendered_args = rendered_args.join(", ");
 
                     if is_void_ty(&signature.return_ty) {
                         let _ = writeln!(
@@ -5877,11 +5888,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     ),
                     "prepared assignment expressions at {span:?} should preserve value compatibility with the target place"
                 );
-                let target_ptr = if place.projections.is_empty() {
-                    llvm_slot_name(self.body, place.base)
-                } else {
-                    self.render_place_pointer(output, place, span).0
-                };
+                let target_ptr = self.store_target_pointer(output, place, span);
                 let _ = writeln!(
                     output,
                     "  store {} {}, ptr {}",
@@ -10384,6 +10391,31 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         ty
     }
 
+    /// Slot of the receiver local when the current method takes `var self`.
+    fn receiver_pointer_slot(&self, local: mir::LocalId) -> Option<String> {
+        let param = self.prepared.signature.params.first()?;
+        if !param.by_reference {
+            return None;
+        }
+        matches!(self.body.local(local).origin, LocalOrigin::Receiver)
+            .then(|| llvm_slot_name(self.body, local))
+    }
+
+    /// Pointer a store into `place` must target: `var self` receivers and
+    /// projected places resolve through `render_place_pointer`, while plain local
+    /// slots keep their address.
+    fn store_target_pointer(&mut self, output: &mut String, place: &Place, span: Span) -> String {
+        if place.projections.is_empty() {
+            if let Some(slot) = self.receiver_pointer_slot(place.base) {
+                let ptr = self.fresh_temp();
+                let _ = writeln!(output, "  {ptr} = load ptr, ptr {slot}");
+                return ptr;
+            }
+            return llvm_slot_name(self.body, place.base);
+        }
+        self.render_place_pointer(output, place, span).0
+    }
+
     fn render_place_pointer(
         &mut self,
         output: &mut String,
@@ -10391,7 +10423,15 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         span: Span,
     ) -> (String, Ty) {
         let place = self.canonical_task_handle_alias_place(place);
-        let mut current_ptr = llvm_slot_name(self.body, place.base);
+        let mut current_ptr = if let Some(slot) = self.receiver_pointer_slot(place.base) {
+            // `var self` receives a pointer to the caller's place, so every read
+            // and write of the receiver projects through that pointer.
+            let ptr = self.fresh_temp();
+            let _ = writeln!(output, "  {ptr} = load ptr, ptr {slot}");
+            ptr
+        } else {
+            llvm_slot_name(self.body, place.base)
+        };
         let mut current_ty = self
             .prepared
             .local_types

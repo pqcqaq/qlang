@@ -1890,6 +1890,131 @@ impl Counter {
 }
 
 #[test]
+fn accepts_var_self_receiver_on_mutable_binding() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Bag {
+    total: Int,
+}
+
+impl Bag {
+    fn bump(var self, amount: Int) -> Int {
+        self.total = self.total + amount
+        return self.total
+    }
+}
+
+fn main() -> Int {
+    var bag = Bag { total: 1 }
+    return bag.bump(40)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_var_self_receiver_through_mutable_member_and_element_places() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Bag {
+    total: Int,
+}
+
+struct Holder {
+    bag: Bag,
+}
+
+impl Bag {
+    fn bump(var self, amount: Int) -> Int {
+        self.total = self.total + amount
+        return self.total
+    }
+}
+
+fn main() -> Int {
+    var holder = Holder { bag: Bag { total: 1 } }
+    var items = [Bag { total: 1 }]
+    let first = holder.bag.bump(40)
+    let second = items[0].bump(40)
+    return first + second
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_var_self_receiver_on_immutable_binding() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Bag {
+    total: Int,
+}
+
+impl Bag {
+    fn bump(var self, amount: Int) -> Int {
+        self.total = self.total + amount
+        return self.total
+    }
+}
+
+fn main() -> Int {
+    let bag = Bag { total: 1 }
+    return bag.bump(40)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message
+                == "cannot call a `var self` method through immutable binding `bag`; declare it with `var`"),
+        "expected an immutable receiver diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_var_self_receiver_on_temporary_value() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Bag {
+    total: Int,
+}
+
+impl Bag {
+    fn bump(var self, amount: Int) -> Int {
+        self.total = self.total + amount
+        return self.total
+    }
+}
+
+fn make_bag() -> Bag {
+    return Bag { total: 1 }
+}
+
+fn main() -> Int {
+    return make_bag().bump(40)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| message
+            == "cannot call a `var self` method on a temporary value; bind it to a mutable variable first"),
+        "expected a temporary receiver diagnostic, got {diagnostics:?}"
+    );
+}
+#[test]
 fn reports_assignment_to_top_level_values() {
     let diagnostics = diagnostic_messages(
         r#"

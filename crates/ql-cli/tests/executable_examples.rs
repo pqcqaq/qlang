@@ -379,6 +379,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/71_sync_raw_pointer_loop_address_of.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_var_self_receiver_write_back",
+            source_relative: "ramdon_tests/executable_examples/72_sync_var_self_receiver_write_back.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

@@ -923,6 +923,7 @@ impl<'a> ModuleEmitter<'a> {
                             name: param.name.clone(),
                             ty,
                             llvm_ty,
+                            by_reference: false,
                         }),
                         Err(error) => diagnostics.push(error),
                     }
@@ -937,14 +938,26 @@ impl<'a> ModuleEmitter<'a> {
                         ));
                         continue;
                     };
-                    match self.lower_llvm_type(&ty, receiver.span, "receiver parameter type") {
-                        Ok(llvm_ty) => params.push(ParamSignature {
-                            name: "self".to_owned(),
-                            ty,
-                            llvm_ty,
-                        }),
-                        Err(error) => diagnostics.push(error),
-                    }
+                    // `var self` passes the receiver place by reference so writes inside
+                    // the method reach the caller's place instead of a discarded copy.
+                    let by_reference = receiver.kind == ql_ast::ReceiverKind::Mutable;
+                    let receiver_llvm_ty = if by_reference {
+                        "ptr".to_owned()
+                    } else {
+                        match self.lower_llvm_type(&ty, receiver.span, "receiver parameter type") {
+                            Ok(llvm_ty) => llvm_ty,
+                            Err(error) => {
+                                diagnostics.push(error);
+                                continue;
+                            }
+                        }
+                    };
+                    params.push(ParamSignature {
+                        name: "self".to_owned(),
+                        ty,
+                        llvm_ty: receiver_llvm_ty,
+                        by_reference,
+                    });
                 }
             }
         }
@@ -1198,6 +1211,7 @@ impl<'a> ModuleEmitter<'a> {
                 name: format!("capture_{}", local.name),
                 ty: ty.clone(),
                 llvm_ty,
+                by_reference: false,
             });
         }
         for (local_id, ty) in closure.param_locals.iter().zip(params.iter()) {
@@ -1210,6 +1224,7 @@ impl<'a> ModuleEmitter<'a> {
                 name: local.name.clone(),
                 ty: ty.clone(),
                 llvm_ty,
+                by_reference: false,
             });
         }
 
@@ -1306,6 +1321,7 @@ impl<'a> ModuleEmitter<'a> {
                 name: local.name.clone(),
                 ty: ty.clone(),
                 llvm_ty,
+                by_reference: false,
             });
         }
 
@@ -7481,8 +7497,19 @@ impl<'a> ModuleEmitter<'a> {
             }
         }
 
+        let receiver_pointer_local = function
+            .signature
+            .params
+            .first()
+            .filter(|param| param.by_reference)
+            .and(
+                body.local_ids()
+                    .find(|local_id| matches!(body.local(*local_id).origin, LocalOrigin::Receiver)),
+            );
         for local_id in body.local_ids() {
-            if function.async_task_handles.contains_key(&local_id) {
+            if function.async_task_handles.contains_key(&local_id)
+                || receiver_pointer_local == Some(local_id)
+            {
                 let _ = writeln!(output, "  {} = alloca ptr", llvm_slot_name(body, local_id));
                 continue;
             }

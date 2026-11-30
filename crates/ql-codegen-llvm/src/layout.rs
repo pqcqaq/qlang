@@ -57,6 +57,9 @@ pub(crate) struct ParamSignature {
     pub(crate) name: String,
     pub(crate) ty: Ty,
     pub(crate) llvm_ty: String,
+    /// `var self` receivers are passed as a pointer to the caller's place so the
+    /// method body writes through to the caller instead of mutating a copy.
+    pub(crate) by_reference: bool,
 }
 
 #[derive(Clone, Debug)]
