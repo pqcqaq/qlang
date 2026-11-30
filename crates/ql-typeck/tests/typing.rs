@@ -3991,7 +3991,7 @@ fn main() -> Int {
     );
 
     assert!(diagnostics.contains(
-        &"cast from `Bool` to `Int` is not supported by `as` yet; only integer to integer casts are supported"
+        &"cast from `Bool` to `Int` is not supported by `as` yet; only integer to integer, pointer to pointer, and pointer to integer casts are supported"
             .to_string()
     ));
 }
@@ -4007,7 +4007,7 @@ fn main() -> Bool {
     );
 
     assert!(diagnostics.contains(
-        &"cast from `Int` to `Bool` is not supported by `as` yet; only integer to integer casts are supported"
+        &"cast from `Int` to `Bool` is not supported by `as` yet; only integer to integer, pointer to pointer, and pointer to integer casts are supported"
             .to_string()
     ));
 }
@@ -4025,7 +4025,7 @@ fn main() -> Int {
     );
 
     assert!(diagnostics.contains(
-        &"cast from `String` to `Int` is not supported by `as` yet; only integer to integer casts are supported"
+        &"cast from `String` to `Int` is not supported by `as` yet; only integer to integer, pointer to pointer, and pointer to integer casts are supported"
             .to_string()
     ));
 }
@@ -4058,6 +4058,66 @@ fn main() -> Int {
     }));
     assert!(diagnostics.iter().any(|message| {
         message.starts_with("cast from `Mode` to `Int` is not supported by `as` yet")
+    }));
+}
+
+#[test]
+fn accepts_raw_pointer_casts() {
+    let diagnostics = diagnostic_messages(
+        r#"
+extern "c" {
+    fn malloc(bytes: Int) -> *mut U8;
+}
+
+fn main() -> Int {
+    let block: *mut U8 = unsafe { malloc(8) }
+    let typed: *mut Int = block as *mut Int
+    let shared: *const Int = typed as *const Int
+    let address: Int = unsafe { typed as Int }
+    return address as Int - address as Int
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected raw pointer casts to type-check, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_casting_an_integer_to_a_raw_pointer() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let bad = 1 as *const Int
+    return 0
+}
+"#,
+    );
+
+    assert!(diagnostics.iter().any(|message| {
+        message.starts_with("cast from `Int` to `*const Int` is not supported by `as` yet")
+    }));
+}
+
+#[test]
+fn rejects_casting_a_raw_pointer_to_a_non_integer() {
+    let diagnostics = diagnostic_messages(
+        r#"
+extern "c" {
+    fn malloc(bytes: Int) -> *mut U8;}
+
+fn main() -> Int {
+    let block = unsafe { malloc(8) }
+    let bad = block as Bool
+    return 0
+}
+"#,
+    );
+
+    assert!(diagnostics.iter().any(|message| {
+        message.starts_with("cast from `*mut U8` to `Bool` is not supported by `as` yet")
     }));
 }
 

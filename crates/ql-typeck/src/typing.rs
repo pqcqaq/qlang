@@ -1253,9 +1253,16 @@ impl<'a> Checker<'a> {
             return Ty::Builtin(target);
         }
 
+        // Raw pointers convert to each other and to an integer, which is how a
+        // program reads the size of a type out of a null `getelementptr` and
+        // how it hands typed storage to a byte oriented allocator.
+        if cast_is_pointer_cast(&source_ty, &target_ty) {
+            return target_ty;
+        }
+
         self.diagnostics.push(
             Diagnostic::error(format!(
-                "cast from `{source_ty}` to `{target_ty}` is not supported by `as` yet; only integer to integer casts are supported"
+                "cast from `{source_ty}` to `{target_ty}` is not supported by `as` yet; only integer to integer, pointer to pointer, and pointer to integer casts are supported"
             ))
             .with_label(
                 Label::new(self.module.expr(expr_id).span).with_message("`as` conversion here"),
@@ -4912,6 +4919,18 @@ fn function_scope(function: &Function, resolution: &ResolutionMap) -> Option<ql_
                 .return_type
                 .and_then(|type_id| resolution.type_scope(type_id))
         })
+}
+
+/// Raw pointer casts keep the address and reinterpret the pointee: `*mut T as
+/// *mut U` retypes, and `*mut T as Int` exposes the address as an integer.
+/// The reverse direction stays unsupported, because a fabricated address is not
+/// a value the language can vouch for.
+fn cast_is_pointer_cast(source: &Ty, target: &Ty) -> bool {
+    match (source, target) {
+        (Ty::Pointer { .. }, Ty::Pointer { .. }) => true,
+        (Ty::Pointer { .. }, Ty::Builtin(builtin)) => integer_bit_width(*builtin).is_some(),
+        _ => false,
+    }
 }
 
 fn op_text(op: BinaryOp) -> &'static str {

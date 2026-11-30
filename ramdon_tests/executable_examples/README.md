@@ -73,6 +73,7 @@ The regression test `executable_examples_build_and_run` builds each of these 68 
 | `66_sync_raw_pointer_write_through_and_arithmetic.ql` | `*p = v` write through raw pointers, `*mut` address identity, element-scaled `p + n` / `p - n` offsets, pointer difference, and ordered pointer comparisons | `42` |
 | `67_sync_raw_pointer_binding_address_identity.ql` | `&binding` names the binding slot itself, so later writes to the binding are visible through the pointer and writes through the pointer are visible on the binding | `42` |
 | `68_sync_function_overload_dispatch.ql` | function overloading by parameter type and count, concrete before generic | `0` |
+| `70_sync_raw_pointer_retype_and_address_casts.ql` | `p as *mut T` retypes the pointee, `p as Int` exposes the address, and `p + 1` steps by the element size | `42` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

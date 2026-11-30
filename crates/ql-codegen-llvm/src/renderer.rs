@@ -6009,6 +6009,13 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     .emitter
                     .lower_llvm_type(ty, span, "cast target")
                     .expect("supported cast targets should lower to LLVM types");
+                if let Some(repr) = self.render_pointer_cast(output, &source, ty) {
+                    return Some(LoweredValue {
+                        ty: ty.clone(),
+                        llvm_ty,
+                        repr,
+                    });
+                }
                 let Some(opcode) = integer_cast_opcode(&source.ty, ty) else {
                     panic!("supported integer casts should map to an LLVM conversion opcode");
                 };
@@ -6973,6 +6980,33 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             llvm_ty: "i64".to_owned(),
             repr: temp,
         })
+    }
+
+    /// Pointer casts keep the address: retyping to another pointee is a no-op
+    /// in LLVM, and exposing the address as an integer is `ptrtoint`. Type
+    /// checking admits exactly these two directions, so anything else here is a
+    /// bug in preparation rather than an unsupported program.
+    fn render_pointer_cast(
+        &mut self,
+        output: &mut String,
+        source: &LoweredValue,
+        target: &Ty,
+    ) -> Option<String> {
+        match (&source.ty, target) {
+            (Ty::Pointer { .. }, Ty::Pointer { .. }) => Some(source.repr.clone()),
+            (Ty::Pointer { .. }, target) => {
+                let width = integer_llvm_bit_width(target)
+                    .expect("pointer casts should target an integer width");
+                let temp = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {temp} = ptrtoint {} {} to i{width}",
+                    source.llvm_ty, source.repr
+                );
+                Some(temp)
+            }
+            _ => None,
+        }
     }
 
     fn render_string_binary_comparison(
