@@ -1,0 +1,327 @@
+# 所有权与值语义
+
+## 目标
+
+结论：语言的能力要从语言机制来，不要从库的约定来 —— 所有权不是一条编码规范，是编译器的判断依据。
+
+三条硬要求：
+
+1. **每个值有唯一的所有者**，所有者是绑定（或临时值），不是一个约定俗成的注释
+2. **复制与移动由类型决定，不由调用点决定**：调用点不写 `move`、不写 `clone`、不写 `close`
+3. **违反所有权的程序在编译期被拒** —— 不是"文档说不能这么写"
+
+这份文档是 `docs/design/destructors.md` 缺的那块地基。那份文档第八节写下了一条所有权规则（"`impl Drop` 的类型在复制点静默变移动"），但设计语料里没有任何一份文件解释这条规则的来处、边界和它不覆盖的地方。本文补上：**先定义"值是什么"（第一节）、"有几种所有权模式"（第二节）、"移动检查到底检查什么"（第三节）、"借用为什么不在里面"（第四节），然后把 Drop 作为所有权的一个消费者接回去（第五节），最后才是库和未决问题（第六、七节）。**
+
+判断标准：本文里每一条"今天如何"都必须能被复现，路径与日期写在括号里（二进制 `target/lead3/debug/ql.exe`，`ql 0.1.0`，SHA-256 `14CE373DBEC210BC034E04F33C55EF659E81A521B2E496C9514121EBE6E0878D`，构建于 2026-12-01 04:17；实测于 2026-12-01）。每一条"将来如何"必须写清改哪个 crate 的哪个函数。凡是今天没有模型的地方，直接写"没有模型"并给建议，不用"原则上"糊过去。
+
+**观察的边界（先说清楚，后文才能被正确引用）**：不带 `impl Drop` 的程序可以跑到运行期（`ql run` 的 exit code 是真结果）；**凡是带 `impl Drop` 的程序，今天都跑到 `crates/ql-codegen-llvm/src/renderer.rs:162` 的 `unimplemented!`（"drop glue rendering lands in the destructors stage 4 change"）就 panic，报成 `internal compiler error`**。所以下面对 droppable 程序的"今天"全部是 **`ql check` 的诊断 + `ql mir` 的 MIR 形状**这两类证据，不是运行期证据；drops 会不会双释放、会不会泄漏，是从 MIR 的 `$drop_flag` / `drop` cleanup 结构**推出来的**，这类句子在本文里都带"一旦 drop glue 接上"这个前缀。两者的分界线固定在 `renderer.rs:162`：接上之后，本文 §3.4 与 §5 的所有推论都可以被一条 `ql run` 推翻或确认。
+
+## 一、值是什么
+
+结论：**这个语言里的值是纯位模式（byte copy），复制就是复制这些位，没有副作用、没有回调、没有"深拷贝"**。
+
+这一条不是"今天将就"，它是全部其它结论的前提。一个值占据一块存储，`let b = a` 之后 `a` 和 `b` 是两块独立的存储，内容相同，互为镜像而不是互为目标。这解释了今天所有不报错的复制：
+
+| 复制点 | 行为 | 证据（实测于 2026-12-01） |
+| --- | --- | --- |
+| `let b = a`（struct） | 位复制，`a` 之后仍可用 | `target/own-doc/p3_use_after_bind_struct.ql`：ok |
+| `let b = a`（`String`） | 位复制，两个 `String` 指向同一块堆内存 | `target/own-doc/p9_string_copy.ql`：ok |
+| 传参 `consume(a); consume(a)` | 每次传参复制一份 | `target/own-doc/p1_copy_at_call.ql`：结构体含 `*mut U8`，两次传参 + 两次绑定全部 ok |
+| 传参后再用原值 | 原值未受影响 | `target/own-doc/p6_arg_then_use.ql`：exit=4 |
+| 循环里传参 | 每轮复制一份 | `target/own-doc/p5_loop_copy.ql`：三轮回合 exit=3 |
+| 字段读 `let i = o.inner` | 复制字段，`o` 整体仍可用 | `target/own-doc/p2_move_field.ql`：exit=12 |
+| `self` 接收者 | 复制一份，方法内的修改不回到调用方 | `target/own-doc/p51_self_method_mutation.ql`：两次调用各 42，exit=84 |
+
+**"复制 = 位复制"的代价在哪里**：一个 `*mut U8` 字段被复制，是**两个值指向同一个堆对象**。这不是缺陷，而是今天整个标准库共享堆内存的机制：`String` 就是这么实现的（`let a = "x"; let b = a` 之后两者共用一个缓冲），`std.io` 的 `File` 也就是一个 `*mut U8` 的 `record` 字段（`stdlib/packages/io/src/lib.ql:76-78`）。位复制是把"谁拥有那块堆"这个问题**推迟**了，而不是回答了它。
+
+所以第一节的一句话定义要写在这里：**"复制"在本文里始终指位复制，且本文只讨论"复制是否还能发生" —— 复制出来的两个值是否都还被允许被析构。** 复制本身没有语义，析构才把复制变成问题。
+
+一个已经量过的边界：地址可以被复制，也可以越过 `unsafe` 被写穿——`target/own-doc/p50_raw_alias.ql`（`var v = 1; let p: *mut Int = unsafe { &v }; unsafe { *p = 9 }`）check ok、exit=9，说明 `&x` 是真正的别名，改动对 `v` 可见。这是第四节唯一能用的"共享"手段，也是今天唯一能造成"两个值看见同一个对象"的语法。
+
+## 二、三种模式
+
+结论：这个语言**只有三种所有权模式，且"不可复制"只由 `Drop` 触发** —— 也就是 **affine-on-drop-only**（仿射性只在带析构的类型上生效），不是全局仿射。
+
+| 模式 | 触发条件 | 调用点写法 | 今天的实现 |
+| --- | --- | --- | --- |
+| **位复制** | 类型的 `impl Drop` 不存在 | 什么都不写，值照常用于 | 已实现（`p1`、`p9`、`p51`） |
+| **静默移动** | 类型的 `impl Drop` 存在 | 什么都不写，复制点变成移动点，再用报 `used after move` | **规则已定、检查未实现**（`p22`、`p21`，见第三节） |
+| **显式 `move`** | 只有 `move` 闭包捕获一处 | `move (x) => ...` | 捕获语义已实现（`p18` 报 used-after-move）；**闭包本身今天不可 codegen**（`p16`/`p17`） |
+
+### 2.1 决定：不引入 `Clone`，不引入 `!Copy`
+
+这是全篇最需要写死的一条。三个候选比较过（`docs/design/destructors.md` 第八节已记录选择），本文从所有权一侧再确认一次：
+
+| 候选 | 调用点 | 为什么否 |
+| --- | --- | --- |
+| `Clone` trait，复制处写 `.clone()` | 每个复制处加一次方法调用 | 违反"调用点无仪式"；而且今天**连 `Clone` 这个名字都解析不到**：`target/own-doc/p63_clone_impl_rejected.ql` 报 ``unresolved type `Clone` ``，`target/own-doc/p64_clone_call.ql` 报 ``unknown member `clone` on type `File` ``。要走这条路得新造一个 trait + 一套方法查找 + 显式 opt-in |
+| `!Copy` opt-in 标记（Rust 的 `Copy` 反过来写） | 类型定义处加标记 | 标记是**可选**的，而析构是**必然**的：用户可以不写 `!Copy` 而写 `impl Drop`，二者矛盾，编译器仍然要在复制点替你决定。既然决定权在编译器，标记就是纯噪音 |
+| **`impl Drop for X` 自动让 `X` 在复制点变移动** | 复制点静默变移动，错误在编译期 | 选这条：`Drop` 已经是必需的声明，复用它不新增任何语法面 |
+
+因此**"有析构但可复制"这个组合在语言里不存在**：它不是让用户自己负责，而是由编译器在复制点报错。这一条必须写进契约，因为它是"同一个堆块被 free 两次"的唯一预防手段 —— `docs/design/stdlib-api.md` 的 §3.1 后果 1 已经把这个风险点名（"值语义会让 `File` 被复制…同一句柄被 fclose 两次是未定义行为"）。
+
+### 2.2 决定：没有"部分移动"的显式语法，也没有 `move` 表达式
+
+今天 `move` 这个关键字**只有闭包捕获一个落点**：`crates/ql-parser/src/parser/expr.rs:276-319` 的 `parse_closure` 是唯一 `eat(TokenKind::MoveKw)` 的地方，紧跟 `expect(LParen)` + `expect(FatArrow)`。所以：
+
+- `let b = move a` **不可解析**：`target/own-doc/p46_explicit_move_expr.ql` 报 ``expected `(` to start closure parameters``
+- `Session { file: move f, id: 1 }` **不可解析**：`target/own-doc/p61_no_move_on_field_init.ql` 同一条诊断
+
+结论：**移动是被推导的，不是被写的。** 语言的表面不给用户"我在这里搬一次"的语法，因为那会让移动成为调用点的责任（第一条硬要求的反面）。将来要加"显式搬一个部分"，得先回答"为什么推导不够"，今天没有这个理由。
+
+### 2.3 模式判定只有一个输入：`impl Drop` 是否存在
+
+实现侧看得很清楚：`crates/ql-typeck/src/drop_impl.rs:20-24` 定义了编译器已知的两个名字（`DROP_TRAIT_NAME = "Drop"`、`DROP_METHOD_NAME = "drop"`），`:43-45` 的 `contains_ty` **只看类型的 `ItemId` 是否在表里**：
+
+```rust
+pub fn contains_ty(&self, ty: &Ty) -> bool {
+    matches!(ty, Ty::Item { item_id, .. } if self.targets.contains_key(item_id))
+}
+```
+
+这就是"模式判定只有一个输入"的字面实现，同时也是**G8/G9 的根因**（`contains_ty` 不考虑字段，见 §3.4）："有析构"不是类型的结构性质，而是类型声明处的一条记录。
+
+用户自己声明 `trait Drop` 今天被硬拒：`target/own-doc/p73_trait_drop_decl.ql` 报 `` `Drop` is a compiler-known trait and cannot be declared ``（标签 "this declaration redefines a compiler-known trait"）；`impl Drop for String` 另有专门诊断（`target/own-doc/p35_drop_for_string.ql`）。所以模式判定不会被用户伪造 —— 名字在 `crates/ql-typeck/src/drop_impl.rs:164-172` 一处固定，用户只能通过 `impl` 声明"这个类型有析构"，不能声明"什么是析构"。
+
+## 三、移动检查
+
+结论：今天检查的是**"一个绑定的移动状态机"**，不是"值的生命周期"。它覆盖两条路径（`move self` 方法接收者、`move` 闭包捕获），**不覆盖**复制点、传参、字段初始化、返回、重新赋值 —— 而这些恰好是 `impl Drop` 落地后最危险的地方。
+
+### 3.1 今天检查什么
+
+`principles.md:31` 的说法是"移动后使用检查已落地，覆盖 `move self` 与 `move` 闭包捕获"。逐条复现，这个说法准确，而且**边界也和它暗示的一样窄**：
+
+| 情形 | 诊断 | 证据（实测于 2026-12-01） |
+| --- | --- | --- |
+| `move self` 方法调两次 | ``local `f` was used after move`` + 次标签 ``consumed here by `move self` method `close` `` | `target/own-doc/p12_move_self_double.ql`、`p34_drop_move_self_then_use.ql` |
+| `move self` 之后读字段 | 同上 | `target/own-doc/p13_move_self_then_field.ql` |
+| 循环体内 `move self` | ``local `t` may have been moved on another control-flow path`` | `target/own-doc/p31_move_self_in_loop.ql`，附加注"only known to be moved on some incoming paths" |
+| `move` 闭包捕获 `String` 后使用 | ``local `s` was used after move`` + ``captured here by `move` closure`` | `target/own-doc/p18_closure_move_string.ql` |
+| `move` 闭包捕获 struct 后使用 | 同上 | `target/own-doc/p16b_closure_move_use_h_after.ql` |
+
+诊断的两条措辞与确定性分级在 `crates/ql-borrowck/src/analyze.rs:1068-1131`（`check_moved_use`）（`MoveCertainty::Definite` → "was used after move"，`MoveCertainty::Maybe` → "may have been moved on another control-flow path"），去重靠 `DiagnosticKey { local, use_span, certainty, origin_spans }`。`MoveReason` 枚举在 `crates/ql-borrowck/src/moves.rs:44-52`，今天只有六个变体：`MoveSelfMethod`、`MoveClosureCapture`、`AwaitTaskHandle`、`SpawnTaskHandle`、`CallTaskHandleArgument`、`ReturnTaskHandle` —— **没有任何一个变体表示"复制点因为类型有 Drop 而变成移动"**。
+
+### 3.2 一个重要的实现事实：移动不写进 MIR
+
+`ql mir` 里**看不到移动**。对 `target/lead/probe/drop/mv1.ql`（一次 `t.take()`），MIR 是普通的 `assign l3(_t1) = take(l2(t))` 加作用域出口的 `storage_dead l2`，没有标记、没有空值化。移动完全是 `ql-borrowck` 的分析结果，`ql-mir` 不知道这件事。
+
+这条的后果要说清：**加"复制点变移动"的检查，工作量在 borrowck，而"复制点的析构标志要清掉"的工作量在 MIR lowering，两者是两个 crate、两个独立缺陷**（见 §3.4 和 §5.3）。把它们当成一件事做，会得到"有诊断但运行期仍然双析构"的产物。
+
+### 3.3 复制点今天的实测：零诊断
+
+| 程序 | 结果 | 证据（实测于 2026-12-01） |
+| --- | --- | --- |
+| `let b = a; let c = a;`（droppable `File`） | check ok | `target/own-doc/p22_drop_type_let_copy.ql` |
+| `consume(f); consume(f)`（droppable `File` 传参两次） | check ok | `target/own-doc/p21_drop_type_twice.ql` |
+| `let i = o.inner`（从 droppable `Outer` 搬字段） | check ok | `target/own-doc/p37_drop_field_move.ql` |
+| `let x = p.a`（从 droppable 类型里搬一个 droppable 字段） | check ok | `target/own-doc/p65_partial_move.ql` |
+| `Session { file: f, id: 1 }`（把 droppable 值塞进结构体字段） | check ok | `target/own-doc/p53_droppable_into_field.ql` |
+| `let g = f`（先把 f 搬进字段，再绑定一次） | check ok | `target/own-doc/p58_use_after_move_into_field.ql` |
+| `f.close()`（`move self` 方法） | check ok | `target/own-doc/p33_drop_move_self.ql` |
+| `var f = make(); f = make()` | check ok | `target/own-doc/p27_drop_reassign.ql` |
+| `return inner`（返回一个 droppable 局部） | check ok | `target/own-doc/p28_drop_return_local.ql` |
+
+九条全 ok。**这就是 `destructors.md` 第八节的规则今天的状态：规则写下来了，检查一条都没有。**
+
+### 3.4 已经接受但错的程序（soundness gaps）
+
+每个 gap 给两件事：它今天在 MIR 里是什么形状，以及 `impl Drop` 的代码生成接上之后**会不会毁掉内存**。分级口径：P0 = 运行期一块内存被释放两次或读到已释放内存；P1 = 泄漏（不毁内存，但"确定性释放"这条契约不成立）；P2 = 语义意外但今天无害。
+
+| # | 程序 | 今天 check | `impl Drop` 接上之后会发生什么 | 级别 |
+| --- | --- | --- | --- | --- |
+| G1 | `let b = a; let c = a`，`a` 是 droppable | ok | 三个绑定、三个 `$drop_flag`、三个 `drop` cleanup，**同一个堆块释放三次** | **P0** |
+| G2 | droppable 值传参两次（`p21`） | ok | 传参点位的实参不清标志，**调用方**在退出时析构；被调方今天不析构参数（`p26`：`drops=[]`），所以今天表现为"一个值被当两个用、只析构一份"，G1 修好参数析构之后立刻变成双析构 | **P0** |
+| G3 | 返回 droppable 局部（`p28`） | ok | 返回值写进 `$return` 之后照常走作用域出口，`run_cleanup` 析构了**刚被返回的那个值** | **P0** |
+| G4 | `move self` 方法（`p33`） | ok | 接收者按值传入被调函数（其 `drops=[]`，参数从不析构），**但调用方的 `$drop_flag` 未清**，退出时再析构一次 | **P0** |
+| G5 | `Session { file: f, .. }`（`p53`） | ok | 字段初始化不清 `f` 的标志 → `Session` 里一份、`f` 又被析构一次 | **P0** |
+| G6 | 条件分支里 `move self`（`p66`：`if n == 1 { r = f.close() } else { r = 2 }`） | ok | `bb3` 里 `assign l8(_t3) = close(l2(f))` 之后**不清** `$drop_flag(f)`，汇合点 `bb2` 只按标志判断（`branch l3($drop_flag(f)) ? bb5 : bb6`）→ 走过 then 分支的路径在出口再析构一次；两条汇聚路径只有一条该析构，标志是唯一区分手段，而它没被清 | **P0** |
+| G7 | 重新赋值 `var f = ...; f = ...`（`p27`） | ok | 旧值被覆盖、无析构 → 泄漏；且 `$drop_flag` 只是再次置 `true`，不区分新旧 | **P1** |
+| G8 | struct 含 droppable 字段（`p43`） | ok | **父类型不析构**：`ql mir` 显示 `drops=[]`，字段的堆资源泄漏 | **P1** |
+| G9 | `[File; 2]` 局部（`p45`） | ok | 同上，数组不析构 | **P1** |
+| G10 | `&f` 取一个 droppable 局部的地址，指针逃出作用域（`p60`） | ok | 指针比值活得久 → 悬垂指针；今天没有借用检查也没有生命周期 | **P0（一旦有 Drop 就是真 UAF）** |
+| G11 | droppable 值放进字段后原绑定被重新读取（`p58`） | ok | 两个值指向同一堆，两次使用 | **P0** |
+| G12 | 从 droppable 类型搬字段（`p37`） | ok | `destructors.md` 第四节明写"第一版禁止从 `Drop` 类型的字段搬出"，今天既不禁止也不清标志 | **P0** |
+| G13 | `impl Drop for Holder[Int]` + `fn make() -> Holder[Int]` | ok（`p69`，但结构体字面量必须写 `Holder { value: 1 }`，写 `Holder[Int] { value: 1 }` 是解析错误） | 具体实例化的 `Drop` 照常登记（`c0 drop l2 @ s0`、`$drop_flag(h)`）→ 它同时继承了 G1/G3 的全部分支；`Holder[Int] { .. }` 字面量语法不通是独立的小缺口 | **同 G1/G3** |
+
+三条结构性观察比单条 gap 更重要：
+
+1. **G1–G6 是同一个缺陷的六个面**：`crates/ql-mir/src/lower.rs` 里的 `emit_move_clears`（`:2304-2313`）只在一个地方被调用 —— `BindPattern` 的源操作数（`:2301`）。`emit_reassignment_drop_flag`（`:2414`）在 `:1296` 与 `:1435` 为重新赋值重置标志，但它**不析构旧值**。传参、字段初始化、返回、`move self` 接收者，全都是"值被复制走了，但标志没清"。
+2. **G8/G9 的根因是一行**：`crates/ql-typeck/src/drop_impl.rs:43-45` 的 `contains_ty` 按 `ItemId` 精确匹配，**不递归字段**。所以"是否有析构"不是类型的结构性质，而是类型声明处的一条记录 —— 这会让"拥有资源的类型"这个概念无法组合（§6 规则 2 依赖它）。
+3. **G10 是第四节的结论**：没有借用模型时，`&x` 是一个可以随便逃走的裸地址，而移动检查只跟踪"绑定的移动状态"，完全不介入裸指针的可见性。
+
+### 3.5 检查器今天漏掉它们的原因（不是"还没做"，是"位置不对"）
+
+移动状态机在 `crates/ql-borrowck/src/analyze.rs`，它对**初始化、读、写、移动**四类事件维护 `LocalState::{Available, Moved, Unavailable}` + 路径移动表。它能检出 `move self` 与 `move` 捕获，是因为这两处**显式记录了 `MoveOrigin`/`MoveReason`**（`moves.rs:38-52`）。复制点没有任何事件：读一个 `let` 绑定被记成 `read_local`，传参被记成一个普通的 `Rvalue::Call` 参数。所以缺的不是"更强的分析"，而是**在"读"上加一次判定：这个读法如果是 droppable 类型，它其实是移动**。
+
+要改的地方（每一处都给实参）：
+
+- `crates/ql-borrowck/src/moves.rs:44-52`：`MoveReason` 加一个变体（按现有命名风格 `MoveCopyOfDropType`），让诊断能说出"这里因为类型有析构而搬走了"
+- `crates/ql-borrowck/src/analyze.rs`：在读一个 droppable 值的地方把 `read_local` 改成 `apply_consume`。落点是四个：绑定初始化（`let b = a`）、调用实参（`Rvalue::Call` 的每个 `CallArgument`）、结构体/数组字面量的元素、`return` 的操作数
+- 判别"droppable"必须走 `crates/ql-typeck/src/drop_impl.rs` 的一个**新的递归查询**（不是今天的 `contains_ty`），否则 G8/G9 会漏
+
+## 四、借用
+
+结论：**今天没有借用，只有"取一个局部的地址得到一个裸指针"，且它必须写在 `unsafe {}` 里。借用（带生命周期的引用）不在路线图上** —— 这是本文最需要写清楚的一个"没有"。
+
+### 4.1 今天的 `&x` 是什么
+
+`&x` 是语法上的 address-of，类型是 `*T` / `*const T` / `*mut T`，不是引用。约束写死在 `crates/ql-typeck/src/typing.rs:1261-1300`：
+
+| 约束 | 诊断 | 证据（实测于 2026-12-01） |
+| --- | --- | --- |
+| 必须在 `unsafe {}` 里 | ``taking the address of a value requires an `unsafe` block`` | `typing.rs:1263-1269` |
+| 只能取局部绑定或参数 | ``cannot take the address of this expression; only local bindings can be borrowed into a raw pointer`` | `target/own-doc/p10_address_of_field.ql`（`&h.value`）、`p11_address_of_index.ql`（`&arr[0]`），`typing.rs:1276-1287` |
+| 让 `*mut` 还是 `*const` 由绑定是否 `var` 决定 | —— | `typing.rs:1302-1311`，`&var` → `*mut`，`&let`/参数 → `*const` |
+| 参数可被取地址 | —— | `target/own-doc/p29_address_of_param.ql`：ok |
+| 写穿需要 `*mut` | ``cannot write through a `*const` pointer; it was not declared `*mut` `` | `target/own-doc/p50_raw_alias.ql`：exit=9，写穿可见 |
+
+`address_of_place`（`typing.rs:1292-1300`）只接受 `ValueResolution::Local` 与 `ValueResolution::Param` —— 这就是"只有局部绑定能被借成裸指针"的实现。它不是借用的前置，是**没有借用时的临时替代**：一个没有任何生命周期信息的地址，可以自由复制、自由逃逸、自由跨越作用域。
+
+一个更要紧的事实：**`&f` 对 droppable 局部也照写不误**。`target/own-doc/p60_address_of_droppable.ql` check ok，MIR 里 `assign l5(_t2) = &l2(f)` 之后照常走 `run_cleanup c0`；`p` 复制到其他绑定没有限制。这就是 G10。
+
+### 4.2 一个可测量的代价：每个方法复制自己的接收者
+
+没有 `&self`，接收者只有三种形态（`docs/design/builtin-methods.md` A.3）：`self`（按值）、`var self`（按 place + 写回）、`move self`（消费）。所以：
+
+- **`&self` 连解析都不通**：`target/own-doc/p8_extend_string_refself.ql`（`fn size(&self) -> Int`）报 ``expected parameter name``。`&` 在参数位置不是类型的一部分
+- 因此每个方法**按值收一份接收者**：`extend String { fn size(self) }` 编译通过且可调用（`target/own-doc/p7_extend_string_self.ql`：两次调用 exit=2）
+- 对一个 `[Int; 1024]` 调一次 `values.first()` 是 O(n) 的复制 —— `builtin-methods.md` 已记下这个代价，本文确认它成立且**不是实现缺陷，是没有借用模型的必然结果**
+
+`var self` 的写回今天同包内已经可用：`target/own-doc/p42_var_self_writeback.ql`（`fn bump(var self)` + `c.value`）exit=82 —— 与 `builtin-methods.md` A.3 里"写回仍静默丢失（task-33）"的记录相冲突，那条记录已过期（另有 `p41_var_self_droppable.ql` 证明 droppable 类型上的 `var self` 能过 check，只是运行到 drop glue 时 ICE）。
+
+### 4.3 决定：借用不进路线图
+
+三个候选：
+
+| 候选 | 优点 | 为什么否 |
+| --- | --- | --- |
+| 加生命周期引用 `&'a T` + 借用检查（Rust 路线） | 方法不再复制接收者；悬垂可查 | 需要一个完整的 region/生命周期推断、一套新的类型语法、一套新的错误信息；而标准库的设计**已经把所有权押在 `Drop` + 移动上**（`stdlib-api.md` 规则 8/9），生命周期是另一条平行的机制，两条同时长会把语言的教学面翻倍。另外 `principles.md:31` 的目标是"借用与移动推断"，但**推断**可以先用"复制 + 移动检查"满足，不需要新的类型构造 |
+| 只加 `&self`（无生命周期，"方法接收者不可移动"） | 方法不复制接收者，语法面最小 | 只要有 `&T` 就能逃出作用域（`p60` 已证明裸地址能逃），"不可移动的接收者"必须有生命周期才安全；只加一半会得到一个**看起来安全但可悬垂**的类型 |
+| **不加，保持裸指针 + 显式 `unsafe`**（选这条） | 语义面不扩大；`unsafe` 把责任明确交回给写的人；性能问题留在 ABI 层（`builtin-methods.md` 允许的"接收者按引用传"优化自由度内解决） | 代价：每个方法复制接收者，大聚合上的方法很贵 |
+
+选第三条，并给一条明确的缓解：**性能走 ABI 优化，不走语法**。`builtin-methods.md` A.3 已经把"接收者按值"与"接收者按引用传"的差别定为实现自由度 —— 也就是说，`fn size(self)` 的**语义**是拿一份副本（不可观察差异，因为它不修改原值），而**实现**可以只传地址。这条优化今天的落点是 `crates/ql-mir/src/lower.rs:1834-1842`（`takes_receiver` 为真时把 `*object` 经 `lower_expr_to_operand` 降成一个普通 `CallArgument`，即接收者与普通实参走同一条路径），要动就在 codegen 侧动，不动类型系统。
+
+### 4.4 没有借用意味着什么（诚实清单）
+
+- **没有"只读视图"**：任何读都要么复制、要么 `unsafe` 取地址
+- **没有"临时借用"的生命周期检查**：`&f` 的指针可以活过 `f`（`p60`），编译器不说一句话
+- **所有共享都必须写 `unsafe`**：这仍然是"能力来自语言机制"的反例 —— 但它是有意的：**语言的机制是"所有权在绑定上"，不是"访问权限在类型上"**。共享内存属于 FFI/内存层，那一层本来就要 `unsafe`
+
+## 五、与 `Drop` 的交互
+
+结论：`impl Drop` 是**所有权的一个消费者**，不是独立机制。它只做一件事：把"值离开最后一个所有者"这件事变成一次调用。本节把这条规则落成可实现的判定。
+
+### 5.1 复制点静默变移动："静默"对读者意味着什么
+
+`docs/design/destructors.md` 第八节的规则（"`impl Drop` 的类型失去复制语义，复制点变移动点，不加任何新语法"）在所有权一侧的准确表述是：
+
+> **复制点是否还是复制点，由类型的 `impl Drop` 是否存在决定；调用点看不出差别，看出来的地方是编译器在你继续用旧绑定时报的错。**
+
+对写代码的人有四个可观察后果：
+
+1. `consume(f)` 之后 `f` 不能再用（G2 的目标行为）—— 报 ``local `f` was used after move``
+2. `let b = a` 之后 `a` 不能再用（G1 的目标行为）
+3. **同一个类型的两个绑定不能再各自析构** —— 这才是规则的目的，不是"让用户多写一个 `move`"
+4. 错误信息必须说出**为什么这次赋值是移动**：今天 `MoveReason` 的六个变体由 `crates/ql-borrowck/src/analyze.rs:4352-4365` 的 `render_move_origin` 渲染成 "consumed here by `move self` method ..." / "captured here by `move` closure" / "consumed here by `return`" 这几句（次级标签的挂接在 `:1113-1119`），**没有一句说明"因为类型有析构"**。新变体要有自己的措辞，否则用户看到"这里消费了"却看不到原因
+
+### 5.2 `move self`：接收者被搬走，调用方必须停止析构它
+
+`move self` 是今天唯一"把接收者搬出调用方"的语法。目标语义是：**调用之后接收者的所有权在被调函数里，调用方的 `$drop_flag` 必须清掉**。
+
+今天的 MIR 是反的。`target/own-doc/p33_drop_move_self.ql`（`let f = File { raw: none }; f.close()`）：
+
+```
+assign l3($drop_flag(f)) = true
+assign l4(_t1) = close(l2(f))     // 接收者按值传进去，标志没清
+branch l3($drop_flag(f)) ? bb2 : bb3
+bb2: run_cleanup c0                 // 调用方又析构一次
+```
+
+而被调函数 `close` 自己的 body 是 `drops=[]`、`l1 self Param` 从不析构（§5.5）—— 所以今天**不是双析构，是"被调方不析构 + 调用方析构"**。这个组合在"被调方真的析构了接收者"之后立刻变成 P0。
+
+要改：`crates/ql-mir/src/lower.rs` 里 `move self` 方法的调用点要在接收者被降成实参之后（`:1834-1842`，接收者与普通实参同路径）调一次 `emit_drop_flag_clear`。这是 G4 的修法，一行级改动，但必须在 drop glue 之前做，否则 stage 4 一落地就在双析构。
+
+### 5.3 `var self` 与重新赋值：赋值给 droppable 局部必须先析构旧值
+
+`var self` 是"按 place 传 + 写回"，语义上**不复制接收者**（`builtin-methods.md` A.3）。它和 `Drop` 的关系只有一条：**写回一次 = 给这个 place 赋一次值**，所以下面三条赋值规则同样适用于它。
+
+重新赋值的规则今天没有：
+
+```ql
+var f = make()      // 旧值在这里出生
+f = make()           // 旧值应当析构，然后置新值
+```
+
+`target/own-doc/p27_drop_reassign.ql` 的 MIR 是 `assign l2(f) = l4(_t1)` + 再一次 `assign l3($drop_flag(f)) = true` —— **旧值直接丢失，没有 `drop`**。`emit_reassignment_drop_flag`（`lower.rs:2414`，从 `:1296` 与 `:1435` 调用）只重置标志。
+
+所以"重新赋值"的完整规则要写成三条：
+
+1. `x = new` 且 `x` 是 droppable → **先跑一次 `drop x`，再写新值，再把标志置 `true`**
+2. 旧值被移动过（标志是 `false`）→ 不跑 `drop`，只写新值、置 `true`
+3. 新值来自 `x` 自己（`x = x`）→ 与第 1 条同（搬走再析构一个已搬走的，标志是 `false`，安全）
+
+第 1 条要改的地方就是 `emit_reassignment_drop_flag` 的调用点：`lower.rs:1296`（普通赋值语句）与 `:1435`（复合赋值/循环体那条），在重置标志之前插入一次条件 `run_cleanup`。这必须在同一处加，否则两个赋值路径会分叉。
+
+### 5.4 `defer` 与 `drop` 的顺序：已按设计落地
+
+`destructors.md` 第三节定的是"先跑 `defer`，再跑析构，最后 `storage_dead`"。**这条今天已经是实现事实**，不是设计：`target/own-doc/p38_defer_vs_drop.ql` 的 MIR 里 `s0 cleanups=[c1] drops=[c0]`，`c0` 是 `drop l2 @ s0`、`c1` 是 `defer note(1) @ s0`，块序列是 `run_cleanup c1` 之后才 `branch $drop_flag → bb2: run_cleanup c0`。`crates/ql-mir/src/scope.rs:12-15` 的注释与字段（`cleanups` 与 `drops` 分开存）就是这个顺序的载体。
+
+本文只补一条阅读提示（不重复 `destructors.md`）：**`defer` 是手写的清理，`drop` 是类型的清理，两者都跑完了才 `storage_dead`** —— 所以一个 `defer` 里看到的值是完好的，这是"先 defer 后 drop"唯一的语义意义（`defer` 可以救场，`drop` 不行）。
+
+### 5.5 参数为什么不析构（今天的一个洞，且它今天恰好"安全"）
+
+`target/own-doc/p26_drop_param.ql`（droppable `File` 作为参数传给 `fn take(v: File)`）的 MIR 里，被调函数 `drops=[]`。`target/own-doc/p55_droppable_param_after_scope.ql` 同理。根因在 `crates/ql-mir/src/lower.rs:2288-2295`：**`register_drop` 只在 `BindPattern` 被 lower 的时候调用**，参数绑定走的是 body 建立时的 `LocalOrigin::Param`，没有这条路径。
+
+这条今天"恰好安全"的原因正是 §5.2：调用方仍在析构接收者。**一旦 G1/G2/G4 按目标语义修掉（调用方不再析构被搬走的值），参数必须开始析构，否则所有 droppable 实参都泄漏。** 顺序不能反：两条改动必须一起落，先修哪个都会得到一半的语义。
+
+### 5.6 返回：返回值写进 `$return` 之后不能再走作用域出口
+
+`target/own-doc/p28_drop_return_local.ql` 的 MIR：
+
+```
+assign l0($return) = l2(inner)
+branch l3($drop_flag(inner)) ? bb2 : bb3
+bb2: run_cleanup c0     // 析构了刚返回的那个值
+```
+
+`destructors.md` 第五节只说了"早退出复用 `emit_scope_exit`"，没说"返回值必须从作用域出口的析构里扣除"。**这是一条本文补的规则**：`return <droppable 局部>` 的语义是"搬进 `$return`"，所以等同 §5.2/§5.3 的一次移动 —— `$return` 的赋值之后要清该局部的标志。同一个问题也出现在 `return <droppable 临时>`：`target/own-doc/p52_return_temp_droppable.ql`（`fn make() -> File { return File { .. } }`）里返回值是 `_t0` 临时，没有标志也没有 drop（`destructors.md` 第三节的"v1 不析构临时值"在这里正好抵消了问题），但**一旦临时值开始析构，return 临时值同样要扣除**。
+
+### 5.7 一条今天就已经成立的规则：析构器不能被调用
+
+`target/own-doc/p67_explicit_drop_call.ql`（`f.drop()`）报 ``the destructor `drop` cannot be called; it runs automatically when the value leaves scope``。这条和第二节的"静默"是一致的：**用户唯一能触发析构的方式是让所有权结束**。所有权模型因此只有两个动作：复制（有 `Drop` 的类型不存在）与移动（= 所有权转移 = 将来的析构点换人）。
+
+## 六、标准库 API 从所有权得到什么
+
+结论：`docs/design/stdlib-api.md` 的规则 7/8 不是口味，是本节三条的推论。
+
+1. **接收者按值，除非写 `move self`**。`fn read(self, ...)` 每次调用拿一份副本；`fn close(move self)` 是唯一能把值消费掉、把"之后还能不能用"这件事变成编译期事实的形态。这条的直接后果：`File` 的 `close` 必须是 `move self`，而 `is_open(self)` 可以是 `self`。证据：`stdlib/packages/io/src/lib.ql:176` 已是 `pub fn close(move self) -> Int`；`target/own-doc/p34_drop_move_self_then_use.ql` 证明两次 `close` 会被拒。
+
+2. **返回堆值就是转移所有权，没有 opt-in 语法**。`fn open(path, mode) -> File` 返回的是一个新值，调用方成为它的所有者；没有 `unique_ptr`、没有 `#[must_consume]`、没有 `Result<File, _>` 的所有权标注。今天这条**在缺失的析构下退化成"返回一个副本，原值随作用域走"**（§5.6 的 G3），但 API 的语义已经按目标写对了。
+
+3. **`free` / `close` 在所有权结束时消失**。`close_file` 是过渡替身（`stdlib-api.md` 规则 9），`free_string` 是 `String` 豁免的出口（`destructors.md` 第七节）。**`String` 的豁免是本节唯一一处"所有权不覆盖"**：`let a = "x"; let b = a` 之后两个 `String` 共用一块缓冲、没有 `Drop`、谁都可以忘掉 `free_string`（`target/own-doc/p9_string_copy.ql` 与 `p36_droppable_holds_string.ql` 共同证明：一个 droppable struct **可以**持有一个它不拥有的 `String`，check ok）。这条豁免的成本是"`String` 不是资源"，收益是"不用改 ABI、不用给 `String` 加引用计数"。本文接受它，因为替代方案（`String` 有 `Drop`）会立刻撞上 G1（每一个 `String` 复制都是双 free）。
+
+## 七、未决问题与建议
+
+每条给一个建议，不是给一个选项列表。
+
+1. **`data struct` 与 `copy(...)`：实现、删除，还是"解析了但没人读"？**
+   今天的状态是三者中最坏的：`data struct` 能解析（`influences.md:33`），`is_data` 标记保留到 HIR，**类型检查器不读这个标记**；`copy(...)` 未实现（`target/own-doc/p23_data_struct_copy.ql` 报 ``unknown member `copy` on type `Point` ``）；聚合 `==` 过 check 但后端拒绝（`target/own-doc/p24_data_struct_eq.ql`：``only supports integer, float, bool, or string equality comparisons``）。
+   **建议：把 `data struct` 与本文第二节合并 —— 它不该是"值类型"的标记，因为所有类型今天都是值类型。** 若将来要它，它唯一有意义的语义是"这个类型按字段逐位可比"（值相等），那就落成 `Eq`/`Hash` 的自动派生，与所有权无关（派生 `Eq` 不需要 `Clone`）。`copy(...)` 建议删除：它是"我在这里复制"的语法，正违反第一条硬要求。
+
+2. **droppable 类型最终要不要 `Clone`？**
+   今天没有 `Clone`，`p63`/`p64` 证明连名字都解析不到。**建议：不要，且把这个"不要"写进 `destructors.md` 第八节的契约旁边。** 理由：`Clone` 是"我有办法复制一份资源"，它不是所有权的替代品 —— 一个 `File` 的 `clone` 只能是 `dup(fd)` 或 `open` 一次，两者都该由库显式写成 `dup(move self)` / `try_clone(move self) -> Result[File, Int]` 这样的**方法**，而不是一个隐藏的 trait 分派。方法的好处是它在调用点可见、可失败、可以在签名里表达所有权。
+
+3. **`String` 在 droppable struct 里长期可接受吗？**
+   **建议：可接受，但要写成一个**规则**而不是一个遗漏**：*"`String` 不是资源，它是可复制的堆缓冲区；它的生命周期由 `free_string` 手动结束。"* 这条规则已经实测为真（`p9`、`p36`），代价是"结构体析构时不释放自己的 `String` 字段"—— 所以 §3.4 的 G8（结构性析构缺失）里**必须把 `String` 字段排除在"需要递归析构"之外**，否则会出现"字段 `String` 被结构体析构释放、但另一份副本还活着"的新 G1。建议的实现口径：一个类型的"需要析构"= `impl Drop` 存在 **或**有需要析构的非 `String` 字段。
+
+4. **闭包捕获需要"按移动推断"吗？**
+   今天只有显式 `move`，且**闭包本身不可 codegen**：`p15`/`p16`/`p17`/`p20`/`p32` 全部在运行期被拒（``LLVM IR backend foundation currently only supports a narrow non-`move` capturing-closure subset: immutable same-function scalar, `String`, and task-handle captures``）。捕获语义本身是清楚的（`move` 捕获 = 消费，`p18` 已报 used-after-move；非 `move` 捕获 = 读，`p19` 的 `String` 捕获 exit=3 且之后仍可用）。
+   **建议：不要加"按移动推断"。** 闭包捕获是今天唯一显式 `move` 的位置，语义没有歧义（`move` 写出来就是消费，不写就是不消费）；推断会让"这个闭包调两次还安不安全"变成不可见的事实。真正要做的是**把 droppable 类型的捕获接进移动状态机**（今天 `ql mir` 里闭包节点 `cl0 move [captures: h@142..143]` 之外没有任何标志清除，见 `p16b`），以及等 codegen 的捕获子集扩到 struct（`crates/ql-codegen-llvm`）。后者的优先级高于前者：今天连跑都跑不起来。
+
+5. **本文与其它设计文档的已知冲突（列出、不改）**
+   - `docs/design/builtin-methods.md` A.3 记"`var self` 写回仍静默丢失（task-33）"：**已过期**，`target/own-doc/p42_var_self_writeback.ql` exit=82 证明同包写回可用
+   - `docs/design/principles.md:13` 记"`*p = v` 指针赋值与指针算术未实现"：**两句都已过期** —— `*p = v` 已实现（`target/own-doc/p70_write_through.ql`：`unsafe { *p = 9 }` check ok、exit=9），指针算术也已实现（`target/own-doc/p71_ptr_arith.ql`：`unsafe { p + 1 }` check ok、exit=0）
+   - `docs/design/runtime-memory.md:19` 的"移动或借用或复制由编译器决定"是**设计规则三条**之一（同一份文档 `:24` 已写"没有借用语法"、`:32` 写"自动借用 未实现"、`:88` 写"语言层面没有生命周期与借用语法"），三处不矛盾；但 `:19` 这句单读会被当成"借用已由编译器决定"，建议改成"移动由编译器决定；借用与生命周期不在当前路线图（见 `docs/design/ownership.md` 第四节）"
+   - `docs/design/destructors.md:36` 记"具体实例化 `impl Drop for Holder[Int]` 已实测可用，`p19_generic_drop_concrete.ql` exit=0"：**这条在今天这个二进制上不再成立** —— `target/own-doc/p69_generic_concrete_drop.ql`（同类程序）`ql check` ok 但 `ql run` panic 在 `renderer.rs:162` 的 drop glue `unimplemented!`。所以那一行测的是 drop glue 尚未接入 schema 的早期二进制；`ql mir` 仍然能给出它的 MIR 形状（`drops=[c0]`、`$drop_flag(h)`），只是不能给出 exit code
+   - `docs/design/destructors.md:44` 记"`CleanupKind` 只有 `Defer` 一个变体"：**已过期** —— `crates/ql-mir/src/scope.rs:34-41` 现在是 `Defer { expr }` + `Drop { local }` 两个变体，`MirScope.drops`（`scope.rs:12-15`）也是新的；§5.4 引用的就是这个形状
+   - `docs/design/destructors.md:17-48` 的现状表里"结构体默认可复制 / 句柄结构体可复制"两条，在 §3.3 的九条探针下已经不只"可复制"，而是"可用被复制多次且双析构无诊断"——两份文档的口径不冲突，但 `destructors.md` 的表述弱化了严重程度

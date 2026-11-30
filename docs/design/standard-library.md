@@ -87,6 +87,8 @@ fn main() -> Int {
 
 `div` 用 `(Int, Bool)` 而不是 `Option[Int]`：解释器返回值是二元组，`(Int, Bool)` 的失败值 0 是确定的商 0，不是需要标记的缺省。
 
+> **订正（2026-12-01）**：`(Int, Bool)` 不再是目标形态。除数为 0 时**商不存在**，所以 `std.core.div`/`rem` 的目标面是 `Option[Int]`；规则与逐包迁移表在 [标准库 API 规则](stdlib-api.md) 的§2 规则 5 与 §2.3。下方签名仍描述**今天**的实现。
+
 ### `std.array`：17 → 12（另加 13 个 `vec_*` 与 `Vec[T]`）
 
 职责是「任意元素类型的切片结构操作」，与 `core` 的分界是：**结构归 `array`，算术归 `core`**。
@@ -480,6 +482,8 @@ hint: keep direct dependency public function names unique until package-qualifie
 ### `std.io`：文件
 
 读写走 C 的 `stdio`，`Int` 失败约定是 **`-1` 失败、`0` 成功**（写入类返回**写入字节数**，读类返回**读到的字节数**）。
+
+迁移中（2026-12-01）：这一层的 `-1` 只在 `extern "c"` 声明与包内 helper 里合法；`std.io` 的**公共面**已开始换成 `Result[T, IoError]`（`stdlib/packages/io/src/lib.ql` 已迁到 `File` 方法 + `OpenMode`/`SeekFrom` 枚举），目标形态与逐包表在 [stdlib-api.md §2.3](stdlib-api.md)。下面的表是 `-1` 随机可见的那一层。
 
 | 函数 | 签名 | 语义 |
 | --- | --- | --- |

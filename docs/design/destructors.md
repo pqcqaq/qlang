@@ -250,7 +250,7 @@ fn main() -> Int {
 }
 ```
 
-`File.open(path)` 是**目标里的目标**，本设计依赖不到它：已实测关联构造函数 `X.new(...)` 在 `ql check` 通过、`ql run` 报 `LLVM IR backend foundation does not support item values here`（`pf_assoc_ctor.ql`）。**阻塞项是关联调用 lowering，不是析构**，所以本文的示例一律用自由函数 `open_file(path)`；那里落地之后 `File.open(path)` 是同一套语义换写法，不换设计。
+`File.open(path)` 现在可用（2026-12-01 修复）。此前这条写法 `ql check` 通过、`ql run` 报 `LLVM IR backend foundation does not support item values here`（`pf_assoc_ctor.ql`），真因不在 Drop 的 lowering，而在**类型名从未被当作类型解析**：resolver 对 `Type.member` 只记录根名绑定，typeck 于是把 `File` 当值物化、让 `.open` 成为无主投影。现在 `Type.name` 在 typeck 里解析成该类型自己的成员：`impl` / `extend` 里**没有接收者**的同名方法（关联函数），记为 `MemberTarget::Method` + `Ty::from_function`，MIR 侧只对带接收者的方法前置 receiver。所以本文档的示例可以按 `File.open(path)` 与 `open_file(path)` 两种写法给出，行为一致。回归：`ramdon_tests/executable_examples/75_sync_associated_function_calls.ql`（退出码 42）、`fixtures/codegen/pass/associated_function_calls.ql` + `tests/codegen/pass/associated_function_calls.ll`、`crates/ql-typeck/tests/associated_calls.rs`。
 
 ### 对 stdlib 的替换关系
 
@@ -314,6 +314,8 @@ consume(f)      // 报错：local `f` was used after move
 ```
 
 这是"UNIX 式小原语"的取舍：唯一所有权靠类型标记，不靠调用点约定。代价是"想真的复制一份"变成显式的事（重新 `open_file` 或写自己的 `duplicate` 函数），我们接受这个代价，因为复制一个持有系统资源的值本来就该多想一秒。
+
+本节规则的来处、边界与它今天**不覆盖**的十三类程序在 `docs/design/ownership.md`（第三节 G1–G13）：那份文档把"复制点变移动"定义为所有权模型的推论，并逐条列出这条例则今天还会放过的程序（droppable 值传参两次、返回 droppable 局部、`move self` 接收者标志不清、重新赋值不析构旧值、struct 不递归析构字段）与各自的级别。实现第 3/4 步之前先读那份的 §3.4。
 
 ## 九、分期落地（每步的可观察验收信号）
 
