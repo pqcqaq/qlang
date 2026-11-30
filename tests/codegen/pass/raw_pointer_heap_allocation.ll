@@ -86,12 +86,12 @@ entry:
   %l0__return = alloca i64
   %l1__t0 = alloca ptr
   %l2_slot = alloca ptr
-  %l3__t1 = alloca i64
-  %l4__t2 = alloca i64
-  %l5_read_back = alloca i64
-  %l6__t3 = alloca i64
-  %l7_released = alloca i64
-  %l9__t5 = alloca i1
+  %l4__t2 = alloca i1
+  %l5__t3 = alloca i64
+  %l6__t4 = alloca i64
+  %l7_read_back = alloca i64
+  %l8__t5 = alloca i64
+  %l9_released = alloca i64
   %l10__t6 = alloca i64
   %l11__t7 = alloca i64
   br label %bb0
@@ -101,30 +101,33 @@ bb0:
   %t1 = load ptr, ptr %l1__t0
   store ptr %t1, ptr %l2_slot
   %t2 = load ptr, ptr %l2_slot
-  %t3 = load i64, ptr %t2
-  store i64 %t3, ptr %l4__t2
-  %t4 = load i64, ptr %l4__t2
-  store i64 %t4, ptr %l3__t1
-  br label %bb2
+  %t3 = icmp eq ptr %t2, null
+  store i1 %t3, ptr %l4__t2
+  %t4 = load i1, ptr %l4__t2
+  br i1 %t4, label %bb3, label %bb2
 bb1:
   %t5 = load i64, ptr %l0__return
   ret i64 %t5
 bb2:
-  %t6 = load i64, ptr %l3__t1
-  store i64 %t6, ptr %l5_read_back
-  %t7 = load ptr, ptr %l2_slot
-  %t8 = call i64 @ql_2_release(ptr %t7)
-  store i64 %t8, ptr %l6__t3
-  %t9 = load i64, ptr %l6__t3
-  store i64 %t9, ptr %l7_released
-  %t10 = load ptr, ptr %l2_slot
-  %t11 = icmp eq ptr %t10, null
-  store i1 %t11, ptr %l9__t5
-  %t12 = load i1, ptr %l9__t5
-  br i1 %t12, label %bb4, label %bb3
+  %t6 = load ptr, ptr %l2_slot
+  %t7 = load i64, ptr %t6
+  store i64 %t7, ptr %l6__t4
+  %t8 = load i64, ptr %l6__t4
+  store i64 %t8, ptr %l5__t3
+  br label %bb4
 bb3:
-  %t13 = load i64, ptr %l5_read_back
-  %t14 = load i64, ptr %l7_released
+  store i64 1, ptr %l0__return
+  br label %bb1
+bb4:
+  %t9 = load i64, ptr %l5__t3
+  store i64 %t9, ptr %l7_read_back
+  %t10 = load ptr, ptr %l2_slot
+  %t11 = call i64 @ql_2_release(ptr %t10)
+  store i64 %t11, ptr %l8__t5
+  %t12 = load i64, ptr %l8__t5
+  store i64 %t12, ptr %l9_released
+  %t13 = load i64, ptr %l7_read_back
+  %t14 = load i64, ptr %l9_released
   %t15 = add i64 %t13, %t14
   store i64 %t15, ptr %l10__t6
   %t16 = load i64, ptr %l10__t6
@@ -132,9 +135,6 @@ bb3:
   store i64 %t17, ptr %l11__t7
   %t18 = load i64, ptr %l11__t7
   store i64 %t18, ptr %l0__return
-  br label %bb1
-bb4:
-  store i64 1, ptr %l0__return
   br label %bb1
 }
 

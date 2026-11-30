@@ -23,10 +23,10 @@ fn release(pointer: *mut Int) -> Int {
 
 fn main() -> Int {
     let slot: *mut Int = allocate(41)
-    let read_back: Int = unsafe { *slot }
-    let released: Int = release(slot)
     if slot == none {
         return 1
     }
+    let read_back: Int = unsafe { *slot }
+    let released: Int = release(slot)
     return read_back + released + 1
 }
