@@ -153,3 +153,69 @@ fn package_under_test_collection_includes_drop_forwarders() {
         "the forwarding impl calls the symbol the library exports"
     );
 }
+
+#[test]
+fn package_under_test_collection_includes_builtin_extend_method_forwarders() {
+    let package_source =
+        "extend String {\n    pub fn size(self) -> Int {\n        return 42\n    }\n}\n";
+    let root_source_module =
+        parse_source("use app.String.size\n\nfn main() -> Int { return 0 }\n").unwrap();
+    let bridge_modules = [PackageBridgeModule {
+        source: package_source.to_owned(),
+        module: parse_source(package_source).unwrap(),
+    }];
+
+    let collected = collect_package_under_test_bridge_items(
+        "app",
+        &PathBuf::from("app/qlang.toml"),
+        &root_source_module,
+        &bridge_modules,
+        &[],
+    )
+    .unwrap_or_else(|_| panic!("package-under-test bridge collection should succeed"));
+
+    assert_eq!(
+        collected.builtin_method_forwarders.len(),
+        1,
+        "a package-under-test builtin `extend` method needs the forwarding `extend` block"
+    );
+    assert!(
+        collected.builtin_method_forwarders[0].contains(
+            "extern \"c\" fn __ql_bridge_method_app_String_size(receiver: String) -> Int"
+        ),
+        "the forwarder calls the symbol the library exports, got: {}",
+        collected.builtin_method_forwarders[0]
+    );
+    assert!(
+        collected.builtin_method_forwarders[0].contains("extend String {"),
+        "the forwarder is an `extend` block on the same builtin receiver type"
+    );
+}
+
+/// A builtin `extend` method the test module never imports stays out of its
+/// namespace, exactly as a dependency's does.
+#[test]
+fn package_under_test_collection_skips_unimported_builtin_extend_methods() {
+    let package_source =
+        "extend String {\n    pub fn size(self) -> Int {\n        return 42\n    }\n}\n";
+    let root_source_module = parse_source("fn main() -> Int { return 0 }\n").unwrap();
+    let bridge_modules = [PackageBridgeModule {
+        source: package_source.to_owned(),
+        module: parse_source(package_source).unwrap(),
+    }];
+
+    let collected = collect_package_under_test_bridge_items(
+        "app",
+        &PathBuf::from("app/qlang.toml"),
+        &root_source_module,
+        &bridge_modules,
+        &[],
+    )
+    .unwrap_or_else(|_| panic!("package-under-test bridge collection should succeed"));
+
+    assert!(
+        collected.builtin_method_forwarders.is_empty(),
+        "unimported builtin `extend` methods stay out of the test module's namespace, got: {:?}",
+        collected.builtin_method_forwarders
+    );
+}

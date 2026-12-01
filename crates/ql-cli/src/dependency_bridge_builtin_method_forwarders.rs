@@ -388,6 +388,50 @@ pub(crate) fn render_direct_dependency_extend_method_forwarders_quiet(
     Ok(declarations.join("\n\n"))
 }
 
+/// Renders the builtin `extend` method forwarders a package's own test module
+/// needs for the library modules of that same package.
+///
+/// `ql test <package>` compiles the package's `tests/` module against the
+/// package's own `lib.lib`, so the methods the package attaches to a builtin
+/// receiver type stay in `lib.lib` and are not callable across the boundary:
+/// the test module's method lookup scans only the `extend` blocks *it* holds.
+/// The library does export `__ql_bridge_method_<module>_<builtin>_<method>`
+/// for every such method, and the direct-dependency path renders an `extend`
+/// block forwarding to exactly that symbol; the package-under-test path has to
+/// render the same forwarding `extend` block for its own library modules.
+///
+/// The filter is the dependency one as well: only the builtin types or methods
+/// the test module imports are forwarded, so a bare `use <package>` keeps them
+/// out of the test module's namespace.
+pub(crate) fn collect_package_under_test_builtin_method_forwarders(
+    package_name: &str,
+    manifest_path: &Path,
+    root_source_module: &ql_ast::Module,
+    bridge_modules: &[crate::dependency_bridge_modules::PackageBridgeModule],
+) -> Vec<String> {
+    let mut declarations = Vec::new();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    for module in bridge_modules {
+        let module_import_path =
+            dependency_interface_module_import_path(package_name, &module.module);
+        let imported_builtin_methods =
+            collect_imported_dependency_builtin_methods(root_source_module, &module_import_path);
+        // A package's own `extend` blocks cannot collide with themselves: the
+        // collector skips a symbol its own package already owns, and there is
+        // exactly one owning package here.
+        let _ = collect_dependency_module_builtin_method_forwarders(
+            package_name,
+            manifest_path,
+            &module.module,
+            &module.source,
+            Some(&imported_builtin_methods),
+            &mut owners_by_symbol,
+            &mut declarations,
+        );
+    }
+    declarations
+}
+
 /// The consumer's module, or an empty one.
 ///
 /// The consumer is read only to learn which dependency builtin types it imports;

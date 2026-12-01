@@ -22,6 +22,7 @@ use crate::dependency_generic_bridge;
 pub(crate) struct CollectedPackageUnderTestBridgeItems {
     pub(crate) function_forwarders: Vec<String>,
     pub(crate) method_forwarders: Vec<String>,
+    pub(crate) builtin_method_forwarders: Vec<String>,
     pub(crate) type_declarations: Vec<String>,
     pub(crate) drop_forwarders: Vec<String>,
     pub(crate) source_rewrites: Vec<dependency_generic_bridge::SourceRewrite>,
@@ -120,6 +121,18 @@ pub(crate) fn collect_package_under_test_bridge_items(
         .map_err(PackageUnderTestBridgeCollectionError::Type)?;
     }
 
+    // The package's own `extend <builtin>` methods stay in `lib.lib` and are
+    // not callable across the boundary either: the test module's method lookup
+    // scans only the `extend` blocks it holds, so the test module needs the
+    // same forwarding `extend` block a dependency's methods get.
+    let builtin_method_forwarders =
+        crate::dependency_bridge_builtin_method_forwarders::collect_package_under_test_builtin_method_forwarders(
+            package_name,
+            manifest_path,
+            root_source_module,
+            bridge_modules,
+        );
+
     // The package's own `impl Drop` blocks stay in `lib.lib` and are not
     // callable across the boundary, so the test module needs the same
     // forwarding `impl Drop` a dependency's types get.
@@ -134,6 +147,7 @@ pub(crate) fn collect_package_under_test_bridge_items(
     Ok(CollectedPackageUnderTestBridgeItems {
         function_forwarders,
         method_forwarders,
+        builtin_method_forwarders,
         type_declarations,
         drop_forwarders,
         source_rewrites,
