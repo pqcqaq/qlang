@@ -21,6 +21,7 @@ pub(crate) fn collect_dependency_module_public_type_declarations(
     imported_externs: Option<&ImportedDependencyExterns>,
     required_type_names: Option<&BTreeSet<String>>,
     occupied_root_names: &BTreeSet<String>,
+    foreign: bool,
     owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
     declarations: &mut Vec<String>,
 ) -> Result<(), DependencyPublicTypeBridgeError> {
@@ -72,11 +73,12 @@ pub(crate) fn collect_dependency_module_public_type_declarations(
             let candidate = type_candidates
                 .get(&ordered_symbol)
                 .expect("ordered dependency public types should resolve to candidates");
+            let declaration = span_text(contents, candidate.item.span);
             record_dependency_extern_declaration(
                 dependency_package,
                 dependency_manifest_path,
                 &ordered_symbol,
-                span_text(contents, candidate.item.span),
+                foreign_type_declaration(&declaration, foreign),
                 owners_by_symbol,
                 declarations,
             )
@@ -88,6 +90,54 @@ pub(crate) fn collect_dependency_module_public_type_declarations(
     }
 
     Ok(())
+}
+
+/// Spell a copied declaration as one that came from another package.
+///
+/// The bridge copies the declaring package's own source text, so the consumer
+/// module sees an ordinary `struct`/`enum` item. Marking it `extern` is what
+/// lets the type checker keep a non-`pub` field out of reach here while the
+/// declaring package keeps it reachable. A declaration copied from the same
+/// package's own sibling module is not foreign, so it stays plain and nothing
+/// about it changes.
+///
+/// Only a `struct` or an `enum` has an `extern` spelling: `extern "c"` needs
+/// an ABI string, and a `type` alias has no `extern` form at all, so an
+/// aliased type is copied verbatim. A declaration that already carries
+/// `extern ` keeps it.
+fn foreign_type_declaration(declaration: &str, foreign: bool) -> String {
+    if !foreign {
+        return declaration.to_owned();
+    }
+    let trimmed = declaration.trim_start();
+    if trimmed.starts_with("extern ") || trimmed.starts_with("pub extern ") {
+        return declaration.to_owned();
+    }
+    let indent_len = declaration.len() - trimmed.len();
+    let (visibility, rest) = match trimmed.strip_prefix("pub ") {
+        Some(rest) => ("pub ", rest),
+        None => ("", trimmed),
+    };
+    if !declares_extern_type(rest) {
+        return declaration.to_owned();
+    }
+    let mut rendered = String::with_capacity(declaration.len() + "extern pub ".len());
+    rendered.push_str(&declaration[..indent_len]);
+    rendered.push_str(visibility);
+    rendered.push_str("extern ");
+    rendered.push_str(rest);
+    rendered
+}
+
+/// Whether the item under `rest` is a `struct`/`enum` declaration, the only
+/// kinds an `extern` prefix marks as declared by another package.
+fn declares_extern_type(rest: &str) -> bool {
+    let mut keywords = rest.split_whitespace();
+    match keywords.next() {
+        Some("struct") | Some("enum") => true,
+        Some("data") => matches!(keywords.next(), Some("struct")),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

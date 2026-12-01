@@ -109,6 +109,10 @@ pub(crate) fn collect_package_under_test_bridge_items(
             Some(&imported_externs),
             required_types_by_module_path.get(&module_import_path),
             &occupied_root_names,
+            // A sibling library module of the package under test is the same
+            // package, so its declarations stay plain `struct`s and keep every
+            // field reachable here.
+            false,
             &mut type_owners,
             &mut type_declarations,
         )

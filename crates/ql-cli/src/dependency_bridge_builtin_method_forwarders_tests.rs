@@ -1,0 +1,175 @@
+use ql_parser::parse_source;
+
+use super::*;
+
+fn imported_for(consumer_source: &str) -> BTreeMap<String, Option<BTreeSet<String>>> {
+    let consumer_module = parse_source(consumer_source).unwrap();
+    collect_imported_dependency_builtin_methods(&consumer_module, &["texts".to_owned()])
+}
+
+#[test]
+fn importing_a_builtin_type_imports_every_extend_method_of_it() {
+    let imported = imported_for("use texts.String\n");
+
+    assert_eq!(imported.get("String"), Some(&None));
+}
+
+#[test]
+fn importing_one_extend_method_stays_specific() {
+    let imported = imported_for("use texts.String.size\n");
+
+    assert_eq!(
+        imported.get("String"),
+        Some(&Some(BTreeSet::from(["size".to_owned()])))
+    );
+}
+
+#[test]
+fn two_extend_method_imports_of_one_builtin_type_are_collected() {
+    let imported = imported_for("use texts.String.size\nuse texts.String.trimmed\n");
+
+    assert_eq!(
+        imported.get("String"),
+        Some(&Some(BTreeSet::from([
+            "size".to_owned(),
+            "trimmed".to_owned()
+        ])))
+    );
+}
+
+#[test]
+fn importing_a_non_builtin_symbol_imports_no_extend_methods() {
+    let imported = imported_for("use texts.text_size\n");
+
+    assert!(imported.is_empty());
+}
+
+#[test]
+fn extend_blocks_of_a_builtin_type_are_forwarded_as_extend_blocks() {
+    let dependency_source = r#"
+extend String {
+    pub fn size(self) -> Int {
+        return 42
+    }
+}
+"#;
+    let dependency_module = parse_source(dependency_source).unwrap();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    let mut declarations = Vec::new();
+    let imported = imported_for("use texts.String.size\n");
+
+    collect_dependency_module_builtin_method_forwarders(
+        "texts",
+        Path::new("texts/qlang.toml"),
+        &dependency_module,
+        dependency_source,
+        Some(&imported),
+        &mut owners_by_symbol,
+        &mut declarations,
+    )
+    .expect("one package forwarding one builtin extend method should not conflict");
+
+    assert_eq!(declarations.len(), 1);
+    let rendered = &declarations[0];
+    assert!(rendered.starts_with(
+        "extern \"c\" fn __ql_bridge_method_texts_String_size(receiver: String) -> Int"
+    ));
+    assert!(rendered.contains("extend String {\n    pub fn size(self) -> Int {\n"));
+    assert!(rendered.contains("return __ql_bridge_method_texts_String_size(self)"));
+}
+
+#[test]
+fn extend_blocks_of_a_non_builtin_type_are_left_to_the_public_type_bridge() {
+    let dependency_source = r#"
+pub struct Counter { value: Int }
+
+extend Counter {
+    pub fn doubled(self) -> Int {
+        return self.value * 2
+    }
+}
+"#;
+    let dependency_module = parse_source(dependency_source).unwrap();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    let mut declarations = Vec::new();
+
+    collect_dependency_module_builtin_method_forwarders(
+        "counters",
+        Path::new("counters/qlang.toml"),
+        &dependency_module,
+        dependency_source,
+        None,
+        &mut owners_by_symbol,
+        &mut declarations,
+    )
+    .expect("a struct extend block is not a builtin extend block");
+
+    assert!(declarations.is_empty());
+}
+
+#[test]
+fn two_packages_extending_one_builtin_with_one_method_conflict() {
+    let dependency_source = r#"
+extend String {
+    pub fn size(self) -> Int {
+        return 42
+    }
+}
+"#;
+    let dependency_module = parse_source(dependency_source).unwrap();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    let mut declarations = Vec::new();
+
+    collect_dependency_module_builtin_method_forwarders(
+        "texts",
+        Path::new("texts/qlang.toml"),
+        &dependency_module,
+        dependency_source,
+        None,
+        &mut owners_by_symbol,
+        &mut declarations,
+    )
+    .expect("the first package claims the extend method");
+    let error = collect_dependency_module_builtin_method_forwarders(
+        "more_texts",
+        Path::new("more_texts/qlang.toml"),
+        &dependency_module,
+        dependency_source,
+        None,
+        &mut owners_by_symbol,
+        &mut declarations,
+    )
+    .expect_err("the second package's same-named extend method must conflict");
+
+    let DependencyPublicExtendMethodBridgeError::DependencyConflict { symbol, owner } = error;
+    assert_eq!(symbol, "String.size");
+    assert_eq!(owner.package_name, "texts");
+}
+
+#[test]
+fn a_builtin_extend_method_the_consumer_does_not_import_is_not_forwarded() {
+    let dependency_source = r#"
+extend String {
+    pub fn size(self) -> Int {
+        return 42
+    }
+}
+"#;
+    let dependency_module = parse_source(dependency_source).unwrap();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    let mut declarations = Vec::new();
+    let imported = imported_for("use texts.String.trimmed\n");
+
+    collect_dependency_module_builtin_method_forwarders(
+        "texts",
+        Path::new("texts/qlang.toml"),
+        &dependency_module,
+        dependency_source,
+        Some(&imported),
+        &mut owners_by_symbol,
+        &mut declarations,
+    )
+    .expect("not importing the method is not a conflict");
+
+    assert!(declarations.is_empty());
+}

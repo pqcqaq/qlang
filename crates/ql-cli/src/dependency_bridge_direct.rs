@@ -4,6 +4,13 @@ use crate::build_plan::PrepareProjectTargetBuildError;
 use crate::build_source_rewrites::{
     RenderedDependencyBridgeItems, join_dependency_bridge_sections,
 };
+use crate::dependency_bridge_builtin_method_forwarders::{
+    render_direct_dependency_extend_method_forwarders,
+    render_direct_dependency_extend_method_forwarders_quiet,
+};
+use crate::dependency_bridge_drop_forwarders::{
+    render_direct_dependency_drop_forwarders, render_direct_dependency_drop_forwarders_quiet,
+};
 use crate::dependency_bridge_externs::{
     render_direct_dependency_extern_declarations,
     render_direct_dependency_extern_declarations_quiet,
@@ -61,6 +68,12 @@ pub(crate) fn render_direct_dependency_bridge_items(
         &mut required_types_by_module_path,
         &method_forwarders.required_types_by_module_path,
     );
+    let extend_method_forwarders = render_direct_dependency_extend_method_forwarders(
+        command_label,
+        manifest_path,
+        source,
+        report_failure,
+    )?;
     let type_declarations = render_direct_dependency_public_type_declarations(
         command_label,
         manifest_path,
@@ -74,13 +87,21 @@ pub(crate) fn render_direct_dependency_bridge_items(
         source,
         report_failure,
     )?;
+    let drop_forwarders = render_direct_dependency_drop_forwarders(
+        command_label,
+        manifest_path,
+        source,
+        report_failure,
+    )?;
     let declarations =
         join_dependency_bridge_sections(&type_declarations, &value_declarations.declarations);
     let declarations = join_dependency_bridge_sections(&declarations, &extern_declarations);
+    let declarations = join_dependency_bridge_sections(&declarations, &drop_forwarders);
     let declarations =
         join_dependency_bridge_sections(&declarations, &function_forwarders.forwarders);
     let declarations =
         join_dependency_bridge_sections(&declarations, &method_forwarders.forwarders);
+    let declarations = join_dependency_bridge_sections(&declarations, &extend_method_forwarders);
     Ok(RenderedDependencyBridgeItems {
         declarations,
         source_rewrites: function_forwarders.source_rewrites,
@@ -112,6 +133,8 @@ pub(crate) fn render_direct_dependency_bridge_items_quiet(
         &mut required_types_by_module_path,
         &method_forwarders.required_types_by_module_path,
     );
+    let extend_method_forwarders =
+        render_direct_dependency_extend_method_forwarders_quiet(manifest_path, source)?;
     let type_declarations = render_direct_dependency_public_type_declarations_quiet(
         manifest_path,
         source,
@@ -119,13 +142,16 @@ pub(crate) fn render_direct_dependency_bridge_items_quiet(
     )?;
     let extern_declarations =
         render_direct_dependency_extern_declarations_quiet(manifest_path, source)?;
+    let drop_forwarders = render_direct_dependency_drop_forwarders_quiet(manifest_path, source)?;
     let declarations =
         join_dependency_bridge_sections(&type_declarations, &value_declarations.declarations);
     let declarations = join_dependency_bridge_sections(&declarations, &extern_declarations);
+    let declarations = join_dependency_bridge_sections(&declarations, &drop_forwarders);
     let declarations =
         join_dependency_bridge_sections(&declarations, &function_forwarders.forwarders);
     let declarations =
         join_dependency_bridge_sections(&declarations, &method_forwarders.forwarders);
+    let declarations = join_dependency_bridge_sections(&declarations, &extend_method_forwarders);
     Ok(RenderedDependencyBridgeItems {
         declarations,
         source_rewrites: function_forwarders.source_rewrites,

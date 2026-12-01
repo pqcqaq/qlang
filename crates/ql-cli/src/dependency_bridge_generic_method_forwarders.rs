@@ -125,13 +125,6 @@ fn dependency_impl_block_targets_generic_struct(
 }
 
 /// Whether a generic type's method can be mirrored into a consumer as source.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::too_many_lines,
-        reason = "one signature-and-body admission check keeps the mirror's preconditions together"
-    )
-)]
 fn supports_dependency_generic_method_mirror(
     function: &FunctionDecl,
     generic_names: &[String],

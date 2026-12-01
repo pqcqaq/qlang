@@ -119,6 +119,7 @@ pub(crate) fn render_direct_dependency_public_type_declarations(
                 Some(imported_externs),
                 required_types_by_module_path.get(module_import_path),
                 &occupied_root_names,
+                true,
                 &mut owners_by_symbol,
                 &mut declarations,
             )
@@ -211,6 +212,7 @@ pub(crate) fn render_direct_dependency_public_type_declarations_quiet(
                 Some(imported_externs),
                 required_types_by_module_path.get(module_import_path),
                 &occupied_root_names,
+                true,
                 &mut owners_by_symbol,
                 &mut declarations,
             )

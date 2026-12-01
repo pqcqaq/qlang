@@ -74,6 +74,13 @@ pub(crate) enum PrepareProjectTargetBuildFailureKind {
         dependency_package: String,
         dependency_manifest_path: PathBuf,
     },
+    DependencyExtendMethodConflict {
+        symbol: String,
+        first_package: String,
+        first_manifest_path: PathBuf,
+        conflicting_package: String,
+        conflicting_manifest_path: PathBuf,
+    },
     DependencyTypeConflict {
         symbol: String,
         first_package: String,

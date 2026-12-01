@@ -1,0 +1,475 @@
+//! Carries a dependency's `extend <builtin> { pub fn ... }` methods to consumers.
+//!
+//! A builtin receiver type (`String`, `Int`, ...) is shared by every package,
+//! so a method a dependency attaches to it has no nominal item the consumer could
+//! import and call: `extend String` in the dependency's own package makes
+//! `text.size()` work there, and the consumer used to see no member at all. The
+//! consumer's method lookup scans every `extend` block in *its* module, so the
+//! bridge splices `extend String { pub fn size(self) -> Int { return
+//! __ql_bridge_method_<module>_String_size(self) } }` into the consumer and the
+//! exporting package emits that symbol from its own `extend` block.
+//!
+//! Only the builtin types the consumer imports are forwarded (`use
+//! <package>.String` or `use <package>.String.size`), which keeps one consumer
+//! from silently gaining methods it never asked for. Two packages extending the
+//! same builtin with the same method name cannot both be forwarded -- the
+//! consumer has one flat namespace of methods -- so that is reported as a conflict
+//! instead of letting the first package win.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use ql_ast::{ItemKind, Module};
+use ql_parser::parse_source;
+use ql_project::{
+    default_interface_path, load_interface_artifact, load_project_manifest,
+    load_reference_manifests, package_name,
+};
+
+use crate::build_plan::{
+    PrepareProjectTargetBuildError, PrepareProjectTargetBuildFailureKind,
+    report_project_build_dependency_error, target_prep_dependency_interface_failure,
+    target_prep_dependency_manifest_failure, target_prep_dependency_source_parse_failure,
+    target_prep_dependency_source_read_failure,
+};
+use crate::dependency_bridge_builtin_types::{
+    builtin_type_name, dependency_bridge_builtin_type_name,
+};
+use crate::dependency_bridge_modules::dependency_interface_module_import_path;
+use crate::dependency_bridge_names::{
+    DependencyExternOwner, record_dependency_extern_declaration,
+    render_imported_dependency_builtin_method_forwarder,
+};
+use crate::dependency_bridge_reporting::{
+    report_dependency_interface_load_failure, report_dependency_source_parse_failure,
+    report_dependency_source_read_failure, report_direct_dependency_symbol_conflict,
+};
+use crate::dependency_bridge_source_modules::collect_dependency_source_modules;
+use crate::project_manifest_paths::reference_manifest_path;
+
+/// What went wrong while forwarding a dependency's builtin `extend` methods.
+#[derive(Debug)]
+pub(crate) enum DependencyPublicExtendMethodBridgeError {
+    DependencyConflict {
+        symbol: String,
+        owner: DependencyExternOwner,
+    },
+}
+
+pub(crate) fn report_direct_dependency_extend_method_bridge_error(
+    command_label: &str,
+    dependency_package: &str,
+    error: DependencyPublicExtendMethodBridgeError,
+) {
+    match error {
+        DependencyPublicExtendMethodBridgeError::DependencyConflict { symbol, owner } => {
+            report_direct_dependency_symbol_conflict(
+                command_label,
+                "extend method",
+                &symbol,
+                &owner.package_name,
+                dependency_package,
+                "keep direct dependency extend method names unique across packages that both extend the same builtin type",
+            );
+        }
+    }
+}
+
+pub(crate) fn dependency_extend_method_bridge_target_prep_error(
+    error: DependencyPublicExtendMethodBridgeError,
+    dependency_package: &str,
+    dependency_manifest_path: &Path,
+) -> PrepareProjectTargetBuildError {
+    let failure_kind = match error {
+        DependencyPublicExtendMethodBridgeError::DependencyConflict { symbol, owner } => {
+            PrepareProjectTargetBuildFailureKind::DependencyExtendMethodConflict {
+                symbol,
+                first_package: owner.package_name,
+                first_manifest_path: owner.manifest_path,
+                conflicting_package: dependency_package.to_owned(),
+                conflicting_manifest_path: dependency_manifest_path.to_path_buf(),
+            }
+        }
+    };
+    PrepareProjectTargetBuildError { failure_kind }
+}
+
+/// Renders the builtin `extend` forwarders one dependency module needs.
+///
+/// `symbol` is spelled `<builtin>.<method>` rather than the bridge symbol name
+/// because that spelling is what the consumer writes and what two packages can
+/// collide on: the bridge symbol itself already carries the exporting module path.
+pub(crate) fn collect_dependency_module_builtin_method_forwarders(
+    dependency_package: &str,
+    dependency_manifest_path: &Path,
+    module: &Module,
+    contents: &str,
+    imported_builtin_methods: Option<&BTreeMap<String, Option<BTreeSet<String>>>>,
+    owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
+    declarations: &mut Vec<String>,
+) -> Result<(), DependencyPublicExtendMethodBridgeError> {
+    let module_import_path = dependency_interface_module_import_path(dependency_package, module);
+
+    for item in &module.items {
+        let ItemKind::Extend(extend_block) = &item.kind else {
+            continue;
+        };
+        let Some(builtin_name) = dependency_bridge_builtin_type_name(&extend_block.target) else {
+            continue;
+        };
+        let imported_methods = match imported_builtin_methods {
+            None => None,
+            Some(imports) => match imports.get(builtin_name) {
+                None => continue,
+                Some(methods) => methods.as_ref(),
+            },
+        };
+
+        for method in &extend_block.methods {
+            if imported_methods.is_some_and(|methods| !methods.contains(&method.name)) {
+                continue;
+            }
+            let Some(forwarder) = render_imported_dependency_builtin_method_forwarder(
+                &module_import_path,
+                builtin_name,
+                method,
+                contents,
+            ) else {
+                continue;
+            };
+            let symbol = format!("{builtin_name}.{}", method.name);
+            if owners_by_symbol
+                .get(&symbol)
+                .is_some_and(|owner| owner.package_name == dependency_package)
+            {
+                continue;
+            }
+            record_dependency_extern_declaration(
+                dependency_package,
+                dependency_manifest_path,
+                &symbol,
+                forwarder,
+                owners_by_symbol,
+                declarations,
+            )
+            .map_err(|(symbol, owner)| {
+                DependencyPublicExtendMethodBridgeError::DependencyConflict { symbol, owner }
+            })?;
+        }
+    }
+
+    Ok(())
+}
+
+pub(crate) fn render_direct_dependency_extend_method_forwarders(
+    command_label: &str,
+    manifest_path: &Path,
+    source: &str,
+    report_failure: bool,
+) -> Result<String, u8> {
+    let consumer_module = parse_consumer_module(source);
+    let manifest = load_project_manifest(manifest_path).map_err(|error| {
+        if report_failure {
+            report_project_build_dependency_error(command_label, None, &error);
+        }
+        1
+    })?;
+    let direct_dependencies = load_reference_manifests(&manifest).map_err(|error| {
+        if report_failure {
+            report_project_build_dependency_error(command_label, Some(manifest_path), &error);
+        }
+        1
+    })?;
+
+    let mut declarations = Vec::new();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+
+    for dependency in direct_dependencies {
+        let dependency_package = match package_name(&dependency) {
+            Ok(name) => name.to_owned(),
+            Err(error) => {
+                if report_failure {
+                    report_project_build_dependency_error(
+                        command_label,
+                        Some(manifest_path),
+                        &error,
+                    );
+                }
+                return Err(1);
+            }
+        };
+        let interface_path = default_interface_path(&dependency).map_err(|error| {
+            if report_failure {
+                report_project_build_dependency_error(command_label, Some(manifest_path), &error);
+            }
+            1
+        })?;
+        let artifact = load_interface_artifact(&interface_path).map_err(|error| {
+            if report_failure {
+                report_dependency_interface_load_failure(
+                    command_label,
+                    manifest_path,
+                    "dependency builtin extend method bridges",
+                    &interface_path,
+                    error,
+                );
+            }
+            1
+        })?;
+
+        collect_dependency_source_modules(
+            &dependency.manifest_path,
+            &artifact.modules,
+            |dependency_source_path| {
+                fs::read_to_string(dependency_source_path).map_err(|error| {
+                    if report_failure {
+                        report_dependency_source_read_failure(
+                            command_label,
+                            manifest_path,
+                            "dependency builtin extend method bridges",
+                            dependency_source_path,
+                            error,
+                        );
+                    }
+                    1
+                })
+            },
+            |dependency_source_path, dependency_source| {
+                parse_source(dependency_source).map_err(|_| {
+                    if report_failure {
+                        report_dependency_source_parse_failure(
+                            command_label,
+                            &dependency_package,
+                            dependency_source_path,
+                            "builtin extend method bridges",
+                        );
+                    }
+                    1
+                })
+            },
+            |source_module, dependency_source| {
+                let imported_builtin_methods = collect_module_imported_builtin_methods(
+                    &consumer_module,
+                    &dependency_package,
+                    source_module,
+                );
+                collect_dependency_module_builtin_method_forwarders(
+                    &dependency_package,
+                    &dependency.manifest_path,
+                    source_module,
+                    dependency_source,
+                    Some(&imported_builtin_methods),
+                    &mut owners_by_symbol,
+                    &mut declarations,
+                )
+                .map_err(|error| {
+                    if report_failure {
+                        report_direct_dependency_extend_method_bridge_error(
+                            command_label,
+                            &dependency_package,
+                            error,
+                        );
+                    }
+                    1
+                })
+            },
+        )?;
+    }
+
+    Ok(declarations.join("\n\n"))
+}
+
+/// The quiet twin of [`render_direct_dependency_extend_method_forwarders`].
+///
+/// It returns the error instead of reporting it, so `ql build` can decide
+/// whether the failure is worth a diagnostic. The large `Err` variant is the
+/// bridge's shared one; every renderer in this module returns it unchanged so a
+/// caller can pass the same error to the same reporter.
+#[allow(clippy::result_large_err)]
+pub(crate) fn render_direct_dependency_extend_method_forwarders_quiet(
+    manifest_path: &Path,
+    source: &str,
+) -> Result<String, PrepareProjectTargetBuildError> {
+    let consumer_module = parse_consumer_module(source);
+    let manifest = load_project_manifest(manifest_path)
+        .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
+    let manifest_dir = manifest.manifest_path.parent().unwrap_or(Path::new("."));
+    let direct_dependencies = manifest
+        .references
+        .packages
+        .iter()
+        .map(|reference| {
+            let reference_manifest_path = reference_manifest_path(&manifest, reference);
+            let dependency_manifest = load_project_manifest(&manifest_dir.join(reference))
+                .map_err(|error| {
+                    target_prep_dependency_manifest_failure(Some(&reference_manifest_path), &error)
+                })?;
+            Ok::<_, PrepareProjectTargetBuildError>(dependency_manifest)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut declarations = Vec::new();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+
+    for dependency_manifest in direct_dependencies {
+        let dependency_package = package_name(&dependency_manifest)
+            .map(str::to_owned)
+            .map_err(|error| {
+                target_prep_dependency_manifest_failure(
+                    Some(&dependency_manifest.manifest_path),
+                    &error,
+                )
+            })?;
+        let interface_path = default_interface_path(&dependency_manifest).map_err(|error| {
+            target_prep_dependency_manifest_failure(
+                Some(&dependency_manifest.manifest_path),
+                &error,
+            )
+        })?;
+        let artifact = load_interface_artifact(&interface_path).map_err(|error| {
+            target_prep_dependency_interface_failure(
+                &dependency_manifest.manifest_path,
+                &dependency_package,
+                &interface_path,
+                error,
+            )
+        })?;
+
+        collect_dependency_source_modules(
+            &dependency_manifest.manifest_path,
+            &artifact.modules,
+            |dependency_source_path| {
+                fs::read_to_string(dependency_source_path).map_err(|error| {
+                    target_prep_dependency_source_read_failure(
+                        &dependency_manifest.manifest_path,
+                        &dependency_package,
+                        dependency_source_path,
+                        error,
+                    )
+                })
+            },
+            |dependency_source_path, dependency_source| {
+                parse_source(dependency_source).map_err(|_| {
+                    target_prep_dependency_source_parse_failure(
+                        &dependency_manifest.manifest_path,
+                        &dependency_package,
+                        dependency_source_path,
+                        "builtin extend method bridges",
+                    )
+                })
+            },
+            |source_module, dependency_source| {
+                let imported_builtin_methods = collect_module_imported_builtin_methods(
+                    &consumer_module,
+                    &dependency_package,
+                    source_module,
+                );
+                collect_dependency_module_builtin_method_forwarders(
+                    &dependency_package,
+                    &dependency_manifest.manifest_path,
+                    source_module,
+                    dependency_source,
+                    Some(&imported_builtin_methods),
+                    &mut owners_by_symbol,
+                    &mut declarations,
+                )
+                .map_err(|error| {
+                    dependency_extend_method_bridge_target_prep_error(
+                        error,
+                        &dependency_package,
+                        &dependency_manifest.manifest_path,
+                    )
+                })
+            },
+        )?;
+    }
+
+    Ok(declarations.join("\n\n"))
+}
+
+/// The consumer's module, or an empty one.
+///
+/// The consumer is read only to learn which dependency builtin types it imports;
+/// a source that does not parse imports none, and the build reports the parse
+/// error on its own pass.
+fn parse_consumer_module(source: &str) -> Module {
+    parse_source(source).unwrap_or_else(|_| Module {
+        package: None,
+        uses: Vec::new(),
+        items: Vec::new(),
+    })
+}
+
+/// The builtin imports of one dependency module, seen from the consumer.
+///
+/// A dependency module's import path is the path the consumer spells, so the same
+/// import collection every other bridge pass uses answers "does the consumer
+/// import this builtin type", for `use <package>.String`, `use
+/// <package>.{String, Int}` and `use <package>.String.size` alike.
+fn collect_module_imported_builtin_methods(
+    consumer_module: &Module,
+    dependency_package: &str,
+    dependency_module: &Module,
+) -> BTreeMap<String, Option<BTreeSet<String>>> {
+    let module_import_path =
+        dependency_interface_module_import_path(dependency_package, dependency_module);
+    collect_imported_dependency_builtin_methods(consumer_module, &module_import_path)
+}
+
+/// The builtin types the consumer imports from one dependency module.
+///
+/// `None` per builtin means ``every method that builtin's `extend` blocks
+/// declare'': `use <package>.String` imports the type, while
+/// `use <package>.String.size` imports one method of it and stays specific.
+pub(crate) fn collect_imported_dependency_builtin_methods(
+    consumer_module: &Module,
+    module_import_path: &[String],
+) -> BTreeMap<String, Option<BTreeSet<String>>> {
+    let mut imported = BTreeMap::<String, Option<BTreeSet<String>>>::new();
+
+    for use_decl in &consumer_module.uses {
+        let segments = &use_decl.prefix.segments;
+        if let Some(group) = &use_decl.group {
+            if segments.as_slice() != module_import_path {
+                continue;
+            }
+            for item in group {
+                if builtin_type_name(&item.name).is_some() {
+                    imported.entry(item.name.clone()).or_insert(None);
+                }
+            }
+            continue;
+        }
+
+        let Some(rest) = segments.strip_prefix(module_import_path) else {
+            continue;
+        };
+        let Some(builtin_name) = rest.first() else {
+            continue;
+        };
+        if builtin_type_name(builtin_name).is_none() {
+            continue;
+        }
+        let Some(method_name) = rest.get(1) else {
+            imported.entry(builtin_name.clone()).or_insert(None);
+            continue;
+        };
+        imported
+            .entry(builtin_name.clone())
+            .and_modify(|methods| {
+                // Importing the type imports every method of it, so a method
+                // import of the same type cannot narrow that back down.
+                if let Some(methods) = methods {
+                    methods.insert(method_name.clone());
+                }
+            })
+            .or_insert_with(|| Some(BTreeSet::from([method_name.clone()])));
+    }
+
+    imported
+}
+
+#[cfg(test)]
+#[path = "dependency_bridge_builtin_method_forwarders_tests.rs"]
+mod tests;

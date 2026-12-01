@@ -5,9 +5,10 @@ use ql_parser::parse_source;
 use ql_project::{load_project_manifest, package_name};
 
 use crate::build_plan::{PrepareProjectTargetBuildError, target_prep_dependency_manifest_failure};
+use crate::dependency_bridge_builtin_types::dependency_bridge_builtin_type_name;
 use crate::dependency_bridge_modules::dependency_interface_module_import_path;
 use crate::dependency_bridge_names::{
-    render_dependency_public_function_export_wrapper,
+    render_dependency_drop_export_wrapper, render_dependency_public_function_export_wrapper,
     render_dependency_public_method_export_wrapper,
 };
 use crate::dependency_bridge_public_types::{
@@ -68,6 +69,24 @@ fn render_public_dependency_function_export_wrappers_for_package(
             wrappers.push(wrapper);
         }
     }
+    for item in &module.items {
+        let ItemKind::Extend(extend_block) = &item.kind else {
+            continue;
+        };
+        let Some(builtin_name) = dependency_bridge_builtin_type_name(&extend_block.target) else {
+            continue;
+        };
+        for method in &extend_block.methods {
+            if let Some(wrapper) = render_dependency_public_method_export_wrapper(
+                &module_import_path,
+                builtin_name,
+                method,
+                source,
+            ) {
+                wrappers.push(wrapper);
+            }
+        }
+    }
     for struct_name in type_candidates.keys() {
         if type_candidates
             .get(struct_name)
@@ -88,8 +107,34 @@ fn render_public_dependency_function_export_wrappers_for_package(
             }
         }
     }
+    for type_name in destructor_types(&module) {
+        if let Some(wrapper) =
+            render_dependency_drop_export_wrapper(&module_import_path, &type_name)
+        {
+            wrappers.push(wrapper);
+        }
+    }
 
     wrappers.join("\n\n")
+}
+
+/// Every type this module gives a destructor to, in declaration order.
+fn destructor_types(module: &ql_ast::Module) -> Vec<String> {
+    let mut types = Vec::new();
+    for item in &module.items {
+        let ItemKind::Impl(impl_block) = &item.kind else {
+            continue;
+        };
+        let Some(type_name) =
+            crate::dependency_bridge_drop_forwarders::drop_impl_target_name(impl_block)
+        else {
+            continue;
+        };
+        if !types.contains(&type_name) {
+            types.push(type_name);
+        }
+    }
+    types
 }
 
 #[cfg(test)]

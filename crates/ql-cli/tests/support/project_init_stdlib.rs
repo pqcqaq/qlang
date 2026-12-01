@@ -361,7 +361,7 @@ pub fn expect_stdlib_starter_source(source: &str, context: &str) {
         "use std.array.at as at",
         "use std.array.contains as contains",
         "use std.array.count as count",
-        "use std.array.first_or as first_or",
+        "let first_value: Int = unwrap_or(at([2, 3, 4], 0), 0)",
         "use std.option.Option as Option",
         "use std.option.unwrap_or as unwrap_or",
         "use std.result.error_to_option as error_to_option",

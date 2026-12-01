@@ -40,6 +40,25 @@ pub(super) fn dependency_public_method_export_name(
     rendered
 }
 
+/// Symbol of the destructor bridge of one exported type.
+///
+/// A destructor is not a callable method: the exporting package exports one
+/// `extern "c"` function that consumes the value and lets the value's own
+/// scope drop it, and the importing package declares that symbol and forwards
+/// its `impl Drop` to it.
+pub(crate) fn dependency_drop_export_name(
+    module_import_path: &[String],
+    type_name: &str,
+) -> String {
+    let mut rendered = String::from("__ql_bridge_drop_");
+    for segment in module_import_path {
+        rendered.push_str(&sanitize_dependency_bridge_identifier_fragment(segment));
+        rendered.push('_');
+    }
+    rendered.push_str(&sanitize_dependency_bridge_identifier_fragment(type_name));
+    rendered
+}
+
 fn sanitize_dependency_bridge_identifier_fragment(fragment: &str) -> String {
     let mut rendered = String::new();
     for ch in fragment.chars() {

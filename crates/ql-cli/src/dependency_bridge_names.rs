@@ -3,7 +3,9 @@ use ql_ast::{FunctionDecl, Param, ReceiverKind, Visibility};
 pub(crate) use self::externs::{
     DependencyExternOwner, claim_dependency_extern_symbol, record_dependency_extern_declaration,
 };
-pub(crate) use self::identifiers::dependency_public_function_value_alias_name;
+pub(crate) use self::identifiers::{
+    dependency_drop_export_name, dependency_public_function_value_alias_name,
+};
 use self::identifiers::{
     dependency_public_function_export_name, dependency_public_method_export_name,
 };
@@ -132,23 +134,65 @@ pub(crate) fn render_imported_dependency_public_method_forwarder(
     function: &FunctionDecl,
     contents: &str,
 ) -> Option<String> {
+    render_imported_dependency_method_forwarder(
+        module_import_path,
+        "impl",
+        struct_name,
+        function,
+        contents,
+    )
+}
+
+/// Declares one imported dependency `extend <builtin>` method.
+///
+/// A builtin receiver type has no `impl` block the consumer could declare, so the
+/// forwarder writes the `extend` block itself. The consumer's method lookup scans
+/// every `extend` block in its module, which is what lets `text.size()` find the
+/// method the exporting package declared.
+pub(crate) fn render_imported_dependency_builtin_method_forwarder(
+    module_import_path: &[String],
+    builtin_name: &str,
+    function: &FunctionDecl,
+    contents: &str,
+) -> Option<String> {
+    render_imported_dependency_method_forwarder(
+        module_import_path,
+        "extend",
+        builtin_name,
+        function,
+        contents,
+    )
+}
+
+/// Renders the consumer-side forwarder of one imported method.
+///
+/// `block_keyword` is the `impl`/`extend` block the forwarder declares and
+/// `receiver_type` is what that block targets and what the `extern "c"` symbol
+/// takes as its receiver parameter.
+fn render_imported_dependency_method_forwarder(
+    module_import_path: &[String],
+    block_keyword: &str,
+    receiver_type: &str,
+    function: &FunctionDecl,
+    contents: &str,
+) -> Option<String> {
     if !supports_dependency_public_method_import_bridge(function) {
         return None;
     }
     let receiver_kind = dependency_bridge_receiver_kind(function)?;
     let ffi_params =
-        render_dependency_bridge_method_ffi_param_list(struct_name, function, contents);
+        render_dependency_bridge_method_ffi_param_list(receiver_type, function, contents);
     let method_params = render_dependency_bridge_method_param_list(function, contents)?;
     let args = render_dependency_bridge_method_arg_list("self", function);
     let return_suffix = render_dependency_bridge_return_suffix(function, contents);
     let export_name = dependency_public_method_export_name(
         module_import_path,
-        struct_name,
+        receiver_type,
         function.name.as_str(),
     );
     let visibility = render_dependency_bridge_visibility_prefix(&function.visibility);
     let mut rendered = format!("extern \"c\" fn {export_name}({ffi_params}){return_suffix}\n\n");
-    rendered.push_str(&format!("impl {struct_name} {{\n"));
+    rendered.push_str(&format!("{block_keyword} {receiver_type} {{\n"));
     rendered.push_str(&format!(
         "    {visibility}fn {}({method_params}){return_suffix} {{\n",
         function.name
@@ -312,6 +356,48 @@ fn render_dependency_bridge_receiver_text(kind: ReceiverKind) -> &'static str {
         ReceiverKind::Mutable => "var self",
         ReceiverKind::Move => "move self",
     }
+}
+
+/// Declares one imported dependency destructor bridge and the `impl Drop` that
+/// forwards this package's destructor call to it.
+///
+/// The exporting package owns the destructor body and exports it under
+/// `__ql_bridge_drop_<module>_<type>`. This package cannot name that body as
+/// a method — a destructor is not callable — so it declares the symbol and
+/// writes an ordinary local `impl Drop` whose only job is to consume the value.
+/// Declaring the `impl` locally is what makes the importing package's own MIR,
+/// borrow checks and drop glue see a local destructor at all.
+pub(crate) fn render_dependency_drop_forwarder(
+    module_import_path: &[String],
+    type_name: &str,
+) -> Option<String> {
+    let export_name = dependency_drop_export_name(module_import_path, type_name);
+    Some(format!(
+        "extern \"c\" fn {export_name}(receiver: {type_name}) -> Void\n\n\
+         impl Drop for {type_name} {{\n\
+         \x20   fn drop(move self) -> Void {{\n\
+         \x20       {export_name}(self)\n\
+         \x20       return\n\
+         \x20   }}\n\
+         }}"
+    ))
+}
+
+/// Renders the exporting package's destructor bridge body.
+///
+/// `receiver` is a moved-in value, so the body only has to bind it: the
+/// local's scope end runs the package's own `impl Drop` for the type.
+pub(crate) fn render_dependency_drop_export_wrapper(
+    module_import_path: &[String],
+    type_name: &str,
+) -> Option<String> {
+    let export_name = dependency_drop_export_name(module_import_path, type_name);
+    Some(format!(
+        "extern \"c\" pub fn {export_name}(receiver: {type_name}) -> Void {{\n\
+         \x20   let owned: {type_name} = receiver\n\
+         \x20   return\n\
+         }}"
+    ))
 }
 
 pub(crate) fn render_dependency_bridge_visibility_prefix(visibility: &Visibility) -> &'static str {

@@ -434,6 +434,25 @@ pub(crate) fn build_json_target_prep_failure(
         .dependency_manifest_path(dependency_manifest_path)
         .dependency_package(dependency_package)
         .symbol(symbol),
+        PrepareProjectTargetBuildFailureKind::DependencyExtendMethodConflict {
+            symbol,
+            first_package,
+            first_manifest_path,
+            conflicting_package,
+            conflicting_manifest_path,
+        } => BuildJsonTargetPrepDetails::new(
+            "dependency-extend-method-conflict",
+            format!(
+                "found conflicting direct dependency builtin extend method imports for `{symbol}`"
+            ),
+        )
+        .dependency_conflict(
+            symbol,
+            first_package,
+            first_manifest_path,
+            conflicting_package,
+            conflicting_manifest_path,
+        ),
         PrepareProjectTargetBuildFailureKind::DependencyTypeConflict {
             symbol,
             first_package,

@@ -33,7 +33,8 @@ fn stdlib_templates_exercise_core_option_result_and_array_dependencies() {
     assert!(lib.contains("use std.array.at as at"));
     assert!(lib.contains("use std.array.contains as contains"));
     assert!(lib.contains("use std.array.count as count"));
-    assert!(lib.contains("use std.array.first_or as first_or"));
+    assert!(lib.contains("use std.option.unwrap_or as unwrap_or"));
+    assert!(lib.contains("let first_value: Int = unwrap_or(at([2, 3, 4], 0), 0)"));
     assert!(lib.contains("let repeated: [Int; 3] = [1; 3]"));
     assert!(lib.contains("let option_value: Option[Int] = Option.Some(42)"));
     assert!(lib.contains("let missing: Option[Int] = Option.None"));

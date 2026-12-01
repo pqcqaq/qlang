@@ -24,6 +24,7 @@ fn module_type_declarations_report_local_conflicts() {
         None,
         None,
         &occupied_root_names,
+        true,
         &mut owners_by_symbol,
         &mut declarations,
     )

@@ -1,0 +1,286 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use ql_parser::parse_source;
+use ql_project::load_project_manifest;
+
+use crate::build_plan::{
+    PrepareProjectTargetBuildError, report_project_build_dependency_error,
+    target_prep_dependency_interface_failure, target_prep_dependency_manifest_failure,
+    target_prep_dependency_source_parse_failure, target_prep_dependency_source_read_failure,
+};
+use crate::dependency_bridge_imports::collect_top_level_definition_names;
+use crate::dependency_bridge_names::DependencyExternOwner;
+use crate::dependency_bridge_source_modules::collect_direct_dependency_source_module_bridge_items;
+use crate::project_reference_closure::load_reference_manifest_closure;
+
+pub(crate) fn render_direct_dependency_drop_forwarders(
+    command_label: &str,
+    manifest_path: &Path,
+    source: &str,
+    report_failure: bool,
+) -> Result<String, u8> {
+    let manifest = load_project_manifest(manifest_path).map_err(|error| {
+        if report_failure {
+            report_project_build_dependency_error(command_label, None, &error);
+        }
+        1
+    })?;
+    let direct_dependencies = load_reference_manifest_closure(&manifest).map_err(|error| {
+        if report_failure {
+            report_project_build_dependency_error(command_label, Some(manifest_path), &error);
+        }
+        1
+    })?;
+    let root_source_module = match parse_source(source) {
+        Ok(module) => module,
+        Err(_) => return Ok(String::new()),
+    };
+    let occupied_root_names = collect_top_level_definition_names(&root_source_module);
+
+    let mut declarations = Vec::new();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+
+    collect_direct_dependency_source_module_bridge_items(
+        &direct_dependencies,
+        &root_source_module,
+        |_dependency, error| {
+            if report_failure {
+                report_project_build_dependency_error(command_label, Some(manifest_path), error);
+            }
+            1
+        },
+        |_dependency, error| {
+            if report_failure {
+                report_project_build_dependency_error(command_label, Some(manifest_path), error);
+            }
+            1
+        },
+        |_dependency, _dependency_package, interface_path, error| {
+            if report_failure {
+                crate::dependency_bridge_reporting::report_dependency_interface_load_failure(
+                    command_label,
+                    manifest_path,
+                    "dependency drop bridges",
+                    interface_path,
+                    error,
+                );
+            }
+            1
+        },
+        |_dependency, _dependency_package, dependency_source_path| {
+            fs::read_to_string(dependency_source_path).map_err(|error| {
+                if report_failure {
+                    crate::dependency_bridge_reporting::report_dependency_source_read_failure(
+                        command_label,
+                        manifest_path,
+                        "dependency drop bridges",
+                        dependency_source_path,
+                        error,
+                    );
+                }
+                1
+            })
+        },
+        |_dependency, dependency_package, dependency_source_path, dependency_source| {
+            parse_source(dependency_source).map_err(|_| {
+                if report_failure {
+                    crate::dependency_bridge_reporting::report_dependency_source_parse_failure(
+                        command_label,
+                        dependency_package,
+                        dependency_source_path,
+                        "drop bridges",
+                    );
+                }
+                1
+            })
+        },
+        |dependency,
+         dependency_package,
+         source_module,
+         _dependency_source,
+         imported_externs,
+         module_import_path| {
+            collect_dependency_module_drop_forwarders(
+                dependency_package,
+                &dependency.manifest_path,
+                module_import_path,
+                source_module,
+                Some(imported_externs),
+                &occupied_root_names,
+                &mut owners_by_symbol,
+                &mut declarations,
+            );
+            Ok(())
+        },
+    )?;
+
+    Ok(declarations.join("\n\n"))
+}
+
+pub(crate) fn render_direct_dependency_drop_forwarders_quiet(
+    manifest_path: &Path,
+    source: &str,
+) -> Result<String, PrepareProjectTargetBuildError> {
+    let manifest = load_project_manifest(manifest_path)
+        .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
+    let root_source_module = match parse_source(source) {
+        Ok(module) => module,
+        Err(_) => return Ok(String::new()),
+    };
+    let occupied_root_names = collect_top_level_definition_names(&root_source_module);
+    let dependencies = load_reference_manifest_closure(&manifest)
+        .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
+
+    let mut declarations = Vec::new();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+
+    collect_direct_dependency_source_module_bridge_items(
+        &dependencies,
+        &root_source_module,
+        |dependency_manifest, error| {
+            target_prep_dependency_manifest_failure(Some(&dependency_manifest.manifest_path), error)
+        },
+        |dependency_manifest, error| {
+            target_prep_dependency_manifest_failure(Some(&dependency_manifest.manifest_path), error)
+        },
+        |dependency_manifest, dependency_package, interface_path, error| {
+            target_prep_dependency_interface_failure(
+                &dependency_manifest.manifest_path,
+                dependency_package,
+                interface_path,
+                error,
+            )
+        },
+        |dependency_manifest, dependency_package, dependency_source_path| {
+            fs::read_to_string(dependency_source_path).map_err(|error| {
+                target_prep_dependency_source_read_failure(
+                    &dependency_manifest.manifest_path,
+                    dependency_package,
+                    dependency_source_path,
+                    error,
+                )
+            })
+        },
+        |dependency_manifest, dependency_package, dependency_source_path, dependency_source| {
+            parse_source(dependency_source).map_err(|_| {
+                target_prep_dependency_source_parse_failure(
+                    &dependency_manifest.manifest_path,
+                    dependency_package,
+                    dependency_source_path,
+                    "drop bridges",
+                )
+            })
+        },
+        |dependency,
+         dependency_package,
+         source_module,
+         _dependency_source,
+         imported_externs,
+         module_import_path| {
+            collect_dependency_module_drop_forwarders(
+                dependency_package,
+                &dependency.manifest_path,
+                module_import_path,
+                source_module,
+                Some(imported_externs),
+                &occupied_root_names,
+                &mut owners_by_symbol,
+                &mut declarations,
+            );
+            Ok(())
+        },
+    )?;
+
+    Ok(declarations.join("\n\n"))
+}
+
+/// Renders the consumer-side declaration of every dependency destructor bridge
+/// the importing module needs.
+///
+/// A destructor is private and callable only from the value's own scope, so it
+/// cannot be bridged like a public method. The exporting package instead emits
+/// one `extern "c" pub fn __ql_bridge_drop_<module>_<type>(receiver: T)` that
+/// consumes the value; this function declares that symbol and writes the `impl
+/// Drop` that forwards the importing package's own destructor call to it. The
+/// importing package then has an ordinary local destructor, so MIR registers the
+/// drop, allocates the drop flag and codegen calls it like any other.
+fn collect_dependency_module_drop_forwarders(
+    dependency_package: &str,
+    dependency_manifest_path: &Path,
+    module_import_path: &[String],
+    module: &ql_ast::Module,
+    imported_externs: Option<&crate::dependency_bridge_imports::ImportedDependencyExterns>,
+    occupied_root_names: &BTreeSet<String>,
+    owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
+    declarations: &mut Vec<String>,
+) {
+    let mut emitted = BTreeSet::new();
+    for item in &module.items {
+        let ql_ast::ItemKind::Impl(impl_block) = &item.kind else {
+            continue;
+        };
+        let Some(type_name) = drop_impl_target_name(impl_block) else {
+            continue;
+        };
+        if !emitted.insert(type_name.clone()) {
+            continue;
+        }
+        let imported = imported_externs.is_none_or(|imports| {
+            crate::dependency_bridge_imports::dependency_extern_is_imported(
+                imports,
+                module_import_path,
+                &type_name,
+            )
+        });
+        if !imported || occupied_root_names.contains(&type_name) {
+            continue;
+        }
+        let symbol = crate::dependency_bridge_names::dependency_drop_export_name(
+            module_import_path,
+            &type_name,
+        );
+        let Some(rendered) = crate::dependency_bridge_names::render_dependency_drop_forwarder(
+            module_import_path,
+            &type_name,
+        ) else {
+            continue;
+        };
+        if crate::dependency_bridge_names::claim_dependency_extern_symbol(
+            dependency_package,
+            dependency_manifest_path,
+            &symbol,
+            owners_by_symbol,
+        )
+        .is_err()
+        {
+            continue;
+        }
+        declarations.push(rendered);
+    }
+}
+
+/// The type a `impl Drop for T` block destroys, spelled the way the bridge's
+/// type declaration spells it.
+pub(crate) fn drop_impl_target_name(impl_block: &ql_ast::ImplBlock) -> Option<String> {
+    let trait_ty = impl_block.trait_ty.as_ref()?;
+    let ql_ast::TypeExprKind::Named { path, args } = &trait_ty.kind else {
+        return None;
+    };
+    if !args.is_empty()
+        || !path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.as_str() == "Drop")
+    {
+        return None;
+    }
+    let ql_ast::TypeExprKind::Named { path, args } = &impl_block.target.kind else {
+        return None;
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    path.segments.last().map(|segment| segment.to_string())
+}
