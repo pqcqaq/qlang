@@ -32,11 +32,11 @@
 | `move self` 消费后使用被拒 | 已实测 | `v4_twice_take.ql` 报 ``local `f` was used after move ... consumed here by `move self` method `take` `` |
 | `move` 闭包捕获整体消费 | 已实测 | `ps_move_capture.ql` 报 ``captured here by `move` closure`` |
 | `trait impl` 一致性检查 | 已实测**完全不检查** | 缺方法体 `p29_missing_method.ql`、签名不符 `pd_wrong_sig.ql`、多写方法 `pe_extra_method.ql`、重复 impl `p30_dup_impl.ql`，`ql check` 全部 ok |
-| 泛型 `impl Drop for Holder[T]` | 已实测后端拒绝 | `p17_generic_drop_impl.ql` 报 ``does not support receiver parameter type `T` yet`` |
+| 泛型 `impl Drop for Holder[T]` | 已实测**明确拒绝**（2026-12-01 起是类型检查诊断） | `error: generic \`Drop\` implementations are not supported yet: \`impl[T] Drop for ...\` has no monomorphized destructor` |
 | 具体实例化 `impl Drop for Holder[Int]` | 已实测可用 | `p19_generic_drop_concrete.ql` exit=0 |
-| `defer` 里调方法 | 已实测**编译器 panic** | `u1_defer_method.ql`/`u2_defer_method_immut.ql` 报 `internal compiler error: prepared bool guard lowering ... should only render supported loadable guard expressions`（`crates/ql-codegen-llvm/src/renderer.rs:8650`） |
+| `defer` 里调方法 | 已实测**可用**（2026-12-01 修复） | 曾是编译器 panic（`u1_defer_method.ql` 报 `internal compiler error: prepared bool guard lowering ...`）；提交 `defer` 方法调用的 lowering 后，`defer trail.mark(1)` / `defer borrowed.scale(3)` 均按逆序执行，见 `ramdon_tests/executable_examples/74_sync_deferred_method_calls.ql` 与 golden `cleanup_method_call`。`String` 字面量实参已放开（2026-12-01，`fixtures/codegen/pass/cleanup_string_literal_argument.ql` 与其 golden） |
 | `defer` 里调跨包函数 | 已实测后端拒绝 | `py_writefile_direct.ql` 报 `LLVM IR backend foundation does not support cleanup lowering yet` |
-| `?` 真传播 | 已实测**没有** | `p11_try4.ql` exit=0，值原样留下；`docs/design/syntax.md:35` 亦记"仅词法接受" |
+| `?` 真传播 | 已由 task-23 实现（2026-12-01 起是 `Result`/`Option` 上的真传播，`?` 只接受这两种值） | `p11_try4.ql` 当时的"exit=0，值原样留下"已作废；`?` 走的是同一套 `emit_scope_exit`，析构照常跑 |
 | 运行期除零 | 已实测进程终止 | `p28_runtime_div.ql` exit=`-1073741795`（0xC000001D） |
 
 三处关键代码形状（已读源码，非猜测）：
@@ -174,10 +174,21 @@ bb_skip: storage_dead f
 | 正常落到作用域尾 | 跑 | `emit_scope_exit` 已有 |
 | `return` | 跑（沿途每个作用域各跑一次） | `defer` 在该路径已实测会跑（`s3_return_defer.ql` exit=40） |
 | `break`/`continue` | 跑（只跑被退出的那些作用域） | `defer` 已实测（`s2_break_exit.ql`/`s4_loop_defer_break.ql`） |
-| `?` 传播 | 需要跑，但**今天 `?` 没有传播** | 已实测 `p11_try4.ql` exit=0，值原样留下。所以 `?` 不是本设计的实现前提；`?` 真正实现时接同一套 `emit_scope_exit` |
+| `?` 传播 | 跑 | `?` 已由 task-23 实现真传播，走的是同一套 `emit_scope_exit`（本节写的 `p11_try4.ql` 已作废） |
 | 进程级终止（除零、显式退出） | **不保证** | 已实测 `p28_runtime_div.ql` exit=`-1073741795`。规定：文档不承诺 trap 路径上的析构 |
 
 一条实测出来的坑，验收时必须绕开：**`return` 的值在 cleanup 之前求值**，所以 cleanup 里改局部变量改不动返回值。`p23_defer_write.ql`（`defer total = total + 100; total = 2; return total`）exit=2 而不是 102；`p4_defer_order.ql` exit=5 同理。推论：**不要用返回值观测析构**，验收点用副作用（文件被关、外部计数器、后续 `extern "c"` 调用）。
+### 2026-12-01 的实测清单（本轮实现后逐条跑过）
+
+| 行为 | 状态 | 证据 |
+| --- | --- | --- |
+| 数组 `[T; N]` 的元素按下标析构 | **已实现** | `ramdon_tests/executable_examples/81_sync_array_elements_drop_in_index_order.ql` exit=42（`[Item; 3]` 各析构一次，按下标 1→2→3 记成 `10203`）；golden `tests/codegen/pass/drop_glue_array.ll`（每个元素一次 `getelementptr` + `call void @ql_2_drop`） |
+| 元组的元素按下标析构 | **已实现** | `target\impl-drop2\probes\tup2.ql` exit=42（`(Item, Item)` 依次析构，记成 `102`） |
+| 无自有 `impl Drop`、但字段有析构的聚合仍析构字段 | **已实现（传递式）** | `target\impl-drop2\probes\transitive.ql` 追加 `I`；`10b-array-of-drop` 从 0 次析构变为 `DD`；`06e-field-init` 从 0 次变为 `I` |
+| 返回值内嵌局部不被被调方析构 | **已实现** | `target\audit-drop\18d-return-embedded-uaf` 从 `CE` 变为 `EP` exit=5（`make_mid` 里 `$return` 之后不再跑源局部的析构） |
+| 移进聚合字段后源局部不再析构 | **已实现** | `movefield.ql` 从 `OII`（二次析构）变为 `OI`；`crates/ql-mir/tests/drop_lowering.rs` 的 `a_value_moved_into_a_struct_field_clears_its_own_drop_flag` |
+| `&droppable` 逃逸 | **已拒绝（类型级诊断）** | `06h-address-escape` 报 `` error: cannot take the address of a value of type `Block` because it has a destructor ``；`crates/ql-borrowck/tests/drop_semantics.rs` 的 `taking_the_address_of_a_drop_value_is_rejected` |
+| 数组/元组元素析构的签名收集 | **已修（曾 ICE）** | `r2-31-array-panic-min/a-minimal-1elem` 从 `internal compiler error: a destructor reached by drop glue should be collected`（`renderer.rs:271` 的 `expect`）变为 exit=0；收集侧改为按数组/元组递归，且 `render_destructor_call` 不再 `expect`（缺签名由 `check_drop_glue_signatures` 出诊断） |
 
 ## 六、FFI 句柄
 
@@ -224,7 +235,7 @@ fn main() -> Int {
 1. 资源类型上还挂着 `open: Bool` 这种手写状态位——等 `Drop` 与不可复制语义落地后删掉
 2. `close_file` 返回 `Int` 而不是 `Void`：`free` 返回 `Void`，而 `-> Void` 的函数体里"调用语句不在块尾就不解析"（`stdlib/packages/io/src/lib.ql` 的 `release` 注释已记这条权宜）；`impl Drop` 的 `-> Void` 方法体里可以直接写裸调用（已实测 `r2_drop_bare_void.ql`、`r1_drop_body_void.ql` check/run 均通过）
 
-另外，**手动 `f.drop()` 今天也走不通**：`defer b.drop()` 已实测触发编译器 panic（`u1_defer_method.ql`，`renderer.rs:8650`）。所以上面这段示例里必须是 `defer close_file(f)` 而不是 `defer f.drop()`。
+另外，**手动 `f.drop()` 今天可以写了**：`defer` 里的方法调用已能 lower（`defer trail.mark(1)` 见 `74_sync_deferred_method_calls.ql`），所以 `defer f.drop()` 不再 panic。上面的示例仍用 `defer close_file(f)` 是因为它演示的是"没有 `Drop` 时"的写法。
 
 ### 目标形态（今天不编译：目标块）
 
@@ -285,7 +296,7 @@ fn main() -> Int {
 - 无 GC、无引用计数、无 `Shared[T]`/`Weak[T]`/`Mutex[T]`（`docs/design/runtime-memory.md:42-58` 已记全部未实现）
 - 无借用语法，用户写不出引用
 - `defer` 保留：它是"顺序敏感、类型化不了"的清理（写日志、恢复全局标志），析构替代不了它
-- 数组/`Vec` 的容量增长与元素析构：`Vec[T]` 本身不存在（自举路线图阶段 B 把它列为缺口），所以元素析构跟着它一起不做
+- 数组/`Vec` 的容量增长与元素析构：`Vec[T]` 本身不存在（自举路线图阶段 B 把它列为缺口），所以 `Vec` 的元素析构跟着它一起不做；**固定长度数组 `[T; N]` 与元组的元素析构已实现**（2026-12-01，按下标逐个析构）
 
 ## 八、一条不可绕开的语义决定：`impl Drop` 的类型失去复制语义
 
@@ -342,8 +353,8 @@ consume(f)      // 报错：local `f` was used after move
 
 1. 泛型类型上的 `Drop`（`impl[T] Drop for X[T]`）——被后端拒（已实测），等 monomorphization
 2. 临时值的析构（`open_file(p).read_into(buf)` 的泄漏）——四步之后
-3. 数组/`Vec` 的元素析构——`Vec[T]` 不存在
-4. `?` 传播时的析构——`?` 本身还没实现（已实测）
+3. `Vec[T]` 的元素析构——`Vec[T]` 不存在。固定长度数组 `[T; N]` 与元组**已按下标析构**（2026-12-01）
+4. `?` 传播时的析构——`?` 已由 task-23 实现，走同一套 `emit_scope_exit`
 5. trap/进程终止路径的析构
 6. 移动语义扩展到参数修饰（`fn f(move x: X)` 是解析错误，本期不引入）
 7. 复制/克隆 trait
@@ -353,14 +364,14 @@ consume(f)      // 报错：local `f` was used after move
 
 | 风险 | 现状证据 | 处置 |
 | --- | --- | --- |
-| `defer` 里调方法今天直接 panic | 已实测 `u1_defer_method.ql`，`renderer.rs:8650` | 本设计的"用户显式 drop"路径全被这颗雷挡住，**建议先修它**（`defer` 的 cleanup 表达式支持面收窄或扩展，二选一），否则第 4 步验收只能靠 `free` 这类 `extern` 自由函数 |
+| `defer` 里调方法已修、可用来做显式 drop | 已实测 `74_sync_deferred_method_calls.ql`、`defer trail.mark(1)` 逆序执行 | "用户显式 drop"路径不再被这颗雷挡住；`String` 字面量实参已放开（`cleanup_string_literal_argument`） |
 | `defer` 里调跨包函数被拒 | 已实测 `py_writefile_direct.ql` | 同上：`supports_cleanup_expr` 的白名单比普通表达式窄 |
-| `trait impl` 一致性零检查 | 已实测四种形状全 ok | 第 1 步顺带补；不补则"写了 `impl Drop` 但方法名打错"能静默通过 |
+| `trait impl` 一致性零检查 | 已实测**已补齐**（2026-12-01） | 缺方法体 `p29_missing_method.ql`→`missing method \`bonus\` in \`impl Score for Counter\``；签名不符 `pd_wrong_sig.ql`→`has the wrong signature: trait declares ... implementation declares ...`；多写方法→`method \`bonus\` is not a member of trait \`Score\``；重复 impl `p30_dup_impl.ql`→`conflicting implementations of \`Score\` for \`Counter\``。`crates/ql-typeck/src/trait_impls.rs` 覆盖这四类 + 泛型 impl 与默认方法体 |
 | 部分移动与 `Drop` 冲突 | 已实测 `pl_partial_then_whole.ql` | 第 4 节：先报错，按字段 flag 落地后再放开 |
 | 复制语义分化 | 已实测 `p18_copyable.ql` | 第 8 节：靠现有移动诊断，诊断文案要写清"`X` 实现了 `Drop`，因此不可复制" |
 | 析构顺序与 `defer` 的相对关系被实现方改掉 | — | 第 3 节已定死：`defer` 一律早于自动析构。这是一条会被"按声明顺序"的直觉改坏的规定 |
 | 二次释放 | 已实测 `v5_twice_drop.ql` 今天已被 used-after-move 拦住 | 显式调用已拦住；**隐式**析构依赖 flag，所以第 3 步的 flag 清零与移动判定必须是同一数据源 |
-| 与 `?` 交错 | `?` 未实现 | 实现 `?` 的 agent 必须同时接 `emit_scope_exit` |
+| 与 `?` 交错 | `?` 已由 task-23 实现 | 实现方已接同一套 `emit_scope_exit`；本设计不再需要额外约定 |
 | 泛型 Drop 与泛型 `impl` 一起阻塞 | 已实测 `p17_generic_drop_impl.ql`、`p14_generic_impl.ql` | 排期上把泛型 `impl` 的 monomorphization 当前置 |
 
 ## 十一、一句话契约

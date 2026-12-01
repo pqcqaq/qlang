@@ -148,7 +148,9 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 成员是 10 个 std 包加 1 个示例：`packages/{core,option,result,array,test,string,memory,io,strconv,hashmap}` 与 `examples/starter`。
 
-各包规模（`src/lib.ql`）：`std.core` 151 行 / 16 个 fn，`std.option` 90 / 10，`std.result` 112 / 12，`std.array` 267 / 25（12 个数组 helper + 13 个 `vec_*`），`std.test` 53 / 6，`std.string` 565 / 22，`std.memory` 236 / 29，`std.io` 478 / 13，`std.strconv` 206 / 6，`std.hashmap` 545 / 16。十包合计 **155** 个 `pub fn`。按 `docs/design/standard-library.md` §3 迁移后实测（2026-11-30），后五包与同文 §7 同批实测（2026-12-01）。
+各包规模（`src/lib.ql`，**实测于 2026-12-01（HEAD `2d711e9a`，工作树 `stdlib/` 无改动）**）：`std.core` 151 行 / 16 个自由 fn，`std.option` 90 / 10，`std.result` 112 / 12，`std.array` 241 / 22（定长 helper + `Vec[T]` 的 `vec_*`），`std.test` 53 / 6，`std.string` 608 / 21，`std.memory` 219 / 20，`std.io` 635 / **17**（11 个自由函数 + 6 个 `File` 方法），`std.strconv` 242 / 6，`std.hashmap` 593 / 16（15 个自由函数 + 1 个方法 `free`）。十包合计 **146** 个 `pub fn`（**139 个自由函数 + 7 个类型上的方法**）。实测命令：`(Get-Content stdlib\packages\<pkg>\src\lib.ql).Count`、`Select-String -Path stdlib\packages\*\src\lib.ql -Pattern '^pub fn '`（139）、`-Pattern '^    pub fn '`（7）。
+
+**历史值（保留作对照，勿再引用）**：本轮之前本段写 `std.string` 565 / 22、`std.memory` 236 / 29、`std.io` 478 / 13、`std.hashmap` 545 / 16、`std.strconv` 206 / 6，合计 155——那批数与当时的 HEAD 也有出入；随后按 `61fbcbf4` 快照订正为 159（152 自由 + 7 方法）；`5d335d15`（删 13 个冗余 `pub fn`）与 `array`/`string`/`memory` 的重写之后，**今天的实测是 146**。
 
 每个包有 `qlang.toml`、`std.<pkg>.qi`、`src/lib.ql`、`tests/smoke.ql`。
 
@@ -173,9 +175,9 @@ trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包�
 
 调用侧：`first[T, N](values: [T; N])`，调用 `first([1, 2 + 3, 4])` 推得 `N = 3`。证据：`crates/ql-cli/src/dependency_generic_bridge/instantiations_arrays_tests.rs:65-88`。
 
-跨包后端仍保守。`imported value lowering` 与跨包泛型参数类型会被拒绝。证据：`crates/ql-codegen-llvm/src/emitter.rs:6310`。
+跨包后端仍保守。`imported value lowering` 与跨包泛型参数类型会被拒绝。证据：`crates/ql-codegen-llvm/src/emitter.rs:7051`（**行号订正于 2026-12-01**；原引 `:6310` 已因后续提交移动）。
 
-`ql test stdlib` 当前 11 passed / 0 failed（2026-12-01）。
+`ql test stdlib` 当前 11 passed / 0 failed（2026-12-01 实测）。**订正**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，工作树上同一条命令为 exit 1”——那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原，工作树与 HEAD 的 `stdlib/` 一致。
 
 失败已修（2026-11-29）。此前报的是链接期缺 bridge 符号（`undefined reference to __ql_bridge_std_core_implies_bool` 等），但真因是**静态库链接顺序**（消费者要排在被依赖库之前，GNU ld 单遍顺序扫描），不是符号缺失——bridge 符号本身一直生成完整。
 
@@ -235,15 +237,15 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 - 集合以定长为主：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:14`）；数组字面量不能拼接；`a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`（`extend [Int; 3]` 可自行补方法，泛型接收者还不能生成代码）。`std.array` 现有 25 个 `pub fn`：12 个定长 helper 加 13 个 `vec_*`，可增长容器只到库级模式，没有语言内置容器类型。
 - `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
 - 泛型 struct 部分可用：`let b: Box2[Int] = Box2 { value: 42 }` 这类上下文推断字面量能 build；显式 `Box2[Int] { value: 42 }` 仍报 ``expected `;` or end of block``；泛型函数体直接 lower 仍被后端拒绝。
-- 无文件与进程 I/O 的 native 实现：`ql-runtime` 只有能力枚举与 hook 契约。文件 I/O 的库层实现已落地 —— `std.io`（13 个 `pub fn`）用 `extern "c"` 封 C 的 `stdio`：`write_file` / `append_file` / `read_file` / `read_all` / `create_file` / `file_size` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path` / `free_string`，依赖 `fopen` / `fread` / `fwrite` / `fclose` / `fseek` / `ftell` / `rename` / `remove` / `_mkdir` / `_rmdir` / `_access` 与 `malloc` / `free`；`Int` 约定是 `-1` 失败、写入类返回写入字节数。进程 I/O 仍无。见 `docs/design/standard-library.md` §7。
+- 无文件与进程 I/O 的 native 实现：`ql-runtime` 只有能力枚举与 hook 契约。文件 I/O 的库层实现已落地 —— `std.io`（**11 个自由 `pub fn` + 6 个 `File` 方法，合计 17 个 `pub fn`**；订正：旧值 13 个自由函数）用 `extern "c"` 封 C 的 `stdio`：`open` / `close_file` / `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path` / `free_string`（**订正于 2026-12-01：旧清单里的 `append_file` / `read_all` / `create_file` / `file_size` 在 HEAD 里不存在，`Select-String` 0 命中；`read_file` 返回的是新分配的 `(String, Int)`**），依赖 `_wfopen` / `fread` / `fwrite` / `fclose` / `_fseeki64` / `_ftelli64` / `_wrename` / `_wremove` / `_wmkdir` / `_wrmdir` / `_waccess` / `MultiByteToWideChar` 与 `malloc` / `free`；`Int` 约定是 `-1` 失败、写入类返回写入字节数。进程 I/O 仍无。见 `docs/design/standard-library.md` §7。
 - 闭包已实现，或模式不支持：闭包用 `(x: Int) => x`；`|x: Int| x` 不是 Qlang 写法，报 `unexpected |; only || is currently supported`。或模式 `1 | 2 =>` 同样不支持。
 - 无元组字段访问：`p.0` 报 `expected expression`。
 - `loop` 只是语句：`let x = loop { break 1 }` 报 `expected expression`。
-- 无 prelude：`Result`/`Option` 必须 `use std.result.{Result}` 导入，否则报 `unresolved type Result`。导入之后可以作函数返回类型并在调用点 lower（2026-11-30 实测）；`?` 仍无真实传播语义。
+- 无 prelude：`Result`/`Option` 必须 `use std.result.{Result}` 导入，否则报 `unresolved type Result`。导入之后可以作函数返回类型并在调用点 lower——但**只在包内**（包路径 `ql run <dir>`，2026-12-01 实测）：同样的源**单文件**编译（`ql build lowered.ql --emit exe`）仍报 ``LLVM IR backend foundation does not support return type `std.option.Option[Int]` yet``，因为单文件入口没有依赖桥。**`?` 的真传播已由 task-23 实现**（2026-12-01，`2d711e9a`：`TerminatorKind::Question` 走同一套 `emit_scope_exit`，错误路径与 `return` 同序）；但**跨包的 `std.result.Result`/`std.option.Option` 上仍报** ``the `?` operator expects a `Result` or `Option` value``（task-49，`crates/ql-typeck/src/typing.rs:1615 question_plan_for` 用本地 module 查依赖包的 `item_id`）。
 
 ## 未支持
 
-- 跨包值 lowering：`imported value lowering` 路径仍被拒绝。见 `crates/ql-codegen-llvm/src/emitter.rs:6362`。跨包公开函数与类型现在先经 `crates/ql-cli/src/dependency_bridge_package_imports.rs` 的 module-qualified bridge 变换，因此普通依赖项目可以正常导入调用。
+- 跨包值 lowering：把导入的函数当**值**用（`apply(len, 41)` 里的 `len` 来自依赖包）仍报 `imported value lowering`，见 `crates/ql-codegen-llvm/src/emitter.rs:6648`；普通导入调用与 module-qualified / 分组导入（`array.at(...)`、`use std.option.{Option}`）已可用，证据 `crates/ql-cli/tests/project_run_dependency_group_imports.rs`。**行号订正**：`does not support imported value lowering yet` 的消息点今天在 `crates/ql-codegen-llvm/src/emitter.rs:7051`（原引 `:6648` 已移动）。
 - 泛型函数体直接 lower：带 `generics` 的函数进后端即报错。见 `crates/ql-codegen-llvm/src/emitter.rs:890`。
 - 完整 trait solver：目前只有直接 trait method 调用。
 - effect system：语言层没有 effect 类型。
