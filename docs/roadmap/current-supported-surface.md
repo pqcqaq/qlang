@@ -120,6 +120,8 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 `ql check stdlib/examples/starter` 退出 0。`ql run stdlib/examples/starter` 退出 0。实测。
 
+阶段 A 的出口门——一个纯 Qlang 程序走通 `ql build` + `ql run` 全链路——是 `examples/stdlib-pipeline`（793 行，依赖 `std.string` 与 `std.io`，非 workspace 成员）。它现在有回归：`crates/ql-cli/tests/project_run_examples_pipeline.rs` 从 workspace 根 `ql run examples/stdlib-pipeline`（就地、临时目录不参与），断言退出码 42、stdout/stderr 皆空、`target/examples/stdlib-pipeline/summary.tsv` 的前四行恰为 `# records: 7` / `# skipped: 5` / `# keys: 4` / `# total: 139`，所以示例一旦坏掉（如 `std.io.read_all` 改名成 `read_file` 那次）会失败而不是腐烂成静默。实测 2026-12-01。
+
 `ql ffi header <file>` 输出 C header。实测 `tests/ffi/pass/extern_c_import_block.ql` 写出 `.h` 并退出 0。
 
 `ql project init --stdlib <stdlib 根>` 生成依赖 5 个 std 包的 workspace。实测生成后 `check`、`run`、`test` 均通过。
