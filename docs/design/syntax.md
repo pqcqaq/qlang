@@ -57,8 +57,6 @@
 package http.server
 
 use std.result.Result
-use std.result.ok as ok
-use std.result.err as err
 
 pub data struct Config {
     host: String,
@@ -78,14 +76,14 @@ impl Config {
 
 fn parse_port(raw: Int) -> Result[Int, HttpError] {
     match raw > 0 {
-        true => ok(raw),
-        _ => err(HttpError.InvalidRequest("invalid port")),
+        true => Result.Ok(raw),
+        _ => Result.Err(HttpError.InvalidRequest("invalid port")),
     }
 }
 
 async fn handle(port: Int) -> Result[Int, HttpError] {
     defer finish(port)
-    return ok(port)
+    return Result.Ok(port)
 }
 
 fn finish(port: Int) -> Void { }
@@ -95,7 +93,7 @@ pub async fn serve(config: Config) -> Result[Int, HttpError] {
     for await value in [port, port] {
         spawn handle(value)
     }
-    return ok(port)
+    return Result.Ok(port)
 }
 
 fn main() -> Int {
@@ -105,7 +103,7 @@ fn main() -> Int {
 }
 ```
 
-两点说明：`f"..."` 只把文本原样输出，不展开 `{...}`；`?` 见「错误传播」一节，当前示例用 `match` 展开是因为这段代码来自 `?` 尚无传播语义的版本。
+两点说明：`f"..."` 只把文本原样输出，不展开 `{...}`；这段示例用 `match` 展开，是因为它也要被 `ql build --emit llvm-ir` 的单文件路径接受——`?` 的传播语义见「错误传播」一节（2026-12-02 实测已实现，其值类型是载荷而不是原 `Result`）。
 
 ## 总体风格
 
