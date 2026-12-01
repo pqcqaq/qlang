@@ -12,7 +12,8 @@ mod types;
 mod typing;
 
 pub use checker::{
-    FieldTarget, MemberTarget, MethodTarget, QuestionPlan, TypeckResult, analyze_module, check_module,
+    FieldTarget, MemberTarget, MethodTarget, QuestionPlan, TypeckResult, analyze_module,
+    check_module,
 };
 pub use drop_impl::{DropImpls, check_module as check_drop_module};
 pub use types::{Ty, TyArrayLen, lower_type};
