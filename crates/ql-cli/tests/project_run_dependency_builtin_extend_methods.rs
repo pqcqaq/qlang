@@ -1,6 +1,9 @@
 mod support;
 
 use ql_driver::{ToolchainOptions, discover_toolchain};
+use support::project_run_dependencies::{
+    expect_dependency_run_project_exits, write_dependency_run_project,
+};
 use support::{
     TempDir, executable_output_path, expect_exit_code, expect_file_exists, expect_silent_output,
     expect_stderr_contains, ql_command, run_command_capture, static_library_output_path,
@@ -229,4 +232,53 @@ fn main() -> Int {
         "keep direct dependency extend method names unique across packages",
     )
     .expect("the collision should tell the author how to resolve it");
+}
+
+/// A package that reshapes its builtin methods into one import line spells the
+/// group form `use dep.String.{m1, m2}`. The group import names its items as
+/// bare identifiers and carries the builtin type in the prefix, so the bridge has
+/// to read the type out of the prefix; it used to match only the
+/// type-naming group (`use dep.{String}`) and dropped every method of the
+/// method-naming one, which surfaced as `unknown member`.
+#[test]
+fn run_package_path_supports_a_group_import_of_dependency_builtin_extend_methods() {
+    if !toolchain_available("`ql run` dependency builtin extend group import test") {
+        return;
+    }
+
+    let fixture = write_dependency_run_project(
+        "ql-project-run-builtin-extend-method-group-import",
+        r#"extend String {
+    pub fn text_len(self) -> Int {
+        let copy: String = self
+        let view: *const *const U8 = unsafe { (&copy) as *const *const U8 }
+        let length_slot: *const Int = unsafe { view as *const Int }
+        let length_address: *const Int = unsafe { length_slot + 1 }
+        return unsafe { *length_address }
+    }
+    pub fn text_byte_at(self, index: Int) -> Int {
+        let copy: String = self
+        let view: *const *const U8 = unsafe { (&copy) as *const *const U8 }
+        let bytes: *const U8 = unsafe { *view }
+        let one: *const U8 = unsafe { bytes + index }
+        let byte: U8 = unsafe { *one }
+        return byte as Int
+    }
+}
+"#,
+        r#"use dep.String.{text_len, text_byte_at}
+
+fn main() -> Int {
+    let s: String = "abcdef"
+    return s.text_len() * 10 + s.text_byte_at(2) - 117
+}
+"#,
+    );
+    expect_dependency_run_project_exits(
+        "project-run-builtin-extend-method-group-import",
+        "package path run with a group import of dependency builtin extend methods",
+        "`ql run` dependency builtin extend method group import",
+        &fixture,
+        42,
+    );
 }

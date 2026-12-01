@@ -38,6 +38,48 @@ fn two_extend_method_imports_of_one_builtin_type_are_collected() {
 }
 
 #[test]
+fn a_group_import_of_one_builtin_type_still_imports_every_extend_method_of_it() {
+    let imported = imported_for("use texts.{String, Int}\n");
+
+    assert_eq!(imported.get("String"), Some(&None));
+}
+
+#[test]
+fn a_group_import_of_several_extend_methods_of_one_builtin_type_is_collected() {
+    let imported = imported_for("use texts.String.{size, trimmed}\n");
+
+    assert_eq!(
+        imported.get("String"),
+        Some(&Some(BTreeSet::from([
+            "size".to_owned(),
+            "trimmed".to_owned()
+        ])))
+    );
+}
+
+#[test]
+fn a_group_import_of_a_builtin_method_and_a_single_name_import_are_merged() {
+    let imported = imported_for("use texts.String.{size}\nuse texts.String.trimmed\n");
+
+    assert_eq!(
+        imported.get("String"),
+        Some(&Some(BTreeSet::from([
+            "size".to_owned(),
+            "trimmed".to_owned()
+        ])))
+    );
+}
+
+#[test]
+fn a_group_import_of_a_builtin_type_imports_every_method_even_beside_a_method_import() {
+    let imported = imported_for("use texts.String.size\nuse texts.{String}\n");
+    assert_eq!(imported.get("String"), Some(&None));
+
+    let imported = imported_for("use texts.{String}\nuse texts.String.size\n");
+    assert_eq!(imported.get("String"), Some(&None));
+}
+
+#[test]
 fn importing_a_non_builtin_symbol_imports_no_extend_methods() {
     let imported = imported_for("use texts.text_size\n");
 

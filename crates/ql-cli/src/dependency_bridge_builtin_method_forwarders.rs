@@ -431,12 +431,39 @@ pub(crate) fn collect_imported_dependency_builtin_methods(
     for use_decl in &consumer_module.uses {
         let segments = &use_decl.prefix.segments;
         if let Some(group) = &use_decl.group {
-            if segments.as_slice() != module_import_path {
-                continue;
-            }
-            for item in group {
-                if builtin_type_name(&item.name).is_some() {
-                    imported.entry(item.name.clone()).or_insert(None);
+            // A group import spells its items as bare identifiers, so it takes
+            // two shapes: `use <module>.{String, Int}` names builtin types
+            // and `use <module>.String.{size, trimmed}` names methods of one
+            // builtin type, with the type carried by the prefix. Both bind the
+            // same thing a single-name import binds, so both are collected here
+            // rather than only the type-naming one.
+            let group_builtin = match segments.strip_prefix(module_import_path) {
+                Some([]) => None,
+                Some([builtin_name]) if builtin_type_name(builtin_name).is_some() => {
+                    Some(builtin_name.clone())
+                }
+                _ => continue,
+            };
+            match group_builtin {
+                None => {
+                    for item in group {
+                        if builtin_type_name(&item.name).is_some() {
+                            // Importing the type imports every method of it, so
+                            // a method import of the same type cannot narrow
+                            // that back down, whichever spelling came first.
+                            imported.insert(item.name.clone(), None);
+                        }
+                    }
+                }
+                Some(builtin_name) => {
+                    let methods = imported
+                        .entry(builtin_name)
+                        .or_insert_with(|| Some(BTreeSet::new()));
+                    if let Some(methods) = methods {
+                        for item in group {
+                            methods.insert(item.name.clone());
+                        }
+                    }
                 }
             }
             continue;
@@ -452,7 +479,9 @@ pub(crate) fn collect_imported_dependency_builtin_methods(
             continue;
         }
         let Some(method_name) = rest.get(1) else {
-            imported.entry(builtin_name.clone()).or_insert(None);
+            // Same rule as the group spelling: importing the type imports every
+            // method of it, even when a method of it was imported first.
+            imported.insert(builtin_name.clone(), None);
             continue;
         };
         imported
