@@ -1077,23 +1077,36 @@ fn pick(result: Result[Int, Int]) -> Int {
 - 操作数是枚举且带 `Ok`+`Err` 或 `Some`+`None` 变体对时，`?` 求值为**成功载荷** `T`。
 - 错误路径把**错误载荷原样**装回函数返回类型的同名错误变体（不包装、不 cast），写进返回槽，然后走与 `return` 同一套作用域退出（`defer` 逆序 + 析构），所以错误路径上的清理与正常返回一致。
 - 只允许出现在返回 `Result` / `Option` 的函数里；错误类型不一致、枚举不同、操作数不是这两种，各有一条专门诊断（「returns the error unchanged」「cannot propagate ... from a function that returns」「expects a `Result` or `Option` value」）。
+- **`?` 的值是载荷，不是原来的 `Result`**：`Result[Int, Int]` 上 `?` 的类型是 `Int`，`Option[Int]` 上是 `Int`。所以 `fn f() -> Result[Int, Int]` 里写 `return g(x)?` 是类型错（`return value has type mismatch: expected `Result[Int, Int]`, found `Int``），要写成 `return Result.Ok(g(x)?)`；要用载荷就 `let value: Int = g(x)?`（2026-12-02 实测）。
 - **已知边界**：`defer` 里的 `?` 被后端拒绝（`does not support cleanup lowering yet`）；**跨包**的 `std.result.Result` / `std.option.Option` 值上仍报 `expects a `Result` or `Option` value`（`?` 读的是本地 module 的 item，依赖包的类型解析不到，issue 见 `current-supported-surface.md`）。
 
-实际写法用 `match`：
+实际写法（2026-12-02 实测 `ql run` exit 42）：
 
 ```ql
 use std.result.Result
-use std.result.ok
-use std.result.err
 
 fn parse_port(raw: Int) -> Result[Int, Int] {
     return match raw > 0 {
-        true => ok(raw),
-        _ => err(-1),
+        true => Result.Ok(raw),
+        _ => Result.Err(0 - 1),
     }
+}
+
+fn port_of(raw: Int) -> Result[Int, Int] {
+    let port: Int = parse_port(raw)?    // `?` 的值是载荷 Int
+    return Result.Ok(port * 2)
+}
+
+fn main() -> Int {
+    let doubled: Int = match port_of(21) {
+        Result.Ok(value) => value,
+        Result.Err(code) => code,
+    }
+    return doubled
 }
 ```
 
+**`use std.result.ok` 这类「返回 `Result` 的自由构造函数」今天还不能用**：`ok(value)` / `err(code)` 在 codegen 报 `LLVM IR backend foundation does not support imported value lowering yet`（`crates/ql-codegen-llvm/src/emitter.rs:7049`）；构造 `Result` 请直接用 `Result.Ok(..)` / `Result.Err(..)` 变体路径。
 `Result` 与 `Option` 来自 stdlib 包 `std.result` / `std.option`，不是内建类型，也不自动导入。
 
 ### 异步
