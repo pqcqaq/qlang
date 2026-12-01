@@ -463,7 +463,7 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 三路比较叫 **`order`，不叫 `compare`**：`std.core` 已经有 `compare(Int, Int)`，而跨包直接依赖的公开函数导入是**按原始符号名**判重的（`crates/ql-cli/src/dependency_bridge_public_function_errors.rs:31-40` 的 `DependencyConflict` 分支），两个包同时进依赖图就在 `ql run` 阶段报错。`order` 是字典序折成 `-1`/`0`/`1`，调用方只该依赖符号。**订正（2026-12-01）**：这段说“判重按原始符号名、`use … as` 不救”**只对类型成立，对函数不成立**——两个包各用不同别名导入同名函数（`use std.array.len as array_len` + `use std.string.len as string_len`）实测 **exit 5 通过**（`target/api-audit/probe/q25-name-collision`）；裸名导入才报 `found conflicting direct dependency public function imports for `len``（`q26-collide-bare`）。
 
-分配：`concat`/`slice`/`repeat`/`trim`/`to_upper`/`to_lower`/`join`/`join_tail`/`join_two`/`replace`/`split_into` 的每个结果都是**新分配的一块 `malloc` 内存**，由调用方拥有。**订正（2026-12-01）**：旧句“语言没有析构函数”**已过时**——`impl Drop for X` 在包内已实现并真跑（`target/api-audit/c01-drop-runs` exit 7、`c06-drop-insidelib` exit 9），跨包 Drop glue 仍缺（`c05-drop-crosspkg` exit 0、应为 9）。但这条对本节**结论没变**：`String` 是唯一的析构豁免（`docs/design/destructors.md` 第七节：`String` 保持可复制、永不析构），所以**这一层返回的 `String` 仍不会被自动释放**，也没有把外来块的所有权转出去的形式，**库不释放、也不能释放**——`std.memory` 的 `release_bytes` 或 `std.io` 的 `free_string` 仍是调用方的责任。
+分配：`concat`/`slice`/`repeat`/`trim`/`to_upper`/`to_lower`/`join`/`join_tail`/`join_two`/`replace`/`split_into` 的每个结果都是**新分配的一块 `malloc` 内存**，由调用方拥有。**订正（2026-12-01）**：旧句“语言没有析构函数”**已过时**——`impl Drop for X` 在包内已实现并真跑（`target/api-audit/c01-drop-runs` exit 7、`c06-drop-insidelib` exit 9），跨包 Drop glue 已于 2026-12-01 晚由 `60824e8c` 落地（`target/drop-crosspkg/probe/verify` 实测；`std.io` 的 `File` 在 2026-12-02 已用它，见 [destructors.md 第十节](destructors.md)）。但这条对本节**结论没变**：`String` 是唯一的析构豁免（`docs/design/destructors.md` 第七节：`String` 保持可复制、永不析构），所以**这一层返回的 `String` 仍不会被自动释放**，也没有把外来块的所有权转出去的形式，**库不释放、也不能释放**——`std.memory` 的 `release_bytes` 或 `std.io` 的 `free_string` 仍是调用方的责任。
 
 ### `std.memory`：分配原语
 
@@ -485,31 +485,31 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 读写走 C 的 `stdio`，`Int` 失败约定是 **`-1` 失败、`0` 成功**（写入类返回**写入字节数**，读类返回**读到的字节数**）。
 
-迁移中（2026-12-01）：这一层的 `-1` 只在 `extern "c"` 声明与包内 helper 里合法；`std.io` 的**公共面**已迁到 `File` 方法 + `OpenMode`/`SeekFrom` 枚举（`stdlib/packages/io/src/lib.ql:69`/`:76`），但**没有**换成 `Result[T, IoError]`——**`IoError` 在 HEAD 不存在**（`Select-String 'IoError'` 在 `stdlib/packages/*/src/lib.ql` 0 命中），io 的公共面一个 `Result` 都不返回，仍是 `Int` 状态码（`-1` 失败 / 0 成功）。`Result[T, IoError]` 是**提案**，目标形态与逐包表在 [stdlib-api.md §2.3](stdlib-api.md)。下面的表是 `-1` 随机可见的那一层。
+迁移中（2026-12-01，现状按 2026-12-02 订正）：这一层的 `-1` 只在 `extern "c"` 声明与包内 helper 里合法；`std.io` 的**公共面**已迁到 `File` 方法 + `OpenMode`/`SeekFrom` 枚举（`stdlib/packages/io/src/lib.ql:69`/`:76`），但**没有**换成 `Result[T, IoError]`——**`IoError` 在 HEAD 不存在**（`Select-String 'IoError'` 在 `stdlib/packages/*/src/lib.ql` 0 命中），io 的公共面一个 `Result` 都不返回，仍是 `Int` 状态码（`-1` 失败 / 0 成功）。`Result[T, IoError]` 是**提案**，目标形态与逐包表在 [stdlib-api.md §2.3](stdlib-api.md)。下面的表是 `-1` 随机可见的那一层。**2026-12-02 订正**：公共面这一个月里换过一次形状——`open` 现在回 `File`，但 `File` 是**拥有者**（带 `impl Drop`、不可复制，只有 `close(move self)` 与 `view(var self) -> FileHandle`），六个文件动作在可复制的 `FileHandle` 上，用 `file.handle.is_open()` / `file.handle.read(...)` 调用。所以下表里“`close_file` 与 `File.close()` 同体”要读成“`close_file`、`File.close`、以及 `File` 的析构，走同一个私有 `release_record`”。
 
-**为什么这一层的 `-1` 会咬人（2026-12-01 实测）**：①它会被当成**进程退出码**传出去——`string.index_of("abc", "z")` 回 `-1`，`ql run` 于是 exit **-1**（`target/api-audit/probe/q11-string-index-of`）；②`File` 在 HEAD **没有 `impl Drop`**，写 10000 字节后忘了 `close`、在同一进程里读回只有 **8192** 字节（`q49-exact-count` exit 92，两次复跑一致；`q41` 写 5 字节则被缓冲掩盖、观察不到）；③`open` 对打开失败的路径**仍回一个 `File`**，错误要等到后面某个 `write` 才以 `-1` 出现（`q15-io-open` exit 0）。三点都不是设计取舍，是“公共面用 `Int` 报错 + 没有析构”的必然结果，也就是上表要迁走的理由。
+**为什么这一层的 `-1` 会咬人（2026-12-01 实测；2026-12-02 逐条复测）**：①它会被当成**进程退出码**传出去——`string.index_of("abc", "z")` 回 `-1`，`ql run` 于是 exit **-1**（`target/api-audit/probe/q11-string-index-of`；**2026-12-02 复测仍成立**，`target/doc-io/probe/io-sentinel` exit -1）；②`open` 对打开失败的路径**仍回一个 `File`**，错误要等到后面某个 `write` 才以 `-1` 出现（`q15-io-open` exit 0；**2026-12-02 复测**：`target/doc-io/probe/io-failed-open` 打开一个不存在的目录后 `file.handle.is_open()` 为 false、`ql run` exit 42，说明失败**现在可以当场看出来**，不必等到 `write`，但 `open` 本身仍然不报错、也不返回 `Result`）；③**已不成立（2026-12-02）**：旧版此处写“`File` 在 HEAD **没有 `impl Drop`**，写 10000 字节后忘了 `close`、在同一进程里读回只有 **8192** 字节”——`impl Drop for File` 已随 `c35b615c` 落地，**忘 `close` 也会真的落盘**：`target/lead/probe/io-close` 写 10000 字节、全程不调 `close`，`ql run` exit 0、文件 10000 字节。所以“必然结果”只剩前两条：`-1` 当退出码、失败不返回 `Result`；第 ③ 条曾经是“没有析构”的代价，而那个代价已经付掉了。
 
 | 函数 | 签名 | 语义 |
 | --- | --- | --- |
 | `write_file` | `(String, String) -> Int` | 回写入字节数；失败 `-1` |
 | `read_file` | `(String) -> (String, Int)` | 整个文件读进**本包分配**的 `String`，第二个是长度 |
 | `open` | `(String, OpenMode) -> File` | 打开句柄；**打开失败不报错**，仍回一个 `File`，后续 `write` 回 `-1`（`q15-io-open` 实测） |
-| `close_file` | `(File) -> Int` | `0`/`-1`；与 `File.close()` 同体 |
+| `close_file` | `(File) -> Int` | `0`/`-1`；与 `File.close()`、以及 `File` 的析构走同一个私有 `release_record`（2026-12-02：不再是“同体都挂 `pub fn`”，而是同一个内部函数；`close_file` 保留为“要关闭状态”的显式入口） |
 | `remove_file` / `rename_file` | `(String, ...) -> Int` | `0`/`-1` |
 | `create_dir` / `remove_dir` | `(String) -> Int` | `create_dir` **不建中间目录** |
 | `exists` | `(String) -> Bool` | 把**目录算存在** |
 | `join_path` | `(String, String) -> String` | `/` 拼接，父串已尾随分隔符就不重复插 |
 | `free_string` | `(String) -> Int` | 释放 `read_file`/`join_path`/`concat` 这类本包分配的 `String` |
 
-**上表的订正（2026-12-01，按 HEAD `61fbcbf4` 快照逐条实测）**：旧表列了 `append_file`、`create_file`、`file_size`、`read_all` 四个函数——**它们在 HEAD 里一个都不存在**（`Select-String 'append_file|create_file|file_size|read_all'` 在 `stdlib/packages/io/src/lib.ql` 0 命中）；`read_file` 的签名也被写反了：它不是“读进调用方缓冲”的 `(String, *mut U8, Int) -> Int`，而是**返回新分配 `String` 的 `(String) -> (String, Int)`**（`io/src/lib.ql:266`，实测 `q16-io-readfile` exit 0）。`read_all` 这个名字从来没有过。同理 `File.size()` 有、`file_size(path)` 没有——要区分文件与目录只能靠 `exists` + `open`/`read` 的返回值。
+**上表的订正（2026-12-01，按 HEAD `61fbcbf4` 快照逐条实测）**：旧表列了 `append_file`、`create_file`、`file_size`、`read_all` 四个函数——**它们在 HEAD 里一个都不存在**（`Select-String 'append_file|create_file|file_size|read_all'` 在 `stdlib/packages/io/src/lib.ql` 0 命中）；`read_file` 的签名也被写反了：它不是“读进调用方缓冲”的 `(String, *mut U8, Int) -> Int`，而是**返回新分配 `String` 的 `(String) -> (String, Int)`**（`io/src/lib.ql:266`，实测 `q16-io-readfile` exit 0；**2026-12-02 订正：行号随两个类型落地整体移动，`read_file` 今天是 `pub fn read_file`，旧引 `:266` 已失效**）。`read_all` 这个名字从来没有过。同理 `File.size()` 有、`file_size(path)` 没有——要区分文件与目录只能靠 `exists` + `open`/`read` 的返回值。
 
 路径必须是 **NUL 结尾**的 C 串，而 `String` 的 ABI 不带终结符，所以每个入口先把路径 `malloc` 复制成 C 串、用完释放——这是这层唯一非「薄封装」的地方（`c_string` 是包内非导出 helper）。`read_file` 返回的 `String` 由本包分配，**必须**用 `free_string` 释放；对字面量调用 `free_string` 是调用方错误（字面量在只读数据段，不是堆块）——**且这个错误没有诊断**：实测 `free_string("abc")` 直接崩溃，exit **-1073740940**（`0xC0000374` 堆损坏，`target/api-audit/probe/q33-free-literal`）。
 
 ### 为什么这不是语言特性
 
-三个包拿到的能力全部来自 `extern "c"` 加裸指针，**没有任何一条进了编译器**：没有新增语法，没有新增内建类型，没有改类型检查，也没有改 codegen。代价是要碰裸指针的地方都得进 `unsafe {}`（不是调用这些函数时进：`extern` 调用本身不要求 `unsafe`）——`ql check` 实测：`*p` 报 `dereferencing a raw pointer requires an `unsafe` block`，`p + 1` 报 `raw pointer arithmetic requires an `unsafe` block`。所以这层给的是**库能力**，不是**语言能力**：它没有给语言加析构函数、没有加所有权转移、没有加 prelude（`Result`/`Option` 仍要 `use`）——**注（2026-12-01）**：`impl Drop for X` 后来由编译器侧单独实现了（包内可用、跨包不可用，见 [stdlib-api.md §2 规则 8](stdlib-api.md)），不是这三个包带来的，本节其余结论不受影响；也没有让 `String` 变得可索引——`s[0]` 仍报 `indexing is not supported on type `String``、`s.len()` 仍报 `unknown member `len` on type `String``、`a + b` 仍报 `binary operator + expects numeric operands`，这三条 2026-12-01 复测仍成立，见 [当前支持基线](/roadmap/current-supported-surface)。
+三个包拿到的能力全部来自 `extern "c"` 加裸指针，**没有任何一条进了编译器**：没有新增语法，没有新增内建类型，没有改类型检查，也没有改 codegen。代价是要碰裸指针的地方都得进 `unsafe {}`（不是调用这些函数时进：`extern` 调用本身不要求 `unsafe`）——`ql check` 实测：`*p` 报 `dereferencing a raw pointer requires an `unsafe` block`，`p + 1` 报 `raw pointer arithmetic requires an `unsafe` block`。所以这层给的是**库能力**，不是**语言能力**：它没有给语言加析构函数、没有加所有权转移、没有加 prelude（`Result`/`Option` 仍要 `use`）——**注（2026-12-01，2026-12-02 订正）**：`impl Drop for X` 后来由编译器侧单独实现了（包内可用；跨包 glue 已于 2026-12-01 晚由 `60824e8c` 补上，见 [stdlib-api.md §2 规则 8](stdlib-api.md)），不是这三个包带来的，本节其余结论不受影响；**2026-12-02：`std.io` 已经用上它**（`File` 带 `impl Drop`，详见 [destructors.md 第十节](destructors.md)）；也没有让 `String` 变得可索引——`s[0]` 仍报 `indexing is not supported on type `String``、`s.len()` 仍报 `unknown member `len` on type `String``、`a + b` 仍报 `binary operator + expects numeric operands`，这三条 2026-12-01 复测仍成立，见 [当前支持基线](/roadmap/current-supported-surface)。
 
-这层带来的新约束只有一条，但它会咬人：**导出名仍必须全库唯一**。十个包合计 **159** 个 `pub fn`（152 自由 + 7 方法，订正：旧值为 155），实测有 5 组重名——`at`（`std.array` 对 `std.memory`）、`contains`/`index_of`/`is_empty`/`len`（`std.array` 对 `std.string`）。两个包同时在直接依赖图里、且这些同名函数真被调用到时，`ql run` 报：
+这层带来的新约束只有一条，但它会咬人：**导出名仍必须全库唯一**。十个包写作时合计 **159** 个 `pub fn`（152 自由 + 7 方法，订正：旧值为 155；**2026-12-02 实测 149 个 = 140 自由 + 9 方法**，`std.io` 现在是 12 自由 + 8 方法），实测有 5 组重名——`at`（`std.array` 对 `std.memory`）、`contains`/`index_of`/`is_empty`/`len`（`std.array` 对 `std.string`）。两个包同时在直接依赖图里、且这些同名函数真被调用到时，`ql run` 报：
 
 ```
 error: `ql run` found conflicting direct dependency public function imports for `len`

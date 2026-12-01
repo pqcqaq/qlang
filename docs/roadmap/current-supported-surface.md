@@ -24,7 +24,7 @@
 
 仓库没有 `.github/`、`spec/`、`rfcs/`、`benchmarks/`。因此没有 CI，也没有基准测试。
 
-当前已知不绿只剩一条：仓库根 `ql check .` 退出 1，报 47 条 error、39 个文件 ok，扫到的是有意保留的负例。
+当前已知不绿只剩一条：仓库根 `ql check .` 退出 1，报 **48 条 error、26 个文件、41 个文件 ok**（**2026-12-02 实测**，HEAD `79853edb`：`target/lead9/debug/ql.exe check .` → `error:` 48 行、`ok:` 41 行，涉及的源文件 26 个），扫到的是有意保留的负例。48 = `tests/codegen/fail/` 8 个文件 + `tests/ui/` 18 个文件（其中 `tests/ui/type_question_mark_on_plain_value.ql:11:22` 是本次新加的负例）。
 
 `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前失败的是 `ffi_exports_load_from_c_dynamic_harnesses` 与 `ffi_committed_examples_run`，根因是 MinGW 链路不认 `-Xlinker /EXPORT:`；现在 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 按工具链分流，MinGW 改写 `<stem>.export.def`（`:701`）。
 
@@ -134,7 +134,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 加锁对象：最终产物、链接输入、build-side header、`ql ffi header` 输出、`.qi` 输出、manifest 与 lockfile。
 
-仓库根 `ql check .` 退出 1。它报 47 条 error，涉及 25 个文件。
+仓库根 `ql check .` 退出 1。它报 **48 条 error，涉及 26 个文件，另 41 个文件 ok**（**2026-12-02 实测**，HEAD `79853edb`）。
 
 原因是 `tests/ui/` 和 `tests/codegen/` 的负例被一起扫到。
 
@@ -148,9 +148,9 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 成员是 10 个 std 包加 1 个示例：`packages/{core,option,result,array,test,string,memory,io,strconv,hashmap}` 与 `examples/starter`。
 
-各包规模（`src/lib.ql`，**实测于 2026-12-01（HEAD `2d711e9a`，工作树 `stdlib/` 无改动）**）：`std.core` 151 行 / 16 个自由 fn，`std.option` 90 / 10，`std.result` 112 / 12，`std.array` 241 / 22（定长 helper + `Vec[T]` 的 `vec_*`），`std.test` 53 / 6，`std.string` 608 / 21，`std.memory` 219 / 20，`std.io` 635 / **17**（11 个自由函数 + 6 个 `File` 方法），`std.strconv` 242 / 6，`std.hashmap` 593 / 16（15 个自由函数 + 1 个方法 `free`）。十包合计 **146** 个 `pub fn`（**139 个自由函数 + 7 个类型上的方法**）。实测命令：`(Get-Content stdlib\packages\<pkg>\src\lib.ql).Count`、`Select-String -Path stdlib\packages\*\src\lib.ql -Pattern '^pub fn '`（139）、`-Pattern '^    pub fn '`（7）。
+各包规模（`src/lib.ql`，**实测于 2026-12-01（HEAD `2d711e9a`，工作树 `stdlib/` 无改动）**）：`std.core` 151 行 / 16 个自由 fn，`std.option` 90 / 10，`std.result` 112 / 12，`std.array` 241 / 22（定长 helper + `Vec[T]` 的 `vec_*`），`std.test` 53 / 6，`std.string` 608 / 21，`std.memory` 219 / 20，`std.io` **702** / **20**（12 个自由函数 + 8 个方法：`FileHandle` 的 `is_open`/`read`/`write`/`seek`/`size`/`close` 加 `File` 的 `close`/`view`；**2026-12-02 换了形状**，旧值 635 / 17），`std.strconv` 242 / 6，`std.hashmap` 593 / 16（15 个自由函数 + 1 个方法 `free`）。十包合计 **149** 个 `pub fn`（**140 个自由函数 + 9 个类型上的方法**；2026-12-02 实测，此前 146 = 139 + 7）。实测命令：`(Get-Content stdlib\packages\<pkg>\src\lib.ql).Count`、`Select-String -Path stdlib\packages\*\src\lib.ql -Pattern '^pub fn '`（140）、`-Pattern '^    pub fn '`（9）。
 
-**历史值（保留作对照，勿再引用）**：本轮之前本段写 `std.string` 565 / 22、`std.memory` 236 / 29、`std.io` 478 / 13、`std.hashmap` 545 / 16、`std.strconv` 206 / 6，合计 155——那批数与当时的 HEAD 也有出入；随后按 `61fbcbf4` 快照订正为 159（152 自由 + 7 方法）；`5d335d15`（删 13 个冗余 `pub fn`）与 `array`/`string`/`memory` 的重写之后，**今天的实测是 146**。
+**历史值（保留作对照，勿再引用）**：本轮之前本段写 `std.string` 565 / 22、`std.memory` 236 / 29、`std.io` 478 / 13、`std.hashmap` 545 / 16、`std.strconv` 206 / 6，合计 155——那批数与当时的 HEAD 也有出入；随后按 `61fbcbf4` 快照订正为 159（152 自由 + 7 方法）；`5d335d15`（删 13 个冗余 `pub fn`）与 `array`/`string`/`memory` 的重写之后是 146；**`c35b615c`（2026-12-02）把 `std.io` 换成 `File` + `FileHandle` 两个类型之后是 149**（`io` 的 `pub fn` 从 17 涨到 20、自由函数从 11 涨到 12、方法从 6 涨到 8）。
 
 每个包有 `qlang.toml`、`std.<pkg>.qi`、`src/lib.ql`、`tests/smoke.ql`。
 
@@ -177,7 +177,7 @@ trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包�
 
 跨包后端仍保守。`imported value lowering` 与跨包泛型参数类型会被拒绝。证据：`crates/ql-codegen-llvm/src/emitter.rs:7051`（**行号订正于 2026-12-01**；原引 `:6310` 已因后续提交移动）。
 
-`ql test stdlib` 当前 11 passed / 0 failed（2026-12-01 实测）。**订正**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，工作树上同一条命令为 exit 1”——那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原，工作树与 HEAD 的 `stdlib/` 一致。
+`ql test stdlib` 当前 11 passed / 0 failed（**2026-12-02 实测**：清掉 `stdlib/packages/*/target` 与 `*.ql-build.lock` 后跑 `target/lead9/debug/ql.exe test stdlib`，输出 `test result: ok. 11 passed; 0 failed`，exit 0）。**订正（2026-12-02）**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，同一条命令 exit 1……那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原”——**这句现在不成立**：`impl Drop for File` 已随 `c35b615c` 落地，`std.io` 现在就是 `File`（拥有者）+ `FileHandle`（可复制视图），而 11 passed 正是在这个新面上测的。
 
 失败已修（2026-11-29）。此前报的是链接期缺 bridge 符号（`undefined reference to __ql_bridge_std_core_implies_bool` 等），但真因是**静态库链接顺序**（消费者要排在被依赖库之前，GNU ld 单遍顺序扫描），不是符号缺失——bridge 符号本身一直生成完整。
 
@@ -237,11 +237,11 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 - 集合以定长为主：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:14`）；数组字面量不能拼接；`a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`（`extend [Int; 3]` 可自行补方法，泛型接收者还不能生成代码）。`std.array` 现有 25 个 `pub fn`：12 个定长 helper 加 13 个 `vec_*`，可增长容器只到库级模式，没有语言内置容器类型。
 - `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
 - 泛型 struct 部分可用：`let b: Box2[Int] = Box2 { value: 42 }` 这类上下文推断字面量能 build；显式 `Box2[Int] { value: 42 }` 仍报 ``expected `;` or end of block``；泛型函数体直接 lower 仍被后端拒绝。
-- 无文件与进程 I/O 的 native 实现：`ql-runtime` 只有能力枚举与 hook 契约。文件 I/O 的库层实现已落地 —— `std.io`（**11 个自由 `pub fn` + 6 个 `File` 方法，合计 17 个 `pub fn`**；订正：旧值 13 个自由函数）用 `extern "c"` 封 C 的 `stdio`：`open` / `close_file` / `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path` / `free_string`（**订正于 2026-12-01：旧清单里的 `append_file` / `read_all` / `create_file` / `file_size` 在 HEAD 里不存在，`Select-String` 0 命中；`read_file` 返回的是新分配的 `(String, Int)`**），依赖 `_wfopen` / `fread` / `fwrite` / `fclose` / `_fseeki64` / `_ftelli64` / `_wrename` / `_wremove` / `_wmkdir` / `_wrmdir` / `_waccess` / `MultiByteToWideChar` 与 `malloc` / `free`；`Int` 约定是 `-1` 失败、写入类返回写入字节数。进程 I/O 仍无。见 `docs/design/standard-library.md` §7。
+- 无文件与进程 I/O 的 native 实现：`ql-runtime` 只有能力枚举与 hook 契约。文件 I/O 的库层实现已落地 —— `std.io`（**12 个自由 `pub fn` + 8 个方法，合计 20 个 `pub fn`**；2026-12-02 实测：`File` 是带 `impl Drop`、不可复制的拥有者，`FileHandle` 是可复制视图，六个文件动作挂在 `FileHandle` 上；旧值 17 = 11 自由 + 6 方法是 `c35b615c` 之前的面，更早的 13 个自由函数更旧）用 `extern "c"` 封 C 的 `stdio`：`open` / `close_handle` / `close_file` / `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path` / `free_string`（**订正于 2026-12-01：旧清单里的 `append_file` / `read_all` / `create_file` / `file_size` 在 HEAD 里不存在，`Select-String` 0 命中；`read_file` 返回的是新分配的 `(String, Int)`**），依赖 `_wfopen` / `fread` / `fwrite` / `fclose` / `_fseeki64` / `_ftelli64` / `_wrename` / `_wremove` / `_wmkdir` / `_wrmdir` / `_waccess` / `MultiByteToWideChar` 与 `malloc` / `free`；`Int` 约定是 `-1` 失败、写入类返回写入字节数。**`std.io` 的 `File` 带 `impl Drop`（`c35b615c`，2026-12-02）：忘 `close` 也会在作用域出口 `fclose`**；进程 I/O 仍无。见 `docs/design/standard-library.md` §7。
 - 闭包已实现，或模式不支持：闭包用 `(x: Int) => x`；`|x: Int| x` 不是 Qlang 写法，报 `unexpected |; only || is currently supported`。或模式 `1 | 2 =>` 同样不支持。
 - 无元组字段访问：`p.0` 报 `expected expression`。
 - `loop` 只是语句：`let x = loop { break 1 }` 报 `expected expression`。
-- 无 prelude：`Result`/`Option` 必须 `use std.result.{Result}` 导入，否则报 `unresolved type Result`。导入之后可以作函数返回类型并在调用点 lower——但**只在包内**（包路径 `ql run <dir>`，2026-12-01 实测）：同样的源**单文件**编译（`ql build lowered.ql --emit exe`）仍报 ``LLVM IR backend foundation does not support return type `std.option.Option[Int]` yet``，因为单文件入口没有依赖桥。**`?` 的真传播已由 task-23 实现**（2026-12-01，`2d711e9a`：`TerminatorKind::Question` 走同一套 `emit_scope_exit`，错误路径与 `return` 同序）；但**跨包的 `std.result.Result`/`std.option.Option` 上仍报** ``the `?` operator expects a `Result` or `Option` value``（task-49，`crates/ql-typeck/src/typing.rs:1615 question_plan_for` 用本地 module 查依赖包的 `item_id`）。
+- 无 prelude：`Result`/`Option` 必须 `use std.result.{Result}` 导入，否则报 `unresolved type Result`。导入之后可以作函数返回类型并在调用点 lower——但**只在包内**（包路径 `ql run <dir>`，2026-12-01 实测）：同样的源**单文件**编译（`ql build lowered.ql --emit exe`）仍报 ``LLVM IR backend foundation does not support return type `std.option.Option[Int]` yet``，因为单文件入口没有依赖桥。**`?` 的真传播已由 task-23 实现**（2026-12-01，`2d711e9a`：`TerminatorKind::Question` 走同一套 `emit_scope_exit`，错误路径与 `return` 同序）。**订正（2026-12-02 实测，HEAD `79853edb`）**：本节旧版写“但**跨包的 `std.result.Result`/`std.option.Option` 上仍报** ``the `?` operator expects a `Result` or `Option` value``（task-49…）”——**这句已不成立**。`e2da03a8`（在 `?` 上认出导入的不可失败枚举来源）与 `79853edb`（`ql check` 与 `ql build` 分析同一份带依赖声明的源）之后：两包工程里消费者写 `let halved: Int = half(value)?`（依赖侧 `pub fn half(...) -> std.result.Result[Int, Int]`）→ `ql run` exit 3、`ql check app` exit 0；单文件（无依赖桥）里 `fn passthrough(...) -> Result[Int,Int] { let halved: Int = halve(value)? return Result.Ok(halved) }` 也是 `ok`（`crates/ql-cli/tests/selfhosting_surface.rs` 11 passed）；`crates/ql-cli/tests/project_check_dependency_question_mark.rs` 3 passed、`crates/ql-cli/tests/project_run_dependency_question_mark_destructor.rs` 1 passed（exit 42）也覆盖这条。**仍然成立的两条**：`?` 用在本地的**非 `Result`/`Option`** 枚举上照旧报错——`enum Step { Go(Int), Stop(Int) }` 上 `let next: Int = mark(value)?` 报 ``the `?` operator expects a `Result` or `Option` value, found `Step``（`target/doc-io/probe/q-localenum`，`ql check` exit 1）；导入路径不是 `std.result.Result`/`std.option.Option` 时 `ql run` 仍拒（`target/doc-io/probe/q-imported-plain`：依赖包导出自己的 `enum Step`，消费者 `mark(value)?` 在 `ql run` 报同一条诊断、exit 1；该工程的 `ql check` 通过，因为包检查走的是带依赖声明的分析，落码时才拒）。语义上 `?` 求值为**载荷**（`Result[T,E]` → `T`），所以 `return g(x)?` 在 `-> Result[..]` 的函数里是类型错误，正确写法是 `let v: T = g(x)?` 再 `return Result.Ok(v)`（`docs/design/syntax.md`）。
 
 ## 未支持
 
@@ -261,7 +261,7 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 ## 主要缺口
 
 - dependency-aware backend：缺跨包值 lowering。已做到 public 常量、函数、`extern "c"`、类型与方法桥接。
-- stdlib 测试：11 个 smoke 全部通过（2026-12-01）。此前失败的真因是静态库链接顺序，不是符号缺失。
+- stdlib 测试：11 个 smoke 全部通过（2026-12-02 复测：`ql test stdlib` → `11 passed; 0 failed`）。此前失败的真因是静态库链接顺序，不是符号缺失。
 - generic backend：缺泛型函数体直接 lower。已做到 direct-call specialization 与长度泛型读 `Int`。
 - runtime：缺独立 runtime 库与并行调度。已做到 program mode 内联 `qlrt_*`，`ql runtime` 报告能力需求。
 - 测试基线：一条未绿。仓库根 `ql check .` 的负例扫描；此前 `-p ql-cli --test ffi` 的 2 个 dylib 用例已修。
