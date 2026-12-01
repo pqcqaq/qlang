@@ -3,7 +3,7 @@
 source_filename = "integer_dynamic_guard_match.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i64 @ql_0_choose(i64 %arg0, i1 %arg1) {
+define i64 @ql_integer_dynamic_guard_match_0_choose(i64 %arg0, i1 %arg1) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -43,13 +43,13 @@ bb5:
   br label %bb2
 }
 
-define i64 @ql_1_main() {
+define i64 @ql_integer_dynamic_guard_match_1_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i64
   br label %bb0
 bb0:
-  %t0 = call i64 @ql_0_choose(i64 1, i1 false)
+  %t0 = call i64 @ql_integer_dynamic_guard_match_0_choose(i64 1, i1 false)
   store i64 %t0, ptr %l1__t0
   %t1 = load i64, ptr %l1__t0
   store i64 %t1, ptr %l0__return
@@ -61,7 +61,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_1_main()
+  %entry_ret = call i64 @ql_integer_dynamic_guard_match_1_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

@@ -3,7 +3,7 @@
 source_filename = "match_guard_call_projection_roots.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define { i64, i64 } @ql_1_pair(i64 %arg0) {
+define { i64, i64 } @ql_match_guard_call_projection_roots_1_pair(i64 %arg0) {
 entry:
   %l0__return = alloca { i64, i64 }
   %l1_value = alloca i64
@@ -23,7 +23,7 @@ bb1:
   ret { i64, i64 } %t4
 }
 
-define { i64 } @ql_2_state(i64 %arg0) {
+define { i64 } @ql_match_guard_call_projection_roots_2_state(i64 %arg0) {
 entry:
   %l0__return = alloca { i64 }
   %l1_value = alloca i64
@@ -42,7 +42,7 @@ bb1:
   ret { i64 } %t3
 }
 
-define [3 x i64] @ql_3_values(i64 %arg0) {
+define [3 x i64] @ql_match_guard_call_projection_roots_3_values(i64 %arg0) {
 entry:
   %l0__return = alloca [3 x i64]
   %l1_seed = alloca i64
@@ -73,7 +73,7 @@ bb1:
   ret [3 x i64] %t11
 }
 
-define i64 @ql_4_main() {
+define i64 @ql_match_guard_call_projection_roots_4_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i64
@@ -97,7 +97,7 @@ bb0:
   br label %bb0_match_guard0
 bb0_match_guard0:
   store i64 %t0, ptr %l3_current
-  %t1 = call { i64, i64 } @ql_1_pair(i64 %t0)
+  %t1 = call { i64, i64 } @ql_match_guard_call_projection_roots_1_pair(i64 %t0)
   %t2 = alloca { i64, i64 }
   store { i64, i64 } %t1, ptr %t2
   %t3 = getelementptr inbounds { i64, i64 }, ptr %t2, i32 0, i32 1
@@ -115,7 +115,7 @@ bb2:
   br label %bb2_match_guard0
 bb2_match_guard0:
   store i64 %t8, ptr %l7_current
-  %t9 = call { i64 } @ql_2_state(i64 %t8)
+  %t9 = call { i64 } @ql_match_guard_call_projection_roots_2_state(i64 %t8)
   %t10 = alloca { i64 }
   store { i64 } %t9, ptr %t10
   %t11 = getelementptr inbounds { i64 }, ptr %t10, i32 0, i32 0
@@ -138,7 +138,7 @@ bb5:
   br label %bb5_match_guard0
 bb5_match_guard0:
   store i64 %t16, ptr %l11_current
-  %t17 = call [3 x i64] @ql_3_values(i64 %t16)
+  %t17 = call [3 x i64] @ql_match_guard_call_projection_roots_3_values(i64 %t16)
   %t18 = alloca [3 x i64]
   store [3 x i64] %t17, ptr %t18
   %t19 = getelementptr inbounds [3 x i64], ptr %t18, i64 0, i64 1
@@ -179,7 +179,7 @@ bb10:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_4_main()
+  %entry_ret = call i64 @ql_match_guard_call_projection_roots_4_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

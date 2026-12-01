@@ -70,7 +70,7 @@ entry:
   ret ptr null
 }
 
-define i64 @ql_0_main__async_body(ptr %frame) {
+define i64 @ql_async_program_main_for_await_array_0_main__async_body(ptr %frame) {
 entry:
   %l0__return = alloca i64
   %l1_total = alloca i64
@@ -123,23 +123,23 @@ bb2_for_await_setup:
   br label %bb3
 }
 
-define ptr @ql_0_main__async_entry(ptr %frame) {
+define ptr @ql_async_program_main_for_await_array_0_main__async_entry(ptr %frame) {
 entry:
-  %async_result = call i64 @ql_0_main__async_body(ptr %frame)
+  %async_result = call i64 @ql_async_program_main_for_await_array_0_main__async_body(ptr %frame)
   %async_result_ptr = call ptr @malloc(i64 8)
   store i64 %async_result, ptr %async_result_ptr, align 8
   ret ptr %async_result_ptr
 }
 
-define ptr @ql_0_main() {
+define ptr @ql_async_program_main_for_await_array_0_main() {
 entry:
-  %async_task = call ptr @qlrt_async_task_create(ptr @ql_0_main__async_entry, ptr null)
+  %async_task = call ptr @qlrt_async_task_create(ptr @ql_async_program_main_for_await_array_0_main__async_entry, ptr null)
   ret ptr %async_task
 }
 
 define i32 @main() {
 entry:
-  %async_main_task = call ptr @ql_0_main()
+  %async_main_task = call ptr @ql_async_program_main_for_await_array_0_main()
   %async_main_join = call ptr @qlrt_executor_spawn(ptr null, ptr %async_main_task)
   %async_main_res = call ptr @qlrt_task_await(ptr %async_main_join)
   %async_main_ret = load i64, ptr %async_main_res

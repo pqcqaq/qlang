@@ -3,7 +3,7 @@
 source_filename = "match_guard_inline_projection_roots.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i64 @ql_1_main() {
+define i64 @ql_match_guard_inline_projection_roots_1_main() {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -99,7 +99,7 @@ bb10:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_1_main()
+  %entry_ret = call i64 @ql_match_guard_inline_projection_roots_1_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

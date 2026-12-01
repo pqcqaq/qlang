@@ -3,7 +3,7 @@
 source_filename = "drop_glue_nested.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define void @ql_1_drop({ i64 } %arg0) {
+define void @ql_drop_glue_nested_1_drop({ i64 } %arg0) {
 entry:
   %l1_self = alloca { i64 }
   %l2__t0 = alloca i64
@@ -22,7 +22,7 @@ bb1:
   ret void
 }
 
-define void @ql_3_drop({ { i64 }, i64 } %arg0) {
+define void @ql_drop_glue_nested_3_drop({ { i64 }, i64 } %arg0) {
 entry:
   %l1_self = alloca { { i64 }, i64 }
   %l2__t0 = alloca i64
@@ -41,7 +41,7 @@ bb1:
   ret void
 }
 
-define i64 @ql_4_main() {
+define i64 @ql_drop_glue_nested_4_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i64 }
@@ -67,10 +67,10 @@ bb1:
   ret i64 %t6
 bb2:
   %t7 = load { { i64 }, i64 }, ptr %l3_outer
-  call void @ql_3_drop({ { i64 }, i64 } %t7)
+  call void @ql_drop_glue_nested_3_drop({ { i64 }, i64 } %t7)
   %t8 = getelementptr inbounds { { i64 }, i64 }, ptr %l3_outer, i32 0, i32 0
   %t9 = load { i64 }, ptr %t8
-  call void @ql_1_drop({ i64 } %t9)
+  call void @ql_drop_glue_nested_1_drop({ i64 } %t9)
   br label %bb3
 bb3:
   br label %bb1
@@ -78,7 +78,7 @@ bb3:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_4_main()
+  %entry_ret = call i64 @ql_drop_glue_nested_4_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

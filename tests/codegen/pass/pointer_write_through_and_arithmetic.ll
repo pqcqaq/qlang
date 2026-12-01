@@ -3,7 +3,7 @@
 source_filename = "pointer_write_through_and_arithmetic.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define i64 @ql_0_store(ptr %arg0, i64 %arg1) {
+define i64 @ql_pointer_write_through_and_arithmetic_0_store(ptr %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i64
   %l1_pointer = alloca ptr
@@ -40,7 +40,7 @@ bb3:
   br label %bb1
 }
 
-define ptr @ql_1_advance(ptr %arg0, i64 %arg1) {
+define ptr @ql_pointer_write_through_and_arithmetic_1_advance(ptr %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca ptr
   %l1_pointer = alloca ptr
@@ -67,7 +67,7 @@ bb2:
   br label %bb1
 }
 
-define i64 @ql_2_distance(ptr %arg0, ptr %arg1) {
+define i64 @ql_pointer_write_through_and_arithmetic_2_distance(ptr %arg0, ptr %arg1) {
 entry:
   %l0__return = alloca i64
   %l1_first = alloca ptr
@@ -99,7 +99,7 @@ bb2:
   br label %bb1
 }
 
-define i1 @ql_3_before_origin(ptr %arg0) {
+define i1 @ql_pointer_write_through_and_arithmetic_3_before_origin(ptr %arg0) {
 entry:
   %l0__return = alloca i1
   %l1_pointer = alloca ptr
@@ -126,7 +126,7 @@ bb2:
   br label %bb1
 }
 
-define i64 @ql_4_main() {
+define i64 @ql_pointer_write_through_and_arithmetic_4_main() {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -164,12 +164,12 @@ bb2:
   %t2 = load ptr, ptr %l2__t0
   store ptr %t2, ptr %l4_pointer
   %t3 = load ptr, ptr %l4_pointer
-  %t4 = call i64 @ql_0_store(ptr %t3, i64 42)
+  %t4 = call i64 @ql_pointer_write_through_and_arithmetic_0_store(ptr %t3, i64 42)
   store i64 %t4, ptr %l5__t2
   %t5 = load i64, ptr %l5__t2
   store i64 %t5, ptr %l6_written
   %t6 = load ptr, ptr %l4_pointer
-  %t7 = call ptr @ql_1_advance(ptr %t6, i64 1)
+  %t7 = call ptr @ql_pointer_write_through_and_arithmetic_1_advance(ptr %t6, i64 1)
   store ptr %t7, ptr %l7__t3
   %t8 = load ptr, ptr %l7__t3
   store ptr %t8, ptr %l8_ahead
@@ -177,13 +177,13 @@ bb2:
   store i64 %t9, ptr %l9__t4
   %t10 = load ptr, ptr %l4_pointer
   %t11 = load i64, ptr %l9__t4
-  %t12 = call ptr @ql_1_advance(ptr %t10, i64 %t11)
+  %t12 = call ptr @ql_pointer_write_through_and_arithmetic_1_advance(ptr %t10, i64 %t11)
   store ptr %t12, ptr %l10__t5
   %t13 = load ptr, ptr %l10__t5
   store ptr %t13, ptr %l11_behind
   %t14 = load ptr, ptr %l4_pointer
   %t15 = load ptr, ptr %l8_ahead
-  %t16 = call i64 @ql_2_distance(ptr %t14, ptr %t15)
+  %t16 = call i64 @ql_pointer_write_through_and_arithmetic_2_distance(ptr %t14, ptr %t15)
   store i64 %t16, ptr %l12__t6
   %t17 = load i64, ptr %l12__t6
   store i64 %t17, ptr %l13_apart
@@ -198,7 +198,7 @@ bb3:
   %t22 = load i1, ptr %l14__t7
   store i1 %t22, ptr %l16_negative
   %t23 = load ptr, ptr %l4_pointer
-  %t24 = call i1 @ql_3_before_origin(ptr %t23)
+  %t24 = call i1 @ql_pointer_write_through_and_arithmetic_3_before_origin(ptr %t23)
   store i1 %t24, ptr %l18__t10
   %t25 = load i1, ptr %l18__t10
   br i1 %t25, label %bb5, label %bb4
@@ -250,7 +250,7 @@ bb13:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_4_main()
+  %entry_ret = call i64 @ql_pointer_write_through_and_arithmetic_4_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

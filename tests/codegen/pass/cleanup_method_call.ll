@@ -3,7 +3,7 @@
 source_filename = "cleanup_method_call.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define i64 @ql_1_add(ptr %arg0, i64 %arg1) {
+define i64 @ql_cleanup_method_call_1_add(ptr %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i64
   %l1_self = alloca ptr
@@ -33,7 +33,7 @@ bb1:
   ret i64 %t11
 }
 
-define void @ql_1_ping({ i64 } %arg0) {
+define void @ql_cleanup_method_call_1_ping({ i64 } %arg0) {
 entry:
   %l1_self = alloca { i64 }
   store { i64 } %arg0, ptr %l1_self
@@ -44,7 +44,7 @@ bb1:
   ret void
 }
 
-define i64 @ql_2_helper(i64 %arg0) {
+define i64 @ql_cleanup_method_call_2_helper(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -63,7 +63,7 @@ bb1:
   ret i64 %t3
 }
 
-define i64 @ql_3_main() {
+define i64 @ql_cleanup_method_call_3_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i64 }
@@ -75,10 +75,10 @@ bb0:
   %t1 = load { i64 }, ptr %l1__t0
   store { i64 } %t1, ptr %l2_counter
   store i64 0, ptr %l0__return
-  %t2 = call i64 @ql_1_add(ptr %l2_counter, i64 3)
-  %t3 = call i64 @ql_2_helper(i64 2)
+  %t2 = call i64 @ql_cleanup_method_call_1_add(ptr %l2_counter, i64 3)
+  %t3 = call i64 @ql_cleanup_method_call_2_helper(i64 2)
   %t4 = load { i64 }, ptr %l2_counter
-  call void @ql_1_ping({ i64 } %t4)
+  call void @ql_cleanup_method_call_1_ping({ i64 } %t4)
   br label %bb1
 bb1:
   %t5 = load i64, ptr %l0__return
@@ -87,7 +87,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_3_main()
+  %entry_ret = call i64 @ql_cleanup_method_call_3_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

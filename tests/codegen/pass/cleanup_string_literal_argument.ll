@@ -5,7 +5,7 @@ target triple = "{{TARGET_TRIPLE}}"
 
 @ql_str_0 = private unnamed_addr constant [6 x i8] c"\68\65\6C\6C\6F\00"
 
-define i64 @ql_0_take_text({ ptr, i64 } %arg0) {
+define i64 @ql_cleanup_string_literal_argument_0_take_text({ ptr, i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_text = alloca { ptr, i64 }
@@ -19,7 +19,7 @@ bb1:
   ret i64 %t0
 }
 
-define i64 @ql_1_main() {
+define i64 @ql_cleanup_string_literal_argument_1_main() {
 entry:
   %l0__return = alloca i64
   br label %bb0
@@ -28,7 +28,7 @@ bb0:
   %t0 = getelementptr inbounds [6 x i8], ptr @ql_str_0, i32 0, i32 0
   %t1 = insertvalue { ptr, i64 } undef, ptr %t0, 0
   %t2 = insertvalue { ptr, i64 } %t1, i64 5, 1
-  %t3 = call i64 @ql_0_take_text({ ptr, i64 } %t2)
+  %t3 = call i64 @ql_cleanup_string_literal_argument_0_take_text({ ptr, i64 } %t2)
   br label %bb1
 bb1:
   %t4 = load i64, ptr %l0__return
@@ -37,7 +37,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_1_main()
+  %entry_ret = call i64 @ql_cleanup_string_literal_argument_1_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

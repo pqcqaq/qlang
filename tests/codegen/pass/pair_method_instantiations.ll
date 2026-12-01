@@ -3,7 +3,7 @@
 source_filename = "pair_method_instantiations.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i64 @ql_1_tag__inst_Bool({ i1, i1 } %arg0) {
+define i64 @ql_pair_method_instantiations_1_tag__inst_Bool({ i1, i1 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_self = alloca { i1, i1 }
@@ -17,7 +17,7 @@ bb1:
   ret i64 %t0
 }
 
-define i64 @ql_1_tag__inst_Int({ i64, i64 } %arg0) {
+define i64 @ql_pair_method_instantiations_1_tag__inst_Int({ i64, i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_self = alloca { i64, i64 }
@@ -31,7 +31,7 @@ bb1:
   ret i64 %t0
 }
 
-define i1 @ql_1_first_of__inst_Bool({ i1, i1 } %arg0) {
+define i1 @ql_pair_method_instantiations_1_first_of__inst_Bool({ i1, i1 } %arg0) {
 entry:
   %l0__return = alloca i1
   %l1_self = alloca { i1, i1 }
@@ -47,7 +47,7 @@ bb1:
   ret i1 %t2
 }
 
-define i64 @ql_1_first_of__inst_Int({ i64, i64 } %arg0) {
+define i64 @ql_pair_method_instantiations_1_first_of__inst_Int({ i64, i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_self = alloca { i64, i64 }
@@ -63,7 +63,7 @@ bb1:
   ret i64 %t2
 }
 
-define void @ql_1_flip__inst_Bool(ptr %arg0) {
+define void @ql_pair_method_instantiations_1_flip__inst_Bool(ptr %arg0) {
 entry:
   %l1_self = alloca ptr
   %l2_held = alloca i1
@@ -93,7 +93,7 @@ bb1:
   ret void
 }
 
-define void @ql_1_flip__inst_Int(ptr %arg0) {
+define void @ql_pair_method_instantiations_1_flip__inst_Int(ptr %arg0) {
 entry:
   %l1_self = alloca ptr
   %l2_held = alloca i64
@@ -123,7 +123,7 @@ bb1:
   ret void
 }
 
-define i64 @ql_2_main() {
+define i64 @ql_pair_method_instantiations_2_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i64, i64 }
@@ -152,23 +152,23 @@ bb0:
   store { i1, i1 } %t4, ptr %l3__t1
   %t5 = load { i1, i1 }, ptr %l3__t1
   store { i1, i1 } %t5, ptr %l4_bools
-  call void @ql_1_flip__inst_Int(ptr %l2_numbers)
-  call void @ql_1_flip__inst_Bool(ptr %l4_bools)
+  call void @ql_pair_method_instantiations_1_flip__inst_Int(ptr %l2_numbers)
+  call void @ql_pair_method_instantiations_1_flip__inst_Bool(ptr %l4_bools)
   %t6 = load { i64, i64 }, ptr %l2_numbers
-  %t7 = call i64 @ql_1_first_of__inst_Int({ i64, i64 } %t6)
+  %t7 = call i64 @ql_pair_method_instantiations_1_first_of__inst_Int({ i64, i64 } %t6)
   store i64 %t7, ptr %l5__t2
   %t8 = load i64, ptr %l5__t2
   store i64 %t8, ptr %l6_number
   %t9 = load { i1, i1 }, ptr %l4_bools
-  %t10 = call i1 @ql_1_first_of__inst_Bool({ i1, i1 } %t9)
+  %t10 = call i1 @ql_pair_method_instantiations_1_first_of__inst_Bool({ i1, i1 } %t9)
   store i1 %t10, ptr %l7__t3
   %t11 = load i1, ptr %l7__t3
   store i1 %t11, ptr %l8_flag
   %t12 = load { i64, i64 }, ptr %l2_numbers
-  %t13 = call i64 @ql_1_tag__inst_Int({ i64, i64 } %t12)
+  %t13 = call i64 @ql_pair_method_instantiations_1_tag__inst_Int({ i64, i64 } %t12)
   store i64 %t13, ptr %l9__t4
   %t14 = load { i1, i1 }, ptr %l4_bools
-  %t15 = call i64 @ql_1_tag__inst_Bool({ i1, i1 } %t14)
+  %t15 = call i64 @ql_pair_method_instantiations_1_tag__inst_Bool({ i1, i1 } %t14)
   store i64 %t15, ptr %l10__t5
   %t16 = load i64, ptr %l9__t4
   %t17 = load i64, ptr %l10__t5
@@ -200,7 +200,7 @@ bb3:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_2_main()
+  %entry_ret = call i64 @ql_pair_method_instantiations_2_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

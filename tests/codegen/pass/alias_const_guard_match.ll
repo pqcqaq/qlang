@@ -3,7 +3,7 @@
 source_filename = "alias_const_guard_match.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i64 @ql_2_main() {
+define i64 @ql_alias_const_guard_match_2_main() {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -41,7 +41,7 @@ bb5:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_2_main()
+  %entry_ret = call i64 @ql_alias_const_guard_match_2_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

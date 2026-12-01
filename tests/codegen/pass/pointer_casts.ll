@@ -7,7 +7,7 @@ declare ptr @malloc(i64)
 
 declare void @free(ptr)
 
-define i64 @ql_1_read_word(ptr %arg0) {
+define i64 @ql_pointer_casts_1_read_word(ptr %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_word = alloca ptr
@@ -38,7 +38,7 @@ bb2:
   br label %bb1
 }
 
-define ptr @ql_2_offset_pointer(ptr %arg0) {
+define ptr @ql_pointer_casts_2_offset_pointer(ptr %arg0) {
 entry:
   %l0__return = alloca ptr
   %l1_pointer = alloca ptr
@@ -62,7 +62,7 @@ bb2:
   br label %bb1
 }
 
-define i64 @ql_3_main() {
+define i64 @ql_pointer_casts_3_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca ptr
@@ -151,12 +151,12 @@ bb6:
   %t21 = load i64, ptr %l16__t10
   store i64 %t21, ptr %l18_stored
   %t22 = load ptr, ptr %l3_block
-  %t23 = call i64 @ql_1_read_word(ptr %t22)
+  %t23 = call i64 @ql_pointer_casts_1_read_word(ptr %t22)
   store i64 %t23, ptr %l19__t12
   %t24 = load i64, ptr %l19__t12
   store i64 %t24, ptr %l20_word
   %t25 = load ptr, ptr %l3_block
-  %t26 = call ptr @ql_2_offset_pointer(ptr %t25)
+  %t26 = call ptr @ql_pointer_casts_2_offset_pointer(ptr %t25)
   store ptr %t26, ptr %l21__t13
   %t27 = load ptr, ptr %l21__t13
   store ptr %t27, ptr %l22_next
@@ -215,7 +215,7 @@ bb14:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_3_main()
+  %entry_ret = call i64 @ql_pointer_casts_3_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

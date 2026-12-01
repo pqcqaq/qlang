@@ -65,7 +65,7 @@ entry:
   ret void
 }
 
-define i64 @ql_5_worker__async_body(ptr %frame) {
+define i64 @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_5_worker__async_body(ptr %frame) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -82,24 +82,24 @@ bb1:
   ret i64 %t1
 }
 
-define ptr @ql_5_worker__async_entry(ptr %frame) {
+define ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_5_worker__async_entry(ptr %frame) {
 entry:
-  %async_result = call i64 @ql_5_worker__async_body(ptr %frame)
+  %async_result = call i64 @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_5_worker__async_body(ptr %frame)
   %async_result_ptr = call ptr @malloc(i64 8)
   store i64 %async_result, ptr %async_result_ptr, align 8
   ret ptr %async_result_ptr
 }
 
-define ptr @ql_5_worker(i64 %arg0) {
+define ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_5_worker(i64 %arg0) {
 entry:
   %async_frame = call ptr @qlrt_async_frame_alloc(i64 8, i64 8)
   %async_frame_field0 = getelementptr inbounds { i64 }, ptr %async_frame, i32 0, i32 0
   store i64 %arg0, ptr %async_frame_field0
-  %async_task = call ptr @qlrt_async_task_create(ptr @ql_5_worker__async_entry, ptr %async_frame)
+  %async_task = call ptr @qlrt_async_task_create(ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_5_worker__async_entry, ptr %async_frame)
   ret ptr %async_task
 }
 
-define ptr @ql_6_forward(ptr %arg0) {
+define ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_6_forward(ptr %arg0) {
 entry:
   %l0__return = alloca ptr
   %l1_task = alloca ptr
@@ -114,7 +114,7 @@ bb1:
   ret ptr %t1
 }
 
-define i64 @ql_7_main__async_body(ptr %frame) {
+define i64 @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_7_main__async_body(ptr %frame) {
 entry:
   %l0__return = alloca i64
   %l1_row_root = alloca i64
@@ -171,9 +171,9 @@ bb0:
   store [2 x i64] %t6, ptr %l5_slot_root
   %t7 = load [2 x i64], ptr %l5_slot_root
   store [2 x i64] %t7, ptr %l6_alias_slots
-  %t8 = call ptr @ql_5_worker(i64 8)
+  %t8 = call ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_5_worker(i64 8)
   store ptr %t8, ptr %l7__t1
-  %t9 = call ptr @ql_5_worker(i64 14)
+  %t9 = call ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_5_worker(i64 14)
   store ptr %t9, ptr %l8__t2
   %t10 = load ptr, ptr %l7__t1
   %t11 = load ptr, ptr %l8__t2
@@ -210,9 +210,9 @@ bb2:
   %t29 = getelementptr inbounds { [2 x ptr] }, ptr %l11_pending, i32 0, i32 0
   %t30 = getelementptr inbounds [2 x ptr], ptr %t29, i64 0, i64 0
   %t31 = load ptr, ptr %t30
-  %t32 = call ptr @ql_6_forward(ptr %t31)
+  %t32 = call ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_6_forward(ptr %t31)
   store ptr %t32, ptr %l24__t12
-  %t33 = call ptr @ql_5_worker(i64 34)
+  %t33 = call ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_5_worker(i64 34)
   store ptr %t33, ptr %l25__t13
   %t34 = load ptr, ptr %l24__t12
   %t35 = load ptr, ptr %l25__t13
@@ -289,7 +289,7 @@ bb3:
   %t83 = add i64 %t82, 16
   store i64 %t83, ptr %l21__t9
   %t84 = load i64, ptr %l21__t9
-  %t85 = call ptr @ql_5_worker(i64 %t84)
+  %t85 = call ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_5_worker(i64 %t84)
   store ptr %t85, ptr %l22__t10
   %t86 = load ptr, ptr %l22__t10
   %t87 = getelementptr inbounds { [2 x ptr] }, ptr %l11_pending, i32 0, i32 0
@@ -301,23 +301,23 @@ bb3:
   br label %bb2
 }
 
-define ptr @ql_7_main__async_entry(ptr %frame) {
+define ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_7_main__async_entry(ptr %frame) {
 entry:
-  %async_result = call i64 @ql_7_main__async_body(ptr %frame)
+  %async_result = call i64 @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_7_main__async_body(ptr %frame)
   %async_result_ptr = call ptr @malloc(i64 8)
   store i64 %async_result, ptr %async_result_ptr, align 8
   ret ptr %async_result_ptr
 }
 
-define ptr @ql_7_main() {
+define ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_7_main() {
 entry:
-  %async_task = call ptr @qlrt_async_task_create(ptr @ql_7_main__async_entry, ptr null)
+  %async_task = call ptr @qlrt_async_task_create(ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_7_main__async_entry, ptr null)
   ret ptr %async_task
 }
 
 define i32 @main() {
 entry:
-  %async_main_task = call ptr @ql_7_main()
+  %async_main_task = call ptr @ql_async_program_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_7_main()
   %async_main_join = call ptr @qlrt_executor_spawn(ptr null, ptr %async_main_task)
   %async_main_res = call ptr @qlrt_task_await(ptr %async_main_join)
   %async_main_ret = load i64, ptr %async_main_res

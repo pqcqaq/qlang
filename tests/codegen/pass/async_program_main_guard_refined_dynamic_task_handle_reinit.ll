@@ -65,7 +65,7 @@ entry:
   ret void
 }
 
-define i64 @ql_0_worker__async_body(ptr %frame) {
+define i64 @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_0_worker__async_body(ptr %frame) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -82,24 +82,24 @@ bb1:
   ret i64 %t1
 }
 
-define ptr @ql_0_worker__async_entry(ptr %frame) {
+define ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_0_worker__async_entry(ptr %frame) {
 entry:
-  %async_result = call i64 @ql_0_worker__async_body(ptr %frame)
+  %async_result = call i64 @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_0_worker__async_body(ptr %frame)
   %async_result_ptr = call ptr @malloc(i64 8)
   store i64 %async_result, ptr %async_result_ptr, align 8
   ret ptr %async_result_ptr
 }
 
-define ptr @ql_0_worker(i64 %arg0) {
+define ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_0_worker(i64 %arg0) {
 entry:
   %async_frame = call ptr @qlrt_async_frame_alloc(i64 8, i64 8)
   %async_frame_field0 = getelementptr inbounds { i64 }, ptr %async_frame, i32 0, i32 0
   store i64 %arg0, ptr %async_frame_field0
-  %async_task = call ptr @qlrt_async_task_create(ptr @ql_0_worker__async_entry, ptr %async_frame)
+  %async_task = call ptr @qlrt_async_task_create(ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_0_worker__async_entry, ptr %async_frame)
   ret ptr %async_task
 }
 
-define i64 @ql_1_score(i64 %arg0) {
+define i64 @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_1_score(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -114,7 +114,7 @@ bb1:
   ret i64 %t1
 }
 
-define i64 @ql_2_helper__async_body(ptr %frame) {
+define i64 @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_2_helper__async_body(ptr %frame) {
 entry:
   %l0__return = alloca i64
   %l1_index = alloca i64
@@ -136,9 +136,9 @@ entry:
   store i64 %async_body_frame_value0, ptr %l1_index
   br label %bb0
 bb0:
-  %t0 = call ptr @ql_0_worker(i64 1)
+  %t0 = call ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_0_worker(i64 1)
   store ptr %t0, ptr %l2__t0
-  %t1 = call ptr @ql_0_worker(i64 2)
+  %t1 = call ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_0_worker(i64 2)
   store ptr %t1, ptr %l3__t1
   %t2 = load ptr, ptr %l2__t0
   %t3 = load ptr, ptr %l3__t1
@@ -165,7 +165,7 @@ bb2:
   %t15 = load i64, ptr %l13__t9
   store i64 %t15, ptr %l14_final_value
   %t16 = load i64, ptr %l14_final_value
-  %t17 = call i64 @ql_1_score(i64 %t16)
+  %t17 = call i64 @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_1_score(i64 %t16)
   store i64 %t17, ptr %l15__t10
   %t18 = load i64, ptr %l15__t10
   store i64 %t18, ptr %l0__return
@@ -184,7 +184,7 @@ bb3:
   %t26 = add i64 %t25, 1
   store i64 %t26, ptr %l10__t6
   %t27 = load i64, ptr %l10__t6
-  %t28 = call ptr @ql_0_worker(i64 %t27)
+  %t28 = call ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_0_worker(i64 %t27)
   store ptr %t28, ptr %l11__t7
   %t29 = load ptr, ptr %l11__t7
   %t30 = getelementptr inbounds [2 x ptr], ptr %l5_tasks, i64 0, i64 0
@@ -195,31 +195,31 @@ bb3:
   br label %bb2
 }
 
-define ptr @ql_2_helper__async_entry(ptr %frame) {
+define ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_2_helper__async_entry(ptr %frame) {
 entry:
-  %async_result = call i64 @ql_2_helper__async_body(ptr %frame)
+  %async_result = call i64 @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_2_helper__async_body(ptr %frame)
   %async_result_ptr = call ptr @malloc(i64 8)
   store i64 %async_result, ptr %async_result_ptr, align 8
   ret ptr %async_result_ptr
 }
 
-define ptr @ql_2_helper(i64 %arg0) {
+define ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_2_helper(i64 %arg0) {
 entry:
   %async_frame = call ptr @qlrt_async_frame_alloc(i64 8, i64 8)
   %async_frame_field0 = getelementptr inbounds { i64 }, ptr %async_frame, i32 0, i32 0
   store i64 %arg0, ptr %async_frame_field0
-  %async_task = call ptr @qlrt_async_task_create(ptr @ql_2_helper__async_entry, ptr %async_frame)
+  %async_task = call ptr @qlrt_async_task_create(ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_2_helper__async_entry, ptr %async_frame)
   ret ptr %async_task
 }
 
-define i64 @ql_3_main__async_body(ptr %frame) {
+define i64 @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_3_main__async_body(ptr %frame) {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca ptr
   %l2__t1 = alloca i64
   br label %bb0
 bb0:
-  %t0 = call ptr @ql_2_helper(i64 0)
+  %t0 = call ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_2_helper(i64 0)
   store ptr %t0, ptr %l1__t0
   %t1 = load ptr, ptr %l1__t0
   %t2 = call ptr @qlrt_task_await(ptr %t1)
@@ -234,23 +234,23 @@ bb1:
   ret i64 %t5
 }
 
-define ptr @ql_3_main__async_entry(ptr %frame) {
+define ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_3_main__async_entry(ptr %frame) {
 entry:
-  %async_result = call i64 @ql_3_main__async_body(ptr %frame)
+  %async_result = call i64 @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_3_main__async_body(ptr %frame)
   %async_result_ptr = call ptr @malloc(i64 8)
   store i64 %async_result, ptr %async_result_ptr, align 8
   ret ptr %async_result_ptr
 }
 
-define ptr @ql_3_main() {
+define ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_3_main() {
 entry:
-  %async_task = call ptr @qlrt_async_task_create(ptr @ql_3_main__async_entry, ptr null)
+  %async_task = call ptr @qlrt_async_task_create(ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_3_main__async_entry, ptr null)
   ret ptr %async_task
 }
 
 define i32 @main() {
 entry:
-  %async_main_task = call ptr @ql_3_main()
+  %async_main_task = call ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_3_main()
   %async_main_join = call ptr @qlrt_executor_spawn(ptr null, ptr %async_main_task)
   %async_main_res = call ptr @qlrt_task_await(ptr %async_main_join)
   %async_main_ret = load i64, ptr %async_main_res

@@ -3,7 +3,7 @@
 source_filename = "bool_short_circuit_expr.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i1 @ql_0_left_true() {
+define i1 @ql_bool_short_circuit_expr_0_left_true() {
 entry:
   %l0__return = alloca i1
   br label %bb0
@@ -15,7 +15,7 @@ bb1:
   ret i1 %t0
 }
 
-define i1 @ql_1_left_false() {
+define i1 @ql_bool_short_circuit_expr_1_left_false() {
 entry:
   %l0__return = alloca i1
   br label %bb0
@@ -27,7 +27,7 @@ bb1:
   ret i1 %t0
 }
 
-define i1 @ql_2_right_true() {
+define i1 @ql_bool_short_circuit_expr_2_right_true() {
 entry:
   %l0__return = alloca i1
   br label %bb0
@@ -39,7 +39,7 @@ bb1:
   ret i1 %t0
 }
 
-define i1 @ql_3_right_false() {
+define i1 @ql_bool_short_circuit_expr_3_right_false() {
 entry:
   %l0__return = alloca i1
   br label %bb0
@@ -51,7 +51,7 @@ bb1:
   ret i1 %t0
 }
 
-define i64 @ql_4_main() {
+define i64 @ql_bool_short_circuit_expr_4_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i1
@@ -66,7 +66,7 @@ entry:
   %l12__t9 = alloca i1
   br label %bb0
 bb0:
-  %t0 = call i1 @ql_1_left_false()
+  %t0 = call i1 @ql_bool_short_circuit_expr_1_left_false()
   store i1 %t0, ptr %l2__t1
   %t1 = load i1, ptr %l2__t1
   br i1 %t1, label %bb3, label %bb4
@@ -76,12 +76,12 @@ bb1:
 bb2:
   %t3 = load i1, ptr %l1__t0
   store i1 %t3, ptr %l4_both
-  %t4 = call i1 @ql_0_left_true()
+  %t4 = call i1 @ql_bool_short_circuit_expr_0_left_true()
   store i1 %t4, ptr %l6__t4
   %t5 = load i1, ptr %l6__t4
   br i1 %t5, label %bb7, label %bb6
 bb3:
-  %t6 = call i1 @ql_2_right_true()
+  %t6 = call i1 @ql_bool_short_circuit_expr_2_right_true()
   store i1 %t6, ptr %l3__t2
   %t7 = load i1, ptr %l3__t2
   store i1 %t7, ptr %l1__t0
@@ -95,7 +95,7 @@ bb5:
   %t9 = load i1, ptr %l4_both
   br i1 %t9, label %bb9, label %bb8
 bb6:
-  %t10 = call i1 @ql_3_right_false()
+  %t10 = call i1 @ql_bool_short_circuit_expr_3_right_false()
   store i1 %t10, ptr %l7__t5
   %t11 = load i1, ptr %l7__t5
   store i1 %t11, ptr %l5__t3
@@ -132,7 +132,7 @@ bb14:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_4_main()
+  %entry_ret = call i64 @ql_bool_short_circuit_expr_4_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

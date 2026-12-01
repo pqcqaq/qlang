@@ -3,7 +3,7 @@
 source_filename = "match_guard_direct_calls.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i1 @ql_0_enabled() {
+define i1 @ql_match_guard_direct_calls_0_enabled() {
 entry:
   %l0__return = alloca i1
   br label %bb0
@@ -15,7 +15,7 @@ bb1:
   ret i1 %t0
 }
 
-define i64 @ql_1_shift(i64 %arg0, i64 %arg1) {
+define i64 @ql_match_guard_direct_calls_1_shift(i64 %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -37,7 +37,7 @@ bb1:
   ret i64 %t4
 }
 
-define i64 @ql_2_main() {
+define i64 @ql_match_guard_direct_calls_2_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i64
@@ -54,7 +54,7 @@ bb0:
   %t0 = load i1, ptr %l2__t1
   br i1 %t0, label %bb0_match_guard0, label %bb0_match_dispatch1
 bb0_match_guard0:
-  %t1 = call i1 @ql_0_enabled()
+  %t1 = call i1 @ql_match_guard_direct_calls_0_enabled()
   br i1 %t1, label %bb3, label %bb0_match_dispatch1
 bb0_match_dispatch1:
   br i1 %t0, label %bb2, label %bb4
@@ -69,7 +69,7 @@ bb2:
   br label %bb2_match_guard0
 bb2_match_guard0:
   store i64 %t4, ptr %l6_current
-  %t5 = call i64 @ql_1_shift(i64 %t4, i64 2)
+  %t5 = call i64 @ql_match_guard_direct_calls_1_shift(i64 %t4, i64 2)
   %t6 = icmp eq i64 %t5, 22
   br i1 %t6, label %bb6, label %bb7
 bb3:
@@ -100,7 +100,7 @@ bb7:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_2_main()
+  %entry_ret = call i64 @ql_match_guard_direct_calls_2_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

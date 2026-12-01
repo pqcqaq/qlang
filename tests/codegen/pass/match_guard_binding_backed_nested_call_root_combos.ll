@@ -3,7 +3,7 @@
 source_filename = "match_guard_binding_backed_nested_call_root_combos.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define { i1, i64 } @ql_1_state(i1 %arg0, i64 %arg1) {
+define { i1, i64 } @ql_match_guard_binding_backed_nested_call_root_combos_1_state(i1 %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca { i1, i64 }
   %l1_flag = alloca i1
@@ -26,7 +26,7 @@ bb1:
   ret { i1, i64 } %t5
 }
 
-define [3 x i64] @ql_2_bundle(i64 %arg0) {
+define [3 x i64] @ql_match_guard_binding_backed_nested_call_root_combos_2_bundle(i64 %arg0) {
 entry:
   %l0__return = alloca [3 x i64]
   %l1_seed = alloca i64
@@ -57,7 +57,7 @@ bb1:
   ret [3 x i64] %t11
 }
 
-define i64 @ql_3_offset(i64 %arg0) {
+define i64 @ql_match_guard_binding_backed_nested_call_root_combos_3_offset(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -76,7 +76,7 @@ bb1:
   ret i64 %t3
 }
 
-define i1 @ql_4_enabled({ i1, i64 } %arg0, i1 %arg1) {
+define i1 @ql_match_guard_binding_backed_nested_call_root_combos_4_enabled({ i1, i64 } %arg0, i1 %arg1) {
 entry:
   %l0__return = alloca i1
   %l1_state = alloca { i1, i64 }
@@ -105,7 +105,7 @@ bb4:
   br label %bb2
 }
 
-define i1 @ql_5_matches(i64 %arg0, i64 %arg1) {
+define i1 @ql_match_guard_binding_backed_nested_call_root_combos_5_matches(i64 %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i1
   %l1_value = alloca i64
@@ -127,7 +127,7 @@ bb1:
   ret i1 %t4
 }
 
-define i64 @ql_6_main() {
+define i64 @ql_match_guard_binding_backed_nested_call_root_combos_6_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i64
@@ -149,7 +149,7 @@ entry:
   %l17__t10 = alloca i64
   br label %bb0
 bb0:
-  %t0 = call { i1, i64 } @ql_1_state(i1 true, i64 3)
+  %t0 = call { i1, i64 } @ql_match_guard_binding_backed_nested_call_root_combos_1_state(i1 true, i64 3)
   store { i1, i64 } %t0, ptr %l2__t1
   %t1 = load { i1, i64 }, ptr %l2__t1
   store { i1, i64 } %t1, ptr %l3__t2
@@ -160,16 +160,16 @@ bb0_match_guard0:
   %t3 = load { i1, i64 }, ptr %l4_current
   %t4 = getelementptr inbounds { i1, i64 }, ptr %l4_current, i32 0, i32 1
   %t5 = load i64, ptr %t4
-  %t6 = call [3 x i64] @ql_2_bundle(i64 %t5)
+  %t6 = call [3 x i64] @ql_match_guard_binding_backed_nested_call_root_combos_2_bundle(i64 %t5)
   %t7 = alloca [3 x i64]
   store [3 x i64] %t6, ptr %t7
   %t8 = getelementptr inbounds { i1, i64 }, ptr %l4_current, i32 0, i32 1
   %t9 = load i64, ptr %t8
-  %t10 = call i64 @ql_3_offset(i64 %t9)
+  %t10 = call i64 @ql_match_guard_binding_backed_nested_call_root_combos_3_offset(i64 %t9)
   %t11 = getelementptr inbounds [3 x i64], ptr %t7, i64 0, i64 %t10
   %t12 = load i64, ptr %t11
   %t13 = icmp eq i64 %t12, 4
-  %t14 = call i1 @ql_4_enabled({ i1, i64 } %t3, i1 %t13)
+  %t14 = call i1 @ql_match_guard_binding_backed_nested_call_root_combos_4_enabled({ i1, i64 } %t3, i1 %t13)
   br i1 %t14, label %bb3, label %bb4
 bb1:
   %t15 = load i64, ptr %l0__return
@@ -177,7 +177,7 @@ bb1:
 bb2:
   %t16 = load i64, ptr %l1__t0
   store i64 %t16, ptr %l5_first
-  %t17 = call { i1, i64 } @ql_1_state(i1 true, i64 3)
+  %t17 = call { i1, i64 } @ql_match_guard_binding_backed_nested_call_root_combos_1_state(i1 true, i64 3)
   store { i1, i64 } %t17, ptr %l7__t4
   %t18 = load { i1, i64 }, ptr %l7__t4
   store { i1, i64 } %t18, ptr %l8__t5
@@ -187,12 +187,12 @@ bb2_match_guard0:
   store { i1, i64 } %t19, ptr %l9_current
   %t20 = getelementptr inbounds { i1, i64 }, ptr %l9_current, i32 0, i32 1
   %t21 = load i64, ptr %t20
-  %t22 = call [3 x i64] @ql_2_bundle(i64 %t21)
+  %t22 = call [3 x i64] @ql_match_guard_binding_backed_nested_call_root_combos_2_bundle(i64 %t21)
   %t23 = alloca [3 x i64]
   store [3 x i64] %t22, ptr %t23
   %t24 = getelementptr inbounds { i1, i64 }, ptr %l9_current, i32 0, i32 1
   %t25 = load i64, ptr %t24
-  %t26 = call i64 @ql_3_offset(i64 %t25)
+  %t26 = call i64 @ql_match_guard_binding_backed_nested_call_root_combos_3_offset(i64 %t25)
   %t27 = getelementptr inbounds [3 x i64], ptr %t23, i64 0, i64 %t26
   %t28 = load i64, ptr %t27
   %t29 = icmp eq i64 %t28, 4
@@ -208,7 +208,7 @@ bb4:
 bb5:
   %t31 = load i64, ptr %l6__t3
   store i64 %t31, ptr %l10_second
-  %t32 = call { i1, i64 } @ql_1_state(i1 true, i64 3)
+  %t32 = call { i1, i64 } @ql_match_guard_binding_backed_nested_call_root_combos_1_state(i1 true, i64 3)
   store { i1, i64 } %t32, ptr %l12__t7
   %t33 = load { i1, i64 }, ptr %l12__t7
   store { i1, i64 } %t33, ptr %l13__t8
@@ -218,15 +218,15 @@ bb5_match_guard0:
   store { i1, i64 } %t34, ptr %l14_current
   %t35 = getelementptr inbounds { i1, i64 }, ptr %l14_current, i32 0, i32 1
   %t36 = load i64, ptr %t35
-  %t37 = call [3 x i64] @ql_2_bundle(i64 %t36)
+  %t37 = call [3 x i64] @ql_match_guard_binding_backed_nested_call_root_combos_2_bundle(i64 %t36)
   %t38 = alloca [3 x i64]
   store [3 x i64] %t37, ptr %t38
   %t39 = getelementptr inbounds { i1, i64 }, ptr %l14_current, i32 0, i32 1
   %t40 = load i64, ptr %t39
-  %t41 = call i64 @ql_3_offset(i64 %t40)
+  %t41 = call i64 @ql_match_guard_binding_backed_nested_call_root_combos_3_offset(i64 %t40)
   %t42 = getelementptr inbounds [3 x i64], ptr %t38, i64 0, i64 %t41
   %t43 = load i64, ptr %t42
-  %t44 = call i1 @ql_5_matches(i64 %t43, i64 4)
+  %t44 = call i1 @ql_match_guard_binding_backed_nested_call_root_combos_5_matches(i64 %t43, i64 4)
   br i1 %t44, label %bb9, label %bb10
 bb6:
   %t45 = load { i1, i64 }, ptr %l8__t5
@@ -262,7 +262,7 @@ bb10:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_6_main()
+  %entry_ret = call i64 @ql_match_guard_binding_backed_nested_call_root_combos_6_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

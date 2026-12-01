@@ -3,7 +3,7 @@
 source_filename = "nested_call_root_fixed_shapes.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define { { [2 x i64] } } @ql_5_array_env(i64 %arg0) {
+define { { [2 x i64] } } @ql_nested_call_root_fixed_shapes_5_array_env(i64 %arg0) {
 entry:
   %l0__return = alloca { { [2 x i64] } }
   %l1_base = alloca i64
@@ -32,7 +32,7 @@ bb1:
   ret { { [2 x i64] } } %t9
 }
 
-define { { { i64, i64 } } } @ql_6_tuple_env(i64 %arg0) {
+define { { { i64, i64 } } } @ql_nested_call_root_fixed_shapes_6_tuple_env(i64 %arg0) {
 entry:
   %l0__return = alloca { { { i64, i64 } } }
   %l1_base = alloca i64
@@ -65,7 +65,7 @@ bb1:
   ret { { { i64, i64 } } } %t11
 }
 
-define { { { [2 x i64] } } } @ql_7_deep_env(i64 %arg0) {
+define { { { [2 x i64] } } } @ql_nested_call_root_fixed_shapes_7_deep_env(i64 %arg0) {
 entry:
   %l0__return = alloca { { { [2 x i64] } } }
   %l1_base = alloca i64
@@ -102,7 +102,7 @@ bb1:
   ret { { { [2 x i64] } } } %t13
 }
 
-define i64 @ql_8_main() {
+define i64 @ql_nested_call_root_fixed_shapes_8_main() {
 entry:
   %l0__return = alloca i64
   %l1_total = alloca i64
@@ -130,7 +130,7 @@ entry:
   br label %bb0
 bb0:
   store i64 0, ptr %l1_total
-  %t0 = call { { [2 x i64] } } @ql_5_array_env(i64 10)
+  %t0 = call { { [2 x i64] } } @ql_nested_call_root_fixed_shapes_5_array_env(i64 10)
   store { { [2 x i64] } } %t0, ptr %l2__t0
   %t1 = load { { [2 x i64] } }, ptr %l2__t0
   store { { [2 x i64] } } %t1, ptr %l3__t1
@@ -159,7 +159,7 @@ bb3:
   store i64 %t13, ptr %for_await_index_bb2
   br label %bb2
 bb4:
-  %t14 = call { { { i64, i64 } } } @ql_6_tuple_env(i64 7)
+  %t14 = call { { { i64, i64 } } } @ql_nested_call_root_fixed_shapes_6_tuple_env(i64 7)
   store { { { i64, i64 } } } %t14, ptr %l7__t4
   %t15 = load { { { i64, i64 } } }, ptr %l7__t4
   store { { { i64, i64 } } } %t15, ptr %l8__t5
@@ -185,7 +185,7 @@ bb6:
   store i64 %t26, ptr %for_await_index_bb5
   br label %bb5
 bb7:
-  %t27 = call { { { [2 x i64] } } } @ql_7_deep_env(i64 3)
+  %t27 = call { { { [2 x i64] } } } @ql_nested_call_root_fixed_shapes_7_deep_env(i64 3)
   store { { { [2 x i64] } } } %t27, ptr %l12__t8
   %t28 = load { { { [2 x i64] } } }, ptr %l12__t8
   store { { { [2 x i64] } } } %t28, ptr %l13__t9
@@ -253,7 +253,7 @@ bb8_for_await_setup:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_8_main()
+  %entry_ret = call i64 @ql_nested_call_root_fixed_shapes_8_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

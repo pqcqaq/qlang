@@ -3,7 +3,7 @@
 source_filename = "minimal_build.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define i64 @ql_0_add_one(i64 %arg0) {
+define i64 @ql_minimal_build_0_add_one(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -22,7 +22,7 @@ bb1:
   ret i64 %t3
 }
 
-define i64 @ql_1_main() {
+define i64 @ql_minimal_build_1_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i64
@@ -30,7 +30,7 @@ entry:
   %l4__t2 = alloca i1
   br label %bb0
 bb0:
-  %t0 = call i64 @ql_0_add_one(i64 41)
+  %t0 = call i64 @ql_minimal_build_0_add_one(i64 41)
   store i64 %t0, ptr %l1__t0
   %t1 = load i64, ptr %l1__t0
   store i64 %t1, ptr %l2_value
@@ -53,7 +53,7 @@ bb3:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_1_main()
+  %entry_ret = call i64 @ql_minimal_build_1_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

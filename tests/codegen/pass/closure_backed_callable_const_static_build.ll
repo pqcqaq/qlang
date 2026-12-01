@@ -3,7 +3,7 @@
 source_filename = "closure_backed_callable_const_static_build.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i64 @ql_2_main() {
+define i64 @ql_closure_backed_callable_const_static_build_2_main() {
 entry:
   %l0__return = alloca i64
   %l1_f = alloca ptr
@@ -17,11 +17,11 @@ entry:
   %l9__t6 = alloca i64
   br label %bb0
 bb0:
-  store ptr @ql_0_APPLY_CONST__closure0, ptr %l1_f
-  store ptr @ql_1_APPLY_STATIC__closure0, ptr %l2_g
-  %t0 = call i64 @ql_0_APPLY_CONST__closure0(i64 10)
+  store ptr @ql_closure_backed_callable_const_static_build_0_APPLY_CONST__closure0, ptr %l1_f
+  store ptr @ql_closure_backed_callable_const_static_build_1_APPLY_STATIC__closure0, ptr %l2_g
+  %t0 = call i64 @ql_closure_backed_callable_const_static_build_0_APPLY_CONST__closure0(i64 10)
   store i64 %t0, ptr %l3__t0
-  %t1 = call i64 @ql_1_APPLY_STATIC__closure0(i64 20)
+  %t1 = call i64 @ql_closure_backed_callable_const_static_build_1_APPLY_STATIC__closure0(i64 20)
   store i64 %t1, ptr %l4__t1
   %t2 = load i64, ptr %l3__t0
   %t3 = load i64, ptr %l4__t1
@@ -51,12 +51,12 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_2_main()
+  %entry_ret = call i64 @ql_closure_backed_callable_const_static_build_2_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }
 
-define i64 @ql_0_APPLY_CONST__closure0(i64 %arg0) {
+define i64 @ql_closure_backed_callable_const_static_build_0_APPLY_CONST__closure0(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -75,7 +75,7 @@ bb1:
   ret i64 %t3
 }
 
-define i64 @ql_1_APPLY_STATIC__closure0(i64 %arg0) {
+define i64 @ql_closure_backed_callable_const_static_build_1_APPLY_STATIC__closure0(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64

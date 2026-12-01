@@ -5,7 +5,7 @@ target triple = "{{TARGET_TRIPLE}}"
 
 declare i64 @q_add(i64, i64)
 
-define i64 @ql_1_main() {
+define i64 @ql_extern_c_build_1_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i64
@@ -23,7 +23,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_1_main()
+  %entry_ret = call i64 @ql_extern_c_build_1_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

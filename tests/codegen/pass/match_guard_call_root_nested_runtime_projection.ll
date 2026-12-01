@@ -3,7 +3,7 @@
 source_filename = "match_guard_call_root_nested_runtime_projection.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define { [3 x i64] } @ql_1_bundle(i64 %arg0) {
+define { [3 x i64] } @ql_match_guard_call_root_nested_runtime_projection_1_bundle(i64 %arg0) {
 entry:
   %l0__return = alloca { [3 x i64] }
   %l1_seed = alloca i64
@@ -38,7 +38,7 @@ bb1:
   ret { [3 x i64] } %t13
 }
 
-define i64 @ql_2_offset(i64 %arg0) {
+define i64 @ql_match_guard_call_root_nested_runtime_projection_2_offset(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -57,7 +57,7 @@ bb1:
   ret i64 %t3
 }
 
-define i1 @ql_3_ready(i64 %arg0) {
+define i1 @ql_match_guard_call_root_nested_runtime_projection_3_ready(i64 %arg0) {
 entry:
   %l0__return = alloca i1
   %l1_value = alloca i64
@@ -76,7 +76,7 @@ bb1:
   ret i1 %t3
 }
 
-define i1 @ql_4_matches(i64 %arg0, i64 %arg1) {
+define i1 @ql_match_guard_call_root_nested_runtime_projection_4_matches(i64 %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i1
   %l1_value = alloca i64
@@ -98,7 +98,7 @@ bb1:
   ret i1 %t4
 }
 
-define i64 @ql_5_main() {
+define i64 @ql_match_guard_call_root_nested_runtime_projection_5_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i64
@@ -122,11 +122,11 @@ bb0:
   br label %bb0_match_guard0
 bb0_match_guard0:
   store i64 %t0, ptr %l3_current
-  %t1 = call { [3 x i64] } @ql_1_bundle(i64 %t0)
+  %t1 = call { [3 x i64] } @ql_match_guard_call_root_nested_runtime_projection_1_bundle(i64 %t0)
   %t2 = alloca { [3 x i64] }
   store { [3 x i64] } %t1, ptr %t2
   %t3 = getelementptr inbounds { [3 x i64] }, ptr %t2, i32 0, i32 0
-  %t4 = call i64 @ql_2_offset(i64 %t0)
+  %t4 = call i64 @ql_match_guard_call_root_nested_runtime_projection_2_offset(i64 %t0)
   %t5 = getelementptr inbounds [3 x i64], ptr %t3, i64 0, i64 %t4
   %t6 = load i64, ptr %t5
   %t7 = icmp eq i64 %t6, 4
@@ -142,14 +142,14 @@ bb2:
   br label %bb2_match_guard0
 bb2_match_guard0:
   store i64 %t10, ptr %l7_current
-  %t11 = call { [3 x i64] } @ql_1_bundle(i64 %t10)
+  %t11 = call { [3 x i64] } @ql_match_guard_call_root_nested_runtime_projection_1_bundle(i64 %t10)
   %t12 = alloca { [3 x i64] }
   store { [3 x i64] } %t11, ptr %t12
   %t13 = getelementptr inbounds { [3 x i64] }, ptr %t12, i32 0, i32 0
-  %t14 = call i64 @ql_2_offset(i64 %t10)
+  %t14 = call i64 @ql_match_guard_call_root_nested_runtime_projection_2_offset(i64 %t10)
   %t15 = getelementptr inbounds [3 x i64], ptr %t13, i64 0, i64 %t14
   %t16 = load i64, ptr %t15
-  %t17 = call i1 @ql_3_ready(i64 %t16)
+  %t17 = call i1 @ql_match_guard_call_root_nested_runtime_projection_3_ready(i64 %t16)
   br i1 %t17, label %bb6, label %bb7
 bb3:
   %t18 = load i64, ptr %l2__t1
@@ -167,14 +167,14 @@ bb5:
   br label %bb5_match_guard0
 bb5_match_guard0:
   store i64 %t20, ptr %l11_current
-  %t21 = call { [3 x i64] } @ql_1_bundle(i64 %t20)
+  %t21 = call { [3 x i64] } @ql_match_guard_call_root_nested_runtime_projection_1_bundle(i64 %t20)
   %t22 = alloca { [3 x i64] }
   store { [3 x i64] } %t21, ptr %t22
   %t23 = getelementptr inbounds { [3 x i64] }, ptr %t22, i32 0, i32 0
-  %t24 = call i64 @ql_2_offset(i64 %t20)
+  %t24 = call i64 @ql_match_guard_call_root_nested_runtime_projection_2_offset(i64 %t20)
   %t25 = getelementptr inbounds [3 x i64], ptr %t23, i64 0, i64 %t24
   %t26 = load i64, ptr %t25
-  %t27 = call i1 @ql_4_matches(i64 %t26, i64 4)
+  %t27 = call i1 @ql_match_guard_call_root_nested_runtime_projection_4_matches(i64 %t26, i64 4)
   br i1 %t27, label %bb9, label %bb10
 bb6:
   %t28 = load i64, ptr %l6__t3
@@ -210,7 +210,7 @@ bb10:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_5_main()
+  %entry_ret = call i64 @ql_match_guard_call_root_nested_runtime_projection_5_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

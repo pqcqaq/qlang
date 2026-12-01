@@ -3,7 +3,7 @@
 source_filename = "var_self_receiver_write_back.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define i64 @ql_2_bump(ptr %arg0, i64 %arg1) {
+define i64 @ql_var_self_receiver_write_back_2_bump(ptr %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i64
   %l1_self = alloca ptr
@@ -33,7 +33,7 @@ bb1:
   ret i64 %t11
 }
 
-define i64 @ql_3_bump_twice(ptr %arg0, i64 %arg1) {
+define i64 @ql_var_self_receiver_write_back_3_bump_twice(ptr %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i64
   %l1_self = alloca ptr
@@ -44,10 +44,10 @@ entry:
 bb0:
   %t0 = load ptr, ptr %l1_self
   %t1 = load i64, ptr %l2_amount
-  %t2 = call i64 @ql_2_bump(ptr %t0, i64 %t1)
+  %t2 = call i64 @ql_var_self_receiver_write_back_2_bump(ptr %t0, i64 %t1)
   %t3 = load ptr, ptr %l1_self
   %t4 = load i64, ptr %l2_amount
-  %t5 = call i64 @ql_2_bump(ptr %t3, i64 %t4)
+  %t5 = call i64 @ql_var_self_receiver_write_back_2_bump(ptr %t3, i64 %t4)
   %t6 = load ptr, ptr %l1_self
   %t7 = getelementptr inbounds { i64 }, ptr %t6, i32 0, i32 0
   %t8 = load i64, ptr %t7
@@ -58,7 +58,7 @@ bb1:
   ret i64 %t9
 }
 
-define i64 @ql_4_main() {
+define i64 @ql_var_self_receiver_write_back_4_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i64 }
@@ -92,7 +92,7 @@ bb0:
   store { i64 } %t0, ptr %l1__t0
   %t1 = load { i64 }, ptr %l1__t0
   store { i64 } %t1, ptr %l2_bag
-  %t2 = call i64 @ql_2_bump(ptr %l2_bag, i64 40)
+  %t2 = call i64 @ql_var_self_receiver_write_back_2_bump(ptr %l2_bag, i64 40)
   store i64 %t2, ptr %l3__t1
   %t3 = load i64, ptr %l3__t1
   store i64 %t3, ptr %l4_first
@@ -104,7 +104,7 @@ bb0:
   %t7 = load { { i64 } }, ptr %l6__t3
   store { { i64 } } %t7, ptr %l7_holder
   %t8 = getelementptr inbounds { { i64 } }, ptr %l7_holder, i32 0, i32 0
-  %t9 = call i64 @ql_2_bump(ptr %t8, i64 40)
+  %t9 = call i64 @ql_var_self_receiver_write_back_2_bump(ptr %t8, i64 40)
   store i64 %t9, ptr %l8__t4
   %t10 = load i64, ptr %l8__t4
   store i64 %t10, ptr %l9_second
@@ -120,11 +120,11 @@ bb0:
   %t17 = load [2 x { i64 }], ptr %l12__t7
   store [2 x { i64 }] %t17, ptr %l13_items
   %t18 = getelementptr inbounds [2 x { i64 }], ptr %l13_items, i64 0, i64 0
-  %t19 = call i64 @ql_2_bump(ptr %t18, i64 40)
+  %t19 = call i64 @ql_var_self_receiver_write_back_2_bump(ptr %t18, i64 40)
   store i64 %t19, ptr %l14__t8
   %t20 = load i64, ptr %l14__t8
   store i64 %t20, ptr %l15_third
-  %t21 = call i64 @ql_3_bump_twice(ptr %l2_bag, i64 20)
+  %t21 = call i64 @ql_var_self_receiver_write_back_3_bump_twice(ptr %l2_bag, i64 20)
   store i64 %t21, ptr %l16__t9
   %t22 = load i64, ptr %l16__t9
   store i64 %t22, ptr %l17_fourth
@@ -216,7 +216,7 @@ bb17:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_4_main()
+  %entry_ret = call i64 @ql_var_self_receiver_write_back_4_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

@@ -3,7 +3,7 @@
 source_filename = "match_struct_destructuring.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i64 @ql_1_classify({ i64, i64 } %arg0) {
+define i64 @ql_match_struct_destructuring_1_classify({ i64, i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_point = alloca { i64, i64 }
@@ -57,7 +57,7 @@ bb5:
   br label %bb2
 }
 
-define i64 @ql_2_main() {
+define i64 @ql_match_struct_destructuring_2_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i64, i64 }
@@ -89,17 +89,17 @@ bb0:
   %t8 = load { i64, i64 }, ptr %l5__t2
   store { i64, i64 } %t8, ptr %l6_other
   %t9 = load { i64, i64 }, ptr %l2_origin
-  %t10 = call i64 @ql_1_classify({ i64, i64 } %t9)
+  %t10 = call i64 @ql_match_struct_destructuring_1_classify({ i64, i64 } %t9)
   store i64 %t10, ptr %l7__t3
   %t11 = load { i64, i64 }, ptr %l4_unit
-  %t12 = call i64 @ql_1_classify({ i64, i64 } %t11)
+  %t12 = call i64 @ql_match_struct_destructuring_1_classify({ i64, i64 } %t11)
   store i64 %t12, ptr %l8__t4
   %t13 = load i64, ptr %l7__t3
   %t14 = load i64, ptr %l8__t4
   %t15 = add i64 %t13, %t14
   store i64 %t15, ptr %l9__t5
   %t16 = load { i64, i64 }, ptr %l6_other
-  %t17 = call i64 @ql_1_classify({ i64, i64 } %t16)
+  %t17 = call i64 @ql_match_struct_destructuring_1_classify({ i64, i64 } %t16)
   store i64 %t17, ptr %l10__t6
   %t18 = load i64, ptr %l9__t5
   %t19 = load i64, ptr %l10__t6
@@ -115,7 +115,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_2_main()
+  %entry_ret = call i64 @ql_match_struct_destructuring_2_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

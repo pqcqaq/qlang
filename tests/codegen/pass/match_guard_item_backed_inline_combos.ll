@@ -3,7 +3,7 @@
 source_filename = "match_guard_item_backed_inline_combos.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i1 @ql_3_check({ i1, i64 } %arg0, i1 %arg1) {
+define i1 @ql_match_guard_item_backed_inline_combos_3_check({ i1, i64 } %arg0, i1 %arg1) {
 entry:
   %l0__return = alloca i1
   %l1_state = alloca { i1, i64 }
@@ -32,7 +32,7 @@ bb4:
   br label %bb2
 }
 
-define i64 @ql_4_main() {
+define i64 @ql_match_guard_item_backed_inline_combos_4_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i1, i64 }
@@ -62,7 +62,7 @@ bb0:
   br i1 %t3, label %bb0_match_guard0, label %bb0_match_dispatch1
 bb0_match_guard0:
   %t4 = load { i1, i64 }, ptr %l2_state
-  %t5 = call i1 @ql_3_check({ i1, i64 } %t4, i1 true)
+  %t5 = call i1 @ql_match_guard_item_backed_inline_combos_3_check({ i1, i64 } %t4, i1 true)
   br i1 %t5, label %bb3, label %bb0_match_dispatch1
 bb0_match_dispatch1:
   br i1 %t3, label %bb2, label %bb4
@@ -138,7 +138,7 @@ bb10:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_4_main()
+  %entry_ret = call i64 @ql_match_guard_item_backed_inline_combos_4_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

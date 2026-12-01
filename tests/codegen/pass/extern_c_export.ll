@@ -25,7 +25,7 @@ bb1:
   ret i64 %t4
 }
 
-define i64 @ql_1_main() {
+define i64 @ql_extern_c_export_1_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i64
@@ -43,7 +43,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_1_main()
+  %entry_ret = call i64 @ql_extern_c_export_1_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

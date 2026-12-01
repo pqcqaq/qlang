@@ -5,7 +5,7 @@ target triple = "x86_64-pc-windows-msvc"
 
 declare void @llvm.trap()
 
-define void @ql_2_drop({ ptr, i64 } %arg0) {
+define void @ql_question_mark_early_return_2_drop({ ptr, i64 } %arg0) {
 entry:
   %l1_self = alloca { ptr, i64 }
   %l2_slot = alloca ptr
@@ -53,7 +53,7 @@ bb3:
   br label %bb1
 }
 
-define void @ql_3_trace(ptr %arg0, i64 %arg1) {
+define void @ql_question_mark_early_return_3_trace(ptr %arg0, i64 %arg1) {
 entry:
   %l1_sink = alloca ptr
   %l2_stamp = alloca i64
@@ -98,7 +98,7 @@ bb3:
   br label %bb1
 }
 
-define { i64, [1 x i64] } @ql_4_halve(i64 %arg0) {
+define { i64, [1 x i64] } @ql_question_mark_early_return_4_halve(i64 %arg0) {
 entry:
   %l0__return = alloca { i64, [1 x i64] }
   %l1_value = alloca i64
@@ -182,7 +182,7 @@ bb3:
   br label %bb1
 }
 
-define { i64, [1 x i64] } @ql_5_stage(ptr %arg0, i64 %arg1) {
+define { i64, [1 x i64] } @ql_question_mark_early_return_5_stage(ptr %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca { i64, [1 x i64] }
   %l1_sink = alloca ptr
@@ -222,7 +222,7 @@ bb0:
   store { ptr, i64 } %t4, ptr %l4_mark
   store i1 true, ptr %l5__drop_flag_mark_
   %t5 = load i64, ptr %l2_seed
-  %t6 = call { i64, [1 x i64] } @ql_4_halve(i64 %t5)
+  %t6 = call { i64, [1 x i64] } @ql_question_mark_early_return_4_halve(i64 %t5)
   store { i64, [1 x i64] } %t6, ptr %l6__t1
   %t7 = load { i64, [1 x i64] }, ptr %l6__t1
   store { i64, [1 x i64] } %t7, ptr %l7__t2
@@ -251,7 +251,7 @@ bb2:
   %t19 = load i64, ptr %l8__t3
   store i64 %t19, ptr %l11_first
   %t20 = load i64, ptr %l11_first
-  %t21 = call { i64, [1 x i64] } @ql_4_halve(i64 %t20)
+  %t21 = call { i64, [1 x i64] } @ql_question_mark_early_return_4_halve(i64 %t20)
   store { i64, [1 x i64] } %t21, ptr %l12__t6
   %t22 = load { i64, [1 x i64] }, ptr %l12__t6
   store { i64, [1 x i64] } %t22, ptr %l13__t7
@@ -287,12 +287,12 @@ bb3:
   %t39 = load { i64, [1 x i64] }, ptr %l10__t5
   store { i64, [1 x i64] } %t39, ptr %l0__return
   %t40 = load ptr, ptr %l1_sink
-  call void @ql_3_trace(ptr %t40, i64 9)
+  call void @ql_question_mark_early_return_3_trace(ptr %t40, i64 9)
   %t41 = load i1, ptr %l5__drop_flag_mark_
   br i1 %t41, label %bb4, label %bb5
 bb4:
   %t42 = load { ptr, i64 }, ptr %l4_mark
-  call void @ql_2_drop({ ptr, i64 } %t42)
+  call void @ql_question_mark_early_return_2_drop({ ptr, i64 } %t42)
   br label %bb5
 bb5:
   br label %bb1
@@ -300,7 +300,7 @@ bb6:
   %t43 = load i64, ptr %l14__t8
   store i64 %t43, ptr %l17_second
   %t44 = load i64, ptr %l17_second
-  %t45 = call { i64, [1 x i64] } @ql_4_halve(i64 %t44)
+  %t45 = call { i64, [1 x i64] } @ql_question_mark_early_return_4_halve(i64 %t44)
   store { i64, [1 x i64] } %t45, ptr %l18__t11
   %t46 = load { i64, [1 x i64] }, ptr %l18__t11
   store { i64, [1 x i64] } %t46, ptr %l19__t12
@@ -336,12 +336,12 @@ bb7:
   %t63 = load { i64, [1 x i64] }, ptr %l16__t10
   store { i64, [1 x i64] } %t63, ptr %l0__return
   %t64 = load ptr, ptr %l1_sink
-  call void @ql_3_trace(ptr %t64, i64 9)
+  call void @ql_question_mark_early_return_3_trace(ptr %t64, i64 9)
   %t65 = load i1, ptr %l5__drop_flag_mark_
   br i1 %t65, label %bb8, label %bb9
 bb8:
   %t66 = load { ptr, i64 }, ptr %l4_mark
-  call void @ql_2_drop({ ptr, i64 } %t66)
+  call void @ql_question_mark_early_return_2_drop({ ptr, i64 } %t66)
   br label %bb9
 bb9:
   br label %bb1
@@ -361,7 +361,7 @@ bb10:
   %t74 = load { i64, [1 x i64] }, ptr %l24__t16
   store { i64, [1 x i64] } %t74, ptr %l0__return
   %t75 = load ptr, ptr %l1_sink
-  call void @ql_3_trace(ptr %t75, i64 9)
+  call void @ql_question_mark_early_return_3_trace(ptr %t75, i64 9)
   %t76 = load i1, ptr %l5__drop_flag_mark_
   br i1 %t76, label %bb14, label %bb15
 bb11:
@@ -378,24 +378,24 @@ bb11:
   %t83 = load { i64, [1 x i64] }, ptr %l22__t15
   store { i64, [1 x i64] } %t83, ptr %l0__return
   %t84 = load ptr, ptr %l1_sink
-  call void @ql_3_trace(ptr %t84, i64 9)
+  call void @ql_question_mark_early_return_3_trace(ptr %t84, i64 9)
   %t85 = load i1, ptr %l5__drop_flag_mark_
   br i1 %t85, label %bb12, label %bb13
 bb12:
   %t86 = load { ptr, i64 }, ptr %l4_mark
-  call void @ql_2_drop({ ptr, i64 } %t86)
+  call void @ql_question_mark_early_return_2_drop({ ptr, i64 } %t86)
   br label %bb13
 bb13:
   br label %bb1
 bb14:
   %t87 = load { ptr, i64 }, ptr %l4_mark
-  call void @ql_2_drop({ ptr, i64 } %t87)
+  call void @ql_question_mark_early_return_2_drop({ ptr, i64 } %t87)
   br label %bb15
 bb15:
   br label %bb1
 }
 
-define i64 @ql_6_main() {
+define i64 @ql_question_mark_early_return_6_main() {
 entry:
   %l0__return = alloca i64
   %l1_ok_log = alloca i64
@@ -438,7 +438,7 @@ bb2:
   %t2 = load ptr, ptr %l2__t0
   store ptr %t2, ptr %l4_ok_sink
   %t3 = load ptr, ptr %l4_ok_sink
-  %t4 = call { i64, [1 x i64] } @ql_5_stage(ptr %t3, i64 8)
+  %t4 = call { i64, [1 x i64] } @ql_question_mark_early_return_5_stage(ptr %t3, i64 8)
   store { i64, [1 x i64] } %t4, ptr %l5__t2
   %t5 = load { i64, [1 x i64] }, ptr %l5__t2
   store { i64, [1 x i64] } %t5, ptr %l6_good
@@ -503,7 +503,7 @@ bb10:
   %t31 = load ptr, ptr %l17__t9
   store ptr %t31, ptr %l19_bad_sink
   %t32 = load ptr, ptr %l19_bad_sink
-  %t33 = call { i64, [1 x i64] } @ql_5_stage(ptr %t32, i64 12)
+  %t33 = call { i64, [1 x i64] } @ql_question_mark_early_return_5_stage(ptr %t32, i64 12)
   store { i64, [1 x i64] } %t33, ptr %l20__t11
   %t34 = load { i64, [1 x i64] }, ptr %l20__t11
   store { i64, [1 x i64] } %t34, ptr %l21_bad
@@ -565,7 +565,7 @@ bb17:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_6_main()
+  %entry_ret = call i64 @ql_question_mark_early_return_6_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

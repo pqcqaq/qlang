@@ -9,7 +9,7 @@ declare ptr @realloc(ptr, i64)
 
 declare void @free(ptr)
 
-define i64 @ql_6_main() {
+define i64 @ql_vec_grow_container_6_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { ptr, i64, i64 }
@@ -23,22 +23,22 @@ entry:
   %l10__t7 = alloca i64
   br label %bb0
 bb0:
-  %t0 = call { ptr, i64, i64 } @ql_8___ql_bridge_local_vec_new__generic_Int(i64 2)
+  %t0 = call { ptr, i64, i64 } @ql_vec_grow_container_8___ql_bridge_local_vec_new__generic_Int(i64 2)
   store { ptr, i64, i64 } %t0, ptr %l1__t0
   %t1 = load { ptr, i64, i64 }, ptr %l1__t0
   store { ptr, i64, i64 } %t1, ptr %l2_vector
   %t2 = load { ptr, i64, i64 }, ptr %l2_vector
-  %t3 = call { ptr, i64, i64 } @ql_9___ql_bridge_local_vec_push__generic_Int({ ptr, i64, i64 } %t2, i64 11)
+  %t3 = call { ptr, i64, i64 } @ql_vec_grow_container_9___ql_bridge_local_vec_push__generic_Int({ ptr, i64, i64 } %t2, i64 11)
   store { ptr, i64, i64 } %t3, ptr %l3__t1
   %t4 = load { ptr, i64, i64 }, ptr %l3__t1
   store { ptr, i64, i64 } %t4, ptr %l2_vector
   %t5 = load { ptr, i64, i64 }, ptr %l2_vector
-  %t6 = call { ptr, i64, i64 } @ql_9___ql_bridge_local_vec_push__generic_Int({ ptr, i64, i64 } %t5, i64 22)
+  %t6 = call { ptr, i64, i64 } @ql_vec_grow_container_9___ql_bridge_local_vec_push__generic_Int({ ptr, i64, i64 } %t5, i64 22)
   store { ptr, i64, i64 } %t6, ptr %l4__t2
   %t7 = load { ptr, i64, i64 }, ptr %l4__t2
   store { ptr, i64, i64 } %t7, ptr %l2_vector
   %t8 = load { ptr, i64, i64 }, ptr %l2_vector
-  %t9 = call { ptr, i64, i64 } @ql_9___ql_bridge_local_vec_push__generic_Int({ ptr, i64, i64 } %t8, i64 33)
+  %t9 = call { ptr, i64, i64 } @ql_vec_grow_container_9___ql_bridge_local_vec_push__generic_Int({ ptr, i64, i64 } %t8, i64 33)
   store { ptr, i64, i64 } %t9, ptr %l5__t3
   %t10 = load { ptr, i64, i64 }, ptr %l5__t3
   store { ptr, i64, i64 } %t10, ptr %l2_vector
@@ -59,14 +59,14 @@ bb2:
   br label %bb3
 bb3:
   %t17 = load { ptr, i64, i64 }, ptr %l2_vector
-  %t18 = call i64 @ql_10___ql_bridge_local_vec_len__generic_Int({ ptr, i64, i64 } %t17)
+  %t18 = call i64 @ql_vec_grow_container_10___ql_bridge_local_vec_len__generic_Int({ ptr, i64, i64 } %t17)
   store i64 %t18, ptr %l10__t7
   %t19 = load i64, ptr %l10__t7
   store i64 %t19, ptr %l0__return
   br label %bb1
 }
 
-define i64 @ql_7___ql_bridge_local_element_size__generic_Int(ptr %arg0) {
+define i64 @ql_vec_grow_container_7___ql_bridge_local_element_size__generic_Int(ptr %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_pointer = alloca ptr
@@ -122,7 +122,7 @@ bb4:
   br label %bb1
 }
 
-define { ptr, i64, i64 } @ql_8___ql_bridge_local_vec_new__generic_Int(i64 %arg0) {
+define { ptr, i64, i64 } @ql_vec_grow_container_8___ql_bridge_local_vec_new__generic_Int(i64 %arg0) {
 entry:
   %l0__return = alloca { ptr, i64, i64 }
   %l1_capacity = alloca i64
@@ -140,7 +140,7 @@ entry:
 bb0:
   store ptr null, ptr %l2_probe
   %t0 = load ptr, ptr %l2_probe
-  %t1 = call i64 @ql_7___ql_bridge_local_element_size__generic_Int(ptr %t0)
+  %t1 = call i64 @ql_vec_grow_container_7___ql_bridge_local_element_size__generic_Int(ptr %t0)
   store i64 %t1, ptr %l3__t0
   %t2 = load i64, ptr %l3__t0
   %t3 = load i64, ptr %l1_capacity
@@ -173,7 +173,7 @@ bb2:
   br label %bb1
 }
 
-define { ptr, i64, i64 } @ql_9___ql_bridge_local_vec_push__generic_Int({ ptr, i64, i64 } %arg0, i64 %arg1) {
+define { ptr, i64, i64 } @ql_vec_grow_container_9___ql_bridge_local_vec_push__generic_Int({ ptr, i64, i64 } %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca { ptr, i64, i64 }
   %l1_vector = alloca { ptr, i64, i64 }
@@ -238,7 +238,7 @@ bb2:
 bb3:
   store ptr null, ptr %l7_probe
   %t15 = load ptr, ptr %l7_probe
-  %t16 = call i64 @ql_7___ql_bridge_local_element_size__generic_Int(ptr %t15)
+  %t16 = call i64 @ql_vec_grow_container_7___ql_bridge_local_element_size__generic_Int(ptr %t15)
   store i64 %t16, ptr %l8__t2
   %t17 = load i64, ptr %l8__t2
   store i64 %t17, ptr %l9_size
@@ -327,7 +327,7 @@ bb9:
   br label %bb1
 }
 
-define i64 @ql_10___ql_bridge_local_vec_len__generic_Int({ ptr, i64, i64 } %arg0) {
+define i64 @ql_vec_grow_container_10___ql_bridge_local_vec_len__generic_Int({ ptr, i64, i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_vector = alloca { ptr, i64, i64 }
@@ -345,7 +345,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_6_main()
+  %entry_ret = call i64 @ql_vec_grow_container_6_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

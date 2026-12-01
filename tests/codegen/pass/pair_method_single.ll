@@ -3,7 +3,7 @@
 source_filename = "pair_method_single.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i64 @ql_1_tag__inst_Int({ i64, i64 } %arg0) {
+define i64 @ql_pair_method_single_1_tag__inst_Int({ i64, i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_self = alloca { i64, i64 }
@@ -17,7 +17,7 @@ bb1:
   ret i64 %t0
 }
 
-define i64 @ql_1_first_of__inst_Int({ i64, i64 } %arg0) {
+define i64 @ql_pair_method_single_1_first_of__inst_Int({ i64, i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_self = alloca { i64, i64 }
@@ -33,7 +33,7 @@ bb1:
   ret i64 %t2
 }
 
-define void @ql_1_replace_first__inst_Int(ptr %arg0, i64 %arg1) {
+define void @ql_pair_method_single_1_replace_first__inst_Int(ptr %arg0, i64 %arg1) {
 entry:
   %l1_self = alloca ptr
   %l2_value = alloca i64
@@ -54,7 +54,7 @@ bb1:
   ret void
 }
 
-define i64 @ql_2_main() {
+define i64 @ql_pair_method_single_2_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i64, i64 }
@@ -70,14 +70,14 @@ bb0:
   store { i64, i64 } %t1, ptr %l1__t0
   %t2 = load { i64, i64 }, ptr %l1__t0
   store { i64, i64 } %t2, ptr %l2_pair
-  call void @ql_1_replace_first__inst_Int(ptr %l2_pair, i64 42)
+  call void @ql_pair_method_single_1_replace_first__inst_Int(ptr %l2_pair, i64 42)
   %t3 = load { i64, i64 }, ptr %l2_pair
-  %t4 = call i64 @ql_1_first_of__inst_Int({ i64, i64 } %t3)
+  %t4 = call i64 @ql_pair_method_single_1_first_of__inst_Int({ i64, i64 } %t3)
   store i64 %t4, ptr %l3__t1
   %t5 = load i64, ptr %l3__t1
   store i64 %t5, ptr %l4_first
   %t6 = load { i64, i64 }, ptr %l2_pair
-  %t7 = call i64 @ql_1_tag__inst_Int({ i64, i64 } %t6)
+  %t7 = call i64 @ql_pair_method_single_1_tag__inst_Int({ i64, i64 } %t6)
   store i64 %t7, ptr %l5__t2
   %t8 = load i64, ptr %l5__t2
   %t9 = load i64, ptr %l4_first
@@ -93,7 +93,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_2_main()
+  %entry_ret = call i64 @ql_pair_method_single_2_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

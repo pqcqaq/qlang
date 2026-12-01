@@ -3,7 +3,7 @@
 source_filename = "nested_projection_reads.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define i64 @ql_2_pick_pair({ { i64, i64 }, [2 x i64] } %arg0) {
+define i64 @ql_nested_projection_reads_2_pick_pair({ { i64, i64 }, [2 x i64] } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_outer = alloca { { i64, i64 }, [2 x i64] }
@@ -20,7 +20,7 @@ bb1:
   ret i64 %t3
 }
 
-define i64 @ql_3_pick_array({ { i64, i64 }, [2 x i64] } %arg0, i64 %arg1) {
+define i64 @ql_nested_projection_reads_3_pick_array({ { i64, i64 }, [2 x i64] } %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i64
   %l1_outer = alloca { { i64, i64 }, [2 x i64] }
@@ -40,7 +40,7 @@ bb1:
   ret i64 %t4
 }
 
-define i64 @ql_4_main() {
+define i64 @ql_nested_projection_reads_4_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i64, i64 }
@@ -66,10 +66,10 @@ bb0:
   %t8 = load { { i64, i64 }, [2 x i64] }, ptr %l3__t2
   store { { i64, i64 }, [2 x i64] } %t8, ptr %l4_outer
   %t9 = load { { i64, i64 }, [2 x i64] }, ptr %l4_outer
-  %t10 = call i64 @ql_2_pick_pair({ { i64, i64 }, [2 x i64] } %t9)
+  %t10 = call i64 @ql_nested_projection_reads_2_pick_pair({ { i64, i64 }, [2 x i64] } %t9)
   store i64 %t10, ptr %l5__t3
   %t11 = load { { i64, i64 }, [2 x i64] }, ptr %l4_outer
-  %t12 = call i64 @ql_3_pick_array({ { i64, i64 }, [2 x i64] } %t11, i64 1)
+  %t12 = call i64 @ql_nested_projection_reads_3_pick_array({ { i64, i64 }, [2 x i64] } %t11, i64 1)
   store i64 %t12, ptr %l6__t4
   %t13 = load i64, ptr %l5__t3
   %t14 = load i64, ptr %l6__t4
@@ -85,7 +85,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_4_main()
+  %entry_ret = call i64 @ql_nested_projection_reads_4_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

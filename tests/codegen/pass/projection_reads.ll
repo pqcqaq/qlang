@@ -3,7 +3,7 @@
 source_filename = "projection_reads.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define i64 @ql_1_pick_struct({ i1, i64 } %arg0) {
+define i64 @ql_projection_reads_1_pick_struct({ i1, i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_pair = alloca { i1, i64 }
@@ -19,7 +19,7 @@ bb1:
   ret i64 %t2
 }
 
-define i64 @ql_2_pick_tuple({ i1, i64 } %arg0) {
+define i64 @ql_projection_reads_2_pick_tuple({ i1, i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_pair = alloca { i1, i64 }
@@ -35,7 +35,7 @@ bb1:
   ret i64 %t2
 }
 
-define i64 @ql_3_pick_array([3 x i64] %arg0, i64 %arg1) {
+define i64 @ql_projection_reads_3_pick_array([3 x i64] %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i64
   %l1_values = alloca [3 x i64]
@@ -54,7 +54,7 @@ bb1:
   ret i64 %t3
 }
 
-define i64 @ql_4_main() {
+define i64 @ql_projection_reads_4_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i1, i64 }
@@ -87,17 +87,17 @@ bb0:
   %t9 = load [3 x i64], ptr %l5__t2
   store [3 x i64] %t9, ptr %l6_values
   %t10 = load { i1, i64 }, ptr %l2_pair
-  %t11 = call i64 @ql_1_pick_struct({ i1, i64 } %t10)
+  %t11 = call i64 @ql_projection_reads_1_pick_struct({ i1, i64 } %t10)
   store i64 %t11, ptr %l7__t3
   %t12 = load { i1, i64 }, ptr %l4_tuple
-  %t13 = call i64 @ql_2_pick_tuple({ i1, i64 } %t12)
+  %t13 = call i64 @ql_projection_reads_2_pick_tuple({ i1, i64 } %t12)
   store i64 %t13, ptr %l8__t4
   %t14 = load i64, ptr %l7__t3
   %t15 = load i64, ptr %l8__t4
   %t16 = add i64 %t14, %t15
   store i64 %t16, ptr %l9__t5
   %t17 = load [3 x i64], ptr %l6_values
-  %t18 = call i64 @ql_3_pick_array([3 x i64] %t17, i64 1)
+  %t18 = call i64 @ql_projection_reads_3_pick_array([3 x i64] %t17, i64 1)
   store i64 %t18, ptr %l10__t6
   %t19 = load i64, ptr %l9__t5
   %t20 = load i64, ptr %l10__t6
@@ -113,7 +113,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_4_main()
+  %entry_ret = call i64 @ql_projection_reads_4_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

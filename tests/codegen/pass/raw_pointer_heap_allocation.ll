@@ -7,7 +7,7 @@ declare ptr @malloc(i64)
 
 declare void @free(ptr)
 
-define ptr @ql_1_allocate(i64 %arg0) {
+define ptr @ql_raw_pointer_heap_allocation_1_allocate(i64 %arg0) {
 entry:
   %l0__return = alloca ptr
   %l1_value = alloca i64
@@ -52,7 +52,7 @@ bb4:
   br label %bb1
 }
 
-define i64 @ql_2_release(ptr %arg0) {
+define i64 @ql_raw_pointer_heap_allocation_2_release(ptr %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_pointer = alloca ptr
@@ -81,7 +81,7 @@ bb3:
   br label %bb1
 }
 
-define i64 @ql_3_main() {
+define i64 @ql_raw_pointer_heap_allocation_3_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca ptr
@@ -96,7 +96,7 @@ entry:
   %l11__t7 = alloca i64
   br label %bb0
 bb0:
-  %t0 = call ptr @ql_1_allocate(i64 41)
+  %t0 = call ptr @ql_raw_pointer_heap_allocation_1_allocate(i64 41)
   store ptr %t0, ptr %l1__t0
   %t1 = load ptr, ptr %l1__t0
   store ptr %t1, ptr %l2_slot
@@ -122,7 +122,7 @@ bb4:
   %t9 = load i64, ptr %l5__t3
   store i64 %t9, ptr %l7_read_back
   %t10 = load ptr, ptr %l2_slot
-  %t11 = call i64 @ql_2_release(ptr %t10)
+  %t11 = call i64 @ql_raw_pointer_heap_allocation_2_release(ptr %t10)
   store i64 %t11, ptr %l8__t5
   %t12 = load i64, ptr %l8__t5
   store i64 %t12, ptr %l9_released
@@ -140,7 +140,7 @@ bb4:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_3_main()
+  %entry_ret = call i64 @ql_raw_pointer_heap_allocation_3_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

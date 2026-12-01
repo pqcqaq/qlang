@@ -3,7 +3,7 @@
 source_filename = "drop_glue.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define void @ql_1_drop({ i64 } %arg0) {
+define void @ql_drop_glue_1_drop({ i64 } %arg0) {
 entry:
   %l1_self = alloca { i64 }
   %l2__t0 = alloca i64
@@ -22,7 +22,7 @@ bb1:
   ret void
 }
 
-define i64 @ql_2_main() {
+define i64 @ql_drop_glue_2_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i64 }
@@ -57,21 +57,21 @@ bb1:
   ret i64 %t6
 bb2:
   %t7 = load { i64 }, ptr %l7_moved
-  call void @ql_1_drop({ i64 } %t7)
+  call void @ql_drop_glue_1_drop({ i64 } %t7)
   br label %bb3
 bb3:
   %t8 = load i1, ptr %l6__drop_flag_second_
   br i1 %t8, label %bb4, label %bb5
 bb4:
   %t9 = load { i64 }, ptr %l5_second
-  call void @ql_1_drop({ i64 } %t9)
+  call void @ql_drop_glue_1_drop({ i64 } %t9)
   br label %bb5
 bb5:
   %t10 = load i1, ptr %l3__drop_flag_first_
   br i1 %t10, label %bb6, label %bb7
 bb6:
   %t11 = load { i64 }, ptr %l2_first
-  call void @ql_1_drop({ i64 } %t11)
+  call void @ql_drop_glue_1_drop({ i64 } %t11)
   br label %bb7
 bb7:
   br label %bb1
@@ -79,7 +79,7 @@ bb7:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_2_main()
+  %entry_ret = call i64 @ql_drop_glue_2_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

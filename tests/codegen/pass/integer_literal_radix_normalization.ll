@@ -3,7 +3,7 @@
 source_filename = "integer_literal_radix_normalization.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define i64 @ql_0_classify(i64 %arg0) {
+define i64 @ql_integer_literal_radix_normalization_0_classify(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -38,14 +38,14 @@ bb5:
   br label %bb2
 }
 
-define i64 @ql_1_main() {
+define i64 @ql_integer_literal_radix_normalization_1_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i64
   %l2__t1 = alloca i64
   br label %bb0
 bb0:
-  %t0 = call i64 @ql_0_classify(i64 255)
+  %t0 = call i64 @ql_integer_literal_radix_normalization_0_classify(i64 255)
   store i64 %t0, ptr %l1__t0
   %t1 = load i64, ptr %l1__t0
   %t2 = sub i64 %t1, 255
@@ -60,7 +60,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_1_main()
+  %entry_ret = call i64 @ql_integer_literal_radix_normalization_1_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

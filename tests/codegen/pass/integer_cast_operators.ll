@@ -3,7 +3,7 @@
 source_filename = "integer_cast_operators.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define i8 @ql_0_narrow(i64 %arg0) {
+define i8 @ql_integer_cast_operators_0_narrow(i64 %arg0) {
 entry:
   %l0__return = alloca i8
   %l1_value = alloca i64
@@ -22,7 +22,7 @@ bb1:
   ret i8 %t3
 }
 
-define i64 @ql_1_widen(i8 %arg0) {
+define i64 @ql_integer_cast_operators_1_widen(i8 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i8
@@ -41,7 +41,7 @@ bb1:
   ret i64 %t3
 }
 
-define i64 @ql_2_main() {
+define i64 @ql_integer_cast_operators_2_main() {
 entry:
   %l0__return = alloca i64
   %l1_small = alloca i8
@@ -67,12 +67,12 @@ entry:
 bb0:
   store i8 200, ptr %l1_small
   store i8 44, ptr %l2_limit
-  %t0 = call i8 @ql_0_narrow(i64 300)
+  %t0 = call i8 @ql_integer_cast_operators_0_narrow(i64 300)
   store i8 %t0, ptr %l3__t0
   %t1 = load i8, ptr %l3__t0
   store i8 %t1, ptr %l4_clipped
   %t2 = load i8, ptr %l1_small
-  %t3 = call i64 @ql_1_widen(i8 %t2)
+  %t3 = call i64 @ql_integer_cast_operators_1_widen(i8 %t2)
   store i64 %t3, ptr %l5__t1
   %t4 = load i64, ptr %l5__t1
   store i64 %t4, ptr %l6_widened
@@ -129,7 +129,7 @@ bb3:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_2_main()
+  %entry_ret = call i64 @ql_integer_cast_operators_2_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

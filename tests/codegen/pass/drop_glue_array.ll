@@ -5,7 +5,7 @@ target triple = "{{TARGET_TRIPLE}}"
 
 declare i64 @release(i64)
 
-define void @ql_2_drop({ i64 } %arg0) {
+define void @ql_drop_glue_array_2_drop({ i64 } %arg0) {
 entry:
   %l1_self = alloca { i64 }
   %l2__t0 = alloca i64
@@ -21,7 +21,7 @@ bb1:
   ret void
 }
 
-define i64 @ql_3_main() {
+define i64 @ql_drop_glue_array_3_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i64 }
@@ -57,13 +57,13 @@ bb1:
 bb2:
   %t12 = getelementptr inbounds [3 x { i64 }], ptr %l5_items, i64 0, i64 0
   %t13 = load { i64 }, ptr %t12
-  call void @ql_2_drop({ i64 } %t13)
+  call void @ql_drop_glue_array_2_drop({ i64 } %t13)
   %t14 = getelementptr inbounds [3 x { i64 }], ptr %l5_items, i64 0, i64 1
   %t15 = load { i64 }, ptr %t14
-  call void @ql_2_drop({ i64 } %t15)
+  call void @ql_drop_glue_array_2_drop({ i64 } %t15)
   %t16 = getelementptr inbounds [3 x { i64 }], ptr %l5_items, i64 0, i64 2
   %t17 = load { i64 }, ptr %t16
-  call void @ql_2_drop({ i64 } %t17)
+  call void @ql_drop_glue_array_2_drop({ i64 } %t17)
   br label %bb3
 bb3:
   br label %bb1
@@ -71,7 +71,7 @@ bb3:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_3_main()
+  %entry_ret = call i64 @ql_drop_glue_array_3_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

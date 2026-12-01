@@ -3,7 +3,7 @@
 source_filename = "match_guard_aggregate_call_args.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i1 @ql_1_enabled({ i1 } %arg0) {
+define i1 @ql_match_guard_aggregate_call_args_1_enabled({ i1 } %arg0) {
 entry:
   %l0__return = alloca i1
   %l1_state = alloca { i1 }
@@ -19,7 +19,7 @@ bb1:
   ret i1 %t2
 }
 
-define { i64, i64 } @ql_2_pair(i64 %arg0) {
+define { i64, i64 } @ql_match_guard_aggregate_call_args_2_pair(i64 %arg0) {
 entry:
   %l0__return = alloca { i64, i64 }
   %l1_value = alloca i64
@@ -39,7 +39,7 @@ bb1:
   ret { i64, i64 } %t4
 }
 
-define i1 @ql_3_matches({ i64, i64 } %arg0, i64 %arg1) {
+define i1 @ql_match_guard_aggregate_call_args_3_matches({ i64, i64 } %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i1
   %l1_pair = alloca { i64, i64 }
@@ -62,7 +62,7 @@ bb1:
   ret i1 %t5
 }
 
-define [3 x i64] @ql_4_values(i64 %arg0) {
+define [3 x i64] @ql_match_guard_aggregate_call_args_4_values(i64 %arg0) {
 entry:
   %l0__return = alloca [3 x i64]
   %l1_seed = alloca i64
@@ -93,7 +93,7 @@ bb1:
   ret [3 x i64] %t11
 }
 
-define i1 @ql_5_contains([3 x i64] %arg0, i64 %arg1) {
+define i1 @ql_match_guard_aggregate_call_args_5_contains([3 x i64] %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i1
   %l1_values = alloca [3 x i64]
@@ -116,7 +116,7 @@ bb1:
   ret i1 %t5
 }
 
-define i64 @ql_6_main() {
+define i64 @ql_match_guard_aggregate_call_args_6_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca { i1 }
@@ -148,7 +148,7 @@ bb0:
 bb0_match_guard0:
   store { i1 } %t3, ptr %l5_current
   %t4 = load { i1 }, ptr %l5_current
-  %t5 = call i1 @ql_1_enabled({ i1 } %t4)
+  %t5 = call i1 @ql_match_guard_aggregate_call_args_1_enabled({ i1 } %t4)
   br i1 %t5, label %bb3, label %bb4
 bb1:
   %t6 = load i64, ptr %l0__return
@@ -161,11 +161,11 @@ bb2:
   br label %bb2_match_guard0
 bb2_match_guard0:
   store i64 %t8, ptr %l9_current
-  %t9 = call { i64, i64 } @ql_2_pair(i64 %t8)
+  %t9 = call { i64, i64 } @ql_match_guard_aggregate_call_args_2_pair(i64 %t8)
   %t10 = alloca { i64, i64 }
   store { i64, i64 } %t9, ptr %t10
   %t11 = load { i64, i64 }, ptr %t10
-  %t12 = call i1 @ql_3_matches({ i64, i64 } %t11, i64 22)
+  %t12 = call i1 @ql_match_guard_aggregate_call_args_3_matches({ i64, i64 } %t11, i64 22)
   br i1 %t12, label %bb6, label %bb7
 bb3:
   %t13 = load { i1 }, ptr %l4__t2
@@ -183,11 +183,11 @@ bb5:
   br label %bb5_match_guard0
 bb5_match_guard0:
   store i64 %t15, ptr %l13_current
-  %t16 = call [3 x i64] @ql_4_values(i64 %t15)
+  %t16 = call [3 x i64] @ql_match_guard_aggregate_call_args_4_values(i64 %t15)
   %t17 = alloca [3 x i64]
   store [3 x i64] %t16, ptr %t17
   %t18 = load [3 x i64], ptr %t17
-  %t19 = call i1 @ql_5_contains([3 x i64] %t18, i64 4)
+  %t19 = call i1 @ql_match_guard_aggregate_call_args_5_contains([3 x i64] %t18, i64 4)
   br i1 %t19, label %bb9, label %bb10
 bb6:
   %t20 = load i64, ptr %l8__t4
@@ -223,7 +223,7 @@ bb10:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_6_main()
+  %entry_ret = call i64 @ql_match_guard_aggregate_call_args_6_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

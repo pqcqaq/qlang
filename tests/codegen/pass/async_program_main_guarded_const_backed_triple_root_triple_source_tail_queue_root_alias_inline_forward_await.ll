@@ -65,7 +65,7 @@ entry:
   ret void
 }
 
-define i64 @ql_5_worker__async_body(ptr %frame) {
+define i64 @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_5_worker__async_body(ptr %frame) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -82,24 +82,24 @@ bb1:
   ret i64 %t1
 }
 
-define ptr @ql_5_worker__async_entry(ptr %frame) {
+define ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_5_worker__async_entry(ptr %frame) {
 entry:
-  %async_result = call i64 @ql_5_worker__async_body(ptr %frame)
+  %async_result = call i64 @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_5_worker__async_body(ptr %frame)
   %async_result_ptr = call ptr @malloc(i64 8)
   store i64 %async_result, ptr %async_result_ptr, align 8
   ret ptr %async_result_ptr
 }
 
-define ptr @ql_5_worker(i64 %arg0) {
+define ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_5_worker(i64 %arg0) {
 entry:
   %async_frame = call ptr @qlrt_async_frame_alloc(i64 8, i64 8)
   %async_frame_field0 = getelementptr inbounds { i64 }, ptr %async_frame, i32 0, i32 0
   store i64 %arg0, ptr %async_frame_field0
-  %async_task = call ptr @qlrt_async_task_create(ptr @ql_5_worker__async_entry, ptr %async_frame)
+  %async_task = call ptr @qlrt_async_task_create(ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_5_worker__async_entry, ptr %async_frame)
   ret ptr %async_task
 }
 
-define ptr @ql_6_forward(ptr %arg0) {
+define ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_6_forward(ptr %arg0) {
 entry:
   %l0__return = alloca ptr
   %l1_task = alloca ptr
@@ -114,7 +114,7 @@ bb1:
   ret ptr %t1
 }
 
-define i64 @ql_7_main__async_body(ptr %frame) {
+define i64 @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_7_main__async_body(ptr %frame) {
 entry:
   %l0__return = alloca i64
   %l1_row_root = alloca i64
@@ -179,9 +179,9 @@ bb0:
   store [2 x i64] %t7, ptr %l6_slot_alias_root
   %t8 = load [2 x i64], ptr %l6_slot_alias_root
   store [2 x i64] %t8, ptr %l7_alias_slots
-  %t9 = call ptr @ql_5_worker(i64 8)
+  %t9 = call ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_5_worker(i64 8)
   store ptr %t9, ptr %l8__t1
-  %t10 = call ptr @ql_5_worker(i64 14)
+  %t10 = call ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_5_worker(i64 14)
   store ptr %t10, ptr %l9__t2
   %t11 = load ptr, ptr %l8__t1
   %t12 = load ptr, ptr %l9__t2
@@ -224,13 +224,13 @@ bb2:
   %t34 = getelementptr inbounds { [2 x ptr] }, ptr %l12_pending, i32 0, i32 0
   %t35 = getelementptr inbounds [2 x ptr], ptr %t34, i64 0, i64 0
   %t36 = load ptr, ptr %t35
-  %t37 = call ptr @ql_6_forward(ptr %t36)
+  %t37 = call ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_6_forward(ptr %t36)
   store ptr %t37, ptr %l27__t12
   %t38 = load ptr, ptr %l27__t12
   store ptr %t38, ptr %l28_forwarded
   %t39 = load ptr, ptr %l27__t12
   store ptr %t39, ptr %l29_running_task
-  %t40 = call ptr @ql_5_worker(i64 66)
+  %t40 = call ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_5_worker(i64 66)
   store ptr %t40, ptr %l30__t13
   %t41 = load ptr, ptr %l27__t12
   %t42 = load ptr, ptr %l30__t13
@@ -261,7 +261,7 @@ bb2:
   %t61 = getelementptr inbounds { [2 x ptr] }, ptr %t60, i32 0, i32 0
   %t62 = getelementptr inbounds [2 x ptr], ptr %t61, i64 0, i64 0
   %t63 = load ptr, ptr %t62
-  %t64 = call ptr @ql_6_forward(ptr %t63)
+  %t64 = call ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_6_forward(ptr %t63)
   store ptr %t64, ptr %l37__t17
   %t65 = load ptr, ptr %l37__t17
   %t66 = call ptr @qlrt_task_await(ptr %t65)
@@ -313,7 +313,7 @@ bb3:
   %t95 = add i64 %t94, 34
   store i64 %t95, ptr %l23__t9
   %t96 = load i64, ptr %l23__t9
-  %t97 = call ptr @ql_5_worker(i64 %t96)
+  %t97 = call ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_5_worker(i64 %t96)
   store ptr %t97, ptr %l24__t10
   %t98 = load ptr, ptr %l24__t10
   %t99 = getelementptr inbounds { [2 x ptr] }, ptr %l12_pending, i32 0, i32 0
@@ -325,23 +325,23 @@ bb3:
   br label %bb2
 }
 
-define ptr @ql_7_main__async_entry(ptr %frame) {
+define ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_7_main__async_entry(ptr %frame) {
 entry:
-  %async_result = call i64 @ql_7_main__async_body(ptr %frame)
+  %async_result = call i64 @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_7_main__async_body(ptr %frame)
   %async_result_ptr = call ptr @malloc(i64 8)
   store i64 %async_result, ptr %async_result_ptr, align 8
   ret ptr %async_result_ptr
 }
 
-define ptr @ql_7_main() {
+define ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_7_main() {
 entry:
-  %async_task = call ptr @qlrt_async_task_create(ptr @ql_7_main__async_entry, ptr null)
+  %async_task = call ptr @qlrt_async_task_create(ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_7_main__async_entry, ptr null)
   ret ptr %async_task
 }
 
 define i32 @main() {
 entry:
-  %async_main_task = call ptr @ql_7_main()
+  %async_main_task = call ptr @ql_async_program_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_inline_forward_await_7_main()
   %async_main_join = call ptr @qlrt_executor_spawn(ptr null, ptr %async_main_task)
   %async_main_res = call ptr @qlrt_task_await(ptr %async_main_join)
   %async_main_ret = load i64, ptr %async_main_res

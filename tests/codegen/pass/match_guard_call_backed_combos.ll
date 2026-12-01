@@ -3,7 +3,7 @@
 source_filename = "match_guard_call_backed_combos.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i1 @ql_1_ready(i1 %arg0) {
+define i1 @ql_match_guard_call_backed_combos_1_ready(i1 %arg0) {
 entry:
   %l0__return = alloca i1
   %l1_flag = alloca i1
@@ -18,7 +18,7 @@ bb1:
   ret i1 %t1
 }
 
-define i1 @ql_2_enabled({ i1 } %arg0, i1 %arg1) {
+define i1 @ql_match_guard_call_backed_combos_2_enabled({ i1 } %arg0, i1 %arg1) {
 entry:
   %l0__return = alloca i1
   %l1_state = alloca { i1 }
@@ -47,7 +47,7 @@ bb4:
   br label %bb2
 }
 
-define i64 @ql_3_seed(i64 %arg0) {
+define i64 @ql_match_guard_call_backed_combos_3_seed(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -62,7 +62,7 @@ bb1:
   ret i64 %t1
 }
 
-define i1 @ql_4_matches({ i64, i64 } %arg0, i64 %arg1) {
+define i1 @ql_match_guard_call_backed_combos_4_matches({ i64, i64 } %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i1
   %l1_pair = alloca { i64, i64 }
@@ -85,7 +85,7 @@ bb1:
   ret i1 %t5
 }
 
-define [3 x i64] @ql_5_values(i64 %arg0) {
+define [3 x i64] @ql_match_guard_call_backed_combos_5_values(i64 %arg0) {
 entry:
   %l0__return = alloca [3 x i64]
   %l1_seed = alloca i64
@@ -116,7 +116,7 @@ bb1:
   ret [3 x i64] %t11
 }
 
-define i64 @ql_6_offset(i64 %arg0) {
+define i64 @ql_match_guard_call_backed_combos_6_offset(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -135,7 +135,7 @@ bb1:
   ret i64 %t3
 }
 
-define i64 @ql_7_main() {
+define i64 @ql_match_guard_call_backed_combos_7_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i64
@@ -157,10 +157,10 @@ bb0:
   %t0 = load i1, ptr %l2__t1
   br i1 %t0, label %bb0_match_guard0, label %bb0_match_dispatch1
 bb0_match_guard0:
-  %t1 = call i1 @ql_1_ready(i1 true)
+  %t1 = call i1 @ql_match_guard_call_backed_combos_1_ready(i1 true)
   %t2 = insertvalue { i1 } undef, i1 %t1, 0
-  %t3 = call i1 @ql_1_ready(i1 true)
-  %t4 = call i1 @ql_2_enabled({ i1 } %t2, i1 %t3)
+  %t3 = call i1 @ql_match_guard_call_backed_combos_1_ready(i1 true)
+  %t4 = call i1 @ql_match_guard_call_backed_combos_2_enabled({ i1 } %t2, i1 %t3)
   br i1 %t4, label %bb3, label %bb0_match_dispatch1
 bb0_match_dispatch1:
   br i1 %t0, label %bb2, label %bb4
@@ -175,10 +175,10 @@ bb2:
   br label %bb2_match_guard0
 bb2_match_guard0:
   store i64 %t7, ptr %l6_current
-  %t8 = call i64 @ql_3_seed(i64 0)
+  %t8 = call i64 @ql_match_guard_call_backed_combos_3_seed(i64 0)
   %t9 = insertvalue { i64, i64 } undef, i64 %t8, 0
   %t10 = insertvalue { i64, i64 } %t9, i64 %t7, 1
-  %t11 = call i1 @ql_4_matches({ i64, i64 } %t10, i64 22)
+  %t11 = call i1 @ql_match_guard_call_backed_combos_4_matches({ i64, i64 } %t10, i64 22)
   br i1 %t11, label %bb6, label %bb7
 bb3:
   store i64 10, ptr %l1__t0
@@ -194,10 +194,10 @@ bb5:
   br label %bb5_match_guard0
 bb5_match_guard0:
   store i64 %t13, ptr %l10_current
-  %t14 = call [3 x i64] @ql_5_values(i64 %t13)
+  %t14 = call [3 x i64] @ql_match_guard_call_backed_combos_5_values(i64 %t13)
   %t15 = alloca [3 x i64]
   store [3 x i64] %t14, ptr %t15
-  %t16 = call i64 @ql_6_offset(i64 %t13)
+  %t16 = call i64 @ql_match_guard_call_backed_combos_6_offset(i64 %t13)
   %t17 = getelementptr inbounds [3 x i64], ptr %t15, i64 0, i64 %t16
   %t18 = load i64, ptr %t17
   %t19 = icmp eq i64 %t18, 4
@@ -236,7 +236,7 @@ bb10:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_7_main()
+  %entry_ret = call i64 @ql_match_guard_call_backed_combos_7_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

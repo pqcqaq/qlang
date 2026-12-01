@@ -3,7 +3,7 @@
 source_filename = "capturing_closure_reassigned_alias_call.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define i64 @ql_0_main() {
+define i64 @ql_capturing_closure_reassigned_alias_call_0_main() {
 entry:
   %l0__return = alloca i64
   %l1_first = alloca i64
@@ -29,7 +29,7 @@ bb0:
   %t3 = load ptr, ptr %l6_capture_second
   store ptr %t3, ptr %l7_alias
   %t4 = load i64, ptr %l2_second
-  %t5 = call i64 @ql_0_main__closure1(i64 %t4)
+  %t5 = call i64 @ql_capturing_closure_reassigned_alias_call_0_main__closure1(i64 %t4)
   store i64 %t5, ptr %l8__t2
   %t6 = load i64, ptr %l8__t2
   store i64 %t6, ptr %l0__return
@@ -41,12 +41,12 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_0_main()
+  %entry_ret = call i64 @ql_capturing_closure_reassigned_alias_call_0_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }
 
-define i64 @ql_0_main__closure0(i64 %arg0) {
+define i64 @ql_capturing_closure_reassigned_alias_call_0_main__closure0(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_first = alloca i64
@@ -61,7 +61,7 @@ bb1:
   ret i64 %t1
 }
 
-define i64 @ql_0_main__closure1(i64 %arg0) {
+define i64 @ql_capturing_closure_reassigned_alias_call_0_main__closure1(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_second = alloca i64

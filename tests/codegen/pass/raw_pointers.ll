@@ -3,7 +3,7 @@
 source_filename = "raw_pointers.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define i64 @ql_0_read(ptr %arg0) {
+define i64 @ql_raw_pointers_0_read(ptr %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_pointer = alloca ptr
@@ -27,7 +27,7 @@ bb2:
   br label %bb1
 }
 
-define ptr @ql_1_empty() {
+define ptr @ql_raw_pointers_1_empty() {
 entry:
   %l0__return = alloca ptr
   br label %bb0
@@ -39,7 +39,7 @@ bb1:
   ret ptr %t0
 }
 
-define i64 @ql_2_main() {
+define i64 @ql_raw_pointers_2_main() {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -75,7 +75,7 @@ bb2:
   %t3 = load ptr, ptr %l4_mutable
   store ptr %t3, ptr %l5_shared
   %t4 = load ptr, ptr %l5_shared
-  %t5 = call i64 @ql_0_read(ptr %t4)
+  %t5 = call i64 @ql_raw_pointers_0_read(ptr %t4)
   store i64 %t5, ptr %l6__t2
   %t6 = load i64, ptr %l6__t2
   store i64 %t6, ptr %l7_copy
@@ -88,7 +88,7 @@ bb2:
 bb3:
   %t10 = load i64, ptr %l8__t3
   store i64 %t10, ptr %l10_current
-  %t11 = call ptr @ql_1_empty()
+  %t11 = call ptr @ql_raw_pointers_1_empty()
   store ptr %t11, ptr %l11__t5
   %t12 = load ptr, ptr %l11__t5
   store ptr %t12, ptr %l12_missing
@@ -125,7 +125,7 @@ bb7:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_2_main()
+  %entry_ret = call i64 @ql_raw_pointers_2_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

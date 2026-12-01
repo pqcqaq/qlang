@@ -3,7 +3,7 @@
 source_filename = "pointer_address_of_in_loop.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define i64 @ql_0_sum_through_pointer(i64 %arg0) {
+define i64 @ql_pointer_address_of_in_loop_0_sum_through_pointer(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_count = alloca i64
@@ -69,7 +69,7 @@ bb6:
   br label %bb2
 }
 
-define i64 @ql_1_main() {
+define i64 @ql_pointer_address_of_in_loop_1_main() {
 entry:
   %l0__return = alloca i64
   %l1_outer = alloca i64
@@ -113,7 +113,7 @@ bb3:
   store ptr %t4, ptr %l5__t1
   br label %bb5
 bb4:
-  %t5 = call i64 @ql_0_sum_through_pointer(i64 5)
+  %t5 = call i64 @ql_pointer_address_of_in_loop_0_sum_through_pointer(i64 5)
   store i64 %t5, ptr %l19__t13
   %t6 = load i64, ptr %l19__t13
   %t7 = icmp ne i64 %t6, 10
@@ -179,7 +179,7 @@ bb12:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_1_main()
+  %entry_ret = call i64 @ql_pointer_address_of_in_loop_1_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

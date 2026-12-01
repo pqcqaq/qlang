@@ -3,7 +3,7 @@
 source_filename = "non_capturing_param_closure_build.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define i64 @ql_0_main() {
+define i64 @ql_non_capturing_param_closure_build_0_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca ptr
@@ -12,7 +12,7 @@ entry:
   %l4__t1 = alloca i64
   br label %bb0
 bb0:
-  store ptr @ql_0_main__closure0, ptr %l1__t0
+  store ptr @ql_non_capturing_param_closure_build_0_main__closure0, ptr %l1__t0
   %t0 = load ptr, ptr %l1__t0
   store ptr %t0, ptr %l2_run
   %t1 = load ptr, ptr %l2_run
@@ -30,12 +30,12 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_0_main()
+  %entry_ret = call i64 @ql_non_capturing_param_closure_build_0_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }
 
-define i64 @ql_0_main__closure0(i64 %arg0) {
+define i64 @ql_non_capturing_param_closure_build_0_main__closure0(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64

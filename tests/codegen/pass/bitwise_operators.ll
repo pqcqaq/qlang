@@ -5,7 +5,7 @@ target triple = "{{TARGET_TRIPLE}}"
 
 declare void @llvm.trap()
 
-define i64 @ql_0_mix(i64 %arg0, i64 %arg1) {
+define i64 @ql_bitwise_operators_0_mix(i64 %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i64
   %l1_left = alloca i64
@@ -37,7 +37,7 @@ bb1:
   ret i64 %t10
 }
 
-define i64 @ql_1_shifts(i64 %arg0, i64 %arg1) {
+define i64 @ql_bitwise_operators_1_shifts(i64 %arg0, i64 %arg1) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
@@ -79,7 +79,7 @@ bb1:
   ret i64 %t16
 }
 
-define i64 @ql_2_main() {
+define i64 @ql_bitwise_operators_2_main() {
 entry:
   %l0__return = alloca i64
   %l1__t0 = alloca i64
@@ -143,14 +143,14 @@ arith_cont_18:
   store i64 %t21, ptr %l11_negated
   %t22 = load i64, ptr %l2_anded
   %t23 = load i64, ptr %l4_ored
-  %t24 = call i64 @ql_0_mix(i64 %t22, i64 %t23)
+  %t24 = call i64 @ql_bitwise_operators_0_mix(i64 %t22, i64 %t23)
   store i64 %t24, ptr %l12__t6
   %t25 = load i64, ptr %l12__t6
   %t26 = load i64, ptr %l6_xored
   %t27 = add i64 %t25, %t26
   store i64 %t27, ptr %l13__t7
   %t28 = load i64, ptr %l9_shifted
-  %t29 = call i64 @ql_1_shifts(i64 %t28, i64 3)
+  %t29 = call i64 @ql_bitwise_operators_1_shifts(i64 %t28, i64 3)
   store i64 %t29, ptr %l14__t8
   %t30 = load i64, ptr %l13__t7
   %t31 = load i64, ptr %l14__t8
@@ -175,7 +175,7 @@ bb1:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_2_main()
+  %entry_ret = call i64 @ql_bitwise_operators_2_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

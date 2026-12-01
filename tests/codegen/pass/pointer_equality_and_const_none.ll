@@ -3,7 +3,7 @@
 source_filename = "pointer_equality_and_const_none.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
-define ptr @ql_2_shared() {
+define ptr @ql_pointer_equality_and_const_none_2_shared() {
 entry:
   %l0__return = alloca ptr
   br label %bb0
@@ -15,7 +15,7 @@ bb1:
   ret ptr %t0
 }
 
-define ptr @ql_3_mutable() {
+define ptr @ql_pointer_equality_and_const_none_3_mutable() {
 entry:
   %l0__return = alloca ptr
   br label %bb0
@@ -27,7 +27,7 @@ bb1:
   ret ptr %t0
 }
 
-define i64 @ql_4_main() {
+define i64 @ql_pointer_equality_and_const_none_4_main() {
 entry:
   %l0__return = alloca i64
   %l1_count = alloca i64
@@ -82,9 +82,9 @@ bb3:
   %t9 = load i64, ptr %l5__t3
   br label %bb2
 bb4:
-  %t10 = call ptr @ql_2_shared()
+  %t10 = call ptr @ql_pointer_equality_and_const_none_2_shared()
   store ptr %t10, ptr %l11__t9
-  %t11 = call ptr @ql_3_mutable()
+  %t11 = call ptr @ql_pointer_equality_and_const_none_3_mutable()
   store ptr %t11, ptr %l12__t10
   %t12 = load ptr, ptr %l11__t9
   %t13 = load ptr, ptr %l12__t10
@@ -103,9 +103,9 @@ bb5:
   %t20 = load i64, ptr %l9__t7
   br label %bb4
 bb6:
-  %t21 = call ptr @ql_3_mutable()
+  %t21 = call ptr @ql_pointer_equality_and_const_none_3_mutable()
   store ptr %t21, ptr %l17__t15
-  %t22 = call ptr @ql_2_shared()
+  %t22 = call ptr @ql_pointer_equality_and_const_none_2_shared()
   store ptr %t22, ptr %l18__t16
   %t23 = load ptr, ptr %l17__t15
   %t24 = load ptr, ptr %l18__t16
@@ -186,7 +186,7 @@ bb18:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_4_main()
+  %entry_ret = call i64 @ql_pointer_equality_and_const_none_4_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }

@@ -3,7 +3,7 @@
 source_filename = "for_call_root_fixed_shapes.ql"
 target triple = "x86_64-pc-windows-msvc"
 
-define [2 x i64] @ql_1_array_values(i64 %arg0) {
+define [2 x i64] @ql_for_call_root_fixed_shapes_1_array_values(i64 %arg0) {
 entry:
   %l0__return = alloca [2 x i64]
   %l1_base = alloca i64
@@ -24,7 +24,7 @@ bb1:
   ret [2 x i64] %t5
 }
 
-define { i64, i64 } @ql_2_tuple_values(i64 %arg0) {
+define { i64, i64 } @ql_for_call_root_fixed_shapes_2_tuple_values(i64 %arg0) {
 entry:
   %l0__return = alloca { i64, i64 }
   %l1_base = alloca i64
@@ -49,7 +49,7 @@ bb1:
   ret { i64, i64 } %t7
 }
 
-define { [2 x i64] } @ql_3_make_payload(i64 %arg0) {
+define { [2 x i64] } @ql_for_call_root_fixed_shapes_3_make_payload(i64 %arg0) {
 entry:
   %l0__return = alloca { [2 x i64] }
   %l1_base = alloca i64
@@ -78,7 +78,7 @@ bb1:
   ret { [2 x i64] } %t9
 }
 
-define i64 @ql_4_main() {
+define i64 @ql_for_call_root_fixed_shapes_4_main() {
 entry:
   %l0__return = alloca i64
   %l1_total = alloca i64
@@ -104,7 +104,7 @@ entry:
   br label %bb0
 bb0:
   store i64 0, ptr %l1_total
-  %t0 = call [2 x i64] @ql_1_array_values(i64 10)
+  %t0 = call [2 x i64] @ql_for_call_root_fixed_shapes_1_array_values(i64 10)
   store [2 x i64] %t0, ptr %l2__t0
   %t1 = load i64, ptr %for_await_index_bb2
   %t2 = add i64 %t1, 1
@@ -131,7 +131,7 @@ bb3:
   store i64 %t12, ptr %for_await_index_bb2
   br label %bb2
 bb4:
-  %t13 = call { i64, i64 } @ql_2_tuple_values(i64 7)
+  %t13 = call { i64, i64 } @ql_for_call_root_fixed_shapes_2_tuple_values(i64 7)
   store { i64, i64 } %t13, ptr %l6__t3
   %t14 = load i64, ptr %for_await_index_bb5
   %t15 = add i64 %t14, 1
@@ -155,7 +155,7 @@ bb6:
   store i64 %t24, ptr %for_await_index_bb5
   br label %bb5
 bb7:
-  %t25 = call { [2 x i64] } @ql_3_make_payload(i64 3)
+  %t25 = call { [2 x i64] } @ql_for_call_root_fixed_shapes_3_make_payload(i64 3)
   store { [2 x i64] } %t25, ptr %l10__t6
   %t26 = load { [2 x i64] }, ptr %l10__t6
   store { [2 x i64] } %t26, ptr %l11__t7
@@ -217,7 +217,7 @@ bb8_for_await_setup:
 
 define i32 @main() {
 entry:
-  %entry_ret = call i64 @ql_4_main()
+  %entry_ret = call i64 @ql_for_call_root_fixed_shapes_4_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
 }
