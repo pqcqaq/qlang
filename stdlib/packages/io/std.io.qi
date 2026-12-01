@@ -16,11 +16,11 @@ pub enum SeekFrom {
     End,
 }
 
-pub struct File {
+pub struct FileHandle {
     record: *U8,
 }
 
-impl File {
+impl FileHandle {
     pub fn is_open(self) -> Bool
 
     pub fn read(self, buffer: *U8, capacity: Int) -> Int
@@ -34,7 +34,23 @@ impl File {
     pub fn close(move self) -> Int
 }
 
+pub struct File {
+    handle: FileHandle,
+}
+
+impl Drop for File {
+    fn drop(move self) -> Void
+}
+
+impl File {
+    pub fn close(move self) -> Int
+
+    pub fn view(var self) -> FileHandle
+}
+
 pub fn open(path: String, mode: OpenMode) -> File
+
+pub fn close_handle(handle: FileHandle) -> Int
 
 pub fn close_file(file: File) -> Int
 

@@ -144,30 +144,30 @@ fn handle_status() -> Int {
     let status = start_dir()
     let path = file_path("handle.txt")
     let writer = open(path, OpenMode.Write)
-    let opened = writer.is_open()
-    let first = writer.write("abc")
-    let second = writer.write("de")
-    let closed = writer.close()
+    let opened = writer.handle.is_open()
+    let first = writer.handle.write("abc")
+    let second = writer.handle.write("de")
+    let closed = writer.handle.close()
     let reader = open(path, OpenMode.Read)
-    let reopened = reader.is_open()
-    let size = reader.size()
+    let reopened = reader.handle.is_open()
+    let size = reader.handle.size()
     var buffer: [U8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
     let block: *mut U8 = unsafe { (&buffer) as *mut U8 }
-    let taken = reader.read(block, 8)
+    let taken = reader.handle.read(block, 8)
     let first_slot: *const U8 = unsafe { block as *const U8 }
     let byte_a: U8 = unsafe { *first_slot }
     let fifth_slot: *const U8 = unsafe { first_slot + 4 }
     let byte_e: U8 = unsafe { *fifth_slot }
-    let rewound = reader.seek(0, SeekFrom.Start)
-    let after_rewind = reader.read(block, 2)
+    let rewound = reader.handle.seek(0, SeekFrom.Start)
+    let after_rewind = reader.handle.read(block, 2)
     let after_a: U8 = unsafe { *first_slot }
-    let at_end = reader.seek(0, SeekFrom.End)
-    let eof = reader.read(block, 8)
-    let forward = reader.seek(2, SeekFrom.Start)
-    let from_start = reader.read(block, 1)
+    let at_end = reader.handle.seek(0, SeekFrom.End)
+    let eof = reader.handle.read(block, 8)
+    let forward = reader.handle.seek(2, SeekFrom.Start)
+    let from_start = reader.handle.read(block, 1)
     let at_byte: U8 = unsafe { *first_slot }
-    let from_current = reader.seek(1, SeekFrom.Current)
-    let closed_reader = reader.close()
+    let from_current = reader.handle.seek(1, SeekFrom.Current)
+    let closed_reader = reader.handle.close()
     let removed = remove_file(path)
     let released = free_string(path)
     return sum_statuses([
@@ -203,20 +203,20 @@ fn missing_status() -> Int {
     let status = start_dir()
     let path = file_path("absent.txt")
     let missing = open(path, OpenMode.Read)
-    let opened = missing.is_open()
+    let opened = missing.handle.is_open()
     var buffer: [U8; 4] = [7, 7, 7, 7]
     let block: *mut U8 = unsafe { (&buffer) as *mut U8 }
-    let taken = missing.read(block, 4)
-    let size = missing.size()
-    let sought = missing.seek(0, SeekFrom.Start)
-    let wrote = missing.write("abc")
-    let closed = missing.close()
+    let taken = missing.handle.read(block, 4)
+    let size = missing.handle.size()
+    let sought = missing.handle.seek(0, SeekFrom.Start)
+    let wrote = missing.handle.write("abc")
+    let closed = missing.handle.close()
     let untouched_slot: *const U8 = unsafe { block as *const U8 }
     let untouched: U8 = unsafe { *untouched_slot }
     let present = exists(path)
     let deeper = open(join_path(base_dir(), "no-dir/x.txt"), OpenMode.Write)
-    let deeper_open = deeper.is_open()
-    let deeper_closed = deeper.close()
+    let deeper_open = deeper.handle.is_open()
+    let deeper_closed = deeper.handle.close()
     let empty_remove = remove_dir(base_dir())
     let released = free_string(path)
     return sum_statuses([
@@ -236,24 +236,26 @@ fn missing_status() -> Int {
     ])
 }
 
-/// `close` is idempotent. On one binding that is a compile time certainty
+/// `close` is idempotent. On one view that is a compile time certainty
 /// (`move self` makes the second call `used after move`), so the case that can
-/// still go wrong at run time is a *copy*: `File` is a copyable aggregate, and
-/// the two copies share one record, so the second close must find it closed and
+/// still go wrong at run time is a *second view*: `FileHandle` is copyable and
+/// every copy shares one record, so the second close must find it closed and
 /// touch nothing rather than `fclose` the same handle twice.
 fn double_close_status() -> Int {
     let status = start_dir()
     let path = file_path("twice.txt")
     let writer = open(path, OpenMode.Write)
-    let written = writer.write("xy")
-    let alias = writer
-    let first = writer.close()
-    let second = alias.close()
+    let written = writer.handle.write("xy")
+    let alias = writer.handle
+    let first = alias.close()
+    let second = writer.handle.close()
     let reader = open(path, OpenMode.Read)
-    let size = reader.size()
-    let reader_alias = reader
+    let size = reader.handle.size()
+    let reader_alias = reader.handle
+    // The owner closes early, then the view taken before it is asked to close the
+    // same record: the record is closed, so this releases nothing.
     let through_file = close_file(reader)
-    let through_alias = close_file(reader_alias)
+    let empty_twice = reader_alias.close()
     let removed = remove_file(path)
     let empty_remove = remove_dir(base_dir())
     let released = free_string(path)
@@ -264,7 +266,7 @@ fn double_close_status() -> Int {
         check_int(second, 0),
         check_int(size, 2),
         check_int(through_file, 0),
-        check_int(through_alias, 0),
+        check_int(empty_twice, 0),
         check_int(removed, 0),
         check_int(empty_remove, 0),
         check_int(released, 0),
@@ -279,10 +281,10 @@ fn closed_state_status() -> Int {
     let status = start_dir()
     let path = file_path("closed.txt")
     let writer = open(path, OpenMode.Write)
-    let written = writer.write("xy")
-    let watcher = writer
+    let written = writer.handle.write("xy")
+    let watcher = writer.handle
     let open_before = watcher.is_open()
-    let closed = writer.close()
+    let closed = writer.handle.close()
     let open_after = watcher.is_open()
     var buffer: [U8; 4] = [7, 7, 7, 7]
     let block: *mut U8 = unsafe { (&buffer) as *mut U8 }
@@ -319,23 +321,23 @@ fn append_status() -> Int {
     let status = start_dir()
     let path = file_path("append.txt")
     let first = open(path, OpenMode.Write)
-    let seeded = first.write("abc")
-    let first_closed = first.close()
+    let seeded = first.handle.write("abc")
+    let first_closed = first.handle.close()
     let second = open(path, OpenMode.Append)
-    let appended = second.write("de")
-    let second_closed = second.close()
+    let appended = second.handle.write("de")
+    let second_closed = second.handle.close()
     let third = open(path, OpenMode.Append)
-    let appended_again = third.write("fg")
-    let third_closed = third.close()
+    let appended_again = third.handle.write("fg")
+    let third_closed = third.handle.close()
     let reader = open(path, OpenMode.Read)
-    let size = reader.size()
+    let size = reader.handle.size()
     var buffer: [U8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
     let block: *mut U8 = unsafe { (&buffer) as *mut U8 }
-    let taken = reader.read(block, 8)
+    let taken = reader.handle.read(block, 8)
     let base_slot: *const U8 = unsafe { block as *const U8 }
     let last_slot: *const U8 = unsafe { base_slot + 6 }
     let last: U8 = unsafe { *last_slot }
-    let closed_reader = reader.close()
+    let closed_reader = reader.handle.close()
     let removed = remove_file(path)
     let empty_remove = remove_dir(base_dir())
     let released = free_string(path)
@@ -375,8 +377,8 @@ fn one_shot_status() -> Int {
     let old_gone = exists(path)
     let new_size = join_path(base_dir(), "renamed.txt")
     let size_via_handle = open(new_size, OpenMode.Read)
-    let size = size_via_handle.size()
-    let closed = size_via_handle.close()
+    let size = size_via_handle.handle.size()
+    let closed = size_via_handle.handle.close()
     let removed = remove_file(renamed)
     let missing_remove = remove_file(renamed)
     let empty_remove = remove_dir(base_dir())
@@ -430,16 +432,16 @@ fn empty_status() -> Int {
     let status = start_dir()
     let path = file_path("empty.txt")
     let writer = open(path, OpenMode.Write)
-    let written = writer.write("")
-    let closed = writer.close()
+    let written = writer.handle.write("")
+    let closed = writer.handle.close()
     let reader = open(path, OpenMode.Read)
-    let size = reader.size()
+    let size = reader.handle.size()
     var buffer: [U8; 4] = [9, 9, 9, 9]
     let block: *mut U8 = unsafe { (&buffer) as *mut U8 }
-    let taken = reader.read(block, 4)
+    let taken = reader.handle.read(block, 4)
     let untouched_slot: *const U8 = unsafe { block as *const U8 }
     let untouched: U8 = unsafe { *untouched_slot }
-    let closed_reader = reader.close()
+    let closed_reader = reader.handle.close()
     let removed = remove_file(path)
     let empty_remove = remove_dir(base_dir())
     let released = free_string(path)
@@ -463,19 +465,19 @@ fn short_read_status() -> Int {
     let status = start_dir()
     let path = file_path("short.txt")
     let writer = open(path, OpenMode.Write)
-    let written = writer.write("xy")
-    let closed = writer.close()
+    let written = writer.handle.write("xy")
+    let closed = writer.handle.close()
     let reader = open(path, OpenMode.Read)
     var buffer: [U8; 6] = [1, 2, 3, 4, 5, 6]
     let block: *mut U8 = unsafe { (&buffer) as *mut U8 }
-    let taken = reader.read(block, 6)
+    let taken = reader.handle.read(block, 6)
     let base_slot: *const U8 = unsafe { block as *const U8 }
     let first: U8 = unsafe { *base_slot }
     let second_slot: *const U8 = unsafe { base_slot + 1 }
     let second: U8 = unsafe { *second_slot }
     let third_slot: *const U8 = unsafe { base_slot + 2 }
     let third: U8 = unsafe { *third_slot }
-    let closed_reader = reader.close()
+    let closed_reader = reader.handle.close()
     let removed = remove_file(path)
     let empty_remove = remove_dir(base_dir())
     let released = free_string(path)
@@ -503,8 +505,8 @@ fn negative_capacity_status() -> Int {
     let reader = open(path, OpenMode.Read)
     var buffer: [U8; 4] = [1, 2, 3, 4]
     let block: *mut U8 = unsafe { (&buffer) as *mut U8 }
-    let refused = reader.read(block, 0 - 1)
-    let closed = reader.close()
+    let refused = reader.handle.read(block, 0 - 1)
+    let closed = reader.handle.close()
     let removed = remove_file(path)
     let empty_remove = remove_dir(base_dir())
     let released = free_string(path)
@@ -527,11 +529,11 @@ fn nested_status() -> Int {
     let nested = create_dir(inner)
     let path = join_path(inner, "nested.txt")
     let writer = open(path, OpenMode.Write)
-    let written = writer.write("nested")
-    let closed = writer.close()
+    let written = writer.handle.write("nested")
+    let closed = writer.handle.close()
     let reader = open(path, OpenMode.Read)
-    let size = reader.size()
-    let closed_reader = reader.close()
+    let size = reader.handle.size()
+    let closed_reader = reader.handle.close()
     let removed = remove_file(path)
     let removed_inner = remove_dir(inner)
     let empty_remove = remove_dir(base_dir())
@@ -564,12 +566,12 @@ fn wide_position_status() -> Int {
     let path = file_path("wide.txt")
     let written = write_file(path, "hello")
     let reader = open(path, OpenMode.Read)
-    let moved = reader.seek(5000000000, SeekFrom.Start)
-    let here = reader.seek(0, SeekFrom.Current)
-    let beyond = reader.seek(4294967396, SeekFrom.Start)
-    let beyond_here = reader.seek(0, SeekFrom.Current)
-    let from_end = reader.seek(0 - 2, SeekFrom.End)
-    let closed = reader.close()
+    let moved = reader.handle.seek(5000000000, SeekFrom.Start)
+    let here = reader.handle.seek(0, SeekFrom.Current)
+    let beyond = reader.handle.seek(4294967396, SeekFrom.Start)
+    let beyond_here = reader.handle.seek(0, SeekFrom.Current)
+    let from_end = reader.handle.seek(0 - 2, SeekFrom.End)
+    let closed = reader.handle.close()
     let removed = remove_file(path)
     let empty_remove = remove_dir(base_dir())
     let released = free_string(path)
@@ -630,6 +632,140 @@ fn utf8_path_status() -> Int {
     ])
 }
 
+/// The destructor is what closes a file. This case writes through an owner that is
+/// never closed, leaves the scope that owns it, and reads the bytes back: the
+/// only thing that could have flushed and closed the handle is `impl Drop`. A
+/// missing destructor shows up as a zero byte (or a missing) file, not as a
+/// wrong return code, which is why the assertion is on the content.
+fn scope_close_status() -> Int {
+    let status = start_dir()
+    let path = file_path("scope.txt")
+    let written = write_in_scope(path)
+    let reader = open(path, OpenMode.Read)
+    let size = reader.handle.size()
+    var buffer: [U8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let block: *mut U8 = unsafe { (&buffer) as *mut U8 }
+    let taken = reader.handle.read(block, 8)
+    let first_slot: *const U8 = unsafe { block as *const U8 }
+    let byte_f: U8 = unsafe { *first_slot }
+    let seventh_slot: *const U8 = unsafe { first_slot + 6 }
+    let byte_d: U8 = unsafe { *seventh_slot }
+    let closed = reader.handle.close()
+    let removed = remove_file(path)
+    let empty_remove = remove_dir(base_dir())
+    let released = free_string(path)
+    return sum_statuses([
+        check_int(status, 0),
+        check_int(written, 7),
+        check_int(size, 7),
+        check_int(taken, 7),
+        check_int(byte_f as Int, 102),
+        check_int(byte_d as Int, 100),
+        check_int(closed, 0),
+        check_int(removed, 0),
+        check_int(empty_remove, 0),
+        check_int(released, 0),
+    ])
+}
+
+/// Writes `flushed` through a `File` that is never closed. The `File` is owned
+/// by this function's scope, so the destructor is the only thing that can close
+/// it before `scope_close_status` reopens the path.
+fn write_in_scope(path: String) -> Int {
+    let writer = open(path, OpenMode.Write)
+    if !writer.handle.is_open() {
+        return 0 - 1
+    }
+    let written = writer.handle.write("flushed")
+    return written
+}
+
+/// Closing early and then leaving the scope must be one `fclose`, not two. An
+/// explicit `close` sets the record closed, so the destructor finds nothing to
+/// release; a second `fclose` of the same `FILE*` would be undefined
+/// behaviour, and the observable proof that it did not happen is that the file
+/// is still readable afterwards and holds exactly what was written.
+fn early_close_status() -> Int {
+    let status = start_dir()
+    let path = file_path("early.txt")
+    let written = write_then_close(path)
+    let reader = open(path, OpenMode.Read)
+    let size = reader.handle.size()
+    var buffer: [U8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let block: *mut U8 = unsafe { (&buffer) as *mut U8 }
+    let taken = reader.handle.read(block, 8)
+    let first_slot: *const U8 = unsafe { block as *const U8 }
+    let byte_e: U8 = unsafe { *first_slot }
+    let fifth_slot: *const U8 = unsafe { first_slot + 4 }
+    let byte_y: U8 = unsafe { *fifth_slot }
+    let closed = reader.handle.close()
+    let removed = remove_file(path)
+    let empty_remove = remove_dir(base_dir())
+    let released = free_string(path)
+    return sum_statuses([
+        check_int(status, 0),
+        check_int(written, 5),
+        check_int(size, 5),
+        check_int(taken, 5),
+        check_int(byte_e as Int, 101),
+        check_int(byte_y as Int, 121),
+        check_int(closed, 0),
+        check_int(removed, 0),
+        check_int(empty_remove, 0),
+        check_int(released, 0),
+    ])
+}
+
+/// Writes `early`, closes explicitly, then leaves the scope with the `File` still
+/// alive: the destructor runs on a record `close` already released.
+fn write_then_close(path: String) -> Int {
+    let writer = open(path, OpenMode.Write)
+    if !writer.handle.is_open() {
+        return 0 - 1
+    }
+    let written = writer.handle.write("early")
+    let closed = writer.close()
+    if closed != 0 {
+        return 0 - 1
+    }
+    return written
+}
+
+/// Case order: bit `n` of the exit code is case `n` below.
 fn main() -> Int {
-    return join_status() + handle_status() + missing_status() + double_close_status() + closed_state_status() + append_status() + one_shot_status() + read_file_missing_status() + empty_status() + short_read_status() + negative_capacity_status() + nested_status() + wide_position_status() + utf8_path_status()
+    return encode_statuses([
+        join_status(),
+        handle_status(),
+        missing_status(),
+        double_close_status(),
+        closed_state_status(),
+        append_status(),
+        one_shot_status(),
+        read_file_missing_status(),
+        empty_status(),
+        short_read_status(),
+        negative_capacity_status(),
+        nested_status(),
+        wide_position_status(),
+        utf8_path_status(),
+        scope_close_status(),
+        early_close_status(),
+    ])
+}
+
+/// Every case above returns `0` on success, so the exit code names the first
+/// failing case instead of only counting failures: case `n` failed iff
+/// `exit & (1 << n)` is set. The previous form added the statuses, which
+/// could not say *which* case broke once two of them disagreed, and it
+/// overflowed a bit at a time as cases were appended.
+fn encode_statuses[N](statuses: [Int; N]) -> Int {
+    var encoded: Int = 0
+    var bit: Int = 1
+    for status in statuses {
+        if status != 0 {
+            encoded = encoded + bit
+        }
+        bit = bit * 2
+    }
+    return encoded
 }

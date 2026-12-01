@@ -68,10 +68,10 @@ impl Drop for Handle {
 
 pub fn write_marker(text: String) -> Int {
     let file: File = open(\"marker.txt\", OpenMode.Append)
-    if !file.is_open() {
+    if !file.handle.is_open() {
         return -1
     }
-    let written = file.write(text)
+    let written = file.handle.write(text)
     file.close()
     return written
 }
@@ -82,10 +82,10 @@ pub fn open_handle() -> Handle {
 
 pub fn marker_size() -> Int {
     let file: File = open(\"marker.txt\", OpenMode.Read)
-    if !file.is_open() {
+    if !file.handle.is_open() {
         return -1
     }
-    let size = file.size()
+    let size = file.handle.size()
     file.close()
     return size
 }
