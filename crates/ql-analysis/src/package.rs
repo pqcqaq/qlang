@@ -106,6 +106,24 @@ pub fn collect_overload_selections(source: &str) -> Vec<OverloadSelection> {
 }
 
 pub fn analyze_package(path: &Path) -> Result<PackageAnalysis, PackageAnalysisError> {
+    analyze_package_with_source_overrides(path, |_, _| None)
+}
+
+/// Analyze one package, letting `override_source` supply an alternative copy of a
+/// module's source when the plain analysis reports errors.
+///
+/// A module's plain analysis resolves no dependency declaration at all: a
+/// dependency's public types stay opaque there, so checks that need their shape
+/// (a `?` operand, an enum's variant list) can only work on a copy of the
+/// source that carries the dependency declarations. `override_source` returns
+/// such a copy for the modules that need it, and the module is accepted when
+/// that copy analyzes cleanly; the analysis stored on the result stays the
+/// plain one, because the override's extra declarations are an implementation
+/// detail of the checks, not part of the module.
+pub fn analyze_package_with_source_overrides(
+    path: &Path,
+    override_source: impl Fn(&ProjectManifest, &str) -> Option<String>,
+) -> Result<PackageAnalysis, PackageAnalysisError> {
     let manifest = load_project_manifest(path).map_err(PackageAnalysisError::Project)?;
     let files = collect_package_sources(&manifest).map_err(PackageAnalysisError::Project)?;
 
@@ -122,6 +140,15 @@ pub fn analyze_package(path: &Path) -> Result<PackageAnalysis, PackageAnalysisEr
                 diagnostics,
             }
         })?;
+        if analysis.has_errors()
+            && override_source_clears_errors(&override_source, &manifest, &source)
+        {
+            modules.push(PackageModuleAnalysis {
+                path: file,
+                analysis,
+            });
+            continue;
+        }
         if analysis.has_errors() {
             return Err(PackageAnalysisError::SourceDiagnostics {
                 path: file,
@@ -142,6 +169,25 @@ pub fn analyze_package(path: &Path) -> Result<PackageAnalysis, PackageAnalysisEr
         modules,
         dependencies,
     })
+}
+
+/// Whether the override copy of `source` analyzes cleanly, so the reported
+/// errors are only the ones the missing dependency declarations cause.
+fn override_source_clears_errors(
+    override_source: &impl Fn(&ProjectManifest, &str) -> Option<String>,
+    manifest: &ProjectManifest,
+    source: &str,
+) -> bool {
+    let Some(overridden) = override_source(manifest, source) else {
+        return false;
+    };
+    if overridden == source {
+        return false;
+    }
+    match analyze_source(&overridden) {
+        Ok(analysis) => !analysis.has_errors(),
+        Err(_) => false,
+    }
 }
 
 pub fn analyze_package_dependencies(path: &Path) -> Result<PackageAnalysis, PackageAnalysisError> {

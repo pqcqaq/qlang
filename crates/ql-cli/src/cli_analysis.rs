@@ -2,9 +2,7 @@ use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-use ql_analysis::{
-    PackageAnalysis, PackageAnalysisError, analyze_package, analyze_source as analyze_semantics,
-};
+use ql_analysis::{PackageAnalysis, PackageAnalysisError, analyze_source as analyze_semantics};
 use ql_diagnostics::{Diagnostic, Label};
 use ql_span::Span;
 
@@ -37,16 +35,58 @@ pub(crate) fn guarded_analysis<T>(run: impl FnOnce() -> T) -> Result<T, Diagnost
 
 /// Run a whole package analysis behind the same boundary, so one crashing module
 /// is reported instead of taking the process down.
+///
+/// A module's plain analysis sees no dependency declaration at all, so a check
+/// that needs a dependency type's shape (a `?` operand, an enum's variants)
+/// can only succeed on a copy of the source that carries those declarations.
+/// The package analysis therefore retries a failing module on the same
+/// bridge-injected source `ql build` analyzes, and accepts the module when that
+/// copy is clean.
 pub(crate) fn analyze_package_behind_panic_boundary(
     path: &Path,
 ) -> Result<PackageAnalysis, PackageAnalysisError> {
-    match guarded_analysis(|| analyze_package(path)) {
+    match guarded_analysis(|| {
+        ql_analysis::analyze_package_with_source_overrides(path, |manifest, source| {
+            dependency_aware_source(manifest.manifest_path.as_path(), source)
+        })
+    }) {
         Ok(result) => result,
         Err(diagnostic) => Err(PackageAnalysisError::SourceDiagnostics {
             path: path.to_path_buf(),
             source: String::new(),
             diagnostics: vec![diagnostic],
         }),
+    }
+}
+
+/// Render `source` with the dependency declarations its checks need, the same
+/// way `ql build` prepends them. `None` when the module needs none.
+pub(crate) fn dependency_aware_source(manifest_path: &Path, source: &str) -> Option<String> {
+    let rendered = crate::dependency_bridge_direct::render_direct_dependency_bridge_items_quiet(
+        manifest_path,
+        source,
+    );
+
+    let mut bridge_items = rendered.ok()?;
+    bridge_items.append_items(
+        crate::build_source_rewrites::render_local_generic_function_specializations(source),
+    );
+
+    bridge_items.into_source_override(source)
+}
+
+/// Whether `source`'s plain analysis errors only because its dependency
+/// declarations are missing, i.e. the bridge-injected copy analyzes cleanly.
+pub(crate) fn dependency_aware_source_clears_errors(manifest_path: &Path, source: &str) -> bool {
+    let Some(overridden) = dependency_aware_source(manifest_path, source) else {
+        return false;
+    };
+    if overridden == source {
+        return false;
+    }
+    match guarded_analysis(|| ql_analysis::analyze_source(&overridden)) {
+        Ok(Ok(analysis)) => !analysis.has_errors(),
+        _ => false,
     }
 }
 

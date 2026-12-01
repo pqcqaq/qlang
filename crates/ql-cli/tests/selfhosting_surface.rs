@@ -546,7 +546,8 @@ fn halve(value: Int) -> Result[Int, Int] {
 }
 
 fn passthrough(value: Int) -> Result[Int, Int] {
-    return halve(value)?
+    let halved: Int = halve(value)?
+    return Result.Ok(halved)
 }
 
 fn positive(value: Int) -> Option[Int] {
