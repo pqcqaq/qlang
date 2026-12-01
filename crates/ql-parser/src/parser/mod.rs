@@ -34,6 +34,17 @@ fn parse_with_mode(source: &str, mode: ParseMode) -> Result<Module, Vec<ParseErr
     Parser::new(tokens, mode).parse_module()
 }
 
+/// An interface artifact is what another package sees, so every type it declares
+/// belongs to the package that publishes it: a consumer's checker must treat the
+/// declaration as `extern` and enforce the field visibility the interface kept.
+fn mark_interface_type_declaration(item: &mut ql_ast::Item) {
+    match &mut item.kind {
+        ql_ast::ItemKind::Struct(struct_decl) => struct_decl.is_extern = true,
+        ql_ast::ItemKind::Enum(enum_decl) => enum_decl.is_extern = true,
+        _ => {}
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ParseMode {
     Source,
@@ -82,7 +93,12 @@ impl Parser {
         let mut items = Vec::new();
         while !self.at(TokenKind::Eof) {
             match self.parse_item() {
-                Some(item) => items.push(item),
+                Some(mut item) => {
+                    if self.mode == ParseMode::Interface {
+                        mark_interface_type_declaration(&mut item);
+                    }
+                    items.push(item)
+                }
                 None => self.synchronize_item(),
             }
         }
