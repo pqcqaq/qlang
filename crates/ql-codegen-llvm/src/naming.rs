@@ -40,6 +40,12 @@ pub(crate) fn integer_match_guard_block_name(
     format!("bb{}_match_guard{arm_index}", block_id.index())
 }
 
+/// The block that stores the payload a `?` unwrapped before the success or error
+/// edge continues to its MIR target.
+pub(crate) fn question_payload_block_name(block_id: mir::BasicBlockId, edge: &str) -> String {
+    format!("bb{}_question_{edge}", block_id.index())
+}
+
 pub(crate) fn for_await_setup_block_name(block_id: mir::BasicBlockId) -> String {
     format!("bb{}_for_await_setup", block_id.index())
 }
@@ -525,6 +531,98 @@ pub(crate) fn default_target_triple() -> &'static str {
 
 pub(crate) fn llvm_symbol_name(item_id: ItemId, name: &str) -> String {
     format!("ql_{}_{}", item_id.index(), sanitize_symbol(name))
+}
+
+/// Symbol of one instantiation of a generic item: the plain symbol plus the type
+/// arguments the body was specialized at.
+///
+/// The type names, not the LLVM types, keep the symbol stable across backends and
+/// readable in `ql mir`/`ql ownership` output; `Vec[Int]` and `Vec[Bool]` must
+/// never share a symbol because their layouts differ.
+pub(crate) fn instantiated_symbol_name(base: &str, impl_args: &[Ty]) -> String {
+    let mut name = base.to_owned();
+    name.push_str("__inst");
+    for arg in impl_args {
+        name.push('_');
+        name.push_str(&sanitize_symbol(&ty_symbol_component(arg)));
+    }
+    name
+}
+
+/// Readable spelling of a type argument used inside a mangled symbol.
+pub(crate) fn ty_symbol_component(ty: &Ty) -> String {
+    match ty {
+        Ty::Builtin(builtin) => builtin_symbol_component(*builtin).to_owned(),
+        Ty::Generic(name) => name.clone(),
+        Ty::Array { element, len } => match len {
+            ql_typeck::TyArrayLen::Known(len) => {
+                format!("arr{len}_{}", ty_symbol_component(element))
+            }
+            ql_typeck::TyArrayLen::Generic(name) => {
+                format!("arr{name}_{}", ty_symbol_component(element))
+            }
+        },
+        Ty::Item { name, args, .. }
+        | Ty::Import { path: name, args }
+        | Ty::Named { path: name, args } => {
+            let mut written = sanitize_symbol(name);
+            for arg in args {
+                written.push('_');
+                written.push_str(&ty_symbol_component(arg));
+            }
+            written
+        }
+        Ty::Pointer { is_const, inner } => format!(
+            "{}ptr_{}",
+            if *is_const { "const" } else { "mut" },
+            ty_symbol_component(inner)
+        ),
+        Ty::Tuple(items) => {
+            let mut written = String::from("tuple");
+            for item in items {
+                written.push('_');
+                written.push_str(&ty_symbol_component(item));
+            }
+            written
+        }
+        Ty::TaskHandle(output) => format!("task_{}", ty_symbol_component(output)),
+        Ty::Callable { params, ret } => {
+            let mut written = String::from("fn");
+            for param in params {
+                written.push('_');
+                written.push_str(&ty_symbol_component(param));
+            }
+            written.push_str("_to_");
+            written.push_str(&ty_symbol_component(ret));
+            written
+        }
+        Ty::Unknown => "unknown".to_owned(),
+    }
+}
+
+fn builtin_symbol_component(builtin: BuiltinType) -> &'static str {
+    match builtin {
+        BuiltinType::Bool => "Bool",
+        BuiltinType::Int => "Int",
+        BuiltinType::UInt => "UInt",
+        BuiltinType::I8 => "I8",
+        BuiltinType::I16 => "I16",
+        BuiltinType::I32 => "I32",
+        BuiltinType::I64 => "I64",
+        BuiltinType::ISize => "ISize",
+        BuiltinType::U8 => "U8",
+        BuiltinType::U16 => "U16",
+        BuiltinType::U32 => "U32",
+        BuiltinType::U64 => "U64",
+        BuiltinType::USize => "USize",
+        BuiltinType::F32 => "F32",
+        BuiltinType::F64 => "F64",
+        BuiltinType::String => "String",
+        BuiltinType::Char => "Char",
+        BuiltinType::Bytes => "Bytes",
+        BuiltinType::Void => "Void",
+        BuiltinType::Never => "Never",
+    }
 }
 
 pub(crate) fn library_function_refs(module: &hir::Module, item_id: ItemId) -> Vec<FunctionRef> {

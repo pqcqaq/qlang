@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::abi::{const_or_static_item_type, is_supported_capture_ty};
 use crate::emitter::ModuleEmitter;
-use crate::layout::{FunctionSignature, callable_ty_from_signature};
+use crate::layout::{FunctionSignature, SignatureTable, callable_ty_from_signature};
 use crate::literals::llvm_integer_literal;
 use crate::naming::is_void_ty;
 use crate::shapes::{
@@ -107,7 +107,7 @@ pub(crate) fn supported_bool_guard(
     module: &hir::Module,
     resolution: &ResolutionMap,
     typeck: &TypeckResult,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
     immutable_place_aliases: &HashMap<mir::LocalId, mir::Place>,
@@ -148,7 +148,7 @@ pub(crate) fn supported_bool_guard(
 fn fold_bool_guard_against_scrutinee(
     module: &hir::Module,
     resolution: &ResolutionMap,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
     immutable_place_aliases: &HashMap<mir::LocalId, mir::Place>,
@@ -207,7 +207,7 @@ fn bool_guard_relation_from_scrutinee_bool_compare(
 fn bool_guard_relation_to_scrutinee(
     module: &hir::Module,
     resolution: &ResolutionMap,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
     immutable_place_aliases: &HashMap<mir::LocalId, mir::Place>,
@@ -324,7 +324,7 @@ fn runtime_bool_guard_supported(
     module: &hir::Module,
     resolution: &ResolutionMap,
     typeck: &TypeckResult,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
     arm_pattern: hir::PatternId,
@@ -426,7 +426,7 @@ fn supported_guard_scalar_expr(
     module: &hir::Module,
     resolution: &ResolutionMap,
     typeck: &TypeckResult,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
     arm_pattern: hir::PatternId,
@@ -648,7 +648,7 @@ fn supported_guard_call_expr(
     module: &hir::Module,
     resolution: &ResolutionMap,
     typeck: &TypeckResult,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
     arm_pattern: hir::PatternId,
@@ -988,7 +988,9 @@ pub(crate) fn guard_expr_place_with_ty(
                 guard_expr_place_with_ty(module, resolution, body, local_types, arm_pattern, tail)
             })
         }
-        hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+        // `?` is not a projection: it copies the unwrapped payload into a local
+        // the MIR allocated, so the operand's place is not the result's place.
+        hir::ExprKind::Cast { expr: inner, .. } => {
             guard_expr_place_with_ty(module, resolution, body, local_types, arm_pattern, *inner)
         }
         _ => None,
@@ -999,7 +1001,7 @@ fn guard_expr_ty(
     module: &hir::Module,
     resolution: &ResolutionMap,
     typeck: &TypeckResult,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
     arm_pattern: Option<hir::PatternId>,
@@ -1124,7 +1126,7 @@ fn guard_expr_ty(
 fn guard_expr_item_root_ty(
     module: &hir::Module,
     resolution: &ResolutionMap,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     expr_id: hir::ExprId,
 ) -> Option<Ty> {
     match resolution.expr_resolution(expr_id)? {
@@ -1193,7 +1195,7 @@ fn guard_index_expr_projection_ty(
     module: &hir::Module,
     resolution: &ResolutionMap,
     typeck: &TypeckResult,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
     arm_pattern: Option<hir::PatternId>,
@@ -1739,29 +1741,43 @@ fn ty_contains_task_handles_in_runtime_item(
     resolution: &ResolutionMap,
     ty: &Ty,
 ) -> bool {
+    ty_contains_task_handles_in_runtime_item_inner(module, resolution, ty, &mut HashSet::new())
+}
+
+/// `visited` holds the struct items on the path being walked: a field may mention
+/// its own struct through a raw pointer, and unfolding that again would never end.
+fn ty_contains_task_handles_in_runtime_item_inner(
+    module: &hir::Module,
+    resolution: &ResolutionMap,
+    ty: &Ty,
+    visited: &mut HashSet<ItemId>,
+) -> bool {
     match ty {
         Ty::TaskHandle(_) => true,
         Ty::Array { element, .. } | Ty::Pointer { inner: element, .. } => {
-            ty_contains_task_handles_in_runtime_item(module, resolution, element)
+            ty_contains_task_handles_in_runtime_item_inner(module, resolution, element, visited)
         }
-        Ty::Tuple(items) => items
-            .iter()
-            .any(|item| ty_contains_task_handles_in_runtime_item(module, resolution, item)),
+        Ty::Tuple(items) => items.iter().any(|item| {
+            ty_contains_task_handles_in_runtime_item_inner(module, resolution, item, visited)
+        }),
         Ty::Item { item_id, args, .. } => {
-            if !args.is_empty() {
+            if !args.is_empty() || !visited.insert(*item_id) {
                 return false;
             }
             let item = module.item(*item_id);
             let ItemKind::Struct(struct_decl) = &item.kind else {
+                visited.remove(item_id);
                 return false;
             };
-            if !struct_decl.generics.is_empty() {
-                return false;
-            }
-            struct_decl.fields.iter().any(|field| {
-                let field_ty = lower_type(module, resolution, field.ty);
-                ty_contains_task_handles_in_runtime_item(module, resolution, &field_ty)
-            })
+            let contains = struct_decl.generics.is_empty()
+                && struct_decl.fields.iter().any(|field| {
+                    let field_ty = lower_type(module, resolution, field.ty);
+                    ty_contains_task_handles_in_runtime_item_inner(
+                        module, resolution, &field_ty, visited,
+                    )
+                });
+            visited.remove(item_id);
+            contains
         }
         _ => false,
     }
@@ -2508,6 +2524,11 @@ fn ordinary_control_flow_capturing_closure_successors(
             exit_target,
             ..
         } => vec![*body_target, *exit_target],
+        TerminatorKind::Question {
+            success_target,
+            error_target,
+            ..
+        } => vec![*success_target, *error_target],
         TerminatorKind::Return | TerminatorKind::Terminate => Vec::new(),
     }
 }
@@ -3925,26 +3946,103 @@ pub(crate) fn guard_direct_callee_function(
     }
 }
 
+/// A deferred or guard call whose callee is a method of an `impl`/`extend`/
+/// trait block.
+///
+/// `ql_mir` lowers a call through a value (`value.method(..)`) into a direct
+/// call to the method with the receiver spliced in as argument zero, so the
+/// cleanup and guard paths have to recognise the same shape instead of mistaking
+/// the callee member expression for a first-class callable value. A callee of
+/// the form `Type.name(..)` names an associated function, which has no
+/// receiver and therefore no spliced argument.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GuardMethodCallee {
+    /// The receiver expression of a method call; `None` for an associated
+    /// function reached through its type name.
+    pub(crate) object: Option<hir::ExprId>,
+    pub(crate) function: FunctionRef,
+}
+
+pub(crate) fn guard_method_callee(
+    module: &hir::Module,
+    typeck: &TypeckResult,
+    callee_expr: hir::ExprId,
+) -> Option<GuardMethodCallee> {
+    let mut current = callee_expr;
+    let mut visited = HashSet::new();
+
+    loop {
+        if !visited.insert(current) {
+            return None;
+        }
+
+        if let Some(ql_typeck::MemberTarget::Method(target)) = typeck.member_target(current) {
+            let hir::ExprKind::Member { object, .. } = &module.expr(current).kind else {
+                return None;
+            };
+            let function = match &module.item(target.item_id).kind {
+                ItemKind::Trait(_) => FunctionRef::TraitMethod {
+                    item: target.item_id,
+                    index: target.method_index,
+                },
+                ItemKind::Impl(_) => FunctionRef::ImplMethod {
+                    item: target.item_id,
+                    index: target.method_index,
+                },
+                ItemKind::Extend(_) => FunctionRef::ExtendMethod {
+                    item: target.item_id,
+                    index: target.method_index,
+                },
+                _ => return None,
+            };
+            let takes_receiver = matches!(
+                module.function(function).params.first(),
+                Some(hir::Param::Receiver(_))
+            );
+            return Some(GuardMethodCallee {
+                object: takes_receiver.then_some(*object),
+                function,
+            });
+        }
+
+        current = match &module.expr(current).kind {
+            hir::ExprKind::Question(inner) => *inner,
+            hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
+                let block = module.block(*block_id);
+                if !block.statements.is_empty() {
+                    return None;
+                }
+                block.tail?
+            }
+            _ => return None,
+        };
+    }
+}
+
 pub(crate) fn ordered_guard_call_args<'a>(
     args: &'a [hir::CallArg],
     signature: &FunctionSignature,
+) -> Option<Vec<&'a hir::CallArg>> {
+    ordered_guard_call_args_with_params(args, &signature.params)
+}
+
+pub(crate) fn ordered_guard_call_args_with_params<'a>(
+    args: &'a [hir::CallArg],
+    params: &[crate::layout::ParamSignature],
 ) -> Option<Vec<&'a hir::CallArg>> {
     if args
         .iter()
         .all(|arg| matches!(arg, hir::CallArg::Positional(_)))
     {
-        return (args.len() == signature.params.len()).then(|| args.iter().collect());
+        return (args.len() == params.len()).then(|| args.iter().collect());
     }
 
-    let mut ordered = vec![None; signature.params.len()];
+    let mut ordered = vec![None; params.len()];
     let mut next_positional = 0usize;
 
     for arg in args {
         let index = if let hir::CallArg::Named { name, .. } = arg {
-            signature
-                .params
-                .iter()
-                .position(|param| param.name == *name)?
+            params.iter().position(|param| param.name == *name)?
         } else {
             while next_positional < ordered.len() && ordered[next_positional].is_some() {
                 next_positional += 1;
@@ -3968,7 +4066,7 @@ fn supported_guard_value_expr_as_type(
     module: &hir::Module,
     resolution: &ResolutionMap,
     typeck: &TypeckResult,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
     arm_pattern: hir::PatternId,
@@ -4226,7 +4324,7 @@ fn supported_guard_callable_block_expr_as_type(
     module: &hir::Module,
     resolution: &ResolutionMap,
     typeck: &TypeckResult,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
     arm_pattern: hir::PatternId,
@@ -4282,7 +4380,7 @@ fn supported_guard_call<'a>(
     module: &hir::Module,
     resolution: &ResolutionMap,
     typeck: &TypeckResult,
-    signatures: &HashMap<FunctionRef, FunctionSignature>,
+    signatures: &SignatureTable,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
     arm_pattern: hir::PatternId,

@@ -17,32 +17,32 @@ fn values() -> [Int; 3] {
 }
 
 fn main() -> Int {
-    match pair_value()? {
+    match pair_value() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match state_value()? {
+    match state_value() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match values()? {
+    match values() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match pair_value()? {
+    defer match pair_value() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match state_value()? {
+    defer match state_value() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match values()? {
+    defer match values() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }

@@ -67,42 +67,42 @@ fn deep_env(base: Int) -> DeepEnvelope {
 }
 
 fn main() -> Int {
-    match (tuple_env(1)?).payload.values {
+    match (tuple_env(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (state_env(3)?).payload.current {
+    match (state_env(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (array_env(4)?).payload.values {
+    match (array_env(4)).payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    match (deep_env(6)?).outer.payload.values {
+    match (deep_env(6)).outer.payload.values {
         [first, middle, last] if middle == 7 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (tuple_env(1)?).payload.values {
+    defer match (tuple_env(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (state_env(3)?).payload.current {
+    defer match (state_env(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match (array_env(4)?).payload.values {
+    defer match (array_env(4)).payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (deep_env(6)?).outer.payload.values {
+    defer match (deep_env(6)).outer.payload.values {
         [first, middle, last] if middle == 7 => sink(first + middle + last),
         _ => sink(0),
     }

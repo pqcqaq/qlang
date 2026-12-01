@@ -152,32 +152,32 @@ const CLEANUP_RIGHT_ARRAY: ArrayEnvelope = ArrayEnvelope {
 fn main() -> Int {
     let branch = true
 
-    match ((if branch { left_tuple_alias } else { right_tuple_alias })?).outer.payload.values {
+    match ((if branch { left_tuple_alias } else { right_tuple_alias })).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match branch { true => left_state_alias, false => right_state_alias })?).outer.payload.current {
+    match ((match branch { true => left_state_alias, false => right_state_alias })).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if branch { left_array_alias } else { right_array_alias })?).outer.payload.values {
+    match ((if branch { left_array_alias } else { right_array_alias })).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => cleanup_left_tuple_alias, false => cleanup_right_tuple_alias })?).outer.payload.values {
+    defer match ((match branch { true => cleanup_left_tuple_alias, false => cleanup_right_tuple_alias })).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if branch { cleanup_left_state_alias } else { cleanup_right_state_alias })?).outer.payload.current {
+    defer match ((if branch { cleanup_left_state_alias } else { cleanup_right_state_alias })).outer.payload.current {
         State { value } if value == 6 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => cleanup_left_array_alias, false => cleanup_right_array_alias })?).outer.payload.values {
+    defer match ((match branch { true => cleanup_left_array_alias, false => cleanup_right_array_alias })).outer.payload.values {
         [first, middle, last] if middle == 8 => sink(first + middle + last),
         _ => sink(0),
     }

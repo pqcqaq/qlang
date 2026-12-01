@@ -10,7 +10,7 @@ fn helper() -> Boxed {
 
 fn main() -> Int {
     defer {
-        for value in (helper()?).values {
+        for value in (helper()).values {
             sink(value)
         }
     }

@@ -11,5 +11,5 @@ fn helper() -> Int {
 }
 
 fn main() -> Int {
-    return helper()?
+    return helper()
 }

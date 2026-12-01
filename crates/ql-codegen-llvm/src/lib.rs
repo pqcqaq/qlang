@@ -10,6 +10,7 @@ mod emitter;
 mod error;
 mod layout;
 mod literals;
+mod mono;
 mod naming;
 mod renderer;
 mod shapes;

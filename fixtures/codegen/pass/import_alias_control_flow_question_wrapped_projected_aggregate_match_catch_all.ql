@@ -50,32 +50,32 @@ fn cleanup_alt_bundle_value() -> Bundle {
 fn main() -> Int {
     let branch = true
 
-    match ((if branch { bundle_alias } else { alt_bundle_alias })()?).pair {
+    match ((if branch { bundle_alias } else { alt_bundle_alias })()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match branch { true => bundle_alias, false => alt_bundle_alias })()?).current {
+    match ((match branch { true => bundle_alias, false => alt_bundle_alias })()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if branch { bundle_alias } else { alt_bundle_alias })()?).values {
+    match ((if branch { bundle_alias } else { alt_bundle_alias })()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => cleanup_bundle_alias, false => cleanup_alt_bundle_alias })()?).pair {
+    defer match ((match branch { true => cleanup_bundle_alias, false => cleanup_alt_bundle_alias })()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if branch { cleanup_bundle_alias } else { cleanup_alt_bundle_alias })()?).current {
+    defer match ((if branch { cleanup_bundle_alias } else { cleanup_alt_bundle_alias })()).current {
         State { value } if value == 6 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => cleanup_bundle_alias, false => cleanup_alt_bundle_alias })()?).values {
+    defer match ((match branch { true => cleanup_bundle_alias, false => cleanup_alt_bundle_alias })()).values {
         [first, middle, last] if middle == 8 => sink(first + middle + last),
         _ => sink(0),
     }

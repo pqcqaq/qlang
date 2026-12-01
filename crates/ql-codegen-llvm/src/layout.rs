@@ -5,15 +5,77 @@ use ql_hir::FunctionRef;
 use ql_mir::{self as mir};
 use ql_span::Span;
 use ql_typeck::Ty;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::shapes::{
     SupportedForLoopLowering, SupportedMatchLowering, SupportedOrdinaryCapturingClosureCall,
 };
+/// Every lowered signature: one entry per function, and one entry per instantiation
+/// for a method of a generic `impl`/`extend` block.
+///
+/// A caller that only knows the `FunctionRef` gets the plain signature, or the
+/// single instantiation when the build produced exactly one; a caller that knows
+/// the receiver's type calls `ModuleEmitter::signature_for_call` and gets the body
+/// that instantiation was lowered as.
+#[derive(Debug, Default)]
+pub(crate) struct SignatureTable {
+    entries: HashMap<FunctionRef, Vec<FunctionSignature>>,
+}
+
+impl SignatureTable {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn insert(&mut self, signature: FunctionSignature) {
+        let entry = self.entries.entry(signature.function_ref).or_default();
+        if let Some(index) = entry
+            .iter()
+            .position(|existing| existing.impl_args == signature.impl_args)
+        {
+            entry[index] = signature;
+            return;
+        }
+        entry.push(signature);
+    }
+
+    /// Signatures of one function: the plain one, or its instantiations.
+    pub(crate) fn of(&self, function: FunctionRef) -> &[FunctionSignature] {
+        self.entries
+            .get(&function)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// The signature to use when only the callee is known.
+    ///
+    /// `None` when the callee is a method with several instantiations: guessing
+    /// one of them would emit a call into the wrong specialization.
+    pub(crate) fn get(&self, function: &FunctionRef) -> Option<&FunctionSignature> {
+        match self.of(*function) {
+            [] => None,
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct FunctionSignature {
     pub(crate) function_ref: FunctionRef,
+    /// Type arguments the enclosing `impl`/`extend` block was instantiated at.
+    ///
+    /// Empty for every non-generic item; one body per entry here is exactly what
+    /// monomorphization means for a method of a generic type.
+    pub(crate) impl_args: Vec<Ty>,
+    /// The receiver type this body was lowered for, substituted out of the generic
+    /// target type: `Pair[Int]` for a `Pair[T]` method instantiated at `Int`.
+    pub(crate) receiver_ty: Option<Ty>,
+    /// Substitutions the instantiation applies to the types written in the generic body.
+    ///
+    /// Every type the body mentions is spelled in terms of these generic names, so
+    /// each parameter, local, and projection is read through this map.
+    pub(crate) substitutions: BTreeMap<String, Ty>,
     pub(crate) name: String,
     pub(crate) llvm_name: String,
     pub(crate) span: Span,
@@ -27,6 +89,81 @@ pub(crate) struct FunctionSignature {
     pub(crate) async_body_llvm_name: Option<String>,
     pub(crate) async_frame_layout: Option<AsyncFrameLayout>,
     pub(crate) async_result_layout: Option<AsyncTaskResultLayout>,
+}
+
+impl FunctionSignature {
+    /// Rewrite a type read out of the generic body through this instantiation.
+    ///
+    /// Codegen re-reads expression, pattern, and local types from typeck, which
+    /// always spell them with the generic names the source wrote; every one of them
+    /// has to pass through here before it can become an LLVM type.
+    pub(crate) fn specialize_ty(&self, ty: &Ty) -> Ty {
+        if self.substitutions.is_empty() {
+            return ty.clone();
+        }
+        substitute_generic_names(ty, &self.substitutions)
+    }
+}
+
+/// Replace every `Ty::Generic` in `ty` with its binding from `substitutions`.
+pub(crate) fn substitute_generic_names(ty: &Ty, substitutions: &BTreeMap<String, Ty>) -> Ty {
+    match ty {
+        Ty::Generic(name) => substitutions
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| ty.clone()),
+        Ty::Array { element, len } => Ty::Array {
+            element: Box::new(substitute_generic_names(element, substitutions)),
+            len: len.clone(),
+        },
+        Ty::Item {
+            item_id,
+            name,
+            args,
+        } => Ty::Item {
+            item_id: *item_id,
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|arg| substitute_generic_names(arg, substitutions))
+                .collect(),
+        },
+        Ty::Import { path, args } => Ty::Import {
+            path: path.clone(),
+            args: args
+                .iter()
+                .map(|arg| substitute_generic_names(arg, substitutions))
+                .collect(),
+        },
+        Ty::Named { path, args } => Ty::Named {
+            path: path.clone(),
+            args: args
+                .iter()
+                .map(|arg| substitute_generic_names(arg, substitutions))
+                .collect(),
+        },
+        Ty::Pointer { is_const, inner } => Ty::Pointer {
+            is_const: *is_const,
+            inner: Box::new(substitute_generic_names(inner, substitutions)),
+        },
+        Ty::Tuple(items) => Ty::Tuple(
+            items
+                .iter()
+                .map(|item| substitute_generic_names(item, substitutions))
+                .collect(),
+        ),
+        Ty::TaskHandle(inner) => {
+            Ty::TaskHandle(Box::new(substitute_generic_names(inner, substitutions)))
+        }
+        Ty::Callable { params, ret } => Ty::Callable {
+            params: params
+                .iter()
+                .map(|param| substitute_generic_names(param, substitutions))
+                .collect(),
+            ret: Box::new(substitute_generic_names(ret, substitutions)),
+        },
+        Ty::Unknown | Ty::Builtin(_) => ty.clone(),
+    }
 }
 
 pub(crate) fn cleanup_call_result_ty(signature: &FunctionSignature) -> Ty {

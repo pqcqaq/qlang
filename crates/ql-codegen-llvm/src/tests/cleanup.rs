@@ -1606,32 +1606,48 @@ fn emits_cleanup_block_for_await_lowering_for_direct_question_roots() {
     ]);
     let rendered = emit_with_runtime_hooks(
         r#"
+enum Outcome[T, E] {
+Ok(T),
+Err(E),
+}
+
+struct Wrapper {
+tasks: [Task[Int]; 2],
+}
+
 extern "c" fn step(value: Int)
 
 async fn worker(value: Int) -> Int {
 return value
 }
 
-fn task_array() -> [Task[Int]; 2] {
-return [worker(1), worker(2)]
+fn wrapped() -> Outcome[Wrapper, Int] {
+return Outcome.Ok(Wrapper { tasks: [worker(1), worker(2)] })
 }
 
-fn task_pair() -> (Task[Int], Task[Int]) {
-return (worker(3), worker(4))
+fn base() -> Outcome[Int, Int] {
+return Outcome.Ok(3)
 }
 
-async fn main() -> Int {
+async fn drain() -> Outcome[Int, Int] {
+let wrapper = wrapped()?
+let start = base()?
 defer {
-    for await value in task_array()? {
+    for await value in wrapper.tasks {
         step(value);
     }
-    for await item in task_pair()? {
+    for await item in [worker(start), worker(start + 1)] {
         step(item);
     }
-    for await tail in ({ let tasks = [worker(5), worker(6)]; tasks })? {
+    for await tail in { let tasks = [worker(5), worker(6)]; tasks } {
         step(tail);
     }
 }
+return Outcome.Ok(0)
+}
+
+async fn main() -> Int {
+let outcome = drain()
 return 0
 }
 "#,
@@ -2207,6 +2223,11 @@ fn emits_cleanup_block_for_await_lowering_for_projected_question_root() {
     ]);
     let rendered = emit_with_runtime_hooks(
         r#"
+enum Outcome[T, E] {
+Ok(T),
+Err(E),
+}
+
 struct Wrapper {
 tasks: [Task[Int]; 2],
 }
@@ -2215,16 +2236,22 @@ async fn worker(value: Int) -> Int {
 return value
 }
 
-fn helper() -> Wrapper {
-return Wrapper { tasks: [worker(1), worker(2)] }
+fn helper() -> Outcome[Wrapper, Int] {
+return Outcome.Ok(Wrapper { tasks: [worker(1), worker(2)] })
 }
 
-async fn main() -> Int {
+async fn drain() -> Outcome[Int, Int] {
+let wrapper = helper()?
 defer {
-    for await value in (helper()?).tasks {
+    for await value in wrapper.tasks {
         let copy = value
     }
 }
+return Outcome.Ok(0)
+}
+
+async fn main() -> Int {
+let outcome = drain()
 return 0
 }
 "#,
@@ -2248,23 +2275,36 @@ return 0
 fn emits_cleanup_block_for_lowering_for_projected_question_root() {
     let rendered = emit(
         r#"
+enum Outcome[T, E] {
+Ok(T),
+Err(E),
+}
+
 struct Boxed {
 values: [Int; 3],
 }
 
 extern "c" fn sink(value: Int)
 
-fn helper() -> Boxed {
-return Boxed { values: [1, 2, 3] }
+fn helper() -> Outcome[Boxed, Int] {
+return Outcome.Ok(Boxed { values: [1, 2, 3] })
 }
 
-fn main() -> Int {
+fn drain() -> Outcome[Int, Int] {
+let boxed = helper()?
 defer {
-    for value in (helper()?).values {
+    for value in boxed.values {
         sink(value);
     }
 }
-return 0
+return Outcome.Ok(0)
+}
+
+fn main() -> Int {
+return match drain() {
+    Outcome.Ok(value) => value,
+    Outcome.Err(code) => code,
+}
 }
 "#,
     );
@@ -2535,26 +2575,41 @@ return 0
 fn emits_match_question_mark_lowering() {
     let rendered = emit(
         r#"
+enum Outcome[T, E] {
+Ok(T),
+Err(E),
+}
+
 fn enabled() -> Bool {
 return false
 }
 
-fn helper() -> Int {
+fn helper() -> Outcome[Int, Int] {
 let flag = true
-return match flag {
+return Outcome.Ok(match flag {
     true if enabled() => 1,
     false => 0,
+})
 }
+
+fn caller() -> Outcome[Int, Int] {
+let value = helper()?
+return Outcome.Ok(value)
 }
 
 fn main() -> Int {
-return helper()?
+return match caller() {
+    Outcome.Ok(value) => value,
+    _ => 0,
+}
 }
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_1_helper()"));
-    assert!(rendered.contains("define i64 @ql_2_main()"));
+    assert!(rendered.contains("@ql_2_helper()"));
+    assert!(rendered.contains("@ql_3_caller()"));
+    assert!(rendered.contains("@ql_4_main()"));
+    assert!(rendered.contains("extractvalue { i64, [1 x i64] }"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
     assert!(!rendered.contains("does not support `?` lowering yet"));
 }
@@ -2563,15 +2618,28 @@ return helper()?
 fn emits_cleanup_and_question_mark_lowering() {
     let rendered = emit(
         r#"
+enum Outcome[T, E] {
+Ok(T),
+Err(E),
+}
+
 extern "c" fn first()
 
-fn helper() -> Int {
-return 1
+fn helper() -> Outcome[Int, Int] {
+return Outcome.Ok(1)
+}
+
+fn caller() -> Outcome[Int, Int] {
+defer first()
+let value = helper()?
+return Outcome.Ok(value)
 }
 
 fn main() -> Int {
-defer first()
-return helper()?
+return match caller() {
+    Outcome.Ok(value) => value,
+    _ => 0,
+}
 }
 "#,
     );
@@ -2582,25 +2650,45 @@ return helper()?
 }
 
 #[test]
-fn emits_cleanup_internal_question_mark_lowering() {
-    let rendered = emit(
+fn refuses_question_mark_inside_defer_lowering() {
+    // A `defer` fragment runs on the way out of a scope: there is no caller to
+    // hand an early return to, so a `?` in there has no defined error edge. The
+    // backend refuses the shape at prepare time instead of meeting a branch it has
+    // no labels for at render time.
+    let messages = emit_error(
         r#"
+enum Outcome[T, E] {
+Ok(T),
+Err(E),
+}
+
 extern "c" fn first() -> Int
 
-fn helper() -> Int {
-return first()
+fn helper() -> Outcome[Int, Int] {
+return Outcome.Ok(first())
+}
+
+fn caller() -> Outcome[Int, Int] {
+defer helper()?
+return Outcome.Ok(1)
 }
 
 fn main() -> Int {
-defer helper()?
-return 0
+return match caller() {
+    Outcome.Ok(value) => value,
+    _ => 0,
+}
 }
 "#,
     );
 
-    assert!(rendered.contains("call i64 @ql_1_helper()"));
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
-    assert!(!rendered.contains("does not support `?` lowering yet"));
+    assert!(
+        messages
+            .iter()
+            .any(|message| message
+                == "LLVM IR backend foundation does not support cleanup lowering yet"),
+        "expected the cleanup diagnostic, got {messages:?}"
+    );
 }
 
 #[test]

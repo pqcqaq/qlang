@@ -85,32 +85,32 @@ fn main() -> Int {
     }
     let branch = true
 
-    match ((if branch { tuple_left } else { tuple_right })?).outer.payload.values {
+    match ((if branch { tuple_left } else { tuple_right })).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match branch { true => state_left, false => state_right })?).outer.payload.current {
+    match ((match branch { true => state_left, false => state_right })).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if branch { array_left } else { array_right })?).outer.payload.values {
+    match ((if branch { array_left } else { array_right })).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => tuple_left, false => tuple_right })?).outer.payload.values {
+    defer match ((match branch { true => tuple_left, false => tuple_right })).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if branch { state_left } else { state_right })?).outer.payload.current {
+    defer match ((if branch { state_left } else { state_right })).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => array_left, false => array_right })?).outer.payload.values {
+    defer match ((match branch { true => array_left, false => array_right })).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }

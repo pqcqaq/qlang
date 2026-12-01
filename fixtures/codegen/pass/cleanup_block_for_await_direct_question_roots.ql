@@ -14,13 +14,13 @@ fn task_pair() -> (Task[Int], Task[Int]) {
 
 async fn main() -> Int {
     defer {
-        for await value in task_array()? {
+        for await value in task_array() {
             step(value);
         }
-        for await item in task_pair()? {
+        for await item in task_pair() {
             step(item);
         }
-        for await tail in ({ let tasks = [worker(5), worker(6)]; tasks })? {
+        for await tail in ({ let tasks = [worker(5), worker(6)]; tasks }) {
             step(tail);
         }
     }

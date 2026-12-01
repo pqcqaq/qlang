@@ -212,6 +212,13 @@ pub(crate) enum SupportedMatchLowering {
         arms: Vec<SupportedEnumMatchArm>,
         fallback_target: mir::BasicBlockId,
     },
+    /// Arms whose patterns destructure an aggregate (struct, tuple, fixed array, or
+    /// enum payload) while testing literal sub-patterns. Unlike `GuardOnly`, the
+    /// dispatch compares matched field values instead of always taking the arm.
+    Destructure {
+        arms: Vec<SupportedDestructureMatchArm>,
+        fallback_target: mir::BasicBlockId,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -280,6 +287,15 @@ pub(crate) struct SupportedGuardedStringMatchArm {
 pub(crate) enum SupportedStringMatchPattern {
     Literal(String),
     CatchAll,
+}
+
+/// One arm of a `Destructure` match: the pattern is tested field by field against
+/// the scrutinee, and the arm target block binds the matched fields.
+#[derive(Clone, Debug)]
+pub(crate) struct SupportedDestructureMatchArm {
+    pub(crate) pattern: hir::PatternId,
+    pub(crate) guard: SupportedBoolGuard,
+    pub(crate) target: mir::BasicBlockId,
 }
 
 #[derive(Clone, Debug)]

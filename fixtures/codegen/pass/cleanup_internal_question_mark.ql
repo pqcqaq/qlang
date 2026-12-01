@@ -5,6 +5,6 @@ fn helper() -> Int {
 }
 
 fn main() -> Int {
-    defer helper()?
+    defer helper()
     return 0
 }

@@ -145,10 +145,64 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "C-ABI `malloc`/`free` declarations with heap allocation, write through a retyped raw pointer, read back, and release LLVM IR regression",
         },
         CoreIrCase {
+            name: "drop_glue_llvm_ir",
+            source_relative: "fixtures/codegen/pass/drop_glue.ql",
+            expected_relative: "tests/codegen/pass/drop_glue.ll",
+            context: "language-level `Drop` destructor: drop flag alloca, flag init, `br` on the flag, destructor call, and storage_dead ordering LLVM IR regression",
+        },
+        CoreIrCase {
+            name: "drop_glue_array_llvm_ir",
+            source_relative: "fixtures/codegen/pass/drop_glue_array.ql",
+            expected_relative: "tests/codegen/pass/drop_glue_array.ll",
+            context: "array element destructors: index projections into the array local, one destructor call per element in index order",
+        },
+        CoreIrCase {
+            name: "cleanup_string_literal_argument_llvm_ir",
+            source_relative: "fixtures/codegen/pass/cleanup_string_literal_argument.ql",
+            expected_relative: "tests/codegen/pass/cleanup_string_literal_argument.ll",
+            context: "a deferred call argument may be a string literal: the cleanup whitelist covers `ExprKind::String` and the literal is materialized at the scope-exit site",
+        },
+        CoreIrCase {
+            name: "drop_glue_nested_llvm_ir",
+            source_relative: "fixtures/codegen/pass/drop_glue_nested.ql",
+            expected_relative: "tests/codegen/pass/drop_glue_nested.ll",
+            context: "destructor of a wrapper runs before its droppable field is destroyed LLVM IR regression",
+        },
+        CoreIrCase {
             name: "var_self_receiver_write_back_llvm_ir",
             source_relative: "fixtures/codegen/pass/var_self_receiver_write_back.ql",
             expected_relative: "tests/codegen/pass/var_self_receiver_write_back.ll",
             context: "`var self` receiver passed by reference with caller-visible write back through bindings, member projections, and array elements LLVM IR regression",
+        },
+        CoreIrCase {
+            name: "pair_method_single_instantiation_llvm_ir",
+            source_relative: "fixtures/codegen/pass/pair_method_single.ql",
+            expected_relative: "tests/codegen/pass/pair_method_single.ll",
+            context: "generic `impl[T] Pair[T]` method instantiated at one type: receiver layout, `T`-typed parameter and return, and the `__inst_Int` symbol suffix LLVM IR regression",
+        },
+        CoreIrCase {
+            name: "pair_method_instantiations_llvm_ir",
+            source_relative: "fixtures/codegen/pass/pair_method_instantiations.ql",
+            expected_relative: "tests/codegen/pass/pair_method_instantiations.ll",
+            context: "one generic method lowered once per instantiation: `Pair[Int]` and `Pair[Bool]` get distinct `__inst_` symbols and distinct `{ i64, i64 }` / `{ i1, i1 }` receiver layouts LLVM IR regression",
+        },
+        CoreIrCase {
+            name: "cleanup_method_call_llvm_ir",
+            source_relative: "fixtures/codegen/pass/cleanup_method_call.ql",
+            expected_relative: "tests/codegen/pass/cleanup_method_call.ll",
+            context: "`defer` of a method call lowers to a direct call at scope exit with the receiver as argument zero, alongside a free-function `defer`, in reverse registration order LLVM IR regression",
+        },
+        CoreIrCase {
+            name: "match_struct_destructuring_llvm_ir",
+            source_relative: "fixtures/codegen/pass/match_struct_destructuring.ql",
+            expected_relative: "tests/codegen/pass/match_struct_destructuring.ll",
+            context: "`match` on a struct scrutinee tests each literal field of `Point { x: 0, y }` / `Point { x: 1, y: 2 }` with `extractvalue` + `icmp eq` + `and i1` dispatch blocks and binds the shorthand fields in the arm block LLVM IR regression",
+        },
+        CoreIrCase {
+            name: "question_mark_early_return_llvm_ir",
+            source_relative: "fixtures/codegen/pass/question_mark_early_return.ql",
+            expected_relative: "tests/codegen/pass/question_mark_early_return.ll",
+            context: "`?` on a `Outcome` value carries both edges: `extractvalue` + `icmp eq` on the tag, a success edge storing the payload into the local, and an error edge that rebuilds the error value and runs the frame's `defer` and drop glue before the return block LLVM IR regression",
         },
     ]
 }

@@ -96,32 +96,32 @@ const CLEANUP_ARRAY_ENV: ArrayEnvelope = ArrayEnvelope {
 }
 
 fn main() -> Int {
-    match (tuple_alias?).outer.payload.values {
+    match (tuple_alias).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (state_alias?).outer.payload.current {
+    match (state_alias).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (array_alias?).outer.payload.values {
+    match (array_alias).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (cleanup_tuple_alias?).outer.payload.values {
+    defer match (cleanup_tuple_alias).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (cleanup_state_alias?).outer.payload.current {
+    defer match (cleanup_state_alias).outer.payload.current {
         State { value } if value == 6 => sink(value),
         _ => sink(0),
     }
 
-    defer match (cleanup_array_alias?).outer.payload.values {
+    defer match (cleanup_array_alias).outer.payload.values {
         [first, middle, last] if middle == 8 => sink(first + middle + last),
         _ => sink(0),
     }

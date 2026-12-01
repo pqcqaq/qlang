@@ -6,5 +6,5 @@ fn helper() -> Int {
 
 fn main() -> Int {
     defer first()
-    return helper()?
+    return helper()
 }

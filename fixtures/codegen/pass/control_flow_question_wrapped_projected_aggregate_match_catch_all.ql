@@ -29,32 +29,32 @@ fn alt_bundle_value() -> Bundle {
 fn main() -> Int {
     let branch = true
 
-    match ((if branch { bundle_value } else { alt_bundle_value })()?).pair {
+    match ((if branch { bundle_value } else { alt_bundle_value })()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match branch { true => bundle_value, false => alt_bundle_value })()?).current {
+    match ((match branch { true => bundle_value, false => alt_bundle_value })()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if branch { bundle_value } else { alt_bundle_value })()?).values {
+    match ((if branch { bundle_value } else { alt_bundle_value })()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => bundle_value, false => alt_bundle_value })()?).pair {
+    defer match ((match branch { true => bundle_value, false => alt_bundle_value })()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if branch { bundle_value } else { alt_bundle_value })()?).current {
+    defer match ((if branch { bundle_value } else { alt_bundle_value })()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => bundle_value, false => alt_bundle_value })()?).values {
+    defer match ((match branch { true => bundle_value, false => alt_bundle_value })()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }

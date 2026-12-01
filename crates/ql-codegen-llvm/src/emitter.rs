@@ -12,7 +12,7 @@ use ql_mir::{
 use ql_resolve::{BuiltinType, TypeResolution, ValueResolution};
 use ql_runtime::{RuntimeHook, RuntimeHookSignature};
 use ql_span::Span;
-use ql_typeck::{Ty, TyArrayLen, lower_type};
+use ql_typeck::{MethodTarget, Ty, TyArrayLen, lower_type};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
@@ -30,9 +30,10 @@ use crate::analysis::{
     control_flow_capturing_closure_block_assignment,
     direct_local_capturing_closure_assignment_source, enum_variant_index_for_pattern,
     guard_call_arg_expr, guard_direct_callee_function, guard_expr_place_with_ty,
-    guard_literal_source_expr, guard_scalar_kind_for_ty, local_item_for_import_binding,
-    local_item_for_import_path, local_item_for_value_resolution, mir_local_for_hir_local,
-    ordered_guard_call_args, ordinary_control_flow_capturing_closure_block_reassigns_local,
+    guard_literal_source_expr, guard_method_callee, guard_scalar_kind_for_ty,
+    local_item_for_import_binding, local_item_for_import_path, local_item_for_value_resolution,
+    mir_local_for_hir_local, ordered_guard_call_args, ordered_guard_call_args_with_params,
+    ordinary_control_flow_capturing_closure_block_reassigns_local,
     ordinary_control_flow_capturing_closure_predecessors, pattern_kind, pattern_literal_bool,
     pattern_literal_int, pattern_literal_string, resolved_enum_variant_index_for_pattern,
     runtime_task_backed_item_value, runtime_task_iterable_item_value, supported_bool_guard,
@@ -46,8 +47,8 @@ use crate::layout::{
     AsyncFrameField, AsyncFrameLayout, AsyncTaskHandleInfo, AsyncTaskResultLayout, EnumLowering,
     EnumPayloadStorageLowering, EnumVariantFieldLowering, EnumVariantLowering, FunctionBodyStyle,
     FunctionSignature, LoadableAbiLayout, ParamSignature, PreparedFunction, ResolvedProjectionStep,
-    StringLiteralKey, StructFieldLowering, TypeInferenceContext, callable_ty_from_signature,
-    cleanup_call_result_ty, closure_llvm_name,
+    SignatureTable, StringLiteralKey, StructFieldLowering, TypeInferenceContext,
+    callable_ty_from_signature, cleanup_call_result_ty, closure_llvm_name,
 };
 use crate::literals::check_integer_literals;
 use crate::naming::{
@@ -59,19 +60,71 @@ use crate::naming::{
 };
 use crate::renderer::FunctionRenderer;
 use crate::shapes::{
-    SupportedBoolGuard, SupportedBoolMatchArm, SupportedBoolMatchPattern, SupportedEnumMatchArm,
-    SupportedForLoopIterableKind, SupportedForLoopIterableRoot, SupportedForLoopLowering,
-    SupportedGuardOnlyMatchArm, SupportedGuardedIntegerMatchArm, SupportedGuardedStringMatchArm,
-    SupportedIntegerMatchArm, SupportedIntegerMatchPattern, SupportedMatchLowering,
-    SupportedOrdinaryCapturingClosureCall, SupportedOrdinaryGuardedStringCapturingClosureCallArm,
+    SupportedBoolGuard, SupportedBoolMatchArm, SupportedBoolMatchPattern,
+    SupportedDestructureMatchArm, SupportedEnumMatchArm, SupportedForLoopIterableKind,
+    SupportedForLoopIterableRoot, SupportedForLoopLowering, SupportedGuardOnlyMatchArm,
+    SupportedGuardedIntegerMatchArm, SupportedGuardedStringMatchArm, SupportedIntegerMatchArm,
+    SupportedIntegerMatchPattern, SupportedMatchLowering, SupportedOrdinaryCapturingClosureCall,
+    SupportedOrdinaryGuardedStringCapturingClosureCallArm,
     SupportedOrdinaryIntegerCapturingClosureCallArm,
     SupportedOrdinaryStringCapturingClosureCallArm, SupportedStringMatchArm,
     SupportedStringMatchPattern, cleanup_for_iterable_shape, known_array_len,
 };
 
+thread_local! {
+    // Aggregate types whose layout is being unfolded on this thread.
+    //
+    // `lower_llvm_type`, `loadable_abi_layout` and `enum_lowering` build a value
+    // out of their subterms, so they cannot prune a cycle by returning early the
+    // way a `bool` walker can; without this a by-value cycle that `ql check`
+    // lets through would unfold until the stack runs out. The layout functions are
+    // reached through `&self` from many call sites, so the set lives beside the
+    // call stack rather than in the emitter.
+    static TYPE_UNFOLDING: std::cell::RefCell<Vec<(ItemId, Vec<Ty>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Marks one aggregate as being unfolded for as long as it lives. Dropping it
+/// removes the aggregate again, so sibling fields may name the same type.
+struct TypeUnfoldingGuard {
+    key: (ItemId, Vec<Ty>),
+}
+
+impl TypeUnfoldingGuard {
+    /// `None` when the same aggregate is already being unfolded further up.
+    fn enter(item_id: ItemId, args: &[Ty]) -> Option<Self> {
+        let key = (item_id, args.to_vec());
+        let entered = TYPE_UNFOLDING.with(|unfolding| {
+            let mut unfolding = unfolding.borrow_mut();
+            if unfolding.contains(&key) {
+                return false;
+            }
+            unfolding.push(key.clone());
+            true
+        });
+        entered.then_some(Self { key })
+    }
+}
+
+impl Drop for TypeUnfoldingGuard {
+    fn drop(&mut self) {
+        TYPE_UNFOLDING.with(|unfolding| {
+            let mut unfolding = unfolding.borrow_mut();
+            if let Some(index) = unfolding.iter().position(|key| *key == self.key) {
+                unfolding.remove(index);
+            }
+        });
+    }
+}
+
 pub(crate) struct ModuleEmitter<'a> {
     pub(crate) input: CodegenInput<'a>,
-    pub(crate) signatures: HashMap<FunctionRef, FunctionSignature>,
+    pub(crate) signatures: SignatureTable,
+    /// Instantiations of every generic `impl`/`extend` block, by block item.
+    ///
+    /// A method of such a block lowers once per entry here; a block with no
+    /// concrete instantiation is not emitted at all.
+    pub(crate) impl_instantiations: HashMap<hir::ItemId, Vec<crate::mono::ImplInstantiation>>,
     pub(crate) const_closure_llvm_names: HashMap<hir::ExprId, String>,
     pub(crate) string_literal_llvm_names: HashMap<StringLiteralKey, String>,
 }
@@ -80,7 +133,8 @@ impl<'a> ModuleEmitter<'a> {
     pub(crate) fn new(input: CodegenInput<'a>) -> Self {
         Self {
             input,
-            signatures: HashMap::new(),
+            signatures: SignatureTable::new(),
+            impl_instantiations: HashMap::new(),
             const_closure_llvm_names: HashMap::new(),
             string_literal_llvm_names: HashMap::new(),
         }
@@ -100,12 +154,31 @@ impl<'a> ModuleEmitter<'a> {
         // source text and reinterpreted by the assembler.
         diagnostics.append(&mut check_integer_literals(self.input.hir));
 
+        self.impl_instantiations = crate::mono::block_instantiations(&self.input);
+
         for function_ref in &reachable {
-            match self.build_signature(*function_ref, entry == Some(*function_ref)) {
-                Ok(signature) => {
-                    self.signatures.insert(*function_ref, signature);
+            let instantiations = match function_ref {
+                FunctionRef::ImplMethod { item, .. } | FunctionRef::ExtendMethod { item, .. } => {
+                    self.impl_instantiations
+                        .get(item)
+                        .cloned()
+                        .unwrap_or_default()
                 }
-                Err(mut errors) => diagnostics.append(&mut errors),
+                _ => Vec::new(),
+            };
+            let instantiations = if instantiations.is_empty() {
+                vec![None]
+            } else {
+                instantiations.into_iter().map(Some).collect()
+            };
+            let is_entry = entry == Some(*function_ref);
+            for instantiation in instantiations {
+                match self.build_signature(*function_ref, is_entry, instantiation.as_ref()) {
+                    Ok(signature) => {
+                        self.signatures.insert(signature);
+                    }
+                    Err(mut errors) => diagnostics.append(&mut errors),
+                }
             }
         }
 
@@ -113,18 +186,26 @@ impl<'a> ModuleEmitter<'a> {
             return Err(CodegenError::new(dedupe_diagnostics(diagnostics)));
         }
 
+        // A destructor the drop glue may name has to have a signature before the
+        // renderer reaches it: rendering is not fallible, so a destructor that is
+        // reachable but unlowered would surface as a panic instead of a
+        // diagnostic. Reaching here with a gap means the reachable set and the
+        // drop glue disagree, which is a backend bug — but it is reported, not
+        // crashed on.
+        diagnostics.append(&mut self.check_drop_glue_signatures(&reachable));
+
         let mut prepared = Vec::new();
         for function_ref in &reachable {
-            let Some(signature) = self.signatures.get(function_ref) else {
-                continue;
-            };
-            if signature.body_style != FunctionBodyStyle::Definition {
-                continue;
-            }
+            let signatures = self.signatures.of(*function_ref).to_vec();
+            for signature in signatures {
+                if signature.body_style != FunctionBodyStyle::Definition {
+                    continue;
+                }
 
-            match self.prepare_function(*function_ref) {
-                Ok(function) => prepared.push(function),
-                Err(mut errors) => diagnostics.append(&mut errors),
+                match self.prepare_function(signature) {
+                    Ok(function) => prepared.push(function),
+                    Err(mut errors) => diagnostics.append(&mut errors),
+                }
             }
         }
 
@@ -201,6 +282,30 @@ impl<'a> ModuleEmitter<'a> {
         self.string_literal_llvm_names = self.collect_string_literal_llvm_names();
 
         Ok(self.render_module(&reachable, &prepared, &prepared_closures, entry))
+    }
+
+    /// The instantiation a call refers to, selected by the receiver's type.
+    ///
+    /// The receiver is only inferred when the callee actually has several
+    /// instantiations, so the common single-body call pays nothing.
+    pub(crate) fn signature_for_call(
+        &self,
+        function: &FunctionRef,
+        receiver_ty: impl FnOnce() -> Option<Ty>,
+    ) -> Option<&FunctionSignature> {
+        match self.signatures.of(*function) {
+            [] => None,
+            [only] => Some(only),
+            candidates => {
+                let receiver_ty = receiver_ty()?;
+                candidates.iter().find(|signature| {
+                    signature
+                        .receiver_ty
+                        .as_ref()
+                        .is_some_and(|ty| ty == &receiver_ty)
+                })
+            }
+        }
     }
 
     fn collect_string_literal_llvm_names(&self) -> HashMap<StringLiteralKey, String> {
@@ -495,6 +600,84 @@ impl<'a> ModuleEmitter<'a> {
         self.collect_reachable_functions(roots)
     }
 
+    /// Report every destructor the drop glue can name but that has no signature.
+    ///
+    /// The renderer emits a destructor call from `body.drop_target` and from the
+    /// type of every droppable field, array element, and tuple item. None of those
+    /// is a statement naming a function, so the reachable set has to collect them
+    /// separately; when it does not, the renderer would have no signature to name
+    /// the call with. Reporting it keeps a backend inconsistency a diagnostic
+    /// instead of a panic.
+    fn check_drop_glue_signatures(&self, reachable: &[FunctionRef]) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        for function_ref in reachable {
+            let Some(body) = self
+                .input
+                .mir
+                .body_for_owner(function_body_owner(*function_ref))
+            else {
+                continue;
+            };
+            for local in body.drop_flags().map(|(local, _)| local) {
+                let Some(ty) = body.drop_type(local) else {
+                    continue;
+                };
+                self.check_drop_type_signatures(ty, body.span, &mut diagnostics);
+            }
+        }
+        diagnostics
+    }
+
+    fn check_drop_type_signatures(
+        &self,
+        ty: &Ty,
+        span: ql_span::Span,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        if let Some(target) = self.input.typeck.drop_impls().method(ty) {
+            self.check_destructor_signature(target, span, diagnostics);
+        }
+        match ty {
+            Ty::Array { element, .. } => {
+                self.check_drop_type_signatures(element, span, diagnostics);
+            }
+            Ty::Tuple(items) => {
+                for item in items {
+                    self.check_drop_type_signatures(item, span, diagnostics);
+                }
+            }
+            Ty::Item { item_id, .. } => {
+                let ItemKind::Struct(struct_decl) = &self.input.hir.item(*item_id).kind else {
+                    return;
+                };
+                for field in &struct_decl.fields {
+                    let field_ty = lower_type(self.input.hir, self.input.resolution, field.ty);
+                    self.check_drop_type_signatures(&field_ty, span, diagnostics);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_destructor_signature(
+        &self,
+        target: MethodTarget,
+        span: ql_span::Span,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let function = method_function_ref(self.input.hir, target);
+        if !self.signatures.of(function).is_empty() {
+            return;
+        }
+        diagnostics.push(unsupported(
+            span,
+            format!(
+                "a destructor reached by drop glue should be collected; `{}` has no lowered signature",
+                self.input.hir.function(function).name
+            ),
+        ));
+    }
+
     fn collect_reachable_functions(&self, roots: Vec<FunctionRef>) -> Vec<FunctionRef> {
         let mut queue = VecDeque::from(roots);
         let mut visited = HashSet::new();
@@ -544,6 +727,11 @@ impl<'a> ModuleEmitter<'a> {
                                 mir::CleanupKind::Defer { expr } => {
                                     self.collect_guard_expr_callees(*expr, &mut queue);
                                 }
+                                mir::CleanupKind::Drop { .. } => {
+                                    // Destructors are registered on the scope rather
+                                    // than by a `RegisterCleanup` statement, so they
+                                    // are collected from `MirScope::drops` below.
+                                }
                             }
                         }
                         StatementKind::StorageLive { .. }
@@ -573,6 +761,28 @@ impl<'a> ModuleEmitter<'a> {
                     for arm in arms {
                         if let Some(guard) = arm.guard {
                             self.collect_guard_expr_callees(guard, &mut queue);
+                        }
+                    }
+                }
+            }
+
+            // A destructor is reached through the droppable local's `MethodTarget`
+            // rather than through an expression, so its body is reached from the
+            // scope's drop list instead of from a statement. A local whose type
+            // declares no destructor of its own reaches its fields' destructors
+            // instead, which drop glue calls one by one.
+            for scope in body.scopes() {
+                for cleanup in &scope.drops {
+                    if let mir::CleanupKind::Drop { local } = &body.cleanup(*cleanup).kind {
+                        match (body.drop_target(*local), body.drop_type(*local)) {
+                            (Some(target), _) => {
+                                queue.push_back(method_function_ref(self.input.hir, target));
+                                self.collect_field_destructors(target, &mut queue);
+                            }
+                            (None, Some(drop_ty)) => {
+                                self.collect_field_destructors_of_ty(drop_ty, &mut queue);
+                            }
+                            (None, None) => {}
                         }
                     }
                 }
@@ -710,6 +920,10 @@ impl<'a> ModuleEmitter<'a> {
                     guard_direct_callee_function(self.input.hir, self.input.resolution, *callee)
                 {
                     queue.push_back(function);
+                } else if let Some(method) =
+                    guard_method_callee(self.input.hir, self.input.typeck, *callee)
+                {
+                    queue.push_back(method.function);
                 }
                 self.collect_guard_expr_callees_with_const_items(*callee, queue, visited_items);
                 for arg in args {
@@ -875,9 +1089,23 @@ impl<'a> ModuleEmitter<'a> {
         &self,
         function_ref: FunctionRef,
         is_entry: bool,
+        instantiation: Option<&crate::mono::ImplInstantiation>,
     ) -> Result<FunctionSignature, Vec<Diagnostic>> {
         let function = self.lookup_function(function_ref)?;
         let mut diagnostics = Vec::new();
+        // A method of a generic `impl`/`extend` block is one body per
+        // instantiation of that block: every type this signature mentions is read
+        // through the instantiation's substitutions.
+        let specializations = instantiation
+            .map(|instantiation| instantiation.substitutions.clone())
+            .unwrap_or_default();
+        let specialize = |ty: &Ty| {
+            if specializations.is_empty() {
+                ty.clone()
+            } else {
+                crate::layout::substitute_generic_names(ty, &specializations)
+            }
+        };
         let body_style = if function.body.is_some() {
             FunctionBodyStyle::Definition
         } else {
@@ -917,7 +1145,8 @@ impl<'a> ModuleEmitter<'a> {
         for param in &function.params {
             match param {
                 Param::Regular(param) => {
-                    let ty = lower_type(self.input.hir, self.input.resolution, param.ty);
+                    let ty =
+                        specialize(&lower_type(self.input.hir, self.input.resolution, param.ty));
                     match self.lower_llvm_type(&ty, param.name_span, "parameter type") {
                         Ok(llvm_ty) => params.push(ParamSignature {
                             name: param.name.clone(),
@@ -931,6 +1160,7 @@ impl<'a> ModuleEmitter<'a> {
                 Param::Receiver(receiver) => {
                     let Some(ty) =
                         receiver_param_type(self.input.hir, self.input.resolution, function_ref)
+                            .map(|ty| specialize(&ty))
                     else {
                         diagnostics.push(unsupported(
                             receiver.span,
@@ -975,7 +1205,7 @@ impl<'a> ModuleEmitter<'a> {
 
         let body_return_ty = function
             .return_type
-            .map(|type_id| lower_type(self.input.hir, self.input.resolution, type_id))
+            .map(|type_id| specialize(&lower_type(self.input.hir, self.input.resolution, type_id)))
             .unwrap_or_else(void_ty);
         let (body_return_llvm_ty, async_result_layout) =
             if function.is_async && body_style == FunctionBodyStyle::Definition {
@@ -1100,8 +1330,26 @@ impl<'a> ModuleEmitter<'a> {
             return Err(diagnostics);
         }
 
+        let (impl_args, receiver_ty, substitutions_used) = match instantiation {
+            Some(instantiation) => (
+                instantiation.args().to_vec(),
+                Some(instantiation.receiver_ty.clone()),
+                instantiation.substitutions.clone(),
+            ),
+            None => (Vec::new(), None, BTreeMap::new()),
+        };
+        // One symbol per instantiation: two instantiations of one method must not
+        // share a name, or LLVM would keep whichever body it saw first.
+        let llvm_name = if impl_args.is_empty() {
+            llvm_name
+        } else {
+            crate::naming::instantiated_symbol_name(&llvm_name, &impl_args)
+        };
         Ok(FunctionSignature {
             function_ref,
+            impl_args,
+            receiver_ty,
+            substitutions: substitutions_used,
             name: function.name.clone(),
             llvm_name,
             span: function.span,
@@ -1120,13 +1368,9 @@ impl<'a> ModuleEmitter<'a> {
 
     fn prepare_function(
         &self,
-        function_ref: FunctionRef,
+        signature: FunctionSignature,
     ) -> Result<PreparedFunction, Vec<Diagnostic>> {
-        let signature = self
-            .signatures
-            .get(&function_ref)
-            .cloned()
-            .expect("signatures should be built before preparation");
+        let function_ref = signature.function_ref;
         debug_assert_eq!(signature.body_style, FunctionBodyStyle::Definition);
         let body = self
             .input
@@ -1231,6 +1475,9 @@ impl<'a> ModuleEmitter<'a> {
         let mut prepared = self.prepare_body(
             FunctionSignature {
                 function_ref: root_function_ref,
+                impl_args: Vec::new(),
+                receiver_ty: None,
+                substitutions: BTreeMap::new(),
                 name: format!("{}::closure{}", parent_llvm_name, closure_id.index()),
                 llvm_name: closure_llvm_name(parent_llvm_name, closure_id),
                 span: closure.span,
@@ -1341,6 +1588,9 @@ impl<'a> ModuleEmitter<'a> {
         let mut prepared = self.prepare_body(
             FunctionSignature {
                 function_ref: FunctionRef::Item(item_id),
+                impl_args: Vec::new(),
+                receiver_ty: None,
+                substitutions: BTreeMap::new(),
                 name: format!("{}::closure0", global.name),
                 llvm_name,
                 span: self.input.hir.expr(closure_expr).span,
@@ -1575,12 +1825,19 @@ impl<'a> ModuleEmitter<'a> {
                 }
                 StatementKind::RegisterCleanup { cleanup }
                 | StatementKind::RunCleanup { cleanup } => {
-                    let mir::CleanupKind::Defer { expr } = &body.cleanup(*cleanup).kind;
-                    if self.cleanup_expr_mentions_supported_capturing_closure_local(
-                        *expr, body, &supported,
-                    ) {
-                        diagnostics
-                            .push(self.capturing_closure_diagnostic(body.cleanup(*cleanup).span));
+                    match &body.cleanup(*cleanup).kind {
+                        mir::CleanupKind::Defer { expr } => {
+                            if self.cleanup_expr_mentions_supported_capturing_closure_local(
+                                *expr, body, &supported,
+                            ) {
+                                diagnostics.push(
+                                    self.capturing_closure_diagnostic(body.cleanup(*cleanup).span),
+                                );
+                            }
+                        }
+                        // A destructor call names no expression, so it cannot mention a
+                        // capturing closure local the way a `defer` body can.
+                        mir::CleanupKind::Drop { .. } => {}
                     }
                 }
                 StatementKind::StorageLive { .. } | StatementKind::StorageDead { .. } => {}
@@ -1610,6 +1867,15 @@ impl<'a> ModuleEmitter<'a> {
                 TerminatorKind::ForLoop { iterable, .. } => {
                     self.validate_direct_local_capturing_closure_operand(
                         iterable,
+                        false,
+                        &supported,
+                        &closure_spans,
+                        diagnostics,
+                    );
+                }
+                TerminatorKind::Question { value, .. } => {
+                    self.validate_direct_local_capturing_closure_operand(
+                        value,
                         false,
                         &supported,
                         &closure_spans,
@@ -2088,6 +2354,7 @@ impl<'a> ModuleEmitter<'a> {
                             );
                         }
                         SupportedMatchLowering::GuardOnly { .. }
+                        | SupportedMatchLowering::Destructure { .. }
                         | SupportedMatchLowering::BoolGuarded { .. }
                         | SupportedMatchLowering::IntegerGuarded { .. }
                         | SupportedMatchLowering::Enum { .. } => {}
@@ -2096,7 +2363,8 @@ impl<'a> ModuleEmitter<'a> {
                 TerminatorKind::Goto { .. }
                 | TerminatorKind::Return
                 | TerminatorKind::Terminate
-                | TerminatorKind::ForLoop { .. } => {}
+                | TerminatorKind::ForLoop { .. }
+                | TerminatorKind::Question { .. } => {}
             }
         }
 
@@ -2235,6 +2503,17 @@ impl<'a> ModuleEmitter<'a> {
                     self.validate_ordinary_control_flow_capturing_closure_operand(
                         block_id,
                         scrutinee,
+                        false,
+                        ordinary_calls,
+                        conflicting_temps,
+                        closure_spans,
+                        diagnostics,
+                    );
+                }
+                TerminatorKind::Question { value, .. } => {
+                    self.validate_ordinary_control_flow_capturing_closure_operand(
+                        block_id,
+                        value,
                         false,
                         ordinary_calls,
                         conflicting_temps,
@@ -2602,14 +2881,18 @@ impl<'a> ModuleEmitter<'a> {
                         self.collect_const_closure_targets_in_operand(source, queue, seen);
                     }
                     StatementKind::RegisterCleanup { cleanup } => {
-                        let mir::CleanupKind::Defer { expr } = &body.cleanup(*cleanup).kind;
-                        let mut visited_items = HashSet::new();
-                        self.collect_const_closure_targets_in_expr(
-                            *expr,
-                            queue,
-                            seen,
-                            &mut visited_items,
-                        );
+                        match &body.cleanup(*cleanup).kind {
+                            mir::CleanupKind::Defer { expr } => {
+                                let mut visited_items = HashSet::new();
+                                self.collect_const_closure_targets_in_expr(
+                                    *expr,
+                                    queue,
+                                    seen,
+                                    &mut visited_items,
+                                );
+                            }
+                            mir::CleanupKind::Drop { .. } => {}
+                        }
                     }
                     StatementKind::StorageLive { .. }
                     | StatementKind::StorageDead { .. }
@@ -3418,6 +3701,15 @@ impl<'a> ModuleEmitter<'a> {
                                         PatternKind::Path(_)
                                         | PatternKind::TupleStruct { .. }
                                         | PatternKind::Struct { .. } => {
+                                            // An enum arm only tests the variant tag,
+                                            // so a literal nested in the payload would
+                                            // silently never be compared. Keep those
+                                            // rejected instead of matching every
+                                            // payload of the variant.
+                                            if !self.enum_payload_pattern_binds_only(arm.pattern) {
+                                                supported = false;
+                                                break;
+                                            }
                                             let Some(variant_index) =
                                                 enum_variant_index_for_pattern(
                                                     self.input.hir,
@@ -3452,6 +3744,14 @@ impl<'a> ModuleEmitter<'a> {
                                 let mut fallback_target = *else_target;
                                 let mut supported = true;
 
+                                // Arms either destructure their scrutinee without testing
+                                // anything (`GuardOnly`), or additionally compare
+                                // literal sub-patterns (`Destructure`). The class is
+                                // decided per arm and the first tested arm switches the
+                                // whole match to `Destructure`.
+                                let mut destructured_arms = Vec::new();
+                                let mut test_seen = false;
+
                                 for arm in arms {
                                     let guard = match arm.guard {
                                         None => SupportedBoolGuard::Always,
@@ -3481,28 +3781,41 @@ impl<'a> ModuleEmitter<'a> {
                                         },
                                     };
 
-                                    if self.supports_match_catch_all_pattern(
+                                    let Some(tests) = self.match_destructure_pattern_tests(
                                         arm.pattern,
                                         &scrutinee_ty,
-                                    ) {
-                                        if matches!(guard, SupportedBoolGuard::Always) {
-                                            fallback_target = arm.target;
-                                            break;
-                                        }
-                                        ordered_arms.push(SupportedGuardOnlyMatchArm {
-                                            pattern: arm.pattern,
-                                            guard,
-                                            target: arm.target,
-                                        });
-                                    } else {
+                                    ) else {
                                         supported = false;
                                         break;
+                                    };
+                                    test_seen |= tests;
+
+                                    if matches!(guard, SupportedBoolGuard::Always) && !tests {
+                                        fallback_target = arm.target;
+                                        break;
                                     }
+                                    ordered_arms.push(SupportedGuardOnlyMatchArm {
+                                        pattern: arm.pattern,
+                                        guard,
+                                        target: arm.target,
+                                    });
+                                    destructured_arms.push(SupportedDestructureMatchArm {
+                                        pattern: arm.pattern,
+                                        guard,
+                                        target: arm.target,
+                                    });
                                 }
 
-                                supported.then_some(SupportedMatchLowering::GuardOnly {
-                                    arms: ordered_arms,
-                                    fallback_target,
+                                supported.then_some(if test_seen {
+                                    SupportedMatchLowering::Destructure {
+                                        arms: destructured_arms,
+                                        fallback_target,
+                                    }
+                                } else {
+                                    SupportedMatchLowering::GuardOnly {
+                                        arms: ordered_arms,
+                                        fallback_target,
+                                    }
                                 })
                             }
                         }
@@ -3698,6 +4011,63 @@ impl<'a> ModuleEmitter<'a> {
                             body_target: *body_target,
                         },
                     );
+                }
+                TerminatorKind::Question {
+                    value,
+                    success_variant,
+                    success_local,
+                    error_local,
+                    ..
+                } => {
+                    let unsupported_message =
+                        "LLVM IR backend foundation does not support `?` on this value yet";
+                    let value_ty = self.infer_operand_type(
+                        body,
+                        value,
+                        &local_types,
+                        &async_task_handles,
+                        &mut diagnostics,
+                        block.terminator.span,
+                    );
+                    let Some(value_ty) = value_ty else {
+                        diagnostics.push(unsupported(block.terminator.span, unsupported_message));
+                        continue;
+                    };
+                    let Ok(enum_lowering) =
+                        self.enum_lowering(&value_ty, block.terminator.span, "`?` value")
+                    else {
+                        diagnostics.push(unsupported(block.terminator.span, unsupported_message));
+                        continue;
+                    };
+                    // The operator reads the success variant on one edge and the
+                    // error variant on the other, so both locals are typed from the
+                    // variant they receive.
+                    let success_ty = enum_lowering
+                        .variants
+                        .get(*success_variant)
+                        .and_then(|variant| variant.fields.first())
+                        .map(|field| field.ty.clone());
+                    let Some(success_ty) = success_ty else {
+                        diagnostics.push(unsupported(block.terminator.span, unsupported_message));
+                        continue;
+                    };
+                    seed_inferred_local_type(&mut local_types, *success_local, success_ty);
+                    if let Some(error_local) = error_local {
+                        let error_ty = enum_lowering
+                            .variants
+                            .iter()
+                            .enumerate()
+                            .find(|(index, _)| *index != *success_variant)
+                            .and_then(|(_, variant)| variant.fields.first())
+                            .map(|field| field.ty.clone());
+                        match error_ty {
+                            Some(error_ty) => {
+                                seed_inferred_local_type(&mut local_types, *error_local, error_ty);
+                            }
+                            None => diagnostics
+                                .push(unsupported(block.terminator.span, unsupported_message)),
+                        }
+                    }
                 }
             }
         }
@@ -4100,6 +4470,10 @@ impl<'a> ModuleEmitter<'a> {
             mir::CleanupKind::Defer { expr } => {
                 self.supports_cleanup_expr(*expr, body, local_types)
             }
+            // A destructor call is a direct call to the `drop` method, so it needs
+            // nothing from the `defer` expression whitelist. Its own lowering checks
+            // that the method's signature is supported.
+            mir::CleanupKind::Drop { .. } => true,
         }
     }
 
@@ -4130,7 +4504,11 @@ impl<'a> ModuleEmitter<'a> {
                     body,
                     local_types,
                 ),
-            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+            // A `?` leaves through its own early-return edge, so it never belongs to
+            // a cleanup fragment: refuse it here instead of letting the renderer meet
+            // a branch it has no labels for. A cast stays transparent.
+            hir::ExprKind::Question(_) => false,
+            hir::ExprKind::Cast { expr: inner, .. } => {
                 self.supports_cleanup_expr_with_loop(*inner, in_cleanup_loop, body, local_types)
             }
             hir::ExprKind::Unary {
@@ -4426,9 +4804,187 @@ impl<'a> ModuleEmitter<'a> {
         }
     }
 
-    fn supports_destructuring_bind_pattern(&self, pattern: hir::PatternId) -> bool {
+    /// Classify one match arm pattern for the aggregate `match` lowering.
+    ///
+    /// Only patterns that destructure an aggregate (tuple, fixed array, or struct)
+    /// qualify; the scalar scrutinee branches above own the literal-only cases.
+    /// Returns `Some(false)` when every leaf is a binding or a wildcard (the arm
+    /// always matches), `Some(true)` when the arm also tests literal sub-patterns,
+    /// and `None` when the backend cannot lower the pattern at all.
+    fn match_destructure_pattern_tests(
+        &self,
+        pattern: hir::PatternId,
+        scrutinee_ty: &Ty,
+    ) -> Option<bool> {
+        match pattern_kind(self.input.hir, pattern) {
+            PatternKind::Binding(_) | PatternKind::Wildcard => Some(false),
+            PatternKind::Tuple(items) => {
+                let Ty::Tuple(item_tys) = scrutinee_ty else {
+                    return None;
+                };
+                if items.len() != item_tys.len() {
+                    return None;
+                }
+                let mut tests = false;
+                for (item, item_ty) in items.iter().zip(item_tys.iter()) {
+                    tests |= self.match_destructure_subpattern_tests(*item, item_ty)?;
+                }
+                Some(tests)
+            }
+            PatternKind::Array(items) => {
+                let Ty::Array { element, len } = scrutinee_ty else {
+                    return None;
+                };
+                let len = known_array_len(len)?;
+                if items.len() != len {
+                    return None;
+                }
+                let mut tests = false;
+                for item in items {
+                    tests |= self.match_destructure_subpattern_tests(*item, element)?;
+                }
+                Some(tests)
+            }
+            PatternKind::Struct { fields, .. } => {
+                let Ok(field_layouts) = self.struct_field_lowerings(
+                    scrutinee_ty,
+                    Span::default(),
+                    "match struct pattern",
+                ) else {
+                    return None;
+                };
+                let mut tests = false;
+                for field in fields {
+                    let layout = field_layouts
+                        .iter()
+                        .find(|layout| layout.name == field.name)?;
+                    tests |= self.match_destructure_subpattern_tests(field.pattern, &layout.ty)?;
+                }
+                Some(tests)
+            }
+            _ => None,
+        }
+    }
+
+    /// Classify one leaf or nested element of an aggregate match pattern.
+    ///
+    /// Literal leaves must be tested by the backend, so only integer and boolean
+    /// literals are accepted; a string literal would need a branchy comparison
+    /// sequence inside one dispatch block, which this lowering does not build.
+    fn match_destructure_subpattern_tests(&self, pattern: hir::PatternId, ty: &Ty) -> Option<bool> {
+        Some(match pattern_kind(self.input.hir, pattern) {
+            PatternKind::Binding(_) | PatternKind::Wildcard => false,
+            PatternKind::Integer(_) => is_integer_ty(ty),
+            PatternKind::Bool(_) => matches!(ty, Ty::Builtin(BuiltinType::Bool)),
+            PatternKind::Path(_) => {
+                pattern_literal_int(self.input.hir, self.input.resolution, pattern).is_some()
+                    && is_integer_ty(ty)
+                    || pattern_literal_bool(self.input.hir, self.input.resolution, pattern)
+                        .is_some()
+                        && matches!(ty, Ty::Builtin(BuiltinType::Bool))
+            }
+            PatternKind::Tuple(items) => {
+                let Ty::Tuple(item_tys) = ty else {
+                    return None;
+                };
+                if items.len() != item_tys.len() {
+                    return None;
+                }
+                let mut tests = false;
+                for (item, item_ty) in items.iter().zip(item_tys.iter()) {
+                    tests |= self.match_destructure_subpattern_tests(*item, item_ty)?;
+                }
+                tests
+            }
+            PatternKind::Array(items) => {
+                let Ty::Array { element, len } = ty else {
+                    return None;
+                };
+                let len = known_array_len(len)?;
+                if items.len() != len {
+                    return None;
+                }
+                let mut tests = false;
+                for item in items {
+                    tests |= self.match_destructure_subpattern_tests(*item, element)?;
+                }
+                tests
+            }
+            PatternKind::Struct { fields, .. } => {
+                let Ok(field_layouts) =
+                    self.struct_field_lowerings(ty, Span::default(), "match struct pattern")
+                else {
+                    return None;
+                };
+                let mut tests = false;
+                for field in fields {
+                    let layout = field_layouts
+                        .iter()
+                        .find(|layout| layout.name == field.name)?;
+                    tests |= self.match_destructure_subpattern_tests(field.pattern, &layout.ty)?;
+                }
+                tests
+            }
+            // String and enum-payload patterns keep their existing diagnostics.
+            PatternKind::String(_) | PatternKind::TupleStruct { .. } | PatternKind::NoneLiteral => {
+                return None;
+            }
+        })
+    }
+
+    /// Whether an enum arm pattern only binds payload values instead of testing them.
+    ///
+    /// Enum match lowering compares the variant tag alone, so a literal nested in a
+    /// payload is never compared: such an arm would match every value of its
+    /// variant. Accept only patterns whose every nested leaf is a binding or a
+    /// wildcard; a path nested in a payload is a unit-variant test, so it stays
+    /// rejected too.
+    fn enum_payload_pattern_binds_only(&self, pattern: hir::PatternId) -> bool {
+        if matches!(pattern_kind(self.input.hir, pattern), PatternKind::Path(_)) {
+            return true;
+        }
+        self.nested_enum_payload_binds_only(pattern)
+    }
+
+    fn nested_enum_payload_binds_only(&self, pattern: hir::PatternId) -> bool {
         match pattern_kind(self.input.hir, pattern) {
             PatternKind::Binding(_) | PatternKind::Wildcard => true,
+            PatternKind::Tuple(items) | PatternKind::Array(items) => items
+                .iter()
+                .all(|item| self.nested_enum_payload_binds_only(*item)),
+            PatternKind::TupleStruct { items, .. } => items
+                .iter()
+                .all(|item| self.nested_enum_payload_binds_only(*item)),
+            PatternKind::Struct { fields, .. } => fields
+                .iter()
+                .all(|field| self.nested_enum_payload_binds_only(field.pattern)),
+            PatternKind::Path(_)
+            | PatternKind::Integer(_)
+            | PatternKind::String(_)
+            | PatternKind::Bool(_)
+            | PatternKind::NoneLiteral => false,
+        }
+    }
+
+    fn supports_destructuring_bind_pattern(&self, pattern: hir::PatternId) -> bool {
+        match pattern_kind(self.input.hir, pattern) {
+            PatternKind::Binding(_)
+            | PatternKind::Wildcard
+            | PatternKind::Integer(_)
+            | PatternKind::String(_)
+            | PatternKind::Bool(_) => true,
+            PatternKind::Path(_) => {
+                pattern_literal_bool(self.input.hir, self.input.resolution, pattern).is_some()
+                    || pattern_literal_int(self.input.hir, self.input.resolution, pattern).is_some()
+                    || pattern_literal_string(self.input.hir, self.input.resolution, pattern)
+                        .is_some()
+                    || resolved_enum_variant_index_for_pattern(
+                        self.input.hir,
+                        self.input.resolution,
+                        pattern,
+                    )
+                    .is_some()
+            }
             PatternKind::Tuple(items) => items
                 .iter()
                 .all(|item| self.supports_destructuring_bind_pattern(*item)),
@@ -4675,6 +5231,72 @@ impl<'a> ModuleEmitter<'a> {
                 });
         }
 
+        // A method call is a direct call to the method with the receiver as
+        // argument zero, so its arguments map onto the signature after the
+        // receiver parameter the same way a plain call's arguments do. An
+        // associated function reached through its type name has no receiver, so
+        // its arguments map onto the whole parameter list.
+        if let Some(method) = guard_method_callee(self.input.hir, self.input.typeck, callee_expr) {
+            let Some(signature) = self.signatures.get(&method.function) else {
+                return false;
+            };
+            let actual_ty = cleanup_call_result_ty(signature);
+            if let Some(expected_ty) = expected_ty
+                && (is_void_ty(&actual_ty) || !expected_ty.compatible_with(&actual_ty))
+            {
+                return false;
+            }
+            let param_rest = match method.object {
+                Some(object) => {
+                    let Some((receiver_param, param_rest)) = signature.params.split_first() else {
+                        return false;
+                    };
+                    if receiver_param.by_reference {
+                        // A `var self` receiver is passed as the address of the
+                        // caller's place, so the deferred call can only lower
+                        // when the receiver expression is a place whose type
+                        // matches.
+                        let Some((_, receiver_ty)) = guard_expr_place_with_ty(
+                            self.input.hir,
+                            self.input.resolution,
+                            body,
+                            local_types,
+                            None,
+                            object,
+                        ) else {
+                            return false;
+                        };
+                        if !receiver_param.ty.compatible_with(&receiver_ty) {
+                            return false;
+                        }
+                    } else if !self.supports_cleanup_value_expr(
+                        object,
+                        &receiver_param.ty,
+                        body,
+                        local_types,
+                    ) {
+                        return false;
+                    }
+                    param_rest
+                }
+                None => signature.params.as_slice(),
+            };
+            let Some(ordered_args) = ordered_guard_call_args_with_params(args, param_rest) else {
+                return false;
+            };
+            return ordered_args
+                .into_iter()
+                .zip(param_rest.iter())
+                .all(|(arg, param)| {
+                    self.supports_cleanup_value_expr(
+                        guard_call_arg_expr(arg),
+                        &param.ty,
+                        body,
+                        local_types,
+                    )
+                });
+        }
+
         let Some(callee_ty) = self.input.typeck.expr_ty(callee_expr) else {
             return false;
         };
@@ -4755,7 +5377,10 @@ impl<'a> ModuleEmitter<'a> {
                     },
                 );
             }
-            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+            hir::ExprKind::Question(_) => {
+                return false;
+            }
+            hir::ExprKind::Cast { expr: inner, .. } => {
                 return self.supports_cleanup_value_expr(*inner, expected_ty, body, local_types);
             }
             hir::ExprKind::Unary {
@@ -5001,6 +5626,7 @@ impl<'a> ModuleEmitter<'a> {
                     | hir::ExprKind::Tuple(_)
                     | hir::ExprKind::Array(_)
                     | hir::ExprKind::StructLiteral { .. }
+                    | hir::ExprKind::String { .. }
             )
         }
     }
@@ -5110,7 +5736,8 @@ impl<'a> ModuleEmitter<'a> {
                         this.supports_cleanup_bool_expr(tail, body, local_types)
                     },
                 ),
-            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+            hir::ExprKind::Question(_) => false,
+            hir::ExprKind::Cast { expr: inner, .. } => {
                 self.supports_cleanup_bool_expr(*inner, body, local_types)
             }
             _ => false,
@@ -5220,7 +5847,8 @@ impl<'a> ModuleEmitter<'a> {
                         this.supports_cleanup_scalar_expr(tail, body, local_types)
                     },
                 ),
-            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
+            hir::ExprKind::Question(_) => false,
+            hir::ExprKind::Cast { expr: inner, .. } => {
                 self.supports_cleanup_scalar_expr(*inner, body, local_types)
             }
             _ => false,
@@ -5369,7 +5997,11 @@ impl<'a> ModuleEmitter<'a> {
                 LocalOrigin::Param { index } => {
                     signature.params.get(*index).map(|param| param.ty.clone())
                 }
-                LocalOrigin::Binding(hir_local) => self.input.typeck.local_ty(*hir_local).cloned(),
+                LocalOrigin::Binding(hir_local) => self
+                    .input
+                    .typeck
+                    .local_ty(*hir_local)
+                    .map(|ty| signature.specialize_ty(ty)),
                 LocalOrigin::Receiver => signature.params.first().map(|param| param.ty.clone()),
                 LocalOrigin::Temp { .. } => None,
             };
@@ -5470,44 +6102,80 @@ impl<'a> ModuleEmitter<'a> {
         span: Span,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> bool {
+        self.ty_contains_task_handles_inner(ty, span, diagnostics, &mut Vec::new())
+    }
+
+    /// `visited` holds the aggregate instantiations on the path being walked, so a
+    /// type that mentions itself through a raw pointer is answered once instead of
+    /// being unfolded until the stack runs out.
+    fn ty_contains_task_handles_inner(
+        &self,
+        ty: &Ty,
+        span: Span,
+        diagnostics: &mut Vec<Diagnostic>,
+        visited: &mut Vec<(ItemId, Vec<Ty>)>,
+    ) -> bool {
         match ty {
             Ty::TaskHandle(_) => true,
             Ty::Array { element, .. } | Ty::Pointer { inner: element, .. } => {
-                self.ty_contains_task_handles(element, span, diagnostics)
+                self.ty_contains_task_handles_inner(element, span, diagnostics, visited)
             }
             Ty::Tuple(items) => items
                 .iter()
-                .any(|item| self.ty_contains_task_handles(item, span, diagnostics)),
+                .any(|item| self.ty_contains_task_handles_inner(item, span, diagnostics, visited)),
             Ty::Item { item_id, args, .. } => match &self.input.hir.item(*item_id).kind {
-                ItemKind::Struct(_) => {
-                    match self.struct_field_lowerings(ty, span, "task-handle alias analysis") {
-                        Ok(fields) => fields.iter().any(|field| {
-                            self.ty_contains_task_handles(&field.ty, span, diagnostics)
-                        }),
-                        Err(error) => {
-                            diagnostics.push(error);
-                            false
-                        }
+                ItemKind::Struct(_) | ItemKind::Enum(_) => {
+                    let key = (*item_id, args.clone());
+                    if visited.contains(&key) {
+                        return false;
                     }
-                }
-                ItemKind::Enum(_) => {
-                    match self.enum_lowering(ty, span, "task-handle alias analysis") {
-                        Ok(lowering) => lowering
-                            .variants
-                            .iter()
-                            .flat_map(|variant| variant.fields.iter())
-                            .any(|field| {
-                                self.ty_contains_task_handles(&field.ty, span, diagnostics)
-                            }),
-                        Err(error) => {
-                            diagnostics.push(error);
-                            false
+                    visited.push(key.clone());
+                    let contains = match &self.input.hir.item(*item_id).kind {
+                        ItemKind::Struct(_) => {
+                            match self.struct_field_lowerings(
+                                ty,
+                                span,
+                                "task-handle alias analysis",
+                            ) {
+                                Ok(fields) => fields.iter().any(|field| {
+                                    self.ty_contains_task_handles_inner(
+                                        &field.ty,
+                                        span,
+                                        diagnostics,
+                                        visited,
+                                    )
+                                }),
+                                Err(error) => {
+                                    diagnostics.push(error);
+                                    false
+                                }
+                            }
                         }
-                    }
+                        _ => match self.enum_lowering(ty, span, "task-handle alias analysis") {
+                            Ok(lowering) => lowering
+                                .variants
+                                .iter()
+                                .flat_map(|variant| variant.fields.iter())
+                                .any(|field| {
+                                    self.ty_contains_task_handles_inner(
+                                        &field.ty,
+                                        span,
+                                        diagnostics,
+                                        visited,
+                                    )
+                                }),
+                            Err(error) => {
+                                diagnostics.push(error);
+                                false
+                            }
+                        },
+                    };
+                    visited.pop();
+                    contains
                 }
                 ItemKind::TypeAlias(alias) if args.is_empty() => {
                     let target_ty = lower_type(self.input.hir, self.input.resolution, alias.ty);
-                    self.ty_contains_task_handles(&target_ty, span, diagnostics)
+                    self.ty_contains_task_handles_inner(&target_ty, span, diagnostics, visited)
                 }
                 _ => false,
             },
@@ -5573,7 +6241,17 @@ impl<'a> ModuleEmitter<'a> {
             Rvalue::Cast { ty, .. } => Some(ty.clone()),
             Rvalue::Call { callee, args } => {
                 if let Some(function) = self.resolve_direct_callee_function(callee) {
-                    let Some(signature) = self.signatures.get(&function) else {
+                    let Some(signature) = self.signature_for_call(&function, || {
+                        let receiver = args.first()?;
+                        self.infer_operand_type(
+                            ctx.body,
+                            &receiver.value,
+                            ctx.local_types,
+                            ctx.async_task_handles,
+                            &mut Vec::new(),
+                            span,
+                        )
+                    }) else {
                         ctx.diagnostics.push(unsupported(
                             span,
                             "LLVM IR backend foundation could not resolve the direct callee declaration",
@@ -6987,20 +7665,24 @@ impl<'a> ModuleEmitter<'a> {
 
         let mut body = String::new();
         for function_ref in reachable {
-            body.push('\n');
-            if let Some(function) = functions
+            let lowered = functions
                 .iter()
-                .find(|function| function.signature.function_ref == *function_ref)
-            {
-                self.render_function(&mut body, function);
+                .filter(|function| function.signature.function_ref == *function_ref)
+                .collect::<Vec<_>>();
+            if lowered.is_empty() {
+                // A body that was not prepared is only ever a declaration, but a
+                // generic method still has one declaration per instantiation.
+                for signature in self.signatures.of(*function_ref) {
+                    body.push('\n');
+                    self.render_declaration(&mut body, signature);
+                }
                 continue;
             }
 
-            let signature = self
-                .signatures
-                .get(function_ref)
-                .expect("reachable functions should have signatures");
-            self.render_declaration(&mut body, signature);
+            for function in lowered {
+                body.push('\n');
+                self.render_function(&mut body, function);
+            }
         }
 
         if let Some(entry) = entry
@@ -7717,6 +8399,26 @@ impl<'a> ModuleEmitter<'a> {
         })
     }
 
+    /// Enter `item_id` into the set of aggregates whose layout is being unfolded
+    /// and return the token that leaves it again. A type that is already being
+    /// unfolded has no finite layout, so this reports it with the same shape of
+    /// message type checking uses for a by-value cycle.
+    fn enter_unfolding(
+        item_id: ItemId,
+        args: &[Ty],
+        ty: &Ty,
+        span: Span,
+        context: &str,
+    ) -> Result<TypeUnfoldingGuard, Diagnostic> {
+        match TypeUnfoldingGuard::enter(item_id, args) {
+            Some(entered) => Ok(entered),
+            None => Err(Diagnostic::error(format!(
+                "recursive type `{ty}` has no finite layout for {context}"
+            ))
+            .with_label(Label::new(span))),
+        }
+    }
+
     pub(crate) fn lower_llvm_type(
         &self,
         ty: &Ty,
@@ -7751,25 +8453,28 @@ impl<'a> ModuleEmitter<'a> {
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(format!("{{ {} }}", field_types.join(", ")))
             }
-            Ty::Item { item_id, args, .. } => match &self.input.hir.item(*item_id).kind {
-                ItemKind::Struct(_) => {
-                    let fields = self.struct_field_lowerings(ty, span, context)?;
-                    Ok(format!(
-                        "{{ {} }}",
-                        fields
-                            .iter()
-                            .map(|field| field.llvm_ty.clone())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ))
+            Ty::Item { item_id, args, .. } => {
+                let _unfolding = Self::enter_unfolding(*item_id, args, ty, span, context)?;
+                match &self.input.hir.item(*item_id).kind {
+                    ItemKind::Struct(_) => {
+                        let fields = self.struct_field_lowerings(ty, span, context)?;
+                        Ok(format!(
+                            "{{ {} }}",
+                            fields
+                                .iter()
+                                .map(|field| field.llvm_ty.clone())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ))
+                    }
+                    ItemKind::Enum(_) => Ok(self.enum_lowering(ty, span, context)?.llvm_ty),
+                    ItemKind::TypeAlias(alias) if args.is_empty() => {
+                        let target_ty = lower_type(self.input.hir, self.input.resolution, alias.ty);
+                        self.lower_llvm_type(&target_ty, span, context)
+                    }
+                    _ => lower_llvm_type(ty, span, context),
                 }
-                ItemKind::Enum(_) => Ok(self.enum_lowering(ty, span, context)?.llvm_ty),
-                ItemKind::TypeAlias(alias) if args.is_empty() => {
-                    let target_ty = lower_type(self.input.hir, self.input.resolution, alias.ty);
-                    self.lower_llvm_type(&target_ty, span, context)
-                }
-                _ => lower_llvm_type(ty, span, context),
-            },
+            }
             _ => lower_llvm_type(ty, span, context),
         }
     }
@@ -7818,36 +8523,39 @@ impl<'a> ModuleEmitter<'a> {
                     align,
                 })
             }
-            Ty::Item { item_id, args, .. } => match &self.input.hir.item(*item_id).kind {
-                ItemKind::Struct(_) => {
-                    // Keep struct layout recursive so async payloads and projected reads share
-                    // one aggregate contract instead of growing per-shape special cases.
-                    let mut size = 0;
-                    let mut align = 1;
-                    for field in self.struct_field_lowerings(ty, span, context)? {
-                        let layout = self.loadable_abi_layout(&field.ty, span, context)?;
-                        size = align_to(size, layout.align);
-                        size += layout.size;
-                        align = align.max(layout.align);
+            Ty::Item { item_id, args, .. } => {
+                let _unfolding = Self::enter_unfolding(*item_id, args, ty, span, context)?;
+                match &self.input.hir.item(*item_id).kind {
+                    ItemKind::Struct(_) => {
+                        // Keep struct layout recursive so async payloads and projected reads share
+                        // one aggregate contract instead of growing per-shape special cases.
+                        let mut size = 0;
+                        let mut align = 1;
+                        for field in self.struct_field_lowerings(ty, span, context)? {
+                            let layout = self.loadable_abi_layout(&field.ty, span, context)?;
+                            size = align_to(size, layout.align);
+                            size += layout.size;
+                            align = align.max(layout.align);
+                        }
+                        Ok(LoadableAbiLayout {
+                            size: align_to(size, align),
+                            align,
+                        })
                     }
-                    Ok(LoadableAbiLayout {
-                        size: align_to(size, align),
-                        align,
-                    })
+                    ItemKind::Enum(_) => Ok(self.enum_lowering(ty, span, context)?.layout),
+                    ItemKind::TypeAlias(alias) if args.is_empty() => {
+                        let target_ty = lower_type(self.input.hir, self.input.resolution, alias.ty);
+                        self.loadable_abi_layout(&target_ty, span, context)
+                    }
+                    _ => {
+                        let layout = scalar_abi_layout(ty, span, context)?;
+                        Ok(LoadableAbiLayout {
+                            size: layout.size,
+                            align: layout.align,
+                        })
+                    }
                 }
-                ItemKind::Enum(_) => Ok(self.enum_lowering(ty, span, context)?.layout),
-                ItemKind::TypeAlias(alias) if args.is_empty() => {
-                    let target_ty = lower_type(self.input.hir, self.input.resolution, alias.ty);
-                    self.loadable_abi_layout(&target_ty, span, context)
-                }
-                _ => {
-                    let layout = scalar_abi_layout(ty, span, context)?;
-                    Ok(LoadableAbiLayout {
-                        size: layout.size,
-                        align: layout.align,
-                    })
-                }
-            },
+            }
             _ => {
                 let layout = scalar_abi_layout(ty, span, context)?;
                 Ok(LoadableAbiLayout {
@@ -8250,5 +8958,84 @@ impl<'a> ModuleEmitter<'a> {
             }),
             _ => None,
         }
+    }
+}
+
+/// The function a method target names, mirroring ql_mir's lowering helper so
+/// drop glue can reach the destructor a `CleanupKind::Drop` names by target.
+pub(crate) fn method_function_ref(module: &hir::Module, target: MethodTarget) -> FunctionRef {
+    match &module.item(target.item_id).kind {
+        ItemKind::Trait(_) => FunctionRef::TraitMethod {
+            item: target.item_id,
+            index: target.method_index,
+        },
+        ItemKind::Impl(_) => FunctionRef::ImplMethod {
+            item: target.item_id,
+            index: target.method_index,
+        },
+        ItemKind::Extend(_) => FunctionRef::ExtendMethod {
+            item: target.item_id,
+            index: target.method_index,
+        },
+        other => panic!("expected method-bearing item, got {other:?}"),
+    }
+}
+
+impl<'a> ModuleEmitter<'a> {
+    /// Collect the destructors of the droppable fields of the type `target`'s
+    /// `drop` belongs to, recursively.
+    ///
+    /// A destructor destroys its value and then its fields, so a wrapped `File`
+    /// inside an `impl Drop` struct is released by the field's destructor and not
+    /// by the wrapper's body. Reaching that glue needs the field's destructor in
+    /// the function list even though no expression names it.
+    fn collect_field_destructors(&self, target: MethodTarget, queue: &mut VecDeque<FunctionRef>) {
+        let item = self.input.hir.item(target.item_id);
+        let target_ty = match &item.kind {
+            ItemKind::Impl(impl_block) => {
+                lower_type(self.input.hir, self.input.resolution, impl_block.target)
+            }
+            ItemKind::Extend(extend_block) => {
+                lower_type(self.input.hir, self.input.resolution, extend_block.target)
+            }
+            _ => return,
+        };
+        self.collect_field_destructors_of_ty(&target_ty, queue);
+    }
+
+    fn collect_field_destructors_of_ty(&self, ty: &Ty, queue: &mut VecDeque<FunctionRef>) {
+        match ty {
+            Ty::Array { element, .. } => {
+                self.collect_value_destructors_of_ty(element, queue);
+            }
+            Ty::Tuple(items) => {
+                for item in items {
+                    self.collect_value_destructors_of_ty(item, queue);
+                }
+            }
+            Ty::Item { item_id, .. } => {
+                let ItemKind::Struct(struct_decl) = &self.input.hir.item(*item_id).kind else {
+                    return;
+                };
+                for field in &struct_decl.fields {
+                    let field_ty = lower_type(self.input.hir, self.input.resolution, field.ty);
+                    self.collect_value_destructors_of_ty(&field_ty, queue);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Collect the destructor of the value at `ty` itself, then the destructors
+    /// of the droppable parts of that value.
+    ///
+    /// The renderer destroys a value in exactly that order, so every destructor it
+    /// may name has to be reachable: an array element or a tuple item whose type
+    /// declares `Drop` is named by no expression, only by the drop glue.
+    fn collect_value_destructors_of_ty(&self, ty: &Ty, queue: &mut VecDeque<FunctionRef>) {
+        if let Some(target) = self.input.typeck.drop_impls().method(ty) {
+            queue.push_back(method_function_ref(self.input.hir, target));
+        }
+        self.collect_field_destructors_of_ty(ty, queue);
     }
 }

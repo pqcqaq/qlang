@@ -63,32 +63,32 @@ fn main() -> Int {
         },
     }
 
-    match (tuple_env?).outer.payload.values {
+    match (tuple_env).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (state_env?).outer.payload.current {
+    match (state_env).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (array_env?).outer.payload.values {
+    match (array_env).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (tuple_env?).outer.payload.values {
+    defer match (tuple_env).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (state_env?).outer.payload.current {
+    defer match (state_env).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match (array_env?).outer.payload.values {
+    defer match (array_env).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }

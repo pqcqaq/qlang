@@ -23,12 +23,13 @@ use crate::analysis::{
     cleanup_supported_shared_local_match_capturing_closure_binding,
     direct_local_capturing_closure_for_expr, guard_call_arg_expr, guard_direct_callee_function,
     guard_expr_place_with_ty, guard_literal_bool, guard_literal_int, guard_literal_source_expr,
-    guard_scalar_kind_for_ty, local_item_for_import_binding, local_item_for_import_path,
-    mir_local_for_hir_local, ordered_guard_call_args, pattern_kind, runtime_task_backed_item_value,
+    guard_method_callee, guard_scalar_kind_for_ty, local_item_for_import_binding,
+    local_item_for_import_path, mir_local_for_hir_local, ordered_guard_call_args,
+    ordered_guard_call_args_with_params, pattern_kind, runtime_task_backed_item_value,
     runtime_task_iterable_item_value, supported_bool_match_pattern,
     supported_cleanup_bool_match_pattern, supported_cleanup_integer_match_pattern,
     supported_cleanup_string_match_pattern,
-    supported_direct_local_capturing_closure_callee_closure,
+    supported_direct_local_capturing_closure_callee_closure, supported_integer_match_pattern,
 };
 use crate::emitter::ModuleEmitter;
 use crate::layout::{
@@ -43,7 +44,8 @@ use crate::naming::{
     for_await_tuple_check_block_name, for_await_tuple_item_block_name, for_iterable_slot_name,
     integer_cast_opcode, integer_llvm_bit_width, integer_match_dispatch_block_name,
     integer_match_guard_block_name, integer_ty_is_signed, is_float_ty, is_integer_ty, is_void_ty,
-    llvm_slot_name, signed_integer_min_literal, transparent_backend_value_ty, void_ty,
+    llvm_slot_name, question_payload_block_name, signed_integer_min_literal,
+    transparent_backend_value_ty, void_ty,
 };
 use crate::shapes::{
     CleanupCapturingClosureBinding, CleanupCapturingClosureBindingValue,
@@ -54,6 +56,18 @@ use crate::shapes::{
     SupportedMatchLowering, SupportedOrdinaryCapturingClosureCall, SupportedStringMatchPattern,
     cleanup_for_iterable_shape, known_array_len,
 };
+
+/// One ? terminator, as the renderer needs it.
+pub(crate) struct QuestionRendering<'a> {
+    pub(crate) value: &'a Operand,
+    pub(crate) success_variant: usize,
+    pub(crate) success_local: mir::LocalId,
+    pub(crate) error_variant: Option<usize>,
+    pub(crate) error_local: Option<mir::LocalId>,
+    pub(crate) success_target: mir::BasicBlockId,
+    pub(crate) error_target: mir::BasicBlockId,
+    pub(crate) span: Span,
+}
 
 pub(crate) struct FunctionRenderer<'a, 'b> {
     pub(crate) emitter: &'a ModuleEmitter<'b>,
@@ -157,6 +171,136 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         self.cleanup_path_open = true;
         match &self.body.cleanup(cleanup).kind {
             mir::CleanupKind::Defer { expr } => self.render_cleanup_expr(output, *expr, span),
+            mir::CleanupKind::Drop { local } => self.render_drop_glue(output, *local, span),
+        }
+    }
+
+    /// Call the destructor of `local`.
+    ///
+    /// This is drop glue, not a `defer` expression: it names the droppable local
+    /// and the type's `drop` method that destroys it, and it carries the value by
+    /// value exactly like the `move self` receiver the method declares. The
+    /// per-local drop flag guarded the call, so a value that moved away does not
+    /// reach here and never gets destroyed twice.
+    fn render_drop_glue(&mut self, output: &mut String, local: mir::LocalId, span: Span) {
+        let place = mir::Place::local(local);
+        let drop_ty = self
+            .body
+            .drop_type(local)
+            .cloned()
+            .expect("a drop cleanup should name the type of its local");
+        // An aggregate that owns a droppable field but declares no destructor of
+        // its own has no `drop` method to call: destroying it means destroying
+        // its fields, which is what makes `struct Wrapper { file: File }` sound
+        // without an `impl Drop` on the wrapper.
+        if let Some(target) = self.body.drop_target(local) {
+            self.render_destructor_call(output, &place, target, span);
+        }
+        self.render_field_drops(output, &place, drop_ty, span);
+    }
+
+    /// Drop the droppable parts of the value at `place`, recursively.
+    fn render_field_drops(&mut self, output: &mut String, place: &mir::Place, ty: Ty, span: Span) {
+        match &ty {
+            Ty::Array { element, len } => {
+                let Some(len) = len.as_known() else {
+                    return;
+                };
+                if !self.emitter.input.typeck.drop_impls().needs_drop(element) {
+                    return;
+                }
+                for index in 0..len {
+                    let mut element_place = place.clone();
+                    // An array element is reached through an index projection, not
+                    // a tuple one: the backend resolves the two differently.
+                    element_place
+                        .projections
+                        .push(mir::ProjectionElem::Index(Box::new(
+                            mir::Operand::Constant(mir::Constant::Integer {
+                                value: index.to_string(),
+                                ty: BuiltinType::Int,
+                            }),
+                        )));
+                    self.render_value_drops(output, &element_place, element, span);
+                }
+                return;
+            }
+            Ty::Tuple(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    if !self.emitter.input.typeck.drop_impls().needs_drop(item) {
+                        continue;
+                    }
+                    let mut item_place = place.clone();
+                    item_place
+                        .projections
+                        .push(mir::ProjectionElem::TupleIndex(index));
+                    self.render_value_drops(output, &item_place, item, span);
+                }
+                return;
+            }
+            Ty::Item { .. } => {}
+            _ => return,
+        }
+        let Ok(fields) = self
+            .emitter
+            .struct_field_lowerings(&ty, span, "destructor field")
+        else {
+            return;
+        };
+        for field in fields {
+            if !self.emitter.input.typeck.drop_impls().needs_drop(&field.ty) {
+                continue;
+            }
+            let mut field_place = place.clone();
+            field_place
+                .projections
+                .push(mir::ProjectionElem::Field(field.name.clone()));
+            self.render_value_drops(output, &field_place, &field.ty, span);
+        }
+    }
+
+    /// Destroy the value at `place` of type `ty`, using whatever its own type
+    /// declares: its destructor when it has one, its fields otherwise.
+    fn render_value_drops(&mut self, output: &mut String, place: &mir::Place, ty: &Ty, span: Span) {
+        if let Some(target) = self.emitter.input.typeck.drop_impls().method(ty) {
+            self.render_destructor_call(output, place, target, span);
+        }
+        self.render_field_drops(output, place, ty.clone(), span);
+    }
+
+    /// Call the destructor `target` on the value at `place`.
+    fn render_destructor_call(
+        &mut self,
+        output: &mut String,
+        place: &mir::Place,
+        target: ql_typeck::MethodTarget,
+        span: Span,
+    ) {
+        let function = crate::emitter::method_function_ref(self.emitter.input.hir, target);
+        let Some(signature) = self.emitter.signatures.get(&function) else {
+            // `ModuleEmitter::check_drop_glue_signatures` reports every destructor
+            // reachable by drop glue without a signature as a diagnostic before any
+            // function is rendered, so a missing signature never reaches here.
+            // Returning keeps a backend inconsistency a reported error rather than a
+            // panic from inside an infallible renderer.
+            return;
+        };
+        let llvm_name = signature.llvm_name.clone();
+        let return_llvm_ty = signature.return_llvm_ty.clone();
+        let return_is_void = is_void_ty(&signature.return_ty);
+        let value = self.render_operand(output, &mir::Operand::Place(place.clone()), span);
+        let rendered_args = format!("{} {}", value.llvm_ty, value.repr);
+        if return_is_void {
+            let _ = writeln!(
+                output,
+                "  call {return_llvm_ty} @{llvm_name}({rendered_args})"
+            );
+        } else {
+            let temp = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {temp} = call {return_llvm_ty} @{llvm_name}({rendered_args})"
+            );
         }
     }
 
@@ -1008,6 +1152,238 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             _ => panic!(
                 "supported cleanup lowering at {span:?} should only destructure binding, wildcard, tuple, fixed-array, or struct cleanup patterns"
             ),
+        }
+    }
+
+    /// Render the test for one aggregate `match` arm pattern.
+    ///
+    /// The pattern's destructuring is walked exactly like [`Self::bind_pattern_value`]
+    /// walks it, but every literal leaf contributes an `icmp eq` instead of a
+    /// binding, and the leaf tests are combined with `and i1`. Returns `None` when
+    /// the pattern has no literal leaf, i.e. when it always matches.
+    fn render_destructure_pattern_condition(
+        &mut self,
+        output: &mut String,
+        pattern: hir::PatternId,
+        value: &LoweredValue,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        match pattern_kind(self.emitter.input.hir, pattern) {
+            PatternKind::Integer(_) | PatternKind::Path(_) => {
+                let literal = supported_integer_match_pattern(
+                    self.emitter.input.hir,
+                    self.emitter.input.resolution,
+                    pattern,
+                );
+                if let Some(literal) = literal
+                    && is_integer_ty(&value.ty)
+                {
+                    return Some(self.render_destructure_scalar_test(
+                        output,
+                        value.clone(),
+                        literal,
+                        span,
+                    ));
+                }
+                let literal = supported_bool_match_pattern(
+                    self.emitter.input.hir,
+                    self.emitter.input.resolution,
+                    pattern,
+                );
+                match literal {
+                    Some(SupportedBoolMatchPattern::True) => {
+                        Some(self.render_destructure_scalar_test(
+                            output,
+                            value.clone(),
+                            "1".to_owned(),
+                            span,
+                        ))
+                    }
+                    Some(SupportedBoolMatchPattern::False) => {
+                        Some(self.render_destructure_scalar_test(
+                            output,
+                            value.clone(),
+                            "0".to_owned(),
+                            span,
+                        ))
+                    }
+                    Some(SupportedBoolMatchPattern::CatchAll) | None => None,
+                }
+            }
+            PatternKind::Bool(literal) => {
+                let literal = if *literal { "1" } else { "0" };
+                Some(self.render_destructure_scalar_test(
+                    output,
+                    value.clone(),
+                    literal.to_owned(),
+                    span,
+                ))
+            }
+            PatternKind::Tuple(items) => {
+                let Ty::Tuple(item_tys) = &value.ty else {
+                    panic!(
+                        "supported match-pattern lowering at {span:?} should only destructure tuple values with tuple patterns"
+                    );
+                };
+                assert_eq!(
+                    items.len(),
+                    item_tys.len(),
+                    "supported match-pattern lowering at {span:?} should only destructure tuple values with matching arity"
+                );
+                let mut condition = None;
+                for (index, (item, item_ty)) in items.iter().zip(item_tys.iter()).enumerate() {
+                    let item_llvm_ty = self
+                        .emitter
+                        .lower_llvm_type(item_ty, span, "tuple pattern item")
+                        .expect(
+                            "supported match-pattern lowering should lower tuple pattern items",
+                        );
+                    let item_value = self.extract_aggregate_value(
+                        output,
+                        value,
+                        index,
+                        item_ty.clone(),
+                        item_llvm_ty,
+                    );
+                    condition = self.render_destructure_condition_step(
+                        output,
+                        condition,
+                        *item,
+                        &item_value,
+                        span,
+                    );
+                }
+                condition
+            }
+            PatternKind::Array(items) => {
+                let Ty::Array { element, len } = &value.ty else {
+                    panic!(
+                        "supported match-pattern lowering at {span:?} should only destructure fixed-array values with fixed-array patterns"
+                    );
+                };
+                let len = known_array_len(len).expect(
+                    "supported match-pattern lowering should only destructure concrete fixed-array values",
+                );
+                assert_eq!(
+                    items.len(),
+                    len,
+                    "supported match-pattern lowering at {span:?} should only destructure fixed-array values with matching arity"
+                );
+                let item_llvm_ty = self
+                    .emitter
+                    .lower_llvm_type(element, span, "fixed-array pattern item")
+                    .expect(
+                        "supported match-pattern lowering should lower fixed-array pattern items",
+                    );
+                let mut condition = None;
+                for (index, item) in items.iter().enumerate() {
+                    let item_value = self.extract_aggregate_value(
+                        output,
+                        value,
+                        index,
+                        element.as_ref().clone(),
+                        item_llvm_ty.clone(),
+                    );
+                    condition = self.render_destructure_condition_step(
+                        output,
+                        condition,
+                        *item,
+                        &item_value,
+                        span,
+                    );
+                }
+                condition
+            }
+            PatternKind::Struct { fields, .. } => {
+                let field_layouts = self
+                    .emitter
+                    .struct_field_lowerings(&value.ty, span, "struct pattern")
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "supported match-pattern lowering at {span:?} should only destructure struct values with struct patterns"
+                        )
+                    });
+                let mut condition = None;
+                for field in fields {
+                    let (index, field_layout) = field_layouts
+                        .iter()
+                        .enumerate()
+                        .find(|(_, candidate)| candidate.name == field.name)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "supported match-pattern lowering at {span:?} should only destructure struct patterns with known fields"
+                            )
+                        });
+                    let field_value = self.extract_aggregate_value(
+                        output,
+                        value,
+                        index,
+                        field_layout.ty.clone(),
+                        field_layout.llvm_ty.clone(),
+                    );
+                    condition = self.render_destructure_condition_step(
+                        output,
+                        condition,
+                        field.pattern,
+                        &field_value,
+                        span,
+                    );
+                }
+                condition
+            }
+            PatternKind::Binding(_) | PatternKind::Wildcard => None,
+            _ => panic!(
+                "supported match-pattern lowering at {span:?} should only test binding, wildcard, literal, tuple, fixed-array, or struct patterns"
+            ),
+        }
+    }
+
+    fn render_destructure_condition_step(
+        &mut self,
+        output: &mut String,
+        condition: Option<LoweredValue>,
+        pattern: hir::PatternId,
+        value: &LoweredValue,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let Some(next) = self.render_destructure_pattern_condition(output, pattern, value, span)
+        else {
+            return condition;
+        };
+        let Some(previous) = condition else {
+            return Some(next);
+        };
+        let combined = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {combined} = and i1 {}, {}",
+            previous.repr, next.repr
+        );
+        Some(LoweredValue {
+            ty: Ty::Builtin(BuiltinType::Bool),
+            llvm_ty: "i1".to_owned(),
+            repr: combined,
+        })
+    }
+
+    fn render_destructure_scalar_test(
+        &mut self,
+        output: &mut String,
+        value: LoweredValue,
+        literal: String,
+        _span: Span,
+    ) -> LoweredValue {
+        let opcode = compare_opcode(BinaryOp::EqEq, &value.ty);
+        let temp = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {temp} = {opcode} {} {}, {literal}",
+            value.llvm_ty, value.repr
+        );
+        LoweredValue {
+            ty: Ty::Builtin(BuiltinType::Bool),
+            llvm_ty: "i1".to_owned(),
+            repr: temp,
         }
     }
 
@@ -3818,6 +4194,108 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             });
         }
 
+        // A method reached through a value lowers to a direct call with the
+        // receiver as argument zero, exactly as `ql_mir` lowers it, so it must
+        // not fall through to the callable-value path below. An associated
+        // function reached through its type name has no receiver, so its
+        // arguments map onto the whole parameter list.
+        if let Some(method) = guard_method_callee(
+            self.emitter.input.hir,
+            self.emitter.input.typeck,
+            callee_expr,
+        ) {
+            let signature = self
+                .emitter
+                .signatures
+                .get(&method.function)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should resolve cleanup-method signatures"
+                    )
+                });
+            let mut rendered_args = Vec::new();
+            let param_rest = match method.object {
+                Some(object) => {
+                    let (receiver_param, param_rest) =
+                        signature.params.split_first().unwrap_or_else(|| {
+                            panic!(
+                                "supported cleanup lowering at {span:?} should keep the cleanup-method receiver parameter"
+                            )
+                        });
+                    let rendered_receiver = if receiver_param.by_reference {
+                        // A `var self` receiver takes the address of the
+                        // caller's place so the deferred call writes through to
+                        // the caller.
+                        let (place, _) = guard_expr_place_with_ty(
+                            self.emitter.input.hir,
+                            self.emitter.input.resolution,
+                            self.body,
+                            &self.prepared.local_types,
+                            None,
+                            object,
+                        )
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "supported cleanup lowering at {span:?} should only pass `var self` cleanup-method receivers from places"
+                            )
+                        });
+                        let (ptr, _) = self.render_place_pointer(output, &place, span);
+                        format!("ptr {ptr}")
+                    } else {
+                        let rendered = self.render_cleanup_value_expr(
+                            output,
+                            object,
+                            &receiver_param.ty,
+                            span,
+                        );
+                        format!("{} {}", rendered.llvm_ty, rendered.repr)
+                    };
+                    rendered_args.push(rendered_receiver);
+                    param_rest
+                }
+                None => signature.params.as_slice(),
+            };
+            let ordered_args =
+                ordered_guard_call_args_with_params(args, param_rest).unwrap_or_else(|| {
+                    panic!(
+                        "supported cleanup lowering at {span:?} should preserve cleanup-method argument mapping"
+                    )
+                });
+            rendered_args.extend(ordered_args.into_iter().zip(param_rest.iter()).map(
+                |(arg, param)| {
+                    let rendered = self.render_cleanup_value_expr(
+                        output,
+                        guard_call_arg_expr(arg),
+                        &param.ty,
+                        span,
+                    );
+                    format!("{} {}", rendered.llvm_ty, rendered.repr)
+                },
+            ));
+            let rendered_args = rendered_args.join(", ");
+
+            if is_void_ty(&signature.return_ty) {
+                let _ = writeln!(
+                    output,
+                    "  call {} @{}({rendered_args})",
+                    signature.return_llvm_ty, signature.llvm_name
+                );
+                return None;
+            }
+
+            let temp = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {temp} = call {} @{}({rendered_args})",
+                signature.return_llvm_ty, signature.llvm_name
+            );
+            return Some(LoweredValue {
+                ty: cleanup_call_result_ty(signature),
+                llvm_ty: signature.return_llvm_ty.clone(),
+                repr: temp,
+            });
+        }
+
         if let Some(callee) =
             self.supported_direct_cleanup_capturing_closure_callee_for_expr(callee_expr)
         {
@@ -4501,6 +4979,14 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 );
                 rendered
             }
+            hir::ExprKind::String { value, is_format } => {
+                let rendered = self.render_string_literal_value(output, value, *is_format, span);
+                assert!(
+                    expected_ty.compatible_with(&rendered.ty),
+                    "supported cleanup lowering at {span:?} should only render compatible cleanup string literals"
+                );
+                rendered
+            }
             hir::ExprKind::StructLiteral { fields, .. } => {
                 let rendered = self.render_cleanup_struct_expr(output, fields, expected_ty, span);
                 assert!(
@@ -4539,6 +5025,117 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 rendered
             }
         }
+    }
+
+    /// Render one `?`: read the tag, store the unwrapped payload into the local
+    /// the MIR assigned it to, then branch to the matching edge.
+    fn render_question_terminator(
+        &mut self,
+        output: &mut String,
+        block_id: mir::BasicBlockId,
+        rendering: QuestionRendering<'_>,
+    ) {
+        let span = rendering.span;
+        let value = self.render_operand(output, rendering.value, span);
+        let enum_lowering = self
+            .emitter
+            .enum_lowering(&value.ty, span, "`?` value")
+            .unwrap_or_else(|_| {
+                panic!("prepared `?` at {span:?} should only unwrap a lowered enum value")
+            });
+        let tag = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {tag} = extractvalue {} {}, 0",
+            value.llvm_ty, value.repr
+        );
+        let compare = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {compare} = icmp eq i64 {tag}, {}",
+            rendering.success_variant
+        );
+        // The payload edges read the value out of its slot, so the slot has to
+        // exist before the branch that leaves this block.
+        let enum_slot = self.materialize_loadable_value_slot(output, &value);
+        let _ = writeln!(
+            output,
+            "  br i1 {compare}, label %{success_block}, label %{error_block}",
+            success_block = question_payload_block_name(block_id, "success"),
+            error_block = question_payload_block_name(block_id, "error")
+        );
+
+        let _ = writeln!(
+            output,
+            "{}:",
+            question_payload_block_name(block_id, "success")
+        );
+        self.store_question_payload(
+            output,
+            &enum_slot,
+            &enum_lowering,
+            rendering.success_variant,
+            rendering.success_local,
+            span,
+        );
+        let _ = writeln!(output, "  br label %bb{}", rendering.success_target.index());
+
+        if let (Some(error_variant), Some(error_local)) =
+            (rendering.error_variant, rendering.error_local)
+        {
+            let _ = writeln!(
+                output,
+                "{}:",
+                question_payload_block_name(block_id, "error")
+            );
+            self.store_question_payload(
+                output,
+                &enum_slot,
+                &enum_lowering,
+                error_variant,
+                error_local,
+                span,
+            );
+        }
+        let _ = writeln!(output, "  br label %bb{}", rendering.error_target.index());
+    }
+
+    /// Store the single payload field of one enum variant into a MIR local's slot.
+    fn store_question_payload(
+        &mut self,
+        output: &mut String,
+        enum_slot: &str,
+        enum_lowering: &EnumLowering,
+        variant_index: usize,
+        local: mir::LocalId,
+        span: Span,
+    ) {
+        let variant = enum_lowering
+            .variants
+            .get(variant_index)
+            .unwrap_or_else(|| {
+                panic!("prepared `?` at {span:?} should reference a declared enum variant")
+            });
+        let field = variant.fields.first().unwrap_or_else(|| {
+            panic!("prepared `?` at {span:?} should only unwrap a payload-bearing variant")
+        });
+        let payload_ty = variant.payload_llvm_ty.clone().unwrap_or_else(|| {
+            panic!("prepared `?` at {span:?} should only unwrap a payload-bearing variant")
+        });
+        let payload_ptr = self.enum_variant_payload_ptr(output, enum_slot, enum_lowering, variant);
+        let field_ptr = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {field_ptr} = getelementptr inbounds {payload_ty}, ptr {payload_ptr}, i32 0, i32 0"
+        );
+        let rendered = self.render_loaded_pointer_value(output, field_ptr, field.ty.clone(), span);
+        let _ = writeln!(
+            output,
+            "  store {} {}, ptr {}",
+            rendered.llvm_ty,
+            rendered.repr,
+            llvm_slot_name(self.body, local)
+        );
     }
 
     pub(crate) fn render_terminator(
@@ -4601,6 +5198,28 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             TerminatorKind::Terminate => {
                 output.push_str("  unreachable\n");
             }
+            TerminatorKind::Question {
+                value,
+                success_variant,
+                success_local,
+                error_variant,
+                error_local,
+                success_target,
+                error_target,
+            } => self.render_question_terminator(
+                output,
+                block_id,
+                QuestionRendering {
+                    value,
+                    success_variant: *success_variant,
+                    success_local: *success_local,
+                    error_variant: *error_variant,
+                    error_local: *error_local,
+                    success_target: *success_target,
+                    error_target: *error_target,
+                    span: terminator.span,
+                },
+            ),
             TerminatorKind::Match { scrutinee, .. } => {
                 let Some(match_lowering) = self.prepared.supported_matches.get(&block_id) else {
                     panic!(
@@ -4675,6 +5294,89 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                                         arm.target.index()
                                     );
                                 }
+                            }
+                        }
+                    }
+                    SupportedMatchLowering::Destructure {
+                        arms,
+                        fallback_target,
+                    } => {
+                        if arms.is_empty() {
+                            let _ = writeln!(output, "  br label %bb{}", fallback_target.index());
+                            return;
+                        }
+
+                        for (index, arm) in arms.iter().enumerate() {
+                            if index > 0 {
+                                let _ = writeln!(
+                                    output,
+                                    "{}:",
+                                    integer_match_dispatch_block_name(block_id, index)
+                                );
+                            }
+
+                            let false_target = if index + 1 == arms.len() {
+                                format!("bb{}", fallback_target.index())
+                            } else {
+                                integer_match_dispatch_block_name(block_id, index + 1)
+                            };
+                            let condition = self.render_destructure_pattern_condition(
+                                output,
+                                arm.pattern,
+                                &rendered,
+                                terminator.span,
+                            );
+
+                            match (condition, arm.guard) {
+                                (Some(condition), SupportedBoolGuard::Always) => {
+                                    let _ = writeln!(
+                                        output,
+                                        "  br i1 {}, label %bb{}, label %{false_target}",
+                                        condition.repr,
+                                        arm.target.index()
+                                    );
+                                }
+                                (Some(condition), SupportedBoolGuard::Dynamic(_)) => {
+                                    let guard_target =
+                                        integer_match_guard_block_name(block_id, index);
+                                    let _ = writeln!(
+                                        output,
+                                        "  br i1 {}, label %{guard_target}, label %{false_target}",
+                                        condition.repr
+                                    );
+                                }
+                                (None, SupportedBoolGuard::Always) => {
+                                    let _ =
+                                        writeln!(output, "  br label %bb{}", arm.target.index());
+                                }
+                                (None, SupportedBoolGuard::Dynamic(_)) => {
+                                    let guard_target =
+                                        integer_match_guard_block_name(block_id, index);
+                                    let _ = writeln!(output, "  br label %{guard_target}");
+                                }
+                            }
+
+                            if let SupportedBoolGuard::Dynamic(expr_id) = arm.guard {
+                                let guard_target = integer_match_guard_block_name(block_id, index);
+                                let _ = writeln!(output, "{guard_target}:");
+                                self.bind_pattern_value(
+                                    output,
+                                    arm.pattern,
+                                    rendered.clone(),
+                                    terminator.span,
+                                );
+                                let condition = self.render_bool_guard_expr(
+                                    output,
+                                    expr_id,
+                                    terminator.span,
+                                    None,
+                                );
+                                let _ = writeln!(
+                                    output,
+                                    "  br i1 {}, label %bb{}, label %{false_target}",
+                                    condition.repr,
+                                    arm.target.index()
+                                );
                             }
                         }
                     }
@@ -5749,8 +6451,13 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 } else if let Some(function) = self.emitter.resolve_direct_callee_function(callee) {
                     let signature = self
                         .emitter
-                        .signatures
-                        .get(&function)
+                        .signature_for_call(&function, || {
+                            let receiver = args.first()?;
+                            match &receiver.value {
+                                mir::Operand::Place(place) => self.prepared_place_type(place, span),
+                                _ => None,
+                            }
+                        })
                         .expect("callee signatures should exist");
                     let ordered_args = self
                         .emitter

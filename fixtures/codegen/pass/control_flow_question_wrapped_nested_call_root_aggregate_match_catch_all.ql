@@ -85,32 +85,32 @@ fn alt_deep_env(base: Int) -> DeepEnvelope {
 }
 
 fn main() -> Int {
-    match ((if true { tuple_env } else { alt_tuple_env })(1)?).payload.values {
+    match ((if true { tuple_env } else { alt_tuple_env })(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match true { true => state_env, false => alt_state_env })(3)?).payload.current {
+    match ((match true { true => state_env, false => alt_state_env })(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if true { deep_env } else { alt_deep_env })(4)?).outer.payload.values {
+    match ((if true { deep_env } else { alt_deep_env })(4)).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match true { true => tuple_env, false => alt_tuple_env })(1)?).payload.values {
+    defer match ((match true { true => tuple_env, false => alt_tuple_env })(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if true { state_env } else { alt_state_env })(3)?).payload.current {
+    defer match ((if true { state_env } else { alt_state_env })(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match true { true => deep_env, false => alt_deep_env })(4)?).outer.payload.values {
+    defer match ((match true { true => deep_env, false => alt_deep_env })(4)).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }

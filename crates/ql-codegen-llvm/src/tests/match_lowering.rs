@@ -1680,3 +1680,128 @@ return match value {
     assert!(!rendered.contains("getelementptr inbounds { { i64 }, { i64, i64 }, [2 x i64] }"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
 }
+
+#[test]
+fn emits_struct_literal_field_match_lowering() {
+    let rendered = emit_with_mode(
+        r#"
+struct Point {
+x: Int,
+y: Int,
+}
+
+fn classify(point: Point) -> Int {
+return match point {
+    Point { x: 0, y } => y,
+    Point { x: 1, y: 2 } => 12,
+    _ => 0 - 1,
+}
+}
+
+fn main() -> Int {
+let point = Point { x: 0, y: 7 }
+return classify(point)
+}
+"#,
+        CodegenMode::Program,
+    );
+
+    assert_eq!(rendered.matches("icmp eq i64").count(), 3);
+    assert_eq!(rendered.matches(" = and i1 ").count(), 1);
+    assert!(!rendered.contains("does not support `match` lowering yet"));
+    assert!(!rendered.contains("only supports binding, wildcard, literal"));
+}
+
+#[test]
+fn emits_nested_struct_literal_field_match_lowering() {
+    let rendered = emit_with_mode(
+        r#"
+struct Point {
+x: Int,
+y: Int,
+}
+
+struct Pair {
+a: Point,
+b: Int,
+}
+
+fn classify(pair: Pair) -> Int {
+return match pair {
+    Pair { a: Point { x: 3, y }, b: 4 } => y,
+    _ => 0,
+}
+}
+
+fn main() -> Int {
+let pair = Pair { a: Point { x: 3, y: 5 }, b: 4 }
+return classify(pair)
+}
+"#,
+        CodegenMode::Program,
+    );
+
+    assert_eq!(rendered.matches("icmp eq i64").count(), 2);
+    assert!(!rendered.contains("does not support `match` lowering yet"));
+}
+
+#[test]
+fn emits_struct_literal_field_match_with_guard_lowering() {
+    let rendered = emit_with_mode(
+        r#"
+struct Point {
+x: Int,
+y: Int,
+}
+
+fn classify(point: Point) -> Int {
+return match point {
+    Point { x: 0, y } if y > 4 => y,
+    Point { x: 0, y } => y + 100,
+    _ => 0 - 1,
+}
+}
+
+fn main() -> Int {
+let point = Point { x: 0, y: 7 }
+return classify(point)
+}
+"#,
+        CodegenMode::Program,
+    );
+
+    assert!(rendered.contains("bb0_match_guard0:"));
+    assert!(rendered.contains("bb0_match_dispatch1:"));
+    assert!(!rendered.contains("does not support `match` lowering yet"));
+}
+
+#[test]
+fn rejects_struct_string_literal_field_match_lowering() {
+    let messages = emit_error(
+        r#"
+struct Named {
+name: String,
+count: Int,
+}
+
+fn classify(named: Named) -> Int {
+return match named {
+    Named { name: "alpha", count } => count,
+    _ => 0,
+}
+}
+
+fn main() -> Int {
+let named = Named { name: "alpha", count: 1 }
+return classify(named)
+}
+"#,
+    );
+
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("does not support `match` lowering yet")),
+        "{messages:?}"
+    );
+}

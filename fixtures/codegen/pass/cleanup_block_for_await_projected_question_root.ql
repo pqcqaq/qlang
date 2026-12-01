@@ -12,7 +12,7 @@ fn helper() -> Wrapper {
 
 async fn main() -> Int {
     defer {
-        for await value in (helper()?).tasks {
+        for await value in (helper()).tasks {
             let copy = value
         }
     }

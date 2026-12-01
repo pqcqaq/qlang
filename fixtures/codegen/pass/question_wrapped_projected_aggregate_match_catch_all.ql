@@ -19,32 +19,32 @@ fn bundle_value() -> Bundle {
 }
 
 fn main() -> Int {
-    match (bundle_value()?).pair {
+    match (bundle_value()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (bundle_value()?).current {
+    match (bundle_value()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (bundle_value()?).values {
+    match (bundle_value()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (bundle_value()?).pair {
+    defer match (bundle_value()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (bundle_value()?).current {
+    defer match (bundle_value()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match (bundle_value()?).values {
+    defer match (bundle_value()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }

@@ -38,32 +38,32 @@ fn alt_values() -> [Int; 3] {
 fn main() -> Int {
     let branch = true
 
-    match (if branch { pair_alias } else { alt_pair_alias })()? {
+    match (if branch { pair_alias } else { alt_pair_alias })() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (match branch { true => state_alias, false => alt_state_alias })()? {
+    match (match branch { true => state_alias, false => alt_state_alias })() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (if branch { values_alias } else { alt_values_alias })()? {
+    match (if branch { values_alias } else { alt_values_alias })() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (match branch { true => pair_alias, false => alt_pair_alias })()? {
+    defer match (match branch { true => pair_alias, false => alt_pair_alias })() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (if branch { state_alias } else { alt_state_alias })()? {
+    defer match (if branch { state_alias } else { alt_state_alias })() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match (match branch { true => values_alias, false => alt_values_alias })()? {
+    defer match (match branch { true => values_alias, false => alt_values_alias })() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }

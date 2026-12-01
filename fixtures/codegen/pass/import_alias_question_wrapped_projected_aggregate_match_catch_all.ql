@@ -30,32 +30,32 @@ fn cleanup_bundle_value() -> Bundle {
 }
 
 fn main() -> Int {
-    match (bundle_alias()?).pair {
+    match (bundle_alias()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (bundle_alias()?).current {
+    match (bundle_alias()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (bundle_alias()?).values {
+    match (bundle_alias()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (cleanup_bundle_alias()?).pair {
+    defer match (cleanup_bundle_alias()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (cleanup_bundle_alias()?).current {
+    defer match (cleanup_bundle_alias()).current {
         State { value } if value == 6 => sink(value),
         _ => sink(0),
     }
 
-    defer match (cleanup_bundle_alias()?).values {
+    defer match (cleanup_bundle_alias()).values {
         [first, middle, last] if middle == 8 => sink(first + middle + last),
         _ => sink(0),
     }

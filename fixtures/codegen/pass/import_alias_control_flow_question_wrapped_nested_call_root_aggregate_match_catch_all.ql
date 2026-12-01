@@ -92,32 +92,32 @@ fn alt_deep_env(base: Int) -> DeepEnvelope {
 }
 
 fn main() -> Int {
-    match ((if true { tuples } else { alt_tuples })(1)?).payload.values {
+    match ((if true { tuples } else { alt_tuples })(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match true { true => states, false => alt_states })(3)?).payload.current {
+    match ((match true { true => states, false => alt_states })(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if true { deep } else { alt_deep })(4)?).outer.payload.values {
+    match ((if true { deep } else { alt_deep })(4)).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match true { true => tuples, false => alt_tuples })(1)?).payload.values {
+    defer match ((match true { true => tuples, false => alt_tuples })(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if true { states } else { alt_states })(3)?).payload.current {
+    defer match ((if true { states } else { alt_states })(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match true { true => deep, false => alt_deep })(4)?).outer.payload.values {
+    defer match ((match true { true => deep, false => alt_deep })(4)).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }

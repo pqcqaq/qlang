@@ -21,32 +21,32 @@ fn values() -> [Int; 3] {
 }
 
 fn main() -> Int {
-    match pair_alias()? {
+    match pair_alias() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match state_alias()? {
+    match state_alias() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match values_alias()? {
+    match values_alias() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match pair_alias()? {
+    defer match pair_alias() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match state_alias()? {
+    defer match state_alias() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match values_alias()? {
+    defer match values_alias() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
