@@ -1580,7 +1580,9 @@ impl<'a> BodyBuilder<'a> {
             }
             ExprKind::Question(inner) => {
                 let (current, operand) = self.lower_expr_to_operand(*inner, current, scope);
-                self.materialize_rvalue(current, scope, expr.span, Rvalue::Question(operand))
+                let (current, scrutinee) =
+                    self.materialize_operand(current, scope, expr.span, operand);
+                self.lower_question(expr_id, current, scope, scrutinee, expr.span)
             }
             ExprKind::Block(_)
             | ExprKind::Unsafe(_)
@@ -1597,6 +1599,148 @@ impl<'a> BodyBuilder<'a> {
                 (join, Operand::Place(Place::local(target)))
             }
         }
+    }
+
+    /// Lower `expr?` into the success/failure branch the operator means.
+    ///
+    /// The success edge continues with the unwrapped value; the failure edge
+    /// rebuilds the function's error value out of the operand's error payload and
+    /// leaves through [`Self::emit_scope_exit`], exactly like `return` does, so
+    /// every `defer` and every destructor of the scopes in between still runs.
+    fn lower_question(
+        &mut self,
+        expr_id: ExprId,
+        entry: BasicBlockId,
+        scope: ScopeId,
+        scrutinee: LocalId,
+        span: ql_span::Span,
+    ) -> (BasicBlockId, Operand) {
+        let scrutinee_operand = Operand::Place(Place::local(scrutinee));
+        // Typeck already rejected a `?` it could not type, so there is no plan to
+        // lower against and the value passes through unchanged.
+        let Some(plan) = self.typeck.question_plan(expr_id).cloned() else {
+            return (entry, scrutinee_operand);
+        };
+
+        let success_local = self.alloc_temp(scope, span);
+        self.push_statement(
+            entry,
+            span,
+            StatementKind::StorageLive {
+                local: success_local,
+            },
+        );
+        let error_local = plan.error_variant.and_then(|_| {
+            plan.error.as_ref().map(|_| {
+                let local = self.alloc_temp(scope, span);
+                self.push_statement(
+                    entry,
+                    span,
+                    StatementKind::StorageLive { local },
+                );
+                local
+            })
+        });
+
+        let success_block = self.new_block(span);
+        let error_block = self.new_block(span);
+        self.set_terminator(
+            entry,
+            span,
+            TerminatorKind::Question {
+                value: scrutinee_operand,
+                success_variant: plan.success_variant,
+                success_local,
+                error_variant: plan.error_variant,
+                error_local,
+                success_target: success_block,
+                error_target: error_block,
+            },
+        );
+
+        self.lower_question_error_path(expr_id, error_block, scope, error_local, span);
+        (success_block, Operand::Place(Place::local(success_local)))
+    }
+
+    /// The failure edge of `?`: build the value the caller receives, then exit
+    /// every scope in between through the ordinary scope exit sequence.
+    fn lower_question_error_path(
+        &mut self,
+        expr_id: ExprId,
+        block: BasicBlockId,
+        scope: ScopeId,
+        error_local: Option<LocalId>,
+        span: ql_span::Span,
+    ) {
+        let Some(plan) = self.typeck.question_plan(expr_id).cloned() else {
+            self.set_terminator(block, span, TerminatorKind::Terminate);
+            return;
+        };
+        let Some(error_variant) = plan.error_variant else {
+            self.set_terminator(block, span, TerminatorKind::Terminate);
+            return;
+        };
+        let Some(error_variant_name) = self.enum_variant_name(plan.item_id, error_variant) else {
+            self.set_terminator(block, span, TerminatorKind::Terminate);
+            return;
+        };
+
+        let mut items = Vec::new();
+        if let Some(error_local) = error_local {
+            // The payload moves into the rebuilt error value, so its own
+            // destructor must not also run on the way out.
+            items.push(Operand::Place(Place::local(error_local)));
+            self.emit_move_clears(block, &Operand::Place(Place::local(error_local)));
+        }
+        self.assign_error_value(block, scope, items, &error_variant_name, span);
+    }
+
+    /// Store the rebuilt error value into the return slot and leave.
+    fn assign_error_value(
+        &mut self,
+        block: BasicBlockId,
+        scope: ScopeId,
+        items: Vec<Operand>,
+        error_variant_name: &str,
+        span: ql_span::Span,
+    ) {
+        let (current, value) = self.materialize_rvalue(
+            block,
+            scope,
+            span,
+            Rvalue::AggregateTupleStruct {
+                path: Path::new(vec![error_variant_name.to_owned()]),
+                items,
+            },
+        );
+        self.push_statement(
+            current,
+            span,
+            StatementKind::Assign {
+                place: Place::local(self.body.return_local),
+                value: Rvalue::Use(value.clone()),
+            },
+        );
+        self.emit_move_clears(current, &value);
+        let current = self.emit_scope_exit(current, scope, None);
+        self.set_terminator(
+            current,
+            span,
+            TerminatorKind::Goto {
+                target: self.body.return_block,
+            },
+        );
+    }
+
+    /// The declared name of one variant of one enum item.
+    fn enum_variant_name(&self, item_id: ItemId, index: usize) -> Option<String> {
+        let ItemKind::Enum(enum_decl) = &self.hir.item(item_id).kind else {
+            return None;
+        };
+        enum_decl
+            .variants
+            .get(index)
+            .map(|variant| variant.name.clone())
     }
 
     fn lower_expr_into_target(

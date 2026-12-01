@@ -111,6 +111,8 @@ pub enum TerminatorKind {
         success_variant: usize,
         /// Local that receives the success payload on the success edge.
         success_local: LocalId,
+        /// The error variant the failure edge matches, when the enum carries one.
+        error_variant: Option<usize>,
         /// Local that receives the error payload on the failure edge, when the
         /// fallible enum carries one.
         error_local: Option<LocalId>,

@@ -240,15 +240,19 @@ fn render_terminator(
             value,
             success_variant,
             success_local,
+            error_variant,
             error_local,
             success_target,
             error_target,
         } => format!(
-            "question {} tag={} ok=l{} bb{} err={} bb{}",
+            "question {} ok={}->l{} bb{} err={}->{} bb{}",
             render_operand(body, value),
             success_variant,
             success_local.index(),
             success_target.index(),
+            error_variant
+                .map(|variant| variant.to_string())
+                .unwrap_or_else(|| "none".to_owned()),
             error_local
                 .map(|local| format!("l{}", local.index()))
                 .unwrap_or_else(|| "none".to_owned()),

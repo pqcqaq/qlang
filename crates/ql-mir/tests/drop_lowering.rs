@@ -131,6 +131,102 @@ fn the_destructor_runs_after_every_defer_and_before_storage_dead() {
     );
 }
 
+/// A `?` leaves through the ordinary scope exit, so the locals it skips over on
+/// the way out are still destroyed.
+#[test]
+fn an_early_return_from_question_destroys_the_locals_it_skips() {
+    let source = format!(
+        r#"{FILE}
+enum Outcome[T, E] {{
+    Ok(T),
+    Err(E),
+}}
+
+fn risky() -> Outcome[Int, Int] {{
+    return Outcome.Err(7)
+}}
+
+fn forwarded() -> Outcome[Int, Int] {{
+    let file = File {{ handle: 1 }}
+    defer notice()
+    let value = risky()?
+    return Outcome.Ok(value)
+}}
+"#
+    );
+    let (mir, rendered) = mir(&source);
+    let forwarded = body_named(&mir, "forwarded");
+
+    let file = local_named(forwarded, "file");
+    let flag = forwarded
+        .drop_flag(file)
+        .expect("the droppable binding should have a drop flag");
+
+    let error_target = forwarded
+        .block_ids()
+        .find_map(|block_id| {
+            let TerminatorKind::Question { error_target, .. } =
+                &forwarded.block(block_id).terminator.kind
+            else {
+                return None;
+            };
+            Some(*error_target)
+        })
+        .expect("`?` should lower to a question terminator");
+
+    // Walk the failure edge: the destructor and the `defer` must run before the
+    // body returns, exactly like an explicit `return` would.
+    let mut current = error_target;
+    let mut ran_drop = false;
+    let mut ran_defer = false;
+    let mut left = false;
+    for _ in 0..32 {
+        for statement_id in &forwarded.block(current).statements {
+            let StatementKind::RunCleanup { cleanup } =
+                &forwarded.statement(*statement_id).kind
+            else {
+                continue;
+            };
+            match forwarded.cleanup(*cleanup).kind {
+                CleanupKind::Drop { local } if local == file => ran_drop = true,
+                CleanupKind::Defer { .. } => ran_defer = true,
+                _ => {}
+            }
+        }
+        match &forwarded.block(current).terminator.kind {
+            TerminatorKind::Goto { target } => {
+                if *target == forwarded.return_block {
+                    left = true;
+                    break;
+                }
+                current = *target;
+            }
+            TerminatorKind::Branch { then_target, .. } => current = *then_target,
+            _ => break,
+        }
+    }
+
+    assert!(
+        ran_defer,
+        "the `defer` should run on the `?` failure edge:\n{rendered}"
+    );
+    assert!(
+        ran_drop,
+        "the destructor should run on the `?` failure edge:\n{rendered}"
+    );
+    assert!(
+        left,
+        "the failure edge should leave through the return block:\n{rendered}"
+    );
+
+    // The flag is what keeps the destructor from running twice; it must be
+    // present for the skipped local on that edge too.
+    assert!(
+        rendered.contains(&format!("l{}($drop_flag(file)) = true", flag.index())),
+        "the skipped local should keep its drop flag:\n{rendered}"
+    );
+}
+
 /// The index of the cleanup declared with `kind` in the rendered body.
 fn cleanup_number(rendered: &str, kind: &str) -> usize {
     let line = rendered
