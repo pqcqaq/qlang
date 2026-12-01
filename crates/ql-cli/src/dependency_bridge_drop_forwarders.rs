@@ -196,6 +196,62 @@ pub(crate) fn render_direct_dependency_drop_forwarders_quiet(
     Ok(declarations.join("\n\n"))
 }
 
+/// Renders the destructor bridges a package's own test module needs for the
+/// library modules of that same package.
+///
+/// `ql test <package>` compiles the package's `tests/` module against the
+/// package's own `lib.lib`, so every library type reaches the test module
+/// through the same bridge a dependency's types do: the test module only holds
+/// the bridged declaration and the exported symbol. A bridged declaration does
+/// not carry the destructor, though. Without the forwarding `impl Drop` the
+/// test module's MIR sees a type with no local destructor, registers no drop,
+/// and the package's `impl Drop` never runs — even though the library did
+/// export `__ql_bridge_drop_<module>_<type>`. The direct-dependency path
+/// renders exactly this forwarding impl; the package-under-test path has to
+/// render it too.
+pub(crate) fn collect_package_under_test_drop_forwarders(
+    package_name: &str,
+    manifest_path: &Path,
+    root_source_module: &ql_ast::Module,
+    bridge_modules: &[crate::dependency_bridge_modules::PackageBridgeModule],
+) -> Vec<String> {
+    let module_import_paths = bridge_modules
+        .iter()
+        .map(|module| {
+            crate::dependency_bridge_modules::dependency_interface_module_import_path(
+                package_name,
+                &module.module,
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let imported_externs = crate::dependency_bridge_imports::collect_imported_dependency_externs(
+        root_source_module,
+        &module_import_paths,
+    );
+    let occupied_root_names = collect_top_level_definition_names(root_source_module);
+
+    let mut declarations = Vec::new();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    for module in bridge_modules {
+        let module_import_path =
+            crate::dependency_bridge_modules::dependency_interface_module_import_path(
+                package_name,
+                &module.module,
+            );
+        collect_dependency_module_drop_forwarders(
+            package_name,
+            manifest_path,
+            &module_import_path,
+            &module.module,
+            Some(&imported_externs),
+            &occupied_root_names,
+            &mut owners_by_symbol,
+            &mut declarations,
+        );
+    }
+    declarations
+}
+
 /// Renders the consumer-side declaration of every dependency destructor bridge
 /// the importing module needs.
 ///

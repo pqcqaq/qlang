@@ -119,3 +119,37 @@ fn package_under_test_collection_skips_methods_of_generic_types() {
         "a generic type's methods stay unbridged rather than emitting a non-generic impl"
     );
 }
+
+#[test]
+fn package_under_test_collection_includes_drop_forwarders() {
+    let package_source = "pub struct Thing { value: Int }\nimpl Drop for Thing { fn drop(move self) -> Void { return } }\n";
+    let root_source_module =
+        parse_source("use app.Thing as Thing\n\nfn main() -> Int { return 0 }\n").unwrap();
+    let bridge_modules = [PackageBridgeModule {
+        source: package_source.to_owned(),
+        module: parse_source(package_source).unwrap(),
+    }];
+
+    let collected = collect_package_under_test_bridge_items(
+        "app",
+        &PathBuf::from("app/qlang.toml"),
+        &root_source_module,
+        &bridge_modules,
+        &[],
+    )
+    .unwrap_or_else(|_| panic!("package-under-test bridge collection should succeed"));
+
+    assert_eq!(
+        collected.drop_forwarders.len(),
+        1,
+        "a package-under-test type with a destructor needs the forwarding `impl Drop`"
+    );
+    assert!(
+        collected.drop_forwarders[0].contains("impl Drop for Thing"),
+        "the forwarding impl is what makes the test module register a drop"
+    );
+    assert!(
+        collected.drop_forwarders[0].contains("__ql_bridge_drop_app_Thing"),
+        "the forwarding impl calls the symbol the library exports"
+    );
+}

@@ -81,6 +81,8 @@ pub(crate) fn render_package_under_test_bridge_items(
     );
     let declarations =
         join_dependency_bridge_sections(&declarations, &collected.method_forwarders.join("\n\n"));
+    let declarations =
+        join_dependency_bridge_sections(&declarations, &collected.drop_forwarders.join("\n\n"));
     Ok(RenderedDependencyBridgeItems {
         declarations,
         source_rewrites: collected.source_rewrites,
