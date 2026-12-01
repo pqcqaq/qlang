@@ -24,6 +24,22 @@ pub enum MemberTarget {
     Method(MethodTarget),
 }
 
+/// Which enum a [`QuestionPlan`] is about.
+///
+/// A module that declares the enum itself has an [`ItemId`] for it. A module that
+/// only imports one — `use std.result.Result` with no dependency declaration in
+/// scope, which is what a single-file `ql check` or an interface emission sees —
+/// has no local item at all, so the enum is identified by the imported path the
+/// module wrote. Both forms describe the same two-variant shape, and the operator
+/// treats them alike; only the identity differs.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FallibleEnum {
+    /// The enum is declared in this module at this item.
+    Local(ItemId),
+    /// The enum is imported under this dotted path (for example `std.result.Result`).
+    Imported { path: String },
+}
+
 /// How `expr?` acts on a checked fallible value: which variant carries the value the
 /// operator evaluates to, and which variant carries the error it returns unchanged.
 ///
@@ -32,7 +48,7 @@ pub enum MemberTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuestionPlan {
     /// The fallible enum both sides of the operator agree on.
-    pub item_id: ItemId,
+    pub fallible: FallibleEnum,
     /// Index of the variant the operator reads the success value out of.
     pub success_variant: usize,
     /// Index of the variant the operator returns early with, when the enum carries an error.
@@ -41,6 +57,71 @@ pub struct QuestionPlan {
     pub success: crate::Ty,
     /// The payload type the error path hands to the caller unchanged.
     pub error: Option<crate::Ty>,
+}
+
+impl FallibleEnum {
+    /// The declared name of the variant at `index`.
+    ///
+    /// A local enum answers from its declaration. An imported enum can only be the
+    /// well-known `Result`/`Option` shape [`crate::checker::well_known_fallible_enum`]
+    /// recognizes, so the index maps straight onto that shape's fixed variant names.
+    pub fn variant_name(&self, index: usize, module: &Module) -> Option<String> {
+        match self {
+            Self::Local(item_id) => match &module.item(*item_id).kind {
+                ql_hir::ItemKind::Enum(enum_decl) => enum_decl
+                    .variants
+                    .get(index)
+                    .map(|variant| variant.name.clone()),
+                _ => None,
+            },
+            Self::Imported { path } => {
+                let shape = well_known_fallible_enum(path)?;
+                shape
+                    .variant_names
+                    .get(index)
+                    .map(|name| (*name).to_owned())
+            }
+        }
+    }
+}
+
+/// The two-variant enum shape a well-known imported path names, in declaration order.
+///
+/// Only the two paths the stdlib publishes a fallible enum under are recognized. Any
+/// other imported path is not known to be fallible, so the operator keeps refusing
+/// it instead of guessing a shape from its name.
+pub(crate) struct WellKnownFallibleEnum {
+    /// The imported type path this shape was recognized from, as written by the module.
+    pub path: &'static str,
+    /// Variant names in declaration order, so a variant index names a variant.
+    pub variant_names: [&'static str; 2],
+    /// How many type arguments the enum takes.
+    pub generic_arity: usize,
+}
+
+/// The path `std.result.Result` and its `Ok(T)` / `Err(E)` shape.
+const RESULT_PATH: &str = "std.result.Result";
+/// The path `std.option.Option` and its `Some(T)` / `None` shape.
+const OPTION_PATH: &str = "std.option.Option";
+
+/// The well-known fallible enum an imported type path names, if it is one of the two
+/// shapes the operator understands without a dependency declaration in scope.
+pub(crate) fn well_known_fallible_enum(path: &str) -> Option<WellKnownFallibleEnum> {
+    if path == RESULT_PATH {
+        return Some(WellKnownFallibleEnum {
+            path: RESULT_PATH,
+            variant_names: ["Ok", "Err"],
+            generic_arity: 2,
+        });
+    }
+    if path == OPTION_PATH {
+        return Some(WellKnownFallibleEnum {
+            path: OPTION_PATH,
+            variant_names: ["Some", "None"],
+            generic_arity: 1,
+        });
+    }
+    None
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

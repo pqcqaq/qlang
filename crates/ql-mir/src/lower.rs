@@ -1676,7 +1676,7 @@ impl<'a> BodyBuilder<'a> {
             self.set_terminator(block, span, TerminatorKind::Terminate);
             return;
         };
-        let Some(error_variant_name) = self.enum_variant_name(plan.item_id, error_variant) else {
+        let Some(error_variant_name) = plan.fallible.variant_name(error_variant, self.hir) else {
             self.set_terminator(block, span, TerminatorKind::Terminate);
             return;
         };
@@ -1726,17 +1726,6 @@ impl<'a> BodyBuilder<'a> {
                 target: self.body.return_block,
             },
         );
-    }
-
-    /// The declared name of one variant of one enum item.
-    fn enum_variant_name(&self, item_id: ItemId, index: usize) -> Option<String> {
-        let ItemKind::Enum(enum_decl) = &self.hir.item(item_id).kind else {
-            return None;
-        };
-        enum_decl
-            .variants
-            .get(index)
-            .map(|variant| variant.name.clone())
     }
 
     fn lower_expr_into_target(

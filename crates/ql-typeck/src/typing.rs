@@ -10,7 +10,10 @@ use ql_hir::{
 use ql_resolve::{ParamBinding, ResolutionMap, TypeResolution, ValueResolution};
 use ql_span::Span;
 
-use crate::checker::{FieldTarget, MemberTarget, MethodTarget, QuestionPlan};
+use crate::checker::{
+    FallibleEnum, FieldTarget, MemberTarget, MethodTarget, QuestionPlan, WellKnownFallibleEnum,
+    well_known_fallible_enum,
+};
 use crate::types::{
     GenericBindings, Ty, TyArrayLen, generic_type_substitutions, infer_generic_bindings,
     integer_bit_width, integer_value_fits, integer_value_fits_i128, item_display_name,
@@ -1549,7 +1552,7 @@ impl<'a> Checker<'a> {
                 ))
                 .with_label(Label::new(span).with_message("`?` used here")),
             ),
-            Some(returned) if returned.item_id != plan.item_id => {
+            Some(returned) if returned.fallible != plan.fallible => {
                 self.diagnostics.push(
                     Diagnostic::error(format!(
                         "the `?` operator cannot propagate `{operand_ty}` from a function that returns `{return_ty}`"
@@ -1612,7 +1615,18 @@ impl<'a> Checker<'a> {
     /// The fallible-enum shape `?` understands: a two-variant enum named `Ok`/`Err` or
     /// `Some`/`None`, with the success payload and (for `Err`) the error payload after
     /// substituting the value's type arguments.
+    ///
+    /// A module that declares the enum itself is checked against its declaration. A module
+    /// that only imports one — a single-file `ql check`, an interface emission, or a build
+    /// before the dependency bridge is applied — has no local item, so the operator falls
+    /// back to the well-known shape of the imported path (`std.result.Result`,
+    /// `std.option.Option`). Any other imported path is not known to be fallible and is
+    /// refused rather than guessed at from its name.
     fn question_plan_for(&self, ty: &Ty) -> Option<QuestionPlan> {
+        if let Ty::Import { path, args } = ty {
+            let shape = well_known_fallible_enum(path)?;
+            return self.questions_plan_for_well_known(shape, args);
+        }
         let Ty::Item { item_id, args, .. } = ty else {
             return None;
         };
@@ -1651,9 +1665,37 @@ impl<'a> Checker<'a> {
             None => None,
         };
         Some(QuestionPlan {
-            item_id: *item_id,
+            fallible: FallibleEnum::Local(*item_id),
             success_variant,
             error_variant,
+            success,
+            error,
+        })
+    }
+
+    /// The plan for a well-known imported fallible enum, whose variants and payloads are
+    /// fixed by its declaration in the stdlib rather than by an item in this module.
+    ///
+    /// `Result[T, E]` is `Ok(T)` / `Err(E)`; `Option[T]` is `Some(T)` / `None`, whose
+    /// failure edge carries no payload. A type that does not carry the enum's own type
+    /// arguments is not the shape the operator understands, so it keeps being refused.
+    fn questions_plan_for_well_known(
+        &self,
+        shape: WellKnownFallibleEnum,
+        args: &[Ty],
+    ) -> Option<QuestionPlan> {
+        if args.len() != shape.generic_arity {
+            return None;
+        }
+        let success = args[0].clone();
+        // `Result[T, E]` carries `E`; `Option[T]`'s `None` carries nothing.
+        let error = args.get(1).cloned();
+        Some(QuestionPlan {
+            fallible: FallibleEnum::Imported {
+                path: shape.path.to_owned(),
+            },
+            success_variant: 0,
+            error_variant: error.as_ref().map(|_| 1),
             success,
             error,
         })
