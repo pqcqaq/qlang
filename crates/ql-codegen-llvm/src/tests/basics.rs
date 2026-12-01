@@ -15,11 +15,11 @@ return value
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_0_add_one(i64 %arg0)"));
-    assert!(rendered.contains("define i64 @ql_1_main()"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_add_one(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_main()"));
     assert!(rendered.contains("define i32 @main()"));
-    assert!(rendered.contains("call i64 @ql_0_add_one(i64 41)"));
-    assert!(rendered.contains("call i64 @ql_1_main()"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_add_one(i64 41)"));
+    assert!(rendered.contains("call i64 @ql_test_module_1_main()"));
     assert!(rendered.contains("add i64"));
 }
 
@@ -37,9 +37,13 @@ return collect(right: 20, values: [], left: 22)
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_0_collect([0 x i64] %arg0, i64 %arg1, i64 %arg2)"));
+    assert!(
+        rendered.contains(
+            "define i64 @ql_test_module_0_collect([0 x i64] %arg0, i64 %arg1, i64 %arg2)"
+        )
+    );
     assert!(rendered.contains("store [0 x i64] zeroinitializer"));
-    assert!(rendered.contains("call i64 @ql_0_collect([0 x i64] %t0, i64 22, i64 20)"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_collect([0 x i64] %t0, i64 22, i64 20)"));
     assert!(!rendered.contains("does not support named call arguments yet"));
 }
 
@@ -59,8 +63,12 @@ return run(right: 20, values: [], left: 22)
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_0_collect([0 x i64] %arg0, i64 %arg1, i64 %arg2)"));
-    assert!(rendered.contains("call i64 @ql_0_collect([0 x i64] %t0, i64 22, i64 20)"));
+    assert!(
+        rendered.contains(
+            "define i64 @ql_test_module_0_collect([0 x i64] %arg0, i64 %arg1, i64 %arg2)"
+        )
+    );
+    assert!(rendered.contains("call i64 @ql_test_module_0_collect([0 x i64] %t0, i64 22, i64 20)"));
     assert!(!rendered.contains("only supports direct resolved function calls"));
 }
 
@@ -92,8 +100,8 @@ return
 "#,
     );
 
-    assert!(rendered.contains("define void @ql_0_main()"));
-    assert!(rendered.contains("call void @ql_0_main()"));
+    assert!(rendered.contains("define void @ql_test_module_0_main()"));
+    assert!(rendered.contains("call void @ql_test_module_0_main()"));
     assert!(rendered.contains("ret i32 0"));
 }
 
@@ -111,8 +119,8 @@ return add_one(add_one(value))
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_0_add_one(i64 %arg0)"));
-    assert!(rendered.contains("define i64 @ql_1_add_two(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_add_one(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_add_two(i64 %arg0)"));
     assert!(!rendered.contains("define i32 @main()"));
 }
 
@@ -131,7 +139,7 @@ return q_add(1, 2)
     );
 
     assert!(rendered.contains("declare i64 @q_add(i64, i64)"));
-    assert!(rendered.contains("define i64 @ql_1_main()"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_main()"));
     assert!(rendered.contains("call i64 @q_add(i64 1, i64 2)"));
 }
 
@@ -159,8 +167,8 @@ return GREETING
         1
     );
     assert!(rendered.contains("@ql_str_0 = private unnamed_addr constant [6 x i8]"));
-    assert!(rendered.contains("define { ptr, i64 } @ql_1_direct()"));
-    assert!(rendered.contains("define { ptr, i64 } @ql_2_from_const()"));
+    assert!(rendered.contains("define { ptr, i64 } @ql_test_module_1_direct()"));
+    assert!(rendered.contains("define { ptr, i64 } @ql_test_module_2_from_const()"));
     assert!(rendered.contains("getelementptr inbounds [6 x i8], ptr @ql_str_0, i32 0, i32 0"));
     assert!(rendered.contains("insertvalue { ptr, i64 } undef, ptr"));
     assert!(rendered.contains("insertvalue { ptr, i64 } %"));
@@ -251,7 +259,7 @@ return 0
     let executor_spawn = "define ptr @qlrt_executor_spawn(ptr %executor, ptr %task)";
     let task_await = "define ptr @qlrt_task_await(ptr %handle)";
     let task_result_release = "define void @qlrt_task_result_release(ptr %result)";
-    let entry_definition = "define i64 @ql_0_main()";
+    let entry_definition = "define i64 @ql_test_module_0_main()";
 
     assert!(rendered.contains(async_frame_alloc));
     assert!(rendered.contains(async_task_create));
@@ -315,15 +323,14 @@ return 1
 
     assert!(rendered.contains("declare ptr @qlrt_async_frame_alloc(i64, i64)"));
     assert!(rendered.contains("declare ptr @qlrt_async_task_create(ptr, ptr)"));
-    assert!(rendered.contains("define i64 @ql_0_worker__async_body(ptr %frame)"));
-    assert!(rendered.contains("define ptr @ql_0_worker__async_entry(ptr %frame)"));
-    assert!(rendered.contains("call i64 @ql_0_worker__async_body(ptr %frame)"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_worker__async_body(ptr %frame)"));
+    assert!(rendered.contains("define ptr @ql_test_module_0_worker__async_entry(ptr %frame)"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_worker__async_body(ptr %frame)"));
     assert!(rendered.contains("call ptr @malloc(i64 8)"));
-    assert!(rendered.contains("define ptr @ql_0_worker()"));
-    assert!(
-        rendered
-            .contains("call ptr @qlrt_async_task_create(ptr @ql_0_worker__async_entry, ptr null)")
-    );
+    assert!(rendered.contains("define ptr @ql_test_module_0_worker()"));
+    assert!(rendered.contains(
+        "call ptr @qlrt_async_task_create(ptr @ql_test_module_0_worker__async_entry, ptr null)"
+    ));
 }
 
 #[test]
@@ -343,11 +350,11 @@ return 0
     );
 
     assert!(rendered.contains("declare ptr @qlrt_async_frame_alloc(i64, i64)"));
-    assert!(rendered.contains("define i64 @ql_0_worker__async_body(ptr %frame)"));
-    assert!(rendered.contains("define ptr @ql_0_worker__async_entry(ptr %frame)"));
-    assert!(rendered.contains("call i64 @ql_0_worker__async_body(ptr %frame)"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_worker__async_body(ptr %frame)"));
+    assert!(rendered.contains("define ptr @ql_test_module_0_worker__async_entry(ptr %frame)"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_worker__async_body(ptr %frame)"));
     assert!(rendered.contains("call ptr @malloc(i64 8)"));
-    assert!(rendered.contains("define ptr @ql_0_worker(i1 %arg0, i64 %arg1)"));
+    assert!(rendered.contains("define ptr @ql_test_module_0_worker(i1 %arg0, i64 %arg1)"));
     assert!(rendered.contains("call ptr @qlrt_async_frame_alloc(i64 16, i64 8)"));
     assert!(
         rendered.contains("getelementptr inbounds { i1, i64 }, ptr %async_frame, i32 0, i32 0")
@@ -358,7 +365,7 @@ return 0
     assert!(rendered.contains("store i1 %arg0, ptr %async_frame_field0"));
     assert!(rendered.contains("store i64 %arg1, ptr %async_frame_field1"));
     assert!(rendered.contains(
-        "call ptr @qlrt_async_task_create(ptr @ql_0_worker__async_entry, ptr %async_frame)"
+        "call ptr @qlrt_async_task_create(ptr @ql_test_module_0_worker__async_entry, ptr %async_frame)"
     ));
     assert!(rendered.contains(
         "%async_body_frame_field0 = getelementptr inbounds { i1, i64 }, ptr %frame, i32 0, i32 0"
@@ -386,8 +393,11 @@ return pair.right + values[1]
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define i64 @ql_1_worker__async_body(ptr %frame)"));
-    assert!(rendered.contains("define ptr @ql_1_worker({ i64, i64 } %arg0, [2 x i64] %arg1)"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_worker__async_body(ptr %frame)"));
+    assert!(
+        rendered
+            .contains("define ptr @ql_test_module_1_worker({ i64, i64 } %arg0, [2 x i64] %arg1)")
+    );
     assert!(rendered.contains("call ptr @qlrt_async_frame_alloc(i64 32, i64 8)"));
     assert!(rendered.contains(
         "getelementptr inbounds { { i64, i64 }, [2 x i64] }, ptr %async_frame, i32 0, i32 0"
@@ -426,9 +436,9 @@ return 0
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define i64 @ql_1_worker__async_body(ptr %frame)"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_worker__async_body(ptr %frame)"));
     assert!(rendered.contains(
-        "define ptr @ql_1_worker([0 x i64] %arg0, { [0 x i64] } %arg1, [1 x [0 x i64]] %arg2)"
+        "define ptr @ql_test_module_1_worker([0 x i64] %arg0, { [0 x i64] } %arg1, [1 x [0 x i64]] %arg2)"
     ));
     assert!(rendered.contains("call ptr @qlrt_async_frame_alloc(i64 0, i64 8)"));
     assert!(rendered.contains(
@@ -598,7 +608,7 @@ return Pair { right: 42, left: true }
 "#,
     );
 
-    assert!(rendered.contains("define { i1, i64 } @ql_1_pair()"));
+    assert!(rendered.contains("define { i1, i64 } @ql_test_module_1_pair()"));
     assert!(rendered.contains("insertvalue { i1, i64 } undef, i1 true, 0"));
     assert!(rendered.contains("insertvalue { i1, i64 }"));
     assert!(rendered.contains("i64 42, 1"));
@@ -615,7 +625,7 @@ return [1, 2, 3]
 "#,
     );
 
-    assert!(rendered.contains("define [3 x i64] @ql_0_values()"));
+    assert!(rendered.contains("define [3 x i64] @ql_test_module_0_values()"));
     assert!(rendered.contains("insertvalue [3 x i64] undef, i64 1, 0"));
     assert!(rendered.contains("i64 2, 1"));
     assert!(rendered.contains("i64 3, 2"));
@@ -632,7 +642,7 @@ return [seed + 1; 3]
 "#,
     );
 
-    assert!(rendered.contains("define [3 x i64] @ql_0_values(i64 %arg0)"));
+    assert!(rendered.contains("define [3 x i64] @ql_test_module_0_values(i64 %arg0)"));
     assert!(rendered.matches("insertvalue [3 x i64]").count() >= 3);
     assert!(rendered.contains("ret [3 x i64]"));
 }
@@ -648,7 +658,7 @@ return []
     );
 
     assert!(
-        rendered.contains("define [0 x i64] @ql_0_values()"),
+        rendered.contains("define [0 x i64] @ql_test_module_0_values()"),
         "{rendered}"
     );
     assert!(rendered.contains("[0 x i64] zeroinitializer"), "{rendered}");
@@ -670,11 +680,11 @@ return take([])
     );
 
     assert!(
-        rendered.contains("define i64 @ql_0_take([0 x i64] %arg0)"),
+        rendered.contains("define i64 @ql_test_module_0_take([0 x i64] %arg0)"),
         "{rendered}"
     );
     assert!(
-        rendered.contains("call i64 @ql_0_take(") && rendered.contains("[0 x i64]"),
+        rendered.contains("call i64 @ql_test_module_0_take(") && rendered.contains("[0 x i64]"),
         "{rendered}"
     );
 }
@@ -690,7 +700,7 @@ return ([], 1)
     );
 
     assert!(
-        rendered.contains("define { [0 x i64], i64 } @ql_0_pair()"),
+        rendered.contains("define { [0 x i64], i64 } @ql_test_module_0_pair()"),
         "{rendered}"
     );
     assert!(rendered.contains("[0 x i64] zeroinitializer"), "{rendered}");
@@ -715,7 +725,7 @@ return Wrap { values: [] }
     );
 
     assert!(
-        rendered.contains("define { [0 x i64] } @ql_1_build()"),
+        rendered.contains("define { [0 x i64] } @ql_test_module_1_build()"),
         "{rendered}"
     );
     assert!(rendered.contains("[0 x i64] zeroinitializer"), "{rendered}");
@@ -733,7 +743,7 @@ return [[]]
     );
 
     assert!(
-        rendered.contains("define [1 x [0 x i64]] @ql_0_values()"),
+        rendered.contains("define [1 x [0 x i64]] @ql_test_module_0_values()"),
         "{rendered}"
     );
     assert!(rendered.contains("[0 x i64] zeroinitializer"), "{rendered}");
@@ -777,7 +787,7 @@ return P { right: 42, left: true }
 "#,
     );
 
-    assert!(rendered.contains("define { i1, i64 } @ql_1_pair()"));
+    assert!(rendered.contains("define { i1, i64 } @ql_test_module_1_pair()"));
     assert!(rendered.contains("insertvalue { i1, i64 } undef, i1 true, 0"));
     assert!(rendered.contains("i64 42, 1"));
 }
@@ -797,7 +807,7 @@ return pair.right
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_1_right({ i1, i64 } %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_right({ i1, i64 } %arg0)"));
     assert!(rendered.contains("getelementptr inbounds { i1, i64 }, ptr"));
     assert!(rendered.contains("i32 0, i32 1"));
     assert!(rendered.contains("load i64, ptr"));
@@ -813,7 +823,7 @@ return pair[1]
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_0_second({ i1, i64 } %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_second({ i1, i64 } %arg0)"));
     assert!(rendered.contains("getelementptr inbounds { i1, i64 }, ptr"));
     assert!(rendered.contains("i32 0, i32 1"));
     assert!(rendered.contains("load i64, ptr"));
@@ -829,7 +839,7 @@ return values[index]
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_0_pick([3 x i64] %arg0, i64 %arg1)"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_pick([3 x i64] %arg0, i64 %arg1)"));
     assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
     assert!(rendered.contains("i64 0, i64 %t"));
     assert!(rendered.contains("load i64, ptr"));
@@ -859,7 +869,10 @@ return outer.values[index]
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_2_pick_pair({ { i64, i64 }, [2 x i64] } %arg0)"));
+    assert!(
+        rendered
+            .contains("define i64 @ql_test_module_2_pick_pair({ { i64, i64 }, [2 x i64] } %arg0)")
+    );
     assert!(rendered.contains("getelementptr inbounds { { i64, i64 }, [2 x i64] }, ptr"));
     assert!(rendered.contains("getelementptr inbounds { i64, i64 }, ptr"));
     assert!(rendered.contains("getelementptr inbounds [2 x i64], ptr"));
@@ -882,7 +895,7 @@ return pair.right
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_1_write_right()"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_write_right()"));
     assert!(rendered.contains("getelementptr inbounds { i64, i64 }, ptr"));
     assert!(rendered.contains("i32 0, i32 1"));
     assert!(rendered.contains("store i64 7, ptr %t"));
@@ -900,7 +913,7 @@ return pair[0]
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_0_write_first()"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_write_first()"));
     assert!(rendered.contains("getelementptr inbounds { i64, i64 }, ptr"));
     assert!(rendered.contains("i32 0, i32 0"));
     assert!(rendered.contains("store i64 9, ptr %t"));
@@ -918,7 +931,7 @@ return values[0]
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_0_write_first()"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_write_first()"));
     assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
     assert!(rendered.contains("i64 0, i64 0"));
     assert!(rendered.contains("store i64 9, ptr %t"));
@@ -936,7 +949,7 @@ return values[index]
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_0_write_at(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_write_at(i64 %arg0)"));
     assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
     assert!(rendered.contains("i64 0, i64 %t"));
     assert!(rendered.contains("store i64 9, ptr %t"));
@@ -954,7 +967,7 @@ return matrix[row][col]
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_0_write_cell(i64 %arg0, i64 %arg1)"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_write_cell(i64 %arg0, i64 %arg1)"));
     assert!(rendered.contains("getelementptr inbounds [2 x [3 x i64]], ptr"));
     assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
     assert!(rendered.contains("store i64 9, ptr %t"));
@@ -1053,10 +1066,14 @@ return await worker()
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define { i1, i64 } @ql_1_worker__async_body(ptr %frame)"));
+    assert!(
+        rendered.contains("define { i1, i64 } @ql_test_module_1_worker__async_body(ptr %frame)")
+    );
     assert!(rendered.contains("insertvalue { i1, i64 } undef, i1 true, 0"));
     assert!(rendered.contains("i64 42, 1"));
-    assert!(rendered.contains("define { i1, i64 } @ql_2_helper__async_body(ptr %frame)"));
+    assert!(
+        rendered.contains("define { i1, i64 } @ql_test_module_2_helper__async_body(ptr %frame)")
+    );
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr"));
     assert!(rendered.contains("load { i1, i64 }, ptr"));
     assert!(rendered.contains("call void @qlrt_task_result_release(ptr"));
@@ -1082,11 +1099,11 @@ return await worker()
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define [3 x i64] @ql_0_worker__async_body(ptr %frame)"));
+    assert!(rendered.contains("define [3 x i64] @ql_test_module_0_worker__async_body(ptr %frame)"));
     assert!(rendered.contains("insertvalue [3 x i64] undef, i64 1, 0"));
     assert!(rendered.contains("i64 2, 1"));
     assert!(rendered.contains("i64 3, 2"));
-    assert!(rendered.contains("define [3 x i64] @ql_1_helper__async_body(ptr %frame)"));
+    assert!(rendered.contains("define [3 x i64] @ql_test_module_1_helper__async_body(ptr %frame)"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr"));
     assert!(rendered.contains("load [3 x i64], ptr"));
     assert!(rendered.contains("call void @qlrt_task_result_release(ptr"));
@@ -1112,12 +1129,12 @@ return await worker()
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define [0 x i64] @ql_0_worker__async_body(ptr %frame)"));
+    assert!(rendered.contains("define [0 x i64] @ql_test_module_0_worker__async_body(ptr %frame)"));
     assert!(
         rendered.contains("store [0 x i64] zeroinitializer"),
         "{rendered}"
     );
-    assert!(rendered.contains("define [0 x i64] @ql_1_helper__async_body(ptr %frame)"));
+    assert!(rendered.contains("define [0 x i64] @ql_test_module_1_helper__async_body(ptr %frame)"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr"));
     assert!(rendered.contains("load [0 x i64], ptr"));
     assert!(rendered.contains("call void @qlrt_task_result_release(ptr"));
@@ -1147,12 +1164,16 @@ return await worker()
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define { [0 x i64] } @ql_1_worker__async_body(ptr %frame)"));
+    assert!(
+        rendered.contains("define { [0 x i64] } @ql_test_module_1_worker__async_body(ptr %frame)")
+    );
     assert!(
         rendered.contains("store [0 x i64] zeroinitializer"),
         "{rendered}"
     );
-    assert!(rendered.contains("define { [0 x i64] } @ql_2_helper__async_body(ptr %frame)"));
+    assert!(
+        rendered.contains("define { [0 x i64] } @ql_test_module_2_helper__async_body(ptr %frame)")
+    );
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr"));
     assert!(rendered.contains("load { [0 x i64] }, ptr"));
     assert!(rendered.contains("call void @qlrt_task_result_release(ptr"));
@@ -1183,10 +1204,10 @@ return await worker([], Wrap { values: [] }, [[]])
     );
 
     assert!(rendered.contains(
-        "define ptr @ql_1_worker([0 x i64] %arg0, { [0 x i64] } %arg1, [1 x [0 x i64]] %arg2)"
+        "define ptr @ql_test_module_1_worker([0 x i64] %arg0, { [0 x i64] } %arg1, [1 x [0 x i64]] %arg2)"
     ));
     assert!(rendered.contains("call ptr @qlrt_async_frame_alloc(i64 0, i64 8)"));
-    assert!(rendered.contains("call ptr @ql_1_worker("));
+    assert!(rendered.contains("call ptr @ql_test_module_1_worker("));
     assert!(rendered.contains("[0 x i64] zeroinitializer"), "{rendered}");
     assert!(rendered.contains("[1 x [0 x i64]]"), "{rendered}");
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr"));
@@ -1219,16 +1240,14 @@ return await worker()
         &runtime_hooks,
     );
 
-    assert!(
-        rendered
-            .contains("define { { i64, i64 }, [2 x i64] } @ql_1_worker__async_body(ptr %frame)")
-    );
+    assert!(rendered.contains(
+        "define { { i64, i64 }, [2 x i64] } @ql_test_module_1_worker__async_body(ptr %frame)"
+    ));
     assert!(rendered.contains("insertvalue { i64, i64 } undef, i64 1, 0"));
     assert!(rendered.contains("insertvalue [2 x i64] undef, i64 3, 0"));
-    assert!(
-        rendered
-            .contains("define { { i64, i64 }, [2 x i64] } @ql_2_helper__async_body(ptr %frame)")
-    );
+    assert!(rendered.contains(
+        "define { { i64, i64 }, [2 x i64] } @ql_test_module_2_helper__async_body(ptr %frame)"
+    ));
     assert!(rendered.contains("load { { i64, i64 }, [2 x i64] }, ptr"));
     assert!(rendered.contains("call void @qlrt_task_result_release(ptr"));
 }
@@ -1243,7 +1262,7 @@ return (true, 42)
 "#,
     );
 
-    assert!(rendered.contains("define { i1, i64 } @ql_0_pair()"));
+    assert!(rendered.contains("define { i1, i64 } @ql_test_module_0_pair()"));
     assert!(rendered.contains("insertvalue { i1, i64 } undef, i1 true, 0"));
     assert!(rendered.contains("i64 42, 1"));
     assert!(rendered.contains("ret { i1, i64 }"));
@@ -1264,7 +1283,7 @@ return q_add(value, 2)
     );
 
     assert!(rendered.contains("declare i64 @q_add(i64, i64)"));
-    assert!(rendered.contains("define i64 @ql_1_add_two(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_add_two(i64 %arg0)"));
     assert!(rendered.contains("call i64 @q_add(i64 %t0, i64 2)"));
 }
 
@@ -1281,7 +1300,7 @@ return q_add(value, 2)
     );
 
     assert!(rendered.contains("declare i64 @q_add(i64, i64)"));
-    assert!(rendered.contains("define i64 @ql_1_add_two(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_add_two(i64 %arg0)"));
     assert!(rendered.contains("call i64 @q_add(i64 %t0, i64 2)"));
 }
 
@@ -1300,9 +1319,9 @@ return q_add(1, 2)
     );
 
     assert!(rendered.contains("define i64 @q_add(i64 %arg0, i64 %arg1)"));
-    assert!(rendered.contains("define i64 @ql_1_main()"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_main()"));
     assert!(rendered.contains("call i64 @q_add(i64 1, i64 2)"));
-    assert!(!rendered.contains("define i64 @ql_0_q_add"));
+    assert!(!rendered.contains("define i64 @ql_test_module_0_q_add"));
 }
 
 #[test]
@@ -1320,7 +1339,7 @@ return q_add(value, 2)
     );
 
     assert!(rendered.contains("define i64 @q_add(i64 %arg0, i64 %arg1)"));
-    assert!(rendered.contains("define i64 @ql_1_add_two(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_add_two(i64 %arg0)"));
     assert!(rendered.contains("call i64 @q_add(i64 %t0, i64 2)"));
     assert!(!rendered.contains("define i64 @main("));
 }

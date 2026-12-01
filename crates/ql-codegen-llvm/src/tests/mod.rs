@@ -37,6 +37,7 @@ fn emit_with_runtime_hooks(
 
     emit_module(CodegenInput {
         module_name: "test_module",
+        source_file: "test_module",
         mode,
         inline_runtime_support: false,
         hir: analysis.hir(),
@@ -65,6 +66,7 @@ fn emit_error_with_runtime_hooks(
 
     emit_module(CodegenInput {
         module_name: "test_module",
+        source_file: "test_module",
         mode,
         inline_runtime_support: false,
         hir: analysis.hir(),
@@ -94,6 +96,7 @@ fn emit_with_runtime_hooks_and_inline_support(
 
     emit_module(CodegenInput {
         module_name: "test_module",
+        source_file: "test_module",
         mode,
         inline_runtime_support,
         hir: analysis.hir(),

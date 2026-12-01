@@ -140,6 +140,15 @@ impl<'a> ModuleEmitter<'a> {
         }
     }
 
+    /// Symbol of one item of this module, qualified by the module identity.
+    ///
+    /// Every item symbol of one module goes through here (and the signature
+    /// table is filled from the same function), so a definition and the calls to
+    /// it always agree.
+    pub(crate) fn symbol_name(&self, item_id: hir::ItemId, name: &str) -> String {
+        llvm_symbol_name(self.input.module_name, item_id, name)
+    }
+
     pub(crate) fn emit(mut self) -> Result<String, CodegenError> {
         let (entry, reachable) = match self.input.mode {
             CodegenMode::Program => {
@@ -1195,7 +1204,7 @@ impl<'a> ModuleEmitter<'a> {
         let llvm_name = match body_style {
             FunctionBodyStyle::Definition => match function.abi.as_deref() {
                 Some("c") => sanitize_symbol(&function.name),
-                _ => llvm_symbol_name(
+                _ => self.symbol_name(
                     self.input.hir.function_owner_item(function_ref),
                     &function.name,
                 ),
@@ -1572,7 +1581,7 @@ impl<'a> ModuleEmitter<'a> {
             });
         }
 
-        let llvm_name = format!("{}__closure0", llvm_symbol_name(item_id, &global.name));
+        let llvm_name = format!("{}__closure0", self.symbol_name(item_id, &global.name));
         let body = ql_mir::lower_standalone_non_capturing_closure_body(
             self.input.hir,
             self.input.resolution,
@@ -7659,7 +7668,7 @@ impl<'a> ModuleEmitter<'a> {
         let _ = writeln!(
             output,
             "source_filename = \"{}.ql\"",
-            self.input.module_name
+            self.input.source_file
         );
         let _ = writeln!(output, "target triple = \"{}\"", default_target_triple());
 

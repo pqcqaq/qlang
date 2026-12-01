@@ -64,8 +64,8 @@ return choose(current) + choose(missing)
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_1_choose("));
-    assert!(rendered.contains("call i64 @ql_1_choose"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_choose("));
+    assert!(rendered.contains("call i64 @ql_test_module_1_choose"));
     assert!(!rendered.contains("task-handle alias analysis"));
 }
 
@@ -107,10 +107,10 @@ return 4
         CodegenMode::Program,
     );
 
-    assert!(rendered.contains("call i1 @ql_1_left_false()"));
-    assert!(rendered.contains("call i1 @ql_2_right_true()"));
-    assert!(rendered.contains("call i1 @ql_0_left_true()"));
-    assert!(rendered.contains("call i1 @ql_3_right_false()"));
+    assert!(rendered.contains("call i1 @ql_test_module_1_left_false()"));
+    assert!(rendered.contains("call i1 @ql_test_module_2_right_true()"));
+    assert!(rendered.contains("call i1 @ql_test_module_0_left_true()"));
+    assert!(rendered.contains("call i1 @ql_test_module_3_right_false()"));
     assert!(rendered.contains("store i1 false"));
     assert!(rendered.contains("store i1 true"));
     assert!(rendered.contains("br i1"));
@@ -906,9 +906,9 @@ return first + second + third
 
     assert!(rendered.matches("_match_guard0").count() >= 3);
     assert!(rendered.matches("call i1 @ql_").count() >= 3);
-    assert!(rendered.contains("call i1 @ql_1_enabled({ i1 }"));
-    assert!(rendered.contains("call i1 @ql_3_matches({ i64, i64 }"));
-    assert!(rendered.contains("call i1 @ql_5_contains([3 x i64]"));
+    assert!(rendered.contains("call i1 @ql_test_module_1_enabled({ i1 }"));
+    assert!(rendered.contains("call i1 @ql_test_module_3_matches({ i64, i64 }"));
+    assert!(rendered.contains("call i1 @ql_test_module_5_contains([3 x i64]"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
 }
 

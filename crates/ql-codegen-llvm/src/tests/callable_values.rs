@@ -15,7 +15,7 @@ return f(41)
 "#,
     );
 
-    assert!(rendered.contains("store ptr @ql_0_add_one"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_add_one"));
     assert!(rendered.contains("load ptr, ptr %l1_f"));
     assert!(rendered.contains("call i64 %t0(i64 41)"));
 }
@@ -47,8 +47,8 @@ return first + second
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("store ptr @ql_0_worker, ptr %l1_direct"));
-    assert!(rendered.contains("store ptr @ql_0_worker, ptr %l2_aliased"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_worker, ptr %l1_direct"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_worker, ptr %l2_aliased"));
     assert!(rendered.contains("call ptr %t0(i64 10)"));
     assert!(rendered.contains("call ptr %t6(i64 20)"));
     assert!(rendered.contains("call ptr @qlrt_task_await"));
@@ -87,10 +87,10 @@ return first + second + third + fourth
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("store ptr @ql_0_worker, ptr %l1_f"));
-    assert!(rendered.contains("store ptr @ql_0_worker, ptr %l2_g"));
-    assert!(rendered.contains("call ptr @ql_0_worker(i64 10)"));
-    assert!(rendered.contains("call ptr @ql_0_worker(i64 20)"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_worker, ptr %l1_f"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_worker, ptr %l2_g"));
+    assert!(rendered.contains("call ptr @ql_test_module_0_worker(i64 10)"));
+    assert!(rendered.contains("call ptr @ql_test_module_0_worker(i64 20)"));
     assert!(rendered.contains("load ptr, ptr %l1_f"));
     assert!(rendered.contains("load ptr, ptr %l2_g"));
     assert!(rendered.contains("i64 30)"));
@@ -389,7 +389,7 @@ return match 1 {
 
     assert!(rendered.contains("call ptr @qlrt_task_await"));
     assert!(rendered.matches("call ptr %t").count() >= 2);
-    assert!(rendered.contains("call i1 @ql_3_matches"));
+    assert!(rendered.contains("call i1 @ql_test_module_3_matches"));
     assert!(rendered.contains("guard_call_match_arm"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
     assert!(!rendered.contains("does not support imported value lowering yet"));
@@ -446,8 +446,8 @@ return match 1 {
 
     assert!(rendered.contains("call ptr @qlrt_task_await"));
     assert!(rendered.matches("call ptr %t").count() >= 2);
-    assert!(rendered.contains("call i1 @ql_4_wraps_match"));
-    assert!(rendered.contains("call i1 @ql_3_matches"));
+    assert!(rendered.contains("call i1 @ql_test_module_4_wraps_match"));
+    assert!(rendered.contains("call i1 @ql_test_module_3_matches"));
     assert!(rendered.contains("guard_call_match_arm"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
     assert!(!rendered.contains("does not support imported value lowering yet"));
@@ -501,7 +501,7 @@ return match 1 {
 
     assert!(rendered.contains("call ptr @qlrt_task_await"));
     assert!(rendered.matches("call ptr %t").count() >= 2);
-    assert!(rendered.contains("call i1 @ql_3_matches"));
+    assert!(rendered.contains("call i1 @ql_test_module_3_matches"));
     assert!(rendered.contains("guard_call_match_arm"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
     assert!(!rendered.contains("does not support imported value lowering yet"));
@@ -691,7 +691,7 @@ return 0
 
     assert!(rendered.matches("call ptr @qlrt_task_await").count() >= 4);
     assert!(rendered.matches("call ptr %t").count() >= 4);
-    assert!(rendered.contains("call i1 @ql_4_matches"));
+    assert!(rendered.contains("call i1 @ql_test_module_4_matches"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
     assert!(!rendered.contains("does not support field projection lowering yet"));
 }
@@ -707,10 +707,10 @@ return run()
 "#,
     );
 
-    assert!(rendered.contains("store ptr @ql_0_main__closure0"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_main__closure0"));
     assert!(rendered.contains("load ptr, ptr %l2_run"));
     assert!(rendered.contains("call i64 %t1()"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure0()"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0()"));
 }
 
 #[test]
@@ -725,10 +725,10 @@ return alias(41)
 "#,
     );
 
-    assert!(rendered.contains("store ptr @ql_0_main__closure0"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_main__closure0"));
     assert!(rendered.contains("load ptr, ptr %l3_alias"));
     assert!(rendered.contains("call i64 %t2(i64 41)"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure0(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
 }
 
 #[test]
@@ -743,10 +743,10 @@ return alias(41)
 "#,
     );
 
-    assert!(rendered.contains("store ptr @ql_0_main__closure0"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_main__closure0"));
     assert!(rendered.contains("load ptr, ptr %l3_alias"));
     assert!(rendered.contains("call i64 %t2(i64 41)"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure0(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
 }
 
 #[test]
@@ -761,10 +761,10 @@ return alias(41)
 "#,
     );
 
-    assert!(rendered.contains("store ptr @ql_0_main__closure0"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_main__closure0"));
     assert!(rendered.contains("load ptr, ptr %l3_alias"));
     assert!(rendered.contains("call i64 %t2(i64 41)"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure0(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
 }
 
 #[test]
@@ -780,8 +780,8 @@ return run()
     );
 
     assert!(rendered.contains("store ptr null"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure0(i64 %arg0)"));
-    assert!(rendered.contains("call i64 @ql_0_main__closure0("));
+    assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_main__closure0("));
     assert!(!rendered.contains("load ptr, ptr %l2_run"));
     assert!(
         !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
@@ -802,8 +802,8 @@ return alias()
     );
 
     assert!(rendered.contains("store ptr null"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure0(i64 %arg0)"));
-    assert!(rendered.contains("call i64 @ql_0_main__closure0("));
+    assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_main__closure0("));
     assert!(
         !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
     );
@@ -823,8 +823,8 @@ return alias()
     );
 
     assert!(rendered.contains("store ptr null"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure0(i64 %arg0)"));
-    assert!(rendered.contains("call i64 @ql_0_main__closure0("));
+    assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_main__closure0("));
     assert!(
         !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
     );
@@ -845,8 +845,8 @@ return alias()
     );
 
     assert!(rendered.contains("store ptr null"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure0(i64 %arg0)"));
-    assert!(rendered.contains("call i64 @ql_0_main__closure0("));
+    assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_main__closure0("));
     assert!(
         !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
     );
@@ -1004,7 +1004,12 @@ return chosen_if() + chosen_match()
 "#,
     );
 
-    assert!(rendered.matches("@ql_0_main__closure0(").count() >= 2);
+    assert!(
+        rendered
+            .matches("@ql_test_module_0_main__closure0(")
+            .count()
+            >= 2
+    );
     assert!(
         !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
     );
@@ -1056,7 +1061,7 @@ return direct_assignment
     );
 
     assert!(rendered.matches("__closure").count() >= 3);
-    assert!(rendered.contains("call i64 @ql_0_main__closure0("));
+    assert!(rendered.contains("call i64 @ql_test_module_0_main__closure0("));
     assert!(rendered.matches("ordinary_call_if_then").count() >= 2);
     assert!(
         !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
@@ -1085,9 +1090,9 @@ return APPLY_CONST(10) + APPLY_STATIC(20) + f(30) + g(40)
 "#,
     );
 
-    assert!(rendered.contains("call i64 @ql_0_add_one(i64 10)"));
-    assert!(rendered.contains("call i64 @ql_0_add_one(i64 20)"));
-    assert!(rendered.contains("store ptr @ql_0_add_one"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_add_one(i64 10)"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_add_one(i64 20)"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_add_one"));
     assert!(rendered.contains("load ptr, ptr %l1_f"));
     assert!(rendered.contains("load ptr, ptr %l2_g"));
     assert!(!rendered.contains("does not support callable const/static values yet"));
@@ -1113,8 +1118,8 @@ return 0
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_0_add_one(i64 %arg0)"));
-    assert!(rendered.contains("store ptr @ql_0_add_one"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_add_one(i64 %arg0)"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_add_one"));
     assert!(rendered.contains("call i64 %t"));
     assert!(rendered.contains("(i64 41)"));
     assert!(!rendered.contains("does not support cleanup lowering yet"));
@@ -1193,10 +1198,10 @@ return APPLY_CONST(10) + APPLY_STATIC(20) + f(30) + g(40)
 "#,
     );
 
-    assert!(rendered.contains("store ptr @ql_0_APPLY_CONST__closure0"));
-    assert!(rendered.contains("store ptr @ql_1_APPLY_STATIC__closure0"));
-    assert!(rendered.contains("call i64 @ql_0_APPLY_CONST__closure0(i64 10)"));
-    assert!(rendered.contains("call i64 @ql_1_APPLY_STATIC__closure0(i64 20)"));
+    assert!(rendered.contains("store ptr @ql_test_module_0_APPLY_CONST__closure0"));
+    assert!(rendered.contains("store ptr @ql_test_module_1_APPLY_STATIC__closure0"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_APPLY_CONST__closure0(i64 10)"));
+    assert!(rendered.contains("call i64 @ql_test_module_1_APPLY_STATIC__closure0(i64 20)"));
     assert!(rendered.contains("load ptr, ptr %l1_f"));
     assert!(rendered.contains("load ptr, ptr %l2_g"));
     assert!(!rendered.contains("does not support callable const/static values yet"));
@@ -1219,8 +1224,8 @@ return match 42 {
 "#,
     );
 
-    assert!(rendered.contains("define i1 @ql_0_CHECK__closure0(i64 %arg0)"));
-    assert!(rendered.contains("define i64 @ql_1_APPLY__closure0(i64 %arg0)"));
+    assert!(rendered.contains("define i1 @ql_test_module_0_CHECK__closure0(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_APPLY__closure0(i64 %arg0)"));
     assert!(rendered.contains("call i1 %t"));
     assert!(rendered.contains("call i64 %t"));
     assert!(!rendered.contains("does not support cleanup lowering yet"));
@@ -1244,8 +1249,8 @@ return match 42 {
 "#,
     );
 
-    assert!(rendered.contains("define i1 @ql_0_main__closure0(i64 %arg0)"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure1(i64 %arg0)"));
+    assert!(rendered.contains("define i1 @ql_test_module_0_main__closure0(i64 %arg0)"));
+    assert!(rendered.contains("define i64 @ql_test_module_0_main__closure1(i64 %arg0)"));
     assert!(rendered.contains("call i1 %t"));
     assert!(rendered.contains("call i64 %t"));
     assert!(!rendered.contains("does not support cleanup lowering yet"));
@@ -1271,8 +1276,8 @@ return match 42 {
 "#,
     );
 
-    assert!(rendered.contains("call i1 @ql_0_main__closure0("));
-    assert!(rendered.contains("call i64 @ql_0_main__closure1("));
+    assert!(rendered.contains("call i1 @ql_test_module_0_main__closure0("));
+    assert!(rendered.contains("call i64 @ql_test_module_0_main__closure1("));
     assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
     assert!(!rendered.contains(
@@ -2104,8 +2109,8 @@ return (if branch { left } else { right })(1)
     );
 
     assert!(rendered.contains("ordinary_call_if_then"));
-    assert!(rendered.contains("@ql_0_main__closure0("));
-    assert!(rendered.contains("@ql_0_main__closure1("));
+    assert!(rendered.contains("@ql_test_module_0_main__closure0("));
+    assert!(rendered.contains("@ql_test_module_0_main__closure1("));
     assert!(
         !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
     );
@@ -2136,8 +2141,8 @@ return alias_if(1) + alias_match(2)
     );
 
     assert!(rendered.matches("ordinary_call_if_then").count() >= 2);
-    assert!(rendered.contains("@ql_0_main__closure0("));
-    assert!(rendered.contains("@ql_0_main__closure1("));
+    assert!(rendered.contains("@ql_test_module_0_main__closure0("));
+    assert!(rendered.contains("@ql_test_module_0_main__closure1("));
     assert!(
         !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
     );

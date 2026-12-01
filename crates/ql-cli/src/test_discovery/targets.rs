@@ -4,7 +4,7 @@ use std::path::Path;
 use ql_driver::BuildOptions;
 use ql_project::WorkspaceBuildTargets;
 
-use crate::build_outputs::apply_manifest_default_profile;
+use crate::build_outputs::{apply_manifest_default_profile, apply_package_module_identity};
 use crate::cli_utils::normalize_path;
 use crate::project_targets::display_relative_to_root;
 use crate::test_reporting::{TestTarget, TestTargetKind};
@@ -50,6 +50,7 @@ pub(super) fn project_test_target(
 
     let mut build_options =
         apply_manifest_default_profile(options, member.default_profile, profile_overridden);
+    apply_package_module_identity(&mut build_options, member);
     build_options.output = Some(project_test_output_path(
         &member.member_manifest_path,
         file,

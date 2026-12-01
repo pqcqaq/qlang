@@ -205,6 +205,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect("build file should succeed");
@@ -212,8 +213,8 @@ fn main() -> Int {
 
     assert_eq!(artifact.path, output);
     assert!(rendered.contains("define i32 @main()"));
-    assert!(rendered.contains("define i64 @ql_1_main()"));
-    assert!(rendered.contains("call i64 @ql_0_add_one(i64 41)"));
+    assert!(rendered.contains("define i64 @ql_sample_1_main()"));
+    assert!(rendered.contains("call i64 @ql_sample_0_add_one(i64 41)"));
 }
 
 #[test]
@@ -228,14 +229,18 @@ fn main() -> Int {
 }
 "#;
 
-    let prepared = prepare_build_codegen(Path::new("sample.ql"), source, BuildEmit::LlvmIr)
+    let prepared = prepare_build_codegen(Path::new("sample.ql"), source, BuildEmit::LlvmIr, None)
         .expect("codegen preparation should succeed for a valid program");
 
     assert_eq!(prepared.source, source);
     assert!(!prepared.analysis.has_errors());
     assert!(prepared.exported_symbols.is_empty());
     assert!(prepared.ir.contains("define i32 @main()"));
-    assert!(prepared.ir.contains("call i64 @ql_0_add_one(i64 41)"));
+    assert!(
+        prepared
+            .ir
+            .contains("call i64 @ql_sample_0_add_one(i64 41)")
+    );
 }
 
 #[test]
@@ -246,8 +251,13 @@ fn helper() -> Int {
 }
 "#;
 
-    let error = prepare_build_codegen(Path::new("library.ql"), source, BuildEmit::DynamicLibrary)
-        .expect_err("dylib codegen preparation should require a public extern export");
+    let error = prepare_build_codegen(
+        Path::new("library.ql"),
+        source,
+        BuildEmit::DynamicLibrary,
+        None,
+    )
+    .expect_err("dylib codegen preparation should require a public extern export");
 
     match error {
         BuildError::InvalidInput(message) => assert!(
@@ -275,6 +285,7 @@ fn resolve_build_outputs_tracks_artifact_header_and_link_input_locks() {
                 surface: CHeaderSurface::Exports,
             }),
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
         &[link_input.clone()],
     )
@@ -314,6 +325,7 @@ fn resolve_build_outputs_rejects_header_output_path_collisions() {
                 surface: CHeaderSurface::Exports,
             }),
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
         &[],
     )
@@ -462,6 +474,7 @@ fn main() -> Int {
             clang: Some(clang),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect("object build should succeed");
@@ -511,6 +524,7 @@ fn main() -> Int {
             clang: Some(clang),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect("assembly build should succeed");
@@ -573,6 +587,7 @@ async fn main() -> Int {
             clang: Some(clang),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -615,6 +630,7 @@ async fn main() -> Int {
             clang: Some(clang),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -655,6 +671,7 @@ fn main() -> Int {
             clang: Some(clang),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect("executable build should succeed");
@@ -709,6 +726,7 @@ async fn main() -> Int {
             clang: Some(clang),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect("async executable build should succeed");
@@ -766,6 +784,7 @@ async fn main() -> Int {
             clang: Some(clang),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -825,6 +844,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -876,6 +896,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -927,6 +948,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -986,6 +1008,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1054,6 +1077,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1134,6 +1158,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1181,6 +1206,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1225,6 +1251,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1271,6 +1298,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1326,6 +1354,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1380,6 +1409,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1430,6 +1460,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1501,6 +1532,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1575,6 +1607,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1625,6 +1658,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1676,6 +1710,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1721,6 +1756,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1767,6 +1803,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1811,6 +1848,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1856,6 +1894,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1922,6 +1961,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -1976,6 +2016,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -2036,6 +2077,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -2097,6 +2139,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -2166,6 +2209,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -2217,6 +2261,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -2270,6 +2315,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -2326,6 +2372,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -2381,6 +2428,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -2440,6 +2488,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -2489,6 +2538,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -2546,6 +2596,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -2617,6 +2668,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -2682,6 +2734,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -2755,6 +2808,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -2812,6 +2866,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -2873,6 +2928,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -2937,6 +2993,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -3001,6 +3058,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -3063,6 +3121,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -3129,6 +3188,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -3199,6 +3259,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -3273,6 +3334,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -3312,6 +3374,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
             clang: Some(mock_dynamic_library_invocation(&dir, &["q_add"])),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -3364,6 +3427,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
             clang: Some(mock_dynamic_library_invocation(&dir, &["q_add"])),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact =
@@ -3420,6 +3484,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
             clang: Some(mock_dynamic_library_invocation(&dir, &["q_add"])),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -3472,6 +3537,7 @@ fn add_two(value: Int) -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect("static library build should succeed");
@@ -3529,6 +3595,7 @@ fn answer() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_append_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect("static library rebuild should succeed");
@@ -3568,6 +3635,7 @@ fn add_two(value: Int) -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact =
@@ -3622,6 +3690,7 @@ async fn helper() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -3680,6 +3749,7 @@ async fn helper() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -3725,6 +3795,7 @@ async fn helper() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -3776,6 +3847,7 @@ async fn helper() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -3828,6 +3900,7 @@ async fn helper() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -3888,6 +3961,7 @@ async fn helper() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -3934,6 +4008,7 @@ async fn helper() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -3979,6 +4054,7 @@ async fn helper() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -4027,6 +4103,7 @@ async fn helper() -> Wrap {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -4076,6 +4153,7 @@ async fn helper() -> Wrap {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -4132,6 +4210,7 @@ async fn helper() -> Wrap {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -4182,6 +4261,7 @@ async fn helper() -> Wrap {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -4231,6 +4311,7 @@ async fn helper() -> Wrap {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -4278,6 +4359,7 @@ async fn helper() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -4328,6 +4410,7 @@ async fn helper() -> Wrap {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -4369,6 +4452,7 @@ async fn helper() -> (Bool, Int) {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -4424,6 +4508,7 @@ async fn helper() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -4485,6 +4570,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -4554,6 +4640,7 @@ fn add_two(value: Int) -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect("static library build with import header");
@@ -4598,6 +4685,7 @@ fn add_two(value: Int) -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -4648,6 +4736,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -4698,6 +4787,7 @@ fn main() -> Int {
             clang: Some(clang),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let error = build_file(&source, &options).expect_err("object build should fail");
@@ -4712,7 +4802,7 @@ fn main() -> Int {
         "intermediate LLVM IR should be preserved"
     );
     let rendered = fs::read_to_string(intermediate).expect("read preserved LLVM IR");
-    assert!(rendered.contains("define i64 @ql_0_main()"));
+    assert!(rendered.contains("define i64 @ql_sample_0_main()"));
 }
 
 #[test]
@@ -4742,6 +4832,7 @@ fn main() -> Int {
             clang: Some(mock_failure_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let error = build_file(&source, &options).expect_err("object build should fail");
@@ -4779,6 +4870,7 @@ fn main() -> Int {
             clang: Some(clang),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let error = build_file(&source, &options).expect_err("executable build should fail");
@@ -4829,6 +4921,7 @@ fn main() -> Int {
             clang: Some(mock_link_failure_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let error = build_file(&source, &options).expect_err("executable build should fail");
@@ -4865,6 +4958,7 @@ fn add_one(value: Int) -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_archive_failure_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let error = build_file(&source, &options).expect_err("static library build should fail");
@@ -4915,6 +5009,7 @@ fn add_one(value: Int) -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_archive_failure_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let error = build_file(&source, &options).expect_err("static library build should fail");
@@ -5024,6 +5119,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
             clang: Some(mock_link_failure_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let error = build_file(&source, &options).expect_err("dynamic library build should fail");
@@ -5106,6 +5202,7 @@ async fn helper(index: Int) -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with dynamic task-handle array assignment should succeed");
@@ -5162,6 +5259,7 @@ async fn helper(index: Int) -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect(
@@ -5222,6 +5320,7 @@ async fn helper(index: Int) -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with projected-root dynamic task-handle reinit should succeed");
@@ -5272,6 +5371,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -5325,6 +5425,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -5379,6 +5480,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -5434,6 +5536,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -5491,6 +5594,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -5547,6 +5651,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -5609,6 +5714,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -5673,6 +5779,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -5734,6 +5841,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -5797,6 +5905,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -5859,6 +5968,7 @@ async fn helper(index: Int) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect(
@@ -5917,6 +6027,7 @@ async fn helper(index: Int) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect(
@@ -5966,6 +6077,7 @@ async fn helper(index: Int) -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with same immutable dynamic task-handle reinit should succeed");
@@ -6018,6 +6130,7 @@ async fn helper(index: Int) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect(
@@ -6072,6 +6185,7 @@ async fn helper(index: Int) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect(
@@ -6122,6 +6236,7 @@ async fn helper(row: Int) -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with composed stable dynamic task-handle reinit should succeed");
@@ -6171,6 +6286,7 @@ async fn helper(row: Int) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect(
@@ -6226,6 +6342,7 @@ async fn helper() -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect(
@@ -6284,6 +6401,7 @@ async fn helper() -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect(
@@ -6341,6 +6459,7 @@ async fn helper(flag: Bool, index: Int) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect(
@@ -6392,6 +6511,7 @@ async fn helper(index: Int) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect(
@@ -6448,6 +6568,7 @@ async fn helper(index: Int) -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("guarded cleanup lowering should pass after cleanup codegen support");
@@ -6489,6 +6610,7 @@ async fn helper(index: Int) -> Wrap {
             output: None,
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -6540,6 +6662,7 @@ async fn helper() -> Wrap {
             output: None,
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -6587,6 +6710,7 @@ async fn helper(index: Int) -> Wrap {
             output: None,
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -6636,6 +6760,7 @@ async fn helper(index: Int) -> Wrap {
             output: None,
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -6684,6 +6809,7 @@ async fn helper(index: Int) -> Wrap {
             output: None,
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -6732,6 +6858,7 @@ async fn helper(row: Int) -> Wrap {
             output: None,
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -6782,6 +6909,7 @@ async fn helper(row: Int) -> Wrap {
             output: None,
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -6831,6 +6959,7 @@ async fn helper() -> Wrap {
             output: None,
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -6886,6 +7015,7 @@ async fn helper() -> Wrap {
             output: None,
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -6927,13 +7057,14 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("function value local calls should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("store ptr @ql_0_add_one"));
+    assert!(rendered.contains("store ptr @ql_function_values_0_add_one"));
     assert!(rendered.contains("call i64 %t0(i64 41)"));
     assert!(!rendered.contains("does not support first-class function values yet"));
 }
@@ -6968,6 +7099,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("method value local calls should emit LLVM IR");
@@ -7011,14 +7143,15 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("async function value local calls should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("store ptr @ql_0_worker, ptr %l1_direct"));
-    assert!(rendered.contains("store ptr @ql_0_worker, ptr %l2_aliased"));
+    assert!(rendered.contains("store ptr @ql_async_function_values_0_worker, ptr %l1_direct"));
+    assert!(rendered.contains("store ptr @ql_async_function_values_0_worker, ptr %l2_aliased"));
     assert!(rendered.contains("call ptr %t0(i64 10)"));
     assert!(rendered.contains("call ptr %t6(i64 20)"));
     assert!(rendered.contains("call ptr @qlrt_task_await"));
@@ -7062,16 +7195,21 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("async callable const/static values should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("store ptr @ql_0_worker, ptr %l1_f"));
-    assert!(rendered.contains("store ptr @ql_0_worker, ptr %l2_g"));
-    assert!(rendered.contains("call ptr @ql_0_worker(i64 10)"));
-    assert!(rendered.contains("call ptr @ql_0_worker(i64 20)"));
+    assert!(
+        rendered.contains("store ptr @ql_async_callable_const_static_values_0_worker, ptr %l1_f")
+    );
+    assert!(
+        rendered.contains("store ptr @ql_async_callable_const_static_values_0_worker, ptr %l2_g")
+    );
+    assert!(rendered.contains("call ptr @ql_async_callable_const_static_values_0_worker(i64 10)"));
+    assert!(rendered.contains("call ptr @ql_async_callable_const_static_values_0_worker(i64 20)"));
     assert!(rendered.contains("load ptr, ptr %l1_f"));
     assert!(rendered.contains("load ptr, ptr %l2_g"));
     assert!(rendered.contains("i64 30)"));
@@ -7100,16 +7238,17 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("non-capturing closure values should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("store ptr @ql_0_main__closure0"));
+    assert!(rendered.contains("store ptr @ql_non_capturing_closure_values_0_main__closure0"));
     assert!(rendered.contains("load ptr, ptr %l2_run"));
     assert!(rendered.contains("call i64 %t1()"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure0()"));
+    assert!(rendered.contains("define i64 @ql_non_capturing_closure_values_0_main__closure0()"));
 }
 
 #[test]
@@ -7136,16 +7275,22 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("parameterized non-capturing closure values should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("store ptr @ql_0_main__closure0"));
+    assert!(
+        rendered
+            .contains("store ptr @ql_parameterized_non_capturing_closure_values_0_main__closure0")
+    );
     assert!(rendered.contains("load ptr, ptr %l3_alias"));
     assert!(rendered.contains("call i64 %t2(i64 41)"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure0(i64 %arg0)"));
+    assert!(rendered.contains(
+        "define i64 @ql_parameterized_non_capturing_closure_values_0_main__closure0(i64 %arg0)"
+    ));
 }
 
 #[test]
@@ -7172,16 +7317,21 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("typed non-capturing closure values should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("store ptr @ql_0_main__closure0"));
+    assert!(rendered.contains("store ptr @ql_typed_non_capturing_closure_values_0_main__closure0"));
     assert!(rendered.contains("load ptr, ptr %l3_alias"));
     assert!(rendered.contains("call i64 %t2(i64 41)"));
-    assert!(rendered.contains("define i64 @ql_0_main__closure0(i64 %arg0)"));
+    assert!(
+        rendered.contains(
+            "define i64 @ql_typed_non_capturing_closure_values_0_main__closure0(i64 %arg0)"
+        )
+    );
 }
 
 #[test]
@@ -7210,6 +7360,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("string capturing closure values should emit LLVM IR");
@@ -7255,14 +7406,25 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("task-handle capturing closure values should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.matches("define ptr @ql_1_main__closure").count() >= 2);
-    assert!(rendered.matches("call ptr @ql_1_main__closure").count() >= 2);
+    assert!(
+        rendered
+            .matches("define ptr @ql_task_handle_capturing_closure_values_1_main__closure")
+            .count()
+            >= 2
+    );
+    assert!(
+        rendered
+            .matches("call ptr @ql_task_handle_capturing_closure_values_1_main__closure")
+            .count()
+            >= 2
+    );
     assert!(rendered.matches("call ptr @qlrt_task_await").count() >= 2);
     assert!(
         !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
@@ -7306,13 +7468,21 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("task-handle capturing closure control-flow values should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.matches("define ptr @ql_1_main__closure").count() >= 2);
+    assert!(
+        rendered
+            .matches(
+                "define ptr @ql_task_handle_capturing_closure_control_flow_values_1_main__closure"
+            )
+            .count()
+            >= 2
+    );
     assert!(rendered.contains("ordinary_call_if_then"));
     assert!(rendered.contains("ordinary_call_match_arm"));
     assert!(rendered.matches("call ptr @qlrt_task_await").count() >= 2);
@@ -7367,6 +7537,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup awaited task-handle capturing closure roots should emit LLVM IR");
@@ -7429,6 +7600,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup awaited task-handle capturing closure root matrix should emit LLVM IR");
@@ -7498,6 +7670,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup awaited task-handle capturing closure alias roots should emit LLVM IR");
@@ -7568,6 +7741,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup awaited task-handle helper/inline values should emit LLVM IR");
@@ -7577,7 +7751,7 @@ async fn main() -> Int {
     assert!(rendered.contains("guard_call_if_then"));
     assert!(rendered.contains("guard_call_match_arm"));
     assert!(rendered.contains("cleanup_match_arm"));
-    assert!(rendered.contains("@ql_3_matches"));
+    assert!(rendered.contains("@ql_cleanup_awaited_task_handle_helper_inline_values_3_matches"));
     assert!(rendered.contains("__closure0"));
     assert!(rendered.contains("__closure1"));
     assert!(rendered.matches("call ptr @qlrt_task_await").count() >= 2);
@@ -7665,6 +7839,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup awaited task-handle nested runtime projection values should emit LLVM IR");
@@ -7755,6 +7930,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup awaited task-handle aggregate binding scrutinees should emit LLVM IR");
@@ -7837,6 +8013,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup awaited task-handle aggregate destructuring scrutinees should emit LLVM IR");
@@ -7903,6 +8080,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup awaited task-handle fixed-array destructuring scrutinees should emit LLVM IR");
@@ -7963,6 +8141,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("awaited fixed-array destructuring scrutinees should emit LLVM IR");
@@ -8049,6 +8228,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("awaited call-root aggregate match catch-all should build");
@@ -8146,6 +8326,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("import-alias awaited call-root aggregate match catch-all should build");
@@ -8238,6 +8419,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("control-flow awaited call-root aggregate match catch-all should build");
@@ -8340,6 +8522,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("import-alias control-flow awaited call-root aggregate match catch-all should build");
@@ -8462,6 +8645,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("awaited projected aggregate match catch-all should emit LLVM IR");
@@ -8594,6 +8778,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("import-alias awaited projected aggregate match catch-all should emit LLVM IR");
@@ -8721,6 +8906,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("control-flow awaited projected aggregate match catch-all should emit LLVM IR");
@@ -8858,6 +9044,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect(
@@ -8999,6 +9186,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("awaited nested projected aggregate match catch-all should emit LLVM IR");
@@ -9151,6 +9339,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("import-alias awaited nested projected aggregate match catch-all should emit LLVM IR");
@@ -9298,6 +9487,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("control-flow awaited nested projected aggregate match catch-all should emit LLVM IR");
@@ -9453,6 +9643,7 @@ async fn main() -> Int {
                 output: Some(output.clone()),
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
+                module_identity: None,
             },
         )
         .expect("import-alias control-flow awaited nested projected aggregate match catch-all should emit LLVM IR");
@@ -9505,6 +9696,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("fixed-array bind patterns should emit LLVM IR");
@@ -9570,6 +9762,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup awaited task-handle different-closure roots should emit LLVM IR");
@@ -9643,6 +9836,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup awaited task-handle different-closure alias roots should emit LLVM IR");
@@ -9714,6 +9908,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup awaited task-handle shared-local alias chains should emit LLVM IR");
@@ -9795,6 +9990,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect(
@@ -9875,6 +10071,7 @@ async fn main() -> Int {
                 output: Some(output.clone()),
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
+                module_identity: None,
             },
         )
         .expect(
@@ -9947,6 +10144,7 @@ async fn main() -> Int {
                 output: Some(output.clone()),
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
+                module_identity: None,
             },
         )
         .expect(
@@ -10027,6 +10225,7 @@ async fn main() -> Int {
                 output: Some(output.clone()),
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
+                module_identity: None,
             },
         )
         .expect(
@@ -10102,6 +10301,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect(
@@ -10187,6 +10387,7 @@ async fn main() -> Int {
                 output: Some(output.clone()),
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
+                module_identity: None,
             },
         )
         .expect(
@@ -10238,15 +10439,16 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("callable const/static values should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("call i64 @ql_0_add_one(i64 10)"));
-    assert!(rendered.contains("call i64 @ql_0_add_one(i64 20)"));
-    assert!(rendered.contains("store ptr @ql_0_add_one"));
+    assert!(rendered.contains("call i64 @ql_callable_const_static_values_0_add_one(i64 10)"));
+    assert!(rendered.contains("call i64 @ql_callable_const_static_values_0_add_one(i64 20)"));
+    assert!(rendered.contains("store ptr @ql_callable_const_static_values_0_add_one"));
     assert!(!rendered.contains("does not support callable const/static values yet"));
     assert!(!rendered.contains("does not support imported value lowering yet"));
 }
@@ -10280,14 +10482,15 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup callable const alias should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("define i64 @ql_0_add_one(i64 %arg0)"));
-    assert!(rendered.contains("store ptr @ql_0_add_one"));
+    assert!(rendered.contains("define i64 @ql_cleanup_callable_const_alias_0_add_one(i64 %arg0)"));
+    assert!(rendered.contains("store ptr @ql_cleanup_callable_const_alias_0_add_one"));
     assert!(rendered.contains("call i64 %t"));
     assert!(rendered.contains("(i64 41)"));
     assert!(!rendered.contains("does not support cleanup lowering yet"));
@@ -10315,6 +10518,7 @@ async fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact =
@@ -10360,6 +10564,7 @@ async fn helper() -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with direct async handles should succeed");
@@ -10403,6 +10608,7 @@ async fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -10445,6 +10651,7 @@ async fn helper() -> Wrap {
             output: None,
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -10484,6 +10691,7 @@ async fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact =
@@ -10523,6 +10731,7 @@ async fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -10563,6 +10772,7 @@ async fn helper() -> Int {
             output: Some(output),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -10612,6 +10822,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact =
@@ -10656,6 +10867,7 @@ fn total() -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with fixed-array for should succeed");
@@ -10701,6 +10913,7 @@ async fn helper() -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with fixed-array for-await should succeed");
@@ -10748,6 +10961,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with projected task-handle await should succeed");
@@ -10794,6 +11008,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with projected task-handle spawn should succeed");
@@ -10840,6 +11055,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with sibling projected tuple awaits should succeed");
@@ -10885,6 +11101,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with projected fixed-array task-handle await should succeed");
@@ -10931,6 +11148,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with projected fixed-array task-handle spawn should succeed");
@@ -10977,6 +11195,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with sibling projected fixed-array awaits should succeed");
@@ -11027,6 +11246,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with projected struct-field task-handle await should succeed");
@@ -11079,6 +11299,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with sibling projected struct-field awaits should succeed");
@@ -11126,6 +11347,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with projected tuple task-handle reinit should succeed");
@@ -11179,6 +11401,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with projected struct-field task-handle reinit should succeed");
@@ -11227,6 +11450,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with projected fixed-array task-handle reinit should succeed");
@@ -11265,6 +11489,7 @@ fn write_at(index: Int) -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with dynamic non-task array assignment should succeed");
@@ -11303,6 +11528,7 @@ fn write_cell(row: Int, col: Int) -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with nested dynamic non-task array assignment should succeed");
@@ -11353,6 +11579,7 @@ async fn helper(flag: Bool) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect(
@@ -11406,6 +11633,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with projected struct-field task-handle spawn should succeed");
@@ -11499,6 +11727,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup match lowering should emit LLVM IR");
@@ -11555,6 +11784,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup match callable guard alias should emit LLVM IR");
@@ -11631,6 +11861,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup string match lowering should emit LLVM IR");
@@ -11685,6 +11916,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("capturing closure string match call roots should emit LLVM IR");
@@ -11745,6 +11977,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("guarded capturing closure string match call roots should emit LLVM IR");
@@ -11787,6 +12020,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup block sequence lowering should emit LLVM IR");
@@ -11831,6 +12065,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup block while lowering should emit LLVM IR");
@@ -11839,8 +12074,8 @@ fn main() -> Int {
     assert_eq!(artifact.path, output);
     assert!(rendered.contains("cleanup_while_cond"));
     assert!(rendered.contains("cleanup_while_body"));
-    assert!(rendered.contains("call i1 @ql_0_running()"));
-    assert!(rendered.contains("call void @ql_1_step()"));
+    assert!(rendered.contains("call i1 @ql_cleanup_block_while_0_running()"));
+    assert!(rendered.contains("call void @ql_cleanup_block_while_1_step()"));
     assert!(!rendered.contains("does not support cleanup lowering yet"));
 }
 
@@ -11881,6 +12116,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup block while break/continue lowering should emit LLVM IR");
@@ -11932,6 +12168,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup block loop break/continue lowering should emit LLVM IR");
@@ -11987,6 +12224,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup block for lowering should emit LLVM IR");
@@ -12043,6 +12281,7 @@ async fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup fixed-array destructuring should emit LLVM IR");
@@ -12088,6 +12327,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("fixed-array match catch-all should emit LLVM IR");
@@ -12149,6 +12389,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("tuple/struct match catch-all should emit LLVM IR");
@@ -12232,6 +12473,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("projected aggregate match catch-all should emit LLVM IR");
@@ -12325,6 +12567,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("import-alias projected aggregate match catch-all should emit LLVM IR");
@@ -12435,6 +12678,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("import-alias control-flow projected aggregate match catch-all should emit LLVM IR");
@@ -12525,6 +12769,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("control-flow projected aggregate match catch-all should emit LLVM IR");
@@ -12655,6 +12900,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("nested projected aggregate match catch-all should emit LLVM IR");
@@ -12818,6 +13064,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("import-alias nested projected aggregate match catch-all should emit LLVM IR");
@@ -12970,6 +13217,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("control-flow nested projected aggregate match catch-all should emit LLVM IR");
@@ -13192,6 +13440,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect(
@@ -13280,6 +13529,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("question-wrapped projected aggregate match catch-all should emit LLVM IR");
@@ -13380,6 +13630,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect(
@@ -13481,6 +13732,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect(
@@ -13604,6 +13856,7 @@ fn main() -> Int {
                 output: Some(output.clone()),
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
+                module_identity: None,
             },
         )
         .expect(
@@ -13737,6 +13990,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("question-wrapped nested projected aggregate match catch-all should emit LLVM IR");
@@ -13904,6 +14158,7 @@ fn main() -> Int {
                 output: Some(output.clone()),
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
+                module_identity: None,
             },
         )
         .expect(
@@ -14062,6 +14317,7 @@ fn main() -> Int {
                 output: Some(output.clone()),
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
+                module_identity: None,
             },
         )
         .expect(
@@ -14287,6 +14543,7 @@ fn main() -> Int {
                 output: Some(output.clone()),
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
+                module_identity: None,
             },
         )
         .expect(
@@ -14374,6 +14631,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("call-root aggregate match catch-all should emit LLVM IR");
@@ -14462,6 +14720,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("import-alias call-root aggregate match catch-all should emit LLVM IR");
@@ -14560,6 +14819,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("control-flow call-root aggregate match catch-all should emit LLVM IR");
@@ -14666,6 +14926,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("import-alias control-flow call-root aggregate match catch-all should emit LLVM IR");
@@ -14750,6 +15011,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("question-wrapped call-root aggregate match catch-all should build");
@@ -14842,6 +15104,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("import-alias question-wrapped call-root aggregate match catch-all should build");
@@ -14944,6 +15207,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("control-flow question-wrapped call-root aggregate match catch-all should build");
@@ -15054,6 +15318,7 @@ fn main() -> Int {
                 output: Some(output.clone()),
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
+                module_identity: None,
             },
         )
         .expect(
@@ -15202,6 +15467,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("question-wrapped nested call-root aggregate match catch-all should build");
@@ -15355,6 +15621,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect(
@@ -15513,6 +15780,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect(
@@ -15678,6 +15946,7 @@ fn main() -> Int {
                 output: Some(output.clone()),
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
+                module_identity: None,
             },
         )
         .expect(
@@ -15825,6 +16094,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("nested call-root aggregate match catch-all should emit LLVM IR");
@@ -15974,6 +16244,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("import-alias nested call-root aggregate match catch-all should emit LLVM IR");
@@ -16126,6 +16397,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("control-flow nested call-root aggregate match catch-all should emit LLVM IR");
@@ -16288,6 +16560,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect(
@@ -16353,6 +16626,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup guard/scrutinee/value block lowering should emit LLVM IR");
@@ -16399,13 +16673,14 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("match + question-mark lowering should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("define i64 @ql_2_main()"));
+    assert!(rendered.contains("define i64 @ql_match_question_2_main()"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
     assert!(!rendered.contains("does not support `?` lowering yet"));
 }
@@ -16437,6 +16712,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup + question-mark lowering should emit LLVM IR");
@@ -16477,13 +16753,14 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("cleanup-internal question-mark lowering should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("call i64 @ql_1_helper()"));
+    assert!(rendered.contains("call i64 @ql_cleanup_internal_question_mark_1_helper()"));
     assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(!rendered.contains("does not support `?` lowering yet"));
 }
@@ -16577,6 +16854,7 @@ async fn helper() -> Pair {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with async struct results should succeed");
@@ -16617,6 +16895,7 @@ async fn helper() -> [Int; 3] {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with async array results should succeed");
@@ -16662,6 +16941,7 @@ async fn helper() -> (Pair, [Int; 2]) {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with recursive aggregate async results should succeed");
@@ -16707,6 +16987,7 @@ async fn helper() -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with recursive aggregate async params should succeed");
@@ -16759,6 +17040,7 @@ async fn helper_wrap() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with zero-sized async aggregate results should succeed");
@@ -16803,6 +17085,7 @@ async fn helper() -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with zero-sized async aggregate params should succeed");
@@ -16844,6 +17127,7 @@ async fn helper() -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with spawned task handles should succeed");
@@ -16886,6 +17170,7 @@ async fn helper() -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with spawned bound task handles should succeed");
@@ -16932,6 +17217,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with spawned bound zero-sized task handles should succeed");
@@ -16977,6 +17263,7 @@ async fn helper() -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with spawned task-handle helpers should succeed");
@@ -17026,6 +17313,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with spawned zero-sized task-handle helpers should succeed");
@@ -17078,6 +17366,7 @@ async fn helper(flag: Bool) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect("static library build with conditionally spawned zero-sized task-handle helpers should succeed");
@@ -17132,6 +17421,7 @@ async fn helper(flag: Bool) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect("static library build with reverse-branch conditionally spawned zero-sized task-handle helpers should succeed");
@@ -17180,6 +17470,7 @@ async fn choose(flag: Bool) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect("static library build with conditionally spawned zero-sized async call helpers should succeed");
@@ -17230,6 +17521,7 @@ async fn choose(flag: Bool) -> Wrap {
                     clang: Some(mock_success_invocation(&dir)),
                     archiver: Some(mock_success_archiver_invocation(&dir)),
                 },
+                module_identity: None,
             },
         )
         .expect("static library build with reverse-branch conditionally spawned zero-sized async call helpers should succeed");
@@ -17288,6 +17580,7 @@ async fn helper(flag: Bool) -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -17357,6 +17650,7 @@ async fn helper(flag: Bool) -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -17414,6 +17708,7 @@ async fn helper() -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with spawned bound task-handle helpers should succeed");
@@ -17464,6 +17759,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect(
@@ -17512,6 +17808,7 @@ async fn helper() -> Int {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with spawned forwarded task-handle arguments should succeed");
@@ -17562,6 +17859,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with spawned forwarded zero-sized task handles should succeed");
@@ -17607,6 +17905,7 @@ async fn helper() -> Wrap {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
             },
+            module_identity: None,
         },
     )
     .expect("static library build with spawned zero-sized aggregate results should succeed");
@@ -17661,6 +17960,7 @@ async unsafe fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect("build should succeed");
@@ -17668,7 +17968,7 @@ async unsafe fn main() -> Int {
 
     assert_eq!(artifact.path, output);
     assert!(rendered.contains("define i32 @main()"));
-    assert!(rendered.contains("define ptr @ql_0_main()"));
+    assert!(rendered.contains("define ptr @ql_async_unsafe_main_0_main()"));
     assert!(!rendered.contains("does not support `unsafe fn` bodies yet"));
 }
 
@@ -17710,6 +18010,7 @@ async fn helper() -> Int {
                 clang: Some(mock_dynamic_library_invocation(&dir, &["q_export"])),
                 ..ToolchainOptions::default()
             },
+            module_identity: None,
         },
     )
     .expect("dynamic library build with supported async library bodies should succeed");
@@ -17764,6 +18065,7 @@ async fn helper() -> Int {
                 clang: Some(mock_dynamic_library_invocation(&dir, &["q_export"])),
                 ..ToolchainOptions::default()
             },
+            module_identity: None,
         },
     )
     .expect("dynamic library build with fixed-array for-await should succeed");
@@ -17812,6 +18114,7 @@ async fn helper() -> Int {
             output: Some(output),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("dynamic library build with non-fixed-shape for-await should still fail");
@@ -17855,6 +18158,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact =
@@ -17891,6 +18195,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -17927,6 +18232,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -17964,6 +18270,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18022,6 +18329,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18087,6 +18395,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -18128,6 +18437,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18185,6 +18495,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -18237,6 +18548,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18293,6 +18605,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18355,6 +18668,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18432,6 +18746,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18441,9 +18756,11 @@ fn main() -> Int {
     assert_eq!(artifact.path, output);
     assert!(rendered.matches("_match_guard0").count() >= 3);
     assert!(rendered.matches("call i1 @ql_").count() >= 3);
-    assert!(rendered.contains("call i1 @ql_1_enabled({ i1 }"));
-    assert!(rendered.contains("call i1 @ql_3_matches({ i64, i64 }"));
-    assert!(rendered.contains("call i1 @ql_5_contains([3 x i64]"));
+    assert!(rendered.contains("call i1 @ql_match_guard_aggregate_call_args_1_enabled({ i1 }"));
+    assert!(
+        rendered.contains("call i1 @ql_match_guard_aggregate_call_args_3_matches({ i64, i64 }")
+    );
+    assert!(rendered.contains("call i1 @ql_match_guard_aggregate_call_args_5_contains([3 x i64]"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
 }
 
@@ -18495,6 +18812,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18548,6 +18866,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18555,7 +18874,7 @@ fn main() -> Int {
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("define i64 @ql_1_main()"));
+    assert!(rendered.contains("define i64 @ql_match_guard_inline_projection_roots_1_main()"));
     assert!(rendered.matches("_match_guard0").count() >= 3);
     assert!(rendered.matches("icmp eq i64").count() >= 3);
     assert!(rendered.contains("add i64 %"));
@@ -18611,6 +18930,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18690,6 +19010,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18763,6 +19084,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -18837,6 +19159,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -18917,6 +19240,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -19004,6 +19328,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -19095,6 +19420,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -19171,6 +19497,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -19259,6 +19586,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -19326,6 +19654,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -19394,6 +19723,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -19486,6 +19816,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -19582,6 +19913,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -19631,6 +19963,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -19672,6 +20005,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -19719,6 +20053,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -19769,6 +20104,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact =
@@ -19820,6 +20156,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -19861,6 +20198,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -19902,6 +20240,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -19942,6 +20281,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -19990,6 +20330,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20025,6 +20366,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact =
@@ -20063,6 +20405,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20103,6 +20446,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20143,6 +20487,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20194,6 +20539,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20250,6 +20596,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20307,6 +20654,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -20367,6 +20715,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20405,6 +20754,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20439,6 +20789,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20478,6 +20829,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20520,6 +20872,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact =
@@ -20556,6 +20909,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20594,6 +20948,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact =
@@ -20635,6 +20990,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     let artifact = build_file(&source, &options)
@@ -20703,6 +21059,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("direct cleanup lowering should emit LLVM IR");
@@ -20740,6 +21097,7 @@ fn main() -> Int {
             output: Some(output.clone()),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect("direct cleanup should coexist with async helper definitions");
@@ -20782,6 +21140,7 @@ async fn helper() -> Int {
             output: Some(output),
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("build should fail");
@@ -20839,6 +21198,7 @@ fn add_one(value: Int) -> Int {
             output: None,
             c_header: None,
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("dynamic library build should require a public extern export");
@@ -20873,6 +21233,7 @@ fn main() -> Int {
             output: None,
             c_header: Some(BuildCHeaderOptions::default()),
             toolchain: ToolchainOptions::default(),
+            module_identity: None,
         },
     )
     .expect_err("header sidecars should be rejected for executables");
@@ -20914,6 +21275,7 @@ extern "c" pub fn q_print(value: Int) -> Void {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     let error = build_file(&source, &options)
@@ -20968,6 +21330,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
                 clang: Some(mock_dynamic_library_invocation(&dir, &["q_add"])),
                 ..ToolchainOptions::default()
             },
+            module_identity: None,
         },
     )
     .expect_err("header output path collisions should be rejected");

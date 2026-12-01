@@ -44,7 +44,7 @@ return await worker()
 
     assert!(rendered.contains("declare ptr @qlrt_task_await(ptr)"));
     assert!(rendered.contains("declare void @qlrt_task_result_release(ptr)"));
-    assert!(rendered.contains("define i64 @ql_1_helper__async_body(ptr %frame)"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_helper__async_body(ptr %frame)"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load i64, ptr %t"));
     assert!(rendered.contains("call void @qlrt_task_result_release(ptr %t"));
@@ -71,7 +71,7 @@ return await task
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("call ptr @ql_0_worker()"));
+    assert!(rendered.contains("call ptr @ql_test_module_0_worker()"));
     assert!(rendered.contains("store ptr %t"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load i64, ptr %t"));
@@ -101,9 +101,9 @@ return await schedule()
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_1_schedule()"));
-    assert!(rendered.contains("call ptr @ql_0_worker()"));
-    assert!(rendered.contains("call ptr @ql_1_schedule()"));
+    assert!(rendered.contains("define ptr @ql_test_module_1_schedule()"));
+    assert!(rendered.contains("call ptr @ql_test_module_0_worker()"));
+    assert!(rendered.contains("call ptr @ql_test_module_1_schedule()"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load i64, ptr %t"));
 }
@@ -133,8 +133,8 @@ return await next
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("call ptr @ql_0_worker()"));
-    assert!(rendered.contains("call ptr @ql_1_outer()"));
+    assert!(rendered.contains("call ptr @ql_test_module_0_worker()"));
+    assert!(rendered.contains("call ptr @ql_test_module_1_outer()"));
     assert!(rendered.matches("@qlrt_task_await").count() >= 2);
     assert!(rendered.contains("load ptr, ptr %t"));
     assert!(rendered.contains("load i64, ptr %t"));
@@ -171,7 +171,7 @@ return first + second
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("call ptr @ql_2_outer()"));
+    assert!(rendered.contains("call ptr @ql_test_module_2_outer()"));
     assert!(rendered.matches("@qlrt_task_await").count() >= 3);
     assert!(rendered.contains("load { ptr, ptr }, ptr %t"));
     assert!(rendered.contains("getelementptr inbounds { ptr, ptr }, ptr"));
@@ -250,7 +250,7 @@ return first + second
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("call ptr @ql_2_outer()"));
+    assert!(rendered.contains("call ptr @ql_test_module_2_outer()"));
     assert!(rendered.matches("@qlrt_task_await").count() >= 3);
     assert!(rendered.contains("load [2 x ptr], ptr %t"));
     assert!(rendered.contains("getelementptr inbounds [2 x ptr], ptr"));
@@ -328,8 +328,8 @@ return await task
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_1_schedule()"));
-    assert!(rendered.contains("call ptr @ql_1_schedule()"));
+    assert!(rendered.contains("define ptr @ql_test_module_1_schedule()"));
+    assert!(rendered.contains("call ptr @ql_test_module_1_schedule()"));
     assert!(rendered.contains("store ptr %t"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load i64, ptr %t"));
@@ -360,10 +360,10 @@ return await schedule()
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_1_schedule()"));
-    assert!(rendered.contains("call ptr @ql_0_worker()"));
+    assert!(rendered.contains("define ptr @ql_test_module_1_schedule()"));
+    assert!(rendered.contains("call ptr @ql_test_module_0_worker()"));
     assert!(rendered.contains("store ptr %t"));
-    assert!(rendered.contains("call ptr @ql_1_schedule()"));
+    assert!(rendered.contains("call ptr @ql_test_module_1_schedule()"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load i64, ptr %t"));
 }
@@ -396,9 +396,9 @@ return await schedule()
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_2_schedule()"));
-    assert!(rendered.contains("call ptr @ql_1_worker()"));
-    assert!(rendered.contains("call ptr @ql_2_schedule()"));
+    assert!(rendered.contains("define ptr @ql_test_module_2_schedule()"));
+    assert!(rendered.contains("call ptr @ql_test_module_1_worker()"));
+    assert!(rendered.contains("call ptr @ql_test_module_2_schedule()"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load { [0 x i64] }, ptr %t"));
 }
@@ -432,8 +432,8 @@ return await task
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_2_schedule()"));
-    assert!(rendered.contains("call ptr @ql_2_schedule()"));
+    assert!(rendered.contains("define ptr @ql_test_module_2_schedule()"));
+    assert!(rendered.contains("call ptr @ql_test_module_2_schedule()"));
     assert!(rendered.contains("store ptr %t"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load { [0 x i64] }, ptr %t"));
@@ -468,10 +468,10 @@ return await schedule()
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_2_schedule()"));
-    assert!(rendered.contains("call ptr @ql_1_worker()"));
+    assert!(rendered.contains("define ptr @ql_test_module_2_schedule()"));
+    assert!(rendered.contains("call ptr @ql_test_module_1_worker()"));
     assert!(rendered.contains("store ptr %t"));
-    assert!(rendered.contains("call ptr @ql_2_schedule()"));
+    assert!(rendered.contains("call ptr @ql_test_module_2_schedule()"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load { [0 x i64] }, ptr %t"));
 }
@@ -502,9 +502,9 @@ return await forwarded
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_1_forward(ptr %arg0)"));
+    assert!(rendered.contains("define ptr @ql_test_module_1_forward(ptr %arg0)"));
     assert!(rendered.matches("_forward(").count() >= 2);
-    assert!(rendered.contains("call ptr @ql_0_worker()"));
+    assert!(rendered.contains("call ptr @ql_test_module_0_worker()"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load i64, ptr %t"));
 }
@@ -539,9 +539,9 @@ return await forwarded
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_2_forward(ptr %arg0)"));
+    assert!(rendered.contains("define ptr @ql_test_module_2_forward(ptr %arg0)"));
     assert!(rendered.matches("_forward(").count() >= 2);
-    assert!(rendered.contains("call ptr @ql_1_worker()"));
+    assert!(rendered.contains("call ptr @ql_test_module_1_worker()"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load { [0 x i64] }, ptr %t"));
 }
@@ -567,7 +567,7 @@ return
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define void @ql_1_helper__async_body(ptr %frame)"));
+    assert!(rendered.contains("define void @ql_test_module_1_helper__async_body(ptr %frame)"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("call void @qlrt_task_result_release(ptr %t"));
     assert!(!rendered.contains("load void"));
@@ -593,7 +593,9 @@ return await worker()
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define { i1, i64 } @ql_1_helper__async_body(ptr %frame)"));
+    assert!(
+        rendered.contains("define { i1, i64 } @ql_test_module_1_helper__async_body(ptr %frame)")
+    );
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load { i1, i64 }, ptr %t"));
     assert!(rendered.contains("call void @qlrt_task_result_release(ptr %t"));
@@ -700,7 +702,7 @@ return await running
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("call ptr @ql_0_worker()"));
+    assert!(rendered.contains("call ptr @ql_test_module_0_worker()"));
     assert!(rendered.contains("call ptr @qlrt_executor_spawn(ptr null, ptr %t"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
 }
@@ -732,7 +734,7 @@ return await running
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("call ptr @ql_1_worker()"));
+    assert!(rendered.contains("call ptr @ql_test_module_1_worker()"));
     assert!(rendered.contains("call ptr @qlrt_executor_spawn(ptr null, ptr %t"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load { [0 x i64] }, ptr"));
@@ -796,8 +798,8 @@ return await running
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_1_schedule()"));
-    assert!(rendered.contains("call ptr @ql_1_schedule()"));
+    assert!(rendered.contains("define ptr @ql_test_module_1_schedule()"));
+    assert!(rendered.contains("call ptr @ql_test_module_1_schedule()"));
     assert!(rendered.contains("call ptr @qlrt_executor_spawn(ptr null, ptr %t"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
 }
@@ -1101,8 +1103,8 @@ return await running
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_2_schedule()"));
-    assert!(rendered.contains("call ptr @ql_2_schedule()"));
+    assert!(rendered.contains("define ptr @ql_test_module_2_schedule()"));
+    assert!(rendered.contains("call ptr @ql_test_module_2_schedule()"));
     assert!(rendered.contains("call ptr @qlrt_executor_spawn(ptr null, ptr %t"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load { [0 x i64] }, ptr"));
@@ -1135,7 +1137,7 @@ return await running
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_1_forward(ptr %arg0)"));
+    assert!(rendered.contains("define ptr @ql_test_module_1_forward(ptr %arg0)"));
     assert!(rendered.matches("_forward(").count() >= 2);
     assert!(rendered.contains("call ptr @qlrt_executor_spawn(ptr null, ptr %t"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
@@ -1172,7 +1174,7 @@ return await running
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_2_forward(ptr %arg0)"));
+    assert!(rendered.contains("define ptr @ql_test_module_2_forward(ptr %arg0)"));
     assert!(rendered.matches("_forward(").count() >= 2);
     assert!(rendered.contains("call ptr @qlrt_executor_spawn(ptr null, ptr %t"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
@@ -1406,7 +1408,9 @@ return await task
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define { [0 x i64] } @ql_1_worker__async_body(ptr %frame)"));
+    assert!(
+        rendered.contains("define { [0 x i64] } @ql_test_module_1_worker__async_body(ptr %frame)")
+    );
     assert!(rendered.contains("call ptr @qlrt_executor_spawn(ptr null, ptr %t"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %t"));
     assert!(rendered.contains("load { [0 x i64] }, ptr"));

@@ -28,6 +28,7 @@ fn main() -> Int {
         output: Some(output.clone()),
         c_header: None,
         toolchain: ToolchainOptions::default(),
+        module_identity: None,
     };
 
     assert!(
@@ -45,7 +46,7 @@ fn main() -> Int {
 
     let rendered = fs::read_to_string(output).expect("read emitted LLVM IR");
     assert!(rendered.contains("define i32 @main()"));
-    assert!(rendered.contains("define i64 @ql_1_main()"));
+    assert!(rendered.contains("define i64 @ql_sample_1_main()"));
 }
 
 #[test]
@@ -69,6 +70,7 @@ fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     assert!(
@@ -113,6 +115,7 @@ fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     assert!(
@@ -157,6 +160,7 @@ fn main() -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     assert!(
@@ -203,6 +207,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        module_identity: None,
     };
 
     assert!(
@@ -247,6 +252,7 @@ fn add_one(value: Int) -> Int {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
         },
+        module_identity: None,
     };
 
     assert!(

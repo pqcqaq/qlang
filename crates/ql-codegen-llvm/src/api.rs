@@ -16,7 +16,14 @@ pub enum CodegenMode {
 }
 
 pub struct CodegenInput<'a> {
+    /// Identity of this module: the `; ModuleID` of the IR and the module part
+    /// of every emitted symbol. It must differ between the translation units of
+    /// one program, because each restarts its item indexes at zero.
     pub module_name: &'a str,
+    /// File name of the source this module was built from, for `source_filename`.
+    /// It stays the real file name even when `module_name` is a qualified
+    /// identity that would not name a file.
+    pub source_file: &'a str,
     pub mode: CodegenMode,
     pub inline_runtime_support: bool,
     pub hir: &'a hir::Module,

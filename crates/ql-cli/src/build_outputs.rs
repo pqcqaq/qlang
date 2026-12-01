@@ -42,6 +42,7 @@ pub(crate) fn project_target_build_options(
 ) -> BuildOptions {
     let mut target_options =
         apply_manifest_default_profile(options, member.default_profile, profile_overridden);
+    apply_package_module_identity(&mut target_options, member);
     if !emit_overridden && target.kind == BuildTargetKind::Library {
         target_options.emit = BuildEmit::StaticLibrary;
     }
@@ -65,6 +66,7 @@ pub(crate) fn project_dependency_target_build_options(
 ) -> BuildOptions {
     let mut target_options =
         apply_manifest_default_profile(options, member.default_profile, profile_overridden);
+    apply_package_module_identity(&mut target_options, member);
     if !emit_overridden && target.kind == BuildTargetKind::Library {
         target_options.emit = BuildEmit::StaticLibrary;
     }
@@ -76,6 +78,21 @@ pub(crate) fn project_dependency_target_build_options(
     ));
     target_options.c_header = None;
     target_options
+}
+
+/// Give the module of `member` its package name, so the symbols it emits cannot
+/// collide with a symbol of the same index in another package.
+///
+/// The driver qualifies this with the source file stem, which keeps two libraries
+/// of one program (`std.io` and `std.fs`, say) apart even though both compile
+/// a `lib.ql` whose item indexes both start at zero.
+pub(crate) fn apply_package_module_identity(
+    target_options: &mut BuildOptions,
+    member: &WorkspaceBuildTargets,
+) {
+    if target_options.module_identity.is_none() {
+        target_options.module_identity = Some(member.package_name.clone());
+    }
 }
 
 pub(crate) fn apply_manifest_default_profile(

@@ -41,8 +41,8 @@ return await worker()
 
     // The async body and task-create wrapper must be emitted.
     assert!(
-        rendered.contains("define ptr @ql_1_main__async_body(ptr %frame)")
-            || rendered.contains("define ptr @ql_0_main__async_body(ptr %frame)")
+        rendered.contains("define ptr @ql_test_module_1_main__async_body(ptr %frame)")
+            || rendered.contains("define ptr @ql_test_module_0_main__async_body(ptr %frame)")
             || rendered.contains("__async_body")
     );
     assert!(rendered.contains("__async_entry"));
@@ -1065,11 +1065,14 @@ return await worker(Pair { left: 1, right: 2 }, [3, 4])
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_1_worker({ i64, i64 } %arg0, [2 x i64] %arg1)"));
+    assert!(
+        rendered
+            .contains("define ptr @ql_test_module_1_worker({ i64, i64 } %arg0, [2 x i64] %arg1)")
+    );
     assert!(rendered.contains("call ptr @qlrt_async_frame_alloc(i64 32, i64 8)"));
     assert!(rendered.contains("store { i64, i64 } %arg0, ptr %async_frame_field0"));
     assert!(rendered.contains("store [2 x i64] %arg1, ptr %async_frame_field1"));
-    assert!(rendered.contains("call ptr @ql_1_worker("));
+    assert!(rendered.contains("call ptr @ql_test_module_1_worker("));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr"));
     assert!(rendered.contains("load i64, ptr"));
     assert!(!rendered.contains("does not support `await` lowering yet"));
@@ -1102,11 +1105,14 @@ return await task
         &runtime_hooks,
     );
 
-    assert!(rendered.contains("define ptr @ql_1_worker({ i64, i64 } %arg0, [2 x i64] %arg1)"));
+    assert!(
+        rendered
+            .contains("define ptr @ql_test_module_1_worker({ i64, i64 } %arg0, [2 x i64] %arg1)")
+    );
     assert!(rendered.contains("call ptr @qlrt_async_frame_alloc(i64 32, i64 8)"));
     assert!(rendered.contains("store { i64, i64 } %arg0, ptr %async_frame_field0"));
     assert!(rendered.contains("store [2 x i64] %arg1, ptr %async_frame_field1"));
-    assert!(rendered.contains("call ptr @ql_1_worker("));
+    assert!(rendered.contains("call ptr @ql_test_module_1_worker("));
     assert!(rendered.contains("call ptr @qlrt_executor_spawn(ptr null, ptr %async_main_task)"));
     assert!(rendered.matches("@qlrt_executor_spawn").count() >= 2);
     assert!(rendered.matches("@qlrt_task_await").count() >= 2);
@@ -1140,10 +1146,10 @@ return await worker([], Wrap { values: [] }, [[]])
     );
 
     assert!(rendered.contains(
-        "define ptr @ql_1_worker([0 x i64] %arg0, { [0 x i64] } %arg1, [1 x [0 x i64]] %arg2)"
+        "define ptr @ql_test_module_1_worker([0 x i64] %arg0, { [0 x i64] } %arg1, [1 x [0 x i64]] %arg2)"
     ));
     assert!(rendered.contains("call ptr @qlrt_async_frame_alloc(i64 0, i64 8)"));
-    assert!(rendered.contains("call ptr @ql_1_worker("));
+    assert!(rendered.contains("call ptr @ql_test_module_1_worker("));
     assert!(rendered.contains("[0 x i64] zeroinitializer"));
     assert!(rendered.contains("[1 x [0 x i64]]"));
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr"));
@@ -1178,10 +1184,10 @@ return await task
     );
 
     assert!(rendered.contains(
-        "define ptr @ql_1_worker([0 x i64] %arg0, { [0 x i64] } %arg1, [1 x [0 x i64]] %arg2)"
+        "define ptr @ql_test_module_1_worker([0 x i64] %arg0, { [0 x i64] } %arg1, [1 x [0 x i64]] %arg2)"
     ));
     assert!(rendered.contains("call ptr @qlrt_async_frame_alloc(i64 0, i64 8)"));
-    assert!(rendered.contains("call ptr @ql_1_worker("));
+    assert!(rendered.contains("call ptr @ql_test_module_1_worker("));
     assert!(rendered.contains("[0 x i64] zeroinitializer"));
     assert!(rendered.contains("[1 x [0 x i64]]"));
     assert!(rendered.contains("call ptr @qlrt_executor_spawn(ptr null, ptr %async_main_task)"));

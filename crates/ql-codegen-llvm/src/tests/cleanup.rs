@@ -13,7 +13,7 @@ return 0
 "#,
     );
 
-    assert!(rendered.contains("define i64 @ql_1_main()"));
+    assert!(rendered.contains("define i64 @ql_test_module_1_main()"));
     assert!(rendered.contains("define i32 @main()"));
     assert!(rendered.contains("call void @first()"));
     assert!(!rendered.contains("does not support cleanup lowering yet"));
@@ -1286,8 +1286,8 @@ return 0
 
     assert!(rendered.contains("cleanup_while_cond"));
     assert!(rendered.contains("cleanup_while_body"));
-    assert!(rendered.contains("call i1 @ql_0_running()"));
-    assert!(rendered.contains("call void @ql_1_step()"));
+    assert!(rendered.contains("call i1 @ql_test_module_0_running()"));
+    assert!(rendered.contains("call void @ql_test_module_1_step()"));
     assert!(!rendered.contains("does not support cleanup lowering yet"));
 }
 
@@ -2606,9 +2606,9 @@ return match caller() {
 "#,
     );
 
-    assert!(rendered.contains("@ql_2_helper()"));
-    assert!(rendered.contains("@ql_3_caller()"));
-    assert!(rendered.contains("@ql_4_main()"));
+    assert!(rendered.contains("@ql_test_module_2_helper()"));
+    assert!(rendered.contains("@ql_test_module_3_caller()"));
+    assert!(rendered.contains("@ql_test_module_4_main()"));
     assert!(rendered.contains("extractvalue { i64, [1 x i64] }"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
     assert!(!rendered.contains("does not support `?` lowering yet"));

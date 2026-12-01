@@ -529,8 +529,22 @@ pub(crate) fn default_target_triple() -> &'static str {
     }
 }
 
-pub(crate) fn llvm_symbol_name(item_id: ItemId, name: &str) -> String {
-    format!("ql_{}_{}", item_id.index(), sanitize_symbol(name))
+/// Symbol of one Qlang item inside `module_identity`.
+///
+/// The module identity is part of the symbol because two modules of one program
+/// are separate translation units: their `ItemId`s both start at zero, so the
+/// item index alone would make `drop` of `File` in one library and `drop` of
+/// some unrelated type in a consumer link as one definition of `ql_6_drop`.
+/// The identity is the emitting module's fully-qualified name (package name plus
+/// source file stem, see `ql_driver::BuildOptions::module_identity`), which is
+/// stable per source file and independent of the compilation order.
+pub(crate) fn llvm_symbol_name(module_identity: &str, item_id: ItemId, name: &str) -> String {
+    format!(
+        "ql_{}_{}_{}",
+        sanitize_symbol(module_identity),
+        item_id.index(),
+        sanitize_symbol(name)
+    )
 }
 
 /// Symbol of one instantiation of a generic item: the plain symbol plus the type

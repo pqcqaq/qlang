@@ -168,6 +168,16 @@ pub struct BuildOptions {
     pub output: Option<PathBuf>,
     pub c_header: Option<BuildCHeaderOptions>,
     pub toolchain: ToolchainOptions,
+    /// Identity of the module being lowered into LLVM IR symbols.
+    ///
+    /// Every object file of one program is its own translation unit whose item
+    /// indexes restart at zero, so the symbols carry this identity to stay apart:
+    /// without it a `drop` of `File` in a library and an unrelated `drop` in a
+    /// consumer are both `ql_6_drop` and the link fails with `multiple
+    /// definition`. Builders that know it set this to the package the source
+    /// belongs to, and the driver qualifies it with the source file stem (see
+    /// `module_symbol_identity`); left unset the identity is the file stem.
+    pub module_identity: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -293,7 +303,12 @@ pub fn build_source_with_link_inputs(
         )));
     }
 
-    let codegen = prepare_build_codegen(path, source, options.emit)?;
+    let codegen = prepare_build_codegen(
+        path,
+        source,
+        options.emit,
+        options.module_identity.as_deref(),
+    )?;
     let outputs = resolve_build_outputs(path, options, additional_link_inputs)?;
 
     if let Some(parent) = outputs.output_path.parent() {
@@ -348,6 +363,7 @@ fn prepare_build_codegen(
     path: &Path,
     source: &str,
     emit: BuildEmit,
+    module_identity: Option<&str>,
 ) -> Result<BuildCodegenPreparation, BuildError> {
     let source = source.to_owned();
     let analysis = match catch_unwind(AssertUnwindSafe(|| analyze_source(&source))) {
@@ -379,10 +395,12 @@ fn prepare_build_codegen(
     let exported_symbols = exported_symbols_for_emit(&analysis, emit)?;
     let runtime_diagnostics = runtime_requirement_diagnostics(&analysis, emit);
     let runtime_hooks = collect_runtime_hooks_for_codegen(&analysis, emit);
-    let module_name = default_module_name(path);
+    let module_name = module_symbol_identity(path, module_identity);
+    let source_file = default_module_name(path);
     let ir = match catch_unwind(AssertUnwindSafe(|| {
         emit_module(CodegenInput {
             module_name: &module_name,
+            source_file: &source_file,
             mode: codegen_mode(emit),
             inline_runtime_support: emit == BuildEmit::DynamicLibrary,
             hir: analysis.hir(),
@@ -1093,6 +1111,24 @@ fn toolchain_failure(error: ToolchainError, preserved_artifacts: Vec<PathBuf>) -
     BuildError::Toolchain {
         error,
         preserved_artifacts,
+    }
+}
+
+/// Identity of the emitting module: `<package>__<stem>` when the builder knows
+/// the package, the plain file stem otherwise.
+///
+/// Both parts are deterministic per source file — the package name comes from the
+/// manifest and the stem from the path — and neither depends on the order sources
+/// are compiled in, so the LLVM symbols of one file stay stable across builds.
+/// The `__` separator cannot occur inside either part: `sanitize_symbol` keeps
+/// single underscores of a package name or a file stem, but a real Qlang package
+/// name is dot/letter/digit/`-` only and the stem is a file name, so a
+/// double underscore still separates the two parts unambiguously.
+fn module_symbol_identity(path: &Path, package_name: Option<&str>) -> String {
+    let stem = default_module_name(path);
+    match package_name.map(sanitize_symbol) {
+        Some(package) if !package.is_empty() => format!("{package}__{stem}"),
+        _ => stem,
     }
 }
 
