@@ -1,6 +1,6 @@
 # 开发计划
 
-> 最后同步：2026-11-30
+> 最后同步：2026-12-02
 
 只记录当前开发顺序和可执行约束。不写日期承诺，不写流水账。
 
@@ -17,7 +17,7 @@
 | 顺序 | 主题 | 目标 |
 | --- | --- | --- |
 | 1 | 项目可用性 | `ql project/check/build/run/test` 在真实本地 workspace 中稳定工作 |
-| 2 | stdlib | 收口 5 个包的 public API，扩 downstream smoke |
+| 2 | stdlib | 收口 10 个包的 public API，扩 downstream smoke |
 | 3 | generics/backend | 补齐 generic monomorphization 和 dependency-aware backend |
 | 4 | LSP/VSCode | 补齐真实 workspace 下的导航、补全、格式化、code action |
 | 5 | 分发准备 | release、VSIX、CI、JSON 输出、安装文档 |
@@ -30,8 +30,8 @@
 ### CLI 模块化
 
 - `ql-cli` 主入口已收口到命令分发。check、build、run、test、project 的 pipeline 已各自成模块。
-- 内联测试已外置 82 个 `*_tests.rs`（在 ql-cli 与 ql-lsp 两个 crate 内）：`ql-cli` 81 个，`ql-lsp` 1 个。
-- `crates/ql-cli/tests/` 有 144 个集成测试文件，`crates/ql-lsp/tests/` 有 418 个。
+- 内联测试已外置 92 个 `*_tests.rs`（实测于 2026-12-02）：`ql-cli` 87 个，`ql-lsp` 1 个，`ql-diagnostics` / `ql-fmt` / `ql-lexer` / `ql-parser` 各 1 个。
+- `crates/ql-cli/tests/` 有 163 个集成测试文件，`crates/ql-lsp/tests/` 有 418 个（实测于 2026-12-02）。
 - 还剩：继续拆 CLI 大边界，外置剩余内联测试。每次移动都必须行为不变，并跑真实 workspace smoke。
 
 ### build
@@ -52,7 +52,7 @@
 - test 已分成 command、discovery、execution、pipeline、reporting。
 - 已覆盖 package-under-test、direct dependency 和 local generic 三类桥接路径。
 - 还剩：与 build/run 对齐 selector、profile 和 JSON failure 合同。
-- `cargo test -p ql-cli --test executable_examples` 已绿：sync 72 例、async 222 例逐个构建并运行。
+- `cargo test -p ql-cli --test executable_examples` 已绿：sync 83 例、async 222 例逐个构建并运行（实测于 2026-12-02）。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例是 Windows + MinGW 上 `--emit dylib` 导出符号用 MSVC 语法、GNU ld 不认，现在导出改走 `<stem>.export.def` 模块定义文件（`crates/ql-driver/src/toolchain.rs:192`）。
 
 ### project
@@ -69,15 +69,15 @@
 
 ### stdlib
 
-- 5 个包（`std.core`、`std.option`、`std.result`、`std.array`、`std.test`）和 `examples/starter` 都在。
+- 10 个包（`std.core`、`std.option`、`std.result`、`std.array`、`std.test`、`std.string`、`std.io`、`std.memory`、`std.strconv`、`std.hashmap`）和 `examples/starter` 都在（实测于 2026-12-02：`stdlib/qlang.toml` 的 members 共 11 项）。
 - 新 API 必须用泛型和数组长度泛型表达，不新增固定 arity 包装。
-- 还剩：修 `std.test` smoke 的链接期缺符号问题，再扩 downstream smoke。
+- `ql test stdlib` 已绿：11 passed / 0 failed（实测于 2026-12-02），覆盖 10 个包加 `examples/starter` 各自的 `tests/smoke.ql`。`std.test` smoke 的链接期缺符号问题已不再是阻塞项。
 - 自举档位 B0 要求 stdlib 不再依赖 Rust 侧桥接。这条决定 stdlib 的下一个边界：[自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 
 ### 自举前置能力
 
 - 前四项已修（2026-11-29）：常量归一化、位运算、窄整数与 `as`、指针与 `none`，见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap) 的「已修的阻塞项」。
-- 剩下三项的顺序是：堆、字符串读写、文件 I/O。
+- 堆与文件 I/O 也已落地（2026-11-30 / 2026-12-02 实测）：堆是 `std.array` 的 `vec_*` 加 `std.memory` 的库级容器；文件 I/O 是 `std.io` 的 `File` / `FileHandle` 加 RAII 关闭。`examples/record-report` 已经只用标准库写出 2794 行的真实程序。剩下的是字符串读写：`s[0]`、`s.len()`、`a + b` 仍不被语言接受，只能用 `std.string` 的 21 个 `pub fn` 显式调用。
 - 每条都先在 `crates/ql-typeck` 与 `crates/ql-codegen-llvm` 落地，再进 stdlib。
 - 完整判断、阻塞项清单与四阶段拆分见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 

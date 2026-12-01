@@ -1,6 +1,6 @@
 # 自举路线图
 
-> 最后同步：2026-11-30。能力清单以 [当前支持基线](/roadmap/current-supported-surface) 为准；本页只保留自举的判断、阻塞项与推进切片。
+> 最后同步：2026-12-02。能力清单以 [当前支持基线](/roadmap/current-supported-surface) 为准；本页只保留自举的判断、阻塞项与推进切片。
 
 自举是 Qlang 的语言目标：用 Qlang 写 Qlang 编译器。本页把这条目标拆成判定标准、当前阻塞项和四个阶段。当前事实面以 [开发计划](/roadmap/development-plan) 与 [当前支持基线](/roadmap/current-supported-surface) 为准。
 
@@ -10,7 +10,7 @@
 
 | 档位 | 内容 | 验收 |
 | --- | --- | --- |
-| B0 标准库自举 | `stdlib` 全部用 Qlang 写成，不再依赖 Rust 侧桥接 | `ql test stdlib` 全绿，且 5 个包的 `src/lib.ql` 覆盖现有 public API |
+| B0 标准库自举 | `stdlib` 全部用 Qlang 写成，不再依赖 Rust 侧桥接 | `ql test stdlib` 全绿，且 10 个包的 `src/lib.ql` 覆盖现有 public API |
 | B1 前端自举 | `ql-lexer`、`ql-parser`、`ql-hir` 三步用 Qlang 重写 | 用 Qlang 版前端解析 `fixtures/parser/` 与 `crates/` 下全部回归语料，结果与 Rust 版逐字节一致 |
 | B2 完全自举 | 前端加 typeck、MIR、codegen 全部用 Qlang 写 | stage1 由 Rust 版编译；stage2 由 stage1 编译；stage2 再编译自己能复现同一份产物 |
 
@@ -22,22 +22,22 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 ### 没有内置容器
 
-- 没有 `Box`；`Box[Int]` 报 `unresolved type `Box``。
-- 没有语言内置的 `Vec`。可增长数组现在是 `std.array` 的库级模式：`struct Vec[T] { store: *mut T, length: Int, capacity: Int }` 加 13 个 `vec_*` 函数（`vec_new` / `vec_push` / `vec_at` / `vec_set` / `vec_len` / `vec_capacity` / `vec_free` 等，`realloc` / `free` 走 `extern "c"`）。回归：`ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql`（退出码 142）、`fixtures/codegen/pass/vec_grow_container.ql`。
+- 没有语言级 `Box`；`Box[Int]` 报 `unresolved type `Box``。`std.memory` 有库级的 `Box[T] { pointer: *mut T }` 与 `Block`，是 `pub struct` 而不是内建类型。
+- 没有语言内置的 `Vec`。可增长数组现在是 `std.array` 的库级模式：`struct Vec[T] { store: *mut T, length: Int, capacity: Int }` 加 12 个 `vec_*` 函数（`vec_new` / `vec_push` / `vec_set` / `vec_len` / `vec_capacity` / `vec_free` 等，`realloc` / `free` 走 `extern "c"`）。回归：`ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql`（退出码 142）、`fixtures/codegen/pass/vec_grow_container.ql`。
 - 堆入口仍只有两条：codegen 内联的 runtime 支持，以及用户自己 `extern "c"` 声明 `malloc` / `realloc` / `free`。证据：`crates/ql-codegen-llvm/src/emitter.rs` 的 `render_runtime_heap_declarations`。没有语言级 `alloc` / `dealloc`。
 - 裸指针的缺口已补齐：`*p = v` 写穿、指针加减整数、指针相减、指针有序比较、指针互转与指针转整数都已实现（见 `## 已修的阻塞项`）。剩余的是 `&arr[i]` / `&holder.field` 取地址与越界偏移检查。
 
 ### 字符串是只读视图
 
-2026-11-30 复测，下列报错原文不变。
+2026-12-02 复测，下列报错原文不变。
 
 - LLVM 表示是 `{ ptr, i64 }`。证据：`crates/ql-codegen-llvm/src/abi.rs:22`。
 - 布局固定 16 字节。证据：`crates/ql-codegen-llvm/src/abi.rs:26`。
-- `s[0]` 报 `indexing is not supported on type String; only arrays and tuples are indexable`。
-- `s.len()` 报 `unknown member `len` on type `String``（`extend String` 能自己给 `String` 加方法，标准库还没这么写）。
-- `a + b` 报 `binary operator + expects numeric operands, found String and String`。
-- 能做的：当参数、当返回、`==`、字典序比较、放进 struct 字段。
-- `for c in s` 过 `ql check`，到 codegen 报 `does not support for lowering yet`。字符串扫描无处可写。
+- `s[0]` 报 `indexing is not supported on type `String`; only arrays and tuples are indexable`。
+- `s.len()` 报 `unknown member `len` on type `String`。`String` 上没有方法，读它要靠库函数：`std.string` 的 21 个 `pub fn`（`len` / `byte_at` / `slice` / `concat` / `index_of` / `replace` / `split_into` 等）写成 `str.len(text)` 这样显式调用。跨包 `extend String { pub fn len }` 也能给 `String` 加方法，但消费者必须写 `use dep.String.len` 才会挂上；只写裸 `use dep` 仍报 `unknown member`。
+- `a + b` 报 `binary operator + expects numeric operands, found String and String`；拼接用 `std.string` 的 `concat`。
+- 能做的：当参数、当返回、`==`、字典序比较、放进 struct 字段，以及在库层做长度、切片、拼接、查找与替换。
+- `for c in s` 过 `ql check`，到 codegen 报 `does not support for lowering yet`。按字节扫描要写 `while` 加 `str.byte_at`。
 
 ### 字面量缺一半
 
@@ -50,24 +50,26 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 ### 集合仍以定长为主
 
-- 数组类型只有 `{ element, len }`。证据：`crates/ql-typeck/src/types.rs:14`。
+- 数组类型只有 `{ element, len }`。证据：`crates/ql-typeck/src/types.rs:17`。
 - 数组字面量不能拼接：`[a, 4]` 报 `array literal item has type mismatch`。
 - `a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`；`extend [Int; N]` 能补上这类方法，但泛型接收者还不能生成代码。
-- `std.array` 现在有 25 个 `pub fn`：12 个定长数组 helper 加 13 个 `vec_*`。可增长容器只到库级模式（见 `### 没有内置容器`），没有语言内置容器类型。
-- 编译器需要可增长的 token 流、诊断表、符号表、图节点表。`Vec[T]` 模式够表达，但缺语言层容器、`HashMap` 与容量/生命周期便利。
+- `std.array` 现在有 22 个 `pub fn`：10 个定长数组 helper 加 12 个 `vec_*`。可增长容器只到库级模式（见 `### 没有内置容器`），没有语言内置容器类型。
+- 关联容器有了库级实现：`std.hashmap` 的 `MapIntInt` 是 `Int` 到 `Int` 的开放寻址表（`map_new` / `map_insert` / `map_get` / `map_remove` / `map_contains` 等，实测于 2026-12-02）。够写以 `Int` 为键的符号表索引；键类型要换成 `String` 还得自己写一份。
+- 编译器需要可增长的 token 流、诊断表、符号表、图节点表。`Vec[T]` 模式够表达，但缺语言层容器与容量/生命周期便利。
 
 ### 泛型进不了后端
 
-- 泛型函数定义直接 lower 仍报 ``does not support generic functions yet``。证据：`crates/ql-codegen-llvm/src/emitter.rs:890`。
+- 泛型函数定义直接 lower 仍报 ``does not support generic functions yet``。证据：`crates/ql-codegen-llvm/src/emitter.rs:1127`。
 - 绕过办法只有 direct-call specialization：调用点先展开成具体实例，实例本身已无泛型参数。泛型函数不被调用就不 lower，此时不报错；被当函数值取用仍报 `does not support generic functions yet`。
-- 泛型 struct 现在能部分用：`let b: Box2[Int] = Box2 { value: 42 }` 这类由上下文推断字面量的写法能 `ql build`；显式写 `Box2[Int] { value: 42 }` 仍报 ``expected `;` or end of block``。
-- 跨包导入值现在走 module-qualified bridge：本地项目依赖 `stdlib` 后可以导入类型与函数并构建运行（2026-11-30 实测）。直接 `imported value lowering` 的拒绝路径仍在，证据：`crates/ql-codegen-llvm/src/emitter.rs:6362`。
+- 泛型 struct 现在能部分用：`let b: Box2[Int] = Box2 { value: 42 }` 这类由上下文推断字面量的写法能 `ql build`；显式写 `Box2[Int] { value: 42 }` 仍报 ``expected `;` or end of block``。泛型 impl 的方法也已能 lower（2026-12-01）。
+- 跨包导入值现在走 module-qualified bridge：本地项目依赖 `stdlib` 后可以导入类型与函数并构建运行（2026-12-02 实测）。直接 `imported value lowering` 的拒绝路径仍在，证据：`crates/ql-codegen-llvm/src/emitter.rs:7049`。
 - 真正的 monomorphization（泛型函数体与泛型 struct 体直接 lower）还没做。
 
-### 没有文件与进程 I/O
+### 文件 I/O 已有，进程 I/O 仍没有
 
+- 文件 I/O 已经不是阻塞项。`std.io` 是纯 Qlang 包：`open` 返回一个持有 `FILE*` 的 `File`，`impl Drop for File` 在作用域结束时关闭它，`FileHandle` 是可复制的视图，提供 `is_open` / `read` / `write` / `seek` / `size` / `close`。另有一次性的 `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path`。路径走 `_w` 系列入口，非 ASCII 路径可用；位置是 64 位。回归：`stdlib/packages/io/tests/smoke.ql` 的 16 个 case。已经在用它的真实程序：`examples/record-report`。
 - `ql-runtime` 只有能力枚举、hook 契约与 `InlineExecutor`。它没有 native 实现。证据：`crates/ql-runtime/src/capability.rs`、`crates/ql-runtime/src/hook.rs`。
-- 读 `.ql`、写 `.ll`、调外部工具都要走 C ABI。`extern "c"` 已能调 `Int` 参数的函数。
+- 进程 I/O 仍没有：既没有语言级的 `exec`，也没有 `ql-runtime` 的受控封装。要起子进程只能自己 `extern "c"` 声明 `system` 之类。
 
 ### 表达式面偏窄
 
@@ -76,13 +78,16 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 元组字段访问 `p.0` 报 `expected expression`；`p[0]` 与 `let (a, b) = p` 可用。
 - `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
 - `loop` 只是语句。`let x = loop { break 1 }` 报 `expected expression`。
+- struct 模式进 `match` 已可用：`match p { Point { x: 7, y: 9 } => 11, _ => 22 }` 能编译运行（2026-12-02 实测）。仍未做：或模式、元组模式与范围模式。
+- 关联函数调用已可用：`impl User { pub fn from_id(id: Int) -> User }` 之后 `User.from_id(1)` 能编译运行（2026-12-02 实测）。
 
 ### 没有 prelude
 
 - `Result`、`Option` 不在预置作用域。`fn f() -> Result[Int, Int]` 报 `unresolved type Result`。
 - 必须写 `use std.result.{Result}`。`use` 语句不接受行尾分号，写 `use std.result.{Result};` 报 `expected item declaration`。
-- `use` 之后 `Result`、`Option` 现在可以作函数返回类型并在调用点 lower（2026-11-30 实测：项目内 `fn halve(value: Int) -> Result[Int, Int]` 加 `match` 调用点，`ql build` 退出 0、`ql run` 退出 42）。但每个文件都要显式 `use`，`use` 语句不接受行尾分号这一点不变。
-- 编译器内部类型用起来会很啰嗦。这不是阻塞项，但会一直挂着。
+- 组导入可用：`use std.option.{Option}`、`use dep.{Handle, open_handle, write_marker}` 都能 `ql check` 通过并运行（2026-12-02 实测）。
+- 模块限定调用跨多个依赖也可用：`use std.array as arr` 加 `use std.string as str` 后，`arr.len(values)` 与 `str.len(text)` 同时可用（2026-12-02 实测）。
+- 每个文件都要显式 `use`，`use` 语句不接受行尾分号这一点不变。编译器内部类型用起来会很啰嗦。这不是阻塞项，但会一直挂着。
 
 ## 已修的阻塞项
 
@@ -93,10 +98,18 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 裸指针（2026-11-29）。`*const T` / `*mut T` 类型、`&x` 取地址、`*p` 解引用、`none` 空值、指针 `==` / `!=` 已实现，解引用与取地址要求 `unsafe {}`。实现在 `crates/ql-ast/src/expr.rs` 的 `UnaryOp::Deref` / `AddressOf`、`crates/ql-parser/src/parser/expr.rs` 的一元产生式、`crates/ql-typeck/src/typing.rs` 的 `require_unsafe_context`、`crates/ql-codegen-llvm/src/abi.rs` 的 `Ty::Pointer` 映射。回归：`ramdon_tests/executable_examples/64_sync_raw_pointer_address_and_deref.ql`（退出码 66）、`65_sync_raw_pointer_none_null_values.ql`（退出码 42）、`tests/codegen/pass/raw_pointers.ll`。当时未做的 `*p = v` 赋值与指针算术已在 2026-11-30 补齐（见下方条目）；`*const` 到 `*mut` 的隐式转换仍需显式 cast。
 - 整数常量归一化（2026-11-29）。十六进制、二进制、八进制、下划线写法现在先转成十进制再进 LLVM IR。实现在 `crates/ql-codegen-llvm/src/literals.rs`，接线在 `crates/ql-codegen-llvm/src/renderer.rs` 的三处常量渲染与 `src/analysis.rs` 的两处 match pattern 渲染。回归：`ramdon_tests/executable_examples/61_sync_integer_literal_radix_normalization.ql` 与 `tests/codegen/pass/integer_literal_radix_normalization.ll`。
 - 裸指针写穿与算术（2026-11-30）。`*p = v`、`p + n` / `p - n`、指针相减、指针有序比较、`&x` 的 const 跟随绑定、指针互转与指针转整数已实现。回归：`ramdon_tests/executable_examples/66_sync_raw_pointer_write_through_and_arithmetic.ql`（退出码 42）、`67_sync_raw_pointer_binding_address_identity.ql`（42）、`70_sync_raw_pointer_retype_and_address_casts.ql`（42）、`71_sync_raw_pointer_loop_address_of.ql`（42），以及 `fixtures/codegen/pass/pointer_write_through_and_arithmetic.ql`、`pointer_casts.ql`。仍未做：`&arr[i]` / `&holder.field` 取地址、越界偏移检查、整数转指针。
-- 可增长 `Vec` 库模式（2026-11-30）。`std.array` 增加 13 个 `vec_*` 函数，`Vec[T]` 用裸指针与 `extern "c"` 的 `realloc` / `free` 表达。回归：`ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql`（退出码 142）与 `tests/codegen/pass/vec_grow_container.ll`。
+- 可增长 `Vec` 库模式（2026-11-30）。`std.array` 增加 13 个 `vec_*` 函数，`Vec[T]` 用裸指针与 `extern "c"` 的 `realloc` / `free` 表达。回归：`ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql`（退出码 142）与 `tests/codegen/pass/vec_grow_container.ll`。2026-12-01 的 API 收敛删掉了 `vec_at_or`，现存 12 个（实测于 2026-12-02）。
 - 泛型返回类型从调用实参推断（2026-11-30）。`fn identity[T](value: T) -> T` 这类返回类型可复用实参类型。实现在 `crates/ql-typeck/src/types.rs` 与 `typing.rs`，回归 `crates/ql-typeck/tests/generics.rs`。
 - 跨包导入值的模块限定 bridge（2026-11-30）。依赖 `stdlib` 的项目可以导入并使用其公开函数与类型。实现在 `crates/ql-cli/src/dependency_bridge_package_import_values.rs` 与 `dependency_bridge_package_imports.rs`。
 - `var self` 按引用写回（2026-11-30）。`extend` 方法的 `var self` 现在写回调用方。回归：`ramdon_tests/executable_examples/72_sync_var_self_receiver_write_back.ql`（退出码 42）与 `tests/codegen/pass/var_self_receiver_write_back.ll`。
+- 析构、`match` 的 struct 模式与泛型 impl 方法（2026-12-01）。作用域出口与 `?` 的错误边上都会发 drop glue；drop flag 让移动出去的值跳过析构，聚合先跑自己的析构再跑可析构字段，数组按索引顺序逐个析构。struct 模式分支用 `extractvalue` 加 `icmp eq` 比较每个字面量字段，简写字段在分支块里绑定。泛型 impl 方法按实际用到的 (impl, substitution) 各生成一个 `__inst_` 实例，`Pair[Int]` 与 `Pair[Bool]` 不再共享同一份方法体。实现在 `crates/ql-codegen-llvm/src/mono.rs`。回归：`ramdon_tests/executable_examples/77_sync_destructors_run_at_scope_exit.ql`（退出码 42）、`78_sync_generic_impl_method_instantiations.ql`（42）、`79_sync_match_struct_destructuring.ql`（42）、`80_sync_moves_and_field_drops_run_once.ql`（42）、`81_sync_array_elements_drop_in_index_order.ql`（42）。
+- `?` 的真实传播与类型检查（2026-12-01）。`expr?` 在 MIR 里降成成功边与失败边两条路径，失败边按 `return` 把错误值交回调用方，并在返回前跑完本帧的 `defer` 与析构。类型检查同时收紧：操作数不是 `Result` 或 `Option` 时报 `` the `?` operator expects a `Result` or `Option` value, found `Step` ``，证据 `crates/ql-typeck/src/typing.rs:1527`。实测于 2026-12-02：`use std.result.Result as Result` 的项目里 `let inner: Int = take(value)?` 走成功路径退出 43，走错误路径退出 39。回归：`ramdon_tests/executable_examples/82_sync_question_mark_early_return_cleanup.ql`（退出码 42）、`crates/ql-cli/tests/codegen_cleanup_question_marks.rs`。
+- 符号按模块身份限定（2026-12-02）。`llvm_symbol_name(module_identity, item_id, name)` 把模块身份写进符号名，identity 是包名加源文件名 stem（例如 `std.io__lib`），两个包各有一个 `lib` 不再撞符号；`extern "c"` 导出的符号不限定。实现在 `crates/ql-codegen-llvm/src/naming.rs:541`。回归：`crates/ql-cli/tests/project_run_dependency_symbol_mangling.rs`；当时 140 份 golden IR 已按新符号名重基线，现在 `tests/codegen/pass/` 有 142 份 `.ll`（实测于 2026-12-02）。
+- `ql test` 转发被测包自己的析构（2026-12-02）。`ql test <pkg>` 生成的测试外壳现在会渲染被测包的 `impl Drop` 转发器，包内带析构的类型在测试进程里也能在作用域出口析构。回归：`crates/ql-cli/src/dependency_bridge_package_under_test_collection_tests.rs` 的 `package_under_test_collection_includes_drop_forwarders`。
+- 跨包 `impl Drop` 与 `std.io` 的 RAII（2026-12-01，`std.io` 侧 2026-12-02）。接口文件现在记录 `impl Drop`，消费侧生成本地 `impl Drop` 并转发到依赖导出的 `extern "c"` 入口；在此之前，带析构的值跨包要么静默泄漏要么析构两次。`std.io` 的 `File` 直接用这条通道在作用域结束时关闭 `FILE*`，`FileHandle` 是可复制的视图，重复关闭幂等。实测于 2026-12-02：依赖包声明 `pub struct Handle` 加 `impl Drop` 写标记文件，消费侧 `ql run` 退出 42 且标记文件存在。回归：`crates/ql-cli/tests/project_run_dependency_destructor.rs`、`stdlib/packages/io/tests/smoke.ql`。
+- 关联调用（2026-12-01）。`Type.method(...)` 与 `impl[T] X[T]` 的方法现在有跨包转发器，消费侧可以调 `User.from_id(1)`。实测于 2026-12-02：`impl User { pub fn from_id(id: Int) -> User }` 之后 `User.from_id(1)` 的 `ql run` 退出 42。回归：`crates/ql-cli/tests/codegen_associated_calls_ir.rs`、`ramdon_tests/executable_examples/75_sync_associated_function_calls.ql`（退出码 42）。
+- 依赖里 `extend` 内置类型的方法（2026-12-01）。依赖包写 `extend String { pub fn len }`，消费侧 `use dep.String.len` 之后 `text.len()` 可达，走的是 struct 方法已有的 source-splice 通道；两个包给同一个内置类型扩同名方法是诊断而不是悄悄择一。实测于 2026-12-02：`use probe.extlib.String.len` 加 `text.len()` 的 `ql run` 退出 40。注意 `use dep` 这种裸包名不行，要写 `use dep.Type.method`。回归：`crates/ql-cli/tests/project_run_dependency_builtin_extend_methods.rs`。
+- 组导入与模块限定调用跨包（2026-12-01）。`use pkg.{a, b}` 与 `use pkg as p` 现在都能进 bridge，不再只支持单名 `use`。实测于 2026-12-02：`use std.option.{Option}`、`use dep.{Handle, open_handle, write_marker}`，以及 `use std.array as arr` 与 `use std.string as str` 并存后 `arr.len(values)` / `str.len(text)` 都 `ql run` 退出 42。回归：`crates/ql-cli/tests/project_run_dependency_group_imports.rs`。
 
 ## 已经能用的
 
@@ -106,15 +119,15 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - `while` 循环；`defer` 按作用域 LIFO 执行。
 - `struct`、嵌套 struct、字段赋值、`o.inner.v` 链式取字段。
 - 定长数组、数组索引与索引赋值、多维数组 `[[Int; 2]; 2]`。
-- `enum` 带 payload；`match` 支持整数字面量、布尔、字符串字面量、payload 绑定、guard、嵌套与无兜底分支（2026-11-30 实测）。`struct` 解构只在 `let Point { x, y } = p` 绑定里可用，`match` 的 struct 模式到 codegen 仍报 `does not support match lowering yet`。
+- `enum` 带 payload；`match` 支持整数字面量、布尔、字符串字面量、payload 绑定、guard、嵌套与无兜底分支（2026-11-30 实测）。`struct` 解构在 `let Point { x, y } = p` 绑定与 `match` 的 struct 模式里都可用；struct 模式分支按字面量字段比较、简写字段在分支里绑定（2026-12-02 实测：`Point { x: 7, y: 9 } => 11, _ => 22` 的 `ql run` 退出 42）。仍未做：或模式、元组模式、范围模式。
 - `match` 可作表达式，`if` 可作表达式。
 - `trait` 声明与 `impl Trait for Type`；`extend` 给 struct 加方法。
 - `extern "c"` 块、`unsafe {}` 块、`ql ffi header` 生成头文件。
 - 泛型 free function 的 direct-call specialization；泛型返回类型可从调用实参推断；上下文推断字面量的泛型 struct 可用（`let b: Box2[Int] = Box2 { value: 42 }`）；数组长度泛型参数可当 `Int` 读。
 - 函数值传递与调用。
-- `?` 在 `Result` 返回位置上可解析。
 - 函数返回 struct 与返回定长数组，调用点取值可用。
-- 函数返回 `Option` 与 `Result` 已能在调用点 lower（2026-11-30 实测，见 `### 没有 prelude`）。`?` 仍没有真实传播语义：`let half: Int = halve(value)?` 报 `local binding value has type mismatch: expected Int, found Result[Int, Int]`。
+- 函数返回 `Option` 与 `Result` 已能在调用点 lower（2026-11-30 实测，见 `### 没有 prelude`）。
+- `?` 有真实的错误传播语义（2026-12-01 起）。`let inner: Int = take(value)?` 在成功时取到内值、失败时从当前函数提前返回错误，返回前跑完本帧的 `defer` 与析构。实测于 2026-12-02：`use std.result.Result as Result` 的项目里成功路径退出 43、错误路径退出 39。操作数不是 `Result` 或 `Option` 时是类型错误，不再是语法接受。
 - 裸指针：`*const T` / `*mut T`、`&x` 取地址、`*p` 解引用、`none` 空值、`*p = v` 写穿、指针算术与相减、指针有序比较、指针互转与指针转整数（`==` / `!=` 含与 `none`）。多级指针与 struct 字段里的指针同样可用。未实现：`&arr[i]` / `&holder.field` 取地址、越界偏移检查、整数转指针。
 
 ## 阶段
@@ -125,26 +138,35 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 目标：一段几千行的 Qlang 代码能编译、运行、不靠 Rust 侧桥接。
 
+**出口标准已达成（实测于 2026-12-02）。** `examples/record-report` 是一份 2794 行的纯 Qlang 程序（`src/lib.ql`，加 323 行的 `tests/smoke.ql`），只依赖 `stdlib` 的 7 个包，没有任何 Rust 侧桥接。`ql check`、`ql build`、`ql run`、`ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 输出 `1 passed; 0 failed`。门在 `crates/ql-cli/tests/project_run_examples_record_report.rs`。
+
+阶段 A 已完成的条目：
+
 - 窄整数字面量与 `as` 转换：`USize`、`U8`、`I32` 等。已于 2026-11-29 完成，见 `## 已修的阻塞项`。
 - 位运算：`&`、`|`、`^`、`<<`、`>>`、`~`。已于 2026-11-29 完成，见 `## 已修的阻塞项`。
-- 指针：`*const T` / `*mut T` 的类型、`none` 空值、`*p` 解引用、`&x` 取地址、`unsafe` 门控。写穿与指针算术已于 2026-11-30 完成，见 `## 已修的阻塞项`。剩余 `&arr[i]` / `&holder.field` 取地址与越界偏移检查。
-- 堆：`Vec[T]` 库模式与 `malloc` / `free` 的 C ABI 路径已落地；仍缺语言级 `Box[T]` 或 `alloc` / `dealloc` 内置。
-- 字符串：索引、`len`、切片、拼接、与 `Bytes` 互转。
-- 文件 I/O：`open`/`read`/`write`/`close` 走 C ABI，加一个 `ql-runtime` 的受控封装。
-- 可变参数声明或数组初始化，替代固定 arity 包装。
+- 指针：`*const T` / `*mut T` 的类型、`none` 空值、`*p` 解引用、`&x` 取地址、`unsafe` 门控；写穿与指针算术已于 2026-11-30 完成，见 `## 已修的阻塞项`。
+- 堆：`Vec[T]` 库模式与 `malloc` / `free` 的 C ABI 路径已落地。`examples/record-report` 用 `std.memory` 与 `std.hashmap` 的库级容器完成聚合与排序。
+- 文件 I/O：`std.io` 的 `File` / `FileHandle` 用 RAII 关闭，`ql-runtime` 侧仍只有能力枚举与 hook 契约。`examples/record-report` 读写流水账与报告都走它。
+- 析构、`?` 的真实传播、struct 模式 `match`、关联调用、依赖里的 `extend` 方法：见 `## 已修的阻塞项`。
 
-出口标准：`examples/` 下有一个纯 Qlang 的千行级程序，`ql build` 与 `ql run` 走通，且不含 Rust 代码。
+阶段 A 仍没有的（这些挡着下一个例子，不挡已达成的那条出口标准）：
+
+- 语言级 `String` 操作：`s[0]` 报 `indexing is not supported on type `String`; only arrays and tuples are indexable`，`s.len()` 报 ``unknown member `len` on type `String``，`a + b` 报 ``binary operator `+` expects numeric operands``。只能用 `std.string` 的 21 个 pub fn 显式调用（`str.len(s)`、`str.byte_at(s, i)`、`str.concat(a, b)`）。
+- `&arr[i]` 与 `&holder.field` 取地址：报 `cannot take the address of this expression; only local bindings can be borrowed into a raw pointer`。
+- 语言级 `Box[T]`：没有内置 `Box`，`unresolved type `Box``；`std.memory` 的 `Box[T]` 是库级 struct，得自己 `impl Drop` 或手动 `dealloc`。
+- 或模式、元组模式、范围模式（`0..10 =>` 报 ``expected `=>` in match arm``）、`p.0` 元组字段访问。
+- 可变参数声明或数组初始化，替代固定 arity 包装。
 
 ### 阶段 B：能写编译器前端
 
 目标：lexer、parser、HIR 三步能用 Qlang 重写。
 
 - 可增长集合：`Vec[T]` 库模式已落地（`push`、`len`、索引已有）；仍缺语言内置容器与 `into` 数组、自动容量/析构规则。
-- `HashMap` 或等价的关联容器，供符号表用。
-- 泛型 struct 与泛型函数体直接 lower，不再只靠调用点展开。现状：上下文推断字面量的泛型 struct 可用，泛型函数体仍被 codegen 拒绝，monomorphization 未做。
-- 完整 `match`：或模式、元组模式、嵌套 pattern、整数范围、struct 解构。
-- 闭包与函数值：`|x| x` 的完整形态，含捕获。
-- `?` 走真正的错误传播语义，不再只是语法接受。
+- `HashMap` 或等价的关联容器，供符号表用。现状：`std.hashmap` 有 `MapIntInt`（开放寻址，`Int` 键到 `Int` 值，含 `map_insert` / `map_get` / `map_remove` / `map_contains` / `map_len`），`String` 键的容器还没写。字符串符号表要先解决 `String` 键的哈希与所有权。
+- 泛型 struct 与泛型函数体直接 lower，不再只靠调用点展开。现状：上下文推断字面量的泛型 struct 可用，泛型 impl 方法已能按实例 lower（2026-12-01），但泛型 free function 体仍被 codegen 拒绝，monomorphization 只做到方法这一层。
+- 完整 `match`：或模式、元组模式、嵌套 pattern、整数范围、struct 解构。现状（2026-12-02 实测）：嵌套 pattern、payload 绑定、guard 与 struct 解构可用；或模式、元组模式、整数范围仍报 ``expected `=>` in match arm`` 或 `expected expression`。
+- 闭包与函数值：`(x: Int) => x` 的完整形态，含捕获。
+- `?` 的真实传播语义已于 2026-12-01 完成（见 `## 已修的阻塞项`），不再是本阶段的前置条件。
 - 错误恢复：多处诊断累积，而不是遇到第一个错就停。
 
 出口标准：B1 档验收通过，即 Qlang 版前端与 Rust 版前端对同一语料输出一致。

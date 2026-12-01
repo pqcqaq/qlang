@@ -1,6 +1,6 @@
 # 阶段总览
 
-> 最后同步：2026-11-30
+> 最后同步：2026-12-02
 
 Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 
@@ -38,13 +38,13 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 - 已落地：保守 async lowering，覆盖 program-mode async `main` 和保守 async library 子集；`staticlib` / `dylib` 的 async 导出面。
 - 已落地：Rust host 通过 C ABI 加生成 header 调用 Qlang。
 - 还剩：前端已支持、backend 仍保守拒绝的路径；cleanup、control-flow、projection、task-handle reinit 收口到同一份 lowering。
-- 已绿：`crates/ql-cli/tests/executable_examples.rs` 的 sync 72 例与 async 222 例。
+- 已绿：`crates/ql-cli/tests/executable_examples.rs` 的 sync 83 例与 async 222 例（实测于 2026-12-02）。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例的 Windows + MinGW dylib 导出问题已修（`crates/ql-driver/src/toolchain.rs:192`）。
 
 ### Phase 8
 
-- 已落地：package/workspace manifest graph、`qlang.lock`、`.qi` interface 产物（stdlib 的 6 个 `.qi` 已提交）。
-- 已落地：`ql project` 全套子命令、`ql check --sync-interfaces`、dependency-backed build/run/test 的保守切片。
+- 已落地：package/workspace manifest graph、`qlang.lock`、`.qi` interface 产物（stdlib 的 11 个 `.qi` 已提交，实测于 2026-12-02：10 个包加 `examples/starter` 各一份）。
+- 已落地：`ql project` 全套子命令、`ql check --sync-interfaces`、dependency-backed build/run/test 的保守切片；跨包 `impl Drop`、依赖里 `extend` 内置类型的方法、组导入与模块限定调用、符号按模块身份限定、被测包析构转发都已打通（2026-12-01 与 2026-12-02）。
 - 已落地：LSP 的 cross-file 导航，覆盖 open-doc 依赖跳转、workspace/symbol、`documentLink` 指向 `.qi`、保守 workspace rename。
 - 还剩：完整 workspace index/cache 生命周期；`crates/ql-lsp/src/backend/tests.rs` 的内联用例外置（23853 行）；`.qi` 与 build cache、文档生成的复用。
 

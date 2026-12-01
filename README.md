@@ -6,7 +6,7 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 语言目标是自举：用 Qlang 写 Qlang 编译器。当前编译器自身仍是 Rust 实现，自举尚未完成，前置能力见 [自举路线图](docs/plans/2026-11-29-self-hosting-roadmap.md)。
 
-> 最后同步：2026-11-30
+> 最后同步：2026-12-02
 
 ## 当前状态
 
@@ -21,13 +21,14 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 只剩一条，且是预期行为：
 
-- `ql check .` 在仓库根退出 1。它报 47 条 error、28 个文件 ok，扫到的是 `tests/ui` 和 `tests/codegen` 里有意留的负例。
+- `ql check .` 在仓库根退出 1。它报 48 条 error、26 个文件出错、41 个文件 ok（实测于 2026-12-02）。出错的是 `tests/ui` 的 18 个负例和 `tests/codegen/fail` 的 8 个负例，都是有意留的。
 
-其余检查在 2026-11-30 实测全绿：
+其余检查实测于 2026-12-02 全绿：
 
 - `cargo test -p ql-cli --test ffi` 5 passed / 0 failed。此前 Windows + MinGW 上 `--emit dylib` 的导出符号已改走模块定义文件。
-- `ql test stdlib` 6 passed / 0 failed。
-- `cargo test -p ql-cli --test executable_examples` 通过：sync 72 例、async 222 例逐个构建并运行。
+- `ql test stdlib` 11 passed / 0 failed。
+- `cargo test -p ql-cli --test executable_examples` 通过：sync 83 例、async 222 例逐个构建并运行。
+- `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 报 1 passed / 0 failed。这个纯 Qlang 的 2794 行程序是自举阶段 A 的出口门。
 
 事实以代码和回归测试为准。文档只记录入口、边界和开发顺序。
 
@@ -87,18 +88,18 @@ npm run build
 
 ```text
 crates/                 18 个 Rust crate：编译器、project、runtime、CLI、LSP
-stdlib/                 仓库内标准库 workspace，含 5 个包和 examples/starter
+stdlib/                 仓库内标准库 workspace，含 10 个包和 examples/starter
 editors/vscode/qlang/  VSCode thin client，启动 qlsp
-examples/               已提交的 C / Rust 宿主互操作示例
+examples/               已提交的宿主互操作示例，含纯 Qlang 的 record-report
 fixtures/               parser / codegen 夹具
 tests/                  跨 crate 黑盒测试：ui、codegen、ffi
-ramdon_tests/           已提交的 executable smoke 语料（296 个文件）
+ramdon_tests/           已提交的 executable smoke 语料（308 个文件）
 docs/                   VitePress 文档站、路线图、设计稿
 ```
 
-`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 296 个文件都受版本控制。
+`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 308 个文件都受版本控制（实测于 2026-12-02：84 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 的 `.ql`、2 个 `README`）。
 
-规模参考：`crates/` 下 465423 行 Rust（约 46.5 万，含测试），`ql-cli` 408 个 `.rs`，`ql-lsp` 437 个 `.rs`。
+规模参考（实测于 2026-12-02）：`crates/` 下 479613 行 Rust（约 48 万，含测试）与 1051 个 `.rs` 文件，`ql-cli` 432 个 `.rs`，`ql-lsp` 437 个 `.rs`。
 
 ## 后端
 
