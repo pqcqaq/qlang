@@ -32,7 +32,7 @@
 | 参数默认值 | 未支持 |
 | `for` / `while` / `loop` / `break` / `continue` / `defer` | 已实现 |
 | `if` / `match` 表达式、守卫、`..` | 已实现 |
-| `?` | 仅词法接受，无传播语义 |
+| `?` | 已实现（2026-12-01）：操作数为 `Result[T, E]` / `Option[T]` 时求值为成功载荷，错误原样提前返回；跨包值上仍报错 |
 | `Result` / `Option` | 由 stdlib 包提供，非内建 |
 | `f"..."` | 仅词法接受，不做插值 |
 | `async` / `await` / `spawn` / `for await` | 已实现（最小子集） |
@@ -105,7 +105,7 @@ fn main() -> Int {
 }
 ```
 
-两点说明：`f"..."` 只把文本原样输出，不展开 `{...}`；`?` 没有传播语义，所以示例用 `match` 和普通取值。
+两点说明：`f"..."` 只把文本原样输出，不展开 `{...}`；`?` 见「错误传播」一节，当前示例用 `match` 展开是因为这段代码来自 `?` 尚无传播语义的版本。
 
 ## 总体风格
 
@@ -1072,7 +1072,12 @@ fn pick(result: Result[Int, Int]) -> Int {
 
 ### 错误传播
 
-`?` 未支持传播语义。parser 接受 `expr?`（`crates/ql-parser/src/parser/expr.rs:335`）。类型检查把它当原值透传（`crates/ql-typeck/src/typing.rs:732`）。所以 `g()?` 的类型仍是 `Result[T, E]`，不会提前返回 `Err`。
+`?` 是**有类型的提前返回**（2026-12-01 落地）。parser 接受 `expr?`（`crates/ql-parser/src/parser/expr.rs:376`）；类型检查见`crates/ql-typeck/src/typing.rs:1514` 的 `check_question`。
+
+- 操作数是枚举且带 `Ok`+`Err` 或 `Some`+`None` 变体对时，`?` 求值为**成功载荷** `T`。
+- 错误路径把**错误载荷原样**装回函数返回类型的同名错误变体（不包装、不 cast），写进返回槽，然后走与 `return` 同一套作用域退出（`defer` 逆序 + 析构），所以错误路径上的清理与正常返回一致。
+- 只允许出现在返回 `Result` / `Option` 的函数里；错误类型不一致、枚举不同、操作数不是这两种，各有一条专门诊断（「returns the error unchanged」「cannot propagate ... from a function that returns」「expects a `Result` or `Option` value」）。
+- **已知边界**：`defer` 里的 `?` 被后端拒绝（`does not support cleanup lowering yet`）；**跨包**的 `std.result.Result` / `std.option.Option` 值上仍报 `expects a `Result` or `Option` value`（`?` 读的是本地 module 的 item，依赖包的类型解析不到，issue 见 `current-supported-surface.md`）。
 
 实际写法用 `match`：
 
@@ -1226,12 +1231,12 @@ extern "c" pub fn q_add(left: I32, right: I32) -> I32 {
 
 | 设想 | 现状 | 边界 |
 | --- | --- | --- |
-| `?` 错误传播 | 仅词法接受 | 类型是原值，需 `match` 展开 |
+| `?` 错误传播 | 已实现（2026-12-01） | 操作数须是带 `Ok`+`Err` / `Some`+`None` 的枚举，所在函数须返回同类；`defer` 内与跨包 `Result`/`Option` 仍拒绝 |
 | `is` / `satisfies` | 保留字占位 | 无表达式语法 |
 | `as` 非整型转换 | 指针互转与指针转整数已实现 | `Bool`、opaque 别名仍报 “only integer to integer, pointer to pointer, and pointer to integer casts” |
 | `f"..."` 插值 | 仅词法接受 | 文本原样输出，`{...}` 不展开 |
 | 参数默认值 | 未支持 | 只支持 struct 字段默认值 |
-| 内建类型的 `extend` | 已实现 | `Int` / `String` / 数组 / 指针 / 元组 / 函数类型都能挂方法；泛型接收者能检查不能生成；方法只在声明模块内可见 |
+| 内建类型的 `extend` | 已实现 | `Int` / `String` / 数组 / 指针 / 元组 / 函数类型都能挂方法；泛型接收者能检查不能生成；跨包 `extend <builtin>` 只对直接依赖、且只在 `ql run` 路径可见 |
 | `copy(...)`、`Debug`、`to_string` | 未支持 | `data struct` 只有 `==` |
 | map 字面量与 `std.collections` | 未支持 | 只有数组、重复数组、元组 |
 | 浮点与字符字面量 | 未支持 | 只有整数、字符串、布尔、`none` |
