@@ -49,4 +49,7 @@ pub enum MoveReason {
     SpawnTaskHandle,
     CallTaskHandleArgument,
     ReturnTaskHandle,
+    // A type with a Drop implementation is not copyable, so reading one of
+    // its values by value moves it out of the local that held it.
+    MoveDroppableValue,
 }

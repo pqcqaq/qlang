@@ -294,6 +294,17 @@ impl<'a> BodyAnalyzer<'a> {
                 (*body_target, incoming.to_vec()),
                 (*exit_target, incoming.to_vec()),
             ],
+            // ? is a branch: the success edge keeps the current refinements and
+            // the error edge leaves the function, so neither edge receives state
+            // from the other.
+            TerminatorKind::Question {
+                success_target,
+                error_target,
+                ..
+            } => vec![
+                (*success_target, incoming.to_vec()),
+                (*error_target, incoming.to_vec()),
+            ],
             TerminatorKind::Return | TerminatorKind::Terminate => Vec::new(),
         }
     }
@@ -351,6 +362,14 @@ impl<'a> BodyAnalyzer<'a> {
             } => vec![
                 (*body_target, incoming_exclusions.to_vec()),
                 (*exit_target, incoming_exclusions.to_vec()),
+            ],
+            TerminatorKind::Question {
+                success_target,
+                error_target,
+                ..
+            } => vec![
+                (*success_target, incoming_exclusions.to_vec()),
+                (*error_target, incoming_exclusions.to_vec()),
             ],
             TerminatorKind::Return | TerminatorKind::Terminate => Vec::new(),
         }
@@ -602,7 +621,11 @@ impl<'a> BodyAnalyzer<'a> {
                 }
             }
             StatementKind::BindPattern { source, .. } => {
-                self.read_operand(states, refinements, source, span, reporter);
+                let mut reporter = reporter;
+                // Binding through a pattern takes the value by value, so a type with
+                // a `Drop` implementation moves into the binding instead of copying.
+                self.reject_field_move_out_of_a_drop_type(source, span, reporter.as_deref_mut());
+                self.read_or_consume_operand(states, refinements, source, span, reporter);
             }
             StatementKind::Eval { value } => {
                 self.apply_rvalue(states, refinements, value, span, reporter)
@@ -635,6 +658,9 @@ impl<'a> BodyAnalyzer<'a> {
             TerminatorKind::ForLoop { iterable, .. } => {
                 self.read_operand(states, refinements, iterable, span, reporter);
             }
+            TerminatorKind::Question { value, .. } => {
+                self.read_operand(states, refinements, value, span, reporter);
+            }
         }
     }
 
@@ -647,15 +673,27 @@ impl<'a> BodyAnalyzer<'a> {
         reporter: Option<&mut Reporter>,
     ) {
         match value {
-            Rvalue::Use(operand) => self.read_operand(states, refinements, operand, span, reporter),
+            Rvalue::Use(operand) => {
+                let mut reporter = reporter;
+                if self.consume_droppable_place(states, operand, span, reporter.as_deref_mut()) {
+                    return;
+                }
+                self.read_operand(states, refinements, operand, span, reporter)
+            }
             Rvalue::Tuple(items) | Rvalue::Array(items) => {
                 let mut reporter = reporter;
                 for item in items {
-                    self.read_operand(states, refinements, item, span, reporter.as_deref_mut());
+                    self.read_or_consume_operand(
+                        states,
+                        refinements,
+                        item,
+                        span,
+                        reporter.as_deref_mut(),
+                    );
                 }
             }
             Rvalue::RepeatArray { value, .. } => {
-                self.read_operand(states, refinements, value, span, reporter);
+                self.read_or_consume_operand(states, refinements, value, span, reporter);
             }
             Rvalue::Call { callee, args } => {
                 let mut reporter = reporter;
@@ -694,7 +732,9 @@ impl<'a> BodyAnalyzer<'a> {
                             reporter.as_deref_mut(),
                         );
                     } else {
-                        self.read_operand(
+                        // Ordinary arguments are passed by value, so a type with a
+                        // `Drop` implementation moves into the callee.
+                        self.read_or_consume_operand(
                             states,
                             refinements,
                             &arg.value,
@@ -726,6 +766,9 @@ impl<'a> BodyAnalyzer<'a> {
                     );
                     self.apply_consume(states, target.local, &target.path, span, reason, reporter);
                 } else {
+                    if *op == UnaryOp::AddressOf {
+                        self.reject_address_of_a_drop_type(operand, span, reporter.as_deref_mut());
+                    }
                     self.read_operand(states, refinements, operand, span, reporter);
                 }
             }
@@ -735,13 +778,19 @@ impl<'a> BodyAnalyzer<'a> {
             Rvalue::AggregateTupleStruct { items, .. } => {
                 let mut reporter = reporter;
                 for item in items {
-                    self.read_operand(states, refinements, item, span, reporter.as_deref_mut());
+                    self.read_or_consume_operand(
+                        states,
+                        refinements,
+                        item,
+                        span,
+                        reporter.as_deref_mut(),
+                    );
                 }
             }
             Rvalue::AggregateStruct { fields, .. } => {
                 let mut reporter = reporter;
                 for field in fields {
-                    self.read_operand(
+                    self.read_or_consume_operand(
                         states,
                         refinements,
                         &field.value,
@@ -761,6 +810,155 @@ impl<'a> BodyAnalyzer<'a> {
             }
             Rvalue::OpaqueExpr(_) => {}
         }
+    }
+
+    /// Reject moving a field out of a value whose type implements `Drop`.
+    ///
+    /// The destructor of such a value runs on the whole value, so it must see
+    /// every field still in place; letting one field leave would leave the
+    /// destructor reading a hole. The design keeps this conservative on purpose:
+    /// no field-wise tracking, one rule that is easy to explain.
+    fn reject_field_move_out_of_a_drop_type(
+        &self,
+        source: &Operand,
+        span: ql_span::Span,
+        reporter: Option<&mut Reporter>,
+    ) {
+        let Some(reporter) = reporter else {
+            return;
+        };
+        let Operand::Place(place) = source else {
+            return;
+        };
+        let Some(first_projection) = place.projections.first() else {
+            return;
+        };
+        let ProjectionElem::Field(field) = first_projection else {
+            return;
+        };
+        let Some(ty) = self.local_ty(place.base) else {
+            return;
+        };
+        if !self.typeck.drop_impls().contains_ty(&ty) {
+            return;
+        }
+        // Reading a field whose own type is copyable copies it; only moving a
+        // value out of the outer value leaves a hole in it. Which of the two a
+        // place access is depends on the type of the place itself, not on the
+        // first field projection alone: `mid.payload.tag` reads an `Int` out of
+        // a droppable field, and copies it.
+        let Some(moved_ty) = self.place_ty(place) else {
+            return;
+        };
+        if !self.typeck.drop_impls().needs_drop(&moved_ty) {
+            return;
+        }
+
+        let name = self.body.local(place.base).name.clone();
+        reporter.diagnostics.push(
+            Diagnostic::error(format!(
+                "cannot move out of field `{field}` of `{name}` because type `{ty}` implements `Drop`"
+            ))
+            .with_label(Label::new(span).with_message("this move leaves a hole in a value its destructor still expects to be whole")),
+        );
+    }
+
+    /// Reject taking the address of a value whose type has a destructor.
+    ///
+    /// A raw pointer is not tied to a scope, so a pointer into a droppable
+    /// value can outlive it trivially: the value is destroyed when its block
+    /// ends, and the pointer then names dead storage. Nothing in this language
+    /// proves the pointer dies first, and the design keeps this conservative on
+    /// purpose: a value with a destructor cannot be addressed.
+    fn reject_address_of_a_drop_type(
+        &self,
+        source: &Operand,
+        span: ql_span::Span,
+        reporter: Option<&mut Reporter>,
+    ) {
+        let Some(reporter) = reporter else {
+            return;
+        };
+        let Operand::Place(place) = source else {
+            return;
+        };
+        let Some(ty) = self.place_ty(place) else {
+            return;
+        };
+        if !self.typeck.drop_impls().needs_drop(&ty) {
+            return;
+        }
+
+        reporter.diagnostics.push(
+            Diagnostic::error(format!(
+                "cannot take the address of a value of type `{ty}` because it has a destructor"
+            ))
+            .with_label(Label::new(span).with_message(
+                "this pointer can outlive the value, which is destroyed when its scope exits",
+            )),
+        );
+    }
+
+    /// Read `operand`, or move it out when its type has a destructor.
+    fn read_or_consume_operand(
+        &self,
+        states: &mut [LocalState],
+        refinements: &[IndexRefinement],
+        operand: &Operand,
+        span: ql_span::Span,
+        reporter: Option<&mut Reporter>,
+    ) {
+        let mut reporter = reporter;
+        if self.consume_droppable_place(states, operand, span, reporter.as_deref_mut()) {
+            return;
+        }
+        self.read_operand(states, refinements, operand, span, reporter);
+    }
+
+    /// Move the value of `operand` out of its local when that type is not
+    /// copyable because it has a `Drop` implementation.
+    ///
+    /// Returns whether it consumed the value, so the caller does not also read it.
+    fn consume_droppable_place(
+        &self,
+        states: &mut [LocalState],
+        operand: &Operand,
+        span: ql_span::Span,
+        mut reporter: Option<&mut Reporter>,
+    ) -> bool {
+        let Operand::Place(place) = operand else {
+            return false;
+        };
+        // Reading one field of a droppable value is not a move of the value:
+        // the value as a whole is what its destructor owns, and moving a field
+        // out of it is rejected on its own. A destructor that reads two fields
+        // of `self` must not consume `self` at the first one.
+        if !place.projections.is_empty() {
+            return false;
+        }
+        let Some(ty) = self.local_ty(place.base) else {
+            return false;
+        };
+        if !self.typeck.drop_impls().contains_ty(&ty) {
+            return false;
+        }
+
+        self.check_moved_use(
+            states,
+            place.base,
+            &[],
+            UseSite::normal(span),
+            reporter.as_deref_mut(),
+        );
+        self.apply_consume(
+            states,
+            place.base,
+            &[],
+            span,
+            MoveReason::MoveDroppableValue,
+            reporter,
+        );
+        true
     }
 
     fn read_operand(
@@ -2836,6 +3034,12 @@ impl<'a> BodyAnalyzer<'a> {
                 );
                 states.clone_from_slice(&result.states);
             }
+            // A destructor consumes its receiver, exactly as a `move self` method
+            // does. It runs at scope exit, after every use the scope can make, so
+            // no later statement observes the local and no state change is needed.
+            CleanupKind::Drop { local } => {
+                let _ = local;
+            }
         }
     }
 
@@ -4355,6 +4559,10 @@ fn render_move_origin(origin: &MoveOrigin) -> String {
             "consumed here by a `Task[...]` call argument".to_owned()
         }
         MoveReason::ReturnTaskHandle => "consumed here by `return`".to_owned(),
+        MoveReason::MoveDroppableValue => {
+            "consumed here because the type has a `Drop` implementation and is not copyable"
+                .to_owned()
+        }
     }
 }
 
@@ -4940,6 +5148,11 @@ fn successors(terminator: &TerminatorKind) -> Vec<BasicBlockId> {
             exit_target,
             ..
         } => vec![*body_target, *exit_target],
+        TerminatorKind::Question {
+            success_target,
+            error_target,
+            ..
+        } => vec![*success_target, *error_target],
         TerminatorKind::Return | TerminatorKind::Terminate => Vec::new(),
     }
 }
