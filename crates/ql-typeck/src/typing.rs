@@ -4830,11 +4830,16 @@ impl<'a> Checker<'a> {
                 self.transparent_value_ty(left_ty)
             });
         }
+        // An operand whose type is still unknown must not make the result look like
+        // the other operand's type: the arithmetic itself is accepted, but the
+        // unknown side is not evidence about the result. Naming the known side
+        // here would report a later `*mut T`-shaped annotation as a mismatch
+        // against a value the checker never actually typed.
         if left_ty.is_unknown() && self.value_is_numeric(right_ty) {
-            return Some(self.transparent_value_ty(right_ty));
+            return Some(Ty::Unknown);
         }
         if right_ty.is_unknown() && self.value_is_numeric(left_ty) {
-            return Some(self.transparent_value_ty(left_ty));
+            return Some(Ty::Unknown);
         }
         None
     }
