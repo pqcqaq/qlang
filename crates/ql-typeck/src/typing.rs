@@ -1636,12 +1636,12 @@ impl<'a> Checker<'a> {
         let payload_of = |index: usize| -> Option<Option<Ty>> {
             match &enum_decl.variants[index].fields {
                 VariantFields::Unit => Some(None),
-                VariantFields::Tuple(types) if types.len() == 1 => Some(Some(
-                    substitute_generic_ty(
+                VariantFields::Tuple(types) if types.len() == 1 => {
+                    Some(Some(substitute_generic_ty(
                         lower_type(self.module, self.resolution, types[0]),
                         &substitutions,
-                    ),
-                )),
+                    )))
+                }
                 VariantFields::Tuple(_) | VariantFields::Struct(_) => None,
             }
         };

@@ -150,6 +150,7 @@ impl Lowerer {
         Struct {
             span,
             visibility: struct_decl.visibility.clone(),
+            is_extern: struct_decl.is_extern,
             is_data: struct_decl.is_data,
             name: struct_decl.name.clone(),
             name_span: struct_decl.name_span,
@@ -171,6 +172,7 @@ impl Lowerer {
             .unwrap_or(field.ty.span);
 
         Field {
+            is_pub: field.is_pub,
             name: field.name.clone(),
             name_span: prefer_span(field.name_span, prefer_span(span, fallback_span)),
             ty: self.lower_type_expr(&field.ty),
@@ -182,6 +184,7 @@ impl Lowerer {
         Enum {
             span,
             visibility: enum_decl.visibility.clone(),
+            is_extern: enum_decl.is_extern,
             name: enum_decl.name.clone(),
             name_span: enum_decl.name_span,
             generics: self.lower_generics(&enum_decl.generics, span),

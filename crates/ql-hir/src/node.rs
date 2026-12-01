@@ -235,6 +235,10 @@ pub struct Global {
 pub struct Struct {
     pub span: Span,
     pub visibility: Visibility,
+    /// The declaration was copied out of another package's interface, so its
+    /// non-`pub` fields are not reachable here: the type checker enforces
+    /// field visibility only on these declarations.
+    pub is_extern: bool,
     pub is_data: bool,
     pub name: String,
     pub name_span: Span,
@@ -244,6 +248,10 @@ pub struct Struct {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
+    /// Whether the field is part of the type's published interface. The default
+    /// is `true`; a field written `opaque name: T` is withheld, so another
+    /// package can neither read it nor build the type without a constructor.
+    pub is_pub: bool,
     pub name: String,
     pub name_span: Span,
     pub ty: TypeId,
@@ -254,6 +262,8 @@ pub struct Field {
 pub struct Enum {
     pub span: Span,
     pub visibility: Visibility,
+    /// See [`Struct::is_extern`].
+    pub is_extern: bool,
     pub name: String,
     pub name_span: Span,
     pub generics: Vec<GenericParam>,

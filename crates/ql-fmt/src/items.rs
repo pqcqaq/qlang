@@ -23,6 +23,9 @@ pub(crate) fn format_global(keyword: &str, global: &GlobalDecl, indent: usize, o
 pub(crate) fn format_struct(struct_decl: &StructDecl, indent: usize, out: &mut String) {
     write_indent(indent, out);
     format_visibility(&struct_decl.visibility, out);
+    if struct_decl.is_extern {
+        out.push_str("extern ");
+    }
     if struct_decl.is_data {
         out.push_str("data ");
     }
@@ -32,6 +35,9 @@ pub(crate) fn format_struct(struct_decl: &StructDecl, indent: usize, out: &mut S
     out.push_str(" {\n");
     for field in &struct_decl.fields {
         write_indent(indent + 1, out);
+        if !field.is_pub {
+            out.push_str("opaque ");
+        }
         format_ident(&field.name, out);
         out.push_str(": ");
         format_type(&field.ty, out);
@@ -48,6 +54,9 @@ pub(crate) fn format_struct(struct_decl: &StructDecl, indent: usize, out: &mut S
 pub(crate) fn format_enum(enum_decl: &EnumDecl, indent: usize, out: &mut String) {
     write_indent(indent, out);
     format_visibility(&enum_decl.visibility, out);
+    if enum_decl.is_extern {
+        out.push_str("extern ");
+    }
     out.push_str("enum ");
     format_ident(&enum_decl.name, out);
     format_generic_params(&enum_decl.generics, out);
@@ -71,6 +80,9 @@ pub(crate) fn format_enum(enum_decl: &EnumDecl, indent: usize, out: &mut String)
                 out.push_str(" {\n");
                 for field in fields {
                     write_indent(indent + 2, out);
+                    if !field.is_pub {
+                        out.push_str("opaque ");
+                    }
                     format_ident(&field.name, out);
                     out.push_str(": ");
                     format_type(&field.ty, out);

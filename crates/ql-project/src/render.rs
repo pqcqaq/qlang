@@ -133,6 +133,9 @@ fn render_global_signature(keyword: &str, global: &GlobalDecl, indent: usize, ou
 fn render_struct_signature(struct_decl: &StructDecl, indent: usize, out: &mut String) {
     write_indent(indent, out);
     format_visibility(&struct_decl.visibility, out);
+    if struct_decl.is_extern {
+        out.push_str("extern ");
+    }
     if struct_decl.is_data {
         out.push_str("data ");
     }
@@ -142,6 +145,7 @@ fn render_struct_signature(struct_decl: &StructDecl, indent: usize, out: &mut St
     out.push_str(" {\n");
     for field in &struct_decl.fields {
         write_indent(indent + 1, out);
+        format_field_visibility(field.is_pub, out);
         format_ident(&field.name, out);
         out.push_str(": ");
         format_type(&field.ty, out);
@@ -154,6 +158,9 @@ fn render_struct_signature(struct_decl: &StructDecl, indent: usize, out: &mut St
 fn render_enum_signature(enum_decl: &EnumDecl, indent: usize, out: &mut String) {
     write_indent(indent, out);
     format_visibility(&enum_decl.visibility, out);
+    if enum_decl.is_extern {
+        out.push_str("extern ");
+    }
     out.push_str("enum ");
     format_ident(&enum_decl.name, out);
     format_generic_params(&enum_decl.generics, out);
@@ -177,6 +184,7 @@ fn render_enum_signature(enum_decl: &EnumDecl, indent: usize, out: &mut String) 
                 out.push_str(" {\n");
                 for field in fields {
                     write_indent(indent + 2, out);
+                    format_field_visibility(field.is_pub, out);
                     format_ident(&field.name, out);
                     out.push_str(": ");
                     format_type(&field.ty, out);
@@ -213,7 +221,16 @@ fn render_impl_signature(impl_block: &ImplBlock, indent: usize, out: &mut String
         .iter()
         .filter(|method| is_public(&method.visibility))
         .collect::<Vec<_>>();
-    if public_methods.is_empty() {
+    // A destructor is never `pub`: it is not callable and no importer may name
+    // it. The interface still has to record that the type owns a destructor,
+    // otherwise an importer cannot know the value has to be destroyed when it
+    // leaves scope. `Drop` is the only trait whose methods are recorded
+    // unconditionally.
+    let is_destructor_impl = impl_block
+        .trait_ty
+        .as_ref()
+        .is_some_and(|trait_ty| trait_ty_names_drop(trait_ty));
+    if public_methods.is_empty() && !is_destructor_impl {
         return false;
     }
 
@@ -234,7 +251,12 @@ fn render_impl_signature(impl_block: &ImplBlock, indent: usize, out: &mut String
         out.push_str("{\n");
     }
 
-    for (index, method) in public_methods.iter().enumerate() {
+    let recorded_methods = if is_destructor_impl {
+        impl_block.methods.iter().collect::<Vec<_>>()
+    } else {
+        public_methods
+    };
+    for (index, method) in recorded_methods.iter().enumerate() {
         if index > 0 {
             out.push('\n');
         }
@@ -246,6 +268,23 @@ fn render_impl_signature(impl_block: &ImplBlock, indent: usize, out: &mut String
     out.push('}');
     true
 }
+
+/// True for the trait path `Drop` written with or without a module prefix.
+fn trait_ty_names_drop(trait_ty: &TypeExpr) -> bool {
+    match &trait_ty.kind {
+        TypeExprKind::Named { path, args } => {
+            args.is_empty()
+                && path
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.as_str() == DROP_TRAIT_NAME)
+        }
+        _ => false,
+    }
+}
+
+/// The interface name of the `Drop` trait.
+const DROP_TRAIT_NAME: &str = "Drop";
 
 fn render_extend_signature(extend_block: &ExtendBlock, indent: usize, out: &mut String) -> bool {
     let public_methods = extend_block
@@ -405,6 +444,20 @@ fn format_where_clause(predicates: &[WherePredicate], indent: usize, out: &mut S
 fn format_visibility(visibility: &Visibility, out: &mut String) {
     if is_public(visibility) {
         out.push_str("pub ");
+    }
+}
+
+/// Write the field-level spelling an interface carries.
+///
+/// The interface records only what differs from the default. A field is part of
+/// the type's published interface unless the declaring package withheld it, so a
+/// public field needs no marker and every committed `.qi` file keeps its current
+/// shape. A field written `opaque` is not part of the interface and keeps that
+/// marker, so a consumer that copies the declaration cannot reach it while the
+/// declaring package still can.
+fn format_field_visibility(is_pub: bool, out: &mut String) {
+    if !is_pub {
+        out.push_str("opaque ");
     }
 }
 

@@ -132,6 +132,13 @@ pub struct GlobalDecl {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StructDecl {
     pub visibility: Visibility,
+    /// The declaration only describes a type another package declares, so it
+    /// carries the layout and the field visibility but owns nothing:
+    /// `extern struct Handle { raw: *mut U8 }`. The dependency bridge writes
+    /// one of these into a consumer module instead of the dependency's own
+    /// declaration, which is what lets the type checker tell a field the
+    /// consumer may reach from one it may not.
+    pub is_extern: bool,
     pub is_data: bool,
     pub name: String,
     pub name_span: Span,
@@ -141,6 +148,16 @@ pub struct StructDecl {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldDecl {
+    /// Whether the field is part of the type's published interface, i.e. whether
+    /// another package may read it or name it in a struct literal.
+    ///
+    /// The default is `true`: a field written with no marker is part of the
+    /// interface, which is what every declaration in the tree already assumes
+    /// and what the committed `.qi` files spell out implicitly. A field written
+    /// `opaque field: Int` is not, so another package cannot read it or build
+    /// a value of the type without a constructor. `pub field: Int` spells the
+    /// default out.
+    pub is_pub: bool,
     pub name: String,
     pub name_span: Span,
     pub ty: TypeExpr,
@@ -150,6 +167,10 @@ pub struct FieldDecl {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnumDecl {
     pub visibility: Visibility,
+    /// See [`StructDecl::is_extern`]: the declaration describes a type another
+    /// package declares, so its non-`pub` struct-variant fields are not
+    /// reachable from here.
+    pub is_extern: bool,
     pub name: String,
     pub name_span: Span,
     pub generics: Vec<GenericParam>,

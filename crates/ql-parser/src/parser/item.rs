@@ -101,7 +101,31 @@ impl Parser {
             }
             TokenKind::Extern => {
                 self.bump();
-                self.parse_extern_item(visibility, is_async, is_unsafe).ok()
+                // `extern struct Name { ... }` is a type the bridge copied out
+                // of a dependency interface, not a C ABI declaration, so it
+                // parses as a struct that only carries layout and visibility.
+                // The `extern` keyword is spelled without an ABI string, which
+                // is exactly what tells the two apart.
+                if self.at(TokenKind::Struct) || self.at(TokenKind::Data) {
+                    let is_data = self.eat(TokenKind::Data);
+                    if !is_data {
+                        self.bump();
+                    }
+                    self.parse_struct(visibility, is_data)
+                        .ok()
+                        .map(|mut struct_decl| {
+                            struct_decl.is_extern = true;
+                            ItemKind::Struct(struct_decl)
+                        })
+                } else if self.at(TokenKind::Enum) {
+                    self.bump();
+                    self.parse_enum(visibility).ok().map(|mut enum_decl| {
+                        enum_decl.is_extern = true;
+                        ItemKind::Enum(enum_decl)
+                    })
+                } else {
+                    self.parse_extern_item(visibility, is_async, is_unsafe).ok()
+                }
             }
             _ => {
                 if is_async || is_unsafe {
@@ -190,6 +214,7 @@ impl Parser {
 
         Ok(StructDecl {
             visibility,
+            is_extern: false,
             is_data,
             name: name.text,
             name_span: name.span,
@@ -235,6 +260,7 @@ impl Parser {
         self.expect(TokenKind::RBrace, "expected `}` after enum body")?;
         Ok(EnumDecl {
             visibility,
+            is_extern: false,
             name: name.text,
             name_span: name.span,
             generics,
@@ -536,6 +562,15 @@ impl Parser {
     fn parse_field_list(&mut self, allow_default: bool) -> Result<Vec<FieldDecl>, ()> {
         let mut fields = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
+            // A field is part of the type's interface unless it says
+            // otherwise: no marker publishes it, `pub` spells that out, and
+            // `opaque` withholds it. Either marker may be written first.
+            let mut is_opaque = self.eat(TokenKind::Opaque);
+            if !is_opaque {
+                let _ = self.eat(TokenKind::Pub);
+                is_opaque = self.eat(TokenKind::Opaque);
+            }
+            let is_pub = !is_opaque;
             let name = self.expect_ident_token("expected field name")?;
             self.expect(TokenKind::Colon, "expected `:` after field name")?;
             let ty = self.parse_type()?;
@@ -545,6 +580,7 @@ impl Parser {
                 None
             };
             fields.push(FieldDecl {
+                is_pub,
                 name: name.text,
                 name_span: name.span,
                 ty,
