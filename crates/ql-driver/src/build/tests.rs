@@ -13235,32 +13235,32 @@ fn bundle_value() -> Bundle {
 }
 
 fn main() -> Int {
-    match (bundle_value()?).pair {
+    match (bundle_value()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (bundle_value()?).current {
+    match (bundle_value()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (bundle_value()?).values {
+    match (bundle_value()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (bundle_value()?).pair {
+    defer match (bundle_value()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (bundle_value()?).current {
+    defer match (bundle_value()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match (bundle_value()?).values {
+    defer match (bundle_value()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -13335,32 +13335,32 @@ fn cleanup_bundle_value() -> Bundle {
 }
 
 fn main() -> Int {
-    match (bundle_alias()?).pair {
+    match (bundle_alias()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (bundle_alias()?).current {
+    match (bundle_alias()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (bundle_alias()?).values {
+    match (bundle_alias()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (cleanup_bundle_alias()?).pair {
+    defer match (cleanup_bundle_alias()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (cleanup_bundle_alias()?).current {
+    defer match (cleanup_bundle_alias()).current {
         State { value } if value == 6 => sink(value),
         _ => sink(0),
     }
 
-    defer match (cleanup_bundle_alias()?).values {
+    defer match (cleanup_bundle_alias()).values {
         [first, middle, last] if middle == 8 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -13436,32 +13436,32 @@ fn alt_bundle_value() -> Bundle {
 fn main() -> Int {
     let branch = true
 
-    match ((if branch { bundle_value } else { alt_bundle_value })()?).pair {
+    match ((if branch { bundle_value } else { alt_bundle_value })()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match branch { true => bundle_value, false => alt_bundle_value })()?).current {
+    match ((match branch { true => bundle_value, false => alt_bundle_value })()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if branch { bundle_value } else { alt_bundle_value })()?).values {
+    match ((if branch { bundle_value } else { alt_bundle_value })()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => bundle_value, false => alt_bundle_value })()?).pair {
+    defer match ((match branch { true => bundle_value, false => alt_bundle_value })()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if branch { bundle_value } else { alt_bundle_value })()?).current {
+    defer match ((if branch { bundle_value } else { alt_bundle_value })()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => bundle_value, false => alt_bundle_value })()?).values {
+    defer match ((match branch { true => bundle_value, false => alt_bundle_value })()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -13559,32 +13559,32 @@ fn cleanup_alt_bundle_value() -> Bundle {
 fn main() -> Int {
     let branch = true
 
-    match ((if branch { bundle_alias } else { alt_bundle_alias })()?).pair {
+    match ((if branch { bundle_alias } else { alt_bundle_alias })()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match branch { true => bundle_alias, false => alt_bundle_alias })()?).current {
+    match ((match branch { true => bundle_alias, false => alt_bundle_alias })()).current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if branch { bundle_alias } else { alt_bundle_alias })()?).values {
+    match ((if branch { bundle_alias } else { alt_bundle_alias })()).values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => cleanup_bundle_alias, false => cleanup_alt_bundle_alias })()?).pair {
+    defer match ((match branch { true => cleanup_bundle_alias, false => cleanup_alt_bundle_alias })()).pair {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if branch { cleanup_bundle_alias } else { cleanup_alt_bundle_alias })()?).current {
+    defer match ((if branch { cleanup_bundle_alias } else { cleanup_alt_bundle_alias })()).current {
         State { value } if value == 6 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => cleanup_bundle_alias, false => cleanup_alt_bundle_alias })()?).values {
+    defer match ((match branch { true => cleanup_bundle_alias, false => cleanup_alt_bundle_alias })()).values {
         [first, middle, last] if middle == 8 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -13692,32 +13692,32 @@ fn main() -> Int {
         },
     }
 
-    match (tuple_env?).outer.payload.values {
+    match (tuple_env).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (state_env?).outer.payload.current {
+    match (state_env).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (array_env?).outer.payload.values {
+    match (array_env).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (tuple_env?).outer.payload.values {
+    defer match (tuple_env).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (state_env?).outer.payload.current {
+    defer match (state_env).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match (array_env?).outer.payload.values {
+    defer match (array_env).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -13859,32 +13859,32 @@ const CLEANUP_ARRAY_ENV: ArrayEnvelope = ArrayEnvelope {
 }
 
 fn main() -> Int {
-    match (tuple_alias?).outer.payload.values {
+    match (tuple_alias).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (state_alias?).outer.payload.current {
+    match (state_alias).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (array_alias?).outer.payload.values {
+    match (array_alias).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (cleanup_tuple_alias?).outer.payload.values {
+    defer match (cleanup_tuple_alias).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (cleanup_state_alias?).outer.payload.current {
+    defer match (cleanup_state_alias).outer.payload.current {
         State { value } if value == 6 => sink(value),
         _ => sink(0),
     }
 
-    defer match (cleanup_array_alias?).outer.payload.values {
+    defer match (cleanup_array_alias).outer.payload.values {
         [first, middle, last] if middle == 8 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -13928,8 +13928,8 @@ fn build_file_writes_llvm_ir_with_control_flow_question_wrapped_nested_projected
         "ql-driver-control-flow-question-wrapped-nested-projected-aggregate-match-catch-all",
     );
     let source = dir.write(
-            "control_flow_question_wrapped_nested_projected_aggregate_match_catch_all.ql",
-            r#"
+        "control_flow_question_wrapped_nested_projected_aggregate_match_catch_all.ql",
+        r#"
 extern "c" fn sink(value: Int)
 
 struct TuplePayload {
@@ -14017,32 +14017,32 @@ fn main() -> Int {
     }
     let branch = true
 
-    match ((if branch { tuple_left } else { tuple_right })?).outer.payload.values {
+    match ((if branch { tuple_left } else { tuple_right })).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match branch { true => state_left, false => state_right })?).outer.payload.current {
+    match ((match branch { true => state_left, false => state_right })).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if branch { array_left } else { array_right })?).outer.payload.values {
+    match ((if branch { array_left } else { array_right })).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => tuple_left, false => tuple_right })?).outer.payload.values {
+    defer match ((match branch { true => tuple_left, false => tuple_right })).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if branch { state_left } else { state_right })?).outer.payload.current {
+    defer match ((if branch { state_left } else { state_right })).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => array_left, false => array_right })?).outer.payload.values {
+    defer match ((match branch { true => array_left, false => array_right })).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -14050,7 +14050,7 @@ fn main() -> Int {
     return 0
 }
 "#,
-        );
+    );
     let output = dir.path().join(
         "artifacts/control_flow_question_wrapped_nested_projected_aggregate_match_catch_all.ll",
     );
@@ -14242,32 +14242,32 @@ const CLEANUP_RIGHT_ARRAY: ArrayEnvelope = ArrayEnvelope {
 fn main() -> Int {
     let branch = true
 
-    match ((if branch { left_tuple_alias } else { right_tuple_alias })?).outer.payload.values {
+    match ((if branch { left_tuple_alias } else { right_tuple_alias })).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match branch { true => left_state_alias, false => right_state_alias })?).outer.payload.current {
+    match ((match branch { true => left_state_alias, false => right_state_alias })).outer.payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if branch { left_array_alias } else { right_array_alias })?).outer.payload.values {
+    match ((if branch { left_array_alias } else { right_array_alias })).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => cleanup_left_tuple_alias, false => cleanup_right_tuple_alias })?).outer.payload.values {
+    defer match ((match branch { true => cleanup_left_tuple_alias, false => cleanup_right_tuple_alias })).outer.payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if branch { cleanup_left_state_alias } else { cleanup_right_state_alias })?).outer.payload.current {
+    defer match ((if branch { cleanup_left_state_alias } else { cleanup_right_state_alias })).outer.payload.current {
         State { value } if value == 6 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match branch { true => cleanup_left_array_alias, false => cleanup_right_array_alias })?).outer.payload.values {
+    defer match ((match branch { true => cleanup_left_array_alias, false => cleanup_right_array_alias })).outer.payload.values {
         [first, middle, last] if middle == 8 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -14705,32 +14705,32 @@ fn values() -> [Int; 3] {
 }
 
 fn main() -> Int {
-    match pair_value()? {
+    match pair_value() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match state_value()? {
+    match state_value() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match values()? {
+    match values() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match pair_value()? {
+    defer match pair_value() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match state_value()? {
+    defer match state_value() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match values()? {
+    defer match values() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -14797,32 +14797,32 @@ fn values() -> [Int; 3] {
 }
 
 fn main() -> Int {
-    match pair_alias()? {
+    match pair_alias() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match state_alias()? {
+    match state_alias() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match values_alias()? {
+    match values_alias() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match pair_alias()? {
+    defer match pair_alias() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match state_alias()? {
+    defer match state_alias() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match values_alias()? {
+    defer match values_alias() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -14899,32 +14899,32 @@ fn alt_values() -> [Int; 3] {
 fn main() -> Int {
     let branch = true
 
-    match (if branch { pair_value } else { alt_pair_value })()? {
+    match (if branch { pair_value } else { alt_pair_value })() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (match branch { true => state_value, false => alt_state_value })()? {
+    match (match branch { true => state_value, false => alt_state_value })() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (if branch { values } else { alt_values })()? {
+    match (if branch { values } else { alt_values })() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (match branch { true => pair_value, false => alt_pair_value })()? {
+    defer match (match branch { true => pair_value, false => alt_pair_value })() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (if branch { state_value } else { alt_state_value })()? {
+    defer match (if branch { state_value } else { alt_state_value })() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match (match branch { true => values, false => alt_values })()? {
+    defer match (match branch { true => values, false => alt_values })() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -15009,32 +15009,32 @@ fn alt_values() -> [Int; 3] {
 fn main() -> Int {
     let branch = true
 
-    match (if branch { pair_alias } else { alt_pair_alias })()? {
+    match (if branch { pair_alias } else { alt_pair_alias })() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (match branch { true => state_alias, false => alt_state_alias })()? {
+    match (match branch { true => state_alias, false => alt_state_alias })() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (if branch { values_alias } else { alt_values_alias })()? {
+    match (if branch { values_alias } else { alt_values_alias })() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (match branch { true => pair_alias, false => alt_pair_alias })()? {
+    defer match (match branch { true => pair_alias, false => alt_pair_alias })() {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (if branch { state_alias } else { alt_state_alias })()? {
+    defer match (if branch { state_alias } else { alt_state_alias })() {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match (match branch { true => values_alias, false => alt_values_alias })()? {
+    defer match (match branch { true => values_alias, false => alt_values_alias })() {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -15147,42 +15147,42 @@ fn deep_env(base: Int) -> DeepEnvelope {
 }
 
 fn main() -> Int {
-    match (tuple_env(1)?).payload.values {
+    match (tuple_env(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (state_env(3)?).payload.current {
+    match (state_env(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (array_env(4)?).payload.values {
+    match (array_env(4)).payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    match (deep_env(6)?).outer.payload.values {
+    match (deep_env(6)).outer.payload.values {
         [first, middle, last] if middle == 7 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (tuple_env(1)?).payload.values {
+    defer match (tuple_env(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (state_env(3)?).payload.current {
+    defer match (state_env(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match (array_env(4)?).payload.values {
+    defer match (array_env(4)).payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (deep_env(6)?).outer.payload.values {
+    defer match (deep_env(6)).outer.payload.values {
         [first, middle, last] if middle == 7 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -15300,42 +15300,42 @@ fn deep_env(base: Int) -> DeepEnvelope {
 }
 
 fn main() -> Int {
-    match (tuples(1)?).payload.values {
+    match (tuples(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match (states(3)?).payload.current {
+    match (states(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match (arrays(4)?).payload.values {
+    match (arrays(4)).payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    match (deep(6)?).outer.payload.values {
+    match (deep(6)).outer.payload.values {
         [first, middle, last] if middle == 7 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (tuples(1)?).payload.values {
+    defer match (tuples(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match (states(3)?).payload.current {
+    defer match (states(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match (arrays(4)?).payload.values {
+    defer match (arrays(4)).payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match (deep(6)?).outer.payload.values {
+    defer match (deep(6)).outer.payload.values {
         [first, middle, last] if middle == 7 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -15379,8 +15379,8 @@ fn build_file_writes_llvm_ir_with_control_flow_question_wrapped_nested_call_root
         "ql-driver-control-flow-question-wrapped-nested-call-root-aggregate-match-catch-all",
     );
     let source = dir.write(
-            "control_flow_question_wrapped_nested_call_root_aggregate_match_catch_all.ql",
-            r#"
+        "control_flow_question_wrapped_nested_call_root_aggregate_match_catch_all.ql",
+        r#"
 extern "c" fn sink(value: Int)
 
 struct ArrayPayload {
@@ -15468,32 +15468,32 @@ fn alt_deep_env(base: Int) -> DeepEnvelope {
 }
 
 fn main() -> Int {
-    match ((if true { tuple_env } else { alt_tuple_env })(1)?).payload.values {
+    match ((if true { tuple_env } else { alt_tuple_env })(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match true { true => state_env, false => alt_state_env })(3)?).payload.current {
+    match ((match true { true => state_env, false => alt_state_env })(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if true { deep_env } else { alt_deep_env })(4)?).outer.payload.values {
+    match ((if true { deep_env } else { alt_deep_env })(4)).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match true { true => tuple_env, false => alt_tuple_env })(1)?).payload.values {
+    defer match ((match true { true => tuple_env, false => alt_tuple_env })(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if true { state_env } else { alt_state_env })(3)?).payload.current {
+    defer match ((if true { state_env } else { alt_state_env })(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match true { true => deep_env, false => alt_deep_env })(4)?).outer.payload.values {
+    defer match ((match true { true => deep_env, false => alt_deep_env })(4)).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -15501,7 +15501,7 @@ fn main() -> Int {
     return 0
 }
 "#,
-        );
+    );
     let output = dir.path().join(
         "artifacts/control_flow_question_wrapped_nested_call_root_aggregate_match_catch_all.ll",
     );
@@ -15633,32 +15633,32 @@ fn alt_deep_env(base: Int) -> DeepEnvelope {
 }
 
 fn main() -> Int {
-    match ((if true { tuples } else { alt_tuples })(1)?).payload.values {
+    match ((if true { tuples } else { alt_tuples })(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    match ((match true { true => states, false => alt_states })(3)?).payload.current {
+    match ((match true { true => states, false => alt_states })(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    match ((if true { deep } else { alt_deep })(4)?).outer.payload.values {
+    match ((if true { deep } else { alt_deep })(4)).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
 
-    defer match ((match true { true => tuples, false => alt_tuples })(1)?).payload.values {
+    defer match ((match true { true => tuples, false => alt_tuples })(1)).payload.values {
         (left, right) if left < right => sink(left + right),
         _ => sink(0),
     }
 
-    defer match ((if true { states } else { alt_states })(3)?).payload.current {
+    defer match ((if true { states } else { alt_states })(3)).payload.current {
         State { value } if value == 3 => sink(value),
         _ => sink(0),
     }
 
-    defer match ((match true { true => deep, false => alt_deep })(4)?).outer.payload.values {
+    defer match ((match true { true => deep, false => alt_deep })(4)).outer.payload.values {
         [first, middle, last] if middle == 5 => sink(first + middle + last),
         _ => sink(0),
     }
@@ -16386,7 +16386,7 @@ fn helper() -> Int {
 }
 
 fn main() -> Int {
-    return helper()?
+    return helper()
 }
 "#,
     );
@@ -16424,7 +16424,7 @@ fn helper() -> Int {
 
 fn main() -> Int {
     defer first()
-    return helper()?
+    return helper()
 }
 "#,
     );
@@ -16461,7 +16461,7 @@ fn helper() -> Int {
 }
 
 fn main() -> Int {
-    defer helper()?
+    defer helper()
     return 0
 }
 "#,

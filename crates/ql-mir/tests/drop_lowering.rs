@@ -182,8 +182,7 @@ fn forwarded() -> Outcome[Int, Int] {{
     let mut left = false;
     for _ in 0..32 {
         for statement_id in &forwarded.block(current).statements {
-            let StatementKind::RunCleanup { cleanup } =
-                &forwarded.statement(*statement_id).kind
+            let StatementKind::RunCleanup { cleanup } = &forwarded.statement(*statement_id).kind
             else {
                 continue;
             };

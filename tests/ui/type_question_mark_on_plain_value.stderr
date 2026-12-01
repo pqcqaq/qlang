@@ -1,0 +1,4 @@
+error: tests/ui/type_question_mark_on_plain_value.ql:11:22: the `?` operator expects a `Result` or `Option` value, found `Int`
+      let value: Int = helper()?
+                       ^^^^^^^^ `?` applied here
+  note: declare the value as a `Result` or `Option` enum, or remove the `?` to use it unchanged

@@ -1633,11 +1633,7 @@ impl<'a> BodyBuilder<'a> {
         let error_local = plan.error_variant.and_then(|_| {
             plan.error.as_ref().map(|_| {
                 let local = self.alloc_temp(scope, span);
-                self.push_statement(
-                    entry,
-                    span,
-                    StatementKind::StorageLive { local },
-                );
+                self.push_statement(entry, span, StatementKind::StorageLive { local });
                 local
             })
         });
