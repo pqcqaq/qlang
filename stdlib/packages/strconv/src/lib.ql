@@ -5,7 +5,9 @@ package std.strconv
 // `format_*` synthesize a `String` the way `std.string` does: `malloc` a block,
 // fill it, then stamp the block and its byte length into a `String` value. Every
 // block handed out is caller owned and never freed here, because the language has
-// no destructor.
+// no destructor: release it with `std.io.free_string`, and free it only once.
+// A block that could not be allocated is reported as the empty string (length
+// `0`, null block), which needs no release and which `free_string` skips.
 //
 // `parse_*` report failure through the `(value, ok)` tuple rather than trapping
 // or returning `Option`: `std.core.div` already reports a zero divisor that way,
@@ -22,9 +24,15 @@ extern "c" {
     fn malloc(bytes: Int) -> *mut U8;
 }
 
+/// A negative size (from an overflowed product) and a failed `malloc` both
+/// report the null block; every caller checks before writing through it.
 fn reserve(bytes: Int) -> *mut U8 {
     if bytes > 0 {
         return malloc(bytes)
+    }
+    if bytes < 0 {
+        let empty: *mut U8 = none
+        return empty
     }
     return malloc(1)
 }
@@ -96,6 +104,10 @@ pub fn format_int_radix(value: Int, radix: Int) -> String {
         width = width + 1
     }
     let block = reserve(width)
+    if block == none {
+        let nothing: *mut U8 = none
+        return build(nothing, 0)
+    }
     var cursor = width
     var remaining = wide_value
     while remaining > 0 as U64 {
@@ -123,13 +135,37 @@ pub fn format_hex(value: Int) -> String {
     return format_int_radix(value, 16)
 }
 
-/// `format_bool` returns one of two constant literals, which are static data and
-/// so are not owned by the caller.
+/// `format_bool` spells the two values and, like the rest of the family, hands
+/// the caller a `malloc` owned block: `std.io.free_string` releases it. It used
+/// to return a constant literal, which made this one function in a package whose
+/// header promises caller ownership the one whose result could not be released
+/// (freeing it freed the module's read only data).
 pub fn format_bool(value: Bool) -> String {
+    var width: Int = 5
     if value {
-        return "true"
+        width = 4
     }
-    return "false"
+    let block = reserve(width)
+    if block == none {
+        let nothing: *mut U8 = none
+        return build(nothing, 0)
+    }
+    var first: Int = 102
+    if value {
+        first = 116
+    }
+    let stored_first = store_byte(block, 0, first)
+    if value {
+        let rest: Int = store_byte(block, 1, 114)
+        let tail: Int = store_byte(block, 2, 117)
+        let last: Int = store_byte(block, 3, 101)
+        return build(block, 4)
+    }
+    let second: Int = store_byte(block, 1, 97)
+    let third: Int = store_byte(block, 2, 108)
+    let fourth: Int = store_byte(block, 3, 115)
+    let fifth: Int = store_byte(block, 4, 101)
+    return build(block, 5)
 }
 
 fn digit_value(byte: Int) -> Int {

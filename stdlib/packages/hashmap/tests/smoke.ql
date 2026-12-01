@@ -2,7 +2,6 @@ use std.hashmap.hash_int as hash_int
 use std.hashmap.hash_string as hash_string
 use std.hashmap.map_capacity as map_capacity
 use std.hashmap.map_contains as map_contains
-use std.hashmap.map_free as map_free
 use std.hashmap.map_get as map_get
 use std.hashmap.map_insert as map_insert
 use std.hashmap.map_is_empty as map_is_empty
@@ -59,8 +58,9 @@ fn new_status() -> Int {
     let status = check_int(map_capacity(map), 8) + check_int(map_len(map), 0) + check_bool(map_is_empty(map), true)
     let absent: Int = map_get(map, 7, 0 - 1)
     let missing: Int = map_get(map, 7, 0)
-    let freed: Int = map_free(map)
-    return status + check_int(absent, 0 - 1) + check_int(missing, 0) + check_bool(map_contains(map, 7), false) + check_int(freed, 0)
+    let present: Bool = map_contains(map, 7)
+    let freed: Int = map.free()
+    return status + check_int(absent, 0 - 1) + check_int(missing, 0) + check_bool(present, false) + check_int(freed, 0)
 }
 
 /// One insert, then a read, then an overwrite that keeps the length at one.
@@ -73,7 +73,7 @@ fn insert_status() -> Int {
     let again: Int = map_insert(map, 42, 200)
     let replaced: Int = map_get(map, 42, 0 - 1)
     let other_missing: Int = map_get(map, 41, 0 - 2)
-    let freed: Int = map_free(map)
+    let freed: Int = map.free()
     return status + check_insert(again, 1) + check_int(replaced, 200) + check_int(other_missing, 0 - 2) + check_int(freed, 0)
 }
 
@@ -84,10 +84,10 @@ fn capacity_status() -> Int {
     let odd: MapIntInt = map_new(5)
     let exact: MapIntInt = map_new(16)
     let status = check_int(map_capacity(tiny), 8) + check_int(map_capacity(negative), 8) + check_int(map_capacity(odd), 8) + check_int(map_capacity(exact), 16)
-    let first: Int = map_free(tiny)
-    let second: Int = map_free(negative)
-    let third: Int = map_free(odd)
-    let fourth: Int = map_free(exact)
+    let first: Int = tiny.free()
+    let second: Int = negative.free()
+    let third: Int = odd.free()
+    let fourth: Int = exact.free()
     return status + first + second + third + fourth
 }
 
@@ -136,7 +136,7 @@ fn collision_status() -> Int {
     let status = check_int(map_len(map), 5) + check_int(s1 + s2 + s3 + s4 + s5, 0)
     let reads = check_int(map_get(map, first, 0 - 1), 10) + check_int(map_get(map, second, 0 - 1), 20) + check_int(map_get(map, third, 0 - 1), 30) + check_int(map_get(map, fourth, 0 - 1), 40) + check_int(map_get(map, fifth, 0 - 1), 50)
     let occupied: Int = map_occupied(map)
-    let freed: Int = map_free(map)
+    let freed: Int = map.free()
     return status + reads + check_int(occupied, 5) + check_int(freed, 0)
 }
 
@@ -158,7 +158,7 @@ fn growth_status() -> Int {
         index = index + 1
     }
     let occupied: Int = map_occupied(map)
-    let freed: Int = map_free(map)
+    let freed: Int = map.free()
     return status + read_status + check_int(occupied, 100) + check_int(freed, 0)
 }
 
@@ -202,7 +202,7 @@ fn removal_status() -> Int {
     // returns to zero.
     let reinstated: Int = map_insert(map, second, 22)
     let reused_status = check_int(reinstated, 0) + check_int(map_tombstones(map), 0) + check_int(map_get(map, second, 0 - 1), 22) + check_int(map_len(map), 3)
-    let freed: Int = map_free(map)
+    let freed: Int = map.free()
     return s1 + s2 + s3 + check_int(removed, 0) + after_status + neighbours + absent_status + reused_status + check_int(freed, 0)
 }
 
@@ -225,7 +225,7 @@ fn iteration_status() -> Int {
         slot = slot + 1
     }
     let out_of_range = check_bool(map_slot_used(map, capacity), false) + check_bool(map_slot_used(map, 0 - 1), false) + check_int(map_slot_key(map, capacity, 0 - 9), 0 - 9) + check_int(map_slot_value(map, 0 - 1, 0 - 9), 0 - 9)
-    let freed: Int = map_free(map)
+    let freed: Int = map.free()
     return status + check_int(seen, 3) + check_int(summed_keys, 66) + check_int(summed_values, 660) + out_of_range + check_int(freed, 0)
 }
 
@@ -245,7 +245,7 @@ fn clear_status() -> Int {
         index = index + 1
     }
     let status = check_int(inserted, 0) + check_int(removed, 0) + check_int(map_len(map), 0) + check_bool(map_is_empty(map), true) + check_int(map_occupied(map), 0)
-    let freed: Int = map_free(map)
+    let freed: Int = map.free()
     return status + check_int(freed, 0)
 }
 
@@ -320,11 +320,51 @@ fn clustering_status() -> Int {
         }
         candidate = candidate + 1
     }
-    let freed: Int = map_free(map)
+    let freed: Int = map.free()
     return status + read_status + removed_status + after + reuse_status + final_status + check_int(freed, 0)
 }
 
+/// Defect: `map_new` used to ignore a failed allocation (a null bucket array
+/// with a live state pointer, so the next insert faulted) and `slot_count`
+/// used to hang on a capacity above `2^62` (the rounding loop overflowed and
+/// never terminated). A capacity too large to represent is now a null map that
+/// answers like an empty one, and insert reports `2` instead of faulting.
+fn hostile_capacity_status() -> Int {
+    let absurd: MapIntInt = map_new(1152921504606846977)
+    let status = check_int(map_capacity(absurd), 0) + check_int(map_len(absurd), 0) + check_bool(map_is_empty(absurd), true)
+    let refused: Int = map_insert(absurd, 1, 10)
+    let freed: Int = absurd.free()
+    return status + check_int(refused, 2) + check_int(freed, 0)
+}
+
+/// Defect: `map_free` took the map by value, so freeing twice in a row
+/// corrupted the heap and freeing left the caller's binding dangling. It is a
+/// `move self` method now: the double free below is a compile error, so the
+/// test that can be written is "one free consumes the binding and reports 0".
+fn free_once_status() -> Int {
+    let map: MapIntInt = map_new(8)
+    let planted: Int = map_insert(map, 5, 50)
+    let read: Int = map_get(map, 5, 0 - 1)
+    let freed: Int = map.free()
+    return check_int(planted, 0) + check_int(read, 50) + check_int(freed, 0)
+}
+
+/// Defect: `map_new` allocated the three bucket arrays and never looked at the
+/// results, so an allocation that could not succeed left `state != none` with
+/// three null arrays and the next `insert` wrote through a null pointer
+/// (`0xC0000005`). `2^40` buckets is 8 TiB of keys plus 8 TiB of values
+/// plus 1 TiB of tags, so `calloc` refuses and the whole map must be refused
+/// with it — every block that did succeed released on the way out.
+fn allocation_failure_status() -> Int {
+    let huge: MapIntInt = map_new(1099511627776)
+    let status = check_int(map_capacity(huge), 0) + check_int(map_len(huge), 0) + check_bool(map_is_empty(huge), true)
+    let refused: Int = map_insert(huge, 5, 50)
+    let absent: Int = map_get(huge, 5, 0 - 1)
+    let freed: Int = huge.free()
+    return status + check_int(refused, 2) + check_int(absent, 0 - 1) + check_int(freed, 0)
+}
+
 fn main() -> Int {
-    let total = hash_status() + new_status() + insert_status() + capacity_status() + collision_status() + growth_status() + removal_status() + iteration_status() + clear_status() + clustering_status()
+    let total = hash_status() + new_status() + insert_status() + capacity_status() + collision_status() + growth_status() + removal_status() + iteration_status() + clear_status() + clustering_status() + hostile_capacity_status() + allocation_failure_status() + free_once_status()
     return total
 }

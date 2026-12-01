@@ -4,15 +4,43 @@
 // source: src/lib.ql
 package std.io
 
+pub enum OpenMode {
+    Read,
+    Write,
+    Append,
+}
+
+pub enum SeekFrom {
+    Start,
+    Current,
+    End,
+}
+
+pub struct File {
+    record: *U8,
+}
+
+impl File {
+    pub fn is_open(self) -> Bool
+
+    pub fn read(self, buffer: *U8, capacity: Int) -> Int
+
+    pub fn write(self, contents: String) -> Int
+
+    pub fn seek(self, offset: Int, from: SeekFrom) -> Int
+
+    pub fn size(self) -> Int
+
+    pub fn close(move self) -> Int
+}
+
+pub fn open(path: String, mode: OpenMode) -> File
+
+pub fn close_file(file: File) -> Int
+
 pub fn write_file(path: String, contents: String) -> Int
 
-pub fn append_file(path: String, contents: String) -> Int
-
-pub fn read_file(path: String, buffer: *U8, capacity: Int) -> Int
-
-pub fn create_file(path: String) -> Int
-
-pub fn file_size(path: String) -> Int
+pub fn read_file(path: String) -> (String, Int)
 
 pub fn exists(path: String) -> Bool
 
@@ -23,8 +51,6 @@ pub fn rename_file(from: String, to: String) -> Int
 pub fn create_dir(path: String) -> Int
 
 pub fn remove_dir(path: String) -> Int
-
-pub fn read_all(path: String) -> (String, Int)
 
 pub fn join_path(parent: String, child: String) -> String
 

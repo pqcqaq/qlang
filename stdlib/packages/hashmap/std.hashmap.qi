@@ -47,4 +47,6 @@ pub fn map_slot_value(map: MapIntInt, slot: Int, fallback: Int) -> Int
 
 pub fn map_occupied(map: MapIntInt) -> Int
 
-pub fn map_free(map: MapIntInt) -> Int
+impl MapIntInt {
+    pub fn free(move self) -> Int
+}

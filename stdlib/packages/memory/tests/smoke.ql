@@ -244,6 +244,21 @@ fn linked_level() -> Int {
     return status + check_int(freed, 0)
 }
 
+// The two zero-size answers are C's and they are not symmetric, so both are
+// pinned here: `alloc_bytes(0)` is an ordinary non-null block that must be
+// released, while `realloc_bytes(p, 0)` IS the release — it frees `p` and
+// answers null. A caller that read that null as a failure would leak, and one
+// that freed `p` afterwards would double free.
+fn zero_size_level() -> Int {
+    let empty_block: *mut U8 = alloc_bytes(0)
+    let empty_is_null: Bool = empty_block == none
+    let released_empty: Int = release_bytes(empty_block)
+    let live_block: *mut U8 = alloc_bytes(16)
+    let shrunk: *mut U8 = realloc_bytes(live_block, 0)
+    let shrunk_is_null: Bool = shrunk == none
+    return check_bool(empty_is_null, false) + check_int(released_empty, 0) + check_bool(shrunk_is_null, true)
+}
+
 fn main() -> Int {
-    return bytes_level() + byte_copy_level() + realloc_level() + element_size_level() + typed_level() + zeroed_level() + box_level() + linked_level()
+    return bytes_level() + byte_copy_level() + realloc_level() + element_size_level() + typed_level() + zeroed_level() + box_level() + linked_level() + zero_size_level()
 }

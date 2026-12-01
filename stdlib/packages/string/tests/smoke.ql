@@ -209,6 +209,14 @@ fn repeat_status() -> Int {
         check_int(len(repeat("a", 1)), 1),
         check_bool(equal(repeat("x", 1), "x"), true),
         check_int(len("ab"), 2),
+        // Defect: `width * count` was computed before anything was allocated, so
+        // an overflowed product mallocs one byte (or a negative size) and then
+        // `memcpy`s gigabytes into it. Both hostile counts now report the empty
+        // string instead: `2 * 2^62` overflows `Int`, and `2 * 2^40` is
+        // honest but unallocatable (a 2 TiB request).
+        check_int(len(repeat("ab", 4611686018427387904)), 0),
+        check_int(len(repeat("ab", 1099511627776)), 0),
+        check_bool(equal(repeat("ab", 4611686018427387904), ""), true),
     ])
     return repeated
 }

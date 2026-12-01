@@ -36,9 +36,9 @@ pub fn to_upper(text: String) -> String
 
 pub fn to_lower(text: String) -> String
 
-pub fn join(values: *String, count: Int, separator: String) -> String
+pub fn join(values: *const String, count: Int, separator: String) -> String
 
-pub fn join_tail(values: *String, offset: Int, count: Int, separator: String) -> String
+pub fn join_tail(values: *const String, offset: Int, count: Int, separator: String) -> String
 
 pub fn join_two(left: String, right: String, separator: String) -> String
 

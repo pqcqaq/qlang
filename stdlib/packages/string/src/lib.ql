@@ -6,9 +6,21 @@ package std.string
 // fields are read through the value's own address, because `&x` is only
 // available on local bindings and parameters.
 //
-// Every allocation below is `malloc`-owned and never freed: the language has no
-// destructor and no ownership transfer for a foreign block, so the caller owns
-// whatever a function here returns.
+// Ownership: a `String` carries no destructor and a foreign block cannot be
+// moved, so every function here that allocates hands ownership to its caller.
+// Release the result with `std.io.free_string`, the one release in the
+// standard library. Two rules follow, and neither is checked by the compiler:
+//
+// - Only a result of this package (or `std.strconv`, `std.io.join_path`,
+//   `std.io.read_file`) is a heap block. Calling `free_string` on a literal
+//   frees the module's read only data, which is undefined behaviour.
+// - Freeing the same value twice is undefined behaviour too, so after
+//   `free_string(text)` no binding may still be used.
+//
+// Allocation failure and an over-large size are reported the only way a return
+// value that is itself a `String` can report them: the result is the empty
+// string (length `0`, null block) rather than a crash. A caller that needs
+// to tell "empty" from "failed" must size the work itself.
 //
 // `memcmp` is deliberately not used: its C return type is `int` (32 bits) and
 // declaring it `-> Int` here would read a negative result as `4294967295`.
@@ -32,12 +44,25 @@ fn byte_at_or(text: String, index: Int) -> Int {
 }
 
 /// Allocates `bytes` bytes and never a zero sized block, so that a zero length
-/// result still carries a non-null data pointer.
+/// result still carries a non-null data pointer. A negative size (which an
+/// overflowed multiplication produces) and a failed `malloc` both report the
+/// null block: the caller must check before writing through it.
 fn reserve(bytes: Int) -> *mut U8 {
     if bytes > 0 {
         return malloc(bytes)
     }
+    if bytes < 0 {
+        let empty: *mut U8 = none
+        return empty
+    }
     return malloc(1)
+}
+
+/// The only way out of a failed allocation: an empty `String` with a null
+/// block, which every reader here handles because the length is `0`.
+fn no_string() -> String {
+    let empty: *mut U8 = none
+    return build(empty, 0)
 }
 
 fn build(block: *mut U8, bytes: Int) -> String {
@@ -186,6 +211,9 @@ pub fn concat(left: String, right: String) -> String {
     let right_width = len(right)
     let total = left_width + right_width
     let block = reserve(total)
+    if block == none {
+        return no_string()
+    }
     if left_width > 0 {
         let head = memcpy(block, address_of(left), left_width)
     }
@@ -214,6 +242,9 @@ pub fn slice(text: String, start: Int, end: Int) -> String {
     }
     let total = high - low
     let block = reserve(total)
+    if block == none {
+        return no_string()
+    }
     if total > 0 {
         let source: *const U8 = unsafe { address_of(text) + low }
         let copied = memcpy(block, source, total)
@@ -299,8 +330,16 @@ pub fn repeat(text: String, count: Int) -> String {
     if width == 0 {
         return build(reserve(0), 0)
     }
+    // `width * count` wraps, and a wrapped size is a heap overwrite: check the
+    // product against a division before anything trusts it.
     let total = width * count
+    if total / count != width {
+        return no_string()
+    }
     let block = reserve(total)
+    if block == none {
+        return no_string()
+    }
     var index = 0
     while index < count {
         let copied = copy_range(block, index * width, text, 0, width)
@@ -330,6 +369,9 @@ pub fn trim(text: String) -> String {
 pub fn to_upper(text: String) -> String {
     let width = len(text)
     let block = reserve(width)
+    if block == none {
+        return no_string()
+    }
     var index = 0
     while index < width {
         var value = byte_at_or(text, index)
@@ -347,6 +389,9 @@ pub fn to_upper(text: String) -> String {
 pub fn to_lower(text: String) -> String {
     let width = len(text)
     let block = reserve(width)
+    if block == none {
+        return no_string()
+    }
     var index = 0
     while index < width {
         var value = byte_at_or(text, index)
@@ -369,17 +414,17 @@ pub fn to_lower(text: String) -> String {
 /// for a public generic function whose parameter is a fixed-length array.
 /// Each slot holds one `String` (`{ ptr, i64 }`) and the strings
 /// themselves stay valid.
-pub fn join(values: *mut String, count: Int, separator: String) -> String {
+pub fn join(values: *const String, count: Int, separator: String) -> String {
     return join_window(values, 0, count, separator)
 }
 
 /// `join_tail` is `join` over the `count` strings starting at `offset`,
 /// which lets a caller join into the middle of a slot array.
-pub fn join_tail(values: *mut String, offset: Int, count: Int, separator: String) -> String {
+pub fn join_tail(values: *const String, offset: Int, count: Int, separator: String) -> String {
     return join_window(values, offset, count, separator)
 }
 
-fn join_window(values: *mut String, offset: Int, count: Int, separator: String) -> String {
+fn join_window(values: *const String, offset: Int, count: Int, separator: String) -> String {
     if count <= 0 {
         return build(reserve(0), 0)
     }
@@ -390,12 +435,15 @@ fn join_window(values: *mut String, offset: Int, count: Int, separator: String) 
         if index > 0 {
             total = total + separator_width
         }
-        let slot: *mut String = unsafe { values + offset + index }
+        let slot: *const String = unsafe { values + offset + index }
         let value: String = unsafe { *slot }
         total = total + len(value)
         index = index + 1
     }
     let block = reserve(total)
+    if block == none {
+        return no_string()
+    }
     var position = 0
     index = 0
     while index < count {
@@ -403,7 +451,7 @@ fn join_window(values: *mut String, offset: Int, count: Int, separator: String) 
             let separator_copied = copy_range(block, position, separator, 0, separator_width)
             position = position + separator_width
         }
-        let slot: *mut String = unsafe { values + offset + index }
+        let slot: *const String = unsafe { values + offset + index }
         let value: String = unsafe { *slot }
         let width = len(value)
         let value_copied = copy_range(block, position, value, 0, width)
@@ -421,6 +469,9 @@ pub fn join_two(left: String, right: String, separator: String) -> String {
     let right_width = len(right)
     let total = left_width + separator_width + right_width
     let block = reserve(total)
+    if block == none {
+        return no_string()
+    }
     var position = 0
     let left_copied = copy_range(block, position, left, 0, left_width)
     position = position + left_width
@@ -465,8 +516,15 @@ pub fn replace(text: String, needle: String, replacement: String) -> String {
     if matches == 0 {
         return slice(text, 0, text_width)
     }
-    let total = text_width + matches * replacement_width - matches * needle_width
+    let grown = matches * replacement_width
+    if matches > 0 && grown / matches != replacement_width {
+        return no_string()
+    }
+    let total = text_width + grown - matches * needle_width
     let block = reserve(total)
+    if block == none {
+        return no_string()
+    }
     var cursor = 0
     var position = 0
     while cursor < text_width {

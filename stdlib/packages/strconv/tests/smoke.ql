@@ -70,6 +70,51 @@ fn bool_status() -> Int {
     return sum_statuses([check_text(format_bool(true), "true"), check_text(format_bool(false), "false")])
 }
 
+extern "c" {
+    fn free(block: *mut U8);
+}
+
+/// The byte block behind a `String`, read through the record's first field (the
+/// `{ ptr, i64 }` ABI `std.string` also relies on).
+fn text_base(text: String) -> *const U8 {
+    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
+    return unsafe { *view }
+}
+
+/// Defect: `format_bool` answered with the string literals `"true"`/`"false"`,
+/// which live in read-only static data, while the package header promised that
+/// every block handed out belongs to the caller. A caller doing the documented
+/// thing — releasing the result with `std.io.free_string` — freed static data.
+/// It mallocs now, so two calls answer two distinct blocks, both non-null and
+/// both safe to release here.
+fn bool_ownership_status() -> Int {
+    let when_true: String = format_bool(true)
+    let when_false: String = format_bool(false)
+    let also_true: String = format_bool(true)
+    let true_address: Int = unsafe { text_base(when_true) as Int }
+    let also_true_address: Int = unsafe { text_base(also_true) as Int }
+    let false_address: Int = unsafe { text_base(when_false) as Int }
+    let shared: Bool = true_address == also_true_address
+    let distinct_from_false: Bool = true_address != false_address
+    let null_block: Bool = true_address == 0
+    unsafe {
+        free(text_base(when_true) as *mut U8);
+    }
+    unsafe {
+        free(text_base(also_true) as *mut U8);
+    }
+    unsafe {
+        free(text_base(when_false) as *mut U8);
+    }
+    return sum_statuses([
+        check_text(when_true, "true"),
+        check_text(when_false, "false"),
+        check_bool(shared, false),
+        check_bool(distinct_from_false, true),
+        check_bool(null_block, false),
+    ])
+}
+
 fn parse_status() -> Int {
     let (zero, zero_ok) = parse_int("0")
     let (seven, seven_ok) = parse_int("7")
@@ -170,5 +215,5 @@ fn radix_roundtrip_status() -> Int {
 }
 
 fn main() -> Int {
-    return format_status() + radix_status() + bool_status() + parse_status() + parse_radix_status() + roundtrip_status() + radix_roundtrip_status()
+    return format_status() + radix_status() + bool_status() + bool_ownership_status() + parse_status() + parse_radix_status() + roundtrip_status() + radix_roundtrip_status()
 }

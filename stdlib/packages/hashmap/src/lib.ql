@@ -46,6 +46,12 @@ const TAG_GONE: U8 = 2
 
 const MIN_CAPACITY: Int = 8
 
+// The bucket count doubles from `MIN_CAPACITY`, so a requested capacity
+// above this bound would overflow the rounding loop into a negative number
+// and spin forever. `2^60` buckets is far past any allocatable block, so a
+// capacity above it is treated as "cannot build" rather than rounded.
+const MAX_CAPACITY: Int = 0x1000000000000000
+
 // Every mixing constant stays below `2^63` so the literal fits `Int`; `Int`
 // multiplication wraps, which is exactly what a 64 bit mix wants.
 const MIX_1: Int = 0x100000001b3
@@ -184,6 +190,9 @@ fn slot_count(capacity: Int) -> Int {
     if capacity < MIN_CAPACITY {
         return MIN_CAPACITY
     }
+    if capacity > MAX_CAPACITY {
+        return 0
+    }
     var rounded: Int = MIN_CAPACITY
     while rounded < capacity {
         rounded = rounded * 2
@@ -203,16 +212,43 @@ fn state_write(state: *mut MapState, replacement: MapState) -> Int {
 }
 
 /// Builds a map whose bucket count is a power of two of at least eight. A
-/// failed allocation returns a map whose state pointer is null, and every other
-/// function treats that as an empty map rather than trapping.
+/// failed allocation, or a capacity too large to represent, returns a map
+/// whose state pointer is null, and every other function treats that as an
+/// empty map rather than trapping. Every block that did succeed is released
+/// on the way out.
 pub fn map_new(capacity: Int) -> MapIntInt {
+    let nothing: *mut MapState = none
     let wanted: Int = slot_count(capacity)
+    if wanted < MIN_CAPACITY {
+        return MapIntInt { state: nothing }
+    }
     let witness: *mut MapState = none
     let state_raw: *mut U8 = bytes_alloc_zeroed(1, state_size(witness))
+    if state_raw == none {
+        return MapIntInt { state: nothing }
+    }
+    let keys_raw: *mut U8 = bytes_alloc_zeroed(wanted, int_size(none))
+    if keys_raw == none {
+        let dropped_state: Int = bytes_release(state_raw)
+        return MapIntInt { state: nothing }
+    }
+    let values_raw: *mut U8 = bytes_alloc_zeroed(wanted, int_size(none))
+    if values_raw == none {
+        let dropped_keys: Int = bytes_release(keys_raw)
+        let dropped_state: Int = bytes_release(state_raw)
+        return MapIntInt { state: nothing }
+    }
+    let tags_raw: *mut U8 = bytes_alloc_zeroed(wanted, tag_size(none))
+    if tags_raw == none {
+        let dropped_values: Int = bytes_release(values_raw)
+        let dropped_keys: Int = bytes_release(keys_raw)
+        let dropped_state: Int = bytes_release(state_raw)
+        return MapIntInt { state: nothing }
+    }
+    let keys: *mut Int = keys_raw as *mut Int
+    let values: *mut Int = values_raw as *mut Int
+    let tags: *mut U8 = tags_raw
     let state: *mut MapState = state_raw as *mut MapState
-    let keys: *mut Int = bytes_alloc_zeroed(wanted, int_size(none)) as *mut Int
-    let values: *mut Int = bytes_alloc_zeroed(wanted, int_size(none)) as *mut Int
-    let tags: *mut U8 = bytes_alloc_zeroed(wanted, tag_size(none))
     let written: Int = state_write(state, MapState { capacity: wanted, len: 0, tombstones: 0, keys: keys, values: values, tags: tags })
     return MapIntInt { state: state }
 }
@@ -528,7 +564,9 @@ pub fn map_occupied(map: MapIntInt) -> Int {
     return occupied
 }
 
-pub fn map_free(map: MapIntInt) -> Int {
+/// Releases every block the map owns, and reports the sum of the release
+/// statuses (`0` for a null map, which owns nothing).
+fn release_state(map: MapIntInt) -> Int {
     if !map_valid(map) {
         return 0
     }
@@ -542,4 +580,14 @@ pub fn map_free(map: MapIntInt) -> Int {
     let dropped_tags: Int = bytes_release(tags)
     let dropped_state: Int = bytes_release(raw as *mut U8)
     return dropped_keys + dropped_values + dropped_tags + dropped_state
+}
+
+impl MapIntInt {
+    /// Releases the map. `move self` is what makes this safe to call exactly
+    /// once: the binding is consumed, so a second `free` on the same binding
+    /// is a compile error ("used after move") rather than a double `free` of
+    /// the same four blocks.
+    pub fn free(move self) -> Int {
+        return release_state(self)
+    }
 }

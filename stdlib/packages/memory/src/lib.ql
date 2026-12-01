@@ -13,9 +13,42 @@ package std.memory
 //
 // Consequently the externs live behind non-generic `*_bytes` functions, and the
 // generic functions do their pointer arithmetic inline instead of delegating.
-// Consumers of a generic function must also import the concrete helpers its body
-// references (`alloc_bytes`, `alloc_zeroed_bytes`, `realloc_bytes`,
-// `release_bytes`) — exactly like `std.array`'s `vec_alloc`/`vec_release`.
+//
+// IMPORT REQUIREMENT — read this before using a generic form.
+//
+// A consumer that imports a generic entry point imports a copy of its body, and
+// that body calls the concrete helpers by name. The helpers therefore have to be
+// in scope at the call site too, or the consumer fails to build with
+//
+//     error: src/main.ql:14:24: unresolved value `alloc_bytes`
+//           let raw: *mut U8 = alloc_bytes(bytes)
+//                               ^^^^^^^^^^ could not resolve this value
+//
+// — a name the consumer never wrote. The requirement is a property of the
+// bridge, not a bug in the call, and there are two ways to satisfy it:
+//
+// 1. Whole package import, which brings every public value in, helpers
+//    included. This is the recommended form and the one to reach for first:
+//
+//        use std.memory
+//        let buffer: *mut Int = alloc(witness, 4)
+//
+// 2. Import the generic entry points and the helpers their bodies reference:
+//
+//        use std.memory.alloc as galloc
+//        use std.memory.release as grelease
+//        use std.memory.alloc_bytes as alloc_bytes
+//        use std.memory.release_bytes as release_bytes
+//
+// Which helpers each generic form needs: `alloc` / `alloc_zeroed` /
+// `realloc_typed` / `release` / `type_size` pull in `alloc_bytes`,
+// `alloc_zeroed_bytes`, `realloc_bytes` and `release_bytes` (the pointer
+// arithmetic is inline, so `at` / `read` / `write` / `get` / `set` pull in
+// nothing). `Box[T]`'s methods are generic too and need the same four.
+//
+// The helpers are `pub` for exactly this reason. They are also usable on their
+// own as an untyped layer — the bytes API — which is the other half of this
+// package.
 extern "c" {
     fn malloc(bytes: Int) -> *mut U8;
     fn calloc(count: Int, bytes: Int) -> *mut U8;
@@ -40,6 +73,12 @@ pub struct Box[T] {
 
 // --- bytes ----------------------------------------------------------------
 
+/// A `malloc` of `bytes`, `null` on failure.
+///
+/// `alloc_bytes(0)` is NOT null: C guarantees a unique pointer that may be
+/// freed, because `malloc(0)` is required to return either null or a pointer
+/// that `free` accepts, and this libc returns the latter. So `0` in does not
+/// mean "no block", and the result must still be released.
 pub fn alloc_bytes(bytes: Int) -> *mut U8 {
     return unsafe { malloc(bytes) }
 }
@@ -48,6 +87,19 @@ pub fn alloc_zeroed_bytes(count: Int, bytes: Int) -> *mut U8 {
     return unsafe { calloc(count, bytes) }
 }
 
+/// A `realloc` of `block` to `bytes`, `null` on failure.
+///
+/// Two answers here differ from `alloc_bytes` and from each other:
+///
+/// - `realloc_bytes(block, 0)` FREES `block` and returns null — it is the
+///   release, not a zero-length block, and the caller must not touch `block`
+///   afterwards. Use it as `pointer = realloc_bytes(pointer, 0)` or call
+///   `release_bytes` instead; do not treat the null as a failure to handle.
+/// - A failure returns null and leaves `block` allocated and valid, so a null
+///   result is ambiguous in general. Assign through one pointer so the null tells
+///   you which case you got: `pointer = realloc_bytes(pointer, bytes)`, and
+///   treat a null `pointer` after a non-zero `bytes` as failure (the old block
+///   leaked, which is the lesser of the two problems).
 pub fn realloc_bytes(block: *mut U8, bytes: Int) -> *mut U8 {
     return unsafe { realloc(block, bytes) }
 }
