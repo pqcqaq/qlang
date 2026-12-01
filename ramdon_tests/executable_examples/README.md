@@ -1,6 +1,6 @@
 # Executable Examples
 
-The regression test `executable_examples_build_and_run` builds each of these 70 files with
+The regression test `executable_examples_build_and_run` builds each of these 82 files with
 `ql build --emit exe`, runs the binary, and asserts the recorded exit code.
 
 | File | Covers | Exit |
@@ -75,6 +75,18 @@ The regression test `executable_examples_build_and_run` builds each of these 70 
 | `68_sync_function_overload_dispatch.ql` | function overloading by parameter type and count, concrete before generic | `0` |
 | `69_sync_growable_vec_with_heap_allocation.ql` | a growable `Vec[T]` over `realloc` and `free`, with element scaled pointer offsets, growth on push, and a heap release | `142` |
 | `70_sync_raw_pointer_retype_and_address_casts.ql` | `p as *mut T` retypes the pointee, `p as Int` exposes the address, and `p + 1` steps by the element size | `42` |
+| `71_sync_raw_pointer_loop_address_of.ql` | `&binding` taken inside the loop names the binding slot itself, so the million writes through the pointer are all visible on the binding | `42` |
+| `72_sync_var_self_receiver_write_back.ql` | `var self` receivers write back to the caller's binding through a nested member and an array element, one call each | `42` |
+| `73_sync_stdlib_string_operations.ql` | the `std.string` byte helpers (`len`, `is_empty`, `byte_at`, `order`, `index_of`, `concat`, `slice`, `starts_with`) against the `{ ptr, i64 }` `String` ABI | `42` |
+| `74_sync_deferred_method_calls.ql` | `defer` of a method call runs at scope exit, defers of methods and free functions interleave in reverse registration order, and a `var self` deferred method writes back to the caller's binding | `42` |
+| `75_sync_associated_function_calls.ql` | associated-function calls through the type name (`User.from_id(1)`, `Bag.empty()`), including one taken as a value and called indirectly | `42` |
+| `76_sync_recursive_struct_via_pointer.ql` | a recursive `struct Node { next: *mut Node }` chain allocated with `malloc` and released with `free`, walked and summed | `42` |
+| `77_sync_destructors_run_at_scope_exit.ql` | language level destructors run at scope exit in reverse declaration order, after the frame's deferred writes | `42` |
+| `78_sync_generic_impl_method_instantiations.ql` | generic `impl` methods monomorphized once per instantiation: `Pair[Int]` and `Pair[Bool]` get distinct bodies and receiver layouts | `42` |
+| `79_sync_match_struct_destructuring.ql` | `match` on a struct with literal field patterns and shorthand field bindings, including a `_` catch-all arm | `42` |
+| `80_sync_moves_and_field_drops_run_once.ql` | a value that changes owner is destroyed exactly once, and an aggregate's own destructor runs before its droppable fields | `42` |
+| `81_sync_array_elements_drop_in_index_order.ql` | an array whose element type has a destructor is destroyed once per element, in index order | `42` |
+| `82_sync_question_mark_early_return_cleanup.ql` | `?` returns early with its error and runs the same scope exit `return` does, so defers and destructors fire on the error path | `42` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

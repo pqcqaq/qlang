@@ -390,8 +390,48 @@ fn executable_examples_build_and_run() {
             expected_exit: 42,
         },
         ExecutableExampleCase {
+            name: "sync_deferred_method_calls",
+            source_relative: "ramdon_tests/executable_examples/74_sync_deferred_method_calls.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
             name: "sync_associated_function_calls",
             source_relative: "ramdon_tests/executable_examples/75_sync_associated_function_calls.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_recursive_struct_via_pointer",
+            source_relative: "ramdon_tests/executable_examples/76_sync_recursive_struct_via_pointer.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_generic_impl_method_instantiations",
+            source_relative: "ramdon_tests/executable_examples/78_sync_generic_impl_method_instantiations.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_destructors_run_at_scope_exit",
+            source_relative: "ramdon_tests/executable_examples/77_sync_destructors_run_at_scope_exit.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_match_struct_destructuring",
+            source_relative: "ramdon_tests/executable_examples/79_sync_match_struct_destructuring.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_moves_and_field_drops_run_once",
+            source_relative: "ramdon_tests/executable_examples/80_sync_moves_and_field_drops_run_once.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_array_elements_drop_in_index_order",
+            source_relative: "ramdon_tests/executable_examples/81_sync_array_elements_drop_in_index_order.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_question_mark_early_return_cleanup",
+            source_relative: "ramdon_tests/executable_examples/82_sync_question_mark_early_return_cleanup.ql",
             expected_exit: 42,
         },
     ];
