@@ -1,0 +1,309 @@
+# journal fixture for examples/record-report
+# one record per line, seven TAB separated fields; see src/lib.ql
+
+# --- block 01 ---
+1001	adjust	riverside	AX-220	1	75	channel=store;note=count
+1002	adjust	north-quay	AX-220	1	-25	channel=store;note=count
+1004	refund	north-quay	BX-010	1	-349	channel=till;staff=3
+1006	adjust	north-quay	CX-007	2	-25	channel=store;note=count
+1007	sale	old-mill	BX-340	1	349	note=shelf-reset
+1008	sale	north-quay	AX-220	5	1745	note=shelf-reset
+1010	refund	riverside	CX-007	1	-349	channel=web;note=promo
+1012	refund	old-mill	CX-007	2	-1798	
+1013	sale	north-quay	CX-007	6	7500	note=shelf-reset
+1013	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 02 ---
+1016	sale	north-quay	BX-010	6	2094	channel=web
+1018	sale	willow-bend	AX-220	6	5394	channel=partner;note=pallet
+1019	sale	old-mill	CX-007	2	398	channel=partner;note=pallet
+1020	sale	west-arcade	DX-901	1	899	channel=web
+1021	refund	willow-bend	EX-455	2	-698	channel=store
+1024	adjust	riverside	EX-455	1	150	channel=store;note=count
+1025	sale	south-gate	AX-100	4	5000	channel=partner;note=pallet
+1028	sale	harbor-point	BX-340	2	698	channel=partner
+1029	refund	union-square	EX-455	1	-349	channel=store
+1029	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 03 ---
+1030	sale	riverside	BX-010	1	299	
+1033	sale	south-gate	BX-010	4	996	channel=till;staff=3
+1034	sale	north-quay	EX-455	2	1798	channel=web;note=promo
+1035	adjust	union-square	CX-007	2	-400	channel=store;note=count
+1038	sale	south-gate	BX-340	4	5000	channel=web;note=promo
+1040	refund	old-mill	AX-100	1	-199	
+1041	sale	south-gate	CX-007	1	499	channel=store
+1044	adjust	willow-bend	BX-010	3	-75	channel=store;note=count
+1045	sale	old-mill	AX-100	1	199	note=shelf-reset
+1045	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 04 ---
+1047	sale	willow-bend	BX-340	5	2495	channel=partner
+1050	sale	old-mill	BX-010	5	1495	note=shelf-reset
+1051	refund	harbor-point	EX-455	1	-349	channel=store
+1052	sale	west-arcade	EX-455	6	1494	channel=web
+1053	sale	south-gate	AX-220	4	3596	channel=web
+1054	sale	south-gate	AX-220	5	4495	channel=partner;note=pallet
+1055	sale	north-quay	AX-100	1	199	channel=partner
+1056	sale	union-square	CX-007	2	598	channel=web;note=promo
+1059	sale	south-gate	AX-220	2	2500	note=shelf-reset
+1059	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 05 ---
+1060	sale	old-mill	CX-007	2	998	channel=till;staff=3
+1061	refund	riverside	AX-220	1	-899	channel=till;staff=3
+1062	refund	harbor-point	BX-340	2	-698	channel=till;staff=3
+1065	sale	willow-bend	CX-007	5	6250	
+1067	refund	west-arcade	BX-340	2	-498	
+1069	sale	union-square	AX-220	6	7500	note=shelf-reset
+1070	sale	union-square	DX-901	4	796	channel=web;note=promo
+1072	sale	riverside	DX-901	1	299	note=shelf-reset
+1073	adjust	west-arcade	EX-455	3	-400	channel=store;note=count
+1073	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 06 ---
+1076	sale	old-mill	DX-901	6	5394	channel=store
+1077	refund	old-mill	BX-340	2	-498	channel=partner
+1080	sale	union-square	AX-100	2	1798	
+1083	refund	old-mill	EX-455	1	-249	channel=till;staff=3
+1085	adjust	riverside	BX-340	2	-75	channel=store;note=count
+1087	refund	north-quay	BX-340	1	-349	
+1089	sale	union-square	EX-455	3	747	channel=web;note=promo
+1090	sale	union-square	AX-220	4	1396	channel=web
+1091	sale	north-quay	AX-220	5	2495	channel=partner;note=pallet
+1091	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 07 ---
+1094	sale	west-arcade	EX-455	3	1497	channel=web
+1095	sale	old-mill	AX-220	6	2094	
+1096	sale	south-gate	BX-010	3	2697	
+1097	adjust	south-gate	AX-220	1	-400	channel=store;note=count
+1099	refund	union-square	AX-100	2	-498	channel=store
+1100	adjust	harbor-point	CX-007	1	75	channel=store;note=count
+1101	adjust	west-arcade	EX-455	2	25	channel=store;note=count
+1103	sale	west-arcade	EX-455	5	1745	channel=partner;note=pallet
+1105	sale	old-mill	BX-340	1	249	channel=till;staff=3
+1105	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 08 ---
+1106	sale	north-quay	BX-340	4	5000	note=shelf-reset
+1109	sale	old-mill	DX-901	2	998	channel=partner;note=pallet
+1112	refund	willow-bend	BX-010	1	-899	channel=till;staff=3
+1113	sale	north-quay	EX-455	1	249	note=shelf-reset
+1114	adjust	north-quay	DX-901	1	150	channel=store;note=count
+1117	sale	south-gate	AX-220	4	3596	channel=web;note=promo
+1119	sale	old-mill	EX-455	6	2094	note=shelf-reset
+1121	refund	west-arcade	DX-901	2	-1798	channel=partner
+1122	adjust	west-arcade	BX-010	3	400	channel=store;note=count
+1122	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 09 ---
+1124	sale	north-quay	CX-007	4	1196	channel=partner
+1125	sale	union-square	EX-455	5	995	channel=partner
+1126	sale	willow-bend	BX-340	4	1996	channel=partner
+1128	sale	riverside	CX-007	6	5394	channel=partner;note=pallet
+1129	adjust	union-square	EX-455	2	25	channel=store;note=count
+1130	refund	north-quay	AX-220	1	-249	channel=partner;note=pallet
+1131	adjust	harbor-point	BX-010	3	-25	channel=store;note=count
+1132	sale	riverside	EX-455	1	899	channel=partner
+1133	sale	west-arcade	CX-007	3	3750	channel=web
+1133	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 10 ---
+1135	refund	willow-bend	AX-220	2	-398	channel=partner;note=pallet
+1136	refund	harbor-point	AX-220	1	-899	channel=web;note=promo
+1139	sale	old-mill	BX-010	5	1495	channel=partner
+1140	sale	south-gate	AX-100	1	299	
+1143	sale	north-quay	DX-901	5	2495	
+1145	sale	willow-bend	EX-455	6	1794	channel=web;note=promo
+1146	refund	south-gate	EX-455	1	-349	note=shelf-reset
+1147	sale	old-mill	AX-220	4	5000	channel=partner;note=pallet
+1150	sale	old-mill	EX-455	5	2495	channel=store
+1150	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 11 ---
+1151	sale	west-arcade	EX-455	4	996	channel=partner;note=pallet
+1152	sale	west-arcade	DX-901	3	1497	
+1154	sale	harbor-point	AX-100	5	1495	channel=partner;note=pallet
+1155	sale	willow-bend	AX-100	2	1798	
+1156	adjust	harbor-point	BX-340	2	75	channel=store;note=count
+1157	sale	riverside	AX-100	6	1494	channel=partner
+1158	refund	west-arcade	BX-010	1	-199	channel=web;note=promo
+1159	sale	harbor-point	AX-100	2	498	
+1161	adjust	union-square	DX-901	1	75	channel=store;note=count
+1161	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 12 ---
+1164	sale	union-square	DX-901	2	2500	channel=partner
+1165	sale	west-arcade	BX-340	6	2094	channel=partner
+1166	sale	old-mill	AX-220	6	1494	note=shelf-reset
+1167	sale	north-quay	EX-455	2	698	channel=partner
+1168	sale	south-gate	BX-010	4	1196	channel=till;staff=3
+1169	refund	willow-bend	AX-220	1	-199	
+1170	sale	willow-bend	BX-340	2	1798	channel=partner;note=pallet
+1171	sale	old-mill	AX-220	4	1196	channel=partner;note=pallet
+1172	adjust	south-gate	DX-901	1	-400	channel=store;note=count
+1172	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 13 ---
+1173	sale	north-quay	BX-340	3	597	
+1176	sale	willow-bend	BX-010	5	6250	note=shelf-reset
+1177	adjust	willow-bend	AX-100	1	-75	channel=store;note=count
+1178	adjust	harbor-point	EX-455	1	150	channel=store;note=count
+1180	sale	willow-bend	CX-007	4	5000	channel=web
+1181	sale	south-gate	CX-007	2	2500	channel=web
+1183	sale	willow-bend	BX-010	5	4495	channel=web
+1184	sale	harbor-point	AX-220	6	1494	channel=store
+1185	sale	harbor-point	EX-455	3	1497	channel=store
+1185	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 14 ---
+1186	sale	harbor-point	AX-100	3	2697	channel=store
+1188	sale	west-arcade	AX-220	2	1798	note=shelf-reset
+1189	sale	west-arcade	AX-220	3	597	channel=till;staff=3
+1192	sale	harbor-point	DX-901	5	1245	channel=web
+1193	sale	riverside	AX-220	5	2495	
+1195	sale	riverside	EX-455	4	1196	channel=web;note=promo
+1196	sale	old-mill	BX-340	2	1798	
+1198	adjust	west-arcade	CX-007	1	-75	channel=store;note=count
+1199	refund	west-arcade	BX-010	1	-249	channel=till;staff=3
+1199	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 15 ---
+1202	sale	west-arcade	BX-010	1	1250	channel=partner
+1203	sale	union-square	AX-220	6	1194	channel=store
+1204	sale	willow-bend	BX-010	4	1996	note=shelf-reset
+1206	sale	willow-bend	AX-100	4	5000	channel=store
+1207	sale	west-arcade	AX-220	1	349	channel=partner
+1208	refund	riverside	BX-340	1	-249	channel=web;note=promo
+1209	sale	union-square	BX-010	3	597	note=shelf-reset
+1210	sale	north-quay	AX-100	6	1194	channel=web;note=promo
+1211	refund	old-mill	EX-455	2	-498	channel=web;note=promo
+1211	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 16 ---
+1214	sale	north-quay	AX-100	5	1245	channel=partner;note=pallet
+1215	sale	harbor-point	AX-220	1	299	channel=web;note=promo
+1217	sale	harbor-point	CX-007	2	998	channel=partner;note=pallet
+1218	sale	union-square	BX-340	1	899	channel=partner;note=pallet
+1219	sale	south-gate	BX-010	2	698	note=shelf-reset
+1220	refund	north-quay	EX-455	1	-899	channel=store
+1221	sale	harbor-point	EX-455	5	6250	channel=till;staff=3
+1223	sale	north-quay	BX-010	6	1194	note=shelf-reset
+1224	refund	riverside	DX-901	2	-498	channel=partner;note=pallet
+1224	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 17 ---
+1227	sale	willow-bend	CX-007	4	1996	channel=web
+1228	sale	riverside	BX-340	2	498	channel=web
+1229	sale	union-square	EX-455	3	897	channel=store
+1230	sale	west-arcade	AX-100	6	1794	note=shelf-reset
+1231	sale	west-arcade	DX-901	6	1794	channel=web
+1232	sale	riverside	EX-455	1	299	note=shelf-reset
+1233	sale	north-quay	EX-455	1	199	channel=store
+1234	sale	riverside	DX-901	2	398	channel=web;note=promo
+1235	adjust	west-arcade	BX-340	3	150	channel=store;note=count
+1235	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 18 ---
+1237	refund	willow-bend	DX-901	1	-249	channel=partner;note=pallet
+1238	sale	harbor-point	DX-901	2	998	channel=till;staff=3
+1241	refund	riverside	AX-100	1	-249	channel=partner;note=pallet
+1242	sale	west-arcade	EX-455	4	1396	
+1243	sale	north-quay	BX-340	5	1245	channel=web
+1244	sale	north-quay	DX-901	3	597	channel=till;staff=3
+1247	refund	north-quay	EX-455	2	-698	channel=web
+1248	sale	harbor-point	BX-340	3	597	note=shelf-reset
+1249	adjust	union-square	DX-901	3	75	channel=store;note=count
+1249	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 19 ---
+1250	sale	north-quay	BX-010	5	4495	channel=web
+1251	sale	old-mill	BX-010	4	796	channel=web
+1252	sale	south-gate	CX-007	3	2697	
+1253	sale	old-mill	BX-340	2	998	channel=till;staff=3
+1254	sale	riverside	DX-901	6	5394	channel=partner;note=pallet
+1255	sale	west-arcade	EX-455	2	398	channel=partner
+1258	sale	west-arcade	CX-007	3	1497	channel=partner;note=pallet
+1259	refund	north-quay	BX-340	1	-199	channel=web;note=promo
+1260	adjust	riverside	BX-010	3	-25	channel=store;note=count
+1260	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 20 ---
+1262	sale	south-gate	AX-220	3	2697	channel=store
+1265	sale	harbor-point	EX-455	2	1798	channel=partner
+1266	sale	willow-bend	BX-010	3	597	channel=store
+1267	refund	willow-bend	CX-007	2	-398	channel=web
+1268	sale	riverside	AX-220	3	897	
+1271	sale	old-mill	EX-455	1	199	note=shelf-reset
+1274	refund	harbor-point	BX-340	2	-498	channel=partner
+1277	sale	old-mill	BX-340	1	199	channel=web;note=promo
+1278	sale	harbor-point	AX-220	2	998	channel=till;staff=3
+1278	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 21 ---
+1280	adjust	union-square	DX-901	3	150	channel=store;note=count
+1281	sale	south-gate	BX-340	6	1494	channel=till;staff=3
+1282	sale	willow-bend	CX-007	2	398	channel=web;note=promo
+1283	refund	union-square	DX-901	2	-698	note=shelf-reset
+1284	sale	old-mill	DX-901	2	2500	channel=web
+1286	sale	south-gate	CX-007	6	2994	channel=web;note=promo
+1289	sale	willow-bend	BX-340	1	499	note=shelf-reset
+1290	sale	old-mill	CX-007	4	5000	channel=web
+1292	adjust	union-square	EX-455	1	-25	channel=store;note=count
+1292	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 22 ---
+1295	sale	union-square	AX-220	5	1495	channel=web
+1296	refund	south-gate	EX-455	1	-899	channel=store
+1297	sale	old-mill	CX-007	6	1794	channel=till;staff=3
+1298	sale	harbor-point	AX-100	3	2697	note=shelf-reset
+1300	sale	harbor-point	DX-901	4	5000	channel=web;note=promo
+1302	sale	north-quay	BX-010	5	995	channel=web;note=promo
+1303	sale	north-quay	DX-901	6	2094	
+1306	sale	willow-bend	DX-901	2	998	
+1309	refund	old-mill	AX-100	2	-498	channel=web
+1309	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 23 ---
+1311	sale	willow-bend	EX-455	2	998	channel=partner;note=pallet
+1312	sale	willow-bend	CX-007	4	1996	channel=store
+1314	refund	union-square	AX-220	1	-249	channel=web;note=promo
+1316	sale	riverside	DX-901	3	3750	channel=web;note=promo
+1317	sale	harbor-point	BX-010	3	1047	channel=partner;note=pallet
+1318	sale	riverside	CX-007	2	1798	channel=web;note=promo
+1319	sale	west-arcade	AX-220	3	747	channel=web;note=promo
+1320	sale	riverside	AX-100	6	2094	channel=web
+1323	sale	south-gate	EX-455	6	2994	channel=web
+1323	sale	harbor-point	AX-100	1	199	channel=web
+
+# --- block 24 ---
+1326	sale	riverside	AX-220	3	2697	channel=partner;note=pallet
+1327	sale	harbor-point	BX-340	4	5000	channel=partner;note=pallet
+1328	refund	south-gate	BX-340	2	-398	channel=partner
+1329	sale	south-gate	DX-901	5	1495	channel=web
+1330	sale	north-quay	BX-340	2	698	channel=partner
+1331	refund	union-square	CX-007	1	-199	channel=store
+1332	sale	riverside	BX-010	1	249	channel=partner;note=pallet
+1333	adjust	harbor-point	CX-007	1	75	channel=store;note=count
+1335	sale	riverside	BX-340	4	5000	
+1335	sale	harbor-point	AX-100	1	199	channel=web
+
+too-few-fields	sale	harbor-point	AX-100	1
+900	barter	old-mill	AX-100	1	100	
+nope	sale	old-mill	AX-100	1	100	
+902	sale	old-mill	AX-100	0	100	
+903	sale	old-mill	AX-100	1	0	
+904	refund	old-mill	AX-100	1	100	
+905	sale	old-mill	AX-100	1	1x0	
+906	sale		AX-100	1	100	
+907	sale	old-mill		1	100	
+908	sale	this-store-name-is-far-too-long	AX-100	1	100	
+909	sale	old-mill	AX-100	1	100	a=b	a=b	channel=web
+910	sale	old-mill	AX-100	1	100	channel=
+911	sale	old-mill	AX-100	-2	100	
+912	sale	old-mill	AX-100	1	-100	
+913	sale	old-mill	AX-100	1	100	channel=web;
+914	sale	old-mill	AX-100	1	99999999999999999999999	
+
+# end of journal

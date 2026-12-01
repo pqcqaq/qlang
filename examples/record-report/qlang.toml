@@ -1,0 +1,24 @@
+[package]
+name = "examples.record_report"
+
+[dependencies]
+"std.array" = "../../stdlib/packages/array"
+"std.core" = "../../stdlib/packages/core"
+"std.hashmap" = "../../stdlib/packages/hashmap"
+"std.io" = "../../stdlib/packages/io"
+"std.memory" = "../../stdlib/packages/memory"
+"std.strconv" = "../../stdlib/packages/strconv"
+"std.string" = "../../stdlib/packages/string"
+
+# The tool is one file, `src/lib.ql`, and it is declared as both targets.
+#
+# There is no way to split it today. `tests/smoke.ql` can only import `pub`
+# items of the package's *library* unit, so the code has to be that library.
+# A `src/main.ql` that imports this package's own library is refused by the
+# LLVM backend ("LLVM IR backend foundation does not support imported value
+# lowering yet"), and a library unit without a `main` cannot be built as a
+# program. Declaring the one file as the bin as well is therefore the only
+# arrangement in which `ql test`, `ql run`, and `ql build` all see what they
+# need; `fn main` at the end of `src/lib.ql` is the executable entry point.
+[[bin]]
+path = "src/lib.ql"

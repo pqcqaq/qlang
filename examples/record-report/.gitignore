@@ -1,0 +1,3 @@
+# Products of a run, not fixtures: `ql run examples/record-report` regenerates them.
+report.txt
+target/

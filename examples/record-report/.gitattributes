@@ -1,0 +1,3 @@
+# The CRLF fixture exists to prove that carriage returns do not change parsing,
+# so its bytes are the subject: never let Git normalize line endings in it.
+data/journal-crlf.txt -text
