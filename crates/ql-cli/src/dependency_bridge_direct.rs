@@ -53,6 +53,7 @@ pub(crate) fn render_direct_dependency_bridge_items(
     let method_forwarders = render_direct_dependency_public_method_forwarders(
         command_label,
         manifest_path,
+        source,
         &required_types_by_module_path,
         report_failure,
     )?;
@@ -104,6 +105,7 @@ pub(crate) fn render_direct_dependency_bridge_items_quiet(
     );
     let method_forwarders = render_direct_dependency_public_method_forwarders_quiet(
         manifest_path,
+        source,
         &required_types_by_module_path,
     )?;
     extend_dependency_bridge_name_requirements(

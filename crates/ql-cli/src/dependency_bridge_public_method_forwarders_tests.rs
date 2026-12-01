@@ -23,6 +23,7 @@ impl Label {
 }
 "#;
     let dependency_module = parse_source(dependency_source).unwrap();
+    let consumer_module = parse_source("fn main() -> Int { return 0 }").unwrap();
     let module_import_path = dependency_interface_module_import_path("dep", &dependency_module);
     let mut required_types_by_module_path = BTreeMap::<Vec<String>, BTreeSet<String>>::new();
     required_types_by_module_path
@@ -36,6 +37,7 @@ impl Label {
         "dep",
         &dependency_module,
         dependency_source,
+        &consumer_module,
         &required_types_by_module_path,
         &mut discovered_required_types,
         &mut forwarders,

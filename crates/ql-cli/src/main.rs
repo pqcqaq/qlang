@@ -32,6 +32,7 @@ mod dependency_bridge_direct;
 mod dependency_bridge_extern_declarations;
 mod dependency_bridge_extern_errors;
 mod dependency_bridge_externs;
+mod dependency_bridge_generic_method_forwarders;
 mod dependency_bridge_generic_specialization_errors;
 mod dependency_bridge_imports;
 mod dependency_bridge_modules;

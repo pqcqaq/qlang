@@ -94,7 +94,7 @@ fn direct_dependency_symbol_conflict_lines_preserve_context() {
         "parse",
         "dep_a",
         "dep_b",
-        "keep direct dependency public function names unique until package-qualified dependency call lowering lands",
+        "keep direct dependency public function names unique across packages that both declare them",
     );
 
     assert_eq!(
@@ -103,7 +103,7 @@ fn direct_dependency_symbol_conflict_lines_preserve_context() {
             "error: `ql build` found conflicting direct dependency public function imports for `parse`",
             "note: first package: `dep_a`",
             "note: conflicting package: `dep_b`",
-            "hint: keep direct dependency public function names unique until package-qualified dependency call lowering lands",
+            "hint: keep direct dependency public function names unique across packages that both declare them",
         ]
     );
 }

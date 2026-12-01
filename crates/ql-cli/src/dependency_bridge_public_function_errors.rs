@@ -35,7 +35,7 @@ pub(crate) fn report_direct_dependency_function_forwarder_error(
                 &symbol,
                 &owner.package_name,
                 dependency_package,
-                "keep direct dependency public function names unique until package-qualified dependency call lowering lands",
+                "keep direct dependency public function names unique across packages that both declare them",
             );
         }
         DependencyPublicFunctionForwarderError::LocalConflict { symbol } => {

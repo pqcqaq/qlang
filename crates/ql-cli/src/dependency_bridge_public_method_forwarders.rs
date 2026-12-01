@@ -3,10 +3,11 @@ use std::path::Path;
 
 use ql_ast::Module;
 
+use crate::dependency_bridge_generic_method_forwarders::render_dependency_generic_method_mirror;
 use crate::dependency_bridge_modules::dependency_interface_module_import_path;
 use crate::dependency_bridge_names::render_imported_dependency_public_method_forwarder;
 use crate::dependency_bridge_public_types::{
-    collect_dependency_public_function_type_dependencies,
+    DependencyPublicTypeDecl, collect_dependency_public_function_type_dependencies,
     dependency_public_struct_method_bridge_candidates, dependency_public_type_bridge_candidates,
 };
 use crate::dependency_bridge_source_modules::collect_dependency_source_modules;
@@ -15,6 +16,7 @@ pub(crate) fn collect_dependency_public_method_forwarders_from_modules<E>(
     dependency_package: &str,
     dependency_manifest_path: &Path,
     modules: &[ql_project::InterfaceModule],
+    consumer: &Module,
     required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
     discovered_required_types: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
     forwarders: &mut Vec<String>,
@@ -31,6 +33,7 @@ pub(crate) fn collect_dependency_public_method_forwarders_from_modules<E>(
                 dependency_package,
                 source_module,
                 dependency_source,
+                consumer,
                 required_types_by_module_path,
                 discovered_required_types,
                 forwarders,
@@ -40,10 +43,17 @@ pub(crate) fn collect_dependency_public_method_forwarders_from_modules<E>(
     )
 }
 
-fn collect_dependency_module_public_method_forwarders(
+/// Renders the method forwarders a module's public aggregate types need.
+///
+/// Shared by the dependency path and the package-under-test path: both hold a
+/// module's parsed source and the map of types the consumer requires per module
+/// import path, and both need the same `impl` block the consumer's
+/// `value.method()` resolves against.
+pub(crate) fn collect_dependency_module_public_method_forwarders(
     dependency_package: &str,
     module: &Module,
     contents: &str,
+    consumer: &Module,
     required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
     discovered_required_types: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
     forwarders: &mut Vec<String>,
@@ -65,10 +75,21 @@ fn collect_dependency_module_public_method_forwarders(
         {
             continue;
         }
-        if type_candidates
+        if let Some(candidate) = type_candidates
             .get(&struct_name)
-            .is_some_and(|candidate| candidate.decl.is_generic())
+            .filter(|candidate| candidate.decl.is_generic())
         {
+            if let DependencyPublicTypeDecl::Struct(struct_decl) = candidate.decl
+                && let Some(mirror) = render_dependency_generic_method_mirror(
+                    consumer,
+                    module,
+                    contents,
+                    &struct_name,
+                    struct_decl,
+                )
+            {
+                forwarders.push(mirror);
+            }
             continue;
         }
 

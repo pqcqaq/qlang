@@ -1,10 +1,11 @@
 use ql_ast::{FunctionDecl, Param, ReceiverKind, Visibility};
 
-pub(crate) use self::externs::{DependencyExternOwner, record_dependency_extern_declaration};
+pub(crate) use self::externs::{
+    DependencyExternOwner, claim_dependency_extern_symbol, record_dependency_extern_declaration,
+};
 pub(crate) use self::identifiers::dependency_public_function_value_alias_name;
 use self::identifiers::{
-    dependency_public_function_export_name, dependency_public_function_local_forwarder_name,
-    dependency_public_method_export_name,
+    dependency_public_function_export_name, dependency_public_method_export_name,
 };
 
 mod externs;
@@ -27,6 +28,18 @@ pub(crate) fn supports_dependency_public_function_export_bridge(function: &Funct
     supports_dependency_public_function_import_bridge(function) && function.body.is_some()
 }
 
+/// Declares one imported dependency public function and binds it to its local
+/// name.
+///
+/// The definition lives in the exporting package: a library build emits
+/// `extern "c" pub fn __ql_bridge_<module>_<symbol>` for each bridged public
+/// function, so the consumer only has to declare that symbol and name it. An
+/// intermediate `fn __ql_bridge_local_<module>_<symbol>` forwarder would also
+/// be defined by every package that imports the same symbol -- the name carries
+/// only the exporting package's module path, not the importer's identity -- and
+/// the linker then reports `multiple definition` of one `ql_<item>_...`
+/// symbol. Binding the `const` straight to the exported symbol keeps exactly one
+/// definition per bridged function.
 pub(crate) fn render_imported_dependency_public_function_forwarder(
     module_import_path: &[String],
     function: &FunctionDecl,
@@ -36,28 +49,14 @@ pub(crate) fn render_imported_dependency_public_function_forwarder(
         return None;
     }
     let params = render_dependency_bridge_param_list(function, contents);
-    let args = render_dependency_bridge_arg_list(function);
     let return_suffix = render_dependency_bridge_return_suffix(function, contents);
     let callable_type = render_dependency_bridge_callable_type(function, contents);
     let export_name =
         dependency_public_function_export_name(module_import_path, function.name.as_str());
-    let local_forwarder_name =
-        dependency_public_function_local_forwarder_name(module_import_path, function.name.as_str());
-    let mut rendered = format!("extern \"c\" fn {export_name}({params}){return_suffix}\n\n");
-    rendered.push_str(&format!(
-        "fn {local_forwarder_name}({params}){return_suffix} {{\n",
-    ));
-    if function.return_type.is_some() {
-        rendered.push_str(&format!("    return {export_name}({args})\n"));
-    } else {
-        rendered.push_str(&format!("    {export_name}({args})\n"));
-    }
-    rendered.push_str("\n}\n\n");
-    rendered.push_str(&format!(
-        "const {}: {callable_type} = {local_forwarder_name}",
+    Some(format!(
+        "extern \"c\" fn {export_name}({params}){return_suffix}\n\nconst {}: {callable_type} = {export_name}",
         function.name
-    ));
-    Some(rendered)
+    ))
 }
 
 /// Aliases one imported bridge forwarder under a module-qualified name.
@@ -76,12 +75,12 @@ pub(crate) fn render_imported_dependency_public_function_value_alias(
         return None;
     }
     let callable_type = render_dependency_bridge_callable_type(function, contents);
-    let local_forwarder_name =
-        dependency_public_function_local_forwarder_name(module_import_path, function.name.as_str());
+    let export_name =
+        dependency_public_function_export_name(module_import_path, function.name.as_str());
     let value_alias_name =
         dependency_public_function_value_alias_name(module_import_path, function.name.as_str());
     Some(format!(
-        "const {value_alias_name}: {callable_type} = {local_forwarder_name}"
+        "const {value_alias_name}: {callable_type} = {export_name}"
     ))
 }
 
@@ -315,7 +314,7 @@ fn render_dependency_bridge_receiver_text(kind: ReceiverKind) -> &'static str {
     }
 }
 
-fn render_dependency_bridge_visibility_prefix(visibility: &Visibility) -> &'static str {
+pub(crate) fn render_dependency_bridge_visibility_prefix(visibility: &Visibility) -> &'static str {
     match visibility {
         Visibility::Private => "",
         Visibility::Public => "pub ",

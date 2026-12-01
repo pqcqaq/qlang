@@ -43,9 +43,7 @@ fn stdlib_templates_exercise_core_option_result_and_array_dependencies() {
     assert!(main.contains("use std.result.Result as Result"));
     assert!(main.contains("use std.result.to_option as to_option"));
     assert!(main.contains("use std.result.unwrap_ok_or as unwrap_ok_or"));
-    assert!(
-        main.contains("let repeated_enabled: [Bool; 3] = [unwrap_or(enabled, false); 3]")
-    );
+    assert!(main.contains("let repeated_enabled: [Bool; 3] = [unwrap_or(enabled, false); 3]"));
     assert!(!main.contains("some_bool"));
     assert!(!main.contains("ok_bool"));
     assert!(!lib.contains("repeat3_array"));
@@ -75,9 +73,7 @@ fn stdlib_templates_exercise_core_option_result_and_array_dependencies() {
     assert!(smoke.contains("let missing: Option[Int] = Option.None"));
     assert!(smoke.contains("let result_value: Result[Int, Int] = ok_or(option_value, 9)"));
     assert!(smoke.contains("let failed: Result[Int, Int] = ok_or(missing, 4)"));
-    assert!(smoke.contains(
-        "let total = clamp(unwrap_or(to_option(result_value), 0), 0, 10)"
-    ));
+    assert!(smoke.contains("let total = clamp(unwrap_or(to_option(result_value), 0), 0, 10)"));
     assert!(smoke.contains("if assert_eq(total, 6) != 0 { return 1 }"));
     assert!(smoke.contains("if assert_some(option_value) != 0 { return 7 }"));
     assert!(smoke.contains("if assert_none(missing) != 0 { return 8 }"));

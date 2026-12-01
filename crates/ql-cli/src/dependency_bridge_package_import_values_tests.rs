@@ -60,7 +60,7 @@ fn aliased_module_import_rewrites_member_reads_to_a_value_alias() {
     assert_eq!(
         declarations,
         vec![
-            "const __ql_bridge_value_std_core_max_int: (Int, Int) -> Int = __ql_bridge_local_std_core_max_int"
+            "const __ql_bridge_value_std_core_max_int: (Int, Int) -> Int = __ql_bridge_std_core_max_int"
                 .to_owned()
         ]
     );

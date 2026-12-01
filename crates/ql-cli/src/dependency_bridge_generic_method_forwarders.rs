@@ -1,0 +1,629 @@
+use std::collections::BTreeSet;
+
+use ql_ast::{
+    Block, Expr, ExprKind, FunctionDecl, ItemKind, Module, Param, Pattern, PatternKind, Stmt,
+    StmtKind, StructDecl, TypeExpr, TypeExprKind, Visibility,
+};
+
+/// Renders the `impl` block a consumer needs to call a generic dependency type's
+/// inherent methods.
+///
+/// A non-generic method crosses the package boundary as an `extern "c"` forwarder
+/// whose receiver names one concrete struct. A method declared on `impl[T] Vec[T]`
+/// has no such single receiver type, and the consumer's root module only ever
+/// gets the struct declaration, so `v.len()` resolves to no member at all.
+///
+/// Mirroring the dependency's own generic `impl` block into the consumer keeps the
+/// method generic over every instantiation the consumer uses, so one mirrored
+/// block serves `Vec[Int]` and `Vec[Bool]` alike. The block is rendered from
+/// the dependency's source text, so the receiver, parameters, return type, and
+/// body stay exactly what the dependency compiled.
+///
+/// A method is mirrored only when its body still resolves in the consumer: it may
+/// read the receiver's own fields and call local and standard-library names, but
+/// it may not name a declaration or an import of the dependency's module, because
+/// neither travels across the boundary. A method whose signature keeps a generic
+/// parameter in a by-value position is skipped too: the backend lowers a receiver
+/// and a parameter of type `T` only behind a pointer.
+pub(crate) fn render_dependency_generic_method_mirror(
+    consumer: &Module,
+    module: &Module,
+    contents: &str,
+    struct_name: &str,
+    struct_decl: &StructDecl,
+) -> Option<String> {
+    let generic_names = struct_decl
+        .generics
+        .iter()
+        .map(|generic| generic.name.clone())
+        .collect::<Vec<_>>();
+    if generic_names.is_empty() {
+        return None;
+    }
+    let unavailable_names = dependency_module_unavailable_names(module);
+    let declared_by_consumer = consumer_declared_method_names(consumer, struct_name);
+
+    let mut mirrored_methods = BTreeSet::new();
+    let mut rendered_methods = Vec::new();
+    for item in &module.items {
+        let ItemKind::Impl(impl_block) = &item.kind else {
+            continue;
+        };
+        if impl_block.trait_ty.is_some()
+            || !dependency_impl_block_targets_generic_struct(
+                impl_block,
+                struct_name,
+                &generic_names,
+            )
+        {
+            continue;
+        }
+        for method in &impl_block.methods {
+            if !mirrored_methods.insert(method.name.clone())
+                || declared_by_consumer.contains(&method.name)
+                || !supports_dependency_generic_method_mirror(
+                    method,
+                    &generic_names,
+                    &unavailable_names,
+                    contents,
+                )
+            {
+                continue;
+            }
+            let rendered = render_mirrored_method_source(contents, method);
+            rendered_methods.push(rendered);
+        }
+    }
+    if rendered_methods.is_empty() {
+        return None;
+    }
+
+    let generics = format!("[{}]", generic_names.join(", "));
+    let receiver = format!("{struct_name}{generics}");
+    let mut rendered = format!("impl{generics} {receiver} {{\n");
+    for method in rendered_methods {
+        rendered.push_str(&method);
+        rendered.push('\n');
+    }
+    rendered.push('}');
+    Some(rendered)
+}
+
+/// Whether an `impl` block writes exactly the struct's own generic parameters as
+/// its target's arguments, i.e. the spelling a consumer can mirror.
+///
+/// `impl[T] Vec[T]` qualifies; `impl Vec[Int]` and `impl[U] Vec[U]` do not,
+/// because their method bodies name generic parameters this module never
+/// introduces into the consumer.
+fn dependency_impl_block_targets_generic_struct(
+    impl_block: &ql_ast::ImplBlock,
+    struct_name: &str,
+    generic_names: &[String],
+) -> bool {
+    let impl_generic_names = impl_block
+        .generics
+        .iter()
+        .map(|generic| generic.name.as_str())
+        .collect::<Vec<_>>();
+    if impl_generic_names != generic_names.iter().map(String::as_str).collect::<Vec<_>>() {
+        return false;
+    }
+    let TypeExprKind::Named { path, args } = &impl_block.target.kind else {
+        return false;
+    };
+    if path.segments.last().map(String::as_str) != Some(struct_name)
+        || args.len() != generic_names.len()
+    {
+        return false;
+    }
+    args.iter().zip(generic_names).all(|(arg, generic_name)| {
+        matches!(&arg.kind, TypeExprKind::Named { path, args }
+            if args.is_empty()
+                && path.segments.len() == 1
+                && path.segments.first() == Some(generic_name))
+    })
+}
+
+/// Whether a generic type's method can be mirrored into a consumer as source.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::too_many_lines,
+        reason = "one signature-and-body admission check keeps the mirror's preconditions together"
+    )
+)]
+fn supports_dependency_generic_method_mirror(
+    function: &FunctionDecl,
+    generic_names: &[String],
+    unavailable_names: &BTreeSet<String>,
+    contents: &str,
+) -> bool {
+    if function.visibility != Visibility::Public
+        || function.abi.is_some()
+        || function.is_async
+        || function.is_unsafe
+        || !function.generics.is_empty()
+        || !function.where_clause.is_empty()
+        || !matches!(function.params.first(), Some(Param::Receiver { .. }))
+        || !function
+            .params
+            .iter()
+            .skip(1)
+            .all(|param| matches!(param, Param::Regular { .. }))
+    {
+        return false;
+    }
+    let Some(body) = &function.body else {
+        return false;
+    };
+    let signature_mentions_generic_by_value = function
+        .params
+        .iter()
+        .filter_map(|param| match param {
+            Param::Regular { ty, .. } => Some(ty),
+            Param::Receiver { .. } => None,
+        })
+        .chain(function.return_type.iter())
+        .any(|ty| dependency_type_mentions_generic_by_value(ty, generic_names));
+    if signature_mentions_generic_by_value {
+        return false;
+    }
+    let _ = contents;
+
+    let mut locals = function_param_names(function);
+    collect_block_local_names(body, &mut locals);
+    !dependency_body_names_unavailable(body, &locals, unavailable_names)
+}
+
+fn function_param_names(function: &FunctionDecl) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for param in &function.params {
+        if let Param::Regular { name, .. } = param {
+            names.insert(name.clone());
+        }
+    }
+    names
+}
+
+fn collect_block_local_names(block: &Block, names: &mut BTreeSet<String>) {
+    for statement in &block.statements {
+        match &statement.kind {
+            StmtKind::Let { pattern, .. } => collect_pattern_names(pattern, names),
+            StmtKind::While { body, .. } | StmtKind::Loop { body } => {
+                collect_block_local_names(body, names);
+            }
+            StmtKind::For { pattern, body, .. } => {
+                collect_pattern_names(pattern, names);
+                collect_block_local_names(body, names);
+            }
+            _ => {}
+        }
+    }
+    if let Some(tail) = &block.tail {
+        collect_expression_local_names(tail, names);
+    }
+}
+
+fn collect_expression_local_names(expression: &Expr, names: &mut BTreeSet<String>) {
+    match &expression.kind {
+        ExprKind::Block(block) | ExprKind::Unsafe(block) => {
+            collect_block_local_names(block, names);
+        }
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_block_local_names(then_branch, names);
+            if let Some(else_branch) = else_branch {
+                collect_expression_local_names(else_branch, names);
+            }
+        }
+        ExprKind::Match { arms, .. } => {
+            for arm in arms {
+                collect_pattern_names(&arm.pattern, names);
+                collect_expression_local_names(&arm.body, names);
+            }
+        }
+        ExprKind::Closure { params, body, .. } => {
+            for param in params {
+                names.insert(param.name.clone());
+            }
+            collect_expression_local_names(body, names);
+        }
+        _ => {}
+    }
+}
+
+fn collect_pattern_names(pattern: &Pattern, names: &mut BTreeSet<String>) {
+    match &pattern.kind {
+        PatternKind::Name(name) => {
+            names.insert(name.clone());
+        }
+        PatternKind::Tuple(items) | PatternKind::Array(items) => {
+            for item in items {
+                collect_pattern_names(item, names);
+            }
+        }
+        PatternKind::TupleStruct { items, .. } => {
+            for item in items {
+                collect_pattern_names(item, names);
+            }
+        }
+        PatternKind::Struct { fields, .. } => {
+            for field in fields {
+                if let Some(pattern) = &field.pattern {
+                    collect_pattern_names(pattern, names);
+                } else {
+                    names.insert(field.name.clone());
+                }
+            }
+        }
+        PatternKind::Path(_)
+        | PatternKind::Integer(_)
+        | PatternKind::String(_)
+        | PatternKind::Bool(_)
+        | PatternKind::NoneLiteral
+        | PatternKind::Wildcard => {}
+    }
+}
+
+/// Whether the method body names something the consumer's module cannot resolve.
+///
+/// The consumer receives the struct declaration, its methods, and the bridged
+/// signatures of what it calls; it does not receive the dependency module's own
+/// declarations or imports, so a body that calls a helper function of the
+/// dependency package keeps its meaning nowhere else.
+fn dependency_body_names_unavailable(
+    body: &Block,
+    locals: &BTreeSet<String>,
+    unavailable_names: &BTreeSet<String>,
+) -> bool {
+    let mut check = NameAvailability {
+        locals,
+        unavailable_names,
+        unavailable: false,
+    };
+    check.visit_block(body);
+    check.unavailable
+}
+
+struct NameAvailability<'a> {
+    locals: &'a BTreeSet<String>,
+    unavailable_names: &'a BTreeSet<String>,
+    unavailable: bool,
+}
+
+impl NameAvailability<'_> {
+    fn visit_block(&mut self, block: &Block) {
+        for statement in &block.statements {
+            self.visit_statement(statement);
+        }
+        if let Some(tail) = &block.tail {
+            self.visit_expression(tail);
+        }
+    }
+
+    fn visit_statement(&mut self, statement: &Stmt) {
+        match &statement.kind {
+            StmtKind::Let { ty, value, .. } => {
+                if let Some(ty) = ty {
+                    self.visit_type(ty);
+                }
+                self.visit_expression(value);
+            }
+            StmtKind::Return(Some(expression)) | StmtKind::Defer(expression) => {
+                self.visit_expression(expression);
+            }
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::While { condition, body } => {
+                self.visit_expression(condition);
+                self.visit_block(body);
+            }
+            StmtKind::Loop { body } => self.visit_block(body),
+            StmtKind::For {
+                pattern,
+                iterable,
+                body,
+                ..
+            } => {
+                self.visit_pattern(pattern);
+                self.visit_expression(iterable);
+                self.visit_block(body);
+            }
+            StmtKind::Expr { expr, .. } => self.visit_expression(expr),
+        }
+    }
+
+    fn visit_expression(&mut self, expression: &Expr) {
+        match &expression.kind {
+            ExprKind::Name(name) => self.visit_name(name),
+            ExprKind::Integer(_)
+            | ExprKind::String { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::NoneLiteral
+            | ExprKind::RepeatArray { .. } => {}
+            ExprKind::Tuple(items) | ExprKind::Array(items) => {
+                for item in items {
+                    self.visit_expression(item);
+                }
+            }
+            ExprKind::Block(block) | ExprKind::Unsafe(block) => self.visit_block(block),
+            ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.visit_expression(condition);
+                self.visit_block(then_branch);
+                if let Some(else_branch) = else_branch {
+                    self.visit_expression(else_branch);
+                }
+            }
+            ExprKind::Match { value, arms } => {
+                self.visit_expression(value);
+                for arm in arms {
+                    self.visit_pattern(&arm.pattern);
+                    if let Some(guard) = &arm.guard {
+                        self.visit_expression(guard);
+                    }
+                    self.visit_expression(&arm.body);
+                }
+            }
+            ExprKind::Closure { body, .. } => self.visit_expression(body),
+            ExprKind::Call { callee, args } => {
+                self.visit_expression(callee);
+                for arg in args {
+                    match arg {
+                        ql_ast::CallArg::Positional(value) => self.visit_expression(value),
+                        ql_ast::CallArg::Named { value, .. } => self.visit_expression(value),
+                    }
+                }
+            }
+            ExprKind::Member { object, .. } => self.visit_expression(object),
+            ExprKind::Bracket { target, items } => {
+                self.visit_expression(target);
+                for item in items {
+                    self.visit_expression(item);
+                }
+            }
+            ExprKind::StructLiteral { path, fields } => {
+                if let Some(name) = path.segments.first()
+                    && self.unavailable_names.contains(name)
+                {
+                    self.unavailable = true;
+                }
+                for field in fields {
+                    if let Some(value) = &field.value {
+                        self.visit_expression(value);
+                    }
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.visit_expression(left);
+                self.visit_expression(right);
+            }
+            ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => {
+                self.visit_expression(expr);
+            }
+            ExprKind::Cast { expr, ty } => {
+                self.visit_expression(expr);
+                self.visit_type(ty);
+            }
+        }
+    }
+
+    fn visit_pattern(&mut self, pattern: &Pattern) {
+        match &pattern.kind {
+            PatternKind::TupleStruct { path, items } => {
+                self.visit_path_name(path);
+                for item in items {
+                    self.visit_pattern(item);
+                }
+            }
+            PatternKind::Struct { path, fields, .. } => {
+                self.visit_path_name(path);
+                for field in fields {
+                    if let Some(pattern) = &field.pattern {
+                        self.visit_pattern(pattern);
+                    }
+                }
+            }
+            PatternKind::Path(path) => self.visit_path_name(path),
+            PatternKind::Tuple(items) | PatternKind::Array(items) => {
+                for item in items {
+                    self.visit_pattern(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn visit_path_name(&mut self, path: &ql_ast::Path) {
+        if let Some(name) = path.segments.first() {
+            self.visit_name(name);
+        }
+    }
+
+    fn visit_type(&mut self, ty: &TypeExpr) {
+        match &ty.kind {
+            TypeExprKind::Pointer { inner, .. } => self.visit_type(inner),
+            TypeExprKind::Array { element, .. } => self.visit_type(element),
+            TypeExprKind::Named { path, args } => {
+                self.visit_path_name(path);
+                for arg in args {
+                    self.visit_type(arg);
+                }
+            }
+            TypeExprKind::Tuple(items) => {
+                for item in items {
+                    self.visit_type(item);
+                }
+            }
+            TypeExprKind::Callable { params, ret } => {
+                for param in params {
+                    self.visit_type(param);
+                }
+                self.visit_type(ret);
+            }
+        }
+    }
+
+    fn visit_name(&mut self, name: &str) {
+        if name == "self" || self.locals.contains(name) {
+            return;
+        }
+        if self.unavailable_names.contains(name) {
+            self.unavailable = true;
+        }
+    }
+}
+
+/// The method names the consumer's own module already declares for the type.
+///
+/// A consumer may write its own `impl[T] Vec[T]` for a bridged generic type.
+/// Duplicating one of its methods would redeclare the member, so a method the
+/// consumer spelled itself keeps the consumer's definition.
+fn consumer_declared_method_names(consumer: &Module, struct_name: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for item in &consumer.items {
+        let methods = match &item.kind {
+            ItemKind::Impl(impl_block)
+                if dependency_type_expr_targets_struct(&impl_block.target, struct_name) =>
+            {
+                &impl_block.methods
+            }
+            ItemKind::Extend(extend_block)
+                if dependency_type_expr_targets_struct(&extend_block.target, struct_name) =>
+            {
+                &extend_block.methods
+            }
+            _ => continue,
+        };
+        for method in methods {
+            names.insert(method.name.clone());
+        }
+    }
+    names
+}
+
+fn dependency_type_expr_targets_struct(ty: &TypeExpr, struct_name: &str) -> bool {
+    match &ty.kind {
+        TypeExprKind::Named { path, .. } => {
+            path.segments.last().map(String::as_str) == Some(struct_name)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a type writes a generic parameter anywhere the backend has to know the
+/// parameter's size.
+///
+/// A pointer to a generic parameter keeps the layout concrete, so `*mut T` is
+/// free to stay; a bare `T` is not, because the backend lowers a receiver or a
+/// parameter of type `T` nowhere yet.
+fn dependency_type_mentions_generic_by_value(ty: &TypeExpr, generic_names: &[String]) -> bool {
+    match &ty.kind {
+        TypeExprKind::Pointer { .. } => false,
+        TypeExprKind::Array { element, .. } => {
+            dependency_type_mentions_generic_by_value(element, generic_names)
+        }
+        TypeExprKind::Named { path, args } => {
+            (path.segments.len() == 1
+                && path
+                    .segments
+                    .first()
+                    .is_some_and(|segment| generic_names.contains(segment)))
+                || args
+                    .iter()
+                    .any(|arg| dependency_type_mentions_generic_by_value(arg, generic_names))
+        }
+        TypeExprKind::Tuple(items) => items
+            .iter()
+            .any(|item| dependency_type_mentions_generic_by_value(item, generic_names)),
+        TypeExprKind::Callable { params, ret } => {
+            params
+                .iter()
+                .any(|param| dependency_type_mentions_generic_by_value(param, generic_names))
+                || dependency_type_mentions_generic_by_value(ret, generic_names)
+        }
+    }
+}
+
+/// The names a mirrored method body cannot fall back on in the consumer.
+///
+/// These are the dependency module's own top-level declarations plus every name
+/// its `use` declarations bind: the bridge forwards a struct declaration and a
+/// bridged signature, never the module the body was written inside.
+fn dependency_module_unavailable_names(module: &Module) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for item in &module.items {
+        match &item.kind {
+            ItemKind::Function(function) => names.insert(function.name.clone()),
+            ItemKind::Const(global) | ItemKind::Static(global) => names.insert(global.name.clone()),
+            ItemKind::Struct(struct_decl) => names.insert(struct_decl.name.clone()),
+            ItemKind::Enum(enum_decl) => names.insert(enum_decl.name.clone()),
+            ItemKind::Trait(trait_decl) => names.insert(trait_decl.name.clone()),
+            ItemKind::TypeAlias(alias) => names.insert(alias.name.clone()),
+            ItemKind::Impl(_) | ItemKind::Extend(_) | ItemKind::ExternBlock(_) => false,
+        };
+    }
+    for use_decl in &module.uses {
+        if let Some(group) = &use_decl.group {
+            for item in group {
+                names.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
+            }
+            continue;
+        }
+        if let Some(last) = use_decl.prefix.segments.last() {
+            names.insert(use_decl.alias.clone().unwrap_or_else(|| last.clone()));
+        }
+    }
+    names
+}
+
+/// Renders one mirrored method at the indentation an `impl` body wants.
+///
+/// `FunctionDecl::span` starts at the `fn` keyword, so the visibility has to be
+/// written back. The remaining lines keep the dependency's own indentation,
+/// re-based on the `fn` keyword's column and then indented one level.
+fn render_mirrored_method_source(contents: &str, method: &FunctionDecl) -> String {
+    let source = crate::dependency_bridge_names::span_text(contents, method.span);
+    let source = source.trim();
+    let base_column = method_source_indent_column(contents, method);
+    let mut rendered = String::from("    ");
+    rendered.push_str(
+        crate::dependency_bridge_names::render_dependency_bridge_visibility_prefix(
+            &method.visibility,
+        ),
+    );
+    let mut lines = source.lines();
+    if let Some(first) = lines.next() {
+        rendered.push_str(first.trim_end());
+    }
+    for line in lines {
+        rendered.push('\n');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let stripped = line
+            .strip_prefix(&" ".repeat(base_column))
+            .unwrap_or_else(|| line.trim_start());
+        rendered.push_str("    ");
+        rendered.push_str(stripped.trim_end());
+    }
+    rendered
+}
+
+/// The column the dependency wrote a method's `fn` keyword at.
+fn method_source_indent_column(contents: &str, method: &FunctionDecl) -> usize {
+    let before = contents.get(..method.span.start).unwrap_or_default();
+    let line_start = before.rfind('\n').map_or(0, |index| index + 1);
+    before
+        .get(line_start..)
+        .map_or(0, |indent| indent.chars().take_while(|c| *c == ' ').count())
+}
+
+#[cfg(test)]
+#[path = "dependency_bridge_generic_method_forwarders_tests.rs"]
+mod tests;

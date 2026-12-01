@@ -7,7 +7,7 @@ use ql_project::InterfaceModule;
 use crate::dependency_bridge_imports::{ImportedDependencyExterns, dependency_extern_is_imported};
 use crate::dependency_bridge_modules::dependency_interface_module_import_path;
 use crate::dependency_bridge_names::{
-    DependencyExternOwner, record_dependency_extern_declaration,
+    DependencyExternOwner, claim_dependency_extern_symbol, record_dependency_extern_declaration,
     render_imported_dependency_public_function_forwarder,
     supports_dependency_public_function_import_bridge,
 };
@@ -126,10 +126,29 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
                         });
                     }
                 };
+            // A generic specialization forwarder declares no bare alias for the
+            // symbol: it only renders `__ql_bridge_local_...__generic_<types>`
+            // declarations plus call-site rewrites. Keying it on the bare symbol
+            // would therefore fabricate a collision with a same-named symbol of
+            // another dependency that cannot exist at link time, while two
+            // dependencies may legitimately both expose `len` as long as the
+            // consumer reaches each through its module alias. The qualified key
+            // keeps the check honest for the same package and lets distinct
+            // packages coexist.
+            //
+            // The exception is a consumer that imports the symbol by its bare
+            // name (`use dep.symbol` or a group import): that spelling really
+            // does name one dependency's symbol in the root module, so the bare
+            // key is claimed too and a genuine collision stays reported. Do not
+            // collapse this back into the single bare key the non-generic branch
+            // below uses: that branch always declares `const <name>` in the
+            // consumer's root module, so its bare key is unconditionally true.
+            let qualified_symbol =
+                dependency_qualified_symbol_name(&module_import_path, &function.name);
             record_dependency_extern_declaration(
                 dependency_package,
                 dependency_manifest_path,
-                &function.name,
+                &qualified_symbol,
                 rendered.declarations,
                 owners_by_symbol,
                 forwarders,
@@ -137,6 +156,21 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
             .map_err(|(symbol, owner)| {
                 DependencyPublicFunctionForwarderError::DependencyConflict { symbol, owner }
             })?;
+            for bare_symbol in dependency_generic_bridge::dependency_imported_bare_local_names(
+                root_module,
+                &module_import_path,
+                &function.name,
+            ) {
+                claim_dependency_extern_symbol(
+                    dependency_package,
+                    dependency_manifest_path,
+                    &bare_symbol,
+                    owners_by_symbol,
+                )
+                .map_err(|(symbol, owner)| {
+                    DependencyPublicFunctionForwarderError::DependencyConflict { symbol, owner }
+                })?;
+            }
             let type_dependencies =
                 collect_dependency_public_function_type_dependencies(function, &type_candidates);
             if !type_dependencies.is_empty() {
@@ -170,6 +204,8 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
         ) else {
             continue;
         };
+        // This branch declares a real `const <name>` alias in the consumer's root
+        // module, so a bare symbol key is what the linker actually collides on.
         record_dependency_extern_declaration(
             dependency_package,
             dependency_manifest_path,
@@ -207,6 +243,17 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
     }
 
     Ok(())
+}
+
+/// The spelling a bridged symbol is registered under when the bridge emits no bare
+/// alias for it: the owning module path joined with dots plus the symbol name.
+fn dependency_qualified_symbol_name(module_import_path: &[String], symbol_name: &str) -> String {
+    let mut rendered = module_import_path.join(".");
+    if !rendered.is_empty() {
+        rendered.push('.');
+    }
+    rendered.push_str(symbol_name);
+    rendered
 }
 
 /// Requires the declaration of every type name the bridged signature imported

@@ -34,6 +34,7 @@ mod struct_bindings;
 mod substitutions;
 mod value_bindings;
 
+pub(crate) use self::function_bindings::dependency_imported_bare_local_names;
 pub(crate) use self::specializations::{
     render_local_function_specializations,
     render_public_function_specialization_status_with_context,

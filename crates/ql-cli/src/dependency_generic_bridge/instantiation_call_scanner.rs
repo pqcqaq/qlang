@@ -1,7 +1,8 @@
-use ql_ast::{CallArg, Expr, ExprKind, TypeExpr};
+use ql_ast::{CallArg, Expr, TypeExpr};
 
 use super::call_args::ordered_call_arg_expected_types;
 use super::call_inference::infer_dependency_generic_function_substitutions;
+use super::function_bindings::dependency_call_callee_name;
 use super::instantiation_scan_context::InstantiationScanContext;
 use super::value_bindings::ValueTypeBindings;
 
@@ -32,10 +33,10 @@ fn record_target_call_instantiation(
     bindings: &ValueTypeBindings,
     context: &mut InstantiationScanContext<'_>,
 ) {
-    let ExprKind::Name(name) = &callee.kind else {
+    let Some(callee_name) = dependency_call_callee_name(callee) else {
         return;
     };
-    if !context.local_names.contains(name) {
+    if !context.local_names.contains(&callee_name) {
         return;
     }
 

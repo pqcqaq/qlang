@@ -34,3 +34,88 @@ fn package_under_test_collection_includes_function_type_dependencies() {
     assert!(collected.function_forwarders[0].contains("const open: (Box) -> Int"));
     assert!(collected.type_declarations[0].contains("pub struct Box"));
 }
+
+#[test]
+fn package_under_test_collection_includes_imported_method_forwarders() {
+    let package_source = "pub struct Thing { value: Int }\nimpl Thing { pub fn peek(self) -> Int { return self.value } pub fn close(move self) -> Int { return 0 } }\n";
+    let root_source_module =
+        parse_source("use app.Thing as Thing\n\nfn main() -> Int { return 0 }\n").unwrap();
+    let bridge_modules = [PackageBridgeModule {
+        source: package_source.to_owned(),
+        module: parse_source(package_source).unwrap(),
+    }];
+
+    let collected = collect_package_under_test_bridge_items(
+        "app",
+        &PathBuf::from("app/qlang.toml"),
+        &root_source_module,
+        &bridge_modules,
+        &[],
+    )
+    .unwrap_or_else(|_| panic!("package-under-test bridge collection should succeed"));
+
+    assert_eq!(collected.method_forwarders.len(), 2);
+    assert!(
+        collected.method_forwarders[0].contains("impl Thing {"),
+        "method forwarders should declare the impl block the test module calls into"
+    );
+    assert!(
+        collected
+            .method_forwarders
+            .iter()
+            .any(|forwarder| forwarder.contains("pub fn peek(self)"))
+    );
+    assert!(
+        collected
+            .method_forwarders
+            .iter()
+            .any(|forwarder| forwarder.contains("pub fn close(move self)"))
+    );
+}
+
+#[test]
+fn package_under_test_collection_skips_methods_of_types_the_test_never_imports() {
+    let package_source = "pub struct Thing { value: Int }\nimpl Thing { pub fn peek(self) -> Int { return self.value } }\n";
+    let root_source_module = parse_source("fn main() -> Int { return 0 }\n").unwrap();
+    let bridge_modules = [PackageBridgeModule {
+        source: package_source.to_owned(),
+        module: parse_source(package_source).unwrap(),
+    }];
+
+    let collected = collect_package_under_test_bridge_items(
+        "app",
+        &PathBuf::from("app/qlang.toml"),
+        &root_source_module,
+        &bridge_modules,
+        &[],
+    )
+    .unwrap_or_else(|_| panic!("package-under-test bridge collection should succeed"));
+
+    assert!(collected.method_forwarders.is_empty());
+}
+
+#[test]
+fn package_under_test_collection_skips_methods_of_generic_types() {
+    let package_source =
+        "pub struct Vec[T] { value: T }\nimpl[T] Vec[T] { pub fn len(self) -> Int { return 0 } }\n";
+    let root_source_module =
+        parse_source("use app.Vec as Vec\n\nfn main() -> Int { return 0 }\n").unwrap();
+    let bridge_modules = [PackageBridgeModule {
+        source: package_source.to_owned(),
+        module: parse_source(package_source).unwrap(),
+    }];
+
+    let collected = collect_package_under_test_bridge_items(
+        "app",
+        &PathBuf::from("app/qlang.toml"),
+        &root_source_module,
+        &bridge_modules,
+        &[],
+    )
+    .unwrap_or_else(|_| panic!("package-under-test bridge collection should succeed"));
+
+    assert!(
+        collected.method_forwarders.is_empty(),
+        "a generic type's methods stay unbridged rather than emitting a non-generic impl"
+    );
+}

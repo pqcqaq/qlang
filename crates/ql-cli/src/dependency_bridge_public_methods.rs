@@ -26,12 +26,27 @@ pub(crate) struct RenderedDependencyPublicMethodForwarders {
     pub(crate) required_types_by_module_path: BTreeMap<Vec<String>, BTreeSet<String>>,
 }
 
+/// The consumer module's own syntax tree, or an empty module.
+///
+/// The method bridge has to read the consumer only to know which method names it
+/// already declares itself; a source that does not parse has no such names, and
+/// the build reports the parse error on its own pass.
+fn parse_consumer_module(source: &str) -> ql_ast::Module {
+    parse_source(source).unwrap_or_else(|_| ql_ast::Module {
+        package: None,
+        uses: Vec::new(),
+        items: Vec::new(),
+    })
+}
+
 pub(crate) fn render_direct_dependency_public_method_forwarders(
     command_label: &str,
     manifest_path: &Path,
+    source: &str,
     required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
     report_failure: bool,
 ) -> Result<RenderedDependencyPublicMethodForwarders, u8> {
+    let consumer_module = parse_consumer_module(source);
     let manifest = load_project_manifest(manifest_path).map_err(|error| {
         if report_failure {
             report_project_build_dependency_error(command_label, None, &error);
@@ -85,6 +100,7 @@ pub(crate) fn render_direct_dependency_public_method_forwarders(
             &dependency_package,
             &dependency.manifest_path,
             &artifact.modules,
+            &consumer_module,
             required_types_by_module_path,
             &mut discovered_required_types,
             &mut forwarders,
@@ -126,8 +142,10 @@ pub(crate) fn render_direct_dependency_public_method_forwarders(
 
 pub(crate) fn render_direct_dependency_public_method_forwarders_quiet(
     manifest_path: &Path,
+    source: &str,
     required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
 ) -> Result<RenderedDependencyPublicMethodForwarders, PrepareProjectTargetBuildError> {
+    let consumer_module = parse_consumer_module(source);
     let manifest = load_project_manifest(manifest_path)
         .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
     let manifest_dir = manifest.manifest_path.parent().unwrap_or(Path::new("."));
@@ -176,6 +194,7 @@ pub(crate) fn render_direct_dependency_public_method_forwarders_quiet(
             &dependency_package,
             &dependency_manifest.manifest_path,
             &artifact.modules,
+            &consumer_module,
             required_types_by_module_path,
             &mut discovered_required_types,
             &mut forwarders,

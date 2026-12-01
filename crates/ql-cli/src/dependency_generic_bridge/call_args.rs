@@ -1,8 +1,8 @@
-use ql_ast::{CallArg, Expr, ExprKind, FunctionDecl, Param, TypeExpr};
+use ql_ast::{CallArg, Expr, FunctionDecl, Param, TypeExpr};
 
 use super::call_inference::collect_generic_type_substitutions_from_arg_expr;
 use super::enum_bindings::EnumTypeBindings;
-use super::function_bindings::FunctionTypeBindings;
+use super::function_bindings::{FunctionTypeBindings, dependency_call_callee_name};
 use super::inferred_type_conversion::{
     inferred_type_from_type_expr_with_substitutions, type_expr_from_inferred_type,
 };
@@ -88,10 +88,10 @@ pub(super) fn ordered_call_arg_expected_types(
     struct_bindings: &StructTypeBindings,
 ) -> Vec<Option<TypeExpr>> {
     let mut expected_types = vec![None; args.len()];
-    let ExprKind::Name(name) = &callee.kind else {
+    let Some(name) = dependency_call_callee_name(callee) else {
         return expected_types;
     };
-    let Some(function) = function_bindings.get(name) else {
+    let Some(function) = function_bindings.get(&name) else {
         return expected_types;
     };
     let generic_names = function
