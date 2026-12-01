@@ -12,10 +12,6 @@ pub fn is_empty[T, N](values: [T; N]) -> Bool
 
 pub fn at[T, N](values: [T; N], index: Int) -> Option[T]
 
-pub fn first_or[T, N](values: [T; N], fallback: T) -> T
-
-pub fn last_or[T, N](values: [T; N], fallback: T) -> T
-
 pub fn contains[T, N](values: [T; N], needle: T) -> Bool
 
 pub fn index_of[T, N](values: [T; N], needle: T) -> Int
@@ -49,8 +45,6 @@ pub fn vec_len[T](vector: Vec[T]) -> Int
 pub fn vec_capacity[T](vector: Vec[T]) -> Int
 
 pub fn vec_is_empty[T](vector: Vec[T]) -> Bool
-
-pub fn vec_at_or[T](vector: Vec[T], index: Int, fallback: T) -> T
 
 pub fn vec_set[T](vector: Vec[T], index: Int, value: T) -> Int
 

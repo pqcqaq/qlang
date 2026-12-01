@@ -3,16 +3,13 @@ use std.array.any as any
 use std.array.at as at
 use std.array.contains as contains
 use std.array.count as count
-use std.array.first_or as first_or
 use std.array.index_of as index_of
 use std.array.is_empty as is_empty
-use std.array.last_or as last_or
 use std.array.len as len
 use std.array.reverse as reverse
 use std.array.sort as sort
 use std.array.Vec as Vec
 use std.array.vec_alloc as vec_alloc
-use std.array.vec_at_or as vec_at_or
 use std.array.vec_capacity as vec_capacity
 use std.array.vec_clear as vec_clear
 use std.array.vec_element_size as vec_element_size
@@ -73,13 +70,28 @@ fn option_bool_or(value: Option[Bool], fallback: Bool) -> Bool {
     return unwrap_or(value, fallback)
 }
 
+// The three `_or` entry points are gone: they collapsed `Option`'s two
+// branches into one value. A fallback is now spelled `unwrap_or(at(...), d)`.
+// A `Vec` element is read through `vec_get` below because `Vec`'s fields are
+// private to the package that declares it (this test lives inside `std.array`).
+fn vec_get[T](vector: Vec[T], index: Int) -> Option[T] {
+    if index < 0 {
+        return Option.None
+    }
+    if index >= vector.length {
+        return Option.None
+    }
+    let place: *mut T = unsafe { vector.store + index }
+    return Option.Some(unsafe { *place })
+}
+
 fn shape_status() -> Int {
     let four: [Int; 4] = [2, 3, 4, 5]
     let empty: [Int; 0] = []
     let flags: [Bool; 3] = [true, false, true]
     let len_status = sum_statuses([check_int(len(four), 4), check_int(len(flags), 3), check_int(len(empty), 0), check_int(len(["red", "blue"]), 2)])
     let empty_status = sum_statuses([check_bool(is_empty(four), false), check_bool(is_empty(empty), true)])
-    let edge_status = sum_statuses([check_int(first_or(four, 0 - 1), 2), check_int(first_or(empty, 0 - 1), 0 - 1), check_int(last_or(four, 0 - 1), 5), check_int(last_or(empty, 0 - 1), 0 - 1), check_bool(first_or(flags, false), true), check_bool(last_or(flags, true), true)])
+    let edge_status = sum_statuses([check_int(option_int_or(at(four, 0), 0 - 1), 2), check_int(option_int_or(at(empty, 0), 0 - 1), 0 - 1), check_int(option_int_or(at(four, 3), 0 - 1), 5), check_int(option_int_or(at(empty, 3), 0 - 1), 0 - 1), check_bool(option_bool_or(at(flags, 0), false), true), check_bool(option_bool_or(at(flags, 2), true), true)])
     let at_status = sum_statuses([
         check_int(option_int_or(at(four, 0), 99), 2),
         check_int(option_int_or(at(four, 3), 99), 5),
@@ -132,19 +144,19 @@ fn vec_status() -> Int {
     let empty_status = sum_statuses([check_bool(vec_is_empty(ints), true), check_int(vec_len(ints), 0), check_int(vec_capacity(ints), 2)])
     ints = vec_push(ints, 11)
     ints = vec_push(ints, 22)
-    let filled_status = sum_statuses([check_bool(vec_is_empty(ints), false), check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 2), check_int(vec_at_or(ints, 0, 0), 11), check_int(vec_at_or(ints, 1, 0), 22), check_int(vec_at_or(ints, 2, 99), 99), check_int(vec_at_or(ints, 0 - 1, 99), 99), check_int(vec_set(ints, 1, 44), 0), check_int(vec_set(ints, 5, 44), 1)])
-    let written_status = check_int(vec_at_or(ints, 1, 0), 44)
+    let filled_status = sum_statuses([check_bool(vec_is_empty(ints), false), check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 2), check_int(option_int_or(vec_get(ints, 0), 0), 11), check_int(option_int_or(vec_get(ints, 1), 0), 22), check_int(option_int_or(vec_get(ints, 2), 99), 99), check_int(option_int_or(vec_get(ints, 0 - 1), 99), 99), check_int(vec_set(ints, 1, 44), 0), check_int(vec_set(ints, 5, 44), 1)])
+    let written_status = check_int(option_int_or(vec_get(ints, 1), 0), 44)
     ints = vec_push(ints, 33)
-    let grown_status = sum_statuses([check_int(vec_len(ints), 3), check_int(vec_capacity(ints), 4), check_int(vec_at_or(ints, 0, 0), 11), check_int(vec_at_or(ints, 1, 0), 44), check_int(vec_at_or(ints, 2, 0), 33)])
+    let grown_status = sum_statuses([check_int(vec_len(ints), 3), check_int(vec_capacity(ints), 4), check_int(option_int_or(vec_get(ints, 0), 0), 11), check_int(option_int_or(vec_get(ints, 1), 0), 44), check_int(option_int_or(vec_get(ints, 2), 0), 33)])
     ints = vec_pop(ints)
-    let pop_status = sum_statuses([check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 4), check_int(vec_at_or(ints, 1, 0), 44)])
+    let pop_status = sum_statuses([check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 4), check_int(option_int_or(vec_get(ints, 1), 0), 44)])
     ints = vec_clear(ints)
-    let clear_status = sum_statuses([check_int(vec_len(ints), 0), check_int(vec_capacity(ints), 4), check_int(vec_at_or(ints, 0, 77), 77)])
+    let clear_status = sum_statuses([check_int(vec_len(ints), 0), check_int(vec_capacity(ints), 4), check_int(option_int_or(vec_get(ints, 0), 77), 77)])
     let size_status = check_int(vec_element_size(ints.store), 8)
     var flags: Vec[Bool] = vec_new(0)
     flags = vec_push(flags, true)
     flags = vec_push(flags, false)
-    let bool_status = sum_statuses([check_int(vec_len(flags), 2), check_bool(vec_at_or(flags, 0, false), true), check_bool(vec_at_or(flags, 1, true), false)])
+    let bool_status = sum_statuses([check_int(vec_len(flags), 2), check_bool(option_bool_or(vec_get(flags, 0), false), true), check_bool(option_bool_or(vec_get(flags, 1), true), false)])
     let alloc_status = check_int(vec_release(vec_alloc(16)), 0)
     let free_status = sum_statuses([check_int(vec_free(ints), 0), check_int(vec_free(flags), 0)])
     return empty_status + filled_status + written_status + grown_status + pop_status + clear_status + size_status + bool_status + alloc_status + free_status

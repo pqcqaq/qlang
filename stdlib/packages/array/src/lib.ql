@@ -26,21 +26,6 @@ pub fn at[T, N](values: [T; N], index: Int) -> Option[T] {
     return Option.None
 }
 
-pub fn first_or[T, N](values: [T; N], fallback: T) -> T {
-    for value in values {
-        return value
-    }
-    return fallback
-}
-
-pub fn last_or[T, N](values: [T; N], fallback: T) -> T {
-    var last = fallback
-    for value in values {
-        last = value
-    }
-    return last
-}
-
 pub fn contains[T, N](values: [T; N], needle: T) -> Bool {
     for value in values {
         if value == needle {
@@ -181,17 +166,6 @@ pub fn vec_capacity[T](vector: Vec[T]) -> Int {
 
 pub fn vec_is_empty[T](vector: Vec[T]) -> Bool {
     return vector.length == 0
-}
-
-pub fn vec_at_or[T](vector: Vec[T], index: Int, fallback: T) -> T {
-    if index < 0 {
-        return fallback
-    }
-    if index >= vector.length {
-        return fallback
-    }
-    let slot: *mut T = unsafe { vector.store + index }
-    return unsafe { *slot }
 }
 
 /// Writing goes through the shared element storage, so the caller keeps its own

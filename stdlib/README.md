@@ -1,6 +1,6 @@
 # Qlang Stdlib
 
-> 最后同步：2026-11-30（按 `docs/design/standard-library.md` 迁到目标 API 后）
+> 最后同步：2026-12-01（按 `docs/design/standard-library.md` 迁到目标 API 后）
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
 
@@ -13,7 +13,7 @@
 | `std.core` | 16 | 标量算术与比较、Int 数组聚合（`sum` / `product` / `average` / `min_of` / `max_of` / `median`） |
 | `std.option` | 10 | `Option[T]` 及取值、映射、链式、压平 |
 | `std.result` | 12 | `Result[T, E]` 及取值、成功侧/失败侧映射、与 `Option` 互转 |
-| `std.array` | 25 | 12 个数组结构 helper（`len` / `at` / `sort` …）+ `Vec[T]` 与 13 个 `vec_*` |
+| `std.array` | 22 | 10 个数组结构 helper（`len` / `at` / `sort` …）+ `Vec[T]` 与 12 个 `vec_*` |
 | `std.test` | 6 | 泛型断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err` |
 
 ## 示例
@@ -45,7 +45,7 @@
 结构 helper（`T` 与 `N` 都泛型）：
 
 - 形状：`len`、`is_empty`
-- 访问：`at(values, index) -> Option[T]`（越界回 `Option.None`）、`first_or(values, fallback)`、`last_or(values, fallback)`
+- 访问：`at(values, index) -> Option[T]`（越界回 `Option.None`）。首/末元素用 `unwrap_or(at(values, 0), d)` / `unwrap_or(at(values, len(values) - 1), d)`
 - 查询：`contains`、`index_of`（无则 -1）、`count`
 - 谓词：`any(values, (T) -> Bool)`、`all(values, (T) -> Bool)`
 - 变换：`reverse`、`sort(values, (T, T) -> Bool)`（比较器收「是否应排在前面」）
@@ -53,9 +53,9 @@
 `Vec[T]` 是堆上的可增长容器，比数组多出运行期长度：
 
 - 分配：`vec_alloc` / `vec_release` / `vec_element_size`（后两者与 `realloc` / `free` 直接对应，**非泛型**）
-- 容器：`vec_new(capacity)`、`vec_len`、`vec_capacity`、`vec_is_empty`、`vec_at_or`、`vec_set`、`vec_push`（容量从 4 起步翻倍）、`vec_pop`、`vec_clear`、`vec_free`
+- 容器：`vec_new(capacity)`、`vec_len`、`vec_capacity`、`vec_is_empty`、`vec_set`、`vec_push`（容量从 4 起步翻倍）、`vec_pop`、`vec_clear`、`vec_free`
 
-`vec_set` 与 `vec_push` 通过共享存储写元素，`vec_set` 只回状态（`0` 写成、`1` 下标越界）。
+`vec_set` 与 `vec_push` 通过共享存储写元素，`vec_set` 只回状态（`0` 写成、`1` 下标越界）。元素读取走 `Option`：`at` 一族只服务定长数组，`Vec[T]` 的下标访问待 B06 后半（`Vec.at -> Option[T]`）落地。
 
 ### `std.option`
 
@@ -102,6 +102,7 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 - `std.option` 删构造器 `some` / `none_option`（改走 `Option.Some` / `Option.None`），`or_option` 改名 `or`。
 - `std.result` 删构造器 `ok` / `err`，`unwrap_result_or` 改名 `unwrap_ok_or`，`or_result` 改名 `or_ok`，`error_or` 删除（语义由 `error_to_option` 取代）。
 - `std.test` 83 → 6：`expect_eq` / `expect_ne` 改名 `assert_eq` / `assert_ne`，`expect_option_some` / `expect_option_none` / `expect_result_ok` / `expect_result_err` 改名 `assert_some` / `assert_none` / `assert_ok` / `assert_err`，其余 77 个转发删除（`merge_statuses` 的等价物是 `std.core.sum`）。
+- `_or` / 裸指针 / 语言已有能力 三类冗余入口再删 13 个（2026-12-01）：`std.string.equal`（`String` 的 `==` 已能生成代码）、`std.memory` 的 `at` / `get` / `set` / `fill` / `swap` / `zero_bytes` / `copy_bytes` / `move_bytes` / `realloc_typed`（裸指针手写 `memcpy` 的入口，`Box` / `Block` 与 `*_bytes` 已够）、`std.array` 的 `first_or` / `last_or` / `vec_at_or`（fallback 参形态把 `Option` 的两个分支合并成一个值）。计数：`string` 22→21、`memory` 29→20、`array` 25→22。
 - 早前还删过固定 arity 的 helper：`first3_array` / `reverse3_array` / `repeat3_array`、`sum3_int` / `max4_int` / `median3_int` / `all5_bool` / `is_ascending4_int`、`std.test` 的 `expect_*3/4/5` 与 `merge_status3/4/5/6`。
 
 ## 类型推断边界

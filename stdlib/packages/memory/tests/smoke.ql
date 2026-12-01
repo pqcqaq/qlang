@@ -4,7 +4,6 @@ use std.memory.alloc as alloc
 use std.memory.alloc_bytes as alloc_bytes
 use std.memory.alloc_zeroed as alloc_zeroed
 use std.memory.alloc_zeroed_bytes as alloc_zeroed_bytes
-use std.memory.at as at
 use std.memory.block_address as block_address
 use std.memory.block_is_empty as block_is_empty
 use std.memory.block_new as block_new
@@ -15,19 +14,12 @@ use std.memory.box_new as box_new
 use std.memory.box_pointer as box_pointer
 use std.memory.box_release as box_release
 use std.memory.box_set as box_set
-use std.memory.copy_bytes as copy_bytes
-use std.memory.fill as fill
-use std.memory.get as get
 use std.memory.read as read
 use std.memory.realloc_bytes as realloc_bytes
-use std.memory.realloc_typed as realloc_typed
 use std.memory.release as release
 use std.memory.release_bytes as release_bytes
-use std.memory.set as set
-use std.memory.swap as swap
 use std.memory.type_size as type_size
 use std.memory.write as write
-use std.memory.zero_bytes as zero_bytes
 
 fn check_int(actual: Int, expected: Int) -> Int {
     if actual == expected {
@@ -45,17 +37,84 @@ fn check_bool(actual: Bool, expected: Bool) -> Int {
 
 // --- raw bytes ------------------------------------------------------------
 
+// The raw-pointer surface (`at`/`get`/`set`/`fill`/`swap`/`zero_bytes`/
+// `copy_bytes`/`move_bytes`/`realloc_typed`) is not part of `std.memory` any
+// more, so the test spells the same operations inline. They stay local helpers
+// here: writing them out at every call site would bury what is being tested.
+
+fn slot[T](pointer: *mut T, index: Int) -> *mut T {
+    return unsafe { pointer + index }
+}
+
+fn load[T](pointer: *mut T, index: Int) -> T {
+    let place: *mut T = unsafe { pointer + index }
+    return unsafe { *place }
+}
+
+fn store[T](pointer: *mut T, index: Int, value: T) -> Int {
+    let place: *mut T = unsafe { pointer + index }
+    unsafe {
+        *place = value;
+    }
+    return 0
+}
+
+fn fill_slots[T](pointer: *mut T, count: Int, value: T) -> Int {
+    var index: Int = 0
+    while index < count {
+        let written: Int = store(pointer, index, value)
+        index = index + 1
+    }
+    return 0
+}
+
+fn swap_slots[T](left: *mut T, right: *mut T) -> Int {
+    let first: T = unsafe { *left }
+    let second: T = unsafe { *right }
+    unsafe {
+        *left = second;
+        *right = first;
+    }
+    return 0
+}
+
+fn clear_bytes(pointer: *mut U8, bytes: Int) -> Int {
+    var index: Int = 0
+    while index < bytes {
+        let place: *mut U8 = unsafe { pointer + index }
+        unsafe {
+            *place = 0 as U8;
+        }
+        index = index + 1
+    }
+    return 0
+}
+
+fn copy_bytes_local(target: *mut U8, source: *const U8, bytes: Int) -> Int {
+    var index: Int = 0
+    while index < bytes {
+        let from: *const U8 = unsafe { source + index }
+        let to: *mut U8 = unsafe { target + index }
+        let byte: U8 = unsafe { *from }
+        unsafe {
+            *to = byte;
+        }
+        index = index + 1
+    }
+    return 0
+}
+
 fn bytes_level() -> Int {
     let block: *mut U8 = alloc_bytes(32)
     let handle: Block = block_new(block, 32)
     let address: *mut U8 = block_address(handle)
     let cells: *mut Int = unsafe { address as *mut Int }
-    set(cells, 0, 11);
-    set(cells, 1, 22);
-    let first: Int = get(cells, 0)
-    let second: Int = get(cells, 1)
-    let cleared: Int = zero_bytes(address, 32)
-    let after_clear: Int = get(cells, 0)
+    let planted_first: Int = store(cells, 0, 11)
+    let planted_second: Int = store(cells, 1, 22)
+    let first: Int = load(cells, 0)
+    let second: Int = load(cells, 1)
+    let cleared: Int = clear_bytes(address, 32)
+    let after_clear: Int = load(cells, 0)
     let freed: Int = block_release(handle)
     return check_bool(block_is_empty(handle), false) + check_int(block_size(handle), 32) + check_int(first, 11) + check_int(second, 22) + check_int(cleared, 0) + check_int(after_clear, 0) + check_int(freed, 0)
 }
@@ -64,11 +123,11 @@ fn byte_copy_level() -> Int {
     let source: *mut U8 = alloc_bytes(24)
     let target: *mut U8 = alloc_bytes(24)
     let cells: *mut Int = unsafe { source as *mut Int }
-    set(cells, 0, 41);
+    let planted: Int = store(cells, 0, 41)
     let source_view: *const U8 = unsafe { source as *const U8 }
-    let copied: Int = copy_bytes(target, source_view, 24)
+    let copied: Int = copy_bytes_local(target, source_view, 24)
     let target_cells: *mut Int = unsafe { target as *mut Int }
-    let value: Int = get(target_cells, 0)
+    let value: Int = load(target_cells, 0)
     let status: Int = check_int(copied, 0) + check_int(value, 41)
     let freed_source: Int = release_bytes(source)
     let freed_target: Int = release_bytes(target)
@@ -78,12 +137,12 @@ fn byte_copy_level() -> Int {
 fn realloc_level() -> Int {
     let block: *mut U8 = alloc_bytes(8)
     let cells: *mut Int = unsafe { block as *mut Int }
-    set(cells, 0, 5);
+    let planted: Int = store(cells, 0, 5)
     let grown: *mut U8 = realloc_bytes(block, 64)
     let grown_cells: *mut Int = unsafe { grown as *mut Int }
-    let kept: Int = get(grown_cells, 0)
-    set(grown_cells, 7, 9);
-    let written: Int = get(grown_cells, 7)
+    let kept: Int = load(grown_cells, 0)
+    let placed: Int = store(grown_cells, 7, 9)
+    let written: Int = load(grown_cells, 7)
     let freed: Int = release_bytes(grown)
     return check_int(kept, 5) + check_int(written, 9) + check_int(freed, 0)
 }
@@ -100,24 +159,25 @@ fn typed_level() -> Int {
     let witness: *mut Int = none
     let cells: *mut Int = alloc(witness, 4)
     let allocated: Int = check_bool(cells == none, false)
-    let slot_zero: *mut Int = at(cells, 0)
-    let slot_one: *mut Int = at(cells, 1)
-    let slot_two: *mut Int = at(cells, 2)
+    let slot_zero: *mut Int = slot(cells, 0)
+    let slot_one: *mut Int = slot(cells, 1)
+    let slot_two: *mut Int = slot(cells, 2)
     write(slot_zero, 11);
-    set(cells, 1, 22);
-    set(cells, 2, 33);
+    let planted_second: Int = store(cells, 1, 22)
+    let planted_third: Int = store(cells, 2, 33)
     let first: Int = read(slot_zero)
-    let second: Int = get(cells, 1)
-    let third: Int = get(cells, 2)
-    swap(slot_zero, slot_two);
-    let swapped_first: Int = get(cells, 0)
-    let swapped_third: Int = get(cells, 2)
-    fill(cells, 4, 7);
-    let filled_last: Int = get(cells, 3)
+    let second: Int = load(cells, 1)
+    let third: Int = load(cells, 2)
+    let swapped: Int = swap_slots(slot_zero, slot_two)
+    let swapped_first: Int = load(cells, 0)
+    let swapped_third: Int = load(cells, 2)
+    let filled: Int = fill_slots(cells, 4, 7)
+    let filled_last: Int = load(cells, 3)
     let status: Int = allocated + check_int(first, 11) + check_int(second, 22) + check_int(third, 33) + check_int(swapped_first, 33) + check_int(swapped_third, 11) + check_int(filled_last, 7)
-    let grown: *mut Int = realloc_typed(witness, cells, 8)
-    set(grown, 7, 99);
-    let grow_status: Int = check_bool(grown == none, false) + check_int(get(grown, 7), 99) + check_int(get(grown, 0), 7)
+    let widened: *mut U8 = unsafe { cells as *mut U8 }
+    let grown: *mut Int = unsafe { realloc_bytes(widened, 8 * type_size(witness)) as *mut Int }
+    let grown_placed: Int = store(grown, 7, 99)
+    let grow_status: Int = check_bool(grown == none, false) + check_int(load(grown, 7), 99) + check_int(load(grown, 0), 7)
     let freed: Int = release(grown)
     return status + grow_status + check_int(freed, 0)
 }
@@ -125,7 +185,7 @@ fn typed_level() -> Int {
 fn zeroed_level() -> Int {
     let witness: *mut Int = none
     let cells: *mut Int = alloc_zeroed(witness, 3)
-    let status: Int = check_int(get(cells, 0), 0) + check_int(get(cells, 2), 0)
+    let status: Int = check_int(load(cells, 0), 0) + check_int(load(cells, 2), 0)
     let freed: Int = release(cells)
     return status + check_int(freed, 0)
 }

@@ -99,21 +99,6 @@ pub fn byte_at(text: String, index: Int) -> Int {
     return byte_at_or(text, index)
 }
 
-pub fn equal(left: String, right: String) -> Bool {
-    let width = len(left)
-    if width != len(right) {
-        return false
-    }
-    var index = 0
-    while index < width {
-        if byte_at_or(left, index) != byte_at_or(right, index) {
-            return false
-        }
-        index = index + 1
-    }
-    return true
-}
-
 /// order is the lexicographic three way comparison, folded to `-1` / `0` /
 /// `1` so callers only depend on the sign.
 pub fn order(left: String, right: String) -> Int {

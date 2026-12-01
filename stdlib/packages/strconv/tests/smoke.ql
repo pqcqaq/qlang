@@ -4,7 +4,6 @@ use std.strconv.format_int as format_int
 use std.strconv.format_int_radix as format_int_radix
 use std.strconv.parse_int as parse_int
 use std.strconv.parse_int_radix as parse_int_radix
-use std.string.equal as equal
 
 fn check_int(actual: Int, expected: Int) -> Int {
     if actual == expected {
@@ -21,7 +20,7 @@ fn check_bool(actual: Bool, expected: Bool) -> Int {
 }
 
 fn check_text(actual: String, expected: String) -> Int {
-    if equal(actual, expected) {
+    if (actual == expected) {
         return 0
     }
     return 1

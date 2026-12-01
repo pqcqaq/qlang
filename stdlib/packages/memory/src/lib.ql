@@ -41,10 +41,10 @@ package std.memory
 //        use std.memory.release_bytes as release_bytes
 //
 // Which helpers each generic form needs: `alloc` / `alloc_zeroed` /
-// `realloc_typed` / `release` / `type_size` pull in `alloc_bytes`,
-// `alloc_zeroed_bytes`, `realloc_bytes` and `release_bytes` (the pointer
-// arithmetic is inline, so `at` / `read` / `write` / `get` / `set` pull in
-// nothing). `Box[T]`'s methods are generic too and need the same four.
+// `release` / `type_size` pull in `alloc_bytes`, `alloc_zeroed_bytes`,
+// `realloc_bytes` and `release_bytes` (the pointer arithmetic is inline, so
+// `read` / `write` pull in nothing). `Box[T]`'s methods are generic too and
+// need the same four.
 //
 // The helpers are `pub` for exactly this reason. They are also usable on their
 // own as an untyped layer — the bytes API — which is the other half of this
@@ -111,27 +111,6 @@ pub fn release_bytes(block: *mut U8) -> Int {
     return 0
 }
 
-pub fn zero_bytes(block: *mut U8, bytes: Int) -> Int {
-    unsafe {
-        memset(block, 0, bytes);
-    }
-    return 0
-}
-
-pub fn copy_bytes(target: *mut U8, source: *const U8, bytes: Int) -> Int {
-    unsafe {
-        memcpy(target, source, bytes);
-    }
-    return 0
-}
-
-pub fn move_bytes(target: *mut U8, source: *const U8, bytes: Int) -> Int {
-    unsafe {
-        memmove(target, source, bytes);
-    }
-    return 0
-}
-
 // --- typed elements -------------------------------------------------------
 //
 // `sizeof` does not exist, so the size of `T` is read off pointer
@@ -162,22 +141,9 @@ pub fn alloc_zeroed[T](witness: *mut T, count: Int) -> *mut T {
     return unsafe { raw as *mut T }
 }
 
-pub fn realloc_typed[T](witness: *mut T, pointer: *mut T, count: Int) -> *mut T {
-    let next: *mut T = unsafe { witness + 1 }
-    let next_bytes: Int = unsafe { next as Int }
-    let base_bytes: Int = unsafe { witness as Int }
-    let bytes: Int = (next_bytes - base_bytes) * count
-    let raw: *mut U8 = unsafe { pointer as *mut U8 }
-    return unsafe { realloc_bytes(raw, bytes) as *mut T }
-}
-
 pub fn release[T](pointer: *mut T) -> Int {
     let raw: *mut U8 = unsafe { pointer as *mut U8 }
     return release_bytes(raw)
-}
-
-pub fn at[T](pointer: *mut T, index: Int) -> *mut T {
-    return unsafe { pointer + index }
 }
 
 pub fn read[T](pointer: *mut T) -> T {
@@ -187,41 +153,6 @@ pub fn read[T](pointer: *mut T) -> T {
 pub fn write[T](pointer: *mut T, value: T) -> Int {
     unsafe {
         *pointer = value;
-    }
-    return 0
-}
-
-pub fn get[T](pointer: *mut T, index: Int) -> T {
-    let slot: *mut T = unsafe { pointer + index }
-    return unsafe { *slot }
-}
-
-pub fn set[T](pointer: *mut T, index: Int, value: T) -> Int {
-    let slot: *mut T = unsafe { pointer + index }
-    unsafe {
-        *slot = value;
-    }
-    return 0
-}
-
-pub fn fill[T](pointer: *mut T, count: Int, value: T) -> Int {
-    var index: Int = 0
-    while index < count {
-        let slot: *mut T = unsafe { pointer + index }
-        unsafe {
-            *slot = value;
-        }
-        index = index + 1
-    }
-    return 0
-}
-
-pub fn swap[T](left: *mut T, right: *mut T) -> Int {
-    let first: T = unsafe { *left }
-    let second: T = unsafe { *right }
-    unsafe {
-        *left = second;
-        *right = first;
     }
     return 0
 }

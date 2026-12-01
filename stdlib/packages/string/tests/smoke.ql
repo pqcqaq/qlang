@@ -3,7 +3,6 @@ use std.string.order as order
 use std.string.concat as concat
 use std.string.contains as contains
 use std.string.ends_with as ends_with
-use std.string.equal as equal
 use std.string.index_of as index_of
 use std.string.is_empty as is_empty
 use std.string.len as len
@@ -60,10 +59,10 @@ fn shape_status() -> Int {
 
 fn equality_status() -> Int {
     let equal_status = sum_statuses([
-        check_bool(equal("abc", "abc"), true),
-        check_bool(equal("abc", "abd"), false),
-        check_bool(equal("abc", "ab"), false),
-        check_bool(equal("", ""), true),
+        check_bool(("abc" == "abc"), true),
+        check_bool(("abc" == "abd"), false),
+        check_bool(("abc" == "ab"), false),
+        check_bool(("" == ""), true),
     ])
     let order_status = sum_statuses([
         check_int(order("abc", "abc"), 0),
@@ -122,14 +121,14 @@ fn concat_status() -> Int {
         check_int(byte_at(joined, 0), 102),
         check_int(byte_at(joined, 3), 98),
         check_int(byte_at(joined, 5), 114),
-        check_bool(equal(joined, "foobar"), true),
-        check_bool(equal(joined, "foobar "), false),
+        check_bool((joined == "foobar"), true),
+        check_bool((joined == "foobar "), false),
     ])
     let empty_status = sum_statuses([
         check_int(len(concat("", "")), 0),
-        check_bool(equal(concat("", ""), ""), true),
-        check_bool(equal(concat("", "ab"), "ab"), true),
-        check_bool(equal(concat("ab", ""), "ab"), true),
+        check_bool((concat("", "") == ""), true),
+        check_bool((concat("", "ab") == "ab"), true),
+        check_bool((concat("ab", "") == "ab"), true),
     ])
     return left_idle + joined_status + empty_status
 }
@@ -142,16 +141,16 @@ fn slice_status() -> Int {
     let tail = slice(source, 5, 5)
     let sliced_status = sum_statuses([
         check_int(len(middle), 2),
-        check_bool(equal(middle, "el"), true),
+        check_bool((middle == "el"), true),
         check_int(byte_at(middle, 0), 101),
         check_int(byte_at(middle, 1), 108),
         check_int(len(clamped), 2),
-        check_bool(equal(clamped, "lo"), true),
+        check_bool((clamped == "lo"), true),
         check_int(len(reversed), 0),
-        check_bool(equal(reversed, ""), true),
+        check_bool((reversed == ""), true),
         check_int(len(tail), 0),
         check_int(len(source), 5),
-        check_bool(equal(slice(source, 0, 5), source), true),
+        check_bool((slice(source, 0, 5) == source), true),
         check_int(len(slice(source, 0 - 4, 2)), 2),
     ])
     return sliced_status
@@ -164,10 +163,10 @@ fn composition_status() -> Int {
     let cut = slice(comma, 6, 11)
     let composed_status = sum_statuses([
         check_int(len(complete), 11),
-        check_bool(equal(complete, "hello world"), true),
+        check_bool((complete == "hello world"), true),
         check_int(len(comma), 18),
         check_bool(ended_comma(comma), true),
-        check_bool(equal(cut, "world"), true),
+        check_bool((cut == "world"), true),
         check_int(index_of(comma, "qlang"), 13),
     ])
     return composed_status
@@ -200,14 +199,14 @@ fn repeat_status() -> Int {
     let tripled = repeat("ab", 3)
     let repeated = sum_statuses([
         check_int(len(tripled), 6),
-        check_bool(equal(tripled, "ababab"), true),
+        check_bool((tripled == "ababab"), true),
         check_int(byte_at(tripled, 4), 97),
         check_int(len(repeat("ab", 0)), 0),
-        check_bool(equal(repeat("ab", 0), ""), true),
+        check_bool((repeat("ab", 0) == ""), true),
         check_int(len(repeat("ab", 0 - 2)), 0),
         check_int(len(repeat("", 5)), 0),
         check_int(len(repeat("a", 1)), 1),
-        check_bool(equal(repeat("x", 1), "x"), true),
+        check_bool((repeat("x", 1) == "x"), true),
         check_int(len("ab"), 2),
         // Defect: `width * count` was computed before anything was allocated, so
         // an overflowed product mallocs one byte (or a negative size) and then
@@ -216,7 +215,7 @@ fn repeat_status() -> Int {
         // honest but unallocatable (a 2 TiB request).
         check_int(len(repeat("ab", 4611686018427387904)), 0),
         check_int(len(repeat("ab", 1099511627776)), 0),
-        check_bool(equal(repeat("ab", 4611686018427387904), ""), true),
+        check_bool((repeat("ab", 4611686018427387904) == ""), true),
     ])
     return repeated
 }
@@ -228,14 +227,14 @@ fn trim_status() -> Int {
     let edge = trim("  	 ")
     let statuses = sum_statuses([
         check_int(len(spaced), 2),
-        check_bool(equal(spaced, "hi"), true),
+        check_bool((spaced == "hi"), true),
         check_int(byte_at(spaced, 0), 104),
-        check_bool(equal(tabbed, "hi"), true),
+        check_bool((tabbed == "hi"), true),
         check_int(len(tabbed), 2),
-        check_bool(equal(body, "abc"), true),
+        check_bool((body == "abc"), true),
         check_int(len(trim(body)), 3),
         check_int(len(edge), 0),
-        check_bool(equal(edge, ""), true),
+        check_bool((edge == ""), true),
         check_int(len(trim("")), 0),
         check_int(len(trim(" x")), 1),
         check_int(len(trim("x ")), 1),
@@ -250,19 +249,19 @@ fn case_status() -> Int {
     let upper = to_upper("aBz9_")
     let lower = to_lower("aBz9_")
     let statuses = sum_statuses([
-        check_bool(equal(upper, "ABZ9_"), true),
+        check_bool((upper == "ABZ9_"), true),
         check_int(len(upper), 5),
         check_int(byte_at(upper, 0), 65),
         check_int(byte_at(upper, 1), 66),
         check_int(byte_at(upper, 2), 90),
         check_int(byte_at(upper, 3), 57),
-        check_bool(equal(lower, "abz9_"), true),
+        check_bool((lower == "abz9_"), true),
         check_int(byte_at(lower, 0), 97),
         check_int(byte_at(lower, 1), 98),
         check_int(byte_at(lower, 2), 122),
-        check_bool(equal(to_upper(""), ""), true),
+        check_bool((to_upper("") == ""), true),
         check_int(len(to_lower("")), 0),
-        check_bool(equal(to_upper(to_lower("MiXeD")), "MIXED"), true),
+        check_bool((to_upper(to_lower("MiXeD")) == "MIXED"), true),
     ])
     return statuses
 }
@@ -284,16 +283,16 @@ fn join_status() -> Int {
     let paired = join_two("a", "bb", "-")
     let statuses = sum_statuses([
         check_int(len(joined), 8),
-        check_bool(equal(joined, "a-bb-ccc"), true),
+        check_bool((joined == "a-bb-ccc"), true),
         check_int(byte_at(joined, 1), 45),
         check_int(byte_at(joined, 2), 98),
-        check_bool(equal(joined_empty_separator, "abbccc"), true),
-        check_bool(equal(joined_one, "a"), true),
+        check_bool((joined_empty_separator == "abbccc"), true),
+        check_bool((joined_one == "a"), true),
         check_int(len(joined_none), 0),
-        check_bool(equal(joined_none, ""), true),
-        check_bool(equal(tailed, "bb-ccc"), true),
+        check_bool((joined_none == ""), true),
+        check_bool((tailed == "bb-ccc"), true),
         check_int(len(tailed), 6),
-        check_bool(equal(paired, "a-bb"), true),
+        check_bool((paired == "a-bb"), true),
         check_int(len(join_two("", "", "--")), 2),
         check_int(len(join_two("a", "", "-")), 2),
     ])
@@ -306,19 +305,19 @@ fn replace_status() -> Int {
     let grown = replace("hello", "l", "LL")
     let absent = replace("hello", "z", "!")
     let statuses = sum_statuses([
-        check_bool(equal(swapped, "a_b_c"), true),
+        check_bool((swapped == "a_b_c"), true),
         check_int(len(swapped), 5),
-        check_bool(equal(dropped, "heo"), true),
+        check_bool((dropped == "heo"), true),
         check_int(len(dropped), 3),
-        check_bool(equal(grown, "heLLLLo"), true),
+        check_bool((grown == "heLLLLo"), true),
         check_int(len(grown), 7),
-        check_bool(equal(absent, "hello"), true),
+        check_bool((absent == "hello"), true),
         check_int(len(absent), 5),
-        check_bool(equal(replace("aaa", "aa", "b"), "ba"), true),
-        check_bool(equal(replace("", "a", "b"), ""), true),
-        check_bool(equal(replace("ab", "", "-"), "-a-b-"), true),
+        check_bool((replace("aaa", "aa", "b") == "ba"), true),
+        check_bool((replace("", "a", "b") == ""), true),
+        check_bool((replace("ab", "", "-") == "-a-b-"), true),
         check_int(len(replace("ab", "", "-")), 5),
-        check_bool(equal(replace("hello", "hello", "hi"), "hi"), true),
+        check_bool((replace("hello", "hello", "hi") == "hi"), true),
     ])
     return statuses
 }
@@ -346,11 +345,11 @@ fn split_status() -> Int {
     let second: String = unsafe { *second_slot }
     let splitting = sum_statuses([
         check_int(written, 3),
-        check_bool(equal(first, "a"), true),
-        check_bool(equal(third, "c"), true),
+        check_bool((first == "a"), true),
+        check_bool((third == "c"), true),
         check_int(too_small, 0 - 1),
         check_int(empty_separator, 3),
-        check_bool(equal(second, "b"), true),
+        check_bool((second == "b"), true),
     ])
     return counting + splitting
 }

@@ -21,35 +21,17 @@ pub fn realloc_bytes(block: *U8, bytes: Int) -> *U8
 
 pub fn release_bytes(block: *U8) -> Int
 
-pub fn zero_bytes(block: *U8, bytes: Int) -> Int
-
-pub fn copy_bytes(target: *U8, source: *const U8, bytes: Int) -> Int
-
-pub fn move_bytes(target: *U8, source: *const U8, bytes: Int) -> Int
-
 pub fn type_size[T](witness: *T) -> Int
 
 pub fn alloc[T](witness: *T, count: Int) -> *T
 
 pub fn alloc_zeroed[T](witness: *T, count: Int) -> *T
 
-pub fn realloc_typed[T](witness: *T, pointer: *T, count: Int) -> *T
-
 pub fn release[T](pointer: *T) -> Int
-
-pub fn at[T](pointer: *T, index: Int) -> *T
 
 pub fn read[T](pointer: *T) -> T
 
 pub fn write[T](pointer: *T, value: T) -> Int
-
-pub fn get[T](pointer: *T, index: Int) -> T
-
-pub fn set[T](pointer: *T, index: Int, value: T) -> Int
-
-pub fn fill[T](pointer: *T, count: Int, value: T) -> Int
-
-pub fn swap[T](left: *T, right: *T) -> Int
 
 pub fn box_new[T](value: T) -> Box[T]
 

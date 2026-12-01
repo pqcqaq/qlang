@@ -10,8 +10,6 @@ pub fn is_empty(text: String) -> Bool
 
 pub fn byte_at(text: String, index: Int) -> Int
 
-pub fn equal(left: String, right: String) -> Bool
-
 pub fn order(left: String, right: String) -> Int
 
 pub fn starts_with(text: String, prefix: String) -> Bool
