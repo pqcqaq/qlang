@@ -59,7 +59,7 @@ fn render_body(output: &mut String, mir: &MirModule, hir: &hir::Module, body_id:
             .unwrap_or_else(|| "-".to_owned());
         let _ = writeln!(
             output,
-            "    s{index} {} parent={} locals=[{}] cleanups=[{}]",
+            "    s{index} {} parent={} locals=[{}] cleanups=[{}] drops=[{}]",
             render_scope_kind(scope.kind),
             parent,
             scope
@@ -70,6 +70,12 @@ fn render_body(output: &mut String, mir: &MirModule, hir: &hir::Module, body_id:
                 .join(", "),
             scope
                 .cleanups
+                .iter()
+                .map(|cleanup| format!("c{}", cleanup.index()))
+                .collect::<Vec<_>>()
+                .join(", "),
+            scope
+                .drops
                 .iter()
                 .map(|cleanup| format!("c{}", cleanup.index()))
                 .collect::<Vec<_>>()
@@ -230,6 +236,24 @@ fn render_terminator(
             body_target.index(),
             exit_target.index()
         ),
+        TerminatorKind::Question {
+            value,
+            success_variant,
+            success_local,
+            error_local,
+            success_target,
+            error_target,
+        } => format!(
+            "question {} tag={} ok=l{} bb{} err={} bb{}",
+            render_operand(body, value),
+            success_variant,
+            success_local.index(),
+            success_target.index(),
+            error_local
+                .map(|local| format!("l{}", local.index()))
+                .unwrap_or_else(|| "none".to_owned()),
+            error_target.index()
+        ),
         TerminatorKind::Return => "return".to_owned(),
         TerminatorKind::Terminate => "terminate".to_owned(),
     }
@@ -242,6 +266,7 @@ fn render_cleanup(cleanup: CleanupId) -> String {
 fn render_cleanup_kind(hir: &hir::Module, cleanup: &crate::CleanupKind) -> String {
     match cleanup {
         crate::CleanupKind::Defer { expr } => format!("defer {}", render_expr(hir, *expr)),
+        crate::CleanupKind::Drop { local } => format!("drop l{}", local.index()),
     }
 }
 

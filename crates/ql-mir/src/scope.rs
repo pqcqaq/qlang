@@ -9,6 +9,10 @@ pub struct MirScope {
     pub parent: Option<ScopeId>,
     pub locals: Vec<LocalId>,
     pub cleanups: Vec<CleanupId>,
+    /// Automatic destructor calls of this scope, in declaration order. They run
+    /// after every `defer` of the scope and before its `StorageDead`, so a
+    /// cleanup always observes the scope's values intact.
+    pub drops: Vec<CleanupId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,5 +33,13 @@ pub struct CleanupAction {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CleanupKind {
-    Defer { expr: ExprId },
+    Defer {
+        expr: ExprId,
+    },
+    /// The automatic destructor of one local that carries a `Drop`
+    /// implementation, reached through the type's `MethodTarget` rather than
+    /// through name lookup.
+    Drop {
+        local: LocalId,
+    },
 }

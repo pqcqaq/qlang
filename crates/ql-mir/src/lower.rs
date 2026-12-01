@@ -671,6 +671,15 @@ fn local_item_for_value_resolution(
     }
 }
 
+/// Whether `function` is declared with a receiver, that is, whether it is a
+/// method reached through a value rather than an associated function.
+fn takes_receiver(module: &hir::Module, function: hir::FunctionRef) -> bool {
+    matches!(
+        module.function(function).params.first(),
+        Some(hir::Param::Receiver(_))
+    )
+}
+
 fn method_function_ref(module: &hir::Module, target: MethodTarget) -> hir::FunctionRef {
     match &module.item(target.item_id).kind {
         ItemKind::Trait(_) => hir::FunctionRef::TraitMethod {
@@ -732,6 +741,7 @@ struct BodyBuilder<'a> {
     param_locals: Vec<Option<LocalId>>,
     self_local: Option<LocalId>,
     temp_counter: usize,
+    flag_counter: usize,
     loop_stack: Vec<LoopFrame>,
 }
 
@@ -771,12 +781,16 @@ impl<'a> BodyBuilder<'a> {
                 scope_data: Vec::new(),
                 cleanup_data: Vec::new(),
                 closure_data: Vec::new(),
+                drop_flags: HashMap::new(),
+                drop_targets: HashMap::new(),
+                drop_types: HashMap::new(),
             },
             local_map: HashMap::new(),
             immutable_local_values: HashMap::new(),
             param_locals: vec![None; function.params.len()],
             self_local: None,
             temp_counter: 0,
+            flag_counter: 0,
             loop_stack: Vec::new(),
         }
     }
@@ -823,12 +837,16 @@ impl<'a> BodyBuilder<'a> {
                 scope_data: Vec::new(),
                 cleanup_data: Vec::new(),
                 closure_data: Vec::new(),
+                drop_flags: HashMap::new(),
+                drop_targets: HashMap::new(),
+                drop_types: HashMap::new(),
             },
             local_map: HashMap::new(),
             immutable_local_values: HashMap::new(),
             param_locals: vec![None; params.len()],
             self_local: None,
             temp_counter: 0,
+            flag_counter: 0,
             loop_stack: Vec::new(),
         }
     }
@@ -900,6 +918,7 @@ impl<'a> BodyBuilder<'a> {
                             param.name_span,
                             StatementKind::StorageLive { local },
                         );
+                        self.register_param_drop(entry, root_scope, local);
                     }
                     Param::Receiver(receiver) => {
                         let local = self.alloc_local_in_scope(
@@ -917,6 +936,14 @@ impl<'a> BodyBuilder<'a> {
                             receiver.span,
                             StatementKind::StorageLive { local },
                         );
+                        // A `move self` receiver owns the value and destroys it;
+                        // a `self` / `var self` receiver is a reference and does
+                        // not.
+                        if matches!(receiver.kind, ReceiverKind::Move)
+                            && !self.is_destructor_body(index)
+                        {
+                            self.register_param_drop(entry, root_scope, local);
+                        }
                     }
                 }
             }
@@ -1002,6 +1029,32 @@ impl<'a> BodyBuilder<'a> {
 
         if let Some(expr_id) = block.tail {
             if let Some(place) = tail_target {
+                // The tail expression writes its value into the caller's place,
+                // but this block may still end here: its cleanups (`defer`) and
+                // its destructors run before control leaves it. Lowering the
+                // expression straight into the caller's block would skip them, so
+                // it lands in a block of its own that the scope exit then
+                // continues from — but only when there is such work: a block
+                // with nothing to unwind keeps writing straight into the caller's
+                // place, so it adds no empty block to the IR.
+                if self
+                    .body
+                    .scope_exit_has_work(scope, self.body.scope(scope).parent)
+                {
+                    let value_block = self.new_block(self.hir.expr(expr_id).span);
+                    self.lower_expr_into_target(expr_id, current, scope, place, value_block);
+                    let final_block =
+                        self.emit_scope_exit(value_block, scope, self.body.scope(scope).parent);
+                    self.set_terminator(
+                        final_block,
+                        block.span,
+                        TerminatorKind::Goto {
+                            target: next_target,
+                        },
+                    );
+                    return;
+                }
+
                 self.lower_expr_into_target(expr_id, current, scope, place, next_target);
                 return;
             }
@@ -1067,6 +1120,7 @@ impl<'a> BodyBuilder<'a> {
             StmtKind::Return(expr) => {
                 let current = if let Some(expr) = expr {
                     let (current, value) = self.lower_expr_to_operand(*expr, current, scope);
+                    let returned = value.clone();
                     self.push_statement(
                         current,
                         stmt.span,
@@ -1075,6 +1129,9 @@ impl<'a> BodyBuilder<'a> {
                             value: Rvalue::Use(value),
                         },
                     );
+                    // The value now belongs to the caller, so this frame's
+                    // destructor for it must not also run on the way out.
+                    self.emit_move_clears(current, &returned);
                     current
                 } else {
                     self.push_statement(
@@ -1266,6 +1323,7 @@ impl<'a> BodyBuilder<'a> {
             } => {
                 let (current, place) = self.lower_expr_to_place(*left, current, scope);
                 let (current, value) = self.lower_expr_to_operand(*right, current, scope);
+                let assigned_local = self.assigned_droppable_local(&place);
                 self.push_statement(
                     current,
                     expr.span,
@@ -1274,6 +1332,7 @@ impl<'a> BodyBuilder<'a> {
                         value: Rvalue::Use(value),
                     },
                 );
+                self.emit_reassignment_drop_flag(current, assigned_local);
                 current
             }
             _ => {
@@ -1350,15 +1409,16 @@ impl<'a> BodyBuilder<'a> {
                 (current, Operand::Place(place))
             }
             ExprKind::Tuple(items) => {
-                let (current, items) = self.lower_operands(items, current, scope);
+                let (current, items) = self.lower_owned_operands(items, current, scope, expr_id);
                 self.materialize_rvalue(current, scope, expr.span, Rvalue::Tuple(items))
             }
             ExprKind::Array(items) => {
-                let (current, items) = self.lower_operands(items, current, scope);
+                let (current, items) = self.lower_owned_operands(items, current, scope, expr_id);
                 self.materialize_rvalue(current, scope, expr.span, Rvalue::Array(items))
             }
             ExprKind::RepeatArray { value, len, .. } => {
                 let (current, value) = self.lower_expr_to_operand(*value, current, scope);
+                self.emit_move_clears(current, &value);
                 self.materialize_rvalue(
                     current,
                     scope,
@@ -1379,6 +1439,7 @@ impl<'a> BodyBuilder<'a> {
                 for field in fields {
                     let (next, value) = self.lower_expr_to_operand(field.value, current, scope);
                     current = next;
+                    self.emit_aggregate_takes_ownership(current, expr_id, &value);
                     lowered.push(AggregateField {
                         name: field.name.clone(),
                         value,
@@ -1401,6 +1462,7 @@ impl<'a> BodyBuilder<'a> {
             } => {
                 let (current, place) = self.lower_expr_to_place(*left, current, scope);
                 let (current, value) = self.lower_expr_to_operand(*right, current, scope);
+                let assigned_local = self.assigned_droppable_local(&place);
                 self.push_statement(
                     current,
                     expr.span,
@@ -1409,6 +1471,7 @@ impl<'a> BodyBuilder<'a> {
                         value: Rvalue::Use(value.clone()),
                     },
                 );
+                self.emit_reassignment_drop_flag(current, assigned_local);
                 let (current, local) = self.materialize_operand(current, scope, expr.span, value);
                 (current, Operand::Place(Place::local(local)))
             }
@@ -1803,19 +1866,27 @@ impl<'a> BodyBuilder<'a> {
                 else {
                     unreachable!("method value targets should lower from member expressions");
                 };
-                let (current, receiver) = self.lower_expr_to_operand(*object, current, scope);
+                let function = method_function_ref(self.hir, target);
+                // An associated function is reached through the type name instead
+                // of through a value, so it has no receiver to lower or pass:
+                // the callee alone carries everything the call needs.
+                let (current, lowered) = if takes_receiver(self.hir, function) {
+                    let (current, receiver) = self.lower_expr_to_operand(*object, current, scope);
+                    (
+                        current,
+                        vec![CallArgument {
+                            name: None,
+                            value: receiver,
+                        }],
+                    )
+                } else {
+                    (current, Vec::with_capacity(args.len()))
+                };
                 let callee = Operand::Constant(Constant::Function {
-                    function: method_function_ref(self.hir, target),
+                    function,
                     name: field.clone(),
                 });
-                (
-                    current,
-                    callee,
-                    vec![CallArgument {
-                        name: None,
-                        value: receiver,
-                    }],
-                )
+                (current, callee, lowered)
             } else {
                 let (current, callee) = self.lower_expr_to_operand(callee, current, scope);
                 (current, callee, Vec::with_capacity(args.len()))
@@ -1839,6 +1910,28 @@ impl<'a> BodyBuilder<'a> {
                         name: Some(name.clone()),
                         value,
                     });
+                }
+            }
+        }
+
+        // A type with a destructor is not copyable, so every argument that passes
+        // one of its values by value moves it out of the caller's local. The
+        // callee now owns it and drops it there; the caller must not also drop it.
+        let by_value_params = match &callee {
+            Operand::Constant(Constant::Function { function, .. }) => {
+                Some(self.hir.function(*function).params.clone())
+            }
+            _ => None,
+        };
+        if let Some(params) = by_value_params {
+            for (index, arg) in lowered.iter().enumerate() {
+                let passes_by_value = match params.get(index) {
+                    Some(Param::Regular(_)) => true,
+                    Some(Param::Receiver(receiver)) => receiver.kind == ReceiverKind::Move,
+                    None => false,
+                };
+                if passes_by_value {
+                    self.emit_move_clears(current, &arg.value);
                 }
             }
         }
@@ -1871,6 +1964,16 @@ impl<'a> BodyBuilder<'a> {
         })
     }
 
+    /// Lower the payload of an enum variant into the operands the variant is built
+    /// from.
+    ///
+    /// The payload is deliberately *not* taken out of its source local. An enum
+    /// is not destroyed at scope exit — which variant is live is only known at
+    /// run time, so drop glue cannot walk the payload — so a droppable value
+    /// inside a variant would never be destroyed. Leaving it owned by the local it
+    /// was built from keeps exactly one destructor call on it; the variant then
+    /// holds a second, never-destroyed copy. That is the memory-safe side of the
+    /// trade-off until enum drop glue exists.
     fn lower_call_arg_operands(
         &mut self,
         args: &[CallArg],
@@ -1994,16 +2097,49 @@ impl<'a> BodyBuilder<'a> {
         }
     }
 
-    fn lower_operands(
+    /// Record that the aggregate built at `aggregate_expr` takes ownership of a
+    /// value that was just lowered into it.
+    ///
+    /// A droppable value moved into a struct field, array element or tuple item
+    /// leaves the local it came from: the aggregate's drop glue will destroy it,
+    /// so the source must stop owning it or the value is freed twice. Only an
+    /// aggregate that is itself destroyed takes ownership; an enum is not (which
+    /// variant is live is a run-time fact), so a value put inside one stays with
+    /// its local and is destroyed there exactly once.
+    fn emit_aggregate_takes_ownership(
+        &mut self,
+        current: BasicBlockId,
+        aggregate_expr: ExprId,
+        value: &Operand,
+    ) {
+        let Some(aggregate_ty) = self.typeck.expr_ty(aggregate_expr) else {
+            return;
+        };
+        if !self.typeck.drop_impls().needs_drop(aggregate_ty) {
+            return;
+        }
+        self.emit_move_clears(current, value);
+    }
+
+    /// Lower `exprs` into operands of the aggregate built at `aggregate_expr`.
+    ///
+    /// A droppable value moved into an aggregate that is itself destroyed leaves
+    /// the local it came from: its destructor runs on the aggregate's copy, and
+    /// the source must not destroy it too. The aggregate is asked whether it owns
+    /// its contents, because a tuple or array of only copyable values owns
+    /// nothing and a value inside an enum is not destroyed by the enum.
+    fn lower_owned_operands(
         &mut self,
         exprs: &[ExprId],
         mut current: BasicBlockId,
         scope: ScopeId,
+        aggregate_expr: ExprId,
     ) -> (BasicBlockId, Vec<Operand>) {
         let mut operands = Vec::with_capacity(exprs.len());
         for expr in exprs {
             let (next, operand) = self.lower_expr_to_operand(*expr, current, scope);
             current = next;
+            self.emit_aggregate_takes_ownership(current, aggregate_expr, &operand);
             operands.push(operand);
         }
         (current, operands)
@@ -2225,6 +2361,7 @@ impl<'a> BodyBuilder<'a> {
             );
         }
 
+        let moved_from = source.clone();
         self.push_statement(
             current,
             self.hir.pattern(pattern).span,
@@ -2234,6 +2371,258 @@ impl<'a> BodyBuilder<'a> {
                 mutable,
             },
         );
+
+        // A binding whose type has a destructor starts life owning a value, so its
+        // drop flag starts set. Every later assignment to the binding re-sets it and
+        // every move clears it; scope exit calls the destructor only while it is set.
+        for hir_local in self.collect_binding_locals(pattern) {
+            if let Some(local) = self.local_map.get(&hir_local).copied()
+                && self.local_is_droppable(local)
+            {
+                self.register_drop(scope, local, self.body.local(local).span);
+                self.emit_drop_flag_init(current, local);
+            }
+        }
+
+        // Binding through a pattern moves the value into the binding, so the place
+        // it came from no longer owns it when that place is itself droppable.
+        // Reading it again later is a use-after-move the borrow checker reports;
+        // here it only has to stop the source's destructor from double dropping.
+        self.emit_move_clears(current, &moved_from);
+    }
+
+    /// Clear the drop flag of the droppable local `operand` moves its value out of.
+    fn emit_move_clears(&mut self, current: BasicBlockId, operand: &Operand) {
+        let Operand::Place(place) = operand else {
+            return;
+        };
+        let local = place.base;
+        if place.projections.is_empty() && self.body.drop_flag(local).is_some() {
+            self.emit_drop_flag_clear(current, local);
+        }
+    }
+
+    /// Record that `local` no longer owns its value.
+    fn emit_drop_flag_clear(&mut self, current: BasicBlockId, local: LocalId) {
+        let Some(flag) = self.body.drop_flag(local) else {
+            return;
+        };
+        let span = self.body.local(local).span;
+        self.push_statement(
+            current,
+            span,
+            StatementKind::Assign {
+                place: Place::local(flag),
+                value: Rvalue::Use(Operand::Constant(Constant::Bool(false))),
+            },
+        );
+    }
+
+    /// Whether `local` holds a value with a `Drop` implementation, so leaving the
+    /// scope must call its destructor.
+    fn local_is_droppable(&self, local: LocalId) -> bool {
+        let Some(ty) = self.local_ty(local) else {
+            return false;
+        };
+        self.typeck.drop_impls().contains_ty(&ty)
+    }
+
+    /// The type of one local, from the declaration that introduced it.
+    fn local_ty(&self, local: LocalId) -> Option<ql_typeck::Ty> {
+        match &self.body.local(local).origin {
+            LocalOrigin::Binding(hir_local) => self.typeck.local_ty(*hir_local).cloned(),
+            LocalOrigin::Param { index } => match &self.function?.params[*index] {
+                Param::Regular(param) => {
+                    Some(ql_typeck::lower_type(self.hir, self.resolution, param.ty))
+                }
+                Param::Receiver(_) => self.receiver_ty(),
+            },
+            LocalOrigin::Receiver => self.receiver_ty(),
+            LocalOrigin::ReturnSlot | LocalOrigin::Temp { .. } => None,
+        }
+    }
+
+    /// The type `self` has inside the body being lowered.
+    fn receiver_ty(&self) -> Option<ql_typeck::Ty> {
+        let target = match self.body.owner {
+            BodyOwner::ImplMethod { item, .. } => match &self.hir.item(item).kind {
+                ItemKind::Impl(impl_decl) => impl_decl.target,
+                _ => return None,
+            },
+            BodyOwner::ExtendMethod { item, .. } => match &self.hir.item(item).kind {
+                ItemKind::Extend(extend_decl) => extend_decl.target,
+                _ => return None,
+            },
+            BodyOwner::TraitMethod { .. } | BodyOwner::Item(_) => return None,
+        };
+        Some(ql_typeck::lower_type(self.hir, self.resolution, target))
+    }
+
+    /// Give `local` a drop flag and a destructor cleanup in `scope`.
+    ///
+    /// The cleanup is registered once per local, so the scope's exit runs each
+    /// destructor exactly once, in reverse declaration order.
+    fn register_drop(&mut self, scope: ScopeId, local: LocalId, span: ql_span::Span) {
+        if self.body.drop_flag(local).is_some() {
+            return;
+        }
+        let drop_ty = self.local_ty(local);
+        let drop_target = drop_ty
+            .as_ref()
+            .and_then(|ty| self.typeck.drop_impls().method(ty));
+        let ordinal = self.flag_counter;
+        self.flag_counter += 1;
+        let flag = self.alloc_local_in_scope(
+            scope,
+            format!("$drop_flag({})", self.body.local(local).name),
+            span,
+            true,
+            LocalKind::Temp,
+            LocalOrigin::Temp { ordinal },
+        );
+        let cleanup = self.body.alloc_cleanup(CleanupAction {
+            span,
+            scope,
+            kind: CleanupKind::Drop { local },
+        });
+        self.body.scope_mut(scope).drops.push(cleanup);
+        self.body.set_drop_flag(local, flag);
+        if let Some(target) = drop_target {
+            self.body.set_drop_target(local, target);
+        }
+        if let Some(ty) = drop_ty {
+            self.body.set_drop_type(local, ty);
+        }
+    }
+
+    /// Whether this body is the `drop` method of a `Drop` implementation.
+    ///
+    /// The destructor of a value takes that value by `move self`, but it does
+    /// not destroy it: it is handed the value precisely so it can release what
+    /// the value owns, and the storage is reclaimed by the caller. Registering a
+    /// drop for `self` there would make the destructor call itself forever.
+    fn is_destructor_body(&self, receiver_index: usize) -> bool {
+        if receiver_index != 0 {
+            return false;
+        }
+        let Some(function) = self.function else {
+            return false;
+        };
+        if function.name != "drop" {
+            return false;
+        }
+        let Some(owner) = self.method_owner_item() else {
+            return false;
+        };
+        matches!(
+            &self.hir.item(owner).kind,
+            hir::ItemKind::Impl(impl_block) if impl_block.trait_ty.is_some()
+        )
+    }
+
+    /// The item this body belongs to, when it is a method.
+    fn method_owner_item(&self) -> Option<ItemId> {
+        match self.body.owner {
+            BodyOwner::ImplMethod { item, .. }
+            | BodyOwner::ExtendMethod { item, .. }
+            | BodyOwner::TraitMethod { item, .. } => Some(item),
+            BodyOwner::Item(_) => None,
+        }
+    }
+
+    /// Register the destructor of a parameter that owns its value.
+    ///
+    /// A parameter arrives already initialised, unlike a `let`, so it needs the
+    /// flag set at entry and the cleanup registered in the function's root scope;
+    /// without this every value passed by value would leak.
+    fn register_param_drop(&mut self, entry: BasicBlockId, root_scope: ScopeId, local: LocalId) {
+        if !self.local_is_droppable(local) {
+            return;
+        }
+        let span = self.body.local(local).span;
+        self.register_drop(root_scope, local, span);
+        self.emit_drop_flag_init(entry, local);
+    }
+
+    /// The droppable local `place` assigns to wholesale, when it names one.
+    fn assigned_droppable_local(&self, place: &Place) -> Option<LocalId> {
+        place
+            .projections
+            .is_empty()
+            .then_some(place.base)
+            .filter(|local| self.body.drop_flag(*local).is_some())
+    }
+
+    /// Re-arm the drop flag of a local that was just assigned a fresh value.
+    ///
+    /// The store happens first: from then on the binding owns a live value again,
+    /// so its destructor must run at scope exit even if an earlier value of the
+    /// same binding was moved out.
+    fn emit_reassignment_drop_flag(&mut self, current: BasicBlockId, local: Option<LocalId>) {
+        if let Some(local) = local {
+            self.emit_drop_flag_init(current, local);
+        }
+    }
+
+    /// Set `local`'s drop flag, marking that it currently owns its value.
+    fn emit_drop_flag_init(&mut self, current: BasicBlockId, local: LocalId) {
+        let Some(flag) = self.body.drop_flag(local) else {
+            return;
+        };
+        let span = self.body.local(local).span;
+        self.push_statement(
+            current,
+            span,
+            StatementKind::Assign {
+                place: Place::local(flag),
+                value: Rvalue::Use(Operand::Constant(Constant::Bool(true))),
+            },
+        );
+    }
+
+    /// Run `local`'s destructor when its drop flag is still set.
+    ///
+    /// The flag is tested at run time because whether the value was moved into
+    /// somebody else before scope exit is only known then. The destructor runs in
+    /// a block of its own so the value stays alive for the rest of the scope's
+    /// exit; the caller continues in the block this returns.
+    fn emit_drop_flag_check(
+        &mut self,
+        current: BasicBlockId,
+        local: LocalId,
+        cleanup: crate::CleanupId,
+    ) -> BasicBlockId {
+        let Some(flag) = self.body.drop_flag(local) else {
+            return current;
+        };
+        let span = self.body.local(local).span;
+        let drop_block = self.new_block(span);
+        let next = self.new_block(span);
+
+        self.set_terminator(
+            current,
+            span,
+            TerminatorKind::Branch {
+                condition: Operand::Place(Place::local(flag)),
+                then_target: drop_block,
+                else_target: next,
+            },
+        );
+        self.push_statement(drop_block, span, StatementKind::RunCleanup { cleanup });
+        self.set_terminator(drop_block, span, TerminatorKind::Goto { target: next });
+        next
+    }
+
+    /// Run the destructors of `scope`, in reverse declaration order.
+    fn emit_scope_drops(&mut self, current: BasicBlockId, scope: &MirScope) -> BasicBlockId {
+        let mut current = current;
+        for cleanup in scope.drops.iter().rev() {
+            let CleanupKind::Drop { local } = self.body.cleanup(*cleanup).kind else {
+                continue;
+            };
+            current = self.emit_drop_flag_check(current, local, *cleanup);
+        }
+        current
     }
 
     fn collect_binding_locals(&self, pattern: PatternId) -> Vec<hir::LocalId> {
@@ -2295,6 +2684,7 @@ impl<'a> BodyBuilder<'a> {
         stop_before: Option<ScopeId>,
     ) -> BasicBlockId {
         let mut cursor = Some(scope);
+        let mut current = current;
         while let Some(scope_id) = cursor {
             if Some(scope_id) == stop_before {
                 break;
@@ -2308,6 +2698,7 @@ impl<'a> BodyBuilder<'a> {
                     StatementKind::RunCleanup { cleanup: *cleanup },
                 );
             }
+            current = self.emit_scope_drops(current, &scope);
             for local in scope.locals.iter().rev() {
                 self.push_statement(
                     current,
@@ -2406,6 +2797,7 @@ impl<'a> BodyBuilder<'a> {
             parent,
             locals: Vec::new(),
             cleanups: Vec::new(),
+            drops: Vec::new(),
         })
     }
 

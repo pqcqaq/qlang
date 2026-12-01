@@ -62,6 +62,17 @@ pub struct MirBody {
     pub(crate) scope_data: Vec<MirScope>,
     pub(crate) cleanup_data: Vec<CleanupAction>,
     pub(crate) closure_data: Vec<ClosureDecl>,
+    /// For every local that carries a `Drop` implementation, the local holding
+    /// its drop flag, keyed by the droppable local.
+    pub(crate) drop_flags: HashMap<LocalId, LocalId>,
+    /// For every droppable local, the `drop` method that destroys it.
+    pub(crate) drop_targets: HashMap<LocalId, ql_typeck::MethodTarget>,
+    /// For every droppable local, the type whose drop glue destroys it.
+    ///
+    /// The type can have no destructor of its own (`struct Wrapper { file:
+    /// File }` without an `impl Drop`): then dropping it means dropping its
+    /// fields, which the backend walks from this type.
+    pub(crate) drop_types: HashMap<LocalId, ql_typeck::Ty>,
 }
 
 impl MirBody {
@@ -113,6 +124,54 @@ impl MirBody {
         &self.cleanup_data
     }
 
+    /// The local holding the drop flag of `local`, when `local` is droppable.
+    ///
+    /// A droppable local carries a `Bool` flag that is set when the local is
+    /// initialised and cleared wherever the value moves, so scope exit can skip
+    /// the destructor of a value that already went somewhere else.
+    pub fn drop_flag(&self, local: LocalId) -> Option<LocalId> {
+        self.drop_flags.get(&local).copied()
+    }
+
+    /// Every droppable local together with the local holding its drop flag.
+    pub fn drop_flags(&self) -> impl Iterator<Item = (LocalId, LocalId)> + '_ {
+        self.drop_flags.iter().map(|(&local, &flag)| (local, flag))
+    }
+
+    /// Iterate the locals whose destructor runs when `scope` exits, in the
+    /// order the destructors run.
+    pub fn scope_drops(&self, scope: ScopeId) -> impl Iterator<Item = LocalId> + '_ {
+        self.scope(scope)
+            .drops
+            .iter()
+            .filter_map(|cleanup| match &self.cleanup(*cleanup).kind {
+                crate::CleanupKind::Drop { local } => Some(*local),
+                crate::CleanupKind::Defer { .. } => None,
+            })
+    }
+
+    /// Whether running the exit of `scope` (up to `stop_before`) runs any
+    /// cleanup or destructor.
+    ///
+    /// Leaving a scope emits its `defer` statements, then its destructors, then
+    /// its `StorageDead` markers. The markers alone do not justify a block of
+    /// their own — a scope that only has locals to forget keeps flowing inline —
+    /// so only registered cleanups and destructors count as work here.
+    pub fn scope_exit_has_work(&self, scope: ScopeId, stop_before: Option<ScopeId>) -> bool {
+        let mut cursor = Some(scope);
+        while let Some(scope_id) = cursor {
+            if Some(scope_id) == stop_before {
+                break;
+            }
+            let scope = self.scope(scope_id);
+            if !scope.cleanups.is_empty() || !scope.drops.is_empty() {
+                return true;
+            }
+            cursor = scope.parent;
+        }
+        false
+    }
+
     pub fn closure(&self, id: ClosureId) -> &ClosureDecl {
         &self.closure_data[id.index()]
     }
@@ -123,6 +182,31 @@ impl MirBody {
 
     pub fn closure_ids(&self) -> impl Iterator<Item = ClosureId> + '_ {
         (0..self.closure_data.len()).map(ClosureId::from_index)
+    }
+
+    /// Record `flag` as the drop flag of the droppable local `local`.
+    pub(crate) fn set_drop_flag(&mut self, local: LocalId, flag: LocalId) {
+        self.drop_flags.insert(local, flag);
+    }
+
+    /// Record the `drop` method that destroys `local`.
+    pub(crate) fn set_drop_target(&mut self, local: LocalId, target: ql_typeck::MethodTarget) {
+        self.drop_targets.insert(local, target);
+    }
+
+    /// The `drop` method that destroys `local`, when it has one.
+    pub fn drop_target(&self, local: LocalId) -> Option<ql_typeck::MethodTarget> {
+        self.drop_targets.get(&local).copied()
+    }
+
+    /// Record the type whose drop glue destroys `local`.
+    pub(crate) fn set_drop_type(&mut self, local: LocalId, ty: ql_typeck::Ty) {
+        self.drop_types.insert(local, ty);
+    }
+
+    /// The type whose drop glue destroys `local`, when it is droppable.
+    pub fn drop_type(&self, local: LocalId) -> Option<&ql_typeck::Ty> {
+        self.drop_types.get(&local)
     }
 
     pub(crate) fn alloc_local(&mut self, local: LocalDecl) -> LocalId {

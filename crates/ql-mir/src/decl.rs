@@ -100,6 +100,23 @@ pub enum TerminatorKind {
         body_target: BasicBlockId,
         exit_target: BasicBlockId,
     },
+    /// Reads the success payload out of a fallible value and leaves the error payload
+    /// for the failure edge, which the caller turns into an early return.
+    ///
+    /// The operator is its own terminator because it is a branch: the success edge
+    /// keeps going, the failure edge leaves the function through the ordinary scope
+    /// exit sequence, and a lifted value never comes back.
+    Question {
+        value: Operand,
+        success_variant: usize,
+        /// Local that receives the success payload on the success edge.
+        success_local: LocalId,
+        /// Local that receives the error payload on the failure edge, when the
+        /// fallible enum carries one.
+        error_local: Option<LocalId>,
+        success_target: BasicBlockId,
+        error_target: BasicBlockId,
+    },
     Return,
     Terminate,
 }

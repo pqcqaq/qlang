@@ -1,0 +1,586 @@
+use ql_hir::lower_module as lower_hir;
+use ql_mir::{
+    CleanupKind, Constant, MirBody, MirModule, Operand, Place, Rvalue, StatementKind,
+    TerminatorKind, lower_module as lower_mir, render_module,
+};
+use ql_parser::parse_source;
+use ql_resolve::resolve_module;
+
+const FILE: &str = r#"
+struct File {
+    handle: Int,
+}
+
+extern "c" {
+    fn release(handle: Int) -> Int
+    fn notice() -> Void
+}
+
+impl Drop for File {
+    fn drop(move self) -> Void {
+        let _ = release(self.handle)
+        return
+    }
+}
+"#;
+
+fn mir(source: &str) -> (MirModule, String) {
+    let ast = parse_source(source).expect("source should parse");
+    let hir = lower_hir(&ast);
+    let resolution = resolve_module(&hir);
+    let mir = lower_mir(&hir, &resolution);
+    let rendered = render_module(&mir, &hir);
+    (mir, rendered)
+}
+
+fn body_named<'a>(mir: &'a MirModule, name: &str) -> &'a MirBody {
+    mir.bodies()
+        .iter()
+        .map(|id| mir.body(*id))
+        .find(|body| body.name == name)
+        .unwrap_or_else(|| panic!("expected MIR body named `{name}`"))
+}
+
+fn rendered(source: &str) -> String {
+    mir(source).1
+}
+
+fn with_main(body: &str) -> String {
+    format!("{FILE}fn main() -> Int {{\n{body}\n}}\n")
+}
+
+fn local_named(body: &MirBody, name: &str) -> ql_mir::LocalId {
+    body.local_ids()
+        .find(|local| body.local(*local).name == name)
+        .unwrap_or_else(|| panic!("expected a local named `{name}`"))
+}
+
+#[test]
+fn a_droppable_binding_gets_a_drop_flag_and_a_destructor_cleanup() {
+    let source = with_main("    let file = File { handle: 1 }\n    return 0");
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+
+    let file = local_named(main, "file");
+    let flag = main
+        .drop_flag(file)
+        .expect("a droppable binding should have a drop flag");
+    assert_eq!(main.local(flag).name, "$drop_flag(file)");
+
+    assert!(
+        rendered.contains(&format!(
+            "assign l{}($drop_flag(file)) = true",
+            flag.index()
+        )),
+        "the drop flag should start set:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("drops=[c0]"),
+        "the scope should register the destructor:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("c0 drop l{} @ s0", file.index())),
+        "the cleanup should name the dropped local:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_scope_without_destructors_stays_unchanged() {
+    let rendered = rendered(
+        r#"
+fn main() -> Int {
+    let value = 1
+    return value
+}
+"#,
+    );
+
+    assert!(!rendered.contains("$drop_flag"), "{rendered}");
+    assert!(rendered.contains("drops=[]"), "{rendered}");
+    assert!(
+        !rendered.contains("run_cleanup"),
+        "a program without destructors should run no cleanup:\n{rendered}"
+    );
+}
+
+#[test]
+fn the_destructor_runs_after_every_defer_and_before_storage_dead() {
+    let source = with_main("    let file = File { handle: 1 }\n    defer notice()\n    return 0");
+    let rendered = rendered(&source);
+
+    let defer_cleanup = cleanup_number(&rendered, "defer notice()");
+    let drop_cleanup = cleanup_number(&rendered, "drop l");
+    let defer = rendered
+        .find(&format!("run_cleanup c{defer_cleanup}"))
+        .expect("the defer should run");
+    let drop = rendered
+        .find(&format!("run_cleanup c{drop_cleanup}"))
+        .expect("the destructor should run");
+    assert!(
+        defer < drop,
+        "a `defer` must run before an automatic drop:\n{rendered}"
+    );
+
+    let storage_dead = drop
+        + rendered[drop..]
+            .find("storage_dead")
+            .expect("storage_dead should follow the destructor");
+    assert!(
+        drop < storage_dead,
+        "the destructor should run before the local dies:\n{rendered}"
+    );
+}
+
+/// The index of the cleanup declared with `kind` in the rendered body.
+fn cleanup_number(rendered: &str, kind: &str) -> usize {
+    let line = rendered
+        .lines()
+        .find(|line| line.trim_start().starts_with('c') && line.contains(kind))
+        .unwrap_or_else(|| panic!("expected a `{kind}` cleanup:\n{rendered}"));
+    line.trim()
+        .trim_start_matches('c')
+        .split_whitespace()
+        .next()
+        .and_then(|index| index.parse().ok())
+        .unwrap_or_else(|| panic!("expected a cleanup index on `{line}`"))
+}
+
+#[test]
+fn the_destructor_is_guarded_by_the_drop_flag() {
+    let source = with_main("    let file = File { handle: 1 }\n    return 0");
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let file = local_named(main, "file");
+    let flag = main
+        .drop_flag(file)
+        .expect("`file` should have a drop flag");
+
+    let mut guarded = false;
+    for block_id in main.block_ids() {
+        let TerminatorKind::Branch {
+            condition,
+            then_target,
+            ..
+        } = &main.block(block_id).terminator.kind
+        else {
+            continue;
+        };
+        if *condition != Operand::Place(Place::local(flag)) {
+            continue;
+        }
+        guarded = true;
+
+        let drops = main.block(*then_target).statements.iter().any(|statement| {
+            matches!(
+                main.statement(*statement).kind,
+                StatementKind::RunCleanup { cleanup }
+                    if matches!(main.cleanup(cleanup).kind, CleanupKind::Drop { local } if local == file)
+            )
+        });
+        assert!(
+            drops,
+            "the guarded block should run the destructor:\n{rendered}"
+        );
+    }
+    assert!(guarded, "the drop flag should be branched on:\n{rendered}");
+}
+
+#[test]
+fn destructors_run_in_reverse_declaration_order() {
+    let source = with_main(
+        "    let first = File { handle: 1 }\n    let second = File { handle: 2 }\n    return 0",
+    );
+    let rendered = rendered(&source);
+
+    let second = rendered
+        .find("run_cleanup c1")
+        .expect("the second destructor should run");
+    let first = rendered
+        .find("run_cleanup c0")
+        .expect("the first destructor should run");
+    assert!(
+        second < first,
+        "the later declaration should be destroyed first:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_reassignment_re_sets_the_drop_flag() {
+    let source =
+        with_main("    var file = File { handle: 1 }\n    file = File { handle: 2 }\n    return 0");
+    let rendered = rendered(&source);
+
+    assert_eq!(
+        rendered.matches("($drop_flag(file)) = true").count(),
+        2,
+        "both the binding and the reassignment should mark the value as owned:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_value_parameter_owns_its_destructor() {
+    let source = r#"
+struct Guard { tag: Int }
+
+impl Drop for Guard {
+    fn drop(move self) -> Void {
+        let touched = self.tag + 1
+        return
+    }
+}
+
+fn take(guard: Guard) -> Int {
+    return 0
+}
+
+fn main() -> Int {
+    let guard = Guard { tag: 1 }
+    return take(guard)
+}
+"#;
+
+    let (mir, rendered) = mir(source);
+    let take = body_named(&mir, "take");
+    let guard = local_named(take, "guard");
+    assert!(
+        take.drop_flag(guard).is_some(),
+        "a by-value parameter should carry a drop flag:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("drop l{}", guard.index())),
+        "a by-value parameter should be dropped:\n{rendered}"
+    );
+
+    let destructor = body_named(&mir, "drop");
+    let receiver = local_named(destructor, "self");
+    assert!(
+        destructor.drop_flag(receiver).is_none(),
+        "a destructor must not drop its own `self`:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_value_moved_into_a_struct_field_clears_its_own_drop_flag() {
+    let source = r#"
+struct Inner { tag: Int }
+struct Outer { inner: Inner }
+
+impl Drop for Inner {
+    fn drop(move self) -> Void {
+        let touched = self.tag + 1
+        return
+    }
+}
+
+impl Drop for Outer {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    let inner = Inner { tag: 1 }
+    let outer = Outer { inner: inner }
+    return 0
+}
+"#;
+    let (mir, rendered) = mir(source);
+    let main = body_named(&mir, "main");
+    let inner = local_named(main, "inner");
+    let flag = main
+        .drop_flag(inner)
+        .expect("`inner` should have a drop flag");
+
+    assert!(
+        rendered.contains(&format!(
+            "assign l{}($drop_flag(inner)) = false",
+            flag.index()
+        )),
+        "the struct owns the value now, so the local must stop owning it:\n{rendered}"
+    );
+
+    let outer = local_named(main, "outer");
+    assert!(
+        main.drop_flag(outer).is_some(),
+        "`Outer` owns a droppable field, so it is destroyed itself:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_struct_that_only_owns_a_droppable_field_is_destroyed_itself() {
+    let source = r#"
+struct Inner { tag: Int }
+struct Outer { inner: Inner }
+
+impl Drop for Inner {
+    fn drop(move self) -> Void {
+        let touched = self.tag + 1
+        return
+    }
+}
+
+fn main() -> Int {
+    let inner = Inner { tag: 1 }
+    let outer = Outer { inner: inner }
+    return 0
+}
+"#;
+    let (mir, rendered) = mir(source);
+    let main = body_named(&mir, "main");
+    let outer = local_named(main, "outer");
+
+    assert!(
+        main.drop_flag(outer).is_some(),
+        "`Outer` has no `Drop` of its own but still owns its field:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("drop l{}", outer.index())),
+        "the outer value should be destroyed, if only field by field:\n{rendered}"
+    );
+}
+
+#[test]
+fn moving_a_value_into_a_tuple_or_array_clears_its_drop_flag() {
+    let source = r#"
+struct Guard { tag: Int }
+
+impl Drop for Guard {
+    fn drop(move self) -> Void {
+        let touched = self.tag + 1
+        return
+    }
+}
+
+fn main() -> Int {
+    let first = Guard { tag: 1 }
+    let pair: (Guard, Int) = (first, 2)
+    let second = Guard { tag: 3 }
+    let many: [Guard; 2] = [second, Guard { tag: 4 }]
+    return pair[1]
+}
+"#;
+    let (mir, rendered) = mir(source);
+    let main = body_named(&mir, "main");
+
+    for name in ["first", "second"] {
+        let local = local_named(main, name);
+        let flag = main
+            .drop_flag(local)
+            .expect("a droppable binding should have a drop flag");
+        assert!(
+            rendered.contains(&format!(
+                "assign l{}($drop_flag({name})) = false",
+                flag.index()
+            )),
+            "`{name}` moved into an aggregate that is destroyed, so it must stop owning it:\n{rendered}"
+        );
+    }
+}
+
+#[test]
+fn a_value_inside_an_enum_variant_stays_owned_by_its_local() {
+    let source = r#"
+struct Guard { tag: Int }
+enum Slot { Empty, Full { value: Guard } }
+
+impl Drop for Guard {
+    fn drop(move self) -> Void {
+        let touched = self.tag + 1
+        return
+    }
+}
+
+fn main() -> Int {
+    let guard = Guard { tag: 1 }
+    let slot: Slot = Slot.Full { value: guard }
+    return 0
+}
+"#;
+    let (mir, rendered) = mir(source);
+    let main = body_named(&mir, "main");
+    let guard = local_named(main, "guard");
+    let flag = main
+        .drop_flag(guard)
+        .expect("`guard` should have a drop flag");
+
+    assert!(
+        !rendered.contains(&format!(
+            "assign l{}($drop_flag(guard)) = false",
+            flag.index()
+        )),
+        "an enum is not destroyed, so its local keeps the only destructor call:\n{rendered}"
+    );
+    let slot = local_named(main, "slot");
+    assert!(
+        main.drop_flag(slot).is_none(),
+        "an enum is not destroyed at scope exit:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_block_whose_tail_is_an_assignment_still_runs_its_scope_exit() {
+    let source = with_main(
+        "    var out: Int = 0\n    {\n        let file = File { handle: 1 }\n        out = 5\n    }\n    return out",
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let file = local_named(main, "file");
+
+    assert!(
+        rendered.contains(&format!("drop l{}", file.index())),
+        "the block should register the destructor:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "assign l{}($drop_flag(file)) = true",
+            main.drop_flag(file)
+                .expect("`file` should have a drop flag")
+                .index()
+        )),
+        "the binding should own the value:\n{rendered}"
+    );
+
+    let mut guarded = false;
+    for block_id in main.block_ids() {
+        let TerminatorKind::Branch {
+            condition,
+            then_target,
+            ..
+        } = &main.block(block_id).terminator.kind
+        else {
+            continue;
+        };
+        let Operand::Place(place) = condition else {
+            continue;
+        };
+        if place.base
+            != main
+                .drop_flag(file)
+                .expect("`file` should have a drop flag")
+        {
+            continue;
+        }
+        guarded = true;
+        let drops = main.block(*then_target).statements.iter().any(|statement| {
+            matches!(
+                main.statement(*statement).kind,
+                StatementKind::RunCleanup { cleanup }
+                    if matches!(main.cleanup(cleanup).kind, CleanupKind::Drop { local } if local == file)
+            )
+        });
+        assert!(
+            drops,
+            "the guarded block should run the destructor:\n{rendered}"
+        );
+    }
+    assert!(
+        guarded,
+        "a block whose tail is an assignment must still branch on the drop flag:\n{rendered}"
+    );
+}
+#[test]
+fn a_value_moved_into_a_returned_aggregate_is_not_destroyed_by_the_callee() {
+    let source = format!(
+        r#"{FILE}
+struct Inner {{
+    handle: Int,
+}}
+
+impl Drop for Inner {{
+    fn drop(move self) -> Void {{
+        let _ = release(self.handle)
+        return
+    }}
+}}
+
+struct Outer {{
+    inner: Inner,
+    tag: Int,
+}}
+
+fn make() -> Outer {{
+    let inner = Inner {{ handle: 3 }}
+    return Outer {{ inner: inner, tag: 4 }}
+}}
+
+fn main() -> Int {{
+    let outer = make()
+    return outer.tag
+}}
+"#
+    );
+    let (mir, rendered) = mir(&source);
+    let make = body_named(&mir, "make");
+    let inner = local_named(make, "inner");
+    let flag = make
+        .drop_flag(inner)
+        .expect("`inner` should have a drop flag");
+    let cleared = make.block_ids().any(|block_id| {
+        make.block(block_id).statements.iter().any(|statement| {
+            matches!(
+                make.statement(*statement).kind,
+                StatementKind::Assign { ref place, ref value }
+                    if place.base == flag
+                        && matches!(value, Rvalue::Use(Operand::Constant(Constant::Bool(false))))
+            )
+        })
+    });
+    assert!(
+        cleared,
+        "moving `inner` into the returned struct must clear its flag:\n{rendered}"
+    );
+}
+
+#[test]
+fn an_array_of_droppable_elements_is_owned_by_the_array_local() {
+    let source = r#"
+struct Item { tag: Int }
+
+impl Drop for Item {
+    fn drop(move self) -> Void {
+        let touched = self.tag + 1
+        return
+    }
+}
+
+fn main() -> Int {
+    let items: [Item; 3] = [Item { tag: 1 }, Item { tag: 2 }, Item { tag: 3 }]
+    return 0
+}
+"#;
+    let (mir, rendered) = mir(source);
+    let main = body_named(&mir, "main");
+    let items = local_named(main, "items");
+    let flag = main
+        .drop_flag(items)
+        .expect("`items` should have a drop flag");
+    let cleanup = cleanup_number(&rendered, "drop");
+
+    assert!(
+        main.drop_type(items).is_some(),
+        "the array local's drop cleanup needs the array type to know its elements:\n{rendered}"
+    );
+    assert!(
+        main.drop_target(items).is_none(),
+        "an array itself declares no destructor; its elements are destroyed one by one:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "assign l{}($drop_flag(items)) = true",
+            flag.index()
+        )),
+        "`items` owns the array, so it has a drop flag:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("c{cleanup} drop l{} @ s0", items.index())),
+        "the array itself is destroyed as one cleanup:\n{rendered}"
+    );
+    let element_drops = main
+        .drop_flags()
+        .filter(|(local, _)| *local != items)
+        .count();
+    assert_eq!(
+        element_drops, 0,
+        "element temporaries must not carry their own drop flags:\n{rendered}"
+    );
+}
