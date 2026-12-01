@@ -435,6 +435,11 @@ fn executable_examples_build_and_run() {
             expected_exit: 42,
         },
         ExecutableExampleCase {
+            name: "sync_generic_enum_question_mark_unit_error",
+            source_relative: "ramdon_tests/executable_examples/84_sync_generic_enum_question_mark_unit_error.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
             name: "sync_result_question_mark_across_packages",
             source_relative: "ramdon_tests/executable_examples/83_sync_result_question_mark_across_packages.ql",
             expected_exit: 42,

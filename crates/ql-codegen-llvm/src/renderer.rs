@@ -5080,14 +5080,17 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         );
         let _ = writeln!(output, "  br label %bb{}", rendering.success_target.index());
 
+        // The branch above names this label unconditionally, so the block always
+        // has to exist; a variant that carries a payload also stores it here. A
+        // payload-less error variant (`None`) still needs the label.
+        let _ = writeln!(
+            output,
+            "{}:",
+            question_payload_block_name(block_id, "error")
+        );
         if let (Some(error_variant), Some(error_local)) =
             (rendering.error_variant, rendering.error_local)
         {
-            let _ = writeln!(
-                output,
-                "{}:",
-                question_payload_block_name(block_id, "error")
-            );
             self.store_question_payload(
                 output,
                 &enum_slot,

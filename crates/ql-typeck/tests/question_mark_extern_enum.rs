@@ -147,7 +147,8 @@ fn run(value: Int) -> Option[Int] {
         FallibleEnum::Local(enum_item_id(&module, "Option"))
     );
     assert_eq!(plan.success_variant, 0);
-    assert_eq!(plan.error_variant, None);
+    // `None` is the failure variant; the payload, not the index, says it is empty.
+    assert_eq!(plan.error_variant, Some(1));
     assert_eq!(plan.success, Ty::Builtin(BuiltinType::Int));
     assert_eq!(plan.error, None);
 }
@@ -235,7 +236,7 @@ fn run(value: Int) -> Option[Int] {
         }
     );
     assert_eq!(plan.success_variant, 0);
-    assert_eq!(plan.error_variant, None);
+    assert_eq!(plan.error_variant, Some(1));
     assert_eq!(plan.error, None);
 }
 

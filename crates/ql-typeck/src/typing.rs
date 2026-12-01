@@ -1639,10 +1639,14 @@ impl<'a> Checker<'a> {
                 .iter()
                 .position(|variant| variant.name == name)
         };
+        // Both fallible shapes return their second variant early, so the plan
+        // always names the variant the failure edge rebuilds. A payload-less
+        // `None` still has an error variant there; it just carries no payload,
+        // which `error` (not `error_variant`) records.
         let (success_variant, error_variant) = match (variant_index("Ok"), variant_index("Err")) {
             (Some(success), Some(error)) => (success, Some(error)),
             _ => match (variant_index("Some"), variant_index("None")) {
-                (Some(success), Some(_)) => (success, None),
+                (Some(success), Some(error)) => (success, Some(error)),
                 _ => return None,
             },
         };
@@ -1695,7 +1699,10 @@ impl<'a> Checker<'a> {
                 path: shape.path.to_owned(),
             },
             success_variant: 0,
-            error_variant: error.as_ref().map(|_| 1),
+            // Both well-known shapes fail through their second variant, and
+            // `Option`'s `None` carries no payload there, so the index names
+            // the variant rather than reusing the payload's presence.
+            error_variant: Some(1),
             success,
             error,
         })

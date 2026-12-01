@@ -210,6 +210,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/extern_result_question_mark.ll",
             context: "`?` on a `pub extern enum` declaration the dependency bridge copies in, not a locally declared enum: the plan comes from the bridged declaration, so the error edge must still be emitted LLVM IR regression",
         },
+        CoreIrCase {
+            name: "question_mark_generic_enum_early_return_llvm_ir",
+            source_relative: "fixtures/codegen/pass/question_mark_generic_enum_early_return.ql",
+            expected_relative: "tests/codegen/pass/question_mark_generic_enum_early_return.ll",
+            context: "`?` on a generic enum whose error variant is a unit variant defines the `bb0_question_error` block the tag branch names, and that block skips the payload store while still rebuilding `Maybe.None` and returning it LLVM IR regression",
+        },
     ]
 }
 
