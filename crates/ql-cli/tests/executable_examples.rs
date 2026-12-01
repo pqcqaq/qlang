@@ -434,6 +434,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/82_sync_question_mark_early_return_cleanup.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_result_question_mark_across_packages",
+            source_relative: "ramdon_tests/executable_examples/83_sync_result_question_mark_across_packages.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

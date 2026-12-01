@@ -204,6 +204,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/question_mark_early_return.ll",
             context: "`?` on a `Outcome` value carries both edges: `extractvalue` + `icmp eq` on the tag, a success edge storing the payload into the local, and an error edge that rebuilds the error value and runs the frame's `defer` and drop glue before the return block LLVM IR regression",
         },
+        CoreIrCase {
+            name: "extern_result_question_mark_llvm_ir",
+            source_relative: "fixtures/codegen/pass/extern_result_question_mark.ql",
+            expected_relative: "tests/codegen/pass/extern_result_question_mark.ll",
+            context: "`?` on a `pub extern enum` declaration the dependency bridge copies in, not a locally declared enum: the plan comes from the bridged declaration, so the error edge must still be emitted LLVM IR regression",
+        },
     ]
 }
 
