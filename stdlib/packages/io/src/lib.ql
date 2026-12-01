@@ -276,9 +276,9 @@ pub fn close_handle(handle: FileHandle) -> Int {
 }
 
 /// Releases `file` early and returns the status. The destructor already closes a
-/// `File` at the end of its scope, so this is only for `defer close_file(file)`
-/// and for callers that want the close's status. `defer file.close()` is
-/// rejected by the compiler, which is why this free function still exists.
+/// `File` at the end of its scope, so this is only for callers that want the
+/// close's status as a value. `defer file.close()` releases at the end of the
+/// scope as well; it just discards the status.
 pub fn close_file(file: File) -> Int {
     return file.close()
 }
