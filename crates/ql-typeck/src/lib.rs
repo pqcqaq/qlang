@@ -4,11 +4,15 @@
 //! every expression, pattern, and local. [`Ty`] is the type itself.
 
 mod checker;
+mod drop_impl;
 mod duplicates;
+mod trait_impls;
+mod type_size;
 mod types;
 mod typing;
 
 pub use checker::{
-    FieldTarget, MemberTarget, MethodTarget, TypeckResult, analyze_module, check_module,
+    FieldTarget, MemberTarget, MethodTarget, QuestionPlan, TypeckResult, analyze_module, check_module,
 };
+pub use drop_impl::{DropImpls, check_module as check_drop_module};
 pub use types::{Ty, TyArrayLen, lower_type};

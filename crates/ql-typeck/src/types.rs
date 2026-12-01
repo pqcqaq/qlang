@@ -9,7 +9,7 @@ use ql_hir::{
 };
 use ql_resolve::{BuiltinType, ImportBinding, ResolutionMap, TypeResolution};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
     Unknown,
     Builtin(BuiltinType),
@@ -43,7 +43,7 @@ pub enum Ty {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TyArrayLen {
     Known(usize),
     Generic(String),

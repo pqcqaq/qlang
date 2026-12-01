@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ql_ast::{BinaryOp, Path};
 use ql_diagnostics::{Diagnostic, Label};
@@ -10,7 +10,7 @@ use ql_hir::{
 use ql_resolve::{ParamBinding, ResolutionMap, TypeResolution, ValueResolution};
 use ql_span::Span;
 
-use crate::checker::{FieldTarget, MemberTarget, MethodTarget};
+use crate::checker::{FieldTarget, MemberTarget, MethodTarget, QuestionPlan};
 use crate::types::{
     GenericBindings, Ty, TyArrayLen, generic_type_substitutions, infer_generic_bindings,
     integer_bit_width, integer_value_fits, integer_value_fits_i128, item_display_name,
@@ -27,6 +27,7 @@ pub(crate) struct TypingResult {
     pub member_targets: HashMap<ExprId, MemberTarget>,
     pub call_targets: HashMap<ExprId, FunctionRef>,
     pub nonexhaustive_matches: HashSet<ExprId>,
+    pub question_plans: HashMap<ExprId, QuestionPlan>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,6 +38,9 @@ struct ControlFlowSummary {
     continues: bool,
 }
 
+/// The fallible-enum shape `?` needs: the enum's identity, its display name, the success
+/// payload the operator evaluates to, and the error payload it returns unchanged (`None` for
+/// `Option`, which has no error value to carry).
 impl ControlFlowSummary {
     fn diverges() -> Self {
         Self::default()
@@ -98,8 +102,12 @@ impl ControlFlowSummary {
 }
 
 /// Run the first-pass typing checks over lowered HIR plus name-resolution data.
-pub(crate) fn analyze_module(module: &Module, resolution: &ResolutionMap) -> TypingResult {
-    let mut checker = Checker::new(module, resolution);
+pub(crate) fn analyze_module(
+    module: &Module,
+    resolution: &ResolutionMap,
+    ignored_impls: &HashSet<ItemId>,
+) -> TypingResult {
+    let mut checker = Checker::new(module, resolution, ignored_impls);
     checker.check_module();
     let mut diagnostics = cyclic_global_diagnostics(module, resolution);
     diagnostics.extend(checker.diagnostics);
@@ -111,6 +119,7 @@ pub(crate) fn analyze_module(module: &Module, resolution: &ResolutionMap) -> Typ
         member_targets: checker.member_targets,
         call_targets: checker.call_targets,
         nonexhaustive_matches: checker.nonexhaustive_matches,
+        question_plans: checker.question_plans,
     }
 }
 
@@ -135,13 +144,21 @@ struct Checker<'a> {
     unsafe_depth: usize,
     /// Nonzero while a parent expression owns the range diagnostic of a nested literal.
     literal_range_suppression: usize,
+    /// impl blocks a later duplicate shadows; their methods must not be
+    /// selectable, so the surviving implementation keeps resolving.
+    ignored_impls: &'a HashSet<ItemId>,
     nonexhaustive_matches: HashSet<ExprId>,
+    question_plans: HashMap<ExprId, QuestionPlan>,
 }
 
 impl<'a> Checker<'a> {
     const MAX_TRANSPARENT_ALIAS_DEPTH: usize = 32;
 
-    fn new(module: &'a Module, resolution: &'a ResolutionMap) -> Self {
+    fn new(
+        module: &'a Module,
+        resolution: &'a ResolutionMap,
+        ignored_impls: &'a HashSet<ItemId>,
+    ) -> Self {
         Self {
             module,
             resolution,
@@ -163,6 +180,8 @@ impl<'a> Checker<'a> {
             unsafe_depth: 0,
             literal_range_suppression: 0,
             nonexhaustive_matches: HashSet::new(),
+            question_plans: HashMap::new(),
+            ignored_impls,
         }
     }
 
@@ -1077,7 +1096,7 @@ impl<'a> Checker<'a> {
             ExprKind::Binary { left, op, right } => self.check_binary(expr_id, *left, *op, *right),
             ExprKind::Unary { op, expr } => self.check_unary(expr_id, *op, *expr, expected),
             ExprKind::Cast { expr, ty } => self.check_cast(expr_id, *expr, *ty),
-            ExprKind::Question(expr) => self.check_expr(*expr, expected),
+            ExprKind::Question(expr) => self.check_question(expr_id, *expr),
         };
         self.expr_types.insert(expr_id, ty.clone());
         ty
@@ -1255,6 +1274,7 @@ impl<'a> Checker<'a> {
                 ) {
                     return Ty::Unknown;
                 }
+
                 if self.address_of_place(operand) {
                     Ty::Pointer {
                         is_const: self.address_of_binding_is_const(operand),
@@ -1482,6 +1502,161 @@ impl<'a> Checker<'a> {
             ),
         );
         target_ty
+    }
+
+    /// `expr?` reads the success payload out of a fallible value and returns the error
+    /// unchanged from the enclosing function, so both sides have to agree on one fallible
+    /// enum: the operand's item, the enclosing return type's item, and the error payload.
+    ///
+    /// The success payload is still the expression's type on every rejected form, so the
+    /// rest of the expression keeps checking instead of collapsing to `Unknown`. A rejected
+    /// form records no plan, so later phases see no `?` to lower.
+    fn check_question(&mut self, expr_id: ExprId, operand: ExprId) -> Ty {
+        let span = self.module.expr(expr_id).span;
+        let operand_ty = self.check_expr(operand, None);
+        if operand_ty.is_unknown() {
+            return operand_ty;
+        }
+
+        let Some(plan) = self.question_plan_for(&operand_ty) else {
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "the `?` operator expects a `Result` or `Option` value, found `{operand_ty}`"
+                ))
+                .with_label(Label::new(span).with_message("`?` applied here"))
+                .with_note(
+                    "declare the value as a `Result` or `Option` enum, or remove the `?` to use it unchanged",
+                ),
+            );
+            return Ty::Unknown;
+        };
+
+        let Some(return_ty) = self.current_return.clone() else {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "the `?` operator cannot return early here because there is no enclosing function return type to return from",
+                )
+                .with_label(Label::new(span).with_message("`?` needs a function that returns a fallible type")),
+            );
+            return plan.success.clone();
+        };
+
+        let mut accepted = false;
+        match self.question_plan_for(&return_ty) {
+            None => self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "the `?` operator can only be used in a function that returns a `Result` or `Option`, but this function returns `{return_ty}`"
+                ))
+                .with_label(Label::new(span).with_message("`?` used here")),
+            ),
+            Some(returned) if returned.item_id != plan.item_id => {
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "the `?` operator cannot propagate `{operand_ty}` from a function that returns `{return_ty}`"
+                    ))
+                    .with_label(Label::new(span).with_message(
+                        "`?` returns the operand's error, so the operand and the function return type must be the same enum",
+                    )),
+                );
+            }
+            Some(returned) => {
+                accepted =
+                    self.report_question_error_type_mismatch(span, &operand_ty, &plan, &returned, &return_ty);
+            }
+        }
+
+        if accepted {
+            self.question_plans.insert(expr_id, plan.clone());
+        }
+        plan.success.clone()
+    }
+
+    /// The error a `?` propagates must already be the function's error type: `?` returns
+    /// the value unchanged instead of converting it, so a differing error type is rejected
+    /// here rather than silently reinterpreted.
+    fn report_question_error_type_mismatch(
+        &mut self,
+        span: Span,
+        operand_ty: &Ty,
+        operand: &QuestionPlan,
+        returned: &QuestionPlan,
+        return_ty: &Ty,
+    ) -> bool {
+        let (operand_error, returned_error) = match (&operand.error, &returned.error) {
+            (None, None) => return true,
+            (Some(operand_error), Some(returned_error)) => (operand_error, returned_error),
+            (Some(_), None) | (None, Some(_)) => {
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "the `?` operator cannot propagate `{operand_ty}` from a function that returns `{return_ty}`"
+                    ))
+                    .with_label(Label::new(span).with_message(
+                        "`?` needs a function whose return type carries the same error value",
+                    )),
+                );
+                return false;
+            }
+        };
+        if self.value_compatible(returned_error, operand_error) {
+            return true;
+        }
+        self.diagnostics.push(
+            Diagnostic::error(format!(
+                "the `?` operator returns the error unchanged, but `{operand_ty}` carries `{operand_error}` while this function returns `{return_ty}`, whose error type is `{returned_error}`"
+            ))
+            .with_label(Label::new(span).with_message("`?` propagates the error from here")),
+        );
+        false
+    }
+
+    /// The fallible-enum shape `?` understands: a two-variant enum named `Ok`/`Err` or
+    /// `Some`/`None`, with the success payload and (for `Err`) the error payload after
+    /// substituting the value's type arguments.
+    fn question_plan_for(&self, ty: &Ty) -> Option<QuestionPlan> {
+        let Ty::Item { item_id, args, .. } = ty else {
+            return None;
+        };
+        let ItemKind::Enum(enum_decl) = &self.module.item(*item_id).kind else {
+            return None;
+        };
+        let variant_index = |name: &str| {
+            enum_decl
+                .variants
+                .iter()
+                .position(|variant| variant.name == name)
+        };
+        let (success_variant, error_variant) = match (variant_index("Ok"), variant_index("Err")) {
+            (Some(success), Some(error)) => (success, Some(error)),
+            _ => match (variant_index("Some"), variant_index("None")) {
+                (Some(success), Some(_)) => (success, None),
+                _ => return None,
+            },
+        };
+        let substitutions = generic_type_substitutions(&enum_decl.generics, args)?;
+        let payload_of = |index: usize| -> Option<Option<Ty>> {
+            match &enum_decl.variants[index].fields {
+                VariantFields::Unit => Some(None),
+                VariantFields::Tuple(types) if types.len() == 1 => Some(Some(
+                    substitute_generic_ty(
+                        lower_type(self.module, self.resolution, types[0]),
+                        &substitutions,
+                    ),
+                )),
+                VariantFields::Tuple(_) | VariantFields::Struct(_) => None,
+            }
+        };
+        let success = payload_of(success_variant)??;
+        let error = match error_variant {
+            Some(index) => payload_of(index)?,
+            None => None,
+        };
+        Some(QuestionPlan {
+            item_id: *item_id,
+            success_variant,
+            error_variant,
+            success,
+            error,
+        })
     }
 
     /// An overloaded name is only meaningful at a call site, where the argument
@@ -2794,7 +2969,12 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         expected: Option<&Ty>,
     ) -> Ty {
-        if let Some(signature) = match self.enum_tuple_variant_call_signature(callee, expected) {
+        let associated_function_callee = self.callee_is_associated_function(callee);
+        if let Some(signature) = match if associated_function_callee {
+            Ok(None)
+        } else {
+            self.enum_tuple_variant_call_signature(callee, expected)
+        } {
             Ok(signature) => signature,
             Err(message) => {
                 self.diagnostics.push(Diagnostic::error(message).with_label(
@@ -2852,7 +3032,8 @@ impl<'a> Checker<'a> {
         self.check_var_self_receiver_place(callee);
         let argument_types = self.check_call_args(expr_id, &signature, args);
         let bindings = self.call_generic_bindings(&signature, argument_types.as_deref());
-        self.call_return_ty(&signature, &bindings)
+        let impl_bindings = self.callee_impl_bindings(callee);
+        self.call_return_ty(&signature, &bindings, &impl_bindings)
     }
 
     /// `var self` methods write through to the caller's place, so the receiver
@@ -2938,6 +3119,26 @@ impl<'a> Checker<'a> {
         field: &str,
         expected: Option<&Ty>,
     ) -> Ty {
+        // A type name is not a value, so `Type.name` names something the type
+        // owns: one of its associated functions (the `impl`/`extend` methods
+        // declared without a receiver), or, on an enum, one of its variants.
+        // The type-name route ends here; it must never fall through to the value
+        // route below, which would treat the type itself as a value.
+        if let Some(item_id) = self.type_item_id_for_expr(object) {
+            return match self.check_type_owned_member(expr_id, item_id, field, expected) {
+                Ok(ty) => ty,
+                Err(message) => {
+                    self.diagnostics.push(
+                        Diagnostic::error(message).with_label(
+                            Label::new(self.module.expr(expr_id).span)
+                                .with_message("associated function access here"),
+                        ),
+                    );
+                    Ty::Unknown
+                }
+            };
+        }
+
         if let Some(ty) = match self.enum_unit_variant_expr_ty(expr_id, expected) {
             Ok(ty) => ty,
             Err(message) => {
@@ -2963,6 +3164,19 @@ impl<'a> Checker<'a> {
 
         match self.select_member_target(&lookup_ty, field) {
             SelectedMember::Field { target, ty } => {
+                if self.is_private_foreign_field(&target) {
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "field `{field}` is private to the package that declares `{}`",
+                            self.field_owner_display_name(target.item_id)
+                        ))
+                        .with_label(
+                            Label::new(self.module.expr(expr_id).span)
+                                .with_message("member access here"),
+                        ),
+                    );
+                    return Ty::Unknown;
+                }
                 self.member_targets
                     .insert(expr_id, MemberTarget::Field(target));
                 ty
@@ -2995,6 +3209,138 @@ impl<'a> Checker<'a> {
                 Ty::Unknown
             }
         }
+    }
+
+    /// Return the item a type name in expression position denotes.
+    ///
+    /// `Type.name` names something the type owns rather than a value the type
+    /// carries, so the member check needs the item the *name* denotes. Only a
+    /// bare name can do that: a place such as `self` or `x` reaches a type
+    /// only through its value, and that is ordinary member access.
+    fn type_item_id_for_expr(&self, expr_id: ExprId) -> Option<ItemId> {
+        let ExprKind::Name(_) = &self.module.expr(expr_id).kind else {
+            return None;
+        };
+        let item_id =
+            self.item_id_for_value_resolution(self.resolution.expr_resolution(expr_id)?)?;
+        matches!(
+            self.module.item(item_id).kind,
+            ItemKind::Struct(_) | ItemKind::Enum(_)
+        )
+        .then_some(item_id)
+    }
+
+    /// Check `Type.name`: the associated function of `item_id` named `field`.
+    ///
+    /// Associated functions are the `impl`/`extend` methods declared without a
+    /// receiver. They are reached through the type name, never through a value,
+    /// and they call exactly like a plain function of the same parameters.
+    fn check_type_owned_member(
+        &mut self,
+        expr_id: ExprId,
+        item_id: ItemId,
+        field: &str,
+        expected: Option<&Ty>,
+    ) -> Result<Ty, String> {
+        let type_name = item_display_name(self.module, item_id);
+        match self.select_associated_function(item_id, field) {
+            SelectedAssociatedFunction::Unique(target) => {
+                self.member_targets
+                    .insert(expr_id, MemberTarget::Method(target));
+                return Ok(Ty::from_function(
+                    self.module,
+                    self.resolution,
+                    self.method(target),
+                ));
+            }
+            SelectedAssociatedFunction::Ambiguous => {
+                return Err(format!(
+                    "ambiguous associated function `{field}` on type `{type_name}`; multiple matching functions found"
+                ));
+            }
+            SelectedAssociatedFunction::Missing => {}
+        }
+
+        // An enum spells its variants the same way, so `T.name` on an enum may
+        // name a variant instead. `enum_unit_variant_expr_ty` reports the
+        // "unknown variant" diagnostic for an enum that has neither.
+        match self.enum_unit_variant_expr_ty(expr_id, expected)? {
+            Some(ty) => Ok(ty),
+            None => Err(format!(
+                "unknown associated function `{field}` on type `{type_name}`"
+            )),
+        }
+    }
+
+    /// Whether `callee` is a `Type.name` access that names an associated
+    /// function, i.e. a callee that must not go through enum-variant handling.
+    fn callee_is_associated_function(&self, callee: ExprId) -> bool {
+        let ExprKind::Member { object, field, .. } = &self.module.expr(callee).kind else {
+            return false;
+        };
+        let Some(item_id) = self.type_item_id_for_expr(*object) else {
+            return false;
+        };
+        matches!(
+            self.select_associated_function(item_id, field),
+            SelectedAssociatedFunction::Unique(_)
+        )
+    }
+
+    /// Select the receiver-less `impl`/`extend` method `field` of `item_id`.
+    fn select_associated_function(
+        &self,
+        item_id: ItemId,
+        field: &str,
+    ) -> SelectedAssociatedFunction {
+        let mut matched = None;
+        let mut ambiguous = false;
+
+        for &candidate_item_id in &self.module.items {
+            let methods = match &self.module.item(candidate_item_id).kind {
+                ItemKind::Impl(impl_block)
+                    if self.target_item_id(impl_block.target) == Some(item_id)
+                        && !self.ignored_impls.contains(&candidate_item_id) =>
+                {
+                    &impl_block.methods
+                }
+                ItemKind::Extend(extend_block)
+                    if self.target_item_id(extend_block.target) == Some(item_id) =>
+                {
+                    &extend_block.methods
+                }
+                _ => continue,
+            };
+            for (method_index, method) in methods.iter().enumerate() {
+                if method.name == field && !takes_receiver(method) {
+                    if matched.is_some() {
+                        ambiguous = true;
+                    } else {
+                        matched = Some(MethodTarget {
+                            item_id: candidate_item_id,
+                            method_index,
+                        });
+                    }
+                }
+            }
+        }
+
+        if ambiguous {
+            SelectedAssociatedFunction::Ambiguous
+        } else if let Some(target) = matched {
+            SelectedAssociatedFunction::Unique(target)
+        } else {
+            SelectedAssociatedFunction::Missing
+        }
+    }
+
+    /// The nominal item an `impl`/`extend` target type names, ignoring the
+    /// arguments a generic block leaves open (`impl[T] Wrapper[T]`).
+    fn target_item_id(&self, target: TypeId) -> Option<ItemId> {
+        let Ty::Item { item_id, .. } = lower_type(self.module, self.resolution, target) else {
+            return None;
+        };
+        Some(item_id)
     }
 
     /// Receivers that may carry methods declared by `extend` blocks even though
@@ -3084,6 +3430,9 @@ impl<'a> Checker<'a> {
         for &candidate_item_id in &self.module.items {
             match &self.module.item(candidate_item_id).kind {
                 ItemKind::Impl(impl_block) if source == MethodSource::Impl => {
+                    if self.ignored_impls.contains(&candidate_item_id) {
+                        continue;
+                    }
                     let target_ty = lower_type(self.module, self.resolution, impl_block.target);
                     if self.receiver_compatible(object_ty, &target_ty) {
                         for (method_index, method) in impl_block.methods.iter().enumerate() {
@@ -3399,7 +3748,7 @@ impl<'a> Checker<'a> {
         let aligned_argument_types =
             self.signature_argument_types(&signature, args, &argument_types);
         let bindings = self.call_generic_bindings(&signature, aligned_argument_types.as_deref());
-        self.call_return_ty(&signature, &bindings)
+        self.call_return_ty(&signature, &bindings, &BTreeMap::new())
     }
 
     /// Infer the generic parameter bindings of one call from its declared
@@ -3424,10 +3773,48 @@ impl<'a> Checker<'a> {
         infer_generic_bindings(&signature.generics, &param_types, argument_types)
     }
 
+    /// The type parameters of the `impl`/`extend` block a method call goes
+    /// through, bound to the type arguments its receiver carries.
+    ///
+    /// A generic method's signature mentions the block's type parameters, and the
+    /// receiver is what says what they stand for: `Pair[Int].first_of()` returns
+    /// `Int`. A receiver that names the type without arguments binds nothing, so
+    /// the parameter stays generic and a mismatch is reported downstream.
+    fn callee_impl_bindings(&self, callee: ExprId) -> BTreeMap<String, Ty> {
+        let Some(MemberTarget::Method(target)) = self.member_targets.get(&callee).copied() else {
+            return BTreeMap::new();
+        };
+        let generics = match &self.module.item(target.item_id).kind {
+            ItemKind::Impl(impl_block) => &impl_block.generics,
+            ItemKind::Extend(extend_block) => &extend_block.generics,
+            _ => return BTreeMap::new(),
+        };
+        if generics.is_empty() {
+            return BTreeMap::new();
+        }
+        let ExprKind::Member { object, .. } = &self.module.expr(callee).kind else {
+            return BTreeMap::new();
+        };
+        let Some(receiver_ty) = self.expr_types.get(object) else {
+            return BTreeMap::new();
+        };
+        let receiver_ty = self.transparent_receiver_ty(receiver_ty);
+        let Ty::Item { args, .. } = &receiver_ty else {
+            return BTreeMap::new();
+        };
+        generic_type_substitutions(generics, args).unwrap_or_default()
+    }
+
     /// The type of a call: the declared return type with the type parameters
-    /// its arguments pinned down substituted in.
-    fn call_return_ty(&self, signature: &Signature, bindings: &GenericBindings) -> Ty {
+    /// its arguments and its receiver pinned down substituted in.
+    fn call_return_ty(
+        &self,
+        signature: &Signature,
+        bindings: &GenericBindings,
+        impl_bindings: &BTreeMap<String, Ty>,
+    ) -> Ty {
         let ret = substitute_generic_bindings(signature.ret.clone(), bindings);
+        let ret = substitute_generic_ty(ret, impl_bindings);
         if signature.is_async {
             Ty::TaskHandle(Box::new(ret))
         } else {
@@ -3773,6 +4160,19 @@ impl<'a> Checker<'a> {
                 continue;
             };
 
+            if info.is_foreign && !info.is_pub {
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "field `{}` is private to the package that declares `{}`",
+                        field.name,
+                        self.field_owner_display_name(item_id)
+                    ))
+                    .with_label(Label::new(field.name_span).with_message("field here")),
+                );
+                self.check_expr(field.value, Some(&info.ty));
+                continue;
+            }
+
             seen.insert(field.name.clone());
             let actual = self.check_expr(field.value, Some(&info.ty));
             self.report_type_mismatch(field.value, &info.ty, &actual, "struct literal field");
@@ -3780,6 +4180,17 @@ impl<'a> Checker<'a> {
 
         for info in &fields_info {
             if !info.has_default && !seen.contains(&info.name) {
+                if info.is_foreign && !info.is_pub {
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "cannot construct `{}` outside the package that declares it: field `{}` is private",
+                            self.field_owner_display_name(item_id),
+                            info.name
+                        ))
+                        .with_label(Label::new(expr.span).with_message("struct literal here")),
+                    );
+                    continue;
+                }
                 self.diagnostics.push(
                     Diagnostic::error(format!(
                         "missing required field `{}` in struct literal",
@@ -3791,6 +4202,33 @@ impl<'a> Checker<'a> {
         }
 
         root_ty
+    }
+
+    /// Whether `target` names a field whose declaration came from another
+    /// package's interface and that the declaring package did not mark `pub`.
+    ///
+    /// Only a declaration the bridge copied as `extern struct` is foreign; a
+    /// struct declared in this package keeps every field reachable here, and a
+    /// `pub` field is reachable from anywhere.
+    fn is_private_foreign_field(&self, target: &FieldTarget) -> bool {
+        match &self.module.item(target.item_id).kind {
+            ItemKind::Struct(struct_decl) => {
+                struct_decl.is_extern
+                    && !struct_decl
+                        .fields
+                        .get(target.field_index)
+                        .is_some_and(|field| field.is_pub)
+            }
+            _ => false,
+        }
+    }
+
+    fn field_owner_display_name(&self, item_id: ItemId) -> String {
+        match &self.module.item(item_id).kind {
+            ItemKind::Struct(struct_decl) => struct_decl.name.clone(),
+            ItemKind::Enum(enum_decl) => enum_decl.name.clone(),
+            _ => "the declaring package".to_owned(),
+        }
     }
 
     fn invalid_struct_literal_root_message(
@@ -4178,6 +4616,13 @@ impl<'a> Checker<'a> {
                         unsupported_target(self, format!("cannot assign to constant `{name}`"))
                     }
                     ItemKind::Static(_) => {
+                        // Assigning a scalar static is deliberately still
+                        // rejected: neither the middle end nor the back end
+                        // gives a `static` a storage object (a reference is
+                        // folded to its initializer), so accepting the
+                        // assignment here would type-check a program that
+                        // silently stores nowhere. Reopening this is the
+                        // storage work, not a type-checker change.
                         unsupported_target(self, format!("cannot assign to static `{name}`"))
                     }
                     _ => unsupported_target(
@@ -5290,6 +5735,8 @@ impl<'a> Checker<'a> {
                                 &substitutions,
                             ),
                             has_default: field.default.is_some(),
+                            is_pub: field.is_pub,
+                            is_foreign: struct_decl.is_extern,
                         })
                         .collect(),
                 )
@@ -5308,6 +5755,8 @@ impl<'a> Checker<'a> {
                                         &substitutions,
                                     ),
                                     has_default: field.default.is_some(),
+                                    is_pub: field.is_pub,
+                                    is_foreign: enum_decl.is_extern,
                                 })
                                 .collect(),
                         ),
@@ -5423,6 +5872,10 @@ struct FieldInfo {
     name: String,
     ty: Ty,
     has_default: bool,
+    is_pub: bool,
+    /// The declaring struct is a declaration copied out of another package's
+    /// interface, so its non-`pub` fields are not reachable here.
+    is_foreign: bool,
 }
 
 enum SelectedMember {
@@ -5442,6 +5895,18 @@ enum MethodSelection {
     None,
     Unique(MethodTarget),
     Ambiguous,
+}
+
+enum SelectedAssociatedFunction {
+    Unique(MethodTarget),
+    Ambiguous,
+    Missing,
+}
+
+/// Whether `function` is declared with a receiver, that is, whether it is a
+/// method reached through a value rather than an associated function.
+fn takes_receiver(function: &Function) -> bool {
+    matches!(function.params.first(), Some(Param::Receiver(_)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

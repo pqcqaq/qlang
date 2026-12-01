@@ -4822,9 +4822,9 @@ fn main() -> Int {
     );
 
     assert!(
-        diagnostics.iter().any(|message| {
-            message.contains("cannot take the address of this expression")
-        }),
+        diagnostics
+            .iter()
+            .any(|message| { message.contains("cannot take the address of this expression") }),
         "expected a non-place address-of diagnostic, got {diagnostics:?}"
     );
 }

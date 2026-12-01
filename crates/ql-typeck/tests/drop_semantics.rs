@@ -1,0 +1,403 @@
+mod support;
+
+use support::diagnostic_messages;
+
+const FILE: &str = r#"
+struct File {
+    handle: Int,
+}
+"#;
+
+fn source(body: &str) -> String {
+    format!("{FILE}\n{body}")
+}
+
+#[test]
+fn accepts_a_valid_drop_implementation() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(diagnostics, Vec::<String>::new());
+}
+
+#[test]
+fn accepts_a_drop_implementation_that_calls_a_function() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+extern "c" {
+    fn release(handle: Int) -> Int
+}
+
+impl Drop for File {
+    fn drop(move self) -> Void {
+        let status: Int = release(self.handle)
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(diagnostics, Vec::<String>::new());
+}
+
+#[test]
+fn rejects_a_drop_implementation_without_a_drop_method() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(
+        diagnostics,
+        vec!["`Drop` requires exactly one method `fn drop(move self) -> Void`; this implementation declares none".to_string()]
+    );
+}
+
+#[test]
+fn rejects_a_drop_method_without_a_move_self_receiver() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+    fn drop(self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(
+        diagnostics,
+        vec!["`drop` must take its value by `move self`".to_string()]
+    );
+}
+
+#[test]
+fn rejects_a_drop_method_with_a_parameter() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+    fn drop(move self, extra: Int) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(
+        diagnostics,
+        vec!["`drop` takes no parameters besides `self`".to_string()]
+    );
+}
+
+#[test]
+fn rejects_a_drop_method_that_returns_a_value() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+    fn drop(move self) -> Int {
+        return 0
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(diagnostics, vec!["`drop` must return `Void`".to_string()]);
+}
+
+#[test]
+fn rejects_a_drop_method_that_is_async() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+    async fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(diagnostics, vec!["`drop` cannot be `async`".to_string()]);
+}
+
+#[test]
+fn rejects_an_extra_method_in_a_drop_implementation() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+    fn drop(move self) -> Void {
+        return
+    }
+
+    fn close(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(
+        diagnostics,
+        vec![
+            "`Drop` has exactly one method `drop(move self)`, but this implementation also declares `close`"
+                .to_string()
+        ]
+    );
+}
+
+#[test]
+fn rejects_a_duplicate_drop_implementation() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+impl Drop for File {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(
+        diagnostics,
+        vec!["`File` already has a `Drop` implementation".to_string()]
+    );
+}
+
+#[test]
+fn rejects_a_drop_implementation_for_string() {
+    let diagnostics = diagnostic_messages(
+        r#"
+impl Drop for String {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(
+        diagnostics,
+        vec!["`String` owns its memory in the caller: free it with `free_string` instead of implementing `Drop`".to_string()]
+    );
+}
+
+#[test]
+fn rejects_a_drop_implementation_for_a_builtin() {
+    let diagnostics = diagnostic_messages(
+        r#"
+impl Drop for Int {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(
+        diagnostics,
+        vec!["builtin type `Int` cannot implement `Drop`".to_string()]
+    );
+}
+
+#[test]
+fn rejects_a_drop_implementation_for_a_generic_impl_block() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Wrapper[T] {
+    value: T,
+}
+
+impl[T] Drop for Wrapper[T] {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(
+        diagnostics,
+        vec!["generic `Drop` implementations are not supported yet: `impl[T] Drop for ...` has no monomorphized destructor".to_string()]
+    );
+}
+
+#[test]
+fn rejects_redeclaring_the_drop_trait() {
+    let diagnostics = diagnostic_messages(
+        r#"
+trait Drop {
+    fn drop(move self) -> Void
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(
+        diagnostics,
+        vec!["`Drop` is a compiler-known trait and cannot be declared".to_string()]
+    );
+}
+
+#[test]
+fn rejects_using_drop_as_a_field_type() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Holder {
+    value: Drop,
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(
+        diagnostics,
+        vec!["`Drop` is a trait, not a type; it may only appear in `impl Drop for X`".to_string()]
+    );
+}
+
+#[test]
+fn rejects_calling_the_destructor_by_name() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    let file = File { handle: 1 }
+    file.drop()
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(
+        diagnostics,
+        vec![
+            "the destructor `drop` cannot be called; it runs automatically when the value leaves scope"
+                .to_string()
+        ]
+    );
+}
+
+#[test]
+fn rejects_an_inherent_method_named_drop_on_a_droppable_type() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+extend File {
+    pub fn drop(self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(
+        diagnostics,
+        vec![
+            "`File` implements `Drop`, so it cannot also declare an inherent method `drop`"
+                .to_string()
+        ]
+    );
+}
+
+#[test]
+fn still_allows_a_type_without_a_drop_implementation_to_declare_drop() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+extend File {
+    pub fn drop(self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    let file = File { handle: 1 }
+    file.drop()
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(diagnostics, Vec::<String>::new());
+}

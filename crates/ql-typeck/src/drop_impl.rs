@@ -1,0 +1,631 @@
+//! The compiler-known `Drop` trait: shape checks and the drop glue table.
+//!
+//! `Drop` is not declared by any package. It is a name the compiler owns, so it
+//! resolves without a declaration and cannot be redeclared. This module validates
+//! every `impl Drop for X` and records, per target item, the [`MethodTarget`] of
+//! its `drop` method, so later stages can call the destructor by id instead of by
+//! name (`Drop::drop` deliberately does not participate in method lookup).
+
+use std::collections::{HashMap, HashSet};
+
+use ql_ast::{Path, ReceiverKind};
+use ql_diagnostics::{Diagnostic, Label};
+use ql_hir::{ExprId, Function, ItemId, ItemKind, Module, Param, TypeId, TypeKind, VariantFields};
+use ql_resolve::{BuiltinType, ResolutionMap};
+use ql_span::Span;
+
+use crate::checker::{MemberTarget, MethodTarget};
+use crate::types::{Ty, item_display_name, lower_type};
+
+/// Name of the compiler-known trait that marks a type as having a destructor.
+pub(crate) const DROP_TRAIT_NAME: &str = "Drop";
+
+/// Name of the one method a `Drop` implementation may declare.
+pub(crate) const DROP_METHOD_NAME: &str = "drop";
+
+/// Every `impl Drop for X` in the module, keyed by the item the impl targets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DropImpls {
+    targets: HashMap<ItemId, MethodTarget>,
+    /// Every item whose values own something at all: one that declares
+    /// `impl Drop`, or one that holds a field which does. A value of such a
+    /// type is destroyed on scope exit even when the type declares no
+    /// destructor of its own, because its fields are.
+    owning_items: HashSet<ItemId>,
+}
+
+impl DropImpls {
+    fn insert(&mut self, item_id: ItemId, target: MethodTarget) {
+        self.targets.insert(item_id, target);
+    }
+
+    /// Record every type that owns something, so `needs_drop` can answer for an
+    /// aggregate that declares no destructor of its own.
+    fn collect_owning_items(&mut self, module: &Module, resolution: &ResolutionMap) {
+        self.owning_items = self.targets.keys().copied().collect();
+        loop {
+            let mut changed = false;
+            for &item_id in &module.items {
+                if self.owning_items.contains(&item_id) {
+                    continue;
+                }
+                let ItemKind::Struct(struct_decl) = &module.item(item_id).kind else {
+                    continue;
+                };
+                let owns = struct_decl.fields.iter().any(|field| {
+                    let field_ty = lower_type(module, resolution, field.ty);
+                    self.needs_drop(&field_ty)
+                });
+                if owns {
+                    self.owning_items.insert(item_id);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// Whether `item_id` declares an `impl Drop`.
+    pub fn contains_item(&self, item_id: ItemId) -> bool {
+        self.targets.contains_key(&item_id)
+    }
+
+    /// Whether `ty` owns something, so leaving a scope must destroy it.
+    ///
+    /// This is the transitive question, not "does the type declare a
+    /// destructor": `struct Wrapper { file: File }` owns a file even with no
+    /// `impl Drop` of its own, because its field does. A local of such a type
+    /// is dropped field by field at scope exit.
+    pub fn contains_ty(&self, ty: &Ty) -> bool {
+        self.needs_drop(ty)
+    }
+
+    /// Whether `ty` owns something, so a value of it must be destroyed.
+    ///
+    /// An array or tuple owns whatever its elements own, so a local of one is
+    /// destroyed element by element. An array of unknown length has no layout to
+    /// walk, so it claims nothing.
+    pub fn needs_drop(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Item { item_id, .. } => self.owning_items.contains(item_id),
+            Ty::Array { element, len } => len.as_known().is_some() && self.needs_drop(element),
+            Ty::Tuple(items) => items.iter().any(|item| self.needs_drop(item)),
+            _ => false,
+        }
+    }
+
+    /// The `drop` method `ty` declares itself, if it declares one.
+    ///
+    /// An aggregate without its own implementation has no destructor to call:
+    /// its fields are destroyed one by one instead.
+    pub fn method(&self, ty: &Ty) -> Option<MethodTarget> {
+        let Ty::Item { item_id, .. } = ty else {
+            return None;
+        };
+        self.targets.get(item_id).copied()
+    }
+
+    /// Every target item together with the `drop` method implementing it.
+    pub fn iter(&self) -> impl Iterator<Item = (ItemId, MethodTarget)> + '_ {
+        self.targets
+            .iter()
+            .map(|(&item_id, &target)| (item_id, target))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.targets.is_empty()
+    }
+}
+
+/// Validate every use of the compiler-known `Drop` name in `module` and collect
+/// the drop glue table.
+///
+/// `member_targets` is what the typing pass resolved for every member access, so
+/// this pass can also reject naming a destructor (`x.drop()`), which the spec
+/// forbids: drop glue is reachable only through scope exit.
+pub fn check_module(
+    module: &Module,
+    resolution: &ResolutionMap,
+    member_targets: &HashMap<ExprId, MemberTarget>,
+) -> (Vec<Diagnostic>, DropImpls) {
+    let mut checker = Checker {
+        module,
+        resolution,
+        member_targets,
+        diagnostics: Vec::new(),
+        drop_impls: DropImpls::default(),
+        drop_target_spans: HashMap::new(),
+    };
+    checker.check_module();
+    checker
+        .drop_impls
+        .collect_owning_items(checker.module, checker.resolution);
+
+    let mut diagnostics = std::mem::take(&mut checker.diagnostics);
+    diagnostics.sort_by_key(|diagnostic| {
+        diagnostic
+            .labels
+            .first()
+            .map(|label| label.span.start)
+            .unwrap_or(usize::MAX)
+    });
+    (diagnostics, checker.drop_impls)
+}
+
+struct Checker<'a> {
+    module: &'a Module,
+    resolution: &'a ResolutionMap,
+    member_targets: &'a HashMap<ExprId, MemberTarget>,
+    diagnostics: Vec<Diagnostic>,
+    drop_impls: DropImpls,
+    drop_target_spans: HashMap<ItemId, Span>,
+}
+
+impl<'a> Checker<'a> {
+    fn check_module(&mut self) {
+        self.check_trait_declarations();
+        self.check_drop_impls();
+        self.check_inherent_drop_methods();
+        self.check_drop_used_as_a_type();
+        self.check_destructor_not_called();
+    }
+
+    /// The destructor has no callable name: a `Drop` implementation's `drop`
+    /// method is reachable only as drop glue, never as `x.drop()`.
+    fn check_destructor_not_called(&mut self) {
+        let drop_impl_items = self
+            .drop_impls
+            .iter()
+            .map(|(_, target)| target.item_id)
+            .collect::<HashSet<_>>();
+        if drop_impl_items.is_empty() {
+            return;
+        }
+
+        let mut sites = self
+            .member_targets
+            .iter()
+            .filter_map(|(&expr_id, target)| {
+                let MemberTarget::Method(method) = target else {
+                    return None;
+                };
+                if !drop_impl_items.contains(&method.item_id) {
+                    return None;
+                }
+                let ItemKind::Impl(impl_block) = &self.module.item(method.item_id).kind else {
+                    return None;
+                };
+                let method = impl_block.methods.get(method.method_index)?;
+                (method.name == DROP_METHOD_NAME).then_some(expr_id)
+            })
+            .collect::<Vec<_>>();
+        sites.sort_by_key(|&expr_id| self.module.expr(expr_id).span.start);
+
+        for expr_id in sites {
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "the destructor `{DROP_METHOD_NAME}` cannot be called; \
+                     it runs automatically when the value leaves scope"
+                ))
+                .with_label(
+                    Label::new(self.module.expr(expr_id).span)
+                        .with_message("this call of the destructor"),
+                ),
+            );
+        }
+    }
+
+    /// `Drop` is compiler-known, so no package may declare a trait of that name.
+    fn check_trait_declarations(&mut self) {
+        for &item_id in &self.module.items {
+            if let ItemKind::Trait(trait_decl) = &self.module.item(item_id).kind
+                && trait_decl.name == DROP_TRAIT_NAME
+            {
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "`{DROP_TRAIT_NAME}` is a compiler-known trait and cannot be declared"
+                    ))
+                    .with_label(
+                        Label::new(trait_decl.name_span)
+                            .with_message("this declaration redefines a compiler-known trait"),
+                    ),
+                );
+            }
+        }
+    }
+
+    fn check_drop_impls(&mut self) {
+        for &item_id in &self.module.items {
+            let ItemKind::Impl(impl_block) = &self.module.item(item_id).kind else {
+                continue;
+            };
+            let Some(trait_ty) = impl_block.trait_ty else {
+                continue;
+            };
+            if !is_drop_trait_path(self.module, trait_ty) {
+                continue;
+            }
+
+            let target = impl_block.target;
+            let methods_count = impl_block.methods.len();
+            self.check_drop_impl(item_id, target, methods_count);
+        }
+    }
+
+    fn check_drop_impl(&mut self, item_id: ItemId, target: TypeId, methods_count: usize) {
+        let target_ty = lower_type(self.module, self.resolution, target);
+        let target_span = self.module.ty(target).span;
+        let impl_span = self.module.item(item_id).span;
+
+        let ItemKind::Impl(impl_block) = &self.module.item(item_id).kind else {
+            return;
+        };
+        if !impl_block.generics.is_empty() {
+            let generics = impl_block
+                .generics
+                .iter()
+                .map(|generic| generic.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "generic `{DROP_TRAIT_NAME}` implementations are not supported yet: \
+                     `impl[{generics}] {DROP_TRAIT_NAME} for ...` has no monomorphized destructor"
+                ))
+                .with_label(Label::new(impl_span).with_message("this implementation")),
+            );
+            return;
+        }
+
+        if !self.check_drop_impl_target(&target_ty, target_span) {
+            return;
+        }
+        let Some(target_item) = target_item_id(&target_ty) else {
+            return;
+        };
+
+        if let Some(first_span) = self.drop_target_spans.get(&target_item) {
+            let display = item_display_name(self.module, target_item);
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{display}` already has a `{DROP_TRAIT_NAME}` implementation"
+                ))
+                .with_label(Label::new(impl_span).with_message("duplicate implementation"))
+                .with_label(
+                    Label::new(*first_span)
+                        .secondary()
+                        .with_message("first implementation here"),
+                ),
+            );
+            return;
+        }
+
+        let Some(method_index) = self.check_drop_method_set(item_id, methods_count, impl_span)
+        else {
+            return;
+        };
+
+        self.drop_target_spans.insert(target_item, impl_span);
+        self.drop_impls.insert(
+            target_item,
+            MethodTarget {
+                item_id,
+                method_index,
+            },
+        );
+    }
+
+    /// Reject a `Drop` implementation whose target type cannot own a destructor.
+    fn check_drop_impl_target(&mut self, target_ty: &Ty, span: Span) -> bool {
+        let diagnostic = match target_ty {
+            Ty::Item { .. } => return true,
+            Ty::Builtin(BuiltinType::String) => Diagnostic::error(format!(
+                "`String` owns its memory in the caller: free it with `free_string` \
+                     instead of implementing `{DROP_TRAIT_NAME}`"
+            )),
+            Ty::Builtin(builtin) => Diagnostic::error(format!(
+                "builtin type `{builtin:?}` cannot implement `{DROP_TRAIT_NAME}`"
+            )),
+            Ty::Import { path, .. } => Diagnostic::error(format!(
+                "`{DROP_TRAIT_NAME}` can only be implemented for a type declared in this package, \
+                 not for the dependency type `{path}`"
+            )),
+            Ty::Generic(name) => Diagnostic::error(format!(
+                "generic `{DROP_TRAIT_NAME}` implementations are not supported yet: \
+                 `{name}` is a generic parameter"
+            )),
+            Ty::Named { path, .. } if path == DROP_TRAIT_NAME => Diagnostic::error(format!(
+                "`{DROP_TRAIT_NAME}` cannot implement `{DROP_TRAIT_NAME}`: it is a trait, not a type"
+            )),
+            _ => Diagnostic::error(format!(
+                "`{DROP_TRAIT_NAME}` can only be implemented for a `data struct` or `enum` \
+                 declared in this package"
+            )),
+        };
+        self.diagnostics
+            .push(diagnostic.with_label(Label::new(span).with_message("this type")));
+        false
+    }
+
+    /// The method set of a `Drop` implementation is exactly
+    /// `fn drop(move self) -> Void`. Returns the index of that method.
+    fn check_drop_method_set(
+        &mut self,
+        item_id: ItemId,
+        _methods_count: usize,
+        impl_span: Span,
+    ) -> Option<usize> {
+        let ItemKind::Impl(impl_block) = &self.module.item(item_id).kind else {
+            return None;
+        };
+
+        let mut drop_index = None;
+        let mut ok = true;
+
+        for (method_index, method) in impl_block.methods.iter().enumerate() {
+            if method.name != DROP_METHOD_NAME {
+                ok = false;
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "`{DROP_TRAIT_NAME}` has exactly one method \
+                         `{DROP_METHOD_NAME}(move self)`, but this implementation also declares `{}`",
+                        method.name
+                    ))
+                    .with_label(
+                        Label::new(method.name_span)
+                            .with_message("remove this method from the `Drop` implementation"),
+                    ),
+                );
+                continue;
+            }
+            if drop_index.is_some() {
+                ok = false;
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "duplicate `{DROP_METHOD_NAME}` in one `{DROP_TRAIT_NAME}` implementation"
+                    ))
+                    .with_label(Label::new(method.name_span).with_message("duplicate here")),
+                );
+                continue;
+            }
+            drop_index = Some(method_index);
+            ok &= self.check_drop_method(method);
+        }
+
+        if drop_index.is_none() {
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{DROP_TRAIT_NAME}` requires exactly one method \
+                     `fn {DROP_METHOD_NAME}(move self) -> Void`; this implementation declares none"
+                ))
+                .with_label(Label::new(impl_span).with_message("this implementation")),
+            );
+            return None;
+        }
+
+        ok.then_some(drop_index.unwrap())
+    }
+
+    fn check_drop_method(&mut self, method: &Function) -> bool {
+        let mut ok = true;
+
+        let receiver = match method.params.first() {
+            Some(Param::Receiver(receiver)) => Some(receiver),
+            _ => None,
+        };
+        let Some(receiver) = receiver else {
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{DROP_METHOD_NAME}` must take its value by `move self`"
+                ))
+                .with_label(Label::new(method.name_span).with_message("this method")),
+            );
+            return false;
+        };
+        if receiver.kind != ReceiverKind::Move {
+            ok = false;
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{DROP_METHOD_NAME}` must take its value by `move self`"
+                ))
+                .with_label(Label::new(receiver.span).with_message("this receiver")),
+            );
+        }
+
+        for param in method.params.iter().skip(1) {
+            ok = false;
+            let span = match param {
+                Param::Regular(param) => param.name_span,
+                Param::Receiver(param) => param.span,
+            };
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{DROP_METHOD_NAME}` takes no parameters besides `self`"
+                ))
+                .with_label(Label::new(span).with_message("remove this parameter")),
+            );
+        }
+
+        if let Some(return_type) = method.return_type {
+            let return_ty = lower_type(self.module, self.resolution, return_type);
+            if !matches!(return_ty, Ty::Builtin(BuiltinType::Void)) {
+                ok = false;
+                self.diagnostics.push(
+                    Diagnostic::error(format!("`{DROP_METHOD_NAME}` must return `Void`"))
+                        .with_label(
+                            Label::new(self.module.ty(return_type).span)
+                                .with_message("this return type"),
+                        ),
+                );
+            }
+        }
+
+        if method.is_async {
+            ok = false;
+            self.diagnostics.push(
+                Diagnostic::error(format!("`{DROP_METHOD_NAME}` cannot be `async`"))
+                    .with_label(Label::new(method.name_span).with_message("this method")),
+            );
+        }
+
+        ok
+    }
+
+    /// A type with a `Drop` implementation cannot also declare an inherent
+    /// method called `drop`: the destructor is not reachable by name.
+    fn check_inherent_drop_methods(&mut self) {
+        if self.drop_impls.is_empty() {
+            return;
+        }
+        let drop_targets = self
+            .drop_impls
+            .iter()
+            .map(|(item_id, _)| item_id)
+            .collect::<HashSet<_>>();
+
+        for &item_id in &self.module.items {
+            let (methods, target) = match &self.module.item(item_id).kind {
+                ItemKind::Impl(impl_block) if impl_block.trait_ty.is_none() => {
+                    (&impl_block.methods, impl_block.target)
+                }
+                ItemKind::Extend(extend_block) => (&extend_block.methods, extend_block.target),
+                _ => continue,
+            };
+            let target_ty = lower_type(self.module, self.resolution, target);
+            let Some(target_item) = target_item_id(&target_ty) else {
+                continue;
+            };
+            if !drop_targets.contains(&target_item) {
+                continue;
+            }
+            let display = item_display_name(self.module, target_item);
+            for method in methods {
+                if method.name == DROP_METHOD_NAME {
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "`{display}` implements `{DROP_TRAIT_NAME}`, so it cannot also declare \
+                             an inherent method `{DROP_METHOD_NAME}`"
+                        ))
+                        .with_label(
+                            Label::new(method.name_span).with_message(
+                                "rename this method; the destructor has no callable name",
+                            ),
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// `Drop` names a trait, so it may only appear as the trait of an `impl`
+    /// block. Every other use of the name is rejected here.
+    fn check_drop_used_as_a_type(&mut self) {
+        let mut sites = Vec::new();
+
+        for &item_id in &self.module.items {
+            match &self.module.item(item_id).kind {
+                ItemKind::Struct(struct_decl) => {
+                    sites.extend(struct_decl.fields.iter().map(|field| field.ty));
+                }
+                ItemKind::Enum(enum_decl) => {
+                    for variant in &enum_decl.variants {
+                        match &variant.fields {
+                            VariantFields::Struct(fields) => {
+                                sites.extend(fields.iter().map(|field| field.ty));
+                            }
+                            VariantFields::Tuple(items) => sites.extend(items.iter().copied()),
+                            VariantFields::Unit => {}
+                        }
+                    }
+                }
+                ItemKind::Function(function) => self.collect_function_types(function, &mut sites),
+                ItemKind::Const(global) | ItemKind::Static(global) => sites.push(global.ty),
+                ItemKind::TypeAlias(alias) => sites.push(alias.ty),
+                ItemKind::Trait(trait_decl) => {
+                    for method in &trait_decl.methods {
+                        self.collect_function_types(method, &mut sites);
+                    }
+                }
+                ItemKind::Impl(impl_block) => {
+                    for method in &impl_block.methods {
+                        self.collect_function_types(method, &mut sites);
+                    }
+                }
+                ItemKind::Extend(extend_block) => {
+                    for method in &extend_block.methods {
+                        self.collect_function_types(method, &mut sites);
+                    }
+                }
+                ItemKind::ExternBlock(extern_block) => {
+                    for function in &extern_block.functions {
+                        self.collect_function_types(function, &mut sites);
+                    }
+                }
+            }
+        }
+
+        for type_id in sites {
+            if let Some(span) = self.drop_name_span(type_id) {
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "`{DROP_TRAIT_NAME}` is a trait, not a type; it may only appear in \
+                         `impl {DROP_TRAIT_NAME} for X`"
+                    ))
+                    .with_label(Label::new(span).with_message("this use of the trait name")),
+                );
+            }
+        }
+    }
+
+    fn collect_function_types(&self, function: &Function, sites: &mut Vec<TypeId>) {
+        for param in &function.params {
+            if let Param::Regular(param) = param {
+                sites.push(param.ty);
+            }
+        }
+        if let Some(return_type) = function.return_type {
+            sites.push(return_type);
+        }
+    }
+
+    /// The span of the `Drop` path inside `type_id`, if the type mentions it.
+    fn drop_name_span(&self, type_id: TypeId) -> Option<Span> {
+        let ty = self.module.ty(type_id);
+        match &ty.kind {
+            TypeKind::Named { path, args } => {
+                if is_drop_trait_name(path) {
+                    return Some(path.first_segment_span().unwrap_or(ty.span));
+                }
+                args.iter().find_map(|&arg| self.drop_name_span(arg))
+            }
+            TypeKind::Pointer { inner, .. } => self.drop_name_span(*inner),
+            TypeKind::Array { element, .. } => self.drop_name_span(*element),
+            TypeKind::Tuple(items) => items.iter().find_map(|&item| self.drop_name_span(item)),
+            TypeKind::Callable { params, ret } => params
+                .iter()
+                .find_map(|&param| self.drop_name_span(param))
+                .or_else(|| self.drop_name_span(*ret)),
+        }
+    }
+}
+
+/// Whether `trait_ty` names the compiler-known `Drop` trait.
+fn is_drop_trait_path(module: &Module, trait_ty: TypeId) -> bool {
+    match &module.ty(trait_ty).kind {
+        TypeKind::Named { path, args } => is_drop_trait_name(path) && args.is_empty(),
+        _ => false,
+    }
+}
+
+fn is_drop_trait_name(path: &Path) -> bool {
+    path.segments.len() == 1 && path.segments[0] == DROP_TRAIT_NAME
+}
+
+fn target_item_id(target_ty: &Ty) -> Option<ItemId> {
+    match target_ty {
+        Ty::Item { item_id, .. } => Some(*item_id),
+        _ => None,
+    }
+}

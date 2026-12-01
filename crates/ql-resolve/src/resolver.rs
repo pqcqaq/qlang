@@ -224,7 +224,11 @@ impl<'module> Resolver<'module> {
                 generics.extend(implicit_generics);
                 // Length generics of the target (`[T; N]`'s `N`) are values
                 // in the method bodies, so they belong to the block scope.
-                self.bind_array_length_generic_values_for(scope, &generics, vec![extend_block.target]);
+                self.bind_array_length_generic_values_for(
+                    scope,
+                    &generics,
+                    vec![extend_block.target],
+                );
                 for method in &extend_block.methods {
                     self.resolve_function(method, scope);
                 }
@@ -491,6 +495,10 @@ impl<'module> Resolver<'module> {
                 } else if task_handle_type_path(path, args) {
                     // `Task[T]` is currently a reserved compiler type surface that
                     // stays intentionally out of the user-defined scope graph.
+                } else if drop_trait_type_path(path) {
+                    // `Drop` is the compiler-known destructor trait. Like `Task` it
+                    // stays out of the user-defined scope graph: no package declares it,
+                    // so the name resolves without a declaration and cannot be shadowed.
                 } else if let Some((name, span)) = single_segment_path_root(path) {
                     self.resolution
                         .diagnostics
@@ -1002,6 +1010,12 @@ fn unresolved_type_diagnostic(name: &str, span: ql_span::Span) -> Diagnostic {
 
 fn task_handle_type_path(path: &Path, args: &[TypeId]) -> bool {
     matches!(path.segments.as_slice(), [name] if name == "Task") && args.len() == 1
+}
+
+/// `Drop` is the compiler-known destructor trait; it names a trait, never a type,
+/// so it takes no type arguments.
+fn drop_trait_type_path(path: &Path) -> bool {
+    matches!(path.segments.as_slice(), [name] if name == "Drop")
 }
 
 fn single_segment_path_root(path: &Path) -> Option<(&str, ql_span::Span)> {
