@@ -42,8 +42,8 @@
 三处关键代码形状（已读源码，非猜测）：
 
 - `crates/ql-mir/src/scope.rs:34-45` 的 `CleanupKind` 有两个变体：`Defer { expr: ExprId }` 与 `Drop { local: LocalId }`；`MirScope.drops` 在 `:12-15`
-- `crates/ql-mir/src/lower.rs:2809` `emit_scope_exit` 沿 scope 链向上，每层先逆序跑 `cleanups`（`RunCleanup`，`:2823`），再跑 `emit_scope_drops`（`:2830`），最后逆序 `storage_dead` 局部（`:2831`）
-- `crates/ql-codegen-llvm/src/emitter.rs:4472` `supports_cleanup_action` 是对 `CleanupKind` 的**穷尽 `match`**（`:4479-4487`，含 `CleanupKind::Drop { .. } => true`）——`CleanupKind` 再加变体时编译器仍会替实现方点名所有要补的落点
+- `crates/ql-mir/src/lower.rs:2874` `emit_scope_exit` 沿 scope 链向上，每层先逆序跑 `cleanups`（`RunCleanup`，`:2892`），再跑 `emit_scope_drops`（`:2811`），最后逆序 `storage_dead` 局部（`:2896-2901`）
+- `crates/ql-codegen-llvm/src/emitter.rs:4472` 的 `supports_cleanup_action` 是对 `CleanupKind` 的**穷尽 `match`**（`:4478-4486`，含 `:4485` 的 `CleanupKind::Drop { .. } => true`，实测于 2026-12-02）——`CleanupKind` 再加变体时编译器仍会替实现方点名所有要补的落点
 
 最后一条很重要：`CleanupKind` 加一个变体，编译器会精确告诉你少实现了哪些地方。实现方不需要自己找。
 
@@ -55,7 +55,7 @@
 
 | 方案 | 优点 | 为什么否 |
 | --- | --- | --- |
-| stdlib 包（如 `std.core`）声明 `pub trait Drop` | 实现成本低，走现有 trait 机制 | `stdlib` 今天**一个 `trait` 声明都没有**（已实测：`**/*.qi` 与 `stdlib/packages/*/src/lib.ql` 全无 `trait`），且要每个 `impl Drop` 的文件都 `use` 一次；更重要的是它会变成"用户也能声明同名 trait"，而 trait 名今天**不参与方法选择**（`crates/ql-typeck/src/typing.rs:3075` `select_method_target` 只按 `Impl`/`Extend` 和方法名匹配），两个同名 trait 会静默冲突 |
+| stdlib 包（如 `std.core`）声明 `pub trait Drop` | 实现成本低，走现有 trait 机制 | `stdlib` 今天**一个 `trait` 声明都没有**（已实测：`**/*.qi` 与 `stdlib/packages/*/src/lib.ql` 全无 `trait`），且要每个 `impl Drop` 的文件都 `use` 一次；更重要的是它会变成"用户也能声明同名 trait"，而 trait 名今天**不参与方法选择**（`crates/ql-typeck/src/typing.rs:3969` 的 `select_method_target` 只按 `Impl`/`Extend` 和方法名匹配，实测于 2026-12-02），两个同名 trait 会静默冲突 |
 | 用户自己声明（今天就能写） | 零实现成本 | 已实测：能编译、能 `b.drop()`、**但不生效**——退出作用域什么都不发生。这是最坏状态："看起来支持了" |
 | 编译器已知名字 | 一处识别、语义唯一、诊断可写准 | 需要 `ql-resolve`/`ql-typeck` 里加一个名字判定 |
 
@@ -104,7 +104,7 @@ let f = open_file(path)
 defer log_handle(f)     // 想在这里看到还活着的句柄
 ```
 
-如果析构先于 `defer` 跑，`log_handle(f)` 就是 use-after-free。反过来，析构永远最后，任何 `defer` 都能看到**完整的**作用域状态。这条"不论声明顺序，`defer` 一律早于析构"比"按声明顺序交错"更好解释、更好实现：`crates/ql-mir/src/lower.rs:2291` 的 `emit_scope_exit` 今天就是"逆序 cleanups → 逆序 storage_dead"，drop glue 只要插在 `run_cleanup` 之后、`storage_dead` 之前，中间不需要再排出新的交叉顺序。
+如果析构先于 `defer` 跑，`log_handle(f)` 就是 use-after-free。反过来，析构永远最后，任何 `defer` 都能看到**完整的**作用域状态。这条"不论声明顺序，`defer` 一律早于析构"比"按声明顺序交错"更好解释、更好实现：`crates/ql-mir/src/lower.rs:2874` 的 `emit_scope_exit`（实测于 2026-12-02）今天就是"逆序 cleanups → 逆序 storage_dead"，drop glue 只要插在 `run_cleanup` 之后、`storage_dead` 之前，中间不需要再排出新的交叉顺序。
 
 完整顺序表：
 
@@ -125,7 +125,7 @@ defer log_handle(f)     // 想在这里看到还活着的句柄
 为什么必须有：字段/局部在 `move self` 方法里被消费后，值已经在别处析构（或已经交出去），再析构一次就是 double free。而 `move self` 是今天唯一的显式移动入口，它的消费点 `ql-borrowck` 全都知道：
 
 - `crates/ql-borrowck/src/moves.rs` 的 `MoveReason` 已有 `MoveSelfMethod { method_name }`、`MoveClosureCapture` 等变体
-- `crates/ql-borrowck/src/analyze.rs:2819-2840` 的 `apply_cleanup` 在 cleanup 上重放表达式求值，能把"清理表达式里发生的移动"算进状态
+- `crates/ql-borrowck/src/analyze.rs:3060-3087` 的 `apply_cleanup` 在 cleanup 上重放表达式求值（`CleanupKind::Defer` 在 `:3069`），能把"清理表达式里发生的移动"算进状态
 - 移动后使用今天已经报错（已实测 `v4_twice_take.ql`、`v3_drop_then_field.ql`）
 
 MIR 形状（实现方照这个写）：
@@ -188,7 +188,7 @@ bb_skip: storage_dead f
 | 返回值内嵌局部不被被调方析构 | **已实现** | `target\audit-drop\18d-return-embedded-uaf` 从 `CE` 变为 `EP` exit=5（`make_mid` 里 `$return` 之后不再跑源局部的析构） |
 | 移进聚合字段后源局部不再析构 | **已实现** | `movefield.ql` 从 `OII`（二次析构）变为 `OI`；`crates/ql-mir/tests/drop_lowering.rs` 的 `a_value_moved_into_a_struct_field_clears_its_own_drop_flag` |
 | `&droppable` 逃逸 | **已拒绝（类型级诊断）** | `06h-address-escape` 报 `` error: cannot take the address of a value of type `Block` because it has a destructor ``；`crates/ql-borrowck/tests/drop_semantics.rs` 的 `taking_the_address_of_a_drop_value_is_rejected` |
-| 数组/元组元素析构的签名收集 | **已修（曾 ICE）** | `r2-31-array-panic-min/a-minimal-1elem` 从 `internal compiler error: a destructor reached by drop glue should be collected`（`renderer.rs:271` 的 `expect`）变为 exit=0；收集侧改为按数组/元组递归，且 `render_destructor_call` 不再 `expect`（缺签名由 `check_drop_glue_signatures` 出诊断） |
+| 数组/元组元素析构的签名收集 | **已修（曾 ICE）** | `r2-31-array-panic-min/a-minimal-1elem` 从 `internal compiler error: a destructor reached by drop glue should be collected`（`crates/ql-codegen-llvm/src/renderer.rs:271-287` 当时是 `expect`；今天 `render_destructor_call` 从 `:272` 起、缺签名时在 `:286` `return`，实测于 2026-12-02）变为 exit=0；收集侧改为按数组/元组递归，且 `render_destructor_call` 不再 `expect`（缺签名由 `crates/ql-codegen-llvm/src/emitter.rs:620` 的 `check_drop_glue_signatures` 在 `:684` 报 `a destructor reached by drop glue should be collected`） |
 
 ## 六、FFI 句柄
 
@@ -297,7 +297,7 @@ fn main() -> Int {
 - 无 GC、无引用计数、无 `Shared[T]`/`Weak[T]`/`Mutex[T]`（`docs/design/runtime-memory.md:42-58` 已记全部未实现）
 - 无借用语法，用户写不出引用
 - `defer` 保留：它是"顺序敏感、类型化不了"的清理（写日志、恢复全局标志），析构替代不了它
-- 数组/`Vec` 的容量增长与元素析构：`Vec[T]` 已在 stdlib 里（`stdlib/packages/array/src/lib.ql:125` 的 `pub struct Vec[T]`），缺的只是它的元素析构（它按指针 + 容量手工管理，不走 `[T; N]` 的逐个析构）；**固定长度数组 `[T; N]` 与元组的元素析构已实现**（2026-12-01，按下标逐个析构）
+- 数组/`Vec` 的容量增长与元素析构：`Vec[T]` 已在 stdlib 里（`stdlib/packages/array/src/lib.ql:128` 的 `pub struct Vec[T]`），缺的只是它的元素析构（它按指针 + 容量手工管理，不走 `[T; N]` 的逐个析构）；**固定长度数组 `[T; N]` 与元组的元素析构已实现**（2026-12-01，按下标逐个析构）
 
 ## 八、一条不可绕开的语义决定：`impl Drop` 的类型失去复制语义
 
@@ -338,11 +338,11 @@ consume(f)      // 报错：local `f` was used after move
 | 步 | 位置 | 做什么 | 验收信号（可执行） |
 | --- | --- | --- | --- |
 | 1 | `ql-resolve` + `ql-typeck` | `Drop` 是已知名；`impl Drop for X` 的方法集/孤儿/重复检查；`drop` 与 inherent 同名报错 | `ql check` 对 `p29_missing_method.ql`/`pd_wrong_sig.ql`/`pe_extra_method.ql`/`p30_dup_impl.ql` 四种形状各报一条诊断；对 `p2_drop_trait.ql`（合法）仍 ok |
-| 2 | `ql-mir` | `CleanupKind::Drop { local }` 新变体；`emit_scope_exit` 在 `run_cleanup` 之后、`storage_dead` 之前插析构；drop flag 局部与 `Branch` | `ql mir` 输出里，可析构局部带 flag、作用域退出出现 `branch ... -> drop` 与 `drop <local>`；`ql mir` 目前打印形如 `c0 defer close(a) @ s0`（`crates/ql-mir/src/render.rs:244`），新变体照此加一行 |
+| 2 | `ql-mir` | `CleanupKind::Drop { local }` 新变体；`emit_scope_exit` 在 `run_cleanup` 之后、`storage_dead` 之前插析构；drop flag 局部与 `Branch` | `ql mir` 输出里，可析构局部带 flag、作用域退出出现 `branch ... -> drop` 与 `drop <local>`；`ql mir` 目前打印形如 `c0 defer close(a) @ s0`（格式串在 `crates/ql-mir/src/render.rs:90`，`render_cleanup_kind` 的 `Defer` 分支在 `:272`），新变体照此加一行 |
 | 3 | `ql-borrowck` | 移动点清 flag；`Drop` 类型的复制点按第 8 节变移动；字段移动 vs `Drop` 的限制按第 4 节报错 | `ql check`：`v4_twice_take.ql` 仍报 used after move；`p18_copyable.ql` 在 `X` 有 `Drop` 后开始报错；`ql ownership` 事件轨迹里出现 flag 清零 |
 | 4 | `ql-codegen-llvm` | 生成 drop glue：按 `MethodTarget` 直接调 `drop`，不经过名字查找 | `ql run`：`t2_handle_trait_drop.ql` 的 `File` 在 return 前被 `free`；用 `extern "c"` 观察点（如回调计数）或文件被关闭证明，**不要用返回值**（第 5 节） |
 
-第 4 步会**编译报错**，编译器会逐个点名要补的地方——`CleanupKind` 的 `match` 落点今天是 7 组（`git grep -n 'CleanupKind::' -- crates`，2026-12-02 实测）：`crates/ql-codegen-llvm/src/emitter.rs:736`+`:739`、`:1838`+`:1849`、`:2894`+`:2903`、`:4479`+`:4485`（`supports_cleanup_action`）、`crates/ql-codegen-llvm/src/renderer.rs:173`+`:174`、`crates/ql-borrowck/src/analyze.rs:3069`+`:3083`、`crates/ql-mir/src/render.rs:272`+`:273`；另有 `crates/ql-mir/src/module.rs:148-149`、`crates/ql-mir/src/lower.rs:2749` 的 `let ... else` 解构。这是本设计对实现方最友好的一点，别绕过它去写 `_ => {}`。
+第 4 步会**编译报错**，编译器会逐个点名要补的地方——`CleanupKind` 的 `match` 落点今天是 7 组（`git grep -n 'CleanupKind::' -- crates`，2026-12-02 实测）：`crates/ql-codegen-llvm/src/emitter.rs:736`+`:739`、`:1838`+`:1849`、`:2894`+`:2903`、`:4479`+`:4485`（`supports_cleanup_action`）、`crates/ql-codegen-llvm/src/renderer.rs:173`+`:174`、`crates/ql-borrowck/src/analyze.rs:3069`+`:3083`、`crates/ql-mir/src/render.rs:272`+`:273`；另有 `crates/ql-mir/src/module.rs:148-149`、`crates/ql-mir/src/lower.rs:2814` 的 `let ... else` 解构。这是本设计对实现方最友好的一点，别绕过它去写 `_ => {}`。
 
 第 3 步与第 4 步之间要处理一个顺序问题：borrowck 在 MIR 之后，flag 的清零点若由 borrowck 决定，MIR 层不能再猜。建议：**lower 只在初始化点插 `flag = true`，清零点由 borrowck 提供 `MoveInfo` 后由 MIR 补插**，并在 `crates/ql-mir` 里提供一个入口函数做这件事，避免流水线顺序被改动。
 
@@ -406,7 +406,7 @@ close(move self) ───────┘                        （清 open fla
 
 1. 泛型类型上的 `Drop`（`impl[T] Drop for X[T]`）——被后端拒（已实测），等 monomorphization
 2. 临时值的析构（`open_file(p).read_into(buf)` 的泄漏）——四步之后
-3. `Vec[T]` 的元素析构——`Vec[T]` 存在（`stdlib/packages/array/src/lib.ql:125`），但它的元素析构没做。固定长度数组 `[T; N]` 与元组**已按下标析构**（2026-12-01）
+3. `Vec[T]` 的元素析构——`Vec[T]` 存在（`stdlib/packages/array/src/lib.ql:128`），但它的元素析构没做。固定长度数组 `[T; N]` 与元组**已按下标析构**（2026-12-01）
 4. `?` 传播时的析构——`?` 已由 task-23 实现，走同一套 `emit_scope_exit`
 5. trap/进程终止路径的析构
 6. 移动语义扩展到参数修饰（`fn f(move x: X)` 是解析错误，本期不引入）

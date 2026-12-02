@@ -36,7 +36,7 @@
 | `struct Wrap[T] { inner: Inner }`（`T` 不出现在字段里）| ok | ok | **3** | `layout_variant_under_nested_struct.ql` |
 | `impl[T] Vec[T] { pub fn len; pub fn cap }` 两者都调 | ok | ok | **11** | `impl_generic_return_ok_concrete.ql` |
 
-**规则（实测归纳，不是设计决定）**：泛型 `impl` 方法能被 emit，当且仅当**接收者布局不依赖 `T` 的具体身份**——`T` 只出现在 `*mut T` 后面，或干脆不出现。`*mut T` 在 ABI 层就是 `ptr`，`lower_llvm_type` 对 `Ty::Pointer` 直接给 `ptr`（`crates/ql-codegen-llvm/src/abi.rs:65`），所以 `T` 根本不需要被知道。
+**规则（实测归纳，不是设计决定）**：泛型 `impl` 方法能被 emit，当且仅当**接收者布局不依赖 `T` 的具体身份**——`T` 只出现在 `*mut T` 后面，或干脆不出现。`*mut T` 在 ABI 层就是 `ptr`，`lower_llvm_type` 对 `Ty::Pointer` 直接给 `ptr`（`crates/ql-codegen-llvm/src/abi.rs:68` 的 `Ty::Pointer { .. } => Ok("ptr".to_owned())`），所以 `T` 根本不需要被知道。
 
 反例（同一机制的另一面，全部 `does not support receiver parameter type `T` yet`）：
 
@@ -63,7 +63,7 @@
 
 三条独立机制叠在一起造成这个现象：
 
-1. `receiver_param_type`（`naming.rs:579-597`）返回 `lower_type(impl_block.target)`，**没有做 `generic_type_substitutions`**。`impl[T] Vec[T]` 的目标类型因此是 `Ty::Item{Vec, args: [Ty::Generic("T")]}`——而 `struct_field_lowerings`（`emitter.rs:7861-7905`）会把这个 `T` 替换成 `T`（恒等替换），于是 `lower_llvm_type` 只在**字段类型本体是 `T`** 时撞上 `Ty::Generic`。这就是 1.1 与 1.1 反例的分界线。**这是三层里真正的阻塞源**（2026-12-01 复核）。
+1. `receiver_param_type`（`crates/ql-codegen-llvm/src/naming.rs:696-714`）返回 `lower_type(impl_block.target)`，**没有做 `generic_type_substitutions`**。`impl[T] Vec[T]` 的目标类型因此是 `Ty::Item{Vec, args: [Ty::Generic("T")]}`——而 `struct_field_lowerings`（`crates/ql-codegen-llvm/src/emitter.rs:8586-8631`）会把这个 `T` 替换成 `T`（恒等替换），于是 `lower_llvm_type` 只在**字段类型本体是 `T`** 时撞上 `Ty::Generic`。这就是 1.1 与 1.1 反例的分界线。**这是三层里真正的阻塞源**（2026-12-01 复核）。
 2. 与之耦合的第二条：codegen 从 typeck 重读局部量的类型（见 4.1），于是即使签名被实例化替换，body 内部 `seed_local_types` 拿到的仍是 `Ty::Generic("T")`，还得再过一次 `specialize_ty`。
 3. 方法**自己的** `generics`（`impl Counter { pub fn add[U](self, x: U) }`）走 `library_function_refs` 的 `method.generics.is_empty()` 过滤，因此被静默丢弃；显式调用它是 `does not support generic functions yet`（探针 `method_generic_in_plain_impl.ql`）。**注意这条过滤不是 `impl[T]` 方法「定义不用」的原因**：impl 块的泛型在 impl 块上，`impl[T]` 的方法自身 `generics` 本来就是空的，所以它们一直都被枚举成 reachable roots——障碍在第 1 条的签名侧（此前的归因写错了）。
 
@@ -113,7 +113,7 @@ call i64 @ql_1_len({ ptr, i64, i64 } %t10)
 | `impl Counter { pub fn add[U](self, x: U) -> Int }`（方法自带泛型）| ok | error `does not support generic functions yet` + `does not support parameter type T` | `method_generic_in_plain_impl.ql` |
 | 无注解结构体字面量 + 泛型方法调用 `let p = Pair{first:7}; p.first_of()` | **error** `unknown member first_of on type Pair` | — | `call_generic_method_generic_ret.ql` |
 | `let p: Pair[Int] = Pair{first:7}`（期望类型上下文）| ok | run **0** | `generic_struct_expected_ty_only.ql` |
-| `Pair[Int] { first: 7 }`（值位置泛型实参）| **parser error** `expected `;` or end of block` | — | `call_generic_method_explicit_ctor.ql`（与 `docs/design/syntax.md:434` 一致）|
+| `Pair[Int] { first: 7 }`（值位置泛型实参）| **parser error** `expected `;` or end of block` | — | `call_generic_method_explicit_ctor.ql`（与 `docs/design/syntax.md:428-437` 一致）|
 
 **已知的 `current-supported-surface.md` 需要改的行**（本次不改，另一 agent 拥有）：`:85`、`:87`、`:168`、`:245`、`:261` 把「泛型函数体一律被拒」当结论——更准确的表述是「泛型**自由函数**由解析前文本特化覆盖；泛型 **impl/extend 方法**在接收者布局 `T`-无关时已能 emit，`T` 进非擦除位置时被 `does not support parameter type / receiver parameter type / return type T yet` 拒」。`:233`（`extend [Int; 3]` 可加方法、泛型接收者不能 codegen）与实测一致；`:235`（`Box2[Int]{...}` 解析失败）与 `call_generic_method_explicit_ctor.ql` 一致。
 
@@ -170,24 +170,24 @@ fn main() -> Int { let n = Node { next: none, value: 1 }; return n.value }
 
 | # | 位置 | 递归路径 | 有无 visited | 备注 |
 | --- | --- | --- | --- | --- |
-| **W1** | `crates/ql-codegen-llvm/src/emitter.rs:5467 fn ty_contains_task_handles(&self, ty, span, diagnostics)` | `Ty::Pointer{inner}` → 递归 `:5475-5477`；`Ty::Item`+Struct → `struct_field_lowerings` 后逐字段递归 `:5481-5492`；Enum 同理 `:5493-5507`；TypeAlias 展开 `:5508-5511` | **无** | `*mut Node` → inner `Node` → 字段 `next: *mut Node` → 循环。调用点 `emitter.rs:5429 collect_task_handle_place_aliases`（`BindPattern` 分支 `:5457`），`collect_task_handle_place_aliases` 又被 `emitter.rs:2926` 调。**这是 2.1 全部复现的主凶** |
-| **W2** | `crates/ql-codegen-llvm/src/emitter.rs:7777 fn loadable_abi_layout(&self, ty, span, context)` | `Ty::Item`+Struct 分支 `:7821-7832`：`struct_field_lowerings` 后逐字段 `self.loadable_abi_layout(&field.ty, ...)`；Enum 分支同理 | **无** | 只要有一条路径要求聚合的「可搬动布局」就会进；网上的 `const` 读 `Constant::Item` 就走到这里 |
-| **W3** | `crates/ql-codegen-llvm/src/emitter.rs:7720 pub(crate) fn lower_llvm_type` | `:7754-7772` `Ty::Item` → `struct_field_lowerings` → 逐字段 `lower_llvm_type` | **无**（且它构造的是**字符串**，本身无法用 visited 剪枝）| 无界**按值**类型（`struct A{b:B} struct B{a:A}`）在这里也会无限展开；正确做法是在 typeck 就把「无穷大类型」判成错误，见 2.4 |
-| **W4** | `crates/ql-codegen-llvm/src/emitter.rs:7907 pub(crate) fn enum_lowering` | `:7913` 取 `Ty::Item` → 逐 variant 字段 `lower_llvm_type` | **无** | 与 W2/W3 同一类 |
-| **W5** | `crates/ql-codegen-llvm/src/analysis.rs:1737 fn ty_contains_task_handles_in_runtime_item(module, resolution, ty)` | `Ty::Pointer{inner}` → 递归 `:1745`；Tuple；`Ty::Item`+Struct → 逐字段 | **结构上有两道闸**：`if !args.is_empty() { return false }` 与 `if !struct_decl.generics.is_empty() { return false }`，因此**在泛型上自限**；但**指针环没有 visited**，`*mut Node` → `Node`（args 空）→ 字段 → 又到 `*mut Node` | 入口 `analysis.rs:1689 runtime_task_backed_item_value` ← `Constant::Item` 处理（`emitter.rs:636-642`、`:657-662`）。**这是 2.1 里 `const`/`static` 那条的次因** |
-| W6 | `crates/ql-codegen-llvm/src/emitter.rs:5323 fn is_useful_expected_temp_type(ty)` | 只递归 `Ty::Item` 的 `args` | 只走实参，终止 | 无 bug，列出以免误改 |
+| **W1** | `crates/ql-codegen-llvm/src/emitter.rs:6115 fn ty_contains_task_handles(&self, ty, span, diagnostics)`（真正的递归在 `:6127` 的 `ty_contains_task_handles_inner`） | `Ty::Pointer{inner}` → 递归 `:6136`；`Ty::Item`+Struct → `struct_field_lowerings` 后逐字段递归 `:6143-6170`；Enum 同理 `:6170-6188`；TypeAlias 展开 `:6192-6195` | **有**（`:6144-6148` 的 `Vec<(ItemId, Vec<Ty>)>` visited，出栈 `:6189`） | `*mut Node` → inner `Node` → 字段 `next: *mut Node` → 循环。调用点 `emitter.rs:6077 collect_task_handle_place_aliases`（`BindPattern` 分支 `:6091-6095`，`:6105` 调 `ty_contains_task_handles`），`collect_task_handle_place_aliases` 又被 `emitter.rs:3218` 调。**这是 2.1 全部复现的主凶** |
+| **W2** | `crates/ql-codegen-llvm/src/emitter.rs:8499 fn loadable_abi_layout(&self, ty, span, context)` | `Ty::Item`+Struct 分支 `:8543-8571`：`struct_field_lowerings` 后逐字段 `self.loadable_abi_layout(&field.ty, ...)`；Enum 分支同理 | **无** | 只要有一条路径要求聚合的「可搬动布局」就会进；网上的 `const` 读 `Constant::Item` 就走到这里 |
+| **W3** | `crates/ql-codegen-llvm/src/emitter.rs:8439 pub(crate) fn lower_llvm_type` | `:8473-8496` `Ty::Item` → `struct_field_lowerings` → 逐字段 `lower_llvm_type` | **无**（且它构造的是**字符串**，本身无法用 visited 剪枝）| 无界**按值**类型（`struct A{b:B} struct B{a:A}`）在这里也会无限展开；正确做法是在 typeck 就把「无穷大类型」判成错误，见 2.4 |
+| **W4** | `crates/ql-codegen-llvm/src/emitter.rs:8637 pub(crate) fn enum_lowering` | `:8643` 取 `Ty::Item` → 逐 variant 字段 `lower_llvm_type` | **无** | 与 W2/W3 同一类 |
+| **W5** | `crates/ql-codegen-llvm/src/analysis.rs:1739 fn ty_contains_task_handles_in_runtime_item(module, resolution, ty)`（递归在 `:1749` 的 `_inner`） | `Ty::Array`/`Ty::Pointer{inner}` → 递归 `:1757`（递归调用在 `:1758`）；Tuple `:1760-1762`；`Ty::Item`+Struct → 逐字段 `:1763-1781` | **有 visited**（`:1753` 的 `HashSet<ItemId>`，`if !args.is_empty() \|\| !visited.insert(*item_id) { return false }` 在 `:1764`；`struct_decl.generics.is_empty()` 闸在 `:1772`），因此**在泛型上自限**，指针环也已被 visited 截断 | 入口 `analysis.rs:1691 runtime_task_backed_item_value` ← `Constant::Item` 处理（`emitter.rs:855-863` 的 `collect_guard_expr_callees` 分支、`:877-880` 的 import 分支、`:1018`）。**这是 2.1 里 `const`/`static` 那条的次因** |
+| W6 | `crates/ql-codegen-llvm/src/emitter.rs:5960 fn is_useful_expected_temp_type(ty)` | 只递归 `Ty::Item` 的 `args` | 只走实参，终止 | 无 bug，列出以免误改 |
 
 `crates/ql-codegen-llvm/src/layout.rs`（**至今 268 行**）放 `LoadableAbiLayout`、`StructFieldLowering`、`EnumLowering`、`PreparedFunction`、`ResolvedProjectionStep` 这些**数据结构**，另加 `SignatureTable`（见本文件 5.2 的实例化签名选用），**没有任何遍历类型的递归 walker**——任务描述里「`layout.rs` 里还有一个递归 walker」的说法**不成立**，已实测核对（2026-12-01 再次核对）。
 
-`crates/ql-codegen-llvm/src/abi.rs:38 lower_llvm_type`（自由函数版）与 `:107 loadable_abi_layout` 是 Item 无关的 fallback / `#[cfg(test)]` 版本，不参与上述路径。
+`crates/ql-codegen-llvm/src/abi.rs:38 lower_llvm_type`（自由函数版）与 `:110 loadable_abi_layout`（`#[cfg(test)]`） 是 Item 无关的 fallback / `#[cfg(test)]` 版本，不参与上述路径。
 
 ### 2.3 修法（W1/W2/W5 一个形状，W3/W4 另说）
 
 **已实现（2026-12-01，实测）**，最终形状与本节最初的草案不同，以这里为准：
 
-- **W1 `ty_contains_task_handles`（`crates/ql-codegen-llvm/src/emitter.rs:5707`）**：改成 `ty_contains_task_handles_inner(..., visited: &mut Vec<(ItemId, Vec<Ty>)>)`，进入 `Ty::Item` 前 `if visited.contains(&key) { return false }`，出栈时 `visited.pop()`。用 `Vec` 而不是 `HashSet`，因为 `Ty` 没有 `Ord`，且这里要的是「当前路径上的集合」而非全局去重（兄弟字段可以合法地命名同一类型）。
-- **W5 `ty_contains_task_handles_in_runtime_item`（`crates/ql-codegen-llvm/src/analysis.rs:1737`）**：同样拆出 `_inner` 并传 `HashSet`（`:1742` 起 `&mut HashSet::new()`），所以 `const`/`static` 那条路径（它是 2.1 里 `const` 崩溃的次因）也不再爆栈。
-- **W2/W3/W4（`loadable_abi_layout`、`lower_llvm_type`、`enum_lowering`）没有用 visited 剪枝**——它们返回的不是 `bool`（`lower_llvm_type` 构造字符串），加 visited 要改签名且被 `renderer.rs` 近 80 处 `&self` 调用。实际做法是 `crates/ql-codegen-llvm/src/emitter.rs:82` 的 `thread_local! { static TYPE_UNFOLDING: RefCell<Vec<(ItemId, Vec<Ty>)>> }` + `TypeUnfoldingGuard`（`:88`，`enter`/`Drop` 成对入出栈），命中即报
+- **W1 `ty_contains_task_handles`（`crates/ql-codegen-llvm/src/emitter.rs:6115`）**：改成 `ty_contains_task_handles_inner(..., visited: &mut Vec<(ItemId, Vec<Ty>)>)`，进入 `Ty::Item` 前 `if visited.contains(&key) { return false }`，出栈时 `visited.pop()`。用 `Vec` 而不是 `HashSet`，因为 `Ty` 没有 `Ord`，且这里要的是「当前路径上的集合」而非全局去重（兄弟字段可以合法地命名同一类型）。
+- **W5 `ty_contains_task_handles_in_runtime_item`（`crates/ql-codegen-llvm/src/analysis.rs:1739`）**：同样拆出 `_inner` 并传 `HashSet`（`:1749` 的签名、`:1744` 的 `&mut HashSet::new()`），所以 `const`/`static` 那条路径（它是 2.1 里 `const` 崩溃的次因）也不再爆栈。
+- **W2/W3/W4（`loadable_abi_layout`、`lower_llvm_type`、`enum_lowering`）没有用 visited 剪枝**——它们返回的不是 `bool`（`lower_llvm_type` 构造字符串），加 visited 要改签名且被 `renderer.rs` 近 80 处 `&self` 调用。实际做法是 `crates/ql-codegen-llvm/src/emitter.rs:74` 的 `thread_local! { ... }`（`:83` 的 `static TYPE_UNFOLDING: std::cell::RefCell<Vec<(ItemId, Vec<Ty>)>>`）+ `TypeUnfoldingGuard`（`:89` 定义、`:95-106` 的 `enter`、`:109-118` 的 `Drop`，成对入出栈），命中即报
   `recursive type `{ty}` has no finite layout for {context}`。**这才是这一族 walker 的修法**，不是「加 visited 返回保守值」。
 - W3/W4 的「按值无穷大类型」仍然应该在 typeck 变成诊断，已按 2.4 落地：新 `crates/ql-typeck/src/type_size.rs`（`check_module`，由 `crates/ql-typeck/src/checker.rs` 的 `analyze_module` 调用）报 ``recursive type `A` has infinite size; the cycle is A.b -> B.a -> A``，按环成员 `BTreeSet<Vec<usize>>` 去重（按最小 index 去重会把整条环吞掉，已修正）。
 - 回归：`crates/ql-typeck/tests/type_size.rs`（8 个用例）+ `ramdon_tests/executable_examples/76_sync_recursive_struct_via_pointer.ql`（`*mut Node` 递归，exit 42）。既有 383 份 golden `.ll` 一个字节都没变。
@@ -195,7 +195,7 @@ fn main() -> Int { let n = Node { next: none, value: 1 }; return n.value }
 
 ### 2.4 顺带补的语义缺口（实测）
 
-`struct A { b: B } struct B { a: A }` **`ql check` 通过**（`byvalue_cycle_checked.ql`），只有 `ql build` 崩。按值互递归类型「无穷大」，语言必须报错。今天 typeck 只有**别名环**检查：`crates/ql-typeck/src/typing.rs:390 check_alias_cycles` / `:422 alias_cycle_chain` / `:457 collect_alias_items_in_type`（报 `cyclic type alias`）。缺一条对称的**结构体/枚举按值环**检查：从每个 struct/enum 出发，沿「不经指针/不经 `Task`」的字段边做 DFS，回到起点即报 `recursive type `A` has infinite size`，并把环上的字段标出来。这也顺带让 W3/W4 不可能被喂进无穷大类型。
+`struct A { b: B } struct B { a: A }` **`ql check` 通过**（`byvalue_cycle_checked.ql`），只有 `ql build` 崩。按值互递归类型「无穷大」，语言必须报错。今天 typeck 只有**别名环**检查：`crates/ql-typeck/src/typing.rs:443 check_alias_cycles` / `:475 alias_cycle_chain` / `:510 collect_alias_items_in_type`（报 `cyclic type alias`）。缺一条对称的**结构体/枚举按值环**检查：从每个 struct/enum 出发，沿「不经指针/不经 `Task`」的字段边做 DFS，回到起点即报 `recursive type `A` has infinite size`，并把环上的字段标出来。这也顺带让 W3/W4 不可能被喂进无穷大类型。
 
 ---
 
@@ -203,8 +203,8 @@ fn main() -> Int { let n = Node { next: none, value: 1 }; return n.value }
 
 | 方案 | 做法 | 为什么 | 结论 |
 | --- | --- | --- | --- |
-| **(a) MIR 层单态化** | 在 `ql-mir` 之后、`ql-codegen-llvm` 之前，按 `(FunctionRef, Vec<Ty>)` 收集实例化，复制 body 并把 `T` 替换成具体类型，产出带实例化键的符号 | 类型实参**已经**在 `Ty::Item.args` 里一路走到 codegen（`crates/ql-codegen-llvm/src/emitter.rs:7861 struct_field_lowerings` 就在做 `generic_type_substitutions` + `substitute_generic_ty`）；MIR 是唯一「既有 CFG、又有 typeck 类型表可查」的位置（`crates/ql-mir/src/module.rs`、`crates/ql-typeck/src/checker.rs:28`）| **采用** |
-| (b) textual specialization（包间现在用的）| 解析前把源码里泛型函数**按调用点复制一份文本**，改名 `__ql_bridge_local_..._generic_Int` | 已实测：它**能**改到 `impl`/`extend` 方法体里的调用点——`spec_from_impl_method.ql` 的 IR 是 `define i64 @ql_2_m(...) { %t0 = call i64 @ql_4___ql_bridge_local_id__generic_Int(i64 6) }`（符号里的 `ql_<模块>_<index>_<name>` 前缀今天的形态见 `crates/ql-codegen-llvm/src/naming.rs:541`，`__inst_` 后缀见 `:556-564`），即方法体里的 `id(6)` 被换成了特化副本。**但它做不了本文要的事**，因为它做的是「把**自由函数**按调用点复制」，方法本身仍是 `impl[T]` 的原始签名：①`build_source_rewrites.rs:29` 只遍历 `ItemKind::Function`（泛型自由函数），`impl`/`extend`/`trait` 方法**永远不是特化源**；②它的类型推断是自带的字符串推断（`inferred_types.rs`、`call_inference.rs`），**穿不过泛型结构体实参**：`impl_generic_calls_generic_free.ql`（`fn grow[T](v: Vec[T])` 被方法体以 `Vec[Int]` 调）与 `spec_from_impl_concrete_generic_struct.ql` 都直接 `does not support generic functions yet`；③替换是**标识符字符串替换**（`crates/ql-cli/src/dependency_generic_bridge/substitutions.rs` 的 `TypeSubstitutions = BTreeMap<String, String>`、`rendering.rs:107 replace_generic_identifiers`），同名标识符会被一起改（capture 风险），且看不见 `Ty`。成本侧：`crates/ql-cli/src/dependency_generic_bridge/` 37 个文件 6563 行、`crates/ql-cli/src/dependency_bridge*.rs` 48 个文件 6894 行 | **不作为方法单态化的路径**。保留它只服务跨包已签名的特化（见第 9 节非目标 3）|
+| **(a) MIR 层单态化** | 在 `ql-mir` 之后、`ql-codegen-llvm` 之前，按 `(FunctionRef, Vec<Ty>)` 收集实例化，复制 body 并把 `T` 替换成具体类型，产出带实例化键的符号 | 类型实参**已经**在 `Ty::Item.args` 里一路走到 codegen（`crates/ql-codegen-llvm/src/emitter.rs:8586 struct_field_lowerings` 就在做 `generic_type_substitutions` + `substitute_generic_ty`）；MIR 是唯一「既有 CFG、又有 typeck 类型表可查」的位置（`crates/ql-mir/src/module.rs`、`crates/ql-typeck/src/checker.rs:128` 的 `TypeckResult`）| **采用** |
+| (b) textual specialization（包间现在用的）| 解析前把源码里泛型函数**按调用点复制一份文本**，改名 `__ql_bridge_local_..._generic_Int` | 已实测：它**能**改到 `impl`/`extend` 方法体里的调用点——`spec_from_impl_method.ql` 的 IR 是 `define i64 @ql_2_m(...) { %t0 = call i64 @ql_4___ql_bridge_local_id__generic_Int(i64 6) }`（符号里的 `ql_<模块>_<index>_<name>` 前缀今天的形态见 `crates/ql-codegen-llvm/src/naming.rs:541-553`，`__inst_` 后缀见 `:555-564`），即方法体里的 `id(6)` 被换成了特化副本。**但它做不了本文要的事**，因为它做的是「把**自由函数**按调用点复制」，方法本身仍是 `impl[T]` 的原始签名：①`crates/ql-cli/src/build_source_rewrites.rs:41` 只遍历 `ItemKind::Function`（泛型自由函数），`impl`/`extend`/`trait` 方法**永远不是特化源**；②它的类型推断是自带的字符串推断（`inferred_types.rs`、`call_inference.rs`），**穿不过泛型结构体实参**：`impl_generic_calls_generic_free.ql`（`fn grow[T](v: Vec[T])` 被方法体以 `Vec[Int]` 调）与 `spec_from_impl_concrete_generic_struct.ql` 都直接 `does not support generic functions yet`；③替换是**标识符字符串替换**（`crates/ql-cli/src/dependency_generic_bridge/substitutions.rs` 的 `TypeSubstitutions = BTreeMap<String, String>`、`rendering.rs:107 replace_generic_identifiers`），同名标识符会被一起改（capture 风险），且看不见 `Ty`。成本侧：`crates/ql-cli/src/dependency_generic_bridge/` 37 个文件 6563 行、`crates/ql-cli/src/dependency_bridge*.rs` 48 个文件 6894 行 | **不作为方法单态化的路径**。保留它只服务跨包已签名的特化（见第 9 节非目标 3）|
 | (c) 全程序 union 下界 | 每种泛型一个 body，`T` 的所有实例化取联合体 | 布局不可预测（`docs/design/type-system.md` 红线「不提供破坏布局可预测性的隐藏装箱」）；`Pair[Int]`/`Pair[Bool]` 会变成 `{ union {i64,i1}, ... }`，FFI/`extern "c"` 边界立刻废掉；错误信息也退化成「union 不匹配」 | **拒绝** |
 
 **(a) 的一句话理由**：单态化需要的唯一新东西是「body 的实例化键」，而类型实参已经在 `Ty::Item.args`、调用目标已经在 `MemberTarget::Method`/`FunctionRef` 里记着；把它做成 MIR 变换**不需要重做推断**，也不会引入新的布局自由度。
@@ -214,7 +214,7 @@ fn main() -> Int { let n = Node { next: none, value: 1 }; return n.value }
 (a) 有个直接可用的优化，而且它解释了 1.1：
 
 - 实例化的**键**是 `(FunctionRef, Vec<Ty>)`（语义正确性要求）。
-- **发射**时按 **ABI 签名**（形参/返回的 LLVM 类型串，`crates/ql-codegen-llvm/src/emitter.rs:874 build_signature` 已经算出每一形参的 `ParamSignature`）再去重一次：两个实例化签名相同就**只 emit 一份 body，两个调用点都指向它**。
+- **发射**时按 **ABI 签名**（形参/返回的 LLVM 类型串，`crates/ql-codegen-llvm/src/emitter.rs:1097 build_signature` 已经算出每一形参的 `ParamSignature`）再去重一次：两个实例化签名相同就**只 emit 一份 body，两个调用点都指向它**。
 - 于是 `Vec[Int]`/`Vec[Bool]` 的 `len` 仍然只出现在 IR 一次（**与今天行为一致，今天靠「布局恰好相同」侥幸得到**），但 `Pair[Int]`/`Pair[Bool]` 的 `get` 会得到两个不同符号——1.3 的静默错编译被结构性排除。
 - 去重是「相同签名必须相同 body」的**信任**：需要（且只需要）在 `T` 只出现在擦除位置时才成立。因此发射端必须**校验收敛**：同一签名的两个实例化，其 body 里出现的常量/字段索引/被调符号必须一致，不一致就报 `monomorphization produced two different bodies for one ABI signature (internal bug)`。这条断言是单态化 pass 的**验收信号**（第 8 节第 3 步）。
 
@@ -229,20 +229,20 @@ parse_source → lower_module(hir) → resolve_module → analyze_types(typeck)
              → lower_mir_with_typeck → analyze_borrowck
 ```
 
-codegen 的输入是 `CodegenInput { module_name, mode, inline_runtime_support, hir, mir, resolution, typeck, runtime_hooks }`（`crates/ql-codegen-llvm/src/api.rs:29 emit_module`）。**单态化放在 `lower_mir_with_typeck` 之后、`analyze_borrowck` 之前**——理由：borrowck 是「每个 body 一次」的分析（`crates/ql-borrowck/src/analyze.rs`），让它**对实例化后的 body 跑**，否则每个实例化都要在借用检查里被特殊对待；而 borrowck 今天只读 MIR（`CleanupKind::Defer` 是唯一 cleanup，见 `docs/design/destructors.md:318` 附近），不需要新的类型信息。
+codegen 的输入是 `CodegenInput { module_name, mode, inline_runtime_support, hir, mir, resolution, typeck, runtime_hooks }`（`crates/ql-codegen-llvm/src/api.rs:18` 的 `CodegenInput`、`:36 emit_module`）。**单态化放在 `lower_mir_with_typeck` 之后、`analyze_borrowck` 之前**——理由：borrowck 是「每个 body 一次」的分析（`crates/ql-borrowck/src/analyze.rs`），让它**对实例化后的 body 跑**，否则每个实例化都要在借用检查里被特殊对待；而 borrowck 今天只读 MIR（cleanup 现在有 `Defer` 与 `Drop` 两种，见 `docs/design/destructors.md` 第 3 节；实测于 2026-12-02），不需要新的类型信息。
 
 | crate | 增量 | 具体物件 |
 | --- | --- | --- |
 | `ql-resolve` | 无（不改）| — |
-| `ql-typeck` | ①新增「按值无穷大类型」诊断（2.4）；②让 `MemberTarget`/`FunctionRef` 之外再暴露**接收者类型**给单态化（今天由 `TypeckResult::expr_ty` 已有，可能不用改）；③`compatible_with` 里 `Ty::Generic(_)` 与任何类型兼容的写法（`crates/ql-typeck/src/types.rs:115-119`）**保持不变**，但 impl 选择要加「更具体者优先」规则（第 7 节）| `crates/ql-typeck/src/types.rs`、`crates/ql-typeck/src/typing.rs:3075 select_method_target`、`crates/ql-typeck/src/checker.rs` |
-| `ql-mir` | ①`BodyOwner` 增实例化承载（见 5.1）；②`MirModule` 增 `instantiations` 索引与 `body_for(key)`；③新增 `instantiate` 模块（复制 body + 类型替换）；④`render.rs` 让 `ql mir` 打出实例化后缀 | `crates/ql-mir/src/module.rs:42`、`crates/ql-mir/src/render.rs`、新 `crates/ql-mir/src/instantiate.rs` |
-| `ql-codegen-llvm` | ①`library_function_refs` 不再过滤方法级 `generics`（`naming.rs:530`）；②`build_signature` 去掉 `:887-892` 的「generic functions yet」拒绝，改为「签名由实例化后的类型算」；③`receiver_param_type` 接受「实例化后的目标类型」而不是 impl 块的裸目标（`naming.rs:579`）；④符号名加实例化后缀（5.2）；⑤`emitter.rs:498 collect_reachable_functions` 的 `visited` 键从 `FunctionRef` 换成「带实例化的 `FunctionRef`」——**这一条不改就会两个实例化共享一个 body** | `naming.rs`、`emitter.rs`、`abi.rs` |
-| `ql-cli`/`ql-driver` | ①`build_source_rewrites.rs:29` 的本地特化在方法上**不再需要**（单态化接管），保留仅做跨包；②`ql check --sync-interfaces` 的 `.qi` 接口里，泛型 impl 方法的表示要带上「泛型块」而不是摊平成具体方法 | `crates/ql-cli/src/build_source_rewrites.rs`、interface 写出侧 |
+| `ql-typeck` | ①新增「按值无穷大类型」诊断（2.4）；②让 `MemberTarget`/`FunctionRef` 之外再暴露**接收者类型**给单态化（今天由 `TypeckResult::expr_ty` 已有，可能不用改）；③`compatible_with` 里 `Ty::Generic(_)` 与任何类型兼容的写法（`crates/ql-typeck/src/types.rs:119-128`）**保持不变**，但 impl 选择要加「更具体者优先」规则（第 7 节）| `crates/ql-typeck/src/types.rs`、`crates/ql-typeck/src/typing.rs:3969 select_method_target`、`crates/ql-typeck/src/checker.rs` |
+| `ql-mir` | ①`BodyOwner` 增实例化承载（见 5.1）；②`MirModule` 增 `instantiations` 索引与 `body_for(key)`；③新增 `instantiate` 模块（复制 body + 类型替换）；④`render.rs` 让 `ql mir` 打出实例化后缀 | `crates/ql-mir/src/module.rs:43`（`pub enum BodyOwner`）、`crates/ql-mir/src/render.rs`、新 `crates/ql-mir/src/instantiate.rs` |
+| `ql-codegen-llvm` | ①`library_function_refs` 不再过滤方法级 `generics`（`crates/ql-codegen-llvm/src/naming.rs:647 library_function_refs`）；②`build_signature` 去掉 `emitter.rs:1124-1129` 的「generic functions yet」拒绝，改为「签名由实例化后的类型算」；③`receiver_param_type` 接受「实例化后的目标类型」而不是 impl 块的裸目标（`naming.rs:696`）；④符号名加实例化后缀（5.2）；⑤`emitter.rs:690 collect_reachable_functions` 的 `visited` 键从 `FunctionRef` 换成「带实例化的 `FunctionRef`」——**这一条不改就会两个实例化共享一个 body** | `naming.rs`、`emitter.rs`、`abi.rs` |
+| `ql-cli`/`ql-driver` | ①`crates/ql-cli/src/build_source_rewrites.rs:29` 的 `render_local_generic_function_specializations`（遍历 `ItemKind::Function` 在 `:41`）在方法上**不再需要**（单态化接管），保留仅做跨包；②`ql check --sync-interfaces` 的 `.qi` 接口里，泛型 impl 方法的表示要带上「泛型块」而不是摊平成具体方法 | `crates/ql-cli/src/build_source_rewrites.rs`、interface 写出侧 |
 | `ql-analysis` | 插入 pass 调用点 | `crates/ql-analysis/src/package.rs:32-37` |
 
 ### 4.1 一个被低估的耦合：MIR 的 local **没有类型**，codegen 去 typeck 查
 
-`crates/ql-mir/src/decl.rs:8 LocalDecl { name, span, mutable, kind, origin, scope }`——**没有 `ty`**。codegen 每次要局部量的类型都去 `typeck.local_ty(hir_local)`（`crates/ql-codegen-llvm/src/emitter.rs:5372`、`:4362`）或 `typeck.expr_ty(expr)`（约 40 处）。
+`crates/ql-mir/src/decl.rs:8 LocalDecl { name, span, mutable, kind, origin, scope }`——**没有 `ty`**。codegen 每次要局部量的类型都去 `typeck.local_ty(hir_local)`（`crates/ql-codegen-llvm/src/emitter.rs:4749`、`:6012`）或 `typeck.expr_ty(expr)`（约 40 处）。
 
 **因此单态化必须同时产出「这个实例化 body 的类型视图」**，否则 codegen 拿到的仍是含 `Ty::Generic("T")` 的类型，等于没单态化。三条可选实现：
 
@@ -252,9 +252,9 @@ codegen 的输入是 `CodegenInput { module_name, mode, inline_runtime_support, 
 | S2 | `TypeckResult::instantiate(owner, generics, args) -> TypeckResult`，每个实例化克隆一份 | 内存 × 实例化数；但实现最省事，可作为第一步的临时形态 |
 | S3 | 把 `ty` 塞进 `LocalDecl` / `Rvalue::Call` 等 MIR 节点 | 与 `docs/design/type-system.md`「类型只有一个来源」的设计冲突，且改动面横跨 `ql-mir` 全 crate |
 
-S1 里「当前 body 的实例化」是 codegen 的**新全局状态**（`Emitter` 里一个 `current_instantiation: Option<InstantiationKey>`），因为 `emit` 的循环（`emitter.rs:103`、`:117`）是「按 body 逐个准备与渲染」。
+S1 里「当前 body 的实例化」是 codegen 的**新全局状态**（`Emitter` 里一个 `current_instantiation: Option<InstantiationKey>`），因为 `emit` 的循环（`crates/ql-codegen-llvm/src/emitter.rs:152` 的 `fn emit`、`:168-192` 按实例化逐个 `build_signature`、`:206-219` 的 `prepare_function` 循环）是「按 body 逐个准备与渲染」。
 
-> **2026-12-01 实现选择：比 S1 更省的一档，没有引入 `TypeView` 也没有 `current_instantiation` 全局态。** 签名上带 `substitutions: Vec<(String, Ty)>`，codegen 需要类型时调 `signature.specialize_ty(ty)`（`crates/ql-codegen-llvm/src/layout.rs:100`）就地替换。`local_types` 的耦合用一处修改解掉：`seed_local_types`（`emitter.rs:5594`）在处理 `LocalOrigin::Binding` 时把 typeck 给的类型过 `specialize_ty`。因此 S1 的「收口 40 处 `input.typeck.expr_ty`」**不需要做**——绝大多数位置拿到的本来就是具体类型（`Vec[Int]`、`Pair[Bool]`），含 `Ty::Generic` 的只有声明侧那几个入口。`TypeckResult` 不动（与 S1 一致）。
+> **2026-12-01 实现选择：比 S1 更省的一档，没有引入 `TypeView` 也没有 `current_instantiation` 全局态。** 签名上带 `substitutions: Vec<(String, Ty)>`，codegen 需要类型时调 `signature.specialize_ty(ty)`（`crates/ql-codegen-llvm/src/layout.rs:100`）就地替换。`local_types` 的耦合用一处修改解掉：`seed_local_types`（`crates/ql-codegen-llvm/src/emitter.rs:5995`）在处理 `LocalOrigin::Binding` 时把 typeck 给的类型过 `specialize_ty`。因此 S1 的「收口 40 处 `input.typeck.expr_ty`」**不需要做**——绝大多数位置拿到的本来就是具体类型（`Vec[Int]`、`Pair[Bool]`），含 `Ty::Generic` 的只有声明侧那几个入口。`TypeckResult` 不动（与 S1 一致）。
 
 ---
 
@@ -294,7 +294,7 @@ pub struct MirModule {
 }
 ```
 
-方案 A 的好处是 `body_for_owner`（`module.rs:26`）与 codegen 的 `function_body_owner`（`naming.rs:569`）可以继续保持「一个函数 = 一个 owner = 一个 body」的等式；坏处是 `BodyOwner` 不再 `Copy`，`ql-mir` 内部有若干按值传的位置要改成引用。方案 B 改动小，但「一个 owner 多个 body」会让 `body_lookup` 的语义分叉，且 `MirModule::body_for_owner(owner)` 的**所有调用点**都要意识到自己可能只拿到底版。
+方案 A 的好处是 `body_for_owner`（`module.rs:26`）与 codegen 的 `function_body_owner`（`crates/ql-codegen-llvm/src/naming.rs:686`）可以继续保持「一个函数 = 一个 owner = 一个 body」的等式；坏处是 `BodyOwner` 不再 `Copy`，`ql-mir` 内部有若干按值传的位置要改成引用。方案 B 改动小，但「一个 owner 多个 body」会让 `body_lookup` 的语义分叉，且 `MirModule::body_for_owner(owner)` 的**所有调用点**都要意识到自己可能只拿到底版。
 
 **实例化键的完整内容**（`InstantiationKey`）：
 
@@ -306,13 +306,13 @@ struct InstantiationKey {
 }
 ```
 
-`impl_args` 的来源是**接收者的 `Ty::Item { item_id, args }`**——它由 `MemberTarget::Method`（`crates/ql-typeck/src/checker.rs:16-19`）指向的方法所在 impl 块 + 调用点 `TypeckResult::expr_ty(被调成员表达式的对象)` 共同决定。
+`impl_args` 的来源是**接收者的 `Ty::Item { item_id, args }`**——它由 `MemberTarget::Method`（`crates/ql-typeck/src/checker.rs:16` 的 `MethodTarget`、`:201` 的 `known_types`）指向的方法所在 impl 块 + 调用点 `TypeckResult::expr_ty(被调成员表达式的对象)` 共同决定。
 
-> **2026-12-01 实现选择：没有 MIR 侧实例化副本，`BodyOwner` 未改。** 实测证明不需要方案 A 或 B：codegen 在 `emit()` 的 prepared 循环里对**同一个 `MirBody`** 按每个实例化重新 `prepare_body`，类型从签名侧 `substitutions`/`specialize_ty` 出，实例化的**键与内容**由 `crates/ql-codegen-llvm/src/mono.rs` 的 `ImplInstantiation { item_id, substitutions, args, receiver_ty }` + `block_instantiations()` 维护（遍历 `hir.items` 的 `Impl`/`Extend`，用 `typeck.known_types()`（`crates/ql-typeck/src/checker.rs:94`，新增）收集每个泛型结构体被用到的具体实参表，跳过残留 `Generic`/`Unknown`，按 `ty_symbol_component` 排序保证确定性）。`SignatureTable::insert` 按 `impl_args` 分裂，`signature_for_call(fn, || 接收者类型)` 选（唯一实例化时不求值接收者类型；多实例化且判不出接收者类型时返回 `None` 而不是瞎猜）。收益：MIR 无副本，`MirModule::body_for_owner` 的语义不分叉（方案 B 的主要风险）。代价：`ql mir` 打印不带实例化后缀，见 5.2。
+> **2026-12-01 实现选择：没有 MIR 侧实例化副本，`BodyOwner` 未改。** 实测证明不需要方案 A 或 B：codegen 在 `emit()` 的 prepared 循环里对**同一个 `MirBody`** 按每个实例化重新 `prepare_body`，类型从签名侧 `substitutions`/`specialize_ty` 出，实例化的**键与内容**由 `crates/ql-codegen-llvm/src/mono.rs` 的 `ImplInstantiation { item_id, substitutions, args, receiver_ty }` + `block_instantiations()` 维护（遍历 `hir.items` 的 `Impl`/`Extend`，用 `typeck.known_types()`（`crates/ql-typeck/src/checker.rs:201`，新增）收集每个泛型结构体被用到的具体实参表，跳过残留 `Generic`/`Unknown`，按 `ty_symbol_component` 排序保证确定性）。`SignatureTable::insert` 按 `impl_args` 分裂，`signature_for_call(fn, || 接收者类型)` 选（唯一实例化时不求值接收者类型；多实例化且判不出接收者类型时返回 `None` 而不是瞎猜）。收益：MIR 无副本，`MirModule::body_for_owner` 的语义不分叉（方案 B 的主要风险）。代价：`ql mir` 打印不带实例化后缀，见 5.2。
 
 ### 5.2 符号命名
 
-今天：`llvm_symbol_name(item_id, name) -> "ql_{index}_{sanitized}"`（`crates/ql-codegen-llvm/src/naming.rs:526`），方法用 `hir.function_owner_item(function_ref)` 的 index（`emitter.rs:965-973`），于是 `first_of` 恒为 `ql_1_first_of`——1.3 的碰撞源。
+今天：`llvm_symbol_name(module_identity, item_id, name) -> "ql_{module}_{index}_{sanitized}"`（`crates/ql-codegen-llvm/src/naming.rs:546`，实测于 2026-12-02），方法用 `hir.function_owner_item(function_ref)` 的 index（`emitter.rs:1208`，`symbol_name` 在 `:148`），于是 `first_of` 的符号带模块前缀——1.3 的碰撞源已经从「同模块内 item index 相同」缩小到「模块身份相同」，`instantiated_symbol_name`（`naming.rs:561`）再往后加 `__inst_<类型>`。
 
 设计：
 
@@ -327,7 +327,7 @@ ql_{impl_item_index}_{method_name}__inst_{A..}_{B..}   // 实例化后缀
 
 ### 5.3 方法选择层要补的两条规则（实测已暴露）
 
-1. **更具体者优先**。今天 `impl[T] Pair[T]{get}` + `impl Pair[Int]{get}` 报 `ambiguous method `get` on type `Pair[Int]`; multiple matching methods found`（`overlap_generic_and_concrete_impl.ql`，消息在 `crates/ql-typeck/src/typing.rs:2978`）。原因是 `compatible_with`（`crates/ql-typeck/src/types.rs:115-119`）把 `Ty::Generic(_)` 写成与任何类型兼容，`select_method_target`（`typing.rs:3075-3131`）因此线性扫出两个候选。设计上必须定一条：**具体实例化 impl 优先于泛型 impl**（Rust/Swift/C++ 都是这个方向，且它让「stdlib 提供泛型默认实现、用户可对某个实例化特化」成为可能），做法是在候选里按「目标类型中 `Ty::Generic` 的个数」排序，取最少者；相等才算 ambiguous。**这是单态化之外必须一起改的一条**，否则迁移 stdlib 时无法特化。
+1. **更具体者优先**。今天 `impl[T] Pair[T]{get}` + `impl Pair[Int]{get}` 报 `ambiguous method `get` on type `Pair[Int]`; multiple matching methods found`（`overlap_generic_and_concrete_impl.ql`，消息在 `crates/ql-typeck/src/typing.rs:3666`）。原因是 `compatible_with`（`crates/ql-typeck/src/types.rs:119-128`）把 `Ty::Generic(_)` 写成与任何类型兼容，`select_method_target`（`crates/ql-typeck/src/typing.rs:3969-4028`）因此线性扫出两个候选。设计上必须定一条：**具体实例化 impl 优先于泛型 impl**（Rust/Swift/C++ 都是这个方向，且它让「stdlib 提供泛型默认实现、用户可对某个实例化特化」成为可能），做法是在候选里按「目标类型中 `Ty::Generic` 的个数」排序，取最少者；相等才算 ambiguous。**这是单态化之外必须一起改的一条**，否则迁移 stdlib 时无法特化。
 2. **期望类型要能向下传给结构体字面量**。今天 `let p = Pair{first:7}` 得到 `Pair`（args 空），于是 `p.first_of()` 报 `unknown member first_of on type Pair`（`call_generic_method_generic_ret.ql`）；`let p: Pair[Int] = Pair{first:7}` 就一切都好。单态化按 `args` 建键，**args 为空就没有键**。因此第 1 步必须包含：结构体字面量在无期望类型时，按**被调用方法的接收者**反向推断（`v.push(5)` 里 `v` 的类型已由绑定给出，通常没问题；但 `Pair{first:7}.first_of()` 这类链式就要）。这条**可以推到第 4 步**，并在中间用一条明确诊断兜住：`cannot infer type arguments for `Pair` here; write `let p: Pair[Int] = ...``。
 
 ---
@@ -350,7 +350,7 @@ ql_{impl_item_index}_{method_name}__inst_{A..}_{B..}   // 实例化后缀
 
 1. `Drop` glue 按**实例化**生成：`impl[T] Drop for Vec[T]` 的 glue 在 `Vec[Int]` 与 `Vec[Bool]` 上是两份（`Vec` 的 `store` 是 `*mut T`，glue 会 `free`，但 `T` 的析构若存在就要分叉）。
 2. `Drop` 的实例化**不能靠 ABI 签名去重**——析构体是用户代码，两份签名相同但 body 不同时必须各自 emit（第 3.1 的收敛断言会因此误报，需要在 glue 实例化上关掉它，或者把它放宽成「body 指令序列一致才合并」）。
-3. `CleanupKind` 今天只有一个变体（`Defer { expr: ExprId }`，`crates/ql-mir/src/scope.rs`），`docs/design/destructors.md` §九 列的 7 处单臂 `match` 都要扩（`crates/ql-codegen-llvm/src/emitter.rs:544`、`:1578`、`:2605`、`:4100`、`crates/ql-codegen-llvm/src/renderer.rs:159`、`crates/ql-borrowck/src/analyze.rs:2828`、`crates/ql-mir/src/render.rs:244`）。单态化**不引入**新的 cleanup 种类，因此这两件事可以并行，但 `Drop` 落地时 `CleanupKind::Drop { instantiation }` 必须带实例化键——**这是它与单态化唯一的耦合点**。
+3. `CleanupKind` 今天只有一个变体（`Defer { expr: ExprId }`，`crates/ql-mir/src/scope.rs`），`docs/design/destructors.md` §九 列的 7 处单臂 `match` 都要扩（`crates/ql-codegen-llvm/src/emitter.rs:736`/`:739`、`:1838`/`:1849`、`:2894`/`:2903`、`:4479`/`:4485`、`crates/ql-codegen-llvm/src/renderer.rs:173`/`:174`、`crates/ql-borrowck/src/analyze.rs:3069`/`:3083`、`crates/ql-mir/src/render.rs:272`/`:273`）。单态化**不引入**新的 cleanup 种类，因此这两件事可以并行，但 `Drop` 落地时 `CleanupKind::Drop { instantiation }` 必须带实例化键——**这是它与单态化唯一的耦合点**。
 4. 一期允许 `impl Drop for X[Int]`（逐实例化手写，实测可用）作为逃生口；泛型 `impl[T] Drop` 只在第 5 步开放，并在第 1–4 步给出明确诊断 `generic `Drop` impls need monomorphization; write `impl Drop for X[Int]` for now`（今天是后端报 `receiver parameter type T`，属于坏错误信息）。
 
 ---
@@ -364,10 +364,10 @@ ql_{impl_item_index}_{method_name}__inst_{A..}_{B..}   // 实例化后缀
 | 事实 | 证据 |
 | --- | --- |
 | `impl Pair[T]` 今天：`:2:11: unresolved type T` + `:3:28: unresolved type T` | `impl_generic_header.ql` |
-| 解析上只有前置 `[..]` 会被当成 impl 的 `generics`：`parse_impl`（`crates/ql-parser/src/parser/item.rs:281-326`）第一行 `let generics = self.parse_generic_params()?;` 然后才 `parse_type()` 目标 | 源码 |
+| 解析上只有前置 `[..]` 会被当成 impl 的 `generics`：`parse_impl`（`crates/ql-parser/src/parser/item.rs:307-350`）第一行 `let generics = self.parse_generic_params()?;`（`:308`）然后才 `parse_type()` 目标（`:309`） | 源码 |
 | 解析器**能**读 `impl Pair[T]`（目标是 `Pair[T]`，`generics` 为空），是 resolve 期才 unresolved | 同上 |
 | `impl[T]` 与目标里的 `T` 目前是一条**同名约定**、不是作用域连接：resolve 只做 `bind_generics(scope, &impl_block.generics)`（`crates/ql-resolve/src/resolver.rs:202`），目标类型里的 `T` 靠这条绑定被识别成 `TypeResolution::Generic` | 源码 |
-| `extend` 已经两种写法都收：`extend[T] Vec[T]` 与 `extend Vec[T]`（解析器对 `[` 做投机 + 回滚，`item.rs:328-350`），两种都 exit 9 | `extend_generic_vec_len.ql`、`extend_vec_implicit.ql` |
+| `extend` 已经两种写法都收：`extend[T] Vec[T]` 与 `extend Vec[T]`（解析器对 `[` 做投机 + 回滚，`crates/ql-parser/src/parser/item.rs:354-367` 的 `parse_extend`），两种都 exit 9 | `extend_generic_vec_len.ql`、`extend_vec_implicit.ql` |
 | `impl[U] Pair[Int]`（泛型块、未用参数）也能检查能跑 | `impl_generic_unused_param.ql` |
 
 理由：`extend` 两种都收是历史包袱（它需要 `extend [T; N]` 这种「泛型只出现在目标里」的形态，解析器只能投机），但 `impl` 侧**没有这个包袱**，而 `impl Pair[T]` 今天是一条不可用的死路。**一条语法只留一种写法**（UNIX 式：不做两套等价拼法）。诊断要求：
@@ -410,14 +410,14 @@ error: impl block generics must be declared before the target type
 - 验收：`two_instantiations_one_method.ql` 的 IR 里 `ql_1_len` **恰好一份**且两个调用点都指向它；`abi_collision_two_layouts.ql` **两份**；收敛断言（3.1）在任何 `fixtures/` 上都不触发；`call_generic_method_generic_ret.ql` 报第 5.3 第 2 条那条 `cannot infer type arguments` 诊断（或直接修好推断）。
 
 **第 5 步**：stdlib 迁移 + 泛型 `Drop`。
-- `stdlib/packages/array/src/lib.ql`（267 行、25 个函数，其中 13 个 `vec_*` 带 `*mut T` witness 形参）改成方法：`vec_new/vec_push/vec_len` → `extend[T] Vec[T] { pub fn new(capacity: Int) -> Vec[T]; pub fn push(var self, value: T); pub fn len(self) -> Int }`，`fixtures/codegen/pass/vec_grow_container.ql` 同步改成方法形态并保留为回归夹具。
+- `stdlib/packages/array/src/lib.ql`（244 行、22 个 `pub fn`，其中 12 个 `vec_*`；`vec_alloc`/`vec_release` 直接收发 `*mut U8`，只有 `vec_element_size` 用 `*mut T`，实测于 2026-12-02）改成方法：`vec_new/vec_push/vec_len` → `extend[T] Vec[T] { pub fn new(capacity: Int) -> Vec[T]; pub fn push(var self, value: T); pub fn len(self) -> Int }`，`fixtures/codegen/pass/vec_grow_container.ql` 同步改成方法形态并保留为回归夹具。
 - 验收：`ql check --sync-interfaces stdlib` exit 0；`ql test stdlib` 全绿；`fixtures/codegen/pass/vec_grow_container.ql` 用 `v.push(1); v.len()` 跑出期望值；`stdlib/packages/array` 里 `vec_*` 自由函数**全部删除**（不许留两套 API——这是本文的目的本身）。
 
 ---
 
 ## 9. 非目标（写清楚，否则范围会涨）
 
-1. **不做 type class / 约束求解**：`where` 子句今天基本不参与（`dependency_generic_bridge.rs:75-88` 里 `where_clause.is_empty()` 几乎是特化的前提），单态化一期**只替换类型参数**，不检查 bounds、不因为 bounds 失败而拒绝实例化。
+1. **不做 type class / 约束求解**：`where` 子句今天基本不参与（`crates/ql-cli/src/dependency_generic_bridge.rs:135-145` 的 `supports_local_function_specialization` 里 `function.where_clause.is_empty()`（`:140`）几乎是特化的前提，实测于 2026-12-02），单态化一期**只替换类型参数**，不检查 bounds、不因为 bounds 失败而拒绝实例化。
 2. **不做 trait object / 动态分发**：`docs/design/type-system.md:82-84` 已定「只有静态分发」。
 3. **不做跨 crate 的实例化链接**：包间的泛型**自由函数**继续走现有 textual specialization（`crates/ql-cli/src/dependency_generic_bridge/`），单态化只在**一个 crate 的 MIR 内**发生。理由：跨 crate 需要「导出的实例化集合」成为一种新的链接工件（`.qi` 里放什么、链接器怎么去重），那是另一个设计。
 4. **不做增量缓存**：每次 `ql build` 重新算实例化。实测基线里没有增量编译，单态化不引入缓存。
@@ -446,11 +446,11 @@ error: impl block generics must be declared before the target type
 - **`drop_generic_with_trait.ql` exit 0 的原因**：已补读 `.ll`——是「方法从未被发射」（`.ll` 里没有 `drop`），不是「glue 被优化掉」也不是「走了另一分支」。见第 6 节。**仍未实测**：真正的 drop glue（scope 退出自动调用）在实例化后长什么样。**2026-12-02 订正**：旧版写“今天 `CleanupKind` 只有 `Defer`，自动析构根本不发生”——**已过时**：`crates/ql-mir/src/scope.rs:34-45` 的 `CleanupKind` 有 `Defer` 与 `Drop` 两个变体，带 `impl Drop` 的局部在作用域退出时真的析构（`ramdon_tests/executable_examples/77_sync_destructors_run_at_scope_exit.ql` exit 42）；实例化后的 drop glue 长什么样仍未单独测过。
 - **实例化的编译时间与 IR 体积**：没有量（没有实现）。
 - **`ql ownership` / `ql borrowck` 在实例化 body 上的行为**：只做了「`analyze_borrowck` 在 MIR 之后」的源码事实核对，没有跑实例化后的借用检查。
-- **`async` 方法 + 泛型**、**`unsafe` 方法 + 泛型**、**闭包捕获 `T`**：只核对了发射端的四处 `lower_llvm_type` 调用点（`emitter.rs:921`、`:947`、`:1219`、`:1316`），**没有探针**。
+- **`async` 方法 + 泛型**、**`unsafe` 方法 + 泛型**、**闭包捕获 `T`**：只核对了发射端的四处 `lower_llvm_type` 调用点（`crates/ql-codegen-llvm/src/emitter.rs:1159`、`:1186`、`:1229`、`:1441`），**没有探针**。
 - **`.qi` 接口（`ql check --sync-interfaces`）在泛型 impl 方法上写出什么**：没测。
 - **`ql test` 与 LSP 在实例化符号上的表现**：没测。
 - **`impl[T] Drop for X[T]` 的 glue 是否已经正确生成**：未测（今天根本没有自动析构，见上一条）。
-- **`where` 子句**：只核对了「它今天几乎不参与」的源码（`dependency_generic_bridge.rs:75-88`），**没有探针**验证 `where T: Something` 在 impl 块上是否解析/是否被检查。
+- **`where` 子句**：只核对了「它今天几乎不参与」的源码（`crates/ql-cli/src/dependency_generic_bridge.rs:135-146`），**没有探针**验证 `where T: Something` 在 impl 块上是否解析/是否被检查。
 
 ---
 

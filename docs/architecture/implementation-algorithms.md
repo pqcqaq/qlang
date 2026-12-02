@@ -74,7 +74,7 @@
 未支持的边界：
 
 - lexer 不做缩进语义。
-- lexer 不拆插值片段：`FormatString` 只保存整段源文本（`crates/ql-lexer/src/lexer.rs:302`）。
+- lexer 不拆插值片段：`FormatString` 只保存整段源文本（`crates/ql-lexer/src/lexer.rs:318` 的 `lex_string` 在 `:329` 取 `self.source[content_start..end]`，实测于 2026-12-02）。
 - lexer 不产出宏 token tree。
 
 ### Parser
@@ -100,7 +100,7 @@
 
 数据与约束：
 
-- AST 节点全部带 span（`crates/ql-ast/src/expr.rs:9`）。
+- AST 节点全部带 span（`crates/ql-ast/src/expr.rs:10-11` 的 `pub struct Expr { pub span: Span, .. }`，实测于 2026-12-02）。
 - declaration name、generic param、param、pattern field、struct literal field、named call arg、closure param 都保留精确 name span。
 - 语法树保留接近源码的表面结构，方便 formatter 与 parser diagnostics。
 
@@ -158,12 +158,12 @@ HIR 不做名称解析与约束求解。查询系统与增量分析要能拆走�
 
 当前保守策略：
 
-- path 只绑定首段：`lookup_value_path` / `lookup_type_path` 只取 `segments.first()`（`crates/ql-resolve/src/resolver.rs:730`、`:736`）。
-- 代码注释也写明“conservative today”（`crates/ql-resolve/src/map.rs:31`）。
-- 未解析诊断只在单段 path root 命中时报：类型位置（`crates/ql-resolve/src/resolver.rs:401-404`）、path pattern（`:494-497`）、struct literal（`:652-655`）。
+- path 只绑定首段：`lookup_value_path` / `lookup_type_path` 只取 `segments.first()`（`crates/ql-resolve/src/resolver.rs:837-842` 的 `lookup_value_path`、`:843-848` 的 `lookup_type_path`，实测于 2026-12-02）。
+- 代码注释也写明“intentionally conservative today”（`crates/ql-resolve/src/map.rs:32`，实测于 2026-12-02）。
+- 未解析诊断只在单段 path root 命中时报：类型位置（`crates/ql-resolve/src/resolver.rs:502-506`）、path pattern（`:592-598`，另见 `:604` 的 `TupleStruct` 与 `:616` 的 `Struct`）、struct literal（`:749-757`，实测于 2026-12-02）。
 - 多段 path 的未解析不报，避免 import / module / prelude 规则未定前产生假阳性。
-- 裸 `Name` 表达式只有一段，查不到时仍报 `unresolved`（`:575-576`）。
-- `self` 在 receiver 作用域外使用报专门诊断（`:565-572`、`:690-697`、`:841-844`）。
+- 裸 `Name` 表达式只有一段，查不到时仍报 `unresolved`（`:675-678` 的 `unresolved_value_diagnostic`，实测于 2026-12-02）。
+- `self` 在 receiver 作用域外使用报专门诊断（`:671-674` 与 `:801-804` 的 `invalid_self_diagnostic`，实测于 2026-12-02）。
 
 `ql-typeck`、`ql-analysis`、`ql-lsp` 都消费同一份 resolution 结果，不重复遍历。
 
@@ -171,24 +171,24 @@ HIR 不做名称解析与约束求解。查询系统与增量分析要能拆走�
 
 `ql-typeck` 是真实的类型检查层，仍保持 first-pass 定位。
 
-- `analyze_module` = `typing::analyze_module` + `duplicates::check_module`（`crates/ql-typeck/src/checker.rs:68`）。
-- `check_module` 只是 `analyze_module(...).into_diagnostics()` 的薄包装，丢掉 query 数据（`crates/ql-typeck/src/checker.rs:63`）。
-主流程分四步（`crates/ql-typeck/src/typing.rs:96`）：
+- `analyze_module` = `typing::analyze_module` + `duplicates::check_module`（`crates/ql-typeck/src/checker.rs:215`，实测于 2026-12-02）。
+- `check_module` 只是 `analyze_module(...).into_diagnostics()` 的薄包装，丢掉 query 数据（`crates/ql-typeck/src/checker.rs:210`，实测于 2026-12-02）。
+主流程分四步（`crates/ql-typeck/src/typing.rs:133` 的 `analyze_module`，实测于 2026-12-02）：
 
 1. `typing::analyze_module` 建 checker。
 2. `check_module` 逐 item 走 `check_function`，记返回类型、参数类型与 `self_type`（`:330`、`:394`）。
 3. `check_block` 线性检查，产出 block tail 类型（`:521`）。
 4. `check_expr(expr, expected)` 递归分派（`:677`）。
 
-结果写入 `TypeckResult`（`crates/ql-typeck/src/checker.rs:28-34`）。
+结果写入 `TypeckResult`（`crates/ql-typeck/src/checker.rs:128-138`，实测于 2026-12-02）。
 - `TypeckResult` 字段：`diagnostics`、`expr_types`、`pattern_types`、`local_types`、`member_targets`。
-- 字段为 private，只经 `expr_ty` / `pattern_ty` / `local_ty` / `member_target` 读（`:36-60`）。
+- 字段为 private，只经 `expr_ty` / `pattern_ty` / `local_ty` / `member_target` 读（`:149-162`，实测于 2026-12-02）。
 - `member_targets` 记录 field / method 的真实目标，后续 query 直接复用。
-- HIR 类型投影用 `lower_type(module, resolution, type_id)`（`crates/ql-typeck/src/types.rs:292`）。
+- HIR 类型投影用 `lower_type(module, resolution, type_id)`（`crates/ql-typeck/src/types.rs:310`，实测于 2026-12-02）。
 
 类型合流规则：
 
-- `value_compatible` 判定 expected 与 actual 兼容（`crates/ql-typeck/src/typing.rs:153`）。
+- `value_compatible` 判定 expected 与 actual 兼容（`crates/ql-typeck/src/typing.rs:222`，递归内核 `value_compatible_inner` 在 `:266`，实测于 2026-12-02）。
 - `unify_branch_types` 两侧兼容时取非 `unknown` 的一侧；不兼容时报 `... must produce a consistent type, found ...` 并返回 `Ty::Unknown`（`:4063`，消息模板在 `:4069`）。
 - `unify_flowing_branch_types` 额外看两侧是否 falls through，决定结果取左、右还是 `Void`（`:4079`）。
 - 无法可靠建模处退化为 `Ty::Unknown`，已落地的诊断照常给出。
@@ -214,7 +214,7 @@ HIR 不做名称解析与约束求解。查询系统与增量分析要能拆走�
 
 `ql-analysis` 是 CLI 与 LSP 共用的分析总入口。
 
-`analyze_source(source)` 的编排顺序固定（`crates/ql-analysis/src/package.rs:30`）：
+`analyze_source(source)` 的编排顺序固定（函数体在 `crates/ql-analysis/src/package.rs:32-38`，实测于 2026-12-02）：
 
 1. `parse_source`，失败直接返回 diagnostics。
 2. `lower_module`。
@@ -229,7 +229,7 @@ HIR 不做名称解析与约束求解。查询系统与增量分析要能拆走�
 `Analysis` 持有九项：ast、hir、mir、resolution、typeck、borrowck、index、runtime_requirements、diagnostics（`crates/ql-analysis/src/types.rs:22`）。
 前三层结果是 ast、hir、mir，语义层结果是 resolution、typeck、borrowck。
 
-- `analyze_package` 读 manifest 后逐文件分析（`crates/ql-analysis/src/package.rs:56`）。
+- `analyze_package` 读 manifest 后逐文件分析（`crates/ql-analysis/src/package.rs:110`，实测于 2026-12-02）。
 - `render_mir` / `render_borrowck` 供 `ql mir` / `ql ownership` 使用（`crates/ql-analysis/src/analysis_queries.rs:286`、`:290`）。
 
 `QueryIndex` 是双阶段索引（`crates/ql-analysis/src/query.rs:264`）：
@@ -317,20 +317,20 @@ semantic tokens 直接投影 occurrence（`crates/ql-analysis/src/query.rs:588`�
 - 语句与表达式分四个入口：`lower_stmt`、`lower_expr_to_operand`（`:1096`、`:1345`）。
 - 另两个写入入口是 `lower_expr_into_target`、`lower_expr_to_place`（`:1731`、`:1914`）。
 - 需要中间值时分配 temp local。
-- `defer` 记为 cleanup registration：`crates/ql-mir/src/lower.rs:1159` 的 `alloc_cleanup` + `:1162` 的 `CleanupKind::Defer { expr }`。（旧版记的 `crates/ql-mir/src/module.rs:160` 今天是 `fn scope_exit_has_work`，cleanup 种类判定在 `module.rs:148-149`。）
+- `defer` 记为 cleanup registration：`crates/ql-mir/src/lower.rs:1164` 的 `alloc_cleanup` + `:1167` 的 `CleanupKind::Defer { expr }`（`实测于 2026-12-02`）。（旧版记的 `crates/ql-mir/src/module.rs:160` 今天是 `fn scope_exit_has_work`，cleanup 种类判定在 `module.rs:148-149`。）
 - `alloc_cleanup` 分配 `CleanupAction { kind, span }`，`kind` 是 `CleanupKind` 的一个臂（`crates/ql-mir/src/scope.rs:27-32`、`:34-45`；今天有 `Defer { expr }` 与 `Drop { local }` 两臂）。
 - 随后插 `StatementKind::RegisterCleanup`（`crates/ql-mir/src/decl.rs:67`）。
-- scope 退出由 `emit_scope_exit` 处理（`crates/ql-mir/src/lower.rs:2809`）：先倒序跑 `cleanups`（`:2823` 的 `RunCleanup`），再跑 `emit_scope_drops`（`:2830`），最后倒序插 `StorageDead`（`:2831`）。
-- 同一处还插 `StatementKind::RunCleanup`（`crates/ql-mir/src/lower.rs:2823`、`crates/ql-mir/src/decl.rs:70`）。
-- `new_block` 先给 `TerminatorKind::Terminate` 占位，后续由 CFG 结构覆盖；未接上的块就停在这里（`crates/ql-mir/src/lower.rs:2933`、占位在 `:2939`）。
+- scope 退出由 `emit_scope_exit` 处理（`crates/ql-mir/src/lower.rs:2874`）：先倒序跑 `cleanups`（`:2889` 的 `RunCleanup`），再跑 `emit_scope_drops`（`:2811`），最后倒序插 `StorageDead`（`:2896-2901`，实测于 2026-12-02）。
+- 同一处还插 `StatementKind::RunCleanup`（`crates/ql-mir/src/lower.rs:2892`、`crates/ql-mir/src/decl.rs:70`，实测于 2026-12-02）。
+- `new_block` 先给 `TerminatorKind::Terminate` 占位，后续由 CFG 结构覆盖；未接上的块就停在这里（`crates/ql-mir/src/lower.rs:2998` 的 `new_block`，占位在 `:3004`，实测于 2026-12-02）。
 
 已 lower 成显式 CFG 的结构：block tail value、`if`、`while`、`loop`、`break`、`continue`、`return`。
-`if` / `while` / `loop` 用 `Branch` 与 `Goto` 拼块（`crates/ql-mir/src/lower.rs:1000` 起）。
+`if` / `while` / `loop` 用 `Branch` 与 `Goto` 拼块（`crates/ql-mir/src/lower.rs:1205-1221` 的 `while`、`:1795` 起的 `if`；`Branch` 构造在 `:1216`、`:1822`、`:1913`，实测于 2026-12-02）。
 
 仍保留为结构化 terminator 的结构（`crates/ql-mir/src/decl.rs:82-105`）：
 
-- `Match { scrutinee, arms, else_target }`（构造在 `crates/ql-mir/src/lower.rs:1853`；`:1584-1585` 是 `lower_question` 的调用点）。
-- `ForLoop { iterable, item_local, is_await, body_target, exit_target }`（构造在 `crates/ql-mir/src/lower.rs:1269`；`:1172-1180` 是 `break` 的处理）。
+- `Match { scrutinee, arms, else_target }`（构造在 `crates/ql-mir/src/lower.rs:1890`；`:1622` 是 `lower_question` 的调用点，函数在 `:1647`，实测于 2026-12-02）。
+- `ForLoop { iterable, item_local, is_await, body_target, exit_target }`（构造在 `crates/ql-mir/src/lower.rs:1274`；`:1177-1180` 是 `break` 的处理，实测于 2026-12-02）。
 
 `TerminatorKind` 没有单独的 await 变体：async 迭代只靠 `ForLoop::is_await` 标记。
 local、block、scope、cleanup、closure identity 都是稳定 ID。
@@ -363,7 +363,7 @@ closure capture 已 materialize 到 `ClosureDecl`。
 
 当前真实生效的事实：
 
-- `StorageLive` / `StorageDead` 把 local 在 `Available` / `Unavailable` 之间切换（`crates/ql-borrowck/src/analyze.rs:603-604`）。
+- `StorageLive` / `StorageDead` 把 local 在 `Available` / `Unavailable` 之间切换（`crates/ql-borrowck/src/analyze.rs:633-634`，另一处合并分支在 `:2886`，实测于 2026-12-02）。
 - direct local receiver 只有一个 `move self` method 候选时触发 consume（`unique_move_receiver_reason`，`:1123`）。
 - 判定条件写在 `:1162`：候选数为 1、全是 move receiver。
 - `RunCleanup` 驱动 deferred expr 的 read / consume / root write（`apply_cleanup`，`:2796`）。
@@ -371,9 +371,9 @@ closure capture 已 materialize 到 `ClosureDecl`。
 - `move` closure 创建时消费 direct-local capture，非 `move` capture 记为 read（`:1021-1049`）。
 - closure 的 escape 分四类记录（`crates/ql-borrowck/src/closure.rs:17-22`）。
 - 四类是 `Return`、`CallArgument`、`CallCallee`、`CapturedByClosure`。
-- 记录点在 `crates/ql-borrowck/src/analyze.rs:2602`、`:2654`、`:2662`、`:2691`。
+- 记录点在 `crates/ql-borrowck/src/analyze.rs:2869`（`ClosureEscapeKind::Return`）、`:2921`（`CallCallee`）、`:2929`（`CallArgument`）、`:2958`（`CapturedByClosure`，实测于 2026-12-02）。
 
-未支持的边界：没有 borrow kind / lifetime 求解，没有完整 call contract。drop elaboration **已经做了**：`CleanupKind::Drop` + `$drop_flag` + `run_cleanup` 链，作用域退出自动析构（struct 字段与数组元素递归，`crates/ql-typeck/src/drop_impl.rs:90 fn needs_drop`）。落点：`crates/ql-mir/src/scope.rs:34-45`、`crates/ql-mir/src/lower.rs:2594 register_drop`、`:2667 register_param_drop`、`:2690 emit_reassignment_drop_flag`、`:2746 emit_scope_drops`、`:2809 emit_scope_exit`。这些要在此框架上扩，而不是回 HIR 做影子分析。
+未支持的边界：没有 borrow kind / lifetime 求解，没有完整 call contract。drop elaboration **已经做了**：`CleanupKind::Drop` + `$drop_flag` + `run_cleanup` 链，作用域退出自动析构（struct 字段与数组元素递归，`crates/ql-typeck/src/drop_impl.rs:90 fn needs_drop`）。落点：`crates/ql-mir/src/scope.rs:34-45`、`crates/ql-mir/src/lower.rs:2659 register_drop`、`:2732 register_param_drop`、`:2755 emit_reassignment_drop_flag`、`:2811 emit_scope_drops`、`:2874 emit_scope_exit`（实测于 2026-12-02）。这些要在此框架上扩，而不是回 HIR 做影子分析。
 
 ## 后端与工具链层
 
@@ -381,17 +381,17 @@ closure capture 已 materialize 到 `ClosureDecl`。
 
 `ql-codegen-llvm` 只消费上游分析结果，输出**文本 LLVM IR**。
 
-- 入口 `emit_module(CodegenInput) -> Result<String, CodegenError>`（`crates/ql-codegen-llvm/src/api.rs:29`）。
+- 入口 `emit_module(CodegenInput) -> Result<String, CodegenError>`（`crates/ql-codegen-llvm/src/api.rs:36`，`CodegenInput` 在 `:18`，实测于 2026-12-02）。
 - `CodegenInput` 字段：`module_name`、`mode`、`inline_runtime_support`、`hir`、`mir`、`resolution`、`typeck`、`runtime_hooks`（`:18`）。
 - `CodegenMode::{Program, Library}` 决定是否生成宿主入口（`:13`）。
 - 返回类型是 `String`，即 IR 文本。
 - 仓库不链接 libLLVM。`crates/ql-codegen-llvm/Cargo.toml` 的依赖全为仓内 crate。
 - `Cargo.lock` 里没有 `llvm-sys`，也没有 `inkwell`。
-- module 头由 `render_module` 手写（`crates/ql-codegen-llvm/src/emitter.rs:6862`）。
+- module 头由 `render_module` 手写（`crates/ql-codegen-llvm/src/emitter.rs:7663`，实测于 2026-12-02）。
 - 头里依次写：`; generated by ql-codegen-llvm P4 backend foundation`、`ModuleID`、`source_filename`、`target triple`（`:6866` 起，triple 在 `:6880`）。
-- target triple 由编译期 `ARCH` / `OS` 映射，例如 x86_64 Windows 用 `x86_64-pc-windows-msvc`（`crates/ql-codegen-llvm/src/naming.rs:490-491`）。
+- target triple 由编译期 `ARCH` / `OS` 映射，例如 x86_64 Windows 用 `x86_64-pc-windows-msvc`（`crates/ql-codegen-llvm/src/naming.rs:525-533` 的 `default_target_triple`，`windows` 臂在 `:528`，实测于 2026-12-02）。
 
-当前 lowering 顺序（`ModuleEmitter::emit`，`crates/ql-codegen-llvm/src/emitter.rs:88`）：
+当前 lowering 顺序（`ModuleEmitter::emit`，`crates/ql-codegen-llvm/src/emitter.rs:152`，实测于 2026-12-02）：
 
 1. 定函数集合：Program 从入口做可达性遍历，Library 走 `collect_library_functions`（`:89-95`、`:458`、`:480`、`:493`）。
 2. 逐个建签名；Program 模式入口还要过 `main` 形状校验（`:98-105`、`:1051-1075`）。
@@ -409,7 +409,7 @@ closure capture 已 materialize 到 `ClosureDecl`。
 
 async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状态机：
 
-1. async body 额外发射 `{llvm_name}__async_body`（`crates/ql-codegen-llvm/src/emitter.rs:1038`）。
+1. async body 额外发射 `{llvm_name}__async_body`（`crates/ql-codegen-llvm/src/emitter.rs:1295`，实测于 2026-12-02）。
 2. 任务创建包装的入口名是 `{llvm_name}__async_entry`（`:7224`）。
 3. 入口按需检查 hook：`ExecutorSpawn`、`TaskAwait`、`TaskResultRelease`、`AsyncTaskCreate`、`AsyncFrameAlloc`（`:990-1044`）。
 4. 缺 hook 时返回 unsupported diagnostic，不 panic。
@@ -430,23 +430,23 @@ async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状�
 已支持的类型：`Bool`、`Void`、`Int` / `UInt` / `I8`–`I64` / `U8`–`U64` / `ISize` / `USize`、`F32` / `F64`、`String`、`Callable`、`TaskHandle`。
 聚合类型已支持：已知长度 `Array`、非 void `Tuple`、`Struct`、`Enum`、无参 `TypeAlias`。
 
-类型映射对 builtin 形状写在 `crates/ql-codegen-llvm/src/abi.rs:38-85 fn lower_llvm_type`；聚合类型（`Ty::Item`）的 lowering 在 `crates/ql-codegen-llvm/src/emitter.rs:8439 fn lower_llvm_type`（`Ty::Item` 分支在 `:8473`、`:8543`）与 `:8586 fn struct_field_lowerings`。（旧版记的 `emitter.rs:7632-7652` 附近没有 `Ty::Item` 分支。）
+类型映射对 builtin 形状写在 `crates/ql-codegen-llvm/src/abi.rs:38-85 fn lower_llvm_type`；聚合类型（`Ty::Item`）的 lowering 在 `crates/ql-codegen-llvm/src/emitter.rs:8439 fn lower_llvm_type`（`Ty::Item` 分支在 `:8473`）与 `:8586 fn struct_field_lowerings`；`loadable_abi_layout`（`:8499`）里另有一份 `Ty::Item` 分支在 `:8543`。（旧版记的 `emitter.rs:7632-7652` 附近没有 `Ty::Item` 分支。）
 已支持的控制流：分支、`while`、`loop`、`break` / `continue`、`return`、白名单内 `match` 与 `for`、直接调用。
-`Char`、`Bytes`、`Never` 落 `_` 默认分支报 unsupported（`crates/ql-codegen-llvm/src/abi.rs:80-83`）；`Pointer` **不落兜底**：`abi.rs:65` 就是 `Ty::Pointer { .. } => Ok("ptr")`。
+`Char`、`Bytes`、`Never` 落 `_` 默认分支报 unsupported（`crates/ql-codegen-llvm/src/abi.rs:83-86` 的兜底臂）；`Pointer` **不落兜底**：`crates/ql-codegen-llvm/src/abi.rs:68` 就是 `Ty::Pointer { .. } => Ok("ptr")`（实测于 2026-12-02）。
 
 这几条 diagnostic 是“该形状超出受控子矩阵”的兜底，不是整类语法一律不做：
 
-- generic function 不发射：`crates/ql-codegen-llvm/src/emitter.rs:1124-1129` 在 `!function.generics.is_empty()` 时报 `LLVM IR backend foundation does not support generic functions yet`（旧版记的 `emitter.rs:885` 是 `collect_operand_function_values` 里一个分支的尾 `}`，已在别处）。
+- generic function 不发射：`crates/ql-codegen-llvm/src/emitter.rs:1124-1129` 在 `!function.generics.is_empty()` 时报 `LLVM IR backend foundation does not support generic functions yet`（旧版此处记的行号是一个分支的尾 `}`；`collect_operand_function_values` 定义在 `emitter.rs:848`，符号一律按定义处查）。
 - `match` 只支持 `SupportedMatchLowering` 里的八种形状（`crates/ql-codegen-llvm/src/shapes.rs:182-214`）。
   分别是 `Bool`、`GuardOnly`、`BoolGuarded`、`Integer`、`IntegerGuarded`、`String`、`StringGuarded`、`Enum`。
-  其余形状报 unsupported（`crates/ql-codegen-llvm/src/emitter.rs:3492`）。
+  其余形状报 unsupported（`crates/ql-codegen-llvm/src/emitter.rs:3835` 的 `does not support `match` lowering yet`，实测于 2026-12-02）。
 - `for` / `for await` 只支持 iterable 是已知长度 `Array` 或同型 `Tuple`（`crates/ql-codegen-llvm/src/shapes.rs:140-143`、`:151-170`）。
-- 其余 iterable 形状报 unsupported（`crates/ql-codegen-llvm/src/emitter.rs:3518`）。
+- 其余 iterable 形状报 unsupported（`crates/ql-codegen-llvm/src/emitter.rs:3859-3862` 的 `for await` / `for` 两条消息，实测于 2026-12-02）。
 - cleanup 支持 `CleanupKind::Defer` 与 `CleanupKind::Drop`：`defer` 的表达式要在 `supports_cleanup_expr` 白名单内（`crates/ql-codegen-llvm/src/emitter.rs:4489`），`Drop` 臂直接放行（`:4485`，判定入口 `:4472 fn supports_cleanup_action`）。
 - 其余 cleanup 报 unsupported（`crates/ql-codegen-llvm/src/emitter.rs:3287` 判定、`:3291` 的 diagnostic）。
-- callable 的 const/static value 只在能解析到唯一 function 或 closure 目标时发射（`crates/ql-codegen-llvm/src/emitter.rs:3974-4023`）。
+- callable 的 const/static value 只在能解析到唯一 function 或 closure 目标时发射（`crates/ql-codegen-llvm/src/emitter.rs:4425` 的 `does not support callable const/static values yet`，实测于 2026-12-02）。
 - 解析不到唯一目标时报 unsupported（`:4023`）。
-- field 与 index projection 的少数类型组合走不通时报 unsupported（`crates/ql-codegen-llvm/src/emitter.rs:5764`、`:5809`）。
+- field 与 index projection 的少数类型组合走不通时报 unsupported（`crates/ql-codegen-llvm/src/emitter.rs:6510`、`:6555` 的 `does not support field or index projections yet`，实测于 2026-12-02）。
 
 未支持形态一律返回结构化 diagnostic，不 panic，也不静默产出错误 IR。
 
@@ -456,7 +456,7 @@ async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状�
 
 `ql-driver` 把“分析成功”变成“产物成功”。它不做 CLI 参数解析，也不做语义分析。
 
-`build_file` 调用链（`crates/ql-driver/src/build.rs:257`、`:261`、`:289-291`）：
+`build_file` 调用链（`crates/ql-driver/src/build.rs:257` 的 `intermediate_ir`、`:269` 的 `build_file`、`:273` 的 `build_file_with_link_inputs`，源码读入后在 `:290` 转 `build_source_with_link_inputs`，实测于 2026-12-02）：
 
 1. 校验输入是单文件，读源码。
 2. 若带 C header 请求，先确认 `emit` 是 `dylib` 或 `staticlib`，否则返回 invalid input（`:289-291`）。
@@ -514,7 +514,7 @@ async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状�
 8. 默认路径按 surface 分：`target/ql/ffi/{stem}.h`、`{stem}.imports.h`、`{stem}.ffi.h`（`:232-256`）。
 9. include guard 按最终头文件名生成，三份头可以并存（`:625`）。
 10. `ql ffi header` 默认写 `target/ql/ffi/`（`:232-251`）。
-   `ql build --header*` 默认写主产物同目录（`crates/ql-driver/src/build.rs:776-799`）。
+   `ql build --header*` 默认写主产物同目录（`crates/ql-cli/src/build_outputs.rs:145-166` 的 `default_build_header_output_path` 取 `artifact_path.parent()`，实测于 2026-12-02）。
 
 头文件生成建立在 analysis 之后。CLI 不重新扫语法树，也不手写第二套类型映射。
 
@@ -522,9 +522,9 @@ async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状�
 
 `ql-cli` 是有意保持克制的薄入口。
 
-- `main` 返回 `ExitCode`，`run()` 返回 `Result<(), u8>`（`crates/ql-cli/src/main.rs:97`、`:104`）。
-- `is_version_command` 先处理 `--version` / `version`，多带参数报错（`crates/ql-cli/src/main.rs:111`）。
-- 其余按命令名路由（`crates/ql-cli/src/main.rs:120-168`）。
+- `main` 返回 `ExitCode`，`run()` 返回 `Result<(), u8>`（`crates/ql-cli/src/main.rs:107`、`:114`，实测于 2026-12-02）。
+- `is_version_command` 先处理 `--version` / `version`，多带参数报错（判定函数在 `crates/ql-cli/src/cli_version.rs:4`，调用点在 `crates/ql-cli/src/main.rs:121`，实测于 2026-12-02）。
+- 其余按命令名路由（`crates/ql-cli/src/main.rs:123-171`）。
 
 命令与目标 crate：
 
@@ -542,7 +542,7 @@ async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状�
 `ql project` 的查询子命令：`targets`、`status`、`graph`、`dependents`、`dependencies`（`crates/ql-cli/src/cli_usage.rs:18-27`）。
 维护与生命周期子命令分两组。
 第一组：`target add`、`lock`、`emit-interface`。
-第二组：`init`、`add`、`remove`、`add-dependency`、`remove-dependency`（`crates/ql-cli/src/cli_usage.rs:22-41`）。
+第二组：`init`、`add`、`remove`、`add-dependency`、`remove-dependency`（`crates/ql-cli/src/cli_usage.rs:29-38`，实测于 2026-12-02）。
 
 命令全表在 `crates/ql-cli/src/cli_usage.rs:4-46`。
 支持的命令分组列出。
