@@ -1304,7 +1304,9 @@ impl<'a> Checker<'a> {
         match &self.module.expr(expr_id).kind {
             ExprKind::Name(_) => matches!(
                 self.resolution.expr_resolution(expr_id),
-                Some(ValueResolution::Local(_)) | Some(ValueResolution::Param(_))
+                Some(ValueResolution::Local(_))
+                    | Some(ValueResolution::Param(_))
+                    | Some(ValueResolution::SelfValue)
             ),
             _ => false,
         }

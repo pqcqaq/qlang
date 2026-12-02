@@ -731,6 +731,19 @@ impl<'a> BodyAnalyzer<'a> {
                             reason,
                             reporter.as_deref_mut(),
                         );
+                    } else if index == 0 && self.call_receiver_is_a_reference(callee) {
+                        // A `self` / `var self` receiver is a reference to the
+                        // caller's place, so the call reads it rather than
+                        // moving it out. Consuming it here would report a
+                        // destructor-owning value as used after move even
+                        // though the callee never took ownership.
+                        self.read_operand(
+                            states,
+                            refinements,
+                            &arg.value,
+                            span,
+                            reporter.as_deref_mut(),
+                        );
                     } else {
                         // Ordinary arguments are passed by value, so a type with a
                         // `Drop` implementation moves into the callee.
@@ -886,6 +899,20 @@ impl<'a> BodyAnalyzer<'a> {
             return;
         };
         if !self.typeck.drop_impls().needs_drop(&ty) {
+            return;
+        }
+        // The receiver place is already borrowed storage: a `self` / `var self`
+        // receiver names the caller's value rather than owning one of this frame,
+        // so `&self` hands out the caller's own place and inherits the
+        // receiver's lifetime instead of naming a value this frame destroys. The
+        // bridge needs exactly that to forward a reference receiver without
+        // copying it into a second owner.
+        if place.projections.is_empty()
+            && matches!(
+                self.body.local(place.base).origin,
+                ql_mir::LocalOrigin::Receiver
+            )
+        {
             return;
         }
 
@@ -1079,6 +1106,22 @@ impl<'a> BodyAnalyzer<'a> {
             }
             Operand::Constant(_) => None,
         }
+    }
+
+    /// Whether `callee` is a method taking its receiver by reference.
+    ///
+    /// Only a direct `impl`/`extend` method names the receiver kind here; a
+    /// call through a value or a function pointer passes every argument by value.
+    fn call_receiver_is_a_reference(&self, callee: &Operand) -> bool {
+        let Operand::Constant(Constant::Function { function, .. }) = callee else {
+            return false;
+        };
+        let function = self.hir.function(*function);
+        matches!(
+            function.params.first(),
+            Some(Param::Receiver(receiver))
+                if matches!(receiver.kind, ReceiverKind::ReadOnly | ReceiverKind::Mutable)
+        )
     }
 
     fn classify_task_handle_unary_operand_with_refinements(

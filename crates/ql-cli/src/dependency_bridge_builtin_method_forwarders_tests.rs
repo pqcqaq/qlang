@@ -113,11 +113,13 @@ extend String {
 
     assert_eq!(declarations.len(), 1);
     let rendered = &declarations[0];
+    // `self` is a reference, so the forwarder passes the receiver's address
+    // rather than a copy that would become a second owner.
     assert!(rendered.starts_with(
-        "extern \"c\" fn __ql_bridge_method_texts_String_size(receiver: String) -> Int"
+        "extern \"c\" fn __ql_bridge_method_texts_String_size(receiver: *const String) -> Int"
     ));
     assert!(rendered.contains("extend String {\n    pub fn size(self) -> Int {\n"));
-    assert!(rendered.contains("return __ql_bridge_method_texts_String_size(self)"));
+    assert!(rendered.contains("return __ql_bridge_method_texts_String_size(unsafe { &self })"));
 }
 
 #[test]

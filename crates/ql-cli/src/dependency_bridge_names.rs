@@ -183,7 +183,6 @@ fn render_imported_dependency_method_forwarder(
     let ffi_params =
         render_dependency_bridge_method_ffi_param_list(receiver_type, function, contents);
     let method_params = render_dependency_bridge_method_param_list(function, contents)?;
-    let args = render_dependency_bridge_method_arg_list("self", function);
     let return_suffix = render_dependency_bridge_return_suffix(function, contents);
     let export_name = dependency_public_method_export_name(
         module_import_path,
@@ -197,11 +196,14 @@ fn render_imported_dependency_method_forwarder(
         "    {visibility}fn {}({method_params}){return_suffix} {{\n",
         function.name
     ));
-    let _ = receiver_kind;
+    let forwarded_args = render_dependency_bridge_method_arg_list(
+        &render_dependency_bridge_ffi_receiver_arg("self", Some(receiver_kind)),
+        function,
+    );
     if function.return_type.is_some() {
-        rendered.push_str(&format!("        return {export_name}({args})\n"));
+        rendered.push_str(&format!("        return {export_name}({forwarded_args})\n"));
     } else {
-        rendered.push_str(&format!("        {export_name}({args})\n"));
+        rendered.push_str(&format!("        {export_name}({forwarded_args})\n"));
     }
     rendered.push_str("    }\n}");
     Some(rendered)
@@ -238,18 +240,23 @@ pub(crate) fn render_dependency_public_method_export_wrapper(
     let mut rendered =
         format!("extern \"c\" pub fn {export_name}({ffi_params}){return_suffix} {{\n");
     if matches!(receiver_kind, ReceiverKind::Mutable) {
+        // A `var self` method needs an assignable receiver place, and the
+        // bridge's `receiver` binding is one that may not be written. Rebinding
+        // it as a `var` gives the call a writable place; a pointer is a plain
+        // copy, so this rebinding owns nothing and its scope exit destroys
+        // nothing.
         rendered.push_str("    var bridge_receiver = receiver\n");
     }
+    let call = render_dependency_bridge_ffi_method_call(
+        receiver_name,
+        Some(receiver_kind),
+        function.name.as_str(),
+        &method_call_args,
+    );
     if function.return_type.is_some() {
-        rendered.push_str(&format!(
-            "    return {receiver_name}.{}{method_call_args}\n",
-            function.name
-        ));
+        rendered.push_str(&format!("    return {call}\n"));
     } else {
-        rendered.push_str(&format!(
-            "    {receiver_name}.{}{method_call_args}\n",
-            function.name
-        ));
+        rendered.push_str(&format!("    {call}\n"));
     }
     rendered.push('}');
     Some(rendered)
@@ -313,11 +320,66 @@ fn render_dependency_bridge_method_ffi_param_list(
     function: &FunctionDecl,
     contents: &str,
 ) -> String {
+    let receiver_kind = dependency_bridge_receiver_kind(function);
     let regular_params = render_dependency_bridge_param_list(function, contents);
+    let receiver = render_dependency_bridge_ffi_receiver(struct_name, receiver_kind);
     if regular_params.is_empty() {
-        format!("receiver: {struct_name}")
+        receiver
     } else {
-        format!("receiver: {struct_name}, {regular_params}")
+        format!("{receiver}, {regular_params}")
+    }
+}
+
+/// The bridge receiver parameter, spelled as the pointer the method actually needs.
+///
+/// A `self` / `var self` receiver is a *reference* to the caller's place, so
+/// the bridge must hand the callee that place rather than a copy: a by-value
+/// receiver parameter would make the wrapper a second owner, and a type with a
+/// `Drop` implementation would be destroyed when the wrapper returns -- the
+/// destructor then tears down the record the caller is still holding. Only a
+/// `move self` receiver owns the value, so only it still crosses by value.
+pub(crate) fn render_dependency_bridge_ffi_receiver(
+    struct_name: &str,
+    receiver_kind: Option<ReceiverKind>,
+) -> String {
+    match receiver_kind {
+        Some(ReceiverKind::Mutable) => format!("receiver: *mut {struct_name}"),
+        Some(ReceiverKind::ReadOnly) => format!("receiver: *const {struct_name}"),
+        Some(ReceiverKind::Move) | None => format!("receiver: {struct_name}"),
+    }
+}
+
+/// The expression a bridge body passes as the receiver argument.
+///
+/// The parameter is `self` on the forwarding side and `receiver` on the
+/// exporting side, and a reference receiver needs its address taken.
+pub(crate) fn render_dependency_bridge_ffi_receiver_arg(
+    name: &str,
+    receiver_kind: Option<ReceiverKind>,
+) -> String {
+    match receiver_kind {
+        Some(ReceiverKind::Mutable) | Some(ReceiverKind::ReadOnly) => {
+            format!("unsafe {{ &{name} }}")
+        }
+        Some(ReceiverKind::Move) | None => name.to_owned(),
+    }
+}
+
+/// The receiver text a bridge body calls the method through.
+///
+/// A pointer receiver is dereferenced and the whole call happens inside
+/// `unsafe`; a by-value `move self` receiver is called directly.
+pub(crate) fn render_dependency_bridge_ffi_method_call(
+    name: &str,
+    receiver_kind: Option<ReceiverKind>,
+    method: &str,
+    args: &str,
+) -> String {
+    match receiver_kind {
+        Some(ReceiverKind::Mutable) | Some(ReceiverKind::ReadOnly) => {
+            format!("unsafe {{ (*{name}).{method}{args} }}")
+        }
+        Some(ReceiverKind::Move) | None => format!("{name}.{method}{args}"),
     }
 }
 
