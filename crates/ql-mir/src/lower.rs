@@ -2013,6 +2013,33 @@ impl<'a> BodyBuilder<'a> {
         }
     }
 
+    /// Lower the receiver of a method call whose declaration takes `var self`.
+    ///
+    /// A `var self` receiver is passed as the address of the caller's place, so
+    /// writes inside the callee reach that place. Lowering the receiver
+    /// expression *as an operand* would materialize a dereference — an
+    /// `(*pointer).method()` receiver becomes a temporary holding a copy of the
+    /// pointee — and the callee would then write to that discarded copy.
+    /// Lowering it *as a place* keeps the `Deref` projection, so the emitter
+    /// passes the address the pointer names.
+    fn lower_receiver_operand(
+        &mut self,
+        object: ExprId,
+        function: hir::FunctionRef,
+        current: BasicBlockId,
+        scope: ScopeId,
+    ) -> (BasicBlockId, Operand) {
+        let mutable_receiver = matches!(
+            self.hir.function(function).params.first(),
+            Some(hir::Param::Receiver(receiver)) if receiver.kind == ReceiverKind::Mutable
+        );
+        if mutable_receiver {
+            let (current, place) = self.lower_expr_to_place(object, current, scope);
+            return (current, Operand::Place(place));
+        }
+        self.lower_expr_to_operand(object, current, scope)
+    }
+
     fn lower_call_rvalue(
         &mut self,
         callee: ExprId,
@@ -2037,7 +2064,8 @@ impl<'a> BodyBuilder<'a> {
                 // of through a value, so it has no receiver to lower or pass:
                 // the callee alone carries everything the call needs.
                 let (current, lowered) = if takes_receiver(self.hir, function) {
-                    let (current, receiver) = self.lower_expr_to_operand(*object, current, scope);
+                    let (current, receiver) =
+                        self.lower_receiver_operand(*object, function, current, scope);
                     (
                         current,
                         vec![CallArgument {
