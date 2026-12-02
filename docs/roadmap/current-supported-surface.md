@@ -24,7 +24,7 @@
 
 仓库没有 `.github/`、`spec/`、`rfcs/`、`benchmarks/`。因此没有 CI，也没有基准测试。
 
-当前已知不绿只剩一条：仓库根 `ql check .` 退出 1，报 **54 条 error、29 个文件、41 个文件 ok**（**2026-12-02 实测**，HEAD `6c3d9b0f`：`target/lead9/debug/ql.exe check .` → `error:` 54 行、`ok:` 41 行，涉及的源文件 29 个），扫到的是有意保留的负例。54 = `tests/codegen/fail/` 8 个文件 + `tests/ui/` 21 个文件（其中 `tests/ui/type_question_mark_on_plain_value.ql:11:22` 是本次新加的负例）。
+当前已知不绿只剩一条：仓库根 `ql check .` 退出 1，报 **54 条 error、29 个文件、41 个文件 ok**（**2026-12-02 实测**，HEAD `86aed594`：`target/lead9/debug/ql.exe check .` → `error:` 54 行、`ok:` 41 行，涉及的源文件 29 个），扫到的是有意保留的负例。54 = `tests/codegen/fail/` 8 个文件 + `tests/ui/` 21 个文件（其中 `tests/ui/type_question_mark_on_plain_value.ql:11:22` 是本次新加的负例）。
 
 `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前失败的是 `ffi_exports_load_from_c_dynamic_harnesses` 与 `ffi_committed_examples_run`，根因是 MinGW 链路不认 `-Xlinker /EXPORT:`；现在 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 按工具链分流，MinGW 改写 `<stem>.export.def`（`:701`）。
 
@@ -134,7 +134,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 加锁对象：最终产物、链接输入、build-side header、`ql ffi header` 输出、`.qi` 输出、manifest 与 lockfile。
 
-仓库根 `ql check .` 退出 1。它报 **54 条 error，涉及 29 个文件，另 41 个文件 ok**（**2026-12-02 实测**，HEAD `6c3d9b0f`）。
+仓库根 `ql check .` 退出 1。它报 **54 条 error，涉及 29 个文件，另 41 个文件 ok**（**2026-12-02 实测**，HEAD `86aed594`）。
 
 原因是 `tests/ui/` 和 `tests/codegen/` 的负例被一起扫到。
 
