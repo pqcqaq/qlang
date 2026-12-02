@@ -97,9 +97,9 @@ ramdon_tests/           已提交的 executable smoke 语料（310 个文件）
 docs/                   VitePress 文档站、路线图、设计稿
 ```
 
-`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 310 个文件都受版本控制（实测于 2026-12-02：86 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 的 `.ql`、2 个 `README`）。
+`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 310 个文件都受版本控制（实测于 2026-12-03：86 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 的 `.ql`、2 个 `README`）。
 
-规模参考（实测于 2026-12-02）：`crates/` 下 485367 行 Rust（约 48.5 万，含测试）与 1075 个 `.rs` 文件，`ql-cli` 451 个 `.rs`，`ql-lsp` 437 个 `.rs`。
+规模参考（实测于 2026-12-03）：`crates/` 下 487317 行 Rust（约 48.7 万，含测试）与 1080 个 `.rs` 文件，`ql-cli` 455 个 `.rs`，`ql-lsp` 437 个 `.rs`。
 
 ## 后端
 
