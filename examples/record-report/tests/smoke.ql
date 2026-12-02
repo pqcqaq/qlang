@@ -37,11 +37,26 @@ use std.io.free_string as free_string
 use std.io.read_file as read_file
 use std.io.remove_file as remove_file
 use std.io.write_file as write_file
-use std.string.byte_at as byte_at
-use std.string.contains as contains
-use std.string.index_of as index_of
-use std.string.len as len
-use std.string.starts_with as starts_with
+use std.option.Option as Option
+use std.string.String.{byte_at, contains, index_of, len, starts_with}
+
+// `byte_at` and `index_of` report a miss as `Option` (rule 5 of
+// `docs/design/stdlib-api.md`). The two checks below want the `-1` back:
+// `first_difference` walks a prefix that a `len` already bounded, and the
+// marker checks compare an offset against `0`. It stays local to this test.
+fn byte_or(text: String, index: Int, fallback: Int) -> Int {
+    let found: Option[Int] = text.byte_at(index)
+    return match found {
+        Option.Some(byte) => byte,
+        Option.None => fallback,
+    }}
+
+fn offset_or(text: String, needle: String, fallback: Int) -> Int {
+    let found: Option[Int] = text.index_of(needle)
+    return match found {
+        Option.Some(offset) => offset,
+        Option.None => fallback,
+    }}
 
 // --- assertion plumbing ---------------------------------------------------
 //
@@ -67,15 +82,15 @@ fn expect_text(actual: String, expected: String) -> Int {
     return check(same)}
 
 fn expect_contains(text: String, needle: String) -> Int {
-    return check(contains(text, needle))}
+    return check(text.contains(needle))}
 
 /// Where the pipeline tests write. Package relative, because `ql test` runs here.
 /// The byte offset of the first difference between two renderings, `-1` when
 /// they are equal and `-2` when one is a prefix of the other. Only used to
 /// make a mismatch diagnosable from an exit code.
 fn first_difference(left: String, right: String) -> Int {
-    let left_width: Int = len(left)
-    let right_width: Int = len(right)
+    let left_width: Int = left.len()
+    let right_width: Int = right.len()
     var result: Int = 0 - 1
     if left_width != right_width {
         result = 0 - 2
@@ -91,8 +106,8 @@ fn first_difference(left: String, right: String) -> Int {
             running = false
         }
         if running {
-            let left_byte: Int = byte_at(left, index)
-            let right_byte: Int = byte_at(right, index)
+            let left_byte: Int = byte_or(left, index, 0 - 1)
+            let right_byte: Int = byte_or(right, index, 0 - 1)
             if left_byte != right_byte {
                 if result == 0 - 1 {
                     result = index
@@ -208,15 +223,15 @@ fn report_shape() -> Int {
     let newline: String = newline_text()
     var status: Int = 0
     status = status + check(rendered > 0)
-    status = status + check(len(body) == rendered)
-    status = status + check(starts_with(body, "# record-report 1"))
-    status = status + check(index_of(body, "# checksum ") > 0)
-    status = status + check(index_of(body, "[totals]") > 0)
-    status = status + check(index_of(body, "[channels]") > index_of(body, "[kinds]"))
-    status = status + check(index_of(body, "[kinds]") > index_of(body, "[top]"))
-    status = status + check(index_of(body, "[top]") > index_of(body, "[stores]"))
-    status = status + check(index_of(body, "[stores]") > index_of(body, "[totals]"))
-    status = status + check(index_of(body, "[rejects]") > index_of(body, "[channels]"))
+    status = status + check(body.len() == rendered)
+    status = status + check(body.starts_with("# record-report 1"))
+    status = status + check(offset_or(body, "# checksum ", 0 - 1) > 0)
+    status = status + check(offset_or(body, "[totals]", 0 - 1) > 0)
+    status = status + check(offset_or(body, "[channels]", 0 - 1) > offset_or(body, "[kinds]", 0 - 1))
+    status = status + check(offset_or(body, "[kinds]", 0 - 1) > offset_or(body, "[top]", 0 - 1))
+    status = status + check(offset_or(body, "[top]", 0 - 1) > offset_or(body, "[stores]", 0 - 1))
+    status = status + check(offset_or(body, "[stores]", 0 - 1) > offset_or(body, "[totals]", 0 - 1))
+    status = status + check(offset_or(body, "[rejects]", 0 - 1) > offset_or(body, "[channels]", 0 - 1))
     // Every store of the fixture reaches the report: a silent drop of one store
     // is exactly the failure a summary tool must not have.
     status = status + expect_contains(body, "harbor-point")
@@ -233,7 +248,7 @@ fn report_shape() -> Int {
     status = status + expect_contains(body, "adjust")
     // A trailing newline: a report whose last line is unterminated breaks the
     // `sort`-then-`diff` workflow every consumer of this file will use.
-    status = status + expect_int(byte_at(body, len(body) - 1), 10)
+    status = status + expect_int(byte_or(body, body.len() - 1, 0 - 1), 10)
     let freed: Int = free_string(body)
     let newline_free: Int = free_string(newline)
     return status}

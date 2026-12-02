@@ -9,6 +9,7 @@ name = "examples.record_report"
 "std.memory" = "../../stdlib/packages/memory"
 "std.strconv" = "../../stdlib/packages/strconv"
 "std.string" = "../../stdlib/packages/string"
+"std.option" = "../../stdlib/packages/option"
 
 # The tool is one file, `src/lib.ql`, and it is declared as both targets.
 #

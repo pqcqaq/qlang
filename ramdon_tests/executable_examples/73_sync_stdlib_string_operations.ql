@@ -15,6 +15,11 @@ extern "c" {
     fn memcpy(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8;
 }
 
+pub enum Option[T] {
+    Some(T),
+    None,
+}
+
 fn address_of(text: String) -> *const U8 {
     let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
     return unsafe { *view }
@@ -45,45 +50,30 @@ fn build(block: *mut U8, bytes: Int) -> String {
 
 /// Reports the byte length, not the character count: the ABI stores bytes and
 /// this example never decodes UTF-8.
-fn len(text: String) -> Int {
+fn width_of(text: String) -> Int {
     let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
     let length_slot: *const Int = unsafe { view as *const Int }
     let second: *const Int = unsafe { length_slot + 1 }
     return unsafe { *second }
 }
 
-fn is_empty(text: String) -> Bool {
-    return len(text) == 0
+fn is_empty_text(text: String) -> Bool {
+    return width_of(text) == 0
 }
 
-fn byte_at(text: String, index: Int) -> Int {
+fn byte_at_index(text: String, index: Int) -> Int {
     if index < 0 {
         return 0 - 1
     }
-    if index >= len(text) {
+    if index >= width_of(text) {
         return 0 - 1
     }
     return byte_at_or(text, index)
 }
 
-fn equal(left: String, right: String) -> Bool {
-    let width = len(left)
-    if width != len(right) {
-        return false
-    }
-    var index = 0
-    while index < width {
-        if byte_at_or(left, index) != byte_at_or(right, index) {
-            return false
-        }
-        index = index + 1
-    }
-    return true
-}
-
-fn order(left: String, right: String) -> Int {
-    let left_width = len(left)
-    let right_width = len(right)
+fn order_text(left: String, right: String) -> Int {
+    let left_width = width_of(left)
+    let right_width = width_of(right)
     let shared = if left_width < right_width { left_width } else { right_width }
     var index = 0
     while index < shared {
@@ -106,9 +96,9 @@ fn order(left: String, right: String) -> Int {
     return 0
 }
 
-fn starts_with(text: String, prefix: String) -> Bool {
-    let prefix_width = len(prefix)
-    if prefix_width > len(text) {
+fn starts_with_text(text: String, prefix: String) -> Bool {
+    let prefix_width = width_of(prefix)
+    if prefix_width > width_of(text) {
         return false
     }
     var index = 0
@@ -121,9 +111,9 @@ fn starts_with(text: String, prefix: String) -> Bool {
     return true
 }
 
-fn ends_with(text: String, suffix: String) -> Bool {
-    let suffix_width = len(suffix)
-    let text_width = len(text)
+fn ends_with_text(text: String, suffix: String) -> Bool {
+    let suffix_width = width_of(suffix)
+    let text_width = width_of(text)
     if suffix_width > text_width {
         return false
     }
@@ -138,9 +128,9 @@ fn ends_with(text: String, suffix: String) -> Bool {
     return true
 }
 
-fn index_of(text: String, needle: String) -> Int {
-    let needle_width = len(needle)
-    let text_width = len(text)
+fn index_of_text(text: String, needle: String) -> Int {
+    let needle_width = width_of(needle)
+    let text_width = width_of(text)
     if needle_width > text_width {
         return 0 - 1
     }
@@ -164,13 +154,13 @@ fn index_of(text: String, needle: String) -> Int {
     return 0 - 1
 }
 
-fn contains(text: String, needle: String) -> Bool {
-    return index_of(text, needle) >= 0
+fn contains_text(text: String, needle: String) -> Bool {
+    return index_of_text(text, needle) >= 0
 }
 
-fn concat(left: String, right: String) -> String {
-    let left_width = len(left)
-    let right_width = len(right)
+fn concat_text(left: String, right: String) -> String {
+    let left_width = width_of(left)
+    let right_width = width_of(right)
     let total = left_width + right_width
     let block = reserve(total)
     if left_width > 0 {
@@ -184,8 +174,8 @@ fn concat(left: String, right: String) -> String {
     return build(block, total)
 }
 
-fn slice(text: String, start: Int, end: Int) -> String {
-    let text_width = len(text)
+fn slice_text(text: String, start: Int, end: Int) -> String {
+    let text_width = width_of(text)
     var low = start
     if low < 0 {
         low = 0
@@ -206,85 +196,173 @@ fn slice(text: String, start: Int, end: Int) -> String {
     return build(block, total)
 }
 
+
+// --- the public surface: methods on `String` ------------------------------
+//
+// This example mirrors `stdlib/packages/string/src/lib.ql`: the byte-level
+// helpers above are the private ones, and these are the methods a caller sees.
+// Rule 1 of `docs/design/stdlib-api.md` (the receiver is the operated
+// value), rule 5 (a read that can miss returns `Option`, never `-1`), and
+// rule 6 (`equal` is gone: `==` compares two `String`s already).
+//
+// The `Option` here is a local enum, not `std.option.Option`: a standalone
+// `ramdon_tests` file cannot import a package, so the example declares the
+// shape it wants to exercise. `extend String` itself does work in a bare
+// file, which is what makes this example a regression for the method surface
+// rather than for a copy of it.
+extend String {
+    pub fn len(self) -> Int {
+        return width_of(self)
+    }
+
+    pub fn is_empty(self) -> Bool {
+        return width_of(self) == 0
+    }
+
+    pub fn byte_at(self, index: Int) -> Option[Int] {
+        let byte: Int = byte_at_index(self, index)
+        if byte < 0 {
+            return Option.None
+        }
+        return Option.Some(byte)
+    }
+
+    pub fn order(self, other: String) -> Int {
+        return order_text(self, other)
+    }
+
+    pub fn starts_with(self, prefix: String) -> Bool {
+        return starts_with_text(self, prefix)
+    }
+
+    pub fn ends_with(self, suffix: String) -> Bool {
+        return ends_with_text(self, suffix)
+    }
+
+    pub fn index_of(self, needle: String) -> Option[Int] {
+        let offset: Int = index_of_text(self, needle)
+        if offset < 0 {
+            return Option.None
+        }
+        return Option.Some(offset)
+    }
+
+    pub fn contains(self, needle: String) -> Bool {
+        return contains_text(self, needle)
+    }
+
+    pub fn concat(self, other: String) -> String {
+        return concat_text(self, other)
+    }
+
+    pub fn slice(self, start: Int, end: Int) -> String {
+        return slice_text(self, start, end)
+    }
+}
+
 fn main() -> Int {
     let hello = "hello"
     let world = "world"
 
-    // concat + len
-    let greeting = concat(hello, world)
-    if len(greeting) != 10 {
+    // concat + len, in member syntax
+    let greeting = hello.concat(world)
+    if greeting.len() != 10 {
         return 1
     }
-    if is_empty(greeting) {
+    if greeting.is_empty() {
         return 2
     }
-    if !is_empty("") {
+    if !"".is_empty() {
         return 3
     }
 
-    // contains / index_of
-    if !contains(greeting, "low") {
+    // contains / index_of: the miss is an `Option` now, not `-1`
+    if !greeting.contains("low") {
         return 4
     }
-    if contains(greeting, "zzz") {
+    if greeting.contains("zzz") {
         return 5
     }
-    if index_of(greeting, "wor") != 5 {
+    let found_low: Option[Int] = greeting.index_of("wor")
+    if match found_low {
+        Option.Some(offset) => offset != 5,
+        Option.None => true,
+    } {
         return 6
     }
-    if index_of(greeting, "zzz") != 0 - 1 {
+    let absent: Option[Int] = greeting.index_of("zzz")
+    if match absent {
+        Option.Some(offset) => true,
+        Option.None => false,
+    } {
         return 7
     }
 
-    // slice + equal
-    let tail = slice(greeting, 5, 10)
-    if !equal(tail, world) {
+    // slice + `==` (rule 6: `equal` would wrap the language)
+    let tail = greeting.slice(5, 10)
+    if !(tail == world) {
         return 8
     }
-    if equal(tail, hello) {
+    if tail == hello {
         return 9
     }
-    let head = slice(greeting, 0, 5)
-    if len(head) != 5 {
+    let head = greeting.slice(0, 5)
+    if head.len() != 5 {
         return 10
     }
 
-    // order
-    if order(hello, world) != 0 - 1 {
+    // order: three way, so it is not a miss and stays an `Int`
+    if hello.order(world) != 0 - 1 {
         return 11
     }
-    if order(world, hello) != 1 {
+    if world.order(hello) != 1 {
         return 12
     }
-    if order(hello, hello) != 0 {
+    if hello.order(hello) != 0 {
         return 13
     }
 
     // starts_with / ends_with
-    if !starts_with(greeting, hello) {
+    if !greeting.starts_with(hello) {
         return 14
     }
-    if !ends_with(greeting, world) {
+    if !greeting.ends_with(world) {
         return 15
     }
-    if starts_with(greeting, world) {
+    if greeting.starts_with(world) {
         return 16
     }
-    if ends_with(greeting, hello) {
+    if greeting.ends_with(hello) {
         return 17
     }
 
-    // byte_at, including the out-of-range sentinel
-    if byte_at(greeting, 0) != 104 {
+    // byte_at: in range is `Some`, out of range is `None`
+    let first_byte: Option[Int] = greeting.byte_at(0)
+    if match first_byte {
+        Option.Some(byte) => byte != 104,
+        Option.None => true,
+    } {
         return 18
     }
-    if byte_at(greeting, 9) != 100 {
+    let last_byte: Option[Int] = greeting.byte_at(9)
+    if match last_byte {
+        Option.Some(byte) => byte != 100,
+        Option.None => true,
+    } {
         return 19
     }
-    if byte_at(greeting, 10) != 0 - 1 {
+    let past_end: Option[Int] = greeting.byte_at(10)
+    if match past_end {
+        Option.Some(byte) => true,
+        Option.None => false,
+    } {
         return 20
     }
-    if byte_at(greeting, 0 - 1) != 0 - 1 {
+    let before_start: Option[Int] = greeting.byte_at(0 - 1)
+    if match before_start {
+        Option.Some(byte) => true,
+        Option.None => false,
+    } {
         return 21
     }
 

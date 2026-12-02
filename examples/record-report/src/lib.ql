@@ -131,33 +131,21 @@ use std.strconv.format_int as format_int
 
 use std.strconv.parse_int as parse_int
 
-use std.string.byte_at as byte_at
+use std.option.Option as Option
 
-use std.string.concat as concat
+use std.string.String.{byte_at, len, order, slice}
 
-use std.string.contains as contains_text
-
-use std.string.ends_with as ends_with
-
-use std.string.index_of as index_of
-
-use std.string.join_two as join_two
-
-use std.string.len as len
-
-use std.string.order as order
-
-use std.string.repeat as repeat_text
-
-use std.string.slice as slice
-
-use std.string.split_count as split_count
-
-use std.string.split_into as split_into
-
-use std.string.starts_with as starts_with
-
-use std.string.trim as trim
+// `String.byte_at` reports a miss as `Option` (rule 5 of
+// `docs/design/stdlib-api.md`). Every call in this program is bounded by a
+// `len` that already came from this package, so out of range means "the line
+// ended": the `-1` folded here is a loop exit condition, not a public
+// sentinel. It stays local to this example for that reason.
+fn byte_of(text: String, index: Int) -> Int {
+    let found: Option[Int] = text.byte_at(index)
+    return match found {
+        Option.Some(byte) => byte,
+        Option.None => 0 - 1,
+    }}
 
 // --- status codes ---------------------------------------------------------
 //
@@ -402,11 +390,11 @@ fn out_push(out: Out, byte: Int) -> Out {
 
 fn out_range(out: Out, text: String, start: Int, end: Int) -> Out {
     var walking: Out = out
-    let width: Int = len(text)
+    let width: Int = text.len()
     var index: Int = start
     while index < end {
         if index < width {
-            let byte: Int = byte_at(text, index)
+            let byte: Int = byte_of(text, index)
             walking = out_push(walking, byte)
         }
         index = index + 1
@@ -414,7 +402,7 @@ fn out_range(out: Out, text: String, start: Int, end: Int) -> Out {
     return walking}
 
 fn out_text(out: Out, text: String) -> Out {
-    return out_range(out, text, 0, len(text))}
+    return out_range(out, text, 0, text.len())}
 
 fn out_newline(out: Out) -> Out {
     return out_push(out, BYTE_NEWLINE)}
@@ -485,7 +473,7 @@ fn out_number_column(out: Out, value: Int, width: Int) -> Out {
 
 fn out_text_column(out: Out, text: String, width: Int) -> Out {
     var walking: Out = out_text(out, text)
-    let padding: Int = width - len(text)
+    let padding: Int = width - text.len()
     if padding > 0 {
         walking = out_spaces(walking, padding)
     }
@@ -533,7 +521,7 @@ fn out_finish(out: Out) -> (String, Int) {
 // --- scanning -------------------------------------------------------------
 
 fn find_byte(text: String, from: Int, needle: Int) -> Int {
-    let width: Int = len(text)
+    let width: Int = text.len()
     var index: Int = max_int(from, 0)
     var found: Int = 0 - 1
     var running: Bool = true
@@ -542,7 +530,7 @@ fn find_byte(text: String, from: Int, needle: Int) -> Int {
             running = false
         }
         if running {
-            if byte_at(text, index) == needle {
+            if byte_of(text, index) == needle {
                 found = index
                 running = false
             }
@@ -556,7 +544,7 @@ fn find_byte(text: String, from: Int, needle: Int) -> Int {
 fn line_end(text: String, from: Int) -> Int {
     let found: Int = find_byte(text, from, BYTE_NEWLINE)
     if found < 0 {
-        return len(text)
+        return text.len()
     }
     return found}
 /// Index of the content end of `[start, end)`, i.e. the start of its
@@ -569,7 +557,7 @@ fn trim_right(text: String, start: Int, end: Int) -> Int {
     var stop: Int = start
     var index: Int = start
     while index < end {
-        let byte: Int = byte_at(text, index)
+        let byte: Int = byte_of(text, index)
         let blank: Bool = is_blank(byte)
         if blank {
             if inside {
@@ -595,7 +583,7 @@ fn trim_left(text: String, start: Int, end: Int) -> Int {
             running = false
         }
         if running {
-            if !is_blank(byte_at(text, index)) {
+            if !is_blank(byte_of(text, index)) {
                 running = false
             }
         }
@@ -620,7 +608,7 @@ fn field_text(text: String, start: Int, end: Int) -> String {
     if start < 0 {
         return ""
     }
-    return slice(text, start, end)}
+    return text.slice(start, end)}
 /// A **signed** decimal in `[start, end)` with no surrounding blanks (the
 /// caller trimmed), `+`/`-` prefix allowed. Reports `(value, ok)`; overflow
 /// is rejected before it happens by comparing against `(limit - digit) / 10`
@@ -631,7 +619,7 @@ fn parse_signed(text: String, start: Int, end: Int) -> (Int, Bool) {
     var negative: Bool = false
     var good: Bool = true
     if cursor < end {
-        let first: Int = byte_at(text, cursor)
+        let first: Int = byte_of(text, cursor)
         if first == BYTE_MINUS {
             negative = true
             cursor = cursor + 1
@@ -646,7 +634,7 @@ fn parse_signed(text: String, start: Int, end: Int) -> (Int, Bool) {
     var total: Int = 0
     let limit: Int = 9223372036854775807
     while cursor < end {
-        let byte: Int = byte_at(text, cursor)
+        let byte: Int = byte_of(text, cursor)
         if byte < BYTE_ZERO {
             good = false
         }
@@ -678,7 +666,7 @@ fn parse_unsigned(text: String, start: Int, end: Int) -> (Int, Bool) {
     if end <= start {
         return (0, false)
     }
-    let first: Int = byte_at(text, start)
+    let first: Int = byte_of(text, start)
     if first == BYTE_MINUS {
         return (0, false)
     }
@@ -714,7 +702,7 @@ fn split_fields(text: String, start: Int, end: Int) -> Fields {
             running = false
         }
         if running {
-            if byte_at(text, cursor) == BYTE_TAB {
+            if byte_of(text, cursor) == BYTE_TAB {
                 if count < MAX_LINE_FIELDS {
                     starts[count] = field_start
                     ends[count] = cursor
@@ -832,7 +820,7 @@ fn channel_from_attrs(text: String, start: Int, end: Int) -> Int {
             running = false
         }
         if running {
-            let byte: Int = byte_at(text, cursor)
+            let byte: Int = byte_of(text, cursor)
             if byte == BYTE_SEMICOLON {
                 if ends_pair(text, index, cursor) {
                     found = channel_of_pair(text, index, cursor, found)
@@ -859,7 +847,7 @@ fn ends_pair(text: String, start: Int, end: Int) -> Bool {
     let prefix: String = "channel="
     var same: Bool = true
     while index < 8 {
-        if byte_at(text, start + index) != byte_at(prefix, index) {
+        if byte_of(text, start + index) != byte_of(prefix, index) {
             same = false
         }
         index = index + 1
@@ -913,7 +901,7 @@ fn count_attrs(text: String, start: Int, end: Int) -> (Int, Bool) {
             running = false
         }
         if running {
-            if byte_at(text, cursor) == BYTE_SEMICOLON {
+            if byte_of(text, cursor) == BYTE_SEMICOLON {
                 let pair_good: Bool = pair_ok(text, index, cursor)
                 if pair_good {
                     pairs = pairs + 1
@@ -1204,7 +1192,7 @@ fn classify_line(text: String, start: Int, end: Int) -> Int {
     if first >= end {
         return 2
     }
-    let byte: Int = byte_at(text, first)
+    let byte: Int = byte_of(text, first)
     if byte == BYTE_HASH {
         return 1
     }
@@ -1226,13 +1214,13 @@ fn store_name_matches(agg: StoreAgg, text: String, start: Int, end: Int) -> Bool
     if !agg.has {
         return false
     }
-    if len(agg.name) != end - start {
+    if agg.name.len() != end - start {
         return false
     }
     var index: Int = 0
     var same: Bool = true
     while index < end - start {
-        if byte_at(agg.name, index) != byte_at(text, start + index) {
+        if byte_of(agg.name, index) != byte_of(text, start + index) {
             same = false
         }
         index = index + 1
@@ -1445,7 +1433,7 @@ fn scan_lines(text: String, width: Int, tally: Tally, stores: Vec[StoreAgg], ind
     var status: Int = STATUS_OK
     var cursor: Int = 0
     var running: Bool = true
-    let text_width: Int = len(text)
+    let text_width: Int = text.len()
     while running {
         if cursor >= width {
             running = false
@@ -1529,7 +1517,7 @@ fn scan_one_line(text: String, start: Int, end: Int, tally: Tally, stores: Vec[S
 // do, and the selection sort needs no shifting of `StoreAgg` values.
 
 fn store_before(left: StoreAgg, right: StoreAgg) -> Bool {
-    return order(left.name, right.name) < 0}
+    return left.name.order(right.name) < 0}
 
 fn sort_stores(stores: Vec[StoreAgg]) -> Vec[StoreAgg] {
     var ordered: Vec[StoreAgg] = vec_new(0)
@@ -1621,7 +1609,7 @@ fn better_rank(candidate: StoreAgg, held: StoreAgg) -> Bool {
     if candidate.net < held.net {
         return false
     }
-    return order(candidate.name, held.name) < 0}
+    return candidate.name.order(held.name) < 0}
 
 fn read_rank(rank: Vec[Int], position: Int) -> Int {
     if position < 0 {
@@ -1841,7 +1829,7 @@ fn next_span(text: String, from: Int, stop: Int) -> (Int, Int) {
             skipping = false
         }
         if skipping {
-            if byte_at(text, walk) != BYTE_SPACE {
+            if byte_of(text, walk) != BYTE_SPACE {
                 skipping = false
             }
         }
@@ -1856,7 +1844,7 @@ fn next_span(text: String, from: Int, stop: Int) -> (Int, Int) {
             closing = false
         }
         if closing {
-            if byte_at(text, scan) == BYTE_SPACE {
+            if byte_of(text, scan) == BYTE_SPACE {
                 closing = false
             }
         }
@@ -1881,14 +1869,14 @@ fn read_int(text: String, cursor: Int, stop: Int) -> (Int, Int, Bool) {
     return (after, value, ok)}
 
 fn number_after(text: String, start: Int, end: Int, prefix: String) -> (Int, Bool) {
-    let width: Int = len(prefix)
+    let width: Int = prefix.len()
     if end - start <= width {
         return (0, false)
     }
     var index: Int = 0
     var same: Bool = true
     while index < width {
-        if byte_at(text, start + index) != byte_at(prefix, index) {
+        if byte_of(text, start + index) != byte_of(prefix, index) {
             same = false
         }
         index = index + 1
@@ -1900,14 +1888,14 @@ fn number_after(text: String, start: Int, end: Int, prefix: String) -> (Int, Boo
 /// Whether `[start, end)` is exactly the literal.
 
 fn matches_word(text: String, start: Int, end: Int, literal: String) -> Bool {
-    let width: Int = len(literal)
+    let width: Int = literal.len()
     if end - start != width {
         return false
     }
     var index: Int = 0
     var same: Bool = true
     while index < width {
-        if byte_at(text, start + index) != byte_at(literal, index) {
+        if byte_of(text, start + index) != byte_of(literal, index) {
             same = false
         }
         index = index + 1
@@ -1938,8 +1926,8 @@ fn hex_value(text: String, start: Int, end: Int) -> (Int, Bool) {
     var cursor: Int = start
     var good: Bool = true
     if end - start > 2 {
-        if byte_at(text, cursor) == BYTE_ZERO {
-            if byte_at(text, cursor + 1) == 120 {
+        if byte_of(text, cursor) == BYTE_ZERO {
+            if byte_of(text, cursor + 1) == 120 {
                 cursor = cursor + 2
             }
         }
@@ -1949,7 +1937,7 @@ fn hex_value(text: String, start: Int, end: Int) -> (Int, Bool) {
     }
     var total: Int = 0
     while cursor < end {
-        let byte: Int = byte_at(text, cursor)
+        let byte: Int = byte_of(text, cursor)
         let digit_ok: Bool = is_hex_digit(byte)
         if digit_ok {
             total = total * 16 + hex_digit(byte)
@@ -2054,7 +2042,7 @@ fn section_of_line(text: String, start: Int, end: Int, current: Int) -> Int {
     if last - first < 3 {
         return current
     }
-    if byte_at(text, first) != 91 {
+    if byte_of(text, first) != 91 {
         return current
     }
     var found: Int = current
@@ -2084,7 +2072,7 @@ fn section_opening(text: String, start: Int, end: Int) -> Int {
     if end - start < 3 {
         return 0 - 1
     }
-    if byte_at(text, start) != 91 {
+    if byte_of(text, start) != 91 {
         return 0 - 1
     }
     let opening: Int = section_of_line(text, start, end, 0 - 1)
@@ -2265,12 +2253,12 @@ fn absorb_reject_row(text: String, start: Int, end: Int, view: ReportView) -> Re
     let name_end: Int = trim_right(text, start, start + COL_STORE + COL_COUNT)
     let (c1, count, ok1) = read_int(text, start + COL_STORE + COL_COUNT, end)
     let literal: String = "rejected-total"
-    let literal_width: Int = len(literal)
+    let literal_width: Int = literal.len()
     var probe_index: Int = 0
     var probe_same: Bool = true
     while probe_index < literal_width {
-        let text_byte: Int = byte_at(text, start + probe_index)
-        let literal_byte: Int = byte_at(literal, probe_index)
+        let text_byte: Int = byte_of(text, start + probe_index)
+        let literal_byte: Int = byte_of(literal, probe_index)
         if text_byte != literal_byte {
             probe_same = false
         }
@@ -2526,13 +2514,13 @@ pub fn newline_text() -> String {
 
 /// `0` for a data line, `1` for a comment, `2` for a blank line.
 pub fn classify(text: String) -> Int {
-    return classify_line(text, 0, len(text))}
+    return classify_line(text, 0, text.len())}
 
 /// `0` when `line` is an accepted record, otherwise `1 + <reject reason>`.
 /// This is the one place the parse verdict is reduced to a number, so the test
 /// can assert each rejection reason without knowing the record struct.
 pub fn verdict(line: String) -> Int {
-    let record: Record = parse_record(line, 0, len(line))
+    let record: Record = parse_record(line, 0, line.len())
     if record.accepted {
         return 0
     }
@@ -2542,7 +2530,7 @@ pub fn verdict(line: String) -> Int {
 /// one. A tool that silently reports `0` for an unparsed line would be a tool
 /// whose failures look like data.
 pub fn accepted_seq(line: String) -> Int {
-    let record: Record = parse_record(line, 0, len(line))
+    let record: Record = parse_record(line, 0, line.len())
     if !record.accepted {
         return 0 - 1
     }
@@ -2551,7 +2539,7 @@ pub fn accepted_seq(line: String) -> Int {
 /// The signed cents of an accepted record, or `0` when the line is not one
 /// (call `verdict` first to tell the two apart).
 pub fn accepted_cents(line: String) -> Int {
-    let record: Record = parse_record(line, 0, len(line))
+    let record: Record = parse_record(line, 0, line.len())
     if !record.accepted {
         return 0
     }
@@ -2559,7 +2547,7 @@ pub fn accepted_cents(line: String) -> Int {
 
 /// The store name of an accepted record, or `""` when it is not one.
 pub fn accepted_store(line: String) -> String {
-    let record: Record = parse_record(line, 0, len(line))
+    let record: Record = parse_record(line, 0, line.len())
     if !record.accepted {
         return ""}
     return field_text(line, record.store_start, record.store_end)}
@@ -2638,7 +2626,7 @@ fn join_tab(count: Int, a: String, b: String, c: String, d: String, e: String, f
 
 /// `0` when `text` parses as a signed decimal equal to `expected`.
 pub fn signed_parses_to(text: String, expected: Int) -> Int {
-    let (value, ok) = parse_signed(text, 0, len(text))
+    let (value, ok) = parse_signed(text, 0, text.len())
     if !ok {
         return 1
     }
@@ -2650,7 +2638,7 @@ pub fn signed_parses_to(text: String, expected: Int) -> Int {
 /// `0` when `text` is refused as a signed decimal (bad digit, empty, or an
 /// overflow).
 pub fn signed_refused(text: String) -> Int {
-    let (value, ok) = parse_signed(text, 0, len(text))
+    let (value, ok) = parse_signed(text, 0, text.len())
     if ok {
         return 1
     }

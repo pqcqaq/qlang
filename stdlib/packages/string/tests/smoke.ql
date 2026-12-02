@@ -1,24 +1,8 @@
-use std.string.byte_at as byte_at
-use std.string.order as order
-use std.string.concat as concat
-use std.string.contains as contains
-use std.string.ends_with as ends_with
-use std.string.index_of as index_of
-use std.string.is_empty as is_empty
-use std.string.len as len
-use std.string.slice as slice
-use std.string.starts_with as starts_with
+use std.result.Result as Result
+use std.option.Option as Option
+use std.string.String.{len, is_empty, byte_at, order, starts_with, ends_with, index_of, last_index_of, contains, concat, slice, repeat, trim, to_upper, to_lower, replace, split_count, split_into}
 use std.string.join as join
-use std.string.join_tail as join_tail
-use std.string.join_two as join_two
-use std.string.last_index_of as last_index_of
-use std.string.repeat as repeat
-use std.string.replace as replace
-use std.string.split_count as split_count
-use std.string.split_into as split_into
-use std.string.to_lower as to_lower
-use std.string.to_upper as to_upper
-use std.string.trim as trim
+use std.string.CapacityError as CapacityError
 
 fn check_int(actual: Int, expected: Int) -> Int {
     if actual == expected {
@@ -42,17 +26,51 @@ fn sum_statuses[N](statuses: [Int; N]) -> Int {
     return total
 }
 
+fn expect_option(actual: Option[Int], expected: Int) -> Int {
+    return match actual {
+        Option.Some(inner) => check_int(inner, expected),
+        Option.None => 1,
+    }
+}
+
+fn expect_none(actual: Option[Int]) -> Int {
+    return match actual {
+        Option.Some(inner) => 1,
+        Option.None => 0,
+    }
+}
+
+fn expect_ok(actual: Result[Int, CapacityError], expected: Int) -> Int {
+    return match actual {
+        Result.Ok(inner) => check_int(inner, expected),
+        Result.Err(reason) => 1,
+    }
+}
+
+fn expect_too_small(actual: Result[Int, CapacityError]) -> Int {
+    return match actual {
+        Result.Ok(inner) => 1,
+        Result.Err(reason) => expect_reason(reason),
+    }
+}
+
+fn expect_reason(reason: CapacityError) -> Int {
+    return match reason {
+        CapacityError.TooSmall => 0,
+    }
+}
+
 fn shape_status() -> Int {
     let word = "hello"
     let empty = ""
-    let len_status = sum_statuses([check_int(len(word), 5), check_int(len(empty), 0), check_int(len("a"), 1)])
-    let empty_status = sum_statuses([check_bool(is_empty(empty), true), check_bool(is_empty(word), false)])
+    let len_status = sum_statuses([check_int(word.len(), 5), check_int(empty.len(), 0), check_int("a".len(), 1)])
+    let empty_status = sum_statuses([check_bool(empty.is_empty(), true), check_bool(word.is_empty(), false)])
     let byte_status = sum_statuses([
-        check_int(byte_at(word, 0), 104),
-        check_int(byte_at(word, 4), 111),
-        check_int(byte_at(word, 5), 0 - 1),
-        check_int(byte_at(word, 0 - 1), 0 - 1),
-        check_int(byte_at(empty, 0), 0 - 1),
+        expect_option(word.byte_at(0), 104),
+        expect_option(word.byte_at(4), 111),
+        expect_none(word.byte_at(5)),
+        expect_none(word.byte_at(0 - 1)),
+        expect_none(empty.byte_at(0)),
     ])
     return len_status + empty_status + byte_status
 }
@@ -65,115 +83,115 @@ fn equality_status() -> Int {
         check_bool(("" == ""), true),
     ])
     let order_status = sum_statuses([
-        check_int(order("abc", "abc"), 0),
-        check_int(order("abc", "abd"), 0 - 1),
-        check_int(order("abd", "abc"), 1),
-        check_int(order("ab", "abc"), 0 - 1),
-        check_int(order("abc", "ab"), 1),
-        check_int(order("", ""), 0),
-        check_int(order("", "a"), 0 - 1),
+        check_int("abc".order("abc"), 0),
+        check_int("abc".order("abd"), 0 - 1),
+        check_int("abd".order("abc"), 1),
+        check_int("ab".order("abc"), 0 - 1),
+        check_int("abc".order("ab"), 1),
+        check_int("".order(""), 0),
+        check_int("".order("a"), 0 - 1),
     ])
     return equal_status + order_status
 }
 
 fn affix_status() -> Int {
     let starts_status = sum_statuses([
-        check_bool(starts_with("hello", "he"), true),
-        check_bool(starts_with("hello", "hello"), true),
-        check_bool(starts_with("hello", ""), true),
-        check_bool(starts_with("hello", "helloo"), false),
-        check_bool(starts_with("hello", "el"), false),
+        check_bool("hello".starts_with("he"), true),
+        check_bool("hello".starts_with("hello"), true),
+        check_bool("hello".starts_with(""), true),
+        check_bool("hello".starts_with("helloo"), false),
+        check_bool("hello".starts_with("el"), false),
     ])
     let ends_status = sum_statuses([
-        check_bool(ends_with("hello", "lo"), true),
-        check_bool(ends_with("hello", "hello"), true),
-        check_bool(ends_with("hello", ""), true),
-        check_bool(ends_with("hello", "helloo"), false),
-        check_bool(ends_with("hello", "el"), false),
+        check_bool("hello".ends_with("lo"), true),
+        check_bool("hello".ends_with("hello"), true),
+        check_bool("hello".ends_with(""), true),
+        check_bool("hello".ends_with("helloo"), false),
+        check_bool("hello".ends_with("el"), false),
     ])
     return starts_status + ends_status
 }
 
 fn search_status() -> Int {
     let index_status = sum_statuses([
-        check_int(index_of("hello", "l"), 2),
-        check_int(index_of("hello", "lo"), 3),
-        check_int(index_of("hello", "hello"), 0),
-        check_int(index_of("hello", ""), 0),
-        check_int(index_of("hello", "z"), 0 - 1),
-        check_int(index_of("hello", "helloo"), 0 - 1),
-        check_int(index_of("", ""), 0),
-        check_int(index_of("", "a"), 0 - 1),
+        expect_option("hello".index_of("l"), 2),
+        expect_option("hello".index_of("lo"), 3),
+        expect_option("hello".index_of("hello"), 0),
+        expect_option("hello".index_of(""), 0),
+        expect_none("hello".index_of("z")),
+        expect_none("hello".index_of("helloo")),
+        expect_option("".index_of(""), 0),
+        expect_none("".index_of("a")),
     ])
     let contains_status = sum_statuses([
-        check_bool(contains("hello", "ell"), true),
-        check_bool(contains("hello", "z"), false),
-        check_bool(contains("hello", ""), true),
+        check_bool("hello".contains("ell"), true),
+        check_bool("hello".contains("z"), false),
+        check_bool("hello".contains(""), true),
     ])
     return index_status + contains_status
 }
 
 fn concat_status() -> Int {
-    let joined = concat("foo", "bar")
-    let left_idle = check_int(len("foo"), 3)
+    let joined = "foo".concat("bar")
+    let left_idle = check_int("foo".len(), 3)
     let joined_status = sum_statuses([
-        check_int(len(joined), 6),
-        check_int(byte_at(joined, 0), 102),
-        check_int(byte_at(joined, 3), 98),
-        check_int(byte_at(joined, 5), 114),
+        check_int(joined.len(), 6),
+        expect_option(joined.byte_at(0), 102),
+        expect_option(joined.byte_at(3), 98),
+        expect_option(joined.byte_at(5), 114),
         check_bool((joined == "foobar"), true),
         check_bool((joined == "foobar "), false),
     ])
     let empty_status = sum_statuses([
-        check_int(len(concat("", "")), 0),
-        check_bool((concat("", "") == ""), true),
-        check_bool((concat("", "ab") == "ab"), true),
-        check_bool((concat("ab", "") == "ab"), true),
+        check_int("".concat("").len(), 0),
+        check_bool(("".concat("") == ""), true),
+        check_bool(("".concat("ab") == "ab"), true),
+        check_bool(("ab".concat("") == "ab"), true),
     ])
     return left_idle + joined_status + empty_status
 }
 
 fn slice_status() -> Int {
     let source = "hello"
-    let middle = slice(source, 1, 3)
-    let clamped = slice(source, 3, 99)
-    let reversed = slice(source, 4, 1)
-    let tail = slice(source, 5, 5)
+    let middle = source.slice(1, 3)
+    let clamped = source.slice(3, 99)
+    let reversed = source.slice(4, 1)
+    let tail = source.slice(5, 5)
     let sliced_status = sum_statuses([
-        check_int(len(middle), 2),
+        check_int(middle.len(), 2),
         check_bool((middle == "el"), true),
-        check_int(byte_at(middle, 0), 101),
-        check_int(byte_at(middle, 1), 108),
-        check_int(len(clamped), 2),
+        expect_option(middle.byte_at(0), 101),
+        expect_option(middle.byte_at(1), 108),
+        check_int(clamped.len(), 2),
         check_bool((clamped == "lo"), true),
-        check_int(len(reversed), 0),
+        check_int(reversed.len(), 0),
         check_bool((reversed == ""), true),
-        check_int(len(tail), 0),
-        check_int(len(source), 5),
-        check_bool((slice(source, 0, 5) == source), true),
-        check_int(len(slice(source, 0 - 4, 2)), 2),
+        check_int(tail.len(), 0),
+        check_int(source.len(), 5),
+        check_bool((source.slice(0, 5) == source), true),
+        check_int(source.slice(0 - 4, 2).len(), 2),
     ])
     return sliced_status
 }
 
 fn composition_status() -> Int {
-    let greeting = concat("hello", " ")
-    let complete = concat(greeting, "world")
-    let comma = concat(complete, ", qlang")
-    let cut = slice(comma, 6, 11)
+    let greeting = "hello".concat(" ")
+    let complete = greeting.concat("world")
+    let comma = complete.concat(", qlang")
+    let cut = comma.slice(6, 11)
     let composed_status = sum_statuses([
-        check_int(len(complete), 11),
+        check_int(complete.len(), 11),
         check_bool((complete == "hello world"), true),
-        check_int(len(comma), 18),
+        check_int(comma.len(), 18),
         check_bool(ended_comma(comma), true),
         check_bool((cut == "world"), true),
-        check_int(index_of(comma, "qlang"), 13),
+        expect_option(comma.index_of("qlang"), 13),
     ])
     return composed_status
 }
 
 fn ended_comma(text: String) -> Bool {
-    return ends_with(text, "lang")
+    return text.ends_with("lang")
 }
 
 extern "c" {
@@ -182,86 +200,86 @@ extern "c" {
 
 fn last_index_status() -> Int {
     let repeated = sum_statuses([
-        check_int(last_index_of("hello", "l"), 3),
-        check_int(last_index_of("hello", "lo"), 3),
-        check_int(last_index_of("hello", "hello"), 0),
-        check_int(last_index_of("hello", ""), 5),
-        check_int(last_index_of("hello", "z"), 0 - 1),
-        check_int(last_index_of("hello", "helloo"), 0 - 1),
-        check_int(last_index_of("", ""), 0),
-        check_int(last_index_of("", "a"), 0 - 1),
-        check_int(last_index_of("aaaa", "aa"), 2),
+        expect_option("hello".last_index_of("l"), 3),
+        expect_option("hello".last_index_of("lo"), 3),
+        expect_option("hello".last_index_of("hello"), 0),
+        expect_option("hello".last_index_of(""), 5),
+        expect_none("hello".last_index_of("z")),
+        expect_none("hello".last_index_of("helloo")),
+        expect_option("".last_index_of(""), 0),
+        expect_none("".last_index_of("a")),
+        expect_option("aaaa".last_index_of("aa"), 2),
     ])
     return repeated
 }
 
 fn repeat_status() -> Int {
-    let tripled = repeat("ab", 3)
+    let tripled = "ab".repeat(3)
     let repeated = sum_statuses([
-        check_int(len(tripled), 6),
+        check_int(tripled.len(), 6),
         check_bool((tripled == "ababab"), true),
-        check_int(byte_at(tripled, 4), 97),
-        check_int(len(repeat("ab", 0)), 0),
-        check_bool((repeat("ab", 0) == ""), true),
-        check_int(len(repeat("ab", 0 - 2)), 0),
-        check_int(len(repeat("", 5)), 0),
-        check_int(len(repeat("a", 1)), 1),
-        check_bool((repeat("x", 1) == "x"), true),
-        check_int(len("ab"), 2),
+        expect_option(tripled.byte_at(4), 97),
+        check_int("ab".repeat(0).len(), 0),
+        check_bool(("ab".repeat(0) == ""), true),
+        check_int("ab".repeat(0 - 2).len(), 0),
+        check_int("".repeat(5).len(), 0),
+        check_int("a".repeat(1).len(), 1),
+        check_bool(("x".repeat(1) == "x"), true),
+        check_int("ab".len(), 2),
         // Defect: `width * count` was computed before anything was allocated, so
         // an overflowed product mallocs one byte (or a negative size) and then
         // `memcpy`s gigabytes into it. Both hostile counts now report the empty
         // string instead: `2 * 2^62` overflows `Int`, and `2 * 2^40` is
         // honest but unallocatable (a 2 TiB request).
-        check_int(len(repeat("ab", 4611686018427387904)), 0),
-        check_int(len(repeat("ab", 1099511627776)), 0),
-        check_bool((repeat("ab", 4611686018427387904) == ""), true),
+        check_int("ab".repeat(4611686018427387904).len(), 0),
+        check_int("ab".repeat(1099511627776).len(), 0),
+        check_bool(("ab".repeat(4611686018427387904) == ""), true),
     ])
     return repeated
 }
 
 fn trim_status() -> Int {
-    let spaced = trim("  hi  ")
-    let tabbed = trim("	hi	")
-    let body = trim("abc")
-    let edge = trim("  	 ")
+    let spaced = "  hi  ".trim()
+    let tabbed = "	hi	".trim()
+    let body = "abc".trim()
+    let edge = "  	 ".trim()
     let statuses = sum_statuses([
-        check_int(len(spaced), 2),
+        check_int(spaced.len(), 2),
         check_bool((spaced == "hi"), true),
-        check_int(byte_at(spaced, 0), 104),
+        expect_option(spaced.byte_at(0), 104),
         check_bool((tabbed == "hi"), true),
-        check_int(len(tabbed), 2),
+        check_int(tabbed.len(), 2),
         check_bool((body == "abc"), true),
-        check_int(len(trim(body)), 3),
-        check_int(len(edge), 0),
+        check_int(body.trim().len(), 3),
+        check_int(edge.len(), 0),
         check_bool((edge == ""), true),
-        check_int(len(trim("")), 0),
-        check_int(len(trim(" x")), 1),
-        check_int(len(trim("x ")), 1),
-        check_int(len(trim(" a b ")), 3),
-        check_int(len(trim("	x")), 1),
-        check_int(len(trim("x	")), 1),
+        check_int("".trim().len(), 0),
+        check_int(" x".trim().len(), 1),
+        check_int("x ".trim().len(), 1),
+        check_int(" a b ".trim().len(), 3),
+        check_int("	x".trim().len(), 1),
+        check_int("x	".trim().len(), 1),
     ])
     return statuses
 }
 
 fn case_status() -> Int {
-    let upper = to_upper("aBz9_")
-    let lower = to_lower("aBz9_")
+    let upper = "aBz9_".to_upper()
+    let lower = "aBz9_".to_lower()
     let statuses = sum_statuses([
         check_bool((upper == "ABZ9_"), true),
-        check_int(len(upper), 5),
-        check_int(byte_at(upper, 0), 65),
-        check_int(byte_at(upper, 1), 66),
-        check_int(byte_at(upper, 2), 90),
-        check_int(byte_at(upper, 3), 57),
+        check_int(upper.len(), 5),
+        expect_option(upper.byte_at(0), 65),
+        expect_option(upper.byte_at(1), 66),
+        expect_option(upper.byte_at(2), 90),
+        expect_option(upper.byte_at(3), 57),
         check_bool((lower == "abz9_"), true),
-        check_int(byte_at(lower, 0), 97),
-        check_int(byte_at(lower, 1), 98),
-        check_int(byte_at(lower, 2), 122),
-        check_bool((to_upper("") == ""), true),
-        check_int(len(to_lower("")), 0),
-        check_bool((to_upper(to_lower("MiXeD")) == "MIXED"), true),
+        expect_option(lower.byte_at(0), 97),
+        expect_option(lower.byte_at(1), 98),
+        expect_option(lower.byte_at(2), 122),
+        check_bool(("".to_upper() == ""), true),
+        check_int("".to_lower().len(), 0),
+        check_bool(("MiXeD".to_lower().to_upper() == "MIXED"), true),
     ])
     return statuses
 }
@@ -279,76 +297,80 @@ fn join_status() -> Int {
     let joined_empty_separator = join(buffer, 3, "")
     let joined_one = join(buffer, 1, "-")
     let joined_none = join(buffer, 0, "-")
-    let tailed = join_tail(buffer, 1, 2, "-")
-    let paired = join_two("a", "bb", "-")
+    // `join_tail` was `join` over a window of the slot array: the window is
+    // pointer arithmetic at the call site (rule 3, one entry per action).
+    let tail_slots: *const String = unsafe { buffer + 1 }
+    let tailed = join(tail_slots, 2, "-")
+    // `join_two` was `join` for two values: `concat` twice says the same.
+    let paired = "a".concat("-").concat("bb")
     let statuses = sum_statuses([
-        check_int(len(joined), 8),
+        check_int(joined.len(), 8),
         check_bool((joined == "a-bb-ccc"), true),
-        check_int(byte_at(joined, 1), 45),
-        check_int(byte_at(joined, 2), 98),
+        expect_option(joined.byte_at(1), 45),
+        expect_option(joined.byte_at(2), 98),
         check_bool((joined_empty_separator == "abbccc"), true),
         check_bool((joined_one == "a"), true),
-        check_int(len(joined_none), 0),
+        check_int(joined_none.len(), 0),
         check_bool((joined_none == ""), true),
         check_bool((tailed == "bb-ccc"), true),
-        check_int(len(tailed), 6),
+        check_int(tailed.len(), 6),
         check_bool((paired == "a-bb"), true),
-        check_int(len(join_two("", "", "--")), 2),
-        check_int(len(join_two("a", "", "-")), 2),
+        check_int("".concat("--").concat("").len(), 2),
+        check_int("a".concat("-").concat("").len(), 2),
     ])
     return statuses
 }
 
 fn replace_status() -> Int {
-    let swapped = replace("a-b-c", "-", "_")
-    let dropped = replace("hello", "l", "")
-    let grown = replace("hello", "l", "LL")
-    let absent = replace("hello", "z", "!")
+    let swapped = "a-b-c".replace("-", "_")
+    let dropped = "hello".replace("l", "")
+    let grown = "hello".replace("l", "LL")
+    let absent = "hello".replace("z", "!")
     let statuses = sum_statuses([
         check_bool((swapped == "a_b_c"), true),
-        check_int(len(swapped), 5),
+        check_int(swapped.len(), 5),
         check_bool((dropped == "heo"), true),
-        check_int(len(dropped), 3),
+        check_int(dropped.len(), 3),
         check_bool((grown == "heLLLLo"), true),
-        check_int(len(grown), 7),
+        check_int(grown.len(), 7),
         check_bool((absent == "hello"), true),
-        check_int(len(absent), 5),
-        check_bool((replace("aaa", "aa", "b") == "ba"), true),
-        check_bool((replace("", "a", "b") == ""), true),
-        check_bool((replace("ab", "", "-") == "-a-b-"), true),
-        check_int(len(replace("ab", "", "-")), 5),
-        check_bool((replace("hello", "hello", "hi") == "hi"), true),
+        check_int(absent.len(), 5),
+        check_bool(("aaa".replace("aa", "b") == "ba"), true),
+        check_bool(("".replace("a", "b") == ""), true),
+        check_bool(("ab".replace("", "-") == "-a-b-"), true),
+        check_int("ab".replace("", "-").len(), 5),
+        check_bool(("hello".replace("hello", "hi") == "hi"), true),
     ])
     return statuses
 }
 
 fn split_status() -> Int {
     let counting = sum_statuses([
-        check_int(split_count("a-b-c", "-"), 3),
-        check_int(split_count("hello", "z"), 1),
-        check_int(split_count("", "-"), 1),
-        check_int(split_count("--", "-"), 3),
-        check_int(split_count("a--b", "-"), 3),
-        check_int(split_count("hello", ""), 6),
-        check_int(split_count("", ""), 1),
+        check_int("a-b-c".split_count("-"), 3),
+        check_int("hello".split_count("z"), 1),
+        check_int("".split_count("-"), 1),
+        check_int("--".split_count("-"), 3),
+        check_int("a--b".split_count("-"), 3),
+        check_int("hello".split_count(""), 6),
+        check_int("".split_count(""), 1),
     ])
     let raw = malloc(64)
     let buffer: *mut String = unsafe { raw as *mut String }
-    let written = split_into("a-bb-c", "-", buffer, 4)
+    let written = "a-bb-c".split_into("-", buffer, 4)
     let first_slot: *mut String = unsafe { buffer }
     let third_slot: *mut String = unsafe { buffer + 2 }
     let first: String = unsafe { *first_slot }
     let third: String = unsafe { *third_slot }
-    let too_small = split_into("a-b-c", "-", buffer, 2)
-    let empty_separator = split_into("ab", "", buffer, 3)
+    let too_small = "a-b-c".split_into("-", buffer, 2)
+    let empty_separator = "ab".split_into("", buffer, 3)
     let second_slot: *mut String = unsafe { buffer + 1 }
     let second: String = unsafe { *second_slot }
     let splitting = sum_statuses([
-        check_int(written, 3),
+        expect_ok(written, 3),
         check_bool((first == "a"), true),
         check_bool((third == "c"), true),
-        check_int(too_small, 0 - 1),
-        check_int(empty_separator, 3),
+        expect_too_small(too_small),
+        expect_ok(empty_separator, 3),
         check_bool((second == "b"), true),
     ])
     return counting + splitting

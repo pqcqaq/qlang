@@ -3,8 +3,23 @@ use std.io.exists as exists
 use std.io.free_string as free_string
 use std.io.read_file as read_file
 use std.io.write_file as write_file
-use std.string.byte_at as byte_at
-use std.string.len as len
+use std.option.Option as Option
+
+use std.string.String.{len, byte_at}
+
+/// The byte at `index`, with `-1` for out of range. `String.byte_at` reports
+/// the miss as `Option` (rule 5 of `docs/design/stdlib-api.md`), and every
+/// call below is inside a loop whose bound already came from `len`, so this
+/// helper is the one place in this program that re-collapses the two cases.
+/// A real program would branch on the `Option` instead.
+fn byte_of(text: String, index: Int) -> Int {
+    let found: Option[Int] = text.byte_at(index)
+    return match found {
+        Option.Some(byte) => byte,
+        Option.None => 0 - 1,
+    }
+}
+
 
 // `examples.stdlib-pipeline`: a self-contained batch pipeline written in Qlang
 // over the standard library that exists today.
@@ -152,10 +167,10 @@ fn out_push(out: Out, byte: Int) -> Out {
 /// hand back an owned duplicate.
 fn out_text(out: Out, text: String) -> Out {
     var walking: Out = out
-    let width: Int = len(text)
+    let width: Int = text.len()
     var index: Int = 0
     while index < width {
-        let byte: Int = byte_at(text, index)
+        let byte: Int = byte_of(text, index)
         walking = out_push(walking, byte)
         index = index + 1
     }
@@ -215,10 +230,10 @@ fn out_finish(out: Out) -> (String, Int) {
 // --- scanning -------------------------------------------------------------
 
 fn find_byte(text: String, from: Int, needle: Int) -> Int {
-    let width: Int = len(text)
+    let width: Int = text.len()
     var index: Int = from
     while index < width {
-        if byte_at(text, index) == needle {
+        if byte_of(text, index) == needle {
             return index
         }
         index = index + 1
@@ -229,7 +244,7 @@ fn find_byte(text: String, from: Int, needle: Int) -> Int {
 fn line_end(text: String, from: Int) -> Int {
     let found: Int = find_byte(text, from, BYTE_NEWLINE)
     if found < 0 {
-        return len(text)
+        return text.len()
     }
     return found
 }
@@ -243,7 +258,7 @@ fn trim_right(text: String, start: Int, end: Int) -> Int {
     var high: Int = end
     var index: Int = end
     while index > start {
-        let byte: Int = byte_at(text, index - 1)
+        let byte: Int = byte_of(text, index - 1)
         let blank: Bool = byte == BYTE_SPACE
         let carriage: Bool = byte == BYTE_CR
         let padding: Bool = blank || carriage
@@ -281,7 +296,7 @@ fn skip_spaces(text: String, start: Int, end: Int) -> Int {
     var index: Int = start
     var remaining: Int = end - start
     while remaining > 0 {
-        let byte: Int = byte_at(text, index)
+        let byte: Int = byte_of(text, index)
         let space: Bool = byte == BYTE_SPACE
         if !space {
             remaining = 0
@@ -303,7 +318,7 @@ fn parse_int(text: String, start: Int, end: Int, limit: Int) -> Parsed {
     var index: Int = skip_spaces(text, start, end)
     var negative: Bool = false
     if index < end {
-        let minus: Bool = byte_at(text, index) == BYTE_MINUS
+        let minus: Bool = byte_of(text, index) == BYTE_MINUS
         if minus {
             negative = true
             index = index + 1
@@ -316,7 +331,7 @@ fn parse_int(text: String, start: Int, end: Int, limit: Int) -> Parsed {
     var digits: Int = 0
     var stopped: Bool = false
     while index < end {
-        let byte: Int = byte_at(text, index)
+        let byte: Int = byte_of(text, index)
         let digit: Int = byte - BYTE_ZERO
         var is_digit: Bool = digit >= 0
         if digit > 9 {
@@ -390,7 +405,7 @@ fn hash_range(text: String, start: Int, end: Int) -> Int {
     var mixed: Int = 2166136261
     while index < end {
         mixed = mixed * 16777619
-        mixed = mixed + byte_at(text, index)
+        mixed = mixed + byte_of(text, index)
         index = index + 1
     }
     if mixed < 0 {
@@ -403,8 +418,8 @@ fn compare_range(text: String, left_start: Int, left_len: Int, right_start: Int,
     let shared: Int = if left_len < right_len { left_len } else { right_len }
     var index: Int = 0
     while index < shared {
-        let left_byte: Int = byte_at(text, left_start + index)
-        let right_byte: Int = byte_at(text, right_start + index)
+        let left_byte: Int = byte_of(text, left_start + index)
+        let right_byte: Int = byte_of(text, right_start + index)
         if left_byte < right_byte {
             return 0 - 1
         }
@@ -605,7 +620,7 @@ fn render_key(out: Out, text: String, slot: Slot) -> Out {
     var walking: Out = out
     var index: Int = 0
     while index < slot.key_len {
-        let byte: Int = byte_at(text, slot.key_start + index)
+        let byte: Int = byte_of(text, slot.key_start + index)
         walking = out_push(walking, byte)
         index = index + 1
     }
@@ -654,7 +669,7 @@ fn parse_line(text: String, start: Int, end: Int) -> Line {
     if high <= start {
         return blank_line(start, high)
     }
-    if byte_at(text, start) == BYTE_HASH {
+    if byte_of(text, start) == BYTE_HASH {
         return blank_line(start, high)
     }
     let tab: Int = find_byte(text, start, BYTE_TAB)
@@ -688,7 +703,7 @@ fn parse_line(text: String, start: Int, end: Int) -> Line {
 /// `(records, skipped, grand_total)`, with `grand_total` = `-1` when the
 /// table ran out of slots.
 fn run_pipeline(text: String, table: *mut Slot) -> (Int, Int, Int) {
-    let width: Int = len(text)
+    let width: Int = text.len()
     var cursor: Int = 0
     var records: Int = 0
     var skipped: Int = 0

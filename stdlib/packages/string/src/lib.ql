@@ -26,6 +26,17 @@ package std.string
 // declaring it `-> Int` here would read a negative result as `4294967295`.
 // Byte loops keep every comparison in the language's own `Int`.
 
+use std.option.Option as Option
+use std.result.Result as Result
+
+/// The only thing that can fail in this package: a caller supplied buffer that
+/// cannot hold the pieces a split produces. Named after its domain per
+/// `docs/design/stdlib-api.md` 2.2, and the only error enum this package
+/// exports.
+pub enum CapacityError {
+    TooSmall,
+}
+
 extern "c" {
     fn malloc(bytes: Int) -> *mut U8;
     fn memcpy(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8;
@@ -74,26 +85,27 @@ fn build(block: *mut U8, bytes: Int) -> String {
     return out
 }
 
-/// `len` reports the byte length, not the character count: the ABI stores
-/// bytes and this package never decodes UTF-8.
-pub fn len(text: String) -> Int {
+/// The byte length both `len` and `is_empty` report: the ABI stores bytes
+/// and this package never decodes UTF-8.
+fn width_of(text: String) -> Int {
     let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
     let length_slot: *const Int = unsafe { view as *const Int }
     let second: *const Int = unsafe { length_slot + 1 }
     return unsafe { *second }
 }
 
-pub fn is_empty(text: String) -> Bool {
-    return len(text) == 0
+fn is_empty_text(text: String) -> Bool {
+    return width_of(text) == 0
 }
 
-/// `byte_at` reports an out of range index as `-1`, which no byte value can
-/// collide with because bytes are `0..=255`.
-pub fn byte_at(text: String, index: Int) -> Int {
+/// `byte_at`'s index check with `-1` for a miss. The `-1` stays under the
+/// public surface: `String.byte_at` turns it into `Option` (rule 5), and `-1`
+/// is the shape that keeps this helper's callers in `Int` arithmetic.
+fn byte_at_index(text: String, index: Int) -> Int {
     if index < 0 {
         return 0 - 1
     }
-    if index >= len(text) {
+    if index >= width_of(text) {
         return 0 - 1
     }
     return byte_at_or(text, index)
@@ -101,9 +113,9 @@ pub fn byte_at(text: String, index: Int) -> Int {
 
 /// order is the lexicographic three way comparison, folded to `-1` / `0` /
 /// `1` so callers only depend on the sign.
-pub fn order(left: String, right: String) -> Int {
-    let left_width = len(left)
-    let right_width = len(right)
+fn order_text(left: String, right: String) -> Int {
+    let left_width = width_of(left)
+    let right_width = width_of(right)
     let shared = if left_width < right_width { left_width } else { right_width }
     var index = 0
     while index < shared {
@@ -126,9 +138,9 @@ pub fn order(left: String, right: String) -> Int {
     return 0
 }
 
-pub fn starts_with(text: String, prefix: String) -> Bool {
-    let prefix_width = len(prefix)
-    if prefix_width > len(text) {
+fn starts_with_text(text: String, prefix: String) -> Bool {
+    let prefix_width = width_of(prefix)
+    if prefix_width > width_of(text) {
         return false
     }
     var index = 0
@@ -141,9 +153,9 @@ pub fn starts_with(text: String, prefix: String) -> Bool {
     return true
 }
 
-pub fn ends_with(text: String, suffix: String) -> Bool {
-    let suffix_width = len(suffix)
-    let text_width = len(text)
+fn ends_with_text(text: String, suffix: String) -> Bool {
+    let suffix_width = width_of(suffix)
+    let text_width = width_of(text)
     if suffix_width > text_width {
         return false
     }
@@ -158,11 +170,12 @@ pub fn ends_with(text: String, suffix: String) -> Bool {
     return true
 }
 
-/// `index_of` reports the first byte offset where `needle` matches, or `-1`.
-/// An empty needle matches at `0`, following the empty substring convention.
-pub fn index_of(text: String, needle: String) -> Int {
-    let needle_width = len(needle)
-    let text_width = len(text)
+/// The first byte offset where `needle` matches, or `-1` for a miss (private;
+/// `String.index_of` turns it into `Option`). An empty needle matches at `0`,
+/// following the empty substring convention.
+fn index_of_text(text: String, needle: String) -> Int {
+    let needle_width = width_of(needle)
+    let text_width = width_of(text)
     if needle_width > text_width {
         return 0 - 1
     }
@@ -186,14 +199,14 @@ pub fn index_of(text: String, needle: String) -> Int {
     return 0 - 1
 }
 
-pub fn contains(text: String, needle: String) -> Bool {
-    return index_of(text, needle) >= 0
+fn contains_text(text: String, needle: String) -> Bool {
+    return index_of_text(text, needle) >= 0
 }
 
 /// `concat` copies both inputs into one fresh block; the inputs stay valid.
-pub fn concat(left: String, right: String) -> String {
-    let left_width = len(left)
-    let right_width = len(right)
+fn concat_text(left: String, right: String) -> String {
+    let left_width = width_of(left)
+    let right_width = width_of(right)
     let total = left_width + right_width
     let block = reserve(total)
     if block == none {
@@ -212,8 +225,8 @@ pub fn concat(left: String, right: String) -> String {
 
 /// `slice` copies `[start, end)` out of `text` into a fresh block, clamping
 /// both ends into range; a reversed or empty range yields the empty string.
-pub fn slice(text: String, start: Int, end: Int) -> String {
-    let text_width = len(text)
+fn slice_text(text: String, start: Int, end: Int) -> String {
+    let text_width = width_of(text)
     var low = start
     if low < 0 {
         low = 0
@@ -286,12 +299,13 @@ fn is_space_byte(value: Int) -> Bool {
     return false
 }
 
-/// `last_index_of` reports the last byte offset where `needle` matches, or `-1`.
-/// An empty needle reports the byte length, the last position the empty
-/// substring matches at, mirroring `index_of`'s opening match at `0`.
-pub fn last_index_of(text: String, needle: String) -> Int {
-    let needle_width = len(needle)
-    let text_width = len(text)
+/// The last byte offset where `needle` matches, or `-1` for a miss (private;
+/// `String.last_index_of` turns it into `Option`). An empty needle reports the
+/// byte length, the last position the empty substring matches at, mirroring
+/// `index_of`'s opening match at `0`.
+fn last_index_of_text(text: String, needle: String) -> Int {
+    let needle_width = width_of(needle)
+    let text_width = width_of(text)
     if needle_width > text_width {
         return 0 - 1
     }
@@ -307,8 +321,8 @@ pub fn last_index_of(text: String, needle: String) -> Int {
 
 /// `repeat` concatenates `count` copies of `text` into one fresh block; a
 /// non-positive count yields the empty string.
-pub fn repeat(text: String, count: Int) -> String {
-    let width = len(text)
+fn repeat_text(text: String, count: Int) -> String {
+    let width = width_of(text)
     if count <= 0 {
         return build(reserve(0), 0)
     }
@@ -336,8 +350,8 @@ pub fn repeat(text: String, count: Int) -> String {
 /// `trim` drops the ASCII whitespace (space, tab, newline, carriage return)
 /// around `text` and returns the remaining bytes as a fresh block; a text that
 /// is all whitespace yields the empty string.
-pub fn trim(text: String) -> String {
-    let width = len(text)
+fn trim_text(text: String) -> String {
+    let width = width_of(text)
     var low = 0
     while low < width && is_space_byte(byte_at_or(text, low)) {
         low = low + 1
@@ -346,13 +360,13 @@ pub fn trim(text: String) -> String {
     while high > low && is_space_byte(byte_at_or(text, high - 1)) {
         high = high - 1
     }
-    return slice(text, low, high)
+    return slice_text(text, low, high)
 }
 
 /// `to_upper` maps `a..z` to `A..Z` and leaves every other byte alone: the
 /// transform is ASCII only and never changes the byte length.
-pub fn to_upper(text: String) -> String {
-    let width = len(text)
+fn to_upper_text(text: String) -> String {
+    let width = width_of(text)
     let block = reserve(width)
     if block == none {
         return no_string()
@@ -371,8 +385,8 @@ pub fn to_upper(text: String) -> String {
 
 /// `to_lower` maps `A..Z` to `a..z` and leaves every other byte alone: the
 /// transform is ASCII only and never changes the byte length.
-pub fn to_lower(text: String) -> String {
-    let width = len(text)
+fn to_lower_text(text: String) -> String {
+    let width = width_of(text)
     let block = reserve(width)
     if block == none {
         return no_string()
@@ -403,17 +417,11 @@ pub fn join(values: *const String, count: Int, separator: String) -> String {
     return join_window(values, 0, count, separator)
 }
 
-/// `join_tail` is `join` over the `count` strings starting at `offset`,
-/// which lets a caller join into the middle of a slot array.
-pub fn join_tail(values: *const String, offset: Int, count: Int, separator: String) -> String {
-    return join_window(values, offset, count, separator)
-}
-
 fn join_window(values: *const String, offset: Int, count: Int, separator: String) -> String {
     if count <= 0 {
         return build(reserve(0), 0)
     }
-    let separator_width = len(separator)
+    let separator_width = width_of(separator)
     var total = 0
     var index = 0
     while index < count {
@@ -422,7 +430,7 @@ fn join_window(values: *const String, offset: Int, count: Int, separator: String
         }
         let slot: *const String = unsafe { values + offset + index }
         let value: String = unsafe { *slot }
-        total = total + len(value)
+        total = total + width_of(value)
         index = index + 1
     }
     let block = reserve(total)
@@ -438,7 +446,7 @@ fn join_window(values: *const String, offset: Int, count: Int, separator: String
         }
         let slot: *const String = unsafe { values + offset + index }
         let value: String = unsafe { *slot }
-        let width = len(value)
+        let width = width_of(value)
         let value_copied = copy_range(block, position, value, 0, width)
         position = position + width
         index = index + 1
@@ -446,33 +454,12 @@ fn join_window(values: *const String, offset: Int, count: Int, separator: String
     return build(block, total)
 }
 
-/// `join_two` is `join` for the common two value case, so callers that do
-/// not already hold a slot array skip the allocation.
-pub fn join_two(left: String, right: String, separator: String) -> String {
-    let left_width = len(left)
-    let separator_width = len(separator)
-    let right_width = len(right)
-    let total = left_width + separator_width + right_width
-    let block = reserve(total)
-    if block == none {
-        return no_string()
-    }
-    var position = 0
-    let left_copied = copy_range(block, position, left, 0, left_width)
-    position = position + left_width
-    let separator_copied = copy_range(block, position, separator, 0, separator_width)
-    position = position + separator_width
-    let right_copied = copy_range(block, position, right, 0, right_width)
-    position = position + right_width
-    return build(block, position)
-}
-
 /// `count_matches` reports the number of non-overlapping occurrences, scanning
 /// left to right; an empty needle matches between every byte, so the count is
-/// `len(text) + 1`.
+/// `width_of(text) + 1`.
 fn count_matches(text: String, needle: String) -> Int {
-    let needle_width = len(needle)
-    let text_width = len(text)
+    let needle_width = width_of(needle)
+    let text_width = width_of(text)
     if needle_width == 0 {
         return text_width + 1
     }
@@ -493,13 +480,13 @@ fn count_matches(text: String, needle: String) -> Int {
 /// `replacement` into one fresh block, scanning left to right; the inputs stay
 /// valid. An empty needle inserts `replacement` between every byte and at both
 /// ends, the same empty-substring convention `index_of` uses.
-pub fn replace(text: String, needle: String, replacement: String) -> String {
-    let needle_width = len(needle)
-    let replacement_width = len(replacement)
-    let text_width = len(text)
+fn replace_text(text: String, needle: String, replacement: String) -> String {
+    let needle_width = width_of(needle)
+    let replacement_width = width_of(replacement)
+    let text_width = width_of(text)
     let matches = count_matches(text, needle)
     if matches == 0 {
-        return slice(text, 0, text_width)
+        return slice_text(text, 0, text_width)
     }
     let grown = matches * replacement_width
     if matches > 0 && grown / matches != replacement_width {
@@ -547,11 +534,11 @@ pub fn replace(text: String, needle: String, replacement: String) -> String {
 /// `split_count` reports how many pieces `split_into` would produce: one more
 /// than the non-overlapping occurrence count, so a separator that never appears
 /// yields `1`. An empty separator cuts between every byte, yielding
-/// `len(text) + 1` pieces, the same convention `replace` uses for an empty
+/// `width_of(text) + 1` pieces, the same convention `replace` uses for an empty
 /// needle.
-pub fn split_count(text: String, separator: String) -> Int {
-    if len(separator) == 0 {
-        return len(text) + 1
+fn split_count_text(text: String, separator: String) -> Int {
+    if width_of(separator) == 0 {
+        return width_of(text) + 1
     }
     return count_matches(text, separator) + 1
 }
@@ -561,22 +548,19 @@ pub fn split_count(text: String, separator: String) -> Int {
 /// reports how many slots it used. It reports `-1` without writing anything
 /// when `capacity` is smaller than `split_count`. This out-parameter shape
 /// stands in for a `[String; N]` return, which cannot have a dynamic length.
-pub fn split_into(text: String, separator: String, buffer: *mut String, capacity: Int) -> Int {
-    let pieces = split_count(text, separator)
-    if capacity < pieces {
-        return 0 - 1
-    }
-    let separator_width = len(separator)
-    let text_width = len(text)
+fn split_into_buffer(text: String, separator: String, buffer: *mut String, capacity: Int) -> Int {
+    let pieces = split_count_text(text, separator)
+    let separator_width = width_of(separator)
+    let text_width = width_of(text)
     if separator_width == 0 {
         var index = 0
         while index < text_width {
-            let piece = slice(text, index, index + 1)
+            let piece = slice_text(text, index, index + 1)
             let slot: *mut String = unsafe { buffer + index }
             unsafe { *slot = piece }
             index = index + 1
         }
-        let trailing = slice(text, text_width, text_width)
+        let trailing = slice_text(text, text_width, text_width)
         let trailing_slot: *mut String = unsafe { buffer + text_width }
         unsafe { *trailing_slot = trailing }
         return pieces
@@ -590,7 +574,7 @@ pub fn split_into(text: String, separator: String, buffer: *mut String, capacity
             hit = matches_at(text, cursor, separator, separator_width)
         }
         if hit {
-            let piece = slice(text, start, cursor)
+            let piece = slice_text(text, start, cursor)
             let slot: *mut String = unsafe { buffer + written }
             unsafe { *slot = piece }
             written = written + 1
@@ -600,9 +584,156 @@ pub fn split_into(text: String, separator: String, buffer: *mut String, capacity
             cursor = cursor + 1
         }
     }
-    let tail = slice(text, start, text_width)
+    let tail = slice_text(text, start, text_width)
     let tail_slot: *mut String = unsafe { buffer + written }
     unsafe { *tail_slot = tail }
     written = written + 1
     return written
+}
+
+// --- the public surface: methods on `String` ------------------------------
+//
+// Rule 1 of `docs/design/stdlib-api.md`: the first parameter *is* the value
+// being operated on, so these are methods, and a caller writes `text.len()`
+// rather than `std.string.len(text)`. The byte-level functions above stay in
+// this file as private helpers: they take the receiver by value, which is the
+// one form an `extend` body can always pass (`&self` is rejected, see the
+// package comment).
+//
+// Rule 5: a read that can miss returns `Option`, and an action that can fail
+// returns `Result` -- there is no `-1` and there is no status `Int` on this
+// surface, so a caller who forgets to check gets a type error rather than a
+// byte offset of `-1`.
+//
+// Rule 6: `equal` is gone -- `"a" == "b"` compares the bytes of two
+// `String`s in this language (`examples/record-report/tests/smoke.ql` compares
+// with `==` at its `expect_text`), so wrapping it would be wrapping the
+// language.
+//
+// Rule 7/8: `String` stays copyable and is never dropped
+// (`docs/design/destructors.md` 5), so no method here owns or releases its
+// receiver: a method returns a fresh block and the caller still releases it with
+// `std.io.free_string`.
+extend String {
+    /// Byte length, not the character count: the ABI stores bytes and this
+    /// package never decodes UTF-8.
+    pub fn len(self) -> Int {
+        return width_of(self)
+    }
+
+    pub fn is_empty(self) -> Bool {
+        return width_of(self) == 0
+    }
+
+    /// The byte at `index`, or `Option.None` when `index` is out of range --
+    /// `-1` used to stand for the miss and could collide with no byte value,
+    /// but it also read as "program failed" in a process exit code.
+    pub fn byte_at(self, index: Int) -> Option[Int] {
+        let byte: Int = byte_at_index(self, index)
+        if byte < 0 {
+            return Option.None
+        }
+        return Option.Some(byte)
+    }
+
+    /// The lexicographic three way comparison, `-1` / `0` / `1`. The three
+    /// values are the comparison's own result, not a miss: `starts_with`,
+    /// `ends_with` and the sort call sites depend on the sign only.
+    pub fn order(self, other: String) -> Int {
+        return order_text(self, other)
+    }
+
+    pub fn starts_with(self, prefix: String) -> Bool {
+        return starts_with_text(self, prefix)
+    }
+
+    pub fn ends_with(self, suffix: String) -> Bool {
+        return ends_with_text(self, suffix)
+    }
+
+    /// The first byte offset where `needle` matches, or `Option.None`. An
+    /// empty needle matches at `0`, the empty substring convention.
+    pub fn index_of(self, needle: String) -> Option[Int] {
+        let offset: Int = index_of_text(self, needle)
+        if offset < 0 {
+            return Option.None
+        }
+        return Option.Some(offset)
+    }
+
+    /// The last byte offset where `needle` matches, or `Option.None`. An empty
+    /// needle reports the byte length, the last position it matches at.
+    pub fn last_index_of(self, needle: String) -> Option[Int] {
+        let offset: Int = last_index_of_text(self, needle)
+        if offset < 0 {
+            return Option.None
+        }
+        return Option.Some(offset)
+    }
+
+    pub fn contains(self, needle: String) -> Bool {
+        return contains_text(self, needle)
+    }
+
+    /// Both inputs stay valid; the result is a fresh block the caller owns.
+    pub fn concat(self, other: String) -> String {
+        return concat_text(self, other)
+    }
+
+    /// Copies `[start, end)` into a fresh block, clamping both ends into range;
+    /// a reversed or empty range yields the empty string.
+    pub fn slice(self, start: Int, end: Int) -> String {
+        return slice_text(self, start, end)
+    }
+
+    /// `count` copies of the receiver into one fresh block; a non-positive
+    /// count yields the empty string.
+    pub fn repeat(self, count: Int) -> String {
+        return repeat_text(self, count)
+    }
+
+    /// Drops the ASCII whitespace (space, tab, newline, carriage return) around
+    /// the receiver and returns the rest as a fresh block.
+    pub fn trim(self) -> String {
+        return trim_text(self)
+    }
+
+    /// ASCII only: maps `a..z` to `A..Z` and leaves every other byte alone.
+    pub fn to_upper(self) -> String {
+        return to_upper_text(self)
+    }
+
+    /// ASCII only: maps `A..Z` to `a..z` and leaves every other byte alone.
+    pub fn to_lower(self) -> String {
+        return to_lower_text(self)
+    }
+
+    /// Every non-overlapping occurrence of `needle` rewritten into one fresh
+    /// block; an empty needle inserts `replacement` between every byte and at
+    /// both ends.
+    pub fn replace(self, needle: String, replacement: String) -> String {
+        return replace_text(self, needle, replacement)
+    }
+
+    /// How many pieces a split would produce: one more than the non-overlapping
+    /// occurrence count, and `len + 1` for an empty separator.
+    pub fn split_count(self, separator: String) -> Int {
+        return split_count_text(self, separator)
+    }
+
+    /// Writes the pieces into the caller's `String` slots, each a freshly
+    /// allocated block, and reports how many slots it used. `capacity` smaller
+    /// than `split_count` is the one failure this package can report, so it is
+    /// a `Result` (rule 5) rather than the old `-1`.
+    ///
+    /// The buffer is the caller's: the out-parameter shape stands in for a
+    /// `[String; N]` return, which cannot have a dynamic length today.
+    pub fn split_into(self, separator: String, buffer: *mut String, capacity: Int) -> Result[Int, CapacityError] {
+        let pieces: Int = split_count_text(self, separator)
+        if capacity < pieces {
+            return Result.Err(CapacityError.TooSmall)
+        }
+        let written: Int = split_into_buffer(self, separator, buffer, capacity)
+        return Result.Ok(written)
+    }
 }

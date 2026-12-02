@@ -1,2 +1,6 @@
 [package]
 name = "std.string"
+
+[dependencies]
+"std.option" = "../option"
+"std.result" = "../result"

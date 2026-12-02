@@ -4,8 +4,8 @@
 // source: src/lib.ql
 package std.strconv
 
-use std.string.byte_at as string_byte_at
-use std.string.len as string_len
+use std.option.Option as Option
+use std.string.String.{len, byte_at}
 
 pub fn format_int_radix(value: Int, radix: Int) -> String
 

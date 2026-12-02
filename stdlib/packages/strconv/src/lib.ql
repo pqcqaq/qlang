@@ -1,5 +1,8 @@
 package std.strconv
 
+use std.option.Option as Option
+use std.string.String.{len, byte_at}
+
 // Number <-> text conversion in pure Qlang, byte oriented.
 //
 // `format_*` synthesize a `String` the way `std.string` does: `malloc` a block,
@@ -17,8 +20,6 @@ package std.strconv
 // negated inside `Int`, but its magnitude (`2^63`) is a perfectly good `U64`,
 // so `Int` minimum formats without a special case.
 
-use std.string.byte_at as string_byte_at
-use std.string.len as string_len
 
 extern "c" {
     fn malloc(bytes: Int) -> *mut U8;
@@ -181,6 +182,19 @@ fn digit_value(byte: Int) -> Int {
     return 0 - 1
 }
 
+
+/// The byte at `index`, or `fallback` when `index` is past the end. The
+/// `fallback` stays private: `String.byte_at` reports the miss as `Option`
+/// (rule 5 of `docs/design/stdlib-api.md`) and this package is byte oriented,
+/// so the one place that needs an `Int` in every branch folds the `Option`
+/// here rather than at each comparison.
+fn byte_or(text: String, index: Int, fallback: Int) -> Int {
+    let found: Option[Int] = text.byte_at(index)
+    return match found {
+        Option.Some(byte) => byte,
+        Option.None => fallback,
+    }}
+
 /// `parse_int_radix` accepts an optional single `+` or `-` and then one or
 /// more digits of `radix`; it does not trim whitespace and does not accept an
 /// underscore separator. Overflow of `Int` is a failure, not a wrapped value.
@@ -191,14 +205,14 @@ pub fn parse_int_radix(text: String, radix: Int) -> (Int, Bool) {
     if radix > 36 {
         return (0, false)
     }
-    let width = string_len(text)
+    let width = text.len()
     if width == 0 {
         return (0, false)
     }
     let wide_radix: U64 = radix as U64
     var cursor = 0
     var negative = false
-    let first = string_byte_at(text, 0)
+    let first = byte_or(text, 0, 0 - 1)
     if first == 45 {
         negative = true
         cursor = 1
@@ -215,7 +229,7 @@ pub fn parse_int_radix(text: String, radix: Int) -> (Int, Bool) {
     }
     var total: U64 = 0
     while cursor < width {
-        let byte = string_byte_at(text, cursor)
+        let byte = byte_or(text, cursor, 0 - 1)
         let digit = digit_value(byte)
         if digit < 0 {
             return (0, false)

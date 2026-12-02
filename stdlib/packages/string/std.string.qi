@@ -4,44 +4,49 @@
 // source: src/lib.ql
 package std.string
 
-pub fn len(text: String) -> Int
+use std.option.Option as Option
+use std.result.Result as Result
 
-pub fn is_empty(text: String) -> Bool
-
-pub fn byte_at(text: String, index: Int) -> Int
-
-pub fn order(left: String, right: String) -> Int
-
-pub fn starts_with(text: String, prefix: String) -> Bool
-
-pub fn ends_with(text: String, suffix: String) -> Bool
-
-pub fn index_of(text: String, needle: String) -> Int
-
-pub fn contains(text: String, needle: String) -> Bool
-
-pub fn concat(left: String, right: String) -> String
-
-pub fn slice(text: String, start: Int, end: Int) -> String
-
-pub fn last_index_of(text: String, needle: String) -> Int
-
-pub fn repeat(text: String, count: Int) -> String
-
-pub fn trim(text: String) -> String
-
-pub fn to_upper(text: String) -> String
-
-pub fn to_lower(text: String) -> String
+pub enum CapacityError {
+    TooSmall,
+}
 
 pub fn join(values: *const String, count: Int, separator: String) -> String
 
-pub fn join_tail(values: *const String, offset: Int, count: Int, separator: String) -> String
+extend String {
+    pub fn len(self) -> Int
 
-pub fn join_two(left: String, right: String, separator: String) -> String
+    pub fn is_empty(self) -> Bool
 
-pub fn replace(text: String, needle: String, replacement: String) -> String
+    pub fn byte_at(self, index: Int) -> Option[Int]
 
-pub fn split_count(text: String, separator: String) -> Int
+    pub fn order(self, other: String) -> Int
 
-pub fn split_into(text: String, separator: String, buffer: *String, capacity: Int) -> Int
+    pub fn starts_with(self, prefix: String) -> Bool
+
+    pub fn ends_with(self, suffix: String) -> Bool
+
+    pub fn index_of(self, needle: String) -> Option[Int]
+
+    pub fn last_index_of(self, needle: String) -> Option[Int]
+
+    pub fn contains(self, needle: String) -> Bool
+
+    pub fn concat(self, other: String) -> String
+
+    pub fn slice(self, start: Int, end: Int) -> String
+
+    pub fn repeat(self, count: Int) -> String
+
+    pub fn trim(self) -> String
+
+    pub fn to_upper(self) -> String
+
+    pub fn to_lower(self) -> String
+
+    pub fn replace(self, needle: String, replacement: String) -> String
+
+    pub fn split_count(self, separator: String) -> Int
+
+    pub fn split_into(self, separator: String, buffer: *String, capacity: Int) -> Result[Int, CapacityError]
+}
