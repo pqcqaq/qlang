@@ -155,7 +155,7 @@ fn main() -> Int {
 | `unwrap_or` | `Option[T], T -> T` | 取值或回退 | `unwrap_or` | 无 |
 | `unwrap` | `Option[T] -> T` | 取值，`None` 直接退出进程 | 无 | 无（`extern "c" fn exit(code: Int) -> Never` + `fn halt[T](code, value) -> Never`） |
 | `expect` | `Option[T], Int -> T` | 取值，`None` 以给定退出码退出 | 无 | 同上 |
-| `map` | `Option[T], (T) -> T -> Option[T]` | 值上映射 | 无 | 跨包泛型桥接（受限：同入同出） |
+| `map` | `Option[T], (T) -> T -> Option[T]` | 值上映射 | 无 | 跨包泛型桥接（`T` 在实参里可推；只在返回类型里时须调用点标注） |
 | `and_then` | `Option[T], (T) -> Option[T] -> Option[T]` | 链式 | 无 | 同上 |
 | `filter` | `Option[T], (T) -> Bool -> Option[T]` | 谓词保留 | 无 | 无（函数类型可用） |
 | `or` | `Option[T], Option[T] -> Option[T]` | 取首个 `Some` | `or_option`（改名） | 无 |
@@ -177,7 +177,7 @@ fn halt[T](code: Int, value: Option[T]) -> T {
 }
 ```
 
-`map`/`and_then` 的变换函数写成 `(T) -> T` 而不是 `(T) -> U`：跨包调用未标注类型的泛型函数目前报 `cannot synthesize direct dependency public function bridge for generic function`，写成同入同出就不需要调用点标注。代价是 `Option[Int] -> Option[String]` 这类映射得由调用方自己写 match。等跨包泛型落地后应放宽为 `(T) -> U`。
+`map`/`and_then` 的变换函数写成 `(T) -> T` 而不是 `(T) -> U`，代价是 `Option[Int] -> Option[String]` 这类映射只能由调用方自己写 `match`。**2026-12-02 复核**：跨包泛型桥今天的边界不是「调用点没标注就失败」，而是「每个类型参数都要能被推出来」——类型参数出现在**实参类型**里时从实参推，调用点不用标注（`target\docs-generic\probe\fin\f2`：`let mapped = opt_map(probe(1), bump)` 未标注，`ql run` exit 42）；类型参数**只在返回类型**里时（`vec_new` 的 `T`、`map_to` 的 `U`），调用点必须用标注把它钉住（同目录 `f3`：`let vector = vec_new(4)` exit 1，报「cannot synthesize direct dependency public function bridge for generic function」并点名 `vec_new`；`f4`：`let vector: Vec[Int] = vec_new(4)` exit 42）。所以要不要把 `map` 放宽成 `(T) -> U` 不是「桥做不做得到」：`(T) -> U` 的实现在标注的调用点已经能桥（`probe\depmap` 的 `pub fn map_to[T, U](value: Option[T], transform: (T) -> U) -> Option[U]`；`f6`：`let mapped: Option[String] = map_to(make(1), to_text)` exit 42；`f10`：把 `(Int) -> String` 先绑成带标注的 `let` 再传，exit 42），代价是**每个**调用点都得标注（`f5` 同源码不标注 exit 1）。`(T) -> T` 是把这个标注负担推给库，换调用点清爽。
 
 ```ql
 use option.Option as Option
@@ -232,7 +232,7 @@ fn main() -> Int {
 
 删除构造器 `ok`/`err`（用 `Result.Ok`/`Result.Err`），`or_result` 改名 `or_ok`，`error_or` 由 `error_to_option` 取代。新增 `map_ok`/`map_err`/`and_then_ok`/`unwrap_ok`/`expect_ok`。
 
-`map`/`and_then` 加 `_ok` 后缀、错误类型钉在 `Int`，是被两条运行时限制逼出来的（§6）：跨包同名导出冲突禁止 `option.map` 与 `result.map` 并存于同一依赖图，泛型桥接又要求调用点标注。`_ok` 后缀在这里不是类型后缀，而是「成功侧」的方向标记，和 `map_err` 成对。
+`map`/`and_then` 加 `_ok` 后缀、错误类型钉在 `Int`，是被两条运行时限制逼出来的（§6）：跨包同名导出冲突禁止 `option.map` 与 `result.map` 并存于同一依赖图，泛型桥接又只接受「实参推得出、或调用点标注了」的类型参数——`map` 的 `(T) -> T` 让 `T` 从实参就定了，调用点因此不用标注（2026-12-02 实测 `target\docs-generic\probe\fin\f2` exit 42）。`_ok` 后缀在这里不是类型后缀，而是「成功侧」的方向标记，和 `map_err` 成对。
 
 ```ql
 use option.Option as Option
@@ -410,7 +410,13 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 诊断自己写出了出路：**在包限定调用落地前，导出名必须全库唯一**。这是本设计里 `map_ok`/`and_then_ok`/`unwrap_ok_or`/`unwrap_ok`/`expect_ok` 这套 `_ok` 后缀的直接原因 —— 它们是让位给工具链，不是设计偏好。这也是推荐方案 B 而不是 C 的原因之一。
 
-**6. 跨包调用未标注类型的泛型函数会失败。** `let v: Option[String] = opt_map(x, f)` 这种带标注的可以；不标注直接 `opt_map(x, f)` 报 `cannot synthesize direct dependency public function bridge for generic function`，提示是 `use a non-generic wrapper with concrete parameter and return types`。这解释了为什么 `option.map` 现在写 `(T) -> T` 而不是 `(T) -> U`：`(T) -> T` 时入参已经定了返回类型，调用点不必标注。要 `map` 能改类型，需要**真正的 monomorphization**（现在 `crates/ql-cli/src/dependency_generic_bridge/` 的做法是按源码文本替换泛型标识符再生成转调函数，`crates/ql-codegen-llvm/src/emitter.rs:885` 对含泛型的函数直接拒绝）。
+**6. 跨包调用泛型函数的边界是「类型参数能不能推出来」，不是「调用点有没有标注」。** 2026-12-02 复核，旧标题「跨包调用未标注类型的泛型函数会失败」不成立 —— 旧文本的「不标注直接 `opt_map(x, f)` 报错」与「`(T) -> T` 是为了让调用点不必标注」两条都已反过来，只有「实参类型当场推不出来」这一半仍然成立：
+
+- 类型参数出现在**实参类型**里 → 从实参推，调用点不用标注。`fn load(value: Int) -> Result[Int, Int]` + `let ok_flag: Bool = is_ok(load(1))` exit 42（`target\docs-generic\probe\fin\f1`）；`let mapped = opt_map(probe(1), bump)` 完全没有标注也 exit 42（`f2`）；两个类型参数都在实参里同样可推（`probe\depzip` 的 `pub fn second[T, E](first: Option[T], second: Option[E]) -> Option[E]`，`f11`/`f13` exit 42）。
+- 类型参数**只在返回类型**里 → 调用点必须标注。`let vector = vec_new(4)` exit 1，报「cannot synthesize direct dependency public function bridge for generic function」+ 点名 `vec_new`，并给 「no call site binds the type parameter `T`: annotate the binding with the generic return type, or pass a value whose type mentions it」（`f3`）；`let vector: Vec[Int] = vec_new(4)` exit 42（`f4`）。
+- **实参类型本身推不出来时仍然失败**，这一半旧文本是对的：`is_ok(Result.Ok(1))` exit 1（`f7`）；`let ok: Bool = is_ok(load(1))` 里的 `load` 若来自**别的包**（`use libi.load as load`，`libi` 的 `load` 签名是具体的 `Result[Int, Int]`、不含泛型）也 exit 1（`target\docs-generic\probe\r4`）——**别的包函数的返回值不会把类型信息带进实参推导，本地函数（哪怕是泛型签名之外的普通函数）的会**（`f1`）。所以「先落成带标注的 `let` 再传」仍是稳的写法：`let r: Result[Int, Int] = Result.Ok(1); let ok: Bool = is_ok(r)` exit 42（`f8`）。
+
+诊断与提示仍是 `use a non-generic wrapper with concrete parameter and return types`，`hint: generic function monomorphization is not implemented yet` 也还在（`f3` 的完整四行）。这也解释了 `option.map` 为什么写 `(T) -> T`：不是桥做不到 `(T) -> U`（标注的调用点已可用，`f6`/`f10` exit 42），而是 `(T) -> U` 把标注负担推给**每个**调用点（`f5` exit 1）、`(T) -> T` 时 `T` 从实参就定了。真正还缺的不是把 `(T) -> T` 放宽，而是**只出现在返回类型里的类型参数不标注也能推**：现在的桥只能从实参与标注收替换，收不到就报错；同包泛型函数体本身也还不能 lower（`pub fn map_to[T, U](...)` 写在同一包内 → `LLVM IR backend foundation does not support generic functions yet`，`target\docs-generic\probe\final\d5` exit 1，`crates/ql-codegen-llvm/src/emitter.rs:1127`；旧文本引的是 `:885`，行号已漂移）。
 
 **7. 底类型 `Never` 已落地，`panic`/`abort` 还没有。** 2026-12-02 之前 `fn halt[T](...) -> T` 只能靠 `extern "c" fn exit(Int)` 加自递归表达「必然不返回」，直接声明 `-> Never` 会报 `match arms must produce a consistent type, found Int and Never`，`fn boom() -> Never { loop { } }` 还会把 borrowck 打挂。现在 `Never` 是真正的底类型：`fn halt[T, E](code: Int, value: Result[T, E]) -> Never { exit(code); }` 直接成立，`std.result`/`std.option` 的 `halt` 已按这个形态改写（自递归删掉），`if` 一支返回、另一支调 `halt` 的函数体不再需要回到值的分支。代价是**库作者要把 `exit` 声明成 `-> Never`**：一个没有返回类型的 `extern "c" fn exit(code: Int)` 仍报 ``expected `Never`, found `Void` ``，而 `Never` 作参数或字段类型报 `` `Never` cannot be used as a parameter type `` / `` `Never` cannot be used as a field type ``。`panic`/`abort`/`unreachable` 这些库函数还没有，`?` 的错误路径也仍靠 `return`。
 
@@ -422,7 +428,7 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 1. **包限定调用在 codegen 落地**（第 4 条）——解掉「全库唯一」的枷锁，`option.map` 与 `result.map` 才能同名，`core.max_int` 才能不靠针平铺导入。**这是唯一一条会让本文表格里若干名字立刻回到「不带后缀」的能力。**
 2. **类型参数的能力约束**（第 1 条）——`min`/`max`/`sum`/`abs` 真正泛型化，`_int`/`_ints` 永远不必回来。
-3. **真正的泛型跨包 monomorphization**（第 6 条）——`map` 从 `(T) -> T` 放宽到 `(T) -> U`。
+3. **返回类型专用的类型参数不标注也能推**（第 6 条）——`vec_new(4)` 不必先写 `let vector: Vec[Int] =`；`map` 从 `(T) -> T` 放宽到 `(T) -> U` 也因此不必给每个调用点加标注。**2026-12-02 复核**：`(T) -> U` 本身在标注的调用点已经能桥（`target\docs-generic\probe\fin\f6` exit 42），剩下的是「不标注也能推」这一条。
 4. **发散类型 `Never` 与 `panic`/`unreachable`**（第 7 条）——**底类型 `Never` 已于 2026-12-02 落地**（`exit` 声明 `-> Never`、`halt` 不再自递归）；剩下的部分是 `panic`/`unreachable` 这些库函数与 `?` 错误路径的发散形态。
 5. **聚合类型的结构相等性**（第 3 条）——`assert_eq` 对数组/枚举成立，而不再「check 通过、build 失败」。
 6. **属性系统**（第 8 条）——给迁移留出弃用通道。
