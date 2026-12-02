@@ -52,6 +52,9 @@ pub(crate) fn lower_llvm_type(ty: &Ty, span: Span, context: &str) -> Result<Stri
         Ty::Builtin(BuiltinType::String) => Ok(llvm_string_aggregate_ty().to_owned()),
         Ty::Builtin(BuiltinType::Bool) => Ok("i1".to_owned()),
         Ty::Builtin(BuiltinType::Void) => Ok("void".to_owned()),
+        // `Never` carries no value either: a call that returns it transfers control away instead
+        // of producing a result, so the declaration is reached only through an `unreachable`.
+        Ty::Builtin(BuiltinType::Never) => Ok("void".to_owned()),
         Ty::Builtin(BuiltinType::Int) | Ty::Builtin(BuiltinType::I64) => Ok("i64".to_owned()),
         Ty::Builtin(BuiltinType::UInt) | Ty::Builtin(BuiltinType::U64) => Ok("i64".to_owned()),
         Ty::Builtin(BuiltinType::I32) | Ty::Builtin(BuiltinType::U32) => Ok("i32".to_owned()),

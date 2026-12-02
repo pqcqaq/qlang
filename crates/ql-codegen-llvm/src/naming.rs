@@ -497,7 +497,12 @@ pub(crate) fn both_raw_pointers(left: &Ty, right: &Ty) -> bool {
 }
 
 pub(crate) fn is_void_ty(ty: &Ty) -> bool {
-    matches!(ty, Ty::Builtin(BuiltinType::Void))
+    // `Never` produces no value either: control leaves through the call instead of a result,
+    // so every place that would hold its value is as slot-less as a `Void` one.
+    matches!(
+        ty,
+        Ty::Builtin(BuiltinType::Void) | Ty::Builtin(BuiltinType::Never)
+    )
 }
 
 pub(crate) fn void_ty() -> Ty {

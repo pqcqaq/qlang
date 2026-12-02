@@ -153,7 +153,7 @@ fn main() -> Int {
 | `is_some` | `Option[T] -> Bool` | 是否为 `Some` | `is_some` | 无 |
 | `is_none` | `Option[T] -> Bool` | 是否为 `None` | `is_none` | 无 |
 | `unwrap_or` | `Option[T], T -> T` | 取值或回退 | `unwrap_or` | 无 |
-| `unwrap` | `Option[T] -> T` | 取值，`None` 直接退出进程 | 无 | `Never`（暂用 `extern exit` + 自递归 `halt`） |
+| `unwrap` | `Option[T] -> T` | 取值，`None` 直接退出进程 | 无 | 无（`extern "c" fn exit(code: Int) -> Never` + `fn halt[T](code, value) -> Never`） |
 | `expect` | `Option[T], Int -> T` | 取值，`None` 以给定退出码退出 | 无 | 同上 |
 | `map` | `Option[T], (T) -> T -> Option[T]` | 值上映射 | 无 | 跨包泛型桥接（受限：同入同出） |
 | `and_then` | `Option[T], (T) -> Option[T] -> Option[T]` | 链式 | 无 | 同上 |
@@ -220,7 +220,7 @@ fn main() -> Int {
 | `is_ok` | `Result[T, E] -> Bool` | 是否 `Ok` | `is_ok` | 无 |
 | `is_err` | `Result[T, E] -> Bool` | 是否 `Err` | `is_err` | 无 |
 | `unwrap_ok_or` | `Result[T, E], T -> T` | 取值或回退 | `unwrap_result_or`（改名） | 无 |
-| `unwrap_ok` | `Result[T, E] -> T` | 取值，`Err` 直接退出进程 | 无 | `Never`（暂用 `extern exit` + `halt`） |
+| `unwrap_ok` | `Result[T, E] -> T` | 取值，`Err` 直接退出进程 | 无 | 无（`extern "c" fn exit(code: Int) -> Never` + `fn halt[T, E](code, value) -> Never`） |
 | `expect_ok` | `Result[T, E], Int -> T` | 取值，`Err` 以给定退出码退出 | 无 | 同上 |
 | `map_ok` | `Result[T, Int], (T) -> T -> Result[T, Int]` | 成功侧映射 | 无 | 跨包泛型桥接（受限） |
 | `map_err` | `Result[T, E], (E) -> E -> Result[T, E]` | 失败侧映射 | `error_or`（语义改） | 跨包泛型桥接（受限） |
@@ -412,7 +412,7 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 **6. 跨包调用未标注类型的泛型函数会失败。** `let v: Option[String] = opt_map(x, f)` 这种带标注的可以；不标注直接 `opt_map(x, f)` 报 `cannot synthesize direct dependency public function bridge for generic function`，提示是 `use a non-generic wrapper with concrete parameter and return types`。这解释了为什么 `option.map` 现在写 `(T) -> T` 而不是 `(T) -> U`：`(T) -> T` 时入参已经定了返回类型，调用点不必标注。要 `map` 能改类型，需要**真正的 monomorphization**（现在 `crates/ql-cli/src/dependency_generic_bridge/` 的做法是按源码文本替换泛型标识符再生成转调函数，`crates/ql-codegen-llvm/src/emitter.rs:885` 对含泛型的函数直接拒绝）。
 
-**7. 没有 `Never` 类型，没有 `panic`/`abort`。** `fn halt[T](...) -> T` 靠 `extern "c" fn exit(Int)` 加自递归表达「必然不返回」；直接声明 `-> Never` 会报 `match arms must produce a consistent type, found Int and Never`。`fn boom() -> Never { loop { } }` 甚至会把 borrowck 打挂（`crates/ql-borrowck/src/analyze.rs:483` 的 `borrowck block transfer should be stable` 断言失败）。`unwrap`/`expect` 之所以能成立，靠的是这条拒绝被运行时规避的写法；要写干净的 `panic`/`unreachable`/`?` 运算符，需要**发散类型 `Never` 与其类型规则**。
+**7. 底类型 `Never` 已落地，`panic`/`abort` 还没有。** 2026-12-02 之前 `fn halt[T](...) -> T` 只能靠 `extern "c" fn exit(Int)` 加自递归表达「必然不返回」，直接声明 `-> Never` 会报 `match arms must produce a consistent type, found Int and Never`，`fn boom() -> Never { loop { } }` 还会把 borrowck 打挂。现在 `Never` 是真正的底类型：`fn halt[T, E](code: Int, value: Result[T, E]) -> Never { exit(code); }` 直接成立，`std.result`/`std.option` 的 `halt` 已按这个形态改写（自递归删掉），`if` 一支返回、另一支调 `halt` 的函数体不再需要回到值的分支。代价是**库作者要把 `exit` 声明成 `-> Never`**：一个没有返回类型的 `extern "c" fn exit(code: Int)` 仍报 ``expected `Never`, found `Void` ``，而 `Never` 作参数或字段类型报 `` `Never` cannot be used as a parameter type `` / `` `Never` cannot be used as a field type ``。`panic`/`abort`/`unreachable` 这些库函数还没有，`?` 的错误路径也仍靠 `return`。
 
 **8. 没有属性系统。** `#[deprecated]`、`#[inline]`、`#[test]` 都不存在，所以方案 C（并行新包 + 弃用标记）在今天的工具链上没有落地形式 —— 旧名无法在编译期提示迁移。
 
@@ -423,7 +423,7 @@ hint: keep direct dependency public function names unique until package-qualifie
 1. **包限定调用在 codegen 落地**（第 4 条）——解掉「全库唯一」的枷锁，`option.map` 与 `result.map` 才能同名，`core.max_int` 才能不靠针平铺导入。**这是唯一一条会让本文表格里若干名字立刻回到「不带后缀」的能力。**
 2. **类型参数的能力约束**（第 1 条）——`min`/`max`/`sum`/`abs` 真正泛型化，`_int`/`_ints` 永远不必回来。
 3. **真正的泛型跨包 monomorphization**（第 6 条）——`map` 从 `(T) -> T` 放宽到 `(T) -> U`。
-4. **发散类型 `Never` 与 `panic`/`unreachable`**（第 7 条）——`unwrap`/`expect` 不必再依赖 `extern exit` + 自递归，`?` 运算符才有承载物。
+4. **发散类型 `Never` 与 `panic`/`unreachable`**（第 7 条）——**底类型 `Never` 已于 2026-12-02 落地**（`exit` 声明 `-> Never`、`halt` 不再自递归）；剩下的部分是 `panic`/`unreachable` 这些库函数与 `?` 错误路径的发散形态。
 5. **聚合类型的结构相等性**（第 3 条）——`assert_eq` 对数组/枚举成立，而不再「check 通过、build 失败」。
 6. **属性系统**（第 8 条）——给迁移留出弃用通道。
 7. **重载**（第 2 条）——**自由函数侧已于 2026-11-30 落地**（`a93fbf1a`），`max_int`/`max_ints` 不再必须拆成两个名字；剩的是方法侧的重载（`extend`/`impl` 里的同名方法，见 `docs/design/builtin-methods.md` 的 A.6）与第 1 条的能力约束：没有「标量/可加/可比较」约束，`min`/`max`/`sum` 仍写不出一个泛型实现，只能靠同名多签名各写一份。

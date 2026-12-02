@@ -9,7 +9,7 @@ pub enum Option[T] {
     None,
 }
 
-extern "c" pub fn exit(code: Int)
+extern "c" pub fn exit(code: Int) -> Never
 
 pub fn is_some[T](value: Option[T]) -> Bool
 

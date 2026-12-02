@@ -39,6 +39,11 @@ struct ControlFlowSummary {
     returns: bool,
     breaks: bool,
     continues: bool,
+    /// A path left through a call whose callee returns `Never`, so control never comes back to
+    /// this frame. Tracked apart from the other flags because a body that only diverges through
+    /// such a call is a bottom value, while a `loop` that cannot break keeps the older
+    /// "no guaranteed return" classification the type checker has always used.
+    diverged: bool,
 }
 
 /// The fallible-enum shape `?` needs: the enum's identity, its display name, the success
@@ -52,6 +57,15 @@ impl ControlFlowSummary {
     fn normal() -> Self {
         Self {
             falls_through: true,
+            ..Self::default()
+        }
+    }
+
+    /// One path left through a call whose callee returns `Never`, so nothing comes back to this
+    /// frame on it.
+    fn diverged() -> Self {
+        Self {
+            diverged: true,
             ..Self::default()
         }
     }
@@ -83,6 +97,7 @@ impl ControlFlowSummary {
             returns: self.returns || other.returns,
             breaks: self.breaks || other.breaks,
             continues: self.continues || other.continues,
+            diverged: self.diverged || other.diverged,
         }
     }
 
@@ -96,11 +111,21 @@ impl ControlFlowSummary {
             returns: self.returns || next.returns,
             breaks: self.breaks || next.breaks,
             continues: self.continues || next.continues,
+            diverged: self.diverged || next.diverged,
         }
     }
 
     fn guarantees_return(self) -> bool {
         self.returns && !self.falls_through && !self.breaks && !self.continues
+    }
+
+    /// A body that never hands control back to its caller on any path: nothing falls through, no
+    /// `break`/`continue` escapes to an enclosing loop, and at least one path leaves through a call
+    /// whose callee returns `Never`. Such a body is a bottom value and satisfies any declared
+    /// return type — including a body that diverges on some paths and returns on others, where
+    /// `guarantees_return` is false because nothing needs to be returned on the diverging paths.
+    fn never_falls_through(self) -> bool {
+        self.diverged && !self.falls_through && !self.breaks && !self.continues
     }
 }
 
@@ -657,6 +682,7 @@ impl<'a> Checker<'a> {
 
     fn check_module(&mut self) {
         self.check_alias_cycles();
+        self.report_never_in_non_return_positions();
         for &item_id in &self.module.items {
             match &self.module.item(item_id).kind {
                 ItemKind::Function(function) => self.check_function(function, None),
@@ -720,6 +746,101 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `Never` is a bottom type, so it can only describe what a call never produces: a
+    /// return type of a function. A parameter or a stored place would have to hold a value,
+    /// and no value of that type can exist, so those uses are rejected here with the
+    /// offending type's own span.
+    fn report_never_in_non_return_positions(&mut self) {
+        for &item_id in &self.module.items {
+            match &self.module.item(item_id).kind {
+                ItemKind::Function(function) => self.report_never_in_function_params(function),
+                ItemKind::Struct(struct_decl) => {
+                    for field in &struct_decl.fields {
+                        self.report_never_stored_type(field.ty, &field.name, "field");
+                    }
+                }
+                ItemKind::Enum(enum_decl) => {
+                    for variant in &enum_decl.variants {
+                        match &variant.fields {
+                            VariantFields::Unit => {}
+                            VariantFields::Tuple(items) => {
+                                for &item in items {
+                                    self.report_never_stored_type(
+                                        item,
+                                        &variant.name,
+                                        "variant field",
+                                    );
+                                }
+                            }
+                            VariantFields::Struct(fields) => {
+                                for field in fields {
+                                    self.report_never_stored_type(
+                                        field.ty,
+                                        &field.name,
+                                        "variant field",
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                ItemKind::Const(global) | ItemKind::Static(global) => {
+                    self.report_never_stored_type(global.ty, &global.name, "constant");
+                }
+                ItemKind::Trait(trait_decl) => {
+                    for method in &trait_decl.methods {
+                        self.report_never_in_function_params(method);
+                    }
+                }
+                ItemKind::Impl(impl_block) => {
+                    for method in &impl_block.methods {
+                        self.report_never_in_function_params(method);
+                    }
+                }
+                ItemKind::Extend(extend_block) => {
+                    for method in &extend_block.methods {
+                        self.report_never_in_function_params(method);
+                    }
+                }
+                ItemKind::TypeAlias(_) => {}
+                ItemKind::ExternBlock(block) => {
+                    for function in &block.functions {
+                        self.report_never_in_function_params(function);
+                    }
+                }
+            }
+        }
+    }
+
+    fn report_never_in_function_params(&mut self, function: &Function) {
+        for param in &function.params {
+            if let Param::Regular(param) = param {
+                self.report_never_stored_type(param.ty, &param.name, "parameter");
+            } else if let Param::Receiver(receiver) = param {
+                // `self` has the impl target's type, which a `Never` impl cannot reach.
+                let _ = receiver;
+            }
+        }
+    }
+
+    fn report_never_stored_type(&mut self, type_id: TypeId, name: &str, position: &str) {
+        let ty = self.module.ty(type_id);
+        if !lower_type(self.module, self.resolution, type_id).is_never() {
+            return;
+        }
+        self.diagnostics.push(
+            Diagnostic::error(format!(
+                "`Never` cannot be used as a {position} type: `Never` describes a call that never \
+                 produces a value, so it may only be a function's return type"
+            ))
+            .with_label(Label::new(ty.span).with_message(format!("`{name}` has type `Never`")))
+            .with_note(
+                "a `Never` return type makes the caller diverge; a parameter or a stored place \
+                 would need a value of a type that has none",
+            ),
+        );
+    }
+
     fn check_function(&mut self, function: &Function, self_type: Option<Ty>) {
         let old_self = self.self_type.clone();
         let old_self_is_mutable = self.self_is_mutable;
@@ -765,11 +886,16 @@ impl<'a> Checker<'a> {
         if let Some(body) = function.body {
             let actual = self.check_block(body);
             let expected_return = self.current_return.clone();
+            let body_flow = self.block_flow(body);
             if let Some(expected) = &expected_return {
-                if self.block_flow(body).guarantees_return() {
+                if body_flow.guarantees_return() {
                     // Explicit `return` statements inside the body are checked as
                     // they are encountered, so a body that guarantees return does
                     // not need a synthetic tail-based mismatch.
+                } else if body_flow.never_falls_through() {
+                    // Every path leaves through a call that never returns (or a `loop`) and
+                    // none of them falls through, so the body is a bottom value and
+                    // satisfies the declared return type.
                 } else if self.module.block(body).tail.is_some() {
                     self.report_type_mismatch_expr(
                         self.module.block(body).tail,
@@ -2272,6 +2398,15 @@ impl<'a> Checker<'a> {
                 for arg in args {
                     flow = flow.then(self.call_arg_flow(arg));
                 }
+                if self
+                    .expr_types
+                    .get(&expr_id)
+                    .is_some_and(|ty| ty.is_never())
+                {
+                    // A call whose callee returns `Never` never hands control back, so the
+                    // enclosing block does not fall through after it.
+                    flow = flow.then(ControlFlowSummary::diverged());
+                }
                 flow
             }
             ExprKind::Member { object, .. } => self.expr_flow(*object),
@@ -2808,6 +2943,7 @@ impl<'a> Checker<'a> {
                         returns: guard_flow.returns,
                         breaks: guard_flow.breaks,
                         continues: guard_flow.continues,
+                        diverged: guard_flow.diverged,
                     });
                     if !guard_flow.falls_through {
                         pending = false;

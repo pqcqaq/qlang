@@ -1,0 +1,4 @@
+error: tests/ui/type_never_parameter.ql:1:16: `Never` cannot be used as a parameter type: `Never` describes a call that never produces a value, so it may only be a function's return type
+  fn take(value: Never) -> Int {
+                 ^^^^^ `value` has type `Never`
+  note: a `Never` return type makes the caller diverge; a parameter or a stored place would need a value of a type that has none

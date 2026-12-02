@@ -11,17 +11,15 @@ pub enum Result[T, E] {
 // consuming package, and two direct dependencies exporting one symbol are
 // rejected. A consumer that calls `unwrap_ok` or `expect_ok` declares the
 // same host function itself (see `tests/smoke.ql`).
-extern "c" fn exit(code: Int)
+extern "c" fn exit(code: Int) -> Never
 
 // `halt` keeps the type checker satisfied on the branch where `unwrap_ok` and
-// `expect_ok` must not return: it exits the process, and the recursive call
-// expresses "never produces a value" until the language has a divergent type.
-fn halt[T, E](code: Int, value: Result[T, E]) -> T {
+// `expect_ok` must not return: it exits the process, and its `Never` return
+// type says exactly that, so no branch back to a value is needed. The
+// parameters stay so that a consumer's specialized copy of a generic caller can
+// still name it (a bridge copy is type-checked where the caller lives).
+fn halt[T, E](code: Int, value: Result[T, E]) -> Never {
     exit(code);
-    return match value {
-        Result.Ok(inner) => inner,
-        Result.Err(_) => halt(code, value),
-    }
 }
 
 pub fn is_ok[T, E](value: Result[T, E]) -> Bool {

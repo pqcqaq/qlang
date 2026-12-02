@@ -31,7 +31,7 @@
 
 实测可跑通的组合：`var value: Int = 8`、`let writable: *mut Int = unsafe { &value }`、`let read_only: *const Int = unsafe { &value }`、`let copy: Int = unsafe { *read_only }`、`unsafe { *writable = 42 }`、`let missing: *const Int = none`、`let is_null: Bool = writable == none`。这段 `ql check` 通过，`ql build --emit exe` 后运行返回 42。
 
-`Never` 只作返回类型。分支合流不把 `Never` 当子类型，与 `Int` 混用报分支类型不一致。
+`Never` 是底类型，只能作函数返回类型：`fn boom() -> Never` 的函数体可以只有一条 `exit(code);`（`extern "c" fn exit(code: Int) -> Never` 声明），不需要任何回到值的分支；调用方在 `-> Int` 函数里把这次调用当语句写，`if` 的另一支返回时分支合流取 `Int`。实测 `fn pick(value: Int) -> Int { if value > 0 { return value } fail(3) }` 通过 `ql check`，`ql build --emit exe` 后走到 `fail(3)` 时退出码 3、走到 `return value` 时返回正常值。`Never` 作参数类型或字段类型报 `` `Never` cannot be used as a parameter type `` / `` `Never` cannot be used as a field type ``。一个没有 `-> Never` 的 `extern "c" fn exit(code: Int)` 仍报 ``expected `Never`, found `Void` ``，所以库作者要写 `-> Never`。
 
 切片 `Slice[T]` 未实现：`Ty` 无对应变体，实测 `Slice[Int]` 报 ``unresolved type `Slice` ``。这是目标，不是现状。
 

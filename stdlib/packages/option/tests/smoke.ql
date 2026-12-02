@@ -11,7 +11,7 @@ use std.option.or as or_first
 use std.option.unwrap as unwrap
 use std.option.unwrap_or as unwrap_or
 
-extern "c" fn exit(code: Int)
+extern "c" fn exit(code: Int) -> Never
 
 struct OptionBox[T] {
     value: Option[T],

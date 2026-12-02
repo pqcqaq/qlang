@@ -1,0 +1,4 @@
+error: tests/ui/type_never_field.ql:2:12: `Never` cannot be used as a field type: `Never` describes a call that never produces a value, so it may only be a function's return type
+      value: Never,
+             ^^^^^ `value` has type `Never`
+  note: a `Never` return type makes the caller diverge; a parameter or a stored place would need a value of a type that has none

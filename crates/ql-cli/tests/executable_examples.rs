@@ -444,6 +444,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/83_sync_result_question_mark_across_packages.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_never_returning_function",
+            source_relative: "ramdon_tests/executable_examples/85_sync_never_returning_function.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

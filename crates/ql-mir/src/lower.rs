@@ -1028,6 +1028,11 @@ impl<'a> BodyBuilder<'a> {
         };
 
         if let Some(expr_id) = block.tail {
+            if self.expr_is_never(expr_id) {
+                self.lower_diverging_expr_statement(expr_id, current, scope);
+                return;
+            }
+
             if let Some(place) = tail_target {
                 // The tail expression writes its value into the caller's place,
                 // but this block may still end here: its cleanups (`defer`) and
@@ -1298,8 +1303,40 @@ impl<'a> BodyBuilder<'a> {
 
                 Some(exit)
             }
-            StmtKind::Expr { expr, .. } => Some(self.lower_expr_statement(*expr, current, scope)),
+            StmtKind::Expr { expr, .. } => {
+                if self.expr_is_never(*expr) {
+                    self.lower_diverging_expr_statement(*expr, current, scope);
+                    None
+                } else {
+                    Some(self.lower_expr_statement(*expr, current, scope))
+                }
+            }
         }
+    }
+
+    fn expr_is_never(&self, expr_id: ExprId) -> bool {
+        self.typeck.expr_ty(expr_id).is_some_and(|ty| ty.is_never())
+    }
+
+    /// Lower a statement-position expression whose type is `Never`. The call itself still
+    /// runs — it is what leaves the function — but nothing after it does, so the block
+    /// ends with `Terminate` and `lower_scoped_block` stops lowering the rest of the block.
+    fn lower_diverging_expr_statement(
+        &mut self,
+        expr_id: ExprId,
+        current: BasicBlockId,
+        scope: ScopeId,
+    ) {
+        let expr = self.hir.expr(expr_id);
+        let current = match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                let (current, value) = self.lower_call_rvalue(*callee, args, current, scope);
+                self.push_statement(current, expr.span, StatementKind::Eval { value });
+                current
+            }
+            _ => self.lower_expr_statement(expr_id, current, scope),
+        };
+        self.set_terminator(current, expr.span, TerminatorKind::Terminate);
     }
 
     fn lower_expr_statement(

@@ -5,14 +5,14 @@ pub enum Option[T] {
     None,
 }
 
-extern "c" pub fn exit(code: Int)
+extern "c" pub fn exit(code: Int) -> Never
 
-fn halt[T](code: Int, value: Option[T]) -> T {
+// `halt` exits the process, and its `Never` return type says that no value
+// comes back, so no branch back to a value is needed. The parameters stay so
+// that a consumer's specialized copy of a generic caller can still name it (a
+// bridge copy is type-checked where the caller lives).
+fn halt[T](code: Int, value: Option[T]) -> Never {
     exit(code);
-    return match value {
-        Option.Some(inner) => inner,
-        Option.None => halt(code, value),
-    }
 }
 
 pub fn is_some[T](value: Option[T]) -> Bool {

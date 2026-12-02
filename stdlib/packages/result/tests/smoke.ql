@@ -16,7 +16,7 @@ use std.result.unwrap_ok_or as unwrap_ok_or
 // `unwrap_ok` and `expect_ok` call the host exit function on their failure
 // branch, so a consuming program declares it locally; importing it from
 // `std.option` would bring in the same symbol twice.
-extern "c" fn exit(code: Int)
+extern "c" fn exit(code: Int) -> Never
 
 struct ResultBox[T] {
     value: Result[T, Int],

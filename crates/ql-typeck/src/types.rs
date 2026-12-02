@@ -105,6 +105,10 @@ impl Ty {
         )
     }
 
+    pub fn is_never(&self) -> bool {
+        matches!(self, Self::Builtin(BuiltinType::Never))
+    }
+
     pub fn task_output(&self) -> Option<&Ty> {
         match self {
             Self::TaskHandle(output) => Some(output),
@@ -115,6 +119,11 @@ impl Ty {
     pub fn compatible_with(&self, actual: &Ty) -> bool {
         match (self, actual) {
             (Ty::Unknown, _) | (_, Ty::Unknown) => true,
+            // `Never` is the bottom type: no value of that type can ever exist, so a `Never`
+            // actual coerces to every expected type. The reverse does not hold — only `Never`
+            // (or `Unknown`) is a valid expected `Never`, which the `Builtin` arm below
+            // already enforces.
+            (_, Ty::Builtin(BuiltinType::Never)) => true,
             (Ty::Builtin(left), Ty::Builtin(right)) => left == right,
             (Ty::Generic(_), _) | (_, Ty::Generic(_)) => true,
             (

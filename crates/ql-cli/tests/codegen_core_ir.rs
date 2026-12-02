@@ -222,6 +222,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/question_mark_generic_enum_early_return.ll",
             context: "`?` on a generic enum whose error variant is a unit variant defines the `bb0_question_error` block the tag branch names, and that block skips the payload store while still rebuilding `Maybe.None` and returning it LLVM IR regression",
         },
+        CoreIrCase {
+            name: "never_returning_call_llvm_ir",
+            source_relative: "fixtures/codegen/pass/never_returning_call_build.ql",
+            expected_relative: "tests/codegen/pass/never_returning_call_build.ll",
+            context: "a call whose callee returns `Never` ends its block with `unreachable` after a `call void`: no store into the return slot and no `ret` is emitted after it, so the diverging path never reads a value LLVM IR regression",
+        },
     ]
 }
 
