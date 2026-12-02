@@ -459,6 +459,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/87_sync_static_drop_counter.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_unsigned_and_narrow_bitwise",
+            source_relative: "ramdon_tests/executable_examples/88_sync_unsigned_and_narrow_bitwise.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

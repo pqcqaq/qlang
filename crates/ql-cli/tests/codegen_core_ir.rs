@@ -103,6 +103,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "bitwise and shift operator LLVM IR regression",
         },
         CoreIrCase {
+            name: "bitwise_unsigned_widths_llvm_ir",
+            source_relative: "fixtures/codegen/pass/bitwise_unsigned_widths.ql",
+            expected_relative: "tests/codegen/pass/bitwise_unsigned_widths.ll",
+            context: "bitwise operators on unsigned and narrow integer types pin `lshr` against `ashr`",
+        },
+        CoreIrCase {
             name: "integer_cast_operators_llvm_ir",
             source_relative: "fixtures/codegen/pass/integer_cast_operators.ql",
             expected_relative: "tests/codegen/pass/integer_cast_operators.ll",

@@ -1375,19 +1375,12 @@ impl<'a> Checker<'a> {
             }
             ql_ast::UnaryOp::BitNot => {
                 let operand_ty = self.check_expr(operand, None);
-                if self.bitwise_int_operand(&operand_ty) {
-                    return Ty::Builtin(ql_resolve::BuiltinType::Int);
+                // `~` keeps the operand's own integer type and width.
+                if let Some(ty) = self.bitwise_value_ty(&operand_ty) {
+                    return ty;
                 }
 
-                let unsupported_width = self
-                    .bitwise_unsupported_width(&operand_ty)
-                    .map(|ty| ty.to_string());
-                let message = match unsupported_width {
-                    Some(ty) => format!(
-                        "bitwise negation `~` on `{ty}` operands is not supported yet; only `Int` is supported"
-                    ),
-                    None => format!("`~` requires an `Int` operand, found `{operand_ty}`"),
-                };
+                let message = format!("`~` requires an integer operand, found `{operand_ty}`");
                 self.diagnostics.push(Diagnostic::error(message).with_label(
                     Label::new(self.module.expr(expr_id).span).with_message("`~` used here"),
                 ));
@@ -5049,9 +5042,9 @@ impl<'a> Checker<'a> {
                 Ty::Unknown
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
-                let right_ty = self.check_expr(right, None);
-                if self.bitwise_int_operands(&left_ty, &right_ty) {
-                    return Ty::Builtin(ql_resolve::BuiltinType::Int);
+                let right_ty = self.check_bitwise_right_operand(right, &left_ty);
+                if let Some(result_ty) = self.bitwise_operand_ty(&left_ty, &right_ty) {
+                    return result_ty;
                 }
                 let diagnostic = self.bitwise_operand_diagnostic(
                     expr_id,
@@ -5064,25 +5057,27 @@ impl<'a> Checker<'a> {
                 Ty::Unknown
             }
             BinaryOp::Shl | BinaryOp::Shr => {
-                let right_ty = self.check_expr(right, None);
-                if self.bitwise_int_operands(&left_ty, &right_ty) {
-                    if let Some(amount) = self.int_literal(right)
-                        && self.constant_shift_amount_is_out_of_range(amount, &left_ty)
-                    {
-                        self.report_shift_amount_out_of_range(expr_id, amount);
-                        return Ty::Unknown;
-                    }
-                    return Ty::Builtin(ql_resolve::BuiltinType::Int);
+                let right_ty = self.check_bitwise_right_operand(right, &left_ty);
+                let Some(result_ty) = self.bitwise_operand_ty(&left_ty, &right_ty) else {
+                    let diagnostic = self.bitwise_operand_diagnostic(
+                        expr_id,
+                        "shift",
+                        op_text(op),
+                        &left_ty,
+                        &right_ty,
+                    );
+                    self.diagnostics.push(diagnostic);
+                    return Ty::Unknown;
+                };
+                // The shift amount is written in the value's own type, so its
+                // range is the value's width, not `Int`'s.
+                if let Some(amount) = self.int_literal(right)
+                    && self.constant_shift_amount_is_out_of_range(amount, &left_ty)
+                {
+                    self.report_shift_amount_out_of_range(expr_id, amount, &result_ty);
+                    return Ty::Unknown;
                 }
-                let diagnostic = self.bitwise_operand_diagnostic(
-                    expr_id,
-                    "shift",
-                    op_text(op),
-                    &left_ty,
-                    &right_ty,
-                );
-                self.diagnostics.push(diagnostic);
-                Ty::Unknown
+                result_ty
             }
             BinaryOp::EqEq | BinaryOp::BangEq => {
                 let right_ty = self.check_expr(right, None);
@@ -5298,9 +5293,46 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn bitwise_int_operand(&self, ty: &Ty) -> bool {
+    /// The integer type a bitwise or shift operator acts on, or `None` when the
+    /// operand is not an integer value. The operand's own type *is* the result
+    /// type: bitwise operators never widen or narrow, so `UInt >> 1` is `UInt`
+    /// and `U8 << 1` is `U8`.
+    fn bitwise_value_ty(&self, ty: &Ty) -> Option<Ty> {
         let ty = self.transparent_value_ty(ty);
-        ty.is_unknown() || ty == Ty::Builtin(ql_resolve::BuiltinType::Int)
+        if ty.is_unknown() {
+            return Some(Ty::Unknown);
+        }
+        if self.is_integer_value_ty(&ty) {
+            return Some(ty);
+        }
+        None
+    }
+
+    /// Both operands must be the *same* integer type, so `Int & UInt` is still
+    /// an error rather than an implicit widening. An operand whose type is still
+    /// unknown takes the other operand's type, which keeps generic code that
+    /// mixes a typed value with an unresolved one checking as before.
+    fn bitwise_operand_ty(&self, left_ty: &Ty, right_ty: &Ty) -> Option<Ty> {
+        let left_ty = self.transparent_value_ty(left_ty);
+        let right_ty = self.transparent_value_ty(right_ty);
+        if left_ty.is_unknown() {
+            return self.bitwise_value_ty(&right_ty);
+        }
+        if right_ty.is_unknown() {
+            return self.bitwise_value_ty(&left_ty);
+        }
+        self.bitwise_value_ty(&left_ty)
+            .filter(|ty| self.value_compatible(ty, &right_ty))
+    }
+
+    /// The right operand of a bitwise or shift operator is typed in the left
+    /// operand's integer type, so a bare literal (`value >> 1`) is an amount of
+    /// the value's own type instead of defaulting to `Int`.
+    fn check_bitwise_right_operand(&mut self, right: ExprId, left_ty: &Ty) -> Ty {
+        match self.bitwise_value_ty(left_ty) {
+            Some(expected) if !expected.is_unknown() => self.check_expr(right, Some(&expected)),
+            _ => self.check_expr(right, None),
+        }
     }
 
     fn is_integer_value_ty(&self, ty: &Ty) -> bool {
@@ -5358,12 +5390,12 @@ impl<'a> Checker<'a> {
 
     /// Reports a statically known shift amount outside `0..bit_width`. The
     /// runtime path traps on the same values, so the constant path is an error.
-    fn report_shift_amount_out_of_range(&mut self, expr_id: ExprId, amount: i64) {
+    fn report_shift_amount_out_of_range(&mut self, expr_id: ExprId, amount: i64, ty: &Ty) {
         self.diagnostics.push(
-            Diagnostic::error(format!("shift amount `{amount}` is out of range for `Int`"))
-                .with_label(
-                    Label::new(self.module.expr(expr_id).span).with_message("expression here"),
-                ),
+            Diagnostic::error(format!(
+                "shift amount `{amount}` is out of range for `{ty}`"
+            ))
+            .with_label(Label::new(self.module.expr(expr_id).span).with_message("expression here")),
         );
     }
 
@@ -5372,33 +5404,11 @@ impl<'a> Checker<'a> {
         amount < 0 || amount >= width
     }
 
-    fn bitwise_int_operands(&self, left_ty: &Ty, right_ty: &Ty) -> bool {
-        self.bitwise_int_operand(left_ty) && self.bitwise_int_operand(right_ty)
-    }
-
-    fn bitwise_unsupported_width(&self, ty: &Ty) -> Option<Ty> {
-        let ty = self.transparent_value_ty(ty);
-        if let Ty::Builtin(builtin) = &ty
-            && matches!(
-                builtin,
-                ql_resolve::BuiltinType::UInt
-                    | ql_resolve::BuiltinType::I8
-                    | ql_resolve::BuiltinType::I16
-                    | ql_resolve::BuiltinType::I32
-                    | ql_resolve::BuiltinType::I64
-                    | ql_resolve::BuiltinType::ISize
-                    | ql_resolve::BuiltinType::U8
-                    | ql_resolve::BuiltinType::U16
-                    | ql_resolve::BuiltinType::U32
-                    | ql_resolve::BuiltinType::U64
-                    | ql_resolve::BuiltinType::USize
-            )
-        {
-            return Some(ty);
-        }
-        None
-    }
-
+    /// The operands have to be one and the same integer type: bitwise operators
+    /// do not widen, so `Int & UInt` stays an error instead of silently picking
+    /// a width. A non-integer operand keeps the message shape it had while only
+    /// `Int` was accepted; two different integer types get a message that names
+    /// the same-type requirement instead.
     fn bitwise_operand_diagnostic(
         &self,
         expr_id: ExprId,
@@ -5407,16 +5417,16 @@ impl<'a> Checker<'a> {
         left_ty: &Ty,
         right_ty: &Ty,
     ) -> Diagnostic {
-        let unsupported_width = self
-            .bitwise_unsupported_width(left_ty)
-            .or_else(|| self.bitwise_unsupported_width(right_ty));
-        let message = match unsupported_width {
-            Some(ty) => format!(
-                "{kind} operator `{symbol}` on `{ty}` operands is not supported yet; only `Int` is supported"
-            ),
-            None => format!(
+        let both_integers =
+            self.bitwise_value_ty(left_ty).is_some() && self.bitwise_value_ty(right_ty).is_some();
+        let message = if both_integers {
+            format!(
+                "{kind} operator `{symbol}` expects two operands of the same integer type, found `{left_ty}` and `{right_ty}`"
+            )
+        } else {
+            format!(
                 "{kind} operator `{symbol}` expects `Int` operands, found `{left_ty}` and `{right_ty}`"
-            ),
+            )
         };
         Diagnostic::error(message)
             .with_label(Label::new(self.module.expr(expr_id).span).with_message("expression here"))

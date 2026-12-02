@@ -4307,7 +4307,159 @@ fn main() -> Int {
 "#,
     );
 
-    assert!(diagnostics.contains(&"`~` requires an `Int` operand, found `Bool`".to_string()));
+    assert!(diagnostics.contains(&"`~` requires an integer operand, found `Bool`".to_string()));
+}
+
+#[test]
+fn accepts_bitwise_and_shift_expressions_on_every_integer_type() {
+    for ty in integer_type_names() {
+        let diagnostics = diagnostic_messages(&format!(
+            r#"
+fn combine(left: {ty}, right: {ty}) -> {ty} {{
+    return (left & right) | (left ^ right) | ~left
+}}
+
+fn spread(value: {ty}, amount: {ty}) -> {ty} {{
+    return (value << amount) >> 1
+}}
+
+fn main() -> Int {{
+    return 0
+}}
+"#,
+        ));
+
+        assert!(
+            diagnostics.is_empty(),
+            "expected no diagnostics for `{ty}`, got {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn bitwise_and_shift_results_keep_the_operand_type() {
+    for ty in integer_type_names() {
+        let diagnostics = diagnostic_messages(&format!(
+            r#"
+fn main() -> Int {{
+    let value = 1 as {ty}
+    let amount = 1 as {ty}
+    let banded: {ty} = value & value
+    let ored: {ty} = value | value
+    let xored: {ty} = value ^ value
+    let shifted_left: {ty} = value << amount
+    let shifted_right: {ty} = value >> amount
+    let negated: {ty} = ~value
+    return 0
+}}
+"#,
+        ));
+
+        assert!(
+            diagnostics.is_empty(),
+            "expected bitwise results to keep type `{ty}`, got {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_bitwise_operands_of_different_integer_types() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let wide: Int = 6
+    let narrow: UInt = 3 as UInt
+    let bad = wide & narrow
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(
+            &"bitwise operator `&` expects two operands of the same integer type, found `Int` and `UInt`"
+                .to_string()
+        ),
+        "got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_shift_amount_of_a_different_integer_type() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let value: UInt = 12 as UInt
+    let amount: Int = 1
+    let bad = value >> amount
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(
+            &"shift operator `>>` expects two operands of the same integer type, found `UInt` and `Int`"
+                .to_string()
+        ),
+        "got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_untyped_shift_amount_on_every_integer_type() {
+    for ty in integer_type_names() {
+        let diagnostics = diagnostic_messages(&format!(
+            r#"
+fn main() -> Int {{
+    let value = 1 as {ty}
+    let shifted = (value << 1) >> 1
+    return 0
+}}
+"#,
+        ));
+
+        assert!(
+            diagnostics.is_empty(),
+            "expected an untyped literal amount to type as `{ty}`, got {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_constant_shift_amount_at_the_operand_bit_width() {
+    for (ty, width) in [
+        ("Int", 64),
+        ("UInt", 64),
+        ("I64", 64),
+        ("U64", 64),
+        ("ISize", 64),
+        ("USize", 64),
+        ("I32", 32),
+        ("U32", 32),
+        ("I16", 16),
+        ("U16", 16),
+        ("I8", 8),
+        ("U8", 8),
+    ] {
+        let diagnostics = diagnostic_messages(&format!(
+            r#"
+fn main() -> Int {{
+    let value = 1 as {ty}
+    let shifted = value << {width}
+    return 0
+}}
+"#,
+        ));
+
+        assert!(
+            diagnostics
+                .iter()
+                .any(|message| message
+                    == &format!("shift amount `{width}` is out of range for `{ty}`")),
+            "expected a width-specific diagnostic for `{ty}`, got {diagnostics:?}"
+        );
+    }
 }
 
 #[test]

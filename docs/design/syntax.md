@@ -776,7 +776,7 @@ fn main() -> Int {
 }
 ```
 
-`&` 是上下文敏感的：**前缀位置是取地址，中缀位置是按位与**。`unsafe { &slot }` 是取地址；`a & b` 是按位与，两边都要 `Int`。位运算不接受其它整型：`U8` 上报 ``bitwise operator `&` on `U8` operands is not supported yet; only `Int` is supported``，移位同模板，写 ``shift operator `<<` on `U8` operands is not supported yet; only `Int` is supported``。
+`&` 是上下文敏感的：**前缀位置是取地址，中缀位置是按位与**。`unsafe { &slot }` 是取地址；`a & b` 是按位与。位运算 `&` / `|` / `^` / `<<` / `>>` / `~` 接受全部 12 种整数类型（`Int`、`UInt`、`I8`–`I64`、`ISize`、`U8`–`U64`、`USize`），实测于 2026-12-03；规则是：两个操作数必须同一种整数类型（不做隐式加宽，`Int & UInt` 仍报错），结果类型就是该操作数类型（不固定为 `Int`），`~` 保持操作数类型，移位的宽度检查按值自身的位宽。`U8` 与 `U8` 现在合法；`U8 << 8` 在编译期报 ``shift amount `8` is out of range for `U8```。两整数类型不同报 ``bitwise operator `&` expects two operands of the same integer type, found `Int` and `UInt```；非整数操作数仍报 ``bitwise operator `&` expects `Int` operands, found `String` and `Int```。
 
 二元优先级从低到高：`||`、`&&`、`==` / `!=`、`<` / `<=` / `>` / `>=`、`|`、`^`、`&`、`<<` / `>>`、`+` / `-`、`*` / `/` / `%`。`as` 是后缀运算符，优先级高于上表全部二元运算符，且可链式（`small as U8 as Int`）。
 

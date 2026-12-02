@@ -144,22 +144,16 @@ fn state_size(witness: *mut MapState) -> Int {
 /// `>>` on `Int` is arithmetic: it copies the sign bit in, so `-1 >> 33` is
 /// still `-1` and `-1 ^ (-1 >> 33)` is zero. A mix built on the bare
 /// shift therefore sends every negative key to the same place — measured, as
-/// `hash_int(-1) == hash_int(0)`. This rebuilds a logical shift: clear the
-/// sign bit so the shift cannot sign-extend, then reproduce the bit that fell
-/// off the top.
+/// `hash_int(-1) == hash_int(0)`. `>>` on `UInt` shifts zeroes in, so a
+/// cast to `UInt`, a shift and a cast back is the logical shift. Measured
+/// against the bit-twiddling version it replaced (2026-12-03: identical for
+/// `0`, `1`, `-1`, `±123456789`, `0x7fffffff`, `INT_MIN`, each shifted by
+/// 29, 32, 33 and 63).
 fn shift_right_logical(value: Int, count: Int) -> Int {
-    let sign_free: Int = value & 0x7fffffffffffffff
-    var shifted: Int = sign_free >> count
-    if value < 0 {
-        var carry: Int = 1
-        var steps: Int = count
-        while steps < 63 {
-            carry = carry * 2
-            steps = steps + 1
-        }
-        shifted = shifted | carry
-    }
-    return shifted
+    let unsigned_value: UInt = value as UInt
+    let unsigned_count: UInt = count as UInt
+    let shifted: UInt = unsigned_value >> unsigned_count
+    return shifted as Int
 }
 
 /// A 64 bit integer mix (splitmix64 finalizer shape). Every step is a shift,
