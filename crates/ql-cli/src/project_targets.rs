@@ -21,7 +21,8 @@ pub(crate) use paths::{
     load_enclosing_workspace_manifest_for_member, project_request_root,
     project_target_display_path, resolve_project_check_command_scope, resolve_project_command_path,
     resolve_project_command_scope, resolve_project_member_request_root,
-    resolve_project_named_package_manifest, resolve_project_workspace_member_command_request_root,
+    resolve_project_named_check_package_manifest, resolve_project_named_package_manifest,
+    resolve_project_workspace_member_command_request_root,
 };
 #[cfg(test)]
 pub(crate) use rendering::render_project_targets_json;

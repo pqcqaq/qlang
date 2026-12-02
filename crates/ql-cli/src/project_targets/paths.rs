@@ -159,6 +159,26 @@ pub(crate) fn resolve_project_named_package_manifest(path: &Path) -> Option<Path
     Some(manifest.manifest_path)
 }
 
+/// The package manifest `path` names when it names a package rather than a
+/// workspace, accepting every path shape a command may be given: a directory, a
+/// `qlang.toml`, or a `.ql` source file inside the package.
+///
+/// This is the check-side companion of [`resolve_project_named_package_manifest`],
+/// widened to source files. `ql check` resolves its path argument to the target it
+/// should analyse: a workspace path names every member, while a package path (and
+/// anything inside that package) names only that package.
+pub(crate) fn resolve_project_named_check_package_manifest(path: &Path) -> Option<PathBuf> {
+    if !is_project_context_path(path) && !is_ql_source_file(path) {
+        return None;
+    }
+
+    let manifest = load_project_manifest(path).ok()?;
+    if manifest.workspace.is_some() {
+        return None;
+    }
+    Some(manifest.manifest_path)
+}
+
 /// The workspace manifest that contains `package_manifest_path` as a member.
 pub(crate) fn load_enclosing_workspace_manifest_for_member(
     package_manifest_path: &Path,

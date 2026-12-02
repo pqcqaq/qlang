@@ -131,6 +131,44 @@ fn expect_workspace_check_output(
     );
 }
 
+/// A check whose path names one workspace member reports that member's sources and
+/// dependency interfaces, and never its siblings'.
+fn expect_member_check_output(
+    snapshot_name: &str,
+    label: &str,
+    fixture: &WorkspaceCheckProject,
+    member_source: &std::path::Path,
+    stdout: &str,
+    stderr: &str,
+) {
+    let normalized_stdout = stdout.replace('\\', "/");
+    let member_source = member_source.display().to_string().replace('\\', "/");
+    let sibling_source =
+        if member_source == fixture.app_source.display().to_string().replace('\\', "/") {
+            fixture.tool_source.display().to_string().replace('\\', "/")
+        } else {
+            fixture.app_source.display().to_string().replace('\\', "/")
+        };
+    expect_stdout_contains_all(
+        snapshot_name,
+        &normalized_stdout,
+        &[
+            &format!("ok: {member_source}"),
+            "loaded interface: ",
+            "dep.qi",
+        ],
+    )
+    .expect("member ql check should report the named member's sources and interfaces");
+    assert!(
+        !normalized_stdout.contains(&sibling_source),
+        "expected {label} to leave the sibling member unchecked, got:\n{stdout}"
+    );
+    assert!(
+        stderr.trim().is_empty(),
+        "expected {label} stderr to stay empty, got:\n{stderr}"
+    );
+}
+
 #[test]
 fn check_workspace_root_runs_member_packages() {
     let workspace_root = workspace_root();
@@ -155,7 +193,7 @@ fn check_workspace_root_runs_member_packages() {
 }
 
 #[test]
-fn check_workspace_member_source_file_uses_enclosing_workspace() {
+fn check_workspace_member_source_file_checks_only_that_member() {
     let workspace_root = workspace_root();
     let fixture = write_workspace_check_project("ql-project-check-workspace-member-source");
 
@@ -168,17 +206,18 @@ fn check_workspace_member_source_file_uses_enclosing_workspace() {
         &output,
     )
     .expect("workspace member source ql check should succeed");
-    expect_workspace_check_output(
+    expect_member_check_output(
         "project-check-workspace-member-source",
         "workspace member source ql check",
         &fixture,
+        &fixture.app_source,
         &stdout,
         &stderr,
     );
 }
 
 #[test]
-fn check_workspace_member_directory_uses_enclosing_workspace() {
+fn check_workspace_member_directory_checks_only_that_member() {
     let workspace_root = workspace_root();
     let fixture = write_workspace_check_project("ql-project-check-workspace-member-dir");
 
@@ -191,10 +230,11 @@ fn check_workspace_member_directory_uses_enclosing_workspace() {
         &output,
     )
     .expect("workspace member directory ql check should succeed");
-    expect_workspace_check_output(
+    expect_member_check_output(
         "project-check-workspace-member-dir",
         "workspace member directory ql check",
         &fixture,
+        &fixture.app_source,
         &stdout,
         &stderr,
     );

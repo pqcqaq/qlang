@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::check_files_context::{CheckFilePackageContext, CheckFilePackageContexts};
 use crate::check_json_report::CheckJsonReport;
@@ -7,7 +7,10 @@ use crate::check_reporting::report_check_package_selector_requires_workspace_con
 use crate::cli_analysis::analyze_source;
 use crate::cli_diagnostics::print_diagnostics;
 use crate::cli_scan::collect_ql_files;
-use crate::project_targets::{ProjectCheckCommandScope, resolve_project_check_command_scope};
+use crate::project_targets::{
+    ProjectCheckCommandScope, resolve_project_check_command_scope,
+    resolve_project_named_check_package_manifest,
+};
 
 mod project;
 
@@ -98,7 +101,12 @@ fn check_path(
         ProjectCheckCommandScope::Project {
             request_root_manifest_path,
         } => {
-            let manifest_request_path = request_root_manifest_path.as_deref().unwrap_or(path);
+            let manifest_request_path = resolve_check_request_manifest_path(
+                path,
+                request_root_manifest_path.as_deref(),
+                package_name,
+            );
+            let manifest_request_path = manifest_request_path.as_deref().unwrap_or(path);
             match check_project_path(
                 path,
                 manifest_request_path,
@@ -120,6 +128,28 @@ fn check_path(
             check_files_path(path, sync_interfaces, json)
         }
     }
+}
+
+/// The manifest `check_project_path` should resolve its target set from.
+///
+/// `ql check <workspace>` analyses every member, but `ql check <member>` must
+/// analyse only that member — the same rule `ql build` and `ql test` follow. The
+/// project check scope resolves a member path up to its enclosing workspace
+/// manifest so that workspace-wide checks work; a named package manifest replaces
+/// that widened root, exactly as `ql test` does via
+/// `resolve_project_named_package_manifest`. A `--package` selector is a workspace
+/// selector, so it keeps the widened root.
+fn resolve_check_request_manifest_path(
+    path: &Path,
+    request_root_manifest_path: Option<&Path>,
+    package_name: Option<&str>,
+) -> Option<PathBuf> {
+    if package_name.is_some() {
+        return request_root_manifest_path.map(Path::to_path_buf);
+    }
+
+    resolve_project_named_check_package_manifest(path)
+        .or_else(|| request_root_manifest_path.map(Path::to_path_buf))
 }
 
 fn check_files_path(path: &Path, sync_interfaces: bool, json: bool) -> Result<(), u8> {
