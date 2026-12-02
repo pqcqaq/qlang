@@ -17,10 +17,11 @@ pub(crate) use loader::load_workspace_build_targets_for_command_from_request_roo
 use paths::is_ql_source_file;
 pub(crate) use paths::{
     ProjectCheckCommandScope, ProjectCommandPathError, ProjectCommandScope,
-    ResolvedProjectCommandPath, display_relative_to_root, project_request_root,
+    ResolvedProjectCommandPath, display_relative_to_root,
+    load_enclosing_workspace_manifest_for_member, project_request_root,
     project_target_display_path, resolve_project_check_command_scope, resolve_project_command_path,
     resolve_project_command_scope, resolve_project_member_request_root,
-    resolve_project_workspace_member_command_request_root,
+    resolve_project_named_package_manifest, resolve_project_workspace_member_command_request_root,
 };
 #[cfg(test)]
 pub(crate) use rendering::render_project_targets_json;

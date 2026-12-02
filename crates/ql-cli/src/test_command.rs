@@ -4,7 +4,7 @@ use ql_driver::BuildProfile;
 
 use crate::cli_build_profile::{parse_cli_build_profile, set_cli_build_profile};
 use crate::cli_utils::normalize_path;
-use crate::project_targets::{ProjectCommandScope, resolve_project_command_scope};
+use crate::project_targets::resolve_project_command_scope;
 use crate::test_discovery::{
     discover_test_targets, filter_test_targets, list_test_targets, report_no_matching_test_target,
     report_no_matching_tests, report_no_tests_discovered, select_test_targets_by_path,
@@ -32,8 +32,9 @@ pub(crate) fn test_cli_path(args: &mut impl Iterator<Item = String>) -> Result<(
 fn test_path(path: &Path, command_options: &TestCommandOptions) -> Result<(), u8> {
     let build_options = test_build_options(command_options.profile);
     let command_scope = resolve_project_command_scope(path);
-    let discovered_targets =
-        discover_test_targets(path, &build_options, command_options, &command_scope)?;
+    let discovered = discover_test_targets(path, &build_options, command_options, &command_scope)?;
+    let project_request_root = discovered.project_request_root_manifest_path.clone();
+    let discovered_targets = discovered.targets;
     let discovered_total = discovered_targets.len();
 
     if discovered_targets.is_empty() {
@@ -150,12 +151,7 @@ fn test_path(path: &Path, command_options: &TestCommandOptions) -> Result<(), u8
 
     let execution_report = execute_test_targets(
         path,
-        match &command_scope {
-            ProjectCommandScope::ProjectTestFile(request) => {
-                Some(request.request_root_manifest_path.as_path())
-            }
-            _ => None,
-        },
+        project_request_root.as_deref(),
         &targets,
         command_options.json,
         &build_options,

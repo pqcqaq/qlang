@@ -181,7 +181,7 @@ fn package_under_test_collection_includes_builtin_extend_method_forwarders() {
     );
     assert!(
         collected.builtin_method_forwarders[0].contains(
-            "extern \"c\" fn __ql_bridge_method_app_String_size(receiver: String) -> Int"
+            "extern \"c\" fn __ql_bridge_method_app_String_size(receiver: *const String) -> Int"
         ),
         "the forwarder calls the symbol the library exports, got: {}",
         collected.builtin_method_forwarders[0]

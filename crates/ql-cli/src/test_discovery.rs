@@ -1,9 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ql_driver::BuildOptions;
 
 use crate::project_targets::{
-    ProjectCommandScope, resolve_project_workspace_member_command_request_root,
+    ProjectCommandScope, resolve_project_named_package_manifest,
+    resolve_project_workspace_member_command_request_root,
 };
 use crate::test_command::TestCommandOptions;
 use crate::test_reporting::TestTarget;
@@ -22,6 +23,7 @@ mod member_targets;
 #[path = "test_discovery/member_targets_tests.rs"]
 mod member_targets_tests;
 mod members;
+mod named_member;
 mod no_match;
 mod no_match_messages;
 #[cfg(test)]
@@ -71,37 +73,62 @@ pub(crate) use no_match_messages::{
 };
 use project::discover_project_test_targets;
 
+/// The tests a `ql test` invocation discovered, together with the project the
+/// targets came from.
+pub(crate) struct DiscoveredTestTargets {
+    pub(crate) targets: Vec<TestTarget>,
+    /// The manifest a project-scoped invocation was resolved against; the build
+    /// preparation step loads the workspace members from here. `None` means "the
+    /// path argument itself".
+    pub(crate) project_request_root_manifest_path: Option<PathBuf>,
+}
+
 pub(crate) fn discover_test_targets(
     path: &Path,
     options: &BuildOptions,
     command_options: &TestCommandOptions,
     command_scope: &ProjectCommandScope,
-) -> Result<Vec<TestTarget>, u8> {
+) -> Result<DiscoveredTestTargets, u8> {
     match command_scope {
         ProjectCommandScope::Project => {
             let request_root = resolve_project_workspace_member_command_request_root(path);
-            discover_project_test_targets(
+            let project_path = request_root.clone().unwrap_or_else(|| path.to_path_buf());
+            // A package path names one member; a workspace path names all of them.
+            let named_member_manifest_path = resolve_project_named_package_manifest(path);
+            let targets = discover_project_test_targets(
                 path,
-                request_root.as_deref().unwrap_or(path),
+                &project_path,
+                named_member_manifest_path.as_deref(),
                 options,
                 command_options,
-            )
+            )?;
+            Ok(DiscoveredTestTargets {
+                targets,
+                project_request_root_manifest_path: named_member_manifest_path
+                    .map(Some)
+                    .unwrap_or(request_root),
+            })
         }
         ProjectCommandScope::ProjectTestFile(request) => {
             let discovered = discover_project_test_targets(
                 path,
                 &request.request_root_manifest_path,
+                None,
                 options,
                 command_options,
             )?;
-            Ok(select_test_targets_by_path(
-                discovered,
-                &request.display_path,
-                None,
-            ))
+            Ok(DiscoveredTestTargets {
+                targets: select_test_targets_by_path(discovered, &request.display_path, None),
+                project_request_root_manifest_path: Some(
+                    request.request_root_manifest_path.clone(),
+                ),
+            })
         }
         ProjectCommandScope::ProjectBuildTarget(_) | ProjectCommandScope::DirectSource => {
-            discover_direct_test_targets(path, options, command_options)
+            Ok(DiscoveredTestTargets {
+                targets: discover_direct_test_targets(path, options, command_options)?,
+                project_request_root_manifest_path: None,
+            })
         }
     }
 }

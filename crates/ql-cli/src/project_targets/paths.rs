@@ -140,6 +140,34 @@ pub(crate) fn resolve_project_workspace_member_command_request_root(
     Some(resolve_project_member_request_root(&manifest.manifest_path))
 }
 
+/// The package manifest the command path itself names, when that path is a package
+/// (`[package]` manifest) and not a workspace (`[workspace]` manifest).
+///
+/// Commands use this to resolve their path argument into a target set: a workspace
+/// path names every member, while a package path names only that package. It is the
+/// companion of [`resolve_project_workspace_member_command_request_root`], which
+/// answers "where do the workspace members live".
+pub(crate) fn resolve_project_named_package_manifest(path: &Path) -> Option<PathBuf> {
+    if !path.is_dir() && !is_project_manifest_path(path) {
+        return None;
+    }
+
+    let manifest = load_project_manifest(path).ok()?;
+    if manifest.workspace.is_some() {
+        return None;
+    }
+    Some(manifest.manifest_path)
+}
+
+/// The workspace manifest that contains `package_manifest_path` as a member.
+pub(crate) fn load_enclosing_workspace_manifest_for_member(
+    package_manifest_path: &Path,
+) -> Option<ql_project::ProjectManifest> {
+    let workspace_manifest_path =
+        find_enclosing_workspace_manifest_for_member(package_manifest_path)?;
+    load_project_manifest(&workspace_manifest_path).ok()
+}
+
 fn resolve_project_source_build_target_request(
     path: &Path,
 ) -> Option<ProjectSourceBuildTargetRequest> {

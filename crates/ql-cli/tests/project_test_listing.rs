@@ -312,25 +312,20 @@ fn test_workspace_member_directory_lists_discovered_tests_as_json() {
     .expect("workspace member directory `ql test --list --json` should not print stderr");
 
     let actual = parse_json_output("project-test-list-member-dir-json", &stdout);
+    // A member directory names that member only: the sibling's ui test must not
+    // be discovered, while the display paths stay workspace-relative.
     let expected = expected_workspace_test_list_json(
         &fixture.app_root,
-        vec![
-            serde_json::json!({
-                "path": "packages/app/tests/smoke.ql",
-                "kind": "smoke",
-                "profile": "debug",
-            }),
-            serde_json::json!({
-                "path": "packages/tool/tests/ui/type_error.ql",
-                "kind": "ui",
-                "profile": JsonValue::Null,
-            }),
-        ],
-        2,
+        vec![serde_json::json!({
+            "path": "packages/app/tests/smoke.ql",
+            "kind": "smoke",
+            "profile": "debug",
+        })],
+        1,
     );
     assert_eq!(
         actual, expected,
-        "workspace member directory `ql test --list --json` should keep the outer workspace context"
+        "workspace member directory `ql test --list --json` should scope discovery to the named member"
     );
     assert!(
         !fixture.project_root.join("packages/app/target").exists(),
