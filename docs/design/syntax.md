@@ -867,7 +867,26 @@ fn main() -> Int {
 }
 ```
 
-`let` 只接受不可失败模式。可能失败的绑定放进 `match`。
+`let` 和 `var` 只接受不可失败模式。可能失败的绑定（常量、枚举变体、字面量，或内部含有这类子模式的元组/数组/struct 模式）放进 `match`。
+
+```ql
+enum Opt { Some(Int), None }
+
+const LIMIT: Int = 2
+
+fn main(opt: Opt) -> Int {
+    let Opt.Some(value) = opt                 // error: 可能失败
+    let LIMIT: Int = 5                       // error: 可能失败
+    match opt {
+        Opt.Some(value) => value,
+        Opt.None => 0,
+    }
+}
+```
+
+```text
+error: `let` accepts only an irrefutable pattern, but enum variant pattern `Opt.Some` can fail to match; the binding would be skipped instead. Move it into a `match`
+```
 
 ### 赋值
 

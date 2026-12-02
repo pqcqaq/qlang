@@ -893,6 +893,7 @@ impl<'a> Checker<'a> {
                 if *mutable {
                     self.record_mutable_pattern_bindings(*pattern);
                 }
+                self.check_let_pattern_is_irrefutable(*pattern, *mutable);
             }
             StmtKind::Return(expr) => {
                 let expected_return = self.current_return.clone();
@@ -5168,6 +5169,120 @@ impl<'a> Checker<'a> {
             | PatternKind::NoneLiteral
             | PatternKind::Path(_) => false,
         }
+    }
+
+    /// Report a `let`/`var` whose pattern cannot accept every value.
+    ///
+    /// `let`/`var` introduce a binding, and `docs/design/syntax.md` restricts
+    /// them to irrefutable patterns. A refutable one (a constant, an enum
+    /// variant, a literal, or a struct pattern carrying such a sub-pattern)
+    /// would have to skip the statement when it does not match, silently leaving
+    /// the name unbound. Such a binding belongs in a `match`.
+    ///
+    /// Patterns whose root shape is already rejected by one of the
+    /// `invalid_*_pattern_*_message` diagnostics keep that single diagnostic.
+    fn check_let_pattern_is_irrefutable(&mut self, pattern_id: PatternId, mutable: bool) {
+        let Some(description) = self.let_pattern_refutable_part(pattern_id) else {
+            return;
+        };
+
+        if self.let_pattern_root_is_already_diagnosed(pattern_id) {
+            return;
+        }
+
+        let keyword = if mutable { "var" } else { "let" };
+        let span = self.module.pattern(pattern_id).span;
+
+        self.diagnostics.push(
+            Diagnostic::error(format!(
+                "`{keyword}` accepts only an irrefutable pattern, but {description} can fail to match; the binding would be skipped instead. Move it into a `match`"
+            ))
+            .with_label(Label::new(span).with_message("this pattern can fail to match")),
+        );
+    }
+
+    /// Name the first part of the pattern that can fail to match, or report
+    /// `None` when the pattern is irrefutable.
+    ///
+    /// Unlike [`Self::pattern_is_total`], which judges totality against a known
+    /// scrutinee type for `match` exhaustiveness, a `let` root must shape-match
+    /// the value it destructures: only a struct declaration is irrefutable, while
+    /// an enum variant (even a `Struct`-shaped one), a constant, or a literal
+    /// is not.
+    fn let_pattern_refutable_part(&self, pattern_id: PatternId) -> Option<String> {
+        let pattern = self.module.pattern(pattern_id);
+        match &pattern.kind {
+            PatternKind::Binding(_) | PatternKind::Wildcard => None,
+            PatternKind::Tuple(items) | PatternKind::Array(items) => items
+                .iter()
+                .find_map(|item| self.let_pattern_refutable_part(*item)),
+            PatternKind::Struct { path, fields, .. } => {
+                let path_text = path.segments.join(".");
+                match self.let_pattern_root_item_kind(pattern_id, path)? {
+                    ItemKind::Struct(_) => fields
+                        .iter()
+                        .find_map(|field| self.let_pattern_refutable_part(field.pattern)),
+                    ItemKind::Enum(_) => Some(format!("struct pattern `{path_text}`")),
+                    _ => None,
+                }
+            }
+            PatternKind::Path(path) => {
+                let path_text = path.segments.join(".");
+                match self.let_pattern_root_item_kind(pattern_id, path)? {
+                    ItemKind::Const(_) => Some(format!("constant `{path_text}`")),
+                    ItemKind::Static(_) => Some(format!("static `{path_text}`")),
+                    ItemKind::Enum(_) if path.segments.len() == 2 => {
+                        Some(format!("enum variant `{path_text}`"))
+                    }
+                    _ => None,
+                }
+            }
+            PatternKind::TupleStruct { path, .. } => {
+                match self.let_pattern_root_item_kind(pattern_id, path)? {
+                    ItemKind::Enum(_) if path.segments.len() == 2 => Some(format!(
+                        "enum variant pattern `{}`",
+                        path.segments.join(".")
+                    )),
+                    _ => None,
+                }
+            }
+            PatternKind::Integer(_) => Some("an integer literal".to_string()),
+            PatternKind::String(_) => Some("a string literal".to_string()),
+            PatternKind::Bool(_) => Some("a boolean literal".to_string()),
+            PatternKind::NoneLiteral => Some("the `none` literal".to_string()),
+        }
+    }
+
+    /// Return the item a path-rooted pattern resolves to, if it resolves to one.
+    ///
+    /// A root path deeper than `Root.Name` (a qualified item path or a package
+    /// path) and a root that resolves to nothing are left to the existing
+    /// deferred pattern-resolution reporting rather than judged here.
+    fn let_pattern_root_item_kind(
+        &self,
+        pattern_id: PatternId,
+        path: &ql_ast::Path,
+    ) -> Option<&ItemKind> {
+        if path.segments.len() > 2 {
+            return None;
+        }
+        let item_id = self
+            .resolution
+            .pattern_resolution(pattern_id)
+            .and_then(|resolution| self.item_id_for_value_resolution(resolution))?;
+        Some(&self.module.item(item_id).kind)
+    }
+
+    /// Report whether the pattern's root shape is rejected by an existing
+    /// pattern-syntax diagnostic, which then stays the only one reported.
+    fn let_pattern_root_is_already_diagnosed(&self, pattern_id: PatternId) -> bool {
+        self.invalid_path_pattern_root_message(pattern_id).is_some()
+            || self
+                .invalid_tuple_struct_pattern_root_message(pattern_id)
+                .is_some()
+            || self
+                .invalid_struct_pattern_root_message(pattern_id)
+                .is_some()
     }
 
     fn iterable_item_ty(&self, iterable_ty: &Ty, auto_await_task_elements: bool) -> Ty {

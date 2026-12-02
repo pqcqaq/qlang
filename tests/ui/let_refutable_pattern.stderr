@@ -1,0 +1,12 @@
+error: tests/ui/let_refutable_pattern.ql:9:9: `let` accepts only an irrefutable pattern, but constant `LIMIT` can fail to match; the binding would be skipped instead. Move it into a `match`
+      let LIMIT: Int = 5
+          ^^^^^ this pattern can fail to match
+error: tests/ui/let_refutable_pattern.ql:10:9: `let` accepts only an irrefutable pattern, but enum variant pattern `Opt.Some` can fail to match; the binding would be skipped instead. Move it into a `match`
+      let Opt.Some(value) = opt
+          ^^^^^^^^ this pattern can fail to match
+error: tests/ui/let_refutable_pattern.ql:11:9: `let` accepts only an irrefutable pattern, but an integer literal can fail to match; the binding would be skipped instead. Move it into a `match`
+      let 1 = 1
+          ^ this pattern can fail to match
+error: tests/ui/let_refutable_pattern.ql:12:9: `var` accepts only an irrefutable pattern, but constant `LIMIT` can fail to match; the binding would be skipped instead. Move it into a `match`
+      var LIMIT: Int = 7
+          ^^^^^ this pattern can fail to match
