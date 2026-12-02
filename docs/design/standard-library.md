@@ -1,8 +1,8 @@
 # 标准库设计
 
-本文给 `stdlib/` 定一份最终形状：Go 标准库的「简洁」是怎么做到的，Qlang 现在偏离在哪，各个包应该导出什么，命名怎么定，怎么迁过去，以及哪些 Go 风格在今天的 Qlang 上做不到、缺哪种语言能力。前六节讲 Go 风格的五包（标量、数组、可选、结果、断言）；第 7 节讲后来落地的三个**不属 Go 形状**的包（`std.string` / `std.memory` / `std.io`）：它们是拿 C ABI 补语言缺口的库层实现，不是新的语言能力。
+本文给 `stdlib/` 定一份最终形状：Go 标准库的「简洁」是怎么做到的，Qlang 现在偏离在哪，各个包应该导出什么，命名怎么定，怎么迁过去，以及哪些 Go 风格在今天的 Qlang 上做不到、缺哪种语言能力。前六节讲 Go 风格的五包（标量、数组、可选、结果、断言）；第 7 节讲后来落地的三个**不属 Go 形状**的包（`std.string` / `std.memory` / `std.io`）：它们是拿 C ABI 补语言缺口的库层实现，不是新的语言能力；第 8 节讲 2026-12-02 落地的两个控制台包（`std.out` / `std.input`）。**2026-12-02 实测**：`stdlib` 今天是 **12 个包**（上面十个 + `std.out` / `std.input`）+ 1 个示例，`ql test stdlib` 是 **13 passed / 0 failed**。
 
-判定基线：`ql 0.1.0`，`target/debug/ql.exe`。文中每个 `.ql` 示例都用 `ql check <file>` 实跑过，回 `ok` 才写进来。前六节的示例跑在一个镜像了当时五包布局的草稿工作区里（包名 `core`/`array`/`option`/`result`/`test`，该草稿目录已不在仓库里）；第 7 节的示例跑在镜像 `std.string`/`std.memory`/`std.io` 三包布局的草稿工程里，判定版本、`sha256` 与测量时间写在该节开头。按本文落地后仓库里同样的调用前缀是 `std.core` 等。
+判定基线：`ql 0.1.0`，`target/debug/ql.exe`。文中每个 `.ql` 示例都用 `ql check <file>` 实跑过，回 `ok` 才写进来。**订正（2026-12-02，实测于 2026-12-02）**：基线已移到 `F:\qlang\target\lead9\debug\ql.exe`（HEAD `4c350b21`）；§3 与 §7 末的示例按 `ql run` 重跑，退出码写在各自的实测注里，探针在 `target/docs-result/probes/`。初稿那句“示例跑在一个镜像了当时五包布局的草稿工作区里（包名 `core`/`array`/…）”描述的调用前缀 `core.abs` 今天编译不过——要写 `std.core.abs`；示例因此已改写为带 `std.` 前缀的消费包形式。前六节的示例跑在一个镜像了当时五包布局的草稿工作区里（包名 `core`/`array`/`option`/`result`/`test`，该草稿目录已不在仓库里）；第 7 节的示例跑在镜像 `std.string`/`std.memory`/`std.io` 三包布局的草稿工程里，判定版本、`sha256` 与测量时间写在该节开头。按本文落地后仓库里同样的调用前缀是 `std.core` 等。
 
 ## 1. Go 标准库简洁在哪
 
@@ -52,8 +52,8 @@
 | `compare` | `(Int, Int) -> Int` | 三路比较 | `compare_int` | 无 |
 | `diff` | `(Int, Int) -> Int` | 无符号差 | `abs_diff_int`（兼 `range_span_int`） | 无 |
 | `distance` | `(Int, Int, Int) -> Int` | 到区间距离，区间内为 0 | `distance_to_range_int`（兼 `distance_to_bounds_int`） | 无 |
-| `div` | `(Int, Int) -> (Int, Bool)` | 商 + 是否可除 | `quotient_or_zero_int` | 无（元组解构已有） |
-| `rem` | `(Int, Int) -> (Int, Bool)` | 余 + 是否可除 | `remainder_or_zero_int` | 无 |
+| `div` | `(Int, Int) -> Option[Int]` | 商；除数为 0 时 `Option.None` | `quotient_or_zero_int`（已删） | 无（`Option` 已有；**2026-12-02 实测已落地**） |
+| `rem` | `(Int, Int) -> Option[Int]` | 余；除数为 0 时 `Option.None` | `remainder_or_zero_int`（已删） | 无（同上） |
 | `sum` | `[Int; N] -> Int` | 求和 | `sum_ints` | 无 |
 | `product` | `[Int; N] -> Int` | 连乘 | `product_ints` | 无 |
 | `average` | `[Int; N] -> Int` | 均值（`N == 0` 回 0） | `average_ints` | 无 |
@@ -64,12 +64,14 @@
 删除 39 个：`*_bounds_*` 5 个、`lower_bound`/`upper_bound`/`range_span`/`abs_diff` 4 个、`is_*` 谓词 16 个、`in_*`/`is_outside_*` 6 个、`is_ascending/descending` 4 个、布尔 wrapper 9 个。`is_*` 全部可由调用方一行写出（`value % 2 == 0`、`value > 0`），布尔 wrapper 全部是运算符别名。
 
 ```ql
-use core.abs as abs
-use core.average as average
-use core.clamp as clamp
-use core.div as div
-use core.median as median
-use core.min_of as min_of
+use std.core.abs as abs
+use std.core.average as average
+use std.core.clamp as clamp
+use std.core.div as div
+use std.core.median as median
+use std.core.min_of as min_of
+use std.option.Option as Option
+use std.option.unwrap_or as unwrap_or
 
 fn main() -> Int {
     let deviation = abs(0 - 12)
@@ -77,17 +79,20 @@ fn main() -> Int {
     let coldest = min_of([4, 0 - 3, 9])
     let middle = median([7, 1, 3])
     let typical = average([2, 4, 6])
-    let (share, split) = div(bounded, 4)
-    if split {
+    let share_opt: Option[Int] = div(bounded, 4)
+    let share: Int = unwrap_or(share_opt, 0 - 1)
+    if share >= 0 {
         return share + coldest + middle + typical
     }
     return 0
 }
 ```
 
-`div` 用 `(Int, Bool)` 而不是 `Option[Int]`：解释器返回值是二元组，`(Int, Bool)` 的失败值 0 是确定的商 0，不是需要标记的缺省。
+**2026-12-02 实测**：这段作为消费包（`[dependencies]` 里写 `"std.core"` / `"std.option"` 的本地路径）`ql run` 退出 **6**（`2 + (0 - 3) + 3 + 4`，探针 `target/docs-result/probes/core`）。初稿的 `use core.abs as abs` 那种裸包名只在当年那份草稿工作区里成立，今天必须写包路径全名 `std.core.abs`。
 
-> **订正（2026-12-01）**：`(Int, Bool)` 不再是目标形态。除数为 0 时**商不存在**，所以 `std.core.div`/`rem` 的目标面是 `Option[Int]`；规则与逐包迁移表在 [标准库 API 规则](stdlib-api.md) 的§2 规则 5 与 §2.3。下方签名仍描述**今天**的实现。
+**`div` 返回 `Option[Int]` 而不是 `(Int, Bool)`（2026-12-02 实测，已落地）**：除数为 0 时**商不存在**，`(Int, Bool)` 会把「没算过的 0」与「算失败的 0」压成同一个值。规则与逐包迁移表在 [标准库 API 规则](stdlib-api.md) 的§2 规则 5 与 §2.3。
+
+> **订正（2026-12-02，实测于 2026-12-02）**：本节初稿写「`div` 用 `(Int, Bool)` 而不是 `Option[Int]`：解释器返回值是二元组」，2026-12-01 的订正写「`Option[Int]` 是目标形态，下方签名仍描述**今天**的实现」。**这两句今天都不是现状**：`stdlib/packages/core/src/lib.ql` 里是 `pub fn div(value: Int, divisor: Int) -> Option[Int]`、`rem(value: Int, divisor: Int) -> Option[Int]`，`(Int, Bool)` 与 `quotient_or_zero_int`/`remainder_or_zero_int` 一族已随 `4c350b21` 删除。下面的示例已按实测重写。
 
 ### `std.array`：17 → 12（另加 13 个 `vec_*` 与 `Vec[T]`）
 
@@ -97,31 +102,29 @@ fn main() -> Int {
 | --- | --- | --- | --- | --- |
 | `len` | `[T; N] -> Int` | 长度 | `len_array` | 无 |
 | `is_empty` | `[T; N] -> Bool` | 是否空 | 无 | 无 |
-| `at` | `[T; N], Int -> Option[T]` | 越界安全索引 | `at_array_or`（签名改） | 无 |
-| `first_or` | `[T; N], T -> T` | 首元素或回退值 | `first_array`（加回退值） | 无 |
-| `last_or` | `[T; N], T -> T` | 末元素或回退值 | `last_array`（加回退值） | 无 |
+| `at` | `[T; N], Int -> Option[T]` | 越界安全索引 | ~~`at_array_or`~~（该名已删，今天就叫 `at`） | 无（**2026-12-02 实测已是这个形态**） |
+| `first_or` | ~~`[T; N], T -> T`~~ | 首元素或回退值 | ~~`first_array`~~ | **未落地，且已于 2026-12-01 反向删除**：`first_or`/`last_or`/`vec_at_or` 三个 `_or` 形态随 `4c350b21` 之前的 `_or` 清理删掉（[`stdlib/README.md`](../../stdlib/README.md)「已删除的历史 API」），首/末元素写成 `unwrap_or(at(values, 0), d)` / `unwrap_or(at(values, len(values) - 1), d)` |
+| `last_or` | ~~`[T; N], T -> T`~~ | 末元素或回退值 | ~~`last_array`~~ | 同上 |
 | `contains` | `[T; N], T -> Bool` | 是否含该值 | `contains_array` | 无 |
-| `index_of` | `[T; N], T -> Int` | 首次下标，无则 -1 | 无 | 无 |
+| `index_of` | `[T; N], T -> Option[Int]` | 首次下标；没有则 `Option.None`（**2026-12-02 实测已落地**，不再是 `-1`） | 无 | 无 |
 | `count` | `[T; N], T -> Int` | 出现次数 | `count_array` | 无 |
 | `any` | `[T; N], (T) -> Bool -> Bool` | 任一满足 | `any_bool_array`（泛型化） | 无（函数类型可用） |
 | `all` | `[T; N], (T) -> Bool -> Bool` | 全部满足 | `all_bool_array`（泛型化） | 无 |
 | `reverse` | `[T; N] -> [T; N]` | 反转 | `reverse_array` | 无 |
 | `sort` | `[T; N], (T, T) -> Bool -> [T; N]` | 按比较器排序 | 无（`median_ints` 里那份冒泡的内联版） | 无（函数类型可用） |
 
-删除 12 个：`first_array`/`last_array`（并入 `first_or`/`last_or`）、`count_mismatches_array`（`assert_eq` 的重复计数不该在库里）、`repeat_array`（`[value; N]` 是字面量语法）、`sum_int_array`/`product_int_array`/`average_int_array`/`max_int_array`/`min_int_array` 五个纯转发（数值归 `core`）、`all_bool_array`/`any_bool_array`/`none_bool_array`（布尔数组谓词，用 `any`/`all` 加一个 `(Bool) -> Bool` 即可）。`at` 由 `(values, index, fallback) -> T` 改为 `(values, index) -> Option[T]`：三参版本无法区分「值是 fallback」与「命中了等于 fallback 的值」。
+删除 12 个：`first_array`/`last_array`（当时计划并入 `first_or`/`last_or`；**2026-12-02 订正**：并入后那三个 `_or` 名字也在 2026-12-01 被删，等价物是 `unwrap_or(at(values, 0), d)`）、`count_mismatches_array`（`assert_eq` 的重复计数不该在库里）、`repeat_array`（`[value; N]` 是字面量语法）、`sum_int_array`/`product_int_array`/`average_int_array`/`max_int_array`/`min_int_array` 五个纯转发（数值归 `core`）、`all_bool_array`/`any_bool_array`/`none_bool_array`（布尔数组谓词，用 `any`/`all` 加一个 `(Bool) -> Bool` 即可）。`at` 由 `(values, index, fallback) -> T` 改为 `(values, index) -> Option[T]`：三参版本无法区分「值是 fallback」与「命中了等于 fallback 的值」。
 
 ```ql
-use array.at as at
-use array.contains as contains
-use array.first_or as first_or
-use array.index_of as index_of
-use array.is_empty as is_empty
-use array.last_or as last_or
-use array.len as len
-use array.reverse as reverse
-use array.sort as sort
-use option.Option as Option
-use option.unwrap_or as unwrap_or
+use std.array.at as at
+use std.array.contains as contains
+use std.array.index_of as index_of
+use std.array.is_empty as is_empty
+use std.array.len as len
+use std.array.reverse as reverse
+use std.array.sort as sort
+use std.option.Option as Option
+use std.option.unwrap_or as unwrap_or
 
 fn ascending(left: Int, right: Int) -> Bool {
     return left < right
@@ -135,14 +138,20 @@ fn main() -> Int {
     let missing = unwrap_or(at(flipped, 9), 0 - 1)
     let empty: [Int; 0] = []
     let empty_first = unwrap_or(at(empty, 0), 0 - 2)
+    let first = unwrap_or(at(flipped, 0), 0 - 3)
+    let last = unwrap_or(at(flipped, len(flipped) - 1), 0 - 4)
+    let where_two: Option[Int] = index_of(flipped, 2)
+    let two_at = unwrap_or(where_two, 0 - 5)
     if is_empty(empty) {
         if contains(flipped, 2) {
-            return first_or(flipped, 0) + last_or(flipped, 0) + middle + missing + empty_first
+            return first + last + middle + missing + empty_first + two_at
         }
     }
-    return len(flipped) + index_of(flipped, 2)
+    return len(flipped) + two_at
 }
 ```
+
+**2026-12-02 实测**：`ql run` 退出 **4**（探针 `target/docs-result/probes/array`）。初稿那段里有两个今天不存在的东西：`first_or`/`last_or` 已随 2026-12-01 的 `_or` 清理删除（[`stdlib/README.md`](../../stdlib/README.md) 的「已删除的历史 API」），首/末元素现在写成 `unwrap_or(at(values, 0), d)` / `unwrap_or(at(values, len(values) - 1), d)`；`index_of` 已改为 `Option[Int]`，不能直接当 `Int` 参与 `+`。
 
 `sort` 收 `(T, T) -> Bool` 比较器，所以一个函数同时服务 `Int` 与 `String` —— 这是「不把类型塞进名字」在 Qlang 上现在就能做到的形态（见 §6）。`at` 在 `[T; 0]` 上返回 `Option.None` 而不是编译器报下标越界，是它相对三参版本的第二个好处。
 
@@ -163,28 +172,26 @@ fn main() -> Int {
 
 删除构造器函数 `some`/`none_option`（构造用 `Option.Some(v)`/`Option.None`），`or_option` 改名 `or`。新增 `map`/`and_then`/`filter`/`flatten`/`unwrap`/`expect` 六个。
 
-`unwrap` 与 `expect` 的实现依赖 `extern "c" fn exit(code: Int)` 加一个自递归的 `halt` 助手把「必然不返回」表达出来：
+初稿的 `unwrap` 与 `expect` 用「`extern "c" fn exit(code: Int)` + 自递归的 `halt` 助手」表达「必然不返回」。**订正（2026-12-02，实测于 2026-12-02）**：底类型 `Never` 已落地，今天 `stdlib/packages/option/src/lib.ql` 与 `result/src/lib.ql` 都写**非自递归**的版本，`exit` 声明成 `-> Never`：
 
 ```ql
-extern "c" fn exit(code: Int)
+extern "c" pub fn exit(code: Int) -> Never          // 只有 std.option 导出它
 
-fn halt[T](code: Int, value: Option[T]) -> T {
+fn halt[T](code: Int, value: Option[T]) -> Never {
     exit(code);
-    return match value {
-        Option.Some(inner) => inner,
-        Option.None => halt(code, value),
-    }
 }
 ```
+
+（`std.result` 侧是 `fn halt[T, E](code: Int, value: Result[T, E]) -> Never`，`exit` 在那里是**私有** `extern`，理由见 [`stdlib/README.md`](../../stdlib/README.md)「`unwrap` / `expect`」段：两个直接依赖不能导出同名符号。）
 
 `map`/`and_then` 的变换函数写成 `(T) -> T` 而不是 `(T) -> U`，代价是 `Option[Int] -> Option[String]` 这类映射只能由调用方自己写 `match`。**2026-12-02 复核**：跨包泛型桥今天的边界不是「调用点没标注就失败」，而是「每个类型参数都要能被推出来」——类型参数出现在**实参类型**里时从实参推，调用点不用标注（`target\docs-generic\probe\fin\f2`：`let mapped = opt_map(probe(1), bump)` 未标注，`ql run` exit 42）；类型参数**只在返回类型**里时（`vec_new` 的 `T`、`map_to` 的 `U`），调用点必须用标注把它钉住（同目录 `f3`：`let vector = vec_new(4)` exit 1，报「cannot synthesize direct dependency public function bridge for generic function」并点名 `vec_new`；`f4`：`let vector: Vec[Int] = vec_new(4)` exit 42）。所以要不要把 `map` 放宽成 `(T) -> U` 不是「桥做不做得到」：`(T) -> U` 的实现在标注的调用点已经能桥（`probe\depmap` 的 `pub fn map_to[T, U](value: Option[T], transform: (T) -> U) -> Option[U]`；`f6`：`let mapped: Option[String] = map_to(make(1), to_text)` exit 42；`f10`：把 `(Int) -> String` 先绑成带标注的 `let` 再传，exit 42），代价是**每个**调用点都得标注（`f5` 同源码不标注 exit 1）。`(T) -> T` 是把这个标注负担推给库，换调用点清爽。
 
 ```ql
-use option.Option as Option
-use option.and_then as and_then
-use option.filter as filter
-use option.map as map
-use option.unwrap_or as unwrap_or
+use std.option.Option as Option
+use std.option.and_then as and_then
+use std.option.filter as filter
+use std.option.map as map
+use std.option.unwrap_or as unwrap_or
 
 fn parse_digit(value: Int) -> Option[Int] {
     if value >= 0 {
@@ -213,6 +220,8 @@ fn main() -> Int {
 }
 ```
 
+**2026-12-02 实测**：`ql run` 退出 **28**（`7 + 14 + 7 + 0`，探针 `target/docs-result/probes/option`）；`map`/`filter`/`and_then` 仍是**自由函数**（`std.option.map` 等），`Option` 上的方法形态**没有**落地。
+
 ### `std.result`：10 → 12
 
 | 函数 | 签名 | 作用 | 对应今天的函数 | 新能力 |
@@ -232,16 +241,16 @@ fn main() -> Int {
 
 删除构造器 `ok`/`err`（用 `Result.Ok`/`Result.Err`），`or_result` 改名 `or_ok`，`error_or` 由 `error_to_option` 取代。新增 `map_ok`/`map_err`/`and_then_ok`/`unwrap_ok`/`expect_ok`。
 
-`map`/`and_then` 加 `_ok` 后缀、错误类型钉在 `Int`，是被两条运行时限制逼出来的（§6）：跨包同名导出冲突禁止 `option.map` 与 `result.map` 并存于同一依赖图，泛型桥接又只接受「实参推得出、或调用点标注了」的类型参数——`map` 的 `(T) -> T` 让 `T` 从实参就定了，调用点因此不用标注（2026-12-02 实测 `target\docs-generic\probe\fin\f2` exit 42）。`_ok` 后缀在这里不是类型后缀，而是「成功侧」的方向标记，和 `map_err` 成对。
+`map`/`and_then` 加 `_ok` 后缀、错误类型钉在 `Int`，是被两条运行时限制逼出来的（§6）：跨包同名导出冲突禁止 `option.map` 与 `result.map` 并存于同一依赖图（**2026-12-02 复核**：这条今天仍由 `ql run` 的 `found conflicting direct dependency public function imports` 守着；今天**真正**的重名只剩一组 `write`，见 §7），泛型桥接又只接受「实参推得出、或调用点标注了」的类型参数——`map` 的 `(T) -> T` 让 `T` 从实参就定了，调用点因此不用标注（2026-12-02 实测 `target\docs-generic\probe\fin\f2` exit 42）。`_ok` 后缀在这里不是类型后缀，而是「成功侧」的方向标记，和 `map_err` 成对。
 
 ```ql
 use option.Option as Option
-use result.Result as Result
-use result.and_then_ok as and_then_ok
-use result.is_ok as is_ok
-use result.map_err as map_err
-use result.map_ok as map_ok
-use result.unwrap_ok_or as unwrap_ok_or
+use std.result.Result as Result
+use std.result.and_then_ok as and_then_ok
+use std.result.is_ok as is_ok
+use std.result.map_err as map_err
+use std.result.map_ok as map_ok
+use std.result.unwrap_ok_or as unwrap_ok_or
 
 fn halve(value: Int) -> Result[Int, Int] {
     if value % 2 == 0 {
@@ -271,6 +280,8 @@ fn main() -> Int {
 }
 ```
 
+**2026-12-02 实测**：`ql run` 退出 **4**（`unwrap_ok_or(relabelled, 0)` 是 4 —— `map_err(halve(7), relabel)` 把 `Err(13)` 改成 `Err(14)`，再被 `unwrap_ok_or` 换成 fallback 4，探针 `target/docs-result/probes/result`）；`is_ok`/`map_ok`/`map_err`/`and_then_ok`/`unwrap_ok_or` 仍是自由函数。
+
 ### `std.test`：83 → 6
 
 | 函数 | 签名 | 作用 | 对应今天的函数 | 新能力 |
@@ -286,13 +297,13 @@ fn main() -> Int {
 
 ```ql
 use array.at as at
-use array.len as len
-use option.Option as Option
-use result.Result as Result
-use test.assert_eq as assert_eq
-use test.assert_err as assert_err
-use test.assert_none as assert_none
-use test.assert_some as assert_some
+use std.array.len as len
+use std.option.Option as Option
+use std.result.Result as Result
+use std.test.assert_eq as assert_eq
+use std.test.assert_err as assert_err
+use std.test.assert_none as assert_none
+use std.test.assert_some as assert_some
 
 fn total(values: [Int; 3]) -> Int {
     return values[0] + values[1] + values[2]
@@ -312,6 +323,8 @@ fn main() -> Int {
 }
 ```
 
+**2026-12-02 实测**：`ql run` 退出 **0**（六个断言全通过，探针 `target/docs-result/probes/test`）。
+
 `assert_eq` 对数组和枚举**目前只在 `ql check` 阶段通过，`ql build` 会拒绝**（§6），所以断言数组相等要用 `assert_eq(array.len(a), array.len(b))` 加逐元素断言，直到结构相等性落地。
 
 ### 汇总
@@ -325,7 +338,7 @@ fn main() -> Int {
 | `std.test` | 83 | 6 | -77 |
 | 合计 | 171 | 69 | **-102** |
 
-`std.array` 的 13 个 `vec_*` 与 `Vec[T]` 是在本文成稿后新增的堆容器层，不在 §3 表内；上表「现」列计入它们后 `std.array` 实际是 25 个 `pub fn`，五包合计 69。迁移完成后的实测（2026-11-30）：`ql test stdlib` 6 passed / 0 failed、`ql project emit-interface --check stdlib` 6 个 `ok interface`。**这两个数已被包数扩张取代，订正（2026-12-01）**：HEAD `61fbcbf4` 上 `ql test stdlib` 是 **11 passed / 0 failed**、`ql project emit-interface --check stdlib` 是 **11 个 `ok interface`**（`target/api-audit/report.md` 的基线实测）。**另注**：同一份文档 §7 原写 `6 passed / 6 ok interface`，与它自己的 `:443` 的 11 个 `ok interface` 互相矛盾；11 是正确值。
+`std.array` 的 13 个 `vec_*` 与 `Vec[T]` 是在本文成稿后新增的堆容器层，不在 §3 表内；上表「现」列计入它们后 `std.array` 实际是 25 个 `pub fn`，五包合计 69。迁移完成后的实测（2026-11-30）：`ql test stdlib` 6 passed / 0 failed、`ql project emit-interface --check stdlib` 6 个 `ok interface`。**这两个数已被包数扩张取代，订正（2026-12-01）**：HEAD `61fbcbf4` 上 `ql test stdlib` 是 **11 passed / 0 failed**、`ql project emit-interface --check stdlib` 是 **11 个 `ok interface`**（`target/api-audit/report.md` 的基线实测）。**再订正（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`）**：`stdlib` 已是 **12 个包**（多了 `std.out` / `std.input`），`ql test stdlib` 是 **13 passed / 0 failed**、`ql project emit-interface --check stdlib` 是 **13 个 `ok interface`**、`ql check --sync-interfaces stdlib` 是 **14 行 `ok:`**（12 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）。上表的 171 → 69 是五包时代的账，不能与今天全库的 178 个 `pub fn`（140 自由 + 38 方法）直接相加。**另注**：同一份文档 §7 原写 `6 passed / 6 ok interface`，与它自己的 `:443` 的 11 个 `ok interface` 互相矛盾；11 是当时的正确值。
 
 ## 4. 命名规则
 
@@ -359,8 +372,8 @@ fn main() -> Int {
 
 ### 每一步的验收
 
-- `ql test stdlib` 必须是 `6 passed; 0 failed`（**这是五包时代（2026-11-30）的验收值，今天的实测值是 11 passed / 0 failed**，见 §3 末的订正与 §7；`stdlib/README.md` 当时写的 5/1 也已过期）。
-- `ql project emit-interface --check stdlib` 必须 6 个 `ok interface`（`std.core`/`std.option`/`std.result`/`std.array`/`std.test`/`stdlib.starter`）——**同上，五包时代的验收值；HEAD `61fbcbf4` 是 11 个包、11 个 `ok interface`**。
+- `ql test stdlib` 必须是 `6 passed; 0 failed`（**这是五包时代（2026-11-30）的验收值。2026-12-01 是 11 passed / 0 failed，2026-12-02 实测已是 13 passed / 0 failed**——多了 `std.out` / `std.input` 两个包的冒烟测试，见 §3 末的订正与 §7；`stdlib/README.md` 当时写的 5/1 也已过期）。
+- `ql project emit-interface --check stdlib` 必须 6 个 `ok interface`（`std.core`/`std.option`/`std.result`/`std.array`/`std.test`/`stdlib.starter`）——**同上，五包时代的验收值；HEAD `61fbcbf4` 是 11 个包、11 个 `ok interface`，2026-12-02 实测（`4c350b21`）是 12 个包、13 个 `ok interface`**。
 - 三步都不动 `stdlib/examples/starter/` 的对外语义：它是 `stdlib` 的唯一「用户视角」样本，两个文件 `src/lib.ql`/`src/main.ql` 与 `tests/smoke.ql` 要在最后一步同步改完。
 - 全仓需要同步改写的调用文件只有 13 个：`stdlib/packages/*/src/lib.ql`（5）、`stdlib/packages/*/tests/smoke.ql`（5）、`stdlib/examples/starter/src/{lib,main}.ql` 与 `tests/smoke.ql`（3）。
 
@@ -438,17 +451,17 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 前六节讲的是五个 Go 风格包（标量、数组、可选、结果、断言）的形状。本节的三个包不是同类东西：它们的职责是**通过 C ABI 拿到语言本身还没有的能力**——堆、被释放的字节、文件。三个包全部用 Qlang 写成，只靠 `extern "c"` 声明与裸指针，**没有改编译器一行**。
 
-判定：`ql 0.1.0`，`target/debug/ql.exe`，HEAD `61fbcbf4`，测量时间 2026-12-01。**订正记录**：本节初稿写“HEAD `de441c76`、sha256 `936F2232…F317`”——HEAD 已前进到 `61fbcbf4`，那个 sha256 属于当时那个 `ql.exe`，今天不可复算（同一 commit 也可能因构建环境不同而不同），所以已删；本节下面的行数/函数数按 `target/api-audit/stdlib-head/`（`git archive HEAD stdlib` 的快照）重测，命令见下表后的订正段。
+判定：`ql 0.1.0`，`target/debug/ql.exe`，HEAD `61fbcbf4`，测量时间 2026-12-01。**再测（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`，`F:\qlang\target\lead9\debug\ql.exe`）**：本节的行数、`pub fn` 数与 `std.io` 的失败形态都已按今天重测，逐处写在下面的订正里。**订正记录**：本节初稿写“HEAD `de441c76`、sha256 `936F2232…F317`”——HEAD 已前进到 `61fbcbf4`，那个 sha256 属于当时那个 `ql.exe`，今天不可复算（同一 commit 也可能因构建环境不同而不同），所以已删；本节下面的行数/函数数按 `target/api-audit/stdlib-head/`（`git archive HEAD stdlib` 的快照）重测，命令见下表后的订正段。
 
 | 包 | `src/lib.ql` | `pub fn` | `extern "c"` 声明 | `tests/smoke.ql` |
 | --- | --- | --- | --- | --- |
-| `std.string` | **623** 行 | 22 | 2（`malloc`、`memcpy`） | **360** 行 |
-| `std.memory` | **288** 行 | 29 | 7（`malloc`、`calloc`、`realloc`、`free`、`memset`、`memcpy`、`memmove`） | **264** 行 |
-| `std.io` | **635** 行 | **11 自由函数 + 6 个 `File` 方法 = 17** | **14**（`_wfopen`、`fwrite`、`fread`、`fclose`、`_fseeki64`、`_ftelli64`、`_wremove`、`_wrename`、`_wmkdir`、`_wrmdir`、`_waccess`、`MultiByteToWideChar`、`malloc`、`free`） | **635** 行 |
+| `std.string`（2026-12-02 实测） | **739** 行 | **1 自由函数 + 18 个 `extend String` 方法 = 19** | 2（`malloc`、`memcpy`） | **381** 行 |
+| `std.memory`（2026-12-02 实测） | **219** 行 | **20**（0 个方法） | 7（`malloc`、`calloc`、`realloc`、`free`、`memset`、`memcpy`、`memmove`） | **324** 行 |
+| `std.io`（2026-12-02 实测） | **741** 行 | **12 自由函数 + 8 个方法 = 20** | **14**（`_wfopen`、`fwrite`、`fread`、`fclose`、`_fseeki64`、`_ftelli64`、`_wremove`、`_wrename`、`_wmkdir`、`_wrmdir`、`_waccess`、`MultiByteToWideChar`、`malloc`、`free`） | **823** 行 |
 
-**这一行表的订正（2026-12-01，按 HEAD 快照逐条实测）**：旧值 `std.string` 565 行 / smoke 352 行、`std.memory` 236/249、`std.io` 478 行 / 13 个 `pub fn` / 13 个 extern / smoke 332 行**全部对不上 HEAD**。实测命令：`(Get-Content <pkg>\src\lib.ql).Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^pub fn ').Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^\s+fn [a-z_0-9]+\(').Count`、`(Get-Content <pkg>\tests\smoke.ql).Count`。`std.io` 的 13→11 与“6 个方法”是两件事：函数数变了（`append_file`/`create_file`/`file_size`/`read_all` 这一代已不在，见下 §`std.io` 节），而且面已按 [stdlib-api.md §3.1](stdlib-api.md) 迁到 `File` 方法。
+**这一行表的订正（2026-12-02，按 HEAD `4c350b21` 重测；括号里是 2026-12-01 的旧值）**：`std.string` 623→**739** 行（`pub fn` 22 自由 → **1 自由 + 18 个 `extend String` 方法**，因为字符串动作已方法化，只剩 `join` 还是自由函数，`stdlib/packages/string/src/lib.ql:416`）、冒烟 360→**381**；`std.memory` 288→**219** 行（29→**20** 个 `pub fn`，`zero_bytes`/`copy_bytes`/`move_bytes`/`at`/`get`/`set`/`fill`/`swap`/`realloc_typed` 已删）、冒烟 264→**324**；`std.io` 635→**741** 行（11 自由 + 6 方法 → **12 自由 + 8 方法**：`close_handle`/`close_file` 与 `File.close`/`File.view` 是新增的那几个；`FileHandle` 6 个方法与 `File` 2 个方法）、冒烟 635→**823**。**这一行表的订正（2026-12-01，按当时 HEAD 快照逐条实测）**：旧值 `std.string` 565 行 / smoke 352 行、`std.memory` 236/249、`std.io` 478 行 / 13 个 `pub fn` / 13 个 extern / smoke 332 行**全部对不上 HEAD**。实测命令：`(Get-Content <pkg>\src\lib.ql).Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^pub fn ').Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^\s+fn [a-z_0-9]+\(').Count`、`(Get-Content <pkg>\tests\smoke.ql).Count`。`std.io` 的 13→11 与“6 个方法”是两件事：函数数变了（`append_file`/`create_file`/`file_size`/`read_all` 这一代已不在，见下 §`std.io` 节），而且面已按 [stdlib-api.md §3.1](stdlib-api.md) 迁到 `File` 方法。
 
-规模命令：`(Get-Content stdlib/packages/<pkg>/src/lib.ql).Count`、`(Select-String -Path ... -Pattern '^pub fn ').Count`、`(Select-String -Path ... -Pattern '^\s{4}fn [a-z_0-9]+\(').Count`。HEAD 快照现况（`stdlib/qlang.toml` 十个 std 包加 `examples/starter`）：`ql test stdlib` **11 passed / 0 failed**、`ql project emit-interface --check stdlib` **11 个 `ok interface`**、`ql check stdlib` 退出 0；十包合计 **159** 个 `pub fn`（**152 个自由函数 + 7 个类型上的方法**，`^pub fn ` 与 `^    pub fn ` 分别计数相加）。**旧值 155 无法从表里复算**：逐包自由函数相加是 152，155 与 13 是同一处旧口径的残留。**订正（2026-12-01）**：这些绿度是在 HEAD 快照（`target/api-audit/stdlib-head/`）上测的；当时工作树另有会话在改 `stdlib/packages/io`，工作树上 `ql test stdlib` 为 exit 1（`io/src/lib.ql:784:12: the destructor drop cannot be called; it runs automatically when the value leaves scope`），与本节的数字无关。
+规模命令：`(Get-Content stdlib/packages/<pkg>/src/lib.ql).Count`、`(Select-String -Path ... -Pattern '^pub fn ').Count`、`(Select-String -Path ... -Pattern '^\s{4}fn [a-z_0-9]+\(').Count`。HEAD 快照现况（`stdlib/qlang.toml` 十个 std 包加 `examples/starter`）：`ql test stdlib` **11 passed / 0 failed**、`ql project emit-interface --check stdlib` **11 个 `ok interface`**、`ql check stdlib` 退出 0；十包合计 **159** 个 `pub fn`（**152 个自由函数 + 7 个类型上的方法**，`^pub fn ` 与 `^    pub fn ` 分别计数相加）。**再测（2026-12-02，实测于 2026-12-02，`stdlib/qlang.toml` 是 12 个 std 包加 `examples/starter`）**：`ql test stdlib` **13 passed / 0 failed**、`ql project emit-interface --check stdlib` **13 个 `ok interface`**、`ql check --sync-interfaces stdlib` 是 **14 行 `ok:`**、`ql check stdlib` 退出 0；**全库 178 个 `pub fn` = 140 个自由函数 + 38 个类型上的方法**。**旧值 155 无法从表里复算**：逐包自由函数相加是 152，155 与 13 是同一处旧口径的残留。**订正（2026-12-01）**：这些绿度是在 HEAD 快照（`target/api-audit/stdlib-head/`）上测的；当时工作树另有会话在改 `stdlib/packages/io`，工作树上 `ql test stdlib` 为 exit 1（`io/src/lib.ql:784:12: the destructor drop cannot be called; it runs automatically when the value leaves scope`），与本节的数字无关。
 
 ### `std.string`：按字节，不按字符
 
@@ -459,21 +472,21 @@ hint: keep direct dependency public function names unique until package-qualifie
 | `len("abc")` | `3` | ASCII 上字节数等于字符数 |
 | `len("你好")` | `6` | 两个三字节码位，**不是** `2` |
 | `byte_at("你好", 0)` | `228` | `U+4F60` 的 UTF-8 首字节 `0xE4` |
-| `byte_at("abc", 3)` | `-1` | 越界；字节值域 `0..=255`，`-1` 不会被真实字节撞上 |
+| `byte_at("abc", 3)` | `Option.None` | 越界。**2026-12-02 实测**：`byte_at` 今天是 `extend String` 的方法、返回 `Option[Int]`（`stdlib/packages/string/src/lib.ql`），不是 `-1` 哨兵 |
 | `slice("你好", 0, 1)` | 长度 `1` | **切断了 UTF-8 序列**，`slice` 不报错也不回退 |
-| `index_of("你好", "好")` | `3` | 返回值是**字节**偏移 |
-| `index_of("abc", "")` | `0` | 空针从 0 处匹配 |
-| `last_index_of("abc", "")` | `3` | 空针的最后一处在末尾，与 `index_of` 的 0 对称 |
+| `index_of("你好", "好")` | `Option.Some(3)` | 返回值是**字节**偏移；**2026-12-02 实测**外层的 `Some` 已随 `Option` 落地 |
+| `index_of("abc", "")` | `Option.Some(0)` | 空针从 0 处匹配 |
+| `last_index_of("abc", "")` | `Option.Some(3)` | 空针的最后一处在末尾，与 `index_of` 的 0 对称 |
 | `slice("abc", 1, 99)` | 长度 `2` | 两端夹到范围内 |
 | `slice("abc", 2, 1)` | 长度 `0` | 反向区间给空串 |
 
-三路比较叫 **`order`，不叫 `compare`**：`std.core` 已经有 `compare(Int, Int)`，而跨包直接依赖的公开函数导入是**按原始符号名**判重的（`crates/ql-cli/src/dependency_bridge_public_function_errors.rs:31-40` 的 `DependencyConflict` 分支），两个包同时进依赖图就在 `ql run` 阶段报错。`order` 是字典序折成 `-1`/`0`/`1`，调用方只该依赖符号。**订正（2026-12-01）**：这段说“判重按原始符号名、`use … as` 不救”**只对类型成立，对函数不成立**——两个包各用不同别名导入同名函数（`use std.array.len as array_len` + `use std.string.len as string_len`）实测 **exit 5 通过**（`target/api-audit/probe/q25-name-collision`）；裸名导入才报 `found conflicting direct dependency public function imports for `len``（`q26-collide-bare`）。
+**这一栏的旧值（`len`/`byte_at`/`slice`/`index_of`/`last_index_of` 这些自由函数加 `-1`/裸 `Int`）在 2026-12-02 已不成立**：它们全是 `extend String` 上的方法，且三个可失败的下标族返回 `Option[Int]`；表里的数值仍是实测值，只是外面多了一层 `Option`。三路比较叫 **`order`，不叫 `compare`**：`std.core` 已经有 `compare(Int, Int)`，而跨包直接依赖的公开函数导入是**按原始符号名**判重的（`crates/ql-cli/src/dependency_bridge_public_function_errors.rs:31-40` 的 `DependencyConflict` 分支），两个包同时进依赖图就在 `ql run` 阶段报错。`order` 是字典序折成 `-1`/`0`/`1`，调用方只该依赖符号。**订正（2026-12-01）**：这段说“判重按原始符号名、`use … as` 不救”**只对类型成立，对函数不成立**——两个包各用不同别名导入同名函数（`use std.array.len as array_len` + `use std.string.len as string_len`）实测 **exit 5 通过**（`target/api-audit/probe/q25-name-collision`）；裸名导入才报 `found conflicting direct dependency public function imports for `len``（`q26-collide-bare`）。
 
-分配：`concat`/`slice`/`repeat`/`trim`/`to_upper`/`to_lower`/`join`/`join_tail`/`join_two`/`replace`/`split_into` 的每个结果都是**新分配的一块 `malloc` 内存**，由调用方拥有。**订正（2026-12-01）**：旧句“语言没有析构函数”**已过时**——`impl Drop for X` 在包内已实现并真跑（`target/api-audit/c01-drop-runs` exit 7、`c06-drop-insidelib` exit 9），跨包 Drop glue 已于 2026-12-01 晚由 `60824e8c` 落地（`target/drop-crosspkg/probe/verify` 实测；`std.io` 的 `File` 在 2026-12-02 已用它，见 [destructors.md 第十节](destructors.md)）。但这条对本节**结论没变**：`String` 是唯一的析构豁免（`docs/design/destructors.md` 第七节：`String` 保持可复制、永不析构），所以**这一层返回的 `String` 仍不会被自动释放**，也没有把外来块的所有权转出去的形式，**库不释放、也不能释放**——`std.memory` 的 `release_bytes` 或 `std.io` 的 `free_string` 仍是调用方的责任。
+分配：`concat`/`slice`/`repeat`/`trim`/`to_upper`/`to_lower`/`replace`/`split_into`（以上是 `extend String` 的方法）与自由函数 `join(values: *const String, count: Int, separator: String) -> String` 的每个结果都是**新分配的一块 `malloc` 内存**，由调用方拥有。**订正（2026-12-02，实测于 2026-12-02）**：旧句列的 `join_tail`/`join_two` **在 HEAD 不存在**（`Select-String 'join_tail|join_two'` 在 `stdlib/packages/*/src/lib.ql` 0 命中），`join` 是 `*const String` + 计数 + 分隔符的**具体函数**（`string/src/lib.ql:416`），不是泛型函数。**订正（2026-12-01）**：旧句“语言没有析构函数”**已过时**——`impl Drop for X` 在包内已实现并真跑（`target/api-audit/c01-drop-runs` exit 7、`c06-drop-insidelib` exit 9），跨包 Drop glue 已于 2026-12-01 晚由 `60824e8c` 落地（`target/drop-crosspkg/probe/verify` 实测；`std.io` 的 `File` 在 2026-12-02 已用它，见 [destructors.md 第十节](destructors.md)）。但这条对本节**结论没变**：`String` 是唯一的析构豁免（`docs/design/destructors.md` 第七节：`String` 保持可复制、永不析构），所以**这一层返回的 `String` 仍不会被自动释放**，也没有把外来块的所有权转出去的形式，**库不释放、也不能释放**——`std.memory` 的 `release_bytes` 或 `std.io` 的 `free_string` 仍是调用方的责任。
 
 ### `std.memory`：分配原语
 
-七个 `*_bytes` 是非泛型薄封装，状态一律用 `Int` 返回（`0` 成功），不是 `Bool` 也不是 `Option`：
+四个 `*_bytes`（`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`）是非泛型薄封装，状态一律用 `Int` 返回（`0` 成功），不是 `Bool` 也不是 `Option`。**2026-12-02 实测**：`std.memory` 今天 20 个 `pub fn`、0 个方法（`stdlib/packages/memory/src/lib.ql` 219 行）：`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`、`type_size`/`alloc`/`alloc_zeroed`/`release`/`read`/`write`、`box_new`/`box_get`/`box_set`/`box_pointer`/`box_release`、`block_new`/`block_address`/`block_size`/`block_is_empty`/`block_release`：
 
 | 函数 | 签名 | 作用 |
 | --- | --- | --- |
@@ -481,41 +494,63 @@ hint: keep direct dependency public function names unique until package-qualifie
 | `alloc_zeroed_bytes` | `(Int, Int) -> *mut U8` | `calloc(count, bytes)` |
 | `realloc_bytes` | `(*mut U8, Int) -> *mut U8` | `realloc` |
 | `release_bytes` | `(*mut U8) -> Int` | `free`，回 0 |
-| `zero_bytes` / `copy_bytes` / `move_bytes` | `(*mut U8, ..., Int) -> Int` | `memset` / `memcpy` / `memmove`，回 0 |
+| ~~`zero_bytes` / `copy_bytes` / `move_bytes`~~ | ~~`(*mut U8, ..., Int) -> Int`~~ | **已删（2026-12-01）**：它们是「用裸指针手写 `memcpy`」的入口，`Box`/`Block` 与 `*_bytes` 已够用 |
 
-没有 `sizeof`，所以元素大小由**见证指针**算：`type_size[T](witness: *mut T) -> Int` 做 `(witness + 1) as Int - witness as Int`。实测 `type_size` 配 `*mut Int` 得 `8`、配 `*mut U8` 得 `1`。泛型入口 `alloc[T]`/`alloc_zeroed[T]`/`realloc_typed[T]` 都用这条算字节数；`at`/`read`/`write`/`get`/`set`/`fill`/`swap`/`release` 是类型化的指针操作；`Box[T]` 与 `Block` 是两个 `pub struct`（`box_new`/`box_get`/`box_set`/`box_pointer`/`box_release`，`block_new`/`block_address`/`block_size`/`block_is_empty`/`block_release`）。`block_is_empty` 看的是**地址为 `none`**，不是 `size == 0`。
+没有 `sizeof`，所以元素大小由**见证指针**算：`type_size[T](witness: *mut T) -> Int` 做 `(witness + 1) as Int - witness as Int`。实测 `type_size` 配 `*mut Int` 得 `8`、配 `*mut U8` 得 `1`。泛型入口 `alloc[T]`/`alloc_zeroed[T]`/`realloc_typed[T]` 都用这条算字节数；`read`/`write`/`release` 是类型化的指针操作（**2026-12-02 实测**：`at`/`get`/`set`/`fill`/`swap`/`realloc_typed` 已删；`release` 留、`release_bytes` 也留）；`Box[T]` 与 `Block` 是两个 `pub struct`（`box_new`/`box_get`/`box_set`/`box_pointer`/`box_release`，`block_new`/`block_address`/`block_size`/`block_is_empty`/`block_release`）。`block_is_empty` 看的是**地址为 `none`**，不是 `size == 0`。
 
-跨包用这层有一条实测限制：泛型函数体是**照源码复制**进消费包的，复制体既不带本包的 `extern "c"` 块，也解析不到本包自己的非泛型 helper。所以调用 `box_new`/`release`/`alloc`/`alloc_zeroed`/`realloc_typed`/`box_release` 这类**体内要调 helper 的泛型函数**时，消费方必须**同时 import 它用到的具体 helper**（`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`），否则 `ql run` 报 `unresolved value `alloc_bytes`` 之类。只做指针算术的几个（`type_size`/`read`/`write`/`at`/`get`/`set`/`fill`/`swap`/`box_get`/`box_set`/`box_pointer`）不需要。这条与 `std.array` 的 `vec_alloc`/`vec_release` 同源。
+跨包用这层有一条实测限制：泛型函数体是**照源码复制**进消费包的，复制体既不带本包的 `extern "c"` 块，也解析不到本包自己的非泛型 helper。所以调用 `box_new`/`release`/`alloc`/`alloc_zeroed`/`box_release` 这类**体内要调 helper 的泛型函数**时（`realloc_typed` 已删，**2026-12-02 实测**），消费方必须**同时 import 它用到的具体 helper**（`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`），否则 `ql run` 报 `unresolved value `alloc_bytes`` 之类。只做指针算术的几个（`type_size`/`read`/`write`/`box_get`/`box_set`/`box_pointer`）不需要（**2026-12-02 实测**：`at`/`get`/`set`/`fill`/`swap` 已删，列表随之收窄）。这条与 `std.array` 的 `vec_alloc`/`vec_release` 同源。
 
 ### `std.io`：文件
 
-读写走 C 的 `stdio`，`Int` 失败约定是 **`-1` 失败、`0` 成功**（写入类返回**写入字节数**，读类返回**读到的字节数**）。
+读写走 C 的 `stdio`。**订正（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`）**：公开面**没有一个 `-1`/`Int` 状态码**了——整层是 `Result[T, IoError]`，`IoError` 是 10 个变体的枚举（`Open`/`Read`/`Write`/`Seek`/`Close`/`Remove`/`Rename`/`CreateDir`/`RemoveDir`/`Alloc`，`stdlib/packages/io/src/lib.ql:85-96`）。`-1` 只在包内 `extern "c"` 声明与私有 helper 里出现。下面这一段是**历史形态**，保留它是为了说明为什么这层要改；今天的公共面见本节末那张 2026-12-02 的签名表。
 
-迁移中（2026-12-01，现状按 2026-12-02 订正）：这一层的 `-1` 只在 `extern "c"` 声明与包内 helper 里合法；`std.io` 的**公共面**已迁到 `File` 方法 + `OpenMode`/`SeekFrom` 枚举（`stdlib/packages/io/src/lib.ql:69`/`:76`），但**没有**换成 `Result[T, IoError]`——**`IoError` 在 HEAD 不存在**（`Select-String 'IoError'` 在 `stdlib/packages/*/src/lib.ql` 0 命中），io 的公共面一个 `Result` 都不返回，仍是 `Int` 状态码（`-1` 失败 / 0 成功）。`Result[T, IoError]` 是**提案**，目标形态与逐包表在 [stdlib-api.md §2.3](stdlib-api.md)。下面的表是 `-1` 随机可见的那一层。**2026-12-02 订正**：公共面这一个月里换过一次形状——`open` 现在回 `File`，但 `File` 是**拥有者**（带 `impl Drop`、不可复制，只有 `close(move self)` 与 `view(var self) -> FileHandle`），六个文件动作在可复制的 `FileHandle` 上，用 `file.handle.is_open()` / `file.handle.read(...)` 调用。所以下表里“`close_file` 与 `File.close()` 同体”要读成“`close_file`、`File.close`、以及 `File` 的析构，走同一个私有 `release_record`”。
+> **订正（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`）**：本节 2026-12-01 的版本写「`std.io` 的公共面已迁到 `File` 方法 + `OpenMode`/`SeekFrom` 枚举，但**没有**换成 `Result[T, IoError]`——**`IoError` 在 HEAD 不存在**（`Select-String 'IoError'` 0 命中），io 的公共面一个 `Result` 都不返回」「`Result[T, IoError]` 是**提案**」。**这段今天完全反过来了**：`IoError` 存在（`stdlib/packages/io/src/lib.ql:85`，10 个变体），公共面**每一个可失败入口都回 `Result`**（`open`/`read`/`write`/`seek`/`size`/`close`/`close_handle`/`close_file`/`write_file`/`read_file`/`remove_file`/`rename_file`/`create_dir`/`remove_dir`），只有 `exists` / `is_open` / `free_string` / `join_path` 不是 `Result`。`Result[T, IoError]` 不再是提案，它就是今天的样子。
+>
+> 形状也定下来了：`open` 回 `Result[File, IoError]`，`File` 是**拥有者**（带 `impl Drop`、不可复制，只有 `close(move self) -> Result[Int, IoError]` 与 `view(var self) -> FileHandle`）；六个文件动作在可复制的 `FileHandle` 上（`is_open`/`read`/`write`/`seek`/`size`/`close`），用 `file.handle.read(...)` 这种形式调用。`close_file`、`File.close`、以及 `File` 的析构走同一个私有 `release_record`。
+>
+> 包内**已经用上 `?`**：`write_file`（`io/src/lib.ql:329-336`）与 `read_file`（`:345-365`）都写成 `let file: File = open(path, OpenMode.Read)?`，不再手写 `match`。
 
-**为什么这一层的 `-1` 会咬人（2026-12-01 实测；2026-12-02 逐条复测）**：①它会被当成**进程退出码**传出去——`string.index_of("abc", "z")` 回 `-1`，`ql run` 于是 exit **-1**（`target/api-audit/probe/q11-string-index-of`；**2026-12-02 复测仍成立**，`target/doc-io/probe/io-sentinel` exit -1）；②`open` 对打开失败的路径**仍回一个 `File`**，错误要等到后面某个 `write` 才以 `-1` 出现（`q15-io-open` exit 0；**2026-12-02 复测**：`target/doc-io/probe/io-failed-open` 打开一个不存在的目录后 `file.handle.is_open()` 为 false、`ql run` exit 42，说明失败**现在可以当场看出来**，不必等到 `write`，但 `open` 本身仍然不报错、也不返回 `Result`）；③**已不成立（2026-12-02）**：旧版此处写“`File` 在 HEAD **没有 `impl Drop`**，写 10000 字节后忘了 `close`、在同一进程里读回只有 **8192** 字节”——`impl Drop for File` 已随 `c35b615c` 落地，**忘 `close` 也会真的落盘**：`target/lead/probe/io-close` 写 10000 字节、全程不调 `close`，`ql run` exit 0、文件 10000 字节。所以“必然结果”只剩前两条：`-1` 当退出码、失败不返回 `Result`；第 ③ 条曾经是“没有析构”的代价，而那个代价已经付掉了。
+**为什么这一层的 `-1` 曾经会咬人（2026-12-01 实测；2026-12-02 逐条复测，三条都已随 `4c350b21` 失效）**：①**已不成立（2026-12-02）**：旧版此处写 `string.index_of("abc", "z")` 回 `-1` 被当退出码传出去——`index_of` 今天回 `Option[Int]` 而不是 `-1`，`Option` 不能当 `Int` 用，编译期就拦住（**2026-12-02 实测**：`byte_at`/`index_of`/`last_index_of` 三个都是 `Option[Int]`）；②**已不成立（2026-12-02）**：旧版此处写「`open` 对打开失败的路径**仍回一个 `File`**，错误要等到后面某个 `write` 才以 `-1` 出现」——今天 `open` 回 `Result[File, IoError]`，失败当场是 `Err(IoError.Open)`，构造不出半坏的 `File`（`io/src/lib.ql` 的 `open` 注释：「There is no half built `File`: a caller never has to interrogate the result of a failed open」）；③**已不成立（2026-12-02）**：旧版此处写“`File` 在 HEAD **没有 `impl Drop`**，写 10000 字节后忘了 `close`、在同一进程里读回只有 **8192** 字节”——`impl Drop for File` 已随 `c35b615c` 落地，**忘 `close` 也会真的落盘**：`target/lead/probe/io-close` 写 10000 字节、全程不调 `close`，`ql run` exit 0、文件 10000 字节。所以“必然结果”只剩前两条：`-1` 当退出码、失败不返回 `Result`；第 ③ 条曾经是“没有析构”的代价，而那个代价已经付掉了。
 
-| 函数 | 签名 | 语义 |
+上面那张 `-1` 时代的表**已经过期**（2026-12-02 实测）。今天的公共面是（全部来自 `stdlib/packages/io/src/lib.ql` 与生成的 `stdlib/packages/io/std.io.qi`）：
+
+| 函数 | 签名（`io/src/lib.ql` 行号） | 语义 |
 | --- | --- | --- |
-| `write_file` | `(String, String) -> Int` | 回写入字节数；失败 `-1` |
-| `read_file` | `(String) -> (String, Int)` | 整个文件读进**本包分配**的 `String`，第二个是长度 |
-| `open` | `(String, OpenMode) -> File` | 打开句柄；**打开失败不报错**，仍回一个 `File`，后续 `write` 回 `-1`（`q15-io-open` 实测） |
-| `close_file` | `(File) -> Int` | `0`/`-1`；与 `File.close()`、以及 `File` 的析构走同一个私有 `release_record`（2026-12-02：不再是“同体都挂 `pub fn`”，而是同一个内部函数；`close_file` 保留为“要关闭状态”的显式入口） |
-| `remove_file` / `rename_file` | `(String, ...) -> Int` | `0`/`-1` |
-| `create_dir` / `remove_dir` | `(String) -> Int` | `create_dir` **不建中间目录** |
-| `exists` | `(String) -> Bool` | 把**目录算存在** |
-| `join_path` | `(String, String) -> String` | `/` 拼接，父串已尾随分隔符就不重复插 |
-| `free_string` | `(String) -> Int` | 释放 `read_file`/`join_path`/`concat` 这类本包分配的 `String` |
+| `IoError`（enum） | `{ Open, Read, Write, Seek, Close, Remove, Rename, CreateDir, RemoveDir, Alloc }`（`:85-96`） | 一个变体一个操作；不带 `errno` |
+| `OpenMode` / `SeekFrom`（enum） | `{ Read, Write, Append }` / `{ Start, Current, End }`（`:118`/`:125`） | — |
+| `FileHandle`（struct） | `{ record: *U8 }`（`:135`），6 个方法（`:139-245`） | 可复制视图 |
+| `FileHandle.is_open` | `(self) -> Bool`（`:143`） | 句柄是否还开着 |
+| `FileHandle.read` | `(self, buffer: *U8, capacity: Int) -> Result[Int, IoError]`（`:156`） | 读到 `buffer`，`Ok(读到的字节数)` |
+| `FileHandle.write` | `(self, contents: String) -> Result[Int, IoError]`（`:175`） | `Ok(写入字节数)` |
+| `FileHandle.seek` | `(self, offset: Int, from: SeekFrom) -> Result[Int, IoError]`（`:193`） | `Ok(新位置)` |
+| `FileHandle.size` | `(self) -> Result[Int, IoError]`（`:213`） | 字节大小；会恢复原来的位置 |
+| `FileHandle.close` | `(move self) -> Result[Int, IoError]`（`:242`） | 第二次 `close` 是编译期错误 |
+| `File`（struct） | `{ handle: FileHandle }`（`:250`），`impl Drop`（`:254`） | **拥有者**，不可复制；析构关文件 |
+| `File.close` | `(move self) -> Result[Int, IoError]`（`:266`） | 显式提前关闭 |
+| `File.view` | `(var self) -> FileHandle`（`:275`） | 取可复制视图 |
+| `open` | `(path: String, mode: OpenMode) -> Result[File, IoError]`（`:284`） | 失败即 `Err(IoError.Open)`，不存在半坏的 `File` |
+| `close_handle` | `(handle: FileHandle) -> Result[Int, IoError]`（`:314`） | 关视图 |
+| `close_file` | `(file: File) -> Result[Int, IoError]`（`:322`） | 等于 `file.close()`；要状态值时用它，不要状态值时 `defer file.close()` |
+| `write_file` | `(path: String, contents: String) -> Result[Int, IoError]`（`:329`） | `Ok(写入字节数)`；内部 `open? + write? + close?` |
+| `read_file` | `(path: String) -> Result[String, IoError]`（`:345`） | `Ok(整个文件)`，`String` 的字节长度就是文件大小；**本包分配，要 `free_string`** |
+| `exists` | `(path: String) -> Bool`（`:370`） | 把**目录算存在** |
+| `remove_file` | `(path: String) -> Result[Int, IoError]`（`:386`） | — |
+| `rename_file` | `(from: String, to: String) -> Result[Int, IoError]`（`:402`） | — |
+| `create_dir` / `remove_dir` | `(path: String) -> Result[Int, IoError]`（`:426`/`:442`） | `create_dir` **不建中间目录** |
+| `join_path` | `(parent: String, child: String) -> String`（`:473`） | `/` 拼接，父串已尾随分隔符就不重复插；**要 `free_string`** |
+| `free_string` | `(text: String) -> Int`（`:538`） | 释放 `read_file`/`join_path`/`concat` 这类本包分配的 `String` |
 
-**上表的订正（2026-12-01，按 HEAD `61fbcbf4` 快照逐条实测）**：旧表列了 `append_file`、`create_file`、`file_size`、`read_all` 四个函数——**它们在 HEAD 里一个都不存在**（`Select-String 'append_file|create_file|file_size|read_all'` 在 `stdlib/packages/io/src/lib.ql` 0 命中）；`read_file` 的签名也被写反了：它不是“读进调用方缓冲”的 `(String, *mut U8, Int) -> Int`，而是**返回新分配 `String` 的 `(String) -> (String, Int)`**（`io/src/lib.ql:266`，实测 `q16-io-readfile` exit 0；**2026-12-02 订正：行号随两个类型落地整体移动，`read_file` 今天是 `pub fn read_file`，旧引 `:266` 已失效**）。`read_all` 这个名字从来没有过。同理 `File.size()` 有、`file_size(path)` 没有——要区分文件与目录只能靠 `exists` + `open`/`read` 的返回值。
+**2026-12-02 实测**：`std.io` 今天 **12 个自由函数 + 8 个方法 = 20 个 `pub fn`**，`src/lib.ql` 741 行、`tests/smoke.ql` 823 行。上表每一行都可以在 `stdlib/packages/io/std.io.qi` 里逐字对上。
+
+**上表的订正（2026-12-01，按 HEAD `61fbcbf4` 快照逐条实测）**：旧表列了 `append_file`、`create_file`、`file_size`、`read_all` 四个函数——**它们在 HEAD 里一个都不存在**（`Select-String 'append_file|create_file|file_size|read_all'` 在 `stdlib/packages/io/src/lib.ql` 0 命中）；`read_file` 的签名也被写反了：它不是“读进调用方缓冲”的 `(String, *mut U8, Int) -> Int`，而是**返回新分配 `String` 的**；`(String) -> (String, Int)` 是 2026-12-01 的形态，**2026-12-02 实测已经是 `(path: String) -> Result[String, IoError]`**（`io/src/lib.ql:345`；旧引 `:266` 已失效，那一行今天是 `pub fn close(move self) -> Result[Int, IoError]`）。`read_all` 这个名字从来没有过。同理 `File.size()` 有、`file_size(path)` 没有——要区分文件与目录只能靠 `exists` + `open`/`read` 的返回值。
 
 路径必须是 **NUL 结尾**的 C 串，而 `String` 的 ABI 不带终结符，所以每个入口先把路径 `malloc` 复制成 C 串、用完释放——这是这层唯一非「薄封装」的地方（`c_string` 是包内非导出 helper）。`read_file` 返回的 `String` 由本包分配，**必须**用 `free_string` 释放；对字面量调用 `free_string` 是调用方错误（字面量在只读数据段，不是堆块）——**且这个错误没有诊断**：实测 `free_string("abc")` 直接崩溃，exit **-1073740940**（`0xC0000374` 堆损坏，`target/api-audit/probe/q33-free-literal`）。
 
 ### 为什么这不是语言特性
 
-三个包拿到的能力全部来自 `extern "c"` 加裸指针，**没有任何一条进了编译器**：没有新增语法，没有新增内建类型，没有改类型检查，也没有改 codegen。代价是要碰裸指针的地方都得进 `unsafe {}`（不是调用这些函数时进：`extern` 调用本身不要求 `unsafe`）——`ql check` 实测：`*p` 报 `dereferencing a raw pointer requires an `unsafe` block`，`p + 1` 报 `raw pointer arithmetic requires an `unsafe` block`。所以这层给的是**库能力**，不是**语言能力**：它没有给语言加析构函数、没有加所有权转移、没有加 prelude（`Result`/`Option` 仍要 `use`）——**注（2026-12-01，2026-12-02 订正）**：`impl Drop for X` 后来由编译器侧单独实现了（包内可用；跨包 glue 已于 2026-12-01 晚由 `60824e8c` 补上，见 [stdlib-api.md §2 规则 8](stdlib-api.md)），不是这三个包带来的，本节其余结论不受影响；**2026-12-02：`std.io` 已经用上它**（`File` 带 `impl Drop`，详见 [destructors.md 第十节](destructors.md)）；也没有让 `String` 变得可索引——`s[0]` 仍报 `indexing is not supported on type `String``、`s.len()` 仍报 `unknown member `len` on type `String``、`a + b` 仍报 `binary operator + expects numeric operands`，这三条 2026-12-01 复测仍成立，见 [当前支持基线](/roadmap/current-supported-surface)。
+三个包拿到的能力全部来自 `extern "c"` 加裸指针，**没有任何一条进了编译器**：没有新增语法，没有新增内建类型，没有改类型检查，也没有改 codegen。代价是要碰裸指针的地方都得进 `unsafe {}`（不是调用这些函数时进：`extern` 调用本身不要求 `unsafe`）——`ql check` 实测：`*p` 报 `dereferencing a raw pointer requires an `unsafe` block`，`p + 1` 报 `raw pointer arithmetic requires an `unsafe` block`。所以这层给的是**库能力**，不是**语言能力**：它没有给语言加析构函数、没有加所有权转移、没有加 prelude（`Result`/`Option` 仍要 `use`）——**注（2026-12-01，2026-12-02 订正）**：`impl Drop for X` 后来由编译器侧单独实现了（包内可用；跨包 glue 已于 2026-12-01 晚由 `60824e8c` 补上，见 [stdlib-api.md §2 规则 8](stdlib-api.md)），不是这三个包带来的，本节其余结论不受影响；**2026-12-02：`std.io` 已经用上它**（`File` 带 `impl Drop`，详见 [destructors.md 第十节](destructors.md)）；也没有让 `String` 变得可索引——`s[0]` 仍报 `indexing is not supported on type `String``、`a + b` 仍报 `binary operator + expects numeric operands`，这两条 2026-12-01 复测仍成立，见 [当前支持基线](/roadmap/current-supported-surface)。**订正（2026-12-02，实测于 2026-12-02）**：旧句里的第三条「`s.len()` 仍报 `unknown member `len` on type `String`」**今天不成立**——`std.string` 已有 `extend String { len }`（`stdlib/packages/string/src/lib.ql:617`，18 个方法）。消费方 `use std.string.String.{byte_at, len}` 之后 `text.len()`、`text.byte_at(0)` 都能编译并运行（探针 `target/docs-result/probes/m1`，exit 234 = 6 + 228）；**但** `use std.string.String.len as len` 再写 `len(text)` 会报 `does not support imported value lowering yet`（同目录实测），所以 `len` 这种名字要走**方法语法**，不要当自由函数调。
 
-这层带来的新约束只有一条，但它会咬人：**导出名仍必须全库唯一**。十个包写作时合计 **159** 个 `pub fn`（152 自由 + 7 方法，订正：旧值为 155；**2026-12-02 实测 149 个 = 140 自由 + 9 方法**，`std.io` 现在是 12 自由 + 8 方法），实测有 5 组重名——`at`（`std.array` 对 `std.memory`）、`contains`/`index_of`/`is_empty`/`len`（`std.array` 对 `std.string`）。两个包同时在直接依赖图里、且这些同名函数真被调用到时，`ql run` 报：
+这层带来的新约束只有一条，但它会咬人：**导出名仍必须全库唯一**。十个包写作时合计 **159** 个 `pub fn`（152 自由 + 7 方法，订正：旧值为 155）。**再订正（2026-12-02，实测于 2026-12-02，12 个包）**：**178 个 `pub fn` = 140 个自由函数 + 38 个方法**；自由函数里只有一个名字跨包撞：`write`（`std.memory` 的 `write[T](pointer: *T, value: T) -> Int` 对 `std.out` 的 `write(text: String) -> Option[Int]`）。旧句列的「5 组重名——`at`（`std.array` 对 `std.memory`）、`contains`/`index_of`/`is_empty`/`len`（`std.array` 对 `std.string`）」**今天一条都不成立**：`std.memory` 的 `at`/`get`/`set`/`fill`/`swap` 已删，`std.string` 的 `contains`/`index_of`/`is_empty`/`len` 已变成 `extend String` 的方法——方法不占自由符号表，`ql run` 不会为它们报下面这条。两个包同时在直接依赖图里、且这些同名函数真被调用到时，`ql run` 报：
 
 ```
 error: `ql run` found conflicting direct dependency public function imports for `len`
@@ -528,36 +563,150 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 ### 还在的东西
 
-- 三个包的 `.qi` 已提交，`ql project emit-interface --check stdlib` 对十一个成员各回 `ok interface`。
-- 本节所有行为由 `stdlib/packages/{string,memory,io}/tests/smoke.ql` 覆盖（**360 / 264 / 635** 行，订正：旧值为 352 / 249 / 332，按 HEAD 快照 `(Get-Content …).Count` 实测），`ql test stdlib` 全绿（HEAD 快照上 11 passed / 0 failed）。
-- 下面这段在镜像这三包布局的草稿工程里 `ql check` 回 `ok:`、`ql run` 退出 **42**：
+- 三个包的 `.qi` 已提交，`ql project emit-interface --check stdlib` 对十一个成员各回 `ok interface`。**再测（2026-12-02，实测于 2026-12-02）**：`stdlib` 是 12 个包 + 1 个示例，`emit-interface --check` 回 **13 个 `ok interface`**，`ql check --sync-interfaces stdlib` 是 **14 行 `ok:`**；仓库里 13 个 `.qi`（12 个包各一个 + `stdlib.starter` 一个）。
+- 本节所有行为由 `stdlib/packages/{string,memory,io}/tests/smoke.ql` 覆盖（**381 / 324 / 823** 行；2026-12-02 实测，`(Get-Content …).Count`。旧值依次是 360 / 264 / 635，更早是 352 / 249 / 332），`ql test stdlib` 全绿（**2026-12-02 实测 13 passed / 0 failed**；HEAD 快照上是 11 passed）。
+- 下面这段是一个**今天能跑**的消费包（`[dependencies]` 写 `"std.io"` / `"std.memory"` / `"std.option"` / `"std.result"` / `"std.string"` 的本地路径），`ql run` 退出 **42**：
 
 ```ql
 use std.io.free_string as free_string
 use std.io.read_file as read_file
 use std.io.write_file as write_file
+use std.io.IoError as IoError
 use std.memory.alloc_bytes as alloc_bytes
 use std.memory.release_bytes as release_bytes
-use std.string.byte_at as byte_at
-use std.string.len as len
+use std.option.Option as Option
+use std.option.unwrap_or as unwrap_or
+use std.result.Result as Result
+use std.result.is_err as is_err
+use std.result.unwrap_ok_or as unwrap_ok_or
+use std.string.String.{byte_at, len}
 
 fn main() -> Int {
     let text = "你好"
-    if len(text) != 6 {
+    if text.len() != 6 {
         return 1
     }
     let raw = alloc_bytes(8)
     let released = release_bytes(raw)
-    let wrote = write_file("target/notes.txt", "abcd")
-    let loaded = read_file("target/notes.txt")
-    let (contents, length) = loaded
-    let first = byte_at(contents, 0)
+    let wrote: Result[Int, IoError] = write_file("notes.txt", "abcd")
+    if is_err(wrote) {
+        return 2
+    }
+    let wrote_ok: Int = unwrap_ok_or(wrote, 0 - 1)
+    let loaded: Result[String, IoError] = read_file("notes.txt")
+    if is_err(loaded) {
+        return 3
+    }
+    let contents: String = unwrap_ok_or(loaded, "")
+    let length: Int = contents.len()
+    let first_opt: Option[Int] = contents.byte_at(0)
+    let first: Int = unwrap_or(first_opt, 0 - 1)
     let freed = free_string(contents)
-    if released == 0 && wrote == 4 && length == 4 && first == 97 && freed == 0 {
+    if released == 0 && wrote_ok == 4 && length == 4 && first == 97 && freed == 0 {
         return 42
     }
     return 0
 }
 ```
 
-示例里 `你好` 的 `len(text)` 是 `6`，`write_file` 回 `4`、`read_file` 的第二项 `4`、首字节 `97`（`a`）——四个数都是实测值，不是估计。**注**：这段示例本身在 2026-12-01 没有重跑（它需要镜像三包布局的草稿工程，且 `ql run` 当时受工作树并发改动影响）；四个数值各自有独立探针支撑（`q16`/`q34`/`E23`），但**整段示例作为一份可执行文件**未重验。
+示例里 `你好` 的 `text.len()` 是 `6`，`write_file` 回 `Ok(4)`、`read_file` 回来的 `String` 长度是 `4`、首字节 `97`（`a`）——四个数都是实测值。
+
+**2026-12-02 实测**：上面这段在探针 `target/docs-result/probes/io` 上 `ql run` 退出 **42**。下面四处写法是被今天的工具链逼出来的，抄的时候照抄：①`len`/`byte_at` 是 `extend String` 的方法，要用 `use std.string.String.{byte_at, len}` 这种**分组方法导入**，再写 `text.len()`；写 `use std.string.len as len` 再加 `len(text)` 会报 `does not support imported value lowering yet`。②`Result` 的 `is_err`/`unwrap_ok_or` 是**自由函数**（`std.result`），不是 `wrote.is_err()` 那种方法——`Option`/`Result` 的方法形态还没落地（[builtin-methods.md](builtin-methods.md) 里 Option/Result 那一节是提案）。③把一个导入函数的返回值直接嵌进另一个导入调用（`unwrap_or(div(x, 4), 0)`）会报 `does not support imported value lowering yet`，所以先把 `Result`/`Option` 落到带标注的 `let` 再取。④`write_file` 的相对路径按**进程工作目录**解析，与包目录无关；上一级目录不存在时是 `Err(IoError.Open)`。
+
+## 8. 已落地的控制台层：`std.out` / `std.input`
+
+§7 的十包之后落地了**两个控制台包**（`b4cf94cc`）：`std.out` 写 stdout/stderr，`std.input` 读 stdin。它们与 §7 的三个包同类——纯 Qlang 写在 `extern "c"` 上，**没改编译器一行**——但职责是**进程的标准流**，不是堆也不是文件。
+
+**包名与目录名不是一个词**：`std.input` 的目录是 `stdlib/packages/in`，因为 `in` 是词法关键字（`in_*` 谓词、`for … in`），目录名照搬会撞；`[package] name` 是 `std.input`，`use` 前缀写 `std.input.read_line`。
+
+判定：`F:\qlang\target\lead9\debug\ql.exe`，HEAD `4c350b21`，测量时间 2026-12-02。表里每一行都在 `stdlib/packages/out/std.out.qi` 与 `stdlib/packages/in/std.input.qi` 里逐字出现。
+
+| 包 | `src/lib.ql` | `pub fn` | `tests/smoke.ql` |
+| --- | --- | --- | --- |
+| `std.out` | **781** 行 | **16 自由函数 + 11 个 `Line` 方法 = 27** | **183** 行 |
+| `std.input` | **380** 行 | **4**（0 个方法） | **113** 行 |
+
+### `std.out`：失败是 `Option[Int]`，不是 `-1`
+
+每个写函数都回 `Option[Int]`：`Option.Some(写入字节数)` 或 `Option.None`（`_write` 报负值、或描述符被拒）。**没有 `-1` 哨兵**——理由与 [stdlib-api.md §2](stdlib-api.md) 规则 5 一致：负数一旦回到 `Int`，就会被 `main` 当退出码传出去，而进程退出码是这门语言另一个结果通道。
+
+| 函数 | 签名 | 语义 |
+| --- | --- | --- |
+| `write` | `(text: String) -> Option[Int]` | 写到 stdout |
+| `write_line` | `(text: String) -> Option[Int]` | 写文本 + 一个换行 |
+| `write_bytes` | `(buffer: *const U8, count: Int) -> Option[Int]` | 裸字节到 stdout |
+| `write_error` / `write_error_line` / `write_error_bytes` | 同上三形 | 写到 stderr |
+| `write_newline` | `() -> Option[Int]` | 一个换行 |
+| `print_int` / `print_line_int` / `print_u64` / `print_bool` / `print_line_bool` / `print_hex` / `print_line_hex` | `(value) -> Option[Int]` | 按类型分名字的打印 |
+| `print_line` | `(text: String) -> Option[Int]` | 与 `write_line` 同形；`print_*` 是给「按类型选名字」那一族的统一前缀 |
+
+**为什么每个打印都是分名字而不是重载**：同一个模块里两个 `pub fn print` 能编译，但**过不了跨包桥**——桥按符号名生成 forwarder，`print(Int)` 与 `print(String)` 都变成 `__ql_bridge_std_out_print`，链接期重定义。所以 `print_int`/`print_bool`/`print_hex` 与 `std.strconv` 的 `format_int`/`format_hex`/`format_bool` 是同一套让步。
+
+### `Line`：没有可变参数时的拼行
+
+语言没有可变参数、没有格式串、也没有 `"
+"` 这样的转义（`"
+"` 是两个字节 `\` 和 `n`），所以「一行由几段组成」只能由调用方逐段喂：
+
+| 方法 | 签名 | 语义 |
+| --- | --- | --- |
+| `line_new`（自由函数） | `() -> Line` | 造一个空 builder |
+| `text` | `(var self, part: String) -> Int` | 追加一段文本 |
+| `number` / `hex` / `radix` / `boolean` / `byte` | `(var self, value…) -> Int` | 按类型追加一段 |
+| `repeat_byte` | `(var self, value: Int, count: Int) -> Int` | 重复一个字节 |
+| `pad_to` | `(var self, width: Int) -> Int` | 补到指定宽度 |
+| `len` | `(self) -> Int` | 已经攒了多少字节 |
+| `finish` | `(move self) -> String` | 收尾，把缓冲交给调用方 |
+| `write_out_line` | `(move self) -> Option[Int]` | 收尾并写一行（stdout） |
+
+`Line` 带 `impl Drop`，但**它不自带 `String`**：`finish` 交回的是一个 `String`，`String` 不能实现 `Drop`（它是 `{pointer, length}` 记录，不是 struct），所以那块内存**由调用方**用 `std.io.free_string` 释放。`finish` 与 `Drop` 的分工是：`finish(move self)` 交出缓冲；没 `finish` 就作用域结束的 builder 由 `Drop` 释放缓冲（不产出文本）。所有追加方法都是 `var self`，所以绑定必须 `var`：
+
+```
+error: cannot call a `var self` method through immutable binding `builder`; declare it with `var`
+```
+
+### `std.input`：没有输入了，就没有值
+
+| 函数 | 签名 | 语义 |
+| --- | --- | --- |
+| `read_byte` | `() -> Option[Int]` | 一个字节（`Some(0..=255)`）；`None` 是流结束或读被拒 |
+| `read_all` | `() -> Option[String]` | 剩下全部字节，行终止符在内；本包分配，**要 `free_string`** |
+| `read_line` | `() -> Option[String]` | 一行（不含终止符）；本包分配，**要 `free_string`** |
+| `read_int` | `() -> Option[Int]` | 读一行并解析成 `Int`；解析失败也是 `None` |
+
+`std.input` 的四种形状都是 `Option`：**「没有更多输入」不是错误**，用裸 `Bool` 或 `-1` 表达都会让「流的结束」和「读失败」混成一个值；`read_int` 的解析失败同样用 `None`，因为它已经把那行消耗掉了，调用方无法补救——要同时拿到文本与解析结果，自己 `read_line` 再 `std.strconv.parse_int`。
+
+`read_line` 一次读**一个字节**（不预读、不会吃掉下一行），代价是 1 MB 重定向流上 2216 ms 对分块读的 71 ms；`read_all` 是分块形状（4 KiB 一次）。包内注释记了这两组测量，选「慢但对」的理由是：分块读会多读进下一行，而 `static` 今天没有存储对象（`crates/ql-mir/src/lower.rs` 把 `static` 项折叠掉），包内没有地方寄存多读的字节。
+
+### 一个能跑的示例
+
+```ql
+use std.out.Line as Line
+use std.out.line_new as line_new
+use std.out.print_line as print_line
+use std.out.print_line_bool as print_line_bool
+use std.out.print_line_hex as print_line_hex
+use std.out.print_line_int as print_line_int
+use std.input.read_line as read_line
+use std.option.Option as Option
+
+fn main() -> Int {
+    let wrote = print_line("hello");
+    let number = print_line_int(42);
+    let flag = print_line_bool(true);
+    let hexed = print_line_hex(255);
+    var builder: Line = line_new();
+    builder.text("count=");
+    builder.number(7);
+    let finished: String = builder.finish();
+    let printed = print_line(finished);
+    let maybe: Option[String] = read_line();
+    let size: Int = match maybe {
+        Option.Some(text) => 1,
+        Option.None => 0,
+    };
+    return 42
+}
+```
+
+**2026-12-02 实测**：探针 `target/docs-result/probes/out`（`[dependencies]` 里 `"std.out"` / `"std.input"` 写本地路径）`ql run` 退出 **42**，屏幕上依次是 `hello`、`42`、`true`、`ff`、`count=7`。这段也把两件今天做不到的事写在注释之外：`read_line()` 的返回值**不能**再调 `std.string` 的 `len`（跨包导入值 lowering 会报 `does not support imported value lowering yet`），所以示例用 `match` 只取「有没有读到」；`Line` 的 `var self` 方法要 `var builder`。

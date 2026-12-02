@@ -1,14 +1,14 @@
 # 标准库 API：资源生命周期属于所有权
 
-结论：标准库今天有 10 个包、**159 个 `pub fn`（152 个自由函数 + 7 个类型上的方法，实测于 2026-12-01，HEAD `61fbcbf4`）**、5 对跨包重名。这三个数字是同一个病：**自由函数承担了本该属于类型的动作**。目标面把 152 个自由函数压到约 23 个，其余全部成为类型上的方法，`std.io` 的 17 个入口（11 个自由函数 + 6 个方法）收敛成 `File` 一个类型，`close` 从“必须写的一行”变成“不必写的一行”。**状态订正（2026-12-02 实测）**：上面那组数字是写作时（2026-12-01，`61fbcbf4`）的面；今天的面是 **149 个 `pub fn` = 140 个自由函数 + 9 个类型上的方法**，`std.io` 已是 **20 个 `pub fn` = 12 个自由函数 + 8 个方法**（`FileHandle` 6 + `File` 2），“收敛成 `File`”在 2026-12-02 落地为“收敛成 `File` + `FileHandle` 两个类型”（第十节）。
+结论：标准库今天有 10 个包、**159 个 `pub fn`（152 个自由函数 + 7 个类型上的方法，实测于 2026-12-01，HEAD `61fbcbf4`）**、5 对跨包重名（**2026-12-02 实测：自由函数的重名只剩 1 对——`write`，`std.memory` 对 `std.out`**）。这三个数字是同一个病：**自由函数承担了本该属于类型的动作**。目标面把 152 个自由函数压到约 23 个，其余全部成为类型上的方法，`std.io` 的 17 个入口（11 个自由函数 + 6 个方法）收敛成 `File` 一个类型，`close` 从“必须写的一行”变成“不必写的一行”。**状态订正（2026-12-02 实测）**：上面那组数字是写作时（2026-12-01，`61fbcbf4`）的面；今天的面是 **149 个 `pub fn` = 140 个自由函数 + 9 个类型上的方法**，`std.io` 已是 **20 个 `pub fn` = 12 个自由函数 + 8 个方法**（`FileHandle` 6 + `File` 2），“收敛成 `File`”在 2026-12-02 落地为“收敛成 `File` + `FileHandle` 两个类型”（第十节）。**再订正（2026-12-02 实测，12 个包）**：`std.out`（16 自由 + 11 个 `Line` 方法）与 `std.input`（4 自由）两个控制台包落地后，总数是 **178 个 `pub fn` = 140 个自由函数 + 38 个类型上的方法**；38 个方法分散在 `std.string` 的 `extend String`（18）、`std.io` 的 `FileHandle`/`File`（8）、`std.out` 的 `Line`（11）、`std.hashmap` 的 `MapIntInt`（1）。
 
-本文只回答两个问题：**一个能力该放在类型上还是放在命名空间下**，以及**资源什么时候还**。每个 API 的确切签名归 `docs/design/standard-library.md`（那份文档管 5 个 Go 风格包的 69 个导出），方法机制本身归 `docs/design/builtin-methods.md`（`extend` 是内置类型方法的唯一入口）。本文不重复这两份文档的表。
+本文只回答两个问题：**一个能力该放在类型上还是放在命名空间下**，以及**资源什么时候还**。每个 API 的确切签名归 `docs/design/standard-library.md`（那份文档按包逐条列签名；写作时是 5 个 Go 风格包，今天是 12 个包），方法机制本身归 `docs/design/builtin-methods.md`（`extend` 是内置类型方法的唯一入口）。本文不重复这两份文档的表。
 
 用户的原话是本文的验收标准：「你的很多 API 设计的都不够简洁优雅，尽可能遵循 UNIX 设计哲学等……例如 io 相关，可以在描述符的生命周期结束时自动关闭，充分结合所有权机制」。因此本文的主干只有一条：**资源的生命周期由所有权决定，不由调用者记得调用哪个函数决定**；配套的方法是**一件事只有一个显然的写法**——不是给两三个备选。
 
 ## 0. 实测基线
 
-下文每条关于“今天能不能跑”的断言都标 **已实测**，附探针目录与命令；没有标的一律是设计主张，不是现状。探针全部在 `target\docs-api-probe*`，仓库 HEAD `61fbcbf4`。**§1.3 与 §2.3 的逐包计数以 `target/api-audit/stdlib-head/`（`git archive HEAD stdlib` 导出的 HEAD 快照，HEAD `61fbcbf4`）为准**。**订正（2026-12-01 晚）**：本节初稿写“工作区 `stdlib/packages/io/src/lib.ql` 正被另一个会话改成 `FileHandle` + `impl Drop for File`”——那是一次**未落地**的尝试，`impl Drop for File` 已被还原，仓库 `stdlib/packages/io/src/lib.ql` 今天**没有** `impl Drop`（`Select-String 'impl Drop'` 只命中一条注释）。**这句在 2026-12-02 又反转了**：`c35b615c` 把 `impl Drop for File` 落地了，仓库今天**有**它（第十节，`target/lead/probe/io-close` 实测）。另：本文写作后在 `5d335d15` 删掉了 13 个冗余 `pub fn`（`std.string.equal`、`std.memory` 9 个、`std.array` 3 个），所以 `5d335d15` 之后的实测是 146 个 `pub fn` = 139 个自由函数 + 7 个方法，不是本文表里的 159/152；**2026-12-02 复测是 149 = 140 自由 + 9 方法**（`std.io` 的 `FileHandle` 新增 6 个方法、`File` 2 个，其余包的数没动）；表内逐函数清单保留的是 `61fbcbf4` 的面，供对照。
+下文每条关于“今天能不能跑”的断言都标 **已实测**，附探针目录与命令；没有标的一律是设计主张，不是现状。探针全部在 `target\docs-api-probe*`，仓库 HEAD `61fbcbf4`。**§1.3 与 §2.3 的逐包计数以 `target/api-audit/stdlib-head/`（`git archive HEAD stdlib` 导出的 HEAD 快照，HEAD `61fbcbf4`）为准**。**订正（2026-12-01 晚）**：本节初稿写“工作区 `stdlib/packages/io/src/lib.ql` 正被另一个会话改成 `FileHandle` + `impl Drop for File`”——那是一次**未落地**的尝试，`impl Drop for File` 已被还原，仓库 `stdlib/packages/io/src/lib.ql` 今天**没有** `impl Drop`（`Select-String 'impl Drop'` 只命中一条注释）。**这句在 2026-12-02 又反转了**：`c35b615c` 把 `impl Drop for File` 落地了，仓库今天**有**它（第十节，`target/lead/probe/io-close` 实测）。另：本文写作后在 `5d335d15` 删掉了 13 个冗余 `pub fn`（`std.string.equal`、`std.memory` 9 个、`std.array` 3 个），所以 `5d335d15` 之后的实测是 146 个 `pub fn` = 139 个自由函数 + 7 个方法，不是本文表里的 159/152；**2026-12-02 复测是 149 = 140 自由 + 9 方法**（`std.io` 的 `FileHandle` 新增 6 个方法、`File` 2 个，其余包的数没动）；表内逐函数清单保留的是 `61fbcbf4` 的面，供对照。**再订正（2026-12-02，HEAD `4c350b21`）**：`std.out` / `std.input` 两个包落地后复测是 **178 = 140 自由 + 38 方法**（12 个包）；`ql test stdlib` **13 passed / 0 failed**、`ql check --sync-interfaces stdlib` **14 行 `ok:`**、`ql project emit-interface --check stdlib` **13 个 `ok interface`**。本文其余各表里“现在”一列的计数以 `61fbcbf4` 为准，只作对照，不再是今天的面。
 
 | # | 事实 | 结果 | 证据 |
 | --- | --- | --- | --- |
@@ -23,17 +23,17 @@
 | E9 | 通过类型名调用关联函数 `Type.method(...)` | **可用**（2026-12-01 修复） | `ramdon_tests/executable_examples/75_sync_associated_function_calls.ql` exit 42；`crates/ql-typeck/tests/associated_calls.rs`；`tests/codegen/pass/associated_function_calls.ll` |
 | E10 | 跨包 struct 字段读取与字面量构造 | 可用（**无封装，且无法封装**） | `target\docs-api-probe9`：`handle.token`、`Handle { token: 11 }` 均 exit 0。`target\docs-api-probe14` 补测：`struct Sealed { open_value: Int, hidden: Int }` 的 `hidden` 跨包读得到（exit 2），`Sealed { open_value: 9, hidden: 9 }` 跨包构造成功；**`pub` 写在字段上直接是语法错误**（`expected field name`），所以今天**没有任何语法能把字段标成私有**——`File.handle` 的私有性只能靠约定 |
 | ~~E11~~ | ~~`Option[T]` 跨包返回~~ | **已推翻** | 原数据 `target\docs-api-probe11` → `does not support return type `std.option.Option[Int]` yet`，但那个包的 `[dependencies]` 里没写 `std.option`——诊断说“不支持返回类型”，真因是包不在依赖图（§2.4 第 6 条）。加上依赖后可用：`target\lead\probe\optx` exit 42、`target\errdoc\probes\resstruct4266` exit 42。**本文旧版的规则 4/5 建在这一条上，因此一并作废。** |
-| E12 | 元组跨包返回（`(String, Int)`） | 可用 | `target/api-audit/probe/q16-io-readfile`：`std.io.read_file` exit 0（`read_all` 这个名字不存在） |
+| E12 | 元组跨包返回（`(String, Int)`） | 可用 | `target/api-audit/probe/q16-io-readfile`：`std.io.read_file` exit 0（`read_all` 这个名字在 `std.io` 里不存在；**2026-12-02 实测**：`std.input` 有 `read_all() -> Option[String]`） |
 | E13 | `move self` 与移动后使用诊断 | 可用 | `target\docs-api-probe9` → ``local `owned` was used after move`` / `consumed here by `move self` method `release`` |
 | E14 | `impl[T] Vec[T]` 同包可用、跨包不可用 | 部分可用 | `target\docs-api-probe6`：同包 exit 0；跨包 `unknown member `is_empty` on type `Vec[Int]``，且泛型体被复制进消费包后 ``unresolved value `malloc`` |
 | E15 | `extend [T; N]` | 检查过、生成失败 | `target\docs-api-probe8` → `does not support receiver parameter type `T` yet`。**2026-12-01 收窄**：报错原文是 `requires concrete array length for receiver parameter type`，而定长实例 `extend [Int; 3]` **可用**（E16、`target/api-audit/probe/q29-array-extend-local` exit 6）——坏的只有 `N`/`T` 未定长的那一支 |
 | E16 | `extend [Int; 3]` + `var self` 原地写 | 可用 | `target\docs-api-probe8`：`values.fill_with(7)` 后 `values[2]` 为 7，exit 2 |
 | E17 | `extend *mut Int` 上的读/写方法 | 可用（同包） | `target\docs-api-probe5`：`typed.poke(42)`/`typed.peek()`，exit 0 |
 | E18 | `let freed = free(block)`（`free` 返回 `Void`） | 生成失败 | `target\docs-api-probe4` 首版 → clang `void type only allowed for function results` |
-| E19 | 5 对跨包重名 | 裸名程序级失败，别名可绕开 | `target/api-audit/probe/q26-collide-bare`：两个包都 `use … len`（裸名）→ `ql check` exit 0、`ql run` 报 ``found conflicting direct dependency public function imports for `len``；`target/api-audit/probe/q25-name-collision`：两个**不同别名**（`use std.array.len as array_len` + `use std.string.len as string_len`）**exit 5 通过** |
+| E19 | 5 对跨包重名（**2026-12-02 实测：今天只有 1 对——`write`，`std.memory` 对 `std.out`；旧表那五对已随 `std.string` 的方法化与 `std.memory` 的删除消失**） | 裸名程序级失败，别名可绕开 | `target/api-audit/probe/q26-collide-bare`：两个包都 `use … len`（裸名）→ `ql check` exit 0、`ql run` 报 ``found conflicting direct dependency public function imports for `len``；`target/api-audit/probe/q25-name-collision`：两个**不同别名**（`use std.array.len as array_len` + `use std.string.len as string_len`）**exit 5 通过** |
 | E20 | `use … as …` 别名能否绕开重名 | **能**（2026-12-01 订正；本文旧版记“不能”，已过时） | 同上 `q25-name-collision` exit 5。**别名只绕开调用点，绕不开符号表本质**：规则 10 仍要求“跨包 `pub fn` 名字全局唯一”（E19 的裸名形态仍是硬错误），且别名让每个调用点多一个无信息量前缀（§1.2 结论） |
 | E21 | 只导入其中一个包的同名导出 | 可用 | 同 E19 探针第二轮，`ql run` exit 0 |
-| E22 | 基线绿度 | 绿（**在 HEAD 快照上测**） | `target/api-audit/stdlib-head` 快照上：`ql test stdlib` → `11 passed; 0 failed`；`ql project emit-interface --check stdlib` → 11 个 `ok interface`。**注意**：2026-12-01 的工作树同时有其它会话在改 `stdlib/packages/io`，工作树上同一条命令当时为 exit 1（`io/src/lib.ql:784:12: the destructor drop cannot be called; it runs automatically when the value leaves scope`），本文所有绿度断言都以 HEAD 快照为准 |
+| E22 | 基线绿度 | 绿（**在 HEAD 快照上测**） | `target/api-audit/stdlib-head` 快照上：`ql test stdlib` → `11 passed; 0 failed`；`ql project emit-interface --check stdlib` → 11 个 `ok interface`。**2026-12-02 实测（工作树 HEAD `4c350b21`）**：`ql test stdlib` → **13 passed; 0 failed**，`ql check --sync-interfaces stdlib` → **14 行 `ok:`**，`ql project emit-interface --check stdlib` → **13 个 `ok interface`**。**注意**：2026-12-01 的工作树同时有其它会话在改 `stdlib/packages/io`，工作树上同一条命令当时为 exit 1（`io/src/lib.ql:784:12: the destructor drop cannot be called; it runs automatically when the value leaves scope`），本文所有绿度断言都以 HEAD 快照为准 |
 | E26 | `defer` 的参数里带 `String`（字面量或变量，同包跨包都一样） | 检查过、生成失败 | `target\docs-api-probe13`：`defer note_local("x")` 与 `defer note_text("x")`（跨包）都报 `LLVM IR backend foundation does not support cleanup lowering yet`；`defer note_int(3)`（`Int` 参数）exit 0，`defer take_token(token)`（跨包 struct 参数）exit 0。**纠正 `docs/design/destructors.md` 的一条归因**：它记“`defer` 里调跨包函数被拒”（`py_writefile_direct.ql`），真因是那个探针的参数是 `String`，不是跨包 |
 | E23 | §3.1 的 **NOW 面完整落地**：`File { handle }` + `is_open`/`read`/`write`/`size`/`close` + `open`/`close_file`/`write_file`/`exists`，跨包调用 | 可用 | `target\docs-api-probe4`：`write_file` 写 5 字节 → `exists` 为真 → `open("rb")` → `read` 读回 5 → `size` 为 5 → `close` 返回 0，`ql run target\docs-api-probe4\app` exit 0 |
 | E24 | `var self` 方法经不可变绑定调用 | 检查期报错（不是静默） | 同 E23 的一次中间态：`let writer = open(...); writer.write(...)`（方法为 `var self`）→ ``cannot call a `var self` method through immutable binding `writer`; declare it with `var` `` |
@@ -45,11 +45,11 @@ E19/E20 是本文整篇设计的起点：**重名不是调用点的问题，是�
 
 ### 1.1 一个病，三个症状
 
-10 个包共 159 个 `pub fn`（**152 个自由函数 + 7 个类型上的方法**，按 `target/api-audit/stdlib-head/` 的 HEAD `61fbcbf4` 快照实测）：自由函数逐包 `Select-String '^pub fn '` 得 core 16、option 10、result 12、array 25、test 6、string 22、io 11、memory 29、strconv 6、hashmap 15；方法逐包 `'^    pub fn '` 得 io 6、hashmap 1（其余 0）。另计 `pub struct` **6** 个、`pub enum` **4** 个（`^pub struct `/`^pub enum `）。**订正（2026-12-01 晚）**：本文写作后 `5d335d15` 删掉 13 个冗余 `pub fn`（`std.string.equal`、`std.memory` 9 个、`std.array` 3 个），当时的实测是 146（139 自由 + 7 方法）。**订正（2026-12-02 实测）**：今天是 **149 = 140 自由 + 9 方法**（io 从 11+6 变成 12+8，其余包未动；`std.array` 22、`core` 16、`hashmap` 15+1、`io` 12+8、`memory` 20、`option` 10、`result` 12、`strconv` 6、`string` 21、`test` 6）。下表的逐函数清单是 `61fbcbf4` 的面。
+10 个包共 159 个 `pub fn`（**152 个自由函数 + 7 个类型上的方法**，按 `target/api-audit/stdlib-head/` 的 HEAD `61fbcbf4` 快照实测）：自由函数逐包 `Select-String '^pub fn '` 得 core 16、option 10、result 12、array 25、test 6、string 22、io 11、memory 29、strconv 6、hashmap 15；方法逐包 `'^    pub fn '` 得 io 6、hashmap 1（其余 0）。另计 `pub struct` **6** 个、`pub enum` **4** 个（`^pub struct `/`^pub enum `）。**订正（2026-12-01 晚）**：本文写作后 `5d335d15` 删掉 13 个冗余 `pub fn`（`std.string.equal`、`std.memory` 9 个、`std.array` 3 个），当时的实测是 146（139 自由 + 7 方法）。**订正（2026-12-02 实测）**：今天是 **149 = 140 自由 + 9 方法**（io 从 11+6 变成 12+8，其余包未动；`std.array` 22、`core` 16、`hashmap` 15+1、`io` 12+8、`memory` 20、`option` 10、`result` 12、`strconv` 6、`string` 21、`test` 6）。下表的逐函数清单是 `61fbcbf4` 的面。**再订正（2026-12-02 实测，HEAD `4c350b21`，12 个包）**：**178 个 `pub fn` = 140 个自由函数 + 38 个类型上的方法**；逐包“自由 / 方法”：`core` 16/0、`option` 10/0、`result` 12/0、`array` 22/0、`test` 6/0、`string` **1/18**、`io` **12/8**、`memory` 20/0、`strconv` 6/0、`hashmap` 15/1、`out` **16/11**、`in` **4/0**。另计 `pub enum` **8** 个（`MapError`、`IoError`、`OpenMode`、`SeekFrom`、`Option`、`Result`、`ParseError`、`CapacityError`），“`pub enum` 只有 4 个”只对 `61fbcbf4` 成立。
 
 症状一，**类型信息被编码进函数名**：`abs_int`、`clamp_int`（已在上一次迁移删掉）之后仍然留着 `byte_at` 这类以接收者命名的形制（旧版此处举 `text_len`，但那个名字从未落地，HEAD 是 `len`），以及 `map_new`/`map_get`/`map_insert`（**13 个** `map_*` 自由函数，另有 1 个方法 `MapIntInt.free`；`Select-String '^pub fn map_'` 全库实测 15 = hashmap 13 + result 2 个 `map_ok`/`map_err`）、`box_new`/`box_get`/`box_set`/`box_pointer`/`box_release`、`block_new`/`block_address`/`block_size`/`block_is_empty`/`block_release`、`vec_new`/`vec_len`/`vec_capacity`/`vec_is_empty`/`vec_at_or`/`vec_push`/`vec_pop`/`vec_clear`/`vec_free`。接收者类型在名字里重复了一遍，而调用点本来就知道它是什么。四族前缀合计 **36 个**自由函数（`map_*` 13 + `box_*` 5 + `block_*` 5 + `vec_*` 13，`Select-String '^pub fn (map_|box_|block_|vec_)'` 逐包实测），它们全部是 `(a)` 列“本该是方法”的那一类。
 
-症状二，**接收者被写成第一个参数**：`std.memory` 的 `read[T](pointer: *mut T) -> T`、`write[T](pointer: *mut T, value: T) -> Int`、`get[T](pointer: *mut T, index: Int) -> T`、`set[T]`、`fill[T]`、`swap[T]`、`at[T]`、`release[T]`、`realloc_typed[T]`——每一个的第一个参数都是“被操作的那个东西”。这就是“本该是方法”的定义。全库这样的函数**39 个**（`core` 16、`memory` 7、`strconv` 4、`array` 12；逐包按源码行实测，见 `target/api-audit/report.md` 的 B11 行），而写作时只有 7 个方法（2026-12-02 复测是 9 个）。
+症状二，**接收者被写成第一个参数**：`std.memory` 的 `read[T](pointer: *mut T) -> T`、`write[T](pointer: *mut T, value: T) -> Int`、`get[T](pointer: *mut T, index: Int) -> T`、`set[T]`、`fill[T]`、`swap[T]`、`at[T]`、`release[T]`、`realloc_typed[T]`——每一个的第一个参数都是“被操作的那个东西”。这就是“本该是方法”的定义。全库这样的函数**39 个**（`core` 16、`memory` 7、`strconv` 4、`array` 12；逐包按源码行实测，见 `target/api-audit/report.md` 的 B11 行），而写作时只有 7 个方法（2026-12-02 复测是 9 个；**再订正（2026-12-02 实测）**：`std.memory` 的 `at`/`get`/`set`/`fill`/`swap`/`realloc_typed` 已删，今天 20 个函数里“接收者作第一参数”的是 `read`/`write`/`release` 三个；方法总数已是 38，且不再只长在 `io`/`hashmap` 上）。
 
 症状三，**同一个概念在不同包里起了同一个名字**，于是同一个程序不能同时用两个包（E19）。这五个名字是自由函数承担类型动作的直接后果：只要它们是 `arr.len()` / `text.len()`，它们就不占全局符号表。
 
@@ -62,6 +62,8 @@ E19/E20 是本文整篇设计的起点：**重名不是调用点的问题，是�
 | `contains` | `std.array` / `std.string` | `contains[T, N]([T; N], T) -> Bool` / `contains(String, String) -> Bool` | 同上 | `arr.contains(x)` / `text.contains(pat)` |
 | `index_of` | `std.array` / `std.string` | `index_of[T, N]([T; N], T) -> Int` / `index_of(String, String) -> Int` | 同上 | `arr.index_of(x)` / `text.index_of(pat)` |
 | `at` | `std.array` / `std.memory` | `at[T, N]([T; N], Int) -> Option[T]` / `at[T](*mut T, Int) -> *mut T` | 同上 | `arr.at(i)` / `ptr.at(i)` |
+
+> **2026-12-02 实测：上表五行今天全部不成立。** `std.string` 的 `len`/`is_empty`/`contains`/`index_of` 已变成 `extend String` 的方法（方法不占自由符号表），`std.memory` 的 `at` 已删，`std.array` 的 `index_of` 回 `Option[Int]`。全库今天只有一对自由函数重名：`write`（`std.memory` 的 `write[T](pointer: *T, value: T) -> Int` 对 `std.out` 的 `write(text: String) -> Option[Int]`），实测 `ql run` 不能同时裸名导入两者。下表与紧接着的“结论”保留作写作时的诊断记录。
 
 **结论**：五对重名没有一个是“两个包恰好用了同一个词”，全部是**同一个名字在不同接收者上的重载**——而这门语言今天只有函数重载（`a93fbf1a` 起）与方法不支持重载的反向组合：类型维度的区分恰好只在方法位置可用，而库把这类能力全写成了自由函数。**别名只在调用点层面绕得过去**（E20 订正：`q25-name-collision` 两个别名 exit 5 通过），但绕不开符号表——冲突仍发生在“直接依赖的 `pub fn` 名字”层面（E19 的裸名形态是硬错误）；而且别名会让每个调用点都背上一个没有信息量的局部名（`string_len(text)` 与 `len(text)` 差一个前缀，读者仍要靠参数猜）。
 
@@ -89,7 +91,9 @@ E19/E20 是本文整篇设计的起点：**重名不是调用点的问题，是�
 | `std.strconv` | 6 | 6（`format_int_radix`、`format_int`、`format_hex`、`format_bool` → `Int.to_text(radix)`；`parse_int_radix`、`parse_int` → `text.parse_int()`） | 0 | 0 | 0（见 §2 规则 11 的阻塞） |
 | `std.hashmap` | 16（15 自由 + 1 方法 `free`） | 14（13 个 `map_*` + 方法 `free`） | 0 | 2（`hash_int`、`hash_string`：散列是把值映成 `Int` 的纯函数，没有接收者） | 2 |
 | **合计** | **159**（152 自由 + 7 方法） | **134** | **14** | **11** | **23** |
-两列的口径必须说清，否则 23 这个数会被误读：**`pub fn` 列是实测的 HEAD 计数（152 自由 + 7 方法，见 §1.1）**；`(a)+(b)+(c)` 逐行等于该行的 `pub fn` 总数，合计 `134+14+11 = 159` ✓。**`归零后剩` 是“规则 1–3 落地后仍是自由函数的 `pub fn` 名字数”**（`std.test` 6 + `std.io` 10 + `std.memory` 4 + `std.hashmap` 2 + `std.option` 1 = 23）。`(c)` 列里 `std.string` 的 `equal` 是被规则 6 直接删掉的，不计入剩余；`std.io` 的 10 里 **`free_string` 在析构落地后仍然存在**（见 §2 规则 8 的修正：`String` 保持可复制、永不析构，所以它没有 `Drop`，`free_string` 是它的唯一出口），因此 23 是稳态数，不是过渡数。**与本文旧版的差异**：旧表写“合计 155 / `(a)`133 / 归零后剩 21”，但旧 `pub fn` 列逐格相加只有 153（`std.io` 记 13、`std.hashmap` 记 16 且把方法混进自由函数列），155 与 21 都无法从表里复算；2026-12-01 按 HEAD 快照重算后为 159 / 134 / 23。
+> **2026-12-02 实测：上表 `pub fn` 列是 `61fbcbf4` 的面。** 今天的逐包数见 §1.1 的再订正（178 = 140 + 38、12 个包）。逐包变化：`std.string` 只剩 1 个自由函数 `join`，其余 18 个进了 `extend String`；`std.memory` 从 29 降到 20（`at`/`get`/`set`/`fill`/`swap`/`zero_bytes`/`copy_bytes`/`move_bytes`/`realloc_typed` 已删）；`std.array` 从 25 降到 22，且 `first_or`/`last_or` 已删；新增 `std.out` 27（16 自由 + 11 `Line` 方法）与 `std.input` 4。下表的三列分类账（`(a)`/`(b)`/`(c)`）是写作时的账，**没有按今天重算**。
+
+两列的口径必须说清，否则 23 这个数会被误读：**`pub fn` 列是实测的 HEAD 计数（152 自由 + 7 方法，见 §1.1）**；`(a)+(b)+(c)` 逐行等于该行的 `pub fn` 总数，合计 `134+14+11 = 159` ✓。**`归零后剩` 是“规则 1–3 落地后仍是自由函数的 `pub fn` 名字数”**（`std.test` 6 + `std.io` 10 + `std.memory` 4 + `std.hashmap` 2 + `std.option` 1 = 23）。`(c)` 列里 `std.string` 的 `equal` 是被规则 6 直接删掉的，不计入剩余；`std.io` 的 10 里 **`free_string` 在析构落地后仍然存在**（见 §2 规则 8 的修正：`String` 保持可复制、永不析构，所以它没有 `Drop`，`free_string` 是它的唯一出口），因此 23 是稳态数，不是过渡数。**与本文旧版的差异**：旧表写“合计 155 / `(a)`133 / 归零后剩 21”，但旧 `pub fn` 列逐格相加只有 153（`std.io` 记 13、`std.hashmap` 记 16 且把方法混进自由函数列），155 与 21 都无法从表里复算；2026-12-01 按 HEAD 快照重算后为 159 / 134 / 23。**再订正（2026-12-02 实测，12 个包）**：`pub fn` 总数是 **178 = 140 自由 + 38 方法**；`(a)`/`(b)`/`(c)` 与“归零后剩”算的是“规则落地后剩几个名字”，与今天多出 `std.out`/`std.input` 无关，因此没有按今天重算——要今天的逐包计数看 §1.1。
 
 `std.io` 的 10 与 `std.memory` 的 4 是本文最重要的两行：**`io` 的文件重读取者收敛后只剩 6 个 `FileHandle` 方法 + 6 个路径函数 + 1 个 `open` + 2 个整文件读写糖**（已迁，§3.1；`File` 自己留 `close`/`view`），`close_file` 随规则 9 删除；**`memory` 的 29 个函数收敛到 4 个分配器原语 + 3 个类型上的方法组**，且 `release`/`box_release`/`block_release` 从“每个类型各一个函数”变成“析构替你调用”。
 
@@ -111,7 +115,7 @@ E19/E20 是本文整篇设计的起点：**重名不是调用点的问题，是�
 
    从上一版改过来的只有一件事：“目标形态”变成了“今天就要写的形态”。旧推理的根是“`Option`/`Result` 不能跨包”（E11），而那条已经不成立：`Option[Int]` 作返回类型跨包用（`target\lead\probe\optx` exit 42）、`Result[Int, Int]` 跨包（`target\lead\probe\resx` exit 42）、**包定义的错误枚举作 `E` 跨包**（`target\lead\probe\errpkg` exit 42，`target\errdoc\probes\errresult` exit 42）、`Result` 整体作实参与枚举作实参也跨包可用（`target\errdoc\probes\enumarg`、`\errhelp` exit 42）、包定义的 `struct` 作 `Result`/`Option` 的参数可用（`target\errdoc\probes\resstruct4266` exit 42）、包定义的枚举上的 `impl` 方法跨包可用（`target\errdoc\probes\methodres`、`\enummethod` exit 42）。实测于 2026-12-01，`target\lead3\debug\ql.exe`，命令 `ql run <目录>`，退出码即结果。
 
-   **左右分界标准**（不靠感觉）：把返回值的类型写成 `E` 无法表达的那种“匊坏吧”态是错的——`div` 除数为 0 时**商不存在**，所以是 `Option[Int]`（不是 `Result`：没有“哪一步没做成”可说）；`read` 读不到时**动作没做成、且原因有分类意义**，所以是 `Result`。同一个包里两种都有正常例子：`std.io.File.size`、`std.array.first`、`std.hashmap.get` 是 `Option`；`std.io.open`、`std.array.push`、`std.strconv.parse_int` 是 `Result`。逐包清单在 §2.3 的表里。
+   **左右分界标准**（不靠感觉）：把返回值的类型写成 `E` 无法表达的那种“匊坏吧”态是错的——`div` 除数为 0 时**商不存在**，所以是 `Option[Int]`（不是 `Result`：没有“哪一步没做成”可说）；`read` 读不到时**动作没做成、且原因有分类意义**，所以是 `Result`。同一个包里两种都有正常例子：`std.io.FileHandle.size`、`std.array.at`、`std.hashmap.map_get` 是 `Option`；`std.io.open`、`std.array.vec_push`、`std.strconv.parse_int` 是 `Result`（写作时举的是 `std.array.first` 与 `std.array.push`；**2026-12-02 实测**：`first` 从未落地、`push` 从未存在，`array` 今天叫 `at` 与 `vec_push`）。逐包清单在 §2.3 的表里。
 
    **`(T, Bool)` 与状态码 `Int` 的归属**：两者都不再是公共面上的失败报告形态。`(T, Bool)` 不行的理由不是“容易忘记看第二个”这种清洁感问题，而是**它把两个不同的错误压成一个 `False`**：`parse_int` 回 `(0, false)` 时，呼唤者分不出“空串”与“非数字”。状态码 `Int`（`0` 成功 / `-1` 失败 / `-1` 以外的负数或正数）只允许出现在**包住一个 C 函数且没有更好类型的那一层**（`extern "c"` 声明与包内 helper），和**进程退出码**——后者只在错误枚举上的 `impl … { pub fn code(self) -> Int }` 里出现（§2.2 第 5 条，`target\errdoc\probes\enummethod` exit 42）。
 
@@ -150,12 +154,12 @@ E19/E20 是本文整篇设计的起点：**重名不是调用点的问题，是�
    note: conflicting package: `libb`
    hint: keep direct dependency public type names unique until package-qualified dependency type lowering lands
    ```
-   （`target\errdoc\probes\errname`，exit 1）。**`use … as` 别名不救**（`target\errdoc\probes\dup`，同一条诊断）——判重发生在类型导入的扁平表上，与本地名无关（与 E20 的函数判重不同：函数的别名**能**绕开调用点，因为函数逐个导入、类型整包登记）。所以“一个包里 `Error`”这个最自然的名字恰恰是唯一不能用的名字，这是跨包组合的硬约束，不是口味。**注意这一节是提案面，不是现状**：`IoError`/`ParseError`/`MapError`/`BoundsError`/`AllocError`/`DivError` 在 HEAD 的 `stdlib/packages/*/src/lib.ql` 里 **0 命中**；`pub enum` 全库只有 4 个（`option`/`result` 各一 + `io` 的 `OpenMode`/`SeekFrom`）。
-2. **粒度：一个操作一个变体，不带 errno 明细。** `IoError { Open, Read, Write, Seek, Close }`，不是 `{ NotFound, PermissionDenied, … }`：后者要一张 C `errno` 表，而 `errno` 在 MSVC 与 POSIX 上取值不同，这条路会把平台差异写进公共签名。变体名用**操作名**（`Read` 而不是 `IoFailure`），因为调用方唯一要决定的事是“哪一步没做成”。
+   （`target\errdoc\probes\errname`，exit 1）。**`use … as` 别名不救**（`target\errdoc\probes\dup`，同一条诊断）——判重发生在类型导入的扁平表上，与本地名无关（与 E20 的函数判重不同：函数的别名**能**绕开调用点，因为函数逐个导入、类型整包登记）。所以“一个包里 `Error`”这个最自然的名字恰恰是唯一不能用的名字，这是跨包组合的硬约束，不是口味。**这一节写作时是提案面**。**2026-12-02 实测**：`IoError`（`stdlib/packages/io/src/lib.ql:85`，10 个变体）、`ParseError`（`std.strconv`，5 个变体）、`MapError`（`std.hashmap`，1 个变体 `Grow`）、`CapacityError`（`std.string`，1 个变体 `TooSmall`）都已落地；`pub enum` 全库 **8** 个（上列四个 + `option`/`result` 各一 + `io` 的 `OpenMode`/`SeekFrom`）。**仍未落地**的是本规则给 `std.array` 的 `BoundsError`、`std.memory` 的 `AllocError` 与 `std.core` 的 `DivError`：这三个包今天没有错误枚举——`std.array` 的越界与 `std.core.div/rem` 都走 `Option`，`std.memory` 的 `alloc*` 回裸指针、不报错。
+2. **粒度：一个操作一个变体，不带 errno 明细。** `IoError` 是 `{ Open, Read, Write, Seek, Close, Remove, Rename, CreateDir, RemoveDir, Alloc }`（写作时举的是前五个；2026-12-02 实测 `io/src/lib.ql:85-96`），不是 `{ NotFound, PermissionDenied, … }`：后者要一张 C `errno` 表，而 `errno` 在 MSVC 与 POSIX 上取值不同，这条路会把平台差异写进公共签名。变体名用**操作名**（`Read` 而不是 `IoFailure`），因为调用方唯一要决定的事是“哪一步没做成”。
 3. **变体可以带负载，负载描述失败的输入，不描述错误码。** `Corrupt(Int)` 带引发失败的输入、`Short(Int)` 带差多少、`Rejected(Int)` 带被拒的值（`target\errdoc\worked\result` 三个变体全跑过）。载荷变体在 `match` 里必须**绑定**，不能写嵌套的枚举字面量模式（§2.4 第 2 条）。不带负载的变体写 `Missing`，**不写** `Missing()`。
 4. **跨包不转换。** `?` 不做错误类型转换（`docs/design/syntax.md:1075` 记 `?` 对成功载荷做原值透传、对 `Err` 原样提前返回，不做 `E1 -> E2` 的转换；`docs/design/destructors.md` 同），所以组合的形态只有一种：**外层枚举用载荷变体包住内层枚举**，在 `match` 里搬一次。
    ```ql
-   pub enum ParseError { Empty, BadDigit(Int) }        // 内层包
+   pub enum ParseError { Empty, Sign, Digit(Int), Overflow, BadRadix }   // 内层包（2026-12-02 实测：`std.strconv` 今天的就是这五个变体）
    pub enum LoadError { Parse(ParseError), Io }        // 外层包
    // 搬运点（`target\errdoc\probes\compose`，exit 3）：
    return match parsed {
@@ -190,21 +194,21 @@ error: toolchain `<clang.exe>` failed with exit code 1: …/lib.1796071992413207
 
 所以：一个 `pub fn` 的**返回类型变化不能靠重载渡过**，而且即使靠参数个数区分也会把跨包桥打穿。“返回一个偷偷关着的 `File`”这个旧形态也没有任何保留价值（它正是规则 5 要废掉的那个东西），所以 `open` 与它的调用点（`stdlib/packages/io/tests/smoke.ql`、`examples/starter`）在**同一个提交**里换。
 
-这也决定了其余包为什么能 additive：它们的新名字（`*_status`、`first` 对 `first_or`）不同名，桥函数名不冲突。
+这也决定了其余包为什么能 additive：它们的新名字不同名，桥函数名不冲突（写作时举的例子是 `*_status`、`first` 对 `first_or`；**2026-12-02 实测**：`first`/`first_or` 两个都没落地，最终落地的是 `std.array.index_of -> Option[Int]` 与 `std.memory` 的删除）。
 
 其余包第 1 步用的临时名是 **`<verb>_status`**：`_status` 描述的是**旧契约**（返回状态码），不描述类型，所以不违反规则 2 的“名字里不带类型”；删除条件随第 3 步。
 
-**逐包表**（“现在”一列是 `stdlib/packages/*/src/lib.ql` 的实测签名，2026-12-01）：
+**逐包表**（“现在”一列是 `stdlib/packages/*/src/lib.ql` 在 **2026-12-01** 的实测签名，是**写作时的失败形态**，只作迁移前对照；`4c350b21` 之后每一行都另标了 **2026-12-02 实测**——多数行的“第 1 步加什么”已经落地，所以那几列现在读作“今天的样子”。）：
 
 | 包 | 现在（失败形态） | 第 1 步加什么 | 第 3 步删什么 | 备注 |
 | --- | --- | --- | --- | --- |
 | `std.io` | `open -> File`（失败=零句柄）、`read/write/seek/size/close -> Int`（`-1` 失败）、`read_file -> (String, Int)`、5 个路径函数 `-> Int`；**2026-12-02 实测**：这 6 个方法在 `FileHandle` 上（用 `file.handle` 取），`File` 自己只有 `close`/`view`，`open` 回 `File`——失败时 `file.handle.is_open()` 为 false（`target/doc-io/probe/io-failed-open` exit 42） | `open(path, OpenMode) -> Result[File, IoError]`；`File.read/write/seek/size -> Result[Int, IoError]`；`close(move self) -> Result[Int, IoError]`；`read_file -> Result[String, IoError]`；路径函数 `-> Result[Int, IoError]`（`exists -> Bool` 不动） | 零句柄 `File` + `is_open` 的失败报告；`lib.ql` 里 30 处 `0 - 1`（`Select-String '0 - 1'` 实测，HEAD 快照） | `is_open` **留作诊断**（“句柄现在开着吗”），不再承担失败报告；`free_string` 留到第 4 步 |
-| `std.memory` | 29 个函数，全是 `unsafe` 裸内存层；`alloc*` 失败=none 指针 | `alloc_bytes/alloc_zeroed_bytes/realloc_bytes -> Option[*mut U8]`；`Box.new -> Result[Box[T], AllocError]`；`release*` 不返回失败（`-> Void`/不返回） | **建议直接删 9 个**：`at`、`get`、`set`、`fill`、`swap`、`zero_bytes`、`copy_bytes`、`move_bytes`、`realloc_typed`——它们是“用裸指针手写 `memcpy`”，一旦有切片与 `Drop` 就没有理由是公共面（`type_size` 留作 `sizeof` 的替身直到语言给出 `sizeof`） | 它不属于错误模型的主战场：29 个函数里没有一个“能失败”，失败都在 `alloc` 的返回值上 |
-| `std.string` | 22 个函数，可失败的只有 3 个：`byte_at -> Int`（`-1`）、`index_of -> Int`（`-1`）、`last_index_of -> Int`（`-1`） | `byte_at -> Option[Int]`、`index_of/last_index_of -> Option[String]`？——**否**：位置是 `Int`，`Option[Int]`；`split_into`（容量不足）`-> Result[Int, CapacityError]` | **9 处 `0 - 1`**（`Select-String '0 - 1'` 在 `string/src/lib.ql` 实测）：**6 处是哨兵**（`:94`、`:97` byte_at，`:182`、`:201` index_of，`:311`、`:320` last_index_of）、`order` 的 `:128`/`:136` 是**三路比较的结果**不是哨兵（不动）、`:582` 是 `split_into` 的容量不足（归 `CapacityError`，不是 `Option`）；行号均为 HEAD 快照实测，旧版这些地址全部偏移 | 其余 19 个不可失败（`slice` 越界**夹到范围内**，`standard-library.md:457-458` 已定），不进错误模型 |
-| `std.strconv` | `parse_int/parse_int_radix -> (Int, Bool)` | `parse_int -> Result[Int, ParseError]`，`ParseError { Empty, Sign, Digit(Int) }` | 两个 `(Int, Bool)`；`strconv/src/lib.ql:145` 一处 `0 - 1` | 本包在 TARGET 里并入 `std.string`（§3.7），所以它必须**先于**那次合并完成第 1/3 步，否则合并会把旧形态带进 `extend String` |
-| `std.hashmap` | `map_insert -> Int`（0 新/1 覆盖/2 长不大）、`map_remove -> Int`（0 删/1 不在）、`map_get(…, fallback) -> Int` | `insert(var self, key, value) -> Result[Bool, MapError]`（`Bool`=是否新键）、`remove(var self, key) -> Bool`、`get(self, key) -> Option[Int]`（**删 fallback**） | 三个 `Int` 状态、`free(move self)`（`impl MapIntInt` 的方法，第 4 步随析构消失）；和 3 处内部 `0 - 1`（`hashmap/src/lib.ql:333`、`:344`、`:354`，都是私有 helper 的“没找到”；HEAD 快照实测行号） | `map_valid` 的“结构已损坏”不是可恢复错误，是程序 bug：`MapError` **只有** `Grow` 一个变体，`map_valid` 的检查随字段私有化消失（§3.1 后果 2） |
-| `std.core` | `div/rem -> (Int, Bool)` | `div/rem -> Option[Int]` | `(Int, Bool)` 两处；另有 `core/src/lib.ql:36`、`:46` 两处 `return 0 - 1`（并入 `Option` 后消失） | 除数为 0 时**不存在商**，是“取不到值”那一支，不是“动作没做成”；§3.3 的 TARGET 面因此从 `(Int, Bool)` 改成 `Option[Int]` |
-| `std.array` | `at -> Option[T]`（已是目标形态）、`first_or/last_or(…, fallback) -> T`、`index_of -> Int`（`-1`）、`vec_at_or(…, fallback)` | `first/last -> Option[T]`、`index_of -> Option[Int]`、`Vec.at -> Option[T]`；`array/src/lib.ql:61` 是本包唯一一处 `0 - 1` | `_or` 三个、`-1` 一处 | `at` 已经对，是本规则唯一一个**在规则写成之前就写对**的函数 |
+| `std.memory` | 29 个函数，全是 `unsafe` 裸内存层；`alloc*` 失败=none 指针（**2026-12-02 实测**：今天 20 个函数、0 个方法；本行“第 3 步删什么”里列的 `at`/`get`/`set`/`fill`/`swap`/`zero_bytes`/`copy_bytes`/`move_bytes`/`realloc_typed` **九个已删**，”删 9 个“这条已经落地） | `alloc_bytes/alloc_zeroed_bytes/realloc_bytes -> Option[*mut U8]`；`Box.new -> Result[Box[T], AllocError]`；`release*` 不返回失败（`-> Void`/不返回） | **建议直接删 9 个**：`at`、`get`、`set`、`fill`、`swap`、`zero_bytes`、`copy_bytes`、`move_bytes`、`realloc_typed`——它们是“用裸指针手写 `memcpy`”，一旦有切片与 `Drop` 就没有理由是公共面（`type_size` 留作 `sizeof` 的替身直到语言给出 `sizeof`） | 它不属于错误模型的主战场：29 个函数里没有一个“能失败”，失败都在 `alloc` 的返回值上 |
+| `std.string` | 22 个函数，可失败的只有 3 个：`byte_at -> Int`（`-1`）、`index_of -> Int`（`-1`）、`last_index_of -> Int`（`-1`）（**2026-12-02 实测**：今天 `std.string` 只有 **1 个自由函数** `join`，其余 18 个已是 `extend String` 的方法；`byte_at`/`index_of`/`last_index_of` 都是 `Option[Int]`——本行“第 1 步加什么”已落地，“9 处 `0 - 1`”那组行号已失效） | `byte_at -> Option[Int]`、`index_of/last_index_of -> Option[String]`？——**否**：位置是 `Int`，`Option[Int]`；`split_into`（容量不足）`-> Result[Int, CapacityError]` | **9 处 `0 - 1`**（`Select-String '0 - 1'` 在 `string/src/lib.ql` 实测）：**6 处是哨兵**（`:94`、`:97` byte_at，`:182`、`:201` index_of，`:311`、`:320` last_index_of）、`order` 的 `:128`/`:136` 是**三路比较的结果**不是哨兵（不动）、`:582` 是 `split_into` 的容量不足（归 `CapacityError`，不是 `Option`）；行号均为 HEAD 快照实测，旧版这些地址全部偏移 | 其余 19 个不可失败（`slice` 越界**夹到范围内**，`standard-library.md:457-458` 已定），不进错误模型 |
+| `std.strconv` | `parse_int/parse_int_radix -> (Int, Bool)`（**2026-12-02 实测：已落地**，两个都回 `Result[Int, ParseError]`，`ParseError` 是 5 个变体） | `parse_int -> Result[Int, ParseError]`，`ParseError { Empty, Sign, Digit(Int) }` | 两个 `(Int, Bool)`；`strconv/src/lib.ql:145` 一处 `0 - 1` | 本包在 TARGET 里并入 `std.string`（§3.7），所以它必须**先于**那次合并完成第 1/3 步，否则合并会把旧形态带进 `extend String` |
+| `std.hashmap` | `map_insert -> Int`（0 新/1 覆盖/2 长不大）、`map_remove -> Int`（0 删/1 不在）、`map_get(…, fallback) -> Int`（**2026-12-02 实测：三者都已落地**——`map_insert -> Result[Bool, MapError]`、`map_remove -> Bool`、`map_get -> Option[Int]`（无 fallback），`map_slot_key`/`map_slot_value` 同样回 `Option[Int]`） | `insert(var self, key, value) -> Result[Bool, MapError]`（`Bool`=是否新键）、`remove(var self, key) -> Bool`、`get(self, key) -> Option[Int]`（**删 fallback**） | 三个 `Int` 状态、`free(move self)`（`impl MapIntInt` 的方法，第 4 步随析构消失）；和 3 处内部 `0 - 1`（`hashmap/src/lib.ql:333`、`:344`、`:354`，都是私有 helper 的“没找到”；HEAD 快照实测行号） | `map_valid` 的“结构已损坏”不是可恢复错误，是程序 bug：`MapError` **只有** `Grow` 一个变体，`map_valid` 的检查随字段私有化消失（§3.1 后果 2） |
+| `std.core` | `div/rem -> (Int, Bool)`（**2026-12-02 实测：已落地**，两个都回 `Option[Int]`） | `div/rem -> Option[Int]` | `(Int, Bool)` 两处；另有 `core/src/lib.ql:36`、`:46` 两处 `return 0 - 1`（并入 `Option` 后消失） | 除数为 0 时**不存在商**，是“取不到值”那一支，不是“动作没做成”；§3.3 的 TARGET 面因此从 `(Int, Bool)` 改成 `Option[Int]` |
+| `std.array` | `at -> Option[T]`（已是目标形态）、`first_or/last_or(…, fallback) -> T`、`index_of -> Int`（`-1`）、`vec_at_or(…, fallback)`（**2026-12-02 实测**：`first_or`/`last_or`/`vec_at_or` **三个都已删**，`index_of -> Option[Int]`；本行“第 1 步加什么”里的 `first`/`last` 从未落地） | `first/last -> Option[T]`、`index_of -> Option[Int]`、`Vec.at -> Option[T]`；`array/src/lib.ql:61` 是本包唯一一处 `0 - 1` | `_or` 三个、`-1` 一处 | `at` 已经对，是本规则唯一一个**在规则写成之前就写对**的函数 |
 | `std.option` / `std.result` | 24 个函数，`unwrap`/`expect` 失败即 `exit` | 不改签名 | `-1` 没有；`map_ok/and_then_ok` 把 `E` 钉死 `Int` 的泛型桥限制（§3.7） | 它们是规则 5 的**模型本身**，不是迁移对象 |
 | `std.test` | 6 个断言 `-> Int`（0 通过） | 不改 | 不改 | **规则 5 的唯一豁免**，理由见 §3.7 末：没有 `Never` 就没有第二个出口 |
 
@@ -224,7 +228,7 @@ error: toolchain `<clang.exe>` failed with exit code 1: …/lib.1796071992413207
 | 8 | **`map_err` 改不了错误类型**：`Result[Int, LoadError]` 经 `(Int) -> LoadError` 映射 | 同第 7 条的泛型桥诊断；同类型 `(Int) -> Int` 通过（`target\errdoc\probes\errops` exit 42） | **不需要**：跨包组合用 `match` + 载荷变体（§2.2 第 4 条）已经够，`map_err` 的改类型形态不是必须 |
 | 9 | **两个包各叫 `Error`** | `found conflicting direct dependency public type imports for Error`（`target\errdoc\probes\errname`） | **需要**：§2.2 第 1 条的全部理由 |
 | 10 | **模块限定类型路径：`ql check` 放行，`ql run` 当成两个不同的类型**：`libp.LoadError`、`std.io.File` | `ql check` 回 `ok`；`ql run` 报 `local binding value has type mismatch: expected std.io.File, found File`（`target\errdoc\probes\gaptype`）、`call argument has type mismatch: expected std.io.File, found File`（`target\errdoc\probes\qualparam`）、`expected Result[Int, libp.LoadError], found Result[Int, LoadError]` + `path pattern has type mismatch: expected libp.LoadError, found LoadError`（`target\errdoc\probes\qualtype`） | 需要（写法）：**只能写导入后的短名**。这条比看上去更坏：`check` 绿、`run` 红，所以代码会在编译通过后才在链接前失败；task-19 只带调用侧，类型侧单独存在。**2026-12-02 重测，仍成立**（探针 `target/docs-fix/probe/qtype`：`use std.io` 之后写 `fn take(f: std.io.File)` + `var f: std.io.File = open(...)`，`ql check` 回 `ok` exit 0，`ql run` 报 `local binding value has type mismatch: expected `std.io.File`, found `File`` exit 1） |
-| 11 | **`unwrap_ok`/`expect_ok` 的 `exit` 是私有 `extern`** | `unresolved value exit`；消费方自己声明 `extern "c" fn exit(code: Int)` 后通过（`target\errdoc\probes\errhelp` exit 42） | **不需要**：这是“没有 `Never`/trap”的临时代价（§3.7），`?` 与 `Never` 落地后这两个函数一并换形态 |
+| 11 | **`unwrap_ok`/`expect_ok` 的 `exit` 是私有 `extern`** | `unresolved value exit`；消费方自己声明 `extern "c" fn exit(code: Int)` 后通过（`target\errdoc\probes\errhelp` exit 42） | **不需要**：这是“没有 `Never`/trap”的临时代价（§3.7），`?` 与 `Never` 落地后这两个函数一并换形态。**2026-12-02 订正**：`?` 与 `Never` 都已落地（`stdlib/packages/option/src/lib.ql:8` 导出 `extern "c" pub fn exit(code: Int) -> Never`），`std.result` 仍把自己的 `extern "c" fn exit` 保持私有，原因**不再是**“没有 `Never`”，而是两个直接依赖不能导出同一个符号 `exit`（与 §2.2 第 1 条的类型判重同源）。 |
 | 12 | **`impl Drop`**（task-17） | **已实现**（2026-12-01 订正；旧版记“未实现”）。`crates/ql-mir/src/scope.rs` 的 `CleanupKind` 有 `Defer`/`Drop` 两变体；`target/api-audit/c01-drop-runs` exit 7、`c06-drop-insidelib` exit 9（**订正 2026-12-02 实测**：2026-12-01 晚的订正写“`stdlib/packages/io` 里那次 `impl Drop for File` 尝试已还原，仓库没有它”——那是当时的实情（`5d335d15`），但 `c35b615c` 之后 `std.io` 的 `File` 就是 `impl Drop` 的拥有者，仓库今天**有**它，`target/lead/probe/io-close` 实测 exit 0、文件 10000 字节）。**跨包 Drop glue 当时仍缺**（2026-12-01 晚已由 `60824e8c` 补上，见 `docs/design/destructors.md`）（`c05-drop-crosspkg` exit 0、应为 9） | **不需要**：错误模型只管“失败怎么返回”，与“资源何时归还”正交；两者在同一份 `match` 里相遇，但不是同一个机制 |
 | 13 | **内置类型上的方法跨包**（task-25） | `unknown member len on type String`（`docs/design/builtin-methods.md:214-224`） | **不需要**：`Result`/`Option` 的**自由函数**形态今天可用（`std.result` 就是自由函数），方法化是 API 形状问题，不是错误模型问题 |
 | 14 | **泛型签名里的 `Result`**：`pub fn first[T, N](…) -> Result[T, Error]` | 可用（`target\errdoc\probes\gapgen` exit 42），但要求包内 `use std.array.len as len` 且调用点先绑定（第 7 条） | **不需要**新增能力；写法上有约束 |
@@ -244,8 +248,8 @@ error: toolchain `<clang.exe>` failed with exit code 1: …/lib.1796071992413207
 
 - **调用点长度：`Result` 今天不会更短，反而更长。** `sentinel` 72 行（65 行非注释）、`result` 74 行（68 行非注释）——`Result` 侧多出的正是那几个两层 `match` 与 `if length < 0` 的替代品。`sentinel` 的 `double_from` 每个失败分支前要 `free_string` 两次，`result` 的对应函数保留同样的释放、只把 `return 1` 换成 `return Result.Err(…)`：**释放不是错误模型的成本，是`String` 没有析构（规则 8）的成本**，两版都得付。所以迁移在 `?` 落地之前**用行数换不到任何东西**，买到的是类型（下一行）。
 - **可读性**：`sentinel` 的码表只存在于注释里（“1 读失败、2 没有 `=`…”），成功返回 `4` 时它和“第 4 种失败”无法区分——这不是写法差，**是表示力差**：`Int` 同时承载值域与错误域。
-- **代价**：`result` 侧今天必须写两层 `match`（§2.4 第 2 条）、必须先把 `read_file` 的元组拆开（`let (text, length) = read`），且 `Result` 在 `main` 里没有 `?` 就仍然要 6 行。**迁移买到的不是“短”，是“失败与成功永不可混淆，且失败带得出是哪一种”。**
-- **三份实测共用的脚手架坑**：`create_dir("target/ql/errdoc/r")` **不建中间目录**（`standard-library.md:490` 已记），父目录要先建，否则 `seed` 返回 `-1`、程序 exit 9——第一次跑 `result` 就栽在这里（`target\errdoc\worked\result` 首轮 exit 9）。
+- **代价**：`result` 侧今天必须写两层 `match`（§2.4 第 2 条）、必须先把 `read_file` 的返回值拆开（写作时是 `let (text, length) = read` 的元组；**2026-12-02 实测**：`read_file` 今天是 `Result[String, IoError]`），且 `Result` 在 `main` 里没有 `?` 就仍然要 6 行。**迁移买到的不是“短”，是“失败与成功永不可混淆，且失败带得出是哪一种”。**
+- **三份实测共用的脚手架坑**：`create_dir("target/ql/errdoc/r")` **不建中间目录**（`standard-library.md:490` 已记），父目录要先建，否则 `seed` 那一层失败、程序 exit 9（写作时的形态是返回 `-1`；**2026-12-02 实测**：`create_dir` 今天是 `Result[Int, IoError]`，“不建中间目录”这条仍在）——第一次跑 `result` 就栽在这里（`target\errdoc\worked\result` 首轮 exit 9）。
 
 ## 3. 目标面
 
@@ -294,10 +298,10 @@ pub fn open(path: String, mode: OpenMode) -> File
 pub fn close_file(file: File) -> Int
 
 /// 两个整文件动作（规则 3：它们是别的动作，不是 write/read 的变体）。
-/// `read_file` 返回堆上 String + 字节数，调用者负责还（`io/src/lib.ql:266`）。
-/// **`read_all` 这个名字不存在**（旧版此处误写）。
+/// `read_file` 回 `Result[String, IoError]`（**2026-12-02 实测**，`io/src/lib.ql:345`）；`String` 由本包分配，调用者负责还。写作时是 `(String, Int)` 元组（旧引 `:266`）。
+/// **`std.io` 里没有 `read_all`**（旧版此处误写）：**2026-12-02 实测**，`std.input` 有 `read_all() -> Option[String]`。
 pub fn write_file(path: String, contents: String) -> Int
-pub fn read_file(path: String) -> (String, Int)
+pub fn read_file(path: String) -> Result[String, IoError]   // 2026-12-02 实测
 
 /// 路径与目录（规则 1 的 (b)：没有接收者）。
 pub fn exists(path: String) -> Bool
@@ -353,7 +357,7 @@ impl File {
 /// 所以这一行的前置只有 §2.3 第 1 步的“同提交换 open”。
 pub fn open(path: String, mode: OpenMode) -> Result[File, IoError]
 
-pub fn read_file(path: String) -> (String, Int)
+pub fn read_file(path: String) -> Result[String, IoError]   // 2026-12-02 实测
 pub fn write_file(path: String, contents: String) -> Int
 pub fn exists(path: String) -> Bool
 pub fn remove_file(path: String) -> Int
@@ -378,7 +382,7 @@ fn copy(src: String, dst: String) -> Int {
 // 两个 File 在函数返回时归还；没有任何显式 close。
 ```
 
-三个数字说明这件事值多少：`std.io` 的公共面从 **11 个自由函数 + 6 个 `File` 方法**降到 **6 个 `FileHandle` 方法 + `File` 的 `close`/`view` + 1 个 `open` + 6 个路径函数 + 2 个整文件糖**（**2026-12-02 实测**：自由函数 12 个——`open`/`close_handle`/`close_file`/`write_file`/`read_file`/`exists`/`remove_file`/`rename_file`/`create_dir`/`remove_dir`/`join_path`/`free_string`；`FileHandle` 6 个方法、`File` 2 个）；`free_string` **保留**（`String` 是规则 8 的唯一豁免，见 §2 规则 8）；`write_file`/`read_file` 两个“每次重新 `fopen`”的入口收进 `File`（`write_file`/`read_file` 保留为整文件糖，`close_file` 随析构删除）。**注**：旧版此处写“13 个自由函数降到 5 个 `File` 方法（NOW 也是 5 个；seek 在 TARGET 才出现）”，两处都不对——NOW 就是 6 个方法（含 `seek`，`io/src/lib.ql:138`），自由函数是 11 个；另旧版列举的 `append_file`/`create_file`/`file_size`/`read_all` **在 HEAD 里一个都不存在**（`Select-String` 0 命中），它们是更早一代的面，不该再当“今天要收敛的入口”。
+三个数字说明这件事值多少：`std.io` 的公共面从 **11 个自由函数 + 6 个 `File` 方法**降到 **6 个 `FileHandle` 方法 + `File` 的 `close`/`view` + 1 个 `open` + 6 个路径函数 + 2 个整文件糖**（**2026-12-02 实测**：自由函数 12 个——`open`/`close_handle`/`close_file`/`write_file`/`read_file`/`exists`/`remove_file`/`rename_file`/`create_dir`/`remove_dir`/`join_path`/`free_string`；`FileHandle` 6 个方法、`File` 2 个）；`free_string` **保留**（`String` 是规则 8 的唯一豁免，见 §2 规则 8）；`write_file`/`read_file` 两个“每次重新 `fopen`”的入口收进 `File`（`write_file`/`read_file` 保留为整文件糖，`close_file` 随析构删除）。`close_file` **没删**：它今天与 `close_handle` 一起留在公共面上（2026-12-02 实测 `io/src/lib.ql:314`/`:322`），所以“降到”那半句是写作时的预测。**注**：旧版此处写“13 个自由函数降到 5 个 `File` 方法（NOW 也是 5 个；seek 在 TARGET 才出现）”，两处都不对——NOW 就是 6 个方法（含 `seek`，`io/src/lib.ql:138`），自由函数是 11 个；另旧版列举的 `append_file`/`create_file`/`file_size`/`read_all` **在 HEAD 里一个都不存在**（`Select-String` 0 命中），它们是更早一代的面，不该再当“今天要收敛的入口”。
 
 **今天的真实面（2026-12-02 实测，`c35b615c`）**
 
@@ -389,11 +393,11 @@ pub struct FileHandle { record: *mut U8 }          // 可复制，没有 Drop：
 pub struct File { pub handle: FileHandle }          // 拥有者：impl Drop，不可复制
 ```
 
-- `FileHandle`：`is_open(self) -> Bool`、`read(self, buffer, capacity) -> Int`、`write(self, contents) -> Int`、`seek(self, offset, from) -> Int`、`size(self) -> Int`、`close(move self) -> Int`，用 `file.handle` 取。
-- `File`：`close(move self) -> Int`、`view(var self) -> FileHandle`，外加 `impl Drop for File` 的 `drop(move self) -> Void`。`view` 与 `file.handle` 今天都能用（2026-12-02 实测，见 §本节前文与 `docs/design/destructors.md` 第十节）：`var file` → `let seen = file.view()` → `seen.write` 写 10 字节 → `file.handle.is_open()` 仍为 true → `file.close()` 回 0，exit 42。旧版这里写“`view` 今天不要调用（`var self` 接收者仍会消费 owner）”，已被 `8fcf263a` 修掉。取视图仍推荐 `file.handle`（少一次调用）。
+- `FileHandle`：`is_open(self) -> Bool`、`read(self, buffer, capacity) -> Result[Int, IoError]`、`write(self, contents) -> Result[Int, IoError]`、`seek(self, offset, from) -> Result[Int, IoError]`、`size(self) -> Result[Int, IoError]`、`close(move self) -> Result[Int, IoError]`，用 `file.handle` 取（**2026-12-02 实测**：五个动作全部回 `Result`，不是裸 `Int`；`stdlib/packages/io/src/lib.ql:147-245`）。
+- `File`：`close(move self) -> Result[Int, IoError]`、`view(var self) -> FileHandle`（**2026-12-02 实测**：`close` 今天回 `Result`），外加 `impl Drop for File` 的 `drop(move self) -> Void`。`view` 与 `file.handle` 今天都能用（2026-12-02 实测，见 §本节前文与 `docs/design/destructors.md` 第十节）：`var file` → `let seen = file.view()` → `seen.write` 写 10 字节 → `file.handle.is_open()` 仍为 true → `file.close()` 回 0，exit 42。旧版这里写“`view` 今天不要调用（`var self` 接收者仍会消费 owner）”，已被 `8fcf263a` 修掉。取视图仍推荐 `file.handle`（少一次调用）。
 - 两条关闭路（析构、显式 `close`/`close_file`/`close_handle`）走同一个私有 `release_record`，它进体先 `record_claim` 清 open flag——谁先到谁 `fclose`，后到的直接返回成功（`target/doc-io/probe/io-double-close` 两次 `close_handle` 都 exit 0）。
 - record **故意不 `free`**：`FileHandle` 可以从 `File` 里复制出来、比 owner 活得久，提前释放会让还活着的 `is_open()` 读已释放内存。代价是每次 `open` 漏 16 字节，这是记录在案的取舍（[destructors.md 第十节](destructors.md) 有完整论证）。
-- 与 `TARGET` 的差别：`Result[File, IoError]` 与 `IoError` 还不存在；`TARGET` 里 `read(var self, …)` 那套“就地改偏移”的写法不会有——`read`/`write`/`seek` 在今天的 `FileHandle` 上是 `self`（不写回 owner），`File` 只剩“谁负责关”。
+- 与 `TARGET` 的差别（**2026-12-02 实测**）：`Result[File, IoError]` 与 `IoError` **今天都已经存在**（`open -> Result[File, IoError]`、`IoError` 10 个变体），写作时这句“还不存在”已过期。真正与 `TARGET` 不同的是形状：`TARGET` 把 `read`/`write`/`seek` 写成 `read(var self, …)` 的“就地改偏移”，落地时它们挂到了 `FileHandle` 上、接收者是 `self`（不写回 owner），`File` 只剩“谁负责关”。
 
 今天的调用点（`target/lead/probe/io-close` 的原文，实测 `ql run` exit 0、落地 10000 字节）：
 
@@ -449,7 +453,7 @@ impl[T] Box[T] {
 /// 指针上的方法：机制可用（E17），跨包 `extend` 也已接通（E2 已修，2026-12-02），今天仍是自由函数只是因为包内还没写 `extend *mut T` 块。
 pub fn read[T](pointer: *mut T) -> T
 pub fn write[T](pointer: *mut T, value: T) -> Int
-pub fn get[T](pointer: *mut T, index: Int) -> T
+pub fn get[T](pointer: *mut T, index: Int) -> T   // 2026-12-02 实测：已删（连同 set/fill/swap/at/realloc_typed）
 pub fn set[T](pointer: *mut T, index: Int, value: T) -> Int
 pub fn fill[T](pointer: *mut T, count: Int, value: T) -> Int
 pub fn swap[T](left: *mut T, right: *mut T) -> Int
@@ -508,8 +512,8 @@ pub fn sign(value: Int) -> Int
 pub fn compare(left: Int, right: Int) -> Int
 pub fn diff(left: Int, right: Int) -> Int
 pub fn distance(value: Int, low: Int, high: Int) -> Int
-pub fn div(value: Int, divisor: Int) -> (Int, Bool)
-pub fn rem(value: Int, divisor: Int) -> (Int, Bool)
+pub fn div(value: Int, divisor: Int) -> Option[Int]   // 2026-12-02 实测：已落地
+pub fn rem(value: Int, divisor: Int) -> Option[Int]   // 2026-12-02 实测：已落地
 pub fn sum[N](values: [Int; N]) -> Int
 pub fn product[N](values: [Int; N]) -> Int
 pub fn average[N](values: [Int; N]) -> Int
@@ -554,8 +558,8 @@ extend [Int; N] {
 pub fn len[T, N](values: [T; N]) -> Int
 pub fn is_empty[T, N](values: [T; N]) -> Bool
 pub fn at[T, N](values: [T; N], index: Int) -> Option[T]      // TARGET：at(i) -> Option[T]（规则 5：位置可能没东西）
-pub fn first_or[T, N](values: [T; N], fallback: T) -> T       // TARGET：first() -> Option[T]
-pub fn last_or[T, N](values: [T; N], fallback: T) -> T
+pub fn first_or[T, N](values: [T; N], fallback: T) -> T       // 2026-12-02 实测：已删，`first()` 从未落地
+pub fn last_or[T, N](values: [T; N], fallback: T) -> T        // 2026-12-02 实测：已删
 pub fn contains[T, N](values: [T; N], needle: T) -> Bool
 pub fn index_of[T, N](values: [T; N], needle: T) -> Int        // TARGET：Option[Int]，删 -1 哨兵
 pub fn count[T, N](values: [T; N], matches: (T) -> Bool) -> Int
@@ -585,7 +589,7 @@ extend [T; N] {
 }
 ```
 
-`first_or(…, fallback)` 与 `at(…, fallback)` 的 `_or` 形制被删：`at` 今天返回 `Option[T]` 是因为“fallback 参数分不清‘下标没中’与‘元素恰好等于 fallback’”（源码注释 `stdlib/packages/array/src/lib.ql:13-14`），而 `Option[T]` 当时被认为跨包不可用（E11，已推翻）——两个约束夹出的结果就是 `(T, Bool)`。**那个时代已经结束**：`Option[T]` 跨包可用，所以**新的约束与旧的不同**——原来是“`(T, Bool)` 的第二个位置读不出含义”，现在是“`(T, Bool)` 把不同失败压成一个 `False`”（规则 5）。`_or` 仍该删，但理由从“嵌形容得不下”换成“它把 `Option` 的两个分支合并成一个值”。
+`first_or(…, fallback)` 与 `at(…, fallback)` 的 `_or` 形制被删：`at` 今天返回 `Option[T]` 是因为“fallback 参数分不清‘下标没中’与‘元素恰好等于 fallback’”（源码注释 `stdlib/packages/array/src/lib.ql:13-14`），而 `Option[T]` 当时被认为跨包不可用（E11，已推翻）——两个约束夹出的结果就是 `(T, Bool)`。**那个时代已经结束**：`Option[T]` 跨包可用，所以**新的约束与旧的不同**——原来是“`(T, Bool)` 的第二个位置读不出含义”，现在是“`(T, Bool)` 把不同失败压成一个 `False`”（规则 5）。`_or` 仍该删，但理由从“嵌形容得不下”换成“它把 `Option` 的两个分支合并成一个值”。**2026-12-02 实测**：`first_or`/`last_or`/`vec_at_or` 已经删掉，`index_of` 改成 `Option[Int]`——这条规则落地了，只是它最后是 `Option` 而不是 `first()`。
 
 `Vec[T]` 保留为 **`std.array` 里的具体泛型结构 + 自由函数**（13 个 `vec_*`），直到 E14 的跨包泛型成员缺口修好；**它不进入 §3 的目标面**，也不许长出第二个容器（规则 11）。
 
@@ -594,7 +598,7 @@ extend [T; N] {
 ```ql
 // NOW：全部自由函数，且因规则 10 有 4 个临时改名（见 §4 第 4 步）
 // **2026-12-01 订正**：下列四个 `text_*` 临时名**从未落地**，HEAD 里就叫
-// `len`/`is_empty`/`index_of`/`contains`（`string/src/lib.ql:79`/`:86`/`:178`/`:204`）。
+// `len`/`is_empty`/`index_of`/`contains`（`string/src/lib.ql:79`/`:86`/`:178`/`:204`；**2026-12-02 实测**：这四个行号已失效，它们现在是 `extend String` 的方法，`index_of` 回 `Option[Int]`）。
 // 本节把它们按“提案名（未实现）”标注，不再当作现状。
 pub fn text_len(text: String) -> Int                 // **提案名（未落地）**；HEAD 是 len
 pub fn text_is_empty(text: String) -> Bool            // **提案名（未落地）**；HEAD 是 is_empty
@@ -640,7 +644,7 @@ extend String {
     pub fn replace(self, needle: String, replacement: String) -> String
     pub fn split_count(self, separator: String) -> Int
     pub fn split_into(self, separator: String, buffer: *mut String, capacity: Int) -> Int
-    pub fn parse_int(self) -> (Int, Bool)          // 从 std.strconv 收回来（§3.7）
+    pub fn parse_int(self) -> Result[Int, ParseError] // 从 std.strconv 收回来（§3.7）；2026-12-02 实测：parse_int 已回 Result
     pub fn to_text(self) -> String                  // 从 std.strconv 收回来
 }
 ```
@@ -659,12 +663,12 @@ pub fn map_capacity(map: MapIntInt) -> Int
 pub fn map_is_empty(map: MapIntInt) -> Bool
 pub fn map_tombstones(map: MapIntInt) -> Int
 pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Int
-pub fn map_get(map: MapIntInt, key: Int, fallback: Int) -> Int
+pub fn map_get(map: MapIntInt, key: Int) -> Option[Int]   // 2026-12-02 实测：fallback 已删，回 Option[Int]
 pub fn map_contains(map: MapIntInt, key: Int) -> Bool
 pub fn map_remove(map: MapIntInt, key: Int) -> Int
 pub fn map_slot_used(map: MapIntInt, slot: Int) -> Bool
-pub fn map_slot_key(map: MapIntInt, slot: Int, fallback: Int) -> Int
-pub fn map_slot_value(map: MapIntInt, slot: Int, fallback: Int) -> Int
+pub fn map_slot_key(map: MapIntInt, slot: Int) -> Option[Int]   // 2026-12-02 实测：fallback 已删
+pub fn map_slot_value(map: MapIntInt, slot: Int) -> Option[Int]   // 2026-12-02 实测：fallback 已删
 pub fn map_occupied(map: MapIntInt) -> Int
 impl MapIntInt {
     pub fn free(move self) -> Int          // 今天已有（`hashmap/src/lib.ql:585-590`）；不是自由函数 `map_free`
@@ -703,14 +707,14 @@ pub fn format_int_radix(value: Int, radix: Int) -> String
 pub fn format_int(value: Int) -> String
 pub fn format_hex(value: Int) -> String
 pub fn format_bool(value: Bool) -> String
-pub fn parse_int_radix(text: String, radix: Int) -> (Int, Bool)   // TARGET：Result[Int, ParseError]
-pub fn parse_int(text: String) -> (Int, Bool)                      // TARGET：Result[Int, ParseError]
+pub fn parse_int_radix(text: String, radix: Int) -> Result[Int, ParseError]   // 2026-12-02 实测：TARGET 已落地
+pub fn parse_int(text: String) -> Result[Int, ParseError]                      // 2026-12-02 实测：TARGET 已落地
 
 // TARGET：整个包消失。format_* 是 Int 的方法（to_text/to_hex），parse_* 是 String 的方法。
 // 包内今天的两条约束（不能用 memcmp、U64 承载 magnitude）随实现搬进 extend 块。
 ```
 
-`std.strconv` 的 6 个函数在 TARGET 里 0 个留在 `std.strconv`：它没有自己的类型，全部是 `Int`→`String` 与 `String`→`Int`。**包的边界应当与“谁是主语”对齐**，而 strconv 没有主语。这也是“10 个包”在 TARGET 里应当变成 8 个的理由（`strconv` 并入 `string`/`core`，`array` 的 `Vec` 与 `hashmap` 保持独立）。
+`std.strconv` 的 6 个函数在 TARGET 里 0 个留在 `std.strconv`：它没有自己的类型，全部是 `Int`→`String` 与 `String`→`Int`。**包的边界应当与“谁是主语”对齐**，而 strconv 没有主语。这也是“10 个包”在 TARGET 里应当变成 8 个的理由（**2026-12-02 实测**：今天是 12 个包，`std.strconv` 仍在，这次合并没有落地）（`strconv` 并入 `string`/`core`，`array` 的 `Vec` 与 `hashmap` 保持独立）。
 
 ```ql
 // std.option NOW：10 个自由函数
@@ -740,7 +744,7 @@ impl[T] Option[T] {
 }
 ```
 
-`expect(value, code)` 的 `code: Int` 是今天“没有 `panic`/`Never`”的替身（`std.option` 私有 `halt` 调 `extern "c" fn exit`）。TARGET 把它换成 `expect(move self, message: String)`：**失败是程序错误，不是返回值**；`exit(code)` 这条通道从公共面消失。前提是 `Never`/trap 落地——`docs/design/standard-library.md` §6 第 7 条实测 `-> Never` 不成立、`fn boom() -> Never { loop {} }` 触发 borrowck 断言崩溃，所以这条**未实测可用**，TARGET-only。
+`expect(value, code)` 的 `code: Int` 是今天“没有 `panic`/`Never`”的替身（`std.option` 私有 `halt` 调 `extern "c" fn exit`）。TARGET 把它换成 `expect(move self, message: String)`：**失败是程序错误，不是返回值**；`exit(code)` 这条通道从公共面消失。写作时前提是 `Never`/trap 落地（当时 `docs/design/standard-library.md` §6 第 7 条实测 `-> Never` 不成立、`fn boom() -> Never { loop {} }` 还触发 borrowck 断言崩溃）。**2026-12-02 订正**：`-> Never` 已可用（`std.option` 导出 `extern "c" pub fn exit(code: Int) -> Never`），所以“没有第二个出口”这条理由只剩 `assert_*` 的返回形状还在用；`expect(move self, message: String)` 这个具体形状仍是提案。
 
 `std.result` 同构（12 → 0），差别在 `map_ok`/`and_then_ok` 把错误类型钉死成 `Int`（源码注释 `:62-64`：泛型函数桥只带一组替换；**2026-12-02 复核**：这条理由今天不成立——`pub fn map_ok2[T, E](value: Result[T, E], transform: (T) -> T) -> Result[T, E]` 在依赖包里不标注也 exit 42，`target\docs-generic\probe\fin\f12`，所以 `E` 钉 `Int` 是选择而不是桥的限制；是否解钉不在本条改动范围）。TARGET 里错误类型随 `Result[T, E]` 的 `E` 走，这条依赖泛型桥的修复，与 E14 同源。
 
@@ -753,7 +757,7 @@ pub fn assert_none[T](value: Option[T]) -> Int
 pub fn assert_ok[T, E](value: Result[T, E]) -> Int
 pub fn assert_err[T, E](value: Result[T, E]) -> Int
 // TARGET 只改返回类型：0 通过 / 非 0 失败 → 失败即 trap，无返回值。
-// 前提同 std.option.expect（`Never` 未实测）。名字不动。
+// 前提同 std.option.expect；**2026-12-02 实测** `Never` 已落地，这条前提不再挡人。名字不动。
 ```
 
 断言返回状态码是今天“没有 `panic`”的必然结果：`std.test` 的头注释写明“测试程序把状态加起来当退出码”（`stdlib/packages/test/src/lib.ql:6-12`）。规则 5 的“失败是程序错误”在断言上最该生效，但**没有 `Never` 就没有第二个出口**，所以断言在 TARGET 里仍返回 `Int`——**这是全库唯一保留状态码返回的公共面**，理由是它没有替代形态，不是设计偏好。
@@ -764,7 +768,7 @@ pub fn assert_err[T, E](value: Result[T, E]) -> Int
 
 | 步 | 做什么 | 碰哪些文件 | 破坏什么 | 怎么保持绿 | 前置（语言侧） |
 | --- | --- | --- | --- | --- | --- |
-| 1 | **`std.io` 换成 `File`**：11 个自由函数 + 6 个 `File` 方法 → `File` + `open` + `close_file` + 2 个整文件糖 + 6 个路径函数 | `stdlib/packages/io/src/lib.ql`（写作时 635 行，**2026-12-02 已 702 行**）、`stdlib/packages/io/tests/smoke.ql`（写作时 635 行，**2026-12-02 已 771 行**，逐个入口都断言过）；`std.io` 没有其它包依赖它，starter 也不用 | 一切 `write_file`/`read_file` 的调用点；`use std.io.*` 的 11 行导入 | E8/E7 已实测这套面能跑；冒烟测试改写成 5 个函数，断言仍按 `sum_statuses` 求和 | 无。**今天可做** |
+| 1 | **`std.io` 换成 `File`**：11 个自由函数 + 6 个 `File` 方法 → `File` + `open` + `close_file` + 2 个整文件糖 + 6 个路径函数 | `stdlib/packages/io/src/lib.ql`（写作时 635 行，**2026-12-02 实测 741 行**）、`stdlib/packages/io/tests/smoke.ql`（写作时 635 行，**2026-12-02 实测 823 行**，逐个入口都断言过）；`std.io` 没有其它包依赖它，starter 也不用 | 一切 `write_file`/`read_file` 的调用点；`use std.io.*` 的 11 行导入 | E8/E7 已实测这套面能跑；冒烟测试改写成 5 个函数，断言仍按 `sum_statuses` 求和 | 无。**今天可做** |
 | 2 | **析构 + `defer` 方法调用**：`File` 去掉 `close_file`、`Box`/`Map` 去掉 `release`/`free` | 语言侧：`crates/ql-mir`（`CleanupKind` 加 `Drop`）、`crates/ql-codegen-llvm`（`renderer.rs:8650` 的 ICE） | 一切依赖“资源会被复制”的现有用法；`File` 复制语义（§3.1 后果 1） | 需要 `docs/design/destructors.md`（**已存在，2026-12-02 已 430 行**）先落设计 | **2026-12-02：`std.io` 这一半已落地**——`File` 是 `impl Drop` 的拥有者、`close_file` 不再是唯一关闭手段，`Box`/`Map` 那一半未动。析构包内真跑（c01 exit 7、c06 exit 9），跨包 Drop glue 已由 `60824e8c` 补上（`docs/design/destructors.md` 第 十一 节）；仍挡路的是**跨包 `var self` 写回丢失**（q30）。**2026-12-02 订正**：这里旧版写“实测 `file.view()` 会消费 owner”——那是 `8fcf263a` 之前的状态，已被 `8fcf263a` 修掉：`var self` / `self` 接收者今天按引用过桥，`file.view()` 不再关闭文件、`file.handle` 之后仍可用（实测：`var file` → `let seen = file.view()` → `seen.write` 写 10 字节 → `file.handle.is_open()` true → `file.close()` 回 0 → `seen.is_open()` false，exit 42）；写回丢失只在**跨包**路径上还成立（同包可用，见 E4/E5） |
 | 3 | **内置类型方法化**：`std.core` 16→0、`std.array` 12、`std.string` 21、`std.option`/`std.result` 22 | 4 个 `lib.ql` + 4 个 `tests/smoke.ql` + `examples/starter/tests/smoke.ql`（`array.len`/`contains`/`reverse`/`core.sum`/`clamp` 的 5 行调用） | **5 个重名在这一步自然消失**（§1.2），所以 §4 第 4 步的临时改名可以删 | 每包一次：先加 `extend` 块、把包内调用点改成方法、再删自由函数；两个 `--check` 同时绿 | **此前列的第一条阻塞已解除**（2026-12-02：`extend` 跨包 `use` 到即可用，E2 订正），E3 只在“把方法当自由函数导入”时仍失败；剩下的阻塞是 `extend [T; N]` 里 `T`/`N` 未具体化时报 `requires concrete array length for receiver parameter type`（E15 的订正：具体化的 `extend [Int; 3]` 可用，q29 exit 6） |
 | 4 | ~~**临时改名的删除**~~ **（2026-12-01 订正：本步事实上不存在）** 原计划删 `std.string` 的 `text_len`/`text_is_empty`/`text_contains`/`text_index_of` 与 `std.memory` 的 `element_at` | 无需碰任何文件 | 无 | 无 | **§4.1 的改名表从未落地**：`Select-String` 对这些 5 个名字在 `stdlib/packages/*/src/lib.ql` 里 0 命中，HEAD 一直就叫 `len`/`is_empty`/`contains`/`index_of`/`at`。本步降级为“提案（未实现）”，不要按它排期 |
@@ -788,7 +792,7 @@ pub fn assert_err[T, E](value: Result[T, E]) -> Int
 
 ### 4.2 “绿”的定义
 
-`ql test stdlib` = `11 passed; 0 failed`（10 个包 + starter，E22），`ql project emit-interface --check stdlib` = 11 个 `ok interface`。两个命令都必须每次全绿；**改名与改签名不允许跨提交**，因为冒烟测试断言的是退出码（`std.test` 的 `assert_*` 返回 0/1，`main` 把状态求和，`stdlib/packages/io/tests/smoke.ql:316-318` 的 `main` 就是 `return join_status() + path_status() + …`），一个没改的调用点会让整条测试变成一个含糊的非零值，而不是一条定位明确的错误——所以“同一提交里改 `lib.ql` 与 `tests/smoke.ql`”不是建议，是让失败可定位的前提。
+`ql test stdlib` = `11 passed; 0 failed`（10 个包 + starter，E22），`ql project emit-interface --check stdlib` = 11 个 `ok interface`（**2026-12-02 实测，HEAD `4c350b21`，12 个包 + starter**：`ql test stdlib` = `13 passed; 0 failed`、`ql check --sync-interfaces stdlib` = 14 行 `ok:`、`ql project emit-interface --check stdlib` = 13 个 `ok interface`）。两个命令都必须每次全绿；**改名与改签名不允许跨提交**，因为冒烟测试断言的是退出码（`std.test` 的 `assert_*` 返回 0/1，`main` 把状态求和，`stdlib/packages/io/tests/smoke.ql:316-318` 的 `main` 就是 `return join_status() + path_status() + …`），一个没改的调用点会让整条测试变成一个含糊的非零值，而不是一条定位明确的错误——所以“同一提交里改 `lib.ql` 与 `tests/smoke.ql`”不是建议，是让失败可定位的前提。
 
 ## 5. 非目标
 
@@ -820,20 +824,20 @@ pub fn assert_err[T, E](value: Result[T, E]) -> Int
 2. **线性类型 / “有析构的值不可隐式复制”**：未实现，但**已有设计裁决**（`docs/design/destructors.md` 第八节：`impl Drop` 的类型自动不可复制，复用现有移动诊断，不加语法）。本文 §3.1 后果 1 因此从“待决风险”降为“已知契约”；仍未实测的是它在 `File` 上的具体诊断文案。
 3. **结构体字段可见性**：**已补测**（E10，`target\docs-api-probe14`）——`pub` 字段是语法错误，普通字段跨包可读写、可字面量构造，**今天没有任何封装手段**。这不是“未验证”，是已确认的缺口；它的设计归属是类型系统文档，本文只记录它对 `File` 面的影响。
 4. **`impl[T] Option[T]` 的方法跨包**：只测了 `impl[T] Vec[T]`（E14：同包可用、跨包 `unknown member`）。`Option`/`Result` 的方法化是 §3.7 的 TARGET，属同一缺口，**未单独实测**。
-5. **`Never`/`trap`**：`standard-library.md` §6 第 7 条实测 `-> Never` 与 `fn boom() -> Never { loop {} }` 都不可用（后者还触发 `crates/ql-borrowck/src/analyze.rs:483` 断言崩溃）。本文 §3.7 的 `unwrap(move self)`/`expect(move self, message)` 与 `assert_*` 的“失败即 trap”**未实测可用**。
+5. **`Never`/`trap`**：`standard-library.md` §6 第 7 条实测 `-> Never` 与 `fn boom() -> Never { loop {} }` 都不可用（后者还触发 `crates/ql-borrowck/src/analyze.rs:483` 断言崩溃）。本文 §3.7 的 `unwrap(move self)`/`expect(move self, message)` 与 `assert_*` 的“失败即 trap”**未实测可用**。**2026-12-02 订正**：`-> Never` 已经可用（`std.option` 导出 `extern "c" pub fn exit(code: Int) -> Never`），所以“没有第二个出口”这条理由对 `Never` 本身已不成立，只剩 `assert_*` 的返回值形状还没换。
 6. **包限定调用 `std.array.len(values)`**：`ql run` → `cannot lower unresolved names`（`standard-library.md` §6 第 4 条）。本文把它列为规则 10 的两条删除条件之一，**未实测其修复形态**。
 7. **`extend` 跨包可见性**：~~实测不可用~~ **2026-12-02 已接通并实测**——跨包 `use <pkg>.<Type>.<method>` 后方法可用（`extend String { pub fn size }` 的 `text.size()` 得 3，exit 42；去掉 `use` 报 `unknown member`；回归 `crates/ql-cli/tests/project_run_dependency_builtin_extend_methods.rs:72-76`）。这条曾是 §3 目标面里 134 个方法化导出的总闸门，现在闸门开了；仍关着的只有泛型接收者（E15）与 E3（方法当自由函数导入）。
 8. ~~**`defer <方法调用>` ICE**（E6）~~ **已修（2026-12-01）**：`target/api-audit/c04-defer-method` 的 `defer file.close()` exit 0，`crates/ql-codegen-llvm/src/renderer.rs:8650` 的 `prepared bool guard lowering` 不再是阻塞。本条从“未验证”降为历史记录；今天 `defer` 的真实边界只剩 E26（参数带 `String`）。
-9. ~~`std.io` 的 `File.size()` 未实测~~ **已补测**：`fseek(handle, 0, 2)` + `ftell` + 复原位置的组合在 `target\docs-api-probe4\iodemo` 里跑通，`size()` 对刚写入 5 字节的文件返回 5（E23）。仍**未验证**的是大文件上 `size()` 的代价，以及非定位流（管道）上的差异——`fseek` 对不可定位流会失败，今天的设计没有处理它。（**注**：旧版此处写的 `file_size(path)` 这个函数**在 HEAD 不存在**，`Select-String 'file_size'` 0 命中，已删。）
+9. ~~`std.io` 的 `File.size()` 未实测~~ **已补测**：`fseek(handle, 0, 2)` + `ftell` + 复原位置的组合在 `target\docs-api-probe4\iodemo` 里跑通，`size()` 对刚写入 5 字节的文件返回 5（E23）。**2026-12-02 实测**：`size` 今天是 `Result[Int, IoError]`，成功值是 `Ok(5)`。仍**未验证**的是大文件上 `size()` 的代价，以及非定位流（管道）上的差异——`fseek` 对不可定位流会失败，今天的设计没有处理它。（**注**：旧版此处写的 `file_size(path)` 这个函数**在 HEAD 不存在**，`Select-String 'file_size'` 0 命中，已删。）
 
 ## 7. 与其它设计文档的分工
 
 | 文档 | 管什么 | 本文与它的关系 |
 | --- | --- | --- |
-| `docs/design/standard-library.md` | 每个方法的确切签名与返回类型、5 个 Go 风格包的迁移计划 | 本文定“谁做成方法、叫什么、怎么报错、谁负责还”，它以“目标类型 + 名字”为键对齐；本文不重复它的签名表。**注意它 §6 里“没有 `extern "c" { … }` 块”一条已经过时**：`std.string`/`std.strconv`/`std.array`/`std.memory`/`std.io`/`std.hashmap` 今天都在用 extern 块（`std.io` 自己的注释 `:17-31`） |（已就 2026-12-01 的新规则 5 两处加了“订正”块：§3 的 `div` 与 §7 的 `-1` 层）
+| `docs/design/standard-library.md` | 每个方法的确切签名与返回类型、逐包迁移计划（写作时 5 个 Go 风格包，今天 12 个包） | 本文定“谁做成方法、叫什么、怎么报错、谁负责还”，它以“目标类型 + 名字”为键对齐；本文不重复它的签名表。**注意它 §6 里“没有 `extern "c" { … }` 块”一条已经过时**：`std.string`/`std.strconv`/`std.array`/`std.memory`/`std.io`/`std.hashmap` 今天都在用 extern 块（`std.io` 自己的注释 `:17-31`） |（已就 2026-12-01 的新规则 5 两处加了“订正”块：§3 的 `div` 与 §7 的 `-1` 层）
 | `docs/design/builtin-methods.md` | `extend` 机制、`self`/`var self`/`move self` 语义、方法可见性 | 本文的规则 1/7/8 依赖它的 A.3；它 A.9 的“方法不支持重载”“可见性仅同模块内”是本文 §1.2 的两条实测来源。**它 A.3 里 “`var self` 写回仍静默丢失（task-33）”一句已部分过时**：`983c69a4`（2026-11-30）之后同包写回可用（E5），跨包仍丢失（E4，本文新测） |
 | `docs/design/destructors.md` | `impl Drop for X`、四步落地、验收信号、`String` 的例外、`defer` 的三条实测边界、**`std.io` 的两类型落地（第十节，2026-12-02）** | 规则 8 的实现方契约；本文与它对齐后的唯一差异是本文把**标准库这一侧**的替换顺序写在 §4（它写的是编译器侧的四步），以及本文 §3.1 的 `File` 面落在它的第 4 步验收之后 |
 | `docs/design/runtime-memory.md` | 值语义、所有权、`defer`、GC 结论 | 规则 7/8 的全部依据；本文 §3.1 后果 1（有析构的值不可复制）与它 `:19` “普通值按值传递”的冲突，**已由 `destructors.md` 第八节裁决**（`impl Drop` 的类型自动不可复制）；`runtime-memory.md` 的 `:36`/`:38`/`:66`/`:68` 四行（旧版记的 `:60-66`）**已于 2026-12-02 在该文里订正**：析构顺序、`CleanupKind` 两变体、`Drop` 落地与“作用域出口自动析构”都已是实现事实 |
-| `docs/roadmap/current-supported-surface.md` | 已支持/未支持清单 | 它的 §stdlib 表曾写 5 个包（`core 151/16`…），**已按 2026-12-01 的 HEAD 快照订正**：10 个包、合计 159 个 `pub fn`（152 自由 + 7 方法）；**2026-12-02 实测 149 = 140 + 9** |（该文的 `std.io` 行、函数名与合计曾在 2026-12-01 的同一次订正里改为当时 HEAD 的值：11 个自由函数 + 6 个方法 = 17、合计 159；**2026-12-02 又按 `c35b615c` 改为 12 + 8 = 20、合计 149**（`docs/roadmap/current-supported-surface.md` 的 `:151`/`:240` 两行）；旧表的 13 个函数名里 `append_file`/`create_file`/`file_size`/`read_all` 四个在 HEAD 不存在，见本文 §3.1）
+| `docs/roadmap/current-supported-surface.md` | 已支持/未支持清单 | 它的 §stdlib 表曾写 5 个包（`core 151/16`…），**已按 2026-12-01 的 HEAD 快照订正**：10 个包、合计 159 个 `pub fn`（152 自由 + 7 方法）；**2026-12-02 实测 149 = 140 + 9**（**再测：`std.out`/`std.input` 落地后是 12 个包、178 = 140 自由 + 38 方法**） |（该文的 `std.io` 行、函数名与合计曾在 2026-12-01 的同一次订正里改为当时 HEAD 的值：11 个自由函数 + 6 个方法 = 17、合计 159；**2026-12-02 又按 `c35b615c` 改为 12 + 8 = 20、合计 149**（`docs/roadmap/current-supported-surface.md` 的 `:151`/`:240` 两行）；旧表的 13 个函数名里 `append_file`/`create_file`/`file_size`/`read_all` 四个在 HEAD 不存在，见本文 §3.1）
 
-一句话收尾：**标准库今天的复杂度不是“函数太多”，是“资源没有主人、动作没有主语”。**把动作还给类型（规则 1–3），把生命还给作用域（规则 7–9），152 个自由函数与 5 个重名一起消失；这两件事各自被一个语言缺口挡住，而它们都不是“再设计一次 API”能解决的。
+一句话收尾：**标准库今天的复杂度不是“函数太多”，是“资源没有主人、动作没有主语”。**把动作还给类型（规则 1–3），把生命还给作用域（规则 7–9），152 个自由函数（今天 140 个）与 5 个重名（今天 1 对）一起消失；这两件事各自被一个语言缺口挡住，而它们都不是“再设计一次 API”能解决的。

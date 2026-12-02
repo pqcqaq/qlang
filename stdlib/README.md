@@ -1,10 +1,10 @@
 # Qlang Stdlib
 
-> 最后同步：2026-12-02（复核成员数、验证命令与包限定调用）
+> 最后同步：2026-12-02（复核成员数、验证命令与包限定调用；同日晚按 `4c350b21` 复测 `std.out` / `std.input` 两个控制台包）
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
 
-它由 `stdlib/qlang.toml` 描述，成员是 10 个包和 1 个示例。`ql` 通过本地路径依赖消费它。
+它由 `stdlib/qlang.toml` 描述，成员是 **12 个包和 1 个示例**（写作时 10 个包；`std.out` 与 `std.input` 于 2026-12-02 落地）。`ql` 通过本地路径依赖消费它。
 
 ## 包
 
@@ -15,13 +15,15 @@
 | `std.result` | 12 | `Result[T, E]` 及取值、成功侧/失败侧映射、与 `Option` 互转 |
 | `std.array` | 22 | 10 个数组结构 helper（`len` / `at` / `sort` …）+ `Vec[T]` 与 12 个 `vec_*` |
 | `std.test` | 6 | 泛型断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err` |
-| `std.string` | 21 | `String` 的查找、切分、大小写转换、拼接与替换 |
+| `std.string` | 19（**1 个自由函数 + 18 个 `extend String` 方法**） | `String` 的查找、切分、大小写转换、拼接与替换 |
 | `std.io` | 20 | `FileHandle` / `File` 与读写、`read_file` / `write_file` 等文件级入口 |
 | `std.memory` | 20 | `Box` / `Block` 与 `*_bytes` 系列裸内存操作 |
 | `std.strconv` | 6 | `format_int` / `format_hex` / `parse_int` 一族整数与字符串互转 |
 | `std.hashmap` | 16 | `HashMap[K, V]` 的 `map_*` 系列插入、查询、删除与按槽遍历 |
+| `std.out` | 27（**16 个自由函数 + 11 个 `Line` 方法**） | 写 stdout/stderr：`write*` / `print_*` 一族与 `Line` 行构造器，全部回 `Option[Int]` |
+| `std.input` | 4 | 读 stdin：`read_line` / `read_all` / `read_byte` / `read_int`，全部回 `Option`；目录名是 `packages/in`（`in` 是词法关键字），包名是 `std.input` |
 
-导出函数每个包按 `pub fn` 计数（2026-12-02 实测，逐包 `Select-String -Pattern '^\s*pub fn '`）：core 16、option 10、result 12、array 22、test 6、string 21、io 20、memory 20、strconv 6、hashmap 16，合计 149。
+导出函数每个包按 `pub fn` 计数（**2026-12-02 实测，HEAD `4c350b21`**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array 22、test 6、string **1 + 18**、io **12 + 8**、memory 20、strconv 6、hashmap **15 + 1**、out **16 + 11**、in 4，**合计 178 个 `pub fn` = 140 个自由函数 + 38 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 19 就是 1 + 18；写作时的 149 = 140 + 9 既少了 `std.out`/`std.input` 两个包，也把 `std.string` 记成了方法化之前的 21）。
 
 ## 示例
 
@@ -94,6 +96,16 @@
 - `std.strconv`：`parse_int` / `parse_int_radix -> Result[Int, ParseError]`，`ParseError` 区分 `Empty` / `Sign` / `Digit(byte)` / `Overflow` / `BadRadix`。
 - `std.hashmap`：`map_insert -> Result[Bool, MapError]`（`Ok(true)` 是新键、`Ok(false)` 是覆盖、`Err(MapError.Grow)` 是长不了）、`map_get -> Option[Int]`、`map_remove -> Bool`、`map_slot_key` / `map_slot_value` 也回 `Option[Int]`。
 
+### `std.out` / `std.input`
+
+两个控制台包，失败同样走 `Result`/`Option`，**不用 `-1` 哨兵**：`std.out` 的 **16 个**写入入口全部回 `Option[Int]`（`None` = 写被拒；`print_u64` 收 `U64`，其余收 `Int`/`Bool`/`String`/`*const U8`），`std.input` 的四个读取入口回 `Option`（`None` = 没有更多输入）。这两个包**没有错误枚举**——“写不出去”与“读不到”都不需要分类原因。
+
+- `std.out`：`write(text)` / `write_line(text)` / `write_bytes(buffer, count)` / `write_newline()` 写 stdout，`write_error` / `write_error_line` / `write_error_bytes` 写 stderr；`print_int` / `print_line_int` / `print_u64` / `print_bool` / `print_line_bool` / `print_hex` / `print_line_hex` / `print_line` 是“按类型分名字”的打印族。**每个打印都带类型名，不是重载**：跨包桥按符号生成 forwarder，同名不同参的两个 `pub fn` 会在链接期撞成 `invalid redefinition of function`。
+- `std.out.Line`：`line_new() -> Line`，然后 `text` / `number` / `hex` / `radix` / `boolean` / `byte` / `repeat_byte` / `pad_to` 逐段追加（都是 `var self`，绑定必须 `var`），`len` 看已攒多少字节，`finish(move self) -> String` 交回缓冲（**由调用方 `std.io.free_string` 释放**，`String` 不实现 `Drop`），`write_out_line(move self) -> Option[Int]` 直接写一行。
+- `std.input`：`read_line() -> Option[String]`（一行，不含终止符）、`read_all() -> Option[String]`（剩下全部）、`read_byte() -> Option[Int]`、`read_int() -> Option[Int]`。`read_line`/`read_all` 返回的 `String` 由本包分配，**要 `free_string`**；`read_int` 的“不是整数”与“没有输入”都是 `None`。
+
+两个包都可直接 `ql run` 验证：`target/docs-result/probes/out` 打印 `hello` / `42` / `true` / `ff` / `count=7`，exit 42。
+
 ### `std.test`
 
 6 个断言全部返回 `0` 通过、`1` 失败：`assert_eq`、`assert_ne`、`assert_some`、`assert_none`、`assert_ok`、`assert_err`。
@@ -110,7 +122,7 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 
 ## 已删除的历史 API
 
-迁移前的 `stdlib` 是「按类型后缀拆函数族」：当时的**五包**（core / array / option / result / test，今天已是 10 个包）共 171 个导出（`core` 55、`array` 17、`option` 6、`result` 10、`test` 83），名字全部带 `_int` / `_ints` / `_bool` / `_bools` / `_array`。现在净删 115 个（计入 `array` 后来新增的 13 个 `vec_*` 后 184 → 69）。
+迁移前的 `stdlib` 是「按类型后缀拆函数族」：当时的**五包**（core / array / option / result / test，今天已是 **12 个包**）共 171 个导出（`core` 55、`array` 17、`option` 6、`result` 10、`test` 83），名字全部带 `_int` / `_ints` / `_bool` / `_bools` / `_array`。现在净删 115 个（计入 `array` 后来新增的 13 个 `vec_*` 后 184 → 69）。
 
 - `std.core` 删 39 个：`*_bounds_*` 5 个、`lower_bound_int` / `upper_bound_int` / `range_span_int` / `abs_diff_int` 4 个（等价物是 `min` / `max` / `diff`）、`is_*` 16 个、`in_*` / `is_outside_*` 6 个、`is_ascending_ints` / `is_strictly_ascending_ints` / `is_descending_ints` / `is_strictly_descending_ints` 4 个、9 个布尔 wrapper（`not_bool` / `and_bool` / `or_bool` / `xor_bool` / `implies_bool` / `all_bools` / `any_bools` / `none_bools` / `bool_to_int`）。谓词现在由调用方一行写出（`value % 2 == 0`），数组布尔谓词用 `array.any` / `array.all` 加一个 `(Bool) -> Bool`。
 - `std.array` 删 14 个结构 helper 与纯转发：`first_array` / `last_array`（并入 `first_or` / `last_or`）、`count_mismatches_array`、`repeat_array`（语言级 `[value; N]`）、`sum_int_array` / `product_int_array` / `average_int_array` / `max_int_array` / `min_int_array`（数值归 `core`）、`all_bool_array` / `any_bool_array` / `none_bool_array`（用 `any` / `all`）。`at_array_or` 由三参改名 `at` 并改为返回 `Option[T]`。
@@ -171,7 +183,7 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib
 ```
 
-四条都应退出 0。四条现在实测（2026-12-02）：`check --sync-interfaces` 12 行 `ok:`（10 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` 11 个 `ok interface`；`test` 是 11 passed、0 failed。
+四条都应退出 0。四条现在实测（2026-12-02）：`check --sync-interfaces` **14 行 `ok:`**（**12 个包**的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **13 个 `ok interface`**；`test` 是 **13 passed、0 failed**。（此处 2026-12-02 已按 `4c350b21` 复测；`std.out`/`std.input` 各带一个 smoke。）
 
 单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
 
@@ -179,13 +191,13 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib/packages/core --package std.core
 ```
 
-不带 `--package` 的 `ql test stdlib/packages/core` 会按整个 workspace 跑（今天 11 个成员，实测 `1 passed; 10 failed`，其余包报 `test failed to build`，因为它们依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析）。
+不带 `--package` 的 `ql test stdlib/packages/core` 会按整个 workspace 跑（**2026-12-02 实测**：13 个成员，`1 passed; 0 failed`——每个包都按自己的 smoke 建起来了。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现）。
 
 `unwrap` / `expect` / `unwrap_ok` / `expect_ok` 在失败分支调 `extern "c" fn exit`。`std.option` 把它声明为 `pub extern "c" fn exit(code: Int)`，所以消费方不必自己声明；`std.result` 保持私有（两个直接依赖不能导出同名符号），只调 `std.result` 取值族的程序要在自己的源码里写一份 `extern "c" fn exit(code: Int)`。
 
 ## `.qi` 接口产物
 
-- 10 个包的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 11 个（`git ls-files 'stdlib/*.qi'` 实测 11）。
+- **12 个包**的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 **13 个**（2026-12-02 实测）。
 - `.gitignore` 用 `*.qi` 加白名单管理：`!stdlib/packages/*/*.qi`、`!stdlib/examples/*/*.qi`。
 - `stdlib/qlang.lock` 也在版本控制里。
 - `check --sync-interfaces` 重建这些 `.qi`。`project emit-interface --check` 只校验，不写盘。

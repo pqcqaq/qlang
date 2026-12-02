@@ -249,7 +249,7 @@ fn main() -> Int {
 被否掉的方案是“在编译器里维护 `Int`/`[T; N]` 的方法表”。它的诱人之处是快：不用碰类型系统，`arr.first()` 在 builtin 表里查一次就出签名。但代价更贵：
 
 - 方法签名会变成编译器内部数据。标准库的 `.qi` 接口文件里没有它，跨包用户看不到 `arr.first` 的来源——错误信息只能写“builtin method”，用户无法点进定义、补全也列不出定义位置。
-- 标准库已经用自由函数写了同一批能力（`stdlib/packages/array/src/lib.ql` 的 `first_array`、`len_array`、`at_array_or`；`stdlib/packages/core/src/lib.ql` 的 `abs_int`、`clamp_int`、`sign_int` 等）。会形成“编译器内建表 + 标准库自由函数”两份实现，改一处漏一处。
+- 标准库已经用自由函数写了同一批能力（写作时举的是 `stdlib/packages/array/src/lib.ql` 的 `first_array`、`len_array`、`at_array_or` 与 `stdlib/packages/core/src/lib.ql` 的 `abs_int`、`clamp_int`、`sign_int`。**2026-12-02 实测**：这些名字**一个都不存在**了——`std.core` 今天叫 `abs`/`min`/`max`/`clamp`/`sign`/`compare`，`std.array` 里没有 `first_array`/`len_array`/`at_array_or`，`at` 回 `Option[T]`、`index_of` 回 `Option[Int]`）。会形成“编译器内建表 + 标准库自由函数”两份实现，改一处漏一处。
 - 用户无法给 `String` 补方法，只能改编译器；这与“诊断要告诉用户怎么改”的原则（`docs/design/principles.md`）冲突。
 
 因此：方法一律是 `extend` 块里的函数，编译器只负责把“`extend` 的目标类型”从 `Ty::Item` 放宽到所有可命名类型。收益是三处复用——解析器不新增语法、`ql-typeck` 的 `select_member_target`/`select_method_target` 不新增表、`ql-analysis` 的成员补全不新增数据源。
@@ -294,21 +294,21 @@ fn main() -> Int {
 
 ### A.5 命名与表面
 
-结论：方法名对标 TypeScript，但**只保留 Qlang 今天或阶段 1–3 能表示的那部分**；返回“可能不存在”的一律 Go 式 `(v, ok)`，`Option[T]` 版本另起名字，不让 `.first()` 隐式依赖 `use std.option.{some, none_option}`。
+结论：方法名对标 TypeScript，但**只保留 Qlang 今天或阶段 1–3 能表示的那部分**；返回“可能不存在”的一律 Go 式 `(v, ok)`，`Option[T]` 版本另起名字，不让 `.first()` 隐式依赖 `use std.option.{some, none_option}`。**订正（2026-12-02，实测于 2026-12-02）**：`(v, ok)` 这条**已被标准库的实际选择推翻**——`std.array.at` 回 `Option[T]`、`std.array.index_of` 回 `Option[Int]`、`std.string` 的 `byte_at`/`index_of`/`last_index_of` 回 `Option[Int]`、`std.hashmap.map_get` 回 `Option[Int]`，而 `(T, Bool)` 在 `stdlib/` 里**一个都不剩**。理由见 `docs/design/stdlib-api.md` §2 规则 5：`(T, Bool)` 把“没取到值”的原因压成一个 `False`，而 `Option` 的跨包返回早已可用。所以下面 §A.5/§B.4 里凡是写 `(v, ok)` 的条目都是**提案面**，与今天的实现不一致；方法形态本身（`arr.first()`/`text.len()`）仍未落地。
 
 | 目标类型 | 第一版方法面 | 状态与阻塞 |
 | --- | --- | --- |
-| `Int` | `abs`、`min(other)`、`max(other)`、`clamp(low, high)`、`sign`、`compare(other)` | 机制上无阻塞（具体接收者已通）；`std.core` 的 `abs_int`/`min_int`/`max_int`/`clamp_int`/`sign_int`/`compare_int` 一一对应，尚未迁移（C 阶段 6） |
+| `Int` | `abs`、`min(other)`、`max(other)`、`clamp(low, high)`、`sign`、`compare(other)` | 机制上无阻塞（具体接收者已通）；写作时 `std.core` 的 `abs_int`/`min_int`/`max_int`/`clamp_int`/`sign_int`/`compare_int` 一一对应，尚未迁移（C 阶段 6）。**2026-12-02 实测**：那些 `_int` 名字已删，`std.core` 今天是 `abs`/`min`/`max`/`clamp`/`sign`/`compare` 六个**自由函数**（名字已经与方法面一致），方法形态仍未迁移 |
 | `Bool` | 不加方法 | 布尔能力全被 `!`/`&&`/`\|\|`/`^` 覆盖，加方法是噪声；`std.core` 的 9 个布尔 wrapper 直接删（与 `docs/design/standard-library.md` 同口径） |
-| `[T; N]` | `len()`、`first()`、`last()`、`at(index) -> (T, Bool)`、`contains(value) -> Bool`、`index_of(value) -> (Int, Bool)`、`reverse()`、`repeat`（自由函数）、`sort()`、`slice(start, end)` | 按**具体长度**写的 `extend [Int; 3]` 已通（`p03`）；`len`/`first`/`last`/`at`/`contains`/`reverse` 要真正“一份服务所有长度”还需阶段 3 的单态化，现在只能 `check`；`sort` 第一版返回**新数组**（值语义下可写），原地版要阶段 4 的 `var self`；`slice` 需要长度泛型运算，阶段 3 后另议 |
+| `[T; N]` | `len()`、`first()`、`last()`、`at(index) -> (T, Bool)`、`contains(value) -> Bool`、`index_of(value) -> (Int, Bool)`、`reverse()`、`repeat`（自由函数）、`sort()`、`slice(start, end)`（**2026-12-02 实测**：`at`/`index_of` 的 `(…, Bool)` 是提案——`std.array` 今天在自由函数位置上就叫 `at -> Option[T]`、`index_of -> Option[Int]`，`first`/`last`/`contains` 是方法时才有的名字，都未落地） | 按**具体长度**写的 `extend [Int; 3]` 已通（`p03`）；`len`/`first`/`last`/`at`/`contains`/`reverse` 要真正“一份服务所有长度”还需阶段 3 的单态化，现在只能 `check`；`sort` 第一版返回**新数组**（值语义下可写），原地版要阶段 4 的 `var self`；`slice` 需要长度泛型运算，阶段 3 后另议 |
 | `String` | `len()`、`is_empty()`、`contains(sub)`、`starts_with`、`ends_with`、`trim()`、`to_upper()`、`to_lower()`、`split(sep)`、`at(index)` | 方法机制已通（`extend String` + `self == other` 可用，`p38`）；`len()` 为字节长度（UTF-8），需要 codegen 内建读长度——见 A.8 的例外；`split` 要返回 `[String; N]` 或视图类型，阶段 3 后另议；`at(index)` 与 `p25` 的下标缺口同源，暂缓 |
 | `Option[T]` / `Result[T, E]` | `is_some`/`is_none`/`unwrap_or(fallback)`/`unwrap`/`expect(msg)`/`map(transform)`；Result 侧 `is_ok`/`is_err`/`unwrap_or`/`map`/`map_err` | 具体化版本可用（`extend Option[Int]`，`p26b` 运行 3）；`extend Option[T]` 只到 `check`（`p26` 的 `build` 卡在接收者 `T`），阶段 3 后可用；`map` **不受函数类型限制**（`p19` 已实测 `extend` 方法可以接收 `(Int) -> Int` 并调用），但返回 `Option[U]` 需要两个类型参数，阶段 3 后另议 |
 
 几条硬规则：
 
-- 名字不带类型后缀（`len` 不是 `len_array`），类型由接收者决定——这正是 `std.core` 的 55 个函数能压缩成 `n.abs()` 的原因。
+- 名字不带类型后缀（`len` 不是 `len_array`），类型由接收者决定——这正是 `std.core` 的那批函数能压缩成 `n.abs()` 的原因（写作时记 55 个；**2026-12-02 实测** `std.core` 是 16 个 `pub fn`，`len_array` 这类名字也已经不在库里）。
 - 名词式读方法不加 `get_`，动词式操作直接用动词（`reverse`、`sort`、`trim`）。
-- 返回“可能不存在”的用 `(v, ok)`，**不用 `_or` 后缀**、**不用 `Option` 作返回值**（除非方法名明确是 `to_option`）。
+- 返回“可能不存在”的用 `(v, ok)`，**不用 `_or` 后缀**、**不用 `Option` 作返回值**（除非方法名明确是 `to_option`）。**订正（2026-12-02，实测于 2026-12-02）**：这条与今天的实现相反——标准库现在恰恰**用 `Option` 作返回值**（`at`/`index_of`/`byte_at`/`last_index_of`/`map_get`/`map_slot_key`/`map_slot_value` 全是 `Option[Int]`/`Option[T]`），而 `_or` 后缀（`first_or`/`last_or`/`vec_at_or`）**已从库里删掉**。可见的一半（不用 `_or` 后缀）已经落地，`(v, ok)` 那一半被 `Option` 取代；理由在 `docs/design/stdlib-api.md` §2 规则 5。
 - `Bool` 上不定义任何方法；`String` 上不定义返回 `char` 的方法（没有 `char` 类型）。
 
 ### A.6 同名方法与重载
@@ -393,9 +393,9 @@ extend 不支持：Ty::Generic（未单态化）、Ty::Unknown、未 use 的跨�
 
 判断标准三条：
 
-1. 第一个参数是接收者本身的自由函数 → 做成方法。`stdlib/packages/core/src/lib.ql` 的 `abs_int(value)`、`clamp_int(value)`、`sign_int(value)`、`is_even_int(value)`；`stdlib/packages/array/src/lib.ql` 的 `first_array`、`last_array`、`len_array`、`contains_array`、`count_array`、`reverse_array`、`sum_int_array`/`max_int_array`/`min_int_array`/`all_bool_array`/`any_bool_array`/`none_bool_array`、`at_array_or`。
-2. 接收者不是第一个参数的（构造、二元、作用于两个值的）留在自由函数：`repeat_array[T, N](value)`、`distance_to_range_int`、`lower_bound_int`；`std.option`/`std.result` 的 `some`/`none_option`/`ok`/`err` 是构造，留在自由函数。
-3. 返回“可能不存在”的方法用已实测可用的 `(T, Bool)` 元组（`p20` 验证），`Option[T]` 形态另设一个名字，避免 `.first()` 隐式依赖 `use std.option.{some, none_option}`。具体叫什么由 `docs/design/standard-library.md` 定。
+1. 第一个参数是接收者本身的自由函数 → 做成方法。写作时举的是 `stdlib/packages/core/src/lib.ql` 的 `abs_int(value)`、`clamp_int(value)`、`sign_int(value)`、`is_even_int(value)` 与 `stdlib/packages/array/src/lib.ql` 的 `first_array`、`last_array`、`len_array`、`contains_array`、`count_array`、`reverse_array`、`sum_int_array`/`max_int_array`/`min_int_array`/`all_bool_array`/`any_bool_array`/`none_bool_array`、`at_array_or`。**2026-12-02 实测：这 16 个名字一个都不存在。** 今天的同族函数是 `std.core.abs`/`min`/`max`/`clamp`/`sign`/`compare`（16 个自由函数，0 个方法）、`std.array.len`/`is_empty`/`at`/`contains`/`index_of`/`count`/`any`/`all`/`reverse`/`sort`（22 个自由函数，0 个方法）。
+2. 接收者不是第一个参数的（构造、二元、作用于两个值的）留在自由函数：`repeat_array[T, N](value)`、`distance_to_range_int`、`lower_bound_int`（**2026-12-02 实测**：这三个名字也已不在库里；今天这一类的例子是 `std.array.vec_push[T]`、`std.test.assert_eq`、`std.core.compare`）；`std.option`/`std.result` 的 `some`/`none_option`/`ok`/`err` 是构造，留在自由函数。
+3. 返回“可能不存在”的方法用已实测可用的 `(T, Bool)` 元组（`p20` 验证），`Option[T]` 形态另设一个名字，避免 `.first()` 隐式依赖 `use std.option.{some, none_option}`。具体叫什么由 `docs/design/standard-library.md` 定。**订正（2026-12-02，实测于 2026-12-02）**：`docs/design/standard-library.md` 定下来的正是**另一边**：`std.array.at -> Option[T]`、`std.array.index_of -> Option[Int]`、`std.string.byte_at/index_of/last_index_of -> Option[Int]`、`std.hashmap.map_get -> Option[Int]`，`(T, Bool)` 在 `stdlib/` 里已经清零。原因见 `docs/design/stdlib-api.md` §2 规则 5（`(T, Bool)` 把不同失败压成一个 `False`，且 `Option` 跨包返回可用）。**本条与今天的实现相反，按提案读**。
 
 `std.option`/`std.result` 的 `is_some`/`is_none`/`unwrap_or`/`is_ok` 是“接收者就是枚举值”的典型，应由 `extend Option[T]` 提供——这需要阶段 3 的单态化（`extend Option[T]` 现在只能 `check`，`p26`）。
 
@@ -446,10 +446,10 @@ extend 不支持：Ty::Generic（未单态化）、Ty::Unknown、未 use 的跨�
 
 ### 阶段 6：可见性接通与标准库迁移——未做
 
-- 现状（2026-12-02 复核）：**可见性已接通**（跨模块/跨包 `use` 到即可用，§0.2 订正段）；**`stdlib/` 的 10 个包里仍然没有任何 `extend` 块**（`git grep -n '^extend ' -- stdlib` 命中 0），所以 §3 目标表里的方法形态一个都还没提供。
+- 现状（2026-12-02 复核）：**可见性已接通**（跨模块/跨包 `use` 到即可用，§0.2 订正段）。**`extend` 块（2026-12-02 实测，`git grep -n '^extend ' -- stdlib` 在 HEAD `4c350b21`）**：写作时记“`stdlib/` 的 10 个包里仍然没有任何 `extend` 块，命中 0”——**这句今天不成立**。`stdlib/packages/string/src/lib.ql:617` 有一个 `extend String { … }` 块，18 个方法（`len`、`is_empty`、`byte_at`、`order`、`starts_with`、`ends_with`、`index_of`、`last_index_of`、`contains`、`concat`、`slice`、`repeat`、`trim`、`to_upper`、`to_lower`、`replace`、`split_count`、`split_into`），并随 `.qi` 导出（`stdlib/packages/string/std.string.qi:16`）。除此之外**没有**第二个 `extend` 块：`std.core`、`std.array`、`std.option`、`std.result` 的方法形态**仍未提供**，它们的 38 个方法里其余 20 个长在 `impl` 上（`std.io` 的 `File`/`FileHandle` 8 个、`std.out` 的 `Line` 11 个、`std.hashmap` 的 `MapIntInt` 1 个）。所以 §3 目标表里“`Int` 上 `abs`/`min`/`max`…”那几行还是空的。
 - 改：先接跨模块/跨包的方法表（`.qi` 已带 `extend` 块，缺的是读取侧把方法并进 `use` 到的方法集），再改 `stdlib/packages/core/src/lib.ql`、`stdlib/packages/array/src/lib.ql`、`stdlib/packages/option`/`result` 的 `extend` 块；`stdlib/*/*.qi` 接口重生成。
 - 验收：`ql project emit-interface stdlib --check` exit 0；`mpkg`/`pkgprobe` 那两份跨模块、跨包用例从 `unknown member` 变为 exit 0；每个迁移后的方法有对应的 `check` 通过示例，原自由函数名在过渡期保留。
-- 完成标志：`std.array` 的 `first_array`/`len_array`/`contains_array` 等有方法形态，`std.option` 的 `is_some`/`unwrap_or` 以 `extend Option[T]` 形式存在；`docs/design/standard-library.md` 的 API 表与本文的方法清单一一对应。
+- 完成标志：`std.array` 的 `first_array`/`len_array`/`contains_array` 等有方法形态，`std.option` 的 `is_some`/`unwrap_or` 以 `extend Option[T]` 形式存在；`docs/design/standard-library.md` 的 API 表与本文的方法清单一一对应。**2026-12-02 实测：这条完成标志的措辞本身已过时**——那三个 `*_array` 名字不存在了（`std.array` 今天叫 `at`/`len`/`contains`/`index_of`，且回 `Option`），所以“有方法形态”应当读成“`std.array.at`/`len`/`contains`/`index_of` 有 `arr.at(i)`/`arr.len()` 形态”。今天离它最近的证据是 `std.string` 的 `extend String` 已落地（`text.len()`/`text.byte_at(0)` 可用，探针 `target/docs-result/probes/m1` exit 234），而 `std.array`/`std.option` 的 `extend` 块**仍然一个都没有**。
 - 前置：阶段 3（`Option[T]`/`Result[T, E]` 的方法要泛型接收者）、阶段 4（修改型方法）；`docs/design/standard-library.md` 定稿。
 
 ## D. 未决问题与已知风险
