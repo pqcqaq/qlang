@@ -46,9 +46,9 @@
 
 `QLANG_AR` 覆盖归档器路径（`crates/ql-driver/src/toolchain.rs:398`）。`QLANG_AR_STYLE` 选归档器风格（同文件 `:402`）。
 
-默认输出根是 `target/ql/<profile>/`。证据：`crates/ql-driver/src/build.rs:814` 的 `default_output_path`（目录拼接在 `:825-829`）。
+默认输出根是 `target/ql/<profile>/`。证据：`crates/ql-driver/src/build.rs:883` 的 `default_output_path`（目录拼接在 `:894-898`）。
 
-单文件 `ql build x.ql` 默认 `--emit llvm-ir`，只写 `.ll`。证据：`crates/ql-driver/src/build.rs:123-131`（`BuildEmit` 枚举 `:123-131`，`#[default]` 是 `LlvmIr`）。
+单文件 `ql build x.ql` 默认 `--emit llvm-ir`，只写 `.ll`。证据：`crates/ql-driver/src/build.rs:125-133`（`BuildEmit` 枚举 `:125-133`，`#[default]` 是 `LlvmIr`）。
 
 要产物必须显式写 `--emit exe|obj|dylib|staticlib|asm`。实测 `--emit exe`、`--emit obj`、`--emit asm`、`--emit staticlib` 均成功。
 
@@ -60,13 +60,13 @@ Windows 上导出符号按工具链分流：MSVC 用 `-Xlinker /EXPORT:<symbol>`
 
 MinGW 的 GNU ld 不认这个参数（报 `cannot find /EXPORT:q_add`），所以导出改走模块定义文件；macOS 与 Linux 不走这个分支。
 
-`ql build --header` 只支持 `dylib` 和 `staticlib`。证据：`crates/ql-driver/src/build.rs:289-291`。
+`ql build --header` 只支持 `dylib` 和 `staticlib`。证据：`crates/ql-driver/src/build.rs:299-304`。
 
 程序入口是 `fn main() -> Int`。返回值就是进程退出码。实测 `fn main() -> Int { 7 }` 经 `ql run` 退出 7。
 
 `struct` 按值传参可生成可执行文件。实测 `Point` 参数 + `--emit exe` 构建成功。
 
-`if` 表达式要求两个分支类型一致。不一致报 `if branches must produce a consistent type`。证据：`crates/ql-typeck/src/typing.rs:4063` 的 `unify_branch_types`（消息模板在 `:4069`）。
+`if` 表达式要求两个分支类型一致。不一致报 `if branches must produce a consistent type`。证据：`crates/ql-typeck/src/typing.rs:6079` 的 `unify_branch_types`（消息模板在 `:6085`）。
 
 `for` 只在定长数组或元组 iterable 上可用。实测 `for value in [1, 2, 3]` 构建并运行成功。
 
@@ -74,7 +74,7 @@ MinGW 的 GNU ld 不认这个参数（报 `cannot find /EXPORT:q_add`），所�
 
 `while` 可用。实测 `while total < 3` 构建并运行成功。
 
-`match` 的 pattern 形态：整数字面量、布尔、字符串字面量、enum payload 绑定、guard、嵌套与无兜底 enum 分支都能 lower（2026-11-30 实测）。`struct` 解构模式进后端报 ``does not support `match` lowering yet``，证据：`crates/ql-codegen-llvm/src/emitter.rs:3497`；`struct` 解构只在 `let Point { x, y } = p` 绑定里可用。
+`match` 的 pattern 形态：整数字面量、布尔、字符串字面量、enum payload 绑定、guard、嵌套与无兜底 enum 分支都能 lower（2026-11-30 实测）。`struct` 解构模式进后端报 ``does not support `match` lowering yet``，证据：`crates/ql-codegen-llvm/src/emitter.rs:3835`；`struct` 解构只在 `let Point { x, y } = p` 绑定里可用。
 
 `match` 的穷尽性在类型检查阶段判定：`Int` 与 `Bool` 缺 `_` 兜底、enum 缺变体都报错（`match is not exhaustive: ...`），带动态 `guard` 的臂不计入覆盖；落空路径在 MIR 里被改写成终止块（`unreachable`），不再并入后继块。`Ty::Unknown`、泛型参数与跨包 `Ty::Import` 上的 scrutinee 不判定，因为此时类型信息还不足以证明覆盖。
 
@@ -82,7 +82,7 @@ async 面已落地：`async fn` 体、`await`、`spawn`、`for await`、program-
 
 实测 `async fn main` 加 `for await`、`spawn` 加 `await` 都能 `--emit exe` 并运行。
 
-泛型函数定义直接进后端会报 `does not support generic functions yet`。证据：`crates/ql-codegen-llvm/src/emitter.rs:890`。
+泛型函数定义直接进后端会报 `does not support generic functions yet`。证据：`crates/ql-codegen-llvm/src/emitter.rs:1127`。
 
 specialization 先把调用点展开成具体实例，实例本身已无泛型参数，因此能 lower。
 
@@ -96,13 +96,13 @@ specialization 先把调用点展开成具体实例，实例本身已无泛型�
 
 task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定义写进产物。
 
-符号：`qlrt_async_frame_alloc`、`qlrt_async_task_create`、`qlrt_executor_spawn`、`qlrt_task_await`、`qlrt_task_result_release`。证据：`crates/ql-codegen-llvm/src/emitter.rs:7118` 的 `render_program_runtime_support`。
+符号：`qlrt_async_frame_alloc`、`qlrt_async_task_create`、`qlrt_executor_spawn`、`qlrt_task_await`、`qlrt_task_result_release`。证据：`crates/ql-codegen-llvm/src/emitter.rs:7874` 的 `render_program_runtime_support`。
 
 `ql-runtime` crate 本身只有能力枚举、hook 契约、trait 与 `InlineExecutor`。它不含任何 native 运行时实现。证据：`crates/ql-runtime/src/`（`capability.rs`、`hook.rs`、`executor.rs`）。
 
 ## CLI 与项目
 
-`ql` 已实现 11 个命令入口：version、check、fmt、mir、ownership、runtime、build、run、test、project、ffi。证据：`crates/ql-cli/src/main.rs:120-163`。
+`ql` 已实现 11 个命令入口：version、check、fmt、mir、ownership、runtime、build、run、test、project、ffi。证据：`crates/ql-cli/src/main.rs:120-171`。
 
 `ql --version` 与 `qlsp --version` 都输出 0.1.0。
 
@@ -130,7 +130,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 `ql project emit-interface --check stdlib` 校验已提交的 `.qi` 是否最新。实测 11 个成员（10 个 std 包加 1 个示例）全 `ok interface`，退出 0。
 
-并发写入有输出路径级跨进程锁。证据：`crates/ql-driver/src/build.rs:614`（`pub fn acquire_build_output_locks(`）。
+并发写入有输出路径级跨进程锁。证据：`crates/ql-driver/src/build.rs:683`（`pub fn acquire_build_output_locks(`）。
 
 加锁对象：最终产物、链接输入、build-side header、`ql ffi header` 输出、`.qi` 输出、manifest 与 lockfile。
 
@@ -175,7 +175,7 @@ trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包�
 
 调用侧：`first[T, N](values: [T; N])`，调用 `first([1, 2 + 3, 4])` 推得 `N = 3`。证据：`crates/ql-cli/src/dependency_generic_bridge/instantiations_arrays_tests.rs:65-88`。
 
-跨包后端仍保守。`imported value lowering` 与跨包泛型参数类型会被拒绝。证据：`crates/ql-codegen-llvm/src/emitter.rs:7051`（**行号订正于 2026-12-01**；原引 `:6310` 已因后续提交移动）。
+跨包后端仍保守。`imported value lowering` 与跨包泛型参数类型会被拒绝。证据：`crates/ql-codegen-llvm/src/emitter.rs:7057`（**行号订正于 2026-12-02**；原引 `:6310` 已因后续提交移动）。
 
 `ql test stdlib` 当前 11 passed / 0 failed（**2026-12-02 实测**：清掉 `stdlib/packages/*/target` 与 `*.ql-build.lock` 后跑 `target/lead9/debug/ql.exe test stdlib`，输出 `test result: ok. 11 passed; 0 failed`，exit 0）。**订正（2026-12-02）**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，同一条命令 exit 1……那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原”——**这句现在不成立**：`impl Drop for File` 已随 `c35b615c` 落地，`std.io` 现在就是 `File`（拥有者）+ `FileHandle`（可复制视图），而 11 passed 正是在这个新面上测的。
 
@@ -227,14 +227,14 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 
 语言目标是自举。下面这些是当前写不出编译器所缺的能力，状态与顺序见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 
-- 裸指针已可用：`*const T` / `*mut T` 类型、`&x` 取地址、`*p` 解引用、`none` 空值与指针 `==` / `!=` 比较（含与 `none` 比较）。解引用与取地址都要求 `unsafe {}`，块外分别报 `dereferencing a raw pointer requires an `unsafe` block` 与 `taking the address of a value requires an `unsafe` block`。证据：`crates/ql-ast/src/expr.rs:135-143` 的 `UnaryOp` 七个变体、`crates/ql-parser/src/parser/expr.rs:238` 与 `:250` 的一元产生式、`crates/ql-typeck/src/typing.rs:778` 的 `require_unsafe_context`、`crates/ql-codegen-llvm/src/abi.rs:65` 与 `:183` 的 `Ty::Pointer` 映射。写穿 `*p = v`、指针加减整数（按元素大小偏移）、指针相减（得元素个数）、指针有序比较也都已实现，并同样要求 `unsafe {}`：块外分别报 `writing through a raw pointer requires an `unsafe` block`、`raw pointer arithmetic requires an `unsafe` block`、`comparing raw pointers requires an `unsafe` block`。`&x` 现在指向绑定自身的槽位而不是当时值的副本，所以 `unsafe { *(&value) = 40 }` 之后读 `value` 能看到 40。`&x` 的 const 性与绑定一致：`var` 绑定产出 `*mut T`，`let` 绑定与参数产出 `*const T`，所以 `var value: Int = 1` 之后 `let p: *mut Int = unsafe { &value }` 通过，把 `var` 换成 `let` 则报 `local binding value has type mismatch: expected `*mut Int`, found `*const Int``。指针之间可以 `as` 互转（`*mut T as *mut U`、`*mut U8 as *mut Int`，只换 pointee 不换地址），指针也可以 `as` 成整数读出地址（`*mut Int as Int`，渲染成 `ptrtoint`）；反向的整数转指针仍被拒绝。回归：`ramdon_tests/executable_examples/64_sync_raw_pointer_address_and_deref.ql`（退出码 66）、`65_sync_raw_pointer_none_null_values.ql`（退出码 42）、`66_sync_raw_pointer_write_through_and_arithmetic.ql`（退出码 42）、`67_sync_raw_pointer_binding_address_identity.ql`（退出码 42）、`70_sync_raw_pointer_retype_and_address_casts.ql`（退出码 42）、`tests/codegen/pass/raw_pointers.ll`、`tests/codegen/pass/pointer_write_through_and_arithmetic.ll`、`tests/codegen/pass/pointer_casts.ll`。尚未实现：`&arr[i]` 与 `&holder.field` 取地址（只接受裸局部与参数）、越界偏移的运行期检查、无符号与符号偏移的区分、整数转指针。`*mut T` 可赋值给 `*const T`，反向不行（`*const` 赋给 `*mut` 报 `expected `*mut Int`, found `*const Int``）。
+- 裸指针已可用：`*const T` / `*mut T` 类型、`&x` 取地址、`*p` 解引用、`none` 空值与指针 `==` / `!=` 比较（含与 `none` 比较）。解引用与取地址都要求 `unsafe {}`，块外分别报 `dereferencing a raw pointer requires an `unsafe` block` 与 `taking the address of a value requires an `unsafe` block`。证据：`crates/ql-ast/src/expr.rs:135-143` 的 `UnaryOp` 七个变体、`crates/ql-parser/src/parser/expr.rs:238` 与 `:250` 的一元产生式、`crates/ql-typeck/src/typing.rs:1235` 的 `require_unsafe_context`、`crates/ql-codegen-llvm/src/abi.rs:68` 与 `:186` 的 `Ty::Pointer` 映射。写穿 `*p = v`、指针加减整数（按元素大小偏移）、指针相减（得元素个数）、指针有序比较也都已实现，并同样要求 `unsafe {}`：块外分别报 `writing through a raw pointer requires an `unsafe` block`、`raw pointer arithmetic requires an `unsafe` block`、`comparing raw pointers requires an `unsafe` block`。`&x` 现在指向绑定自身的槽位而不是当时值的副本，所以 `unsafe { *(&value) = 40 }` 之后读 `value` 能看到 40。`&x` 的 const 性与绑定一致：`var` 绑定产出 `*mut T`，`let` 绑定与参数产出 `*const T`，所以 `var value: Int = 1` 之后 `let p: *mut Int = unsafe { &value }` 通过，把 `var` 换成 `let` 则报 `local binding value has type mismatch: expected `*mut Int`, found `*const Int``。指针之间可以 `as` 互转（`*mut T as *mut U`、`*mut U8 as *mut Int`，只换 pointee 不换地址），指针也可以 `as` 成整数读出地址（`*mut Int as Int`，渲染成 `ptrtoint`）；反向的整数转指针仍被拒绝。回归：`ramdon_tests/executable_examples/64_sync_raw_pointer_address_and_deref.ql`（退出码 66）、`65_sync_raw_pointer_none_null_values.ql`（退出码 42）、`66_sync_raw_pointer_write_through_and_arithmetic.ql`（退出码 42）、`67_sync_raw_pointer_binding_address_identity.ql`（退出码 42）、`70_sync_raw_pointer_retype_and_address_casts.ql`（退出码 42）、`tests/codegen/pass/raw_pointers.ll`、`tests/codegen/pass/pointer_write_through_and_arithmetic.ll`、`tests/codegen/pass/pointer_casts.ll`。尚未实现：`&arr[i]` 与 `&holder.field` 取地址（只接受裸局部与参数）、越界偏移的运行期检查、无符号与符号偏移的区分、整数转指针。`*mut T` 可赋值给 `*const T`，反向不行（`*const` 赋给 `*mut` 报 `expected `*mut Int`, found `*const Int``）。
 - 无内置堆容器：`Vec[T]` 已作为 `std.array` 库模式落地（`struct Vec[T]` + 13 个 `vec_*`，`realloc` / `free` 走 `extern "c"`；回归 `ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql` 退出码 142、`tests/codegen/pass/vec_grow_container.ll`）。`malloc` 仍只在 codegen 内联 runtime 里出现（`crates/ql-codegen-llvm/src/emitter.rs` 的 `render_runtime_heap_declarations`），用户代码也可 `extern "c"` 声明；仍缺语言层 `Box` 这类容器与语言级 `alloc` / `dealloc`。库层已有一份可用实现：`std.memory`（29 个 `pub fn`，`alloc_bytes` / `alloc_zeroed_bytes` / `realloc_bytes` / `release_bytes` 薄封装 C 的 `malloc` / `calloc` / `realloc` / `free`，`Box[T]` 与 `Block` 两个 `pub struct`，元素大小靠见证指针 `type_size` 算，因为语言没有 `sizeof`）——它不改变语言能力，见 `docs/design/standard-library.md` §7。
 - `String` 是只读视图：LLVM 表示 `{ ptr, i64 }`、16 字节（`crates/ql-codegen-llvm/src/abi.rs:22`、`:26`）。`s[0]` 报 `indexing is not supported on type String`；`s.len()` 报 `unknown member `len` on type `String``（`extend String` 能声明方法，但 `String` 自身没有方法）；`a + b` 报 `binary operator + expects numeric operands`。三条 2026-12-01 复测仍成立，所以字符串操作只能走库：`std.string`（22 个 `pub fn`，`len` / `byte_at` / `slice` / `index_of` / `concat` / `order` 等）按**字节**工作，不按字符，`String` 本身仍不可索引、无方法、不可 `+`。见 `docs/design/standard-library.md` §7。
 - 字面量缺 `char` 与字节串：`'a'` 报 `unexpected character`；`b"abc"` 报 `unresolved value b`。
-- `as` 转换与窄整数字面量已实现：整型之间互转，`let n: U8 = 200`、`let n: USize = 8` 直接落地并按范围检查。指针之间互转（`*mut T as *mut U`）与指针转整数（`*mut Int as Int`）也在 `as` 里，前者只换 pointee 不换地址，后者渲染成 `ptrtoint`；整数转指针仍被拒绝。`Bool`、`Char`、`String`、struct、enum 与泛型一律显式拒绝。证据：`crates/ql-typeck/src/typing.rs` 的 `fn check_cast` 与 `fn cast_is_pointer_cast`、`crates/ql-typeck/src/types.rs:518` 的 `integer_value_fits`、`crates/ql-codegen-llvm/src/naming.rs:423` 的 `integer_cast_opcode`、`crates/ql-codegen-llvm/src/renderer.rs` 的 `fn render_pointer_cast`。
+- `as` 转换与窄整数字面量已实现：整型之间互转，`let n: U8 = 200`、`let n: USize = 8` 直接落地并按范围检查。指针之间互转（`*mut T as *mut U`）与指针转整数（`*mut Int as Int`）也在 `as` 里，前者只换 pointee 不换地址，后者渲染成 `ptrtoint`；整数转指针仍被拒绝。`Bool`、`Char`、`String`、struct、enum 与泛型一律显式拒绝。证据：`crates/ql-typeck/src/typing.rs` 的 `fn check_cast` 与 `fn cast_is_pointer_cast`、`crates/ql-typeck/src/types.rs:839` 的 `integer_value_fits`、`crates/ql-codegen-llvm/src/naming.rs:451` 的 `integer_cast_opcode`、`crates/ql-codegen-llvm/src/renderer.rs` 的 `fn render_pointer_cast`。
 - 整数常量：十六进制、二进制、八进制、下划线写法已归一化成十进制再进 LLVM IR，`0xFF`/`0b1010`/`0o17`/`1_000` 均可 `--emit exe` 并运行。证据：`crates/ql-codegen-llvm/src/literals.rs`。
 - 位运算已实现：`& | ^ << >> ~` 在 `Int` 上端到端可用，优先级与 Rust 一致。证据：`crates/ql-lexer/src/token.rs:86` 起的 `Amp`/`Caret`/`Tilde`/`Shl`/`Shr`、`crates/ql-parser/src/parser/expr.rs:113-132` 的二元优先级表（`:125` 是 `BitAnd`）、`crates/ql-codegen-llvm/src/renderer.rs` 的整数渲染。回归：`ramdon_tests/executable_examples/62_sync_bitwise_and_shift_expressions.ql` 与 `tests/codegen/pass/bitwise_operators.ll`。
-- 集合以定长为主：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:14`）；数组字面量不能拼接；`a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`（`extend [Int; 3]` 可自行补方法，泛型接收者还不能生成代码）。`std.array` 现有 25 个 `pub fn`：12 个定长 helper 加 13 个 `vec_*`，可增长容器只到库级模式，没有语言内置容器类型。
+- 集合以定长为主：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:17-20`）；数组字面量不能拼接；`a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`（`extend [Int; 3]` 可自行补方法，泛型接收者还不能生成代码）。`std.array` 现有 25 个 `pub fn`：12 个定长 helper 加 13 个 `vec_*`，可增长容器只到库级模式，没有语言内置容器类型。
 - `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
 - 泛型 struct 部分可用：`let b: Box2[Int] = Box2 { value: 42 }` 这类上下文推断字面量能 build；显式 `Box2[Int] { value: 42 }` 仍报 ``expected `;` or end of block``；泛型函数体直接 lower 仍被后端拒绝。
 - 无文件与进程 I/O 的 native 实现：`ql-runtime` 只有能力枚举与 hook 契约。文件 I/O 的库层实现已落地 —— `std.io`（**12 个自由 `pub fn` + 8 个方法，合计 20 个 `pub fn`**；2026-12-02 实测：`File` 是带 `impl Drop`、不可复制的拥有者，`FileHandle` 是可复制视图，六个文件动作挂在 `FileHandle` 上；旧值 17 = 11 自由 + 6 方法是 `c35b615c` 之前的面，更早的 13 个自由函数更旧）用 `extern "c"` 封 C 的 `stdio`：`open` / `close_handle` / `close_file` / `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path` / `free_string`（**订正于 2026-12-01：旧清单里的 `append_file` / `read_all` / `create_file` / `file_size` 在 HEAD 里不存在，`Select-String` 0 命中；`read_file` 返回的是新分配的 `(String, Int)`**），依赖 `_wfopen` / `fread` / `fwrite` / `fclose` / `_fseeki64` / `_ftelli64` / `_wrename` / `_wremove` / `_wmkdir` / `_wrmdir` / `_waccess` / `MultiByteToWideChar` 与 `malloc` / `free`；`Int` 约定是 `-1` 失败、写入类返回写入字节数。**`std.io` 的 `File` 带 `impl Drop`（`c35b615c`，2026-12-02）：忘 `close` 也会在作用域出口 `fclose`**；进程 I/O 仍无。见 `docs/design/standard-library.md` §7。
@@ -245,8 +245,8 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 
 ## 未支持
 
-- 跨包值 lowering：把导入的函数当**值**用（`apply(len, 41)` 里的 `len` 来自依赖包）仍报 `imported value lowering`，见 `crates/ql-codegen-llvm/src/emitter.rs:6648`；普通导入调用与 module-qualified / 分组导入（`array.at(...)`、`use std.option.{Option}`）已可用，证据 `crates/ql-cli/tests/project_run_dependency_group_imports.rs`。**行号订正**：`does not support imported value lowering yet` 的消息点今天在 `crates/ql-codegen-llvm/src/emitter.rs:7051`（原引 `:6648` 已移动）。
-- 泛型函数体直接 lower：带 `generics` 的函数进后端即报错。见 `crates/ql-codegen-llvm/src/emitter.rs:890`。
+- 跨包值 lowering：把导入的函数当**值**用（`apply(len, 41)` 里的 `len` 来自依赖包）仍报 `imported value lowering`，见 `crates/ql-codegen-llvm/src/emitter.rs:7057`；普通导入调用与 module-qualified / 分组导入（`array.at(...)`、`use std.option.{Option}`）已可用，证据 `crates/ql-cli/tests/project_run_dependency_group_imports.rs`。**行号订正于 2026-12-02**：`does not support imported value lowering yet` 的消息点即上面所引的 `:7057`（原引 `:6648` 是另一条 opaque-expression 诊断，`:7051` 也已移动）。
+- 泛型函数体直接 lower：带 `generics` 的函数进后端即报错。见 `crates/ql-codegen-llvm/src/emitter.rs:1127`。
 - 完整 trait solver：目前只有直接 trait method 调用。
 - effect system：语言层没有 effect 类型。
 - 并行调度：异步在程序内联按同步顺序执行。
