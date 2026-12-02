@@ -20,11 +20,25 @@ use ql_ast::{
 /// body stay exactly what the dependency compiled.
 ///
 /// A method is mirrored only when its body still resolves in the consumer: it may
-/// read the receiver's own fields and call local and standard-library names, but
-/// it may not name a declaration or an import of the dependency's module, because
-/// neither travels across the boundary. A method whose signature keeps a generic
-/// parameter in a by-value position is skipped too: the backend lowers a receiver
-/// and a parameter of type `T` only behind a pointer.
+/// read the receiver's own fields, construct the mirrored struct, and call local
+/// and standard-library names, but it may not name another declaration or an
+/// import of the dependency's module, because those do not travel across the
+/// boundary.
+///
+/// A generic parameter in the signature is no reason to skip a method. The
+/// consumer's own monomorphization lowers the mirrored block once per
+/// instantiation it uses, so `push(var self, value: T)` and `at(self) -> T`
+/// both become concrete there; the backend's older "a `T` receiver or parameter
+/// only behind a pointer" restriction is gone (see
+/// `docs/design/monomorphization.md` §1.5). Skipping them left the consumer
+/// with no member at all.
+///
+/// The one case a mirrored block cannot serve is a consumer that never
+/// instantiates the type: the block then has no body to lower and the
+/// dependency's template would be emitted as written. That is why the block is
+/// only rendered for a type the consumer actually requires, which is the caller's
+/// `required_types_by_module_path` filter; a type reached only through another
+/// type's signature is emitted with that other block.
 pub(crate) fn render_dependency_generic_method_mirror(
     consumer: &Module,
     module: &Module,
@@ -40,7 +54,12 @@ pub(crate) fn render_dependency_generic_method_mirror(
     if generic_names.is_empty() {
         return None;
     }
-    let unavailable_names = dependency_module_unavailable_names(module);
+    let mut unavailable_names = dependency_module_unavailable_names(module, consumer);
+    // The struct itself does travel: the bridge renders its declaration into the
+    // consumer, so a body may construct it (`return Holder { value: v }`) the
+    // same way the dependency wrote it. A consumer that already declares the name
+    // is a bridge conflict, reported before this runs.
+    unavailable_names.remove(struct_name);
     let declared_by_consumer = consumer_declared_method_names(consumer, struct_name);
 
     let mut mirrored_methods = BTreeSet::new();
@@ -61,12 +80,7 @@ pub(crate) fn render_dependency_generic_method_mirror(
         for method in &impl_block.methods {
             if !mirrored_methods.insert(method.name.clone())
                 || declared_by_consumer.contains(&method.name)
-                || !supports_dependency_generic_method_mirror(
-                    method,
-                    &generic_names,
-                    &unavailable_names,
-                    contents,
-                )
+                || !supports_dependency_generic_method_mirror(method, &unavailable_names)
             {
                 continue;
             }
@@ -127,9 +141,7 @@ fn dependency_impl_block_targets_generic_struct(
 /// Whether a generic type's method can be mirrored into a consumer as source.
 fn supports_dependency_generic_method_mirror(
     function: &FunctionDecl,
-    generic_names: &[String],
     unavailable_names: &BTreeSet<String>,
-    contents: &str,
 ) -> bool {
     if function.visibility != Visibility::Public
         || function.abi.is_some()
@@ -137,31 +149,27 @@ fn supports_dependency_generic_method_mirror(
         || function.is_unsafe
         || !function.generics.is_empty()
         || !function.where_clause.is_empty()
-        || !matches!(function.params.first(), Some(Param::Receiver { .. }))
-        || !function
-            .params
-            .iter()
-            .skip(1)
-            .all(|param| matches!(param, Param::Regular { .. }))
+    {
+        return false;
+    }
+    // A receiver is optional: an associated function (`Bag.new(capacity)`) has
+    // none and is mirrored into the same block as a `impl[T] Bag[T]` item, which
+    // a local call site resolves like any other associated function.
+    let receiver_offset = match function.params.first() {
+        Some(Param::Receiver { .. }) => 1,
+        Some(Param::Regular { .. }) | None => 0,
+    };
+    if !function
+        .params
+        .iter()
+        .skip(receiver_offset)
+        .all(|param| matches!(param, Param::Regular { .. }))
     {
         return false;
     }
     let Some(body) = &function.body else {
         return false;
     };
-    let signature_mentions_generic_by_value = function
-        .params
-        .iter()
-        .filter_map(|param| match param {
-            Param::Regular { ty, .. } => Some(ty),
-            Param::Receiver { .. } => None,
-        })
-        .chain(function.return_type.iter())
-        .any(|ty| dependency_type_mentions_generic_by_value(ty, generic_names));
-    if signature_mentions_generic_by_value {
-        return false;
-    }
-    let _ = contents;
 
     let mut locals = function_param_names(function);
     collect_block_local_names(body, &mut locals);
@@ -509,46 +517,18 @@ fn dependency_type_expr_targets_struct(ty: &TypeExpr, struct_name: &str) -> bool
     }
 }
 
-/// Whether a type writes a generic parameter anywhere the backend has to know the
-/// parameter's size.
-///
-/// A pointer to a generic parameter keeps the layout concrete, so `*mut T` is
-/// free to stay; a bare `T` is not, because the backend lowers a receiver or a
-/// parameter of type `T` nowhere yet.
-fn dependency_type_mentions_generic_by_value(ty: &TypeExpr, generic_names: &[String]) -> bool {
-    match &ty.kind {
-        TypeExprKind::Pointer { .. } => false,
-        TypeExprKind::Array { element, .. } => {
-            dependency_type_mentions_generic_by_value(element, generic_names)
-        }
-        TypeExprKind::Named { path, args } => {
-            (path.segments.len() == 1
-                && path
-                    .segments
-                    .first()
-                    .is_some_and(|segment| generic_names.contains(segment)))
-                || args
-                    .iter()
-                    .any(|arg| dependency_type_mentions_generic_by_value(arg, generic_names))
-        }
-        TypeExprKind::Tuple(items) => items
-            .iter()
-            .any(|item| dependency_type_mentions_generic_by_value(item, generic_names)),
-        TypeExprKind::Callable { params, ret } => {
-            params
-                .iter()
-                .any(|param| dependency_type_mentions_generic_by_value(param, generic_names))
-                || dependency_type_mentions_generic_by_value(ret, generic_names)
-        }
-    }
-}
-
 /// The names a mirrored method body cannot fall back on in the consumer.
 ///
 /// These are the dependency module's own top-level declarations plus every name
 /// its `use` declarations bind: the bridge forwards a struct declaration and a
 /// bridged signature, never the module the body was written inside.
-fn dependency_module_unavailable_names(module: &Module) -> BTreeSet<String> {
+///
+/// An import is the one exception. `use std.memory.alloc_bytes as alloc_bytes`
+/// names a path both packages can reach, so a consumer that binds the same name
+/// to the same path resolves the mirrored body's call exactly as the dependency
+/// did. Keeping such a name unavailable would skip every method that allocates,
+/// which is most of them, for a reason the consumer does not share.
+fn dependency_module_unavailable_names(module: &Module, consumer: &Module) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for item in &module.items {
         match &item.kind {
@@ -564,15 +544,50 @@ fn dependency_module_unavailable_names(module: &Module) -> BTreeSet<String> {
     for use_decl in &module.uses {
         if let Some(group) = &use_decl.group {
             for item in group {
-                names.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
+                let bound = item.alias.clone().unwrap_or_else(|| item.name.clone());
+                let mut path = use_decl.prefix.segments.clone();
+                path.push(item.name.clone());
+                if !consumer_binds_use(consumer, &path, &bound) {
+                    names.insert(bound);
+                }
             }
             continue;
         }
-        if let Some(last) = use_decl.prefix.segments.last() {
-            names.insert(use_decl.alias.clone().unwrap_or_else(|| last.clone()));
+        let Some(last) = use_decl.prefix.segments.last() else {
+            continue;
+        };
+        let bound = use_decl.alias.clone().unwrap_or_else(|| last.clone());
+        if !consumer_binds_use(consumer, &use_decl.prefix.segments, &bound) {
+            names.insert(bound);
         }
     }
     names
+}
+
+/// Whether `consumer` binds `bound` to `path` with a `use` of its own, which
+/// is what lets a mirrored body keep the call it wrote.
+fn consumer_binds_use(consumer: &Module, path: &[String], bound: &str) -> bool {
+    for use_decl in &consumer.uses {
+        if let Some(group) = &use_decl.group {
+            for item in group {
+                let item_bound = item.alias.clone().unwrap_or_else(|| item.name.clone());
+                let mut item_path = use_decl.prefix.segments.clone();
+                item_path.push(item.name.clone());
+                if item_bound == bound && item_path == path {
+                    return true;
+                }
+            }
+            continue;
+        }
+        let Some(last) = use_decl.prefix.segments.last() else {
+            continue;
+        };
+        let use_bound = use_decl.alias.clone().unwrap_or_else(|| last.clone());
+        if use_bound == bound && use_decl.prefix.segments == path {
+            return true;
+        }
+    }
+    false
 }
 
 /// Renders one mirrored method at the indentation an `impl` body wants.

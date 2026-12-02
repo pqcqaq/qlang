@@ -114,9 +114,16 @@ fn package_under_test_collection_skips_methods_of_generic_types() {
     )
     .unwrap_or_else(|_| panic!("package-under-test bridge collection should succeed"));
 
+    // The consumer imports `Vec` itself, so the generic `impl` block is mirrored
+    // rather than forwarded per method: the consumer monomorphizes it for every
+    // instantiation it uses.
     assert!(
-        collected.method_forwarders.is_empty(),
-        "a generic type's methods stay unbridged rather than emitting a non-generic impl"
+        collected
+            .method_forwarders
+            .iter()
+            .any(|forwarder| forwarder.contains("impl[T] Vec[T] {")),
+        "an imported generic type's methods are mirrored as one generic impl block, got: {:?}",
+        collected.method_forwarders
     );
 }
 

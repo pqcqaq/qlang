@@ -148,6 +148,209 @@ fn main() -> Int {
     .expect("the generic method program should emit the executable artifact");
 }
 
+/// A method that names the block's type parameter in its signature crosses the
+/// boundary too: `put(var self, value: T)` and `get(self) -> T`. The mirrored
+/// `impl[T] Slot[T]` keeps `T`, so the consumer's own monomorphization lowers a
+/// body per instantiation it uses. Skipping such a method left the consumer with
+/// no member at all (`unknown member `put` on type `Slot[Int]``).
+#[test]
+fn run_package_path_supports_a_generic_parameter_in_a_method_signature() {
+    if !toolchain_available("`ql run` generic signature generic type method test") {
+        return;
+    }
+
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-project-run-generic-signature-methods");
+    let dep_root = temp.path().join("slots");
+    let project_root = temp.path().join("app");
+    std::fs::create_dir_all(dep_root.join("src"))
+        .expect("create dependency source tree for the generic signature test");
+    std::fs::create_dir_all(project_root.join("src"))
+        .expect("create app source tree for the generic signature test");
+
+    temp.write(
+        "slots/qlang.toml",
+        r#"
+[package]
+name = "slots"
+"#,
+    );
+    temp.write(
+        "slots/src/lib.ql",
+        r#"
+pub struct Slot[T] {
+    value: T,
+    writes: Int,
+}
+
+impl[T] Slot[T] {
+    pub fn new(value: T) -> Slot[T] {
+        return Slot { value: value, writes: 1 }
+    }
+
+    pub fn put(var self, value: T) -> Bool {
+        self.value = value
+        self.writes = self.writes + 1
+        return true
+    }
+
+    pub fn get(self) -> T {
+        return self.value
+    }
+
+    pub fn write_count(self) -> Int {
+        return self.writes
+    }
+}
+
+/// Keeps an `Int` instantiation inside this package: a generic method body is
+/// lowered once per instantiation, and a package that only exports the template
+/// has none.
+pub fn demo() -> Int {
+    var slot: Slot[Int] = Slot.new(20)
+    let ok: Bool = slot.put(1)
+    return slot.get()
+}
+"#,
+    );
+    temp.write(
+        "app/qlang.toml",
+        r#"
+[package]
+name = "app"
+
+[dependencies]
+slots = "../slots"
+"#,
+    );
+    temp.write(
+        "app/src/main.ql",
+        r#"
+use slots.Slot as Slot
+
+fn main() -> Int {
+    var slot: Slot[Int] = Slot.new(20)
+    let ok: Bool = slot.put(22)
+    if !ok {
+        return 1
+    }
+    return slot.get() * 2 - slot.write_count()
+}
+"#,
+    );
+
+    let mut command = ql_command(&workspace_root);
+    command.current_dir(temp.path());
+    command.args(["run"]).arg(&project_root);
+    let output = run_command_capture(
+        &mut command,
+        "`ql run` generic signature generic type methods",
+    );
+    let (stdout, stderr) = expect_exit_code(
+        "project-run-generic-signature-methods",
+        "package path run calling a method whose signature names the block's type parameter",
+        &output,
+        42,
+    )
+    .expect("a method naming `T` in its signature should cross the package boundary");
+    expect_silent_output(
+        "project-run-generic-signature-methods",
+        "package path run calling a method whose signature names the block's type parameter",
+        &stdout,
+        &stderr,
+    )
+    .expect("the generic signature program should leave stdout/stderr to the program");
+}
+
+/// The return side on its own: `unwrap(self) -> T` beside an associated
+/// function that also returns the type (`new(value: T) -> Holder[T]`).
+#[test]
+fn run_package_path_supports_a_generic_return_type_without_a_generic_parameter() {
+    if !toolchain_available("`ql run` generic return type method test") {
+        return;
+    }
+
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-project-run-generic-return-methods");
+    let dep_root = temp.path().join("holders");
+    let project_root = temp.path().join("app");
+    std::fs::create_dir_all(dep_root.join("src"))
+        .expect("create dependency source tree for the generic return test");
+    std::fs::create_dir_all(project_root.join("src"))
+        .expect("create app source tree for the generic return test");
+
+    temp.write(
+        "holders/qlang.toml",
+        r#"
+[package]
+name = "holders"
+"#,
+    );
+    temp.write(
+        "holders/src/lib.ql",
+        r#"
+pub struct Holder[T] {
+    value: T,
+}
+
+impl[T] Holder[T] {
+    pub fn new(value: T) -> Holder[T] {
+        return Holder { value: value }
+    }
+
+    pub fn unwrap(self) -> T {
+        return self.value
+    }
+}
+
+pub fn make(value: Int) -> Holder[Int] {
+    return Holder.new(value)
+}
+"#,
+    );
+    temp.write(
+        "app/qlang.toml",
+        r#"
+[package]
+name = "app"
+
+[dependencies]
+holders = "../holders"
+"#,
+    );
+    temp.write(
+        "app/src/main.ql",
+        r#"
+use holders.Holder as Holder
+use holders.make as make
+
+fn main() -> Int {
+    let held: Holder[Int] = make(21)
+    return held.unwrap() * 2
+}
+"#,
+    );
+
+    let mut command = ql_command(&workspace_root);
+    command.current_dir(temp.path());
+    command.args(["run"]).arg(&project_root);
+    let output = run_command_capture(&mut command, "`ql run` generic return type method");
+    let (stdout, stderr) = expect_exit_code(
+        "project-run-generic-return-methods",
+        "package path run calling a method returning the block's type parameter",
+        &output,
+        42,
+    )
+    .expect("a method returning `T` should cross the package boundary");
+    expect_silent_output(
+        "project-run-generic-return-methods",
+        "package path run calling a method returning the block's type parameter",
+        &stdout,
+        &stderr,
+    )
+    .expect("the generic return program should leave stdout/stderr to the program");
+}
+
 /// The mirrored `impl` keeps the dependency's type parameter, so a method on a
 /// type whose layout depends on that parameter (`Pair[T] { first: T }`) crosses
 /// the boundary too: the consumer instantiates it like any other generic.

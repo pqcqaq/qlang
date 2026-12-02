@@ -4,6 +4,9 @@ use std::path::Path;
 use ql_ast::Module;
 
 use crate::dependency_bridge_generic_method_forwarders::render_dependency_generic_method_mirror;
+use crate::dependency_bridge_imports::{
+    collect_imported_dependency_externs, dependency_extern_is_imported,
+};
 use crate::dependency_bridge_modules::dependency_interface_module_import_path;
 use crate::dependency_bridge_names::render_imported_dependency_public_method_forwarder;
 use crate::dependency_bridge_public_types::{
@@ -59,12 +62,24 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
     forwarders: &mut Vec<String>,
 ) {
     let module_import_path = dependency_interface_module_import_path(dependency_package, module);
-    let Some(initial_required_types) = required_types_by_module_path.get(&module_import_path)
-    else {
-        return;
-    };
     let type_candidates = dependency_public_type_bridge_candidates(module);
-    let mut pending_types = initial_required_types.clone();
+    let mut pending_types = required_types_by_module_path
+        .get(&module_import_path)
+        .cloned()
+        .unwrap_or_default();
+    // The signature walk only records the types a bridged function mentions. A
+    // consumer that imports the type itself (`use dep.Bag as Bag`) and calls its
+    // methods names no function at all, so without this the type never reaches
+    // the method pass and `bag.push(...)` resolves to no member.
+    let imported_externs = collect_imported_dependency_externs(
+        consumer,
+        &BTreeSet::from([module_import_path.clone()]),
+    );
+    for type_name in type_candidates.keys() {
+        if dependency_extern_is_imported(&imported_externs, &module_import_path, type_name) {
+            pending_types.insert(type_name.clone());
+        }
+    }
     let mut processed_types = BTreeSet::new();
     let mut emitted_methods = BTreeSet::<(String, String)>::new();
 
@@ -89,6 +104,29 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
                 )
             {
                 forwarders.push(mirror);
+            }
+            // A mirrored signature can return or take another generic type of the
+            // same module (`pair_value(self) -> Pair[T]`), and the consumer only
+            // ever names the outer one. The block that other type needs has to be
+            // rendered too, or `pair.first_value()` has no member even though the
+            // outer call resolved. Walking the methods here is what makes the
+            // mirror pass reach it; the non-generic branch below does the same for
+            // the methods it forwards one by one.
+            let mut dependencies = BTreeSet::new();
+            for (_, method) in dependency_public_struct_method_bridge_candidates(module, &struct_name)
+            {
+                dependencies.extend(collect_dependency_public_function_type_dependencies(
+                    method,
+                    &type_candidates,
+                ));
+            }
+            let required_types = discovered_required_types
+                .entry(module_import_path.clone())
+                .or_default();
+            for dependency in dependencies {
+                if required_types.insert(dependency.clone()) {
+                    pending_types.insert(dependency);
+                }
             }
             continue;
         }

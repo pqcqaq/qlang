@@ -129,7 +129,10 @@ call i64 @ql_1_len({ ptr, i64, i64 } %t10)
 | 无期望类型的泛型结构体字面量：`let p = Pair { first: 7, second: 8 }` | typeck 通过，build 报 `does not support task-handle alias analysis `Pair`` / `struct value type `Pair``（args 为空的裸 `Pair`），**未做反向推断** |
 | `impl Pair[T] { }`（泛型写在 target 上） | 仍 `unresolved type T`，**且缺设计要求的引导诊断**（应落 `crates/ql-resolve/src/resolver.rs:202`） |
 | 显式类型实参调用 `Vec[Int]::new()` / `vec_new[Int]()` | **parser error** `expected expression`；可用写法 `Vec.fresh()`（裸泛型类型名调关联函数） |
-| 跨包**按值含 `T`** 的方法（`first_of(self) -> T` 跨包调用） | `unknown member first_of on type Pair[Int]` —— 桥侧 `crates/ql-cli/src/dependency_bridge_generic_method_forwarders.rs:152-161 signature_mentions_generic_by_value` **主动跳过**；后端已支持，条件需放宽 |
+| 跨包**按值含 `T`** 的方法（`first_of(self) -> T` 跨包调用） | **exit 42**（2026-12-03 起）：桥侧原来在 `signature_mentions_generic_by_value` 里主动跳过这类方法，理由是「后端只支持 `T` 出现在指针后面」，该理由已过期——消费方自己的单态化会按用到的实例化各降低一份体。现在参数位（`push(var self, value: T)`）和返回位（`at(self) -> T`）都照镜像。见 `crates/ql-cli/src/dependency_bridge_generic_method_forwarders.rs` |
+| 跨包**关联函数**（无接收者）：`impl[T] Bag[T] { pub fn new(capacity: Int) -> Bag[T] }` + `Bag.new(4)` | **exit 42**：镜像不再要求接收者，关联函数与有接收者的方法渲染进同一个 `impl[T]` 块 |
+| 跨包方法体调用依赖自己的 `use`（`use std.memory.alloc_bytes as alloc_bytes`） | 消费方绑**同一路径同一名**时 **exit 42**（镜像体的调用在消费方一样能解析）；消费方没绑则该方法仍是镜像候选之外，与「另一个依赖的本地声明不跨包」同一条规则 |
+| 跨包方法里构造本结构体（`return Holder { value: v }`） | **exit 42**：镜像块既然被渲染进消费方，结构体名本身不算「不可用的依赖名」 |
 | `ql mir` 的实例化打印 | 仍**不带** `__inst_` 后缀（`body 0 tag (impl#1.method[0])`），与 5.2 的要求不符 |
 | 非泛型程序 | 所有 golden `.ll` **逐字节未变** |
 
@@ -137,6 +140,7 @@ call i64 @ql_1_len({ ptr, i64, i64 } %t10)
 
 | 现象 | 证据 |
 | --- | --- |
+| 依赖包**只导出泛型模板**、自己一个实例化都不产生 | 该包**自己 build 就失败**：`LLVM IR backend foundation does not support receiver parameter type `T` yet` / `does not support return type `T``（`crates/ql-codegen-llvm/src/abi.rs`）。桥侧镜像解决的是「消费方看不到方法」，不是这一条：模板体在依赖包内没有可降低的实例化。当前每个可用的跨包泛型探针都要求依赖包内有 `pub fn make(...) -> Bag[Int]` 之类的实例化。后续要么让未实例化的模板不 emit（本轮已在 `crates/ql-codegen-llvm/src/emitter.rs` 的 `impl_instantiations` 空表分支试过，能消掉报错），要么让依赖包从 `.qi` 的消费方需求反向实例化 |
 | 结构体字段不能叫 `data`：`data` 是 lexer 关键字 `TokenKind::Data`（`crates/ql-lexer/src/lexer.rs:566`）| `struct B { data: Int }` → `:1:12: expected field name`；`values`/`first`/`store` 正常（`field_named_data.ql`、`field_named_values.ql`、`field_named_first.ql`）。`stdlib/packages/array` 迁移时**不能用 `data` 当字段名** |
 | 单字段结构体若写成单行或唯一字段无逗号也不报错……实际上**只有多字段 + 尾逗号才稳** | `one_field_inline.ql`、`one_field_multiline_nocomma_notrail.ql` 都报 `expected field name`；`arr_field_ok.ql`（`values: [Int; 3],` + `n: Int,`）ok。用探针写迁移样例时注意尾逗号 |
 | `var self` 写回**未能复现**「静默丢失」（task-33 / `docs/design/builtin-methods.md:1`） | `var_self_writeback_concrete.ql`、`var_self_writeback_local_field.ql`、`var_self_through_field.ql` 三种形态 run 都得到写回后的值（exit 2）。**不要在没有新探针的情况下继续把这条当现状写**；也说明迁移到 `var self` 的 API 今天就能用 |

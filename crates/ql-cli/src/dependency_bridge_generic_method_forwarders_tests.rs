@@ -103,7 +103,7 @@ impl[T] Slot[T] {
 }
 
 #[test]
-fn generic_type_methods_skip_a_by_value_generic_parameter() {
+fn generic_type_methods_keep_a_by_value_generic_parameter() {
     let dependency_source = r#"
 pub struct Slot[T] { length: Int }
 
@@ -114,7 +114,10 @@ impl[T] Slot[T] {
 }
 "#;
 
-    assert_eq!(mirror(dependency_source, "Slot"), None);
+    let rendered = mirror(dependency_source, "Slot")
+        .expect("the consumer monomorphizes a `T` parameter, so the method travels");
+
+    assert!(rendered.contains("pub fn with_value(self, value: T) -> Int"));
 }
 
 #[test]
@@ -179,4 +182,59 @@ fn main() -> Int {
 
     assert!(rendered.contains("pub fn read(self) -> Int"));
     assert!(!rendered.contains("pub fn len"));
+}
+
+#[test]
+fn generic_type_methods_keep_an_associated_function() {
+    let dependency_source = r#"
+pub struct Bag[T] { length: Int, capacity: Int }
+
+impl[T] Bag[T] {
+    pub fn new(capacity: Int) -> Bag[T] {
+        return Bag { length: 0, capacity: capacity }
+    }
+
+    pub fn len(self) -> Int {
+        return self.length
+    }
+}
+"#;
+
+    let rendered = mirror(dependency_source, "Bag")
+        .expect("an associated function is mirrored into the same block");
+
+    assert!(rendered.contains("pub fn new(capacity: Int) -> Bag[T]"));
+    assert!(rendered.contains("pub fn len(self) -> Int"));
+}
+
+#[test]
+fn generic_type_methods_keep_an_import_the_consumer_also_binds() {
+    let dependency_source = r#"
+use std.memory.alloc_bytes as alloc_bytes
+
+pub struct Bag[T] { store: *mut T }
+
+impl[T] Bag[T] {
+    pub fn make(capacity: Int) -> Bag[T] {
+        let block: *mut U8 = alloc_bytes(capacity)
+        let store: *mut T = block as *mut T
+        return Bag { store: store }
+    }
+}
+"#;
+
+    let rendered = mirror_with_consumer(
+        "use std.memory.alloc_bytes as alloc_bytes\n\nfn main() -> Int { return 0 }",
+        dependency_source,
+        "Bag",
+    )
+    .expect("the consumer binds the same import, so the call still resolves");
+
+    assert!(rendered.contains("pub fn make(capacity: Int) -> Bag[T]"));
+
+    assert_eq!(
+        mirror(dependency_source, "Bag"),
+        None,
+        "a consumer that binds nothing would resolve `alloc_bytes` to no name"
+    );
 }
