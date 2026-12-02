@@ -103,6 +103,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "bitwise and shift operator LLVM IR regression",
         },
         CoreIrCase {
+            name: "narrow_const_initializer_width_llvm_ir",
+            source_relative: "fixtures/codegen/pass/narrow_const_initializer_width.ql",
+            expected_relative: "tests/codegen/pass/narrow_const_initializer_width.ll",
+            context: "a narrow constant's initializer is truncated to the declared width before it is stored",
+        },
+        CoreIrCase {
             name: "bitwise_unsigned_widths_llvm_ir",
             source_relative: "fixtures/codegen/pass/bitwise_unsigned_widths.ql",
             expected_relative: "tests/codegen/pass/bitwise_unsigned_widths.ll",

@@ -7925,7 +7925,53 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         // `static` folds to its initializer here. An ordinary *read* of a
         // static never reaches this function: MIR makes it a place, which
         // codegen loads from the global.
-        self.render_const_expr(output, global.value, Some(&ty), span)
+        let value = self.render_const_expr(output, global.value, Some(&ty), span);
+        self.coerce_const_value(output, value, &ty, span)
+    }
+
+    /// Widen or narrow a constant position's value to the type the position declares.
+    ///
+    /// A constant's declared type and the width its initializer lowers to can
+    /// differ: `const HIGH: U8 = 240 as U8` folds to an `i64` literal unless
+    /// the cast is applied, and a store of an `i64` into an `i8` slot writes
+    /// over the neighboring stack bytes. Every constant position (`const`/`static`
+    /// initialization, a cast inside a constant) goes through here, so the value
+    /// always carries the declared type's width.
+    fn coerce_const_value(
+        &mut self,
+        output: &mut String,
+        value: LoweredValue,
+        target_ty: &Ty,
+        span: Span,
+    ) -> LoweredValue {
+        if &value.ty == target_ty {
+            return value;
+        }
+        let llvm_ty = self
+            .emitter
+            .lower_llvm_type(target_ty, span, "constant initializer")
+            .expect("supported constant initializer types should lower to LLVM types");
+        let Some(opcode) = integer_cast_opcode(&value.ty, target_ty) else {
+            return value;
+        };
+        let Some(opcode) = opcode else {
+            return LoweredValue {
+                ty: target_ty.clone(),
+                llvm_ty,
+                repr: value.repr,
+            };
+        };
+        let temp = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {temp} = {opcode} {} {} to {llvm_ty}",
+            value.llvm_ty, value.repr
+        );
+        LoweredValue {
+            ty: target_ty.clone(),
+            llvm_ty,
+            repr: temp,
+        }
     }
 
     fn const_integer_ty(&self, expr_id: hir::ExprId, expected_ty: Option<&Ty>) -> Ty {
@@ -8115,8 +8161,12 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     });
                 self.render_const_expr(output, tail, expected_ty, span)
             }
-            hir::ExprKind::Question(inner) | hir::ExprKind::Cast { expr: inner, .. } => {
-                self.render_const_expr(output, *inner, expected_ty, span)
+            hir::ExprKind::Question(inner) => self.render_const_expr(output, *inner, expected_ty, span),
+            hir::ExprKind::Cast { expr: inner, ty } => {
+                let target_ty =
+                    lower_type(self.emitter.input.hir, self.emitter.input.resolution, *ty);
+                let value = self.render_const_expr(output, *inner, None, span);
+                self.coerce_const_value(output, value, &target_ty, span)
             }
             hir::ExprKind::Call { callee, args } => {
                 let rendered = self.render_cleanup_call(output, *callee, args, span).unwrap_or_else(

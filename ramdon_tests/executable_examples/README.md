@@ -1,6 +1,6 @@
 # Executable Examples
 
-The regression test `executable_examples_build_and_run` builds each of these 88 files with
+The regression test `executable_examples_build_and_run` builds each of these 89 files with
 `ql build --emit exe`, runs the binary, and asserts the recorded exit code.
 
 | File | Covers | Exit |
@@ -89,6 +89,7 @@ The regression test `executable_examples_build_and_run` builds each of these 88 
 | `82_sync_question_mark_early_return_cleanup.ql` | `?` returns early with its error and runs the same scope exit `return` does, so defers and destructors fire on the error path | `42` |
 | `87_sync_static_drop_counter.ql` | a `static` with a scalar type and a constant initializer owns a module global, so a destructor can count its drops into it (`DROPS = DROPS + self.stamp`) and `main` reads the total | `42` |
 | `88_sync_unsigned_and_narrow_bitwise.ql` | `& \| ^ << >> ~` on `UInt`, `U64` and `U8`: the result keeps the operand's type, and `>>` is logical on unsigned values while staying arithmetic on `Int` | `42` |
+| `89_sync_narrow_constant_keeps_its_width.ql` | a `const` declared `U8`/`I8` whose initializer casts a wider literal stores at the declared width, so an `Int` local next to it keeps its value | `42` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

@@ -464,6 +464,12 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/88_sync_unsigned_and_narrow_bitwise.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_narrow_constant_keeps_its_width",
+            source_relative:
+                "ramdon_tests/executable_examples/89_sync_narrow_constant_keeps_its_width.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
