@@ -54,7 +54,10 @@ pub(crate) fn render_local_generic_function_specializations(
     }
 
     RenderedDependencyBridgeItems {
-        declarations: declarations.join("\n\n"),
+        declarations: join_dependency_bridge_sections(
+            &declarations.join("\n\n"),
+            &crate::trait_default_method_forwarders::render_trait_default_method_forwarders(source),
+        ),
         source_rewrites: drop_rewrites_of_resolved_overloads(source, source_rewrites),
     }
 }

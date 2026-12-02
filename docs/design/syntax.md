@@ -360,7 +360,9 @@ impl Writer for Buffer {
 }
 ```
 
-边界：当前只做签名与实现匹配。完整 trait solver、泛型约束求解未支持。
+trait 方法带函数体时，该方法由 trait 提供：`impl` 不必重述它，`value.method()` 照常解析成实现类型上的成员，泛型体里 `[T: Trait]` 的 `value.method()` 也解析在同一 trait 声明上（`crates/ql-typeck/src/typing.rs` 的 `select_trait_default_method`）。后端只能发射 receiver 类型是具体 `impl`/`extend` 目标的方法，所以桥接阶段把 trait 的默认方法体原样复制成一个 `extend Type { ... }` 块（`crates/ql-cli/src/trait_default_method_forwarders.rs`），让 `ql check` 与 `ql build` 看到同一份代码。
+
+边界：只做签名与实现匹配，`where` / `[T: Trait]` 上界会在调用点检查实参类型是否实现该 trait（见 5 节），不做完整 trait solver；跨包的 `impl Trait for DepType` 尚未桥接（接口产物只记录 `pub` 方法，消费方也还不知道它需要哪些具体类型）。
 
 ## 5. 泛型系统表层语法
 
@@ -382,7 +384,13 @@ struct Box[T] {
 
 ### `where` 子句
 
-已实现语法与解析，约束求解仍是保守实现。
+已实现语法与解析。上界 `K: Eq` 与 `[K: Eq]` 记录同一件事：`K` 只能取实现了 `Eq` 的类型。调用点会检查推断出的类型实参是否实现该上界，未实现时报
+
+```
+error: <file>:<line>:<col>: type `Value` does not implement `Named`, which the bound on `T` requires
+      return shout(value)
+                   ^^^^^ argument has no matching `impl`
+```
 
 ```ql
 fn merge[K, V](left: K, right: V) -> K
@@ -393,6 +401,8 @@ where
     return left
 }
 ```
+
+边界：只检查"实参类型有没有一个匹配的 `impl`/`extend`"，不做传递闭包、不检查 `impl` 自身 `where` 子句、不做关联类型的约束求解。上界里的 trait 按路径最后一段在声明模块内按名解析（`crates/ql-resolve/src/resolver.rs` 的 `resolve_where_clause` 只解析 `predicate.target`，不解析 `bounds`），因此同名 trait 在不同模块里需要限定写法。
 
 ### 长度泛型与数组类型
 

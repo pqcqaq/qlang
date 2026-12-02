@@ -477,6 +477,13 @@ pub(crate) struct GenericBindings {
     lengths: BTreeMap<String, usize>,
 }
 
+impl GenericBindings {
+    /// The concrete type a type parameter was bound to, when the call pinned it.
+    pub(crate) fn type_binding(&self, name: &str) -> Option<&Ty> {
+        self.types.get(name)
+    }
+}
+
 /// Infer the substitutions for a call by structurally matching each declared
 /// parameter type against the actual argument type. A type parameter that no
 /// argument pins down, or that two arguments pin down differently, stays unbound,

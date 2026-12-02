@@ -99,6 +99,7 @@ mod test_discovery;
 mod test_execution;
 mod test_pipeline;
 mod test_reporting;
+mod trait_default_method_forwarders;
 
 use cli_usage::print_usage;
 use cli_version::{CLI_NAME, is_version_command, version_text};

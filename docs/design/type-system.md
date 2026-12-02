@@ -43,7 +43,7 @@
 
 没有自动 prelude：使用前要显式 `use std.option`。`none` 是关键字，但它只是裸指针的空值（出现在 `Ty::Pointer` 上下文里），不是 `Option` 的缺失值字面量：把 `none` 拿去当 `Option[Int]` 用报 ``none` is only supported as a raw pointer value, found `std.option.Option[Int]``。`Option` 的空值写 `Option.None` 或 `none_option()`。
 
-stdlib 是普通 workspace：`stdlib/qlang.toml` 列出 11 个成员 = 10 个包（`core`、`option`、`result`、`array`、`test`、`string`、`io`、`memory`、`strconv`、`hashmap`）+ `examples/starter`，用本地路径依赖。没有 registry，也没有自动注入。
+stdlib 是普通 workspace：`stdlib/qlang.toml` 列出 13 个成员 = 12 个包（`core`、`option`、`result`、`array`、`test`、`string`、`io`、`memory`、`strconv`、`hashmap`、`out`、`in`）+ `examples/starter`（实测于 2026-12-02），用本地路径依赖。没有 registry，也没有自动注入。
 
 ## 可调用值
 
@@ -71,7 +71,9 @@ stdlib 是普通 workspace：`stdlib/qlang.toml` 列出 11 个成员 = 10 个包
 
 实测 `identity[Int](1)` 被当成索引访问并报错。长度泛型 `N` 可在函数体内作 `Int` 读取，`return N` 生成 `store i64 3`。
 
-trait 方法在 `check` 阶段可用；生成代码时内置类型上只能走 `extend`（`extend Int` 的 `3.double()` 端到端可用），struct 上 `impl` 与 `extend` 都可走通。
+trait 方法在 `check` 阶段可用。类型检查器在成员查找里同时看 `impl` 方法、`extend` 方法，以及 trait 自带函数体的默认方法——`impl Trait for Type` 没重述默认方法时，`value.method()` 依然解析成功（2026-12-02）。生成代码时内置类型上只能走 `extend`（`extend Int` 的 `3.double()` 端到端可用），struct 上 `impl` 与 `extend` 都可走通。后端只发射 receiver 类型是具体 `impl`/`extend` 目标的方法，所以带函数体的 trait 方法在构造代码前会被复制成所实现类型上的 `extend` 块，`ql check` 与 `ql build` 因而看到同一份代码。
+
+泛型体里的成员查找按上界解析：`[T: Named]` 的 `value.name()` 解析到 `Named` 声明的方法，`value` 的具体类型在 `ql check` 阶段不必已知；这样 `ql check` 不会为一个最终构建不出来的程序亮绿灯。实参类型未实现上界时，调用点报 `type `X` does not implement `Named`, which the bound on `T` requires`。
 
 期望类型上下文是工作项，属目标。完整泛型单态化未完成，见[当前支持基线](/roadmap/current-supported-surface)。
 
@@ -82,6 +84,8 @@ trait 方法在 `check` 阶段可用；生成代码时内置类型上只能走 `
 结论：只有静态分发落地。
 
 trait 用于静态分发与能力约束。object-safe 动态分发未实现：类型检查器里没有 `dyn` 与 object-safe 概念。trait 自动派生与 orphan rule 也未实现。
+
+跨包的 trait 实现尚未桥接：接口产物只记录 `impl` 块里的 `pub` 方法，`impl Trait for DepType` 里非 `pub` 的方法（trait 方法通常不写 `pub`）不会进 `.qi`；消费方也还推不出"我用到的方法需要哪些具体类型"，所以跨包按 `[T: DepTrait]` 调用依赖包类型上的 trait 方法仍会报 `unknown member`。这是 `ql check` 通过、`ql build` 失败的一处已知缺口。
 
 ## 推断策略
 

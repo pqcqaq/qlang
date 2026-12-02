@@ -175,6 +175,11 @@ struct Checker<'a> {
     /// impl blocks a later duplicate shadows; their methods must not be
     /// selectable, so the surviving implementation keeps resolving.
     ignored_impls: &'a HashSet<ItemId>,
+    /// The trait bounds the function being checked declares, by type parameter
+    /// name, as the trait items they name. A receiver whose type is still a
+    /// type parameter has no `impl` block of its own, so its member lookup goes
+    /// through the bounds.
+    current_generic_bounds: BTreeMap<String, Vec<ItemId>>,
     nonexhaustive_matches: HashSet<ExprId>,
     question_plans: HashMap<ExprId, QuestionPlan>,
 }
@@ -209,6 +214,7 @@ impl<'a> Checker<'a> {
             literal_range_suppression: 0,
             nonexhaustive_matches: HashSet::new(),
             question_plans: HashMap::new(),
+            current_generic_bounds: BTreeMap::new(),
             ignored_impls,
         }
     }
@@ -850,6 +856,7 @@ impl<'a> Checker<'a> {
         let old_unsafe_depth = self.unsafe_depth;
         let old_array_length_generics = std::mem::take(&mut self.current_array_length_generics);
         let old_param_types = std::mem::take(&mut self.param_types);
+        let old_generic_bounds = std::mem::take(&mut self.current_generic_bounds);
 
         self.self_type = self_type;
         self.self_is_mutable = function
@@ -872,6 +879,7 @@ impl<'a> Checker<'a> {
         self.loop_depth = 0;
         self.unsafe_depth = 0;
         self.current_array_length_generics = self.array_length_generics_for_function(function);
+        self.current_generic_bounds = self.generic_bounds_for_function(function);
 
         if let Some(scope) = function_scope(function, self.resolution) {
             for (index, param) in function.params.iter().enumerate() {
@@ -917,6 +925,7 @@ impl<'a> Checker<'a> {
         self.unsafe_depth = old_unsafe_depth;
         self.current_array_length_generics = old_array_length_generics;
         self.param_types = old_param_types;
+        self.current_generic_bounds = old_generic_bounds;
     }
 
     fn array_length_generics_for_function(&self, function: &Function) -> HashSet<String> {
@@ -942,6 +951,99 @@ impl<'a> Checker<'a> {
             self.collect_array_length_generics(predicate.target, &generic_names, &mut output);
         }
         output
+    }
+
+    /// The trait bounds `function` declares, by type parameter name, as the
+    /// trait items they name.
+    ///
+    /// A receiver of type `T` has no `impl` block of its own, so this map is
+    /// what lets `t.method()` inside a generic body resolve: the bound says which
+    /// trait declares `method`, and the trait's declaration supplies the
+    /// signature. A bound that names something other than a trait item in this
+    /// module resolves to nothing and is left for [`Checker::check_call_bounds`].
+    fn generic_bounds_for_function(&self, function: &Function) -> BTreeMap<String, Vec<ItemId>> {
+        let mut bounds: BTreeMap<String, Vec<ItemId>> = BTreeMap::new();
+        let generic_names: HashSet<&str> = function
+            .generics
+            .iter()
+            .map(|generic| generic.name.as_str())
+            .collect();
+        if generic_names.is_empty() {
+            return bounds;
+        }
+
+        for generic in &function.generics {
+            for path in &generic.bounds {
+                if let Some(trait_item) = self.trait_item_for_bound_path(path) {
+                    bounds
+                        .entry(generic.name.clone())
+                        .or_default()
+                        .push(trait_item);
+                }
+            }
+        }
+        for predicate in &function.where_clause {
+            let TypeKind::Named { path, .. } = &self.module.ty(predicate.target).kind else {
+                continue;
+            };
+            let Some(name) = path.segments.last() else {
+                continue;
+            };
+            if !generic_names.contains(name.as_str()) {
+                continue;
+            }
+            for bound in &predicate.bounds {
+                if let Some(trait_item) = self.trait_item_for_bound_path(bound) {
+                    bounds.entry(name.clone()).or_default().push(trait_item);
+                }
+            }
+        }
+        bounds
+    }
+
+    /// The trait item a bound path names, when this module declares one.
+    fn trait_item_for_bound_path(&self, path: &ql_ast::Path) -> Option<ItemId> {
+        let name = path.segments.last()?;
+        self.module
+            .items
+            .iter()
+            .copied()
+            .find(|item_id| match &self.module.item(*item_id).kind {
+                ItemKind::Trait(trait_decl) => trait_decl.name == *name,
+                _ => false,
+            })
+    }
+
+    /// The trait method `field` declared by one of `type_parameter`'s bounds.
+    ///
+    /// A bound trait declares the method its implementations must provide, so the
+    /// trait's declaration is the signature a generic body types against. Only a
+    /// method with a receiver is a member call.
+    fn bound_method_target(&self, type_parameter: &str, field: &str) -> Option<MethodTarget> {
+        let mut found = None;
+        for &trait_item in self.current_generic_bounds.get(type_parameter)? {
+            let ItemKind::Trait(trait_decl) = &self.module.item(trait_item).kind else {
+                continue;
+            };
+            let Some(method_index) = trait_decl
+                .methods
+                .iter()
+                .position(|method| method.name == field && takes_receiver(method))
+            else {
+                continue;
+            };
+            if found.is_some() {
+                // Two bounds declare the method, so the call is ambiguous;
+                // silently picking one would type it against a signature the
+                // receiver may not have.
+                return None;
+            }
+            found = Some(MethodTarget {
+                item_id: trait_item,
+                method_index,
+            });
+        }
+        found
     }
 
     fn collect_array_length_generics(
@@ -3220,8 +3322,162 @@ impl<'a> Checker<'a> {
         self.check_var_self_receiver_place(callee);
         let argument_types = self.check_call_args(expr_id, &signature, args);
         let bindings = self.call_generic_bindings(&signature, argument_types.as_deref());
+        self.check_call_bounds(callee, args, &signature, &bindings);
         let impl_bindings = self.callee_impl_bindings(callee);
         self.call_return_ty(&signature, &bindings, &impl_bindings)
+    }
+
+    /// Report a call that violates a bound its callee declares.
+    ///
+    /// `fn shout[T: Named](value: T)` accepts only a `T` that implements
+    /// `Named`, and the backend enforces that when it emits the call. Type
+    /// checking must reach the same verdict, or `ql check` accepts a program the
+    /// backend then rejects; the two stages read the same trait declaration and
+    /// the same `impl` blocks, so they can agree here.
+    fn check_call_bounds(
+        &mut self,
+        callee: ExprId,
+        args: &[CallArg],
+        signature: &Signature,
+        bindings: &GenericBindings,
+    ) {
+        let Some(function) = self.callee_function(callee) else {
+            return;
+        };
+        let requirements: Vec<(String, ItemId)> = self.bound_requirements(function);
+
+        for (parameter, trait_item) in requirements {
+            // Only a concrete argument can be held to a bound; a parameter the
+            // call never pinned down stays the caller's problem.
+            let Some(argument) = bindings.type_binding(&parameter) else {
+                continue;
+            };
+            if argument.is_unknown() || matches!(argument, Ty::Generic(_)) {
+                continue;
+            }
+            if self.implements_trait(argument, trait_item) {
+                continue;
+            }
+            let trait_name = item_display_name(self.module, trait_item);
+            let span = self
+                .bound_argument_span(function, &parameter, args)
+                .unwrap_or_else(|| self.module.expr(callee).span);
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "type `{argument}` does not implement `{trait_name}`, which the bound on \
+                     `{parameter}` requires"
+                ))
+                .with_label(Label::new(span).with_message("argument has no matching `impl`")),
+            );
+        }
+        let _ = signature;
+    }
+
+    /// A function's `[T: Trait]` and `where T: Trait` requirements.
+    fn bound_requirements(&self, function: &Function) -> Vec<(String, ItemId)> {
+        let mut requirements = Vec::new();
+        for generic in &function.generics {
+            for path in &generic.bounds {
+                if let Some(trait_item) = self.trait_item_for_bound_path(path) {
+                    requirements.push((generic.name.clone(), trait_item));
+                }
+            }
+        }
+        for predicate in &function.where_clause {
+            let TypeKind::Named { path, .. } = &self.module.ty(predicate.target).kind else {
+                continue;
+            };
+            let Some(name) = path.segments.last() else {
+                continue;
+            };
+            for bound in &predicate.bounds {
+                if let Some(trait_item) = self.trait_item_for_bound_path(bound) {
+                    requirements.push((name.clone(), trait_item));
+                }
+            }
+        }
+        requirements
+    }
+
+    /// The function a `Name` callee resolves to.
+    fn callee_function(&self, callee: ExprId) -> Option<&'a Function> {
+        let ExprKind::Name(_) = self.module.expr(callee).kind else {
+            return None;
+        };
+        match self.resolution.expr_resolution(callee)? {
+            ValueResolution::Function(function_ref) => Some(self.module.function(*function_ref)),
+            resolution @ (ValueResolution::Item(_) | ValueResolution::Import(_)) => {
+                let item_id = self.item_id_for_value_resolution(resolution)?;
+                match &self.module.item(item_id).kind {
+                    ItemKind::Function(function) => Some(function),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The argument that supplies type parameter `parameter`, for a positional
+    /// call only.
+    fn bound_argument_span(
+        &self,
+        function: &Function,
+        parameter: &str,
+        args: &[CallArg],
+    ) -> Option<ql_span::Span> {
+        let index = function
+            .params
+            .iter()
+            .filter_map(|param| match param {
+                Param::Regular(param) => Some(param),
+                Param::Receiver(_) => None,
+            })
+            .position(|param| {
+                lower_type(self.module, self.resolution, param.ty)
+                    == Ty::Generic(parameter.to_string())
+            })?;
+        let arg = args.get(index)?;
+        let expr_id = match arg {
+            CallArg::Positional(expr_id) => *expr_id,
+            CallArg::Named { value, .. } => *value,
+        };
+        Some(self.module.expr(expr_id).span)
+    }
+
+    /// Whether `ty` has an `impl` of `trait_item` this module can see.
+    fn implements_trait(&self, ty: &Ty, trait_item: ItemId) -> bool {
+        let Some(target_item) = self.ty_item_id(ty) else {
+            return false;
+        };
+        self.module
+            .items
+            .iter()
+            .copied()
+            .filter(|item_id| !self.ignored_impls.contains(item_id))
+            .any(|item_id| {
+                let ItemKind::Impl(impl_block) = &self.module.item(item_id).kind else {
+                    return false;
+                };
+                let Some(trait_ty) = impl_block.trait_ty else {
+                    return false;
+                };
+                let Ty::Item {
+                    item_id: implemented,
+                    ..
+                } = lower_type(self.module, self.resolution, trait_ty)
+                else {
+                    return false;
+                };
+                implemented == trait_item
+                    && self.target_item_id(impl_block.target) == Some(target_item)
+            })
+    }
+
+    fn ty_item_id(&self, ty: &Ty) -> Option<ItemId> {
+        match ty {
+            Ty::Item { item_id, .. } => Some(*item_id),
+            _ => None,
+        }
     }
 
     /// `var self` methods write through to the caller's place, so the receiver
@@ -3343,6 +3599,36 @@ impl<'a> Checker<'a> {
         // Aliases are transparent for member lookup: the receiver is expanded to its
         // target for selection while diagnostics keep the alias spelling.
         let lookup_ty = self.transparent_receiver_ty(&object_ty);
+        // A generic body's receiver is a type parameter, which has no `impl`
+        // block: what it can be a member of is exactly what its bounds declare.
+        // Resolving that here is what keeps `ql check` and the backend in
+        // agreement, instead of leaving a generic body's members to a later stage.
+        if let Ty::Generic(type_parameter) = &lookup_ty
+            && let Some(bounds) = self.current_generic_bounds.get(type_parameter).cloned()
+            && !bounds.is_empty()
+        {
+            let type_parameter = type_parameter.clone();
+            if let Some(target) = self.bound_method_target(&type_parameter, field) {
+                self.member_targets
+                    .insert(expr_id, MemberTarget::Method(target));
+                return Ty::from_function(self.module, self.resolution, self.method(target));
+            }
+            let bound_names = bounds
+                .iter()
+                .map(|&trait_item| format!("`{}`", item_display_name(self.module, trait_item)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "unknown member `{field}` on type parameter `{type_parameter}`; its \
+                     bound(s) {bound_names} declare no such method"
+                ))
+                .with_label(
+                    Label::new(self.module.expr(expr_id).span).with_message("member access here"),
+                ),
+            );
+            return Ty::Unknown;
+        }
         if !matches!(lookup_ty, Ty::Item { .. }) && !self.supports_extend_methods(&lookup_ty) {
             // Receivers that cannot carry methods stay silent; `Ty::Unknown` is
             // deliberately included so it does not start resolving `extend`
@@ -3578,6 +3864,15 @@ impl<'a> Checker<'a> {
             MethodSelection::None => {}
         }
 
+        // A trait method that carries a body is provided by the trait, so an
+        // implementation of that trait makes it a member of the receiver even
+        // though the `impl` block does not mention it.
+        match self.select_trait_default_method(object_ty, field) {
+            MethodSelection::Unique(target) => return SelectedMember::Method(target),
+            MethodSelection::Ambiguous => return SelectedMember::AmbiguousMethod,
+            MethodSelection::None => {}
+        }
+
         match &self.module.item(*item_id).kind {
             ItemKind::Struct(struct_decl) => {
                 let Some(substitutions) = generic_type_substitutions(&struct_decl.generics, args)
@@ -3603,6 +3898,71 @@ impl<'a> Checker<'a> {
                     .unwrap_or(SelectedMember::Missing)
             }
             _ => SelectedMember::Missing,
+        }
+    }
+
+    /// A trait method that carries a body, selected through an `impl` of that
+    /// trait for the receiver's type.
+    ///
+    /// The trait provides the body, so an implementation that omits the method
+    /// still makes it callable; the `impl` block is what binds the receiver's
+    /// type to the trait.
+    fn select_trait_default_method(&self, object_ty: &Ty, field: &str) -> MethodSelection {
+        let Ty::Item { .. } = object_ty else {
+            return MethodSelection::None;
+        };
+        let mut selected = None;
+        let mut ambiguous = false;
+
+        for &candidate_item_id in &self.module.items {
+            let ItemKind::Impl(impl_block) = &self.module.item(candidate_item_id).kind else {
+                continue;
+            };
+            if self.ignored_impls.contains(&candidate_item_id) {
+                continue;
+            }
+            let Some(trait_ty) = impl_block.trait_ty else {
+                continue;
+            };
+            let Ty::Item {
+                item_id: trait_item,
+                ..
+            } = lower_type(self.module, self.resolution, trait_ty)
+            else {
+                continue;
+            };
+            let impl_target = lower_type(self.module, self.resolution, impl_block.target);
+            if !self.receiver_compatible(object_ty, &impl_target) {
+                continue;
+            }
+            let ItemKind::Trait(trait_decl) = &self.module.item(trait_item).kind else {
+                continue;
+            };
+            let Some(method_index) = trait_decl.methods.iter().position(|method| {
+                method.name == field && method.body.is_some() && takes_receiver(method)
+            }) else {
+                continue;
+            };
+            // An `impl` that restates the method owns it; `select_method_target`
+            // has already had its chance, so reaching here means no `impl` method
+            // of the name exists and the declared one wins.
+            if impl_block.methods.iter().any(|method| method.name == field) {
+                continue;
+            }
+            if selected.is_some() {
+                ambiguous = true;
+            } else {
+                selected = Some(MethodTarget {
+                    item_id: trait_item,
+                    method_index,
+                });
+            }
+        }
+
+        match (selected, ambiguous) {
+            (_, true) => MethodSelection::Ambiguous,
+            (Some(target), false) => MethodSelection::Unique(target),
+            (None, false) => MethodSelection::None,
         }
     }
 
