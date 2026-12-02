@@ -27,7 +27,7 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 - `cargo test -p ql-cli --test ffi` 5 passed / 0 failed。此前 Windows + MinGW 上 `--emit dylib` 的导出符号已改走模块定义文件。
 - `ql test stdlib` 11 passed / 0 failed。
-- `cargo test -p ql-cli --test executable_examples` 通过：sync 83 例、async 222 例逐个构建并运行。
+- `cargo test -p ql-cli --test executable_examples` 通过：sync 84 例、async 222 例逐个构建并运行。
 - `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 报 1 passed / 0 failed。这个纯 Qlang 的 2794 行程序是自举阶段 A 的出口门。
 
 事实以代码和回归测试为准。文档只记录入口、边界和开发顺序。
@@ -99,7 +99,7 @@ docs/                   VitePress 文档站、路线图、设计稿
 
 `ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 308 个文件都受版本控制（实测于 2026-12-02：84 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 的 `.ql`、2 个 `README`）。
 
-规模参考（实测于 2026-12-02）：`crates/` 下 479613 行 Rust（约 48 万，含测试）与 1051 个 `.rs` 文件，`ql-cli` 432 个 `.rs`，`ql-lsp` 437 个 `.rs`。
+规模参考（实测于 2026-12-02）：`crates/` 下 481041 行 Rust（约 48.1 万，含测试）与 1056 个 `.rs` 文件，`ql-cli` 435 个 `.rs`，`ql-lsp` 437 个 `.rs`。
 
 ## 后端
 
