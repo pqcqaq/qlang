@@ -6010,7 +6010,14 @@ impl<'a> ModuleEmitter<'a> {
                     .input
                     .typeck
                     .local_ty(*hir_local)
-                    .map(|ty| signature.specialize_ty(ty)),
+                    .map(|ty| signature.specialize_ty(ty))
+                    .map(|ty| {
+                        // A binding declared by a package-qualified type name
+                        // (`let value: qual.S`) is recorded by the type checker
+                        // as `Ty::Named`, which has no layout; resolve it to the
+                        // declaration the name's last segment identifies.
+                        self.resolve_declared_struct_ty(Some(&ty)).unwrap_or(ty)
+                    }),
                 LocalOrigin::Receiver => signature.params.first().map(|param| param.ty.clone()),
                 LocalOrigin::Temp { .. } => None,
             };
@@ -6655,7 +6662,8 @@ impl<'a> ModuleEmitter<'a> {
         let struct_ty = expected_ty
             .filter(|ty| matches!(ty, Ty::Item { .. }))
             .cloned()
-            .or_else(|| self.resolve_local_struct_path(path));
+            .or_else(|| self.resolve_local_struct_path(path))
+            .or_else(|| self.resolve_declared_struct_ty(expected_ty));
         let Some(struct_ty) = struct_ty else {
             ctx.diagnostics.push(unsupported(
                 span,
@@ -8581,6 +8589,11 @@ impl<'a> ModuleEmitter<'a> {
         span: Span,
         context: &str,
     ) -> Result<Vec<StructFieldLowering>, Diagnostic> {
+        // A struct written by its package-qualified path reaches code generation
+        // as `Ty::Named`/`Ty::Import` rather than `Ty::Item`, so resolve it to
+        // the declaration its last segment names before giving up on it.
+        let declared_ty = self.resolve_declared_struct_ty(Some(ty));
+        let ty = declared_ty.as_ref().unwrap_or(ty);
         let Ty::Item { item_id, args, .. } = ty else {
             return Err(Diagnostic::error(format!(
                 "LLVM IR backend foundation does not support {context} `{ty}` yet"
@@ -8902,14 +8915,104 @@ impl<'a> ModuleEmitter<'a> {
             })
     }
 
+    /// Resolve a type that reached code generation as an unresolved declared name
+    /// to the struct declaration it names.
+    ///
+    /// A type written by its package-qualified path (`qual.S`) is recorded by
+    /// the type checker as `Ty::Import`/`Ty::Named`, not as `Ty::Item`, because
+    /// name resolution follows a type path to a declaration only when the path is
+    /// a single segment. The declaration is part of this module's HIR when the
+    /// build bridged it out of the declaring package, and the path's last
+    /// segment names it.
+    ///
+    /// Only an unambiguous match resolves. A path whose leading segment is not an
+    /// import of this module, a name nothing here declares, and a name declared
+    /// more than once all stay unresolved and leave the caller's own diagnostic.
+    fn resolve_declared_struct_ty(&self, expected_ty: Option<&Ty>) -> Option<Ty> {
+        let (path, args) = match expected_ty? {
+            Ty::Import { path, args } | Ty::Named { path, args } => (path, args),
+            _ => return None,
+        };
+        let segments: Vec<&str> = path.split('.').collect();
+        let name = self.imported_qualified_type_name(&segments)?;
+        let mut candidates = self.input.hir.items.iter().copied().filter(|item_id| {
+            match &self.input.hir.item(*item_id).kind {
+                ItemKind::Struct(struct_decl) => struct_decl.name == *name,
+                _ => false,
+            }
+        });
+        let item_id = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        Some(Ty::Item {
+            item_id,
+            name: name.to_owned(),
+            args: args.clone(),
+        })
+    }
+
+    /// The struct name a package-qualified type path ends in, when the leading
+    /// segment really names an imported module.
+    ///
+    /// `qual.S` writes an imported module first and the type last, while
+    /// `Color.Pick` writes a type declared here first and one of its variants
+    /// last. Only the first spelling may be resolved by its last segment, and only
+    /// when the leading segment is an import of this module: a path that merely
+    /// looks qualified (`other.S`) stays unresolved.
+    fn imported_qualified_type_name<'seg>(&self, segments: &'seg [&str]) -> Option<&'seg str> {
+        let (qualifier, name) = (segments.first()?, segments.last()?);
+        if segments.len() < 2 || qualifier == name || self.names_local_type_item(qualifier) {
+            return None;
+        }
+        self.names_imported_module(qualifier).then_some(name)
+    }
+
+    /// Whether `name` heads an import of this module, either as the first segment
+    /// of a `use` path or as a module-scope import binding.
+    fn names_imported_module(&self, name: &str) -> bool {
+        self.input.hir.uses.iter().any(|use_decl| {
+            use_decl
+                .prefix
+                .segments
+                .first()
+                .is_some_and(|first| first == name)
+        }) || self
+            .input
+            .resolution
+            .scopes
+            .scopes()
+            .iter()
+            .flat_map(|scope| scope.type_bindings.iter())
+            .any(|binding| {
+                binding.name == name && matches!(binding.resolution, TypeResolution::Import(_))
+            })
+    }
+
+    /// Whether `name` names a struct or enum declared in this module.
+    fn names_local_type_item(&self, name: &str) -> bool {
+        self.input.hir.items.iter().copied().any(|item_id| {
+            match &self.input.hir.item(item_id).kind {
+                ItemKind::Struct(struct_decl) => struct_decl.name == name,
+                ItemKind::Enum(enum_decl) => enum_decl.name == name,
+                _ => false,
+            }
+        })
+    }
+
     fn resolve_local_struct_path(&self, path: &ql_ast::Path) -> Option<Ty> {
         let name = path.segments.first()?;
         let mut candidates = HashSet::new();
 
+        let segments: Vec<&str> = path.segments.iter().map(String::as_str).collect();
+        let qualified_struct_name = self.imported_qualified_type_name(&segments);
+
         for item_id in self.input.hir.items.iter().copied() {
             if matches!(
                 &self.input.hir.item(item_id).kind,
-                ItemKind::Struct(struct_decl) if path.segments.len() == 1 && struct_decl.name == *name
+                ItemKind::Struct(struct_decl)
+                    if path.segments.len() == 1 && struct_decl.name == *name
+                        || qualified_struct_name == Some(struct_decl.name.as_str())
             ) || matches!(
                 &self.input.hir.item(item_id).kind,
                 ItemKind::Enum(enum_decl) if enum_decl.name == *name

@@ -119,3 +119,4 @@ mod callable_values;
 mod cleanup;
 mod literals;
 mod match_lowering;
+mod qualified_struct_literal;

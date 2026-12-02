@@ -43,6 +43,12 @@ fn core_ir_codegen_cases_match() {
 fn core_ir_cases() -> &'static [CoreIrCase] {
     &[
         CoreIrCase {
+            name: "qualified_struct_literal_llvm_ir",
+            source_relative: "fixtures/codegen/pass/qualified_struct_literal.ql",
+            expected_relative: "tests/codegen/pass/qualified_struct_literal.ll",
+            context: "package-qualified struct literal LLVM IR regression",
+        },
+        CoreIrCase {
             name: "minimal_build_llvm_ir",
             source_relative: "fixtures/codegen/pass/minimal_build.ql",
             expected_relative: "tests/codegen/pass/minimal_build.ll",
