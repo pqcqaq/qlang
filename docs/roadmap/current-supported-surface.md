@@ -16,9 +16,9 @@
 | 代码生成 golden | `fixtures/codegen/pass/`（429 个 .ql）、`tests/codegen/pass/`（157 个 golden：144 个 .ll + 6 个 .h + 7 个 .txt） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（21 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
-| 可执行 smoke | `ramdon_tests/`（309 个文件：`executable_examples` 86 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
+| 可执行 smoke | `ramdon_tests/`（310 个文件：`executable_examples` 86 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
 
-规模：`crates/` 下 1075 个 .rs、485323 行（约 48.5 万，含测试）。提交 2633，最近提交 2026-12-02。
+规模：`crates/` 下 1075 个 .rs、485367 行（约 48.5 万，含测试）。提交 2637，最近提交 2026-12-02。
 
 17 个 lib crate 的 `src/lib.rs` 是门面，合计 382 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
 

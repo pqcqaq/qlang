@@ -38,7 +38,7 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 - 已落地：保守 async lowering，覆盖 program-mode async `main` 和保守 async library 子集；`staticlib` / `dylib` 的 async 导出面。
 - 已落地：Rust host 通过 C ABI 加生成 header 调用 Qlang。
 - 还剩：前端已支持、backend 仍保守拒绝的路径；cleanup、control-flow、projection、task-handle reinit 收口到同一份 lowering。
-- 已绿：`crates/ql-cli/tests/executable_examples.rs` 的 sync 84 例与 async 222 例（实测于 2026-12-02）。
+- 已绿：`crates/ql-cli/tests/executable_examples.rs` 的 sync 86 例与 async 222 例（实测于 2026-12-02）。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例的 Windows + MinGW dylib 导出问题已修（`crates/ql-driver/src/toolchain.rs:192`）。
 
 ### Phase 8

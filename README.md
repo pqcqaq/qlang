@@ -93,13 +93,13 @@ editors/vscode/qlang/  VSCode thin client，启动 qlsp
 examples/               已提交的宿主互操作示例，含纯 Qlang 的 record-report
 fixtures/               parser / codegen 夹具
 tests/                  跨 crate 黑盒测试：ui、codegen、ffi
-ramdon_tests/           已提交的 executable smoke 语料（308 个文件）
+ramdon_tests/           已提交的 executable smoke 语料（310 个文件）
 docs/                   VitePress 文档站、路线图、设计稿
 ```
 
-`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 308 个文件都受版本控制（实测于 2026-12-02：84 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 的 `.ql`、2 个 `README`）。
+`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 310 个文件都受版本控制（实测于 2026-12-02：86 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 的 `.ql`、2 个 `README`）。
 
-规模参考（实测于 2026-12-02）：`crates/` 下 485323 行 Rust（约 48.5 万，含测试）与 1075 个 `.rs` 文件，`ql-cli` 451 个 `.rs`，`ql-lsp` 437 个 `.rs`。
+规模参考（实测于 2026-12-02）：`crates/` 下 485367 行 Rust（约 48.5 万，含测试）与 1075 个 `.rs` 文件，`ql-cli` 451 个 `.rs`，`ql-lsp` 437 个 `.rs`。
 
 ## 后端
 
