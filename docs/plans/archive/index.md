@@ -7,7 +7,7 @@ outline: false
 
 这里保存按日期拆分的原始阶段切片稿。
 
-- 合并稿优先看 [`/plans`](/plans/)
+- 合并稿优先看 [`/plans/index`](/plans/index)
 - 当前实现边界优先看 [`/roadmap/current-supported-surface`](/roadmap/current-supported-surface)
 - 这里保留历史设计边界与验证列表
 

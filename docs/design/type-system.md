@@ -19,7 +19,7 @@
 - 复合：`[T; N]`、`(A, B)`、`struct`、`enum`
 - 指针：`*T`、`*const T`、`*mut T`
 - 可调用：`(A, B) -> C`
-- 底类型：`Never`
+- 底类型：`Never`（只能作函数返回类型，见下）
 
 集合定义在 `crates/ql-resolve/src/binding.rs` 的 `BuiltinType`。`crates/ql-typeck/src/types.rs` 的 `Ty` 另加数组、元组、指针、`TaskHandle` 与可调用。
 
@@ -39,11 +39,11 @@
 
 结论：`Option[T]` 与 `Result[T, E]` 是普通包，不是语言核心代数类型。设计意图仍是让两者进入核心。
 
-两者由 `std.option` / `std.result` 提供，公开面是 `some`、`none_option`、`is_some`、`unwrap_or`、`ok`、`err`、`is_ok`、`ok_or`、`to_option` 等泛型函数。concrete 的 `IntOption` 等类型已从 stdlib 删除。
+两者由 `std.option` / `std.result` 提供，公开面是 `some`、`none_option`、`is_some`、`unwrap_or`、`is_ok`、`ok_or`、`to_option`、（`Result` 侧另有 `is_err` 等）泛型函数；**没有** `ok` / `err` 自由构造函数（2026-12-02 实测：`Result` 包的 12 个 `pub fn` 名单里没有这两项），构造 `Result` 用 `Result.Ok(..)` / `Result.Err(..)` 变体路径。concrete 的 `IntOption` 等类型已从 stdlib 删除。
 
 没有自动 prelude：使用前要显式 `use std.option`。`none` 是关键字，但它只是裸指针的空值（出现在 `Ty::Pointer` 上下文里），不是 `Option` 的缺失值字面量：把 `none` 拿去当 `Option[Int]` 用报 ``none` is only supported as a raw pointer value, found `std.option.Option[Int]``。`Option` 的空值写 `Option.None` 或 `none_option()`。
 
-stdlib 是普通 workspace：`stdlib/qlang.toml` 列出 5 个包，用本地路径依赖。没有 registry，也没有自动注入。
+stdlib 是普通 workspace：`stdlib/qlang.toml` 列出 11 个成员 = 10 个包（`core`、`option`、`result`、`array`、`test`、`string`、`io`、`memory`、`strconv`、`hashmap`）+ `examples/starter`，用本地路径依赖。没有 registry，也没有自动注入。
 
 ## 可调用值
 
@@ -53,7 +53,7 @@ stdlib 是普通 workspace：`stdlib/qlang.toml` 列出 5 个包，用本地路�
 
 ### 规则
 
-实例方法引用不作为 P0 语法糖。
+实例方法引用可用：取 `u.get` 得到一个可调用的值，再 `f()` 调用。实测 `let f = u.get; return f()` 走 `ql run` 返回 42（2026-12-02）。
 
 ## 元组与多值返回
 

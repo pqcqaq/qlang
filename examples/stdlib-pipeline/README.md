@@ -20,12 +20,13 @@
 ## 运行
 
 ```powershell
-cd F:\qlang
+cd <repo>
 .\target\debug\ql.exe run examples\stdlib-pipeline
 $LASTEXITCODE
 ```
 
-预期：**退出码 42**，并生成 `target/examples/stdlib-pipeline/summary.tsv`：
+预期：**退出码 42**，并生成 `target/examples/stdlib-pipeline/summary.tsv`。输出目录要先建好：
+程序不会自己建目录，缺 `target/examples/stdlib-pipeline/` 时退出码是 7（`STATUS_OUTPUT_UNWRITABLE`，实测 2026-12-02）。
 
 ```text
 # records: 7

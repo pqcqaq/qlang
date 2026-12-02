@@ -16,7 +16,7 @@
 - [开发计划](/roadmap/development-plan)
 - [编译器流水线](/architecture/compiler-pipeline)
 - [工具链设计](/architecture/toolchain)
-- [`/plans`](/plans/) 下的合并设计稿与归档切片稿
+- [`/plans/index`](/plans/index) 下的合并设计稿与归档切片稿
 
 ## 总体结论
 

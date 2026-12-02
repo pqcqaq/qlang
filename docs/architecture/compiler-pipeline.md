@@ -190,7 +190,7 @@ MIR 用显式 CFG 表达控制流与所有权动作，是 borrow、escape、drop
 - 稳定的 body / block / statement / local / scope / cleanup ID。
 - basic block 与 terminator 结构。
 - local / temp / return slot / lexical scope。
-- `defer` 注册与显式 cleanup 步骤。
+- `defer` 注册与显式 cleanup 步骤；cleanup 有两种 `CleanupKind`：`Defer { expr }` 与 `Drop { local }`（`crates/ql-mir/src/scope.rs:34-45`）。
 
 `if` / block tail / `while` / `loop` / `break` / `continue` 已 lower 到显式 CFG。`match` 与 `for` / `for await` 保持为结构化高层 terminator，不硬编码成状态机。
 
@@ -199,7 +199,7 @@ MIR 用显式 CFG 表达控制流与所有权动作，是 borrow、escape、drop
 - 它只跟踪 MIR local 的 moved-vs-usable 状态，不是完整 borrow checker。
 - block entry / exit 状态、read / write / consume 事件与 merge 规则已固定成可测试输出。
 - 只有一种用户可见消费语义会触发诊断：direct local receiver、唯一匹配的 method candidate、`move self`。
-- `RunCleanup` 驱动 deferred expr 的 read / consume / root-write，LIFO 顺序影响诊断。
+- `RunCleanup` 驱动 deferred expr 的 read / consume / root-write，LIFO 顺序影响诊断；同一个 `RunCleanup` 也驱动 `CleanupKind::Drop` 的代码生成（`crates/ql-codegen-llvm/src/renderer.rs:172-175` 按 `kind` 分两臂，`Drop` 走 `render_drop_glue`）。作用域退出顺序固定为 `defer` → 析构 → `StorageDead`（`crates/ql-mir/src/lower.rs:2823-2831`），所以析构的诊断排在 deferred expr 之后。
 - `move self` 的消费时机在参数求值之后。
 - `move` closure 创建会消费 direct-local captures；普通 capture 记一次真实 read。
 - closure 有稳定 MIR identity。`ql ownership` 渲染保守 may-escape facts。

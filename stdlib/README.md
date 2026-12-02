@@ -1,10 +1,10 @@
 # Qlang Stdlib
 
-> 最后同步：2026-12-01（按 `docs/design/standard-library.md` 迁到目标 API 后）
+> 最后同步：2026-12-02（复核成员数、验证命令与包限定调用）
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
 
-它由 `stdlib/qlang.toml` 描述，成员是 5 个包和 1 个示例。`ql` 通过本地路径依赖消费它。
+它由 `stdlib/qlang.toml` 描述，成员是 10 个包和 1 个示例。`ql` 通过本地路径依赖消费它。
 
 ## 包
 
@@ -15,6 +15,13 @@
 | `std.result` | 12 | `Result[T, E]` 及取值、成功侧/失败侧映射、与 `Option` 互转 |
 | `std.array` | 22 | 10 个数组结构 helper（`len` / `at` / `sort` …）+ `Vec[T]` 与 12 个 `vec_*` |
 | `std.test` | 6 | 泛型断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err` |
+| `std.string` | 21 | `String` 的查找、切分、大小写转换、拼接与替换 |
+| `std.io` | 20 | `FileHandle` / `File` 与读写、`read_file` / `write_file` 等文件级入口 |
+| `std.memory` | 20 | `Box` / `Block` 与 `*_bytes` 系列裸内存操作 |
+| `std.strconv` | 6 | `format_int` / `format_hex` / `parse_int` 一族整数与字符串互转 |
+| `std.hashmap` | 16 | `HashMap[K, V]` 的 `map_*` 系列插入、查询、删除与按槽遍历 |
+
+导出函数每个包按 `pub fn` 计数（2026-12-02 实测，逐包 `Select-String -Pattern '^\s*pub fn '`）：core 16、option 10、result 12、array 22、test 6、string 21、io 20、memory 20、strconv 6、hashmap 16，合计 149。
 
 ## 示例
 
@@ -95,7 +102,7 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 
 ## 已删除的历史 API
 
-迁移前的 `stdlib` 是「按类型后缀拆函数族」：五包共 171 个导出（`core` 55、`array` 17、`option` 6、`result` 10、`test` 83），名字全部带 `_int` / `_ints` / `_bool` / `_bools` / `_array`。现在净删 115 个（计入 `array` 后来新增的 13 个 `vec_*` 后 184 → 69）。
+迁移前的 `stdlib` 是「按类型后缀拆函数族」：当时的**五包**（core / array / option / result / test，今天已是 10 个包）共 171 个导出（`core` 55、`array` 17、`option` 6、`result` 10、`test` 83），名字全部带 `_int` / `_ints` / `_bool` / `_bools` / `_array`。现在净删 115 个（计入 `array` 后来新增的 13 个 `vec_*` 后 184 → 69）。
 
 - `std.core` 删 39 个：`*_bounds_*` 5 个、`lower_bound_int` / `upper_bound_int` / `range_span_int` / `abs_diff_int` 4 个（等价物是 `min` / `max` / `diff`）、`is_*` 16 个、`in_*` / `is_outside_*` 6 个、`is_ascending_ints` / `is_strictly_ascending_ints` / `is_descending_ints` / `is_strictly_descending_ints` 4 个、9 个布尔 wrapper（`not_bool` / `and_bool` / `or_bool` / `xor_bool` / `implies_bool` / `all_bools` / `any_bools` / `none_bools` / `bool_to_int`）。谓词现在由调用方一行写出（`value % 2 == 0`），数组布尔谓词用 `array.any` / `array.all` 加一个 `(Bool) -> Bool`。
 - `std.array` 删 14 个结构 helper 与纯转发：`first_array` / `last_array`（并入 `first_or` / `last_or`）、`count_mismatches_array`、`repeat_array`（语言级 `[value; N]`）、`sum_int_array` / `product_int_array` / `average_int_array` / `max_int_array` / `min_int_array`（数值归 `core`）、`all_bool_array` / `any_bool_array` / `none_bool_array`（用 `any` / `all`）。`at_array_or` 由三参改名 `at` 并改为返回 `Option[T]`。
@@ -125,7 +132,7 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 "std.test" = "../stdlib/packages/test"
 ```
 
-源码按 package path 平铺导入（包限定调用在 codegen 阶段仍不支持，`core.max(...)` 会报 `LLVM IR backend foundation cannot lower unresolved names`）：
+源码按 package path 平铺导入。模块限定调用今天分两种写法（2026-12-02 实测，探针在 `target/docs-fix/probe/mq`）：`use std.core` 之后直接写 `core.max(2, 1)` **可用**（exit 41）；`use std.core as c` 之后写 `c.max(2, 1)` **也可用**（exit 41）；但把包路径整体写成调用前缀的 `std.core.max(2, 1)` 仍报 `LLVM IR backend foundation cannot lower unresolved names`。回归见 `crates/ql-cli/tests/project_run_dependency_module_qualified_calls.rs:85-95`。
 
 ```ql
 use std.array.len as len
@@ -137,8 +144,8 @@ use std.test.assert_eq as assert_eq
 ## 创建项目
 
 ```powershell
-.\target\debug\ql.exe project init D:\Projects\my-qlang-app --stdlib D:\Develop\Projects\qlang\stdlib
-.\target\debug\ql.exe project init D:\Projects\my-qlang-workspace --workspace --name app --stdlib D:\Develop\Projects\qlang\stdlib
+.\target\debug\ql.exe project init <app-dir> --stdlib <repo>/stdlib
+.\target\debug\ql.exe project init <workspace-dir> --workspace --name app --stdlib <repo>/stdlib
 ```
 
 第一条生成 `qlang.toml`、`src/lib.ql`、`src/main.ql` 和 `tests/smoke.ql`。
@@ -156,7 +163,7 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib
 ```
 
-四条都应退出 0。四条现在实测：`check` 7 个 `ok`、0 error；`emit-interface --check` 6 个 `ok interface`；`test` 是 6 passed、0 failed（2026-11-30 实测）。
+四条都应退出 0。四条现在实测（2026-12-02）：`check --sync-interfaces` 12 行 `ok:`（10 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` 11 个 `ok interface`；`test` 是 11 passed、0 failed。
 
 单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
 
@@ -164,13 +171,13 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib/packages/core --package std.core
 ```
 
-不带 `--package` 的 `ql test stdlib/packages/core` 会跑 6 个包。
+不带 `--package` 的 `ql test stdlib/packages/core` 会按整个 workspace 跑（今天 11 个成员，实测 `1 passed; 10 failed`，其余包报 `test failed to build`，因为它们依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析）。
 
 `unwrap` / `expect` / `unwrap_ok` / `expect_ok` 在失败分支调 `extern "c" fn exit`。`std.option` 把它声明为 `pub extern "c" fn exit(code: Int)`，所以消费方不必自己声明；`std.result` 保持私有（两个直接依赖不能导出同名符号），只调 `std.result` 取值族的程序要在自己的源码里写一份 `extern "c" fn exit(code: Int)`。
 
 ## `.qi` 接口产物
 
-- 5 个包的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 6 个。
+- 10 个包的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 11 个（`git ls-files 'stdlib/*.qi'` 实测 11）。
 - `.gitignore` 用 `*.qi` 加白名单管理：`!stdlib/packages/*/*.qi`、`!stdlib/examples/*/*.qi`。
 - `stdlib/qlang.lock` 也在版本控制里。
 - `check --sync-interfaces` 重建这些 `.qi`。`project emit-interface --check` 只校验，不写盘。

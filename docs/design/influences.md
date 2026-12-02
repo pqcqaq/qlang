@@ -42,7 +42,7 @@
 - 同名时 `impl` 方法优先于 `extend`，冲突有专门诊断
 - 支持延迟解析的类型路径与块内 `async` 方法
 
-原文的“扩展方法必须显式导入”在代码里没有对应门控，按设计方向处理。
+原文的“扩展方法必须显式导入”今天有对应门控：跨包的 `extend` 方法要 `use` 到才可见，不 import 报 `unknown member`（2026-12-02 实测：跨包 `extend String` 的 `size` 在 `use dep.String.size` 后可用，去掉 `use` 后报 `unknown member`；回归测试 `crates/ql-cli/tests/project_run_dependency_builtin_extend_methods.rs:72-76`、`project_test_current_package_builtin_extend_methods.rs:205-217`）。
 
 ### 4. 命名参数和默认参数
 
@@ -50,7 +50,7 @@
 
 - 命名传参可用：`shift(delta: 2, value: 3)`
 - `struct` 字段可声明默认值
-- 省略带默认值的字段时 build 在生成聚合处失败，默认值填充未接通
+- 省略带默认值的字段时 `ql check` 通过，但 `ql build` 在 LLVM 后端生成聚合处 panic（`prepared struct aggregate at ... should provide every declared field`，`crates/ql-codegen-llvm/src/renderer.rs:7028-7029`）；默认值填充未接通
 - 函数签名不支持 `port: Int = 8080`，报参数列表解析错误
 
 ## 从 Go 借什么

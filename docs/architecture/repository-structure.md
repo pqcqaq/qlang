@@ -15,7 +15,7 @@
 ```text
 .
 ├─ crates/             # Rust workspace：18 个 crate，编译器和工具链全部实现
-├─ stdlib/             # 仓库内标准库 workspace，含 5 个包
+├─ stdlib/             # 仓库内标准库 workspace，含 10 个包
 ├─ editors/vscode/     # VSCode 扩展 qlang（thin client）
 ├─ docs/               # VitePress 文档站
 ├─ examples/           # C / Rust 宿主互操作示例
@@ -58,7 +58,7 @@ crates/
 
 每个 crate 的 `src/lib.rs` 是门面：`//!` crate 文档加 `mod` 声明，加一组显式 `pub use` 白名单。实现放在按职责命名的子模块里，子模块默认私有。`ql-cli` 没有 `src/lib.rs`，它是纯 bin crate，入口在 `src/main.rs`。`ql-lsp` 同时有 lib 与 bin：`src/lib.rs` 只声明模块并导出 `Backend`，`src/main.rs` 是 `qlsp` 入口。
 
-门面拆分进度（`src/lib.rs` 行数，17 个 lib crate 合计 373 行）：
+门面拆分进度（`src/lib.rs` 行数，17 个 lib crate 合计 **382** 行；2026-12-02 复核，逐 crate 数行数相加）：
 
 | crate | `src/lib.rs` 行数 | 子模块 |
 | --- | --- | --- |
@@ -72,18 +72,18 @@ crates/
 | `ql-diagnostics` | 16 | `codes.rs`、`diagnostic.rs`、`render.rs` |
 | `ql-fmt` | 17 | `entry.rs`、`exprs.rs`、`items.rs`、`stmts.rs`、`text.rs`、`types.rs` |
 | `ql-runtime` | 17 | `capability.rs`、`executor.rs`、`hook.rs`、`signature.rs` |
-| `ql-project` | 42 | `error.rs`、`manifest.rs`、`paths.rs`、`render.rs`、`interface.rs`、`status.rs`、`lock.rs`、`graph.rs`、`targets.rs`、`edit.rs` |
-| `ql-analysis` | 51 | `analysis_queries.rs`、`package.rs`、`package_analysis.rs`、`binding.rs`、`completion_*.rs`、`*_occurrences.rs`、`query.rs`、`rename.rs`、`types.rs` 等 20 个模块文件，加 `runtime.rs` 与 `src/tests.rs` |
-| `ql-typeck` | 14 | `checker.rs`、`types.rs`、`typing.rs`、`duplicates.rs` |
+| `ql-project` | 44 | `error.rs`、`manifest.rs`、`paths.rs`、`render.rs`、`interface.rs`、`status.rs`、`lock.rs`、`graph.rs`、`targets.rs`、`edit.rs` |
+| `ql-analysis` | 52 | `analysis_queries.rs`、`package.rs`、`package_analysis.rs`、`binding.rs`、`completion_*.rs`、`*_occurrences.rs`、`query.rs`、`rename.rs`、`types.rs` 等 22 个模块文件，加 `runtime.rs` 与 `src/tests.rs`（`src/` 共 24 个 `.rs`） |
+| `ql-typeck` | 19 | `checker.rs`、`drop_impl.rs`、`duplicates.rs`、`trait_impls.rs`、`type_size.rs`、`types.rs`、`typing.rs`（8 个 `.rs`，含 `lib.rs`） |
 | `ql-driver` | 25 | `build/`、`ffi/`、`toolchain.rs`、`atomic_write.rs` |
 | `ql-parser` | 14 | `error.rs`、`parser/` |
 | `ql-lsp` | 11 | `backend.rs`、`bridge.rs`、`editor_features.rs`、`store.rs` |
-| `ql-codegen-llvm` | 26 | `api.rs`、`layout.rs`、`literals.rs`、`shapes.rs`、`abi.rs`、`analysis.rs`、`naming.rs`、`emitter.rs`、`renderer.rs`、`error.rs` |
+| `ql-codegen-llvm` | 27 | `api.rs`、`layout.rs`、`literals.rs`、`shapes.rs`、`abi.rs`、`analysis.rs`、`mono.rs`、`naming.rs`、`emitter.rs`、`renderer.rs`、`error.rs` |
 
 依赖方向自下而上：
 
 - `ql-span` 与 `ql-runtime` 无内部依赖。
-- `ql-analysis` 依赖 12 个内部 crate。
+- `ql-analysis` 依赖 12 个内部 crate（`crates/ql-analysis/Cargo.toml` 的 `[dependencies]`：ast、diagnostics、hir、borrowck、lexer、mir、parser、project、resolve、runtime、span、typeck）。
 - `ql-cli` 与 `ql-lsp` 在依赖图顶层。
 
 crate 内回归分布：
@@ -92,7 +92,7 @@ crate 内回归分布：
 | --- | --- |
 | `ql-hir` | `lowering.rs` |
 | `ql-resolve` | `rendering.rs`、`scopes.rs`、`type_resolution.rs`、`value_resolution.rs` |
-| `ql-typeck` | `async_typing.rs`、`duplicates.rs`、`rendering.rs`、`typing.rs` |
+| `ql-typeck` | `associated_calls.rs`、`async_typing.rs`、`drop_semantics.rs`、`duplicates.rs`、`field_visibility.rs`、`generic_impl_methods.rs`、`generics.rs`、`overloads.rs`、`question_mark.rs`、`question_mark_extern_enum.rs`、`rendering.rs`、`trait_impls.rs`、`type_size.rs`、`typing.rs`、`unknown_numeric_operand.rs`（15 个） |
 | `ql-analysis` | `queries.rs`、`package_queries.rs`、`package_symbols.rs`、`package_rename.rs`、`package_completion.rs`、`package_import_local_roots.rs` |
 | `ql-mir` | `lowering.rs` |
 | `ql-borrowck` | `ownership.rs` |

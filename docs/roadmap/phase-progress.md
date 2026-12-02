@@ -60,4 +60,4 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 - [自举路线图](/plans/2026-11-29-self-hosting-roadmap)
 - [当前支持基线](/roadmap/current-supported-surface)
 - [开发计划](/roadmap/development-plan)
-- [设计稿总览](/plans/)
+- [设计稿总览](/plans/index)

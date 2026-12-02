@@ -392,7 +392,7 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 
 这条决定了 `std.test` 不能只留 6 个 `assert_eq[T]` 就宣称「断言通用」：它对数组/枚举是**假通过**。要 `assert_eq` 真正可用于聚合值，需要**派生结构相等性（structural equality derive）**，或至少让 `==` 对聚合类型在类型检查阶段报错而不是留到 codegen。
 
-**4. 限定调用 `core.max_int(...)` 不可用。** `ql check` 回 `ok`，`ql run` 报：
+**4. 模块限定调用（`core.max_int(...)`）——2026-12-02 复核后已可用，本条的当年形态如下。** 今天的规则是：`use std.core` 之后写 `core.max(...)` 可用（`ql run` exit 41 的探针）；不起别名写全 `std.core.max(...)` 仍报 `cannot lower unresolved names`；`use <dep> as <alias>` 之后 `<alias>.max(...)` 也可用。当年的形态：`ql check` 回 `ok`，`ql run` 报：
 
 ```
 error: LLVM IR backend foundation cannot lower unresolved names

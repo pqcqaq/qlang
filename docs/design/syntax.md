@@ -27,12 +27,12 @@
 | `struct`、`data struct`、`enum`、`trait`、`impl` | 已实现 |
 | `self` / `var self` / `move self` | 已实现 |
 | `extend`（用户定义类型） | 已实现 |
-| `extend`（`Int`、`String` 等内建类型） | 已实现（2026-11-30）；方法只在声明模块内可见 |
+| `extend`（`Int`、`String` 等内建类型） | 已实现（2026-11-30）；方法经 `use` 后可跨模块、跨包使用（2026-12-02 实测） |
 | 命名参数 | 已实现 |
 | 参数默认值 | 未支持 |
 | `for` / `while` / `loop` / `break` / `continue` / `defer` | 已实现 |
 | `if` / `match` 表达式、守卫、`..` | 已实现 |
-| `?` | 已实现（2026-12-01）：操作数为 `Result[T, E]` / `Option[T]` 时求值为成功载荷，错误原样提前返回；跨包值上仍报错 |
+| `?` | 已实现（2026-12-01）：操作数为 `Result[T, E]` / `Option[T]` 时求值为成功载荷，错误原样提前返回；跨包值同样可用（2026-12-02 实测） |
 | `Result` / `Option` | 由 stdlib 包提供，非内建 |
 | `f"..."` | 仅词法接受，不做插值 |
 | `async` / `await` / `spawn` / `for await` | 已实现（最小子集） |
@@ -265,7 +265,7 @@ static BUILD_LABEL: String = "dev"
 约定：
 
 - `const` 用于编译期常量
-- `static` 用于有固定地址的全局值
+- `static` 没有存储对象：MIR 把 static 引用折叠成初始化表达式，对 static 赋值在类型检查阶段直接报 `cannot assign to static`（2026-12-02 实测）
 - 全局可变值不在当前推荐路径
 
 ### 类型别名与不透明类型
@@ -817,7 +817,7 @@ data struct Config {
 - `if value is Text { ... }` 在 parser 报 ``expected `{` to start block``
 - `{ ... } satisfies ServerConfig` 报 `expected expression`
 
-`as` 已实现，但只做整型互转（`Int`、`U8`、`U64`、`USize` 等整型之间）：
+`as` 已实现：整型互转（`Int`、`U8`、`U64`、`USize` 等整型之间）、指针互转、指针转整数：
 
 ```ql
 fn main() -> Int {
@@ -828,7 +828,7 @@ fn main() -> Int {
 }
 ```
 
-`as` 是后缀运算符，高于所有二元运算符，可链式。非整型转换报 ``cast from `Bool` to `Int` is not supported by `as` yet; only integer to integer casts are supported``；指针转换同样走这个错，`ptr as *const U8` 不再是 parse error。
+`as` 是后缀运算符，高于所有二元运算符，可链式。既不是整型互转也不是指针互转/指针转整数的转换报 ``cast from `Bool` to `Int` is not supported by `as` yet; only integer to integer, pointer to pointer, and pointer to integer casts are supported``。指针互转（`*mut Int as *mut U8`、`*mut U8 as *mut Int`）与指针转整数（`*mut U8 as Int`）已实现并可通过 `ql build` 跑到运行期（2026-12-02 实测）。
 
 运行期类型判定需要后续设计，当前没有替代语法。
 
@@ -1089,13 +1089,13 @@ fn pick(result: Result[Int, Int]) -> Int {
 
 ### 错误传播
 
-`?` 是**有类型的提前返回**（2026-12-01 落地）。parser 接受 `expr?`（`crates/ql-parser/src/parser/expr.rs:376`）；类型检查见`crates/ql-typeck/src/typing.rs:1514` 的 `check_question`。
+`?` 是**有类型的提前返回**（2026-12-01 落地）。parser 接受 `expr?`（`crates/ql-parser/src/parser/expr.rs:376`）；类型检查见 `crates/ql-typeck/src/typing.rs:1519` 的 `check_question`。
 
 - 操作数是枚举且带 `Ok`+`Err` 或 `Some`+`None` 变体对时，`?` 求值为**成功载荷** `T`。
 - 错误路径把**错误载荷原样**装回函数返回类型的同名错误变体（不包装、不 cast），写进返回槽，然后走与 `return` 同一套作用域退出（`defer` 逆序 + 析构），所以错误路径上的清理与正常返回一致。
 - 只允许出现在返回 `Result` / `Option` 的函数里；错误类型不一致、枚举不同、操作数不是这两种，各有一条专门诊断（「returns the error unchanged」「cannot propagate ... from a function that returns」「expects a `Result` or `Option` value」）。
 - **`?` 的值是载荷，不是原来的 `Result`**：`Result[Int, Int]` 上 `?` 的类型是 `Int`，`Option[Int]` 上是 `Int`。所以 `fn f() -> Result[Int, Int]` 里写 `return g(x)?` 是类型错（`return value has type mismatch: expected `Result[Int, Int]`, found `Int``），要写成 `return Result.Ok(g(x)?)`；要用载荷就 `let value: Int = g(x)?`（2026-12-02 实测）。
-- **已知边界**：`defer` 里的 `?` 被后端拒绝（`does not support cleanup lowering yet`）；**跨包**的 `std.result.Result` / `std.option.Option` 值上仍报 `expects a `Result` or `Option` value`（`?` 读的是本地 module 的 item，依赖包的类型解析不到，issue 见 `current-supported-surface.md`）。
+- **已知边界**：`defer` 里的 `?` 被后端拒绝（`does not support cleanup lowering yet`）。跨包的 `std.result.Result` / `std.option.Option` 值上 `?` 已可用（2026-12-02 实测 `ramdon_tests/executable_examples/83_sync_result_question_mark_across_packages.ql`，退出码 42），不再是边界。
 
 实际写法（2026-12-02 实测 `ql run` exit 42）：
 
@@ -1123,7 +1123,7 @@ fn main() -> Int {
 }
 ```
 
-**`use std.result.ok` 这类「返回 `Result` 的自由构造函数」今天还不能用**：`ok(value)` / `err(code)` 在 codegen 报 `LLVM IR backend foundation does not support imported value lowering yet`（`crates/ql-codegen-llvm/src/emitter.rs:7049`）；构造 `Result` 请直接用 `Result.Ok(..)` / `Result.Err(..)` 变体路径。
+**`use std.result.ok` 这类「返回 `Result` 的自由构造函数」今天还不能用**：`ok(value)` / `err(code)` 在 codegen 报 `LLVM IR backend foundation does not support imported value lowering yet`（`crates/ql-codegen-llvm/src/emitter.rs:7057`）；构造 `Result` 请直接用 `Result.Ok(..)` / `Result.Err(..)` 变体路径。
 `Result` 与 `Option` 来自 stdlib 包 `std.result` / `std.option`，不是内建类型，也不自动导入。
 
 ### 异步
@@ -1161,7 +1161,7 @@ async fn run() -> Int {
 }
 ```
 
-判定依据：`crates/ql-typeck/src/types.rs:311`（`Task` 单段路径映射为 `Ty::TaskHandle`）。
+判定依据：`crates/ql-typeck/src/types.rs:321-327`（`Task` 单段路径映射为 `Ty::TaskHandle`，落点在 `:327`）。
 
 ### 并发
 
@@ -1261,12 +1261,12 @@ extern "c" pub fn q_add(left: I32, right: I32) -> I32 {
 
 | 设想 | 现状 | 边界 |
 | --- | --- | --- |
-| `?` 错误传播 | 已实现（2026-12-01） | 操作数须是带 `Ok`+`Err` / `Some`+`None` 的枚举，所在函数须返回同类；`defer` 内与跨包 `Result`/`Option` 仍拒绝 |
+| `?` 错误传播 | 已实现（2026-12-01） | 操作数须是带 `Ok`+`Err` / `Some`+`None` 的枚举、所在函数须返回同类；跨包 `Result`/`Option` 已可用，只剩 `defer` 内仍拒绝 |
 | `is` / `satisfies` | 保留字占位 | 无表达式语法 |
 | `as` 非整型转换 | 指针互转与指针转整数已实现 | `Bool`、opaque 别名仍报 “only integer to integer, pointer to pointer, and pointer to integer casts” |
 | `f"..."` 插值 | 仅词法接受 | 文本原样输出，`{...}` 不展开 |
 | 参数默认值 | 未支持 | 只支持 struct 字段默认值 |
-| 内建类型的 `extend` | 已实现 | `Int` / `String` / 数组 / 指针 / 元组 / 函数类型都能挂方法；泛型接收者能检查不能生成；跨包 `extend <builtin>` 只对直接依赖、且只在 `ql run` 路径可见 |
+| 内建类型的 `extend` | 已实现 | `Int` / `String` / 数组 / 指针 / 元组 / 函数类型都能挂方法；泛型接收者能检查不能生成；跨包 `extend <builtin>` 在 `use` 到方法后可用（`ql run` 与 `ql test` 两条路径都已实测），自由函数形态仍不可用 |
 | `copy(...)`、`Debug`、`to_string` | 未支持 | `data struct` 只有 `==` |
 | map 字面量与 `std.collections` | 未支持 | 只有数组、重复数组、元组 |
 | 浮点与字符字面量 | 未支持 | 只有整数、字符串、布尔、`none` |

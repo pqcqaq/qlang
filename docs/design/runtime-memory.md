@@ -33,9 +33,9 @@
 | 非逃逸值栈分配 | 未单独分析；局部值一律 `alloca` 到栈 |
 | 短生命周期区域分配 | 未实现 |
 | 移动后使用检查 | 已实现 |
-| 析构顺序推导 | 未实现，只有 `defer` 的 cleanup 顺序 |
+| 析构顺序推导 | 已实现：`MirScope.drops` + `CleanupKind::Drop`，作用域退出先 `defer`（逆序）再析构（逆序）再 `StorageDead` |
 
-`crates/ql-mir/src/scope.rs` 的 `CleanupKind` 只有 `Defer` 一个变体。堆分配只出现在 async 帧与任务对象，见 `crates/ql-codegen-llvm/src/lib.rs` 的 `render_program_runtime_support`。运行期没有 GC。
+`crates/ql-mir/src/scope.rs:34-45` 的 `CleanupKind` 有 `Defer { expr }` 与 `Drop { local }` 两个变体，`MirScope.drops` 在 `:12-15`；作用域退出的顺序在 `crates/ql-mir/src/lower.rs:2809-2835`（逆序 `RunCleanup` → `emit_scope_drops` → 逆序 `StorageDead`）。堆分配只出现在 async 帧与任务对象，见 `crates/ql-codegen-llvm/src/lib.rs` 的 `render_program_runtime_support`。运行期没有 GC。
 
 移动检查的实际效果：`move self` 或 `move` 捕获后再用原值，报 ``local `x` was used after move``。分支上可能已移动时报 ``may have been moved on another control-flow path``。重新赋值后恢复可用。`ql ownership` 可打印可用性与事件轨迹。
 
@@ -63,9 +63,9 @@
 
 目标形态：作用域退出自动释放资源、`defer` 控制清理顺序、FFI 资源经包装类型接入析构。
 
-现状：`defer expr` 可解析、可检查，并进入 MIR 的 cleanup。没有析构器与 `Drop`，MIR 里没有对应节点。FFI 资源包装类型未实现。文件句柄、套接字、锁与映射内存的自动释放要等这些机制补齐。
+现状：`defer expr` 可解析、可检查，并进入 MIR 的 cleanup。析构器与 `Drop` 已落地：MIR 有 `CleanupKind::Drop` + `$drop_flag` + `RunCleanup` 节点，`std.io` 的 `File` 就用 `impl Drop` 自动关闭。FFI 资源包装类型已有一个样板（`File` / `FileHandle`，见 [destructors.md 第十节](destructors.md)）；套接字、锁与映射内存本身仍未实现。
 
-`defer` 的可观测行为已实测（2026-12-01，`ql.exe run`）：作用域退出按逆注册序执行；`return`、`break` 路径都会执行；循环体内每轮注册每轮执行。`impl Drop for X` 今天能编译、能显式 `b.drop()`，但编译器不认识 `Drop` 这个名字（不写自己的 trait 声明会报 ``unresolved type `Drop` ``），也没有任何退出作用域的自动调用（`ql mir` 里 `cleanups=[]`）。
+`defer` 的可观测行为已实测（2026-12-01，`ql.exe run`）：作用域退出按逆注册序执行；`return`、`break` 路径都会执行；循环体内每轮注册每轮执行。`impl Drop for X` 今天能编译、能运行，且**作用域退出会自动调用析构**（2026-12-02 实测：`ql mir` 里带 `impl Drop` 的局部有 `drop_flag`、scope 的 `drops=[c0]`，退出时出现 `run_cleanup c0` 与 `drop lN`，形如 `c0 drop l2 @ s0`；`ramdon_tests/executable_examples/77_sync_destructors_run_at_scope_exit.ql` exit=42）。`drop` 不能被显式调用（`the destructor `drop` cannot be called; it runs automatically when the value leaves scope`）。
 
 析构器、`Drop` 顺序、条件析构、FFI 句柄的完整设计见 [析构与确定性释放](destructors.md)。
 

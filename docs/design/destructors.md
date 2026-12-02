@@ -26,12 +26,12 @@
 | 循环体内 `defer` 每轮都注册都执行 | 已实测 | `q4_loop_defer_1000.ql` exit=1001（3 轮各 +1000） |
 | `trait` + `impl Trait for X` 静态派发 | 已实测可用 | `trait Score { fn score(self) -> Int }` + `impl Score for Counter`，exit 符合断言 |
 | 用户自己写 `trait Drop` 并 `impl Drop for X` | 已实测能编译能运行，但**编译器不认识这个名字** | `p2_drop_trait.ql` exit=0；去掉自己的 trait 声明后 `impl Drop for Body` 报 ``unresolved type `Drop` ``（`pn_drop_unresolved.ql`） |
-| 作用域退出自动调用析构 | 已实测**不发生** | `p3_auto_drop.ql`：inherent `fn drop(move self)`，`ql mir` 里 `cleanups=[]`，作用域退出只有 `storage_dead` |
+| 作用域退出自动调用析构 | 已实测**会发生**（2026-12-02 复核，旧行“不发生”作废） | 带 `impl Drop` 的类型：`ql mir` 里该局部带 `drop_flag`、scope 的 `drops=[c0]`、作用域退出出现 `run_cleanup c0` 与 `drop lN`；`ramdon_tests/executable_examples/77_sync_destructors_run_at_scope_exit.ql` exit=42 |
 | 结构体默认可复制 | 已实测 | `p18_copyable.ql`：`let b = a; consume(a); consume(b)` exit=3，无移动错误 |
 | 句柄结构体可复制 | 已实测 | `pg_handle_copy.ql`：`*mut U8` 字段的 struct 连 `let w2 = w` exit=0 |
 | `move self` 消费后使用被拒 | 已实测 | `v4_twice_take.ql` 报 ``local `f` was used after move ... consumed here by `move self` method `take` `` |
 | `move` 闭包捕获整体消费 | 已实测 | `ps_move_capture.ql` 报 ``captured here by `move` closure`` |
-| `trait impl` 一致性检查 | 已实测**完全不检查** | 缺方法体 `p29_missing_method.ql`、签名不符 `pd_wrong_sig.ql`、多写方法 `pe_extra_method.ql`、重复 impl `p30_dup_impl.ql`，`ql check` 全部 ok |
+| `trait impl` 一致性检查 | 已实测**已部分检查**（2026-12-02 复核） | 缺方法体、签名不符、多写方法仍放行；但重复 impl 报 `duplicate implementation`（`crates/ql-typeck/src/drop_impl.rs:295`），一个 `Drop` 里写两个 `drop` 报 ``duplicate `drop` in one `Drop` implementation``（`:387`），析构器返回类型必须是 `Void`（`:456`） |
 | 泛型 `impl Drop for Holder[T]` | 已实测**明确拒绝**（2026-12-01 起是类型检查诊断） | `error: generic \`Drop\` implementations are not supported yet: \`impl[T] Drop for ...\` has no monomorphized destructor` |
 | 具体实例化 `impl Drop for Holder[Int]` | 已实测可用 | `p19_generic_drop_concrete.ql` exit=0 |
 | `defer` 里调方法 | 已实测**可用**（2026-12-01 修复） | 曾是编译器 panic（`u1_defer_method.ql` 报 `internal compiler error: prepared bool guard lowering ...`）；提交 `defer` 方法调用的 lowering 后，`defer trail.mark(1)` / `defer borrowed.scale(3)` 均按逆序执行，见 `ramdon_tests/executable_examples/74_sync_deferred_method_calls.ql` 与 golden `cleanup_method_call`。`String` 字面量实参已放开（2026-12-01，`fixtures/codegen/pass/cleanup_string_literal_argument.ql` 与其 golden） |
@@ -41,9 +41,9 @@
 
 三处关键代码形状（已读源码，非猜测）：
 
-- `crates/ql-mir/src/scope.rs:31-33` 的 `CleanupKind` 只有 `Defer { expr: ExprId }` 一个变体
-- `crates/ql-mir/src/lower.rs:2291` `emit_scope_exit` 沿 scope 链向上，每层先逆序跑 `cleanups`（`RunCleanup`），再逆序 `storage_dead` 局部
-- `crates/ql-codegen-llvm/src/emitter.rs:4093-4104` `supports_cleanup_action` 是**对 `CleanupKind` 的非穷尽 `match`**——新增变体会让编译器替实现方点名所有要补的落点
+- `crates/ql-mir/src/scope.rs:34-45` 的 `CleanupKind` 有两个变体：`Defer { expr: ExprId }` 与 `Drop { local: LocalId }`；`MirScope.drops` 在 `:12-15`
+- `crates/ql-mir/src/lower.rs:2809` `emit_scope_exit` 沿 scope 链向上，每层先逆序跑 `cleanups`（`RunCleanup`，`:2823`），再跑 `emit_scope_drops`（`:2830`），最后逆序 `storage_dead` 局部（`:2831`）
+- `crates/ql-codegen-llvm/src/emitter.rs:4472` `supports_cleanup_action` 是对 `CleanupKind` 的**穷尽 `match`**（`:4479-4487`，含 `CleanupKind::Drop { .. } => true`）——`CleanupKind` 再加变体时编译器仍会替实现方点名所有要补的落点
 
 最后一条很重要：`CleanupKind` 加一个变体，编译器会精确告诉你少实现了哪些地方。实现方不需要自己找。
 
@@ -83,7 +83,7 @@ impl Drop for File {
 | 规定 | 内容 |
 | --- | --- |
 | 方法集固定 | 恰好一个 `fn drop(move self) -> Void`。多一个、少一个、签名不同、返回非 `Void`、接收者不是 `move self` 全部是编译错误 |
-| 每个类型最多一个 `impl Drop for X` | 第二个报错（今天已实测：重复 impl 静默通过） |
+| 每个类型最多一个 `impl Drop for X` | 第二个报 `duplicate implementation`（2026-12-02 复核 `crates/ql-typeck/src/drop_impl.rs:295`） |
 | 孤儿规则 | `impl Drop for X` 只能写在本包里；对外部包的 `X` 实现报错。理由：析构器是布局级契约，跨包实现会让"这个类型的释放点在哪"无法静态确定 |
 | `Drop` 不能被 `impl` 成别的东西 | `impl Drop for X` 之外不得出现 `impl` 别的 trait 为 `Drop`；`Drop` 也不能作为普通 trait 被 `impl Drop for Drop` 之类玩法 |
 | `Drop::drop` 不参与方法查找 | 用户写不出 `b.drop()`——它与自有 `drop` 方法同名时会立刻变成歧义（已实测：`q2_ambiguous.ql` 报 `ambiguous method `m` on type `P`）。规定 `drop` 这个名字在实现了 `Drop` 的类型上不能再做 inherent 方法名，`ql check` 报错 |
@@ -182,7 +182,7 @@ bb_skip: storage_dead f
 
 | 行为 | 状态 | 证据 |
 | --- | --- | --- |
-| 数组 `[T; N]` 的元素按下标析构 | **已实现** | `ramdon_tests/executable_examples/81_sync_array_elements_drop_in_index_order.ql` exit=42（`[Item; 3]` 各析构一次，按下标 1→2→3 记成 `10203`）；golden `tests/codegen/pass/drop_glue_array.ll`（每个元素一次 `getelementptr` + `call void @ql_2_drop`） |
+| 数组 `[T; N]` 的元素按下标析构 | **已实现** | `ramdon_tests/executable_examples/81_sync_array_elements_drop_in_index_order.ql` exit=42（`[Item; 3]` 各析构一次，按下标 1→2→3 记成 `10203`）；golden `tests/codegen/pass/drop_glue_array.ll:8`（每个元素一次 `getelementptr` + `call void @ql_drop_glue_array_2_drop`；符号形如 `ql_<module身份>_<item index>_<name>`，见 `crates/ql-codegen-llvm/src/naming.rs:541-548`） |
 | 元组的元素按下标析构 | **已实现** | `target\impl-drop2\probes\tup2.ql` exit=42（`(Item, Item)` 依次析构，记成 `102`） |
 | 无自有 `impl Drop`、但字段有析构的聚合仍析构字段 | **已实现（传递式）** | `target\impl-drop2\probes\transitive.ql` 追加 `I`；`10b-array-of-drop` 从 0 次析构变为 `DD`；`06e-field-init` 从 0 次变为 `I` |
 | 返回值内嵌局部不被被调方析构 | **已实现** | `target\audit-drop\18d-return-embedded-uaf` 从 `CE` 变为 `EP` exit=5（`make_mid` 里 `$return` 之后不再跑源局部的析构） |
@@ -297,7 +297,7 @@ fn main() -> Int {
 - 无 GC、无引用计数、无 `Shared[T]`/`Weak[T]`/`Mutex[T]`（`docs/design/runtime-memory.md:42-58` 已记全部未实现）
 - 无借用语法，用户写不出引用
 - `defer` 保留：它是"顺序敏感、类型化不了"的清理（写日志、恢复全局标志），析构替代不了它
-- 数组/`Vec` 的容量增长与元素析构：`Vec[T]` 本身不存在（自举路线图阶段 B 把它列为缺口），所以 `Vec` 的元素析构跟着它一起不做；**固定长度数组 `[T; N]` 与元组的元素析构已实现**（2026-12-01，按下标逐个析构）
+- 数组/`Vec` 的容量增长与元素析构：`Vec[T]` 已在 stdlib 里（`stdlib/packages/array/src/lib.ql:125` 的 `pub struct Vec[T]`），缺的只是它的元素析构（它按指针 + 容量手工管理，不走 `[T; N]` 的逐个析构）；**固定长度数组 `[T; N]` 与元组的元素析构已实现**（2026-12-01，按下标逐个析构）
 
 ## 八、一条不可绕开的语义决定：`impl Drop` 的类型失去复制语义
 
@@ -313,7 +313,7 @@ fn main() -> Int {
 | 析构时靠引用计数判断"最后一个" | 无 | 违反"不做引用计数"（第 7 节），且要原子操作 |
 | **`impl Drop` 的类型自动不可复制** | 复制点静默变移动，编译器负责报错 | 与今天的复制行为不同（已实测 `p18_copyable.ql` 是 exit=3，允许两次传参），需要诊断写得让人看得懂 |
 
-选第三条。它复用的全是已有机制：`ql-borrowck` 的移动状态机、`MoveReason`、``local `x` was used after move`` 与 `may have been moved on another control-flow path` 两条现成诊断。实现上是给 `MoveReason` 加一个 `MoveCopyOfDropType`（或按现有名称风格命名），**不加语法、不加类型系统表面**。
+选第三条。它复用的全是已有机制：`ql-borrowck` 的移动状态机、`MoveReason`、``local `x` was used after move`` 与 `may have been moved on another control-flow path` 两条现成诊断。实现上已给 `MoveReason` 加了 `MoveDroppableValue`（`crates/ql-borrowck/src/moves.rs:52-54`，2026-12-02 复核已落地），**不加语法、不加类型系统表面**。
 
 用户可见的变化，必须接受：
 
@@ -342,7 +342,7 @@ consume(f)      // 报错：local `f` was used after move
 | 3 | `ql-borrowck` | 移动点清 flag；`Drop` 类型的复制点按第 8 节变移动；字段移动 vs `Drop` 的限制按第 4 节报错 | `ql check`：`v4_twice_take.ql` 仍报 used after move；`p18_copyable.ql` 在 `X` 有 `Drop` 后开始报错；`ql ownership` 事件轨迹里出现 flag 清零 |
 | 4 | `ql-codegen-llvm` | 生成 drop glue：按 `MethodTarget` 直接调 `drop`，不经过名字查找 | `ql run`：`t2_handle_trait_drop.ql` 的 `File` 在 return 前被 `free`；用 `extern "c"` 观察点（如回调计数）或文件被关闭证明，**不要用返回值**（第 5 节） |
 
-第 4 步会**编译报错**，编译器会逐个点名要补的地方——`CleanupKind` 是单臂 `match` 的位置至少 7 处：`crates/ql-codegen-llvm/src/emitter.rs:544`、`:1578`、`:2605`、`:4100`（`supports_cleanup_action`）、`crates/ql-codegen-llvm/src/renderer.rs:159`、`crates/ql-borrowck/src/analyze.rs:2828`、`crates/ql-mir/src/render.rs:244`。这是本设计对实现方最友好的一点，别绕过它去写 `_ => {}`。
+第 4 步会**编译报错**，编译器会逐个点名要补的地方——`CleanupKind` 的 `match` 落点今天是 7 组（`git grep -n 'CleanupKind::' -- crates`，2026-12-02 实测）：`crates/ql-codegen-llvm/src/emitter.rs:736`+`:739`、`:1838`+`:1849`、`:2894`+`:2903`、`:4479`+`:4485`（`supports_cleanup_action`）、`crates/ql-codegen-llvm/src/renderer.rs:173`+`:174`、`crates/ql-borrowck/src/analyze.rs:3069`+`:3083`、`crates/ql-mir/src/render.rs:272`+`:273`；另有 `crates/ql-mir/src/module.rs:148-149`、`crates/ql-mir/src/lower.rs:2749` 的 `let ... else` 解构。这是本设计对实现方最友好的一点，别绕过它去写 `_ => {}`。
 
 第 3 步与第 4 步之间要处理一个顺序问题：borrowck 在 MIR 之后，flag 的清零点若由 borrowck 决定，MIR 层不能再猜。建议：**lower 只在初始化点插 `flag = true`，清零点由 borrowck 提供 `MoveInfo` 后由 MIR 补插**，并在 `crates/ql-mir` 里提供一个入口函数做这件事，避免流水线顺序被改动。
 
@@ -357,14 +357,14 @@ pub struct FileHandle { record: *mut U8 }          // 可复制：只有这一�
 pub struct File { pub handle: FileHandle }          // 拥有者：有 impl Drop，不可复制
 ```
 
-- `File`：`impl Drop for File` 的 `drop(move self) -> Void`；成员只有 `close(move self) -> Int` 与 `view(var self) -> FileHandle`（`view` 今天别调，见下一条）。
+- `File`：`impl Drop for File` 的 `drop(move self) -> Void`；成员只有 `close(move self) -> Int` 与 `view(var self) -> FileHandle`。`view` 与 `file.handle` 等价，但 `var self` 接收者今天**按引用跨过依赖桥**（2026-12-02 提交 `8fcf263a`），不再消费 owner，见下一条。
 - `FileHandle`：`is_open(self)`、`read(self, buffer, capacity) -> Int`、`write(self, contents) -> Int`、`seek(self, offset, from) -> Int`、`size(self) -> Int`、`close(move self) -> Int`，全部**不带 `Drop`**，因此可以随便复制、随便调；用 `file.handle` 取。
 
-**取视图的写法（2026-12-02 实测）**：一律写 `file.handle`，不写 `file.view()`。`File.view` 的注释自己就说 “Calling `file.handle` needs no call at all, which is why this is not the usual spelling”——它存在是为了让依赖桥学到 `FileHandle` 的方法转发签名，不是为了被调用。实测它的调用形状今天会坏：`var file: File = open(...)` 之后 `let seen = file.view()`，`seen.is_open()` 为 false、`seen.write("0123456789")` 回 `-1`、文件 0 字节（`target/doc-io/probe/io-view5` exit -1、`io-view6` exit 2），且之后再用 `file.handle` 报 `local `file` was used after move`（`io-view8` exit 1）——`var self` 接收者在 `Drop` 类型上今天仍然是一次“消费”（record 被析构关掉），与 `move self` 没有区别。对照：`let direct: FileHandle = file.handle` 之后 `is_open()` 为 true、`write` 返回 10、落地 10 字节（`io-view7` exit 10）。这是**待修的代码事实**（`var self` 接收者没有“只借不拿”的语义），不是设计主张；文档示例因此全部用 `file.handle`。
+**取视图的写法（2026-12-02 实测，按 `8fcf263a` 之后的行为订正）**：`file.view()` 与 `file.handle` 都可用，`view` 不再关闭文件。`File.view` 的注释自己就说 “Calling `file.handle` needs no call at all, which is why this is not the usual spelling”——它存在是为了让依赖桥学到 `FileHandle` 的方法转发签名。**旧版本节写“`view` 今天别调、它会消费 owner”已作废**：`self` / `var self` 接收者在语言里本来就是引用而不是值（`crates/ql-mir/src/lower.rs:939-946` 只给 `move self` 登记析构），是依赖桥把它渲染成了按值 FFI 参数，于是 `impl Drop` 类型在 wrapper 里多出一个 owner、`view` 进了析构把调用方还持有的文件关掉。`8fcf263a` 把桥上的接收者改成按引用（`*mut` for `var self`、`*const` for `self`、只有 `move self` 按值；`crates/ql-cli/src/dependency_bridge_names.rs`），borrowck 也把引用接收者的实参当“读”而不是“消费”。实测（2026-12-02，`<repo>/target/lead9/debug/ql.exe run`，两个包 `viewp`，依赖 `std.io`）：`var file: File = open(...)` → `let seen = file.view()` → `seen.write("0123456789")` 回 10 → `file.handle.is_open()` 仍为 true → `file.close()` 回 0 → 之后 `seen.is_open()` 为 false，`main` 走 `return 42`，**exit 42、文件落地 10 字节**。文档示例仍推荐 `file.handle`（少一次调用），但 `view` 不再是陷阱。对 `let first = file` 这类**值**复制，`Drop` 类型仍不可复制（见下一条，实测 exit 1）。
 
-**为什么必须拆。** 接收者是 `move self` 就是一次移动（第四节、第八节），而 Qlang 没有 `&self` / 借用接收者：一个方法要么拿 `var self`、要么拿 `move self`，**不存在“只借不拿”的接收者**。于是对 `File` 来说，`is_open` / `read` / `write` / `seek` / `size` 这些“看一眼、读写一点、但不该结束这块资源”的调用**一个都挂不上去**——挂上去就是消费掉 owner，而 `Drop` 类型被消费后不可再用（实测于 2026-12-02：`let second: File = first` 之后再用 `first.handle`，`ql run` exit 1，`local `first` was used after move`，note 是 `consumed here because the type has a `Drop` implementation and is not copyable`，`target/doc-io/probe/io-copy2`）。
+**为什么拆成两个类型（理由按 `8fcf263a` 之后订正）。** `move self` 是一次移动（第四节、第八节）；`self` / `var self` 是引用、不是消费（`crates/ql-mir/src/lower.rs:939-946` 只给 `move self` 登记析构；实测 2026-12-02：同一个 `var file` 上连调两次 `file.view()`，两次都拿到活句柄、`file.handle.is_open()` 仍为 true、`file.close()` 回 0，exit 42）。所以旧版“`var self` 仍然是一次拿走、方法一个都挂不上去”**已不成立**，拆分的理由不再是“接收者只能二选一”，而是：`FileHandle` 是**可复制的视图**（只持一根 record 指针、无 `Drop`），能从 `File` 里复制出来、比 owner 活得久、也能作为依赖桥的转发签名独立传递；`File` 只留“谁负责关”这一件事，它的 `Drop` 让主人不可复制（实测于 2026-12-02：`let second: File = first` 之后再用 `first.handle`，`ql run` exit 1，`local `first` was used after move`，note 是 `consumed here because the type has a `Drop` implementation and is not copyable`，`target/doc-io/probe/io-copy2`）。
 
-所以把这些调用挪到第二个类型上：它持的是**同一根 record 指针**，可复制，没有析构，随便调不消耗任何东西；`File` 只负责“谁负责关”。这就是“拥有者 + 视图”两个类型在无 `&self` 的语言里的形状——不是设计偏好，是接收者规则的直接后果。
+于是读写类调用挂在第二个类型上：它持的是**同一根 record 指针**，可复制，没有析构，随便调不消耗任何东西；`File` 只负责“谁负责关”。“拥有者 + 视图”这个形状因此是**接口分层**的选择（`FileHandle` 可独立传递、可长期持有），而不是接收者规则逼出来的唯一解。
 
 ### 关闭只有一个决策点
 
@@ -406,7 +406,7 @@ close(move self) ───────┘                        （清 open fla
 
 1. 泛型类型上的 `Drop`（`impl[T] Drop for X[T]`）——被后端拒（已实测），等 monomorphization
 2. 临时值的析构（`open_file(p).read_into(buf)` 的泄漏）——四步之后
-3. `Vec[T]` 的元素析构——`Vec[T]` 不存在。固定长度数组 `[T; N]` 与元组**已按下标析构**（2026-12-01）
+3. `Vec[T]` 的元素析构——`Vec[T]` 存在（`stdlib/packages/array/src/lib.ql:125`），但它的元素析构没做。固定长度数组 `[T; N]` 与元组**已按下标析构**（2026-12-01）
 4. `?` 传播时的析构——`?` 已由 task-23 实现，走同一套 `emit_scope_exit`
 5. trap/进程终止路径的析构
 6. 移动语义扩展到参数修饰（`fn f(move x: X)` 是解析错误，本期不引入）
@@ -417,8 +417,8 @@ close(move self) ───────┘                        （清 open fla
 
 | 风险 | 现状证据 | 处置 |
 | --- | --- | --- |
-| `defer` 里调方法已修、可用来做显式 drop | 已实测 `74_sync_deferred_method_calls.ql`、`defer trail.mark(1)` 逆序执行 | "用户显式 drop"路径不再被这颗雷挡住；`String` 字面量实参已放开（`cleanup_string_literal_argument`） |
-| `defer` 里调跨包函数被拒 | 已实测 `py_writefile_direct.ql` | 同上：`supports_cleanup_expr` 的白名单比普通表达式窄 |
+| `defer` 里调方法已修、可用来做显式 drop | 已实测 `74_sync_deferred_method_calls.ql`、`defer trail.mark(1)` 逆序执行 | "用户显式 drop"路径不再被这颗雷挡住；`String` 实参（字面量与变量）2026-12-02 也已实测可用（`defer stamp2(path)` exit 42，清理真执行） |
+| ~~`defer` 里调跨包函数被拒~~ **2026-12-02 复核后作废** | ~~已实测 `py_writefile_direct.ql`~~ 今天实测：`defer stamp2(path)`（`stamp2` 在依赖包里、实参是 `String` 变量，函数体再调 `std.io.write_file`）`ql run` exit 42，且清理真的执行（目标文件被写出）。旧证据 `py_writefile_direct.ql` 记的是 `supports_cleanup_expr` 白名单曾经更窄 | 无需处置 |
 | `trait impl` 一致性零检查 | 已实测**已补齐**（2026-12-01） | 缺方法体 `p29_missing_method.ql`→`missing method \`bonus\` in \`impl Score for Counter\``；签名不符 `pd_wrong_sig.ql`→`has the wrong signature: trait declares ... implementation declares ...`；多写方法→`method \`bonus\` is not a member of trait \`Score\``；重复 impl `p30_dup_impl.ql`→`conflicting implementations of \`Score\` for \`Counter\``。`crates/ql-typeck/src/trait_impls.rs` 覆盖这四类 + 泛型 impl 与默认方法体 |
 | 部分移动与 `Drop` 冲突 | 已实测 `pl_partial_then_whole.ql` | 第 4 节：先报错，按字段 flag 落地后再放开 |
 | 复制语义分化 | 已实测 `p18_copyable.ql` | 第 8 节：靠现有移动诊断，诊断文案要写清"`X` 实现了 `Drop`，因此不可复制" |

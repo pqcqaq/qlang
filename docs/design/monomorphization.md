@@ -2,7 +2,7 @@
 
 > 状态：设计 + 实测报告，**未改编译器**。落盘时间 2026-12-01。
 > 除标注「未实测」的条目外，本文每一条结论都有探针文件与实跑退出码。
-> 探针目录：`target/mono-audit/probe/`，二进制：`target/mono-audit/debug/ql.exe`（`cargo build -p ql-cli`，`CARGO_TARGET_DIR=F:\qlang\target\mono-audit`）。
+> 探针目录：`<repo>/target/mono-audit/probe/`，二进制：`<repo>/target/mono-audit/debug/ql.exe`（`cargo build -p ql-cli`，`CARGO_TARGET_DIR=<repo>/target/mono-audit`）。
 
 本文回答一个问题：**要让 `vec.push(x)`、`vec.len()` 这种「泛型类型上的方法」成为语言能力而不是自由函数加 `witness: *mut T` 形参，编译器必须在哪里、长出一个什么东西。**
 
@@ -28,11 +28,11 @@
 
 | 形态 | check | build | run | 探针 |
 | --- | --- | --- | --- | --- |
-| `struct Vec[T] { store: *mut T, length: Int, capacity: Int }` + `impl[T] Vec[T] { pub fn len(self) -> Int { return self.length } }` + `v.len()` | ok | ok（`define i64 @ql_1_len({ ptr, i64, i64 } %arg0)`） | **0** | `vec_method_wanted.ql`、`vec_len_ok.ql` |
+| `struct Vec[T] { store: *mut T, length: Int, capacity: Int }` + `impl[T] Vec[T] { pub fn len(self) -> Int { return self.length } }` + `v.len()` | ok | ok（当年符号 `@ql_1_len`；2026-12-02 复核已变成 `define i64 @ql_m_1_len__inst_Int({ ptr, i64, i64 } %arg0)`——符号带模块与实例化键，见 `crates/ql-codegen-llvm/src/naming.rs:541-564`） | **0** | `vec_method_wanted.ql`、`vec_len_ok.ql` |
 | 同上但 `Vec[Bool]` | ok | ok | **5** | `layout_invariant_only_bool.ql` |
 | `struct Wrap[T] { tag: Int }` + `impl[T] Wrap[T] { pub fn tag_of(self) -> Int }` | ok | ok | **5** | `generic_impl_none_of_T_field.ql` |
 | `struct Ref[T] { p: *mut T }` + `impl[T] Ref[T] { pub fn is_null(self) -> Bool }` + `-> *mut T` | ok | ok | **0/4** | `generic_impl_T_under_ptr_only.ql`、`generic_impl_ptr_T_called.ql` |
-| `impl[T] Vec[T] { pub fn put(var self, value: *mut T) }` + `v.put(none)` | ok | ok（`define void @ql_1_put(ptr %arg0, ptr %arg1)`） | **1** | `erasure_ptr_T_param.ql` |
+| `impl[T] Vec[T] { pub fn put(var self, value: *mut T) }` + `v.put(none)` | ok | ok（当年符号 `@ql_1_put`；2026-12-02 复核：同形态探针 `pub fn put(var self, value: *mut T) -> Int` 现在是 `define i64 @ql_put_1_put__inst_Int(ptr %arg0, ptr %arg1)`） | **1** | `erasure_ptr_T_param.ql` |
 | `struct Wrap[T] { inner: Inner }`（`T` 不出现在字段里）| ok | ok | **3** | `layout_variant_under_nested_struct.ql` |
 | `impl[T] Vec[T] { pub fn len; pub fn cap }` 两者都调 | ok | ok | **11** | `impl_generic_return_ok_concrete.ql` |
 
@@ -204,7 +204,7 @@ fn main() -> Int { let n = Node { next: none, value: 1 }; return n.value }
 | 方案 | 做法 | 为什么 | 结论 |
 | --- | --- | --- | --- |
 | **(a) MIR 层单态化** | 在 `ql-mir` 之后、`ql-codegen-llvm` 之前，按 `(FunctionRef, Vec<Ty>)` 收集实例化，复制 body 并把 `T` 替换成具体类型，产出带实例化键的符号 | 类型实参**已经**在 `Ty::Item.args` 里一路走到 codegen（`crates/ql-codegen-llvm/src/emitter.rs:7861 struct_field_lowerings` 就在做 `generic_type_substitutions` + `substitute_generic_ty`）；MIR 是唯一「既有 CFG、又有 typeck 类型表可查」的位置（`crates/ql-mir/src/module.rs`、`crates/ql-typeck/src/checker.rs:28`）| **采用** |
-| (b) textual specialization（包间现在用的）| 解析前把源码里泛型函数**按调用点复制一份文本**，改名 `__ql_bridge_local_..._generic_Int` | 已实测：它**能**改到 `impl`/`extend` 方法体里的调用点——`spec_from_impl_method.ql` 的 IR 是 `define i64 @ql_2_m(...) { %t0 = call i64 @ql_4___ql_bridge_local_id__generic_Int(i64 6) }`，即方法体里的 `id(6)` 被换成了特化副本。**但它做不了本文要的事**，因为它做的是「把**自由函数**按调用点复制」，方法本身仍是 `impl[T]` 的原始签名：①`build_source_rewrites.rs:29` 只遍历 `ItemKind::Function`（泛型自由函数），`impl`/`extend`/`trait` 方法**永远不是特化源**；②它的类型推断是自带的字符串推断（`inferred_types.rs`、`call_inference.rs`），**穿不过泛型结构体实参**：`impl_generic_calls_generic_free.ql`（`fn grow[T](v: Vec[T])` 被方法体以 `Vec[Int]` 调）与 `spec_from_impl_concrete_generic_struct.ql` 都直接 `does not support generic functions yet`；③替换是**标识符字符串替换**（`crates/ql-cli/src/dependency_generic_bridge/substitutions.rs` 的 `TypeSubstitutions = BTreeMap<String, String>`、`rendering.rs:107 replace_generic_identifiers`），同名标识符会被一起改（capture 风险），且看不见 `Ty`。成本侧：`crates/ql-cli/src/dependency_generic_bridge/` 37 个文件 6563 行、`crates/ql-cli/src/dependency_bridge*.rs` 48 个文件 6894 行 | **不作为方法单态化的路径**。保留它只服务跨包已签名的特化（见第 9 节非目标 3）|
+| (b) textual specialization（包间现在用的）| 解析前把源码里泛型函数**按调用点复制一份文本**，改名 `__ql_bridge_local_..._generic_Int` | 已实测：它**能**改到 `impl`/`extend` 方法体里的调用点——`spec_from_impl_method.ql` 的 IR 是 `define i64 @ql_2_m(...) { %t0 = call i64 @ql_4___ql_bridge_local_id__generic_Int(i64 6) }`（符号里的 `ql_<模块>_<index>_<name>` 前缀今天的形态见 `crates/ql-codegen-llvm/src/naming.rs:541`，`__inst_` 后缀见 `:556-564`），即方法体里的 `id(6)` 被换成了特化副本。**但它做不了本文要的事**，因为它做的是「把**自由函数**按调用点复制」，方法本身仍是 `impl[T]` 的原始签名：①`build_source_rewrites.rs:29` 只遍历 `ItemKind::Function`（泛型自由函数），`impl`/`extend`/`trait` 方法**永远不是特化源**；②它的类型推断是自带的字符串推断（`inferred_types.rs`、`call_inference.rs`），**穿不过泛型结构体实参**：`impl_generic_calls_generic_free.ql`（`fn grow[T](v: Vec[T])` 被方法体以 `Vec[Int]` 调）与 `spec_from_impl_concrete_generic_struct.ql` 都直接 `does not support generic functions yet`；③替换是**标识符字符串替换**（`crates/ql-cli/src/dependency_generic_bridge/substitutions.rs` 的 `TypeSubstitutions = BTreeMap<String, String>`、`rendering.rs:107 replace_generic_identifiers`），同名标识符会被一起改（capture 风险），且看不见 `Ty`。成本侧：`crates/ql-cli/src/dependency_generic_bridge/` 37 个文件 6563 行、`crates/ql-cli/src/dependency_bridge*.rs` 48 个文件 6894 行 | **不作为方法单态化的路径**。保留它只服务跨包已签名的特化（见第 9 节非目标 3）|
 | (c) 全程序 union 下界 | 每种泛型一个 body，`T` 的所有实例化取联合体 | 布局不可预测（`docs/design/type-system.md` 红线「不提供破坏布局可预测性的隐藏装箱」）；`Pair[Int]`/`Pair[Bool]` 会变成 `{ union {i64,i1}, ... }`，FFI/`extern "c"` 边界立刻废掉；错误信息也退化成「union 不匹配」 | **拒绝** |
 
 **(a) 的一句话理由**：单态化需要的唯一新东西是「body 的实例化键」，而类型实参已经在 `Ty::Item.args`、调用目标已经在 `MemberTarget::Method`/`FunctionRef` 里记着；把它做成 MIR 变换**不需要重做推断**，也不会引入新的布局自由度。
@@ -443,7 +443,7 @@ error: impl block generics must be declared before the target type
 ## 11. 未实测清单（不要当结论读）
 
 - **2.2 W1/W2/W5 各自动贡献多少次崩溃**：只做了「最小复现 + 源码推断 + `RUST_MIN_STACK` 排除深度」。**没有**做到「把 W1 的 visited 加上然后看崩溃消失」这种逐条消元（需要改编译器，超出本次写权限）。因此「W1 是主凶」是**推断**，W5 是 const 路径的**次因**，W2/W3/W4 是被哪些探针真正走到**未逐条验证**。
-- **`drop_generic_with_trait.ql` exit 0 的原因**：已补读 `.ll`——是「方法从未被发射」（`.ll` 里没有 `drop`），不是「glue 被优化掉」也不是「走了另一分支」。见第 6 节。**仍未实测**：真正的 drop glue（scope 退出自动调用）在实例化后长什么样——今天 `CleanupKind` 只有 `Defer`，自动析构根本不发生（`destructors.md:29`）。
+- **`drop_generic_with_trait.ql` exit 0 的原因**：已补读 `.ll`——是「方法从未被发射」（`.ll` 里没有 `drop`），不是「glue 被优化掉」也不是「走了另一分支」。见第 6 节。**仍未实测**：真正的 drop glue（scope 退出自动调用）在实例化后长什么样。**2026-12-02 订正**：旧版写“今天 `CleanupKind` 只有 `Defer`，自动析构根本不发生”——**已过时**：`crates/ql-mir/src/scope.rs:34-45` 的 `CleanupKind` 有 `Defer` 与 `Drop` 两个变体，带 `impl Drop` 的局部在作用域退出时真的析构（`ramdon_tests/executable_examples/77_sync_destructors_run_at_scope_exit.ql` exit 42）；实例化后的 drop glue 长什么样仍未单独测过。
 - **实例化的编译时间与 IR 体积**：没有量（没有实现）。
 - **`ql ownership` / `ql borrowck` 在实例化 body 上的行为**：只做了「`analyze_borrowck` 在 MIR 之后」的源码事实核对，没有跑实例化后的借用检查。
 - **`async` 方法 + 泛型**、**`unsafe` 方法 + 泛型**、**闭包捕获 `T`**：只核对了发射端的四处 `lower_llvm_type` 调用点（`emitter.rs:921`、`:947`、`:1219`、`:1316`），**没有探针**。
@@ -469,9 +469,9 @@ error: impl block generics must be declared before the target type
 复跑方式（PowerShell）：
 
 ```powershell
-$env:CARGO_TARGET_DIR = "F:\qlang\target\mono-audit"
+$env:CARGO_TARGET_DIR = "<repo>\target\mono-audit"
 cargo build -p ql-cli
-.\target\mono-audit\debug\ql.exe run target\mono-audit\probe\vec_push_called2.ql ; $LASTEXITCODE
+<repo>\target\mono-audit\debug\ql.exe run <repo>\target\mono-audit\probe\vec_push_called2.ql ; $LASTEXITCODE
 ```
 
 ---

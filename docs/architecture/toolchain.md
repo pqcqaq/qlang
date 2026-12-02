@@ -147,11 +147,11 @@ stdlib/
 ├─ qlang.toml            # [workspace].members
 ├─ qlang.lock
 ├─ README.md
-├─ packages/{core,option,result,array,test}
+├─ packages/{core,option,result,array,test,string,io,memory,strconv,hashmap}
 └─ examples/starter       # ql project init --stdlib 的模板
 ```
 
-五个包的 manifest 只写 `[package].name`。`std.result` 额外写 `[dependencies]`，指向 `../option`。
+这个 workspace 今天有 10 个包（2026-12-02 复核）。manifest 的最小形态只写 `[package].name`：`std.core`、`std.option`、`std.string`、`std.io`、`std.hashmap` 就是这样。其余包额外写 `[dependencies]`，指向上游包：`std.result` → `../option`；`std.array` → `../core` + `../option`；`std.test` → `../array` + `../core` + `../option` + `../result`；`std.memory` → `../core`；`std.strconv` → `../core` + `../string`。
 
 `[lib]` 表可以省略。没写时 `discover_package_build_targets` 回退到 `src/lib.ql`，条件是文件存在。`ql project targets` 因此仍列出 `lib: src/lib.ql`。
 
@@ -164,6 +164,11 @@ stdlib/
 | `std.result` | `Result` carrier | `std.option` |
 | `std.array` | canonical array API | `std.core` |
 | `std.test` | 测试断言 | `std.array`、`std.core`、`std.option`、`std.result` |
+| `std.string` | `String` 的查找、切分、大小写转换、拼接与替换 | 无 |
+| `std.io` | `FileHandle` / `File` 与文件级读写入口 | 无 |
+| `std.memory` | `alloc_bytes` / `realloc_bytes` / `*[T]` 与 `Box` / `Block` 一族裸内存操作 | `std.core` |
+| `std.strconv` | 整数与字符串互转 | `std.core`、`std.string` |
+| `std.hashmap` | `HashMap[K, V]` 的 `map_*` 一族 | 无 |
 
 `stdlib/examples/starter` 是 package `stdlib.starter`，含 `lib` 与 `bin` 两个 target。
 

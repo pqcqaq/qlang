@@ -69,9 +69,10 @@ Both workarounds were verified locally. Neither is wired into the CLI.
 
 ## Test status
 
-`crates/ql-cli/tests/ffi.rs` has 5 tests, and 2 of them fail in this environment:
-`ffi_exports_load_from_c_dynamic_harnesses` and `ffi_committed_examples_run`.
-The other 3 pass.
+`crates/ql-cli/tests/ffi.rs` has 5 tests and all 5 pass in this environment
+(measured 2026-12-02: `cargo test -p ql-cli --test ffi` -> `5 passed; 0 failed`,
+including `ffi_exports_load_from_c_dynamic_harnesses` and `ffi_committed_examples_run`).
+An earlier revision of this README recorded those two as failing; that is no longer true.
 
 ## Toolchain overrides
 
