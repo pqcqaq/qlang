@@ -117,8 +117,12 @@ fn direct_dependency_local_and_generic_conflict_lines_preserve_context() {
         "dep",
         "rename the local top-level item or avoid importing a direct dependency public type with the same original symbol name",
     );
-    let generic_lines =
-        render_direct_dependency_unsupported_generic_function("`ql build`", "map", "dep");
+    let generic_lines = render_direct_dependency_unsupported_generic_function(
+        "`ql build`",
+        "map",
+        "dep",
+        "no call site binds the type parameter `T`",
+    );
 
     assert_eq!(
         local_lines,
@@ -133,6 +137,7 @@ fn direct_dependency_local_and_generic_conflict_lines_preserve_context() {
         [
             "error: `ql build` cannot synthesize direct dependency public function bridge for generic function `map` yet",
             "note: direct dependency package: `dep`",
+            "note: no call site binds the type parameter `T`",
             "hint: generic function monomorphization is not implemented yet; use a non-generic wrapper with concrete parameter and return types",
         ]
     );
@@ -166,7 +171,11 @@ fn package_under_test_local_and_generic_conflict_lines_preserve_context() {
         "Box",
         "rename the local top-level item or avoid importing a package-under-test public type with the same original symbol name",
     );
-    let generic_lines = render_package_under_test_unsupported_generic_function("`ql test`", "map");
+    let generic_lines = render_package_under_test_unsupported_generic_function(
+        "`ql test`",
+        "map",
+        "no call site binds the type parameter `T`",
+    );
 
     assert_eq!(
         local_lines,
@@ -179,6 +188,7 @@ fn package_under_test_local_and_generic_conflict_lines_preserve_context() {
         generic_lines,
         [
             "error: `ql test` cannot synthesize package-under-test public function bridge for generic function `map` yet",
+            "note: no call site binds the type parameter `T`",
             "hint: generic function monomorphization is not implemented yet; use a non-generic wrapper with concrete parameter and return types",
         ]
     );

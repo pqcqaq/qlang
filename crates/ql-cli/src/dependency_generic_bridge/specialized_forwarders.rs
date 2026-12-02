@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ql_ast::{FunctionDecl, Module};
+use ql_ast::{FunctionDecl, ItemKind, Module};
 
+use super::call_spans::collect_named_callees;
 use super::enum_bindings::EnumTypeBindings;
 use super::function_bindings::{FunctionTypeBindings, dependency_imported_local_names};
 use super::instantiations;
@@ -17,12 +18,17 @@ use super::{
     SourceRewrite, SpecializationModule, supports_local_function_specialization,
     supports_public_function_specialization,
 };
+use crate::dependency_bridge_names::{
+    render_imported_dependency_public_function_forwarder,
+    supports_dependency_public_function_import_bridge,
+};
 
 pub(super) struct SpecializedForwarderRenderContext<'a, 'm> {
     function_bindings: &'a FunctionTypeBindings,
     enum_bindings: &'a EnumTypeBindings,
     struct_bindings: &'a StructTypeBindings,
     rendered_specializations: &'a mut BTreeSet<String>,
+    helper_forwarders: &'a mut BTreeMap<String, String>,
     declarations: &'a mut Vec<String>,
     specialization_modules: &'a [SpecializationModule<'m>],
 }
@@ -34,6 +40,7 @@ impl<'a, 'm> SpecializedForwarderRenderContext<'a, 'm> {
         struct_bindings: &'a StructTypeBindings,
         specialization_modules: &'a [SpecializationModule<'m>],
         rendered_specializations: &'a mut BTreeSet<String>,
+        helper_forwarders: &'a mut BTreeMap<String, String>,
         declarations: &'a mut Vec<String>,
     ) -> Self {
         Self {
@@ -41,6 +48,7 @@ impl<'a, 'm> SpecializedForwarderRenderContext<'a, 'm> {
             enum_bindings,
             struct_bindings,
             rendered_specializations,
+            helper_forwarders,
             declarations,
             specialization_modules,
         }
@@ -85,6 +93,13 @@ impl<'a, 'm> SpecializedForwarderRenderContext<'a, 'm> {
             substitutions,
         )?;
 
+        self.collect_specialized_body_helper_forwarders(
+            module_import_path,
+            function,
+            contents,
+            specialization_module,
+        );
+
         let body = render_specialized_forwarder_body(
             function,
             contents,
@@ -98,6 +113,53 @@ impl<'a, 'm> SpecializedForwarderRenderContext<'a, 'm> {
             "fn {specialized_name}{generic_params}({params}){return_suffix} {body}"
         ));
         Some(())
+    }
+
+    /// Forwards the concrete (non-generic) helpers a copied body calls.
+    ///
+    /// A specialized forwarder pastes the dependency function's body into the
+    /// consuming package, so every plain name that body calls has to resolve
+    /// there. Rewriting the calls to other generic functions is handled by
+    /// [`Self::collect_specialized_body_call_rewrites`]; a body that only calls
+    /// concrete helpers of its own package (`vec_alloc`, `vec_release`) is
+    /// otherwise unrenderable in the consumer. Those helpers are already
+    /// exported by the dependency library as `__ql_bridge_<module>_<symbol>`,
+    /// so re-declaring one as an `extern "c" fn` plus a `const <name>` alias
+    /// makes the unqualified call in the copied body resolve.
+    ///
+    /// Only symbols the consuming module does not already have matter: a name the
+    /// root imports by its bare name is already declared by the non-generic
+    /// forwarder branch, and a root-level definition of the same name wins.
+    fn collect_specialized_body_helper_forwarders(
+        &mut self,
+        module_import_path: &[String],
+        function: &FunctionDecl,
+        contents: &str,
+        specialization_module: &Module,
+    ) {
+        let Some(body) = function.body.as_ref() else {
+            return;
+        };
+        for callee in collect_named_callees(body) {
+            if self.helper_forwarders.contains_key(&callee.name) {
+                continue;
+            }
+            if let Some(helper) = concrete_package_helper(specialization_module, &callee.name) {
+                if let Some(forwarder) = render_imported_dependency_public_function_forwarder(
+                    module_import_path,
+                    helper,
+                    contents,
+                ) {
+                    self.helper_forwarders.insert(callee.name, forwarder);
+                }
+                continue;
+            }
+            if let Some(declaration) =
+                concrete_package_extern_declaration(specialization_module, &callee.name, contents)
+            {
+                self.helper_forwarders.insert(callee.name, declaration);
+            }
+        }
     }
 
     fn collect_specialized_body_call_rewrites(
@@ -286,6 +348,63 @@ fn specializable_functions<'a>(
             _ => None,
         })
         .filter(move |function| supports(function) && function.body.is_some())
+}
+
+/// The concrete public helper a copied generic body may call by its bare name.
+///
+/// The lookup is deliberately restricted to what the dependency library really
+/// exports: a public function with no generics, no `extern` ABI and no
+/// method receiver, which is exactly the shape the export-wrapper pass turns
+/// into `extern "c" pub fn __ql_bridge_<module>_<symbol>`.
+fn concrete_package_helper<'a>(module: &'a Module, name: &str) -> Option<&'a FunctionDecl> {
+    module.items.iter().find_map(|item| match &item.kind {
+        ItemKind::Function(function)
+            if function.name == name
+                && supports_dependency_public_function_import_bridge(function)
+                && function.body.is_some() =>
+        {
+            Some(function)
+        }
+        _ => None,
+    })
+}
+
+/// The `extern "c"` declaration of a C entry point the copied body calls.
+///
+/// A package declares its C entry points as `extern "c" pub fn exit(code: Int)`
+/// or inside an `extern "c" { .. }` block, and its generic bodies call them by
+/// the bare name. The export-wrapper pass skips declarations with an ABI, so a
+/// copied body has no exported symbol to reach: the plain declaration has to be
+/// re-emitted in the consuming package. The `pub` is dropped so the consumer
+/// only gets the linkage, not a new exported name.
+fn concrete_package_extern_declaration(
+    module: &Module,
+    name: &str,
+    contents: &str,
+) -> Option<String> {
+    for item in &module.items {
+        match &item.kind {
+            ItemKind::Function(function)
+                if function.name == name && function.abi.as_deref() == Some("c") =>
+            {
+                let declaration = span_text(contents, item.span)
+                    .trim()
+                    .replace("\"c\" pub fn ", "\"c\" fn ");
+                return Some(declaration);
+            }
+            ItemKind::ExternBlock(extern_block) => {
+                for function in &extern_block.functions {
+                    if function.name == name {
+                        let mut declaration = String::from("extern \"c\" fn ");
+                        declaration.push_str(span_text(contents, function.span).trim());
+                        return Some(declaration);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn render_specialized_forwarder_body(

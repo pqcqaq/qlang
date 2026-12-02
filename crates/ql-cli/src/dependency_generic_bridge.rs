@@ -2,6 +2,7 @@ use ql_ast::{FunctionDecl, Module, Param, Visibility};
 
 mod call_args;
 mod call_inference;
+mod call_spans;
 mod enum_bindings;
 mod expr_inference;
 mod function_bindings;
@@ -40,6 +41,32 @@ pub(crate) use self::specializations::{
     render_public_function_specialization_status_with_context,
 };
 
+/// The first type parameter of a function that no instantiation binds.
+///
+/// Only used to explain a [`SpecializationGap::UnboundGeneric`].
+pub(crate) fn first_unbound_generic<'a>(
+    function: &FunctionDecl,
+    instantiations: impl IntoIterator<Item = &'a std::collections::BTreeMap<String, String>>,
+) -> String {
+    let instantiations = instantiations.into_iter().collect::<Vec<_>>();
+    function
+        .generics
+        .iter()
+        .find(|generic| {
+            instantiations
+                .iter()
+                .all(|substitutions| !substitutions.contains_key(&generic.name))
+        })
+        .map(|generic| generic.name.clone())
+        .or_else(|| {
+            function
+                .generics
+                .first()
+                .map(|generic| generic.name.clone())
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 pub(crate) use self::specializations::render_public_function_specializations;
 
@@ -53,13 +80,45 @@ pub struct SourceRewrite {
 pub struct RenderedPublicFunctionSpecializations {
     pub declarations: String,
     pub call_rewrites: Vec<SourceRewrite>,
+    /// `extern "c"` forwarders for the concrete helpers the copied bodies
+    /// call, keyed by the bare name the copied body spells. They are not part
+    /// of [`Self::declarations`] because a specialization is registered under a
+    /// qualified symbol while these are real root-module definitions.
+    pub helper_forwarders: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PublicFunctionSpecializationRender {
     NotCalled,
-    Unsupported,
+    Unsupported(SpecializationGap),
     Rendered(RenderedPublicFunctionSpecializations),
+}
+
+/// Why a generic dependency function could not be specialized into the consumer.
+///
+/// The gap is reported instead of a bare "not implemented yet" so the
+/// diagnostic can say which part of the shape is out of reach: a missing call
+/// site, or a type parameter no call site binds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SpecializationGap {
+    /// The signature shape the specializer cannot copy at all (`extern`, `async`,
+    /// `unsafe`, a `where` clause, a method receiver).
+    SignatureShape,
+    /// Calls exist but not one of them binds every type parameter.
+    UnboundGeneric { generic: String },
+}
+
+impl std::fmt::Display for SpecializationGap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SignatureShape => formatter
+                .write_str("only a plain `pub fn` with regular parameters can be specialized"),
+            Self::UnboundGeneric { generic } => write!(
+                formatter,
+                "no call site binds the type parameter `{generic}`: annotate the binding with the generic return type, or pass a value whose type mentions it"
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

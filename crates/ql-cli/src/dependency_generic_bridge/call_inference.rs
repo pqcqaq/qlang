@@ -50,17 +50,29 @@ pub(super) fn infer_dependency_generic_function_substitutions(
             }
         }
     }
+    // The expected type only *supplements* what the arguments prove. A binding
+    // annotation that mentions none of the callee's generics, or that mentions
+    // them in a shape the arguments contradict, still leaves a well-defined
+    // call: the arguments decide the instantiation and the annotation's own type
+    // check reports the mismatch in the consumer. Folding the annotation in as a
+    // requirement used to turn such a call into "cannot synthesize the bridge",
+    // which hid a plain type error behind a monomorphization error.
     if let (Some(return_ty), Some(expected_ty)) = (function.return_type.as_ref(), expected_ty)
         && type_expr_mentions_generic(return_ty, &generic_names)
     {
-        let expected_ty = InferredType::from_type_expr(expected_ty)?;
-        if !collect_generic_type_substitutions(
-            return_ty,
-            &expected_ty,
-            &generic_names,
-            &mut substitutions,
-        ) {
-            return None;
+        let mut expected_substitutions = TypeSubstitutions::new();
+        let folded = InferredType::from_type_expr(expected_ty).is_some_and(|expected_ty| {
+            collect_generic_type_substitutions(
+                return_ty,
+                &expected_ty,
+                &generic_names,
+                &mut expected_substitutions,
+            )
+        });
+        if folded {
+            for (generic_name, rendered) in expected_substitutions {
+                substitutions.entry(generic_name).or_insert(rendered);
+            }
         }
     }
     Some(substitutions)

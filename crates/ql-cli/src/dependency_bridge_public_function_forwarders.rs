@@ -101,31 +101,37 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
             continue;
         }
         if dependency_generic_bridge::supports_public_function_specialization(function) {
-            let rendered =
-                match dependency_generic_bridge::render_public_function_specialization_status_with_context(
-                    &module_import_path,
-                    function,
-                    contents,
-                    root_module,
-                    module,
-                    specialization_modules,
-                    rendered_specializations,
-                ) {
-                    dependency_generic_bridge::PublicFunctionSpecializationRender::Rendered(
-                        rendered,
-                    ) => rendered,
-                    dependency_generic_bridge::PublicFunctionSpecializationRender::NotCalled
-                        if !required_by_value =>
-                    {
-                        continue;
-                    }
-                    dependency_generic_bridge::PublicFunctionSpecializationRender::NotCalled
-                    | dependency_generic_bridge::PublicFunctionSpecializationRender::Unsupported => {
-                        return Err(DependencyPublicFunctionForwarderError::UnsupportedGeneric {
-                            symbol: function.name.clone(),
-                        });
-                    }
-                };
+            let status = dependency_generic_bridge::render_public_function_specialization_status_with_context(
+                &module_import_path,
+                function,
+                contents,
+                root_module,
+                module,
+                specialization_modules,
+                rendered_specializations,
+            );
+            let rendered = match status {
+                dependency_generic_bridge::PublicFunctionSpecializationRender::Rendered(
+                    rendered,
+                ) => rendered,
+                dependency_generic_bridge::PublicFunctionSpecializationRender::NotCalled
+                    if !required_by_value =>
+                {
+                    continue;
+                }
+                dependency_generic_bridge::PublicFunctionSpecializationRender::NotCalled => {
+                    return Err(DependencyPublicFunctionForwarderError::UnsupportedGeneric {
+                        symbol: function.name.clone(),
+                        reason: "no call site in this package reaches it".to_owned(),
+                    });
+                }
+                dependency_generic_bridge::PublicFunctionSpecializationRender::Unsupported(gap) => {
+                    return Err(DependencyPublicFunctionForwarderError::UnsupportedGeneric {
+                        symbol: function.name.clone(),
+                        reason: gap.to_string(),
+                    });
+                }
+            };
             // A generic specialization forwarder declares no bare alias for the
             // symbol: it only renders `__ql_bridge_local_...__generic_<types>`
             // declarations plus call-site rewrites. Keying it on the bare symbol
@@ -184,6 +190,39 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
                 &imported_type_owners,
                 required_types_by_module_path,
             );
+            for (helper_name, helper_forwarder) in rendered.helper_forwarders {
+                // The copied body spells the helper by its bare name, so the
+                // declaration is a real root-module definition and collides on
+                // that bare name. A name the consumer already declares (its own
+                // definition, or the forwarder of an explicit import) is left
+                // alone: the copied body resolves to that existing definition.
+                // A helper the non-generic branch below already forwards for this
+                // module (`owners_by_symbol` is populated in declaration order,
+                // and helpers are declared before the generic functions that call
+                // them), a symbol an earlier module of the same package already
+                // bridged, and a C entry point the consumer imports as an
+                // extern (copied by the extern pass, which runs later) are all
+                // already declared.
+                if occupied_root_names.contains(&helper_name)
+                    || owners_by_symbol.contains_key(&helper_name)
+                    || imported_externs.is_some_and(|imports| {
+                        dependency_extern_is_imported(imports, &module_import_path, &helper_name)
+                    })
+                {
+                    continue;
+                }
+                record_dependency_extern_declaration(
+                    dependency_package,
+                    dependency_manifest_path,
+                    &helper_name,
+                    helper_forwarder,
+                    owners_by_symbol,
+                    forwarders,
+                )
+                .map_err(|(symbol, owner)| {
+                    DependencyPublicFunctionForwarderError::DependencyConflict { symbol, owner }
+                })?;
+            }
             source_rewrites.extend(rendered.call_rewrites);
             continue;
         }

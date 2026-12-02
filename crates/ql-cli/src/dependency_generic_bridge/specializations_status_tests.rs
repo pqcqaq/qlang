@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use super::specializations_test_support::{function, parse_module};
 use super::{
-    PublicFunctionSpecializationRender, render_public_function_specialization_status_with_context,
+    PublicFunctionSpecializationRender, SpecializationGap,
+    render_public_function_specialization_status_with_context,
 };
 
 #[test]
@@ -69,5 +70,10 @@ fn main() -> Int {
         &mut BTreeSet::new(),
     );
 
-    assert_eq!(status, PublicFunctionSpecializationRender::Unsupported);
+    assert_eq!(
+        status,
+        PublicFunctionSpecializationRender::Unsupported(SpecializationGap::UnboundGeneric {
+            generic: "T".to_owned(),
+        })
+    );
 }

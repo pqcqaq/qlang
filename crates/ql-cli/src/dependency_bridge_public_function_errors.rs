@@ -19,6 +19,9 @@ pub(crate) enum DependencyPublicFunctionForwarderError {
     },
     UnsupportedGeneric {
         symbol: String,
+        /// Which part of the generic shape is out of reach, so the diagnostic can
+        /// say it instead of a bare "yet".
+        reason: String,
     },
 }
 
@@ -47,11 +50,12 @@ pub(crate) fn report_direct_dependency_function_forwarder_error(
                 "rename the local top-level item or avoid importing a direct dependency public function with the same original symbol name",
             );
         }
-        DependencyPublicFunctionForwarderError::UnsupportedGeneric { symbol } => {
+        DependencyPublicFunctionForwarderError::UnsupportedGeneric { symbol, reason } => {
             report_direct_dependency_unsupported_generic_function(
                 command_label,
                 &symbol,
                 dependency_package,
+                &reason,
             );
         }
     }
@@ -80,8 +84,8 @@ pub(crate) fn report_package_under_test_function_forwarder_error(
                 "rename the local top-level item or avoid importing the package-under-test public function with the same original symbol name",
             );
         }
-        DependencyPublicFunctionForwarderError::UnsupportedGeneric { symbol } => {
-            report_package_under_test_unsupported_generic_function(command_label, &symbol);
+        DependencyPublicFunctionForwarderError::UnsupportedGeneric { symbol, reason } => {
+            report_package_under_test_unsupported_generic_function(command_label, &symbol, &reason);
         }
     }
 }
@@ -108,7 +112,7 @@ pub(crate) fn dependency_function_forwarder_target_prep_error(
                 dependency_manifest_path: dependency_manifest_path.to_path_buf(),
             }
         }
-        DependencyPublicFunctionForwarderError::UnsupportedGeneric { symbol } => {
+        DependencyPublicFunctionForwarderError::UnsupportedGeneric { symbol, reason: _ } => {
             PrepareProjectTargetBuildFailureKind::DependencyFunctionUnsupportedGeneric {
                 symbol,
                 dependency_package: dependency_package.to_owned(),

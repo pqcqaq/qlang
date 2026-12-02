@@ -160,12 +160,14 @@ fn render_direct_dependency_unsupported_generic_function(
     command_label: &str,
     symbol: &str,
     dependency_package: &str,
-) -> [String; 3] {
+    reason: &str,
+) -> [String; 4] {
     [
         format!(
             "error: {command_label} cannot synthesize direct dependency public function bridge for generic function `{symbol}` yet"
         ),
         direct_dependency_package_note(dependency_package),
+        format!("note: {reason}"),
         "hint: generic function monomorphization is not implemented yet; use a non-generic wrapper with concrete parameter and return types".to_owned(),
     ]
 }
@@ -203,11 +205,13 @@ fn render_package_under_test_local_conflict(
 fn render_package_under_test_unsupported_generic_function(
     command_label: &str,
     symbol: &str,
-) -> [String; 2] {
+    reason: &str,
+) -> [String; 3] {
     [
         format!(
             "error: {command_label} cannot synthesize package-under-test public function bridge for generic function `{symbol}` yet"
         ),
+        format!("note: {reason}"),
         "hint: generic function monomorphization is not implemented yet; use a non-generic wrapper with concrete parameter and return types".to_owned(),
     ]
 }
@@ -331,11 +335,13 @@ pub(crate) fn report_direct_dependency_unsupported_generic_function(
     command_label: &str,
     symbol: &str,
     dependency_package: &str,
+    reason: &str,
 ) {
     for line in render_direct_dependency_unsupported_generic_function(
         command_label,
         symbol,
         dependency_package,
+        reason,
     ) {
         eprintln!("{line}");
     }
@@ -373,8 +379,11 @@ pub(crate) fn report_package_under_test_local_conflict(
 pub(crate) fn report_package_under_test_unsupported_generic_function(
     command_label: &str,
     symbol: &str,
+    reason: &str,
 ) {
-    for line in render_package_under_test_unsupported_generic_function(command_label, symbol) {
+    for line in
+        render_package_under_test_unsupported_generic_function(command_label, symbol, reason)
+    {
         eprintln!("{line}");
     }
 }

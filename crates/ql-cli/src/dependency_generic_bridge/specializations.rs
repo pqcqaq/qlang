@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ql_ast::{FunctionDecl, Module};
 
@@ -23,7 +23,7 @@ use super::struct_bindings::{
 use super::substitutions::TypeSubstitutions;
 use super::{
     PublicFunctionSpecializationRender, RenderedPublicFunctionSpecializations, SourceRewrite,
-    SpecializationModule, supports_local_function_specialization,
+    SpecializationGap, SpecializationModule, supports_local_function_specialization,
     supports_public_function_specialization,
 };
 
@@ -46,7 +46,7 @@ pub(crate) fn render_public_function_specializations(
     ) {
         PublicFunctionSpecializationRender::Rendered(rendered) => Some(rendered),
         PublicFunctionSpecializationRender::NotCalled
-        | PublicFunctionSpecializationRender::Unsupported => None,
+        | PublicFunctionSpecializationRender::Unsupported(_) => None,
     }
 }
 
@@ -80,7 +80,7 @@ pub(crate) fn render_public_function_specialization_status_with_context(
     rendered_specializations: &mut BTreeSet<String>,
 ) -> PublicFunctionSpecializationRender {
     if !supports_public_function_specialization(function) || function.body.is_none() {
-        return PublicFunctionSpecializationRender::Unsupported;
+        return PublicFunctionSpecializationRender::Unsupported(SpecializationGap::SignatureShape);
     }
     let dependency_function_bindings =
         collect_specialization_function_type_bindings(dependency_module, specialization_modules);
@@ -116,6 +116,13 @@ pub(crate) fn render_public_function_specialization_status_with_context(
     if !call_instantiations.saw_call {
         return PublicFunctionSpecializationRender::NotCalled;
     }
+    let unbound_generic = crate::dependency_generic_bridge::first_unbound_generic(
+        function,
+        call_instantiations
+            .instantiations
+            .iter()
+            .map(|instantiation| &instantiation.substitutions),
+    );
     match render_function_specializations(
         module_import_path,
         function,
@@ -129,7 +136,11 @@ pub(crate) fn render_public_function_specialization_status_with_context(
         rendered_specializations,
     ) {
         Some(rendered) => PublicFunctionSpecializationRender::Rendered(rendered),
-        None => PublicFunctionSpecializationRender::Unsupported,
+        None => {
+            PublicFunctionSpecializationRender::Unsupported(SpecializationGap::UnboundGeneric {
+                generic: unbound_generic,
+            })
+        }
     }
 }
 
@@ -185,6 +196,7 @@ fn render_function_specializations(
     }
     let concrete_instantiations =
         collect_complete_concrete_instantiations(function, &call_instantiations)?;
+    let mut helper_forwarders = BTreeMap::new();
     let declarations = render_concrete_forwarder_declarations(
         module_import_path,
         function,
@@ -196,12 +208,14 @@ fn render_function_specializations(
         specialization_modules,
         &concrete_instantiations,
         rendered_specializations,
+        &mut helper_forwarders,
     )?;
     let call_rewrites = render_call_rewrites(module_import_path, function, call_instantiations);
 
     Some(RenderedPublicFunctionSpecializations {
         declarations: declarations.join("\n\n"),
         call_rewrites,
+        helper_forwarders,
     })
 }
 
@@ -230,6 +244,7 @@ fn render_concrete_forwarder_declarations(
     specialization_modules: &[SpecializationModule<'_>],
     concrete_instantiations: &BTreeSet<TypeSubstitutions>,
     rendered_specializations: &mut BTreeSet<String>,
+    helper_forwarders: &mut BTreeMap<String, String>,
 ) -> Option<Vec<String>> {
     let mut declarations = Vec::new();
     let mut forwarder_context = SpecializedForwarderRenderContext::new(
@@ -238,6 +253,7 @@ fn render_concrete_forwarder_declarations(
         struct_bindings,
         specialization_modules,
         rendered_specializations,
+        helper_forwarders,
         &mut declarations,
     );
     for substitutions in concrete_instantiations {
