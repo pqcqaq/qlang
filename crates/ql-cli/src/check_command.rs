@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::check_files_context::{CheckFilePackageContext, CheckFilePackageContexts};
 use crate::check_json_report::CheckJsonReport;
 use crate::check_reporting::report_check_package_selector_requires_workspace_context;
 use crate::cli_analysis::analyze_source;
@@ -134,6 +135,7 @@ fn check_files_path(path: &Path, sync_interfaces: bool, json: bool) -> Result<()
 
     let mut has_errors = false;
     let mut json_report = json.then(|| CheckJsonReport::new("files", sync_interfaces, None));
+    let mut package_contexts = CheckFilePackageContexts::default();
 
     for file in files {
         let source = match fs::read_to_string(&file) {
@@ -150,15 +152,16 @@ fn check_files_path(path: &Path, sync_interfaces: bool, json: bool) -> Result<()
             }
         };
 
-        match analyze_source(&source) {
-            Ok(()) => {
+        let diagnostics = check_file_in_package_context(&mut package_contexts, &file, &source);
+        match diagnostics {
+            None => {
                 if let Some(report) = json_report.as_mut() {
                     report.record_checked_file(&file);
                 } else {
                     println!("ok: {}", file.display());
                 }
             }
-            Err(diagnostics) => {
+            Some(diagnostics) => {
                 has_errors = true;
                 if let Some(report) = json_report.as_mut() {
                     report.record_source_diagnostics(&file, &source, &diagnostics, None);
@@ -174,6 +177,45 @@ fn check_files_path(path: &Path, sync_interfaces: bool, json: bool) -> Result<()
     }
 
     if has_errors { Err(1) } else { Ok(()) }
+}
+
+/// Check one file: `None` when it is clean, its diagnostics otherwise.
+///
+/// A file that belongs to a package is analyzed on the bridge-injected copy of
+/// its source and accepted when that copy is clean — the same trade the package
+/// check makes (§ `cli_analysis::analyze_package_behind_panic_boundary`). A
+/// file with no package above it, and a negative fixture, keep the plain
+/// analysis they always had, and so does a package file the bridge does not
+/// rescue: it reports the plain diagnostics, on the plain spans, exactly as
+/// before.
+fn check_file_in_package_context(
+    package_contexts: &mut CheckFilePackageContexts,
+    file: &Path,
+    source: &str,
+) -> Option<Vec<ql_diagnostics::Diagnostic>> {
+    let plain = analyze_source(source);
+    if plain.is_ok() {
+        return None;
+    }
+
+    if let Some(context) = package_contexts.context_for(file)
+        && bridged_analysis_is_clean(&context, file, source)
+    {
+        return None;
+    }
+
+    plain.err()
+}
+
+fn bridged_analysis_is_clean(context: &CheckFilePackageContext, file: &Path, source: &str) -> bool {
+    let Some(bridged) = context.bridged_source(file, source) else {
+        return false;
+    };
+    if bridged == source {
+        return false;
+    }
+
+    analyze_source(&bridged).is_ok()
 }
 
 #[cfg(test)]
