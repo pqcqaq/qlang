@@ -1502,13 +1502,13 @@ impl<'a> Checker<'a> {
 
                 if self.address_of_place(operand) {
                     Ty::Pointer {
-                        is_const: self.address_of_binding_is_const(operand),
+                        is_const: self.address_of_binding_is_const(self.address_of_base(operand)),
                         inner: Box::new(operand_ty),
                     }
                 } else {
                     self.diagnostics.push(
                         Diagnostic::error(
-                            "cannot take the address of this expression; only local bindings can be borrowed into a raw pointer"
+                            "cannot take the address of this expression; only local bindings, and fields or elements projected from them, can be borrowed into a raw pointer"
                                 .to_string(),
                         )
                         .with_label(
@@ -1522,6 +1522,14 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether `expr_id` names storage a raw pointer can point at.
+    ///
+    /// A bare local binding, parameter, or `self` names its own slot. A field or
+    /// single-element index projection over such a binding names a slot *inside*
+    /// that storage, so `&holder.value` and `&values[1]` borrow the caller's
+    /// value rather than a temporary copy of it. Every other expression
+    /// (`&(1 + 1)`, `&call()`, `&*pointer`) evaluates to a value with no slot
+    /// behind it, so it stays refused.
     fn address_of_place(&self, expr_id: ExprId) -> bool {
         match &self.module.expr(expr_id).kind {
             ExprKind::Name(_) => matches!(
@@ -1530,13 +1538,64 @@ impl<'a> Checker<'a> {
                     | Some(ValueResolution::Param(_))
                     | Some(ValueResolution::SelfValue)
             ),
+            // A field selects storage inside its receiver; a method does not, so
+            // `holder.method` stays a function value rather than a place.
+            ExprKind::Member { object, .. } => {
+                matches!(
+                    self.member_targets.get(&expr_id),
+                    Some(MemberTarget::Field(_))
+                ) && self.address_of_place(*object)
+            }
+            ExprKind::Bracket { target, items } if items.len() == 1 => {
+                self.address_of_index_place(*target, items[0])
+            }
             _ => false,
+        }
+    }
+
+    /// Whether `&target[index]` names element storage.
+    ///
+    /// Arrays project with a run-time index, which the backend lowers with a
+    /// `getelementptr` on the index operand. Tuples project by position only, so
+    /// they need a non-negative literal index — the same restriction assignment
+    /// through tuple indexing already applies. The element type has to be known as
+    /// well, because the backend cannot lower a projection into `Unknown`.
+    fn address_of_index_place(&self, target: ExprId, index: ExprId) -> bool {
+        if !self.address_of_place(target) {
+            return false;
+        }
+        let Some(target_ty) = self.expr_types.get(&target) else {
+            return false;
+        };
+        match &self.transparent_receiver_ty(target_ty) {
+            Ty::Array { element, .. } => !element.is_unknown(),
+            Ty::Tuple(items) => self
+                .int_literal_expr(index, &mut HashSet::new())
+                .filter(|index| *index >= 0 && (*index as usize) < items.len())
+                .and_then(|index| items.get(index as usize))
+                .is_some_and(|item_ty| !item_ty.is_unknown()),
+            _ => false,
+        }
+    }
+
+    /// The binding whose slot an address-of expression ultimately borrows.
+    ///
+    /// A projected place borrows storage inside its base, so constness follows
+    /// that base rather than the projection.
+    fn address_of_base(&self, expr_id: ExprId) -> ExprId {
+        match &self.module.expr(expr_id).kind {
+            ExprKind::Member { object, .. } => self.address_of_base(*object),
+            ExprKind::Bracket { target, .. } => self.address_of_base(*target),
+            _ => expr_id,
         }
     }
 
     /// `&x` borrows the binding's own slot, so the pointer's constness has to follow
     /// the binding rather than default to `*mut`: only a `var` binding (or `var self`)
     /// can be written through. Parameters are never assignable, so they stay `*const`.
+    ///
+    /// A projection keeps its base's constness: `&holder.value` over a `var holder`
+    /// is a `*mut` because the field can be written through it.
     fn address_of_binding_is_const(&self, expr_id: ExprId) -> bool {
         match self.resolution.expr_resolution(expr_id) {
             Some(ValueResolution::Local(local_id)) => !self.mutable_locals.contains(local_id),

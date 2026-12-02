@@ -6684,14 +6684,15 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     })
                 }
                 UnaryOp::AddressOf => {
-                    // `&x` must name the binding's own slot: copying the current value into a
-                    // fresh slot would freeze the pointer on a snapshot and silently lose later
-                    // writes to `x`. Type checking only admits bare locals and parameters here, so
-                    // those operands are always plain places. Constant-folded operands cannot
-                    // change afterwards, which keeps the copy below sound as a fallback.
-                    if let Operand::Place(place) = operand
-                        && place.projections.is_empty()
-                    {
+                    // `&place` must name the storage behind it: copying the current
+                    // value into a fresh slot would freeze the pointer on a snapshot
+                    // and silently lose later writes. Type checking only admits a
+                    // bare binding and field/element projections over one, so every
+                    // such operand is a place and projects through
+                    // `render_place_pointer` at any depth. Constant-folded
+                    // operands cannot change afterwards, which keeps the copy below
+                    // sound as a fallback for them.
+                    if let Operand::Place(place) = operand {
                         let (slot, pointee_ty) = self.render_place_pointer(output, place, span);
                         return Some(LoweredValue {
                             ty: Ty::Pointer {

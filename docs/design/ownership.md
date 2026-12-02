@@ -165,17 +165,17 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 
 ### 4.1 今天的 `&x` 是什么
 
-`&x` 是语法上的 address-of，类型是 `*T` / `*const T` / `*mut T`，不是引用。约束写死在 `crates/ql-typeck/src/typing.rs:1500-1531` 的 `ql_ast::UnaryOp::AddressOf` 分支：
+`&x` 是语法上的 address-of，类型是 `*T` / `*const T` / `*mut T`，不是引用。约束写死在 `crates/ql-typeck/src/typing.rs:1493-1530` 的 `ql_ast::UnaryOp::AddressOf` 分支（**实测于 2026-12-03**：操作数不再只是绑定，`&place.field`、`&place[index]`、`&tuple[i]` 以及 `&outer.inner.value` 这样的嵌套投影也接受，只要投影的**基**是局部绑定、参数或 `self`；后端对任意深度的投影都直接发 `getelementptr` 指向成员/元素槽位，不再把当时的值拷进新 `alloca`，所以写穿指针后从基绑定读回来能看到写入）：
 
 | 约束 | 诊断 | 证据（实测于 2026-12-01） |
 | --- | --- | --- |
 | 必须在 `unsafe {}` 里 | ``taking the address of a value requires an `unsafe` block`` | `typing.rs:1502-1506`（消息在 `:1402`） |
-| 只能取局部绑定或参数 | ``cannot take the address of this expression; only local bindings can be borrowed into a raw pointer`` | `target/own-doc/p10_address_of_field.ql`（`&h.value`）、`p11_address_of_index.ql`（`&arr[0]`）；2026-12-02 复核：AddressOf 分支在 `typing.rs:1500-1531`，诊断 `:1416`，判定函数 `:1430 fn address_of_place` |
-| 让 `*mut` 还是 `*const` 由绑定是否 `var` 决定 | —— | `typing.rs:1547 fn address_of_binding_is_const`（`is_const` 在 `:1410` 取），`&var` → `*mut`，`&let`/参数 → `*const` |
+| 操作数必须是有槽位的 place：局部绑定、参数、`self`，或由它们投影出的成员/元素 | ``cannot take the address of this expression; only local bindings, and fields or elements projected from them, can be borrowed into a raw pointer`` | **实测于 2026-12-03**：`target/own-doc/p10_address_of_field.ql`（`&h.value`）与 `p11_address_of_index.ql`（`&arr[0]`）现在都 ok，写穿后从基绑定读回可见；`&(41 + 1)`、`&call()`、`&build()[0]` 仍报这条诊断。判定在 `typing.rs:1533 fn address_of_place` / `:1561 fn address_of_index_place`；诊断在 `:1511` |
+| 让 `*mut` 还是 `*const` 由**基绑定**是否 `var` 决定（投影沿用基的 const 性） | —— | `typing.rs:1597 fn address_of_binding_is_const`（`is_const` 在 `:1505` 取，基由 `:1583 fn address_of_base` 找），`&var` 与 `&var.field` → `*mut`，`&let`/参数 → `*const`；`*mut T` 可赋给 `*const T` 注解 |
 | 参数可被取地址 | —— | `target/own-doc/p29_address_of_param.ql`：ok |
 | 写穿需要 `*mut` | ``cannot write through a `*const` pointer; it was not declared `*mut` `` | `target/own-doc/p50_raw_alias.ql`：exit=9，写穿可见 |
 
-`address_of_place`（`typing.rs:1532-1541`）只接受 `ValueResolution::Local`、`ValueResolution::Param` 与 `ValueResolution::SelfValue` —— 这就是"只有局部绑定能被借成裸指针"的实现。它不是借用的前置，是**没有借用时的临时替代**：一个没有任何生命周期信息的地址，可以自由复制、自由逃逸、自由跨越作用域。
+`address_of_place`（`typing.rs:1533-1559`）在 `ExprKind::Name` 上只接受 `ValueResolution::Local`、`ValueResolution::Param` 与 `ValueResolution::SelfValue`，并**沿投影递归**：`ExprKind::Member` 要在 `member_targets` 里是字段（方法不是 place），`ExprKind::Bracket` 要求单下标且元素类型已知：数组接受任意下标（含运行期下标，后端按 index 操作数发 `getelementptr`），元组只接受范围内的非负**字面量**下标——运行期下标仍拒绝，因为元组只按位置投影。函数 `:1533 fn address_of_place`、`:1561 fn address_of_index_place`、`:1583 fn address_of_base`。它仍不是借用的前置，是**没有借用时的临时替代**：一个没有任何生命周期信息的地址，可以自由复制、自由逃逸、自由跨越作用域。
 
 一个更要紧的事实：**`&f` 对 droppable 局部也照写不误**。`target/own-doc/p60_address_of_droppable.ql` check ok，MIR 里 `assign l5(_t2) = &l2(f)` 之后照常走 `run_cleanup c0`；`p` 复制到其他绑定没有限制。这就是 G10。
 

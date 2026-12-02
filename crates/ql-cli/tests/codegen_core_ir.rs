@@ -151,6 +151,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "raw pointer address-of inside loop bodies keeps every alloca in the entry block",
         },
         CoreIrCase {
+            name: "pointer_address_of_field_llvm_ir",
+            source_relative: "fixtures/codegen/pass/pointer_address_of_field.ql",
+            expected_relative: "tests/codegen/pass/pointer_address_of_field.ll",
+            context: "`&holder.field`, `&values[index]`, and nested `&outer.inner.value` borrow the projected storage through a `getelementptr` rather than copying the pointee LLVM IR regression",
+        },
+        CoreIrCase {
             name: "pointer_write_through_and_arithmetic_llvm_ir",
             source_relative: "fixtures/codegen/pass/pointer_write_through_and_arithmetic.ql",
             expected_relative: "tests/codegen/pass/pointer_write_through_and_arithmetic.ll",

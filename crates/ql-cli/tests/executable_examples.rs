@@ -470,6 +470,11 @@ fn executable_examples_build_and_run() {
                 "ramdon_tests/executable_examples/89_sync_narrow_constant_keeps_its_width.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_address_of_field_and_element",
+            source_relative: "ramdon_tests/executable_examples/90_sync_address_of_field_and_element.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

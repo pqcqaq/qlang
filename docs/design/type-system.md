@@ -25,7 +25,7 @@
 
 指针类型 `*T`、`*const T`、`*mut T` 都已可声明，`*p` 解引用与 `&x` 取地址也已落地，两者都要求在 `unsafe {}` 里：块外 `&x` 报 `taking the address of a value requires an `unsafe` block`，块外 `*p` 报 `dereferencing a raw pointer requires an `unsafe` block`。
 
-取地址只接受局部绑定与参数，其它表达式报 `cannot take the address of this expression; only local bindings can be borrowed into a raw pointer`（判定在 `crates/ql-typeck/src/typing.rs` 的 `address_of_place`，只认 `ValueResolution::Local` 与 `ValueResolution::Param`）。解引用只对指针成立，`*number`（`number` 是 `Int`）报 `cannot dereference `Int`; only raw pointers can be dereferenced`。
+取地址只接受有槽位的 place：局部绑定、参数、`self`，以及由它们投影出的字段或元素（`&holder.value`、`&values[i]`、`&outer.inner.value`，**实测于 2026-12-03**），其它表达式报 `cannot take the address of this expression; only local bindings, and fields or elements projected from them, can be borrowed into a raw pointer`（判定在 `crates/ql-typeck/src/typing.rs` 的 `address_of_place`，`Local` / `Param` / `SelfValue` 起点加 `address_of_index_place` 的元素判定）。投影出的指针 const 性随**基绑定**：`var` 基出 `*mut T`，`let` 基与参数出 `*const T`。解引用只对指针成立，`*number`（`number` 是 `Int`）报 `cannot dereference `Int`; only raw pointers can be dereferenced`。
 
 `*p = v` 指针写穿同样落地，但只对 `*mut T` 成立：对 `*const T` 写报 `cannot write through a `*const` pointer; it was not declared `*mut``，块外写报 `writing through a raw pointer requires an `unsafe` block`。指针算术与比较也在 `unsafe` 门控内，块外分别报 `raw pointer arithmetic requires an `unsafe` block` 与 `comparing raw pointers requires an `unsafe` block`。`*mut T` 可赋值给 `*const T`，反向不行（`let w: *mut Int = read_only` 报类型不匹配）。
 

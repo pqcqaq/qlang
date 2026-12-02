@@ -5037,6 +5037,151 @@ fn main() -> Int {
 }
 
 #[test]
+fn accepts_address_of_a_place_projected_from_a_binding() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Holder {
+    value: Int
+}
+
+struct Inner {
+    value: Int
+}
+
+struct Outer {
+    inner: Inner
+}
+
+fn main() -> Int {
+    var holder: Holder = Holder { value: 41 }
+    let field: *mut Int = unsafe { &holder.value }
+    let shared: *const Int = unsafe { &holder.value }
+    var values: [Int; 3] = [40, 41, 42]
+    let element: *mut Int = unsafe { &values[1] }
+    var outer: Outer = Outer { inner: Inner { value: 7 } }
+    let nested: *mut Int = unsafe { &outer.inner.value }
+    var pair = (40, 41)
+    let first: *mut Int = unsafe { &pair[1] }
+    let read_back = unsafe { *field } + unsafe { *shared } + unsafe { *element } + unsafe { *nested } + unsafe { *first }
+    return read_back - 41
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected projected places to type-check, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_a_projected_address_of_constness_from_its_base_binding() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Holder {
+    value: Int
+}
+
+fn main() -> Int {
+    let holder = Holder { value: 41 }
+    let pointer: *const Int = unsafe { &holder.value }
+    return unsafe { *pointer } - 41
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected a projected address-of over a `let` binding to be `*const`, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_a_mutable_projected_address_of_as_a_mut_pointer() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Holder {
+    value: Int
+}
+
+fn main() -> Int {
+    var holder = Holder { value: 41 }
+    let pointer: *const Int = unsafe { &holder.value }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected `*mut Int` to coerce to a `*const Int` annotation, got {diagnostics:?}"
+    );
+
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Holder {
+    value: Int
+}
+
+fn main() -> Int {
+    var holder = Holder { value: 41 }
+    let pointer: *mut Int = unsafe { &holder.value }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected a projected address-of over a `var` binding to be `*mut`, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_address_of_an_element_of_a_non_place_receiver() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn build() -> [Int; 2] {
+    return [40, 41]
+}
+
+fn main() -> Int {
+    let pointer: *const Int = unsafe { &build()[0] }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| { message.contains("cannot take the address of this expression") }),
+        "expected a non-place address-of diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_address_of_a_dynamically_indexed_tuple_element() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var pair = (40, 41)
+    var index = 1
+    let pointer: *mut Int = unsafe { &pair[index] }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| { message.contains("cannot take the address of this expression") }),
+        "expected a non-place address-of diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn rejects_a_bare_none_escaped_from_a_local_binding() {
     let diagnostics = diagnostic_messages(
         r#"
