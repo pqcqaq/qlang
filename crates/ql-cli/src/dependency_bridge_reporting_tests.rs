@@ -94,7 +94,7 @@ fn direct_dependency_symbol_conflict_lines_preserve_context() {
         "parse",
         "dep_a",
         "dep_b",
-        "keep direct dependency public function names unique across packages that both declare them",
+        "rename one import (`use dep.describe as other_name`) so each package gets its own local name, or call through a module alias (`use dep as name`)",
     );
 
     assert_eq!(
@@ -103,7 +103,7 @@ fn direct_dependency_symbol_conflict_lines_preserve_context() {
             "error: `ql build` found conflicting direct dependency public function imports for `parse`",
             "note: first package: `dep_a`",
             "note: conflicting package: `dep_b`",
-            "hint: keep direct dependency public function names unique across packages that both declare them",
+            "hint: rename one import (`use dep.describe as other_name`) so each package gets its own local name, or call through a module alias (`use dep as name`)",
         ]
     );
 }

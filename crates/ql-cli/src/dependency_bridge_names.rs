@@ -47,17 +47,64 @@ pub(crate) fn render_imported_dependency_public_function_forwarder(
     function: &FunctionDecl,
     contents: &str,
 ) -> Option<String> {
+    let export_declaration = render_imported_dependency_public_function_export_declaration(
+        module_import_path,
+        function,
+        contents,
+    )?;
+    let local_alias = render_imported_dependency_public_function_local_alias(
+        module_import_path,
+        function,
+        contents,
+        function.name.as_str(),
+    )?;
+    Some(format!("{export_declaration}\n\n{local_alias}"))
+}
+
+/// Declares the `extern "c"` symbol one imported dependency public function is
+/// reached through.
+///
+/// The declaration is what the `const` local aliases bind to, so it is rendered
+/// once per exporting symbol even when the consumer imports that symbol under
+/// several local names.
+pub(crate) fn render_imported_dependency_public_function_export_declaration(
+    module_import_path: &[String],
+    function: &FunctionDecl,
+    contents: &str,
+) -> Option<String> {
     if !supports_dependency_public_function_import_bridge(function) {
         return None;
     }
     let params = render_dependency_bridge_param_list(function, contents);
     let return_suffix = render_dependency_bridge_return_suffix(function, contents);
+    let export_name =
+        dependency_public_function_export_name(module_import_path, function.name.as_str());
+    Some(format!(
+        "extern \"c\" fn {export_name}({params}){return_suffix}"
+    ))
+}
+
+/// Binds an exported dependency symbol to the local name the consumer imports it
+/// under.
+///
+/// A renamed import (`use depa.describe as describe_a` next to
+/// `use depb.describe as describe_b`) binds each package to its own local name,
+/// so two dependencies that both export `describe` coexist: neither is declared
+/// under the symbol name the two share.
+pub(crate) fn render_imported_dependency_public_function_local_alias(
+    module_import_path: &[String],
+    function: &FunctionDecl,
+    contents: &str,
+    local_name: &str,
+) -> Option<String> {
+    if !supports_dependency_public_function_import_bridge(function) {
+        return None;
+    }
     let callable_type = render_dependency_bridge_callable_type(function, contents);
     let export_name =
         dependency_public_function_export_name(module_import_path, function.name.as_str());
     Some(format!(
-        "extern \"c\" fn {export_name}({params}){return_suffix}\n\nconst {}: {callable_type} = {export_name}",
-        function.name
+        "const {local_name}: {callable_type} = {export_name}"
     ))
 }
 

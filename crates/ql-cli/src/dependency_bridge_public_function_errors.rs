@@ -38,7 +38,7 @@ pub(crate) fn report_direct_dependency_function_forwarder_error(
                 &symbol,
                 &owner.package_name,
                 dependency_package,
-                "keep direct dependency public function names unique across packages that both declare them",
+                "rename one import (`use dep.describe as other_name`) so each package gets its own local name, or call through a module alias (`use dep as name`)",
             );
         }
         DependencyPublicFunctionForwarderError::LocalConflict { symbol } => {

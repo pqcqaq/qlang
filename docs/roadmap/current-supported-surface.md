@@ -171,6 +171,8 @@ trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包�
 
 泛型 free function 的 direct-call specialization 可用。包括单文件场景与本地依赖场景。
 
+两个 direct dependency 导出**同名** `pub fn` 时，消费者可以按**改名**各取一个：`use depa.describe as describe_a` + `use depb.describe as describe_b`，两个名字各自落到自己的包（`describe_a(40)` = 41、`describe_b(40)` = 42）。同理 `use depa as da` + `da.describe(..)` 的模块别名写法也可用。**实测于 2026-12-03**，探测目录 `F:\qlang\target\import-rename\probe\shapeB`（改名两种）与 `...\shapeD`（模块别名两种）。机制：桥为每个**局部名**声明一条 `const <local>: <callable> = __ql_bridge_<module>_describe`，冲突键因此是消费者用的局部名、不再是包侧导出名；导出符号 `__ql_bridge_<module>_<name>` 本身保持原名。**仍然成立的两条**：一个 `use dep.describe`（不改名）与另一个包的 `describe` 依旧真冲突（同一条 `found conflicting direct dependency public function imports for `describe`` 诊断）；同一个局部名被两个包各绑一次也依旧冲突。类型上的重名（`pub struct Item`）**未随本轮放开**，`use depa.Item as ItemA` + `use depb.Item as ItemB` 仍报 `found conflicting direct dependency public type imports for `Item``，因为改名只换绑定的局部名，跨包类型仍缺 package-qualified lowering。回归：`crates/ql-cli/tests/project_run_dependency_renamed_colliding_imports.rs` 2 passed。
+
 数组长度泛型参数可在函数体内当 `Int` 读。实测 `fn first[T, N](values: [T; N]) -> Int` 读 `N` 返回 3。
 
 调用侧：`first[T, N](values: [T; N])`，调用 `first([1, 2 + 3, 4])` 推得 `N = 3`。证据：`crates/ql-cli/src/dependency_generic_bridge/instantiations_arrays_tests.rs:65-88`。

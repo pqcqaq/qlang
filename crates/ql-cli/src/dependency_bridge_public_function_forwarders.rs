@@ -4,11 +4,14 @@ use std::path::Path;
 use ql_ast::{ItemKind, Module};
 use ql_project::InterfaceModule;
 
-use crate::dependency_bridge_imports::{ImportedDependencyExterns, dependency_extern_is_imported};
+use crate::dependency_bridge_imports::{
+    ImportedDependencyExterns, dependency_extern_is_imported, dependency_import_local_names,
+};
 use crate::dependency_bridge_modules::dependency_interface_module_import_path;
 use crate::dependency_bridge_names::{
     DependencyExternOwner, claim_dependency_extern_symbol, record_dependency_extern_declaration,
-    render_imported_dependency_public_function_forwarder,
+    render_imported_dependency_public_function_export_declaration,
+    render_imported_dependency_public_function_local_alias,
     supports_dependency_public_function_import_bridge,
 };
 use crate::dependency_bridge_package_import_values::collect_package_import_value_aliases;
@@ -236,26 +239,76 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
                 symbol: function.name.clone(),
             });
         }
-        let Some(forwarder) = render_imported_dependency_public_function_forwarder(
+        // The bridge declares one `const` per local name the consumer imports
+        // the symbol under, so those local names -- not the exporting symbol
+        // name -- are what a second dependency really can collide on. A renamed
+        // import (`use depa.describe as describe_a` next to
+        // `use depb.describe as describe_b`) therefore declares both aliases,
+        // while two imports that both bind the same local name still conflict.
+        let local_names = dependency_import_local_names(
+            root_module,
             &module_import_path,
-            function,
-            contents,
-        ) else {
+            &function.name,
+            required_by_value || imported_externs.is_none(),
+        );
+        for local_name in &local_names {
+            if occupied_root_names.contains(local_name) {
+                return Err(DependencyPublicFunctionForwarderError::LocalConflict {
+                    symbol: local_name.clone(),
+                });
+            }
+        }
+        // One declaration block per exporting symbol: the `extern "c"` symbol
+        // plus one `const` per local name, so the common single-import case
+        // renders exactly the declaration it always did.
+        let Some(export_declaration) =
+            render_imported_dependency_public_function_export_declaration(
+                &module_import_path,
+                function,
+                contents,
+            )
+        else {
             continue;
         };
-        // This branch declares a real `const <name>` alias in the consumer's root
-        // module, so a bare symbol key is what the linker actually collides on.
-        record_dependency_extern_declaration(
+        let mut declaration = export_declaration;
+        for local_name in &local_names {
+            let Some(local_alias) = render_imported_dependency_public_function_local_alias(
+                &module_import_path,
+                function,
+                contents,
+                local_name,
+            ) else {
+                continue;
+            };
+            declaration.push_str("\n\n");
+            declaration.push_str(&local_alias);
+        }
+        // The local aliases are the consumer-visible names, so those are what two
+        // packages collide on; the exporting symbol is additionally keyed by its
+        // module-qualified name, which is unique per owning module.
+        let qualified_symbol_name =
+            dependency_qualified_symbol_name(&module_import_path, &function.name);
+        claim_dependency_extern_symbol(
             dependency_package,
             dependency_manifest_path,
-            &function.name,
-            forwarder,
+            &qualified_symbol_name,
             owners_by_symbol,
-            forwarders,
         )
         .map_err(|(symbol, owner)| {
             DependencyPublicFunctionForwarderError::DependencyConflict { symbol, owner }
         })?;
+        for local_name in &local_names {
+            claim_dependency_extern_symbol(
+                dependency_package,
+                dependency_manifest_path,
+                local_name,
+                owners_by_symbol,
+            )
+            .map_err(|(symbol, owner)| {
+                DependencyPublicFunctionForwarderError::DependencyConflict { symbol, owner }
+            })?;
+        }
+        forwarders.push(declaration.trim().to_owned());
         if !type_dependencies.is_empty() {
             required_types_by_module_path
                 .entry(module_import_path.clone())

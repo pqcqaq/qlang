@@ -121,6 +121,63 @@ pub(crate) fn extend_dependency_bridge_name_requirements(
     }
 }
 
+/// The local names the root module binds one dependency symbol to.
+///
+/// A consumer names an imported symbol three ways: a group import
+/// (`use dep.{describe}`), a single-symbol import
+/// (`use dep.describe` / `use dep.describe as describe_a`), and a bare
+/// whole-module import (`use dep`) that leaves the symbol reachable by its own
+/// name. Each one may rename the binding, and a rename is what lets two
+/// dependencies that both export `describe` be imported side by side -- the
+/// bridge declares one local `const` per name listed here.
+pub(crate) fn dependency_import_local_names(
+    root_module: &Module,
+    module_path: &[String],
+    symbol_name: &str,
+    required_by_value: bool,
+) -> BTreeSet<String> {
+    let mut local_names = BTreeSet::new();
+
+    for use_decl in &root_module.uses {
+        if let Some(group) = &use_decl.group {
+            if use_decl.prefix.segments != module_path {
+                continue;
+            }
+            for item in group {
+                if item.name == symbol_name {
+                    local_names.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
+                }
+            }
+            continue;
+        }
+
+        if module_path.starts_with(&use_decl.prefix.segments) {
+            if use_decl.alias.is_none() {
+                local_names.insert(symbol_name.to_owned());
+            }
+            continue;
+        }
+
+        let mut symbol_path = module_path.to_vec();
+        symbol_path.push(symbol_name.to_owned());
+        if use_decl.prefix.segments == symbol_path {
+            local_names.insert(
+                use_decl
+                    .alias
+                    .clone()
+                    .unwrap_or_else(|| symbol_name.to_owned()),
+            );
+        }
+    }
+
+    if local_names.is_empty() && required_by_value {
+        // No import binds the symbol by name, but a forwarded dependency call
+        // reaches it, so it keeps its own name.
+        local_names.insert(symbol_name.to_owned());
+    }
+    local_names
+}
+
 #[cfg(test)]
 #[path = "dependency_bridge_imports_tests.rs"]
 mod tests;
