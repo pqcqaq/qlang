@@ -1,0 +1,15 @@
+// qlang interface v1
+// package: std.input
+
+// source: src/lib.ql
+package std.input
+
+use std.option.Option as Option
+
+pub fn read_byte() -> Option[Int]
+
+pub fn read_all() -> Option[String]
+
+pub fn read_line() -> Option[String]
+
+pub fn read_int() -> Option[Int]

@@ -1,0 +1,5 @@
+[package]
+name = "std.input"
+
+[dependencies]
+"std.option" = "../option"

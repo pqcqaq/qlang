@@ -77,7 +77,10 @@
     },
     {
       "default_profile": null,
-      "dependencies": [],
+      "dependencies": [
+        "packages/option/qlang.toml",
+        "packages/result/qlang.toml"
+      ],
       "manifest_path": "packages/string/qlang.toml",
       "package_name": "std.string",
       "selected": true,
@@ -120,6 +123,8 @@
       "default_profile": null,
       "dependencies": [
         "packages/core/qlang.toml",
+        "packages/option/qlang.toml",
+        "packages/result/qlang.toml",
         "packages/string/qlang.toml"
       ],
       "manifest_path": "packages/strconv/qlang.toml",
@@ -142,6 +147,36 @@
         {
           "kind": "lib",
           "path": "packages/hashmap/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [
+        "packages/option/qlang.toml"
+      ],
+      "manifest_path": "packages/out/qlang.toml",
+      "package_name": "std.out",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/out/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [
+        "packages/option/qlang.toml"
+      ],
+      "manifest_path": "packages/in/qlang.toml",
+      "package_name": "std.input",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/in/src/lib.ql"
         }
       ]
     },
@@ -185,6 +220,8 @@
     "packages/memory/qlang.toml",
     "packages/strconv/qlang.toml",
     "packages/hashmap/qlang.toml",
+    "packages/out/qlang.toml",
+    "packages/in/qlang.toml",
     "examples/starter/qlang.toml"
   ]
 }

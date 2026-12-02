@@ -1,0 +1,71 @@
+// qlang interface v1
+// package: std.out
+
+// source: src/lib.ql
+package std.out
+
+use std.option.Option as Option
+
+pub fn write(text: String) -> Option[Int]
+
+pub fn write_line(text: String) -> Option[Int]
+
+pub fn write_bytes(buffer: *const U8, count: Int) -> Option[Int]
+
+pub fn write_error(text: String) -> Option[Int]
+
+pub fn write_error_line(text: String) -> Option[Int]
+
+pub fn write_error_bytes(buffer: *const U8, count: Int) -> Option[Int]
+
+pub fn write_newline() -> Option[Int]
+
+pub fn print_int(value: Int) -> Option[Int]
+
+pub fn print_line_int(value: Int) -> Option[Int]
+
+pub fn print_u64(value: U64) -> Option[Int]
+
+pub fn print_bool(value: Bool) -> Option[Int]
+
+pub fn print_line_bool(value: Bool) -> Option[Int]
+
+pub fn print_hex(value: Int) -> Option[Int]
+
+pub fn print_line_hex(value: Int) -> Option[Int]
+
+pub fn print_line(text: String) -> Option[Int]
+
+pub struct Line {
+    record: *U8,
+}
+
+impl Drop for Line {
+    fn drop(move self) -> Void
+}
+
+impl Line {
+    pub fn text(var self, part: String) -> Int
+
+    pub fn number(var self, value: Int) -> Int
+
+    pub fn hex(var self, value: Int) -> Int
+
+    pub fn radix(var self, value: Int, base: Int) -> Int
+
+    pub fn boolean(var self, value: Bool) -> Int
+
+    pub fn byte(var self, value: Int) -> Int
+
+    pub fn repeat_byte(var self, value: Int, count: Int) -> Int
+
+    pub fn pad_to(var self, width: Int) -> Int
+
+    pub fn len(self) -> Int
+
+    pub fn finish(move self) -> String
+
+    pub fn write_out_line(move self) -> Option[Int]
+}
+
+pub fn line_new() -> Line

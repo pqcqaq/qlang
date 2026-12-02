@@ -449,6 +449,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/85_sync_never_returning_function.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_console_out_and_in",
+            source_relative: "ramdon_tests/executable_examples/86_sync_console_out_and_in.ql",
+            expected_exit: 0,
+        },
     ];
 
     assert_example_cases_run(
