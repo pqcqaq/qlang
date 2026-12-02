@@ -7052,9 +7052,18 @@ impl<'a> ModuleEmitter<'a> {
                         _ => None,
                     })
                     .or_else(|| {
+                        // The import path of an item this module declares
+                        // nowhere: the bridge that carries it to the consumer
+                        // named it differently (or not at all), so there is no
+                        // item to lower here. Naming the item is the part a
+                        // reader can act on -- the message itself only reports
+                        // that the bridge is missing one.
+                        let imported = path.segments.join(".");
                         diagnostics.push(unsupported(
                             span,
-                            "LLVM IR backend foundation does not support imported value lowering yet",
+                            format!(
+                                "LLVM IR backend foundation does not support imported value lowering yet: `{imported}` has no declaration in this module"
+                            ),
                         ));
                         None
                     }),

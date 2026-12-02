@@ -174,10 +174,13 @@ fn package_under_test_collection_includes_builtin_extend_method_forwarders() {
     )
     .unwrap_or_else(|_| panic!("package-under-test bridge collection should succeed"));
 
+    // `use app.String.size` binds the method by its bare name as well as by
+    // member, so the test module needs both the forwarding `extend` block and
+    // the free forwarder a bare `size(text)` names.
     assert_eq!(
         collected.builtin_method_forwarders.len(),
-        1,
-        "a package-under-test builtin `extend` method needs the forwarding `extend` block"
+        2,
+        "a package-under-test builtin `extend` method needs the forwarding `extend` block and the bare-name forwarder"
     );
     assert!(
         collected.builtin_method_forwarders[0].contains(
@@ -189,6 +192,18 @@ fn package_under_test_collection_includes_builtin_extend_method_forwarders() {
     assert!(
         collected.builtin_method_forwarders[0].contains("extend String {"),
         "the forwarder is an `extend` block on the same builtin receiver type"
+    );
+    assert!(
+        collected.builtin_method_forwarders[1]
+            .starts_with("fn size(bridge_receiver: String) -> Int {"),
+        "the bare-name forwarder is a free function of the imported name, got: {}",
+        collected.builtin_method_forwarders[1]
+    );
+    assert!(
+        collected.builtin_method_forwarders[1]
+            .contains("return __ql_bridge_method_app_String_size(unsafe { &bridge_receiver })"),
+        "the bare-name forwarder calls the same exported symbol, got: {}",
+        collected.builtin_method_forwarders[1]
     );
 }
 

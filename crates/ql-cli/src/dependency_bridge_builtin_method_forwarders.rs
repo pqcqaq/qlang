@@ -36,16 +36,19 @@ use crate::build_plan::{
 use crate::dependency_bridge_builtin_types::{
     builtin_type_name, dependency_bridge_builtin_type_name,
 };
+use crate::dependency_bridge_imports::collect_top_level_definition_names;
 use crate::dependency_bridge_modules::dependency_interface_module_import_path;
 use crate::dependency_bridge_names::{
     DependencyExternOwner, record_dependency_extern_declaration,
     render_imported_dependency_builtin_method_forwarder,
+    render_imported_dependency_builtin_method_value_forwarder,
 };
 use crate::dependency_bridge_reporting::{
     report_dependency_interface_load_failure, report_dependency_source_parse_failure,
     report_dependency_source_read_failure, report_direct_dependency_symbol_conflict,
 };
 use crate::dependency_bridge_source_modules::collect_dependency_source_modules;
+use crate::dependency_generic_bridge::dependency_imported_bare_local_names;
 use crate::project_manifest_paths::reference_manifest_path;
 
 /// What went wrong while forwarding a dependency's builtin `extend` methods.
@@ -106,10 +109,12 @@ pub(crate) fn collect_dependency_module_builtin_method_forwarders(
     module: &Module,
     contents: &str,
     imported_builtin_methods: Option<&BTreeMap<String, Option<BTreeSet<String>>>>,
+    consumer_module: Option<&Module>,
     owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
     declarations: &mut Vec<String>,
 ) -> Result<(), DependencyPublicExtendMethodBridgeError> {
     let module_import_path = dependency_interface_module_import_path(dependency_package, module);
+    let consumer_root_names = consumer_module.map(collect_top_level_definition_names);
 
     for item in &module.items {
         let ItemKind::Extend(extend_block) = &item.kind else {
@@ -156,10 +161,65 @@ pub(crate) fn collect_dependency_module_builtin_method_forwarders(
             .map_err(|(symbol, owner)| {
                 DependencyPublicExtendMethodBridgeError::DependencyConflict { symbol, owner }
             })?;
+
+            let Some(consumer_root_names) = &consumer_root_names else {
+                continue;
+            };
+            let Some(consumer_module) = consumer_module else {
+                continue;
+            };
+            for local_name in dependency_imported_bare_local_names(
+                consumer_module,
+                &builtin_method_import_path(&module_import_path, builtin_name),
+                &method.name,
+            ) {
+                // The consumer's own top-level definition of that name is what
+                // the consumer's bare use already resolves to, so the bridge
+                // must not declare a second definition of it.
+                if consumer_root_names.contains(&local_name) {
+                    continue;
+                }
+                let Some(value_forwarder) =
+                    render_imported_dependency_builtin_method_value_forwarder(
+                        &module_import_path,
+                        builtin_name,
+                        &local_name,
+                        method,
+                        contents,
+                    )
+                else {
+                    continue;
+                };
+                if owners_by_symbol
+                    .get(&local_name)
+                    .is_some_and(|owner| owner.package_name == dependency_package)
+                {
+                    continue;
+                }
+                record_dependency_extern_declaration(
+                    dependency_package,
+                    dependency_manifest_path,
+                    &local_name,
+                    value_forwarder,
+                    owners_by_symbol,
+                    declarations,
+                )
+                .map_err(|(symbol, owner)| {
+                    DependencyPublicExtendMethodBridgeError::DependencyConflict { symbol, owner }
+                })?;
+            }
         }
     }
 
     Ok(())
+}
+
+/// The import path a consumer spells one `extend` method of a builtin type
+/// with: the module path, then the builtin type, then the method name.
+fn builtin_method_import_path(module_import_path: &[String], builtin_name: &str) -> Vec<String> {
+    let mut path = module_import_path.to_vec();
+    path.push(builtin_name.to_owned());
+    path
 }
 
 pub(crate) fn render_direct_dependency_extend_method_forwarders(
@@ -260,6 +320,7 @@ pub(crate) fn render_direct_dependency_extend_method_forwarders(
                     source_module,
                     dependency_source,
                     Some(&imported_builtin_methods),
+                    Some(&consumer_module),
                     &mut owners_by_symbol,
                     &mut declarations,
                 )
@@ -371,6 +432,7 @@ pub(crate) fn render_direct_dependency_extend_method_forwarders_quiet(
                     source_module,
                     dependency_source,
                     Some(&imported_builtin_methods),
+                    Some(&consumer_module),
                     &mut owners_by_symbol,
                     &mut declarations,
                 )
@@ -425,6 +487,7 @@ pub(crate) fn collect_package_under_test_builtin_method_forwarders(
             &module.module,
             &module.source,
             Some(&imported_builtin_methods),
+            Some(root_source_module),
             &mut owners_by_symbol,
             &mut declarations,
         );

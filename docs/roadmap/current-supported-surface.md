@@ -175,7 +175,7 @@ trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包�
 
 调用侧：`first[T, N](values: [T; N])`，调用 `first([1, 2 + 3, 4])` 推得 `N = 3`。证据：`crates/ql-cli/src/dependency_generic_bridge/instantiations_arrays_tests.rs:65-88`。
 
-跨包后端仍保守。`imported value lowering` 与跨包泛型参数类型会被拒绝。证据：`crates/ql-codegen-llvm/src/emitter.rs:7057`（**行号订正于 2026-12-02**；原引 `:6310` 已因后续提交移动）。
+跨包后端仍保守。**订正（2026-12-03）**：依赖包 `extend <builtin>` 的方法**按裸名**导入后直接调用或当值用，已可用（`use dep.String.{size}` 后 `size(text)` 与 `apply(size, text)` 都 exit 42，证据 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`）——bridge 现在会为裸名补一个自由函数转发到同一个 `__ql_bridge_method_...` 导出。仍未接通：**普通导入的泛型函数**当值（`use std.option.is_none` 后 `check(is_none, ..)`）、依赖包里的**类型构造/关联函数**走裸名（`use std.result.ok` 后 `ok(..)`），以及跨包泛型参数类型本身。证据：`crates/ql-codegen-llvm/src/emitter.rs:7065`（**行号订正于 2026-12-03**；原引 `:7057` 已因后续提交移动）。
 
 `ql test stdlib` 当前 11 passed / 0 failed（**2026-12-02 实测**：清掉 `stdlib/packages/*/target` 与 `*.ql-build.lock` 后跑 `target/lead9/debug/ql.exe test stdlib`，输出 `test result: ok. 11 passed; 0 failed`，exit 0）。**订正（2026-12-02）**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，同一条命令 exit 1……那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原”——**这句现在不成立**：`impl Drop for File` 已随 `c35b615c` 落地，`std.io` 现在就是 `File`（拥有者）+ `FileHandle`（可复制视图），而 11 passed 正是在这个新面上测的。
 
@@ -245,7 +245,7 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 
 ## 未支持
 
-- 跨包值 lowering：把导入的函数当**值**用（`apply(len, 41)` 里的 `len` 来自依赖包）仍报 `imported value lowering`，见 `crates/ql-codegen-llvm/src/emitter.rs:7057`；普通导入调用与 module-qualified / 分组导入（`array.at(...)`、`use std.option.{Option}`）已可用，证据 `crates/ql-cli/tests/project_run_dependency_group_imports.rs`。**行号订正于 2026-12-02**：`does not support imported value lowering yet` 的消息点即上面所引的 `:7057`（原引 `:6648` 是另一条 opaque-expression 诊断，`:7051` 也已移动）。
+- 跨包值 lowering：把**依赖包 `extend <builtin>` 的方法**当值用（`apply(len, 41)` 里的 `len` 来自 `use std.string.String.{len}`）**已可用**（2026-12-03）：bridge 除了 `extend String { pub fn len(self) }` 那个成员转发表，还会按消费者导入的**裸名**渲染一个自由函数 `fn len(bridge_receiver: String) -> Int` 转发到同一个 `__ql_bridge_method_...` 导出；`var self` 先 `var receiver_place` 再 `unsafe { &receiver_place }`，`move self` 按值传；消费者自己声明了同名顶层定义时不再渲染（本地定义优先）。证据 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`（4 条，含别名导入与本地同名）。**仍未接通**：普通导入的**泛型自由函数**当值（`std.option.is_none`、`std.result.ok_or` 这类，泛型体本身就还不进后端）、依赖包里按裸名导入的**类型构造**（`use std.result.ok` 后 `ok(..)`）、以及**整个类型**的裸导入（`use std.string.String` 会把 `extend` 块里的 `Option`/`Result`/`CapacityError` 一并带成未解析类型）。诊断现在带上物品名：`` ... imported value lowering yet: `std.result.ok` has no declaration in this module ``，见 `crates/ql-codegen-llvm/src/emitter.rs:7065`。普通导入调用与 module-qualified / 分组导入（`array.at(...)`、`use std.option.{Option}`）已可用，证据 `crates/ql-cli/tests/project_run_dependency_group_imports.rs`。**行号订正于 2026-12-03**：`does not support imported value lowering yet` 的消息点即上面所引的 `:7065`（原引 `:7057` 已移动；`:6648` 是另一条 opaque-expression 诊断）。
 - 泛型函数体直接 lower：带 `generics` 的函数进后端即报错。见 `crates/ql-codegen-llvm/src/emitter.rs:1127`。
 - 完整 trait solver：目前只有直接 trait method 调用。
 - effect system：语言层没有 effect 类型。

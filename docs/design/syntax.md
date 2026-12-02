@@ -1133,7 +1133,7 @@ fn main() -> Int {
 }
 ```
 
-**`use std.result.ok` 这类「返回 `Result` 的自由构造函数」今天还不能用**：`ok(value)` / `err(code)` 在 codegen 报 `LLVM IR backend foundation does not support imported value lowering yet`（`crates/ql-codegen-llvm/src/emitter.rs:7057`）；构造 `Result` 请直接用 `Result.Ok(..)` / `Result.Err(..)` 变体路径。
+**`use std.result.ok` 这类「返回 `Result` 的自由构造函数」今天还不能用**（2026-12-03 复核仍成立；`extend <builtin>` 方法已另行接通，见 `docs/design/stdlib-api.md` 的 E3）：`ok(value)` / `err(code)` 在 codegen 报 `LLVM IR backend foundation does not support imported value lowering yet`（`crates/ql-codegen-llvm/src/emitter.rs:7065`）；构造 `Result` 请直接用 `Result.Ok(..)` / `Result.Err(..)` 变体路径。
 `Result` 与 `Option` 来自 stdlib 包 `std.result` / `std.option`，不是内建类型，也不自动导入。
 
 ### 异步

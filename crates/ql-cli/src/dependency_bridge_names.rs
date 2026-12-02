@@ -164,6 +164,80 @@ pub(crate) fn render_imported_dependency_builtin_method_forwarder(
     )
 }
 
+/// Declares one imported dependency `extend <builtin>` method under the bare
+/// name the consumer imports it by.
+///
+/// The `extend` block forwarder only makes the method spellable as a member
+/// (`text.size()`). A bare use of it -- a direct call `size(text)` and the
+/// method as a value `apply(size, text)` alike -- names no member, so the
+/// consumer's resolver leaves the import path in the MIR and the backend finds
+/// no local item to lower. This forwarder is that local item: a free function
+/// of the same name, taking the receiver as its first parameter, calling the
+/// same `__ql_bridge_method_...` export the `extend` block calls.
+pub(crate) fn render_imported_dependency_builtin_method_value_forwarder(
+    module_import_path: &[String],
+    builtin_name: &str,
+    local_name: &str,
+    function: &FunctionDecl,
+    contents: &str,
+) -> Option<String> {
+    if !supports_dependency_public_method_import_bridge(function) {
+        return None;
+    }
+    let receiver_kind = dependency_bridge_receiver_kind(function)?;
+    let receiver_param = free_forwarder_param_name(function, "bridge_receiver");
+    let regular_params = render_dependency_bridge_param_list(function, contents);
+    let params = if regular_params.is_empty() {
+        format!("{receiver_param}: {builtin_name}")
+    } else {
+        format!("{receiver_param}: {builtin_name}, {regular_params}")
+    };
+    let return_suffix = render_dependency_bridge_return_suffix(function, contents);
+    let export_name = dependency_public_method_export_name(
+        module_import_path,
+        builtin_name,
+        function.name.as_str(),
+    );
+    let mut rendered = format!("fn {local_name}({params}){return_suffix} {{\n");
+    let forwarded_receiver = match receiver_kind {
+        ReceiverKind::ReadOnly => format!("unsafe {{ &{receiver_param} }}"),
+        ReceiverKind::Mutable => {
+            // A `var self` method needs an assignable receiver place, and a
+            // value parameter is not one. Rebinding it as a `var` gives the
+            // call a writable place; a builtin value is a plain copy, so the
+            // rebinding owns nothing.
+            let place = free_forwarder_param_name(function, "receiver_place");
+            rendered.push_str(&format!(
+                "    var {place}: {builtin_name} = {receiver_param}\n"
+            ));
+            format!("unsafe {{ &{place} }}")
+        }
+        ReceiverKind::Move => receiver_param.clone(),
+    };
+    let forwarded_args = render_dependency_bridge_method_arg_list(&forwarded_receiver, function);
+    if function.return_type.is_some() {
+        rendered.push_str(&format!("    return {export_name}({forwarded_args})\n"));
+    } else {
+        rendered.push_str(&format!("    {export_name}({forwarded_args})\n"));
+    }
+    rendered.push('}');
+    Some(rendered)
+}
+
+/// A parameter name of a rendered free forwarder that no regular parameter of the
+/// method already uses.
+fn free_forwarder_param_name(function: &FunctionDecl, base: &str) -> String {
+    let mut name = base.to_owned();
+    while function
+        .params
+        .iter()
+        .any(|param| matches!(param, Param::Regular { name: existing, .. } if existing == &name))
+    {
+        name.push('_');
+    }
+    name
+}
+
 /// Renders the consumer-side forwarder of one imported method.
 ///
 /// `block_keyword` is the `impl`/`extend` block the forwarder declares and

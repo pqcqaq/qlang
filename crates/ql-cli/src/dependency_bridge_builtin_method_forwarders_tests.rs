@@ -106,6 +106,7 @@ extend String {
         &dependency_module,
         dependency_source,
         Some(&imported),
+        None,
         &mut owners_by_symbol,
         &mut declarations,
     )
@@ -120,6 +121,169 @@ extend String {
     ));
     assert!(rendered.contains("extend String {\n    pub fn size(self) -> Int {\n"));
     assert!(rendered.contains("return __ql_bridge_method_texts_String_size(unsafe { &self })"));
+}
+
+#[test]
+fn an_imported_extend_method_is_forwarded_as_a_value_too() {
+    let dependency_source = r#"
+extend String {
+    pub fn size(self) -> Int {
+        return 42
+    }
+}
+"#;
+    let dependency_module = parse_source(dependency_source).unwrap();
+    let consumer_module =
+        parse_source("use texts.String.size\n\nfn main() -> Int { return 0 }\n").unwrap();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    let mut declarations = Vec::new();
+    let imported = imported_for("use texts.String.size\n");
+
+    collect_dependency_module_builtin_method_forwarders(
+        "texts",
+        Path::new("texts/qlang.toml"),
+        &dependency_module,
+        dependency_source,
+        Some(&imported),
+        Some(&consumer_module),
+        &mut owners_by_symbol,
+        &mut declarations,
+    )
+    .expect("forwarding one builtin extend method under its bare name should not conflict");
+
+    assert_eq!(declarations.len(), 2);
+    assert!(
+        declarations[1].starts_with("fn size(bridge_receiver: String) -> Int {\n"),
+        "the bare name needs a free forwarder, got: {}",
+        declarations[1]
+    );
+    assert!(
+        declarations[1]
+            .contains("return __ql_bridge_method_texts_String_size(unsafe { &bridge_receiver })"),
+        "the free forwarder calls the symbol the `extend` block calls, got: {}",
+        declarations[1]
+    );
+}
+
+#[test]
+fn an_aliased_import_forwards_the_value_under_the_alias() {
+    let dependency_source = r#"
+extend String {
+    pub fn size(self) -> Int {
+        return 42
+    }
+}
+"#;
+    let dependency_module = parse_source(dependency_source).unwrap();
+    let consumer_module =
+        parse_source("use texts.String.{size as text_size}\n\nfn main() -> Int { return 0 }\n")
+            .unwrap();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    let mut declarations = Vec::new();
+    let imported = imported_for("use texts.String.{size as text_size}\n");
+
+    collect_dependency_module_builtin_method_forwarders(
+        "texts",
+        Path::new("texts/qlang.toml"),
+        &dependency_module,
+        dependency_source,
+        Some(&imported),
+        Some(&consumer_module),
+        &mut owners_by_symbol,
+        &mut declarations,
+    )
+    .expect("forwarding an aliased builtin extend method should not conflict");
+
+    assert_eq!(declarations.len(), 2);
+    assert!(
+        declarations[1].starts_with("fn text_size(bridge_receiver: String) -> Int {\n"),
+        "the alias is the name the consumer uses, got: {}",
+        declarations[1]
+    );
+}
+
+#[test]
+fn a_consumer_definition_of_the_imported_name_is_not_forwarded_again() {
+    let dependency_source = r#"
+extend String {
+    pub fn size(self) -> Int {
+        return 42
+    }
+}
+"#;
+    let dependency_module = parse_source(dependency_source).unwrap();
+    let consumer_module =
+        parse_source("use texts.String.size\n\nfn size(text: String) -> Int {\n    return 1\n}\n")
+            .unwrap();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    let mut declarations = Vec::new();
+    let imported = imported_for("use texts.String.size\n");
+
+    collect_dependency_module_builtin_method_forwarders(
+        "texts",
+        Path::new("texts/qlang.toml"),
+        &dependency_module,
+        dependency_source,
+        Some(&imported),
+        Some(&consumer_module),
+        &mut owners_by_symbol,
+        &mut declarations,
+    )
+    .expect("the consumer's own definition is not a bridge conflict");
+
+    assert_eq!(
+        declarations.len(),
+        1,
+        "the consumer already declares that bare name, so only the `extend` block is rendered"
+    );
+}
+
+#[test]
+fn a_var_self_extend_method_forwarder_rebinds_a_writable_place() {
+    let dependency_source = r#"
+extend String {
+    pub fn bump(var self, by: Int) -> Int {
+        return by
+    }
+}
+"#;
+    let dependency_module = parse_source(dependency_source).unwrap();
+    let consumer_module =
+        parse_source("use texts.String.bump\n\nfn main() -> Int { return 0 }\n").unwrap();
+    let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    let mut declarations = Vec::new();
+    let imported = imported_for("use texts.String.bump\n");
+
+    collect_dependency_module_builtin_method_forwarders(
+        "texts",
+        Path::new("texts/qlang.toml"),
+        &dependency_module,
+        dependency_source,
+        Some(&imported),
+        Some(&consumer_module),
+        &mut owners_by_symbol,
+        &mut declarations,
+    )
+    .expect("forwarding a `var self` builtin extend method should not conflict");
+
+    assert_eq!(declarations.len(), 2);
+    assert!(
+        declarations[1].starts_with("fn bump(bridge_receiver: String, by: Int) -> Int {\n"),
+        "the receiver is a value parameter, got: {}",
+        declarations[1]
+    );
+    assert!(
+        declarations[1].contains("    var receiver_place: String = bridge_receiver\n"),
+        "a `var self` method needs a writable place, got: {}",
+        declarations[1]
+    );
+    assert!(
+        declarations[1].contains(
+            "return __ql_bridge_method_texts_String_bump(unsafe { &receiver_place }, by)"
+        ),
+        "the call passes that place and the regular parameters, got: {}",
+        declarations[1]
+    );
 }
 
 #[test]
@@ -142,6 +306,7 @@ extend Counter {
         Path::new("counters/qlang.toml"),
         &dependency_module,
         dependency_source,
+        None,
         None,
         &mut owners_by_symbol,
         &mut declarations,
@@ -170,6 +335,7 @@ extend String {
         &dependency_module,
         dependency_source,
         None,
+        None,
         &mut owners_by_symbol,
         &mut declarations,
     )
@@ -179,6 +345,7 @@ extend String {
         Path::new("more_texts/qlang.toml"),
         &dependency_module,
         dependency_source,
+        None,
         None,
         &mut owners_by_symbol,
         &mut declarations,
@@ -210,6 +377,7 @@ extend String {
         &dependency_module,
         dependency_source,
         Some(&imported),
+        None,
         &mut owners_by_symbol,
         &mut declarations,
     )

@@ -98,9 +98,10 @@ fn main() -> Int {
 /// its own library modules. Without it the call fails to build with
 /// `unknown member`.
 ///
-/// The fixture calls the methods as members rather than as imported free
-/// functions, because the free-function spelling of a bridged method is a value
-/// import the LLVM backend does not lower yet.
+/// The fixture calls the methods as members here; the bare-name spelling (a free
+/// function call, or the method passed as a value) is covered by
+/// `test_package_passes_a_current_package_builtin_extend_method_as_a_value`,
+/// which the bridge now also forwards.
 #[test]
 fn test_package_sees_a_current_package_builtin_extend_method() {
     let context = "`ql test` current package builtin extend methods";
@@ -235,4 +236,65 @@ fn main() -> Int {
         stderr.contains("unknown member `first_byte` on type `String`"),
         "expected an unknown-member diagnostic for the unimported method, got stderr={stderr:?}"
     );
+}
+
+/// A package's own `extend <builtin>` method is usable as a **value** from its
+/// own `tests/` module, not only as a member.
+///
+/// This is the package-under-test half of the same bridge gap: the LLVM backend
+/// lowers a bare name only when the module declares an item of that name, so the
+/// package-under-test collection has to render the same free forwarder the
+/// direct-dependency path renders. Passing `first_byte` to `apply` exercises
+/// `Constant::Import` for the method's import path rather than a member call.
+#[test]
+fn test_package_passes_a_current_package_builtin_extend_method_as_a_value() {
+    let context = "`ql test` current package builtin extend method as a value";
+    if !toolchain_available(context) {
+        return;
+    }
+
+    let fixture = write_current_package_builtin_extend_project(
+        "ql-project-test-current-package-builtin-extend-value",
+    );
+    fixture.temp.write(
+        "app/tests/smoke.ql",
+        r#"
+use app.String.first_byte
+
+fn apply(transform: (String) -> Int, text: String) -> Int {
+    return transform(text)
+}
+
+fn main() -> Int {
+    if apply(first_byte, "abcdefgh") != 97 {
+        return 1
+    }
+    return 0
+}
+"#,
+    );
+    let workspace_root = workspace_root();
+    let mut command = ql_command(&workspace_root);
+    command.current_dir(fixture.temp.path());
+    command.args(["test"]).arg(&fixture.project_root);
+    let output = run_command_capture(&mut command, context);
+    let (stdout, stderr) = expect_success(
+        "project-test-current-package-builtin-extend-value",
+        "package test passing the package's own `extend String` method as a value",
+        &output,
+    )
+    .expect("the test module should be able to pass its own builtin `extend` method as a value");
+    assert!(
+        stderr.is_empty(),
+        "expected silent stderr, got stderr={stderr:?}"
+    );
+    expect_stdout_contains_all(
+        "project-test-current-package-builtin-extend-value",
+        &stdout.replace('\\', "/"),
+        &[
+            "test tests/smoke.ql ... ok",
+            "test result: ok. 1 passed; 0 failed",
+        ],
+    )
+    .expect("the current package builtin extend method value smoke test should pass");
 }

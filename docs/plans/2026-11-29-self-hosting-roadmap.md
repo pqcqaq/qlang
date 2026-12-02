@@ -62,7 +62,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 泛型函数定义直接 lower 仍报 ``does not support generic functions yet``。证据：`crates/ql-codegen-llvm/src/emitter.rs:1127`。
 - 绕过办法只有 direct-call specialization：调用点先展开成具体实例，实例本身已无泛型参数。泛型函数不被调用就不 lower，此时不报错；被当函数值取用仍报 `does not support generic functions yet`。
 - 泛型 struct 现在能部分用：`let b: Box2[Int] = Box2 { value: 42 }` 这类由上下文推断字面量的写法能 `ql build`；显式写 `Box2[Int] { value: 42 }` 仍报 ``expected `;` or end of block``。泛型 impl 的方法也已能 lower（2026-12-01）。
-- 跨包导入值现在走 module-qualified bridge：本地项目依赖 `stdlib` 后可以导入类型与函数并构建运行（2026-12-02 实测）。直接 `imported value lowering` 的拒绝路径仍在，证据：`crates/ql-codegen-llvm/src/emitter.rs:7049`。
+- 跨包导入值现在走 module-qualified bridge：本地项目依赖 `stdlib` 后可以导入类型与函数并构建运行（2026-12-02 实测）。`extend <builtin>` 方法**按裸名**导入后当值用也已接通（2026-12-03，见 `docs/design/stdlib-api.md` 的 E3 与 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`）；普通泛型自由函数当值仍走 `imported value lowering` 的拒绝路径，证据：`crates/ql-codegen-llvm/src/emitter.rs:7065`（行号订正于 2026-12-03，原引 `:7049` 已移动）。
 - 真正的 monomorphization（泛型函数体与泛型 struct 体直接 lower）还没做。
 
 ### 文件 I/O 已有，进程 I/O 仍没有
