@@ -5,8 +5,8 @@ use ql_analysis::analyze_source as analyze_semantics;
 use ql_driver::{BuildError, acquire_build_output_locks, write_file_atomically};
 use ql_project::{
     InterfaceArtifactStatus, collect_package_sources, default_interface_path,
-    interface_artifact_status, load_project_manifest, package_name, package_source_root,
-    render_module_interface,
+    interface_artifact_status, load_project_manifest, module_interface_violations, package_name,
+    package_source_root, render_module_interface,
 };
 
 use super::{EmitPackageInterfaceError, EmitPackageInterfaceResult};
@@ -184,6 +184,19 @@ fn emit_package_interface_path_impl(
         if analysis.has_errors() && !override_analysis_is_clean(&manifest, &source) {
             if report_failure {
                 print_diagnostics(&file, &source, analysis.diagnostics());
+            }
+            failing_source_count += 1;
+            record_first_failing_path(&mut first_failing_source, &file);
+            continue;
+        }
+        // The artifact is what other packages compile against, so a public surface
+        // may only mention types this package exports. Reporting it here names the
+        // item and the type, instead of leaving a consumer to fail on a signature
+        // it cannot resolve.
+        let violations = module_interface_violations(package_name, analysis.ast());
+        if !violations.is_empty() {
+            if report_failure {
+                print_diagnostics(&file, &source, &violations);
             }
             failing_source_count += 1;
             record_first_failing_path(&mut first_failing_source, &file);

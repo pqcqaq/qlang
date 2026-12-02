@@ -111,6 +111,32 @@ trait 用于静态分发与能力约束。object-safe 动态分发未实现：�
 
 后续再扩 `throws`、`Send` / `Sync` 与 `io` / `alloc` / `blocking`。效果系统整体未支持，见[当前支持基线](/roadmap/current-supported-surface)。
 
+## 包的公开面与可见性
+
+结论：包不得导出提及了本包未导出类型的公开面，这条在产出接口时检查。
+
+`.qi` 是另一个包唯一能编译到的东西，所以它写出来的每个类型名都必须从那边解析得到。包内不写 `pub` 声明一个类型、只在包内使用，是合法的；一旦某个公开项提及它，`.qi` 里就会出现一个消费者永远解析不到的类型名。此前这个泄漏由后端暴露：消费者照字面量构造依赖里的私有 `struct Guard`，得到的是 ``could not resolve the struct type for this aggregate value``（LLVM IR 后端），指向 `Guard { … }` 这一处用法，离真正原因很远；公开结构体的字段提及私有类型（`pub struct Outer { opaque inner: Inner }`）更绕一层，消费者拿到的是生成出来的 `.qi` 里的 ``unresolved type `Inner` ``——那是个消费者从没写过的文件。
+
+规则：包不得导出提及了本包未导出类型的公开面。检查点放在接口产出（`crates/ql-cli/src/project_interfaces/emission.rs` 的逐文件循环，判定在 `crates/ql-project/src/interface_visibility.rs` 的 `module_interface_violations`），按源文件作用域做：Qlang 的每个 `.ql` 都是独立作用域，跨文件引用类型本来就报 ``unresolved type``，所以「导出」的单位就是单文件，与 `.qi` 一个来源段一一对应。检查覆盖面是公开函数签名（参数、返回、`where`）、公开常量与静态类型、公开结构体字段、公开枚举变体载荷、公开 trait 的方法、公开类型别名目标、`extern` 块里的函数，以及带 `pub` 方法的 `impl` / `extend` 块的接收者与目标类型；泛型参数与 `use` 进来的名字不算，它们各自有归属。
+
+类型没导出的包不写出 `.qi`：报错后按既有的 `SourceFailure` 路径失败，不留半成品档案给消费者加载。私有类型在自己包内照旧可用——内部构造函数、私有函数返回它、只带析构的 `impl Drop`（析构实现本来就不带 `pub`，它发布的是「这个值有析构」这件事，不是可调用面）都不触发。
+
+实测，依赖只有私有 `struct Guard` 与 `pub fn make_guard(addr: *mut Int) -> Guard`，`ql project emit-interface dep/qlang.toml` 失败：
+
+```
+error: dep/src/lib.ql:5:38: struct `Guard` is private to package `dep` and cannot appear in the interface of public function `make_guard`
+  pub fn make_guard(addr: *mut Int) -> Guard {
+                                       ^^^^^
+  struct Guard {
+         ^^^^^ `Guard` is declared here
+  note: a package publishes only the types it declares `pub`; mark `Guard` `pub`, or keep it out of every public signature
+error: `ql project emit-interface` found 1 failing source file(s)
+note: failing package manifest: dep/qlang.toml
+hint: rerun `ql project emit-interface dep/qlang.toml` after fixing the package sources
+```
+
+消费者一侧同一份报告经 `ql check --sync-interfaces app/qlang.toml` 原样打印，不再是后端或 `.qi` 解析的错误。诊断码 `interface-private-type`。
+
 ## 红线
 
 - 不引入默认动态类型

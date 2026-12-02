@@ -7,6 +7,7 @@ mod edit;
 mod error;
 mod graph;
 mod interface;
+mod interface_visibility;
 mod lock;
 mod manifest;
 mod paths;
@@ -23,6 +24,7 @@ pub use graph::{
     render_project_graph, render_project_graph_resolved, render_project_graph_resolved_json,
 };
 pub use interface::{load_interface_artifact, load_reference_manifests};
+pub use interface_visibility::module_interface_violations;
 pub use lock::{project_lockfile_path, render_project_lockfile};
 pub use manifest::{
     BinaryTargetManifest, BuildTarget, BuildTargetKind, InterfaceArtifact, InterfaceModule,
