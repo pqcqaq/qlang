@@ -739,6 +739,29 @@ pub(crate) fn llvm_slot_name(body: &mir::MirBody, local_id: mir::LocalId) -> Str
     )
 }
 
+/// Operand spelling of the address of `local_id`.
+///
+/// A `static` with storage is a place whose address is a module global, so it
+/// spells as `@<symbol>`; every other local spells as its stack slot. Every
+/// read and write of a place goes through this function, so a store through
+/// one use is visible to the next.
+pub(crate) fn llvm_place_name(
+    module_identity: &str,
+    body: &mir::MirBody,
+    local_id: mir::LocalId,
+) -> String {
+    match body.local(local_id).kind {
+        mir::LocalKind::Static { item } => format!(
+            "@{}",
+            llvm_symbol_name(module_identity, item, &body.local(local_id).name)
+        ),
+        mir::LocalKind::Return
+        | mir::LocalKind::Param
+        | mir::LocalKind::Binding
+        | mir::LocalKind::Temp => llvm_slot_name(body, local_id),
+    }
+}
+
 pub(crate) fn sanitize_symbol(raw: &str) -> String {
     let mut output = String::new();
     for ch in raw.chars() {

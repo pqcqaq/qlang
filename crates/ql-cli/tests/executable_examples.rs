@@ -454,6 +454,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/86_sync_console_out_and_in.ql",
             expected_exit: 0,
         },
+        ExecutableExampleCase {
+            name: "sync_static_drop_counter",
+            source_relative: "ramdon_tests/executable_examples/87_sync_static_drop_counter.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

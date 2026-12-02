@@ -1,15 +1,15 @@
-error: tests/ui/type_invalid_assignment_target.ql:17:5: cannot assign to constant `limit`
+error: tests/ui/type_invalid_assignment_target.ql:23:5: cannot assign to constant `limit`
       limit = 2;
       ^^^^^ assignment target here
-error: tests/ui/type_invalid_assignment_target.ql:18:5: cannot assign to static `total`
+error: tests/ui/type_invalid_assignment_target.ql:24:5: cannot assign to static `total`: its type is not a scalar with a compile-time constant initializer, so it has no storage
       total = 3;
       ^^^^^ assignment target here
-error: tests/ui/type_invalid_assignment_target.ql:19:5: cannot assign to function `add`
+error: tests/ui/type_invalid_assignment_target.ql:25:5: cannot assign to function `add`
       add = add;
       ^^^ assignment target here
-error: tests/ui/type_invalid_assignment_target.ql:20:5: cannot assign to imported binding `imported_limit`
+error: tests/ui/type_invalid_assignment_target.ql:26:5: cannot assign to imported binding `imported_limit`
       imported_limit = 4;
       ^^^^^^^^ assignment target here
-error: tests/ui/type_invalid_assignment_target.ql:21:5: cannot assign to immutable local `counter`; declare it with `var`
+error: tests/ui/type_invalid_assignment_target.ql:27:5: cannot assign to immutable local `counter`; declare it with `var`
       counter.value = 5;
       ^^^^^^^^ assignment target here

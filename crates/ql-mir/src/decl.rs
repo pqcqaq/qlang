@@ -20,6 +20,15 @@ pub enum LocalKind {
     Param,
     Binding,
     Temp,
+    /// The body-local view of a module-level `static` that has storage.
+    ///
+    /// A static with storage is a place, but its address is a module global
+    /// instead of a stack slot, so it has no `alloca`, is never
+    /// `storage_live`/`storage_dead`, and is not owned by the scope it is
+    /// first touched in. It keeps the item so codegen can name the global.
+    Static {
+        item: ql_hir::ItemId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

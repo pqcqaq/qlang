@@ -485,8 +485,13 @@ return 0
 
     assert!(rendered.contains("store [3 x i64]"));
     assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr %l1_values, i64 0, i64 1"));
-    assert!(rendered.contains("add i64 2, %"));
-    assert!(rendered.contains("br i1 true"));
+    // A scalar `static` owns storage, so `THRESHOLD` is loaded from its global
+    // instead of being folded to its initializer.
+    assert!(rendered.contains("@ql_test_module_0_LIMIT = internal global i64 2"));
+    assert!(rendered.contains("@ql_test_module_1_READY = internal global i1 true"));
+    assert!(rendered.contains("= load i64, ptr @"));
+    assert!(rendered.contains("add i64 %"));
+    assert!(rendered.contains("br i1 %"));
     assert!(!rendered.contains("does not support item values here"));
     assert!(!rendered.contains("does not support imported value lowering yet"));
 }

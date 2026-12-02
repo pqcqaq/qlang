@@ -120,3 +120,4 @@ mod cleanup;
 mod literals;
 mod match_lowering;
 mod qualified_struct_literal;
+mod static_storage;

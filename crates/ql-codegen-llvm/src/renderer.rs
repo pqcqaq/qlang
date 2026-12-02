@@ -44,7 +44,7 @@ use crate::naming::{
     for_await_tuple_check_block_name, for_await_tuple_item_block_name, for_iterable_slot_name,
     integer_cast_opcode, integer_llvm_bit_width, integer_match_dispatch_block_name,
     integer_match_guard_block_name, integer_ty_is_signed, is_float_ty, is_integer_ty, is_void_ty,
-    llvm_slot_name, question_payload_block_name, signed_integer_min_literal,
+    llvm_place_name, llvm_slot_name, question_payload_block_name, signed_integer_min_literal,
     transparent_backend_value_ty, void_ty,
 };
 use crate::shapes::{
@@ -7920,6 +7920,11 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             self.emitter.input.resolution,
             global.ty,
         );
+        // A `Constant::Item` operand is a compile-time constant position (a
+        // `const` generic argument, a guard's folded literal, a pattern), so a
+        // `static` folds to its initializer here. An ordinary *read* of a
+        // static never reaches this function: MIR makes it a place, which
+        // codegen loads from the global.
         self.render_const_expr(output, global.value, Some(&ty), span)
     }
 
@@ -11111,6 +11116,12 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             .then(|| llvm_slot_name(self.body, local))
     }
 
+    /// Address operand of `local`: a stack slot, or the module global that
+    /// backs a `static` with storage.
+    fn place_name(&self, local: mir::LocalId) -> String {
+        llvm_place_name(self.emitter.input.module_name, self.body, local)
+    }
+
     /// Pointer a store into `place` must target: `var self` receivers and
     /// projected places resolve through `render_place_pointer`, while plain local
     /// slots keep their address.
@@ -11121,7 +11132,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 let _ = writeln!(output, "  {ptr} = load ptr, ptr {slot}");
                 return ptr;
             }
-            return llvm_slot_name(self.body, place.base);
+            return self.place_name(place.base);
         }
         self.render_place_pointer(output, place, span).0
     }
@@ -11140,7 +11151,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             let _ = writeln!(output, "  {ptr} = load ptr, ptr {slot}");
             ptr
         } else {
-            llvm_slot_name(self.body, place.base)
+            self.place_name(place.base)
         };
         let mut current_ty = self
             .prepared

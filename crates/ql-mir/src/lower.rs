@@ -5,14 +5,14 @@ use ql_hir::{
     self as hir, CallArg, ExprId, ExprKind, Function, ItemId, ItemKind, Param, PatternId,
     PatternKind, StmtKind,
 };
-use ql_resolve::{ImportBinding, ResolutionMap, ValueResolution};
+use ql_resolve::{BuiltinType, ImportBinding, ResolutionMap, ValueResolution};
 use ql_typeck::{MemberTarget, MethodTarget, TypeckResult, analyze_module as analyze_types};
 
 use crate::{
     AggregateField, BasicBlock, BasicBlockId, BodyOwner, CallArgument, CleanupAction, CleanupKind,
     ClosureCapture, ClosureDecl, Constant, LocalDecl, LocalId, LocalKind, LocalOrigin,
     MatchArmTarget, MirBody, MirModule, MirScope, Operand, Place, ProjectionElem, Rvalue, ScopeId,
-    ScopeKind, Statement, StatementKind, Terminator, TerminatorKind,
+    ScopeKind, Statement, StatementKind, StaticGlobalInit, Terminator, TerminatorKind,
 };
 
 pub fn lower_module(hir: &hir::Module, resolution: &ResolutionMap) -> MirModule {
@@ -26,6 +26,7 @@ pub fn lower_module_with_typeck(
     typeck: &TypeckResult,
 ) -> MirModule {
     let mut mir = MirModule::default();
+    let static_globals = collect_static_globals(hir, resolution);
 
     for &item_id in &hir.items {
         match &hir.item(item_id).kind {
@@ -36,6 +37,7 @@ pub fn lower_module_with_typeck(
                         hir,
                         resolution,
                         typeck,
+                        &static_globals,
                         BodyOwner::Item(item_id),
                         function,
                     );
@@ -49,6 +51,7 @@ pub fn lower_module_with_typeck(
                             hir,
                             resolution,
                             typeck,
+                            &static_globals,
                             BodyOwner::TraitMethod {
                                 item: item_id,
                                 index,
@@ -66,6 +69,7 @@ pub fn lower_module_with_typeck(
                             hir,
                             resolution,
                             typeck,
+                            &static_globals,
                             BodyOwner::ImplMethod {
                                 item: item_id,
                                 index,
@@ -83,6 +87,7 @@ pub fn lower_module_with_typeck(
                             hir,
                             resolution,
                             typeck,
+                            &static_globals,
                             BodyOwner::ExtendMethod {
                                 item: item_id,
                                 index,
@@ -96,7 +101,111 @@ pub fn lower_module_with_typeck(
         }
     }
 
+    for &item_id in &hir.items {
+        let ItemKind::Static(global) = &hir.item(item_id).kind else {
+            continue;
+        };
+        let Some(init) = static_globals.get(&item_id).cloned() else {
+            continue;
+        };
+        mir.push_static_global(crate::StaticGlobal {
+            item: item_id,
+            name: global.name.clone(),
+            ty: ql_typeck::lower_type(hir, resolution, global.ty),
+            init,
+        });
+    }
+
     mir
+}
+
+/// The initializer of every `static` that owns storage, in declaration order.
+///
+/// A `static` owns storage when its declared type is a scalar and its
+/// initializer folds to a literal. Its value then lives in one module global
+/// that the loader initializes before `main` runs, so an assignment to it is
+/// observable. Everything else keeps the old behaviour: a reference is
+/// re-materialized from its initializer where it is used, and the type checker
+/// keeps rejecting assignment to it.
+fn collect_static_globals(
+    module: &hir::Module,
+    resolution: &ResolutionMap,
+) -> HashMap<ItemId, StaticGlobalInit> {
+    let mut globals = HashMap::new();
+    for &item_id in &module.items {
+        let ItemKind::Static(global) = &module.item(item_id).kind else {
+            continue;
+        };
+        let ty = ql_typeck::lower_type(module, resolution, global.ty);
+        let Some(init) = static_global_init(module, resolution, &ty, global.value) else {
+            continue;
+        };
+        globals.insert(item_id, init);
+    }
+    globals
+}
+
+/// Fold the initializer of a scalar `static` to the literal its global stores.
+///
+/// `None` means "this static keeps the folding behaviour", either because its
+/// declared type is not a scalar or because its initializer is not a
+/// compile-time constant.
+fn static_global_init(
+    module: &hir::Module,
+    resolution: &ResolutionMap,
+    ty: &ql_typeck::Ty,
+    value: ExprId,
+) -> Option<StaticGlobalInit> {
+    let immutable_local_values = HashMap::new();
+    match ty {
+        ql_typeck::Ty::Builtin(BuiltinType::Bool) => {
+            let mut visited = HashSet::new();
+            fold_bool_constant_expr(
+                module,
+                resolution,
+                &immutable_local_values,
+                value,
+                &mut visited,
+            )
+            .map(StaticGlobalInit::Bool)
+        }
+        ql_typeck::Ty::Builtin(builtin) if is_integer_scalar(*builtin) => {
+            let mut visited = HashSet::new();
+            fold_int_constant_expr(
+                module,
+                resolution,
+                &immutable_local_values,
+                value,
+                &mut visited,
+            )
+            .map(|value| StaticGlobalInit::Integer(value.to_string()))
+        }
+        ql_typeck::Ty::Pointer { .. } => matches!(module.expr(value).kind, ExprKind::NoneLiteral)
+            .then_some(StaticGlobalInit::Null),
+        _ => None,
+    }
+}
+
+/// Whether `builtin` is one of the integer scalar types.
+///
+/// The scalar-storage subset of `static` is exactly the set the type checker
+/// accepts an assignment to, so the two agree on the same list.
+pub(crate) fn is_integer_scalar(builtin: BuiltinType) -> bool {
+    matches!(
+        builtin,
+        BuiltinType::Int
+            | BuiltinType::UInt
+            | BuiltinType::I8
+            | BuiltinType::I16
+            | BuiltinType::I32
+            | BuiltinType::I64
+            | BuiltinType::ISize
+            | BuiltinType::U8
+            | BuiltinType::U16
+            | BuiltinType::U32
+            | BuiltinType::U64
+            | BuiltinType::USize
+    )
 }
 
 pub struct NonCapturingClosureBody {
@@ -113,10 +222,12 @@ pub fn lower_standalone_non_capturing_closure_body(
     typeck: &TypeckResult,
     closure: NonCapturingClosureBody,
 ) -> MirBody {
+    let static_globals = collect_static_globals(hir, resolution);
     BodyBuilder::new_closure(
         hir,
         resolution,
         typeck,
+        &static_globals,
         ClosureBodySpec {
             owner: closure.owner,
             name: closure.name,
@@ -143,10 +254,11 @@ fn lower_function_body(
     hir: &hir::Module,
     resolution: &ResolutionMap,
     typeck: &TypeckResult,
+    static_globals: &HashMap<ItemId, StaticGlobalInit>,
     owner: BodyOwner,
     function: &Function,
 ) {
-    let body = BodyBuilder::new(hir, resolution, typeck, owner, function).lower();
+    let body = BodyBuilder::new(hir, resolution, typeck, static_globals, owner, function).lower();
     mir.alloc_body(owner, body);
 }
 
@@ -626,6 +738,11 @@ fn fold_constant_source_item(
     }
 
     let result = match &module.item(item_id).kind {
+        // A `static` owns storage and is a place at its *use* sites, but a
+        // `const` initializer that mentions one still takes the compile-time
+        // snapshot of its initializer: `const` is fixed at compile time, so
+        // that is well defined, and it is what lets a `const` array length or
+        // match pattern be derived from a static.
         ItemKind::Const(global) | ItemKind::Static(global) => fold_constant_source_expr(
             module,
             resolution,
@@ -729,6 +846,12 @@ struct BodyBuilder<'a> {
     hir: &'a hir::Module,
     resolution: &'a ResolutionMap,
     typeck: &'a TypeckResult,
+    static_globals: &'a HashMap<ItemId, StaticGlobalInit>,
+    /// The body-local place of every static with storage this body names.
+    ///
+    /// Two references to the same static share one place, so a store through
+    /// one is visible through the other.
+    static_locals: HashMap<ItemId, LocalId>,
     function: Option<&'a Function>,
     callable_name: String,
     callable_span: ql_span::Span,
@@ -750,6 +873,7 @@ impl<'a> BodyBuilder<'a> {
         hir: &'a hir::Module,
         resolution: &'a ResolutionMap,
         typeck: &'a TypeckResult,
+        static_globals: &'a HashMap<ItemId, StaticGlobalInit>,
         owner: BodyOwner,
         function: &'a Function,
     ) -> Self {
@@ -761,6 +885,8 @@ impl<'a> BodyBuilder<'a> {
             hir,
             resolution,
             typeck,
+            static_globals,
+            static_locals: HashMap::new(),
             function: Some(function),
             callable_name: function.name.clone(),
             callable_span: function.span,
@@ -799,6 +925,7 @@ impl<'a> BodyBuilder<'a> {
         hir: &'a hir::Module,
         resolution: &'a ResolutionMap,
         typeck: &'a TypeckResult,
+        static_globals: &'a HashMap<ItemId, StaticGlobalInit>,
         spec: ClosureBodySpec,
     ) -> Self {
         let ClosureBodySpec {
@@ -817,6 +944,8 @@ impl<'a> BodyBuilder<'a> {
             hir,
             resolution,
             typeck,
+            static_globals,
+            static_locals: HashMap::new(),
             function: None,
             callable_name: name.clone(),
             callable_span: span,
@@ -989,6 +1118,7 @@ impl<'a> BodyBuilder<'a> {
             self.hir,
             self.resolution,
             self.typeck,
+            self.static_globals,
             ClosureBodySpec {
                 owner: self.body.owner,
                 name: format!(
@@ -2362,12 +2492,20 @@ impl<'a> BodyBuilder<'a> {
                 function: *function,
                 name: self.hir.function(*function).name.clone(),
             }),
-            Some(ValueResolution::Item(item)) => Operand::Constant(Constant::Item {
-                item: *item,
-                name: self.item_name(*item),
-            }),
+            Some(ValueResolution::Item(item)) => match self.static_local(*item, scope) {
+                Some(local) => Operand::Place(Place::local(local)),
+                None => Operand::Constant(Constant::Item {
+                    item: *item,
+                    name: self.item_name(*item),
+                }),
+            },
             Some(ValueResolution::Import(binding)) => {
-                Operand::Constant(Constant::Import(binding.path.clone()))
+                match local_item_for_import_binding(self.hir, binding)
+                    .and_then(|item| self.static_local(item, scope))
+                {
+                    Some(local) => Operand::Place(Place::local(local)),
+                    None => Operand::Constant(Constant::Import(binding.path.clone())),
+                }
             }
             None => Operand::Constant(Constant::UnresolvedName(name.to_owned())),
         }
@@ -2847,6 +2985,36 @@ impl<'a> BodyBuilder<'a> {
             | PatternKind::NoneLiteral
             | PatternKind::Wildcard => {}
         }
+    }
+
+    /// The body-local place that stands for item when it is a static with
+    /// storage, or None when this body must keep folding it.
+    ///
+    /// The local is allocated once per body, directly in the local arena: it is
+    /// not pushed into scope.locals, so it never gets
+    /// StorageLive/StorageDead, and its address is the module global
+    /// rather than a stack slot. It is mut because a static is written
+    /// through this very place.
+    fn static_local(&mut self, item: ItemId, _scope: ScopeId) -> Option<LocalId> {
+        if !self.static_globals.contains_key(&item) {
+            return None;
+        }
+        if let Some(local) = self.static_locals.get(&item) {
+            return Some(*local);
+        }
+        let ItemKind::Static(global) = &self.hir.item(item).kind else {
+            return None;
+        };
+        let local = self.body.alloc_local(LocalDecl {
+            name: global.name.clone(),
+            span: global.span,
+            mutable: true,
+            kind: LocalKind::Static { item },
+            origin: LocalOrigin::Temp { ordinal: 0 },
+            scope: self.body.root_scope,
+        });
+        self.static_locals.insert(item, local);
+        Some(local)
     }
 
     fn ensure_binding_local(

@@ -7,7 +7,7 @@ use ql_hir::{
     LocalId, MatchArm, Module, Param, PatternId, PatternKind, StmtId, StmtKind, TypeId, TypeKind,
     VariantFields,
 };
-use ql_resolve::{ParamBinding, ResolutionMap, TypeResolution, ValueResolution};
+use ql_resolve::{BuiltinType, ParamBinding, ResolutionMap, TypeResolution, ValueResolution};
 use ql_span::Span;
 
 use crate::checker::{
@@ -3001,6 +3001,52 @@ impl<'a> Checker<'a> {
         None
     }
 
+    /// Whether `builtin` is one of the integer scalar types.
+    fn is_integer_scalar_builtin(builtin: BuiltinType) -> bool {
+        matches!(
+            builtin,
+            BuiltinType::Int
+                | BuiltinType::UInt
+                | BuiltinType::I8
+                | BuiltinType::I16
+                | BuiltinType::I32
+                | BuiltinType::I64
+                | BuiltinType::ISize
+                | BuiltinType::U8
+                | BuiltinType::U16
+                | BuiltinType::U32
+                | BuiltinType::U64
+                | BuiltinType::USize
+        )
+    }
+
+    /// Whether `item` is a `static` that owns storage.
+    ///
+    /// This must agree with `ql-mir`'s `collect_static_globals`: a `static`
+    /// owns storage when its declared type is scalar and its initializer folds to
+    /// a literal. The two sides agree because they fold with the same rules
+    /// (`int_literal_expr`/`bool_literal_expr` here mirror
+    /// `fold_int_constant_expr`/`fold_bool_constant_expr` there).
+    fn static_has_storage(&self, item_id: ItemId, ty: &Ty) -> bool {
+        let ItemKind::Static(global) = &self.module.item(item_id).kind else {
+            return false;
+        };
+        match ty {
+            Ty::Builtin(BuiltinType::Bool) => {
+                let mut visited = HashSet::new();
+                self.bool_literal_expr(global.value, &mut visited).is_some()
+            }
+            Ty::Builtin(builtin) if Self::is_integer_scalar_builtin(*builtin) => {
+                let mut visited = HashSet::new();
+                self.int_literal_expr(global.value, &mut visited).is_some()
+            }
+            Ty::Pointer { .. } => {
+                matches!(self.module.expr(global.value).kind, ExprKind::NoneLiteral)
+            }
+            _ => false,
+        }
+    }
+
     fn const_source_item(&self, item_id: ItemId, visited: &mut HashSet<ItemId>) -> Option<ExprId> {
         if !visited.insert(item_id) {
             return None;
@@ -5163,15 +5209,27 @@ impl<'a> Checker<'a> {
                     ItemKind::Const(_) => {
                         unsupported_target(self, format!("cannot assign to constant `{name}`"))
                     }
-                    ItemKind::Static(_) => {
-                        // Assigning a scalar static is deliberately still
-                        // rejected: neither the middle end nor the back end
-                        // gives a `static` a storage object (a reference is
-                        // folded to its initializer), so accepting the
-                        // assignment here would type-check a program that
-                        // silently stores nowhere. Reopening this is the
-                        // storage work, not a type-checker change.
-                        unsupported_target(self, format!("cannot assign to static `{name}`"))
+                    ItemKind::Static(global) => {
+                        // Only a `static` that owns storage may be assigned:
+                        // one whose declared type is scalar and whose
+                        // initializer folds to a literal. `ql-mir` gives
+                        // exactly those a module global, so the write is
+                        // observable. Any other `static` is still folded to
+                        // its initializer at every use, and accepting the
+                        // assignment would store nowhere.
+                        let target_ty = lower_type(self.module, self.resolution, global.ty);
+                        if self.static_has_storage(*item_id, &target_ty) {
+                            AssignmentTargetPolicy::EnforceValueType
+                        } else {
+                            unsupported_target(
+                                self,
+                                format!(
+                                    "cannot assign to static `{name}`: its type is not a \
+                                     scalar with a compile-time constant initializer, so it \
+                                     has no storage"
+                                ),
+                            )
+                        }
                     }
                     _ => unsupported_target(
                         self,

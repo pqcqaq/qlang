@@ -160,7 +160,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 跨包桥接按面拆开，每面有独立实现模块。证据：`crates/ql-cli/src/dependency_bridge_*.rs`（48 个文件）与 `dependency_generic_bridge.rs`。
 
-- public const 与 static。
+- public const 与 static。`static` 现在拥有存储对象（标量 + 编译期可折叠初值），`pub static` 跨包是外部可见的单一全局，而不是每个消费方各持一份副本（2026-12-03 实测）。
 - free function。
 - `extern "c"` 声明与导出。
 - struct、enum。

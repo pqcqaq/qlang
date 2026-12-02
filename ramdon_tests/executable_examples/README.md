@@ -1,6 +1,6 @@
 # Executable Examples
 
-The regression test `executable_examples_build_and_run` builds each of these 82 files with
+The regression test `executable_examples_build_and_run` builds each of these files with
 `ql build --emit exe`, runs the binary, and asserts the recorded exit code.
 
 | File | Covers | Exit |
@@ -87,6 +87,7 @@ The regression test `executable_examples_build_and_run` builds each of these 82 
 | `80_sync_moves_and_field_drops_run_once.ql` | a value that changes owner is destroyed exactly once, and an aggregate's own destructor runs before its droppable fields | `42` |
 | `81_sync_array_elements_drop_in_index_order.ql` | an array whose element type has a destructor is destroyed once per element, in index order | `42` |
 | `82_sync_question_mark_early_return_cleanup.ql` | `?` returns early with its error and runs the same scope exit `return` does, so defers and destructors fire on the error path | `42` |
+| `87_sync_static_drop_counter.ql` | a `static` with a scalar type and a constant initializer owns a module global, so a destructor can count its drops into it (`DROPS = DROPS + self.stamp`) and `main` reads the total | `42` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

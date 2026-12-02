@@ -22,6 +22,20 @@ pub(crate) fn llvm_integer_literal(raw: &str) -> String {
         .to_string()
 }
 
+/// Render the initializer of a module global (`static` storage) as an LLVM
+/// constant of its own type.
+///
+/// An integer static already carries its decimal text, a `Bool` static is
+/// `true`/`false`, and a pointer static is the `null` constant.
+pub(crate) fn static_global_init_text(init: &ql_mir::StaticGlobalInit) -> String {
+    match init {
+        ql_mir::StaticGlobalInit::Integer(text) => llvm_integer_literal(text),
+        ql_mir::StaticGlobalInit::Bool(true) => "true".to_owned(),
+        ql_mir::StaticGlobalInit::Bool(false) => "false".to_owned(),
+        ql_mir::StaticGlobalInit::Null => "null".to_owned(),
+    }
+}
+
 /// The widest range any integer type in the language can hold.
 fn fits_an_integer_type(value: i128) -> bool {
     (i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(&value)

@@ -1,7 +1,7 @@
 //! `ModuleEmitter`: whole-module discovery, signature collection, and IR assembly.
 
 use crate::error::CodegenError;
-use ql_ast::{BinaryOp, UnaryOp};
+use ql_ast::{BinaryOp, UnaryOp, Visibility};
 use ql_diagnostics::{Diagnostic, Label};
 use ql_hir::{self as hir};
 use ql_hir::{FunctionRef, ItemId, ItemKind, Param, PatternKind};
@@ -50,7 +50,7 @@ use crate::layout::{
     SignatureTable, StringLiteralKey, StructFieldLowering, TypeInferenceContext,
     callable_ty_from_signature, cleanup_call_result_ty, closure_llvm_name,
 };
-use crate::literals::check_integer_literals;
+use crate::literals::{check_integer_literals, static_global_init_text};
 use crate::naming::{
     backend_value_compatible, backend_value_is_bool, both_raw_pointers, dedupe_diagnostics,
     default_target_triple, for_iterable_slot_name, function_body_owner, function_sort_key,
@@ -6019,7 +6019,18 @@ impl<'a> ModuleEmitter<'a> {
                         self.resolve_declared_struct_ty(Some(&ty)).unwrap_or(ty)
                     }),
                 LocalOrigin::Receiver => signature.params.first().map(|param| param.ty.clone()),
-                LocalOrigin::Temp { .. } => None,
+                LocalOrigin::Temp { .. } => {
+                    // A `static` place is not a temp even though it carries a
+                    // temp origin: its value lives in the module global.
+                    if let mir::LocalKind::Static { item } = local.kind {
+                        self.input
+                            .mir
+                            .static_global(item)
+                            .map(|global| global.ty.clone())
+                    } else {
+                        None
+                    }
+                }
             };
 
             if let Some(ty) = ty {
@@ -7749,6 +7760,11 @@ impl<'a> ModuleEmitter<'a> {
             self.render_string_literal_globals(&mut output);
         }
 
+        if !self.input.mir.static_globals().is_empty() {
+            output.push('\n');
+            self.render_static_globals(&mut output);
+        }
+
         output.push_str(&body);
         output
     }
@@ -7763,6 +7779,42 @@ impl<'a> ModuleEmitter<'a> {
             let _ = writeln!(
                 output,
                 "@{llvm_name} = private unnamed_addr constant [{len} x i8] c\"{llvm_bytes}\""
+            );
+        }
+    }
+
+    /// The storage object of every `static` of this module.
+    ///
+    /// One `@<symbol> = global <ty> <init>` per `static` whose initializer
+    /// folds to a literal. Its value therefore exists for the whole run: every
+    /// read loads it and every write stores to it, instead of each use site
+    /// re-materializing the initializer.
+    ///
+    /// Linkage follows visibility: a private `static` is `internal`, so two
+    /// translation units may both define one of that name, while a `pub static`
+    /// is an ordinary external definition a consumer can link against. A
+    /// dependency's `pub static` is nevertheless re-declared in each consumer's
+    /// build unit (`ql-cli/src/dependency_bridge_public_value_declarations`), so
+    /// across packages it behaves like a per-consumer copy rather than one
+    /// shared object.
+    fn render_static_globals(&self, output: &mut String) {
+        for global in self.input.mir.static_globals() {
+            let ItemKind::Static(static_decl) = &self.input.hir.item(global.item).kind else {
+                continue;
+            };
+            let Ok(llvm_ty) = self.lower_llvm_type(&global.ty, static_decl.span, "static type")
+            else {
+                continue;
+            };
+            let linkage = match static_decl.visibility {
+                Visibility::Public => "global",
+                Visibility::Private => "internal global",
+            };
+            let _ = writeln!(
+                output,
+                "@{} = {linkage} {llvm_ty} {}",
+                self.symbol_name(global.item, &global.name),
+                static_global_init_text(&global.init)
             );
         }
     }
@@ -8215,6 +8267,10 @@ impl<'a> ModuleEmitter<'a> {
                     .find(|local_id| matches!(body.local(*local_id).origin, LocalOrigin::Receiver)),
             );
         for local_id in body.local_ids() {
+            if matches!(body.local(local_id).kind, mir::LocalKind::Static { .. }) {
+                // A `static` place is a module global, not a stack slot.
+                continue;
+            }
             if function.async_task_handles.contains_key(&local_id)
                 || receiver_pointer_local == Some(local_id)
             {

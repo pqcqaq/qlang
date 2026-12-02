@@ -12,11 +12,52 @@ pub struct MirModule {
     pub(crate) body_order: Vec<BodyId>,
     pub(crate) body_data: Vec<MirBody>,
     pub(crate) body_lookup: HashMap<BodyOwner, BodyId>,
+    pub(crate) static_globals: Vec<StaticGlobal>,
+}
+
+/// A module-level `static` that owns storage.
+///
+/// Only a static whose declared type is a scalar and whose initializer folds to
+/// a literal is a storage object. Its storage is a module global initialized
+/// before `main` runs (load time), so every function that names it reads and
+/// writes one object instead of re-evaluating the initializer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticGlobal {
+    pub item: ItemId,
+    pub name: String,
+    pub ty: ql_typeck::Ty,
+    pub init: StaticGlobalInit,
+}
+
+/// The initializer of a [`StaticGlobal`], already folded to a literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StaticGlobalInit {
+    /// Decimal text of an integer literal, in the shape LLVM accepts.
+    Integer(String),
+    Bool(bool),
+    /// The null pointer, the only constant a pointer static may start as.
+    Null,
 }
 
 impl MirModule {
     pub fn bodies(&self) -> &[BodyId] {
         &self.body_order
+    }
+
+    /// Every `static` of this module that owns storage, in declaration order.
+    pub fn static_globals(&self) -> &[StaticGlobal] {
+        &self.static_globals
+    }
+
+    /// The storage of the `static` declared by `item`, when it has one.
+    pub fn static_global(&self, item: ItemId) -> Option<&StaticGlobal> {
+        self.static_globals
+            .iter()
+            .find(|global| global.item == item)
+    }
+
+    pub(crate) fn push_static_global(&mut self, global: StaticGlobal) {
+        self.static_globals.push(global);
     }
 
     pub fn body(&self, id: BodyId) -> &MirBody {

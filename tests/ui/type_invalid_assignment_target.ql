@@ -1,7 +1,13 @@
 use limit as imported_limit
 
 const limit: Int = 1
-static total: Int = 0
+struct Aggregate {
+    value: Int,
+}
+
+// A scalar `static` now owns storage and is assignable; one whose type is
+// not a scalar with a compile-time constant initializer still has none.
+static total: Aggregate = Aggregate { value: 0 }
 
 fn add(left: Int, right: Int) -> Int {
     return left + right

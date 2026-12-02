@@ -228,6 +228,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/never_returning_call_build.ll",
             context: "a call whose callee returns `Never` ends its block with `unreachable` after a `call void`: no store into the return slot and no `ret` is emitted after it, so the diverging path never reads a value LLVM IR regression",
         },
+        CoreIrCase {
+            name: "static_storage_mutation_llvm_ir",
+            source_relative: "fixtures/codegen/pass/static_storage_mutation.ql",
+            expected_relative: "tests/codegen/pass/static_storage_mutation.ll",
+            context: "a scalar `static` is one module-level `internal global` that the loader initializes before `main`, and every read and write of it goes through that global, so an assignment to it is observable LLVM IR regression",
+        },
     ]
 }
 

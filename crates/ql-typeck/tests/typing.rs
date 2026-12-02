@@ -2019,18 +2019,73 @@ fn reports_assignment_to_top_level_values() {
     let diagnostics = diagnostic_messages(
         r#"
 const limit: Int = 1
-static total: Int = 0
 
 fn main() -> Int {
     limit = 2;
-    total = 3
-    return total
+    return limit
 }
 "#,
     );
 
     assert!(diagnostics.contains(&"cannot assign to constant `limit`".to_string()));
-    assert!(diagnostics.contains(&"cannot assign to static `total`".to_string()));
+}
+
+#[test]
+fn accepts_assignment_to_a_scalar_static_with_storage() {
+    let diagnostics = diagnostic_messages(
+        r#"
+static total: Int = 0
+static ready: Bool = false
+
+fn main() -> Int {
+    total = 3;
+    ready = true;
+    return total
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "a scalar static with a constant initializer owns storage, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_assignment_to_a_static_without_storage() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn seed() -> Int {
+    return 1
+}
+
+static totals: [Int; 2] = [1, 2]
+static seeded: Int = seed()
+
+fn main() -> Int {
+    totals = [3, 4];
+    seeded = 5;
+    return totals[0]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .filter(|message| message.starts_with("cannot assign to static `totals`"))
+            .count()
+            == 1,
+        "an aggregate static has no storage, got {diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .filter(|message| message.starts_with("cannot assign to static `seeded`"))
+            .count()
+            == 1,
+        "a static with a non-constant initializer has no storage, got {diagnostics:?}"
+    );
 }
 
 #[test]
