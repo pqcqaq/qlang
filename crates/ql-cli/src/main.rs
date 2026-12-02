@@ -64,6 +64,7 @@ mod dependency_bridge_source_modules;
 mod dependency_generic_bridge;
 mod ffi_command;
 mod fmt_command;
+mod package_sibling_merge;
 mod project_dependencies;
 mod project_dependency_commands;
 mod project_dependency_edit;

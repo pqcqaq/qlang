@@ -20,6 +20,7 @@ use crate::dependency_bridge_public_export_wrappers::{
     render_public_dependency_function_export_wrappers,
     render_public_dependency_function_export_wrappers_quiet,
 };
+use crate::package_sibling_merge::render_package_sibling_source_merge;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PreparedProjectTargetBuild {
@@ -43,11 +44,13 @@ pub(crate) fn prepare_project_target_build_quiet(
             message: format!("failed to access `{}`: {error}", normalize_path(path)),
         },
     })?;
+    let source = merge_package_sibling_source_quiet(manifest_path, path, source)?;
     let source_override = render_project_source_override_quiet(
         manifest_path,
-        &source,
+        source.text(),
         include_public_function_exports,
     )?;
+    let source_override = source_override.or_else(|| source.merged_source());
 
     Ok(PreparedProjectTargetBuild {
         source_override,
@@ -76,13 +79,16 @@ pub(crate) fn prepare_project_target_build(
         project_dependency_link_inputs(&build_plan, dependency_options, profile_overridden);
     let source =
         read_project_source_for_build(path, Some(options), emit_interface, report_failure)?;
+    let source =
+        merge_package_sibling_source(command_label, manifest_path, path, source, report_failure)?;
     let source_override = render_project_source_override(
         command_label,
         manifest_path,
-        &source,
+        source.text(),
         include_public_function_exports,
         report_failure,
     )?;
+    let source_override = source_override.or_else(|| source.merged_source());
 
     Ok(PreparedProjectTargetBuild {
         source_override,
@@ -145,6 +151,75 @@ fn read_project_source_for_build(
         }
         1
     })
+}
+
+/// Inlines the package's own modules into a build unit.
+///
+/// `ql build`/`ql run` compile one source string per target, so a same-package
+/// `use` of a sibling module has nothing to lower against. Inlining the package's
+/// own modules makes the build unit hold its sibling items as ordinary local
+/// declarations — the same shape a single-file package already has — without
+/// touching the cross-package bridge.
+fn merge_package_sibling_source(
+    command_label: &str,
+    manifest_path: &Path,
+    path: &Path,
+    source: String,
+    report_failure: bool,
+) -> Result<MergedProjectSource, u8> {
+    match render_package_sibling_source_merge(manifest_path, path, &source) {
+        Ok(Some(merged)) => Ok(MergedProjectSource::Merged(merged)),
+        Ok(None) => Ok(MergedProjectSource::Unchanged(source)),
+        Err(error) => {
+            if report_failure {
+                eprintln!("error: {command_label} {}", error.message());
+            }
+            Err(1)
+        }
+    }
+}
+
+fn merge_package_sibling_source_quiet(
+    manifest_path: &Path,
+    path: &Path,
+    source: String,
+) -> Result<MergedProjectSource, PrepareProjectTargetBuildError> {
+    match render_package_sibling_source_merge(manifest_path, path, &source) {
+        Ok(Some(merged)) => Ok(MergedProjectSource::Merged(merged)),
+        Ok(None) => Ok(MergedProjectSource::Unchanged(source)),
+        Err(error) => Err(PrepareProjectTargetBuildError {
+            failure_kind: PrepareProjectTargetBuildFailureKind::SourceRead {
+                path: error.path().to_path_buf(),
+                message: error.message(),
+            },
+        }),
+    }
+}
+
+/// A build unit's source after the package's own modules were inlined into it.
+#[derive(Clone, Debug)]
+enum MergedProjectSource {
+    Merged(String),
+    Unchanged(String),
+}
+
+impl MergedProjectSource {
+    fn text(&self) -> &str {
+        match self {
+            Self::Merged(source) | Self::Unchanged(source) => source,
+        }
+    }
+
+    /// The source override to build, when the bridge renderers produced none of
+    /// their own: a build unit whose own modules were inlined must be compiled
+    /// from the merged text, or the sibling items are dropped again and the
+    /// same-package import has nothing to lower against.
+    fn merged_source(self) -> Option<String> {
+        match self {
+            Self::Merged(source) => Some(source),
+            Self::Unchanged(_) => None,
+        }
+    }
 }
 
 fn render_project_source_override_quiet(
