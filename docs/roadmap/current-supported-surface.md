@@ -18,7 +18,7 @@
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
 | 可执行 smoke | `ramdon_tests/`（310 个文件：`executable_examples` 86 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
 
-规模：`crates/` 下 1080 个 .rs、487317 行（约 48.7 万，含测试）。提交 2643，最近提交 2026-12-03。
+规模：`crates/` 下 1080 个 .rs、487317 行（约 48.7 万，含测试）。提交 2645，最近提交 2026-12-03。
 
 17 个 lib crate 的 `src/lib.rs` 是门面，合计 382 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
 
