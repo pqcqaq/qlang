@@ -19973,8 +19973,25 @@ fn main() -> Int {
     assert_eq!(artifact.path, output);
     assert!(rendered.contains("store [3 x i64]"));
     assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr %l1_values, i64 0, i64 1"));
-    assert!(rendered.contains("add i64 2, %"));
-    assert!(rendered.contains("br i1 true"));
+    // A `static` has real global storage, so reading `LIMIT` and `READY` is a
+    // load from their globals, not a folded literal. The operands of the sum and
+    // of the branch are therefore loaded values, not constant operands.
+    assert!(
+        rendered.contains("load i64, ptr @ql_static_item_values_in_expressions_0_LIMIT"),
+        "reading `LIMIT` should load its global, got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("load i1, ptr @ql_static_item_values_in_expressions_1_READY"),
+        "reading `READY` should load its global, got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("add i64 %t"),
+        "the sum should add two loaded values, got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("br i1 %t"),
+        "the condition should be the loaded bool, got:\n{rendered}"
+    );
     assert!(!rendered.contains("does not support item values here"));
     assert!(!rendered.contains("does not support imported value lowering yet"));
 }
