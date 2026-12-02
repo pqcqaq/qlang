@@ -14,7 +14,7 @@ pub fn at[T, N](values: [T; N], index: Int) -> Option[T]
 
 pub fn contains[T, N](values: [T; N], needle: T) -> Bool
 
-pub fn index_of[T, N](values: [T; N], needle: T) -> Int
+pub fn index_of[T, N](values: [T; N], needle: T) -> Option[Int]
 
 pub fn count[T, N](values: [T; N], needle: T) -> Int
 

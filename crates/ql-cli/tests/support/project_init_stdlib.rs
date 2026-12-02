@@ -38,8 +38,8 @@ pub fn json_path(path: &Path) -> String {
 
 fn repo_stdlib_checked_files(stdlib_root: &Path) -> Vec<PathBuf> {
     vec![
-        stdlib_root.join("packages/core/src/lib.ql"),
         stdlib_root.join("packages/option/src/lib.ql"),
+        stdlib_root.join("packages/core/src/lib.ql"),
         stdlib_root.join("packages/result/src/lib.ql"),
         stdlib_root.join("packages/array/src/lib.ql"),
         stdlib_root.join("packages/test/src/lib.ql"),
@@ -60,6 +60,10 @@ pub fn repo_stdlib_written_interfaces(stdlib_root: &Path) -> Vec<PathBuf> {
 
 fn repo_stdlib_loaded_interfaces(stdlib_root: &Path) -> Vec<PathBuf> {
     vec![
+        // `std.core` now declares a `std.option` dependency (its `div`/`rem`
+        // answer `Option[Int]`), so the traversal loads `std.option` once for
+        // `core` before `core` itself.
+        stdlib_root.join("packages/option/std.option.qi"),
         stdlib_root.join("packages/option/std.option.qi"),
         stdlib_root.join("packages/core/std.core.qi"),
         stdlib_root.join("packages/option/std.option.qi"),
@@ -1518,8 +1522,8 @@ pub fn assert_repo_stdlib_lock_json(
     assert_eq!(
         lockfile["workspace_members"],
         serde_json::json!([
-            "packages/core/qlang.toml",
             "packages/option/qlang.toml",
+            "packages/core/qlang.toml",
             "packages/result/qlang.toml",
             "packages/array/qlang.toml",
             "packages/test/qlang.toml",
@@ -1540,7 +1544,7 @@ pub fn assert_repo_stdlib_lock_json(
         (
             "std.core",
             "packages/core/qlang.toml",
-            Vec::<&str>::new(),
+            vec!["packages/option/qlang.toml"],
             vec![("lib", "packages/core/src/lib.ql")],
         ),
         (

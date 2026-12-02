@@ -12,14 +12,32 @@ use std.string.String.{len, byte_at}
 // A block that could not be allocated is reported as the empty string (length
 // `0`, null block), which needs no release and which `free_string` skips.
 //
-// `parse_*` report failure through the `(value, ok)` tuple rather than trapping
-// or returning `Option`: `std.core.div` already reports a zero divisor that way,
-// and a tuple survives a cross-package call where `Option` does not.
+// `parse_*` report failure through `Result[T, ParseError]`: the value on
+// success, and an error that names *why* the text was not a number. The old
+// `(value, ok)` tuple is retired by rule 5 of the stdlib API design: it
+// collapses empty text, a lone sign, a bad digit and an overflow into one
+// `false`, which is exactly the information a parser should keep. (The tuple was
+// originally chosen because `Option` was believed not to cross a package
+// boundary; that was measured false and both `Option` and `Result` cross it.)
 //
 // Magnitudes are carried in `U64`, not `Int`: the smallest `Int` cannot be
 // negated inside `Int`, but its magnitude (`2^63`) is a perfectly good `U64`,
 // so `Int` minimum formats without a special case.
 
+use std.result.Result as Result
+
+/// Why `parse_*` did not produce a number. One variant per distinct reason:
+/// the text was empty, it was nothing but a sign, a digit was not in the
+/// radix (`Digit` carries the offending byte), or the magnitude overflowed
+/// `Int`. The radix itself is not a variant: a radix outside `2..=36` is a
+/// caller bug, not bad text, and is reported as `BadRadix`.
+pub enum ParseError {
+    Empty,
+    Sign,
+    Digit(Int),
+    Overflow,
+    BadRadix,
+}
 
 extern "c" {
     fn malloc(bytes: Int) -> *mut U8;
@@ -198,16 +216,18 @@ fn byte_or(text: String, index: Int, fallback: Int) -> Int {
 /// `parse_int_radix` accepts an optional single `+` or `-` and then one or
 /// more digits of `radix`; it does not trim whitespace and does not accept an
 /// underscore separator. Overflow of `Int` is a failure, not a wrapped value.
-pub fn parse_int_radix(text: String, radix: Int) -> (Int, Bool) {
+/// Every failure is an `Err(ParseError)` that names the reason, so a caller
+/// that wants to report "expected a digit, found `a`" has the byte.
+pub fn parse_int_radix(text: String, radix: Int) -> Result[Int, ParseError] {
     if radix < 2 {
-        return (0, false)
+        return Result.Err(ParseError.BadRadix)
     }
     if radix > 36 {
-        return (0, false)
+        return Result.Err(ParseError.BadRadix)
     }
     let width = text.len()
     if width == 0 {
-        return (0, false)
+        return Result.Err(ParseError.Empty)
     }
     let wide_radix: U64 = radix as U64
     var cursor = 0
@@ -221,7 +241,7 @@ pub fn parse_int_radix(text: String, radix: Int) -> (Int, Bool) {
         cursor = 1
     }
     if cursor == width {
-        return (0, false)
+        return Result.Err(ParseError.Sign)
     }
     var limit: U64 = 9223372036854775807
     if negative {
@@ -232,25 +252,25 @@ pub fn parse_int_radix(text: String, radix: Int) -> (Int, Bool) {
         let byte = byte_or(text, cursor, 0 - 1)
         let digit = digit_value(byte)
         if digit < 0 {
-            return (0, false)
+            return Result.Err(ParseError.Digit(byte))
         }
         if digit >= radix {
-            return (0, false)
+            return Result.Err(ParseError.Digit(byte))
         }
         let wide_digit: U64 = digit as U64
         if total > (limit - wide_digit) / wide_radix {
-            return (0, false)
+            return Result.Err(ParseError.Overflow)
         }
         total = total * wide_radix + wide_digit
         cursor = cursor + 1
     }
     if negative {
         let signed: U64 = 0 as U64 - total
-        return (signed as Int, true)
+        return Result.Ok(signed as Int)
     }
-    return (total as Int, true)
+    return Result.Ok(total as Int)
 }
 
-pub fn parse_int(text: String) -> (Int, Bool) {
+pub fn parse_int(text: String) -> Result[Int, ParseError] {
     return parse_int_radix(text, 10)
 }

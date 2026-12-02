@@ -4,6 +4,13 @@
 // source: src/lib.ql
 package std.hashmap
 
+use std.option.Option as Option
+use std.result.Result as Result
+
+pub enum MapError {
+    Grow,
+}
+
 pub struct MapState {
     capacity: Int,
     len: Int,
@@ -31,19 +38,19 @@ pub fn map_is_empty(map: MapIntInt) -> Bool
 
 pub fn map_tombstones(map: MapIntInt) -> Int
 
-pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Int
+pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Result[Bool, MapError]
 
-pub fn map_get(map: MapIntInt, key: Int, fallback: Int) -> Int
+pub fn map_get(map: MapIntInt, key: Int) -> Option[Int]
 
 pub fn map_contains(map: MapIntInt, key: Int) -> Bool
 
-pub fn map_remove(map: MapIntInt, key: Int) -> Int
+pub fn map_remove(map: MapIntInt, key: Int) -> Bool
 
 pub fn map_slot_used(map: MapIntInt, slot: Int) -> Bool
 
-pub fn map_slot_key(map: MapIntInt, slot: Int, fallback: Int) -> Int
+pub fn map_slot_key(map: MapIntInt, slot: Int) -> Option[Int]
 
-pub fn map_slot_value(map: MapIntInt, slot: Int, fallback: Int) -> Int
+pub fn map_slot_value(map: MapIntInt, slot: Int) -> Option[Int]
 
 pub fn map_occupied(map: MapIntInt) -> Int
 

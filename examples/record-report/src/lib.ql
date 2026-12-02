@@ -113,9 +113,13 @@ use std.hashmap.map_slot_used as map_slot_used
 
 use std.hashmap.map_slot_value as map_slot_value
 
+use std.hashmap.MapError as MapError
+
 use std.hashmap.MapIntInt as MapIntInt
 
 use std.io.free_string as free_string
+
+use std.io.IoError as IoError
 
 use std.io.read_file as read_file
 
@@ -124,6 +128,10 @@ use std.io.write_file as write_file
 use std.memory.alloc_bytes as alloc_bytes
 
 use std.memory.release_bytes as release_bytes
+
+use std.option.Option as Option
+
+use std.result.Result as Result
 
 use std.strconv.format_hex as format_hex
 
@@ -1306,8 +1314,8 @@ fn open_store(stores: Vec[StoreAgg], index_of: MapIntInt, text: String, start: I
     let position: Int = vec_len(stores)
     let grown: Vec[StoreAgg] = vec_push(stores, stored)
     let name_hash: Int = hash_string(stored.name)
-    let inserted: Int = map_insert(index_of, name_hash, position + 1)
-    if inserted == 2 {
+    let landed: Result[Bool, MapError] = map_insert(index_of, name_hash, position + 1)
+    if map_refused(landed) {
         return (grown, 0 - 1)
     }
     return (grown, position)}
@@ -1486,13 +1494,13 @@ fn scan_one_line(text: String, start: Int, end: Int, tally: Tally, stores: Vec[S
         next.rejects[record.reject] = next.rejects[record.reject] + 1
         return Step { tally: next, stores: stores, status: STATUS_OK }
     }
-    let already: Int = map_get(seen, record.seq, 0)
-    if already != 0 {
+    let already: Option[Int] = map_get(seen, record.seq)
+    if map_holds(already) {
         next.duplicates = next.duplicates + 1
         return Step { tally: next, stores: stores, status: STATUS_OK }
     }
-    let marked: Int = map_insert(seen, record.seq, 1)
-    if marked == 2 {
+    let marked: Result[Bool, MapError] = map_insert(seen, record.seq, 1)
+    if map_refused(marked) {
         return Step { tally: next, stores: stores, status: STATUS_MAP_REFUSED }
     }
     let opened: (Vec[StoreAgg], Int) = open_store(stores, index_of, text, record.store_start, record.store_end)
@@ -2425,6 +2433,53 @@ fn row_count_sum(stores: Vec[StoreAgg]) -> Int {
     }
     return total}
 
+// --- the error shapes of `std.io` and `std.hashmap` ------------------------
+//
+// The library reports failure through `Result`/`Option` now, so every call
+// below is one of these four conversions. They are local to this example: a
+// library function never returns a sentinel, but a status number is still the
+// right thing for this program's exit code.
+
+/// The bytes of a `read_file` result, and its length, or an empty string and
+/// `-1`. `-1` is this program's own "could not read" marker, not the
+/// library's: the library answers `Result.Err(IoError.Read)`.
+///
+/// The empty string handed back on the error path is the literal `""`, not a
+/// heap block, so a caller must **not** `free_string` it: freeing a literal
+/// reaches `free` with a static address and traps. Every failure branch below
+/// therefore skips the release, and only the `Ok` path (which owns a buffer)
+/// frees it.
+fn read_pair(read: Result[String, IoError]) -> (String, Int) {
+    return match read {
+        Result.Ok(text) => (text, text.len()),
+        Result.Err(reason) => ("", 0 - 1),
+    }
+}
+
+/// The written byte count, or `-1` when the write failed.
+fn written_count(stored: Result[Int, IoError]) -> Int {
+    return match stored {
+        Result.Ok(count) => count,
+        Result.Err(reason) => 0 - 1,
+    }
+}
+
+/// Whether a map insert was refused because the map could not grow.
+fn map_refused(landed: Result[Bool, MapError]) -> Bool {
+    return match landed {
+        Result.Ok(_) => false,
+        Result.Err(_) => true,
+    }
+}
+
+/// Whether a map lookup found the key.
+fn map_holds(found: Option[Int]) -> Bool {
+    return match found {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
 // --- the pipeline ---------------------------------------------------------
 //
 // One run: read the journal, scan it, order the rows, render the report, write
@@ -2438,9 +2493,9 @@ struct Run {
     status: Int,}
 
 fn read_journal(path: String) -> (String, Int) {
-    let (text, width) = read_file(path)
+    let (text, width) = read_pair(read_file(path))
     if width < 0 {
-        let dropped: Int = free_string(text)
+        // No buffer to release: the error path handed back the literal `""`.
         return ("", 0 - STATUS_INPUT_UNREADABLE)
     }
     if width == 0 {
@@ -2683,7 +2738,7 @@ pub fn run_pipeline(journal: String, report: String) -> Int {
     if rendered <= 0 {
         return rendered
     }
-    let written: Int = write_file(report, body)
+    let written: Int = written_count(write_file(report, body))
     let body_free: Int = free_string(body)
     if written < 0 {
         return STATUS_REPORT_UNWRITABLE
@@ -2691,7 +2746,7 @@ pub fn run_pipeline(journal: String, report: String) -> Int {
     if written == 0 {
         return STATUS_REPORT_SHORT
     }
-    let (read_back, back_width) = read_file(report)
+    let (read_back, back_width) = read_pair(read_file(report))
     if back_width < 0 {
         return STATUS_VERIFY_UNREADABLE
     }
@@ -2715,8 +2770,8 @@ pub fn idempotence(journal: String, first: String, second: String) -> Int {
     if two != STATUS_OK {
         return 200 + two
     }
-    let (left, left_width) = read_file(first)
-    let (right, right_width) = read_file(second)
+    let (left, left_width) = read_pair(read_file(first))
+    let (right, right_width) = read_pair(read_file(second))
     var status: Int = STATUS_OK
     if left_width != right_width {
         status = 1
@@ -2755,7 +2810,7 @@ pub fn line_ending_equivalence(lf_journal: String, crlf_journal: String) -> Int 
 /// `0` when the tool refuses a journal it cannot read, with the documented
 /// status rather than a crash or a zero.
 pub fn missing_input_refused(path: String) -> Int {
-    let (text, width) = read_file(path)
+    let (text, width) = read_pair(read_file(path))
     if width >= 0 {
         let dropped: Int = free_string(text)
         return 1

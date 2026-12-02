@@ -34,10 +34,13 @@ use examples.record_report.signed_refused as signed_refused
 use examples.record_report.verdict as verdict
 
 use std.io.free_string as free_string
+use std.io.IoError as IoError
+
 use std.io.read_file as read_file
 use std.io.remove_file as remove_file
 use std.io.write_file as write_file
 use std.option.Option as Option
+use std.result.Result as Result
 use std.string.String.{byte_at, contains, index_of, len, starts_with}
 
 // `byte_at` and `index_of` report a miss as `Option` (rule 5 of
@@ -141,6 +144,16 @@ fn line_ending_difference() -> Int {
     let left_free: Int = free_string(left)
     let right_free: Int = free_string(right)
     return status}
+
+/// `remove_file` answers `Result[Int, IoError]`. These three calls only
+/// clean up scratch files, so the answer is reduced to a count a case can add
+/// up: `0` when the file went away, `1` when it did not.
+fn cleanup_code(removed: Result[Int, IoError]) -> Int {
+    return match removed {
+        Result.Ok(count) => 0,
+        Result.Err(reason) => 1,
+    }
+}
 
 const SCRATCH_A: String = "target/ql/record-report-test-a.txt"
 const SCRATCH_B: String = "target/ql/record-report-test-b.txt"
@@ -273,8 +286,8 @@ fn line_endings_match() -> Int {
 /// `target/ql/` in the source tree.
 fn pipeline_is_idempotent() -> Int {
     let status: Int = idempotence("data/journal.txt", SCRATCH_A, SCRATCH_B)
-    let cleaned_a: Int = remove_file(SCRATCH_A)
-    let cleaned_b: Int = remove_file(SCRATCH_B)
+    let cleaned_a: Int = cleanup_code(remove_file(SCRATCH_A))
+    let cleaned_b: Int = cleanup_code(remove_file(SCRATCH_B))
     return status}
 
 fn missing_input() -> Int {
@@ -289,19 +302,27 @@ fn report_survives_a_rerun() -> Int {
         return 11
     }
     let (body, rendered) = render_for("data/journal.txt")
-    let wrote: Int = write_file(SCRATCH_A, body)
+    let stored: Result[Int, IoError] = write_file(SCRATCH_A, body)
+    let wrote: Int = match stored {
+        Result.Ok(count) => count,
+        Result.Err(reason) => 0 - 1,
+    }
     if wrote != rendered {
         let body_free: Int = free_string(body)
         return 13
     }
-    let (back, back_width) = read_file(SCRATCH_A)
+    let opened: Result[String, IoError] = read_file(SCRATCH_A)
+    let (back, back_width) = match opened {
+        Result.Ok(text) => (text, text.len()),
+        Result.Err(reason) => ("", 0 - 1),
+    }
     var status: Int = 0
     status = status + expect_int(back_width, rendered)
     let same: Bool = back == body
     status = status + check(same)
     let body_free: Int = free_string(body)
     let back_free: Int = free_string(back)
-    let removed: Int = remove_file(SCRATCH_A)
+    let removed: Int = cleanup_code(remove_file(SCRATCH_A))
     return status}
 
 // --- entry point ---------------------------------------------------------

@@ -136,12 +136,12 @@ fn repo_stdlib_fixture_runs_all_workspace_smoke_tests() {
         "selected_total": 6,
         "targets": [
             {
-                "path": "packages/core/tests/smoke.ql",
+                "path": "packages/option/tests/smoke.ql",
                 "kind": "smoke",
                 "profile": "debug",
             },
             {
-                "path": "packages/option/tests/smoke.ql",
+                "path": "packages/core/tests/smoke.ql",
                 "kind": "smoke",
                 "profile": "debug",
             },

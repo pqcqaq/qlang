@@ -35,15 +35,18 @@ pub fn contains[T, N](values: [T; N], needle: T) -> Bool {
     return false
 }
 
-pub fn index_of[T, N](values: [T; N], needle: T) -> Int {
+/// `index_of` reports "this array holds no such element" as `Option.None`,
+/// the same shape `at` uses: `-1` was a position the type said was a
+/// position, and a caller that forgot to test it indexed with it.
+pub fn index_of[T, N](values: [T; N], needle: T) -> Option[Int] {
     var index = 0
     for value in values {
         if value == needle {
-            return index
+            return Option.Some(index)
         };
         index = index + 1
     }
-    return 0 - 1
+    return Option.None
 }
 
 pub fn count[T, N](values: [T; N], needle: T) -> Int {

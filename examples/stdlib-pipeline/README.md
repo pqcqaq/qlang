@@ -82,8 +82,9 @@ Gamma	100
 
 流水线本身按顺序做六件事：
 
-1. **读**——`std.io.read_file` 一次读成 `(String, Int)`；`Int` 是字节数，
-   `-1` 表示失败。空文件单独识别，不当作错误。
+1. **读**——`std.io.read_file` 回 `Result[String, IoError]`：`Ok` 里的 `String`
+   长度就是字节数，`Err` 交给 `main` 变成 `STATUS_INPUT_UNREADABLE`。空文件单独
+   识别，不当作错误。
 2. **切行**——`find_byte` 找 `\n`；没有 `\n` 的末行用文本长度收尾，所以
    末尾没有换行的文件照样正确。`\r`（CRLF 文件）和行尾空格由 `trim_right`
    剪掉，同一份数据 CRLF / LF 两种输入的输出完全相同（实测过）。
@@ -144,9 +145,10 @@ hint: keep direct dependency public function names unique until package-qualifie
    * 行扫描用 `cursor = end + 1` 单向前进，靠 `cursor < width` 收尾。
 4. **`unsafe { *p } as Int` 不行**——`as` 直接跟在块表达式后面报
    `expected expression`。要先 `let b: U8 = unsafe { *p }`，再 `b as Int`。
-5. **跨包不能返回 `Option[T]` / `Result[T, E]`**（元组可以，`read_file` 的
-   `(String, Int)` 就是证明）。所以全部可失败路径都是 `Int` 状态码或哨兵值，
-   和 `std.io` 自己的约定一致。
+5. ~~**跨包不能返回 `Option[T]` / `Result[T, E]`**~~——**这条是错的，已实测推翻**：
+   带 `[dependencies]` 里写 `"std.result"` 的包可以返回 `Result[String, IoError]`，
+   也可以跨包 `?` 和 `match`（本例子的 `read_file` 现在就是）。所以可失败路径走
+   库的 `Result`，只有**本程序自己的退出码**还留在 `Int` 上。
 6. **`main` 没有打印**。没有 `println` / `eprintln`，`ql run` 也不回显返回值。
    于是退出码成了唯一通道，每个失败都用不同的号（见上面的表），自检失败就用
    90 段的值。

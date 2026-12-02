@@ -186,8 +186,8 @@ default = "debug"
     assert_eq!(
         actual["lockfile"]["workspace_members"],
         serde_json::json!([
-            "packages/core/qlang.toml",
             "packages/option/qlang.toml",
+            "packages/core/qlang.toml",
             "packages/result/qlang.toml",
             "packages/array/qlang.toml",
             "packages/test/qlang.toml",

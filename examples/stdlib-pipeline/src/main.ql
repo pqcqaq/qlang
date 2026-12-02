@@ -1,9 +1,12 @@
 use std.io.create_dir as create_dir
 use std.io.exists as exists
 use std.io.free_string as free_string
+use std.io.IoError as IoError
+
 use std.io.read_file as read_file
 use std.io.write_file as write_file
 use std.option.Option as Option
+use std.result.Result as Result
 
 use std.string.String.{len, byte_at}
 
@@ -38,9 +41,10 @@ fn byte_of(text: String, index: Int) -> Int {
 // function imports for len`. Host heap access therefore goes through this
 // module's own `extern "c"` block instead of through `std.memory`.
 //
-// Every cross-package call below returns `Int`, `Bool` or `String`. `Option`
-// and `Result` cannot be returned across a package boundary yet, so all
-// fallibility here is an `Int` status or a sentinel, the way `std.io` does it.
+// Cross-package calls may return `Option` and `Result` (measured: `std.io`'s
+// `read_file` hands back `Result[String, IoError]` and this module matches on
+// it), so library fallibility arrives as a `Result`. What is left in `Int` is
+// this module's own exit code, which is the one thing `main` can return.
 //
 // `main` has no printing, so the exit code is the whole result channel: each
 // failure below gets its own number, which makes a failing run diagnosable from
@@ -739,7 +743,11 @@ fn ensure_dir(path: String) -> Int {
     if present {
         return 0
     }
-    return create_dir(path)
+    let made: Result[Int, IoError] = create_dir(path)
+    return match made {
+        Result.Ok(count) => 0,
+        Result.Err(reason) => 1,
+    }
 }
 
 fn main() -> Int {
@@ -748,7 +756,11 @@ fn main() -> Int {
     let input_path: String = "examples/stdlib-pipeline/data/sales.tsv"
     let output_path: String = "target/examples/stdlib-pipeline/summary.tsv"
 
-    let (source, source_len) = read_file(input_path)
+    let opened: Result[String, IoError] = read_file(input_path)
+    let (source, source_len) = match opened {
+        Result.Ok(text) => (text, text.len()),
+        Result.Err(reason) => ("", 0 - 1),
+    }
     if source_len < 0 {
         return STATUS_INPUT_UNREADABLE
     }
@@ -789,7 +801,11 @@ fn main() -> Int {
         return STATUS_OUTPUT_SHORT
     }
 
-    let written: Int = write_file(output_path, summary)
+    let stored: Result[Int, IoError] = write_file(output_path, summary)
+    let written: Int = match stored {
+        Result.Ok(count) => count,
+        Result.Err(reason) => 0 - 1,
+    }
     let released_summary: Int = free_string(summary)
     let released_source: Int = free_string(source)
     let released_table: Int = release(table_bytes)

@@ -1,5 +1,7 @@
 package std.core
 
+use std.option.Option as Option
+
 pub fn abs(value: Int) -> Int {
     if value < 0 {
         return 0 - value
@@ -68,20 +70,21 @@ pub fn distance(value: Int, low: Int, high: Int) -> Int {
     return 0
 }
 
-// `div` and `rem` report a zero divisor through the flag rather than
-// trapping: the language has no exception and no `Never` type to return.
-pub fn div(value: Int, divisor: Int) -> (Int, Bool) {
+// A zero divisor means the quotient does not exist, which is "the value is
+// not there" rather than "the action failed": `Option`, not `Result`. The
+// old `(value, ok)` pair let a caller read a `0` that was never computed.
+pub fn div(value: Int, divisor: Int) -> Option[Int] {
     if divisor == 0 {
-        return (0, false)
+        return Option.None
     }
-    return (value / divisor, true)
+    return Option.Some(value / divisor)
 }
 
-pub fn rem(value: Int, divisor: Int) -> (Int, Bool) {
+pub fn rem(value: Int, divisor: Int) -> Option[Int] {
     if divisor == 0 {
-        return (0, false)
+        return Option.None
     }
-    return (value % divisor, true)
+    return Option.Some(value % divisor)
 }
 
 pub fn sum[N](values: [Int; N]) -> Int {

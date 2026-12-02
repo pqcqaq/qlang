@@ -24,6 +24,15 @@ use std.array.vec_set as vec_set
 use std.option.Option as Option
 use std.option.unwrap_or as unwrap_or
 
+/// `index_of` answers `Option[Int]`: `-1` for "absent", so a position and
+/// the absence of one can be added up in one sum.
+fn index_value(found: Option[Int]) -> Int {
+    return match found {
+        Option.Some(inner) => inner,
+        Option.None => 0 - 1,
+    }
+}
+
 fn check_int(actual: Int, expected: Int) -> Int {
     if actual == expected {
         return 0
@@ -107,7 +116,7 @@ fn search_status() -> Int {
     let values: [Int; 5] = [2, 3, 2, 7, 2]
     let words: [String; 3] = ["red", "blue", "green"]
     let contains_status = sum_statuses([check_bool(contains(values, 3), true), check_bool(contains(values, 9), false), check_bool(contains(words, "blue"), true), check_bool(contains(words, "z"), false)])
-    let index_status = sum_statuses([check_int(index_of(values, 2), 0), check_int(index_of(values, 7), 3), check_int(index_of(values, 9), 0 - 1), check_int(index_of(words, "green"), 2)])
+    let index_status = sum_statuses([check_int(index_value(index_of(values, 2)), 0), check_int(index_value(index_of(values, 7)), 3), check_int(index_value(index_of(values, 9)), 0 - 1), check_int(index_value(index_of(words, "green")), 2)])
     let count_status = sum_statuses([check_int(count(values, 2), 3), check_int(count(values, 9), 0), check_int(count(words, "red"), 1), check_int(count(words, "z"), 0)])
     return contains_status + index_status + count_status
 }

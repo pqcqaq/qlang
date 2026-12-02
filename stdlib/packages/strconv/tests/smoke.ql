@@ -2,6 +2,8 @@ use std.strconv.format_bool as format_bool
 use std.strconv.format_hex as format_hex
 use std.strconv.format_int as format_int
 use std.strconv.format_int_radix as format_int_radix
+use std.result.Result as Result
+use std.strconv.ParseError as ParseError
 use std.strconv.parse_int as parse_int
 use std.strconv.parse_int_radix as parse_int_radix
 
@@ -24,6 +26,32 @@ fn check_text(actual: String, expected: String) -> Int {
         return 0
     }
     return 1
+}
+
+/// The parsed number, or the negated reason number. The parse cases below only
+/// care *which* reason came back, so the mapping is one function.
+fn reason_code(reason: ParseError) -> Int {
+    return match reason {
+        ParseError.Empty => 1,
+        ParseError.Sign => 2,
+        ParseError.Digit(byte) => 3,
+        ParseError.Overflow => 4,
+        ParseError.BadRadix => 5,
+    }
+}
+
+fn parsed_int(result: Result[Int, ParseError]) -> Int {
+    return match result {
+        Result.Ok(inner) => inner,
+        Result.Err(reason) => 0 - reason_code(reason),
+    }
+}
+
+fn parsed_code(result: Result[Int, ParseError]) -> Int {
+    return match result {
+        Result.Ok(inner) => 0,
+        Result.Err(reason) => reason_code(reason),
+    }
 }
 
 fn sum_statuses[N](statuses: [Int; N]) -> Int {
@@ -115,64 +143,52 @@ fn bool_ownership_status() -> Int {
 }
 
 fn parse_status() -> Int {
-    let (zero, zero_ok) = parse_int("0")
-    let (seven, seven_ok) = parse_int("7")
-    let (big, big_ok) = parse_int("12345")
-    let (negative, negative_ok) = parse_int("-12345")
-    let (plus, plus_ok) = parse_int("+42")
-    let (maximum, maximum_ok) = parse_int("9223372036854775807")
-    let (minimum, minimum_ok) = parse_int("-9223372036854775808")
-    let (empty, empty_ok) = parse_int("")
-    let (sign_only, sign_only_ok) = parse_int("-")
-    let (letters, letters_ok) = parse_int("12a")
-    let (spaces, spaces_ok) = parse_int(" 12")
-    let (overflow, overflow_ok) = parse_int("9223372036854775808")
-    let (underflow, underflow_ok) = parse_int("-9223372036854775809")
+    let zero = parsed_int(parse_int("0"))
+    let seven = parsed_int(parse_int("7"))
+    let big = parsed_int(parse_int("12345"))
+    let negative = parsed_int(parse_int("-12345"))
+    let plus = parsed_int(parse_int("+42"))
+    let maximum = parsed_int(parse_int("9223372036854775807"))
+    let minimum = parsed_int(parse_int("-9223372036854775808"))
+    let empty_code = parsed_code(parse_int(""))
+    let sign_only_code = parsed_code(parse_int("-"))
+    let letters_code = parsed_code(parse_int("12a"))
+    let spaces_code = parsed_code(parse_int(" 12"))
+    let overflow_code = parsed_code(parse_int("9223372036854775808"))
+    let underflow_code = parsed_code(parse_int("-9223372036854775809"))
     return sum_statuses([
-        check_bool(zero_ok, true),
         check_int(zero, 0),
-        check_bool(seven_ok, true),
         check_int(seven, 7),
-        check_bool(big_ok, true),
         check_int(big, 12345),
-        check_bool(negative_ok, true),
         check_int(negative, 0 - 12345),
-        check_bool(plus_ok, true),
         check_int(plus, 42),
-        check_bool(maximum_ok, true),
         check_int(maximum, 9223372036854775807),
-        check_bool(minimum_ok, true),
         check_int(minimum, 0 - 9223372036854775807 - 1),
-        check_bool(empty_ok, false),
-        check_bool(sign_only_ok, false),
-        check_bool(letters_ok, false),
-        check_bool(spaces_ok, false),
-        check_bool(overflow_ok, false),
-        check_bool(underflow_ok, false),
+        check_int(empty_code, 1),
+        check_int(sign_only_code, 2),
+        check_int(letters_code, 3),
+        check_int(spaces_code, 3),
+        check_int(overflow_code, 4),
+        check_int(underflow_code, 4),
     ])
 }
 
 fn parse_radix_status() -> Int {
-    let (binary, binary_ok) = parse_int_radix("1010", 2)
-    let (octal, octal_ok) = parse_int_radix("-777", 8)
-    let (hex, hex_ok) = parse_int_radix("ff", 16)
-    let (upper, upper_ok) = parse_int_radix("FF", 16)
-    let (base36, base36_ok) = parse_int_radix("z", 36)
-    let (mismatched, mismatched_ok) = parse_int_radix("12", 2)
-    let (bad_base, bad_base_ok) = parse_int_radix("12", 1)
+    let binary = parsed_int(parse_int_radix("1010", 2))
+    let octal = parsed_int(parse_int_radix("-777", 8))
+    let hex = parsed_int(parse_int_radix("ff", 16))
+    let upper = parsed_int(parse_int_radix("FF", 16))
+    let base36 = parsed_int(parse_int_radix("z", 36))
+    let mismatched_code = parsed_code(parse_int_radix("12", 2))
+    let bad_base_code = parsed_code(parse_int_radix("12", 1))
     return sum_statuses([
-        check_bool(binary_ok, true),
         check_int(binary, 10),
-        check_bool(octal_ok, true),
         check_int(octal, 0 - 511),
-        check_bool(hex_ok, true),
         check_int(hex, 255),
-        check_bool(upper_ok, true),
         check_int(upper, 255),
-        check_bool(base36_ok, true),
         check_int(base36, 35),
-        check_bool(mismatched_ok, false),
-        check_bool(bad_base_ok, false),
+        check_int(mismatched_code, 3),
+        check_int(bad_base_code, 5),
     ])
 }
 
@@ -181,13 +197,11 @@ fn roundtrip_status() -> Int {
     var total = 0
     for value in values {
         let rendered = format_int(value)
-        let (parsed, parsed_ok) = parse_int(rendered)
-        total = total + check_bool(parsed_ok, true)
+        let parsed = parsed_int(parse_int(rendered))
         total = total + check_int(parsed, value)
     }
     let minimum_rendered = format_int(0 - 9223372036854775807 - 1)
-    let (minimum_parsed, minimum_ok) = parse_int(minimum_rendered)
-    total = total + check_bool(minimum_ok, true)
+    let minimum_parsed = parsed_int(parse_int(minimum_rendered))
     total = total + check_int(minimum_parsed, 0 - 9223372036854775807 - 1)
     return total
 }
@@ -199,17 +213,14 @@ fn radix_roundtrip_status() -> Int {
     for value in values {
         for radix in radixes {
             let rendered = format_int_radix(value, radix)
-            let (parsed, parsed_ok) = parse_int_radix(rendered, radix)
-            total = total + check_bool(parsed_ok, true)
+            let parsed = parsed_int(parse_int_radix(rendered, radix))
             total = total + check_int(parsed, value)
         }
     }
-    let (positive_overflow, positive_overflow_ok) = parse_int_radix("8000000000000000", 16)
-    let (negative_overflow, negative_overflow_ok) = parse_int_radix("-8000000000000001", 16)
-    total = total + check_bool(positive_overflow_ok, false)
-    total = total + check_int(positive_overflow, 0)
-    total = total + check_bool(negative_overflow_ok, false)
-    total = total + check_int(negative_overflow, 0)
+    let positive_overflow_code = parsed_code(parse_int_radix("8000000000000000", 16))
+    let negative_overflow_code = parsed_code(parse_int_radix("-8000000000000001", 16))
+    total = total + check_int(positive_overflow_code, 4)
+    total = total + check_int(negative_overflow_code, 4)
     return total
 }
 

@@ -4,6 +4,21 @@
 // source: src/lib.ql
 package std.io
 
+use std.result.Result as Result
+
+pub enum IoError {
+    Open,
+    Read,
+    Write,
+    Seek,
+    Close,
+    Remove,
+    Rename,
+    CreateDir,
+    RemoveDir,
+    Alloc,
+}
+
 pub enum OpenMode {
     Read,
     Write,
@@ -23,15 +38,15 @@ pub struct FileHandle {
 impl FileHandle {
     pub fn is_open(self) -> Bool
 
-    pub fn read(self, buffer: *U8, capacity: Int) -> Int
+    pub fn read(self, buffer: *U8, capacity: Int) -> Result[Int, IoError]
 
-    pub fn write(self, contents: String) -> Int
+    pub fn write(self, contents: String) -> Result[Int, IoError]
 
-    pub fn seek(self, offset: Int, from: SeekFrom) -> Int
+    pub fn seek(self, offset: Int, from: SeekFrom) -> Result[Int, IoError]
 
-    pub fn size(self) -> Int
+    pub fn size(self) -> Result[Int, IoError]
 
-    pub fn close(move self) -> Int
+    pub fn close(move self) -> Result[Int, IoError]
 }
 
 pub struct File {
@@ -43,30 +58,30 @@ impl Drop for File {
 }
 
 impl File {
-    pub fn close(move self) -> Int
+    pub fn close(move self) -> Result[Int, IoError]
 
     pub fn view(var self) -> FileHandle
 }
 
-pub fn open(path: String, mode: OpenMode) -> File
+pub fn open(path: String, mode: OpenMode) -> Result[File, IoError]
 
-pub fn close_handle(handle: FileHandle) -> Int
+pub fn close_handle(handle: FileHandle) -> Result[Int, IoError]
 
-pub fn close_file(file: File) -> Int
+pub fn close_file(file: File) -> Result[Int, IoError]
 
-pub fn write_file(path: String, contents: String) -> Int
+pub fn write_file(path: String, contents: String) -> Result[Int, IoError]
 
-pub fn read_file(path: String) -> (String, Int)
+pub fn read_file(path: String) -> Result[String, IoError]
 
 pub fn exists(path: String) -> Bool
 
-pub fn remove_file(path: String) -> Int
+pub fn remove_file(path: String) -> Result[Int, IoError]
 
-pub fn rename_file(from: String, to: String) -> Int
+pub fn rename_file(from: String, to: String) -> Result[Int, IoError]
 
-pub fn create_dir(path: String) -> Int
+pub fn create_dir(path: String) -> Result[Int, IoError]
 
-pub fn remove_dir(path: String) -> Int
+pub fn remove_dir(path: String) -> Result[Int, IoError]
 
 pub fn join_path(parent: String, child: String) -> String
 

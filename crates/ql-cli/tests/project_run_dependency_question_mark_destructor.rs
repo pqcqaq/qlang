@@ -39,20 +39,24 @@ fn run_package_path_drops_locals_when_a_dependency_question_mark_returns_early()
     std::fs::create_dir_all(dep_root.join("src")).expect("create dependency source tree");
     std::fs::create_dir_all(project_root.join("src")).expect("create package source tree");
     let io_path = workspace_root.join("stdlib/packages/io");
+    let result_path = workspace_root.join("stdlib/packages/result");
 
     temp.write(
         "dep/qlang.toml",
         &format!(
-            "[package]\nname = \"dep\"\n\n[dependencies]\n\"std.io\" = \"{}\"\n",
-            io_path.display().to_string().replace('\\', "/")
+            "[package]\nname = \"dep\"\n\n[dependencies]\n\"std.io\" = \"{}\"\n\"std.result\" = \"{}\"\n",
+            io_path.display().to_string().replace('\\', "/"),
+            result_path.display().to_string().replace('\\', "/")
         ),
     );
     temp.write(
         "dep/src/lib.ql",
         "\
 use std.io.File as File
+use std.io.IoError as IoError
 use std.io.OpenMode as OpenMode
 use std.io.open as open
+use std.result.Result as Result
 
 pub enum Outcome[T, E] {
     Ok(T),
@@ -70,28 +74,30 @@ impl Drop for Handle {
     }
 }
 
-pub fn write_marker(text: String) -> Int {
-    let file: File = open(\"marker.txt\", OpenMode.Append)
-    if !file.handle.is_open() {
-        return -1
-    }
-    let written = file.handle.write(text)
-    file.close()
-    return written
+pub fn write_marker(text: String) -> Result[Int, IoError] {
+    let file: File = open(\"marker.txt\", OpenMode.Append)?
+    let written: Int = file.handle.write(text)?
+    let closed: Int = file.close()?
+    return Result.Ok(written)
 }
 
 pub fn open_handle() -> Handle {
     return Handle { open: true }
 }
 
+fn marker_bytes() -> Result[Int, IoError] {
+    let file: File = open(\"marker.txt\", OpenMode.Read)?
+    let size: Int = file.handle.size()?
+    let closed: Int = file.close()?
+    return Result.Ok(size)
+}
+
 pub fn marker_size() -> Int {
-    let file: File = open(\"marker.txt\", OpenMode.Read)
-    if !file.handle.is_open() {
-        return -1
+    let measured: Result[Int, IoError] = marker_bytes()
+    return match measured {
+        Result.Ok(inner) => inner,
+        Result.Err(reason) => 0 - 1,
     }
-    let size = file.handle.size()
-    file.close()
-    return size
 }
 
 pub fn risky(value: Int) -> Outcome[Int, Int] {

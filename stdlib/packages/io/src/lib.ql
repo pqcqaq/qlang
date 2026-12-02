@@ -10,10 +10,12 @@ package std.io
 // reopen a path.
 //
 // Lifecycle:
-// - `open` is the only constructor. It cannot report failure as a value without
-//   an `Option` (which does not cross a package boundary yet), so a failed open
-//   returns a `File` whose `is_open()` is false: failure is a property of the
-//   value, not a second return slot.
+// - `open` is the only constructor and reports failure as a value:
+//   `Result[File, IoError]`. A failed open is an `Err`, never a half built
+//   `File` the caller has to interrogate. (`Option` and `Result` both cross a
+//   package boundary now, given the consuming package lists `std.result` in its
+//   own `qlang.toml`; the old "which does not cross a package boundary yet"
+//   clause was measured false and is gone.)
 // - **The destructor closes.** `File` implements `Drop`, so leaving the scope
 //   that owns a `File` runs `fclose` on whatever handle is still open. Nothing
 //   in the caller has to remember a `close`: that is the point of the type.
@@ -46,8 +48,13 @@ package std.io
 //   than unsound.
 //
 // Conventions:
-// - A byte count is the number of bytes transferred, `0` at end of file, and
-//   `-1` on failure. A position is an absolute byte offset, or `-1` on failure.
+// - Anything that can fail reports `Err(<operation>)` through `Result`, where
+//   the payload names the operation that did not complete (`IoError.Read`,
+//   `IoError.Open`, ...). A byte count is a count on success, `0` at end of
+//   file; a position is an absolute byte offset. Neither is a failure report
+//   any more: `-1` was the old spelling and is gone from this public face.
+// - `exists` is the one query that answers yes/no rather than failing: "is
+//   there an entry here" has no reason to name.
 // - `read` fills a caller supplied buffer and never allocates; `write` takes a
 //   `String` (the only value in the language that is already bytes plus a
 //   length) and never allocates.
@@ -65,6 +72,28 @@ package std.io
 // - `String` has no destructor, so a function that allocates one hands
 //   ownership to its caller: `read_file` and `join_path` are released with
 //   `free_string`.
+
+use std.result.Result as Result
+
+/// Why an `std.io` operation did not complete. One variant per operation, named
+/// after the operation rather than after an `errno`, because the only decision a
+/// caller makes is which step failed. The enum is not `Error` (`std.result` and
+/// `std.option` would collide with any other package exporting the same name)
+/// and carries no platform specific detail: `errno` values differ between MSVC
+/// and POSIX, and putting them on the public face would put that difference in
+/// every signature.
+pub enum IoError {
+    Open,
+    Read,
+    Write,
+    Seek,
+    Close,
+    Remove,
+    Rename,
+    CreateDir,
+    RemoveDir,
+    Alloc,
+}
 
 extern "c" {
     fn _wfopen(path: *const U16, mode: *const U16) -> *mut U8;
@@ -108,8 +137,9 @@ pub struct FileHandle {
 }
 
 impl FileHandle {
-    /// Whether the handle is usable. A failed `open` is a `File` that answers
-    /// false here; every other method reports `-1` on such a value.
+    /// Whether the handle is usable. This is a diagnostic now, not the failure
+    /// report: every other method says `Err(<operation>)` on a handle that is
+    /// not open, and `open` never hands one back.
     pub fn is_open(self) -> Bool {
         let empty: *mut U8 = none
         if self.record == empty {
@@ -119,92 +149,98 @@ impl FileHandle {
     }
 
     /// Reads at most `capacity` bytes into `buffer` and reports how many were
-    /// read: `0` at end of file, `-1` when the file is not open or
-    /// `capacity` is negative. `buffer` must hold at least `capacity` bytes;
-    /// the bytes past the reported count are left untouched.
-    pub fn read(self, buffer: *mut U8, capacity: Int) -> Int {
+    /// read: `0` at end of file, `Err(IoError.Read)` when the file is not
+    /// open, `capacity` is negative, or the read itself failed. `buffer` must
+    /// hold at least `capacity` bytes; the bytes past the reported count are
+    /// left untouched.
+    pub fn read(self, buffer: *mut U8, capacity: Int) -> Result[Int, IoError] {
         if capacity < 0 {
-            return 0 - 1
+            return Result.Err(IoError.Read)
         }
         if !self.is_open() {
-            return 0 - 1
+            return Result.Err(IoError.Read)
         }
         let handle = record_handle(self.record)
         let taken: Int = fread(buffer, 1, capacity, handle)
-        return taken
+        if taken < 0 {
+            return Result.Err(IoError.Read)
+        }
+        return Result.Ok(taken)
     }
 
-    /// Writes all of `contents` and reports the byte count, or `-1` when the
-    /// file is not open or the write is short. A short write is a failure: the
-    /// caller asked for the whole string, so a partial one is not a result it
-    /// can use.
-    pub fn write(self, contents: String) -> Int {
+    /// Writes all of `contents` and reports the byte count, or
+    /// `Err(IoError.Write)` when the file is not open or the write is short. A
+    /// short write is a failure: the caller asked for the whole string, so a
+    /// partial one is not a result it can use.
+    pub fn write(self, contents: String) -> Result[Int, IoError] {
         if !self.is_open() {
-            return 0 - 1
+            return Result.Err(IoError.Write)
         }
         let length = text_length(contents)
         let base = text_base(contents)
         let handle = record_handle(self.record)
         let written: Int = fwrite(base, 1, length, handle)
         if written != length {
-            return 0 - 1
+            return Result.Err(IoError.Write)
         }
-        return written
+        return Result.Ok(written)
     }
 
     /// Moves the position to `offset` measured from `from` and returns the new
-    /// absolute position, or `-1` when the file is not open or is not
-    /// seekable. One function rather than `seek` plus `tell`: the position
-    /// after a successful seek is the position the caller asked about.
-    pub fn seek(self, offset: Int, from: SeekFrom) -> Int {
+    /// absolute position, or `Err(IoError.Seek)` when the file is not open or
+    /// is not seekable. One function rather than `seek` plus `tell`: the
+    /// position after a successful seek is the position the caller asked about.
+    pub fn seek(self, offset: Int, from: SeekFrom) -> Result[Int, IoError] {
         if !self.is_open() {
-            return 0 - 1
+            return Result.Err(IoError.Seek)
         }
         let handle = record_handle(self.record)
         let moved: Int = _fseeki64(handle, offset, whence_of(from))
         if moved != 0 {
-            return 0 - 1
+            return Result.Err(IoError.Seek)
         }
         let here: Int = _ftelli64(handle)
         if here < 0 {
-            return 0 - 1
+            return Result.Err(IoError.Seek)
         }
-        return here
+        return Result.Ok(here)
     }
 
-    /// Size in bytes, or `-1` when the file is not open or is not seekable.
-    /// The position is restored, so `size` can be asked at any point without
-    /// disturbing a read or write in progress.
-    pub fn size(self) -> Int {
+    /// Size in bytes, or `Err(IoError.Seek)` when the file is not open or is
+    /// not seekable — sizing a file is two seeks, so it reports the operation
+    /// that failed. The position is restored, so `size` can be asked at any
+    /// point without disturbing a read or write in progress.
+    pub fn size(self) -> Result[Int, IoError] {
         if !self.is_open() {
-            return 0 - 1
+            return Result.Err(IoError.Seek)
         }
         let handle = record_handle(self.record)
         let here: Int = _ftelli64(handle)
         if here < 0 {
-            return 0 - 1
+            return Result.Err(IoError.Seek)
         }
         let to_end: Int = _fseeki64(handle, 0, 2)
         if to_end != 0 {
-            return 0 - 1
+            return Result.Err(IoError.Seek)
         }
         let end: Int = _ftelli64(handle)
         let restored: Int = _fseeki64(handle, here, 0)
         if restored != 0 {
-            return 0 - 1
+            return Result.Err(IoError.Seek)
         }
         if end < 0 {
-            return 0 - 1
+            return Result.Err(IoError.Seek)
         }
-        return end
+        return Result.Ok(end)
     }
 
-    /// Releases the handle. `0` on success, including when the handle is already
-    /// released or was never open. `move self` makes a second `close` on the
-    /// same binding a compile time error, and the shared record makes a second
-    /// `close` through another view a no-op.
-    pub fn close(move self) -> Int {
-        return release_record(self.record)
+    /// Releases the handle. `Ok(0)` on success, including when the handle is
+    /// already released or was never open; `Err(IoError.Close)` when `fclose`
+    /// itself failed. `move self` makes a second `close` on the same binding a
+    /// compile time error, and the shared record makes a second `close` through
+    /// another view a no-op.
+    pub fn close(move self) -> Result[Int, IoError] {
+        return release_result(self.record)
     }
 }
 
@@ -224,9 +260,10 @@ impl Drop for File {
 }
 
 impl File {
-    /// Releases the handle now instead of at the end of the scope. `0` on
-    /// success, including when the handle is already released or was never open.
-    pub fn close(move self) -> Int {
+    /// Releases the handle now instead of at the end of the scope.
+    /// `Ok(0)` on success, including when the handle is already released or was
+    /// never open.
+    pub fn close(move self) -> Result[Int, IoError] {
         return self.handle.close()
     }
 
@@ -240,38 +277,41 @@ impl File {
     }
 }
 
-/// The one constructor. A failed open is a `File` whose `is_open()` is false.
-pub fn open(path: String, mode: OpenMode) -> File {
+/// The one constructor. `Ok(File)` on success, `Err(IoError.Open)` when the
+/// path cannot be converted, cannot be opened, or the handle record cannot be
+/// allocated. There is no half built `File`: a caller never has to interrogate
+/// the result of a failed open.
+pub fn open(path: String, mode: OpenMode) -> Result[File, IoError] {
     let empty: *mut U8 = none
     let no_units: *mut U16 = none
     let path_copy = w_string(path)
     if path_copy == no_units {
-        return File { handle: FileHandle { record: empty } }
+        return Result.Err(IoError.Open)
     }
     let mode_copy = w_string(mode_text(mode))
     if mode_copy == no_units {
         let released = release_wide(path_copy)
-        return File { handle: FileHandle { record: empty } }
+        return Result.Err(IoError.Open)
     }
     let handle: *mut U8 = _wfopen(path_copy, mode_copy)
     let released_path = release_wide(path_copy)
     let released_mode = release_wide(mode_copy)
     if handle == empty {
-        return File { handle: FileHandle { record: empty } }
+        return Result.Err(IoError.Open)
     }
     let record = record_new(handle)
     if record == empty {
         let closed = fclose(handle)
-        return File { handle: FileHandle { record: empty } }
+        return Result.Err(IoError.Open)
     }
-    return File { handle: FileHandle { record: record } }
+    return Result.Ok(File { handle: FileHandle { record: record } })
 }
 
 /// Closes through a view and returns the status: the same release as
 /// `FileHandle.close`, spelled as a free function so `defer close_handle(file.handle)`
 /// has a name. A `FileHandle` that other views still hold is fine: the record
 /// decides, and it is closed once.
-pub fn close_handle(handle: FileHandle) -> Int {
+pub fn close_handle(handle: FileHandle) -> Result[Int, IoError] {
     return handle.close()
 }
 
@@ -279,64 +319,49 @@ pub fn close_handle(handle: FileHandle) -> Int {
 /// `File` at the end of its scope, so this is only for callers that want the
 /// close's status as a value. `defer file.close()` releases at the end of the
 /// scope as well; it just discards the status.
-pub fn close_file(file: File) -> Int {
+pub fn close_file(file: File) -> Result[Int, IoError] {
     return file.close()
 }
 
-/// Writes `contents` to `path`, replacing whatever was there. Returns the number
-/// of bytes written, or `-1` when the file cannot be opened or the write is
-/// short. `open` + `write` + `close`, spelled once.
-pub fn write_file(path: String, contents: String) -> Int {
-    let file: File = open(path, OpenMode.Write)
-    if !file.handle.is_open() {
-        return 0 - 1
-    }
-    let written = file.handle.write(contents)
+/// Writes `contents` to `path`, replacing whatever was there. `Ok(bytes
+/// written)`, or `Err(<operation>)` when the file cannot be opened, the write
+/// is short, or the close fails. `open` + `write` + `close`, spelled once.
+pub fn write_file(path: String, contents: String) -> Result[Int, IoError] {
+    let file: File = open(path, OpenMode.Write)?
+    let written: Int = file.handle.write(contents)?
     // The destructor would close, but this wrapper's result is the close's status
     // as well, so it closes early and reads it.
-    let closed = file.close()
-    if written < 0 {
-        return 0 - 1
-    }
-    if closed != 0 {
-        return 0 - 1
-    }
-    return written
+    let closed: Int = file.close()?
+    return Result.Ok(written)
 }
 
-/// Reads the whole of `path` into a `String`, returning the contents and the
-/// **byte count**: `-1` when the file cannot be opened, sized or read, and
-/// otherwise the number of bytes read, which is `0` for an empty file. The
-/// distinction matters: `0` is a successful empty read, `-1` is the only
-/// failure. The buffer is allocated here and ownership passes to the returned
-/// value; release it with `free_string` when it is no longer needed (the
-/// empty-string result of a failure is not a heap block and needs no release).
-pub fn read_file(path: String) -> (String, Int) {
+/// Reads the whole of `path` into a `String`: `Ok(contents)` with the
+/// **byte count** as the `String`'s length (`0` for an empty file), or
+/// `Err(<operation>)` when the file cannot be opened, sized, allocated or read.
+/// The distinction that used to matter — `0` a successful empty read, `-1` the
+/// only failure — is now `Ok("")` against an `Err`, which no caller can mix
+/// up. The buffer is allocated here and ownership passes to the returned value;
+/// release it with `free_string` when it is no longer needed.
+pub fn read_file(path: String) -> Result[String, IoError] {
     // Every early return here leaves `file` in scope, so the destructor closes it:
     // this function does not spell `close` once.
-    let file: File = open(path, OpenMode.Read)
-    if !file.handle.is_open() {
-        return (take_string(none, 0), 0 - 1)
-    }
-    let size = file.handle.size()
-    if size < 0 {
-        return (take_string(none, 0), 0 - 1)
-    }
+    let file: File = open(path, OpenMode.Read)?
+    let size: Int = file.handle.size()?
     let block: *mut U8 = malloc(size + 1)
     let empty: *mut U8 = none
     if block == empty {
-        return (take_string(none, 0), 0 - 1)
+        return Result.Err(IoError.Alloc)
     }
-    let taken = file.handle.read(block, size)
+    let taken: Int = file.handle.read(block, size)?
     if taken != size {
         let released = release(block)
-        return (take_string(none, 0), 0 - 1)
+        return Result.Err(IoError.Read)
     }
     let stop: *mut U8 = unsafe { block + size }
     unsafe {
         *stop = 0;
     }
-    return (take_string(block, size), size)
+    return Result.Ok(take_string(block, size))
 }
 
 /// Whether `path` names something the filesystem can reach. A directory counts:
@@ -356,73 +381,76 @@ pub fn exists(path: String) -> Bool {
     return false
 }
 
-/// Deletes `path`. `0` on success, `-1` when the file is absent or cannot be
-/// removed.
-pub fn remove_file(path: String) -> Int {
+/// Deletes `path`. `Ok(0)` on success, `Err(IoError.Remove)` when the file is
+/// absent or cannot be removed.
+pub fn remove_file(path: String) -> Result[Int, IoError] {
     let path_copy = w_string(path)
     let empty: *mut U16 = none
     if path_copy == empty {
-        return 0 - 1
+        return Result.Err(IoError.Remove)
     }
     let status: Int = _wremove(path_copy)
     let released = release_wide(path_copy)
     if status != 0 {
-        return 0 - 1
+        return Result.Err(IoError.Remove)
     }
-    return 0
+    return Result.Ok(0)
 }
 
-/// Renames `from` to `to`. `0` on success, `-1` on failure.
-pub fn rename_file(from: String, to: String) -> Int {
+/// Renames `from` to `to`. `Ok(0)` on success, `Err(IoError.Rename)` on
+/// failure.
+pub fn rename_file(from: String, to: String) -> Result[Int, IoError] {
     let from_copy = w_string(from)
     let to_copy = w_string(to)
     let empty: *mut U16 = none
     if from_copy == empty {
         let released_to = release_wide(to_copy)
-        return 0 - 1
+        return Result.Err(IoError.Rename)
     }
     if to_copy == empty {
         let released_from = release_wide(from_copy)
-        return 0 - 1
+        return Result.Err(IoError.Rename)
     }
     let status: Int = _wrename(from_copy, to_copy)
     let released_from = release_wide(from_copy)
     let released_to = release_wide(to_copy)
     if status != 0 {
-        return 0 - 1
+        return Result.Err(IoError.Rename)
     }
-    return 0
+    return Result.Ok(0)
 }
 
-/// Creates the directory `path`. `0` on success, `-1` on failure. The parent
-/// must already exist: this does not create intermediate directories.
-pub fn create_dir(path: String) -> Int {
+/// Creates the directory `path`. `Ok(0)` on success, `Err(IoError.CreateDir)`
+/// on failure. The parent must already exist: this does not create intermediate
+/// directories.
+pub fn create_dir(path: String) -> Result[Int, IoError] {
     let path_copy = w_string(path)
     let empty: *mut U16 = none
     if path_copy == empty {
-        return 0 - 1
+        return Result.Err(IoError.CreateDir)
     }
     let status: Int = _wmkdir(path_copy)
     let released = release_wide(path_copy)
     if status != 0 {
-        return 0 - 1
+        return Result.Err(IoError.CreateDir)
     }
-    return 0
+    return Result.Ok(0)
 }
 
-/// Removes the empty directory `path`. `0` on success, `-1` on failure.
-pub fn remove_dir(path: String) -> Int {
+/// Removes the empty directory `path`. `Ok(0)` on success,
+/// `Err(IoError.RemoveDir)` on failure.
+pub fn remove_dir(path: String) -> Result[Int, IoError] {
     let path_copy = w_string(path)
     let empty: *mut U16 = none
     if path_copy == empty {
-        return 0 - 1
+        return Result.Err(IoError.RemoveDir)
     }
     let status: Int = _wrmdir(path_copy)
     let released = release_wide(path_copy)
     if status != 0 {
-        return 0 - 1
+        return Result.Err(IoError.RemoveDir)
     }
-    return 0
+    return Result.Ok(0)
 }
 
 /// Joins `parent` and `child` into one path with exactly one separator
@@ -691,6 +719,17 @@ fn release_record(record: *mut U8) -> Int {
         return 0 - 1
     }
     return 0
+}
+
+/// `release_record` with the `fclose` status spelled as `Result`: the public
+/// `close` paths want to know whether the close itself failed, and the
+/// destructor does not (it has nowhere to report to).
+fn release_result(record: *mut U8) -> Result[Int, IoError] {
+    let status: Int = release_record(record)
+    if status != 0 {
+        return Result.Err(IoError.Close)
+    }
+    return Result.Ok(0)
 }
 
 fn set_open_field(record: *mut U8, flag: Int) -> Int {

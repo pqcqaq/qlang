@@ -1,2 +1,6 @@
 [package]
 name = "std.hashmap"
+
+[dependencies]
+"std.option" = "../option"
+"std.result" = "../result"

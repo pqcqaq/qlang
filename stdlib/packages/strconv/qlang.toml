@@ -2,7 +2,7 @@
 name = "std.strconv"
 
 [dependencies]
+"std.result" = "../result"
 "std.core" = "../core"
 "std.string" = "../string"
 "std.option" = "../option"
-"std.result" = "../result"

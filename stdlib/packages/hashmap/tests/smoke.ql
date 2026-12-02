@@ -13,7 +13,10 @@ use std.hashmap.map_slot_key as map_slot_key
 use std.hashmap.map_slot_used as map_slot_used
 use std.hashmap.map_slot_value as map_slot_value
 use std.hashmap.map_tombstones as map_tombstones
+use std.hashmap.MapError as MapError
 use std.hashmap.MapIntInt as MapIntInt
+use std.option.Option as Option
+use std.result.Result as Result
 
 // Assertions return 0 on success; `check_*` returns 1 on failure so a test can
 // sum them and report the first failure code.
@@ -38,6 +41,41 @@ fn check_insert(actual: Int, expected: Int) -> Int {
     return 1
 }
 
+/// `map_insert` answers `Result[Bool, MapError]`: `Ok(true)` a new key,
+/// `Ok(false)` an overwritten one, `Err(MapError.Grow)` a map that could not
+/// grow. This keeps the old three numbers so a case reads the same.
+fn insert_code(result: Result[Bool, MapError]) -> Int {
+    return match result {
+        Result.Ok(was_new) => new_or_replaced(was_new),
+        Result.Err(reason) => 2,
+    }
+}
+
+fn new_or_replaced(was_new: Bool) -> Int {
+    if was_new {
+        return 0
+    }
+    return 1
+}
+
+/// `map_remove` answers `Bool`; the old code was `0` removed / `1` absent.
+fn remove_code(removed: Bool) -> Int {
+    if removed {
+        return 0
+    }
+    return 1
+}
+
+/// `map_get` answers `Option[Int]`. A case that asserts "absent" passes the
+/// value it used to pass as the fallback, and "present" passes a value the
+/// map cannot hold.
+fn get_value(actual: Option[Int], fallback: Int) -> Int {
+    return match actual {
+        Option.Some(inner) => inner,
+        Option.None => fallback,
+    }
+}
+
 /// Hashes must be deterministic, and distinct across a small key set.
 fn hash_status() -> Int {
     let first: Int = hash_int(1)
@@ -56,8 +94,8 @@ fn hash_status() -> Int {
 fn new_status() -> Int {
     let map: MapIntInt = map_new(4)
     let status = check_int(map_capacity(map), 8) + check_int(map_len(map), 0) + check_bool(map_is_empty(map), true)
-    let absent: Int = map_get(map, 7, 0 - 1)
-    let missing: Int = map_get(map, 7, 0)
+    let absent: Int = get_value(map_get(map, 7), 0 - 1)
+    let missing: Int = get_value(map_get(map, 7), 0)
     let present: Bool = map_contains(map, 7)
     let freed: Int = map.free()
     return status + check_int(absent, 0 - 1) + check_int(missing, 0) + check_bool(present, false) + check_int(freed, 0)
@@ -66,13 +104,13 @@ fn new_status() -> Int {
 /// One insert, then a read, then an overwrite that keeps the length at one.
 fn insert_status() -> Int {
     let map: MapIntInt = map_new(8)
-    let first: Int = map_insert(map, 42, 100)
-    let read_back: Int = map_get(map, 42, 0 - 1)
+    let first: Int = insert_code(map_insert(map, 42, 100))
+    let read_back: Int = get_value(map_get(map, 42), 0 - 1)
     let present: Bool = map_contains(map, 42)
     let status = check_insert(first, 0) + check_int(read_back, 100) + check_bool(present, true) + check_int(map_len(map), 1)
-    let again: Int = map_insert(map, 42, 200)
-    let replaced: Int = map_get(map, 42, 0 - 1)
-    let other_missing: Int = map_get(map, 41, 0 - 2)
+    let again: Int = insert_code(map_insert(map, 42, 200))
+    let replaced: Int = get_value(map_get(map, 42), 0 - 1)
+    let other_missing: Int = get_value(map_get(map, 41), 0 - 2)
     let freed: Int = map.free()
     return status + check_insert(again, 1) + check_int(replaced, 200) + check_int(other_missing, 0 - 2) + check_int(freed, 0)
 }
@@ -128,13 +166,13 @@ fn collision_status() -> Int {
         candidate = candidate + 1
     }
     let map: MapIntInt = map_new(8)
-    let s1: Int = map_insert(map, first, 10)
-    let s2: Int = map_insert(map, second, 20)
-    let s3: Int = map_insert(map, third, 30)
-    let s4: Int = map_insert(map, fourth, 40)
-    let s5: Int = map_insert(map, fifth, 50)
+    let s1: Int = insert_code(map_insert(map, first, 10))
+    let s2: Int = insert_code(map_insert(map, second, 20))
+    let s3: Int = insert_code(map_insert(map, third, 30))
+    let s4: Int = insert_code(map_insert(map, fourth, 40))
+    let s5: Int = insert_code(map_insert(map, fifth, 50))
     let status = check_int(map_len(map), 5) + check_int(s1 + s2 + s3 + s4 + s5, 0)
-    let reads = check_int(map_get(map, first, 0 - 1), 10) + check_int(map_get(map, second, 0 - 1), 20) + check_int(map_get(map, third, 0 - 1), 30) + check_int(map_get(map, fourth, 0 - 1), 40) + check_int(map_get(map, fifth, 0 - 1), 50)
+    let reads = check_int(get_value(map_get(map, first), 0 - 1), 10) + check_int(get_value(map_get(map, second), 0 - 1), 20) + check_int(get_value(map_get(map, third), 0 - 1), 30) + check_int(get_value(map_get(map, fourth), 0 - 1), 40) + check_int(get_value(map_get(map, fifth), 0 - 1), 50)
     let occupied: Int = map_occupied(map)
     let freed: Int = map.free()
     return status + reads + check_int(occupied, 5) + check_int(freed, 0)
@@ -147,14 +185,14 @@ fn growth_status() -> Int {
     var index: Int = 0
     var insert_status_total: Int = 0
     while index < 100 {
-        insert_status_total = insert_status_total + map_insert(map, index, index * 3)
+        insert_status_total = insert_status_total + insert_code(map_insert(map, index, index * 3))
         index = index + 1
     }
     let status = check_int(map_len(map), 100) + check_int(insert_status_total, 0) + check_bool(map_capacity(map) > 8, true)
     var read_status: Int = 0
     index = 0
     while index < 100 {
-        read_status = read_status + check_int(map_get(map, index, 0 - 1), index * 3)
+        read_status = read_status + check_int(get_value(map_get(map, index), 0 - 1), index * 3)
         index = index + 1
     }
     let occupied: Int = map_occupied(map)
@@ -189,19 +227,19 @@ fn removal_status() -> Int {
         candidate = candidate + 1
     }
     let map: MapIntInt = map_new(8)
-    let s1: Int = map_insert(map, first, 1)
-    let s2: Int = map_insert(map, second, 2)
-    let s3: Int = map_insert(map, third, 3)
-    let removed: Int = map_remove(map, second)
+    let s1: Int = insert_code(map_insert(map, first, 1))
+    let s2: Int = insert_code(map_insert(map, second, 2))
+    let s3: Int = insert_code(map_insert(map, third, 3))
+    let removed: Int = remove_code(map_remove(map, second))
     let after_status = check_int(map_len(map), 2) + check_int(map_tombstones(map), 1) + check_bool(map_contains(map, second), false)
     // Both neighbours of the tombstone must still be reachable.
-    let neighbours = check_int(map_get(map, first, 0 - 1), 1) + check_int(map_get(map, third, 0 - 1), 3)
-    let absent_removal: Int = map_remove(map, second)
+    let neighbours = check_int(get_value(map_get(map, first), 0 - 1), 1) + check_int(get_value(map_get(map, third), 0 - 1), 3)
+    let absent_removal: Int = remove_code(map_remove(map, second))
     let absent_status = check_int(absent_removal, 1)
     // Reusing the tombstone: the same key comes back and the tombstone count
     // returns to zero.
-    let reinstated: Int = map_insert(map, second, 22)
-    let reused_status = check_int(reinstated, 0) + check_int(map_tombstones(map), 0) + check_int(map_get(map, second, 0 - 1), 22) + check_int(map_len(map), 3)
+    let reinstated: Int = insert_code(map_insert(map, second, 22))
+    let reused_status = check_int(reinstated, 0) + check_int(map_tombstones(map), 0) + check_int(get_value(map_get(map, second), 0 - 1), 22) + check_int(map_len(map), 3)
     let freed: Int = map.free()
     return s1 + s2 + s3 + check_int(removed, 0) + after_status + neighbours + absent_status + reused_status + check_int(freed, 0)
 }
@@ -209,7 +247,7 @@ fn removal_status() -> Int {
 /// Iteration over the slots visits exactly the live entries.
 fn iteration_status() -> Int {
     let map: MapIntInt = map_new(8)
-    let status = check_int(map_insert(map, 11, 110), 0) + check_int(map_insert(map, 22, 220), 0) + check_int(map_insert(map, 33, 330), 0)
+    let status = check_int(insert_code(map_insert(map, 11, 110)), 0) + check_int(insert_code(map_insert(map, 22, 220)), 0) + check_int(insert_code(map_insert(map, 33, 330)), 0)
     let capacity: Int = map_capacity(map)
     var seen: Int = 0
     var summed_keys: Int = 0
@@ -219,12 +257,12 @@ fn iteration_status() -> Int {
         let used: Bool = map_slot_used(map, slot)
         if used {
             seen = seen + 1
-            summed_keys = summed_keys + map_slot_key(map, slot, 0)
-            summed_values = summed_values + map_slot_value(map, slot, 0)
+            summed_keys = summed_keys + get_value(map_slot_key(map, slot), 0)
+            summed_values = summed_values + get_value(map_slot_value(map, slot), 0)
         }
         slot = slot + 1
     }
-    let out_of_range = check_bool(map_slot_used(map, capacity), false) + check_bool(map_slot_used(map, 0 - 1), false) + check_int(map_slot_key(map, capacity, 0 - 9), 0 - 9) + check_int(map_slot_value(map, 0 - 1, 0 - 9), 0 - 9)
+    let out_of_range = check_bool(map_slot_used(map, capacity), false) + check_bool(map_slot_used(map, 0 - 1), false) + check_int(get_value(map_slot_key(map, capacity), 0 - 9), 0 - 9) + check_int(get_value(map_slot_value(map, 0 - 1), 0 - 9), 0 - 9)
     let freed: Int = map.free()
     return status + check_int(seen, 3) + check_int(summed_keys, 66) + check_int(summed_values, 660) + out_of_range + check_int(freed, 0)
 }
@@ -235,13 +273,13 @@ fn clear_status() -> Int {
     var index: Int = 0
     var inserted: Int = 0
     while index < 12 {
-        inserted = inserted + map_insert(map, index, index)
+        inserted = inserted + insert_code(map_insert(map, index, index))
         index = index + 1
     }
     index = 0
     var removed: Int = 0
     while index < 12 {
-        removed = removed + map_remove(map, index)
+        removed = removed + remove_code(map_remove(map, index))
         index = index + 1
     }
     let status = check_int(inserted, 0) + check_int(removed, 0) + check_int(map_len(map), 0) + check_bool(map_is_empty(map), true) + check_int(map_occupied(map), 0)
@@ -259,7 +297,7 @@ fn clustering_status() -> Int {
     while found < 40 {
         let bucket: Int = hash_int(candidate) & 7
         if bucket == 3 {
-            inserted = inserted + map_insert(map, candidate, candidate)
+            inserted = inserted + insert_code(map_insert(map, candidate, candidate))
             found = found + 1
         }
         candidate = candidate + 1
@@ -271,7 +309,7 @@ fn clustering_status() -> Int {
     while found < 40 {
         let bucket: Int = hash_int(candidate) & 7
         if bucket == 3 {
-            read_status = read_status + check_int(map_get(map, candidate, 0 - 1), candidate)
+            read_status = read_status + check_int(get_value(map_get(map, candidate), 0 - 1), candidate)
             found = found + 1
         }
         candidate = candidate + 1
@@ -283,7 +321,7 @@ fn clustering_status() -> Int {
     while found < 20 {
         let bucket: Int = hash_int(candidate) & 7
         if bucket == 3 {
-            removed_status = removed_status + check_int(map_remove(map, candidate), 0)
+            removed_status = removed_status + check_int(remove_code(map_remove(map, candidate)), 0)
             found = found + 1
         }
         candidate = candidate + 1
@@ -297,7 +335,7 @@ fn clustering_status() -> Int {
     while found < 40 {
         let bucket: Int = hash_int(candidate) & 7
         if bucket == 3 {
-            let outcome: Int = map_insert(map, candidate, candidate + 2)
+            let outcome: Int = insert_code(map_insert(map, candidate, candidate + 2))
             if outcome == 1 {
                 rewrote = rewrote + 1
             }
@@ -315,7 +353,7 @@ fn clustering_status() -> Int {
     while found < 40 {
         let bucket: Int = hash_int(candidate) & 7
         if bucket == 3 {
-            final_status = final_status + check_int(map_get(map, candidate, 0 - 1), candidate + 2)
+            final_status = final_status + check_int(get_value(map_get(map, candidate), 0 - 1), candidate + 2)
             found = found + 1
         }
         candidate = candidate + 1
@@ -332,7 +370,7 @@ fn clustering_status() -> Int {
 fn hostile_capacity_status() -> Int {
     let absurd: MapIntInt = map_new(1152921504606846977)
     let status = check_int(map_capacity(absurd), 0) + check_int(map_len(absurd), 0) + check_bool(map_is_empty(absurd), true)
-    let refused: Int = map_insert(absurd, 1, 10)
+    let refused: Int = insert_code(map_insert(absurd, 1, 10))
     let freed: Int = absurd.free()
     return status + check_int(refused, 2) + check_int(freed, 0)
 }
@@ -343,8 +381,8 @@ fn hostile_capacity_status() -> Int {
 /// test that can be written is "one free consumes the binding and reports 0".
 fn free_once_status() -> Int {
     let map: MapIntInt = map_new(8)
-    let planted: Int = map_insert(map, 5, 50)
-    let read: Int = map_get(map, 5, 0 - 1)
+    let planted: Int = insert_code(map_insert(map, 5, 50))
+    let read: Int = get_value(map_get(map, 5), 0 - 1)
     let freed: Int = map.free()
     return check_int(planted, 0) + check_int(read, 50) + check_int(freed, 0)
 }
@@ -358,8 +396,8 @@ fn free_once_status() -> Int {
 fn allocation_failure_status() -> Int {
     let huge: MapIntInt = map_new(1099511627776)
     let status = check_int(map_capacity(huge), 0) + check_int(map_len(huge), 0) + check_bool(map_is_empty(huge), true)
-    let refused: Int = map_insert(huge, 5, 50)
-    let absent: Int = map_get(huge, 5, 0 - 1)
+    let refused: Int = insert_code(map_insert(huge, 5, 50))
+    let absent: Int = get_value(map_get(huge, 5), 0 - 1)
     let freed: Int = huge.free()
     return status + check_int(refused, 2) + check_int(absent, 0 - 1) + check_int(freed, 0)
 }

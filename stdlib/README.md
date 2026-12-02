@@ -41,7 +41,7 @@
 - `min` / `max`（`(Int, Int)` 与 `[Int; N]` 两个重载各自分开：`min`/`max` 收两值，`min_of`/`max_of` 收数组）
 - `clamp(value, low, high) -> Int`
 - `diff(left, right) -> Int`（无符号差）、`distance(value, low, high) -> Int`（到区间距离）
-- `div(value, divisor) -> (Int, Bool)`、`rem(value, divisor) -> (Int, Bool)`：第二项是「除数非零」，用 `let (q, ok) = div(a, b)` 解构
+- `div(value, divisor) -> Option[Int]`、`rem(value, divisor) -> Option[Int]`：除数为 0 时是「商不存在」，用 `match` 或 `unwrap_or` 取值（旧的 `(Int, Bool)` 会同时交出「没算过的 0」和「算失败」两种含义）
 
 数组：
 
@@ -53,7 +53,7 @@
 
 - 形状：`len`、`is_empty`
 - 访问：`at(values, index) -> Option[T]`（越界回 `Option.None`）。首/末元素用 `unwrap_or(at(values, 0), d)` / `unwrap_or(at(values, len(values) - 1), d)`
-- 查询：`contains`、`index_of`（无则 -1）、`count`
+- 查询：`contains`、`index_of(values, needle) -> Option[Int]`（无则 `Option.None`）、`count`
 - 谓词：`any(values, (T) -> Bool)`、`all(values, (T) -> Bool)`
 - 变换：`reverse`、`sort(values, (T, T) -> Bool)`（比较器收「是否应排在前面」）
 
@@ -85,6 +85,14 @@
 - 组合与转换：`or_ok(value, fallback)`、`ok_or(Option[T], error)`、`to_option`、`error_to_option`
 
 `map_ok` / `and_then_ok` 把**错误类型钉在 `Int`**：跨包同名导出必须全库唯一、泛型桥接又要求调用点标注（§6 第 5、6 条），钉住错误侧后这两个函数只需要标注成功侧。失败侧改类型用 `map_err`。
+
+### `std.io` / `std.strconv` / `std.hashmap`
+
+失败一律走 `Result[T, <Domain>Error]`，不用 `-1` 哨兵、不用 `(T, Bool)`、不用 `Int` 状态码；每个包只有**一个**自己的错误枚举（`IoError` / `ParseError` / `MapError`），错误里不塞 errno，需要区分就自己拿 `match` 分支，取退出码用枚举上的 `code` 方法。
+
+- `std.io`：`open(path, mode) -> Result[File, IoError]`、`File.handle.read/write/seek/size -> Result[Int, IoError]`、`close(move self) -> Result[Int, IoError]`；`read_file -> Result[String, IoError]`（字节数就是 `String` 的长度，失败分支交回的是字面量 `""`，**不能**再交给 `free_string`）、`write_file` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` 都回 `Result[Int, IoError]`。`exists(path) -> Bool` 仍是「有没有」的查询，`is_open` 只作诊断。
+- `std.strconv`：`parse_int` / `parse_int_radix -> Result[Int, ParseError]`，`ParseError` 区分 `Empty` / `Sign` / `Digit(byte)` / `Overflow` / `BadRadix`。
+- `std.hashmap`：`map_insert -> Result[Bool, MapError]`（`Ok(true)` 是新键、`Ok(false)` 是覆盖、`Err(MapError.Grow)` 是长不了）、`map_get -> Option[Int]`、`map_remove -> Bool`、`map_slot_key` / `map_slot_value` 也回 `Option[Int]`。
 
 ### `std.test`
 

@@ -134,10 +134,12 @@ rejected-total          16
 * **std.string**：`len`、`byte_at`、`slice`、`index_of`、`contains`、`starts_with`、
   `ends_with`、`concat`、`trim`、`join_two`、`order`、`repeat`、
   `split_count`、`split_into`
-* **std.strconv**：`format_int`、`format_hex`、`parse_int`（`parse_signed`/`parse_unsigned`
-  在它之上做了范围版）
-* **std.io**：`read_file`、`write_file`、`free_string`（自检里还用到 `remove_file`）
-* **std.hashmap**：类型 `MapIntInt`，`hash_string`、`map_new`、`map_insert`、`map_get`、
+* **std.strconv**：`format_int`、`format_hex`、`parse_int`（回 `Result[Int, ParseError]`；
+  `parse_signed`/`parse_unsigned` 在它之上做了范围版）
+* **std.io**：`read_file`、`write_file`、`free_string`（自检里还用到 `remove_file`）——
+  前两个回 `Result[_, IoError]`，`read_file` 的 `Ok` 里 `String` 的长度就是字节数
+* **std.hashmap**：类型 `MapIntInt`，`hash_string`、`map_new`、
+  `map_insert`（回 `Result[Bool, MapError]`）、`map_get`（回 `Option[Int]`，不再收回退值）、
   `map_len`、`map_capacity`、`map_slot_used`、`map_slot_key`、`map_slot_value`，
   以及 `MapIntInt` 自己的 `.free()`
 * **std.array**：类型 `Vec`，`vec_new`、`vec_push`、`vec_len`、`vec_free`、`vec_alloc`、
@@ -198,7 +200,7 @@ rejected-total          16
 8. **没有 `sizeof`**，`Out` 缓冲、`*mut String` 槽位、`String` 的构造全靠手写布局
    （`string_from_block` 把 `(ptr, len)` 直接写进 `String` 的两个字段）。
 
-9. **`parse_int` 不接受前后空格**（`" 42 "` → `(0, false)`），也不接受范围 ——
+9. **`parse_int` 不接受前后空格**（`" 42 "` → `Result.Err(ParseError.Digit(32))`），也不接受范围 ——
    所以按"输入里的一段字节"解析时得自己写 `parse_signed`（本例子 60 行）。
 
 10. **`ql test` 的工作目录是包根**，`ql run` 的是当前目录 —— 同一个例子两套相对路径，

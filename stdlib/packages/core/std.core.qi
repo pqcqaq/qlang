@@ -4,6 +4,8 @@
 // source: src/lib.ql
 package std.core
 
+use std.option.Option as Option
+
 pub fn abs(value: Int) -> Int
 
 pub fn min(left: Int, right: Int) -> Int
@@ -20,9 +22,9 @@ pub fn diff(left: Int, right: Int) -> Int
 
 pub fn distance(value: Int, low: Int, high: Int) -> Int
 
-pub fn div(value: Int, divisor: Int) -> (Int, Bool)
+pub fn div(value: Int, divisor: Int) -> Option[Int]
 
-pub fn rem(value: Int, divisor: Int) -> (Int, Bool)
+pub fn rem(value: Int, divisor: Int) -> Option[Int]
 
 pub fn sum[N](values: [Int; N]) -> Int
 

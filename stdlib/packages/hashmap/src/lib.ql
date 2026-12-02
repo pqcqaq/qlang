@@ -1,5 +1,36 @@
 package std.hashmap
 
+use std.option.Option as Option
+use std.result.Result as Result
+
+/// Why a map operation could not be carried out. `Grow` is the only
+/// recoverable failure a map has: the bucket arrays could not be reallocated
+/// (or the map handed in has no state block at all). A structurally corrupt
+/// map is a program bug rather than a failure a caller can handle, so it has
+/// no variant of its own. There is deliberately no `Error` type name: two
+/// packages each exporting `Error` collide in the dependency bridge.
+pub enum MapError {
+    Grow,
+}
+
+/// Local shims over `std.option`'s generics: a generic stdlib function
+/// cannot be handed a call result directly, so the two private helpers below
+/// take an already-bound `Option[Int]`. They stay private, so the public
+/// surface is still `Result`/`Option` only.
+fn option_present(value: Option[Int]) -> Bool {
+    return match value {
+        Option.Some(inner) => true,
+        Option.None => false,
+    }
+}
+
+fn option_inner(value: Option[Int]) -> Int {
+    return match value {
+        Option.Some(inner) => inner,
+        Option.None => 0,
+    }
+}
+
 // An associative container over raw heap blocks: open addressing (linear probing)
 // with `Int` keys and `Int` values.
 //
@@ -320,9 +351,10 @@ fn write_slot(state: MapState, slot: Int, key: Int, value: Int, tag: U8) -> Int 
     return 0
 }
 
-/// The slot holding `key`, or `-1`. The insert path uses its own walk
-/// (`probe_for_insert`) because it must also report a reusable tombstone.
-fn find_slot(state: MapState, key: Int) -> Int {
+/// The slot holding `key`, or `Option.None` when the key is absent. The
+/// insert path uses its own walk (`probe_for_insert`) because it must also
+/// report a reusable tombstone.
+fn find_slot(state: MapState, key: Int) -> Option[Int] {
     let capacity: Int = state.capacity
     let mask: Int = capacity - 1
     var slot: Int = bucket_of(key, capacity)
@@ -330,51 +362,57 @@ fn find_slot(state: MapState, key: Int) -> Int {
     while steps < capacity {
         let tag: U8 = tag_at(state, slot)
         if tag == TAG_EMPTY {
-            return 0 - 1
+            return Option.None
         }
         if tag == TAG_USED {
             let stored: Int = key_at(state, slot)
             if stored == key {
-                return slot
+                return Option.Some(slot)
             }
         }
         slot = (slot + 1) & mask
         steps = steps + 1
     }
-    return 0 - 1
+    return Option.None
 }
 
 /// The slot to write: the key's own slot when present, else the first
-/// tombstone crossed, else the empty slot that ends the run, or `-1` when the
-/// whole table is occupied.
-fn probe_for_insert(state: MapState, key: Int) -> Int {
+/// tombstone crossed, else the empty slot that ends the run, or `Option.None`
+/// when the whole table is occupied (which the growth rule keeps unreachable,
+/// so a caller may report it however it likes).
+fn probe_for_insert(state: MapState, key: Int) -> Option[Int] {
     let capacity: Int = state.capacity
     let mask: Int = capacity - 1
     var slot: Int = bucket_of(key, capacity)
-    var reusable: Int = 0 - 1
+    var reusable: Int = 0
+    var have_reusable: Bool = false
     var steps: Int = 0
     while steps < capacity {
         let tag: U8 = tag_at(state, slot)
         if tag == TAG_EMPTY {
-            if reusable >= 0 {
-                return reusable
+            if have_reusable {
+                return Option.Some(reusable)
             }
-            return slot
+            return Option.Some(slot)
         }
         if tag == TAG_USED {
             let stored: Int = key_at(state, slot)
             if stored == key {
-                return slot
+                return Option.Some(slot)
             }
         } else {
-            if reusable < 0 {
+            if !have_reusable {
                 reusable = slot
+                have_reusable = true
             }
         }
         slot = (slot + 1) & mask
         steps = steps + 1
     }
-    return reusable
+    if have_reusable {
+        return Option.Some(reusable)
+    }
+    return Option.None
 }
 
 // --- growth ---------------------------------------------------------------
@@ -389,9 +427,10 @@ fn reinsert(target: MapState, old_keys: *mut Int, old_values: *mut Int, old_tags
             let value_slot: *mut Int = unsafe { old_values + slot }
             let key: Int = unsafe { *key_slot }
             let value: Int = unsafe { *value_slot }
-            let destination: Int = probe_for_insert(target, key)
-            if destination >= 0 {
-                let written: Int = write_slot(target, destination, key, value, TAG_USED)
+            let destination: Option[Int] = probe_for_insert(target, key)
+            let written: Int = match destination {
+                Option.Some(target_slot) => write_slot(target, target_slot, key, value, TAG_USED),
+                Option.None => 0,
             }
         }
         slot = slot + 1
@@ -436,11 +475,11 @@ fn grow(map: MapIntInt) -> Int {
 
 // --- public map operations ------------------------------------------------
 
-/// `0` when the key was new, `1` when an existing entry was overwritten,
-/// `2` when the map could not grow.
-pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Int {
+/// `Ok(true)` when the key was new, `Ok(false)` when an existing entry was
+/// overwritten, `Err(MapError.Grow)` when the map could not grow.
+pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Result[Bool, MapError] {
     if !map_valid(map) {
-        return 2
+        return Result.Err(MapError.Grow)
     }
     let state: MapState = state_read(map.state)
     // Grow once live entries plus tombstones reach 3/4 of the buckets, so a
@@ -449,41 +488,44 @@ pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Int {
     if (occupied + 1) * 4 >= state.capacity * 3 {
         let grown: Int = grow(map)
         if grown != 0 {
-            return 2
+            return Result.Err(MapError.Grow)
         }
     }
     let current: MapState = state_read(map.state)
-    let slot: Int = probe_for_insert(current, key)
-    if slot < 0 {
-        return 2
+    let found: Option[Int] = probe_for_insert(current, key)
+    if !option_present(found) {
+        return Result.Err(MapError.Grow)
     }
+    let slot: Int = option_inner(found)
     let tag: U8 = tag_at(current, slot)
     let written: Int = write_slot(current, slot, key, value, TAG_USED)
     if tag == TAG_USED {
-        return 1
+        return Result.Ok(false)
     }
     let replaced: MapState = MapState { capacity: current.capacity, len: current.len + 1, tombstones: current.tombstones, keys: current.keys, values: current.values, tags: current.tags }
     if tag == TAG_GONE {
         let reused: MapState = MapState { capacity: current.capacity, len: current.len + 1, tombstones: current.tombstones - 1, keys: current.keys, values: current.values, tags: current.tags }
         let stored: Int = state_write(map.state, reused)
-        return 0
+        return Result.Ok(true)
     }
     let stored: Int = state_write(map.state, replaced)
-    return 0
+    return Result.Ok(true)
 }
 
-/// Reading a missing key answers `fallback`. There is no `Option` in the
-/// signature because an external package could not call one.
-pub fn map_get(map: MapIntInt, key: Int, fallback: Int) -> Int {
+/// Reading a missing key answers `Option.None`, so a stored value and an
+/// absent one can never be confused. The old `fallback` parameter is gone:
+/// it let a caller choose the answer for "not there", which is the shape
+/// `docs/design/stdlib-api.md` rule 5 retires.
+pub fn map_get(map: MapIntInt, key: Int) -> Option[Int] {
     if !map_valid(map) {
-        return fallback
+        return Option.None
     }
     let state: MapState = state_read(map.state)
-    let slot: Int = find_slot(state, key)
-    if slot < 0 {
-        return fallback
+    let slot: Option[Int] = find_slot(state, key)
+    return match slot {
+        Option.Some(found) => Option.Some(value_at(state, found)),
+        Option.None => Option.None,
     }
-    return value_at(state, slot)
 }
 
 pub fn map_contains(map: MapIntInt, key: Int) -> Bool {
@@ -491,25 +533,30 @@ pub fn map_contains(map: MapIntInt, key: Int) -> Bool {
         return false
     }
     let state: MapState = state_read(map.state)
-    return find_slot(state, key) >= 0
+    let slot: Option[Int] = find_slot(state, key)
+    return match slot {
+        Option.Some(found) => true,
+        Option.None => false,
+    }
 }
 
-/// `0` when the key was removed, `1` when it was absent. The slot becomes a
-/// tombstone rather than an empty slot, so a probe run that walked past it keeps
-/// looking, and the next insert may reuse it.
-pub fn map_remove(map: MapIntInt, key: Int) -> Int {
+/// `true` when the key was removed, `false` when it was absent. The slot
+/// becomes a tombstone rather than an empty slot, so a probe run that walked
+/// past it keeps looking, and the next insert may reuse it.
+pub fn map_remove(map: MapIntInt, key: Int) -> Bool {
     if !map_valid(map) {
-        return 1
+        return false
     }
     let state: MapState = state_read(map.state)
-    let slot: Int = find_slot(state, key)
-    if slot < 0 {
-        return 1
+    let found: Option[Int] = find_slot(state, key)
+    if !option_present(found) {
+        return false
     }
+    let slot: Int = option_inner(found)
     let buried: Int = write_slot(state, slot, 0, 0, TAG_GONE)
     let replacement: MapState = MapState { capacity: state.capacity, len: state.len - 1, tombstones: state.tombstones + 1, keys: state.keys, values: state.values, tags: state.tags }
     let stored: Int = state_write(map.state, replacement)
-    return 0
+    return true
 }
 
 // --- inspection -----------------------------------------------------------
@@ -531,18 +578,18 @@ pub fn map_slot_used(map: MapIntInt, slot: Int) -> Bool {
     return tag == TAG_USED
 }
 
-pub fn map_slot_key(map: MapIntInt, slot: Int, fallback: Int) -> Int {
+pub fn map_slot_key(map: MapIntInt, slot: Int) -> Option[Int] {
     if !map_slot_used(map, slot) {
-        return fallback
+        return Option.None
     }
-    return key_at(state_read(map.state), slot)
+    return Option.Some(key_at(state_read(map.state), slot))
 }
 
-pub fn map_slot_value(map: MapIntInt, slot: Int, fallback: Int) -> Int {
+pub fn map_slot_value(map: MapIntInt, slot: Int) -> Option[Int] {
     if !map_slot_used(map, slot) {
-        return fallback
+        return Option.None
     }
-    return value_at(state_read(map.state), slot)
+    return Option.Some(value_at(state_read(map.state), slot))
 }
 
 /// Counts the occupied slots; a consistent map reports the same number as

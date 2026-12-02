@@ -14,6 +14,23 @@ use std.core.product as product
 use std.core.rem as rem
 use std.core.sign as sign
 use std.core.sum as sum
+use std.option.Option as Option
+
+/// `div`/`rem` answer `Option[Int]`. These two read one back out: the
+/// value, or `0` when the quotient does not exist.
+fn option_present(value: Option[Int]) -> Bool {
+    return match value {
+        Option.Some(inner) => true,
+        Option.None => false,
+    }
+}
+
+fn option_value(value: Option[Int]) -> Int {
+    return match value {
+        Option.Some(inner) => inner,
+        Option.None => 0,
+    }
+}
 
 fn check_int(actual: Int, expected: Int) -> Int {
     if actual == expected {
@@ -49,11 +66,11 @@ fn main() -> Int {
     let extreme_status = sum_statuses([check_int(min_of([3, 9, 5]), 3), check_int(min_of([3, 9, 5, 1]), 1), check_int(max_of([3, 9, 5]), 9), check_int(max_of([3, 9, 5, 11]), 11)])
     let median_status = sum_statuses([check_int(median([9, 3, 5]), 5), check_int(median([9, 3, 5, 7]), 7), check_int(median([9, 3, 5, 7, 11]), 7)])
 
-    let (quotient, quotient_ok) = div(21, 7)
-    let (zero_quotient, zero_quotient_ok) = div(21, 0)
-    let (remainder, remainder_ok) = rem(22, 7)
-    let (zero_remainder, zero_remainder_ok) = rem(22, 0)
-    let division_status = sum_statuses([check_bool(quotient_ok, true), check_int(quotient, 3), check_bool(zero_quotient_ok, false), check_int(zero_quotient, 0), check_bool(remainder_ok, true), check_int(remainder, 1), check_bool(zero_remainder_ok, false), check_int(zero_remainder, 0)])
+    let quotient: Option[Int] = div(21, 7)
+    let zero_quotient: Option[Int] = div(21, 0)
+    let remainder: Option[Int] = rem(22, 7)
+    let zero_remainder: Option[Int] = rem(22, 0)
+    let division_status = sum_statuses([check_int(option_value(quotient), 3), check_bool(option_present(zero_quotient), false), check_int(option_value(remainder), 1), check_bool(option_present(zero_remainder), false)])
 
     let negative_status = sum_statuses([check_int(sum([0 - 2, 3, 4]), 5), check_int(average([0 - 6, 0 - 3]), 0 - 4), check_int(min_of([0 - 5, 0 - 1]), 0 - 5), check_int(max_of([0 - 5, 0 - 1]), 0 - 1), check_int(median([0 - 9, 0 - 3, 0 - 5]), 0 - 5)])
 

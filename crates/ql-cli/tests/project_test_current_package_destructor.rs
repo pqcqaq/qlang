@@ -24,21 +24,25 @@ struct CurrentPackageDestructorProject {
 fn write_current_package_destructor_project(prefix: &str) -> CurrentPackageDestructorProject {
     let workspace_root = workspace_root();
     let io_path = workspace_root.join("stdlib/packages/io");
+    let result_path = workspace_root.join("stdlib/packages/result");
     let temp = TempDir::new(prefix);
     let project_root = temp.path().join("app");
     temp.write(
         "app/qlang.toml",
         &format!(
-            "[package]\nname = \"app\"\n\n[dependencies]\n\"std.io\" = \"{}\"\n",
-            io_path.display().to_string().replace('\\', "/")
+            "[package]\nname = \"app\"\n\n[dependencies]\n\"std.io\" = \"{}\"\n\"std.result\" = \"{}\"\n",
+            io_path.display().to_string().replace('\\', "/"),
+            result_path.display().to_string().replace('\\', "/")
         ),
     );
     temp.write(
         "app/src/lib.ql",
         "\
 use std.io.File as File
+use std.io.IoError as IoError
 use std.io.OpenMode as OpenMode
 use std.io.open as open
+use std.result.Result as Result
 
 /// A type whose destructor writes a marker, so an exit code can observe it.
 pub struct Guard {
@@ -52,28 +56,38 @@ impl Drop for Guard {
     }
 }
 
+fn write_bytes() -> Result[Int, IoError] {
+    let file: File = open(\"marker.txt\", OpenMode.Append)?
+    let written: Int = file.handle.write(\"dropped\")?
+    let closed: Int = file.close()?
+    return Result.Ok(written)
+}
+
 pub fn write_marker() -> Int {
-    let file: File = open(\"marker.txt\", OpenMode.Append)
-    if !file.handle.is_open() {
-        return 0 - 1
+    let stored: Result[Int, IoError] = write_bytes()
+    return match stored {
+        Result.Ok(inner) => inner,
+        Result.Err(reason) => 0 - 1,
     }
-    let written = file.handle.write(\"dropped\")
-    let closed = file.close()
-    return written
 }
 
 pub fn open_guard() -> Guard {
     return Guard { slot: 1 }
 }
 
+fn marker_bytes() -> Result[Int, IoError] {
+    let file: File = open(\"marker.txt\", OpenMode.Read)?
+    let size: Int = file.handle.size()?
+    let closed: Int = file.handle.close()?
+    return Result.Ok(size)
+}
+
 pub fn marker_size() -> Int {
-    let file: File = open(\"marker.txt\", OpenMode.Read)
-    if !file.handle.is_open() {
-        return 0 - 1
+    let measured: Result[Int, IoError] = marker_bytes()
+    return match measured {
+        Result.Ok(inner) => inner,
+        Result.Err(reason) => 0 - 1,
     }
-    let size = file.handle.size()
-    let closed = file.handle.close()
-    return size
 }
 ",
     );
