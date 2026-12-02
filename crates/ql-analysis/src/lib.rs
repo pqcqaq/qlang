@@ -10,6 +10,7 @@ mod binding_value;
 mod broken_source;
 mod completion_resolution;
 mod completion_sites;
+mod dependency_imports;
 mod dependency_interface;
 mod dependency_semantic;
 mod implementation;
@@ -45,7 +46,7 @@ pub use types::{
     DependencyImplementationTarget, DependencyImportSemanticTarget, DependencyInterface,
     DependencyResolvedTarget, DependencyStructCompletionTarget,
     DependencyStructFieldCompletionTarget, DependencySymbol, ImplementationTarget, PackageAnalysis,
-    PackageAnalysisError, PackageModuleAnalysis,
+    PackageAnalysisError, PackageModuleAnalysis, PackageModuleDiagnostics,
 };
 
 #[cfg(test)]

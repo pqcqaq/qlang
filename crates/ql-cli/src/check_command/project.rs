@@ -19,6 +19,7 @@ use crate::check_reporting::{
     report_workspace_member_package_check_source_root_failure,
 };
 use crate::cli_analysis::{analyze_package_behind_panic_boundary, print_package_analysis_error};
+use crate::cli_diagnostics::print_diagnostics;
 use crate::cli_utils::{
     normalize_path, package_check_manifest_path_from_project_error,
     package_missing_name_manifest_path_from_project_error,
@@ -139,6 +140,28 @@ fn check_package_path(
                 report_package_check_no_sources_failure(
                     &package.manifest().manifest_path,
                     &source_root,
+                    sync_interfaces,
+                );
+                return Err(1);
+            }
+            if !package.import_diagnostics().is_empty() {
+                for entry in package.import_diagnostics() {
+                    if let Some(report) = json_report.as_mut() {
+                        report.record_source_diagnostics(
+                            entry.path(),
+                            entry.source(),
+                            entry.diagnostics(),
+                            package_manifest_path,
+                        );
+                    } else {
+                        print_diagnostics(entry.path(), entry.source(), entry.diagnostics());
+                    }
+                }
+                if let Some(report) = json_report {
+                    print!("{}", report.into_json());
+                }
+                report_package_check_source_diagnostics_failure(
+                    package_manifest_path.expect("package source diagnostics require a manifest"),
                     sync_interfaces,
                 );
                 return Err(1);
@@ -440,6 +463,26 @@ fn check_workspace_member_package(
                 report_workspace_member_package_check_no_sources_failure(
                     &member_manifest.manifest_path,
                     &source_root,
+                    sync_interfaces,
+                );
+                return false;
+            }
+            if !package.import_diagnostics().is_empty() {
+                for entry in package.import_diagnostics() {
+                    if let Some(report) = json_report.as_deref_mut() {
+                        report.record_source_diagnostics(
+                            entry.path(),
+                            entry.source(),
+                            entry.diagnostics(),
+                            Some(&member_manifest.manifest_path),
+                        );
+                    } else {
+                        print_diagnostics(entry.path(), entry.source(), entry.diagnostics());
+                    }
+                }
+                *json_supported_failure_only = false;
+                report_workspace_member_package_check_source_diagnostics_failure(
+                    &member_manifest.manifest_path,
                     sync_interfaces,
                 );
                 return false;

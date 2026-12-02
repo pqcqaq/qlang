@@ -49,7 +49,7 @@ use crate::types::{
     DependencyImplementationTarget, DependencyImportSemanticTarget, DependencyInterface,
     DependencyStructBinding, DependencyStructCompletionTarget,
     DependencyStructFieldCompletionTarget, DependencySymbol, PackageAnalysis,
-    PackageModuleAnalysis,
+    PackageModuleAnalysis, PackageModuleDiagnostics,
 };
 impl PackageAnalysis {
     pub fn manifest(&self) -> &ProjectManifest {
@@ -62,6 +62,12 @@ impl PackageAnalysis {
 
     pub fn dependencies(&self) -> &[DependencyInterface] {
         &self.dependencies
+    }
+
+    /// The modules whose `use` declarations name something a dependency does not
+    /// export, with the source and diagnostics to report them.
+    pub fn import_diagnostics(&self) -> &[PackageModuleDiagnostics] {
+        &self.import_diagnostics
     }
 
     pub fn public_enum_variant_completions(

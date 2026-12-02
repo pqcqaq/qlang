@@ -50,6 +50,22 @@ pub struct PackageAnalysis {
     pub(crate) manifest: ProjectManifest,
     pub(crate) modules: Vec<PackageModuleAnalysis>,
     pub(crate) dependencies: Vec<DependencyInterface>,
+    pub(crate) import_diagnostics: Vec<PackageModuleDiagnostics>,
+}
+
+/// The diagnostics a module's `use` declarations earned, with the source they
+/// were produced from.
+///
+/// They are not an analysis failure: an editor completes the import the cursor
+/// sits in, so a `use` naming nothing yet is a normal intermediate state of a
+/// module that still has to analyze, and the LSP needs the analysis to build
+/// completions from. Commands that report (`ql check`, `ql build`, `ql test`)
+/// print them and fail.
+#[derive(Clone, Debug)]
+pub struct PackageModuleDiagnostics {
+    pub(crate) path: PathBuf,
+    pub(crate) source: String,
+    pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,6 +261,20 @@ impl PackageModuleAnalysis {
 
     pub fn analysis(&self) -> &Analysis {
         &self.analysis
+    }
+}
+
+impl PackageModuleDiagnostics {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
     }
 }
 

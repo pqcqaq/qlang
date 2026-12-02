@@ -18,12 +18,14 @@ use ql_project::load_reference_manifests;
 use ql_resolve::resolve_module;
 use ql_typeck::analyze_module as analyze_types;
 
+use crate::dependency_imports::dependency_import_diagnostics;
 use crate::query::QueryIndex;
 use crate::root_binding::parse_errors_to_diagnostics;
 use crate::runtime;
 use crate::symbol_index::index_dependency_symbols;
 use crate::types::{
     Analysis, DependencyInterface, PackageAnalysis, PackageAnalysisError, PackageModuleAnalysis,
+    PackageModuleDiagnostics,
 };
 /// Analyze one source string. Parse failures are returned as diagnostics directly.
 /// Resolution and type diagnostics are stored on the returned [`Analysis`] even when errors exist.
@@ -128,6 +130,7 @@ pub fn analyze_package_with_source_overrides(
     let files = collect_package_sources(&manifest).map_err(PackageAnalysisError::Project)?;
 
     let mut modules = Vec::with_capacity(files.len());
+    let mut sources = Vec::with_capacity(files.len());
     for file in files {
         let source = fs::read_to_string(&file).map_err(|error| PackageAnalysisError::Read {
             path: file.clone(),
@@ -143,6 +146,7 @@ pub fn analyze_package_with_source_overrides(
         if analysis.has_errors()
             && override_source_clears_errors(&override_source, &manifest, &source)
         {
+            sources.push(source);
             modules.push(PackageModuleAnalysis {
                 path: file,
                 analysis,
@@ -156,6 +160,7 @@ pub fn analyze_package_with_source_overrides(
                 diagnostics: analysis.diagnostics().to_vec(),
             });
         }
+        sources.push(source);
         modules.push(PackageModuleAnalysis {
             path: file,
             analysis,
@@ -164,10 +169,24 @@ pub fn analyze_package_with_source_overrides(
 
     let dependencies = load_package_dependencies(&manifest)?;
 
+    let mut import_diagnostics = Vec::new();
+    for (module, source) in modules.iter().zip(sources.iter()) {
+        let diagnostics = dependency_import_diagnostics(&module.analysis.ast, &dependencies);
+        if diagnostics.is_empty() {
+            continue;
+        }
+        import_diagnostics.push(PackageModuleDiagnostics {
+            path: module.path.clone(),
+            source: source.clone(),
+            diagnostics,
+        });
+    }
+
     Ok(PackageAnalysis {
         manifest,
         modules,
         dependencies,
+        import_diagnostics,
     })
 }
 
@@ -197,6 +216,7 @@ pub fn analyze_package_dependencies(path: &Path) -> Result<PackageAnalysis, Pack
         manifest,
         modules: Vec::new(),
         dependencies,
+        import_diagnostics: Vec::new(),
     })
 }
 
@@ -216,6 +236,7 @@ pub fn analyze_package_with_available_dependencies(
         manifest,
         modules: Vec::new(),
         dependencies,
+        import_diagnostics: Vec::new(),
     })
 }
 
