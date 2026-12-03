@@ -5,6 +5,7 @@ use ql_span::Span;
 
 use super::enum_bindings::EnumTypeBindings;
 use super::function_bindings::FunctionTypeBindings;
+use super::rendering::replace_generic_identifiers;
 use super::struct_bindings::StructTypeBindings;
 use super::substitutions::TypeSubstitutions;
 
@@ -12,6 +13,35 @@ use super::substitutions::TypeSubstitutions;
 pub(super) struct PublicFunctionCallInstantiation {
     pub(super) callee_span: Span,
     pub(super) substitutions: TypeSubstitutions,
+}
+
+impl PublicFunctionCallInstantiation {
+    /// Resolves this call's substitutions through the caller body's own
+    /// substitutions.
+    ///
+    /// Scanning a specialized body infers the callee's type arguments from the
+    /// types the body mentions, and those mentions are spelled in the caller's
+    /// generic parameters (`inner(count)` under
+    /// `let got: *mut T = inner(count)` infers `inner`'s `T = "T"`). The
+    /// caller's specialization is what makes them concrete, so every rendered
+    /// substitution -- and every generic name nested inside one -- is replaced
+    /// through it. Without this the caller renders `...__generic_T[T]`, a
+    /// template the LLVM backend rejects.
+    pub(super) fn resolved_through(&self, caller_substitutions: &TypeSubstitutions) -> Self {
+        Self {
+            callee_span: self.callee_span,
+            substitutions: self
+                .substitutions
+                .iter()
+                .map(|(generic, rendered)| {
+                    (
+                        generic.clone(),
+                        replace_generic_identifiers(rendered, caller_substitutions),
+                    )
+                })
+                .collect(),
+        }
+    }
 }
 
 pub(super) struct InstantiationScanContext<'a> {

@@ -197,6 +197,9 @@ pub(super) fn collect_specialized_body_call_instantiations_for_local_names(
     );
     let (_, instantiations) = context.finish();
     instantiations
+        .into_iter()
+        .map(|instantiation| instantiation.resolved_through(caller_substitutions))
+        .collect()
 }
 
 #[cfg(test)]

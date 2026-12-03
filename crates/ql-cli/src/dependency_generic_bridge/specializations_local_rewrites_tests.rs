@@ -281,3 +281,59 @@ fn score[N](values: [Int; N]) -> Int {
         "__ql_bridge_local_dep_mirror_sum__generic_N"
     );
 }
+
+#[test]
+fn public_specialization_resolves_a_sibling_generic_call_through_the_caller_substitution() {
+    let dependency_source = r#"
+package dep
+
+pub fn inner[T](count: Int) -> *mut T {
+    return none
+}
+
+pub fn outer[T](count: Int) -> *mut T {
+    let got: *mut T = inner(count)
+    return got
+}
+"#;
+    let dependency = parse_module(dependency_source);
+    let root = parse_module(
+        r#"
+use dep.outer as outer
+
+fn main() -> Int {
+    let block: *mut Int = outer(1)
+    if block == none {
+        return 41
+    }
+    return 42
+}
+"#,
+    );
+
+    let rendered = render_public_function_specializations(
+        &["dep".to_owned()],
+        function(&dependency, "outer"),
+        dependency_source,
+        &root,
+        &dependency,
+        &mut BTreeSet::new(),
+    )
+    .expect("outer should render a concrete specialization");
+
+    assert!(
+        rendered
+            .declarations
+            .contains("fn __ql_bridge_local_dep_inner__generic_Int(count: Int) -> *mut Int")
+    );
+    assert!(
+        rendered
+            .declarations
+            .contains("let got: *mut Int = __ql_bridge_local_dep_inner__generic_Int(count)")
+    );
+    assert!(!rendered.declarations.contains("__generic_T"));
+    assert_eq!(
+        rendered.call_rewrites[0].replacement,
+        "__ql_bridge_local_dep_outer__generic_Int"
+    );
+}
