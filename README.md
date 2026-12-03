@@ -6,7 +6,7 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 语言目标是自举：用 Qlang 写 Qlang 编译器。当前编译器自身仍是 Rust 实现，自举尚未完成，前置能力见 [自举路线图](docs/plans/2026-11-29-self-hosting-roadmap.md)。
 
-> 最后同步：2026-12-02
+> 最后同步：2026-12-03
 
 ## 当前状态
 
@@ -23,11 +23,11 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 - `ql check .` 在仓库根退出 1。它报 54 条 error、29 个文件出错、45 个文件 ok（实测于 2026-12-03）。出错的是 `tests/ui` 的 21 个负例和 `tests/codegen/fail` 的 8 个负例，都是有意留的。
 
-其余检查实测于 2026-12-02 全绿：
+其余检查实测于 2026-12-03 全绿：
 
 - `cargo test -p ql-cli --test ffi` 5 passed / 0 failed。此前 Windows + MinGW 上 `--emit dylib` 的导出符号已改走模块定义文件。
 - `ql test stdlib` 13 passed / 0 failed。
-- `cargo test -p ql-cli --test executable_examples` 通过：sync 90 例、async 222 例逐个构建并运行。
+- `cargo test -p ql-cli --test executable_examples` 通过：sync 92 例、async 222 例逐个构建并运行。
 - `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 报 1 passed / 0 failed。这个纯 Qlang 的 3196 行程序是自举阶段 A 的出口门。
 
 事实以代码和回归测试为准。文档只记录入口、边界和开发顺序。
