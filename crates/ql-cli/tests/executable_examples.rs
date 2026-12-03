@@ -484,6 +484,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/92_sync_match_flow_diverging_arms.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_semicolonless_call_statements",
+            source_relative: "ramdon_tests/executable_examples/93_sync_semicolonless_call_statements.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

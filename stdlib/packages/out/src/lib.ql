@@ -248,7 +248,7 @@ fn copy_range(source: *const U8, from: Int, into: *mut U8, at: Int, count: Int) 
     var copied: Int = 0
     while copied < count {
         let byte: Int = load_byte(source, from + copied)
-        let ignored: Int = store_byte(into, at + copied, byte)
+        store_byte(into, at + copied, byte)
         copied = copied + 1
     }
     return count
@@ -318,15 +318,15 @@ fn format_int_radix(value: Int, radix: Int) -> String {
         let digit: U64 = remaining % wide_radix
         remaining = remaining / wide_radix
         cursor = cursor - 1
-        let ignored: Int = store_byte(block, cursor, digit_byte_of(digit as Int))
+        store_byte(block, cursor, digit_byte_of(digit as Int))
     }
     if cursor == width {
         cursor = width - 1
-        let ignored: Int = store_byte(block, cursor, 48)
+        store_byte(block, cursor, 48)
     }
     if negative {
         cursor = cursor - 1
-        let ignored: Int = store_byte(block, cursor, 45)
+        store_byte(block, cursor, 45)
     }
     return build(block, width)
 }
@@ -352,42 +352,41 @@ fn format_bool(value: Bool) -> String {
     var first: Int = 102
     if value {
         first = 116
-        let rest: Int = store_byte(block, 1, 114)
-        let tail: Int = store_byte(block, 2, 117)
-        let last: Int = store_byte(block, 3, 101)
-        let mark: Int = store_byte(block, 0, first)
+        store_byte(block, 1, 114)
+        store_byte(block, 2, 117)
+        store_byte(block, 3, 101)
+        store_byte(block, 0, first)
         return build(block, 4)
     }
-    let mark: Int = store_byte(block, 0, first)
+    store_byte(block, 0, first)
     let second: Int = store_byte(block, 1, 97)
-    let third: Int = store_byte(block, 2, 108)
-    let fourth: Int = store_byte(block, 3, 115)
-    let fifth: Int = store_byte(block, 4, 101)
+    store_byte(block, 2, 108)
+    store_byte(block, 3, 115)
+    store_byte(block, 4, 101)
     return build(block, 5)
 }
 
 fn write_then_release(fd: Int, text: String) -> Option[Int] {
     let written: Option[Int] = write_string_fd(fd, text)
-    let released: Int = free_text(text)
+    free_text(text)
     return written
 }
 
 fn write_line_then_release(fd: Int, text: String) -> Option[Int] {
     let written: Option[Int] = write_string_line_fd(fd, text)
-    let released: Int = free_text(text)
+    free_text(text)
     return written
 }
 
 /// Release a block this package allocated for a one-shot `print_int` /
 /// `print_bool` / `print_hex`. A null block (a failed `reserve`) and the
 /// empty string are skipped, matching `std.io.free_string`.
-fn free_text(text: String) -> Int {
+fn free_text(text: String) {
     let block: *mut U8 = text_base(text) as *mut U8
     if block == none {
-        return 0
+        return
     }
     free(block)
-    return 0
 }
 
 /// Writes a decimal `Int` to stdout, with no terminator.
@@ -430,11 +429,11 @@ fn format_u64(value: U64) -> String {
         let digit: U64 = remaining % 10 as U64
         remaining = remaining / 10 as U64
         cursor = cursor - 1
-        let ignored: Int = store_byte(block, cursor, digit_byte_of(digit as Int))
+        store_byte(block, cursor, digit_byte_of(digit as Int))
     }
     if cursor == digits {
         cursor = digits - 1
-        let ignored: Int = store_byte(block, cursor, 48)
+        store_byte(block, cursor, 48)
     }
     return build(block, digits)
 }
@@ -508,7 +507,7 @@ pub struct Line {
 
 impl Drop for Line {
     fn drop(move self) -> Void {
-        let released: Int = record_release(self.record)
+        record_release(self.record)
         return
     }
 }
@@ -616,9 +615,9 @@ fn record_new() -> *mut U8 {
     unsafe {
         *base_slot = buffer;
     }
-    let ignored_slot: Int = record_set_slot(record, SLOT_LENGTH, 0)
-    let ignored_slot: Int = record_set_slot(record, SLOT_CAPACITY, 8)
-    let ignored_slot: Int = record_set_slot(record, SLOT_OWNED, 1)
+    record_set_slot(record, SLOT_LENGTH, 0)
+    record_set_slot(record, SLOT_CAPACITY, 8)
+    record_set_slot(record, SLOT_OWNED, 1)
     return record
 }
 
@@ -643,12 +642,11 @@ fn record_read_slot(record: *const U8, slot: Int) -> Int {
     }
 }
 
-fn record_set_slot(record: *mut U8, slot: Int, value: Int) -> Int {
+fn record_set_slot(record: *mut U8, slot: Int, value: Int) {
     let slot_pointer: *mut Int = record_slot(record, slot)
     unsafe {
         *slot_pointer = value;
     }
-    return value
 }
 
 fn record_base(record: *const U8) -> *mut U8 {
@@ -707,7 +705,7 @@ fn record_reserve(record: *mut U8, needed: Int) -> Bool {
         return false
     }
     record_set_base(record, replaced)
-    let ignored_slot: Int = record_set_slot(record, SLOT_CAPACITY, grown)
+    record_set_slot(record, SLOT_CAPACITY, grown)
     return true
 }
 
@@ -725,8 +723,8 @@ fn record_append_bytes(record: *mut U8, source: *const U8, count: Int) -> Int {
         return length
     }
     let into: *mut U8 = record_base(record)
-    let ignored: Int = copy_range(source, 0, into, length, count)
-    let ignored_slot: Int = record_set_slot(record, SLOT_LENGTH, needed)
+    copy_range(source, 0, into, length, count)
+    record_set_slot(record, SLOT_LENGTH, needed)
     return needed
 }
 
@@ -735,7 +733,7 @@ fn record_append_byte(record: *mut U8, value: Int) -> Int {
     let block: *mut U8 = unsafe {
         (&cell) as *mut U8
     }
-    let ignored: Int = store_byte(block, 0, value)
+    store_byte(block, 0, value)
     let single: *const U8 = block
     return record_append_bytes(record, single, 1)
 }
@@ -774,7 +772,7 @@ fn record_append_number(record: *mut U8, value: Int, base: Int) -> Int {
     if extent > 0 {
         appended = record_append_text(record, text)
     }
-    let released: Int = free_text(text)
+    free_text(text)
     return appended
 }
 
@@ -788,7 +786,7 @@ fn record_append_bool(record: *mut U8, value: Bool) -> Int {
     if extent > 0 {
         appended = record_append_text(record, text)
     }
-    let released: Int = free_text(text)
+    free_text(text)
     return appended
 }
 
@@ -818,16 +816,16 @@ fn record_take_text(record: *mut U8) -> String {
     }
     let length: Int = record_length(record)
     let block: *mut U8 = record_base(record)
-    let ignored_slot: Int = record_set_slot(record, SLOT_OWNED, 0)
+    record_set_slot(record, SLOT_OWNED, 0)
     return build(block, length)
 }
 
 /// Release what the record owns, then the record itself. Skipping the buffer
 /// when the ownership flag is clear is what keeps `finish` + `Drop` from
 /// freeing one block twice.
-fn record_release(record: *mut U8) -> Int {
+fn record_release(record: *mut U8) {
     if record == none {
-        return 0
+        return
     }
     if record_owned(record) != 0 {
         let block: *mut U8 = record_base(record)
@@ -836,5 +834,4 @@ fn record_release(record: *mut U8) -> Int {
         }
     }
     free(record)
-    return 0
 }

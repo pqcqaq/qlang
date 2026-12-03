@@ -162,17 +162,16 @@ fn load_byte(block: *const U8, index: Int) -> Int {
     return loaded as Int
 }
 
-fn release_block(block: *mut U8) -> Int {
+fn release_block(block: *mut U8) {
     if block == none {
-        return 0
+        return
     }
     free(block)
-    return 0
 }
 
-fn release_text(text: String) -> Int {
+fn release_text(text: String) {
     let block: *mut U8 = text_base(text) as *mut U8
-    return release_block(block)
+    release_block(block)
 }
 
 /// Reads one byte. `Option.Some(0..=255)` is a byte, `Option.None` is end
@@ -217,7 +216,7 @@ pub fn read_all() -> Option[String] {
             let grown: Int = capacity * 2
             let replaced: *mut U8 = grow(block, grown)
             if replaced == none {
-                let released: Int = release_block(block)
+                release_block(block)
                 return Option.None
             }
             block = replaced
@@ -235,7 +234,7 @@ pub fn read_all() -> Option[String] {
         }
     }
     if length == 0 {
-        let released: Int = release_block(block)
+        release_block(block)
         return Option.None
     }
     return Option.Some(build(block, length))
@@ -304,7 +303,7 @@ pub fn read_line() -> Option[String] {
 fn trim_and_build(block: *mut U8, length: Int, terminated: Bool) -> Option[String] {
     if terminated == false {
         if length == 0 {
-            let released: Int = release_block(block)
+            release_block(block)
             return Option.None
         }
         return Option.Some(build(block, length))
@@ -344,7 +343,7 @@ pub fn read_int() -> Option[Int] {
 /// every path the parse can take.
 fn number_from_line(text: String) -> Option[Int] {
     let value: Option[Int] = parse_into_option(text)
-    let released: Int = release_text(text)
+    release_text(text)
     return value
 }
 

@@ -290,12 +290,12 @@ pub fn open(path: String, mode: OpenMode) -> Result[File, IoError] {
     }
     let mode_copy = w_string(mode_text(mode))
     if mode_copy == no_units {
-        let released = release_wide(path_copy)
+        free(path_copy as *mut U8)
         return Result.Err(IoError.Open)
     }
     let handle: *mut U8 = _wfopen(path_copy, mode_copy)
-    let released_path = release_wide(path_copy)
-    let released_mode = release_wide(mode_copy)
+    free(path_copy as *mut U8)
+    free(mode_copy as *mut U8)
     if handle == empty {
         return Result.Err(IoError.Open)
     }
@@ -354,7 +354,7 @@ pub fn read_file(path: String) -> Result[String, IoError] {
     }
     let taken: Int = file.handle.read(block, size)?
     if taken != size {
-        let released = release(block)
+        free(block)
         return Result.Err(IoError.Read)
     }
     let stop: *mut U8 = unsafe {
@@ -376,7 +376,7 @@ pub fn exists(path: String) -> Bool {
         return false
     }
     let present: Int = _waccess(path_copy, 0)
-    let released = release_wide(path_copy)
+    free(path_copy as *mut U8)
     if present == 0 {
         return true
     }
@@ -392,7 +392,7 @@ pub fn remove_file(path: String) -> Result[Int, IoError] {
         return Result.Err(IoError.Remove)
     }
     let status: Int = _wremove(path_copy)
-    let released = release_wide(path_copy)
+    free(path_copy as *mut U8)
     if status != 0 {
         return Result.Err(IoError.Remove)
     }
@@ -406,16 +406,16 @@ pub fn rename_file(from: String, to: String) -> Result[Int, IoError] {
     let to_copy = w_string(to)
     let empty: *mut U16 = none
     if from_copy == empty {
-        let released_to = release_wide(to_copy)
+        free(to_copy as *mut U8)
         return Result.Err(IoError.Rename)
     }
     if to_copy == empty {
-        let released_from = release_wide(from_copy)
+        free(from_copy as *mut U8)
         return Result.Err(IoError.Rename)
     }
     let status: Int = _wrename(from_copy, to_copy)
-    let released_from = release_wide(from_copy)
-    let released_to = release_wide(to_copy)
+    free(from_copy as *mut U8)
+    free(to_copy as *mut U8)
     if status != 0 {
         return Result.Err(IoError.Rename)
     }
@@ -432,7 +432,7 @@ pub fn create_dir(path: String) -> Result[Int, IoError] {
         return Result.Err(IoError.CreateDir)
     }
     let status: Int = _wmkdir(path_copy)
-    let released = release_wide(path_copy)
+    free(path_copy as *mut U8)
     if status != 0 {
         return Result.Err(IoError.CreateDir)
     }
@@ -448,7 +448,7 @@ pub fn remove_dir(path: String) -> Result[Int, IoError] {
         return Result.Err(IoError.RemoveDir)
     }
     let status: Int = _wrmdir(path_copy)
-    let released = release_wide(path_copy)
+    free(path_copy as *mut U8)
     if status != 0 {
         return Result.Err(IoError.RemoveDir)
     }
@@ -559,15 +559,7 @@ pub fn free_string(text: String) -> Int {
     if base == empty {
         return 0
     }
-    let released = release(base)
-    return 0
-}
-
-/// `free` returns `Void`, and a call statement that is not the last statement
-/// of its block does not parse, so the release path goes through a helper that
-/// yields a value the caller can bind.
-fn release(block: *mut U8) -> Int {
-    free(block)
+    free(base)
     return 0
 }
 
@@ -625,12 +617,6 @@ fn w_string(text: String) -> *mut U16 {
         *stop = 0;
     }
     return raw
-}
-
-/// `free` for a `w_string` block.
-fn release_wide(block: *mut U16) -> Int {
-    free(block as *mut U8)
-    return 0
 }
 
 /// One byte of `base`, or `-1` when `base` is null. Used where a loop bound
@@ -784,12 +770,11 @@ fn release_result(record: *mut U8) -> Result[Int, IoError] {
     return Result.Ok(0)
 }
 
-fn set_open_field(record: *mut U8, flag: Int) -> Int {
+fn set_open_field(record: *mut U8, flag: Int) {
     let open_slot: *mut Int = unsafe {
         record as *mut Int + 1
     }
     unsafe {
         *open_slot = flag;
     }
-    return 0
 }

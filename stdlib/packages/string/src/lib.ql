@@ -241,7 +241,7 @@ fn concat_text(left: String, right: String) -> String {
         return no_string()
     }
     if left_width > 0 {
-        let head = memcpy(block, address_of(left), left_width)
+        memcpy(block, address_of(left), left_width)
     }
     if right_width > 0 {
         let tail_source = address_of(right)
@@ -277,7 +277,7 @@ fn slice_text(text: String, start: Int, end: Int) -> String {
         let source: *const U8 = unsafe {
             address_of(text) + low
         }
-        let copied = memcpy(block, source, total)
+        memcpy(block, source, total)
     }
     return build(block, total)
 }
@@ -297,14 +297,13 @@ fn matches_at(text: String, start: Int, needle: String, needle_width: Int) -> Bo
 
 /// `put_byte` writes one byte into a fresh block; the value is masked by the
 /// `U8` store, so callers pass the `0..=255` byte they want.
-fn put_byte(block: *mut U8, index: Int, value: Int) -> Int {
+fn put_byte(block: *mut U8, index: Int, value: Int) {
     let slot: *mut U8 = unsafe {
         block + index
     }
     unsafe {
         *slot = value as U8;
     }
-    return 0
 }
 
 /// `copy_range` copies `bytes` bytes from `source[source_offset..]` to
@@ -317,7 +316,7 @@ fn copy_range(target: *mut U8, target_offset: Int, source: String, source_offset
         let origin: *const U8 = unsafe {
             address_of(source) + source_offset
         }
-        let copied = memcpy(destination, origin, bytes)
+        memcpy(destination, origin, bytes)
     }
     return 0
 }
@@ -380,7 +379,7 @@ fn repeat_text(text: String, count: Int) -> String {
     }
     var index = 0
     while index < count {
-        let copied = copy_range(block, index * width, text, 0, width)
+        copy_range(block, index * width, text, 0, width)
         index = index + 1
     }
     return build(block, total)
@@ -416,7 +415,7 @@ fn to_upper_text(text: String) -> String {
         if value >= 97 && value <= 122 {
             value = value - 32
         }
-        let stored = put_byte(block, index, value)
+        put_byte(block, index, value)
         index = index + 1
     }
     return build(block, width)
@@ -436,7 +435,7 @@ fn to_lower_text(text: String) -> String {
         if value >= 65 && value <= 90 {
             value = value + 32
         }
-        let stored = put_byte(block, index, value)
+        put_byte(block, index, value)
         index = index + 1
     }
     return build(block, width)
@@ -484,7 +483,7 @@ fn join_window(values: *const String, offset: Int, count: Int, separator: String
     index = 0
     while index < count {
         if index > 0 {
-            let separator_copied = copy_range(block, position, separator, 0, separator_width)
+            copy_range(block, position, separator, 0, separator_width)
             position = position + separator_width
         }
         let slot: *const String = unsafe {
@@ -494,7 +493,7 @@ fn join_window(values: *const String, offset: Int, count: Int, separator: String
             *slot
         }
         let width = width_of(value)
-        let value_copied = copy_range(block, position, value, 0, width)
+        copy_range(block, position, value, 0, width)
         position = position + width
         index = index + 1
     }
@@ -554,11 +553,11 @@ fn replace_text(text: String, needle: String, replacement: String) -> String {
             hit = matches_at(text, cursor, needle, needle_width)
         }
         if hit {
-            let replacement_copied = copy_range(block, position, replacement, 0, replacement_width)
+            copy_range(block, position, replacement, 0, replacement_width)
             position = position + replacement_width
             if needle_width == 0 {
                 let kept = byte_at_or(text, cursor)
-                let stored = put_byte(block, position, kept)
+                put_byte(block, position, kept)
                 position = position + 1
                 cursor = cursor + 1
             } else {
@@ -566,13 +565,13 @@ fn replace_text(text: String, needle: String, replacement: String) -> String {
             }
         } else {
             let kept = byte_at_or(text, cursor)
-            let stored = put_byte(block, position, kept)
+            put_byte(block, position, kept)
             position = position + 1
             cursor = cursor + 1
         }
     }
     if needle_width == 0 {
-        let trailing_copied = copy_range(block, position, replacement, 0, replacement_width)
+        copy_range(block, position, replacement, 0, replacement_width)
         position = position + replacement_width
     }
     return build(block, total)

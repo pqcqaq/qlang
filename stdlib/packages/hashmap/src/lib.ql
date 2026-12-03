@@ -119,13 +119,6 @@ fn bytes_alloc_zeroed(count: Int, bytes: Int) -> *mut U8 {
     }
 }
 
-fn bytes_release(block: *mut U8) -> Int {
-    unsafe {
-        free(block);
-    }
-    return 0
-}
-
 fn int_size(witness: *mut Int) -> Int {
     let next: *mut Int = unsafe {
         witness + 1
@@ -273,11 +266,10 @@ fn state_read(state: *mut MapState) -> MapState {
     }
 }
 
-fn state_write(state: *mut MapState, replacement: MapState) -> Int {
+fn state_write(state: *mut MapState, replacement: MapState) {
     unsafe {
         *state = replacement;
     }
-    return 0
 }
 
 /// Builds a map whose bucket count is a power of two of at least eight. A
@@ -298,27 +290,27 @@ pub fn map_new(capacity: Int) -> MapIntInt {
     }
     let keys_raw: *mut U8 = bytes_alloc_zeroed(wanted, int_size(none))
     if keys_raw == none {
-        let dropped_state: Int = bytes_release(state_raw)
+        free(state_raw)
         return MapIntInt { state: nothing }
     }
     let values_raw: *mut U8 = bytes_alloc_zeroed(wanted, int_size(none))
     if values_raw == none {
-        let dropped_keys: Int = bytes_release(keys_raw)
-        let dropped_state: Int = bytes_release(state_raw)
+        free(keys_raw)
+        free(state_raw)
         return MapIntInt { state: nothing }
     }
     let tags_raw: *mut U8 = bytes_alloc_zeroed(wanted, tag_size(none))
     if tags_raw == none {
-        let dropped_values: Int = bytes_release(values_raw)
-        let dropped_keys: Int = bytes_release(keys_raw)
-        let dropped_state: Int = bytes_release(state_raw)
+        free(values_raw)
+        free(keys_raw)
+        free(state_raw)
         return MapIntInt { state: nothing }
     }
     let keys: *mut Int = keys_raw as *mut Int
     let values: *mut Int = values_raw as *mut Int
     let tags: *mut U8 = tags_raw
     let state: *mut MapState = state_raw as *mut MapState
-    let written: Int = state_write(state, MapState { capacity: wanted, len: 0, tombstones: 0, keys: keys, values: values, tags: tags })
+    state_write(state, MapState { capacity: wanted, len: 0, tombstones: 0, keys: keys, values: values, tags: tags })
     return MapIntInt { state: state }
 }
 
@@ -522,22 +514,22 @@ fn grow(map: MapIntInt) -> Int {
     let fresh_keys: *mut Int = fresh_keys_raw as *mut Int
     let fresh_values_raw: *mut U8 = bytes_alloc_zeroed(wanted, int_size(none))
     if fresh_values_raw == none {
-        let dropped: Int = bytes_release(fresh_keys_raw)
+        free(fresh_keys_raw)
         return 1
     }
     let fresh_values: *mut Int = fresh_values_raw as *mut Int
     let fresh_tags: *mut U8 = bytes_alloc_zeroed(wanted, tag_size(none))
     if fresh_tags == none {
-        let dropped_keys: Int = bytes_release(fresh_keys_raw)
-        let dropped_values: Int = bytes_release(fresh_values_raw)
+        free(fresh_keys_raw)
+        free(fresh_values_raw)
         return 1
     }
     let fresh: MapState = MapState { capacity: wanted, len: state.len, tombstones: 0, keys: fresh_keys, values: fresh_values, tags: fresh_tags }
-    let installed: Int = state_write(map.state, fresh)
-    let rehashed: Int = reinsert(fresh, old_keys, old_values, old_tags, old_capacity)
-    let dropped_old_keys: Int = bytes_release(old_keys as *mut U8)
-    let dropped_old_values: Int = bytes_release(old_values as *mut U8)
-    let dropped_old_tags: Int = bytes_release(old_tags)
+    state_write(map.state, fresh)
+    reinsert(fresh, old_keys, old_values, old_tags, old_capacity)
+    free(old_keys as *mut U8)
+    free(old_values as *mut U8)
+    free(old_tags)
     return 0
 }
 
@@ -566,17 +558,17 @@ pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Result[Bool, MapError
     }
     let slot: Int = option_inner(found)
     let tag: U8 = tag_at(current, slot)
-    let written: Int = write_slot(current, slot, key, value, TAG_USED)
+    write_slot(current, slot, key, value, TAG_USED)
     if tag == TAG_USED {
         return Result.Ok(false)
     }
     let replaced: MapState = MapState { capacity: current.capacity, len: current.len + 1, tombstones: current.tombstones, keys: current.keys, values: current.values, tags: current.tags }
     if tag == TAG_GONE {
         let reused: MapState = MapState { capacity: current.capacity, len: current.len + 1, tombstones: current.tombstones - 1, keys: current.keys, values: current.values, tags: current.tags }
-        let stored: Int = state_write(map.state, reused)
+        state_write(map.state, reused)
         return Result.Ok(true)
     }
-    let stored: Int = state_write(map.state, replaced)
+    state_write(map.state, replaced)
     return Result.Ok(true)
 }
 
@@ -621,9 +613,9 @@ pub fn map_remove(map: MapIntInt, key: Int) -> Bool {
         return false
     }
     let slot: Int = option_inner(found)
-    let buried: Int = write_slot(state, slot, 0, 0, TAG_GONE)
+    write_slot(state, slot, 0, 0, TAG_GONE)
     let replacement: MapState = MapState { capacity: state.capacity, len: state.len - 1, tombstones: state.tombstones + 1, keys: state.keys, values: state.values, tags: state.tags }
-    let stored: Int = state_write(map.state, replacement)
+    state_write(map.state, replacement)
     return true
 }
 
@@ -679,22 +671,20 @@ pub fn map_occupied(map: MapIntInt) -> Int {
     return occupied
 }
 
-/// Releases every block the map owns, and reports the sum of the release
-/// statuses (`0` for a null map, which owns nothing).
-fn release_state(map: MapIntInt) -> Int {
+/// Releases every block the map owns. A null map owns nothing.
+fn release_state(map: MapIntInt) {
     if !map_valid(map) {
-        return 0
+        return
     }
     let state: MapState = state_read(map.state)
     let keys: *mut Int = state.keys
     let values: *mut Int = state.values
     let tags: *mut U8 = state.tags
     let raw: *mut MapState = map.state
-    let dropped_keys: Int = bytes_release(keys as *mut U8)
-    let dropped_values: Int = bytes_release(values as *mut U8)
-    let dropped_tags: Int = bytes_release(tags)
-    let dropped_state: Int = bytes_release(raw as *mut U8)
-    return dropped_keys + dropped_values + dropped_tags + dropped_state
+    free(keys as *mut U8)
+    free(values as *mut U8)
+    free(tags)
+    free(raw as *mut U8)
 }
 
 impl MapIntInt {
@@ -703,6 +693,7 @@ impl MapIntInt {
     /// is a compile error ("used after move") rather than a double `free` of
     /// the same four blocks.
     pub fn free(move self) -> Int {
-        return release_state(self)
+        release_state(self)
+        return 0
     }
 }

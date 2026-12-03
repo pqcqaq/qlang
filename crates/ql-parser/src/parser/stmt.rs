@@ -158,7 +158,12 @@ impl Parser {
 
     fn starts_statement(&self) -> bool {
         if matches!(self.current().kind, TokenKind::Ident | TokenKind::SelfKw) {
-            return self.starts_assignment();
+            // An identifier can never continue the expression that just ended, so an
+            // identifier-headed place is a statement head. It is only allowed to be
+            // one without a `;` when it is a call or an index, which cannot be a
+            // value anyone is about to use; a bare name stays a value statement and
+            // still needs its `;`.
+            return self.starts_assignment() || self.starts_call_or_index();
         }
         matches!(
             self.current().kind,
@@ -216,6 +221,30 @@ impl Parser {
                     offset += 1;
                 }
                 TokenKind::Eq => return true,
+                _ => return false,
+            }
+        }
+    }
+
+    /// Recognize a place followed by a postfix that makes the whole expression a
+    /// call or an index — `first(` , `h.touch(` , `values[0]` — so a
+    /// `;`-less statement may start there. A bare name or a plain field access
+    /// stays a value statement and still needs its `;`, because the next
+    /// expression may be its operand.
+    fn starts_call_or_index(&self) -> bool {
+        let mut offset = 1;
+        loop {
+            match self.nth_kind(offset) {
+                TokenKind::LParen | TokenKind::LBracket => return true,
+                TokenKind::Dot => {
+                    if !matches!(
+                        self.nth_kind(offset + 1),
+                        TokenKind::Ident | TokenKind::SelfKw
+                    ) {
+                        return false;
+                    }
+                    offset += 2;
+                }
                 _ => return false,
             }
         }

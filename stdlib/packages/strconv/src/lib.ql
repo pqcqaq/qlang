@@ -73,7 +73,7 @@ fn build(block: *mut U8, bytes: Int) -> String {
     return out
 }
 
-fn store_byte(block: *mut U8, index: Int, byte: Int) -> Int {
+fn store_byte(block: *mut U8, index: Int, byte: Int) {
     let cursor: *mut U8 = unsafe {
         block + index
     }
@@ -81,7 +81,6 @@ fn store_byte(block: *mut U8, index: Int, byte: Int) -> Int {
     unsafe {
         *cursor = narrowed;
     }
-    return 0
 }
 
 /// `normalized_radix` folds an unsupported base into `10` so that every public
@@ -145,15 +144,15 @@ pub fn format_int_radix(value: Int, radix: Int) -> String {
         let digit: U64 = remaining % wide_radix
         remaining = remaining / wide_radix
         cursor = cursor - 1
-        let ignored = store_byte(block, cursor, digit_byte(digit as Int))
+        store_byte(block, cursor, digit_byte(digit as Int))
     }
     if cursor == width {
         cursor = width - 1
-        let ignored = store_byte(block, cursor, 48)
+        store_byte(block, cursor, 48)
     }
     if value < 0 {
         cursor = cursor - 1
-        let ignored = store_byte(block, cursor, 45)
+        store_byte(block, cursor, 45)
     }
     return build(block, width)
 }
@@ -185,17 +184,17 @@ pub fn format_bool(value: Bool) -> String {
     if value {
         first = 116
     }
-    let stored_first = store_byte(block, 0, first)
+    store_byte(block, 0, first)
     if value {
-        let rest: Int = store_byte(block, 1, 114)
-        let tail: Int = store_byte(block, 2, 117)
-        let last: Int = store_byte(block, 3, 101)
+        store_byte(block, 1, 114)
+        store_byte(block, 2, 117)
+        store_byte(block, 3, 101)
         return build(block, 4)
     }
-    let second: Int = store_byte(block, 1, 97)
-    let third: Int = store_byte(block, 2, 108)
-    let fourth: Int = store_byte(block, 3, 115)
-    let fifth: Int = store_byte(block, 4, 101)
+    store_byte(block, 1, 97)
+    store_byte(block, 2, 108)
+    store_byte(block, 3, 115)
+    store_byte(block, 4, 101)
     return build(block, 5)
 }
 

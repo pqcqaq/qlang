@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ql_ast::{ExprKind, ItemKind, Param, PatternKind, StmtKind, TypeExprKind, Visibility};
+use ql_ast::{
+    BinaryOp, Block, ExprKind, ItemKind, Param, PatternKind, StmtKind, TypeExprKind, Visibility,
+};
 use ql_parser::parse_source;
 
 fn fixture(path: &str) -> PathBuf {
@@ -943,9 +945,156 @@ fn main() {
     );
 }
 
+#[test]
+fn accepts_call_statements_without_semicolons() {
+    let source = r#"
+fn first(x: Int) -> Int { return x }
+
+fn main() -> Int {
+    first(1)
+    first(2)
+    return 42
+}
+"#;
+    let module = parse_source(source).expect("a call statement should need no semicolon");
+    let body = function_body(&module, "main");
+    assert_eq!(
+        semicolonless_expr_statements(body),
+        2,
+        "both calls should be expression statements without a `;`"
+    );
+}
+
+#[test]
+fn accepts_method_call_statements_without_semicolons() {
+    let source = r#"
+struct Holder { value: Int }
+
+impl Holder {
+    pub fn touch(self) -> Int { return self.value }
+    pub fn poke(self) -> Int { return self.value }
+}
+
+fn first(x: Int) -> Int { return x }
+
+fn main() -> Int {
+    let holder: Holder = Holder { value: 1 }
+    first(1)
+    holder.touch()
+    holder.poke()
+    return 42
+}
+"#;
+    let module = parse_source(source).expect("method call statements should need no semicolon");
+    let body = function_body(&module, "main");
+    assert_eq!(
+        semicolonless_expr_statements(body),
+        3,
+        "the call, `holder.touch()` and `holder.poke()` are all statements"
+    );
+}
+
+#[test]
+fn accepts_index_statements_without_semicolons() {
+    let source = r#"
+fn main() -> Int {
+    let values: [Int; 2] = [1, 2]
+    values[0]
+    values[1]
+    return 42
+}
+"#;
+    let module = parse_source(source).expect("index statements should need no semicolon");
+    let body = function_body(&module, "main");
+    assert_eq!(
+        semicolonless_expr_statements(body),
+        2,
+        "`values[0]` and `values[1]` are separate index statements"
+    );
+}
+
+#[test]
+fn accepts_call_statement_before_a_let() {
+    let source = r#"
+fn first(x: Int) -> Int { return x }
+
+fn main() -> Int {
+    first(1)
+    let value: Int = 2
+    return 42
+}
+"#;
+    let module =
+        parse_source(source).expect("a call statement before `let` should need no semicolon");
+    let body = function_body(&module, "main");
+    assert!(matches!(body.statements[0].kind, StmtKind::Expr { .. }));
+    assert!(matches!(body.statements[1].kind, StmtKind::Let { .. }));
+}
+
+#[test]
+fn keeps_assignment_statements_as_assignments() {
+    let source = r#"
+struct Items { values: [Int; 2] }
+
+fn main() -> Int {
+    var scalar: Int = 0
+    scalar = 1
+    var items: Items = Items { values: [0, 0] }
+    items.values[0] = 1
+    return 42
+}
+"#;
+    let module = parse_source(source).expect("assignments should still parse as statements");
+    let body = function_body(&module, "main");
+    for (index, stmt) in body.statements.iter().enumerate() {
+        if let StmtKind::Expr { expr, .. } = &stmt.kind {
+            assert!(
+                matches!(
+                    expr.kind,
+                    ExprKind::Binary {
+                        op: BinaryOp::Assign,
+                        ..
+                    }
+                ),
+                "statement {index} ({expr:?}) should be an assignment, not a call or an index"
+            );
+        }
+    }
+}
+
 fn is_block_shaped(expr: &ql_ast::Expr) -> bool {
     matches!(
         expr.kind,
         ExprKind::Block(_) | ExprKind::Unsafe(_) | ExprKind::If { .. } | ExprKind::Match { .. }
     )
+}
+
+/// Body of the item named `name`, so a test can name the function it means
+/// instead of counting items.
+fn function_body<'a>(module: &'a ql_ast::Module, name: &str) -> &'a Block {
+    let function = module
+        .items
+        .iter()
+        .find_map(|item| match &item.kind {
+            ItemKind::Function(function) if function.name == name => Some(function),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected a function named `{name}`"));
+    function.body.as_ref().expect("function body")
+}
+
+/// Count the expression statements in `body` that carry no `;`.
+fn semicolonless_expr_statements(body: &Block) -> usize {
+    body.statements
+        .iter()
+        .filter(|stmt| {
+            matches!(
+                stmt.kind,
+                StmtKind::Expr {
+                    terminated: false,
+                    ..
+                }
+            )
+        })
+        .count()
 }
