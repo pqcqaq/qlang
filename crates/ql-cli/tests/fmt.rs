@@ -80,6 +80,70 @@ return value
 }
 
 #[test]
+fn fmt_write_leaves_an_already_formatted_source_untouched() {
+    // `.qi` freshness is decided by comparing modification times, so a
+    // `fmt --write` that changes nothing must not bump the source's time.
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-fmt-write-idempotent");
+    let source_path = temp.write(
+        "src/lib.ql",
+        r#"
+pub fn one() -> Int {
+    return 1
+}
+"#,
+    );
+
+    let mut command = ql_command(&workspace_root);
+    command.arg("fmt").arg(&source_path).arg("--write");
+    let first = run_command_capture(&mut command, "`ql fmt --write` on formatted source");
+    let (stdout, stderr) = expect_success(
+        "fmt-write-idempotent",
+        "`ql fmt --write` on formatted source",
+        &first,
+    )
+    .expect("formatting an already formatted source should succeed");
+    expect_empty_stdout(
+        "fmt-write-idempotent",
+        "`ql fmt --write` on formatted source",
+        &stdout,
+    )
+    .expect("formatting should not print the source when writing");
+    expect_empty_stderr(
+        "fmt-write-idempotent",
+        "`ql fmt --write` on formatted source",
+        &stderr,
+    )
+    .expect("formatting should keep stderr empty");
+
+    let before = read_modified(&source_path);
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+
+    let mut command = ql_command(&workspace_root);
+    command.arg("fmt").arg(&source_path).arg("--write");
+    let second = run_command_capture(&mut command, "`ql fmt --write` on formatted source again");
+    expect_success(
+        "fmt-write-idempotent",
+        "`ql fmt --write` on formatted source again",
+        &second,
+    )
+    .expect("formatting an already formatted source should keep succeeding");
+
+    let after = read_modified(&source_path);
+    assert_eq!(
+        before, after,
+        "`ql fmt --write` rewrote a source it did not change"
+    );
+}
+
+fn read_modified(path: &std::path::Path) -> std::time::SystemTime {
+    std::fs::metadata(path)
+        .unwrap_or_else(|error| panic!("stat `{}`: {error}", path.display()))
+        .modified()
+        .unwrap_or_else(|error| panic!("read modification time of `{}`: {error}", path.display()))
+}
+
+#[test]
 fn fmt_rejects_unexpected_arguments_and_options() {
     let workspace_root = workspace_root();
     let temp = TempDir::new("ql-fmt-args");

@@ -68,7 +68,10 @@ pub(crate) fn format_path(path: &Path, write: bool) -> Result<(), u8> {
 
     match format_source(&source) {
         Ok(formatted) => {
-            if write {
+            // Writing an unchanged file would bump its modification time, and
+            // `.qi` freshness is decided by comparing those times, so a
+            // formatting pass that changes nothing must not touch the file.
+            if write && formatted != source {
                 write_file_atomically(path, &formatted).map_err(|error| {
                     eprintln!(
                         "error: failed to write formatted source `{}` atomically: {error}",
@@ -76,7 +79,7 @@ pub(crate) fn format_path(path: &Path, write: bool) -> Result<(), u8> {
                     );
                     1
                 })?;
-            } else {
+            } else if !write {
                 print!("{formatted}");
             }
             Ok(())
