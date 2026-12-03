@@ -530,10 +530,11 @@ pub fn free_string(text: String) -> Int {
     return 0
 }
 
-/// The `String` ABI is `{ i64 length, *U8 bytes }`, and this is the only
-/// place that reads its pointer field as raw memory. `text.len()`
-/// (`std.string`) answers the length half, but no method hands out the data
-/// pointer, and the `_w` entry points, `fwrite` and `free` all need one.
+/// The `String` ABI is `{ ptr, i64 }` -- the data pointer first, the length
+/// second (`crates/ql-codegen-llvm/src/abi.rs`) -- and this is the only place
+/// that reads its pointer field as raw memory. `text.len()` (`std.string`)
+/// answers the length half, but no method hands out the data pointer, and the
+/// `_w` entry points, `fwrite` and `free` all need one.
 fn text_base(text: String) -> *const U8 {
     let view: *const *const U8 = unsafe {
         (&text) as *const *const U8
