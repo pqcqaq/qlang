@@ -99,7 +99,7 @@ docs/                   VitePress 文档站、路线图、设计稿
 
 `ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 318 个跟踪文件都受版本控制（实测于 2026-12-03：94 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 的 `.ql`、2 个 `README`）。
 
-规模参考（实测于 2026-12-03）：`crates/` 下 490192 行 Rust（约 49 万，含测试）与 1085 个 `.rs` 文件，`ql-cli` 456 个 `.rs`，`ql-lsp` 437 个 `.rs`。
+规模参考（实测于 2026-12-03）：`crates/` 下 491568 行 Rust（约 49 万，含测试）与 1088 个 `.rs` 文件，`ql-cli` 459 个 `.rs`，`ql-lsp` 437 个 `.rs`。
 
 ## 后端
 
