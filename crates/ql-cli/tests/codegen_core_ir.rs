@@ -264,6 +264,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/match_flow_diverging_arms.ll",
             context: "a `match` arm that leaves the expression through a call whose callee returns `Never` ends its own arm block with `unreachable` after a `call void`, while the arms that do produce a value still write the arm's temporary and the join block stores it, so the diverging arm costs no store into the match temporary LLVM IR regression",
         },
+        CoreIrCase {
+            name: "diverging_if_statement_llvm_ir",
+            source_relative: "fixtures/codegen/pass/diverging_if_statement.ql",
+            expected_relative: "tests/codegen/pass/diverging_if_statement.ll",
+            context: "an `if` whose every arm leaves the function never produces a value, so in statement position it allocates no destination temporary and both branches end with `unreachable`, and the same `if` bound by a `let` without an annotation lowers the same way instead of writing an untyped temporary (a `store void void` before) LLVM IR regression",
+        },
     ]
 }
 

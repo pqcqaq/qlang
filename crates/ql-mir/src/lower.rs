@@ -1243,6 +1243,15 @@ impl<'a> BodyBuilder<'a> {
                 ty: _,
                 value,
             } => {
+                // A value whose type is `Never` is never produced on any path, so the
+                // binding it feeds is never created either: lowering the initializer into a
+                // destination temporary would give that temporary no value on any path (and
+                // no type in the backend). The initializer runs as a statement instead, it
+                // leaves the function, and nothing after this `let` is reachable.
+                if self.expr_is_never(*value) {
+                    self.lower_diverging_expr_statement(*value, current, scope);
+                    return None;
+                }
                 let (current, operand) = self.lower_expr_to_operand(*value, current, scope);
                 self.emit_pattern_binding(current, *pattern, scope, *mutable, operand);
                 if !*mutable
@@ -1448,9 +1457,10 @@ impl<'a> BodyBuilder<'a> {
         self.typeck.expr_ty(expr_id).is_some_and(|ty| ty.is_never())
     }
 
-    /// Lower a statement-position expression whose type is `Never`. The call itself still
-    /// runs — it is what leaves the function — but nothing after it does, so the block
-    /// ends with `Terminate` and `lower_scoped_block` stops lowering the rest of the block.
+    /// Lower a statement-position expression whose type is `Never`. The work the expression
+    /// does still runs — it is what leaves the function — but nothing after it does, so the
+    /// block ends with `Terminate` and `lower_scoped_block` stops lowering the rest of the
+    /// block.
     fn lower_diverging_expr_statement(
         &mut self,
         expr_id: ExprId,
@@ -1464,9 +1474,133 @@ impl<'a> BodyBuilder<'a> {
                 self.push_statement(current, expr.span, StatementKind::Eval { value });
                 current
             }
+            // A control-flow expression whose every arm leaves the function has no value on
+            // any path, so it has no place to write one into: allocating a temporary for it
+            // would give that temporary no type (`store void void` in the backend). The
+            // branches are lowered as statements of their own instead, which is the shape a
+            // live `if`/`match`/block already lowers to, minus the destination.
+            ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Unsafe(_) => self.lower_diverging_control_flow(expr_id, current, scope),
             _ => self.lower_expr_statement(expr_id, current, scope),
         };
         self.set_terminator(current, expr.span, TerminatorKind::Terminate);
+    }
+
+    /// Lower a diverging `if`/`match`/block without a destination, returning the block that
+    /// its branches continue in. No branch reaches that block (they all leave the function),
+    /// so the caller turns it into an unreachable one.
+    fn lower_diverging_control_flow(
+        &mut self,
+        expr_id: ExprId,
+        entry: BasicBlockId,
+        scope: ScopeId,
+    ) -> BasicBlockId {
+        let expr = self.hir.expr(expr_id);
+        let after = self.new_block(expr.span);
+
+        match &expr.kind {
+            ExprKind::Block(block_id) => {
+                let child = self.alloc_scope(
+                    self.hir.block(*block_id).span,
+                    ScopeKind::Block,
+                    Some(scope),
+                );
+                self.lower_scoped_block(*block_id, entry, child, None, after);
+            }
+            ExprKind::Unsafe(block_id) => {
+                let child = self.alloc_scope(
+                    self.hir.block(*block_id).span,
+                    ScopeKind::UnsafeBlock,
+                    Some(scope),
+                );
+                self.lower_scoped_block(*block_id, entry, child, None, after);
+            }
+            ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                let (condition_block, condition_value) =
+                    self.lower_expr_to_operand(*condition, entry, scope);
+                let then_entry = self.new_block(self.hir.block(*then_branch).span);
+                let else_entry = self.new_block(expr.span);
+                self.set_terminator(
+                    condition_block,
+                    expr.span,
+                    TerminatorKind::Branch {
+                        condition: condition_value,
+                        then_target: then_entry,
+                        else_target: else_entry,
+                    },
+                );
+
+                let then_scope = self.alloc_scope(
+                    self.hir.block(*then_branch).span,
+                    ScopeKind::Block,
+                    Some(scope),
+                );
+                self.lower_scoped_block(*then_branch, then_entry, then_scope, None, after);
+
+                if let Some(else_expr) = else_branch {
+                    self.lower_diverging_expr_statement(*else_expr, else_entry, scope);
+                } else {
+                    self.set_terminator(else_entry, expr.span, TerminatorKind::Terminate);
+                }
+            }
+            ExprKind::Match { value, arms } => {
+                let (dispatch, scrutinee) = self.lower_expr_to_operand(*value, entry, scope);
+                let (dispatch, scrutinee) =
+                    self.materialize_operand(dispatch, scope, expr.span, scrutinee);
+
+                let mut lowered_arms = Vec::with_capacity(arms.len());
+                for arm in arms {
+                    let arm_entry = self.new_block(self.hir.expr(arm.body).span);
+                    let arm_scope = self.alloc_scope(
+                        self.hir.expr(arm.body).span,
+                        ScopeKind::MatchArm,
+                        Some(scope),
+                    );
+                    self.emit_pattern_binding(
+                        arm_entry,
+                        arm.pattern,
+                        arm_scope,
+                        false,
+                        Operand::Place(Place::local(scrutinee)),
+                    );
+                    self.lower_diverging_expr_statement(arm.body, arm_entry, arm_scope);
+                    lowered_arms.push(MatchArmTarget {
+                        pattern: arm.pattern,
+                        guard: arm.guard,
+                        target: arm_entry,
+                    });
+                }
+
+                let else_target = if self.typeck.match_is_nonexhaustive(expr_id) {
+                    let trap = self.new_block(expr.span);
+                    self.set_terminator(trap, expr.span, TerminatorKind::Terminate);
+                    trap
+                } else {
+                    after
+                };
+                self.set_terminator(
+                    dispatch,
+                    expr.span,
+                    TerminatorKind::Match {
+                        scrutinee: Operand::Place(Place::local(scrutinee)),
+                        arms: lowered_arms,
+                        else_target,
+                    },
+                );
+            }
+            _ => {
+                let current = self.lower_expr_statement(expr_id, entry, scope);
+                self.set_terminator(current, expr.span, TerminatorKind::Goto { target: after });
+            }
+        }
+
+        after
     }
 
     fn lower_expr_statement(

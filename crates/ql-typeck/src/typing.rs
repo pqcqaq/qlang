@@ -1206,12 +1206,12 @@ impl<'a> Checker<'a> {
         match &self.module.expr(expr_id).kind {
             ExprKind::Block(block_id) => {
                 self.check_block_statement(*block_id);
-                self.expr_types.insert(expr_id, void_ty());
+                self.insert_statement_expr_type(expr_id);
             }
             ExprKind::Unsafe(block_id) => {
                 let block_id = *block_id;
                 self.check_unsafe_block_statement(block_id);
-                self.expr_types.insert(expr_id, void_ty());
+                self.insert_statement_expr_type(expr_id);
             }
             ExprKind::If {
                 condition,
@@ -1223,12 +1223,29 @@ impl<'a> Checker<'a> {
                 if let Some(else_expr) = else_branch {
                     self.check_expr_statement(*else_expr);
                 }
-                self.expr_types.insert(expr_id, void_ty());
+                self.insert_statement_expr_type(expr_id);
             }
             _ => {
                 self.check_expr(expr_id, None);
             }
         }
+    }
+
+    /// Type a statement-position expression from how control flows out of it.
+    ///
+    /// An expression statement produces no value, so it is `Void` — unless no path through it
+    /// ever hands control back to the enclosing block. Such a statement is a bottom value, and
+    /// typing it `Void` would claim it produces one: a diverging `if` in statement position
+    /// would then be lowered into a destination temporary that `Void` never fills, which the
+    /// backend cannot give a type. `Never` says what is true — the statement leaves — and the
+    /// MIR lowering for a `Never` statement stops the block there.
+    fn insert_statement_expr_type(&mut self, expr_id: ExprId) {
+        let ty = if self.expr_flow(expr_id).falls_through {
+            void_ty()
+        } else {
+            never_ty()
+        };
+        self.expr_types.insert(expr_id, ty);
     }
 
     fn check_unsafe_block(&mut self, block_id: BlockId) -> Ty {

@@ -91,3 +91,80 @@ struct Holder {
     );
     assert!(rendered.contains("`value` has type `Never`"), "{rendered}");
 }
+
+#[test]
+fn a_diverging_if_in_statement_position_types_as_never() {
+    // A statement-position `if` produces no value, but when no branch hands control back it
+    // is not a `Void` statement either: it is a bottom value. Typing it `Void` claimed it
+    // produced one, and MIR then gave it a destination temporary that `Void` never filled,
+    // which the backend could not type (`could not infer LLVM type for MIR local`).
+    let source = r#"
+extern "c" fn exit(code: Int) -> Never
+
+fn fail(code: Int) -> Never {
+    exit(code);
+}
+
+fn stop_statement(flag: Bool) -> Int {
+    if flag {
+        fail(2)
+    } else {
+        fail(3)
+    }
+    return 4
+}
+"#;
+    let (module, result) = support::analyze(source);
+    assert_eq!(result.diagnostics().len(), 0);
+
+    let function = match &module.item(module.items[2]).kind {
+        ql_hir::ItemKind::Function(function) => function,
+        other => panic!("expected a function item, found {other:?}"),
+    };
+    let body = module.block(function.body.expect("function body"));
+    let statement = module.stmt(body.statements[0]);
+    let ql_hir::StmtKind::Expr { expr, .. } = &statement.kind else {
+        panic!(
+            "expected an expression statement, found {:?}",
+            statement.kind
+        );
+    };
+    let ty = result.expr_ty(*expr).expect("the statement is typed");
+    assert!(
+        ty.is_never(),
+        "expected the diverging `if` statement to type as `Never`, found `{ty}`"
+    );
+}
+
+#[test]
+fn a_diverging_if_bound_by_an_unannotated_let_types_as_never() {
+    let source = r#"
+extern "c" fn exit(code: Int) -> Never
+
+fn fail(code: Int) -> Never {
+    exit(code);
+}
+
+fn stop_binding(flag: Bool) -> Int {
+    let value = if flag { fail(5) } else { fail(6) }
+    return value
+}
+"#;
+    let (module, result) = support::analyze(source);
+    assert_eq!(result.diagnostics().len(), 0);
+
+    let function = match &module.item(module.items[2]).kind {
+        ql_hir::ItemKind::Function(function) => function,
+        other => panic!("expected a function item, found {other:?}"),
+    };
+    let body = module.block(function.body.expect("function body"));
+    let statement = module.stmt(body.statements[0]);
+    let ql_hir::StmtKind::Let { value, .. } = &statement.kind else {
+        panic!("expected a `let` statement, found {:?}", statement.kind);
+    };
+    let ty = result.expr_ty(*value).expect("the initializer is typed");
+    assert!(
+        ty.is_never(),
+        "expected the diverging `if` initializer to type as `Never`, found `{ty}`"
+    );
+}
