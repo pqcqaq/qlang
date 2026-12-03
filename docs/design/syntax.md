@@ -288,6 +288,7 @@ opaque type UserId = U64
 - 非 opaque 的 `type` 别名在成员访问、方法解析（`impl` 与 `extend` 的接收者）、下标与下标赋值投影上一律透明：`type Points = [Int; 2]` 的 `points[1]` 可读可写，`type Port = Int` 叠加 `extend Port` 的方法也能直接调用
 - 泛型别名按实参展开：`type Pair[T] = (T, T)` 的 `Pair[Int]` 可以赋值和下标（下标语法 `pair[1]` 可用；点号元组字段 `pair.0` 仍是 parser 缺口）
 - 别名环报一条诊断而不是被深度上限静默截断，经容器的环同样能抓到：`type A = B` 加 `type B = A` 报 ``cyclic type alias `A`; the chain is A -> B -> A``，`type A = [A; 3]` 同理
+- 后端同样按别名目标分派，不再是「不支持」：别名参数的字段投影、别名 `enum` 的 `match`、别名 `struct` 的解构模式、别名泛型 `struct` 的字面量都直接 lowering（**实测于 2026-12-03**，回归 `crates/ql-codegen-llvm/src/tests/transparent_type_alias.rs`）
 - `opaque type` 造出独立类型，可以给变量标注，但仍无法从底层值构造。`let id: UserId = 1` 报类型不匹配；`1 as UserId` 报 ``cast from `Int` to `UserId` is not supported by `as` yet; only integer to integer, pointer to pointer, and pointer to integer casts are supported``。`as` 不认 opaque 别名，把底层值变成 `UserId` 仍是缺口
 
 ## 4. 类型声明

@@ -14,7 +14,7 @@ use crate::abi::{const_or_static_item_type, is_supported_capture_ty};
 use crate::emitter::ModuleEmitter;
 use crate::layout::{FunctionSignature, SignatureTable, callable_ty_from_signature};
 use crate::literals::llvm_integer_literal;
-use crate::naming::is_void_ty;
+use crate::naming::{is_void_ty, transparent_backend_value_ty};
 use crate::shapes::{
     CleanupCapturingClosureAssignment, CleanupCapturingClosureBinding,
     CleanupCapturingClosureBindingValue, CleanupDirectCapturingClosureExpr,
@@ -448,7 +448,7 @@ fn supported_guard_scalar_expr(
                 Some(arm_pattern),
                 *left,
             )?;
-            let target_kind = guard_scalar_kind_for_ty(&target_ty)?;
+            let target_kind = guard_scalar_kind_for_ty(module, resolution, &target_ty)?;
             let value_kind = supported_guard_scalar_expr(
                 module,
                 resolution,
@@ -549,7 +549,9 @@ fn supported_guard_scalar_expr(
         .filter(|kind| *kind == GuardScalarKind::Int),
         hir::ExprKind::Unary {
             op: UnaryOp::Await, ..
-        } => typeck.expr_ty(expr_id).and_then(guard_scalar_kind_for_ty),
+        } => typeck
+            .expr_ty(expr_id)
+            .and_then(|ty| guard_scalar_kind_for_ty(module, resolution, &ty)),
         hir::ExprKind::Call { callee, args } => supported_guard_call_expr(
             module,
             resolution,
@@ -567,7 +569,7 @@ fn supported_guard_scalar_expr(
             {
                 let local = mir_local_for_hir_local(body, *local_id)?;
                 let ty = local_types.get(&local)?;
-                guard_scalar_kind_for_ty(ty)
+                guard_scalar_kind_for_ty(module, resolution, ty)
             }
             Some(ValueResolution::Item(_)) | Some(ValueResolution::Import(_)) => {
                 if guard_literal_bool(module, resolution, expr_id).is_some() {
@@ -593,7 +595,7 @@ fn supported_guard_scalar_expr(
                 Some(arm_pattern),
                 expr_id,
             )
-            .and_then(|ty| guard_scalar_kind_for_ty(&ty)),
+            .and_then(|ty| guard_scalar_kind_for_ty(module, resolution, &ty)),
         },
         hir::ExprKind::Member { .. } | hir::ExprKind::Bracket { .. } => {
             if guard_literal_bool(module, resolution, expr_id).is_some() {
@@ -611,7 +613,7 @@ fn supported_guard_scalar_expr(
                     Some(arm_pattern),
                     expr_id,
                 )
-                .and_then(|ty| guard_scalar_kind_for_ty(&ty))
+                .and_then(|ty| guard_scalar_kind_for_ty(module, resolution, &ty))
             }
         }
         hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
@@ -666,11 +668,19 @@ fn supported_guard_call_expr(
         callee_expr,
         args,
     )?;
-    let return_kind = guard_scalar_kind_for_ty(&return_ty)?;
+    let return_kind = guard_scalar_kind_for_ty(module, resolution, &return_ty)?;
     Some(return_kind)
 }
 
-pub(crate) fn guard_scalar_kind_for_ty(ty: &Ty) -> Option<GuardScalarKind> {
+/// The guard scalar class of `ty`, seeing through a transparent `type` alias:
+/// `type Flag = Bool` is a bool guard, `type Count = Int` an integer one.
+pub(crate) fn guard_scalar_kind_for_ty(
+    module: &hir::Module,
+    resolution: &ResolutionMap,
+    ty: &Ty,
+) -> Option<GuardScalarKind> {
+    let expanded = transparent_backend_value_ty(module, resolution, ty);
+    let ty = &expanded;
     if ty.is_bool() {
         Some(GuardScalarKind::Bool)
     } else if ty.compatible_with(&Ty::Builtin(BuiltinType::Int)) {
@@ -4395,7 +4405,7 @@ fn supported_guard_call<'a>(
         let ordered_args = ordered_guard_call_args(args, signature)?;
         for (arg, param) in ordered_args.iter().copied().zip(signature.params.iter()) {
             let expr_id = guard_call_arg_expr(arg);
-            if let Some(expected_kind) = guard_scalar_kind_for_ty(&param.ty) {
+            if let Some(expected_kind) = guard_scalar_kind_for_ty(module, resolution, &param.ty) {
                 let actual_kind = supported_guard_scalar_expr(
                     module,
                     resolution,
@@ -4457,7 +4467,7 @@ fn supported_guard_call<'a>(
         }
         for (arg, param_ty) in args.iter().zip(params.iter()) {
             let expr_id = guard_call_arg_expr(arg);
-            if let Some(expected_kind) = guard_scalar_kind_for_ty(param_ty) {
+            if let Some(expected_kind) = guard_scalar_kind_for_ty(module, resolution, param_ty) {
                 let actual_kind = supported_guard_scalar_expr(
                     module,
                     resolution,
@@ -4514,7 +4524,7 @@ fn supported_guard_call<'a>(
     }
     for (arg, param_ty) in args.iter().zip(params.iter()) {
         let expr_id = guard_call_arg_expr(arg);
-        if let Some(expected_kind) = guard_scalar_kind_for_ty(param_ty) {
+        if let Some(expected_kind) = guard_scalar_kind_for_ty(module, resolution, param_ty) {
             let actual_kind = supported_guard_scalar_expr(
                 module,
                 resolution,

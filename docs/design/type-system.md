@@ -77,7 +77,7 @@ trait 方法在 `check` 阶段可用。类型检查器在成员查找里同时�
 
 期望类型上下文是工作项，属目标。完整泛型单态化未完成，见[当前支持基线](/roadmap/current-supported-surface)。
 
-类型别名按实参展开：非 opaque 的 `type` 在成员访问、方法接收者、下标与下标赋值投影上透明，泛型别名 `type Pair[T] = (T, T)` 的 `Pair[Int]` 可以赋值和下标；别名环报一条 `cyclic type alias` 诊断，不再被深度上限静默截断。
+类型别名按实参展开：非 opaque 的 `type` 在成员访问、方法接收者、下标与下标赋值投影上透明，泛型别名 `type Pair[T] = (T, T)` 的 `Pair[Int]` 可以赋值和下标；别名环报一条 `cyclic type alias` 诊断，不再被深度上限静默截断。同一展开也施加于 LLVM 后端的类型分派点：`transparent_backend_value_ty` 对字段投影、`match` 的检测索与解构、别名泛型 `struct` 的字面量与标注都带上参数替换；`opaque type` 不展开，仍然是名义类型。
 
 ## trait / protocol
 

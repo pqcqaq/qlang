@@ -121,3 +121,4 @@ mod literals;
 mod match_lowering;
 mod qualified_struct_literal;
 mod static_storage;
+mod transparent_type_alias;

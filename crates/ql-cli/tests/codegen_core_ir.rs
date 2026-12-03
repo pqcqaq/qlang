@@ -43,6 +43,12 @@ fn core_ir_codegen_cases_match() {
 fn core_ir_cases() -> &'static [CoreIrCase] {
     &[
         CoreIrCase {
+            name: "type_alias_dispatch_llvm_ir",
+            source_relative: "fixtures/codegen/pass/type_alias_dispatch.ql",
+            expected_relative: "tests/codegen/pass/type_alias_dispatch.ll",
+            context: "transparent type alias dispatch LLVM IR regression",
+        },
+        CoreIrCase {
             name: "qualified_struct_literal_llvm_ir",
             source_relative: "fixtures/codegen/pass/qualified_struct_literal.ql",
             expected_relative: "tests/codegen/pass/qualified_struct_literal.ll",

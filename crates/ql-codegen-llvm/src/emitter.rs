@@ -3324,14 +3324,22 @@ impl<'a> ModuleEmitter<'a> {
                     else_target,
                 } => {
                     let mut scratch = Vec::new();
-                    let scrutinee_ty = self.infer_operand_type(
-                        body,
-                        scrutinee,
-                        &local_types,
-                        &async_task_handles,
-                        &mut scratch,
-                        block.terminator.span,
-                    );
+                    let scrutinee_ty = self
+                        .infer_operand_type(
+                            body,
+                            scrutinee,
+                            &local_types,
+                            &async_task_handles,
+                            &mut scratch,
+                            block.terminator.span,
+                        )
+                        // A transparent `type` alias is the type it expands to, so the
+                        // lowering class must be chosen from the target: an aliased enum,
+                        // struct, `Bool`, `Int` or `String` scrutinee lowers exactly
+                        // like its direct spelling. Opaque aliases stay nominal.
+                        .map(|ty| {
+                            transparent_backend_value_ty(self.input.hir, self.input.resolution, &ty)
+                        });
                     let Some(match_lowering) = (match scrutinee_ty {
                         Some(Ty::Builtin(BuiltinType::Bool)) => {
                             let mut true_target = None;
@@ -5177,7 +5185,9 @@ impl<'a> ModuleEmitter<'a> {
         else {
             return false;
         };
-        if guard_scalar_kind_for_ty(&target_ty) != Some(expected_kind) {
+        if guard_scalar_kind_for_ty(self.input.hir, self.input.resolution, &target_ty)
+            != Some(expected_kind)
+        {
             return false;
         }
 
@@ -6672,7 +6682,7 @@ impl<'a> ModuleEmitter<'a> {
     ) -> Option<Ty> {
         let struct_ty = expected_ty
             .filter(|ty| matches!(ty, Ty::Item { .. }))
-            .cloned()
+            .map(|ty| transparent_backend_value_ty(self.input.hir, self.input.resolution, ty))
             .or_else(|| self.resolve_local_struct_path(path))
             .or_else(|| self.resolve_declared_struct_ty(expected_ty));
         let Some(struct_ty) = struct_ty else {
@@ -6795,7 +6805,7 @@ impl<'a> ModuleEmitter<'a> {
     ) -> Option<Ty> {
         let enum_ty = expected_ty
             .filter(|ty| matches!(ty, Ty::Item { .. }))
-            .cloned()
+            .map(|ty| transparent_backend_value_ty(self.input.hir, self.input.resolution, ty))
             .or_else(|| self.resolve_local_struct_path(path));
         let Some(enum_ty) = enum_ty else {
             ctx.diagnostics.push(unsupported(
@@ -8536,6 +8546,15 @@ impl<'a> ModuleEmitter<'a> {
                 Ok(format!("{{ {} }}", field_types.join(", ")))
             }
             Ty::Item { item_id, args, .. } => {
+                // A transparent `type` alias has the layout of its target, so it
+                // lowers exactly like the direct spelling — including a generic
+                // alias such as `type IntWrap = Wrap[Int]`, whose target needs
+                // its arguments substituted before it can be lowered.
+                let expanded_ty =
+                    transparent_backend_value_ty(self.input.hir, self.input.resolution, ty);
+                if expanded_ty != *ty {
+                    return self.lower_llvm_type(&expanded_ty, span, context);
+                }
                 let _unfolding = Self::enter_unfolding(*item_id, args, ty, span, context)?;
                 match &self.input.hir.item(*item_id).kind {
                     ItemKind::Struct(_) => {
@@ -8550,10 +8569,6 @@ impl<'a> ModuleEmitter<'a> {
                         ))
                     }
                     ItemKind::Enum(_) => Ok(self.enum_lowering(ty, span, context)?.llvm_ty),
-                    ItemKind::TypeAlias(alias) if args.is_empty() => {
-                        let target_ty = lower_type(self.input.hir, self.input.resolution, alias.ty);
-                        self.lower_llvm_type(&target_ty, span, context)
-                    }
                     _ => lower_llvm_type(ty, span, context),
                 }
             }
@@ -8606,6 +8621,13 @@ impl<'a> ModuleEmitter<'a> {
                 })
             }
             Ty::Item { item_id, args, .. } => {
+                // A transparent `type` alias has the layout of its target, so
+                // its ABI size and alignment are the target's.
+                let expanded_ty =
+                    transparent_backend_value_ty(self.input.hir, self.input.resolution, ty);
+                if expanded_ty != *ty {
+                    return self.loadable_abi_layout(&expanded_ty, span, context);
+                }
                 let _unfolding = Self::enter_unfolding(*item_id, args, ty, span, context)?;
                 match &self.input.hir.item(*item_id).kind {
                     ItemKind::Struct(_) => {
@@ -8625,10 +8647,6 @@ impl<'a> ModuleEmitter<'a> {
                         })
                     }
                     ItemKind::Enum(_) => Ok(self.enum_lowering(ty, span, context)?.layout),
-                    ItemKind::TypeAlias(alias) if args.is_empty() => {
-                        let target_ty = lower_type(self.input.hir, self.input.resolution, alias.ty);
-                        self.loadable_abi_layout(&target_ty, span, context)
-                    }
                     _ => {
                         let layout = scalar_abi_layout(ty, span, context)?;
                         Ok(LoadableAbiLayout {
@@ -8659,6 +8677,12 @@ impl<'a> ModuleEmitter<'a> {
         // the declaration its last segment names before giving up on it.
         let declared_ty = self.resolve_declared_struct_ty(Some(ty));
         let ty = declared_ty.as_ref().unwrap_or(ty);
+        // A transparent `type` alias names the very type it expands to, so this
+        // struct's fields are the target's fields. Dispatching on the alias item
+        // itself would treat it as an opaque nominal type and reject a projection
+        // the type checker already accepted.
+        let expanded_ty = transparent_backend_value_ty(self.input.hir, self.input.resolution, ty);
+        let ty = &expanded_ty;
         let Ty::Item { item_id, args, .. } = ty else {
             return Err(Diagnostic::error(format!(
                 "LLVM IR backend foundation does not support {context} `{ty}` yet"
@@ -8667,6 +8691,15 @@ impl<'a> ModuleEmitter<'a> {
         };
         let item = self.input.hir.item(*item_id);
         let ItemKind::Struct(struct_decl) = &item.kind else {
+            if let ItemKind::TypeAlias(alias) = &item.kind {
+                return Err(unsupported(
+                    span,
+                    format!(
+                        "LLVM IR backend foundation cannot see through `type` alias `{}` for {context} because it is opaque or does not resolve to a struct",
+                        alias.name
+                    ),
+                ));
+            }
             return Err(Diagnostic::error(format!(
                 "LLVM IR backend foundation does not support {context} `{ty}` yet"
             ))
@@ -8705,6 +8738,11 @@ impl<'a> ModuleEmitter<'a> {
         span: Span,
         context: &str,
     ) -> Result<EnumLowering, Diagnostic> {
+        // An aliased enum spelling reaches dispatch as the alias item, but its tag
+        // and payload layout are the target enum's. Expand the transparent alias
+        // first so an aliased spelling lowers exactly like the direct one.
+        let expanded_ty = transparent_backend_value_ty(self.input.hir, self.input.resolution, ty);
+        let ty = &expanded_ty;
         let Ty::Item { item_id, args, .. } = ty else {
             return Err(Diagnostic::error(format!(
                 "LLVM IR backend foundation does not support {context} `{ty}` yet"
@@ -8713,6 +8751,15 @@ impl<'a> ModuleEmitter<'a> {
         };
         let item = self.input.hir.item(*item_id);
         let ItemKind::Enum(enum_decl) = &item.kind else {
+            if let ItemKind::TypeAlias(alias) = &item.kind {
+                return Err(unsupported(
+                    span,
+                    format!(
+                        "LLVM IR backend foundation cannot see through `type` alias `{}` for {context} because it is opaque or does not resolve to an enum",
+                        alias.name
+                    ),
+                ));
+            }
             return Err(Diagnostic::error(format!(
                 "LLVM IR backend foundation does not support {context} `{ty}` yet"
             ))

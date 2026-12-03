@@ -475,6 +475,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/90_sync_address_of_field_and_element.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_type_alias_transparent",
+            source_relative: "ramdon_tests/executable_examples/91_sync_type_alias_transparent.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

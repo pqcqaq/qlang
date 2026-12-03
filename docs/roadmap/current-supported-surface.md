@@ -164,7 +164,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 - free function。
 - `extern "c"` 声明与导出。
 - struct、enum。
-- 非 opaque、非泛型的 type alias。
+- 非 opaque 的 type alias（含泛型别名 `type Pair[T] = (T, T)`）。后端按**别名目标**分派、不再按别名本身分派：字段投影（含 `self` 接收者、数组元素、指针解引用）、`match`（别名 enum、别名 struct 的解构模式、沿别名进 enum 的 struct 变体模式）、别名泛型 struct 的字面量与 `let` 标注、以及别名标量的守卫式与字符串 `match`，现在都与直接写法产出同一份 IR。**实测于 2026-12-03**；回归 `crates/ql-codegen-llvm/src/tests/transparent_type_alias.rs`（10 条，基线 4369d0bf 上 10 条全红）、可执行例 `ramdon_tests/executable_examples/91_sync_type_alias_transparent.ql`（基线 exit 1，现在 42）、IR golden `fixtures/codegen/pass/type_alias_dispatch.ql`。`opaque type` 保持名义类型，仍不进这些分派点。
 - 受限 trait method 与 value bridge。
 
 trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包调用。证据：`crates/ql-cli/tests/project_run_dependency_public_types.rs:139-157`。

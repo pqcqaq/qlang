@@ -1168,6 +1168,16 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         value: &LoweredValue,
         span: Span,
     ) -> Option<LoweredValue> {
+        // The tests below compare against the value's own type, so an aliased
+        // aggregate is tested as the type it expands to.
+        let value = &LoweredValue {
+            ty: transparent_backend_value_ty(
+                self.emitter.input.hir,
+                self.emitter.input.resolution,
+                &value.ty,
+            ),
+            ..value.clone()
+        };
         match pattern_kind(self.emitter.input.hir, pattern) {
             PatternKind::Integer(_) | PatternKind::Path(_) => {
                 let literal = supported_integer_match_pattern(
@@ -1391,9 +1401,17 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         &mut self,
         output: &mut String,
         pattern: hir::PatternId,
-        value: LoweredValue,
+        mut value: LoweredValue,
         span: Span,
     ) {
+        // A pattern destructures the type its value actually has, so an aliased
+        // value must be destructured as its target: a `PatternKind::Struct` on an
+        // aliased enum is an enum payload pattern, not a struct pattern.
+        value.ty = transparent_backend_value_ty(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            &value.ty,
+        );
         match pattern_kind(self.emitter.input.hir, pattern) {
             PatternKind::Binding(local) => {
                 let binding_local = self
@@ -5230,7 +5248,15 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         block_id
                     )
                 };
-                let rendered = self.render_operand(output, scrutinee, terminator.span);
+                let mut rendered = self.render_operand(output, scrutinee, terminator.span);
+                // The lowering class was chosen from the alias target, so the
+                // scrutinee value must carry that same type here: pattern binding
+                // and the string comparisons both dispatch on `LoweredValue.ty`.
+                rendered.ty = transparent_backend_value_ty(
+                    self.emitter.input.hir,
+                    self.emitter.input.resolution,
+                    &rendered.ty,
+                );
                 match match_lowering {
                     SupportedMatchLowering::Bool {
                         true_target,
@@ -8162,7 +8188,9 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     });
                 self.render_const_expr(output, tail, expected_ty, span)
             }
-            hir::ExprKind::Question(inner) => self.render_const_expr(output, *inner, expected_ty, span),
+            hir::ExprKind::Question(inner) => {
+                self.render_const_expr(output, *inner, expected_ty, span)
+            }
             hir::ExprKind::Cast { expr: inner, ty } => {
                 let target_ty =
                     lower_type(self.emitter.input.hir, self.emitter.input.resolution, *ty);
@@ -9866,7 +9894,11 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         guard_binding: Option<&GuardBindingValue>,
     ) -> String {
         let expr_id = guard_call_arg_expr(arg);
-        let rendered = match guard_scalar_kind_for_ty(param_ty) {
+        let rendered = match guard_scalar_kind_for_ty(
+            self.emitter.input.hir,
+            self.emitter.input.resolution,
+            param_ty,
+        ) {
             Some(GuardScalarKind::Bool) => {
                 let rendered = self.render_bool_guard_expr(output, expr_id, span, guard_binding);
                 assert!(

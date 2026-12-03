@@ -9,6 +9,7 @@ use ql_mir::{BodyOwner, LocalOrigin};
 use ql_resolve::{BuiltinType, ResolutionMap};
 use ql_span::Span;
 use ql_typeck::{Ty, lower_type};
+use std::collections::BTreeMap;
 use std::env::consts::{ARCH, OS};
 
 pub(crate) fn for_iterable_slot_name(block_id: mir::BasicBlockId) -> String {
@@ -350,6 +351,16 @@ fn backend_value_compatible_inner(
     }
 }
 
+/// Expand one step of a transparent `type` alias, the backend's counterpart of
+/// `ql_typeck`'s `transparent_value_alias_target`.
+///
+/// A generic alias keeps its arguments substituted, so `type WrapOnce[T] = Wrap[T]`
+/// written as `WrapOnce[Int]` expands to `Wrap[Int]` instead of to the
+/// unsubstituted `Wrap[T]`. Opaque aliases stay nominal: their values never
+/// equal the target type, so no backend dispatch may see through them.
+///
+/// `None` means "not a transparent alias with a matching argument list", which
+/// leaves the caller looking at the alias spelling itself.
 fn transparent_backend_value_alias_target(
     module: &hir::Module,
     resolution: &ResolutionMap,
@@ -358,16 +369,27 @@ fn transparent_backend_value_alias_target(
     let Ty::Item { item_id, args, .. } = ty else {
         return None;
     };
-    if !args.is_empty() {
+    let ItemKind::TypeAlias(alias) = &module.item(*item_id).kind else {
+        return None;
+    };
+    if alias.is_opaque || alias.generics.len() != args.len() {
         return None;
     }
 
-    match &module.item(*item_id).kind {
-        ItemKind::TypeAlias(alias) if !alias.is_opaque && alias.generics.is_empty() => {
-            Some(lower_type(module, resolution, alias.ty))
-        }
-        _ => None,
+    let target = lower_type(module, resolution, alias.ty);
+    if args.is_empty() {
+        return Some(target);
     }
+    let substitutions: BTreeMap<String, Ty> = alias
+        .generics
+        .iter()
+        .zip(args.iter())
+        .map(|(generic, arg)| (generic.name.clone(), arg.clone()))
+        .collect();
+    Some(crate::layout::substitute_generic_names(
+        &target,
+        &substitutions,
+    ))
 }
 
 pub(crate) fn transparent_backend_value_ty(
