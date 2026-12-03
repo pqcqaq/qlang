@@ -10,7 +10,7 @@
 
 | 档位 | 内容 | 验收 |
 | --- | --- | --- |
-| B0 标准库自举 | `stdlib` 全部用 Qlang 写成，不再依赖 Rust 侧桥接 | `ql test stdlib` 全绿，且 10 个包的 `src/lib.ql` 覆盖现有 public API |
+| B0 标准库自举 | `stdlib` 全部用 Qlang 写成，不再依赖 Rust 侧桥接 | `ql test stdlib` 全绿，且 12 个包的 `src/lib.ql` 覆盖现有 public API |
 | B1 前端自举 | `ql-lexer`、`ql-parser`、`ql-hir` 三步用 Qlang 重写 | 用 Qlang 版前端解析 `fixtures/parser/` 与 `crates/` 下全部回归语料，结果与 Rust 版逐字节一致 |
 | B2 完全自举 | 前端加 typeck、MIR、codegen 全部用 Qlang 写 | stage1 由 Rust 版编译；stage2 由 stage1 编译；stage2 再编译自己能复现同一份产物 |
 

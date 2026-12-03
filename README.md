@@ -88,18 +88,18 @@ npm run build
 
 ```text
 crates/                 18 个 Rust crate：编译器、project、runtime、CLI、LSP
-stdlib/                 仓库内标准库 workspace，含 10 个包和 examples/starter
+stdlib/                 仓库内标准库 workspace，含 12 个包和 examples/starter
 editors/vscode/qlang/  VSCode thin client，启动 qlsp
 examples/               已提交的宿主互操作示例，含纯 Qlang 的 record-report
 fixtures/               parser / codegen 夹具
 tests/                  跨 crate 黑盒测试：ui、codegen、ffi
-ramdon_tests/           已提交的 executable smoke 语料（314 个文件）
+ramdon_tests/           已提交的 executable smoke 语料（315 个跟踪文件）
 docs/                   VitePress 文档站、路线图、设计稿
 ```
 
-`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 314 个文件都受版本控制（实测于 2026-12-03：90 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 的 `.ql`、2 个 `README`）。
+`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 315 个跟踪文件都受版本控制（实测于 2026-12-03：91 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 的 `.ql`、2 个 `README`）。
 
-规模参考（实测于 2026-12-03）：`crates/` 下 487317 行 Rust（约 48.7 万，含测试）与 1080 个 `.rs` 文件，`ql-cli` 455 个 `.rs`，`ql-lsp` 437 个 `.rs`。
+规模参考（实测于 2026-12-03）：`crates/` 下 490220 行 Rust（约 49 万，含测试）与 1083 个 `.rs` 文件，`ql-cli` 456 个 `.rs`，`ql-lsp` 437 个 `.rs`。
 
 ## 后端
 

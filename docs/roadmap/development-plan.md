@@ -17,7 +17,7 @@
 | 顺序 | 主题 | 目标 |
 | --- | --- | --- |
 | 1 | 项目可用性 | `ql project/check/build/run/test` 在真实本地 workspace 中稳定工作 |
-| 2 | stdlib | 收口 10 个包的 public API，扩 downstream smoke |
+| 2 | stdlib | 收口 12 个包的 public API，扩 downstream smoke |
 | 3 | generics/backend | 补齐 generic monomorphization 和 dependency-aware backend |
 | 4 | LSP/VSCode | 补齐真实 workspace 下的导航、补全、格式化、code action |
 | 5 | 分发准备 | release、VSIX、CI、JSON 输出、安装文档 |
@@ -69,9 +69,9 @@
 
 ### stdlib
 
-- 10 个包（`std.core`、`std.option`、`std.result`、`std.array`、`std.test`、`std.string`、`std.io`、`std.memory`、`std.strconv`、`std.hashmap`）和 `examples/starter` 都在（实测于 2026-12-02：`stdlib/qlang.toml` 的 members 共 11 项）。
+- 12 个包（`std.core`、`std.option`、`std.result`、`std.array`、`std.test`、`std.string`、`std.io`、`std.memory`、`std.strconv`、`std.hashmap`、`std.out`、`std.input`）和 `examples/starter` 都在（实测于 2026-12-03：`stdlib/qlang.toml` 的 members 共 13 项）。
 - 新 API 必须用泛型和数组长度泛型表达，不新增固定 arity 包装。
-- `ql test stdlib` 已绿：11 passed / 0 failed（实测于 2026-12-02），覆盖 10 个包加 `examples/starter` 各自的 `tests/smoke.ql`。`std.test` smoke 的链接期缺符号问题已不再是阻塞项。
+- `ql test stdlib` 已绿：13 passed / 0 failed（实测于 2026-12-03），覆盖 12 个包加 `examples/starter` 各自的 `tests/smoke.ql`。`std.test` smoke 的链接期缺符号问题已不再是阻塞项。
 - 自举档位 B0 要求 stdlib 不再依赖 Rust 侧桥接。这条决定 stdlib 的下一个边界：[自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 
 ### 自举前置能力

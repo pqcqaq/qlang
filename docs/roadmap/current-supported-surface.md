@@ -11,20 +11,20 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（176 个 .rs、764 个 `#[test]`） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（179 个 .rs、777 个 `#[test]`） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（429 个 .ql）、`tests/codegen/pass/`（157 个 golden：144 个 .ll + 6 个 .h + 7 个 .txt） |
+| 代码生成 golden | `fixtures/codegen/pass/`（434 个 .ql）、`tests/codegen/pass/`（162 个 golden：149 个 .ll + 6 个 .h + 7 个 .txt） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（21 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
-| 可执行 smoke | `ramdon_tests/`（314 个文件：`executable_examples` 90 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
+| 可执行 smoke | `ramdon_tests/`（315 个跟踪文件：`executable_examples` 91 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
 
-规模：`crates/` 下 1080 个 .rs、487317 行（约 48.7 万，含测试）。提交 2645，最近提交 2026-12-03。
+规模：`crates/` 下 1083 个 .rs、490220 行（约 49 万，含测试）。提交 2654，最近提交 2026-12-03。
 
-17 个 lib crate 的 `src/lib.rs` 是门面，合计 382 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
+17 个 lib crate 的 `src/lib.rs` 是门面，合计 399 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
 
 仓库没有 `.github/`、`spec/`、`rfcs/`、`benchmarks/`。因此没有 CI，也没有基准测试。
 
-当前已知不绿只剩一条：仓库根 `ql check .` 退出 1，报 **54 条 error、29 个文件、45 个文件 ok**（**2026-12-02 实测**，HEAD `b4cf94cc`：`target/lead9/debug/ql.exe check .` → `error:` 54 行、`ok:` 45 行，涉及的源文件 29 个），扫到的是有意保留的负例。54 = `tests/codegen/fail/` 8 个文件 + `tests/ui/` 21 个文件（其中 `tests/ui/type_question_mark_on_plain_value.ql:11:22` 是本次新加的负例）。
+当前已知不绿只剩一条：仓库根 `ql check .` 退出 1，报 **54 条 error、29 个文件、45 个文件 ok**（**2026-12-03 实测**，HEAD `97680e08`：`target/lead9/debug/ql.exe check .` → `error:` 54 行、`ok:` 45 行，涉及的源文件 29 个），扫到的是有意保留的负例。54 = `tests/codegen/fail/` 8 个文件 + `tests/ui/` 21 个文件（其中 `tests/ui/type_question_mark_on_plain_value.ql:11:22` 是本次新加的负例）。
 
 `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前失败的是 `ffi_exports_load_from_c_dynamic_harnesses` 与 `ffi_committed_examples_run`，根因是 MinGW 链路不认 `-Xlinker /EXPORT:`；现在 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 按工具链分流，MinGW 改写 `<stem>.export.def`（`:701`）。
 

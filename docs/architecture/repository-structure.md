@@ -15,7 +15,7 @@
 ```text
 .
 ├─ crates/             # Rust workspace：18 个 crate，编译器和工具链全部实现
-├─ stdlib/             # 仓库内标准库 workspace，含 10 个包
+├─ stdlib/             # 仓库内标准库 workspace，含 12 个包
 ├─ editors/vscode/     # VSCode 扩展 qlang（thin client）
 ├─ docs/               # VitePress 文档站
 ├─ examples/           # C / Rust 宿主互操作示例

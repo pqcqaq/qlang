@@ -391,7 +391,7 @@ close(move self) ───────┘                        （清 open fla
 | 事实 | 证据（实测于 2026-12-02） |
 | --- | --- |
 | 忘 `close` 也真的落盘 | `target/lead/probe/io-close`：写 10000 字节、全程不调 `close`，`ql run` exit 0，文件 10000 字节（旧文档里的“只剩 8192”不再成立） |
-| `std.io` 的 smoke 全绿 | `ql test stdlib` → `11 passed; 0 failed`，exit 0 |
+| `std.io` 的 smoke 全绿 | `ql test stdlib` → `13 passed; 0 failed`，exit 0（实测于 2026-12-03） |
 | 包内 `Drop` 在 `ql test` 下被正确转发 | `cargo test -p ql-cli --test project_test_current_package_destructor` → `2 passed`（含 `?` 提前返回那条） |
 | 依赖包的 `Drop` 跨包可运行 | `cargo test -p ql-cli --test project_run_dependency_destructor` → `1 passed` |
 | `File` 不可复制 | `io-copy2`：移动后使用报 `local `first` was used after move`（exit 1） |
