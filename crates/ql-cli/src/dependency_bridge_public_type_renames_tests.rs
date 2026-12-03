@@ -171,6 +171,25 @@ fn renames_skip_comments_and_string_literals() {
     assert!(renamed.contains("\"Item\""), "{renamed}");
 }
 
+/// A declaration may carry non-ASCII text — a field name, or a comment in
+/// any language — and copying it must not decode those bytes one at a time.
+#[test]
+fn renames_keep_non_ascii_text_byte_for_byte() {
+    let renamed = rename_identifier(
+        "pub struct Item {\n    /// 值\n    pub 值: Int,\n}\n\npub fn take(item: Item) -> Item { return item }",
+        "Item",
+        "ItemA",
+    );
+
+    assert!(renamed.contains("pub struct ItemA {"), "{renamed}");
+    assert!(renamed.contains("/// 值"), "{renamed}");
+    assert!(renamed.contains("pub 值: Int"), "{renamed}");
+    assert!(
+        renamed.contains("fn take(item: ItemA) -> ItemA"),
+        "{renamed}"
+    );
+}
+
 /// A package result is a `BTreeMap` keyed by module import path, so the same
 /// declared name in two modules of one package renames independently.
 #[test]

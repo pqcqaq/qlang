@@ -102,26 +102,38 @@ impl DependencyTypeRenames {
         if self.module_aliases.is_empty() {
             return rewrites;
         }
-        let bytes = source.as_bytes();
         let mut index = 0usize;
-        while index < bytes.len() {
-            if !is_identifier_start(bytes[index])
-                || (index > 0 && is_identifier_continue(bytes[index - 1]))
+        while index < source.len() {
+            let Some(character) = source[index..].chars().next() else {
+                break;
+            };
+            if !is_identifier_start(character)
+                || (index > 0
+                    && source[..index]
+                        .chars()
+                        .next_back()
+                        .is_some_and(is_identifier_continue))
             {
-                index += 1;
+                index += character.len_utf8();
                 continue;
             }
-            let mut end = index;
-            while end < bytes.len() && is_identifier_continue(bytes[end]) {
-                end += 1;
+            let mut end = index + character.len_utf8();
+            while let Some(next) = source[end..].chars().next() {
+                if !is_identifier_continue(next) {
+                    break;
+                }
+                end += next.len_utf8();
             }
             let first = &source[index..end];
             // `dep.SomeType`
-            if bytes.get(end) == Some(&b'.') {
+            if source[end..].starts_with('.') {
                 let second_start = end + 1;
                 let mut second_end = second_start;
-                while second_end < bytes.len() && is_identifier_continue(bytes[second_end]) {
-                    second_end += 1;
+                while let Some(next) = source[second_end..].chars().next() {
+                    if !is_identifier_continue(next) {
+                        break;
+                    }
+                    second_end += next.len_utf8();
                 }
                 let second = &source[second_start..second_end];
                 if let Some(replacement) = self.local_name_for_alias(first, second) {
@@ -317,12 +329,16 @@ fn rename_identifier(text: &str, declared: &str, local: &str) -> String {
             index = next;
             continue;
         }
-        if is_identifier_start(bytes[index])
-            && (index == 0 || !is_identifier_continue(bytes[index - 1]))
-        {
-            let mut end = index;
-            while end < bytes.len() && is_identifier_continue(bytes[end]) {
-                end += 1;
+        let Some(character) = text[index..].chars().next() else {
+            break;
+        };
+        if is_identifier_start(character) {
+            let mut end = index + character.len_utf8();
+            while let Some(next) = text[end..].chars().next() {
+                if !is_identifier_continue(next) {
+                    break;
+                }
+                end += next.len_utf8();
             }
             if &text[index..end] == declared {
                 rendered.push_str(local);
@@ -332,8 +348,8 @@ fn rename_identifier(text: &str, declared: &str, local: &str) -> String {
             index = end;
             continue;
         }
-        rendered.push(bytes[index] as char);
-        index = index + 1;
+        rendered.push(character);
+        index = index + character.len_utf8();
     }
     rendered
 }
@@ -382,12 +398,12 @@ fn skip_comment_or_literal(
     Some(end)
 }
 
-fn is_identifier_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_'
+fn is_identifier_start(character: char) -> bool {
+    character == '_' || character.is_alphabetic()
 }
 
-fn is_identifier_continue(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+fn is_identifier_continue(character: char) -> bool {
+    character == '_' || character.is_alphanumeric()
 }
 
 #[cfg(test)]
