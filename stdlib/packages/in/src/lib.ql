@@ -63,6 +63,8 @@ package std.input
 // everything anyway.
 
 use std.option.Option as Option
+use std.option.unwrap_or as unwrap_or
+use std.string.String.{len, byte_at}
 
 extern "c" {
     fn read(fd: Int, buffer: *mut U8, count: Int) -> Int
@@ -120,24 +122,15 @@ fn build(block: *mut U8, bytes: Int) -> String {
     return out
 }
 
+/// The pointer half of a `String`'s `{pointer, length}` record. `text.len()`
+/// (`std.string`) answers the length half, but no method hands out the data
+/// pointer, and releasing the block needs one.
 fn text_base(text: String) -> *const U8 {
     let view: *const *const U8 = unsafe {
         (&text) as *const *const U8
     }
     return unsafe {
         *view
-    }
-}
-
-fn text_length(text: String) -> Int {
-    let view: *const *const U8 = unsafe {
-        (&text) as *const *const U8
-    }
-    let length_slot: *const Int = unsafe {
-        view as *const Int + 1
-    }
-    return unsafe {
-        *length_slot
     }
 }
 
@@ -348,7 +341,7 @@ fn number_from_line(text: String) -> Option[Int] {
 }
 
 fn parse_into_option(text: String) -> Option[Int] {
-    let length: Int = text_length(text)
+    let length: Int = text.len()
     let pair: (Int, Bool) = parse_decimal(text, length)
     let (value, ok) = pair
     if ok {
@@ -361,14 +354,13 @@ fn parse_into_option(text: String) -> Option[Int] {
 /// a non-digit, and a digit that would overflow `Int` all report failure,
 /// mirroring `std.strconv.parse_int`'s `(value, ok)` shape.
 fn parse_decimal(text: String, length: Int) -> (Int, Bool) {
-    let base: *const U8 = text_base(text)
     if length <= 0 {
         let empty_failure: (Int, Bool) = (0, false)
         return empty_failure
     }
     var index: Int = 0
     var negative: Bool = false
-    let first: Int = load_byte(base, 0)
+    let first: Int = unwrap_or(text.byte_at(0), 0 - 1)
     if first == MINUS {
         negative = true
         index = 1
@@ -387,7 +379,7 @@ fn parse_decimal(text: String, length: Int) -> (Int, Bool) {
             running = false
         }
         if running {
-            let byte: Int = load_byte(base, index)
+            let byte: Int = unwrap_or(text.byte_at(index), 0 - 1)
             if byte < DIGIT_ZERO {
                 let bad_low: (Int, Bool) = (0, false)
                 return bad_low

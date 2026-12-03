@@ -3,3 +3,4 @@ name = "std.input"
 
 [dependencies]
 "std.option" = "../option"
+"std.string" = "../string"

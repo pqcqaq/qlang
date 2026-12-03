@@ -5,6 +5,7 @@
 package std.strconv
 
 use std.option.Option as Option
+use std.option.unwrap_or as unwrap_or
 use std.string.String.{len, byte_at}
 use std.result.Result as Result
 

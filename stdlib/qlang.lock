@@ -96,7 +96,9 @@
     {
       "default_profile": null,
       "dependencies": [
-        "packages/result/qlang.toml"
+        "packages/option/qlang.toml",
+        "packages/result/qlang.toml",
+        "packages/string/qlang.toml"
       ],
       "manifest_path": "packages/io/qlang.toml",
       "package_name": "std.io",
@@ -160,7 +162,8 @@
     {
       "default_profile": null,
       "dependencies": [
-        "packages/option/qlang.toml"
+        "packages/option/qlang.toml",
+        "packages/string/qlang.toml"
       ],
       "manifest_path": "packages/out/qlang.toml",
       "package_name": "std.out",
@@ -175,7 +178,8 @@
     {
       "default_profile": null,
       "dependencies": [
-        "packages/option/qlang.toml"
+        "packages/option/qlang.toml",
+        "packages/string/qlang.toml"
       ],
       "manifest_path": "packages/in/qlang.toml",
       "package_name": "std.input",

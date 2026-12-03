@@ -44,6 +44,7 @@ package std.out
 // cannot release it for the caller).
 
 use std.option.Option as Option
+use std.string.String.{len}
 
 extern "c" {
     fn _write(fd: Int, buffer: *const U8, count: Int) -> Int
@@ -65,26 +66,15 @@ const LINE_FEED: Int = 10
 
 const CARRIAGE_RETURN: Int = 13
 
-/// The pointer half of a `String`'s `{pointer, length}` record.
+/// The pointer half of a `String`'s `{pointer, length}` record. `text.len()`
+/// (`std.string`) answers the length half, but no method hands out the data
+/// pointer, and the `_write` calls and `free` all need one.
 fn text_base(text: String) -> *const U8 {
     let view: *const *const U8 = unsafe {
         (&text) as *const *const U8
     }
     return unsafe {
         *view
-    }
-}
-
-/// The length half of a `String`'s `{pointer, length}` record.
-fn text_length(text: String) -> Int {
-    let view: *const *const U8 = unsafe {
-        (&text) as *const *const U8
-    }
-    let length_slot: *const Int = unsafe {
-        view as *const Int + 1
-    }
-    return unsafe {
-        *length_slot
     }
 }
 
@@ -148,7 +138,7 @@ fn write_fd(fd: Int, buffer: *const U8, count: Int) -> Option[Int] {
 }
 
 fn write_string_fd(fd: Int, text: String) -> Option[Int] {
-    let bytes: Int = text_length(text)
+    let bytes: Int = text.len()
     if bytes <= 0 {
         return Option.Some(0)
     }
@@ -755,7 +745,7 @@ fn record_append_repeat(record: *mut U8, value: Int, count: Int) -> Int {
 }
 
 fn record_append_text(record: *mut U8, part: String) -> Int {
-    let bytes: Int = text_length(part)
+    let bytes: Int = part.len()
     if bytes <= 0 {
         return record_length(record)
     }
@@ -767,7 +757,7 @@ fn record_append_number(record: *mut U8, value: Int, base: Int) -> Int {
         return 0
     }
     let text: String = format_int_radix(value, base)
-    let extent: Int = text_length(text)
+    let extent: Int = text.len()
     var appended: Int = record_length(record)
     if extent > 0 {
         appended = record_append_text(record, text)
@@ -781,7 +771,7 @@ fn record_append_bool(record: *mut U8, value: Bool) -> Int {
         return 0
     }
     let text: String = format_bool(value)
-    let extent: Int = text_length(text)
+    let extent: Int = text.len()
     var appended: Int = record_length(record)
     if extent > 0 {
         appended = record_append_text(record, text)

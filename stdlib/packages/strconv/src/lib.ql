@@ -1,6 +1,7 @@
 package std.strconv
 
 use std.option.Option as Option
+use std.option.unwrap_or as unwrap_or
 use std.string.String.{len, byte_at}
 
 // Number <-> text conversion in pure Qlang, byte oriented.
@@ -211,19 +212,6 @@ fn digit_value(byte: Int) -> Int {
     return 0 - 1
 }
 
-/// The byte at `index`, or `fallback` when `index` is past the end. The
-/// `fallback` stays private: `String.byte_at` reports the miss as `Option`
-/// (rule 5 of `docs/design/stdlib-api.md`) and this package is byte oriented,
-/// so the one place that needs an `Int` in every branch folds the `Option`
-/// here rather than at each comparison.
-fn byte_or(text: String, index: Int, fallback: Int) -> Int {
-    let found: Option[Int] = text.byte_at(index)
-    return match found {
-        Option.Some(byte) => byte,
-        Option.None => fallback,
-    }
-}
-
 /// `parse_int_radix` accepts an optional single `+` or `-` and then one or
 /// more digits of `radix`; it does not trim whitespace and does not accept an
 /// underscore separator. Overflow of `Int` is a failure, not a wrapped value.
@@ -243,7 +231,7 @@ pub fn parse_int_radix(text: String, radix: Int) -> Result[Int, ParseError] {
     let wide_radix: U64 = radix as U64
     var cursor = 0
     var negative = false
-    let first = byte_or(text, 0, 0 - 1)
+    let first = unwrap_or(text.byte_at(0), 0 - 1)
     if first == 45 {
         negative = true
         cursor = 1
@@ -260,7 +248,7 @@ pub fn parse_int_radix(text: String, radix: Int) -> Result[Int, ParseError] {
     }
     var total: U64 = 0
     while cursor < width {
-        let byte = byte_or(text, cursor, 0 - 1)
+        let byte = unwrap_or(text.byte_at(cursor), 0 - 1)
         let digit = digit_value(byte)
         if digit < 0 {
             return Result.Err(ParseError.Digit(byte))

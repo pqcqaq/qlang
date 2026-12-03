@@ -14,7 +14,9 @@ use std.io.remove_dir as remove_dir
 use std.io.remove_file as remove_file
 use std.io.rename_file as rename_file
 use std.io.write_file as write_file
+use std.option.Option as Option
 use std.result.Result as Result
+use std.string.String.{len, byte_at}
 
 // Every test writes under `target/ql/io-smoke`, which is inside the package's
 // own `target/`, so the smoke run leaves nothing behind in the repository and
@@ -108,29 +110,16 @@ fn sum_statuses[N](statuses: [Int; N]) -> Int {
     return total
 }
 
-/// The byte at `index` of a `String`. The io package exposes no byte accessor,
-/// and the string package is not a dependency of this one, so the smoke test
-/// reads the record's pointer and adds the offset itself.
-fn text_base(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    return unsafe { *view }
-}
-
-fn byte_at(text: String, index: Int) -> Int {
-    let base = text_base(text)
-    let slot: *const U8 = unsafe { base + index }
-    let value: U8 = unsafe { *slot }
-    return value as Int
-}
-
-/// The byte count of a `String`, read the same way. `read_file` used to hand
-/// the count back as a second return slot; it hands back a `String` whose
-/// length *is* the count, so a case that wants the number reads it here.
-fn text_length(text: String) -> Int {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    let length_slot: *const Int = unsafe { view as *const Int }
-    let address: *const Int = unsafe { length_slot + 1 }
-    return unsafe { *address }
+/// Byte access goes through `String` itself: `extend String` supplies `len` and
+/// `byte_at`, so a case that wants a byte count or one byte reads it here
+/// rather than off the record. `byte_at` reports a miss as `Option`; every
+/// index below is a literal inside the string, so a miss is a broken case and
+/// `-1` makes it visible instead of silently reusing a neighbour's byte.
+fn expect_byte(text: String, index: Int) -> Int {
+    return match text.byte_at(index) {
+        Option.Some(value) => value as Int,
+        Option.None => 0 - 1,
+    }
 }
 
 /// `join_path` is the only `String` concatenation the package offers, so its
@@ -153,6 +142,15 @@ fn join_status() -> Int {
     let child_leading_run = join_path("a", "///b")
     let child_leading_with_trailing = join_path("a/", "/b")
     let deep = join_path("target/ql/io-smoke", "inner/file.txt")
+    // Four cases the rewrite newly risks: the child being nothing but
+    // separators, an empty parent with a leading separator, a parent whose
+    // separator is a backslash with a child that starts with one, and a lone
+    // separator as the whole parent.
+    let child_all_separators = join_path("a", "///")
+    let empty_parent_leading = join_path("", "/b")
+    let backslash_parent_child = join_path("a\\", "/b")
+    let lone_separator_parent = join_path("/", "b")
+    let trailing_backslash_parent = join_path("a\\", "b")
     let plain_same = plain == "a/b"
     let trailing_same = trailing == "a/b"
     let backslash_same = backslash == "a\\\\\\\\b"
@@ -163,6 +161,11 @@ fn join_status() -> Int {
     let child_leading_run_same = child_leading_run == "a/b"
     let child_leading_with_trailing_same = child_leading_with_trailing == "a/b"
     let deep_same = deep == "target/ql/io-smoke/inner/file.txt"
+    let child_all_separators_same = child_all_separators == "a"
+    let empty_parent_leading_same = empty_parent_leading == "b"
+    let backslash_parent_child_same = backslash_parent_child == "a\\b"
+    let lone_separator_parent_same = lone_separator_parent == "/b"
+    let trailing_backslash_parent_same = trailing_backslash_parent == "a\\b"
     let released_a = free_string(plain)
     let released_b = free_string(trailing)
     let released_c = free_string(leading)
@@ -173,6 +176,11 @@ fn join_status() -> Int {
     let released_h = free_string(child_leading)
     let released_i = free_string(child_leading_run)
     let released_j = free_string(child_leading_with_trailing)
+    let released_k = free_string(child_all_separators)
+    let released_l = free_string(empty_parent_leading)
+    let released_m = free_string(backslash_parent_child)
+    let released_n = free_string(lone_separator_parent)
+    let released_o = free_string(trailing_backslash_parent)
     return sum_statuses([
         check_bool(plain_same, true),
         check_bool(trailing_same, true),
@@ -184,6 +192,11 @@ fn join_status() -> Int {
         check_bool(child_leading_run_same, true),
         check_bool(child_leading_with_trailing_same, true),
         check_bool(deep_same, true),
+        check_bool(child_all_separators_same, true),
+        check_bool(empty_parent_leading_same, true),
+        check_bool(backslash_parent_child_same, true),
+        check_bool(lone_separator_parent_same, true),
+        check_bool(trailing_backslash_parent_same, true),
         check_int(released_a, 0),
         check_int(released_b, 0),
         check_int(released_c, 0),
@@ -194,6 +207,11 @@ fn join_status() -> Int {
         check_int(released_h, 0),
         check_int(released_i, 0),
         check_int(released_j, 0),
+        check_int(released_k, 0),
+        check_int(released_l, 0),
+        check_int(released_m, 0),
+        check_int(released_n, 0),
+        check_int(released_o, 0),
     ])
 }
 
@@ -424,10 +442,10 @@ fn one_shot_status() -> Result[Int, IoError] {
     let written: Int = write_file(path, "hello, world")?
     let present = exists(path)
     let text: String = read_file(path)?
-    let length = text_length(text)
-    let first = byte_at(text, 0)
-    let last = byte_at(text, 11)
-    let middle = byte_at(text, 7)
+    let length = text.len()
+    let first = expect_byte(text, 0)
+    let last = expect_byte(text, 11)
+    let middle = expect_byte(text, 7)
     let freed = free_string(text)
     let rename_status: Int = rename_file(path, renamed)?
     let old_gone = exists(path)
@@ -664,7 +682,7 @@ fn utf8_path_status() -> Result[Int, IoError] {
     let written: Int = write_file(path, "中文内容")?
     let path_exists = exists(path)
     let text: String = read_file(path)?
-    let length = text_length(text)
+    let length = text.len()
     let freed_text = free_string(text)
     let removed: Int = remove_file(path)?
     let gone = exists(path)

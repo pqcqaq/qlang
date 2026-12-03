@@ -3,3 +3,5 @@ name = "std.io"
 
 [dependencies]
 "std.result" = "../result"
+"std.string" = "../string"
+"std.option" = "../option"

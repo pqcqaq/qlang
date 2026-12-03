@@ -5,6 +5,7 @@
 package std.out
 
 use std.option.Option as Option
+use std.string.String.{len}
 
 pub fn write(text: String) -> Option[Int]
 

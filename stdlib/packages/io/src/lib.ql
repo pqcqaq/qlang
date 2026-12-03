@@ -73,7 +73,9 @@ package std.io
 //   ownership to its caller: `read_file` and `join_path` are released with
 //   `free_string`.
 
+use std.option.unwrap_or as unwrap_or
 use std.result.Result as Result
+use std.string.String.{concat, len, byte_at, slice}
 
 /// Why an `std.io` operation did not complete. One variant per operation, named
 /// after the operation rather than after an `errno`, because the only decision a
@@ -176,7 +178,7 @@ impl FileHandle {
         if !self.is_open() {
             return Result.Err(IoError.Write)
         }
-        let length = text_length(contents)
+        let length = contents.len()
         let base = text_base(contents)
         let handle = record_handle(self.record)
         let written: Int = fwrite(base, 1, length, handle)
@@ -469,85 +471,50 @@ pub fn remove_dir(path: String) -> Result[Int, IoError] {
 ///   `parent` unchanged — with no added separator, because a trailing
 ///   separator names a directory that may not exist.
 ///
-/// The language has no `String` concatenation, so without this every caller
-/// would have to hardcode whole paths. The result is a heap `String`;
-/// release it with `free_string`. A failed allocation yields the empty string.
+/// `String.concat` composes the pieces; this function is the one place that
+/// knows the separator rules, so a caller never hardcodes a whole path. The
+/// result is a heap `String`; release it with `free_string`. A failed
+/// allocation yields the empty string.
 pub fn join_path(parent: String, child: String) -> String {
-    let parent_length = text_length(parent)
-    let child_length = text_length(child)
-    let parent_base = text_base(parent)
-    let child_base = text_base(child)
-    // Drop the child's leading separators: the separator inserted below replaces
-    // them, and none is inserted at all when either side is empty.
-    var child_start = 0
-    while child_start < child_length && is_separator_byte(byte_or(child_base, child_start)) {
+    let parent_width: Int = parent.len()
+    let child_width: Int = child.len()
+    // Drop the child's leading separators: the separator inserted below stands
+    // in for them, and none is inserted at all when either side is empty.
+    var child_start: Int = 0
+    while child_start < child_width && is_separator_byte(unwrap_or(child.byte_at(child_start), 0 - 1)) {
         child_start = child_start + 1
     }
-    let child_width: Int = child_length - child_start
-    var separator = 1
-    if parent_length == 0 {
-        separator = 0
-    } else {
-        if is_separator_byte(byte_or(parent_base, parent_length - 1)) {
-            separator = 0
-        }
+    let tail_width: Int = child_width - child_start
+    // Both empty-side cases still hand back a fresh block, so a caller can
+    // release the result unconditionally, exactly as before.
+    if parent_width == 0 {
+        return child.slice(child_start, child_width)
     }
-    if child_width == 0 {
-        separator = 0
+    if tail_width == 0 {
+        return parent.slice(0, parent_width)
     }
-    let total: Int = parent_length + child_width + separator
-    let raw: *mut U8 = malloc(total + 1)
-    let empty: *mut U8 = none
-    if raw == empty {
+    // `concat` allocates, so each intermediate is released as soon as its bytes
+    // are copied; the one-shot `malloc` this replaced never had an intermediate.
+    let tail: String = child.slice(child_start, child_width)
+    var separator: String = "/"
+    var separator_width: Int = 1
+    if is_separator_byte(unwrap_or(parent.byte_at(parent_width - 1), 0 - 1)) {
+        separator = ""
+        separator_width = 0
+    }
+    let head: String = parent.concat(separator)
+    let joined: String = head.concat(tail)
+    free_string(head)
+    free_string(tail)
+    // `concat` reports a failed allocation as the empty string, so a result
+    // shorter than the sum of its parts did not copy: report the empty block the
+    // byte-by-byte version reported rather than a silently truncated path.
+    if joined.len() != parent_width + separator_width + tail_width {
+        free_string(joined)
+        let empty: *mut U8 = none
         return take_string(empty, 0)
     }
-    var index = 0
-    while index < parent_length {
-        let source_slot: *const U8 = unsafe {
-            parent_base + index
-        }
-        let byte: U8 = unsafe {
-            *source_slot
-        }
-        let target_slot: *mut U8 = unsafe {
-            raw + index
-        }
-        unsafe {
-            *target_slot = byte;
-        }
-        index = index + 1
-    }
-    if separator == 1 {
-        let separator_slot: *mut U8 = unsafe {
-            raw + parent_length
-        }
-        unsafe {
-            *separator_slot = 47;
-        }
-    }
-    var step = 0
-    while step < child_width {
-        let source_slot: *const U8 = unsafe {
-            child_base + (child_start + step)
-        }
-        let byte: U8 = unsafe {
-            *source_slot
-        }
-        let target_slot: *mut U8 = unsafe {
-            raw + (parent_length + separator + step)
-        }
-        unsafe {
-            *target_slot = byte;
-        }
-        step = step + 1
-    }
-    let stop: *mut U8 = unsafe {
-        raw + total
-    }
-    unsafe {
-        *stop = 0;
-    }
-    return take_string(raw, total)
+    return joined
 }
 
 /// Releases a `String` that `read_file` or `join_path` allocated. Calling it on
@@ -563,27 +530,10 @@ pub fn free_string(text: String) -> Int {
     return 0
 }
 
-/// The `String` ABI is `{ i64 length, *U8 bytes }`; these two helpers are the
-/// only places that read those fields as raw memory. A `&String` cast to
-/// `*const *const U8` yields the byte pointer, and the same address read as a
-/// `*const Int` yields the length slot. Both are read through `unsafe` and
-/// returned as ordinary values, because lowering a deref inside a condition does
-/// not parse.
-fn text_length(text: String) -> Int {
-    let view: *const *const U8 = unsafe {
-        (&text) as *const *const U8
-    }
-    let length_slot: *const Int = unsafe {
-        view as *const Int
-    }
-    let length_address: *const Int = unsafe {
-        length_slot + 1
-    }
-    return unsafe {
-        *length_address
-    }
-}
-
+/// The `String` ABI is `{ i64 length, *U8 bytes }`, and this is the only
+/// place that reads its pointer field as raw memory. `text.len()`
+/// (`std.string`) answers the length half, but no method hands out the data
+/// pointer, and the `_w` entry points, `fwrite` and `free` all need one.
 fn text_base(text: String) -> *const U8 {
     let view: *const *const U8 = unsafe {
         (&text) as *const *const U8
@@ -601,7 +551,7 @@ fn text_base(text: String) -> *const U8 {
 /// that is not valid UTF-8 becomes `U+FFFD` rather than failing the call, so a
 /// malformed path is a path the filesystem rejects, not a null pointer.
 fn w_string(text: String) -> *mut U16 {
-    let length = text_length(text)
+    let length = text.len()
     let base = text_base(text)
     let units: Int = length + 1
     let raw: *mut U16 = malloc(units * 2) as *mut U16
@@ -617,22 +567,6 @@ fn w_string(text: String) -> *mut U16 {
         *stop = 0;
     }
     return raw
-}
-
-/// One byte of `base`, or `-1` when `base` is null. Used where a loop bound
-/// already guarantees the index is in range.
-fn byte_or(base: *const U8, index: Int) -> Int {
-    let empty: *const U8 = none
-    if base == empty {
-        return 0 - 1
-    }
-    let cursor: *const U8 = unsafe {
-        base + index
-    }
-    let loaded: U8 = unsafe {
-        *cursor
-    }
-    return loaded as Int
 }
 
 /// `/` or `\`; the only two bytes this package treats as a path separator.
