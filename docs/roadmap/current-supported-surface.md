@@ -16,7 +16,7 @@
 | 代码生成 golden | `fixtures/codegen/pass/`（435 个 .ql）、`tests/codegen/pass/`（163 个 golden：150 个 .ll + 6 个 .h + 7 个 .txt） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（21 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
-| 可执行 smoke | `ramdon_tests/`（316 个跟踪文件：`executable_examples` 92 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
+| 可执行 smoke | `ramdon_tests/`（318 个跟踪文件：`executable_examples` 94 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
 
 规模：`crates/` 下 1085 个 .rs、490192 行（约 49 万，含测试）。提交 2658，最近提交 2026-12-03。
 
