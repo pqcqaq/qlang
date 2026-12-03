@@ -395,8 +395,13 @@ fn concrete_package_extern_declaration(
             ItemKind::ExternBlock(extern_block) => {
                 for function in &extern_block.functions {
                     if function.name == name {
-                        let mut declaration = String::from("extern \"c\" fn ");
-                        declaration.push_str(span_text(contents, function.span).trim());
+                        // The function's own span already starts at `fn`, so the
+                        // declaration is the ABI prefix in front of that text, not
+                        // the prefix plus a second `fn` keyword.
+                        let text = span_text(contents, function.span);
+                        let signature = text.trim().strip_prefix("pub ").unwrap_or(text.trim());
+                        let mut declaration = String::from("extern \"c\" ");
+                        declaration.push_str(signature);
                         return Some(declaration);
                     }
                 }

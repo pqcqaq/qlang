@@ -75,3 +75,23 @@ pub fn wrap[T](value: T) -> T {
         BTreeSet::from(["grouped_wrap".to_owned()])
     )));
 }
+
+#[test]
+fn an_extern_block_helper_is_declared_without_a_second_fn_keyword() {
+    let source = r#"
+extern "c" {
+    fn malloc(bytes: Int) -> *mut U8
+}
+
+pub fn allocate[T](value: T) -> *mut T {
+    let store = unsafe { malloc(8) as *mut T }
+    return store
+}
+"#;
+    let module = parse_module(source);
+
+    let declaration =
+        concrete_package_extern_declaration(&module, "malloc", source).expect("declaration");
+
+    assert_eq!(declaration, "extern \"c\" fn malloc(bytes: Int) -> *mut U8");
+}
