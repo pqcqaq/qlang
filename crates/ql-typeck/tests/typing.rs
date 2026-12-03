@@ -6351,3 +6351,123 @@ fn pick(flag: Bool) -> Int {
         "expected the live-arm mismatch diagnostic, got {diagnostics:?}"
     );
 }
+
+#[test]
+fn accepts_sizeof_and_alignof_of_scalar_struct_and_pointer_types() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Pair {
+    first: Int,
+    second: U8,
+}
+
+fn main() -> Int {
+    let a: Int = sizeof(Int)
+    let b: Int = sizeof(U8)
+    let c: Int = sizeof(Pair)
+    let d: Int = sizeof(*mut Int)
+    let e: Int = alignof(U16)
+    let f: Int = alignof(Pair)
+    return a + b + c + d + e + f
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected `sizeof`/`alignof` to type as `Int`, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_sizeof_of_a_generic_parameter() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn width[T](value: T) -> Int {
+    let unused: T = value
+    return sizeof(T)
+}
+
+fn main() -> Int {
+    return width(1) + width(true)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected `sizeof(T)` inside a generic body to type as `Int`, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_sizeof_and_alignof_of_the_unit_type() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let size: Int = sizeof(())
+    let align: Int = alignof(())
+    return size + align
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected `sizeof(())` to type as `Int` (the unit type is a real empty tuple), got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_sizeof_of_a_type_without_a_stored_value() {
+    let messages = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    return sizeof(Never)
+}
+"#,
+    );
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "`sizeof` does not accept a type without a layout, found `Never`"
+        )),
+        "expected the no-layout diagnostic for `sizeof(Never)`, got {messages:?}"
+    );
+}
+
+#[test]
+fn rejects_alignof_of_the_void_builtin_type() {
+    let messages = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    return alignof(Void)
+}
+"#,
+    );
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "`alignof` does not accept a type without a layout, found `Void`"
+        )),
+        "expected the no-layout diagnostic for `alignof(Void)`, got {messages:?}"
+    );
+}
+
+#[test]
+fn rejects_sizeof_of_a_callable_type() {
+    let messages = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    return sizeof((Int) -> Int)
+}
+"#,
+    );
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "`sizeof` does not accept a type without a layout, found `(Int) -> Int`"
+        )),
+        "expected the no-layout diagnostic for `sizeof((Int) -> Int)`, got {messages:?}"
+    );
+}

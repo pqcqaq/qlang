@@ -353,6 +353,11 @@ fn render_rvalue(hir: &hir::Module, body: &crate::MirBody, value: &Rvalue) -> St
             )
         }
         Rvalue::Question(operand) => format!("{}?", render_operand(body, operand)),
+        Rvalue::SizeOf { ty, is_align } => format!(
+            "{}({})",
+            if *is_align { "alignof" } else { "sizeof" },
+            ty
+        ),
         Rvalue::OpaqueExpr(expr) => format!("<opaque {}>", render_expr(hir, *expr)),
     }
 }
@@ -511,6 +516,11 @@ fn render_expr(hir: &hir::Module, expr_id: ExprId) -> String {
             format!("{} as {}", render_expr(hir, *expr), render_type(hir, *ty))
         }
         hir::ExprKind::Question(expr) => format!("{}?", render_expr(hir, *expr)),
+        hir::ExprKind::SizeOf { ty, is_align } => format!(
+            "{}({})",
+            if *is_align { "alignof" } else { "sizeof" },
+            render_type(hir, *ty)
+        ),
     }
 }
 

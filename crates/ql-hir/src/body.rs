@@ -154,6 +154,15 @@ pub enum ExprKind {
         expr: ExprId,
         ty: TypeId,
     },
+    /// `sizeof(T)` / `alignof(T)`: a compile-time `Int` constant.
+    ///
+    /// Carries the type it asks about, so the value can be folded wherever the
+    /// ABI layout of that type is known (the backend) instead of becoming a
+    /// runtime call.
+    SizeOf {
+        ty: TypeId,
+        is_align: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

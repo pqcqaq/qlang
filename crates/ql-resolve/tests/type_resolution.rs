@@ -312,3 +312,61 @@ fn build(input: pkg.Missing) -> Int {
         "multi-segment type paths should stay out of scope until module-path resolution exists"
     );
 }
+
+#[test]
+fn resolves_the_type_argument_of_sizeof_and_alignof() {
+    let (module, resolution) = resolved(
+        r#"
+struct Pair {
+    first: Int,
+    second: U8,
+}
+
+fn main() -> Int {
+    let a: Int = sizeof(Pair)
+    return a
+}
+"#,
+    );
+
+    assert!(
+        resolution.diagnostics.is_empty(),
+        "expected `sizeof(Pair)` to resolve, got {:?}",
+        resolution.diagnostics
+    );
+
+    let function = find_function(&module, "main");
+    let body = module.block(function.body.expect("`main` should have a body"));
+    let ql_hir::StmtKind::Let { value, .. } = &module.stmt(body.statements[0]).kind else {
+        panic!("first statement should be a `let`");
+    };
+    let ql_hir::ExprKind::SizeOf { ty, is_align } = &module.expr(*value).kind else {
+        panic!("the initializer should lower to `SizeOf`");
+    };
+    assert!(!*is_align, "`sizeof` should not set the align flag");
+
+    let pair = find_item_id(&module, "Pair");
+    assert_eq!(
+        resolution.type_resolution(*ty),
+        Some(&TypeResolution::Item(pair)),
+        "`sizeof(Pair)` should resolve its argument to the `Pair` item"
+    );
+}
+
+#[test]
+fn reports_an_unknown_type_inside_sizeof() {
+    let messages = support::diagnostic_messages(
+        r#"
+fn main() -> Int {
+    return sizeof(UnknownName)
+}
+"#,
+    );
+
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("unresolved type `UnknownName`")),
+        "expected the unresolved-type diagnostic, got {messages:?}"
+    );
+}

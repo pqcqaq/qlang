@@ -36,8 +36,6 @@ pub struct Vec[T] {
     capacity: Int,
 }
 
-pub fn vec_element_size[T](pointer: *T) -> Int
-
 pub fn vec_new[T](capacity: Int) -> Vec[T]
 
 pub fn vec_len[T](vector: Vec[T]) -> Int

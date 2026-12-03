@@ -1830,6 +1830,21 @@ impl<'a> BodyBuilder<'a> {
                     },
                 )
             }
+            ExprKind::SizeOf { ty, is_align } => {
+                // The size is a fact about the backend's layout, so MIR keeps the
+                // type unresolved and lets the backend substitute its instantiation
+                // in before folding it to an integer literal.
+                let measured_ty = ql_typeck::lower_type(self.hir, self.resolution, *ty);
+                self.materialize_rvalue(
+                    current,
+                    scope,
+                    expr.span,
+                    Rvalue::SizeOf {
+                        ty: measured_ty,
+                        is_align: *is_align,
+                    },
+                )
+            }
             ExprKind::Closure {
                 is_move,
                 params,
@@ -2696,6 +2711,7 @@ impl<'a> BodyBuilder<'a> {
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
             | ExprKind::Bool(_)
+            | ExprKind::SizeOf { .. }
             | ExprKind::NoneLiteral => {}
             ExprKind::Tuple(items) | ExprKind::Array(items) => {
                 for item in items {

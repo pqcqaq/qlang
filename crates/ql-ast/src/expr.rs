@@ -82,6 +82,14 @@ pub enum ExprKind {
         expr: Box<Expr>,
         ty: TypeExpr,
     },
+    /// `sizeof(T)` / `alignof(T)`: the ABI size or alignment of `T`.
+    ///
+    /// The size is a property of the backend's layout, so the front end keeps
+    /// the type and the flag and folds the value where the layout is known.
+    SizeOf {
+        ty: TypeExpr,
+        is_align: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

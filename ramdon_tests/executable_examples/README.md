@@ -1,6 +1,6 @@
 # Executable Examples
 
-The regression test `executable_examples_build_and_run` builds each of these 92 files with
+The regression test `executable_examples_build_and_run` builds each of these 95 files with
 `ql build --emit exe`, runs the binary, and asserts the recorded exit code.
 
 | File | Covers | Exit |
@@ -97,6 +97,9 @@ The regression test `executable_examples_build_and_run` builds each of these 92 
 | `88_sync_unsigned_and_narrow_bitwise.ql` | `& \| ^ << >> ~` on `UInt`, `U64` and `U8`: the result keeps the operand's type, and `>>` is logical on unsigned values while staying arithmetic on `Int` | `42` |
 | `89_sync_narrow_constant_keeps_its_width.ql` | a `const` declared `U8`/`I8` whose initializer casts a wider literal stores at the declared width, so an `Int` local next to it keeps its value | `42` |
 | `92_sync_match_flow_diverging_arms.ql` | an `if` branch or `match` arm that always leaves the expression (`return`, a `Never`-returning call) types as the bottom type, so `let value: Int = if flag { return 1 } else { return 2 }` and a `match` with one diverging arm type check, and the destructor of a live value still runs on the diverging path | `42` |
+| `93_sync_semicolonless_call_statements.ql` | a `;`-less statement may start with a call or an index, not only with a block-shaped expression; only a bare name still needs its `;` | `42` |
+| `94_sync_diverging_if_without_annotation.ql` | an `if` none of whose branches hands control back types as the bottom type `Never` even without a `let` annotation, in both value and statement position | `42` |
+| `95_sync_sizeof_builtin.ql` | `sizeof`/`alignof` as compile-time constants: `sizeof(Int)`, `sizeof(U8)`, `sizeof(Pair)`, `sizeof(*mut Int)`, `alignof(U16)`, `alignof(Pair)`, and `sizeof(T)` inside a generic body folding per instantiation | `42` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

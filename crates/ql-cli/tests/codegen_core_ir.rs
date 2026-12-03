@@ -270,6 +270,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/diverging_if_statement.ll",
             context: "an `if` whose every arm leaves the function never produces a value, so in statement position it allocates no destination temporary and both branches end with `unreachable`, and the same `if` bound by a `let` without an annotation lowers the same way instead of writing an untyped temporary (a `store void void` before) LLVM IR regression",
         },
+        CoreIrCase {
+            name: "sizeof_builtin_llvm_ir",
+            source_relative: "fixtures/codegen/pass/sizeof_builtin.ql",
+            expected_relative: "tests/codegen/pass/sizeof_builtin.ll",
+            context: "`sizeof`/`alignof` fold to integer literals in the IR: `sizeof(Int)`=8, `sizeof(U8)`=1, `sizeof(Pair)`=16, `sizeof(*mut Int)`=8, `alignof(U16)`=2, `alignof(Pair)`=8, and `sizeof(Pair) * 2` is a constant `mul i64 16, 2`, with no `sizeof` call and no `sizeof` symbol anywhere",
+        },
     ]
 }
 

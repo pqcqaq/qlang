@@ -21,11 +21,9 @@ pub fn realloc_bytes(block: *U8, bytes: Int) -> *U8
 
 pub fn release_bytes(block: *U8) -> Int
 
-pub fn type_size[T](witness: *T) -> Int
+pub fn alloc[T](count: Int) -> *T
 
-pub fn alloc[T](witness: *T, count: Int) -> *T
-
-pub fn alloc_zeroed[T](witness: *T, count: Int) -> *T
+pub fn alloc_zeroed[T](count: Int) -> *T
 
 pub fn release[T](pointer: *T) -> Int
 

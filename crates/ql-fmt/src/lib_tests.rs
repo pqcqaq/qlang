@@ -134,3 +134,33 @@ fn main() -> Int {
     assert!(formatted.contains("    unsafe {\n        s = 4\n    }\n    {\n        s = 5\n    }"));
     assert!(!formatted.contains("};"));
 }
+
+#[test]
+fn formats_sizeof_and_alignof_as_type_operand_builtins() {
+    let source = r#"
+fn main()->Int{
+let a:Int=sizeof(Int)
+let b:Int=alignof( *mut
+
+   Pair )
+let c:Int=sizeof([U8;4])
+return a+b+c
+}
+"#;
+    let formatted = format_source(source).expect("format `sizeof`/`alignof`");
+    let reformatted = format_source(&formatted).expect("format second pass");
+
+    assert_eq!(formatted, reformatted, "formatting should be a fixed point");
+    assert!(
+        formatted.contains("let a: Int = sizeof(Int)"),
+        "expected `sizeof(Int)` on one line, got {formatted}"
+    );
+    assert!(
+        formatted.contains("let b: Int = alignof(*mut Pair)"),
+        "expected `alignof(*mut Pair)` to keep the type operand, got {formatted}"
+    );
+    assert!(
+        formatted.contains("let c: Int = sizeof([U8; 4])"),
+        "expected `sizeof([U8; 4])` to format the array type, got {formatted}"
+    );
+}

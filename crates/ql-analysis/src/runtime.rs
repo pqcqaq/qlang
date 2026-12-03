@@ -213,6 +213,7 @@ impl<'a> RuntimeRequirementCollector<'a> {
             | ExprKind::String { .. }
             | ExprKind::Bool(_)
             | ExprKind::NoneLiteral => {}
+            ExprKind::SizeOf { .. } => {},
         }
     }
 

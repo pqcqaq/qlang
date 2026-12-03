@@ -476,6 +476,7 @@ impl Checker {
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
             | ExprKind::Bool(_)
+            | ExprKind::SizeOf { .. }
             | ExprKind::NoneLiteral => {}
         }
     }

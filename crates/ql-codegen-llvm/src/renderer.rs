@@ -6826,6 +6826,29 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     },
                 })
             }
+            Rvalue::SizeOf { ty, is_align } => {
+                // The ABI layout is the same one the backend stores values with, so
+                // `sizeof` cannot drift from how a struct is actually laid out.
+                let measured_ty = self.prepared.signature.specialize_ty(ty);
+                let layout = self
+                    .emitter
+                    .loadable_abi_layout(
+                        &measured_ty,
+                        span,
+                        if *is_align { "alignof" } else { "sizeof" },
+                    )
+                    .expect("supported `sizeof`/`alignof` operands should lower to an ABI layout");
+                let value = if *is_align {
+                    layout.align
+                } else {
+                    layout.size
+                };
+                Some(LoweredValue {
+                    ty: Ty::Builtin(BuiltinType::Int),
+                    llvm_ty: "i64".to_owned(),
+                    repr: value.to_string(),
+                })
+            }
             Rvalue::OpaqueExpr(_) => {
                 panic!("prepared functions should not contain unsupported rvalues")
             }
@@ -8196,6 +8219,29 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             }
             hir::ExprKind::Question(inner) => {
                 self.render_const_expr(output, *inner, expected_ty, span)
+            }
+            hir::ExprKind::SizeOf { ty, is_align } => {
+                let measured_ty =
+                    lower_type(self.emitter.input.hir, self.emitter.input.resolution, *ty);
+                let measured_ty = self.prepared.signature.specialize_ty(&measured_ty);
+                let layout = self
+                    .emitter
+                    .loadable_abi_layout(
+                        &measured_ty,
+                        span,
+                        if *is_align { "alignof" } else { "sizeof" },
+                    )
+                    .expect("supported `sizeof`/`alignof` operands should lower to an ABI layout");
+                let value = if *is_align {
+                    layout.align
+                } else {
+                    layout.size
+                };
+                LoweredValue {
+                    ty: Ty::Builtin(BuiltinType::Int),
+                    llvm_ty: "i64".to_owned(),
+                    repr: value.to_string(),
+                }
             }
             hir::ExprKind::Cast { expr: inner, ty } => {
                 let target_ty =

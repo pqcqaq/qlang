@@ -1153,6 +1153,7 @@ impl<'a> QueryIndexBuilder<'a> {
                 self.index_expr_async_contexts(*expr);
             }
             ExprKind::Question(expr) => self.index_expr_async_contexts(*expr),
+            ExprKind::SizeOf { .. } => {},
         }
     }
 
@@ -1291,6 +1292,7 @@ impl<'a> QueryIndexBuilder<'a> {
             ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => {
                 self.index_expr_loop_control_contexts(*expr, loop_depth);
             }
+            ExprKind::SizeOf { .. } => {},
         }
     }
 
@@ -1951,6 +1953,7 @@ impl<'a> QueryIndexBuilder<'a> {
             ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => {
                 self.index_expr_completion_sites(*expr);
             }
+            ExprKind::SizeOf { .. } => {},
         }
     }
 
@@ -2208,6 +2211,7 @@ impl<'a> QueryIndexBuilder<'a> {
             ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => {
                 self.index_expr_local_definitions(*expr);
             }
+            ExprKind::SizeOf { .. } => {},
         }
     }
 
@@ -2466,6 +2470,7 @@ impl<'a> QueryIndexBuilder<'a> {
                 self.index_expr_use(*right);
             }
             ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => self.index_expr_use(*expr),
+            ExprKind::SizeOf { .. } => {},
         }
     }
 

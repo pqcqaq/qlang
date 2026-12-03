@@ -4460,6 +4460,9 @@ fn trait_method_call_implementation_query_in_expr(
         | ql_hir::ExprKind::Integer(_)
         | ql_hir::ExprKind::String { .. }
         | ql_hir::ExprKind::Bool(_)
+        // `sizeof`/`alignof` measure a type rather than a value, so there is
+        // no sub-expression to search for a trait method call.
+        | ql_hir::ExprKind::SizeOf { .. }
         | ql_hir::ExprKind::NoneLiteral => None,
     }
 }

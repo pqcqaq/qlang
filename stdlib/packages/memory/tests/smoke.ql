@@ -18,7 +18,6 @@ use std.memory.read as read
 use std.memory.realloc_bytes as realloc_bytes
 use std.memory.release as release
 use std.memory.release_bytes as release_bytes
-use std.memory.type_size as type_size
 use std.memory.write as write
 
 fn check_int(actual: Int, expected: Int) -> Int {
@@ -149,15 +148,14 @@ fn realloc_level() -> Int {
 
 // --- typed elements -------------------------------------------------------
 
+// `sizeof` folds to a constant and is the language-level replacement for the
+// old `type_size(witness)` helper, so the sizes are read off it directly.
 fn element_size_level() -> Int {
-    let int_witness: *mut Int = none
-    let byte_witness: *mut U8 = none
-    return check_int(type_size(int_witness), 8) + check_int(type_size(byte_witness), 1)
+    return check_int(sizeof(Int), 8) + check_int(sizeof(U8), 1)
 }
 
 fn typed_level() -> Int {
-    let witness: *mut Int = none
-    let cells: *mut Int = alloc(witness, 4)
+    let cells: *mut Int = alloc(4)
     let allocated: Int = check_bool(cells == none, false)
     let slot_zero: *mut Int = slot(cells, 0)
     let slot_one: *mut Int = slot(cells, 1)
@@ -175,7 +173,7 @@ fn typed_level() -> Int {
     let filled_last: Int = load(cells, 3)
     let status: Int = allocated + check_int(first, 11) + check_int(second, 22) + check_int(third, 33) + check_int(swapped_first, 33) + check_int(swapped_third, 11) + check_int(filled_last, 7)
     let widened: *mut U8 = unsafe { cells as *mut U8 }
-    let grown: *mut Int = unsafe { realloc_bytes(widened, 8 * type_size(witness)) as *mut Int }
+    let grown: *mut Int = unsafe { realloc_bytes(widened, 8 * sizeof(Int)) as *mut Int }
     let grown_placed: Int = store(grown, 7, 99)
     let grow_status: Int = check_bool(grown == none, false) + check_int(load(grown, 7), 99) + check_int(load(grown, 0), 7)
     let freed: Int = release(grown)
@@ -183,8 +181,7 @@ fn typed_level() -> Int {
 }
 
 fn zeroed_level() -> Int {
-    let witness: *mut Int = none
-    let cells: *mut Int = alloc_zeroed(witness, 3)
+    let cells: *mut Int = alloc_zeroed(3)
     let status: Int = check_int(load(cells, 0), 0) + check_int(load(cells, 2), 0)
     let freed: Int = release(cells)
     return status + check_int(freed, 0)
@@ -204,11 +201,10 @@ fn box_level() -> Int {
 
 // --- linked structure -----------------------------------------------------
 //
-// `struct Node` holds `*mut Node`. The LLVM backend cannot report the layout of
-// that type (`ql run`/`ql build` overflow the Rust stack while lowering it), so
-// the node is NOT allocated through the generic `alloc[T]`; the buffer comes
-// from `alloc_bytes` and the pointer is bound with `var`, then cast. Reads and
-// writes go through `unsafe` field access, which lowers fine.
+// `struct Node` holds `*mut Node`. `sizeof(Node)` reports its layout (16 bytes
+// today, measured), but the node is still allocated off the bytes layer: the
+// buffer comes from `alloc_bytes` and the pointer is bound with `var`, then
+// cast, and reads and writes go through `unsafe` field access.
 
 struct Node {
     value: Int,
@@ -216,8 +212,7 @@ struct Node {
 }
 
 fn word_bytes() -> Int {
-    let probe: *mut Int = none
-    return type_size(probe)
+    return sizeof(Int)
 }
 
 fn node_bytes() -> Int {

@@ -232,6 +232,12 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: 
             format_expr(expr, indent, trivia, out);
             out.push('?');
         }
+        ExprKind::SizeOf { ty, is_align } => {
+            out.push_str(if *is_align { "alignof" } else { "sizeof" });
+            out.push('(');
+            format_type(ty, out);
+            out.push(')');
+        }
     }
 }
 

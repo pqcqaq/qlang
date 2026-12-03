@@ -577,6 +577,10 @@ impl Lowerer {
                 expr: self.lower_expr(expr),
                 ty: self.lower_type_expr(ty),
             },
+            ast::ExprKind::SizeOf { ty, is_align } => ExprKind::SizeOf {
+                ty: self.lower_type_expr(ty),
+                is_align: *is_align,
+            },
         };
 
         self.module.alloc_expr(Expr {

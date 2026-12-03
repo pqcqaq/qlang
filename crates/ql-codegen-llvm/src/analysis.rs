@@ -3432,6 +3432,7 @@ pub(crate) fn cleanup_expr_mentions_binding_local_outside_direct_local_capturing
         hir::ExprKind::Integer(_)
         | hir::ExprKind::String { .. }
         | hir::ExprKind::Bool(_)
+        | hir::ExprKind::SizeOf { .. }
         | hir::ExprKind::NoneLiteral => false,
         hir::ExprKind::Tuple(items) | hir::ExprKind::Array(items) => items.iter().any(|item| {
             cleanup_expr_mentions_binding_local_outside_direct_local_capturing_closure_call(

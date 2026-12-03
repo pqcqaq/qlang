@@ -494,6 +494,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/94_sync_diverging_if_without_annotation.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_sizeof_builtin",
+            source_relative: "ramdon_tests/executable_examples/95_sync_sizeof_builtin.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

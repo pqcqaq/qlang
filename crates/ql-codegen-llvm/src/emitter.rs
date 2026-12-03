@@ -559,6 +559,7 @@ impl<'a> ModuleEmitter<'a> {
             hir::ExprKind::Name(_)
             | hir::ExprKind::Integer(_)
             | hir::ExprKind::Bool(_)
+            | hir::ExprKind::SizeOf { .. }
             | hir::ExprKind::NoneLiteral => {}
         }
     }
@@ -869,7 +870,7 @@ impl<'a> ModuleEmitter<'a> {
                     self.collect_operand_function_values(&field.value, queue);
                 }
             }
-            Rvalue::Closure { .. } | Rvalue::OpaqueExpr(_) => {}
+            Rvalue::Closure { .. } | Rvalue::SizeOf { .. } | Rvalue::OpaqueExpr(_) => {}
         }
     }
 
@@ -1078,6 +1079,7 @@ impl<'a> ModuleEmitter<'a> {
             hir::ExprKind::Integer(_)
             | hir::ExprKind::String { .. }
             | hir::ExprKind::Bool(_)
+            | hir::ExprKind::SizeOf { .. }
             | hir::ExprKind::NoneLiteral => {}
         }
     }
@@ -2059,7 +2061,7 @@ impl<'a> ModuleEmitter<'a> {
                     diagnostics,
                 );
             }
-            Rvalue::Closure { .. } | Rvalue::OpaqueExpr(_) => {}
+            Rvalue::Closure { .. } | Rvalue::SizeOf { .. } | Rvalue::OpaqueExpr(_) => {}
         }
     }
 
@@ -2840,7 +2842,7 @@ impl<'a> ModuleEmitter<'a> {
                     diagnostics,
                 );
             }
-            Rvalue::Closure { .. } | Rvalue::OpaqueExpr(_) => {}
+            Rvalue::Closure { .. } | Rvalue::SizeOf { .. } | Rvalue::OpaqueExpr(_) => {}
         }
     }
 
@@ -3003,7 +3005,7 @@ impl<'a> ModuleEmitter<'a> {
                     self.collect_const_closure_targets_in_operand(&field.value, queue, seen);
                 }
             }
-            Rvalue::Closure { .. } | Rvalue::OpaqueExpr(_) => {}
+            Rvalue::Closure { .. } | Rvalue::SizeOf { .. } | Rvalue::OpaqueExpr(_) => {}
         }
     }
 
@@ -3184,6 +3186,7 @@ impl<'a> ModuleEmitter<'a> {
             hir::ExprKind::Integer(_)
             | hir::ExprKind::String { .. }
             | hir::ExprKind::Bool(_)
+            | hir::ExprKind::SizeOf { .. }
             | hir::ExprKind::NoneLiteral => {}
         }
     }
@@ -4355,6 +4358,7 @@ impl<'a> ModuleEmitter<'a> {
             | Rvalue::Unary { .. }
             | Rvalue::Cast { .. }
             | Rvalue::Closure { .. }
+            | Rvalue::SizeOf { .. }
             | Rvalue::OpaqueExpr(_) => {}
         }
     }
@@ -6314,6 +6318,7 @@ impl<'a> ModuleEmitter<'a> {
                 span,
             ),
             Rvalue::Cast { ty, .. } => Some(ty.clone()),
+            Rvalue::SizeOf { .. } => Some(Ty::Builtin(BuiltinType::Int)),
             Rvalue::Call { callee, args } => {
                 if let Some(function) = self.resolve_direct_callee_function(callee) {
                     let Some(signature) = self.signature_for_call(
@@ -8618,7 +8623,7 @@ impl<'a> ModuleEmitter<'a> {
         }
     }
 
-    fn loadable_abi_layout(
+    pub(crate) fn loadable_abi_layout(
         &self,
         ty: &Ty,
         span: Span,

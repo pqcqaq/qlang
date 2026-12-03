@@ -119,6 +119,7 @@ fn collect_expr(expr: &Expr, callees: &mut Vec<NamedCallee>) {
         | ExprKind::Integer(_)
         | ExprKind::String { .. }
         | ExprKind::Bool(_)
+        | ExprKind::SizeOf { .. }
         | ExprKind::NoneLiteral => {}
     }
 }

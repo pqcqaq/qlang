@@ -31,7 +31,7 @@ package std.memory
 //    included. This is the recommended form and the one to reach for first:
 //
 //        use std.memory
-//        let buffer: *mut Int = alloc(witness, 4)
+//        let buffer: *mut Int = alloc(4)
 //
 // 2. Import the generic entry points and the helpers their bodies reference:
 //
@@ -41,10 +41,10 @@ package std.memory
 //        use std.memory.release_bytes as release_bytes
 //
 // Which helpers each generic form needs: `alloc` / `alloc_zeroed` /
-// `release` / `type_size` pull in `alloc_bytes`, `alloc_zeroed_bytes`,
-// `realloc_bytes` and `release_bytes` (the pointer arithmetic is inline, so
-// `read` / `write` pull in nothing). `Box[T]`'s methods are generic too and
-// need the same four.
+// `release` pull in `alloc_bytes`, `alloc_zeroed_bytes`, `realloc_bytes`
+// and `release_bytes` (`read` / `write` pull in nothing, and the element
+// size comes from the `sizeof(T)` builtin rather than from a helper).
+// `Box[T]`'s methods are generic too and need the same four.
 //
 // The helpers are `pub` for exactly this reason. They are also usable on their
 // own as an untyped layer — the bytes API — which is the other half of this
@@ -119,51 +119,29 @@ pub fn release_bytes(block: *mut U8) -> Int {
 
 // --- typed elements -------------------------------------------------------
 //
-// `sizeof` does not exist, so the size of `T` is read off pointer
-// arithmetic on a witness pointer of that type:
-// `(witness + 1) as Int - witness as Int`.
+// `sizeof(T)` is a language builtin that folds to an integer constant, so the
+// typed layer asks the compiler for the element size instead of reading it off
+// pointer arithmetic on a caller-supplied witness pointer. The constant comes
+// from the same layout pass the backend uses to store a `T`, so a struct's
+// element size cannot drift from how it is laid out.
+//
+// The old `type_size[T](witness: *mut T)` wrapper is gone outright. A
+// zero-argument generic function cannot have its `T` inferred at a call site
+// (the language has no explicit type arguments there), so it could not have
+// survived the `witness` parameter's removal, and callers now write
+// `sizeof(T)` in their own generic code.
 
-pub fn type_size[T](witness: *mut T) -> Int {
-    let next: *mut T = unsafe {
-        witness + 1
-    }
-    let next_bytes: Int = unsafe {
-        next as Int
-    }
-    let base_bytes: Int = unsafe {
-        witness as Int
-    }
-    return next_bytes - base_bytes
-}
-
-pub fn alloc[T](witness: *mut T, count: Int) -> *mut T {
-    let next: *mut T = unsafe {
-        witness + 1
-    }
-    let next_bytes: Int = unsafe {
-        next as Int
-    }
-    let base_bytes: Int = unsafe {
-        witness as Int
-    }
-    let bytes: Int = (next_bytes - base_bytes) * count
-    let raw: *mut U8 = alloc_bytes(bytes)
+/// `count` elements of `T` on the heap, `null` on failure.
+pub fn alloc[T](count: Int) -> *mut T {
+    let raw: *mut U8 = alloc_bytes(sizeof(T) * count)
     return unsafe {
         raw as *mut T
     }
 }
 
-pub fn alloc_zeroed[T](witness: *mut T, count: Int) -> *mut T {
-    let next: *mut T = unsafe {
-        witness + 1
-    }
-    let next_bytes: Int = unsafe {
-        next as Int
-    }
-    let base_bytes: Int = unsafe {
-        witness as Int
-    }
-    let raw: *mut U8 = alloc_zeroed_bytes(count, next_bytes - base_bytes)
+/// `count` zeroed elements of `T` on the heap, `null` on failure.
+pub fn alloc_zeroed[T](count: Int) -> *mut T {
+    let raw: *mut U8 = alloc_zeroed_bytes(count, sizeof(T))
     return unsafe {
         raw as *mut T
     }
@@ -192,17 +170,7 @@ pub fn write[T](pointer: *mut T, value: T) -> Int {
 // --- Box[T] ---------------------------------------------------------------
 
 pub fn box_new[T](value: T) -> Box[T] {
-    let witness: *mut T = none
-    let next: *mut T = unsafe {
-        witness + 1
-    }
-    let next_bytes: Int = unsafe {
-        next as Int
-    }
-    let base_bytes: Int = unsafe {
-        witness as Int
-    }
-    let raw: *mut U8 = alloc_bytes(next_bytes - base_bytes)
+    let raw: *mut U8 = alloc_bytes(sizeof(T))
     let pointer: *mut T = unsafe {
         raw as *mut T
     }

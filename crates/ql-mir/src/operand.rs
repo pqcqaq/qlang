@@ -94,6 +94,16 @@ pub enum Rvalue {
         closure: ClosureId,
     },
     Question(Operand),
+    /// `sizeof(T)` / `alignof(T)`.
+    ///
+    /// The value is the ABI size or alignment of `ty`, a compile-time constant
+    /// that only the backend's layout pass can compute; it is kept as its own
+    /// rvalue so no runtime call is invented for it and so generic
+    /// substitutions still reach the type before it is folded.
+    SizeOf {
+        ty: ql_typeck::Ty,
+        is_align: bool,
+    },
     OpaqueExpr(ExprId),
 }
 

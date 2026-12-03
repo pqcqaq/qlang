@@ -486,7 +486,7 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 ### `std.memory`：分配原语
 
-四个 `*_bytes`（`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`）是非泛型薄封装，状态一律用 `Int` 返回（`0` 成功），不是 `Bool` 也不是 `Option`。**2026-12-02 实测**：`std.memory` 今天 20 个 `pub fn`、0 个方法（`stdlib/packages/memory/src/lib.ql` 219 行）：`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`、`type_size`/`alloc`/`alloc_zeroed`/`release`/`read`/`write`、`box_new`/`box_get`/`box_set`/`box_pointer`/`box_release`、`block_new`/`block_address`/`block_size`/`block_is_empty`/`block_release`：
+四个 `*_bytes`（`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`）是非泛型薄封装，状态一律用 `Int` 返回（`0` 成功），不是 `Bool` 也不是 `Option`。**2026-12-04 实测**：`std.memory` 今天 19 个 `pub fn`、0 个方法（`stdlib/packages/memory/src/lib.ql` 231 行）：`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`、`alloc`/`alloc_zeroed`/`release`/`read`/`write`、`box_new`/`box_get`/`box_set`/`box_pointer`/`box_release`、`block_new`/`block_address`/`block_size`/`block_is_empty`/`block_release`：
 
 | 函数 | 签名 | 作用 |
 | --- | --- | --- |
@@ -496,9 +496,9 @@ hint: keep direct dependency public function names unique until package-qualifie
 | `release_bytes` | `(*mut U8) -> Int` | `free`，回 0 |
 | ~~`zero_bytes` / `copy_bytes` / `move_bytes`~~ | ~~`(*mut U8, ..., Int) -> Int`~~ | **已删（2026-12-01）**：它们是「用裸指针手写 `memcpy`」的入口，`Box`/`Block` 与 `*_bytes` 已够用 |
 
-没有 `sizeof`，所以元素大小由**见证指针**算：`type_size[T](witness: *mut T) -> Int` 做 `(witness + 1) as Int - witness as Int`。实测 `type_size` 配 `*mut Int` 得 `8`、配 `*mut U8` 得 `1`。泛型入口 `alloc[T]`/`alloc_zeroed[T]`/`realloc_typed[T]` 都用这条算字节数；`read`/`write`/`release` 是类型化的指针操作（**2026-12-02 实测**：`at`/`get`/`set`/`fill`/`swap`/`realloc_typed` 已删；`release` 留、`release_bytes` 也留）；`Box[T]` 与 `Block` 是两个 `pub struct`（`box_new`/`box_get`/`box_set`/`box_pointer`/`box_release`，`block_new`/`block_address`/`block_size`/`block_is_empty`/`block_release`）。`block_is_empty` 看的是**地址为 `none`**，不是 `size == 0`。
+元素大小现在直接由语言的 `sizeof` 内建给出（**实测于 2026-12-04**）：`sizeof(T)` / `alignof(T)` 是编译期常量，在 codegen 折叠成整数字面量（`store i64 8` 之类，IR 里没有任何 `sizeof` 符号，也没有运行期调用），取的是后端存这个类型时用的同一份 ABI 布局（`crates/ql-codegen-llvm/src/emitter.rs` 的 `loadable_abi_layout`）。实测 `sizeof(Int)` = `8`、`sizeof(U8)` = `1`、`sizeof(Pair)`（`Int` + `U8` 两个字段）= `16`、`sizeof(*mut Int)` = `8`、`alignof(U16)` = `2`。所以**旧的见证指针 helper `type_size[T](witness: *mut T) -> Int` 已整个删除**（它做 `(witness + 1) as Int - witness as Int`），`alloc[T](count)` / `alloc_zeroed[T](count)` 也随之**去掉了 `witness: *mut T` 参数**——调用点从 `alloc(witness, 4)` 变成 `alloc(4)`，字节数是函数体内的 `sizeof(T) * count`；`read`/`write`/`release` 是类型化的指针操作（**2026-12-02 实测**：`at`/`get`/`set`/`fill`/`swap`/`realloc_typed` 已删；`release` 留、`release_bytes` 也留）；`Box[T]` 与 `Block` 是两个 `pub struct`（`box_new`/`box_get`/`box_set`/`box_pointer`/`box_release`，`block_new`/`block_address`/`block_size`/`block_is_empty`/`block_release`）。`block_is_empty` 看的是**地址为 `none`**，不是 `size == 0`。
 
-跨包用这层有一条实测限制：泛型函数体是**照源码复制**进消费包的，复制体既不带本包的 `extern "c"` 块，也解析不到本包自己的非泛型 helper。所以调用 `box_new`/`release`/`alloc`/`alloc_zeroed`/`box_release` 这类**体内要调 helper 的泛型函数**时（`realloc_typed` 已删，**2026-12-02 实测**），消费方必须**同时 import 它用到的具体 helper**（`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`），否则 `ql run` 报 `unresolved value `alloc_bytes`` 之类。只做指针算术的几个（`type_size`/`read`/`write`/`box_get`/`box_set`/`box_pointer`）不需要（**2026-12-02 实测**：`at`/`get`/`set`/`fill`/`swap` 已删，列表随之收窄）。这条与 `std.array` 的 `vec_alloc`/`vec_release` 同源。
+跨包用这层有一条实测限制：泛型函数体是**照源码复制**进消费包的，复制体既不带本包的 `extern "c"` 块，也解析不到本包自己的非泛型 helper。所以调用 `box_new`/`release`/`alloc`/`alloc_zeroed`/`box_release` 这类**体内要调 helper 的泛型函数**时（`realloc_typed` 已删，**2026-12-02 实测**），消费方必须**同时 import 它用到的具体 helper**（`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`），否则 `ql run` 报 `unresolved value `alloc_bytes`` 之类。`read`/`write`/`box_get`/`box_set`/`box_pointer` 不需要（**2026-12-04 实测**：`type_size` 已随 `sizeof` 落地删除；`at`/`get`/`set`/`fill`/`swap` 2026-12-02 已删）。这条与 `std.array` 的 `vec_alloc`/`vec_release` 同源。
 
 ### `std.io`：文件
 

@@ -112,50 +112,13 @@ pub struct MapIntInt {
 // --- allocation primitives -------------------------------------------------
 // Concrete and one line each, mirroring `std.array`'s `vec_alloc` /
 // `vec_release`: a container body should only ever call a concrete function.
+// Byte sizes come from `sizeof`, which folds to a constant, so there are no
+// per-type size helpers left to keep in step with the layout.
 
 fn bytes_alloc_zeroed(count: Int, bytes: Int) -> *mut U8 {
     return unsafe {
         calloc(count, bytes)
     }
-}
-
-fn int_size(witness: *mut Int) -> Int {
-    let next: *mut Int = unsafe {
-        witness + 1
-    }
-    let next_bytes: Int = unsafe {
-        next as Int
-    }
-    let base_bytes: Int = unsafe {
-        witness as Int
-    }
-    return next_bytes - base_bytes
-}
-
-fn tag_size(witness: *mut U8) -> Int {
-    let next: *mut U8 = unsafe {
-        witness + 1
-    }
-    let next_bytes: Int = unsafe {
-        next as Int
-    }
-    let base_bytes: Int = unsafe {
-        witness as Int
-    }
-    return next_bytes - base_bytes
-}
-
-fn state_size(witness: *mut MapState) -> Int {
-    let next: *mut MapState = unsafe {
-        witness + 1
-    }
-    let next_bytes: Int = unsafe {
-        next as Int
-    }
-    let base_bytes: Int = unsafe {
-        witness as Int
-    }
-    return next_bytes - base_bytes
 }
 
 // --- hashing --------------------------------------------------------------
@@ -283,23 +246,22 @@ pub fn map_new(capacity: Int) -> MapIntInt {
     if wanted < MIN_CAPACITY {
         return MapIntInt { state: nothing }
     }
-    let witness: *mut MapState = none
-    let state_raw: *mut U8 = bytes_alloc_zeroed(1, state_size(witness))
+    let state_raw: *mut U8 = bytes_alloc_zeroed(1, sizeof(MapState))
     if state_raw == none {
         return MapIntInt { state: nothing }
     }
-    let keys_raw: *mut U8 = bytes_alloc_zeroed(wanted, int_size(none))
+    let keys_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(Int))
     if keys_raw == none {
         free(state_raw)
         return MapIntInt { state: nothing }
     }
-    let values_raw: *mut U8 = bytes_alloc_zeroed(wanted, int_size(none))
+    let values_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(Int))
     if values_raw == none {
         free(keys_raw)
         free(state_raw)
         return MapIntInt { state: nothing }
     }
-    let tags_raw: *mut U8 = bytes_alloc_zeroed(wanted, tag_size(none))
+    let tags_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(U8))
     if tags_raw == none {
         free(values_raw)
         free(keys_raw)
@@ -507,18 +469,18 @@ fn grow(map: MapIntInt) -> Int {
     let old_values: *mut Int = state.values
     let old_tags: *mut U8 = state.tags
     let wanted: Int = old_capacity * 2
-    let fresh_keys_raw: *mut U8 = bytes_alloc_zeroed(wanted, int_size(none))
+    let fresh_keys_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(Int))
     if fresh_keys_raw == none {
         return 1
     }
     let fresh_keys: *mut Int = fresh_keys_raw as *mut Int
-    let fresh_values_raw: *mut U8 = bytes_alloc_zeroed(wanted, int_size(none))
+    let fresh_values_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(Int))
     if fresh_values_raw == none {
         free(fresh_keys_raw)
         return 1
     }
     let fresh_values: *mut Int = fresh_values_raw as *mut Int
-    let fresh_tags: *mut U8 = bytes_alloc_zeroed(wanted, tag_size(none))
+    let fresh_tags: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(U8))
     if fresh_tags == none {
         free(fresh_keys_raw)
         free(fresh_values_raw)

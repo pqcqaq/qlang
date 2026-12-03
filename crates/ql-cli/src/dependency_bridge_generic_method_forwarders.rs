@@ -411,6 +411,7 @@ impl NameAvailability<'_> {
                 self.visit_expression(expr);
                 self.visit_type(ty);
             }
+            ExprKind::SizeOf { ty, .. } => self.visit_type(ty),
         }
     }
 

@@ -821,7 +821,8 @@ impl<'a> BodyAnalyzer<'a> {
                     reporter,
                 );
             }
-            Rvalue::OpaqueExpr(_) => {}
+            // `sizeof(T)` reads a layout, not a value, so it borrows nothing.
+            Rvalue::SizeOf { .. } | Rvalue::OpaqueExpr(_) => {}
         }
     }
 
@@ -2961,7 +2962,7 @@ impl<'a> BodyAnalyzer<'a> {
                 }
                 BTreeSet::from([*closure])
             }
-            Rvalue::OpaqueExpr(_) => BTreeSet::new(),
+            Rvalue::SizeOf { .. } | Rvalue::OpaqueExpr(_) => BTreeSet::new(),
         }
     }
 
@@ -3253,6 +3254,7 @@ impl<'a> BodyAnalyzer<'a> {
             hir::ExprKind::Integer(_)
             | hir::ExprKind::String { .. }
             | hir::ExprKind::Bool(_)
+            | hir::ExprKind::SizeOf { .. }
             | hir::ExprKind::NoneLiteral
             | hir::ExprKind::Closure { .. } => CleanupEval::cont(states),
             hir::ExprKind::Tuple(items) | hir::ExprKind::Array(items) => {
@@ -4767,6 +4769,7 @@ fn collect_immutable_binding_values_in_expr(
         | hir::ExprKind::Integer(_)
         | hir::ExprKind::String { .. }
         | hir::ExprKind::Bool(_)
+        | hir::ExprKind::SizeOf { .. }
         | hir::ExprKind::NoneLiteral => {}
         hir::ExprKind::Tuple(items) | hir::ExprKind::Array(items) => {
             for item in items {
@@ -4899,6 +4902,7 @@ fn collect_task_handle_call_plans_in_expr(
         | hir::ExprKind::Integer(_)
         | hir::ExprKind::String { .. }
         | hir::ExprKind::Bool(_)
+        | hir::ExprKind::SizeOf { .. }
         | hir::ExprKind::NoneLiteral => {}
         hir::ExprKind::Tuple(items) | hir::ExprKind::Array(items) => {
             for item in items {

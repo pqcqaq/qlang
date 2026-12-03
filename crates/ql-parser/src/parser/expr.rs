@@ -486,6 +486,35 @@ impl Parser {
         let start = self.current_start();
         match self.current().kind {
             TokenKind::Ident => {
+                // `sizeof(T)` / `alignof(T)` name a type, not a value, so they
+                // parse as a builtin expression form instead of a call whose
+                // argument is a value expression.
+                if self.nth_kind(1) == TokenKind::LParen
+                    && let Some(is_align) = sizeof_builtin_flag(&self.current().text)
+                {
+                    let builtin = if is_align { "alignof" } else { "sizeof" };
+                    let start = self.current_start();
+                    self.bump();
+                    self.bump();
+                    // The argument is a type, so a value here (`sizeof(1)`)
+                    // is rejected with a message that names the builtin.
+                    if !matches!(
+                        self.current().kind,
+                        TokenKind::Ident | TokenKind::Star | TokenKind::LBracket | TokenKind::LParen
+                    ) {
+                        self.error_here(&format!("`{builtin}` takes a type, not a value"));
+                        return Err(());
+                    }
+                    let ty = self.parse_type()?;
+                    self.expect(
+                        TokenKind::RParen,
+                        &format!("expected `)` after the type in `{builtin}`"),
+                    )?;
+                    return Ok(Expr::new(
+                        self.span_from(start),
+                        ExprKind::SizeOf { ty, is_align },
+                    ));
+                }
                 let token = self.bump();
                 Ok(Expr::new(token.span, ExprKind::Name(token.text)))
             }
@@ -618,5 +647,17 @@ impl Parser {
                 | (TokenKind::Ident, TokenKind::Comma)
                 | (TokenKind::Ident, TokenKind::RBrace)
         )
+    }
+}
+
+/// `sizeof` / `alignof`: the two builtins that read a type's ABI layout.
+///
+/// They are contextual words rather than keywords, so a plain `sizeof` value
+/// name keeps parsing as a name; only `sizeof(` / `alignof(` is the builtin.
+pub(super) fn sizeof_builtin_flag(name: &str) -> Option<bool> {
+    match name {
+        "sizeof" => Some(false),
+        "alignof" => Some(true),
+        _ => None,
     }
 }

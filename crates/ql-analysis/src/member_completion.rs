@@ -952,6 +952,7 @@ fn dependency_member_completion_binding_in_expr(
         | ql_ast::ExprKind::String { .. }
         | ql_ast::ExprKind::Bool(_)
         | ql_ast::ExprKind::NoneLiteral => None,
+        ql_ast::ExprKind::SizeOf { .. } => None,
     }
 }
 
@@ -1239,6 +1240,7 @@ fn dependency_question_wrapped_reference_in_expr(
         | ql_ast::ExprKind::String { .. }
         | ql_ast::ExprKind::Bool(_)
         | ql_ast::ExprKind::NoneLiteral => false,
+        ql_ast::ExprKind::SizeOf { .. } => false,
     }
 }
 

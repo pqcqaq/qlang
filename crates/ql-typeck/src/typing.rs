@@ -1346,6 +1346,7 @@ impl<'a> Checker<'a> {
             ExprKind::Binary { left, op, right } => self.check_binary(expr_id, *left, *op, *right),
             ExprKind::Unary { op, expr } => self.check_unary(expr_id, *op, *expr, expected),
             ExprKind::Cast { expr, ty } => self.check_cast(expr_id, *expr, *ty),
+            ExprKind::SizeOf { ty, is_align } => self.check_sizeof(expr_id, *ty, *is_align),
             ExprKind::Question(expr) => self.check_question(expr_id, *expr),
         };
         self.expr_types.insert(expr_id, ty.clone());
@@ -1806,6 +1807,43 @@ impl<'a> Checker<'a> {
             ),
         );
         target_ty
+    }
+
+    /// `sizeof(T)` / `alignof(T)` is always an `Int`: the ABI size or alignment
+    /// of `T` is a compile-time constant.
+    ///
+    /// The type is still lowered so an unresolved or ill-formed name inside the
+    /// parentheses reports, and so typeck can reject a type that has no ABI
+    /// layout at all (`sizeof(())`): the backend would otherwise have nothing to
+    /// fold to.
+    fn check_sizeof(&mut self, expr_id: ExprId, ty: TypeId, is_align: bool) -> Ty {
+        let operand_ty = lower_type(self.module, self.resolution, ty);
+        if operand_ty.is_unknown() {
+            // The unresolved type already reported while resolving it.
+            return Ty::Builtin(BuiltinType::Int);
+        }
+        // `Void` carries no value at all and `Never` has no value on any path,
+        // so neither has an ABI layout to report. A callable type is rejected
+        // alongside them: a qlang function value is not one storable value with
+        // a single layout, so there is nothing for the backend to measure.
+        // Rejecting these here keeps the backend from being asked to fold a
+        // layout it does not have. The unit type is fine: it is a real tuple
+        // whose size is 0 and alignment 1.
+        let valueless = operand_ty == void_ty()
+            || operand_ty == never_ty()
+            || matches!(operand_ty, Ty::Callable { .. });
+        if valueless {
+            let builtin = if is_align { "alignof" } else { "sizeof" };
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{builtin}` does not accept a type without a layout, found `{operand_ty}`"
+                ))
+                .with_label(Label::new(self.module.expr(expr_id).span).with_message(
+                    "this type has no single stored layout, so it has neither a size nor an alignment",
+                )),
+            );
+        }
+        Ty::Builtin(BuiltinType::Int)
     }
 
     /// `expr?` reads the success payload out of a fallible value and returns the error
@@ -2624,6 +2662,7 @@ impl<'a> Checker<'a> {
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
             | ExprKind::Bool(_)
+            | ExprKind::SizeOf { .. }
             | ExprKind::NoneLiteral => ControlFlowSummary::normal(),
             ExprKind::Tuple(items) | ExprKind::Array(items) => {
                 let mut flow = ControlFlowSummary::normal();
@@ -7111,6 +7150,9 @@ fn collect_global_references_in_expr(
         ExprKind::Unary { expr, .. } | ExprKind::Question(expr) | ExprKind::Cast { expr, .. } => {
             collect_global_references_in_expr(module, resolution, *expr, out);
         }
+        // `sizeof(T)` names a type, and a type reference is not a value
+        // reference to a `const`/`static`, so there is nothing to collect.
+        ExprKind::SizeOf { .. } => {}
     }
 }
 

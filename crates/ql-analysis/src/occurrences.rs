@@ -519,6 +519,7 @@ fn dependency_type_import_occurrence_in_expr(
         ql_ast::ExprKind::Unary { expr, .. } | ql_ast::ExprKind::Question(expr) => {
             dependency_type_import_occurrence_in_expr(expr, offset)
         }
+        ql_ast::ExprKind::SizeOf { .. } => None,
     }
 }
 
@@ -647,6 +648,7 @@ fn dependency_import_occurrence_in_expr(
         | ql_ast::ExprKind::String { .. }
         | ql_ast::ExprKind::Bool(_)
         | ql_ast::ExprKind::NoneLiteral => None,
+        ql_ast::ExprKind::SizeOf { .. } => None,
     }
 }
 

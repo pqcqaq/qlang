@@ -244,6 +244,7 @@ fn collect_expr_references(
         | ExprKind::Integer(_)
         | ExprKind::String { .. }
         | ExprKind::Bool(_)
+        | ExprKind::SizeOf { .. }
         | ExprKind::NoneLiteral => {}
     }
 }
@@ -455,6 +456,7 @@ fn collect_expr_bindings(expr: &Expr, bound_names: &mut Vec<String>) {
         | ExprKind::Integer(_)
         | ExprKind::String { .. }
         | ExprKind::Bool(_)
+        | ExprKind::SizeOf { .. }
         | ExprKind::NoneLiteral => {}
     }
 }

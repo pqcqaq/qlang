@@ -12,7 +12,6 @@ use std.array.Vec as Vec
 use std.array.vec_alloc as vec_alloc
 use std.array.vec_capacity as vec_capacity
 use std.array.vec_clear as vec_clear
-use std.array.vec_element_size as vec_element_size
 use std.array.vec_free as vec_free
 use std.array.vec_is_empty as vec_is_empty
 use std.array.vec_len as vec_len
@@ -161,7 +160,7 @@ fn vec_status() -> Int {
     let pop_status = sum_statuses([check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 4), check_int(option_int_or(vec_get(ints, 1), 0), 44)])
     ints = vec_clear(ints)
     let clear_status = sum_statuses([check_int(vec_len(ints), 0), check_int(vec_capacity(ints), 4), check_int(option_int_or(vec_get(ints, 0), 77), 77)])
-    let size_status = check_int(vec_element_size(ints.store), 8)
+    let size_status = check_int(sizeof(Int), 8)
     var flags: Vec[Bool] = vec_new(0)
     flags = vec_push(flags, true)
     flags = vec_push(flags, false)

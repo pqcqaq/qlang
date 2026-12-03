@@ -1098,3 +1098,92 @@ fn semicolonless_expr_statements(body: &Block) -> usize {
         })
         .count()
 }
+
+#[test]
+fn parses_sizeof_and_alignof_as_type_operand_builtins() {
+    let source = r#"
+struct Pair {
+    first: Int,
+    second: U8,
+}
+
+fn main() -> Int {
+    let a: Int = sizeof(Int)
+    let b: Int = alignof(*mut Pair)
+    let c: Int = sizeof([U8; 4])
+    return a + b + c
+}
+"#;
+    let module = parse_source(source).expect("`sizeof`/`alignof` should parse");
+
+    let mut found = Vec::new();
+    for item in &module.items {
+        let ItemKind::Function(function) = &item.kind else {
+            continue;
+        };
+        let Some(body) = &function.body else {
+            continue;
+        };
+        for statement in &body.statements {
+            let StmtKind::Let { value, .. } = &statement.kind else {
+                continue;
+            };
+            if let ExprKind::SizeOf { ty, is_align } = &value.kind {
+                found.push((*is_align, ty.clone()));
+            }
+        }
+    }
+
+    assert_eq!(found.len(), 3, "expected three builtin type operands");
+    assert!(!found[0].0, "`sizeof` should not set the align flag");
+    assert!(matches!(found[0].1.kind, TypeExprKind::Named { .. }));
+    assert!(found[1].0, "`alignof` should set the align flag");
+    assert!(matches!(found[1].1.kind, TypeExprKind::Pointer { .. }));
+    assert!(matches!(found[2].1.kind, TypeExprKind::Array { .. }));
+}
+
+#[test]
+fn rejects_a_value_where_sizeof_expects_a_type() {
+    let source = r#"
+fn main() -> Int {
+    return sizeof(1)
+}
+"#;
+    let errors = parse_source(source).expect_err("`sizeof(1)` should not parse");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.message.contains("`sizeof` takes a type, not a value")),
+        "expected the value-as-type diagnostic, got {errors:?}"
+    );
+}
+
+#[test]
+fn keeps_a_bare_sizeof_name_as_an_ordinary_name() {
+    let source = r#"
+fn main() -> Int {
+    let sizeof: Int = 1
+    return sizeof
+}
+"#;
+    let module = parse_source(source).expect("a bare `sizeof` name should still parse");
+
+    let mut names = Vec::new();
+    for item in &module.items {
+        let ItemKind::Function(function) = &item.kind else {
+            continue;
+        };
+        let Some(body) = &function.body else {
+            continue;
+        };
+        for statement in &body.statements {
+            if let StmtKind::Return(Some(value)) = &statement.kind
+                && let ExprKind::Name(name) = &value.kind
+            {
+                names.push(name.clone());
+            }
+        }
+    }
+
+    assert_eq!(names, vec!["sizeof".to_owned()]);
+}

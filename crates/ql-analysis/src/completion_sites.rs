@@ -236,6 +236,7 @@ fn local_struct_field_completion_site_in_expr(
         | ql_ast::ExprKind::String { .. }
         | ql_ast::ExprKind::Bool(_)
         | ql_ast::ExprKind::NoneLiteral => None,
+        ql_ast::ExprKind::SizeOf { .. } => None,
     }
 }
 
@@ -504,6 +505,7 @@ fn dependency_struct_field_completion_site_in_expr(
         | ql_ast::ExprKind::String { .. }
         | ql_ast::ExprKind::Bool(_)
         | ql_ast::ExprKind::NoneLiteral => None,
+        ql_ast::ExprKind::SizeOf { .. } => None,
     }
 }
 

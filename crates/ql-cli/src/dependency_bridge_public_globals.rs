@@ -243,7 +243,8 @@ fn collect_dependency_public_global_expr_dependencies<'a>(
                 )
             })
         }
-        ExprKind::NoneLiteral
+        ExprKind::SizeOf { .. }
+        | ExprKind::NoneLiteral
         | ExprKind::Block(_)
         | ExprKind::Unsafe(_)
         | ExprKind::If { .. }

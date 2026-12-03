@@ -769,6 +769,7 @@ impl<'module> Resolver<'module> {
                 self.resolve_expr(*expr, scope);
                 self.resolve_type(*ty, scope);
             }
+            ExprKind::SizeOf { ty, .. } => self.resolve_type(*ty, scope),
         }
     }
 

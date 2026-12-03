@@ -264,6 +264,7 @@ fn dependency_value_root_iterable_binding_in_expr(
         | ql_ast::ExprKind::String { .. }
         | ql_ast::ExprKind::Bool(_)
         | ql_ast::ExprKind::NoneLiteral => None,
+        ql_ast::ExprKind::SizeOf { .. } => None,
     }
 }
 
@@ -456,6 +457,7 @@ fn dependency_value_root_binding_in_expr(
         | ql_ast::ExprKind::String { .. }
         | ql_ast::ExprKind::Bool(_)
         | ql_ast::ExprKind::NoneLiteral => None,
+        ql_ast::ExprKind::SizeOf { .. } => None,
     }
 }
 

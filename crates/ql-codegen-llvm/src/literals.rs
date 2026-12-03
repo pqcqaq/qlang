@@ -227,6 +227,7 @@ impl LiteralRangeChecker<'_> {
             hir::ExprKind::Name(_)
             | hir::ExprKind::String { .. }
             | hir::ExprKind::Bool(_)
+            | hir::ExprKind::SizeOf { .. }
             | hir::ExprKind::NoneLiteral => {}
         }
     }

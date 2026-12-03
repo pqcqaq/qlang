@@ -131,40 +131,12 @@ pub struct Vec[T] {
     capacity: Int,
 }
 
-/// Element byte size read out of a null `getelementptr`: stepping a `*mut T`
-/// by one moves a whole element, so the byte distance between the two null
-/// addresses is exactly one element. Every operation below repeats it inline
-/// because a generic body forwarded into a consuming package can not call another
-/// generic function of this package.
-pub fn vec_element_size[T](pointer: *mut T) -> Int {
-    let next: *mut T = unsafe {
-        pointer + 1
-    }
-    let next_bytes: Int = unsafe {
-        next as Int
-    }
-    let base_bytes: Int = unsafe {
-        pointer as Int
-    }
-    return next_bytes - base_bytes
-}
-
 pub fn vec_new[T](capacity: Int) -> Vec[T] {
     let empty: *mut T = none
     var store: *mut T = empty
     var capacity_now: Int = 0
     if capacity > 0 {
-        let step: *mut T = unsafe {
-            empty + 1
-        }
-        let step_bytes: Int = unsafe {
-            step as Int
-        }
-        let base_bytes: Int = unsafe {
-            empty as Int
-        }
-        let bytes: Int = (step_bytes - base_bytes) * capacity
-        let raw: *mut U8 = vec_alloc(bytes)
+        let raw: *mut U8 = vec_alloc(sizeof(T) * capacity)
         store = raw as *mut T
         capacity_now = capacity
     }
@@ -213,18 +185,7 @@ pub fn vec_push[T](vector: Vec[T], value: T) -> Vec[T] {
         } else {
             capacity * 2
         }
-        let empty: *mut T = none
-        let step: *mut T = unsafe {
-            empty + 1
-        }
-        let step_bytes: Int = unsafe {
-            step as Int
-        }
-        let base_bytes: Int = unsafe {
-            empty as Int
-        }
-        let bytes: Int = (step_bytes - base_bytes) * wanted
-        let raw: *mut U8 = vec_alloc(bytes)
+        let raw: *mut U8 = vec_alloc(sizeof(T) * wanted)
         let grown: *mut T = raw as *mut T
         var index: Int = 0
         while index < vector.length {

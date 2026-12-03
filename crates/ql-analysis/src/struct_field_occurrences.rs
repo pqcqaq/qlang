@@ -672,6 +672,7 @@ fn collect_dependency_struct_field_occurrences_in_expr(
         | ql_ast::ExprKind::String { .. }
         | ql_ast::ExprKind::Bool(_)
         | ql_ast::ExprKind::NoneLiteral => {}
+        ql_ast::ExprKind::SizeOf { .. } => {},
     }
 }
 

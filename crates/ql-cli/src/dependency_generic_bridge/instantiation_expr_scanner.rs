@@ -95,6 +95,7 @@ impl ExprInstantiationScanner<'_, '_> {
             | ExprKind::String { .. }
             | ExprKind::Bool(_)
             | ExprKind::NoneLiteral
+            | ExprKind::SizeOf { .. }
             | ExprKind::Name(_) => {}
         }
     }

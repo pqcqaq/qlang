@@ -592,6 +592,7 @@ fn collect_dependency_method_occurrences_in_expr(
         | ql_ast::ExprKind::String { .. }
         | ql_ast::ExprKind::Bool(_)
         | ql_ast::ExprKind::NoneLiteral => {}
+        ql_ast::ExprKind::SizeOf { .. } => {},
     }
 }
 
@@ -1284,5 +1285,6 @@ fn collect_dependency_value_occurrences_in_expr(
         | ql_ast::ExprKind::String { .. }
         | ql_ast::ExprKind::Bool(_)
         | ql_ast::ExprKind::NoneLiteral => {}
+        ql_ast::ExprKind::SizeOf { .. } => {},
     }
 }
