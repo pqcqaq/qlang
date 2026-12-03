@@ -313,22 +313,33 @@ impl<'a> ModuleEmitter<'a> {
     /// The instantiation a call refers to, selected by the receiver's type.
     ///
     /// The receiver is only inferred when the callee actually has several
-    /// instantiations, so the common single-body call pays nothing.
+    /// instantiations, so the common single-body call pays nothing. A call has no
+    /// receiver when it names an associated function (`Slot.make(40)`) or is made
+    /// through a path (`Pair.make`), so the type expected of the call's result is
+    /// the fallback: one instantiation's return type is what that position wants.
     pub(crate) fn signature_for_call(
         &self,
         function: &FunctionRef,
         receiver_ty: impl FnOnce() -> Option<Ty>,
+        expected_ty: Option<&Ty>,
     ) -> Option<&FunctionSignature> {
         match self.signatures.of(*function) {
             [] => None,
             [only] => Some(only),
             candidates => {
-                let receiver_ty = receiver_ty()?;
+                if let Some(receiver_ty) = receiver_ty()
+                    && let Some(signature) = candidates.iter().find(|signature| {
+                        signature
+                            .receiver_ty
+                            .as_ref()
+                            .is_some_and(|ty| ty == &receiver_ty)
+                    })
+                {
+                    return Some(signature);
+                }
+                let expected_ty = expected_ty?;
                 candidates.iter().find(|signature| {
-                    signature
-                        .receiver_ty
-                        .as_ref()
-                        .is_some_and(|ty| ty == &receiver_ty)
+                    signature.receiver_ty.is_some() && &signature.return_ty == expected_ty
                 })
             }
         }
@@ -6305,17 +6316,21 @@ impl<'a> ModuleEmitter<'a> {
             Rvalue::Cast { ty, .. } => Some(ty.clone()),
             Rvalue::Call { callee, args } => {
                 if let Some(function) = self.resolve_direct_callee_function(callee) {
-                    let Some(signature) = self.signature_for_call(&function, || {
-                        let receiver = args.first()?;
-                        self.infer_operand_type(
-                            ctx.body,
-                            &receiver.value,
-                            ctx.local_types,
-                            ctx.async_task_handles,
-                            &mut Vec::new(),
-                            span,
-                        )
-                    }) else {
+                    let Some(signature) = self.signature_for_call(
+                        &function,
+                        || {
+                            let receiver = args.first()?;
+                            self.infer_operand_type(
+                                ctx.body,
+                                &receiver.value,
+                                ctx.local_types,
+                                ctx.async_task_handles,
+                                &mut Vec::new(),
+                                span,
+                            )
+                        },
+                        expected_ty,
+                    ) else {
                         ctx.diagnostics.push(unsupported(
                             span,
                             "LLVM IR backend foundation could not resolve the direct callee declaration",

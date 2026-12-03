@@ -6480,13 +6480,19 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 } else if let Some(function) = self.emitter.resolve_direct_callee_function(callee) {
                     let signature = self
                         .emitter
-                        .signature_for_call(&function, || {
-                            let receiver = args.first()?;
-                            match &receiver.value {
-                                mir::Operand::Place(place) => self.prepared_place_type(place, span),
-                                _ => None,
-                            }
-                        })
+                        .signature_for_call(
+                            &function,
+                            || {
+                                let receiver = args.first()?;
+                                match &receiver.value {
+                                    mir::Operand::Place(place) => {
+                                        self.prepared_place_type(place, span)
+                                    }
+                                    _ => None,
+                                }
+                            },
+                            expected_ty,
+                        )
                         .expect("callee signatures should exist");
                     let ordered_args = self
                         .emitter

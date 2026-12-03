@@ -527,3 +527,94 @@ fn main() -> Int {
     )
     .expect("the template-only program should leave stdout/stderr to the program");
 }
+
+/// One generic type may be used at two instantiations in one consumer. Both calls
+/// name an associated function (`Slot.make`), which carries no receiver, so the
+/// instantiation is chosen by the type the call result is bound to; before this
+/// the backend could not pick one and rejected the whole call.
+#[test]
+fn run_package_path_supports_two_instantiations_of_one_generic_type() {
+    if !toolchain_available("`ql run` two-instantiation generic type test") {
+        return;
+    }
+
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-project-run-generic-two-instantiations");
+    let dep_root = temp.path().join("slots");
+    let project_root = temp.path().join("app");
+    std::fs::create_dir_all(dep_root.join("src"))
+        .expect("create dependency source tree for the two-instantiation test");
+    std::fs::create_dir_all(project_root.join("src"))
+        .expect("create app source tree for the two-instantiation test");
+
+    temp.write(
+        "slots/qlang.toml",
+        r#"
+[package]
+name = "slots"
+"#,
+    );
+    temp.write(
+        "slots/src/lib.ql",
+        r#"
+pub struct Slot[T] {
+    value: T,
+}
+
+impl[T] Slot[T] {
+    pub fn make(value: T) -> Slot[T] {
+        return Slot { value: value }
+    }
+
+    pub fn get(self) -> T {
+        return self.value
+    }
+}
+"#,
+    );
+    temp.write(
+        "app/qlang.toml",
+        r#"
+[package]
+name = "app"
+
+[dependencies]
+slots = "../slots"
+"#,
+    );
+    temp.write(
+        "app/src/main.ql",
+        r#"
+use slots.Slot as Slot
+
+fn main() -> Int {
+    let number: Slot[Int] = Slot.make(40)
+    let flag: Slot[Bool] = Slot.make(true)
+    let sum: Int = number.get() + 2
+    if flag.get() {
+        return sum
+    }
+    return 0
+}
+"#,
+    );
+
+    let mut command = ql_command(&workspace_root);
+    command.current_dir(temp.path());
+    command.args(["run"]).arg(&project_root);
+    let output = run_command_capture(&mut command, "`ql run` two instantiations");
+    let (stdout, stderr) = expect_exit_code(
+        "project-run-generic-two-instantiations",
+        "package path run instantiating one dependency generic type at two types",
+        &output,
+        42,
+    )
+    .expect("one generic type should be usable at two instantiations in one consumer");
+    expect_silent_output(
+        "project-run-generic-two-instantiations",
+        "package path run instantiating one dependency generic type at two types",
+        &stdout,
+        &stderr,
+    )
+    .expect("the two-instantiation program should leave stdout/stderr to the program");
+}
