@@ -876,11 +876,32 @@ impl<'module> Resolver<'module> {
             binding.local_name.clone(),
             ValueResolution::Import(binding.clone()),
         );
+        // A builtin type name is not one an import may shadow. `use std.string.String`
+        // names the builtin `String` a package extends, not a second type of that
+        // name, so binding the import over the seeded builtin turns every `String`
+        // the module writes into the imported nominal type and the backend refuses it
+        // (`does not support parameter type `std.string.String` yet`). Keeping the
+        // builtin binding makes the import statement harmless, which is how the rest
+        // of the pipeline already reads `String`. An import of a genuinely nominal
+        // type (`use std.option.Option as Option`) names no builtin and binds as
+        // before, and so does a local declaration of a builtin name, which
+        // `seed_top_level_items` binds after this pass.
+        if self.names_builtin_type(scope, &binding.local_name) {
+            return;
+        }
         self.bind_type(
             scope,
             binding.local_name.clone(),
             TypeResolution::Import(binding),
         );
+    }
+
+    /// Whether `name` already resolves to a builtin type in `scope`.
+    fn names_builtin_type(&self, scope: ScopeId, name: &str) -> bool {
+        matches!(
+            self.lookup_type_name(name, scope),
+            Some(TypeResolution::Builtin(_))
+        )
     }
 
     fn bind_value(&mut self, scope: ScopeId, name: String, resolution: ValueResolution) {

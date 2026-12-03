@@ -33,6 +33,35 @@ fn render(flag: Bool) -> String {
     );
 }
 
+/// A package that extends a builtin writes `use std.string.String` to bring the
+/// type into scope, and that import names the builtin the package extends, not a
+/// type the imported package declares. Binding the import over the seeded builtin
+/// made every `String` the module writes the imported nominal type
+/// (`std.string.String`), which the backend has no lowering for.
+#[test]
+fn keeps_a_builtin_type_that_an_import_names() {
+    let (module, resolution) = resolved(
+        r#"
+use std.string.String
+
+fn first_byte(text: String) -> Int {
+    42
+}
+"#,
+    );
+
+    let function = find_function(&module, "first_byte");
+    let Param::Regular(param) = &function.params[0] else {
+        panic!("function should have a regular parameter");
+    };
+
+    assert_eq!(
+        resolution.type_resolution(param.ty),
+        Some(&TypeResolution::Builtin(BuiltinType::String)),
+        "`use std.string.String` should leave `String` the builtin type"
+    );
+}
+
 #[test]
 fn resolves_generic_type_parameters_in_signatures() {
     let (module, resolution) = resolved(
