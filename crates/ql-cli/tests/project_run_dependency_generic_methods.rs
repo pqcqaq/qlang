@@ -440,3 +440,90 @@ fn main() -> Int {
     )
     .expect("the layout-dependent generic program should leave stdout/stderr to the program");
 }
+
+/// A dependency that only exports the template — no local instantiation anywhere —
+/// may still be built and consumed. A generic `impl` block is lowered once per
+/// instantiation, so a library with none has no body to emit for those methods;
+/// the consumer mirrors the block and instantiates it on its own side.
+#[test]
+fn run_package_path_builds_a_dependency_that_only_exports_a_generic_impl() {
+    if !toolchain_available("`ql run` generic template-only dependency test") {
+        return;
+    }
+
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-project-run-generic-template-only");
+    let dep_root = temp.path().join("pairs");
+    let project_root = temp.path().join("app");
+    std::fs::create_dir_all(dep_root.join("src"))
+        .expect("create dependency source tree for the template-only test");
+    std::fs::create_dir_all(project_root.join("src"))
+        .expect("create app source tree for the template-only test");
+
+    temp.write(
+        "pairs/qlang.toml",
+        r#"
+[package]
+name = "pairs"
+"#,
+    );
+    temp.write(
+        "pairs/src/lib.ql",
+        r#"
+pub struct Pair[T] {
+    left: T,
+    right: T,
+}
+
+impl[T] Pair[T] {
+    pub fn make(left: T, right: T) -> Pair[T] {
+        return Pair { left: left, right: right }
+    }
+
+    pub fn peek(self) -> T {
+        return self.right
+    }
+}
+"#,
+    );
+    temp.write(
+        "app/qlang.toml",
+        r#"
+[package]
+name = "app"
+
+[dependencies]
+pairs = "../pairs"
+"#,
+    );
+    temp.write(
+        "app/src/main.ql",
+        r#"
+use pairs.Pair as Pair
+
+fn main() -> Int {
+    let pair: Pair[Int] = Pair.make(20, 22)
+    return pair.peek()
+}
+"#,
+    );
+
+    let mut command = ql_command(&workspace_root);
+    command.current_dir(temp.path());
+    command.args(["run"]).arg(&project_root);
+    let output = run_command_capture(&mut command, "`ql run` template-only generic dependency");
+    let (stdout, stderr) = expect_exit_code(
+        "project-run-generic-template-only",
+        "package path run against a dependency that only exports a generic impl template",
+        &output,
+        22,
+    )
+    .expect("a dependency with no local instantiation should still build and be callable");
+    expect_silent_output(
+        "project-run-generic-template-only",
+        "package path run against a dependency that only exports a generic impl template",
+        &stdout,
+        &stderr,
+    )
+    .expect("the template-only program should leave stdout/stderr to the program");
+}

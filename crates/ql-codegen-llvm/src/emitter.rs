@@ -175,6 +175,23 @@ impl<'a> ModuleEmitter<'a> {
                 }
                 _ => Vec::new(),
             };
+            // A method of a generic `impl`/`extend` block exists only as one body
+            // per instantiation of the block, so a block this module never
+            // instantiates contributes no body at all. Its methods are still in the
+            // library root set (`library_function_refs` walks every item that has a
+            // body), but emitting them as a template would ask the backend to lower
+            // the block's type parameters. A consumer that imports the dependency
+            // mirrors the block and instantiates it on its own side, which is where
+            // the body is emitted.
+            if instantiations.is_empty()
+                && matches!(
+                    function_ref,
+                    FunctionRef::ImplMethod { item, .. } | FunctionRef::ExtendMethod { item, .. }
+                        if self.block_is_generic(*item)
+                )
+            {
+                continue;
+            }
             let instantiations = if instantiations.is_empty() {
                 vec![None]
             } else {
@@ -1091,6 +1108,16 @@ impl<'a> ModuleEmitter<'a> {
             | hir::StmtKind::Defer(_)
             | hir::StmtKind::Break
             | hir::StmtKind::Continue => {}
+        }
+    }
+
+    /// Whether `item` is an `impl`/`extend` block declared generic, and so has no
+    /// single body to emit for its methods.
+    fn block_is_generic(&self, item: hir::ItemId) -> bool {
+        match &self.input.hir.item(item).kind {
+            ItemKind::Impl(impl_block) => !impl_block.generics.is_empty(),
+            ItemKind::Extend(extend_block) => !extend_block.generics.is_empty(),
+            _ => false,
         }
     }
 

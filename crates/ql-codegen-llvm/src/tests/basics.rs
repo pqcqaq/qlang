@@ -124,6 +124,41 @@ return add_one(add_one(value))
     assert!(!rendered.contains("define i32 @main()"));
 }
 
+/// A generic `impl` block has no body of its own: each instantiation produces the
+/// body. A library that exports the block but never instantiates it therefore has
+/// nothing to emit for its methods, and emitting them as a template used to fail
+/// with "does not support return type `T` yet".
+#[test]
+fn library_mode_skips_a_generic_impl_block_it_never_instantiates() {
+    let rendered = emit_library(
+        r#"
+pub struct Pair[T] {
+left: T,
+right: T,
+}
+
+impl[T] Pair[T] {
+pub fn make(left: T, right: T) -> Pair[T] {
+return Pair { left: left, right: right }
+}
+
+pub fn peek(self) -> T {
+return self.right
+}
+}
+
+pub fn demo() -> Int {
+return 1
+}
+"#,
+    );
+
+    assert!(rendered.contains("define i64 @ql_test_module_2_demo()"));
+    assert!(!rendered.contains("define { i64, i64 }"));
+    assert!(!rendered.contains("define i64 @ql_test_module_2_peek"));
+    assert!(!rendered.contains("define { i64, i64 } @ql_test_module_1_make"));
+}
+
 #[test]
 fn emits_extern_c_declarations_for_direct_calls() {
     let rendered = emit(
