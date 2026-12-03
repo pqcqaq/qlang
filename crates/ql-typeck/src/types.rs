@@ -803,6 +803,17 @@ pub(crate) fn void_ty() -> Ty {
     Ty::Builtin(BuiltinType::Void)
 }
 
+/// The type of an expression that never produces a value on any path: an `if` whose branches both
+/// leave the expression, or a `match` whose arms all do.
+///
+/// A branch that never falls through is a bottom value, so the expression it is part of has no
+/// value either. Typing it as the bottom type keeps that reachable: `Never` is compatible with
+/// every expected type, so `let x: Int = if flag { return 1 } else { return 2 }` type checks
+/// even though `x` is never bound.
+pub(crate) fn never_ty() -> Ty {
+    Ty::Builtin(BuiltinType::Never)
+}
+
 /// The type of a bare `none` literal: an untyped `*const` raw null pointer.
 ///
 /// Typing a bare `none` as [`Ty::Unknown`] would let it satisfy every expected type, so it

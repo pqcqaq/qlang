@@ -258,6 +258,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/static_storage_mutation.ll",
             context: "a scalar `static` is one module-level `internal global` that the loader initializes before `main`, and every read and write of it goes through that global, so an assignment to it is observable LLVM IR regression",
         },
+        CoreIrCase {
+            name: "match_flow_diverging_arms_llvm_ir",
+            source_relative: "fixtures/codegen/pass/match_flow_diverging_arms.ql",
+            expected_relative: "tests/codegen/pass/match_flow_diverging_arms.ll",
+            context: "a `match` arm that leaves the expression through a call whose callee returns `Never` ends its own arm block with `unreachable` after a `call void`, while the arms that do produce a value still write the arm's temporary and the join block stores it, so the diverging arm costs no store into the match temporary LLVM IR regression",
+        },
     ]
 }
 

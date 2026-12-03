@@ -466,8 +466,7 @@ fn executable_examples_build_and_run() {
         },
         ExecutableExampleCase {
             name: "sync_narrow_constant_keeps_its_width",
-            source_relative:
-                "ramdon_tests/executable_examples/89_sync_narrow_constant_keeps_its_width.ql",
+            source_relative: "ramdon_tests/executable_examples/89_sync_narrow_constant_keeps_its_width.ql",
             expected_exit: 42,
         },
         ExecutableExampleCase {
@@ -478,6 +477,11 @@ fn executable_examples_build_and_run() {
         ExecutableExampleCase {
             name: "sync_type_alias_transparent",
             source_relative: "ramdon_tests/executable_examples/91_sync_type_alias_transparent.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_match_flow_diverging_arms",
+            source_relative: "ramdon_tests/executable_examples/92_sync_match_flow_diverging_arms.ql",
             expected_exit: 42,
         },
     ];

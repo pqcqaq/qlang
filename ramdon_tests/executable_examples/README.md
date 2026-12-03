@@ -1,6 +1,6 @@
 # Executable Examples
 
-The regression test `executable_examples_build_and_run` builds each of these 89 files with
+The regression test `executable_examples_build_and_run` builds each of these 92 files with
 `ql build --emit exe`, runs the binary, and asserts the recorded exit code.
 
 | File | Covers | Exit |
@@ -87,9 +87,16 @@ The regression test `executable_examples_build_and_run` builds each of these 89 
 | `80_sync_moves_and_field_drops_run_once.ql` | a value that changes owner is destroyed exactly once, and an aggregate's own destructor runs before its droppable fields | `42` |
 | `81_sync_array_elements_drop_in_index_order.ql` | an array whose element type has a destructor is destroyed once per element, in index order | `42` |
 | `82_sync_question_mark_early_return_cleanup.ql` | `?` returns early with its error and runs the same scope exit `return` does, so defers and destructors fire on the error path | `42` |
+| `83_sync_result_question_mark_across_packages.ql` | `?` on a `Result` the module does not declare itself: the dependency bridge copies the dependency's `pub extern enum Result[T, E]`, and the propagation is planned from that injected declaration | `42` |
+| `84_sync_generic_enum_question_mark_unit_error.ql` | `?` on a generic enum whose error variant carries no payload, so the failure edge has nothing to read out of the operand before rebuilding the variant | `42` |
+| `85_sync_never_returning_function.ql` | a function declared `Never` ends its block instead of producing a value, so one branch of `pick` returns and the other diverges without a return slot | `42` |
+| `86_sync_console_out_and_in.ql` | the two C functions `std.out` and `std.input` are built on (write and read over the console), exercised without printing | `0` |
+| `90_sync_address_of_field_and_element.ql` | `&place.field` and `&place[index]` borrow the storage behind the projection instead of copying, so a write through the pointer is visible through the base | `42` |
+| `91_sync_type_alias_transparent.ql` | a transparent `type` alias names its target exactly: field projection, `match` on an aliased enum, struct destructuring through the alias and an aliased generic struct literal all lower | `42` |
 | `87_sync_static_drop_counter.ql` | a `static` with a scalar type and a constant initializer owns a module global, so a destructor can count its drops into it (`DROPS = DROPS + self.stamp`) and `main` reads the total | `42` |
 | `88_sync_unsigned_and_narrow_bitwise.ql` | `& \| ^ << >> ~` on `UInt`, `U64` and `U8`: the result keeps the operand's type, and `>>` is logical on unsigned values while staying arithmetic on `Int` | `42` |
 | `89_sync_narrow_constant_keeps_its_width.ql` | a `const` declared `U8`/`I8` whose initializer casts a wider literal stores at the declared width, so an `Int` local next to it keeps its value | `42` |
+| `92_sync_match_flow_diverging_arms.ql` | an `if` branch or `match` arm that always leaves the expression (`return`, a `Never`-returning call) types as the bottom type, so `let value: Int = if flag { return 1 } else { return 2 }` and a `match` with one diverging arm type check, and the destructor of a live value still runs on the diverging path | `42` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

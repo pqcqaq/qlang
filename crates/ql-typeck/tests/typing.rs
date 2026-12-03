@@ -6245,3 +6245,109 @@ fn main() -> Int {
         "expected `*const Int` to be rejected for `*mut Alias` in every position, got {diagnostics:?}"
     );
 }
+
+#[test]
+fn accepts_an_all_diverging_if_as_a_bottom_typed_binding() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn pick(flag: Bool) -> Int {
+    let value: Int = if flag {
+        return 1
+    } else {
+        return 2
+    }
+    return value
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected the both-diverging `if` to type as a bottom value, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_an_all_diverging_match_as_a_bottom_typed_binding() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn pick(flag: Bool) -> Int {
+    let value: Int = match flag {
+        true => { return 1 },
+        false => { return 2 },
+    }
+    return value
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected the all-diverging `match` to type as a bottom value, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_a_match_with_one_diverging_arm_as_the_value_arms_type() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn pick(flag: Bool) -> Int {
+    return match flag {
+        true => { return 7 },
+        false => 42,
+    }
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected the diverging arm to unify with the value arm, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_a_never_returning_call_arm_next_to_a_value_arm() {
+    let diagnostics = diagnostic_messages(
+        r#"
+extern "c" fn exit(code: Int) -> Never
+
+fn halt(code: Int) -> Never {
+    exit(code);
+}
+
+fn pick(flag: Bool) -> Int {
+    return match flag {
+        true => halt(1),
+        false => 42,
+    }
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected a `Never`-returning arm to unify with the value arm, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_two_live_match_arms_of_different_types() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn pick(flag: Bool) -> Int {
+    return match flag {
+        true => 1,
+        false => "two",
+    }
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("match arms must produce a consistent type")),
+        "expected the live-arm mismatch diagnostic, got {diagnostics:?}"
+    );
+}

@@ -78,6 +78,8 @@ MinGW 的 GNU ld 不认这个参数（报 `cannot find /EXPORT:q_add`），所�
 
 `match` 的穷尽性在类型检查阶段判定：`Int` 与 `Bool` 缺 `_` 兜底、enum 缺变体都报错（`match is not exhaustive: ...`），带动态 `guard` 的臂不计入覆盖；落空路径在 MIR 里被改写成终止块（`unreachable`），不再并入后继块。`Ty::Unknown`、泛型参数与跨包 `Ty::Import` 上的 scrutinee 不判定，因为此时类型信息还不足以证明覆盖。
 
+分支落空（divergence）现在按底类型 `Never` 参与统一：`match` 的某个臂、或 `if` 的某个分支如果永远不产出值——`return`、`break`/`continue`，或者调用返回 `Never` 的函数——它的类型是 `Ty::Builtin(BuiltinType::Never)`，而底类型对任何期望类型都兼容，所以表达式由真正产值的那些分支决定类型。于是 `let value: Int = if flag { return 1 } else { return 2 }`（两个分支都落空，绑定不可达）、`let value: Int = match flag { true => { return 1 }, false => { return 2 } }`（整个 `match` 都落空）都能通过，`return match flag { true => { return 7 }, false => 42 }`（一个落空臂 + 一个值臂）也被类型化成 `Int`。两个都产值的臂类型不同仍报原来的诊断 `match arms must produce a consistent type`，`if` 两个分支类型不同报 `if branches must produce a consistent type`。函数体尾位置上的全落空 `if`/`match` 在类型检查收尾时改用声明的返回类型回填（`retype_diverging_body_tail`），这样 MIR 不会为一个永远不会被赋值的临时量生成无类型的局部（**实测于 2026-12-03**）。回归：`ramdon_tests/executable_examples/91_sync_match_flow_diverging_arms.ql`（退出码 42，含一个活着的 `Drop` 值在落空臂上仍然被析构）、`tests/codegen/pass/match_flow_diverging_arms.ql` + `tests/codegen/pass/match_flow_diverging_arms.ll`（落空臂的块以 `call void` + `unreachable` 结束，没有写进 `match` 临时量）、`crates/ql-typeck/tests/typing.rs` 的 5 个新回归。仍未做：块语句位置（`if flag { return 1 } else { return 2 }` 之后还有代码）仍会因为 MIR 给该语句建了一个无类型临时量而报 `could not infer LLVM type for MIR local`，这是改动之前就存在的形状。
+
 async 面已落地：`async fn` 体、`await`、`spawn`、`for await`、program-mode async `main`。
 
 实测 `async fn main` 加 `for await`、`spawn` 加 `await` 都能 `--emit exe` 并运行。

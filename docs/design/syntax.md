@@ -975,7 +975,7 @@ fn main() -> Int {
 }
 ```
 
-无 `else` 的分支类型是 `Void`，不能参与取值。
+无 `else` 的分支类型是 `Void`，不能参与取值。分支永远不产出值——`return`，或调用返回 `Never` 的函数——时该分支是底类型 `Never`，对任何期望类型都兼容，所以另一个分支决定 `if` 的类型；两个分支都落空时整个 `if` 是底类型，可以直接绑给任意注解类型。
 
 ### `match`
 
@@ -994,6 +994,17 @@ fn describe(msg: Message) -> String {
         Message.Text(text) if text == "x" => "x",
         Message.Text(text) => text,
         Message.Move { x, y } => f"{x},{y}",
+    }
+}
+```
+
+某个臂永远不产出值——`return`，或调用返回 `Never` 的函数——时该臂是底类型 `Never`，与其余臂统一时总是相容，所以 `match` 的类型由真正产值的臂决定；所有臂都落空时整个 `match` 是底类型。两个都产值的臂类型不同仍报 `match arms must produce a consistent type`。
+
+```ql
+fn pick(flag: Bool) -> Int {
+    return match flag {
+        true => { return 7 },
+        false => 42,
     }
 }
 ```

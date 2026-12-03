@@ -17,8 +17,8 @@ use crate::checker::{
 use crate::types::{
     GenericBindings, Ty, TyArrayLen, generic_type_substitutions, infer_generic_bindings,
     integer_bit_width, integer_value_fits, integer_value_fits_i128, item_display_name,
-    local_item_for_import_binding, lower_type, none_null_pointer_ty, substitute_generic_bindings,
-    substitute_generic_ty, void_ty,
+    local_item_for_import_binding, lower_type, never_ty, none_null_pointer_ty,
+    substitute_generic_bindings, substitute_generic_ty, void_ty,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -896,6 +896,7 @@ impl<'a> Checker<'a> {
             let expected_return = self.current_return.clone();
             let body_flow = self.block_flow(body);
             if let Some(expected) = &expected_return {
+                self.retype_diverging_body_tail(body, expected);
                 if body_flow.guarantees_return() {
                     // Explicit `return` statements inside the body are checked as
                     // they are encountered, so a body that guarantees return does
@@ -5542,20 +5543,54 @@ impl<'a> Checker<'a> {
         arms: &[MatchArm],
         expected: Option<&Ty>,
     ) -> Ty {
-        let mut result_ty: Option<Ty> = None;
+        // The running result is the type plus the flow that produced it: an arm that never falls
+        // through contributes no value, so it unifies as a bottom value instead of `Void`.
+        let mut result: Option<(Ty, ControlFlowSummary)> = None;
         for arm in arms {
             self.bind_pattern(arm.pattern, value_ty);
             if let Some(guard) = arm.guard {
                 self.check_bool_condition(guard, "match guard");
             }
-            let arm_ty = self.check_expr(arm.body, expected.or(result_ty.as_ref()));
-            result_ty = Some(match result_ty {
-                Some(previous) => self.unify_branch_types(expr_id, previous, arm_ty, "match arms"),
-                None => arm_ty,
+            // A previous bottom result is not a value an arm could be checked against, so the
+            // arm keeps the outer expectation instead.
+            let arm_expected = expected.or_else(|| {
+                result
+                    .as_ref()
+                    .map(|(ty, _)| ty)
+                    .filter(|ty| !ty.is_never())
+            });
+            let arm_ty = self.check_expr(arm.body, arm_expected);
+            let arm_flow = self.expr_flow(arm.body);
+            result = Some(match result {
+                Some((previous_ty, previous_flow)) => (
+                    self.unify_flowing_branch_types(
+                        expr_id,
+                        previous_ty,
+                        previous_flow,
+                        arm_ty,
+                        arm_flow,
+                        "match arms",
+                    ),
+                    previous_flow.union(arm_flow),
+                ),
+                None => (arm_ty, arm_flow),
             });
         }
         self.report_match_exhaustiveness(expr_id, value, value_ty, arms);
-        result_ty.unwrap_or(Ty::Unknown)
+        let Some((ty, _)) = result else {
+            return Ty::Unknown;
+        };
+        // The arms' own flow is not the `match`'s flow: a `match` over a scrutinee the arms do
+        // not cover still falls through even when every arm diverges. Ask the expression itself.
+        if !self.expr_flow(expr_id).falls_through {
+            never_ty()
+        } else if ty.is_never() {
+            // The arms all diverge but an uncovered value reaches the fall-through edge, so the
+            // `match` produces no value there — not a bottom value, a `Void` one.
+            void_ty()
+        } else {
+            ty
+        }
     }
 
     /// Report a `match` whose arms cannot cover every value of the scrutinee type.
@@ -6592,7 +6627,11 @@ impl<'a> Checker<'a> {
             (true, true) => self.unify_branch_types(expr_id, left, right, context),
             (true, false) => left,
             (false, true) => right,
-            (false, false) => void_ty(),
+            // No branch hands a value back, so the whole expression never produces one: it is a
+            // bottom value, not a `Void` value. `Never` is compatible with every expected type,
+            // which is what lets `let value: Int = if flag { return 1 } else { return 2 }`
+            // type check even though the binding is never reached.
+            (false, false) => never_ty(),
         }
     }
 
@@ -6607,6 +6646,28 @@ impl<'a> Checker<'a> {
             ))
             .with_label(Label::new(self.module.expr(expr_id).span).with_message("expression here")),
         );
+    }
+
+    /// Re-type a function body whose paths all leave before its tail with the declared return type.
+    ///
+    /// The tail of such a body has no value on any path, so on its own it types as the bottom
+    /// type. That is right for type checking, but an `if`/`match` whose branches all leave is
+    /// still lowered into a temporary the way a live value would be, and a bottom type leaves
+    /// that temporary without a type. The body satisfies the declared type either way (`Never` is
+    /// compatible with everything), so this only decides what the tail expression reports.
+    fn retype_diverging_body_tail(&mut self, body: BlockId, expected: &Ty) {
+        let Some(tail) = self.module.block(body).tail else {
+            return;
+        };
+        if !matches!(
+            self.module.expr(tail).kind,
+            ExprKind::If { .. } | ExprKind::Match { .. }
+        ) {
+            return;
+        }
+        if self.expr_types.get(&tail).is_some_and(Ty::is_never) {
+            self.expr_types.insert(tail, expected.clone());
+        }
     }
 
     fn report_type_mismatch_expr(
