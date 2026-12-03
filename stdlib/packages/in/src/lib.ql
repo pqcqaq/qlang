@@ -51,10 +51,11 @@ package std.input
 // (a 1 MB file came back in 4096 byte reads whose counts summed to exactly
 // 1000000), and a `read` with `count` 1 returns exactly one byte — so a
 // chunked reader can only keep one line at a time by handing the bytes it read
-// past the terminator back to its caller, and `static` has no storage object
-// today
-// (`crates/ql-mir/src/lower.rs` folds a `static` item), so there is nowhere to
-// park them inside this package.
+// past the terminator back to its caller. A scalar `static` does own storage
+// now (`crates/ql-mir/src/lower.rs` gives a scalar `static` a global), so
+// parking the over-read bytes in a package-level static is possible; that
+// rewrite is not done here, and until it is `read_line` stays the slow shape
+// because silently dropping the rest of a chunk would lose input.
 //
 // `read_line` therefore reads one byte per call: correct, never over-reads, and
 // 31x slower than the chunked shape on a 1 MB stream. That is the honest

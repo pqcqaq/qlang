@@ -498,7 +498,7 @@ hint: keep direct dependency public function names unique until package-qualifie
 
 元素大小现在直接由语言的 `sizeof` 内建给出（**实测于 2026-12-04**）：`sizeof(T)` / `alignof(T)` 是编译期常量，在 codegen 折叠成整数字面量（`store i64 8` 之类，IR 里没有任何 `sizeof` 符号，也没有运行期调用），取的是后端存这个类型时用的同一份 ABI 布局（`crates/ql-codegen-llvm/src/emitter.rs` 的 `loadable_abi_layout`）。实测 `sizeof(Int)` = `8`、`sizeof(U8)` = `1`、`sizeof(Pair)`（`Int` + `U8` 两个字段）= `16`、`sizeof(*mut Int)` = `8`、`alignof(U16)` = `2`。所以**旧的见证指针 helper `type_size[T](witness: *mut T) -> Int` 已整个删除**（它做 `(witness + 1) as Int - witness as Int`），`alloc[T](count)` / `alloc_zeroed[T](count)` 也随之**去掉了 `witness: *mut T` 参数**——调用点从 `alloc(witness, 4)` 变成 `alloc(4)`，字节数是函数体内的 `sizeof(T) * count`；`read`/`write`/`release` 是类型化的指针操作（**2026-12-02 实测**：`at`/`get`/`set`/`fill`/`swap`/`realloc_typed` 已删；`release` 留、`release_bytes` 也留）；`Box[T]` 与 `Block` 是两个 `pub struct`（`box_new`/`box_get`/`box_set`/`box_pointer`/`box_release`，`block_new`/`block_address`/`block_size`/`block_is_empty`/`block_release`）。`block_is_empty` 看的是**地址为 `none`**，不是 `size == 0`。
 
-跨包用这层有一条实测限制：泛型函数体是**照源码复制**进消费包的，复制体既不带本包的 `extern "c"` 块，也解析不到本包自己的非泛型 helper。所以调用 `box_new`/`release`/`alloc`/`alloc_zeroed`/`box_release` 这类**体内要调 helper 的泛型函数**时（`realloc_typed` 已删，**2026-12-02 实测**），消费方必须**同时 import 它用到的具体 helper**（`alloc_bytes`/`alloc_zeroed_bytes`/`realloc_bytes`/`release_bytes`），否则 `ql run` 报 `unresolved value `alloc_bytes`` 之类。`read`/`write`/`box_get`/`box_set`/`box_pointer` 不需要（**2026-12-04 实测**：`type_size` 已随 `sizeof` 落地删除；`at`/`get`/`set`/`fill`/`swap` 2026-12-02 已删）。这条与 `std.array` 的 `vec_alloc`/`vec_release` 同源。
+跨包用这层**不需要**再额外 import helper（**实测于 2026-12-04**，HEAD `b9bb9b2d`：`use std.memory.alloc as alloc` + `let block: *mut Int = alloc(1)` 直接跑通，`write`/`read`/`release`、`Box[Int]` 的 `box_new`/`box_set`/`box_get`/`box_release` 同样只 import 自己要调的入口）。原因是两条 bridge 缺口在这一天补齐：泛型体被复制时会**带着本包的 `extern "c"` 块**（`cf381d96` 修的是私有 `extern` 块被写成 `fn fn` 的问题），以及依赖包**只导出模板、本模块没有实例化**时不再把模板漏给后端（`a8be03c4`）。**仍然限制**：泛型体调用本包**私有**（非 `pub`）helper 时，消费方照旧报 `unresolved value` 之类，所以 `std.memory` 的 `alloc_bytes`/`release_bytes` 等保持 `pub`；`std.array` 的 `vec_alloc`/`vec_release` 同理。
 
 ### `std.io`：文件
 
@@ -676,7 +676,7 @@ error: cannot call a `var self` method through immutable binding `builder`; decl
 
 `std.input` 的四种形状都是 `Option`：**「没有更多输入」不是错误**，用裸 `Bool` 或 `-1` 表达都会让「流的结束」和「读失败」混成一个值；`read_int` 的解析失败同样用 `None`，因为它已经把那行消耗掉了，调用方无法补救——要同时拿到文本与解析结果，自己 `read_line` 再 `std.strconv.parse_int`。
 
-`read_line` 一次读**一个字节**（不预读、不会吃掉下一行），代价是 1 MB 重定向流上 2216 ms 对分块读的 71 ms；`read_all` 是分块形状（4 KiB 一次）。包内注释记了这两组测量，选「慢但对」的理由是：分块读会多读进下一行，而 `static` 今天没有存储对象（`crates/ql-mir/src/lower.rs` 把 `static` 项折叠掉），包内没有地方寄存多读的字节。
+`read_line` 一次读**一个字节**（不预读、不会吃掉下一行），代价是 1 MB 重定向流上 2216 ms 对分块读的 71 ms；`read_all` 是分块形状（4 KiB 一次）。包内注释记了这两组测量，选「慢但对」的理由是：分块读会多读进下一行，而标量 `static` 现在有真实存储（`6b67e8df`，2026-12-03），把多读的字节存进包级 static 是可行的；这一步还没做，所以 `read_line` 仍是慢形状。
 
 ### 一个能跑的示例
 

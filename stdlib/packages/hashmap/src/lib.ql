@@ -38,11 +38,10 @@ fn option_inner(value: Option[Int]) -> Int {
 // limits drove that decision:
 //
 // 1. A generic function body is forwarded into the consuming package by
-//    substituting type parameters in its source text, and that bridge does not
-//    carry the concrete helpers the body calls. A consumer of `vec_new`-shaped
-//    generic code must import the package's internal allocator itself before the
-//    forwarding works. A concrete map is called normally, with nothing extra to
-//    import.
+//    substituting type parameters in its source text. That copy does carry the
+//    package's `extern "c"` block, but not calls to private helpers; a
+//    generic map would also have to hand its bucket storage back over a package
+//    boundary. A concrete map is called normally, with nothing extra to import.
 // 2. A generic struct handed back over a package boundary is fine, but growing
 //    one by value would strand the caller's copy.
 // 3. Field access does not auto-deref a `*mut Struct`, and `&expr` is only

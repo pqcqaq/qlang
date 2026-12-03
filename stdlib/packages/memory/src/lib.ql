@@ -2,53 +2,15 @@ package std.memory
 
 // Heap allocation primitives.
 //
-// Two rules shape this file, both forced by how `ql` bridges packages:
-//
-// 1. A generic function body is copied into the consuming package, and the copy
-//    does not carry this package's `extern "c"` block. A generic body that
-//    names `malloc` therefore fails in the consumer with
-//    `unresolved value 'malloc'`.
-// 2. The same copy cannot call another generic function of this package, so a
-//    generic entry point may only call NON-generic functions.
-//
-// Consequently the externs live behind non-generic `*_bytes` functions, and the
-// generic functions do their pointer arithmetic inline instead of delegating.
-//
-// IMPORT REQUIREMENT — read this before using a generic form.
-//
-// A consumer that imports a generic entry point imports a copy of its body, and
-// that body calls the concrete helpers by name. The helpers therefore have to be
-// in scope at the call site too, or the consumer fails to build with
-//
-//     error: src/main.ql:14:24: unresolved value `alloc_bytes`
-//           let raw: *mut U8 = alloc_bytes(bytes)
-//                               ^^^^^^^^^^ could not resolve this value
-//
-// — a name the consumer never wrote. The requirement is a property of the
-// bridge, not a bug in the call, and there are two ways to satisfy it:
-//
-// 1. Whole package import, which brings every public value in, helpers
-//    included. This is the recommended form and the one to reach for first:
-//
-//        use std.memory
-//        let buffer: *mut Int = alloc(4)
-//
-// 2. Import the generic entry points and the helpers their bodies reference:
-//
-//        use std.memory.alloc as galloc
-//        use std.memory.release as grelease
-//        use std.memory.alloc_bytes as alloc_bytes
-//        use std.memory.release_bytes as release_bytes
-//
-// Which helpers each generic form needs: `alloc` / `alloc_zeroed` /
-// `release` pull in `alloc_bytes`, `alloc_zeroed_bytes`, `realloc_bytes`
-// and `release_bytes` (`read` / `write` pull in nothing, and the element
-// size comes from the `sizeof(T)` builtin rather than from a helper).
-// `Box[T]`'s methods are generic too and need the same four.
-//
-// The helpers are `pub` for exactly this reason. They are also usable on their
-// own as an untyped layer — the bytes API — which is the other half of this
-// package.
+// A generic body reaches the consuming package by being copied there, and its
+// `extern "c"` block is carried along with the copy, so a generic body may
+// name `malloc` directly (measured 2026-12-04). What is still not carried
+// is a call to a PRIVATE helper of this package: the copied body then fails
+// in the consumer with `unresolved value`, so the generic forms below keep
+// their bodies free of calls to private helpers. The `*_bytes` functions are
+// therefore not a bridge requirement any more, just the untyped layer of this
+// package; a consumer imports only the generic entry points it calls.
+
 extern "c" {
     fn malloc(bytes: Int) -> *mut U8
     fn calloc(count: Int, bytes: Int) -> *mut U8
