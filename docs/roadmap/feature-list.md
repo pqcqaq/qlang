@@ -15,7 +15,7 @@
 - generics：真实 direct-call specialization、数组长度泛型、stdlib 下游 smoke。
 - LSP：diagnostics、hover、definition、references、completion、semantic tokens、formatting、code actions、document symbols、workspace symbols、基础 hierarchy。
 - 质量：parser/codegen/diagnostics/LSP/stdlib/project 回归和真实项目 smoke。
-- 自举前置能力：前四项（整数常量归一化、位运算、窄整数与 `as`、指针与 `none`）已完成；堆分配与文件 I/O 也已落地（`examples/record-report` 是只用标准库写的 2794 行真实程序）；剩下字符串读写：`s[0]`、`s.len()`、`a + b` 仍只能用 `std.string` 的函数显式调用替代。
+- 自举前置能力：前四项（整数常量归一化、位运算、窄整数与 `as`、指针与 `none`）已完成；堆分配与文件 I/O 也已落地（`examples/record-report` 是只用标准库写的 2837 行真实程序）；剩下字符串读写：`s[0]`、`s.len()`、`a + b` 仍只能用 `std.string` 的函数显式调用替代。
 
 ## P1：可用性扩面
 

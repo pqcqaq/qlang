@@ -21,14 +21,14 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 只剩一条，且是预期行为：
 
-- `ql check .` 在仓库根退出 1。它报 54 条 error、29 个文件出错、45 个文件 ok（实测于 2026-12-02）。出错的是 `tests/ui` 的 21 个负例和 `tests/codegen/fail` 的 8 个负例，都是有意留的。
+- `ql check .` 在仓库根退出 1。它报 54 条 error、29 个文件出错、45 个文件 ok（实测于 2026-12-03）。出错的是 `tests/ui` 的 21 个负例和 `tests/codegen/fail` 的 8 个负例，都是有意留的。
 
 其余检查实测于 2026-12-02 全绿：
 
 - `cargo test -p ql-cli --test ffi` 5 passed / 0 failed。此前 Windows + MinGW 上 `--emit dylib` 的导出符号已改走模块定义文件。
 - `ql test stdlib` 13 passed / 0 failed。
 - `cargo test -p ql-cli --test executable_examples` 通过：sync 90 例、async 222 例逐个构建并运行。
-- `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 报 1 passed / 0 failed。这个纯 Qlang 的 2794 行程序是自举阶段 A 的出口门。
+- `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 报 1 passed / 0 failed。这个纯 Qlang 的 3196 行程序是自举阶段 A 的出口门。
 
 事实以代码和回归测试为准。文档只记录入口、边界和开发顺序。
 
@@ -93,13 +93,13 @@ editors/vscode/qlang/  VSCode thin client，启动 qlsp
 examples/               已提交的宿主互操作示例，含纯 Qlang 的 record-report
 fixtures/               parser / codegen 夹具
 tests/                  跨 crate 黑盒测试：ui、codegen、ffi
-ramdon_tests/           已提交的 executable smoke 语料（315 个跟踪文件）
+ramdon_tests/           已提交的 executable smoke 语料（316 个跟踪文件）
 docs/                   VitePress 文档站、路线图、设计稿
 ```
 
-`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 315 个跟踪文件都受版本控制（实测于 2026-12-03：91 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 的 `.ql`、2 个 `README`）。
+`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 316 个跟踪文件都受版本控制（实测于 2026-12-03：92 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 的 `.ql`、2 个 `README`）。
 
-规模参考（实测于 2026-12-03）：`crates/` 下 490220 行 Rust（约 49 万，含测试）与 1083 个 `.rs` 文件，`ql-cli` 456 个 `.rs`，`ql-lsp` 437 个 `.rs`。
+规模参考（实测于 2026-12-03）：`crates/` 下 490192 行 Rust（约 49 万，含测试）与 1085 个 `.rs` 文件，`ql-cli` 456 个 `.rs`，`ql-lsp` 437 个 `.rs`。
 
 ## 后端
 

@@ -11,20 +11,20 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（179 个 .rs、777 个 `#[test]`） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（179 个 .rs、778 个 `#[test]`） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（434 个 .ql）、`tests/codegen/pass/`（162 个 golden：149 个 .ll + 6 个 .h + 7 个 .txt） |
+| 代码生成 golden | `fixtures/codegen/pass/`（435 个 .ql）、`tests/codegen/pass/`（163 个 golden：150 个 .ll + 6 个 .h + 7 个 .txt） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（21 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
-| 可执行 smoke | `ramdon_tests/`（315 个跟踪文件：`executable_examples` 91 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
+| 可执行 smoke | `ramdon_tests/`（316 个跟踪文件：`executable_examples` 92 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
 
-规模：`crates/` 下 1083 个 .rs、490220 行（约 49 万，含测试）。提交 2654，最近提交 2026-12-03。
+规模：`crates/` 下 1085 个 .rs、490192 行（约 49 万，含测试）。提交 2658，最近提交 2026-12-03。
 
 17 个 lib crate 的 `src/lib.rs` 是门面，合计 399 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
 
 仓库没有 `.github/`、`spec/`、`rfcs/`、`benchmarks/`。因此没有 CI，也没有基准测试。
 
-当前已知不绿只剩一条：仓库根 `ql check .` 退出 1，报 **54 条 error、29 个文件、45 个文件 ok**（**2026-12-03 实测**，HEAD `97680e08`：`target/lead9/debug/ql.exe check .` → `error:` 54 行、`ok:` 45 行，涉及的源文件 29 个），扫到的是有意保留的负例。54 = `tests/codegen/fail/` 8 个文件 + `tests/ui/` 21 个文件（其中 `tests/ui/type_question_mark_on_plain_value.ql:11:22` 是本次新加的负例）。
+当前已知不绿只剩一条：仓库根 `ql check .` 退出 1，报 **54 条 error、29 个文件、45 个文件 ok**（**2026-12-03 实测**，HEAD `e7e2da64`：`target/lead9/debug/ql.exe check .` → `error:` 54 行、`ok:` 45 行，涉及的源文件 29 个），扫到的是有意保留的负例。54 = `tests/codegen/fail/` 8 个文件 + `tests/ui/` 21 个文件（其中 `tests/ui/type_question_mark_on_plain_value.ql:11:22` 是本次新加的负例）。
 
 `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前失败的是 `ffi_exports_load_from_c_dynamic_harnesses` 与 `ffi_committed_examples_run`，根因是 MinGW 链路不认 `-Xlinker /EXPORT:`；现在 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 按工具链分流，MinGW 改写 `<stem>.export.def`（`:701`）。
 
@@ -130,7 +130,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 `ql project emit-interface` 写包级 `.qi`。`ql project lock` 写 `qlang.lock`。实测均可写。
 
-`ql project emit-interface --check stdlib` 校验已提交的 `.qi` 是否最新。实测 11 个成员（10 个 std 包加 1 个示例）全 `ok interface`，退出 0。
+`ql project emit-interface --check stdlib` 校验已提交的 `.qi` 是否最新。实测 13 个成员（12 个 std 包加 1 个示例）全 `ok interface`，退出 0。
 
 并发写入有输出路径级跨进程锁。证据：`crates/ql-driver/src/build.rs:683`（`pub fn acquire_build_output_locks(`）。
 
@@ -148,19 +148,19 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 `stdlib` 是普通 Qlang workspace，不是内置 prelude。证据：`stdlib/qlang.toml`。
 
-成员是 10 个 std 包加 1 个示例：`packages/{core,option,result,array,test,string,memory,io,strconv,hashmap}` 与 `examples/starter`。
+成员是 12 个 std 包加 1 个示例：`packages/{array,core,hashmap,in,io,memory,option,out,result,strconv,string,test}`（`in` 是 `std.input`、`out` 是 `std.out`）与 `examples/starter`。
 
-各包规模（`src/lib.ql`，**实测于 2026-12-01（HEAD `2d711e9a`，工作树 `stdlib/` 无改动）**）：`std.core` 151 行 / 16 个自由 fn，`std.option` 90 / 10，`std.result` 112 / 12，`std.array` 241 / 22（定长 helper + `Vec[T]` 的 `vec_*`），`std.test` 53 / 6，`std.string` 608 / 21，`std.memory` 219 / 20，`std.io` **702** / **20**（12 个自由函数 + 8 个方法：`FileHandle` 的 `is_open`/`read`/`write`/`seek`/`size`/`close` 加 `File` 的 `close`/`view`；**2026-12-02 换了形状**，旧值 635 / 17），`std.strconv` 242 / 6，`std.hashmap` 593 / 16（15 个自由函数 + 1 个方法 `free`）。十包合计 **149** 个 `pub fn`（**140 个自由函数 + 9 个类型上的方法**；2026-12-02 实测，此前 146 = 139 + 7）。实测命令：`(Get-Content stdlib\packages\<pkg>\src\lib.ql).Count`、`Select-String -Path stdlib\packages\*\src\lib.ql -Pattern '^pub fn '`（140）、`-Pattern '^    pub fn '`（9）。
+各包规模（`src/lib.ql`，**实测于 2026-12-03（HEAD `e7e2da64`）**，`^pub fn ` 与 `^    pub fn ` 分别计数、行数含空行）：`std.array` 276 行 / 22 个自由 fn（10 个定长 helper + 12 个 `vec_*`），`std.core` 154 / 16，`std.option` 90 / 10，`std.result` 110 / 12，`std.test` 53 / 6，`std.string` 802 / **1 个自由函数 + 18 个方法**（`extend String`），`std.memory` 263 / 20，`std.io` 795 / **12 个自由函数 + 8 个方法**（`FileHandle` 的 `is_open`/`read`/`write`/`seek`/`size`/`close` 加 `File` 的 `close`/`view`），`std.strconv` 288 / 6，`std.hashmap` 708 / **15 个自由函数 + 1 个方法**（`free`），`std.out` 840 / **16 个自由函数 + 11 个方法**（`Line`），`std.input` 418 / 4。十二包合计 **178** 个 `pub fn`（**140 个自由函数 + 38 个类型上的方法**）。实测命令：脚本 `target/lead9/measure_final.py`，或 `Select-String -Path stdlib\packages\*\src\lib.ql -Pattern '^pub fn '`（140）、`-Pattern '^    pub fn '`（38）。
 
-**历史值（保留作对照，勿再引用）**：本轮之前本段写 `std.string` 565 / 22、`std.memory` 236 / 29、`std.io` 478 / 13、`std.hashmap` 545 / 16、`std.strconv` 206 / 6，合计 155——那批数与当时的 HEAD 也有出入；随后按 `61fbcbf4` 快照订正为 159（152 自由 + 7 方法）；`5d335d15`（删 13 个冗余 `pub fn`）与 `array`/`string`/`memory` 的重写之后是 146；**`c35b615c`（2026-12-02）把 `std.io` 换成 `File` + `FileHandle` 两个类型之后是 149**（`io` 的 `pub fn` 从 17 涨到 20、自由函数从 11 涨到 12、方法从 6 涨到 8）。
+**历史值（保留作对照，勿再引用）**：本轮之前本段写 `std.string` 565 / 22、`std.memory` 236 / 29、`std.io` 478 / 13、`std.hashmap` 545 / 16、`std.strconv` 206 / 6，合计 155——那批数与当时的 HEAD 也有出入；随后按 `61fbcbf4` 快照订正为 159（152 自由 + 7 方法）；`5d335d15`（删 13 个冗余 `pub fn`）与 `array`/`string`/`memory` 的重写之后是 146；**`c35b615c`（2026-12-02）把 `std.io` 换成 `File` + `FileHandle` 两个类型之后是 149**（`io` 的 `pub fn` 从 17 涨到 20、自由函数从 11 涨到 12、方法从 6 涨到 8）；**2026-12-03 起 `std.out` 与 `std.input` 两个包计入，十二包合计 178 = 140 自由 + 38 方法**。
 
 每个包有 `qlang.toml`、`std.<pkg>.qi`、`src/lib.ql`、`tests/smoke.ql`。
 
-`ql project targets stdlib` 列出 10 个 std 包加 1 个示例，各自 `lib: src/lib.ql`。
+`ql project targets stdlib` 列出 12 个 std 包加 1 个示例，各自 `lib: src/lib.ql`。
 
 `ql check --sync-interfaces stdlib` 退出 0，并产出各包 `.qi`。
 
-跨包桥接按面拆开，每面有独立实现模块。证据：`crates/ql-cli/src/dependency_bridge_*.rs`（48 个文件）与 `dependency_generic_bridge.rs`。
+跨包桥接按面拆开，每面有独立实现模块。证据：`crates/ql-cli/src/dependency_bridge_*.rs`（54 个文件）与 `dependency_generic_bridge.rs`。
 
 - public const 与 static。`static` 现在拥有存储对象（标量 + 编译期可折叠初值），`pub static` 跨包是外部可见的单一全局，而不是每个消费方各持一份副本（2026-12-03 实测）。
 - free function。
@@ -181,7 +181,7 @@ trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包�
 
 跨包后端仍保守。**订正（2026-12-03）**：依赖包 `extend <builtin>` 的方法**按裸名**导入后直接调用或当值用，已可用（`use dep.String.{size}` 后 `size(text)` 与 `apply(size, text)` 都 exit 42，证据 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`）——bridge 现在会为裸名补一个自由函数转发到同一个 `__ql_bridge_method_...` 导出。仍未接通：**普通导入的泛型函数**当值（`use std.option.is_none` 后 `check(is_none, ..)`）、依赖包里的**类型构造/关联函数**走裸名（`use std.result.ok` 后 `ok(..)`），以及跨包泛型参数类型本身。证据：`crates/ql-codegen-llvm/src/emitter.rs:7065`（**行号订正于 2026-12-03**；原引 `:7057` 已因后续提交移动）。
 
-`ql test stdlib` 当前 11 passed / 0 failed（**2026-12-02 实测**：清掉 `stdlib/packages/*/target` 与 `*.ql-build.lock` 后跑 `target/lead9/debug/ql.exe test stdlib`，输出 `test result: ok. 11 passed; 0 failed`，exit 0）。**订正（2026-12-02）**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，同一条命令 exit 1……那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原”——**这句现在不成立**：`impl Drop for File` 已随 `c35b615c` 落地，`std.io` 现在就是 `File`（拥有者）+ `FileHandle`（可复制视图），而 11 passed 正是在这个新面上测的。
+`ql test stdlib` 当前 13 passed / 0 failed（**2026-12-03 实测**：清掉 `stdlib/packages/*/target` 与 `*.ql-build.lock` 后跑 `target/lead9/debug/ql.exe test stdlib`，输出 `test result: ok. 13 passed; 0 failed`，exit 0）。**订正（2026-12-02）**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，同一条命令 exit 1……那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原”——**这句现在不成立**：`impl Drop for File` 已随 `c35b615c` 落地，`std.io` 现在就是 `File`（拥有者）+ `FileHandle`（可复制视图），而 13 passed 正是在这个新面上测的。
 
 失败已修（2026-11-29）。此前报的是链接期缺 bridge 符号（`undefined reference to __ql_bridge_std_core_implies_bool` 等），但真因是**静态库链接顺序**（消费者要排在被依赖库之前，GNU ld 单遍顺序扫描），不是符号缺失——bridge 符号本身一直生成完整。
 
@@ -232,16 +232,16 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 语言目标是自举。下面这些是当前写不出编译器所缺的能力，状态与顺序见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 
 - 裸指针已可用：`*const T` / `*mut T` 类型、`&x` 取地址、`*p` 解引用、`none` 空值与指针 `==` / `!=` 比较（含与 `none` 比较）。解引用与取地址都要求 `unsafe {}`，块外分别报 `dereferencing a raw pointer requires an `unsafe` block` 与 `taking the address of a value requires an `unsafe` block`。证据：`crates/ql-ast/src/expr.rs:135-143` 的 `UnaryOp` 七个变体、`crates/ql-parser/src/parser/expr.rs:238` 与 `:250` 的一元产生式、`crates/ql-typeck/src/typing.rs:1235` 的 `require_unsafe_context`、`crates/ql-codegen-llvm/src/abi.rs:68` 与 `:186` 的 `Ty::Pointer` 映射。写穿 `*p = v`、指针加减整数（按元素大小偏移）、指针相减（得元素个数）、指针有序比较也都已实现，并同样要求 `unsafe {}`：块外分别报 `writing through a raw pointer requires an `unsafe` block`、`raw pointer arithmetic requires an `unsafe` block`、`comparing raw pointers requires an `unsafe` block`。`&x` 现在指向绑定自身的槽位而不是当时值的副本，所以 `unsafe { *(&value) = 40 }` 之后读 `value` 能看到 40。`&x` 的 const 性与绑定一致：`var` 绑定产出 `*mut T`，`let` 绑定与参数产出 `*const T`，所以 `var value: Int = 1` 之后 `let p: *mut Int = unsafe { &value }` 通过，把 `var` 换成 `let` 则报 `local binding value has type mismatch: expected `*mut Int`, found `*const Int``。指针之间可以 `as` 互转（`*mut T as *mut U`、`*mut U8 as *mut Int`，只换 pointee 不换地址），指针也可以 `as` 成整数读出地址（`*mut Int as Int`，渲染成 `ptrtoint`）；反向的整数转指针仍被拒绝。回归：`ramdon_tests/executable_examples/64_sync_raw_pointer_address_and_deref.ql`（退出码 66）、`65_sync_raw_pointer_none_null_values.ql`（退出码 42）、`66_sync_raw_pointer_write_through_and_arithmetic.ql`（退出码 42）、`67_sync_raw_pointer_binding_address_identity.ql`（退出码 42）、`70_sync_raw_pointer_retype_and_address_casts.ql`（退出码 42）、`tests/codegen/pass/raw_pointers.ll`、`tests/codegen/pass/pointer_write_through_and_arithmetic.ll`、`tests/codegen/pass/pointer_casts.ll`。`&place.field`、`&place[index]`、`&tuple[i]`（含嵌套如 `&outer.inner.value`）也已可用（**实测于 2026-12-03**，HEAD `4369d0bf` 之后）：只要投影的**基**是可借用的绑定（局部、参数、`self`），取地址就把该投影算成 place 并直接产出指向成员/元素槽位的 `getelementptr`，不再把当时的值拷进新 `alloca`，所以写穿指针之后从基绑定读回来能看到写入。指针的 const 性仍随**基绑定**：`var` 基产出 `*mut T`（`&mut` 语法不存在，`&` 本身就是它），`let` 基与参数产出 `*const T`；`*mut T` 可赋值给 `*const T` 的注解，所以 `var holder` 上的 `let p: *const Int = unsafe { &holder.value }` 通过。元组的动态下标 `&pair[index]`（非字面量 index）仍拒绝，因为元组只按位置投影；`&(41 + 1)`、`&call()`、`&build()[0]` 这类没有槽位的值也仍报 `cannot take the address of this expression; only local bindings, and fields or elements projected from them, can be borrowed into a raw pointer`。证据：`crates/ql-typeck/src/typing.rs` 的 `address_of_place` / `address_of_index_place` / `address_of_base`、`crates/ql-codegen-llvm/src/renderer.rs` 的 `UnaryOp::AddressOf` 与 `render_place_pointer`。回归：`ramdon_tests/executable_examples/90_sync_address_of_field_and_element.ql`（退出码 42）、`tests/codegen/pass/pointer_address_of_field.ll`（同一份黄金里钉住 `&holder.value`、`&values[index]`、`&outer.inner.value` 三条 `getelementptr`）、`crates/ql-typeck/tests/typing.rs` 的 6 个新回归。尚未实现：越界偏移的运行期检查、无符号与符号偏移的区分、整数转指针、`&*pointer`（解引用后的重借用仍按非 place 拒绝）。`*mut T` 可赋值给 `*const T`，反向不行（`*const` 赋给 `*mut` 报 `expected `*mut Int`, found `*const Int``）。
-- 无内置堆容器：`Vec[T]` 已作为 `std.array` 库模式落地（`struct Vec[T]` + 13 个 `vec_*`，`realloc` / `free` 走 `extern "c"`；回归 `ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql` 退出码 142、`tests/codegen/pass/vec_grow_container.ll`）。`malloc` 仍只在 codegen 内联 runtime 里出现（`crates/ql-codegen-llvm/src/emitter.rs` 的 `render_runtime_heap_declarations`），用户代码也可 `extern "c"` 声明；仍缺语言层 `Box` 这类容器与语言级 `alloc` / `dealloc`。库层已有一份可用实现：`std.memory`（29 个 `pub fn`，`alloc_bytes` / `alloc_zeroed_bytes` / `realloc_bytes` / `release_bytes` 薄封装 C 的 `malloc` / `calloc` / `realloc` / `free`，`Box[T]` 与 `Block` 两个 `pub struct`，元素大小靠见证指针 `type_size` 算，因为语言没有 `sizeof`）——它不改变语言能力，见 `docs/design/standard-library.md` §7。
-- `String` 是只读视图：LLVM 表示 `{ ptr, i64 }`、16 字节（`crates/ql-codegen-llvm/src/abi.rs:22`、`:26`）。`s[0]` 报 `indexing is not supported on type String`；`s.len()` 报 `unknown member `len` on type `String``（`extend String` 能声明方法，但 `String` 自身没有方法）；`a + b` 报 `binary operator + expects numeric operands`。三条 2026-12-01 复测仍成立，所以字符串操作只能走库：`std.string`（22 个 `pub fn`，`len` / `byte_at` / `slice` / `index_of` / `concat` / `order` 等）按**字节**工作，不按字符，`String` 本身仍不可索引、无方法、不可 `+`。见 `docs/design/standard-library.md` §7。
+- 无内置堆容器：`Vec[T]` 已作为 `std.array` 库模式落地（`struct Vec[T]` + 12 个 `vec_*`，`realloc` / `free` 走 `extern "c"`；回归 `ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql` 退出码 142、`tests/codegen/pass/vec_grow_container.ll`）。`malloc` 仍只在 codegen 内联 runtime 里出现（`crates/ql-codegen-llvm/src/emitter.rs` 的 `render_runtime_heap_declarations`），用户代码也可 `extern "c"` 声明；仍缺语言层 `Box` 这类容器与语言级 `alloc` / `dealloc`。库层已有一份可用实现：`std.memory`（20 个 `pub fn`，`alloc_bytes` / `alloc_zeroed_bytes` / `realloc_bytes` / `release_bytes` 薄封装 C 的 `malloc` / `calloc` / `realloc` / `free`，`Box[T]` 与 `Block` 两个 `pub struct`，元素大小靠见证指针 `type_size` 算，因为语言没有 `sizeof`）——它不改变语言能力，见 `docs/design/standard-library.md` §7。
+- `String` 是只读视图：LLVM 表示 `{ ptr, i64 }`、16 字节（`crates/ql-codegen-llvm/src/abi.rs:22`、`:26`）。`s[0]` 报 `indexing is not supported on type String`；`s.len()` 报 `unknown member `len` on type `String``（`extend String` 能声明方法，但 `String` 自身没有方法）；`a + b` 报 `binary operator + expects numeric operands`。三条 2026-12-01 复测仍成立，所以字符串操作只能走库：`std.string`（1 个自由函数 + 18 个 `extend String` 方法，`len` / `byte_at` / `slice` / `index_of` / `concat` / `order` 等）按**字节**工作，不按字符，`String` 本身仍不可索引、无方法、不可 `+`。见 `docs/design/standard-library.md` §7。
 - 字面量缺 `char` 与字节串：`'a'` 报 `unexpected character`；`b"abc"` 报 `unresolved value b`。
 - `as` 转换与窄整数字面量已实现：整型之间互转，`let n: U8 = 200`、`let n: USize = 8` 直接落地并按范围检查。指针之间互转（`*mut T as *mut U`）与指针转整数（`*mut Int as Int`）也在 `as` 里，前者只换 pointee 不换地址，后者渲染成 `ptrtoint`；整数转指针仍被拒绝。`Bool`、`Char`、`String`、struct、enum 与泛型一律显式拒绝。证据：`crates/ql-typeck/src/typing.rs` 的 `fn check_cast` 与 `fn cast_is_pointer_cast`、`crates/ql-typeck/src/types.rs:839` 的 `integer_value_fits`、`crates/ql-codegen-llvm/src/naming.rs:451` 的 `integer_cast_opcode`、`crates/ql-codegen-llvm/src/renderer.rs` 的 `fn render_pointer_cast`。
 - 整数常量：十六进制、二进制、八进制、下划线写法已归一化成十进制再进 LLVM IR，`0xFF`/`0b1010`/`0o17`/`1_000` 均可 `--emit exe` 并运行。证据：`crates/ql-codegen-llvm/src/literals.rs`。
 - 位运算已实现：`& | ^ << >> ~` 在**全部 12 种整数类型**（`Int`、`UInt`、`I8`–`I64`、`ISize`、`U8`–`U64`、`USize`）上端到端可用，优先级与 Rust 一致；实测于 2026-12-03，旧文档里"只在 `Int` 上可用"的说法已过期。规则：两个操作数必须是**同一种**整数类型（不做隐式加宽），结果类型就是该类型（不再固定成 `Int`），`~` 保持操作数类型；移位量可以是该类型的字面量，但显式写出的移位量也必须是同一种类型，否则报 ``shift operator `>>` expects two operands of the same integer type, found `UInt` and `Int```，两整数类型不同报 ``bitwise operator `&` expects two operands of the same integer type, found `Int` and `UInt```，非整数操作数仍是旧文案 ``bitwise operator `&` expects `Int` operands, found `String` and `Int```。移位量的运行期检查用**值自身**的位宽与符号性（`Int` / `UInt` / `I64` / `U64` / `ISize` / `USize` 是 64 位，`I32` / `U32` 32 位，`I16` / `U16` 16 位，`I8` / `U8` 8 位），越界走 `llvm.trap`；常量移位量在编译期就按同一宽度报 ``shift amount `8` is out of range for `U8```。右移的指令按符号性选：有符号用 `ashr`，无符号用 `lshr`，所以 `252 as UInt >> 1` 是 126，而 `0 - 4 >> 1` 是 `0 - 2`。证据：`crates/ql-typeck/src/typing.rs` 的 `bitwise_value_ty` / `bitwise_operand_ty` / `check_bitwise_right_operand`、`crates/ql-codegen-llvm/src/naming.rs:82-92` 的 `bitwise_opcode`、`crates/ql-codegen-llvm/src/renderer.rs` 的 `render_binary` 与 `render_shift_amount_check`。回归：`ramdon_tests/executable_examples/62_sync_bitwise_and_shift_expressions.ql`（退出码 24）、`87_sync_unsigned_and_narrow_bitwise.ql`（退出码 42）、`tests/codegen/pass/bitwise_operators.ll`、`tests/codegen/pass/bitwise_unsigned_widths.ll`（同一条黄金里同时钉住 `lshr` 与 `ashr`）、`crates/ql-typeck/tests/typing.rs` 的 6 个新回归。尚未实现：不同整数类型之间的隐式加宽（要显式 `as`）。`std.hashmap.hash_int` 已一并改写（实测于 2026-12-03）：`shift_right_logical` 从掩符号位 + 算术右移 + 补位的 20 行换成 `as UInt` → `>>` → `as Int` 四行，`hash_int` 在十个 key 上与旧实现逐位相同，`hash_int(-1) != hash_int(0)` 仍成立，`ql test stdlib` 仍 13 passed。
-- 集合以定长为主：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:17-20`）；数组字面量不能拼接；`a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`（`extend [Int; 3]` 可自行补方法，泛型接收者还不能生成代码）。`std.array` 现有 25 个 `pub fn`：12 个定长 helper 加 13 个 `vec_*`，可增长容器只到库级模式，没有语言内置容器类型。
+- 集合以定长为主：数组类型只有 `{ element, len }`（`crates/ql-typeck/src/types.rs:17-20`）；数组字面量不能拼接；`a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`（`extend [Int; 3]` 可自行补方法，泛型接收者还不能生成代码）。`std.array` 现有 22 个 `pub fn`：10 个定长 helper 加 12 个 `vec_*`，可增长容器只到库级模式，没有语言内置容器类型。
 - `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
 - 泛型 struct 部分可用：`let b: Box2[Int] = Box2 { value: 42 }` 这类上下文推断字面量能 build；显式 `Box2[Int] { value: 42 }` 仍报 ``expected `;` or end of block``；泛型函数体直接 lower 仍被后端拒绝。
-- 无文件与进程 I/O 的 native 实现：`ql-runtime` 只有能力枚举与 hook 契约。文件 I/O 的库层实现已落地 —— `std.io`（**12 个自由 `pub fn` + 8 个方法，合计 20 个 `pub fn`**；2026-12-02 实测：`File` 是带 `impl Drop`、不可复制的拥有者，`FileHandle` 是可复制视图，六个文件动作挂在 `FileHandle` 上；旧值 17 = 11 自由 + 6 方法是 `c35b615c` 之前的面，更早的 13 个自由函数更旧）用 `extern "c"` 封 C 的 `stdio`：`open` / `close_handle` / `close_file` / `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path` / `free_string`（**订正于 2026-12-01：旧清单里的 `append_file` / `read_all` / `create_file` / `file_size` 在 HEAD 里不存在，`Select-String` 0 命中；`read_file` 返回的是新分配的 `(String, Int)`**），依赖 `_wfopen` / `fread` / `fwrite` / `fclose` / `_fseeki64` / `_ftelli64` / `_wrename` / `_wremove` / `_wmkdir` / `_wrmdir` / `_waccess` / `MultiByteToWideChar` 与 `malloc` / `free`；`Int` 约定是 `-1` 失败、写入类返回写入字节数。**`std.io` 的 `File` 带 `impl Drop`（`c35b615c`，2026-12-02）：忘 `close` 也会在作用域出口 `fclose`**；进程 I/O 仍无。见 `docs/design/standard-library.md` §7。
+- 无文件与进程 I/O 的 native 实现：`ql-runtime` 只有能力枚举与 hook 契约。文件 I/O 的库层实现已落地 —— `std.io`（**12 个自由 `pub fn` + 8 个方法，合计 20 个 `pub fn`**；2026-12-02 实测：`File` 是带 `impl Drop`、不可复制的拥有者，`FileHandle` 是可复制视图，六个文件动作挂在 `FileHandle` 上；旧值 17 = 11 自由 + 6 方法是 `c35b615c` 之前的面，更早的 13 个自由函数更旧）用 `extern "c"` 封 C 的 `stdio`：`open` / `close_handle` / `close_file` / `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path` / `free_string`（**订正于 2026-12-01：旧清单里的 `append_file` / `read_all` / `create_file` / `file_size` 在 HEAD 里不存在，`Select-String` 0 命中；`read_file` 返回的是新分配的 `Result[String, IoError]`**），依赖 `_wfopen` / `fread` / `fwrite` / `fclose` / `_fseeki64` / `_ftelli64` / `_wrename` / `_wremove` / `_wmkdir` / `_wrmdir` / `_waccess` / `MultiByteToWideChar` 与 `malloc` / `free`；`Int` 约定是 `-1` 失败、写入类返回写入字节数。**`std.io` 的 `File` 带 `impl Drop`（`c35b615c`，2026-12-02）：忘 `close` 也会在作用域出口 `fclose`**；进程 I/O 仍无。见 `docs/design/standard-library.md` §7。
 - 闭包已实现，或模式不支持：闭包用 `(x: Int) => x`；`|x: Int| x` 不是 Qlang 写法，报 `unexpected |; only || is currently supported`。或模式 `1 | 2 =>` 同样不支持。
 - 无元组字段访问：`p.0` 报 `expected expression`。
 - `loop` 只是语句：`let x = loop { break 1 }` 报 `expected expression`。
@@ -265,7 +265,7 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 ## 主要缺口
 
 - dependency-aware backend：缺跨包值 lowering。已做到 public 常量、函数、`extern "c"`、类型与方法桥接。
-- stdlib 测试：11 个 smoke 全部通过（2026-12-02 复测：`ql test stdlib` → `11 passed; 0 failed`）。此前失败的真因是静态库链接顺序，不是符号缺失。
+- stdlib 测试：13 个 smoke 全部通过（2026-12-03 复测：`ql test stdlib` → `13 passed; 0 failed`）。此前失败的真因是静态库链接顺序，不是符号缺失。
 - generic backend：缺泛型函数体直接 lower。已做到 direct-call specialization 与长度泛型读 `Int`。
 - runtime：缺独立 runtime 库与并行调度。已做到 program mode 内联 `qlrt_*`，`ql runtime` 报告能力需求。
 - 测试基线：一条未绿。仓库根 `ql check .` 的负例扫描；此前 `-p ql-cli --test ffi` 的 2 个 dylib 用例已修。

@@ -34,7 +34,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - LLVM 表示是 `{ ptr, i64 }`。证据：`crates/ql-codegen-llvm/src/abi.rs:22`。
 - 布局固定 16 字节。证据：`crates/ql-codegen-llvm/src/abi.rs:26`。
 - `s[0]` 报 `indexing is not supported on type `String`; only arrays and tuples are indexable`。
-- `s.len()` 报 `unknown member `len` on type `String`。`String` 上没有方法，读它要靠库函数：`std.string` 的 21 个 `pub fn`（`len` / `byte_at` / `slice` / `concat` / `index_of` / `replace` / `split_into` 等）写成 `str.len(text)` 这样显式调用。跨包 `extend String { pub fn len }` 也能给 `String` 加方法，但消费者必须写 `use dep.String.len` 才会挂上；只写裸 `use dep` 仍报 `unknown member`。
+- `s.len()` 报 `unknown member `len` on type `String`。`String` 上没有方法，读它要靠库函数：`std.string` 的 1 个自由函数与 18 个 `extend String` 方法（`len` / `byte_at` / `slice` / `concat` / `index_of` / `replace` / `split_into` 等）写成 `str.len(text)` 这样显式调用。跨包 `extend String { pub fn len }` 也能给 `String` 加方法，但消费者必须写 `use dep.String.len` 才会挂上；只写裸 `use dep` 仍报 `unknown member`。
 - `a + b` 报 `binary operator + expects numeric operands, found String and String`；拼接用 `std.string` 的 `concat`。
 - 能做的：当参数、当返回、`==`、字典序比较、放进 struct 字段，以及在库层做长度、切片、拼接、查找与替换。
 - `for c in s` 过 `ql check`，到 codegen 报 `does not support for lowering yet`。按字节扫描要写 `while` 加 `str.byte_at`。
@@ -62,12 +62,12 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 泛型函数定义直接 lower 仍报 ``does not support generic functions yet``。证据：`crates/ql-codegen-llvm/src/emitter.rs:1127`。
 - 绕过办法只有 direct-call specialization：调用点先展开成具体实例，实例本身已无泛型参数。泛型函数不被调用就不 lower，此时不报错；被当函数值取用仍报 `does not support generic functions yet`。
 - 泛型 struct 现在能部分用：`let b: Box2[Int] = Box2 { value: 42 }` 这类由上下文推断字面量的写法能 `ql build`；显式写 `Box2[Int] { value: 42 }` 仍报 ``expected `;` or end of block``。泛型 impl 的方法也已能 lower（2026-12-01）。
-- 跨包导入值现在走 module-qualified bridge：本地项目依赖 `stdlib` 后可以导入类型与函数并构建运行（2026-12-02 实测）。`extend <builtin>` 方法**按裸名**导入后当值用也已接通（2026-12-03，见 `docs/design/stdlib-api.md` 的 E3 与 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`）；普通泛型自由函数当值仍走 `imported value lowering` 的拒绝路径，证据：`crates/ql-codegen-llvm/src/emitter.rs:7065`（行号订正于 2026-12-03，原引 `:7049` 已移动）。
+- 跨包导入值现在走 module-qualified bridge：本地项目依赖 `stdlib` 后可以导入类型与函数并构建运行（2026-12-02 实测）。`extend <builtin>` 方法**按裸名**导入后当值用也已接通（2026-12-03，见 `docs/design/stdlib-api.md` 的 E3 与 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`）；普通泛型自由函数当值报的是 `does not support generic functions yet`（`crates/ql-codegen-llvm/src/emitter.rs:1127`），与 `imported value lowering`（`:7086`）是两条不同的拒绝路径（订正于 2026-12-03：此前把前者记成了后者）。
 - 真正的 monomorphization（泛型函数体与泛型 struct 体直接 lower）还没做。
 
 ### 文件 I/O 已有，进程 I/O 仍没有
 
-- 文件 I/O 已经不是阻塞项。`std.io` 是纯 Qlang 包：`open` 返回一个持有 `FILE*` 的 `File`，`impl Drop for File` 在作用域结束时关闭它，`FileHandle` 是可复制的视图，提供 `is_open` / `read` / `write` / `seek` / `size` / `close`。另有一次性的 `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path`。路径走 `_w` 系列入口，非 ASCII 路径可用；位置是 64 位。回归：`stdlib/packages/io/tests/smoke.ql` 的 16 个 case。已经在用它的真实程序：`examples/record-report`。
+- 文件 I/O 已经不是阻塞项。`std.io` 是纯 Qlang 包：`open` 返回一个持有 `FILE*` 的 `File`，`impl Drop for File` 在作用域结束时关闭它，`FileHandle` 是可复制的视图，提供 `is_open` / `read` / `write` / `seek` / `size` / `close`。另有一次性的 `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path`。路径走 `_w` 系列入口，非 ASCII 路径可用；位置是 64 位。回归：`stdlib/packages/io/tests/smoke.ql` 的 17 个 case。已经在用它的真实程序：`examples/record-report`。
 - `ql-runtime` 只有能力枚举、hook 契约与 `InlineExecutor`。它没有 native 实现。证据：`crates/ql-runtime/src/capability.rs`、`crates/ql-runtime/src/hook.rs`。
 - 进程 I/O 仍没有：既没有语言级的 `exec`，也没有 `ql-runtime` 的受控封装。要起子进程只能自己 `extern "c"` 声明 `system` 之类。
 
@@ -104,7 +104,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - `var self` 按引用写回（2026-11-30）。`extend` 方法的 `var self` 现在写回调用方。回归：`ramdon_tests/executable_examples/72_sync_var_self_receiver_write_back.ql`（退出码 42）与 `tests/codegen/pass/var_self_receiver_write_back.ll`。
 - 析构、`match` 的 struct 模式与泛型 impl 方法（2026-12-01）。作用域出口与 `?` 的错误边上都会发 drop glue；drop flag 让移动出去的值跳过析构，聚合先跑自己的析构再跑可析构字段，数组按索引顺序逐个析构。struct 模式分支用 `extractvalue` 加 `icmp eq` 比较每个字面量字段，简写字段在分支块里绑定。泛型 impl 方法按实际用到的 (impl, substitution) 各生成一个 `__inst_` 实例，`Pair[Int]` 与 `Pair[Bool]` 不再共享同一份方法体。实现在 `crates/ql-codegen-llvm/src/mono.rs`。回归：`ramdon_tests/executable_examples/77_sync_destructors_run_at_scope_exit.ql`（退出码 42）、`78_sync_generic_impl_method_instantiations.ql`（42）、`79_sync_match_struct_destructuring.ql`（42）、`80_sync_moves_and_field_drops_run_once.ql`（42）、`81_sync_array_elements_drop_in_index_order.ql`（42）。
 - `?` 的真实传播与类型检查（2026-12-01）。`expr?` 在 MIR 里降成成功边与失败边两条路径，失败边按 `return` 把错误值交回调用方，并在返回前跑完本帧的 `defer` 与析构。类型检查同时收紧：操作数不是 `Result` 或 `Option` 时报 `` the `?` operator expects a `Result` or `Option` value, found `Step` ``，证据 `crates/ql-typeck/src/typing.rs:1527`。实测于 2026-12-02：`use std.result.Result as Result` 的项目里 `let inner: Int = take(value)?` 走成功路径退出 43，走错误路径退出 39。回归：`ramdon_tests/executable_examples/82_sync_question_mark_early_return_cleanup.ql`（退出码 42）、`crates/ql-cli/tests/codegen_cleanup_question_marks.rs`。
-- 符号按模块身份限定（2026-12-02）。`llvm_symbol_name(module_identity, item_id, name)` 把模块身份写进符号名，identity 是包名加源文件名 stem（例如 `std.io__lib`），两个包各有一个 `lib` 不再撞符号；`extern "c"` 导出的符号不限定。实现在 `crates/ql-codegen-llvm/src/naming.rs:541`。回归：`crates/ql-cli/tests/project_run_dependency_symbol_mangling.rs`；当时 140 份 golden IR 已按新符号名重基线，现在 `tests/codegen/pass/` 有 143 份 `.ll`（实测于 2026-12-02）。
+- 符号按模块身份限定（2026-12-02）。`llvm_symbol_name(module_identity, item_id, name)` 把模块身份写进符号名，identity 是包名加源文件名 stem（例如 `std.io__lib`），两个包各有一个 `lib` 不再撞符号；`extern "c"` 导出的符号不限定。实现在 `crates/ql-codegen-llvm/src/naming.rs:541`。回归：`crates/ql-cli/tests/project_run_dependency_symbol_mangling.rs`；当时 140 份 golden IR 已按新符号名重基线，现在 `tests/codegen/pass/` 有 150 份 `.ll`（实测于 2026-12-03）。
 - `ql test` 转发被测包自己的析构（2026-12-02）。`ql test <pkg>` 生成的测试外壳现在会渲染被测包的 `impl Drop` 转发器，包内带析构的类型在测试进程里也能在作用域出口析构。回归：`crates/ql-cli/src/dependency_bridge_package_under_test_collection_tests.rs` 的 `package_under_test_collection_includes_drop_forwarders`。
 - 跨包 `impl Drop` 与 `std.io` 的 RAII（2026-12-01，`std.io` 侧 2026-12-02）。接口文件现在记录 `impl Drop`，消费侧生成本地 `impl Drop` 并转发到依赖导出的 `extern "c"` 入口；在此之前，带析构的值跨包要么静默泄漏要么析构两次。`std.io` 的 `File` 直接用这条通道在作用域结束时关闭 `FILE*`，`FileHandle` 是可复制的视图，重复关闭幂等。实测于 2026-12-02：依赖包声明 `pub struct Handle` 加 `impl Drop` 写标记文件，消费侧 `ql run` 退出 42 且标记文件存在。回归：`crates/ql-cli/tests/project_run_dependency_destructor.rs`、`stdlib/packages/io/tests/smoke.ql`。
 - 关联调用（2026-12-01）。`Type.method(...)` 与 `impl[T] X[T]` 的方法现在有跨包转发器，消费侧可以调 `User.from_id(1)`。实测于 2026-12-02：`impl User { pub fn from_id(id: Int) -> User }` 之后 `User.from_id(1)` 的 `ql run` 退出 42。回归：`crates/ql-cli/tests/codegen_associated_calls_ir.rs`、`ramdon_tests/executable_examples/75_sync_associated_function_calls.ql`（退出码 42）。
@@ -138,7 +138,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 目标：一段几千行的 Qlang 代码能编译、运行、不靠 Rust 侧桥接。
 
-**出口标准已达成（实测于 2026-12-02）。** `examples/record-report` 是一份 2794 行的纯 Qlang 程序（`src/lib.ql`，加 323 行的 `tests/smoke.ql`），只依赖 `stdlib` 的 7 个包，没有任何 Rust 侧桥接。`ql check`、`ql build`、`ql run`、`ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 输出 `1 passed; 0 failed`。门在 `crates/ql-cli/tests/project_run_examples_record_report.rs`。
+**出口标准已达成（实测于 2026-12-02）。** `examples/record-report` 是一份 2837 行的纯 Qlang 程序（`src/lib.ql`，加 359 行的 `tests/smoke.ql`），只依赖 `stdlib` 的 7 个包，没有任何 Rust 侧桥接。`ql check`、`ql build`、`ql run`、`ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 输出 `1 passed; 0 failed`。门在 `crates/ql-cli/tests/project_run_examples_record_report.rs`。
 
 阶段 A 已完成的条目：
 
