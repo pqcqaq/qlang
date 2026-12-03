@@ -102,6 +102,20 @@ pub(crate) fn collect_package_under_test_bridge_items(
 
     let mut type_declarations = Vec::new();
     let mut type_owners = BTreeMap::<String, DependencyExternOwner>::new();
+    // The package's own `extend <builtin>` methods stay in `lib.lib` and are
+    // not callable across the boundary either: the test module's method lookup
+    // scans only the `extend` blocks it holds, so the test module needs the
+    // same forwarding `extend` block a dependency's methods get. The copied
+    // signatures spell the package's own type names, so they are collected
+    // before the type declarations that have to make those names resolvable.
+    let builtin_method_forwarders =
+        crate::dependency_bridge_builtin_method_forwarders::collect_package_under_test_builtin_method_forwarders(
+            package_name,
+            manifest_path,
+            root_source_module,
+            bridge_modules,
+            &mut required_types_by_module_path,
+        );
     for module in bridge_modules {
         let module_import_path =
             dependency_interface_module_import_path(package_name, &module.module);
@@ -123,18 +137,6 @@ pub(crate) fn collect_package_under_test_bridge_items(
         )
         .map_err(PackageUnderTestBridgeCollectionError::Type)?;
     }
-
-    // The package's own `extend <builtin>` methods stay in `lib.lib` and are
-    // not callable across the boundary either: the test module's method lookup
-    // scans only the `extend` blocks it holds, so the test module needs the
-    // same forwarding `extend` block a dependency's methods get.
-    let builtin_method_forwarders =
-        crate::dependency_bridge_builtin_method_forwarders::collect_package_under_test_builtin_method_forwarders(
-            package_name,
-            manifest_path,
-            root_source_module,
-            bridge_modules,
-        );
 
     // The package's own `impl Drop` blocks stay in `lib.lib` and are not
     // callable across the boundary, so the test module needs the same

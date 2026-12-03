@@ -2,9 +2,8 @@ mod support;
 
 use ql_driver::{ToolchainOptions, discover_toolchain};
 use support::{
-    TempDir, executable_output_path, expect_empty_stdout, expect_exit_code, expect_file_exists,
-    expect_silent_output, expect_stderr_contains, ql_command, run_command_capture,
-    static_library_output_path, workspace_root,
+    TempDir, executable_output_path, expect_exit_code, expect_file_exists, expect_silent_output,
+    ql_command, run_command_capture, static_library_output_path, workspace_root,
 };
 
 fn toolchain_available(context: &str) -> bool {
@@ -617,4 +616,119 @@ fn main() -> Int {
         &stderr,
     )
     .expect("the two-instantiation program should leave stdout/stderr to the program");
+}
+
+/// A dependency's `extend String` method may name a type only that package can
+/// see: one it declares (`Byte`) or one it imports (`std.option`'s `Option`).
+/// The bridge copies the signature into the consumer, so the consumer must end up
+/// able to name both. Before the fix the copied `extend` method and its
+/// `extern "c"` declaration spelled `Byte` / `Option` with nothing behind them,
+/// and the consumer failed with `unresolved type` for each.
+#[test]
+fn run_package_path_supports_a_dependency_extend_method_naming_a_dependency_type() {
+    if !toolchain_available("`ql run` dependency builtin extend method return type test") {
+        return;
+    }
+
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-project-run-builtin-extend-method-return-types");
+    let dep_root = temp.path().join("bytes");
+    let project_root = temp.path().join("app");
+    std::fs::create_dir_all(dep_root.join("src"))
+        .expect("create dependency source tree for the builtin extend method return type test");
+    std::fs::create_dir_all(project_root.join("src"))
+        .expect("create app source tree for the builtin extend method return type test");
+
+    // The stdlib package is named by an absolute path: a relative one resolved
+    // from the temp directory would walk back into this workspace's own
+    // `stdlib/packages` and cycle.
+    temp.write(
+        "bytes/qlang.toml",
+        &format!(
+            r#"
+[package]
+name = "bytes"
+
+[dependencies]
+"std.option" = "{}"
+"#,
+            // TOML reads `\` as an escape, so the Windows path goes in with
+            // forward slashes.
+            workspace_root
+                .join("stdlib/packages/option")
+                .display()
+                .to_string()
+                .replace('\\', "/")
+        ),
+    );
+    temp.write(
+        "bytes/src/lib.ql",
+        r#"
+use std.option.Option as Option
+
+pub struct Byte {
+    value: Int,
+}
+
+extend String {
+    pub fn first_byte(self) -> Byte {
+        return Byte { value: 40 }
+    }
+
+    pub fn first_byte_or_none(self, found: Bool) -> Option[Byte] {
+        if found {
+            return Option.Some(Byte { value: 2 })
+        }
+        return Option.None
+    }
+}
+"#,
+    );
+    temp.write(
+        "app/qlang.toml",
+        r#"
+[package]
+name = "app"
+
+[dependencies]
+bytes = "../bytes"
+"#,
+    );
+    temp.write(
+        "app/src/main.ql",
+        r#"
+use bytes.String.{first_byte, first_byte_or_none}
+
+fn main() -> Int {
+    let text = "A"
+    let first = text.first_byte()
+    return match text.first_byte_or_none(true) {
+        Option.Some(second) => first.value + second.value,
+        Option.None => 0,
+    }
+}
+"#,
+    );
+
+    let mut command = ql_command(&workspace_root);
+    command.current_dir(temp.path());
+    command.args(["run"]).arg(&project_root);
+    let output = run_command_capture(
+        &mut command,
+        "`ql run` dependency builtin extend method return types",
+    );
+    let (stdout, stderr) = expect_exit_code(
+        "project-run-builtin-extend-method-return-types",
+        "package path run calling a dependency's `extend String` method returning a dependency type",
+        &output,
+        42,
+    )
+    .expect("an `extend String` method returning a dependency type should cross the package boundary");
+    expect_silent_output(
+        "project-run-builtin-extend-method-return-types",
+        "package path run calling a dependency's `extend String` method returning a dependency type",
+        &stdout,
+        &stderr,
+    )
+    .expect("the builtin extend method return type program should leave stdout/stderr to the program");
 }

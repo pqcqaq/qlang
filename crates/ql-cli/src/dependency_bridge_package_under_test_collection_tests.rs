@@ -241,3 +241,49 @@ fn package_under_test_collection_skips_unimported_builtin_extend_methods() {
         collected.builtin_method_forwarders
     );
 }
+
+/// A package-under-test `extend String` method names types only this package
+/// can see, and its copied signature lands in the test module. The test module
+/// must be able to name them: the copied `extend` method used to spell `Byte`
+/// with nothing behind it.
+#[test]
+fn package_under_test_collection_includes_a_builtin_extend_method_type_dependency() {
+    let package_source = "pub struct Byte {\n    value: Int,\n}\n\nextend String {\n    pub fn first_byte(self) -> Byte {\n        return Byte { value: 42 }\n    }\n}\n";
+    let root_source_module =
+        parse_source("use app.String.first_byte\n\nfn main() -> Int { return 0 }\n").unwrap();
+    let bridge_modules = [PackageBridgeModule {
+        source: package_source.to_owned(),
+        module: parse_source(package_source).unwrap(),
+    }];
+
+    let collected = collect_package_under_test_bridge_items(
+        "app",
+        &PathBuf::from("app/qlang.toml"),
+        &root_source_module,
+        &bridge_modules,
+        &[],
+    )
+    .unwrap_or_else(|_| panic!("package-under-test bridge collection should succeed"));
+
+    assert_eq!(
+        collected.builtin_method_forwarders.len(),
+        2,
+        "`use app.String.first_byte` binds the method by member and by bare name"
+    );
+    assert!(
+        collected
+            .builtin_method_forwarders
+            .iter()
+            .any(|forwarder| forwarder.contains("-> Byte")),
+        "the copied `extend` signature still spells the package's own type name, got: {:?}",
+        collected.builtin_method_forwarders
+    );
+    assert!(
+        collected
+            .type_declarations
+            .iter()
+            .any(|declaration| declaration.contains("struct Byte")),
+        "the test module needs the declaration the copied signature names, got: {:?}",
+        collected.type_declarations
+    );
+}

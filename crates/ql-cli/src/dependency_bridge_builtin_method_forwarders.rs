@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use ql_ast::{ItemKind, Module};
+use ql_ast::{FunctionDecl, ItemKind, Module};
 use ql_parser::parse_source;
 use ql_project::{
     default_interface_path, load_interface_artifact, load_project_manifest,
@@ -42,6 +42,13 @@ use crate::dependency_bridge_names::{
     DependencyExternOwner, record_dependency_extern_declaration,
     render_imported_dependency_builtin_method_forwarder,
     render_imported_dependency_builtin_method_value_forwarder,
+};
+use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
+use crate::dependency_bridge_public_types::{
+    DependencyPublicTypeBridgeCandidate,
+    collect_dependency_public_function_imported_type_dependencies,
+    collect_dependency_public_function_type_dependencies, dependency_module_imported_type_owners,
+    dependency_public_type_bridge_candidates,
 };
 use crate::dependency_bridge_reporting::{
     report_dependency_interface_load_failure, report_dependency_source_parse_failure,
@@ -103,6 +110,14 @@ pub(crate) fn dependency_extend_method_bridge_target_prep_error(
 /// `symbol` is spelled `<builtin>.<method>` rather than the bridge symbol name
 /// because that spelling is what the consumer writes and what two packages can
 /// collide on: the bridge symbol itself already carries the exporting module path.
+///
+/// A copied signature is the declaring package's own source text, so a type the
+/// dependency imported (`Result` from `std.result`) or declared itself
+/// (`CapacityError`) is not nameable where the consumer splices the block. Both
+/// are recorded in `required_types_by_module_path` -- keyed, exactly as the
+/// public-function pass keys them, by the module import path that has to supply
+/// the declaration -- so the type-declaration pass copies them in.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn collect_dependency_module_builtin_method_forwarders(
     dependency_package: &str,
     dependency_manifest_path: &Path,
@@ -110,11 +125,15 @@ pub(crate) fn collect_dependency_module_builtin_method_forwarders(
     contents: &str,
     imported_builtin_methods: Option<&BTreeMap<String, Option<BTreeSet<String>>>>,
     consumer_module: Option<&Module>,
+    required_types_by_module_path: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
     owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
     declarations: &mut Vec<String>,
+    type_renames: &DependencyTypeRenames,
 ) -> Result<(), DependencyPublicExtendMethodBridgeError> {
     let module_import_path = dependency_interface_module_import_path(dependency_package, module);
     let consumer_root_names = consumer_module.map(collect_top_level_definition_names);
+    let type_candidates = dependency_public_type_bridge_candidates(module);
+    let imported_type_owners = dependency_module_imported_type_owners(module);
 
     for item in &module.items {
         let ItemKind::Extend(extend_block) = &item.kind else {
@@ -143,6 +162,13 @@ pub(crate) fn collect_dependency_module_builtin_method_forwarders(
             ) else {
                 continue;
             };
+            record_builtin_method_required_types(
+                method,
+                &module_import_path,
+                &type_candidates,
+                &imported_type_owners,
+                required_types_by_module_path,
+            );
             let symbol = format!("{builtin_name}.{}", method.name);
             if owners_by_symbol
                 .get(&symbol)
@@ -154,7 +180,7 @@ pub(crate) fn collect_dependency_module_builtin_method_forwarders(
                 dependency_package,
                 dependency_manifest_path,
                 &symbol,
-                forwarder,
+                type_renames.apply(&module_import_path, forwarder.trim()),
                 owners_by_symbol,
                 declarations,
             )
@@ -200,7 +226,7 @@ pub(crate) fn collect_dependency_module_builtin_method_forwarders(
                     dependency_package,
                     dependency_manifest_path,
                     &local_name,
-                    value_forwarder,
+                    type_renames.apply(&module_import_path, value_forwarder.trim()),
                     owners_by_symbol,
                     declarations,
                 )
@@ -212,6 +238,37 @@ pub(crate) fn collect_dependency_module_builtin_method_forwarders(
     }
 
     Ok(())
+}
+
+/// Records the type names the consumer must be able to name because one copied
+/// `extend` signature spells them.
+///
+/// The declaration pass is what turns these entries into copied
+/// `pub struct`/`pub enum` declarations, so an entry keyed by the importing
+/// module's import path (or by this module's own) makes the copied
+/// signature resolvable exactly where it is spliced into the consumer.
+fn record_builtin_method_required_types<'a>(
+    method: &FunctionDecl,
+    module_import_path: &[String],
+    type_candidates: &BTreeMap<String, DependencyPublicTypeBridgeCandidate<'a>>,
+    imported_type_owners: &BTreeMap<String, Vec<String>>,
+    required_types_by_module_path: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
+) {
+    let declared = collect_dependency_public_function_type_dependencies(method, type_candidates);
+    if !declared.is_empty() {
+        required_types_by_module_path
+            .entry(module_import_path.to_vec())
+            .or_default()
+            .extend(declared);
+    }
+    let imported =
+        collect_dependency_public_function_imported_type_dependencies(method, imported_type_owners);
+    for (owner_path, names) in imported {
+        required_types_by_module_path
+            .entry(owner_path)
+            .or_default()
+            .extend(names);
+    }
 }
 
 /// The import path a consumer spells one `extend` method of a builtin type
@@ -226,8 +283,9 @@ pub(crate) fn render_direct_dependency_extend_method_forwarders(
     command_label: &str,
     manifest_path: &Path,
     source: &str,
+    type_renames: &DependencyTypeRenames,
     report_failure: bool,
-) -> Result<String, u8> {
+) -> Result<RenderedDependencyExtendMethodForwarders, u8> {
     let consumer_module = parse_consumer_module(source);
     let manifest = load_project_manifest(manifest_path).map_err(|error| {
         if report_failure {
@@ -244,6 +302,7 @@ pub(crate) fn render_direct_dependency_extend_method_forwarders(
 
     let mut declarations = Vec::new();
     let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    let mut required_types_by_module_path = BTreeMap::<Vec<String>, BTreeSet<String>>::new();
 
     for dependency in direct_dependencies {
         let dependency_package = match package_name(&dependency) {
@@ -321,8 +380,10 @@ pub(crate) fn render_direct_dependency_extend_method_forwarders(
                     dependency_source,
                     Some(&imported_builtin_methods),
                     Some(&consumer_module),
+                    &mut required_types_by_module_path,
                     &mut owners_by_symbol,
                     &mut declarations,
+                    type_renames,
                 )
                 .map_err(|error| {
                     if report_failure {
@@ -338,7 +399,10 @@ pub(crate) fn render_direct_dependency_extend_method_forwarders(
         )?;
     }
 
-    Ok(declarations.join("\n\n"))
+    Ok(RenderedDependencyExtendMethodForwarders {
+        forwarders: declarations.join("\n\n"),
+        required_types_by_module_path,
+    })
 }
 
 /// The quiet twin of [`render_direct_dependency_extend_method_forwarders`].
@@ -351,7 +415,8 @@ pub(crate) fn render_direct_dependency_extend_method_forwarders(
 pub(crate) fn render_direct_dependency_extend_method_forwarders_quiet(
     manifest_path: &Path,
     source: &str,
-) -> Result<String, PrepareProjectTargetBuildError> {
+    type_renames: &DependencyTypeRenames,
+) -> Result<RenderedDependencyExtendMethodForwarders, PrepareProjectTargetBuildError> {
     let consumer_module = parse_consumer_module(source);
     let manifest = load_project_manifest(manifest_path)
         .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
@@ -372,6 +437,7 @@ pub(crate) fn render_direct_dependency_extend_method_forwarders_quiet(
 
     let mut declarations = Vec::new();
     let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    let mut required_types_by_module_path = BTreeMap::<Vec<String>, BTreeSet<String>>::new();
 
     for dependency_manifest in direct_dependencies {
         let dependency_package = package_name(&dependency_manifest)
@@ -433,8 +499,10 @@ pub(crate) fn render_direct_dependency_extend_method_forwarders_quiet(
                     dependency_source,
                     Some(&imported_builtin_methods),
                     Some(&consumer_module),
+                    &mut required_types_by_module_path,
                     &mut owners_by_symbol,
                     &mut declarations,
+                    type_renames,
                 )
                 .map_err(|error| {
                     dependency_extend_method_bridge_target_prep_error(
@@ -447,7 +515,10 @@ pub(crate) fn render_direct_dependency_extend_method_forwarders_quiet(
         )?;
     }
 
-    Ok(declarations.join("\n\n"))
+    Ok(RenderedDependencyExtendMethodForwarders {
+        forwarders: declarations.join("\n\n"),
+        required_types_by_module_path,
+    })
 }
 
 /// Renders the builtin `extend` method forwarders a package's own test module
@@ -470,9 +541,11 @@ pub(crate) fn collect_package_under_test_builtin_method_forwarders(
     manifest_path: &Path,
     root_source_module: &ql_ast::Module,
     bridge_modules: &[crate::dependency_bridge_modules::PackageBridgeModule],
+    required_types_by_module_path: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
 ) -> Vec<String> {
     let mut declarations = Vec::new();
     let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
+    let type_renames = DependencyTypeRenames::empty();
     for module in bridge_modules {
         let module_import_path =
             dependency_interface_module_import_path(package_name, &module.module);
@@ -488,11 +561,25 @@ pub(crate) fn collect_package_under_test_builtin_method_forwarders(
             &module.source,
             Some(&imported_builtin_methods),
             Some(root_source_module),
+            required_types_by_module_path,
             &mut owners_by_symbol,
             &mut declarations,
+            &type_renames,
         );
     }
     declarations
+}
+
+/// The rendered `extend <builtin>` method forwarders of the direct
+/// dependencies, plus the type declarations those copied signatures need.
+///
+/// The forwarders are the dependency's own `extend` method source text, so a
+/// signature naming a type the dependency imported or declared is only
+/// resolvable in the consumer once the type-declaration pass has copied that
+/// type too -- which is what `required_types_by_module_path` asks for.
+pub(crate) struct RenderedDependencyExtendMethodForwarders {
+    pub(crate) forwarders: String,
+    pub(crate) required_types_by_module_path: BTreeMap<Vec<String>, BTreeSet<String>>,
 }
 
 /// The consumer's module, or an empty one.

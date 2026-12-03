@@ -68,12 +68,22 @@ pub(crate) fn render_direct_dependency_bridge_items(
         &mut required_types_by_module_path,
         &method_forwarders.required_types_by_module_path,
     );
+    let type_renames =
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        );
     let extend_method_forwarders = render_direct_dependency_extend_method_forwarders(
         command_label,
         manifest_path,
         source,
+        &type_renames,
         report_failure,
     )?;
+    extend_dependency_bridge_name_requirements(
+        &mut required_types_by_module_path,
+        &extend_method_forwarders.required_types_by_module_path,
+    );
     let type_declarations = render_direct_dependency_public_type_declarations(
         command_label,
         manifest_path,
@@ -101,15 +111,10 @@ pub(crate) fn render_direct_dependency_bridge_items(
         join_dependency_bridge_sections(&declarations, &function_forwarders.forwarders);
     let declarations =
         join_dependency_bridge_sections(&declarations, &method_forwarders.forwarders);
-    let declarations = join_dependency_bridge_sections(&declarations, &extend_method_forwarders);
+    let declarations =
+        join_dependency_bridge_sections(&declarations, &extend_method_forwarders.forwarders);
     let mut source_rewrites = function_forwarders.source_rewrites;
-    source_rewrites.extend(
-        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
-            manifest_path,
-            source,
-        )
-        .consumer_rewrites(source),
-    );
+    source_rewrites.extend(type_renames.consumer_rewrites(source));
     Ok(RenderedDependencyBridgeItems {
         declarations,
         source_rewrites,
@@ -141,8 +146,20 @@ pub(crate) fn render_direct_dependency_bridge_items_quiet(
         &mut required_types_by_module_path,
         &method_forwarders.required_types_by_module_path,
     );
-    let extend_method_forwarders =
-        render_direct_dependency_extend_method_forwarders_quiet(manifest_path, source)?;
+    let type_renames =
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        );
+    let extend_method_forwarders = render_direct_dependency_extend_method_forwarders_quiet(
+        manifest_path,
+        source,
+        &type_renames,
+    )?;
+    extend_dependency_bridge_name_requirements(
+        &mut required_types_by_module_path,
+        &extend_method_forwarders.required_types_by_module_path,
+    );
     let type_declarations = render_direct_dependency_public_type_declarations_quiet(
         manifest_path,
         source,
@@ -159,15 +176,10 @@ pub(crate) fn render_direct_dependency_bridge_items_quiet(
         join_dependency_bridge_sections(&declarations, &function_forwarders.forwarders);
     let declarations =
         join_dependency_bridge_sections(&declarations, &method_forwarders.forwarders);
-    let declarations = join_dependency_bridge_sections(&declarations, &extend_method_forwarders);
+    let declarations =
+        join_dependency_bridge_sections(&declarations, &extend_method_forwarders.forwarders);
     let mut source_rewrites = function_forwarders.source_rewrites;
-    source_rewrites.extend(
-        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
-            manifest_path,
-            source,
-        )
-        .consumer_rewrites(source),
-    );
+    source_rewrites.extend(type_renames.consumer_rewrites(source));
     Ok(RenderedDependencyBridgeItems {
         declarations,
         source_rewrites,
