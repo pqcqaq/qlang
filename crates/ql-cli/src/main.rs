@@ -55,6 +55,7 @@ mod dependency_bridge_public_methods;
 mod dependency_bridge_public_type_declaration_collection;
 mod dependency_bridge_public_type_declarations;
 mod dependency_bridge_public_type_errors;
+mod dependency_bridge_public_type_renames;
 mod dependency_bridge_public_types;
 mod dependency_bridge_public_value_declarations;
 mod dependency_bridge_public_value_errors;

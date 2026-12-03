@@ -22,6 +22,7 @@ fn module_extern_declarations_report_conflicting_symbols() {
         None,
         &mut owners_by_symbol,
         &mut declarations,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
     )
     .unwrap();
     let error = collect_dependency_module_extern_declarations(
@@ -32,6 +33,7 @@ fn module_extern_declarations_report_conflicting_symbols() {
         None,
         &mut owners_by_symbol,
         &mut declarations,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
     )
     .unwrap_err();
 

@@ -9,6 +9,7 @@ use crate::dependency_bridge_names::{
     DependencyExternOwner, record_dependency_extern_declaration, span_text,
 };
 use crate::dependency_bridge_public_type_errors::DependencyPublicTypeBridgeError;
+use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
 use crate::dependency_bridge_public_types::{
     dependency_public_type_bridge_candidates, dependency_public_type_bridge_order,
 };
@@ -24,10 +25,11 @@ pub(crate) fn collect_dependency_module_public_type_declarations(
     foreign: bool,
     owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
     declarations: &mut Vec<String>,
+    type_renames: &DependencyTypeRenames,
 ) -> Result<(), DependencyPublicTypeBridgeError> {
     let module_import_path = dependency_interface_module_import_path(dependency_package, module);
     let type_candidates = dependency_public_type_bridge_candidates(module);
-    let mut emitted = BTreeSet::new();
+    let mut emitted: BTreeSet<String> = BTreeSet::new();
 
     for item in &module.items {
         let type_name = match &item.kind {
@@ -65,19 +67,28 @@ pub(crate) fn collect_dependency_module_public_type_declarations(
             if emitted.contains(&ordered_symbol) {
                 continue;
             }
-            if occupied_root_names.contains(&ordered_symbol) {
+            // The copy answers for the name the *consumer's* own import gives
+            // it, not the name the declaring package used, so two packages may
+            // both export `Item` as long as the consumer renamed them.
+            let local_symbol = type_renames
+                .local_name(&module_import_path, &ordered_symbol)
+                .to_owned();
+            if occupied_root_names.contains(&local_symbol) {
                 return Err(DependencyPublicTypeBridgeError::LocalConflict {
-                    symbol: ordered_symbol,
+                    symbol: local_symbol,
                 });
             }
             let candidate = type_candidates
                 .get(&ordered_symbol)
                 .expect("ordered dependency public types should resolve to candidates");
-            let declaration = span_text(contents, candidate.item.span);
+            let declaration = type_renames.apply(
+                &module_import_path,
+                &span_text(contents, candidate.item.span),
+            );
             record_dependency_extern_declaration(
                 dependency_package,
                 dependency_manifest_path,
-                &ordered_symbol,
+                &local_symbol,
                 foreign_type_declaration(&declaration, foreign),
                 owners_by_symbol,
                 declarations,
@@ -85,7 +96,7 @@ pub(crate) fn collect_dependency_module_public_type_declarations(
             .map_err(|(symbol, owner)| {
                 DependencyPublicTypeBridgeError::DependencyConflict { symbol, owner }
             })?;
-            emitted.insert(ordered_symbol);
+            emitted.insert(ordered_symbol.clone());
         }
     }
 

@@ -26,6 +26,11 @@ pub(crate) fn render_direct_dependency_extern_declarations(
     source: &str,
     report_failure: bool,
 ) -> Result<String, u8> {
+    let type_renames =
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        );
     let manifest = load_project_manifest(manifest_path).map_err(|error| {
         if report_failure {
             report_project_build_dependency_error(command_label, None, &error);
@@ -91,6 +96,7 @@ pub(crate) fn render_direct_dependency_extern_declarations(
                     Some(imported_externs),
                     &mut owners_by_symbol,
                     &mut declarations,
+                    &type_renames,
                 )
                 .map_err(|error| {
                     if report_failure {
@@ -113,6 +119,11 @@ pub(crate) fn render_direct_dependency_extern_declarations_quiet(
     manifest_path: &Path,
     source: &str,
 ) -> Result<String, PrepareProjectTargetBuildError> {
+    let type_renames =
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        );
     let manifest = load_project_manifest(manifest_path)
         .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
     let manifest_dir = manifest.manifest_path.parent().unwrap_or(Path::new("."));
@@ -173,6 +184,7 @@ pub(crate) fn render_direct_dependency_extern_declarations_quiet(
                     Some(imported_externs),
                     &mut owners_by_symbol,
                     &mut declarations,
+                    &type_renames,
                 )
                 .map_err(|error| {
                     dependency_extern_bridge_target_prep_error(

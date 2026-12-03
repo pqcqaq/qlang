@@ -12,6 +12,7 @@ use crate::build_plan::{
 };
 use crate::dependency_bridge_imports::collect_top_level_definition_names;
 use crate::dependency_bridge_names::DependencyExternOwner;
+use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
 use crate::dependency_bridge_source_modules::collect_direct_dependency_source_module_bridge_items;
 use crate::project_reference_closure::load_reference_manifest_closure;
 
@@ -21,6 +22,11 @@ pub(crate) fn render_direct_dependency_drop_forwarders(
     source: &str,
     report_failure: bool,
 ) -> Result<String, u8> {
+    let type_renames =
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        );
     let manifest = load_project_manifest(manifest_path).map_err(|error| {
         if report_failure {
             report_project_build_dependency_error(command_label, None, &error);
@@ -111,6 +117,7 @@ pub(crate) fn render_direct_dependency_drop_forwarders(
                 &occupied_root_names,
                 &mut owners_by_symbol,
                 &mut declarations,
+                &type_renames,
             );
             Ok(())
         },
@@ -123,6 +130,11 @@ pub(crate) fn render_direct_dependency_drop_forwarders_quiet(
     manifest_path: &Path,
     source: &str,
 ) -> Result<String, PrepareProjectTargetBuildError> {
+    let type_renames =
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        );
     let manifest = load_project_manifest(manifest_path)
         .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
     let root_source_module = match parse_source(source) {
@@ -188,6 +200,7 @@ pub(crate) fn render_direct_dependency_drop_forwarders_quiet(
                 &occupied_root_names,
                 &mut owners_by_symbol,
                 &mut declarations,
+                &type_renames,
             );
             Ok(())
         },
@@ -247,6 +260,7 @@ pub(crate) fn collect_package_under_test_drop_forwarders(
             &occupied_root_names,
             &mut owners_by_symbol,
             &mut declarations,
+            &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
         );
     }
     declarations
@@ -271,6 +285,7 @@ fn collect_dependency_module_drop_forwarders(
     occupied_root_names: &BTreeSet<String>,
     owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
     declarations: &mut Vec<String>,
+    type_renames: &DependencyTypeRenames,
 ) {
     let mut emitted = BTreeSet::new();
     for item in &module.items {
@@ -290,7 +305,10 @@ fn collect_dependency_module_drop_forwarders(
                 &type_name,
             )
         });
-        if !imported || occupied_root_names.contains(&type_name) {
+        let local_name = type_renames
+            .local_name(module_import_path, &type_name)
+            .to_owned();
+        if !imported || occupied_root_names.contains(&local_name) {
             continue;
         }
         let symbol = crate::dependency_bridge_names::dependency_drop_export_name(
@@ -300,6 +318,7 @@ fn collect_dependency_module_drop_forwarders(
         let Some(rendered) = crate::dependency_bridge_names::render_dependency_drop_forwarder(
             module_import_path,
             &type_name,
+            &local_name,
         ) else {
             continue;
         };

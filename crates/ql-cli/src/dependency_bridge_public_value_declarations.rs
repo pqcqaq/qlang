@@ -12,6 +12,7 @@ use crate::dependency_bridge_public_globals::{
     dependency_public_function_bridge_candidates, dependency_public_global_bridge_candidates,
     dependency_public_global_bridge_order, dependency_public_global_dependencies,
 };
+use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
 use crate::dependency_bridge_public_types::{
     collect_dependency_public_type_expr_dependencies, dependency_public_type_bridge_candidates,
 };
@@ -28,6 +29,7 @@ pub(crate) fn collect_dependency_module_public_value_declarations(
     required_types_by_module_path: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
     owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
     declarations: &mut Vec<String>,
+    type_renames: &DependencyTypeRenames,
 ) -> Result<(), DependencyPublicValueBridgeError> {
     let module_import_path = dependency_interface_module_import_path(dependency_package, module);
     let global_candidates = dependency_public_global_bridge_candidates(module);
@@ -80,7 +82,10 @@ pub(crate) fn collect_dependency_module_public_value_declarations(
                 dependency_package,
                 dependency_manifest_path,
                 &ordered_symbol,
-                span_text(contents, candidate.item.span),
+                type_renames.apply(
+                    &module_import_path,
+                    &span_text(contents, candidate.item.span),
+                ),
                 owners_by_symbol,
                 declarations,
             )

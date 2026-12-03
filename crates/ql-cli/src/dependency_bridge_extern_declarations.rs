@@ -9,6 +9,7 @@ use crate::dependency_bridge_modules::dependency_interface_module_import_path;
 use crate::dependency_bridge_names::{
     DependencyExternOwner, record_dependency_extern_declaration, span_text,
 };
+use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
 
 pub(crate) fn collect_dependency_module_extern_declarations(
     dependency_package: &str,
@@ -18,6 +19,7 @@ pub(crate) fn collect_dependency_module_extern_declarations(
     imported_externs: Option<&ImportedDependencyExterns>,
     owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
     declarations: &mut Vec<String>,
+    type_renames: &DependencyTypeRenames,
 ) -> Result<(), DependencyExternBridgeError> {
     let module_import_path = dependency_interface_module_import_path(dependency_package, module);
 
@@ -34,7 +36,7 @@ pub(crate) fn collect_dependency_module_extern_declarations(
                     dependency_package,
                     dependency_manifest_path,
                     &function.name,
-                    span_text(contents, item.span),
+                    type_renames.apply(&module_import_path, &span_text(contents, item.span)),
                     owners_by_symbol,
                     declarations,
                 )
@@ -52,7 +54,10 @@ pub(crate) fn collect_dependency_module_extern_declarations(
                         continue;
                     }
                     let mut declaration = String::from("extern \"c\" pub ");
-                    declaration.push_str(span_text(contents, function.span).trim());
+                    declaration.push_str(&type_renames.apply(
+                        &module_import_path,
+                        span_text(contents, function.span).trim(),
+                    ));
                     record_dependency_extern_declaration(
                         dependency_package,
                         dependency_manifest_path,

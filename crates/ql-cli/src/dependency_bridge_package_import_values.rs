@@ -33,6 +33,7 @@ pub(crate) fn collect_package_import_value_aliases(
     owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
     declarations: &mut Vec<String>,
     source_rewrites: &mut Vec<SourceRewrite>,
+    type_renames: &crate::dependency_bridge_public_type_renames::DependencyTypeRenames,
 ) -> Result<(), DependencyPublicFunctionForwarderError> {
     let aliases = module_import_aliases(root_module, module_import_path);
     if aliases.is_empty() {
@@ -60,7 +61,7 @@ pub(crate) fn collect_package_import_value_aliases(
         dependency_package,
         dependency_manifest_path,
         &value_alias_name,
-        value_alias,
+        type_renames.apply(module_import_path, &value_alias),
         owners_by_symbol,
         declarations,
     )

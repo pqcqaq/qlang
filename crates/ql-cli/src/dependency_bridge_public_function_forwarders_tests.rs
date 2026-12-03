@@ -34,6 +34,7 @@ fn module_function_forwarders_report_local_conflicts() {
         &mut forwarders,
         &mut source_rewrites,
         &mut rendered_specializations,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
     )
     .unwrap_err();
 
@@ -74,6 +75,7 @@ fn module_function_forwarders_report_dependency_conflicts() {
         &mut forwarders,
         &mut source_rewrites,
         &mut rendered_specializations,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
     );
     assert!(first_result.is_ok());
     let error = collect_dependency_module_public_function_forwarders(
@@ -91,6 +93,7 @@ fn module_function_forwarders_report_dependency_conflicts() {
         &mut forwarders,
         &mut source_rewrites,
         &mut rendered_specializations,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
     )
     .unwrap_err();
 

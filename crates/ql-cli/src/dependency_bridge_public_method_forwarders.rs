@@ -9,6 +9,7 @@ use crate::dependency_bridge_imports::{
 };
 use crate::dependency_bridge_modules::dependency_interface_module_import_path;
 use crate::dependency_bridge_names::render_imported_dependency_public_method_forwarder;
+use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
 use crate::dependency_bridge_public_types::{
     DependencyPublicTypeDecl, collect_dependency_public_function_type_dependencies,
     dependency_public_struct_method_bridge_candidates, dependency_public_type_bridge_candidates,
@@ -25,6 +26,7 @@ pub(crate) fn collect_dependency_public_method_forwarders_from_modules<E>(
     forwarders: &mut Vec<String>,
     read_source: impl FnMut(&Path) -> Result<String, E>,
     parse_source_module: impl FnMut(&Path, &str) -> Result<Module, E>,
+    type_renames: &DependencyTypeRenames,
 ) -> Result<(), E> {
     collect_dependency_source_modules(
         dependency_manifest_path,
@@ -40,6 +42,7 @@ pub(crate) fn collect_dependency_public_method_forwarders_from_modules<E>(
                 required_types_by_module_path,
                 discovered_required_types,
                 forwarders,
+                type_renames,
             );
             Ok(())
         },
@@ -60,6 +63,7 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
     required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
     discovered_required_types: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
     forwarders: &mut Vec<String>,
+    type_renames: &DependencyTypeRenames,
 ) {
     let module_import_path = dependency_interface_module_import_path(dependency_package, module);
     let type_candidates = dependency_public_type_bridge_candidates(module);
@@ -103,7 +107,7 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
                     struct_decl,
                 )
             {
-                forwarders.push(mirror);
+                forwarders.push(type_renames.apply(&module_import_path, &mirror));
             }
             // A mirrored signature can return or take another generic type of the
             // same module (`pair_value(self) -> Pair[T]`), and the consumer only
@@ -113,7 +117,8 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
             // mirror pass reach it; the non-generic branch below does the same for
             // the methods it forwards one by one.
             let mut dependencies = BTreeSet::new();
-            for (_, method) in dependency_public_struct_method_bridge_candidates(module, &struct_name)
+            for (_, method) in
+                dependency_public_struct_method_bridge_candidates(module, &struct_name)
             {
                 dependencies.extend(collect_dependency_public_function_type_dependencies(
                     method,
@@ -157,7 +162,7 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
                 method,
                 contents,
             ) {
-                forwarders.push(forwarder);
+                forwarders.push(type_renames.apply(&module_import_path, &forwarder));
             }
         }
     }

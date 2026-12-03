@@ -30,6 +30,11 @@ pub(crate) fn render_direct_dependency_public_type_declarations(
     required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
     report_failure: bool,
 ) -> Result<String, u8> {
+    let type_renames =
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        );
     let manifest = load_project_manifest(manifest_path).map_err(|error| {
         if report_failure {
             report_project_build_dependency_error(command_label, None, &error);
@@ -122,6 +127,7 @@ pub(crate) fn render_direct_dependency_public_type_declarations(
                 true,
                 &mut owners_by_symbol,
                 &mut declarations,
+                &type_renames,
             )
             .map_err(|error| {
                 if report_failure {
@@ -144,6 +150,11 @@ pub(crate) fn render_direct_dependency_public_type_declarations_quiet(
     source: &str,
     required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
 ) -> Result<String, PrepareProjectTargetBuildError> {
+    let type_renames =
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        );
     let manifest = load_project_manifest(manifest_path)
         .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
     let root_source_module = match parse_source(source) {
@@ -215,6 +226,7 @@ pub(crate) fn render_direct_dependency_public_type_declarations_quiet(
                 true,
                 &mut owners_by_symbol,
                 &mut declarations,
+                &type_renames,
             )
             .map_err(|error| {
                 dependency_type_bridge_target_prep_error(

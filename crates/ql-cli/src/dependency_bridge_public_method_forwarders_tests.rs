@@ -41,6 +41,7 @@ impl Label {
         &required_types_by_module_path,
         &mut discovered_required_types,
         &mut forwarders,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
     );
 
     assert_eq!(
@@ -82,10 +83,8 @@ impl[T] Pair[T] {
 }
 "#;
     let dependency_module = parse_source(dependency_source).unwrap();
-    let consumer_module = parse_source(
-        "use dep.Holder as Holder\n\nfn main() -> Int { return 0 }",
-    )
-    .unwrap();
+    let consumer_module =
+        parse_source("use dep.Holder as Holder\n\nfn main() -> Int { return 0 }").unwrap();
     let module_import_path = dependency_interface_module_import_path("dep", &dependency_module);
     let mut required_types_by_module_path = BTreeMap::<Vec<String>, BTreeSet<String>>::new();
     required_types_by_module_path
@@ -103,6 +102,7 @@ impl[T] Pair[T] {
         &required_types_by_module_path,
         &mut discovered_required_types,
         &mut forwarders,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
     );
 
     assert_eq!(
@@ -116,7 +116,8 @@ impl[T] Pair[T] {
         "the imported type is mirrored, got: {rendered}"
     );
     assert!(
-        rendered.contains("impl[T] Pair[T] {") && rendered.contains("pub fn first_value(self) -> T"),
+        rendered.contains("impl[T] Pair[T] {")
+            && rendered.contains("pub fn first_value(self) -> T"),
         "the type only a mirrored signature names is mirrored too, got: {rendered}"
     );
 }

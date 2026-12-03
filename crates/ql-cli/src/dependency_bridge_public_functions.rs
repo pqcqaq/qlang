@@ -45,6 +45,11 @@ pub(crate) fn render_direct_dependency_public_function_forwarders(
     required_functions_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
     report_failure: bool,
 ) -> Result<RenderedDependencyPublicFunctionForwarders, u8> {
+    let type_renames =
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        );
     let manifest = load_project_manifest(manifest_path).map_err(|error| {
         if report_failure {
             report_project_build_dependency_error(command_label, None, &error);
@@ -155,6 +160,7 @@ pub(crate) fn render_direct_dependency_public_function_forwarders(
                 }
                 1
             },
+            &type_renames,
         )?;
     }
 
@@ -170,6 +176,11 @@ pub(crate) fn render_direct_dependency_public_function_forwarders_quiet(
     source: &str,
     required_functions_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
 ) -> Result<RenderedDependencyPublicFunctionForwarders, PrepareProjectTargetBuildError> {
+    let type_renames =
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        );
     let manifest = load_project_manifest(manifest_path)
         .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
     let manifest_dir = manifest.manifest_path.parent().unwrap_or(Path::new("."));
@@ -265,6 +276,7 @@ pub(crate) fn render_direct_dependency_public_function_forwarders_quiet(
                     &dependency_manifest.manifest_path,
                 )
             },
+            &type_renames,
         )?;
     }
 

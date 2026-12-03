@@ -102,9 +102,17 @@ pub(crate) fn render_direct_dependency_bridge_items(
     let declarations =
         join_dependency_bridge_sections(&declarations, &method_forwarders.forwarders);
     let declarations = join_dependency_bridge_sections(&declarations, &extend_method_forwarders);
+    let mut source_rewrites = function_forwarders.source_rewrites;
+    source_rewrites.extend(
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        )
+        .consumer_rewrites(source),
+    );
     Ok(RenderedDependencyBridgeItems {
         declarations,
-        source_rewrites: function_forwarders.source_rewrites,
+        source_rewrites,
     })
 }
 
@@ -152,9 +160,17 @@ pub(crate) fn render_direct_dependency_bridge_items_quiet(
     let declarations =
         join_dependency_bridge_sections(&declarations, &method_forwarders.forwarders);
     let declarations = join_dependency_bridge_sections(&declarations, &extend_method_forwarders);
+    let mut source_rewrites = function_forwarders.source_rewrites;
+    source_rewrites.extend(
+        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
+            manifest_path,
+            source,
+        )
+        .consumer_rewrites(source),
+    );
     Ok(RenderedDependencyBridgeItems {
         declarations,
-        source_rewrites: function_forwarders.source_rewrites,
+        source_rewrites,
     })
 }
 

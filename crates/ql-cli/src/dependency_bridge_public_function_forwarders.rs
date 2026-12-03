@@ -16,6 +16,7 @@ use crate::dependency_bridge_names::{
 };
 use crate::dependency_bridge_package_import_values::collect_package_import_value_aliases;
 use crate::dependency_bridge_public_function_errors::DependencyPublicFunctionForwarderError;
+use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
 use crate::dependency_bridge_public_types::{
     collect_dependency_public_function_imported_type_dependencies,
     collect_dependency_public_function_type_dependencies, dependency_module_imported_type_owners,
@@ -40,6 +41,7 @@ pub(crate) fn collect_dependency_public_function_forwarders_from_modules<E>(
     read_source: impl FnMut(&Path) -> Result<String, E>,
     parse_source_module: impl FnMut(&Path, &str) -> Result<Module, E>,
     mut map_bridge_error: impl FnMut(DependencyPublicFunctionForwarderError) -> E,
+    type_renames: &DependencyTypeRenames,
 ) -> Result<(), E> {
     collect_dependency_source_module_bridge_items(
         dependency_package,
@@ -64,6 +66,7 @@ pub(crate) fn collect_dependency_public_function_forwarders_from_modules<E>(
                 forwarders,
                 source_rewrites,
                 rendered_specializations,
+                type_renames,
             )
             .map_err(&mut map_bridge_error)
         },
@@ -85,6 +88,7 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
     forwarders: &mut Vec<String>,
     source_rewrites: &mut Vec<dependency_generic_bridge::SourceRewrite>,
     rendered_specializations: &mut BTreeSet<String>,
+    type_renames: &DependencyTypeRenames,
 ) -> Result<(), DependencyPublicFunctionForwarderError> {
     let module_import_path = dependency_interface_module_import_path(dependency_package, module);
     let type_candidates = dependency_public_type_bridge_candidates(module);
@@ -158,7 +162,7 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
                 dependency_package,
                 dependency_manifest_path,
                 &qualified_symbol,
-                rendered.declarations,
+                type_renames.apply(&module_import_path, &rendered.declarations),
                 owners_by_symbol,
                 forwarders,
             )
@@ -218,7 +222,7 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
                     dependency_package,
                     dependency_manifest_path,
                     &helper_name,
-                    helper_forwarder,
+                    type_renames.apply(&module_import_path, &helper_forwarder),
                     owners_by_symbol,
                     forwarders,
                 )
@@ -308,7 +312,11 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
                 DependencyPublicFunctionForwarderError::DependencyConflict { symbol, owner }
             })?;
         }
-        forwarders.push(declaration.trim().to_owned());
+        forwarders.push(
+            type_renames
+                .apply(&module_import_path, declaration.trim())
+                .to_owned(),
+        );
         if !type_dependencies.is_empty() {
             required_types_by_module_path
                 .entry(module_import_path.clone())
@@ -331,6 +339,7 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
             owners_by_symbol,
             forwarders,
             source_rewrites,
+            type_renames,
         )?;
     }
 

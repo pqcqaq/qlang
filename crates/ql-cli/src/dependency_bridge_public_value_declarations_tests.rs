@@ -29,6 +29,7 @@ fn module_value_declarations_report_local_conflicts() {
         &mut required_types_by_module_path,
         &mut owners_by_symbol,
         &mut declarations,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
     )
     .unwrap_err();
 
@@ -62,6 +63,7 @@ fn module_value_declarations_report_dependency_conflicts() {
         &mut required_types_by_module_path,
         &mut owners_by_symbol,
         &mut declarations,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
     );
     assert!(first_result.is_ok());
     let error = collect_dependency_module_public_value_declarations(
@@ -75,6 +77,7 @@ fn module_value_declarations_report_dependency_conflicts() {
         &mut required_types_by_module_path,
         &mut owners_by_symbol,
         &mut declarations,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
     )
     .unwrap_err();
 

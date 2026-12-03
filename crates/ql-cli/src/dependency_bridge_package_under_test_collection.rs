@@ -69,6 +69,7 @@ pub(crate) fn collect_package_under_test_bridge_items(
             &mut function_forwarders,
             &mut source_rewrites,
             &mut rendered_specializations,
+            &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
         )
         .map_err(PackageUnderTestBridgeCollectionError::Function)?;
     }
@@ -91,6 +92,7 @@ pub(crate) fn collect_package_under_test_bridge_items(
             &required_types_by_module_path,
             &mut discovered_required_types,
             &mut method_forwarders,
+            &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
         );
         extend_dependency_bridge_name_requirements(
             &mut required_types_by_module_path,
@@ -117,6 +119,7 @@ pub(crate) fn collect_package_under_test_bridge_items(
             false,
             &mut type_owners,
             &mut type_declarations,
+            &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
         )
         .map_err(PackageUnderTestBridgeCollectionError::Type)?;
     }

@@ -41,6 +41,7 @@ fn collect(
             &mut owners_by_symbol,
             &mut declarations,
             &mut source_rewrites,
+            &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
         )
         .is_err()
         {
@@ -150,6 +151,7 @@ fn a_local_value_alias_with_the_same_name_is_a_conflict() {
             &mut owners_by_symbol,
             &mut declarations,
             &mut source_rewrites,
+            &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
         ) {
             error = Some(failure);
         }

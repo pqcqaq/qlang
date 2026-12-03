@@ -27,6 +27,7 @@ fn module_type_declarations_report_local_conflicts() {
         true,
         &mut owners_by_symbol,
         &mut declarations,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
     )
     .unwrap_err();
 

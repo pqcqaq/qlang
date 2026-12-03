@@ -553,11 +553,12 @@ fn render_dependency_bridge_receiver_text(kind: ReceiverKind) -> &'static str {
 pub(crate) fn render_dependency_drop_forwarder(
     module_import_path: &[String],
     type_name: &str,
+    local_name: &str,
 ) -> Option<String> {
     let export_name = dependency_drop_export_name(module_import_path, type_name);
     Some(format!(
-        "extern \"c\" fn {export_name}(receiver: {type_name}) -> Void\n\n\
-         impl Drop for {type_name} {{\n\
+        "extern \"c\" fn {export_name}(receiver: {local_name}) -> Void\n\n\
+         impl Drop for {local_name} {{\n\
          \x20   fn drop(move self) -> Void {{\n\
          \x20       {export_name}(self)\n\
          \x20       return\n\
