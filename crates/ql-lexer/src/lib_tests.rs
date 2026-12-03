@@ -1,4 +1,4 @@
-use super::{TokenKind, is_valid_identifier, lex};
+use super::{TokenKind, is_valid_identifier, lex, lex_with_trivia};
 
 fn token_kinds(source: &str) -> Vec<TokenKind> {
     let (tokens, errors) = lex(source);
@@ -122,4 +122,117 @@ fn rejects_numeric_literals_with_identifier_suffixes() {
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].message, "invalid numeric literal suffix");
     assert_eq!(tokens.last().map(|token| token.kind), Some(TokenKind::Eof));
+}
+
+#[test]
+fn records_line_comments_as_trivia_without_adding_tokens() {
+    let source = "// leading\nlet value = 1 // trailing\n// after\n";
+    let (tokens, errors) = lex(source);
+    let lexed = lex_with_trivia(source);
+
+    assert!(errors.is_empty(), "unexpected lex errors: {errors:?}");
+    assert_eq!(lexed.errors, errors);
+    assert_eq!(lexed.tokens, tokens);
+    assert_eq!(
+        lexed
+            .tokens
+            .iter()
+            .map(|token| token.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["let", "value", "=", "1", ""]
+    );
+    assert_eq!(
+        lexed
+            .trivia
+            .iter()
+            .map(|comment| comment.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["// leading", "// trailing", "// after"]
+    );
+    assert!(lexed.trivia.iter().all(|comment| !comment.is_block));
+}
+
+#[test]
+fn a_line_comment_stops_before_the_newline() {
+    let source = "// text\nnext";
+    let lexed = lex_with_trivia(source);
+
+    assert_eq!(lexed.trivia.len(), 1);
+    assert_eq!(lexed.trivia[0].text, "// text");
+    assert_eq!(
+        &source[lexed.trivia[0].span.start..lexed.trivia[0].span.end],
+        "// text"
+    );
+}
+
+#[test]
+fn records_block_comments_as_trivia_with_their_internal_breaks() {
+    let source = "/* one\n   two */\nlet value = 1";
+    let lexed = lex_with_trivia(source);
+
+    assert!(lexed.errors.is_empty(), "unexpected lex errors");
+    assert_eq!(lexed.trivia.len(), 1);
+    assert_eq!(lexed.trivia[0].text, "/* one\n   two */");
+    assert!(lexed.trivia[0].is_block);
+    assert_eq!(lexed.tokens[0].text, "let");
+}
+
+#[test]
+fn doc_comments_are_trivia_like_any_other_line_comment() {
+    let source = "/// doc\n///\npub fn f() -> Int {\n    return 1\n}\n";
+    let lexed = lex_with_trivia(source);
+
+    assert!(lexed.errors.is_empty(), "unexpected lex errors");
+    assert_eq!(
+        lexed
+            .trivia
+            .iter()
+            .map(|comment| comment.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["/// doc", "///"]
+    );
+    assert_eq!(lexed.tokens[0].text, "pub");
+}
+
+#[test]
+fn an_unterminated_block_comment_is_recorded_and_reported() {
+    let source = "/* open\nlet value = 1";
+    let (tokens, errors) = lex(source);
+    let lexed = lex_with_trivia(source);
+
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].message, "unterminated block comment");
+    assert_eq!(lexed.trivia.len(), 1);
+    assert_eq!(lexed.trivia[0].text, "/* open\nlet value = 1");
+    assert!(lexed.trivia[0].is_block);
+    assert_eq!(tokens.last().map(|token| token.kind), Some(TokenKind::Eof));
+}
+
+#[test]
+fn a_comment_holding_string_syntax_is_not_lexed_as_a_string() {
+    let source = "// a \"quote\" and a `tick`\nlet value = 1";
+    let lexed = lex_with_trivia(source);
+
+    assert!(lexed.errors.is_empty(), "unexpected lex errors");
+    assert_eq!(lexed.trivia.len(), 1);
+    assert_eq!(lexed.trivia[0].text, "// a \"quote\" and a `tick`");
+    assert_eq!(
+        lexed
+            .tokens
+            .iter()
+            .map(|token| token.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["let", "value", "=", "1", ""]
+    );
+}
+
+#[test]
+fn lex_with_trivia_keeps_the_token_stream_lex_returns() {
+    let source = "package demo\n\n// between\n\nuse std.option.Option as Option\n";
+    let (tokens, errors) = lex(source);
+    let lexed = lex_with_trivia(source);
+
+    assert_eq!(lexed.tokens, tokens);
+    assert_eq!(lexed.errors, errors);
+    assert_eq!(lexed.trivia.len(), 1);
 }

@@ -118,7 +118,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 `ql check --json` 报告固定 schema `ql.check.v1`，含 `scope`、`diagnostic_files`、`loaded_interfaces`。实测。
 
-`ql fmt --write` 先在同目录写临时文件，再原子替换。证据：`crates/ql-driver/src/atomic_write.rs:8`。
+`ql fmt --write` 先在同目录写临时文件，再原子替换。证据：`crates/ql-driver/src/atomic_write.rs:8`。它保留注释原文，只规范化注释周围的排版，实测于 2026-12-03。
 
 `ql check stdlib/examples/starter` 退出 0。`ql run stdlib/examples/starter` 退出 0。实测。
 

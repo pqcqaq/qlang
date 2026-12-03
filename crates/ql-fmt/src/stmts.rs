@@ -2,24 +2,34 @@ use ql_ast::{Block, Path, Pattern, PatternField, PatternKind, Stmt, StmtKind};
 
 use crate::exprs::{format_expr, format_ident, format_path};
 use crate::text::write_indent;
+use crate::trivia::Trivia;
 use crate::types::format_type;
 
-pub(crate) fn format_block(block: &Block, indent: usize, out: &mut String) {
+pub(crate) fn format_block(block: &Block, indent: usize, trivia: &mut Trivia, out: &mut String) {
     out.push_str("{\n");
     for stmt in &block.statements {
-        format_stmt(stmt, indent + 1, out);
+        trivia.emit_before(stmt.span.start, indent + 1, out);
+        format_stmt(stmt, indent + 1, trivia, out);
         out.push('\n');
     }
     if let Some(tail) = &block.tail {
+        trivia.emit_before(tail.span.start, indent + 1, out);
         write_indent(indent + 1, out);
-        format_expr(tail, indent + 1, out);
+        format_expr(tail, indent + 1, trivia, out);
         out.push('\n');
     }
+    // Comments between the last statement and the closing brace belong to the block.
+    trivia.emit_before(closing_brace_offset(block), indent + 1, out);
     write_indent(indent, out);
     out.push('}');
 }
 
-fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
+/// Byte offset of a block's closing `}`, i.e. one before the span's end.
+fn closing_brace_offset(block: &Block) -> usize {
+    block.span.end.saturating_sub(1)
+}
+
+fn format_stmt(stmt: &Stmt, indent: usize, trivia: &mut Trivia, out: &mut String) {
     write_indent(indent, out);
     match &stmt.kind {
         StmtKind::Let {
@@ -35,30 +45,30 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
                 format_type(ty, out);
             }
             out.push_str(" = ");
-            format_expr(value, indent, out);
+            format_expr(value, indent, trivia, out);
         }
         StmtKind::Return(value) => {
             out.push_str("return");
             if let Some(value) = value {
                 out.push(' ');
-                format_expr(value, indent, out);
+                format_expr(value, indent, trivia, out);
             }
         }
         StmtKind::Defer(expr) => {
             out.push_str("defer ");
-            format_expr(expr, indent, out);
+            format_expr(expr, indent, trivia, out);
         }
         StmtKind::Break => out.push_str("break"),
         StmtKind::Continue => out.push_str("continue"),
         StmtKind::While { condition, body } => {
             out.push_str("while ");
-            format_expr(condition, indent, out);
+            format_expr(condition, indent, trivia, out);
             out.push(' ');
-            format_block(body, indent, out);
+            format_block(body, indent, trivia, out);
         }
         StmtKind::Loop { body } => {
             out.push_str("loop ");
-            format_block(body, indent, out);
+            format_block(body, indent, trivia, out);
         }
         StmtKind::For {
             is_await,
@@ -72,12 +82,12 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             }
             format_pattern(pattern, out);
             out.push_str(" in ");
-            format_expr(iterable, indent, out);
+            format_expr(iterable, indent, trivia, out);
             out.push(' ');
-            format_block(body, indent, out);
+            format_block(body, indent, trivia, out);
         }
         StmtKind::Expr { expr, terminated } => {
-            format_expr(expr, indent, out);
+            format_expr(expr, indent, trivia, out);
             if *terminated {
                 out.push(';');
             }

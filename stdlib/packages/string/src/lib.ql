@@ -38,19 +38,27 @@ pub enum CapacityError {
 }
 
 extern "c" {
-    fn malloc(bytes: Int) -> *mut U8;
-    fn memcpy(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8;
+    fn malloc(bytes: Int) -> *mut U8
+    fn memcpy(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8
 }
 
 fn address_of(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    return unsafe { *view }
+    let view: *const *const U8 = unsafe {
+        (&text) as *const *const U8
+    }
+    return unsafe {
+        *view
+    }
 }
 
 fn byte_at_or(text: String, index: Int) -> Int {
     let base = address_of(text)
-    let cursor: *const U8 = unsafe { base + index }
-    let loaded: U8 = unsafe { *cursor }
+    let cursor: *const U8 = unsafe {
+        base + index
+    }
+    let loaded: U8 = unsafe {
+        *cursor
+    }
     return loaded as Int
 }
 
@@ -78,20 +86,36 @@ fn no_string() -> String {
 
 fn build(block: *mut U8, bytes: Int) -> String {
     var out: String = "x"
-    let out_slot: *mut *const U8 = unsafe { (&out) as *mut *const U8 }
-    unsafe { *out_slot = block; }
-    let out_len: *mut Int = unsafe { (out_slot as *mut Int) + 1 }
-    unsafe { *out_len = bytes; }
+    let out_slot: *mut *const U8 = unsafe {
+        (&out) as *mut *const U8
+    }
+    unsafe {
+        *out_slot = block;
+    }
+    let out_len: *mut Int = unsafe {
+        out_slot as *mut Int + 1
+    }
+    unsafe {
+        *out_len = bytes;
+    }
     return out
 }
 
 /// The byte length both `len` and `is_empty` report: the ABI stores bytes
 /// and this package never decodes UTF-8.
 fn width_of(text: String) -> Int {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    let length_slot: *const Int = unsafe { view as *const Int }
-    let second: *const Int = unsafe { length_slot + 1 }
-    return unsafe { *second }
+    let view: *const *const U8 = unsafe {
+        (&text) as *const *const U8
+    }
+    let length_slot: *const Int = unsafe {
+        view as *const Int
+    }
+    let second: *const Int = unsafe {
+        length_slot + 1
+    }
+    return unsafe {
+        *second
+    }
 }
 
 fn is_empty_text(text: String) -> Bool {
@@ -116,7 +140,11 @@ fn byte_at_index(text: String, index: Int) -> Int {
 fn order_text(left: String, right: String) -> Int {
     let left_width = width_of(left)
     let right_width = width_of(right)
-    let shared = if left_width < right_width { left_width } else { right_width }
+    let shared = if left_width < right_width {
+        left_width
+    } else {
+        right_width
+    }
     var index = 0
     while index < shared {
         let left_byte = byte_at_or(left, index)
@@ -217,7 +245,9 @@ fn concat_text(left: String, right: String) -> String {
     }
     if right_width > 0 {
         let tail_source = address_of(right)
-        let tail_target: *mut U8 = unsafe { block + left_width }
+        let tail_target: *mut U8 = unsafe {
+            block + left_width
+        }
         let tail = memcpy(tail_target, tail_source, right_width)
     }
     return build(block, total)
@@ -244,12 +274,13 @@ fn slice_text(text: String, start: Int, end: Int) -> String {
         return no_string()
     }
     if total > 0 {
-        let source: *const U8 = unsafe { address_of(text) + low }
+        let source: *const U8 = unsafe {
+            address_of(text) + low
+        }
         let copied = memcpy(block, source, total)
     }
     return build(block, total)
 }
-
 
 /// `matches_at` reports whether `needle` (with pre-computed `needle_width`)
 /// starts at `start`; an empty needle matches at every in-range start.
@@ -267,8 +298,12 @@ fn matches_at(text: String, start: Int, needle: String, needle_width: Int) -> Bo
 /// `put_byte` writes one byte into a fresh block; the value is masked by the
 /// `U8` store, so callers pass the `0..=255` byte they want.
 fn put_byte(block: *mut U8, index: Int, value: Int) -> Int {
-    let slot: *mut U8 = unsafe { block + index }
-    unsafe { *slot = value as U8; }
+    let slot: *mut U8 = unsafe {
+        block + index
+    }
+    unsafe {
+        *slot = value as U8;
+    }
     return 0
 }
 
@@ -276,8 +311,12 @@ fn put_byte(block: *mut U8, index: Int, value: Int) -> Int {
 /// `target[target_offset..]`; a zero length copy touches nothing.
 fn copy_range(target: *mut U8, target_offset: Int, source: String, source_offset: Int, bytes: Int) -> Int {
     if bytes > 0 {
-        let destination: *mut U8 = unsafe { target + target_offset }
-        let origin: *const U8 = unsafe { address_of(source) + source_offset }
+        let destination: *mut U8 = unsafe {
+            target + target_offset
+        }
+        let origin: *const U8 = unsafe {
+            address_of(source) + source_offset
+        }
         let copied = memcpy(destination, origin, bytes)
     }
     return 0
@@ -428,8 +467,12 @@ fn join_window(values: *const String, offset: Int, count: Int, separator: String
         if index > 0 {
             total = total + separator_width
         }
-        let slot: *const String = unsafe { values + offset + index }
-        let value: String = unsafe { *slot }
+        let slot: *const String = unsafe {
+            values + offset + index
+        }
+        let value: String = unsafe {
+            *slot
+        }
         total = total + width_of(value)
         index = index + 1
     }
@@ -444,8 +487,12 @@ fn join_window(values: *const String, offset: Int, count: Int, separator: String
             let separator_copied = copy_range(block, position, separator, 0, separator_width)
             position = position + separator_width
         }
-        let slot: *const String = unsafe { values + offset + index }
-        let value: String = unsafe { *slot }
+        let slot: *const String = unsafe {
+            values + offset + index
+        }
+        let value: String = unsafe {
+            *slot
+        }
         let width = width_of(value)
         let value_copied = copy_range(block, position, value, 0, width)
         position = position + width
@@ -556,13 +603,21 @@ fn split_into_buffer(text: String, separator: String, buffer: *mut String, capac
         var index = 0
         while index < text_width {
             let piece = slice_text(text, index, index + 1)
-            let slot: *mut String = unsafe { buffer + index }
-            unsafe { *slot = piece }
+            let slot: *mut String = unsafe {
+                buffer + index
+            }
+            unsafe {
+                *slot = piece
+            }
             index = index + 1
         }
         let trailing = slice_text(text, text_width, text_width)
-        let trailing_slot: *mut String = unsafe { buffer + text_width }
-        unsafe { *trailing_slot = trailing }
+        let trailing_slot: *mut String = unsafe {
+            buffer + text_width
+        }
+        unsafe {
+            *trailing_slot = trailing
+        }
         return pieces
     }
     var written = 0
@@ -575,8 +630,12 @@ fn split_into_buffer(text: String, separator: String, buffer: *mut String, capac
         }
         if hit {
             let piece = slice_text(text, start, cursor)
-            let slot: *mut String = unsafe { buffer + written }
-            unsafe { *slot = piece }
+            let slot: *mut String = unsafe {
+                buffer + written
+            }
+            unsafe {
+                *slot = piece
+            }
             written = written + 1
             cursor = cursor + separator_width
             start = cursor
@@ -585,8 +644,12 @@ fn split_into_buffer(text: String, separator: String, buffer: *mut String, capac
         }
     }
     let tail = slice_text(text, start, text_width)
-    let tail_slot: *mut String = unsafe { buffer + written }
-    unsafe { *tail_slot = tail }
+    let tail_slot: *mut String = unsafe {
+        buffer + written
+    }
+    unsafe {
+        *tail_slot = tail
+    }
     written = written + 1
     return written
 }

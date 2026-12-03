@@ -21,7 +21,11 @@ pub fn run() -> Int {
     let indexed: Int = unwrap_or(at(indices, 1), 0)
     let first_value: Int = unwrap_or(at([2, 3, 4], 0), 0)
     let transformed_total: Int = sum([1, first_value, indexed])
-    let contains_bonus: Int = if contains(query_values, 1) { 1 } else { 0 }
+    let contains_bonus: Int = if contains(query_values, 1) {
+        1
+    } else {
+        0
+    }
     let option_total: Int = unwrap_or(to_option(result_value), 0)
     let error_bonus: Int = unwrap_or(error_to_option(failed), 0)
     let matches: Int = count([1, 2, 1], 1)

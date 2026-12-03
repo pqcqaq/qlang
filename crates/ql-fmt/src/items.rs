@@ -6,9 +6,16 @@ use ql_ast::{
 use crate::exprs::{format_expr, format_ident, format_path};
 use crate::stmts::format_block;
 use crate::text::write_indent;
+use crate::trivia::Trivia;
 use crate::types::format_type;
 
-pub(crate) fn format_global(keyword: &str, global: &GlobalDecl, indent: usize, out: &mut String) {
+pub(crate) fn format_global(
+    keyword: &str,
+    global: &GlobalDecl,
+    indent: usize,
+    trivia: &mut Trivia,
+    out: &mut String,
+) {
     write_indent(indent, out);
     format_visibility(&global.visibility, out);
     out.push_str(keyword);
@@ -17,10 +24,15 @@ pub(crate) fn format_global(keyword: &str, global: &GlobalDecl, indent: usize, o
     out.push_str(": ");
     format_type(&global.ty, out);
     out.push_str(" = ");
-    format_expr(&global.value, indent, out);
+    format_expr(&global.value, indent, trivia, out);
 }
 
-pub(crate) fn format_struct(struct_decl: &StructDecl, indent: usize, out: &mut String) {
+pub(crate) fn format_struct(
+    struct_decl: &StructDecl,
+    indent: usize,
+    trivia: &mut Trivia,
+    out: &mut String,
+) {
     write_indent(indent, out);
     format_visibility(&struct_decl.visibility, out);
     if struct_decl.is_extern {
@@ -34,6 +46,7 @@ pub(crate) fn format_struct(struct_decl: &StructDecl, indent: usize, out: &mut S
     format_generic_params(&struct_decl.generics, out);
     out.push_str(" {\n");
     for field in &struct_decl.fields {
+        trivia.emit_before(field.name_span.start, indent + 1, out);
         write_indent(indent + 1, out);
         if !field.is_pub {
             out.push_str("opaque ");
@@ -43,7 +56,7 @@ pub(crate) fn format_struct(struct_decl: &StructDecl, indent: usize, out: &mut S
         format_type(&field.ty, out);
         if let Some(default) = &field.default {
             out.push_str(" = ");
-            format_expr(default, indent + 1, out);
+            format_expr(default, indent + 1, trivia, out);
         }
         out.push_str(",\n");
     }
@@ -51,7 +64,12 @@ pub(crate) fn format_struct(struct_decl: &StructDecl, indent: usize, out: &mut S
     out.push('}');
 }
 
-pub(crate) fn format_enum(enum_decl: &EnumDecl, indent: usize, out: &mut String) {
+pub(crate) fn format_enum(
+    enum_decl: &EnumDecl,
+    indent: usize,
+    trivia: &mut Trivia,
+    out: &mut String,
+) {
     write_indent(indent, out);
     format_visibility(&enum_decl.visibility, out);
     if enum_decl.is_extern {
@@ -62,6 +80,7 @@ pub(crate) fn format_enum(enum_decl: &EnumDecl, indent: usize, out: &mut String)
     format_generic_params(&enum_decl.generics, out);
     out.push_str(" {\n");
     for variant in &enum_decl.variants {
+        trivia.emit_before(variant.name_span.start, indent + 1, out);
         write_indent(indent + 1, out);
         format_ident(&variant.name, out);
         match &variant.fields {
@@ -79,6 +98,7 @@ pub(crate) fn format_enum(enum_decl: &EnumDecl, indent: usize, out: &mut String)
             VariantFields::Struct(fields) => {
                 out.push_str(" {\n");
                 for field in fields {
+                    trivia.emit_before(field.name_span.start, indent + 2, out);
                     write_indent(indent + 2, out);
                     if !field.is_pub {
                         out.push_str("opaque ");
@@ -98,7 +118,12 @@ pub(crate) fn format_enum(enum_decl: &EnumDecl, indent: usize, out: &mut String)
     out.push('}');
 }
 
-pub(crate) fn format_trait(trait_decl: &TraitDecl, indent: usize, out: &mut String) {
+pub(crate) fn format_trait(
+    trait_decl: &TraitDecl,
+    indent: usize,
+    trivia: &mut Trivia,
+    out: &mut String,
+) {
     write_indent(indent, out);
     format_visibility(&trait_decl.visibility, out);
     out.push_str("trait ");
@@ -106,14 +131,20 @@ pub(crate) fn format_trait(trait_decl: &TraitDecl, indent: usize, out: &mut Stri
     format_generic_params(&trait_decl.generics, out);
     out.push_str(" {\n");
     for method in &trait_decl.methods {
-        format_function(method, indent + 1, false, out);
+        trivia.emit_before(method.span.start, indent + 1, out);
+        format_function(method, indent + 1, false, trivia, out);
         out.push('\n');
     }
     write_indent(indent, out);
     out.push('}');
 }
 
-pub(crate) fn format_impl(impl_block: &ImplBlock, indent: usize, out: &mut String) {
+pub(crate) fn format_impl(
+    impl_block: &ImplBlock,
+    indent: usize,
+    trivia: &mut Trivia,
+    out: &mut String,
+) {
     write_indent(indent, out);
     out.push_str("impl");
     format_generic_params(&impl_block.generics, out);
@@ -134,14 +165,20 @@ pub(crate) fn format_impl(impl_block: &ImplBlock, indent: usize, out: &mut Strin
         if idx > 0 {
             out.push('\n');
         }
-        format_function(method, indent + 1, false, out);
+        trivia.emit_before(method.span.start, indent + 1, out);
+        format_function(method, indent + 1, false, trivia, out);
         out.push('\n');
     }
     write_indent(indent, out);
     out.push('}');
 }
 
-pub(crate) fn format_extend(extend_block: &ExtendBlock, indent: usize, out: &mut String) {
+pub(crate) fn format_extend(
+    extend_block: &ExtendBlock,
+    indent: usize,
+    trivia: &mut Trivia,
+    out: &mut String,
+) {
     write_indent(indent, out);
     out.push_str("extend");
     format_generic_params(&extend_block.generics, out);
@@ -158,14 +195,20 @@ pub(crate) fn format_extend(extend_block: &ExtendBlock, indent: usize, out: &mut
         if idx > 0 {
             out.push('\n');
         }
-        format_function(method, indent + 1, false, out);
+        trivia.emit_before(method.span.start, indent + 1, out);
+        format_function(method, indent + 1, false, trivia, out);
         out.push('\n');
     }
     write_indent(indent, out);
     out.push('}');
 }
 
-pub(crate) fn format_type_alias(type_alias: &TypeAliasDecl, indent: usize, out: &mut String) {
+pub(crate) fn format_type_alias(
+    type_alias: &TypeAliasDecl,
+    indent: usize,
+    _trivia: &mut Trivia,
+    out: &mut String,
+) {
     write_indent(indent, out);
     format_visibility(&type_alias.visibility, out);
     if type_alias.is_opaque {
@@ -178,7 +221,12 @@ pub(crate) fn format_type_alias(type_alias: &TypeAliasDecl, indent: usize, out: 
     format_type(&type_alias.ty, out);
 }
 
-pub(crate) fn format_extern_block(extern_block: &ExternBlock, indent: usize, out: &mut String) {
+pub(crate) fn format_extern_block(
+    extern_block: &ExternBlock,
+    indent: usize,
+    trivia: &mut Trivia,
+    out: &mut String,
+) {
     write_indent(indent, out);
     format_visibility(&extern_block.visibility, out);
     out.push_str("extern ");
@@ -187,7 +235,8 @@ pub(crate) fn format_extern_block(extern_block: &ExternBlock, indent: usize, out
     out.push('"');
     out.push_str(" {\n");
     for function in &extern_block.functions {
-        format_function(function, indent + 1, false, out);
+        trivia.emit_before(function.span.start, indent + 1, out);
+        format_function(function, indent + 1, false, trivia, out);
         out.push('\n');
     }
     write_indent(indent, out);
@@ -198,6 +247,7 @@ pub(crate) fn format_function(
     function: &FunctionDecl,
     indent: usize,
     show_abi: bool,
+    trivia: &mut Trivia,
     out: &mut String,
 ) {
     write_indent(indent, out);
@@ -248,7 +298,7 @@ pub(crate) fn format_function(
         } else {
             write_indent(indent, out);
         }
-        format_block(body, indent, out);
+        format_block(body, indent, trivia, out);
     }
 }
 

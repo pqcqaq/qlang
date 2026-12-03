@@ -17,6 +17,27 @@ pub struct LexError {
     pub span: Span,
 }
 
+/// A comment kept out of the token stream but preserved for source-faithful
+/// reprinting (`ql fmt`).
+///
+/// `text` is the comment exactly as written, `//` or `/* */` delimiters
+/// included and nothing else; a line comment carries no trailing newline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    pub text: String,
+    pub span: Span,
+    pub is_block: bool,
+}
+
+/// The whole result of a lexing pass: tokens, recoverable errors, and the
+/// comments the token stream does not carry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LexOutput {
+    pub tokens: Vec<Token>,
+    pub errors: Vec<LexError>,
+    pub trivia: Vec<Comment>,
+}
+
 /// Token categories recognized by the current hand-written lexer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {

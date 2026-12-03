@@ -33,7 +33,7 @@ ql ffi header <file> [--surface exports|imports|both] [-o <output>]
 - `ql mir` 渲染 MIR。输出 `body 0 add_one (item#0)`、`entry=bb0 return=bb1`、locals 与 scopes。
 - `ql ownership` 渲染 ownership facts。输出 `ownership add_one` 与 locals / blocks。
 - `ql runtime` 输出 runtime 要求。无要求时打印 `runtime requirements: none`。
-- `ql fmt` 打印格式化结果。带 `--write` 时原子写回源文件。
+- `ql fmt` 打印格式化结果。带 `--write` 时原子写回源文件。注释原样保留（`//`、`///`、`/* */` 的文本逐字节不变，只规范化其周围的排版），实测于 2026-12-03。
 
 `ql check` 与 `ql build` 复用 `ql-analysis` 的分析快照。
 

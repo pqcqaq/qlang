@@ -50,13 +50,13 @@ package std.memory
 // own as an untyped layer — the bytes API — which is the other half of this
 // package.
 extern "c" {
-    fn malloc(bytes: Int) -> *mut U8;
-    fn calloc(count: Int, bytes: Int) -> *mut U8;
-    fn realloc(block: *mut U8, bytes: Int) -> *mut U8;
-    fn free(block: *mut U8);
-    fn memset(target: *mut U8, value: Int, bytes: Int) -> *mut U8;
-    fn memcpy(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8;
-    fn memmove(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8;
+    fn malloc(bytes: Int) -> *mut U8
+    fn calloc(count: Int, bytes: Int) -> *mut U8
+    fn realloc(block: *mut U8, bytes: Int) -> *mut U8
+    fn free(block: *mut U8)
+    fn memset(target: *mut U8, value: Int, bytes: Int) -> *mut U8
+    fn memcpy(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8
+    fn memmove(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8
 }
 
 /// A raw heap buffer that remembers how many bytes it owns.
@@ -80,11 +80,15 @@ pub struct Box[T] {
 /// that `free` accepts, and this libc returns the latter. So `0` in does not
 /// mean "no block", and the result must still be released.
 pub fn alloc_bytes(bytes: Int) -> *mut U8 {
-    return unsafe { malloc(bytes) }
+    return unsafe {
+        malloc(bytes)
+    }
 }
 
 pub fn alloc_zeroed_bytes(count: Int, bytes: Int) -> *mut U8 {
-    return unsafe { calloc(count, bytes) }
+    return unsafe {
+        calloc(count, bytes)
+    }
 }
 
 /// A `realloc` of `block` to `bytes`, `null` on failure.
@@ -101,7 +105,9 @@ pub fn alloc_zeroed_bytes(count: Int, bytes: Int) -> *mut U8 {
 ///   treat a null `pointer` after a non-zero `bytes` as failure (the old block
 ///   leaked, which is the lesser of the two problems).
 pub fn realloc_bytes(block: *mut U8, bytes: Int) -> *mut U8 {
-    return unsafe { realloc(block, bytes) }
+    return unsafe {
+        realloc(block, bytes)
+    }
 }
 
 pub fn release_bytes(block: *mut U8) -> Int {
@@ -118,36 +124,62 @@ pub fn release_bytes(block: *mut U8) -> Int {
 // `(witness + 1) as Int - witness as Int`.
 
 pub fn type_size[T](witness: *mut T) -> Int {
-    let next: *mut T = unsafe { witness + 1 }
-    let next_bytes: Int = unsafe { next as Int }
-    let base_bytes: Int = unsafe { witness as Int }
+    let next: *mut T = unsafe {
+        witness + 1
+    }
+    let next_bytes: Int = unsafe {
+        next as Int
+    }
+    let base_bytes: Int = unsafe {
+        witness as Int
+    }
     return next_bytes - base_bytes
 }
 
 pub fn alloc[T](witness: *mut T, count: Int) -> *mut T {
-    let next: *mut T = unsafe { witness + 1 }
-    let next_bytes: Int = unsafe { next as Int }
-    let base_bytes: Int = unsafe { witness as Int }
+    let next: *mut T = unsafe {
+        witness + 1
+    }
+    let next_bytes: Int = unsafe {
+        next as Int
+    }
+    let base_bytes: Int = unsafe {
+        witness as Int
+    }
     let bytes: Int = (next_bytes - base_bytes) * count
     let raw: *mut U8 = alloc_bytes(bytes)
-    return unsafe { raw as *mut T }
+    return unsafe {
+        raw as *mut T
+    }
 }
 
 pub fn alloc_zeroed[T](witness: *mut T, count: Int) -> *mut T {
-    let next: *mut T = unsafe { witness + 1 }
-    let next_bytes: Int = unsafe { next as Int }
-    let base_bytes: Int = unsafe { witness as Int }
+    let next: *mut T = unsafe {
+        witness + 1
+    }
+    let next_bytes: Int = unsafe {
+        next as Int
+    }
+    let base_bytes: Int = unsafe {
+        witness as Int
+    }
     let raw: *mut U8 = alloc_zeroed_bytes(count, next_bytes - base_bytes)
-    return unsafe { raw as *mut T }
+    return unsafe {
+        raw as *mut T
+    }
 }
 
 pub fn release[T](pointer: *mut T) -> Int {
-    let raw: *mut U8 = unsafe { pointer as *mut U8 }
+    let raw: *mut U8 = unsafe {
+        pointer as *mut U8
+    }
     return release_bytes(raw)
 }
 
 pub fn read[T](pointer: *mut T) -> T {
-    return unsafe { *pointer }
+    return unsafe {
+        *pointer
+    }
 }
 
 pub fn write[T](pointer: *mut T, value: T) -> Int {
@@ -161,11 +193,19 @@ pub fn write[T](pointer: *mut T, value: T) -> Int {
 
 pub fn box_new[T](value: T) -> Box[T] {
     let witness: *mut T = none
-    let next: *mut T = unsafe { witness + 1 }
-    let next_bytes: Int = unsafe { next as Int }
-    let base_bytes: Int = unsafe { witness as Int }
+    let next: *mut T = unsafe {
+        witness + 1
+    }
+    let next_bytes: Int = unsafe {
+        next as Int
+    }
+    let base_bytes: Int = unsafe {
+        witness as Int
+    }
     let raw: *mut U8 = alloc_bytes(next_bytes - base_bytes)
-    let pointer: *mut T = unsafe { raw as *mut T }
+    let pointer: *mut T = unsafe {
+        raw as *mut T
+    }
     unsafe {
         *pointer = value;
     }
@@ -174,7 +214,9 @@ pub fn box_new[T](value: T) -> Box[T] {
 
 pub fn box_get[T](boxed: Box[T]) -> T {
     let pointer: *mut T = boxed.pointer
-    return unsafe { *pointer }
+    return unsafe {
+        *pointer
+    }
 }
 
 pub fn box_set[T](boxed: Box[T], value: T) -> Int {
@@ -191,7 +233,9 @@ pub fn box_pointer[T](boxed: Box[T]) -> *mut T {
 
 pub fn box_release[T](boxed: Box[T]) -> Int {
     let pointer: *mut T = boxed.pointer
-    let raw: *mut U8 = unsafe { pointer as *mut U8 }
+    let raw: *mut U8 = unsafe {
+        pointer as *mut U8
+    }
     return release_bytes(raw)
 }
 

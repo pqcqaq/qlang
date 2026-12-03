@@ -65,18 +65,24 @@ package std.input
 use std.option.Option as Option
 
 extern "c" {
-    fn read(fd: Int, buffer: *mut U8, count: Int) -> Int;
-    fn malloc(bytes: Int) -> *mut U8;
-    fn realloc(block: *mut U8, bytes: Int) -> *mut U8;
-    fn free(block: *mut U8);
+    fn read(fd: Int, buffer: *mut U8, count: Int) -> Int
+    fn malloc(bytes: Int) -> *mut U8
+    fn realloc(block: *mut U8, bytes: Int) -> *mut U8
+    fn free(block: *mut U8)
 }
 
 const STDIN: Int = 0
+
 const LINE_FEED: Int = 10
+
 const CARRIAGE_RETURN: Int = 13
+
 const MINUS: Int = 45
+
 const PLUS: Int = 43
+
 const DIGIT_ZERO: Int = 48
+
 const DIGIT_NINE: Int = 57
 
 /// The initial and step size of a line's buffer. A line longer than this grows
@@ -99,34 +105,60 @@ fn grow(block: *mut U8, bytes: Int) -> *mut U8 {
 
 fn build(block: *mut U8, bytes: Int) -> String {
     var out: String = ""
-    let out_slot: *mut *const U8 = unsafe { (&out) as *mut *const U8 }
-    unsafe { *out_slot = block; }
-    let out_len: *mut Int = unsafe { (out_slot as *mut Int) + 1 }
-    unsafe { *out_len = bytes; }
+    let out_slot: *mut *const U8 = unsafe {
+        (&out) as *mut *const U8
+    }
+    unsafe {
+        *out_slot = block;
+    }
+    let out_len: *mut Int = unsafe {
+        out_slot as *mut Int + 1
+    }
+    unsafe {
+        *out_len = bytes;
+    }
     return out
 }
 
 fn text_base(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    return unsafe { *view }
+    let view: *const *const U8 = unsafe {
+        (&text) as *const *const U8
+    }
+    return unsafe {
+        *view
+    }
 }
 
 fn text_length(text: String) -> Int {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    let length_slot: *const Int = unsafe { (view as *const Int) + 1 }
-    return unsafe { *length_slot }
+    let view: *const *const U8 = unsafe {
+        (&text) as *const *const U8
+    }
+    let length_slot: *const Int = unsafe {
+        view as *const Int + 1
+    }
+    return unsafe {
+        *length_slot
+    }
 }
 
 fn store_byte(block: *mut U8, index: Int, byte: Int) -> Int {
-    let cursor: *mut U8 = unsafe { block + index }
+    let cursor: *mut U8 = unsafe {
+        block + index
+    }
     let narrowed: U8 = byte as U8
-    unsafe { *cursor = narrowed; }
+    unsafe {
+        *cursor = narrowed;
+    }
     return 0
 }
 
 fn load_byte(block: *const U8, index: Int) -> Int {
-    let cursor: *const U8 = unsafe { block + index }
-    let loaded: U8 = unsafe { *cursor }
+    let cursor: *const U8 = unsafe {
+        block + index
+    }
+    let loaded: U8 = unsafe {
+        *cursor
+    }
     return loaded as Int
 }
 
@@ -151,7 +183,9 @@ fn release_text(text: String) -> Int {
 /// reports the same two shapes for a whole stream.
 pub fn read_byte() -> Option[Int] {
     var cell: [U8; 1] = [0]
-    let block: *mut U8 = unsafe { (&cell) as *mut U8 }
+    let block: *mut U8 = unsafe {
+        (&cell) as *mut U8
+    }
     let taken: Int = read(STDIN, block, 1)
     if taken <= 0 {
         return Option.None
@@ -189,7 +223,9 @@ pub fn read_all() -> Option[String] {
             block = replaced
             capacity = grown
         }
-        let into: *mut U8 = unsafe { block + length }
+        let into: *mut U8 = unsafe {
+            block + length
+        }
         let taken: Int = read(STDIN, into, capacity - length)
         if taken <= 0 {
             running = false
@@ -242,7 +278,9 @@ pub fn read_line() -> Option[String] {
             }
         }
         if running {
-            let into: *mut U8 = unsafe { current + length }
+            let into: *mut U8 = unsafe {
+                current + length
+            }
             let taken: Int = read(STDIN, into, 1)
             if taken <= 0 {
                 running = false

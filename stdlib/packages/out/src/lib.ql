@@ -46,57 +46,85 @@ package std.out
 use std.option.Option as Option
 
 extern "c" {
-    fn _write(fd: Int, buffer: *const U8, count: Int) -> Int;
-    fn malloc(bytes: Int) -> *mut U8;
-    fn realloc(block: *mut U8, bytes: Int) -> *mut U8;
-    fn free(block: *mut U8);
+    fn _write(fd: Int, buffer: *const U8, count: Int) -> Int
+    fn malloc(bytes: Int) -> *mut U8
+    fn realloc(block: *mut U8, bytes: Int) -> *mut U8
+    fn free(block: *mut U8)
 }
 
 // The two file descriptors a process is handed at start up. They are spelled as
 // `Int` constants rather than as an enum because a caller may want to write to
 // any other descriptor, and because `_write`'s first parameter is an `Int`.
 const STDOUT: Int = 1
+
 const STDERR: Int = 2
 
 // The line feed, as a byte. A caller that needs a bare terminator writes a
 // one byte array holding this; the `_line` functions do that themselves.
 const LINE_FEED: Int = 10
+
 const CARRIAGE_RETURN: Int = 13
 
 /// The pointer half of a `String`'s `{pointer, length}` record.
 fn text_base(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    return unsafe { *view }
+    let view: *const *const U8 = unsafe {
+        (&text) as *const *const U8
+    }
+    return unsafe {
+        *view
+    }
 }
 
 /// The length half of a `String`'s `{pointer, length}` record.
 fn text_length(text: String) -> Int {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    let length_slot: *const Int = unsafe { (view as *const Int) + 1 }
-    return unsafe { *length_slot }
+    let view: *const *const U8 = unsafe {
+        (&text) as *const *const U8
+    }
+    let length_slot: *const Int = unsafe {
+        view as *const Int + 1
+    }
+    return unsafe {
+        *length_slot
+    }
 }
 
 /// Stamp `block` and `bytes` into a `String` value. The block becomes the
 /// caller's; this package never releases it.
 fn build(block: *mut U8, bytes: Int) -> String {
     var out: String = "x"
-    let out_slot: *mut *const U8 = unsafe { (&out) as *mut *const U8 }
-    unsafe { *out_slot = block; }
-    let out_len: *mut Int = unsafe { (out_slot as *mut Int) + 1 }
-    unsafe { *out_len = bytes; }
+    let out_slot: *mut *const U8 = unsafe {
+        (&out) as *mut *const U8
+    }
+    unsafe {
+        *out_slot = block;
+    }
+    let out_len: *mut Int = unsafe {
+        out_slot as *mut Int + 1
+    }
+    unsafe {
+        *out_len = bytes;
+    }
     return out
 }
 
 fn store_byte(block: *mut U8, index: Int, byte: Int) -> Int {
-    let cursor: *mut U8 = unsafe { block + index }
+    let cursor: *mut U8 = unsafe {
+        block + index
+    }
     let narrowed: U8 = byte as U8
-    unsafe { *cursor = narrowed; }
+    unsafe {
+        *cursor = narrowed;
+    }
     return 0
 }
 
 fn load_byte(block: *const U8, index: Int) -> Int {
-    let cursor: *const U8 = unsafe { block + index }
-    let loaded: U8 = unsafe { *cursor }
+    let cursor: *const U8 = unsafe {
+        block + index
+    }
+    let loaded: U8 = unsafe {
+        *cursor
+    }
     return loaded as Int
 }
 
@@ -152,7 +180,9 @@ fn write_line_total_fd(fd: Int, counted: Int) -> Option[Int] {
 
 fn write_terminator_fd(fd: Int) -> Option[Int] {
     var byte: [U8; 1] = [10]
-    let block: *const U8 = unsafe { (&byte) as *const U8 }
+    let block: *const U8 = unsafe {
+        (&byte) as *const U8
+    }
     return write_fd(fd, block, 1)
 }
 
@@ -567,8 +597,11 @@ pub fn line_new() -> Line {
 // the record can be walked as `*mut *mut U8` for slot zero and as
 // `*mut Int` for slots one to three.
 const RECORD_BYTES: Int = 32
+
 const SLOT_LENGTH: Int = 1
+
 const SLOT_CAPACITY: Int = 2
+
 const SLOT_OWNED: Int = 3
 
 fn record_new() -> *mut U8 {
@@ -576,9 +609,13 @@ fn record_new() -> *mut U8 {
     if record == none {
         return record
     }
-    let base_slot: *mut *mut U8 = unsafe { record as *mut *mut U8 }
+    let base_slot: *mut *mut U8 = unsafe {
+        record as *mut *mut U8
+    }
     let buffer: *mut U8 = malloc(8)
-    unsafe { *base_slot = buffer; }
+    unsafe {
+        *base_slot = buffer;
+    }
     let ignored_slot: Int = record_set_slot(record, SLOT_LENGTH, 0)
     let ignored_slot: Int = record_set_slot(record, SLOT_CAPACITY, 8)
     let ignored_slot: Int = record_set_slot(record, SLOT_OWNED, 1)
@@ -586,31 +623,51 @@ fn record_new() -> *mut U8 {
 }
 
 fn record_slot(record: *mut U8, slot: Int) -> *mut Int {
-    let base_slot: *mut *mut U8 = unsafe { record as *mut *mut U8 }
-    return unsafe { (base_slot as *mut Int) + slot }
+    let base_slot: *mut *mut U8 = unsafe {
+        record as *mut *mut U8
+    }
+    return unsafe {
+        base_slot as *mut Int + slot
+    }
 }
 
 fn record_read_slot(record: *const U8, slot: Int) -> Int {
-    let base_slot: *const *const U8 = unsafe { record as *const *const U8 }
-    let slot_pointer: *const Int = unsafe { (base_slot as *const Int) + slot }
-    return unsafe { *slot_pointer }
+    let base_slot: *const *const U8 = unsafe {
+        record as *const *const U8
+    }
+    let slot_pointer: *const Int = unsafe {
+        base_slot as *const Int + slot
+    }
+    return unsafe {
+        *slot_pointer
+    }
 }
 
 fn record_set_slot(record: *mut U8, slot: Int, value: Int) -> Int {
     let slot_pointer: *mut Int = record_slot(record, slot)
-    unsafe { *slot_pointer = value; }
+    unsafe {
+        *slot_pointer = value;
+    }
     return value
 }
 
 fn record_base(record: *const U8) -> *mut U8 {
-    let base_slot: *const *const U8 = unsafe { record as *const *const U8 }
-    let buffer: *const U8 = unsafe { *base_slot }
+    let base_slot: *const *const U8 = unsafe {
+        record as *const *const U8
+    }
+    let buffer: *const U8 = unsafe {
+        *base_slot
+    }
     return buffer as *mut U8
 }
 
 fn record_set_base(record: *mut U8, buffer: *mut U8) -> Int {
-    let base_slot: *mut *mut U8 = unsafe { record as *mut *mut U8 }
-    unsafe { *base_slot = buffer; }
+    let base_slot: *mut *mut U8 = unsafe {
+        record as *mut *mut U8
+    }
+    unsafe {
+        *base_slot = buffer;
+    }
     return 0
 }
 
@@ -675,7 +732,9 @@ fn record_append_bytes(record: *mut U8, source: *const U8, count: Int) -> Int {
 
 fn record_append_byte(record: *mut U8, value: Int) -> Int {
     var cell: [U8; 1] = [0]
-    let block: *mut U8 = unsafe { (&cell) as *mut U8 }
+    let block: *mut U8 = unsafe {
+        (&cell) as *mut U8
+    }
     let ignored: Int = store_byte(block, 0, value)
     let single: *const U8 = block
     return record_append_bytes(record, single, 1)

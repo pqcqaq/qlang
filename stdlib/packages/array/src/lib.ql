@@ -108,8 +108,8 @@ pub fn sort[T, N](values: [T; N], before: (T, T) -> Bool) -> [T; N] {
 }
 
 extern "c" {
-    fn realloc(block: *mut U8, bytes: Int) -> *mut U8;
-    fn free(block: *mut U8);
+    fn realloc(block: *mut U8, bytes: Int) -> *mut U8
+    fn free(block: *mut U8)
 }
 
 /// The allocator stays non-generic so that a generic container body only ever
@@ -137,9 +137,15 @@ pub struct Vec[T] {
 /// because a generic body forwarded into a consuming package can not call another
 /// generic function of this package.
 pub fn vec_element_size[T](pointer: *mut T) -> Int {
-    let next: *mut T = unsafe { pointer + 1 }
-    let next_bytes: Int = unsafe { next as Int }
-    let base_bytes: Int = unsafe { pointer as Int }
+    let next: *mut T = unsafe {
+        pointer + 1
+    }
+    let next_bytes: Int = unsafe {
+        next as Int
+    }
+    let base_bytes: Int = unsafe {
+        pointer as Int
+    }
     return next_bytes - base_bytes
 }
 
@@ -148,9 +154,15 @@ pub fn vec_new[T](capacity: Int) -> Vec[T] {
     var store: *mut T = empty
     var capacity_now: Int = 0
     if capacity > 0 {
-        let step: *mut T = unsafe { empty + 1 }
-        let step_bytes: Int = unsafe { step as Int }
-        let base_bytes: Int = unsafe { empty as Int }
+        let step: *mut T = unsafe {
+            empty + 1
+        }
+        let step_bytes: Int = unsafe {
+            step as Int
+        }
+        let base_bytes: Int = unsafe {
+            empty as Int
+        }
         let bytes: Int = (step_bytes - base_bytes) * capacity
         let raw: *mut U8 = vec_alloc(bytes)
         store = raw as *mut T
@@ -181,7 +193,9 @@ pub fn vec_set[T](vector: Vec[T], index: Int, value: T) -> Int {
     if index >= vector.length {
         return 1
     }
-    let slot: *mut T = unsafe { vector.store + index }
+    let slot: *mut T = unsafe {
+        vector.store + index
+    }
     unsafe {
         *slot = value;
     }
@@ -194,19 +208,35 @@ pub fn vec_push[T](vector: Vec[T], value: T) -> Vec[T] {
     var store: *mut T = vector.store
     var capacity: Int = vector.capacity
     if vector.length >= capacity {
-        let wanted: Int = if capacity < 4 { 4 } else { capacity * 2 }
+        let wanted: Int = if capacity < 4 {
+            4
+        } else {
+            capacity * 2
+        }
         let empty: *mut T = none
-        let step: *mut T = unsafe { empty + 1 }
-        let step_bytes: Int = unsafe { step as Int }
-        let base_bytes: Int = unsafe { empty as Int }
+        let step: *mut T = unsafe {
+            empty + 1
+        }
+        let step_bytes: Int = unsafe {
+            step as Int
+        }
+        let base_bytes: Int = unsafe {
+            empty as Int
+        }
         let bytes: Int = (step_bytes - base_bytes) * wanted
         let raw: *mut U8 = vec_alloc(bytes)
         let grown: *mut T = raw as *mut T
         var index: Int = 0
         while index < vector.length {
-            let source_slot: *mut T = unsafe { store + index }
-            let destination_slot: *mut T = unsafe { grown + index }
-            let element: T = unsafe { *source_slot }
+            let source_slot: *mut T = unsafe {
+                store + index
+            }
+            let destination_slot: *mut T = unsafe {
+                grown + index
+            }
+            let element: T = unsafe {
+                *source_slot
+            }
             unsafe {
                 *destination_slot = element;
             }
@@ -215,7 +245,9 @@ pub fn vec_push[T](vector: Vec[T], value: T) -> Vec[T] {
         store = grown
         capacity = wanted
     }
-    let slot: *mut T = unsafe { store + vector.length }
+    let slot: *mut T = unsafe {
+        store + vector.length
+    }
     unsafe {
         *slot = value;
     }

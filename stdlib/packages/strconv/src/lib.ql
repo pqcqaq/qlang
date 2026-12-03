@@ -40,7 +40,7 @@ pub enum ParseError {
 }
 
 extern "c" {
-    fn malloc(bytes: Int) -> *mut U8;
+    fn malloc(bytes: Int) -> *mut U8
 }
 
 /// A negative size (from an overflowed product) and a failed `malloc` both
@@ -58,17 +58,29 @@ fn reserve(bytes: Int) -> *mut U8 {
 
 fn build(block: *mut U8, bytes: Int) -> String {
     var out: String = "x"
-    let out_slot: *mut *const U8 = unsafe { (&out) as *mut *const U8 }
-    unsafe { *out_slot = block; }
-    let out_len: *mut Int = unsafe { (out_slot as *mut Int) + 1 }
-    unsafe { *out_len = bytes; }
+    let out_slot: *mut *const U8 = unsafe {
+        (&out) as *mut *const U8
+    }
+    unsafe {
+        *out_slot = block;
+    }
+    let out_len: *mut Int = unsafe {
+        out_slot as *mut Int + 1
+    }
+    unsafe {
+        *out_len = bytes;
+    }
     return out
 }
 
 fn store_byte(block: *mut U8, index: Int, byte: Int) -> Int {
-    let cursor: *mut U8 = unsafe { block + index }
+    let cursor: *mut U8 = unsafe {
+        block + index
+    }
     let narrowed: U8 = byte as U8
-    unsafe { *cursor = narrowed; }
+    unsafe {
+        *cursor = narrowed;
+    }
     return 0
 }
 
@@ -200,7 +212,6 @@ fn digit_value(byte: Int) -> Int {
     return 0 - 1
 }
 
-
 /// The byte at `index`, or `fallback` when `index` is past the end. The
 /// `fallback` stays private: `String.byte_at` reports the miss as `Option`
 /// (rule 5 of `docs/design/stdlib-api.md`) and this package is byte oriented,
@@ -211,7 +222,8 @@ fn byte_or(text: String, index: Int, fallback: Int) -> Int {
     return match found {
         Option.Some(byte) => byte,
         Option.None => fallback,
-    }}
+    }
+}
 
 /// `parse_int_radix` accepts an optional single `+` or `-` and then one or
 /// more digits of `radix`; it does not trim whitespace and does not accept an

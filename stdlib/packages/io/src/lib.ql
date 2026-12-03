@@ -96,20 +96,20 @@ pub enum IoError {
 }
 
 extern "c" {
-    fn _wfopen(path: *const U16, mode: *const U16) -> *mut U8;
-    fn fwrite(bytes: *const U8, size: Int, count: Int, handle: *mut U8) -> Int;
-    fn fread(bytes: *mut U8, size: Int, count: Int, handle: *mut U8) -> Int;
-    fn fclose(handle: *mut U8) -> Int;
-    fn _fseeki64(handle: *mut U8, offset: Int, origin: Int) -> Int;
-    fn _ftelli64(handle: *mut U8) -> Int;
-    fn _wremove(path: *const U16) -> Int;
-    fn _wrename(old_path: *const U16, new_path: *const U16) -> Int;
-    fn _wmkdir(path: *const U16) -> Int;
-    fn _wrmdir(path: *const U16) -> Int;
-    fn _waccess(path: *const U16, mode: Int) -> Int;
-    fn MultiByteToWideChar(codepage: Int, flags: Int, source: *const U8, count: Int, target: *mut U16, capacity: Int) -> Int;
-    fn malloc(size: Int) -> *mut U8;
-    fn free(block: *mut U8);
+    fn _wfopen(path: *const U16, mode: *const U16) -> *mut U8
+    fn fwrite(bytes: *const U8, size: Int, count: Int, handle: *mut U8) -> Int
+    fn fread(bytes: *mut U8, size: Int, count: Int, handle: *mut U8) -> Int
+    fn fclose(handle: *mut U8) -> Int
+    fn _fseeki64(handle: *mut U8, offset: Int, origin: Int) -> Int
+    fn _ftelli64(handle: *mut U8) -> Int
+    fn _wremove(path: *const U16) -> Int
+    fn _wrename(old_path: *const U16, new_path: *const U16) -> Int
+    fn _wmkdir(path: *const U16) -> Int
+    fn _wrmdir(path: *const U16) -> Int
+    fn _waccess(path: *const U16, mode: Int) -> Int
+    fn MultiByteToWideChar(codepage: Int, flags: Int, source: *const U8, count: Int, target: *mut U16, capacity: Int) -> Int
+    fn malloc(size: Int) -> *mut U8
+    fn free(block: *mut U8)
 }
 
 /// How a file is opened. An enum rather than the `"rb"` / `"wb"` / `"ab"`
@@ -248,7 +248,7 @@ impl FileHandle {
 /// destructor is what closes it. It is a `Drop` type and therefore not
 /// copyable; `handle` is the copyable view that carries the calls.
 pub struct File {
-    pub handle: FileHandle,
+    handle: FileHandle,
 }
 
 impl Drop for File {
@@ -357,7 +357,9 @@ pub fn read_file(path: String) -> Result[String, IoError] {
         let released = release(block)
         return Result.Err(IoError.Read)
     }
-    let stop: *mut U8 = unsafe { block + size }
+    let stop: *mut U8 = unsafe {
+        block + size
+    }
     unsafe {
         *stop = 0;
     }
@@ -501,31 +503,47 @@ pub fn join_path(parent: String, child: String) -> String {
     }
     var index = 0
     while index < parent_length {
-        let source_slot: *const U8 = unsafe { parent_base + index }
-        let byte: U8 = unsafe { *source_slot }
-        let target_slot: *mut U8 = unsafe { raw + index }
+        let source_slot: *const U8 = unsafe {
+            parent_base + index
+        }
+        let byte: U8 = unsafe {
+            *source_slot
+        }
+        let target_slot: *mut U8 = unsafe {
+            raw + index
+        }
         unsafe {
             *target_slot = byte;
         }
         index = index + 1
     }
     if separator == 1 {
-        let separator_slot: *mut U8 = unsafe { raw + parent_length }
+        let separator_slot: *mut U8 = unsafe {
+            raw + parent_length
+        }
         unsafe {
             *separator_slot = 47;
         }
     }
     var step = 0
     while step < child_width {
-        let source_slot: *const U8 = unsafe { child_base + (child_start + step) }
-        let byte: U8 = unsafe { *source_slot }
-        let target_slot: *mut U8 = unsafe { raw + (parent_length + separator + step) }
+        let source_slot: *const U8 = unsafe {
+            child_base + (child_start + step)
+        }
+        let byte: U8 = unsafe {
+            *source_slot
+        }
+        let target_slot: *mut U8 = unsafe {
+            raw + (parent_length + separator + step)
+        }
         unsafe {
             *target_slot = byte;
         }
         step = step + 1
     }
-    let stop: *mut U8 = unsafe { raw + total }
+    let stop: *mut U8 = unsafe {
+        raw + total
+    }
     unsafe {
         *stop = 0;
     }
@@ -560,15 +578,27 @@ fn release(block: *mut U8) -> Int {
 /// returned as ordinary values, because lowering a deref inside a condition does
 /// not parse.
 fn text_length(text: String) -> Int {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    let length_slot: *const Int = unsafe { view as *const Int }
-    let length_address: *const Int = unsafe { length_slot + 1 }
-    return unsafe { *length_address }
+    let view: *const *const U8 = unsafe {
+        (&text) as *const *const U8
+    }
+    let length_slot: *const Int = unsafe {
+        view as *const Int
+    }
+    let length_address: *const Int = unsafe {
+        length_slot + 1
+    }
+    return unsafe {
+        *length_address
+    }
 }
 
 fn text_base(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    return unsafe { *view }
+    let view: *const *const U8 = unsafe {
+        (&text) as *const *const U8
+    }
+    return unsafe {
+        *view
+    }
 }
 
 /// Converts `text` (UTF-8 bytes, no terminator) into a freshly allocated
@@ -588,7 +618,9 @@ fn w_string(text: String) -> *mut U16 {
         return raw
     }
     let written: Int = MultiByteToWideChar(65001, 0, base, length, raw, units)
-    let stop: *mut U16 = unsafe { raw + written }
+    let stop: *mut U16 = unsafe {
+        raw + written
+    }
     unsafe {
         *stop = 0;
     }
@@ -608,8 +640,12 @@ fn byte_or(base: *const U8, index: Int) -> Int {
     if base == empty {
         return 0 - 1
     }
-    let cursor: *const U8 = unsafe { base + index }
-    let loaded: U8 = unsafe { *cursor }
+    let cursor: *const U8 = unsafe {
+        base + index
+    }
+    let loaded: U8 = unsafe {
+        *cursor
+    }
     return loaded as Int
 }
 
@@ -629,12 +665,18 @@ fn is_separator_byte(value: Int) -> Bool {
 /// of pointer and length, and nothing is validated or copied.
 fn take_string(block: *mut U8, length: Int) -> String {
     var out: String = "x"
-    let field: *mut *mut U8 = unsafe { (&out) as *mut *mut U8 }
+    let field: *mut *mut U8 = unsafe {
+        (&out) as *mut *mut U8
+    }
     unsafe {
         *field = block;
     }
-    let length_slot: *mut *mut U8 = unsafe { field + 1 }
-    let length_address: *mut Int = unsafe { length_slot as *mut Int }
+    let length_slot: *mut *mut U8 = unsafe {
+        field + 1
+    }
+    let length_address: *mut Int = unsafe {
+        length_slot as *mut Int
+    }
     unsafe {
         *length_address = length;
     }
@@ -670,7 +712,9 @@ fn record_new(handle: *mut U8) -> *mut U8 {
     if record == empty {
         return record
     }
-    let handle_slot: *mut *mut U8 = unsafe { record as *mut *mut U8 }
+    let handle_slot: *mut *mut U8 = unsafe {
+        record as *mut *mut U8
+    }
     unsafe {
         *handle_slot = handle;
     }
@@ -679,13 +723,21 @@ fn record_new(handle: *mut U8) -> *mut U8 {
 }
 
 fn record_handle(record: *mut U8) -> *mut U8 {
-    let handle_slot: *const *mut U8 = unsafe { record as *const *mut U8 }
-    return unsafe { *handle_slot }
+    let handle_slot: *const *mut U8 = unsafe {
+        record as *const *mut U8
+    }
+    return unsafe {
+        *handle_slot
+    }
 }
 
 fn record_is_open(record: *mut U8) -> Bool {
-    let open_slot: *const Int = unsafe { (record as *const Int) + 1 }
-    let flag: Int = unsafe { *open_slot }
+    let open_slot: *const Int = unsafe {
+        record as *const Int + 1
+    }
+    let flag: Int = unsafe {
+        *open_slot
+    }
     return flag == 1
 }
 
@@ -733,7 +785,9 @@ fn release_result(record: *mut U8) -> Result[Int, IoError] {
 }
 
 fn set_open_field(record: *mut U8, flag: Int) -> Int {
-    let open_slot: *mut Int = unsafe { (record as *mut Int) + 1 }
+    let open_slot: *mut Int = unsafe {
+        record as *mut Int + 1
+    }
     unsafe {
         *open_slot = flag;
     }

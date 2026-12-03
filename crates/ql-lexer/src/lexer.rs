@@ -1,9 +1,20 @@
 use ql_span::Span;
 
-use crate::token::{LexError, Token, TokenKind};
+use crate::token::{Comment, LexError, LexOutput, Token, TokenKind};
 
 /// Lex a source file into tokens and recoverable lexical errors.
+///
+/// Comments are dropped here; [`lex_with_trivia`] keeps them.
 pub fn lex(source: &str) -> (Vec<Token>, Vec<LexError>) {
+    let output = lex_with_trivia(source);
+    (output.tokens, output.errors)
+}
+
+/// Lex a source file, recording comments as trivia alongside the token stream.
+///
+/// The trivia channel is what lets `ql fmt` reprint a file without losing its
+/// comments: a token stream alone cannot say where they were.
+pub fn lex_with_trivia(source: &str) -> LexOutput {
     let mut lexer = Lexer::new(source);
     lexer.lex_all()
 }
@@ -23,9 +34,10 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_all(&mut self) -> (Vec<Token>, Vec<LexError>) {
+    fn lex_all(&mut self) -> LexOutput {
         let mut tokens = Vec::new();
         let mut errors = Vec::new();
+        let mut trivia = Vec::new();
 
         while let Some((start, ch)) = self.peek() {
             if ch.is_whitespace() {
@@ -38,6 +50,11 @@ impl<'a> Lexer<'a> {
                     self.bump();
                     self.bump();
                     self.consume_until(|c| c == '\n');
+                    trivia.push(Comment {
+                        text: self.source[start..self.current_offset()].to_string(),
+                        span: Span::new(start, self.current_offset()),
+                        is_block: false,
+                    });
                     continue;
                 }
 
@@ -62,6 +79,11 @@ impl<'a> Lexer<'a> {
                             span: Span::new(start, self.current_offset()),
                         });
                     }
+                    trivia.push(Comment {
+                        text: self.source[start..self.current_offset()].to_string(),
+                        span: Span::new(start, self.current_offset()),
+                        is_block: true,
+                    });
                     continue;
                 }
             }
@@ -312,7 +334,11 @@ impl<'a> Lexer<'a> {
             span: Span::new(self.current_offset(), self.current_offset()),
         });
 
-        (tokens, errors)
+        LexOutput {
+            tokens,
+            errors,
+            trivia,
+        }
     }
 
     fn lex_string(&mut self, is_format: bool) -> Result<Token, LexError> {

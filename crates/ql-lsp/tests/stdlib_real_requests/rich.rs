@@ -365,10 +365,15 @@ return 0
 
 use std.core.clamp as clamp
 
+/* module fold
+   stays foldable
+*/
 fn add(left: Int, right: Int) -> Int {
     return left + right
 }
 
+// group fold alpha
+// group fold beta
 pub fn main() -> Int {
     let total = add(1, 2)
     let next = clamp(total, 0, 100)

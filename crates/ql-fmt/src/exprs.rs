@@ -2,9 +2,10 @@ use ql_ast::{BinaryOp, CallArg, Expr, ExprKind, MatchArm, Path, StructLiteralFie
 
 use crate::stmts::{format_block, format_pattern};
 use crate::text::{needs_identifier_escape, write_indent};
+use crate::trivia::Trivia;
 use crate::types::format_type;
 
-pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
+pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: &mut String) {
     match &expr.kind {
         ExprKind::Name(name) => {
             if name == "self" {
@@ -30,7 +31,7 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
                 if idx > 0 {
                     out.push_str(", ");
                 }
-                format_expr(item, indent, out);
+                format_expr(item, indent, trivia, out);
             }
             if items.len() == 1 {
                 out.push(',');
@@ -43,21 +44,21 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
                 if idx > 0 {
                     out.push_str(", ");
                 }
-                format_expr(item, indent, out);
+                format_expr(item, indent, trivia, out);
             }
             out.push(']');
         }
         ExprKind::RepeatArray { value, len, .. } => {
             out.push('[');
-            format_expr(value, indent, out);
+            format_expr(value, indent, trivia, out);
             out.push_str("; ");
             out.push_str(len);
             out.push(']');
         }
-        ExprKind::Block(block) => format_block(block, indent, out),
+        ExprKind::Block(block) => format_block(block, indent, trivia, out),
         ExprKind::Unsafe(block) => {
             out.push_str("unsafe ");
-            format_block(block, indent, out);
+            format_block(block, indent, trivia, out);
         }
         ExprKind::If {
             condition,
@@ -65,15 +66,15 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
             else_branch,
         } => {
             out.push_str("if ");
-            format_expr(condition, indent, out);
+            format_expr(condition, indent, trivia, out);
             out.push(' ');
-            format_block(then_branch, indent, out);
+            format_block(then_branch, indent, trivia, out);
             if let Some(else_branch) = else_branch {
                 out.push_str(" else ");
-                format_expr(else_branch, indent, out);
+                format_expr(else_branch, indent, trivia, out);
             }
         }
-        ExprKind::Match { value, arms } => format_match_expr(value, arms, indent, out),
+        ExprKind::Match { value, arms } => format_match_expr(value, arms, indent, trivia, out),
         ExprKind::Closure {
             is_move,
             params,
@@ -90,39 +91,39 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
                 out.push_str(&param.name);
             }
             out.push_str(") => ");
-            format_expr(body, indent, out);
+            format_expr(body, indent, trivia, out);
         }
         ExprKind::Call { callee, args } => {
-            format_expr(callee, indent, out);
+            format_expr(callee, indent, trivia, out);
             out.push('(');
             for (idx, arg) in args.iter().enumerate() {
                 if idx > 0 {
                     out.push_str(", ");
                 }
                 match arg {
-                    CallArg::Positional(expr) => format_expr(expr, indent, out),
+                    CallArg::Positional(expr) => format_expr(expr, indent, trivia, out),
                     CallArg::Named { name, value, .. } => {
                         format_ident(name, out);
                         out.push_str(": ");
-                        format_expr(value, indent, out);
+                        format_expr(value, indent, trivia, out);
                     }
                 }
             }
             out.push(')');
         }
         ExprKind::Member { object, field, .. } => {
-            format_expr(object, indent, out);
+            format_expr(object, indent, trivia, out);
             out.push('.');
             format_ident(field, out);
         }
         ExprKind::Bracket { target, items } => {
-            format_expr(target, indent, out);
+            format_expr(target, indent, trivia, out);
             out.push('[');
             for (idx, item) in items.iter().enumerate() {
                 if idx > 0 {
                     out.push_str(", ");
                 }
-                format_expr(item, indent, out);
+                format_expr(item, indent, trivia, out);
             }
             out.push(']');
         }
@@ -133,12 +134,22 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
                 if idx > 0 {
                     out.push_str(", ");
                 }
-                format_struct_literal_field(field, indent, out);
+                format_struct_literal_field(field, indent, trivia, out);
             }
             out.push_str(" }");
         }
         ExprKind::Binary { left, op, right } => {
-            format_expr(left, indent, out);
+            // The AST keeps no parentheses, so the ones the grammar needs have to
+            // be put back: `(a - b) * c` and `a - b * c` are different
+            // trees, and only the tree is stored.
+            let left_parens = binary_operand_needs_parens(left, *op, false);
+            if left_parens {
+                out.push('(');
+            }
+            format_expr(left, indent, trivia, out);
+            if left_parens {
+                out.push(')');
+            }
             out.push(' ');
             out.push_str(match op {
                 BinaryOp::Assign => "=",
@@ -162,7 +173,14 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
                 BinaryOp::LtEq => "<=",
             });
             out.push(' ');
-            format_expr(right, indent, out);
+            let right_parens = binary_operand_needs_parens(right, *op, true);
+            if right_parens {
+                out.push('(');
+            }
+            format_expr(right, indent, trivia, out);
+            if right_parens {
+                out.push(')');
+            }
         }
         ExprKind::Unary { op, expr } => {
             out.push_str(match op {
@@ -174,44 +192,166 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, out: &mut String) {
                 ql_ast::UnaryOp::Deref => "*",
                 ql_ast::UnaryOp::AddressOf => "&",
             });
-            format_expr(expr, indent, out);
+            // A prefix operator takes only the postfix expression after it, so an
+            // operand that is a whole binary expression, `if`, `match`, closure
+            // or block has to be parenthesized: `-(a + b)` is not `-a + b`.
+            let parenthesize = matches!(
+                expr.kind,
+                ExprKind::Binary { .. }
+                    | ExprKind::If { .. }
+                    | ExprKind::Match { .. }
+                    | ExprKind::Closure { .. }
+                    | ExprKind::Block(_)
+                    | ExprKind::Unsafe(_)
+            );
+            if parenthesize {
+                out.push('(');
+            }
+            format_expr(expr, indent, trivia, out);
+            if parenthesize {
+                out.push(')');
+            }
         }
         ExprKind::Cast { expr, ty } => {
-            format_expr(expr, indent, out);
+            // `as` binds tighter than every prefix operator and looser than none
+            // of them, so a cast of anything but a postfix expression has to
+            // keep its parentheses: `&value as T` is `&(value as T)`, not
+            // `(&value) as T`.
+            let parenthesize = cast_operand_needs_parens(&expr.kind);
+            if parenthesize {
+                out.push('(');
+            }
+            format_expr(expr, indent, trivia, out);
+            if parenthesize {
+                out.push(')');
+            }
             out.push_str(" as ");
             format_type(ty, out);
         }
         ExprKind::Question(expr) => {
-            format_expr(expr, indent, out);
+            format_expr(expr, indent, trivia, out);
             out.push('?');
         }
     }
 }
 
-fn format_match_expr(value: &Expr, arms: &[MatchArm], indent: usize, out: &mut String) {
+/// Whether a cast's operand has to be parenthesized when reprinted.
+///
+/// The AST keeps no parentheses, so the formatter has to put back the ones the
+/// grammar needs. `as` is parsed at postfix level, which binds tighter than
+/// every prefix operator (`-x as T` is `-(x as T)`) and tighter than every
+/// binary operator (`a + b as T` is `a + (b as T)`), so an operand that is
+/// one of those subtypes the cast rather than the whole expression.
+fn cast_operand_needs_parens(kind: &ExprKind) -> bool {
+    matches!(
+        kind,
+        ExprKind::Unary { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Unsafe(_)
+    )
+}
+
+/// The precedence the parser gives a binary operator (higher binds tighter).
+fn binary_precedence(op: BinaryOp) -> u8 {
+    match op {
+        BinaryOp::Assign => 1,
+        BinaryOp::OrOr => 2,
+        BinaryOp::AndAnd => 3,
+        BinaryOp::EqEq | BinaryOp::BangEq => 4,
+        BinaryOp::Gt | BinaryOp::GtEq | BinaryOp::Lt | BinaryOp::LtEq => 5,
+        BinaryOp::BitOr => 6,
+        BinaryOp::BitXor => 7,
+        BinaryOp::BitAnd => 8,
+        BinaryOp::Shl | BinaryOp::Shr => 9,
+        BinaryOp::Add | BinaryOp::Sub => 10,
+        BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => 11,
+    }
+}
+
+/// Whether a binary operand has to be parenthesized when reprinted.
+///
+/// `left` says which side of `op` the operand sits on. A tighter operand needs
+/// nothing; a looser one needs parentheses, and so does an equal one on the
+/// side associativity does not already pick up: `a - (b - c)` is not
+/// `a - b - c`.
+fn binary_operand_needs_parens(operand: &Expr, op: BinaryOp, is_right: bool) -> bool {
+    let Some(operand_op) = operand_binary_op(&operand.kind) else {
+        // Not a binary operator: an `if`/`match`/closure/block takes the whole
+        // expression at statement level, so as an operand it needs parentheses on
+        // either side. Comparisons never take one, either.
+        return matches!(
+            operand.kind,
+            ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Closure { .. }
+                | ExprKind::Block(_)
+                | ExprKind::Unsafe(_)
+        );
+    };
+
+    let operand_precedence = binary_precedence(operand_op);
+    let parent_precedence = binary_precedence(op);
+
+    if operand_precedence < parent_precedence {
+        return true;
+    }
+    if operand_precedence > parent_precedence {
+        return false;
+    }
+    // Equal precedence: the parser's associativity decides. Only assignment is
+    // right assoc, so for everything else an equal operand on the right keeps
+    // its parentheses and one on the left does not.
+    let right_assoc = op == BinaryOp::Assign;
+    if right_assoc { !is_right } else { is_right }
+}
+
+fn operand_binary_op(kind: &ExprKind) -> Option<BinaryOp> {
+    match kind {
+        ExprKind::Binary { op, .. } => Some(*op),
+        _ => None,
+    }
+}
+
+fn format_match_expr(
+    value: &Expr,
+    arms: &[MatchArm],
+    indent: usize,
+    trivia: &mut Trivia,
+    out: &mut String,
+) {
     out.push_str("match ");
-    format_expr(value, indent, out);
+    format_expr(value, indent, trivia, out);
     out.push_str(" {\n");
     for arm in arms {
+        trivia.emit_before(arm.pattern.span.start, indent + 1, out);
         write_indent(indent + 1, out);
         format_pattern(&arm.pattern, out);
         if let Some(guard) = &arm.guard {
             out.push_str(" if ");
-            format_expr(guard, indent + 1, out);
+            format_expr(guard, indent + 1, trivia, out);
         }
         out.push_str(" => ");
-        format_expr(&arm.body, indent + 1, out);
+        format_expr(&arm.body, indent + 1, trivia, out);
         out.push_str(",\n");
     }
     write_indent(indent, out);
     out.push('}');
 }
 
-fn format_struct_literal_field(field: &StructLiteralField, indent: usize, out: &mut String) {
+fn format_struct_literal_field(
+    field: &StructLiteralField,
+    indent: usize,
+    trivia: &mut Trivia,
+    out: &mut String,
+) {
     format_ident(&field.name, out);
     if let Some(value) = &field.value {
         out.push_str(": ");
-        format_expr(value, indent, out);
+        format_expr(value, indent, trivia, out);
     }
 }
 

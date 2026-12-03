@@ -67,12 +67,14 @@ fn option_inner(value: Option[Int]) -> Int {
 // revision can add `MapStrInt` once key ownership lands.
 
 extern "c" {
-    fn calloc(count: Int, bytes: Int) -> *mut U8;
-    fn free(block: *mut U8);
+    fn calloc(count: Int, bytes: Int) -> *mut U8
+    fn free(block: *mut U8)
 }
 
 const TAG_EMPTY: U8 = 0
+
 const TAG_USED: U8 = 1
+
 const TAG_GONE: U8 = 2
 
 const MIN_CAPACITY: Int = 8
@@ -86,7 +88,9 @@ const MAX_CAPACITY: Int = 0x1000000000000000
 // Every mixing constant stays below `2^63` so the literal fits `Int`; `Int`
 // multiplication wraps, which is exactly what a 64 bit mix wants.
 const MIX_1: Int = 0x100000001b3
+
 const MIX_2: Int = 0x51afd7ed558ccd
+
 const MIX_3: Int = 0x2545f4914f6cdd1d
 
 /// All mutable map state lives in one heap block, so the value the caller
@@ -110,32 +114,54 @@ pub struct MapIntInt {
 // `vec_release`: a container body should only ever call a concrete function.
 
 fn bytes_alloc_zeroed(count: Int, bytes: Int) -> *mut U8 {
-    return unsafe { calloc(count, bytes) }
+    return unsafe {
+        calloc(count, bytes)
+    }
 }
 
 fn bytes_release(block: *mut U8) -> Int {
-    unsafe { free(block); }
+    unsafe {
+        free(block);
+    }
     return 0
 }
 
 fn int_size(witness: *mut Int) -> Int {
-    let next: *mut Int = unsafe { witness + 1 }
-    let next_bytes: Int = unsafe { next as Int }
-    let base_bytes: Int = unsafe { witness as Int }
+    let next: *mut Int = unsafe {
+        witness + 1
+    }
+    let next_bytes: Int = unsafe {
+        next as Int
+    }
+    let base_bytes: Int = unsafe {
+        witness as Int
+    }
     return next_bytes - base_bytes
 }
 
 fn tag_size(witness: *mut U8) -> Int {
-    let next: *mut U8 = unsafe { witness + 1 }
-    let next_bytes: Int = unsafe { next as Int }
-    let base_bytes: Int = unsafe { witness as Int }
+    let next: *mut U8 = unsafe {
+        witness + 1
+    }
+    let next_bytes: Int = unsafe {
+        next as Int
+    }
+    let base_bytes: Int = unsafe {
+        witness as Int
+    }
     return next_bytes - base_bytes
 }
 
 fn state_size(witness: *mut MapState) -> Int {
-    let next: *mut MapState = unsafe { witness + 1 }
-    let next_bytes: Int = unsafe { next as Int }
-    let base_bytes: Int = unsafe { witness as Int }
+    let next: *mut MapState = unsafe {
+        witness + 1
+    }
+    let next_bytes: Int = unsafe {
+        next as Int
+    }
+    let base_bytes: Int = unsafe {
+        witness as Int
+    }
     return next_bytes - base_bytes
 }
 
@@ -172,21 +198,37 @@ pub fn hash_int(value: Int) -> Int {
 }
 
 fn string_address(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    return unsafe { *view }
+    let view: *const *const U8 = unsafe {
+        (&text) as *const *const U8
+    }
+    return unsafe {
+        *view
+    }
 }
 
 fn string_length(text: String) -> Int {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    let length_slot: *const Int = unsafe { view as *const Int }
-    let second: *const Int = unsafe { length_slot + 1 }
-    return unsafe { *second }
+    let view: *const *const U8 = unsafe {
+        (&text) as *const *const U8
+    }
+    let length_slot: *const Int = unsafe {
+        view as *const Int
+    }
+    let second: *const Int = unsafe {
+        length_slot + 1
+    }
+    return unsafe {
+        *second
+    }
 }
 
 fn string_byte_at(text: String, index: Int) -> Int {
     let base: *const U8 = string_address(text)
-    let cursor: *const U8 = unsafe { base + index }
-    let loaded: U8 = unsafe { *cursor }
+    let cursor: *const U8 = unsafe {
+        base + index
+    }
+    let loaded: U8 = unsafe {
+        *cursor
+    }
     return loaded as Int
 }
 
@@ -206,7 +248,7 @@ pub fn hash_string(text: String) -> Int {
 }
 
 fn bucket_of(key: Int, capacity: Int) -> Int {
-    return hash_int(key) & (capacity - 1)
+    return hash_int(key) & capacity - 1
 }
 
 // --- state ----------------------------------------------------------------
@@ -226,7 +268,9 @@ fn slot_count(capacity: Int) -> Int {
 }
 
 fn state_read(state: *mut MapState) -> MapState {
-    return unsafe { *state }
+    return unsafe {
+        *state
+    }
 }
 
 fn state_write(state: *mut MapState, replacement: MapState) -> Int {
@@ -314,29 +358,47 @@ pub fn map_tombstones(map: MapIntInt) -> Int {
 
 fn tag_at(state: MapState, slot: Int) -> U8 {
     let tags: *mut U8 = state.tags
-    let cursor: *mut U8 = unsafe { tags + slot }
-    return unsafe { *cursor }
+    let cursor: *mut U8 = unsafe {
+        tags + slot
+    }
+    return unsafe {
+        *cursor
+    }
 }
 
 fn key_at(state: MapState, slot: Int) -> Int {
     let keys: *mut Int = state.keys
-    let cursor: *mut Int = unsafe { keys + slot }
-    return unsafe { *cursor }
+    let cursor: *mut Int = unsafe {
+        keys + slot
+    }
+    return unsafe {
+        *cursor
+    }
 }
 
 fn value_at(state: MapState, slot: Int) -> Int {
     let values: *mut Int = state.values
-    let cursor: *mut Int = unsafe { values + slot }
-    return unsafe { *cursor }
+    let cursor: *mut Int = unsafe {
+        values + slot
+    }
+    return unsafe {
+        *cursor
+    }
 }
 
 fn write_slot(state: MapState, slot: Int, key: Int, value: Int, tag: U8) -> Int {
     let keys: *mut Int = state.keys
     let values: *mut Int = state.values
     let tags: *mut U8 = state.tags
-    let key_slot: *mut Int = unsafe { keys + slot }
-    let value_slot: *mut Int = unsafe { values + slot }
-    let tag_slot: *mut U8 = unsafe { tags + slot }
+    let key_slot: *mut Int = unsafe {
+        keys + slot
+    }
+    let value_slot: *mut Int = unsafe {
+        values + slot
+    }
+    let tag_slot: *mut U8 = unsafe {
+        tags + slot
+    }
     unsafe {
         *key_slot = key;
         *value_slot = value;
@@ -364,7 +426,7 @@ fn find_slot(state: MapState, key: Int) -> Option[Int] {
                 return Option.Some(slot)
             }
         }
-        slot = (slot + 1) & mask
+        slot = slot + 1 & mask
         steps = steps + 1
     }
     return Option.None
@@ -400,7 +462,7 @@ fn probe_for_insert(state: MapState, key: Int) -> Option[Int] {
                 have_reusable = true
             }
         }
-        slot = (slot + 1) & mask
+        slot = slot + 1 & mask
         steps = steps + 1
     }
     if have_reusable {
@@ -414,13 +476,25 @@ fn probe_for_insert(state: MapState, key: Int) -> Option[Int] {
 fn reinsert(target: MapState, old_keys: *mut Int, old_values: *mut Int, old_tags: *mut U8, old_capacity: Int) -> Int {
     var slot: Int = 0
     while slot < old_capacity {
-        let tag_slot: *mut U8 = unsafe { old_tags + slot }
-        let tag: U8 = unsafe { *tag_slot }
+        let tag_slot: *mut U8 = unsafe {
+            old_tags + slot
+        }
+        let tag: U8 = unsafe {
+            *tag_slot
+        }
         if tag == TAG_USED {
-            let key_slot: *mut Int = unsafe { old_keys + slot }
-            let value_slot: *mut Int = unsafe { old_values + slot }
-            let key: Int = unsafe { *key_slot }
-            let value: Int = unsafe { *value_slot }
+            let key_slot: *mut Int = unsafe {
+                old_keys + slot
+            }
+            let value_slot: *mut Int = unsafe {
+                old_values + slot
+            }
+            let key: Int = unsafe {
+                *key_slot
+            }
+            let value: Int = unsafe {
+                *value_slot
+            }
             let destination: Option[Int] = probe_for_insert(target, key)
             let written: Int = match destination {
                 Option.Some(target_slot) => write_slot(target, target_slot, key, value, TAG_USED),

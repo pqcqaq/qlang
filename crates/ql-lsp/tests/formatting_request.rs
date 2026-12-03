@@ -241,3 +241,47 @@ async fn on_type_formatting_request_ignores_unadvertised_triggers() {
 
     assert!(edits.is_empty());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn formatting_request_keeps_comments_in_the_replacement_text() {
+    let temp = TempDir::new("ql-lsp-formatting-request-comments");
+    // Unformatted on purpose: the edit below has to carry the layout change
+    // *and* every comment, since a whole-document edit replaces the file.
+    let source = "package demo.app\n\n// leading\nfn main()->Int{// inside\nreturn 1\n}\n";
+    let source_path = temp.write("sample.ql", source);
+    let uri = Url::from_file_path(&source_path).expect("source path should convert to URI");
+    let mut service =
+        initialized_service_with_open_documents(vec![(uri.clone(), source.to_owned())]).await;
+
+    let edits = formatting_via_request(&mut service, uri)
+        .await
+        .expect("formatting request should return edits for parseable source");
+
+    assert_eq!(
+        edits,
+        vec![TextEdit::new(
+            Range::new(Position::new(0, 0), Position::new(6, 0)),
+            "package demo.app\n\n// leading\nfn main() -> Int {\n    // inside\n    return 1\n}\n"
+                .to_owned(),
+        )]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn formatting_request_leaves_a_commented_already_formatted_document_alone() {
+    let temp = TempDir::new("ql-lsp-formatting-request-comments-stable");
+    let source = "// A file comment.\npackage demo.app\n\n/// A doc comment.\npub fn main() -> Int {\n    // A body comment.\n    return 1\n}\n";
+    let source_path = temp.write("sample.ql", source);
+    let uri = Url::from_file_path(&source_path).expect("source path should convert to URI");
+    let mut service =
+        initialized_service_with_open_documents(vec![(uri.clone(), source.to_owned())]).await;
+
+    let edits = formatting_via_request(&mut service, uri)
+        .await
+        .expect("formatting request should return an edit list for parseable source");
+
+    assert!(
+        edits.is_empty(),
+        "commented canonical source should be stable: {edits:#?}"
+    );
+}
