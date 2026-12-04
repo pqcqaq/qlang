@@ -414,7 +414,7 @@ error: impl block generics must be declared before the target type
 - 验收：`two_instantiations_one_method.ql` 的 IR 里 `ql_1_len` **恰好一份**且两个调用点都指向它；`abi_collision_two_layouts.ql` **两份**；收敛断言（3.1）在任何 `fixtures/` 上都不触发；`call_generic_method_generic_ret.ql` 报第 5.3 第 2 条那条 `cannot infer type arguments` 诊断（或直接修好推断）。
 
 **第 5 步**：stdlib 迁移 + 泛型 `Drop`。
-- `stdlib/packages/array/src/lib.ql`（276 行、22 个 `pub fn`，其中 12 个 `vec_*`；`vec_alloc`/`vec_release` 直接收发 `*mut U8`，只有 `vec_element_size` 用 `*mut T`，实测于 2026-12-02）改成方法：`vec_new/vec_push/vec_len` → `extend[T] Vec[T] { pub fn new(capacity: Int) -> Vec[T]; pub fn push(var self, value: T); pub fn len(self) -> Int }`，`fixtures/codegen/pass/vec_grow_container.ql` 同步改成方法形态并保留为回归夹具。
+- `stdlib/packages/array/src/lib.ql`（237 行、21 个 `pub fn`，其中 11 个 `vec_*`；`vec_alloc`/`vec_release` 直接收发 `*mut U8`，元素大小由 `sizeof` 给出，实测于 2026-12-04）改成方法：`vec_new/vec_push/vec_len` → `extend[T] Vec[T] { pub fn new(capacity: Int) -> Vec[T]; pub fn push(var self, value: T); pub fn len(self) -> Int }`，`fixtures/codegen/pass/vec_grow_container.ql` 同步改成方法形态并保留为回归夹具。
 - 验收：`ql check --sync-interfaces stdlib` exit 0；`ql test stdlib` 全绿；`fixtures/codegen/pass/vec_grow_container.ql` 用 `v.push(1); v.len()` 跑出期望值；`stdlib/packages/array` 里 `vec_*` 自由函数**全部删除**（不许留两套 API——这是本文的目的本身）。
 
 ---
