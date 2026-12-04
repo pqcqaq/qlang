@@ -13,10 +13,15 @@ use crate::build_plan::{
     target_prep_dependency_interface_failure, target_prep_dependency_manifest_failure,
     target_prep_dependency_source_parse_failure, target_prep_dependency_source_read_failure,
 };
+use crate::dependency_bridge_generic_specialization_errors::{
+    dependency_generic_specialization_module_load_error_to_target_prep_error,
+    report_dependency_generic_specialization_module_load_error,
+};
 use crate::dependency_bridge_imports::collect_top_level_definition_names;
 use crate::dependency_bridge_modules::{
     dependency_generic_specialization_module_refs, dependency_generic_specialization_modules,
     dependency_generic_specialization_modules_quiet,
+    dependency_reference_closure_generic_specialization_modules,
 };
 use crate::dependency_bridge_names::DependencyExternOwner;
 use crate::dependency_bridge_public_function_errors::{
@@ -67,6 +72,28 @@ pub(crate) fn render_direct_dependency_public_function_forwarders(
         Err(_) => return Ok(RenderedDependencyPublicFunctionForwarders::default()),
     };
     let occupied_root_names = collect_top_level_definition_names(&root_source_module);
+    let imported_name_modules = dependency_reference_closure_generic_specialization_modules(
+        &manifest,
+        &direct_dependencies,
+        |error| {
+            if report_failure {
+                report_project_build_dependency_error(command_label, Some(manifest_path), &error);
+            }
+            1
+        },
+        |error| {
+            if report_failure {
+                report_dependency_generic_specialization_module_load_error(
+                    command_label,
+                    &manifest,
+                    &error,
+                );
+            }
+            1
+        },
+    )?;
+    let imported_name_modules =
+        dependency_generic_specialization_module_refs(&imported_name_modules);
 
     let mut forwarders = Vec::new();
     let mut source_rewrites = Vec::new();
@@ -118,6 +145,7 @@ pub(crate) fn render_direct_dependency_public_function_forwarders(
             required_functions_by_module_path,
             &occupied_root_names,
             &specialization_modules,
+            &imported_name_modules,
             &mut required_types_by_module_path,
             &mut owners_by_symbol,
             &mut forwarders,
@@ -203,6 +231,15 @@ pub(crate) fn render_direct_dependency_public_function_forwarders_quiet(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
+    let imported_name_modules = dependency_reference_closure_generic_specialization_modules(
+        &manifest,
+        &direct_dependencies,
+        |error| target_prep_dependency_manifest_failure(None, &error),
+        |error| dependency_generic_specialization_module_load_error_to_target_prep_error(error),
+    )?;
+    let imported_name_modules =
+        dependency_generic_specialization_module_refs(&imported_name_modules);
+
     let mut forwarders = Vec::new();
     let mut source_rewrites = Vec::new();
     let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
@@ -244,6 +281,7 @@ pub(crate) fn render_direct_dependency_public_function_forwarders_quiet(
             required_functions_by_module_path,
             &occupied_root_names,
             &specialization_modules,
+            &imported_name_modules,
             &mut required_types_by_module_path,
             &mut owners_by_symbol,
             &mut forwarders,

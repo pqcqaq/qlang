@@ -66,6 +66,7 @@ pub(crate) fn render_public_function_specialization_status(
         root_module,
         dependency_module,
         &[],
+        &[],
         rendered_specializations,
     )
 }
@@ -77,6 +78,7 @@ pub(crate) fn render_public_function_specialization_status_with_context(
     root_module: &Module,
     dependency_module: &Module,
     specialization_modules: &[SpecializationModule<'_>],
+    imported_name_modules: &[SpecializationModule<'_>],
     rendered_specializations: &mut BTreeSet<String>,
 ) -> PublicFunctionSpecializationRender {
     if !supports_public_function_specialization(function) || function.body.is_none() {
@@ -132,6 +134,7 @@ pub(crate) fn render_public_function_specialization_status_with_context(
         &dependency_enum_bindings,
         &dependency_struct_bindings,
         specialization_modules,
+        imported_name_modules,
         call_instantiations.instantiations,
         rendered_specializations,
     ) {
@@ -174,6 +177,7 @@ pub(crate) fn render_local_function_specializations(
         &collect_local_enum_type_bindings(root_module),
         &collect_local_struct_type_bindings(root_module),
         &[],
+        &[],
         call_instantiations,
         rendered_specializations,
     )
@@ -188,6 +192,7 @@ fn render_function_specializations(
     enum_bindings: &EnumTypeBindings,
     struct_bindings: &StructTypeBindings,
     specialization_modules: &[SpecializationModule<'_>],
+    imported_name_modules: &[SpecializationModule<'_>],
     call_instantiations: Vec<instantiations::PublicFunctionCallInstantiation>,
     rendered_specializations: &mut BTreeSet<String>,
 ) -> Option<RenderedPublicFunctionSpecializations> {
@@ -206,6 +211,7 @@ fn render_function_specializations(
         enum_bindings,
         struct_bindings,
         specialization_modules,
+        imported_name_modules,
         &concrete_instantiations,
         rendered_specializations,
         &mut helper_forwarders,
@@ -242,6 +248,7 @@ fn render_concrete_forwarder_declarations(
     enum_bindings: &EnumTypeBindings,
     struct_bindings: &StructTypeBindings,
     specialization_modules: &[SpecializationModule<'_>],
+    imported_name_modules: &[SpecializationModule<'_>],
     concrete_instantiations: &BTreeSet<TypeSubstitutions>,
     rendered_specializations: &mut BTreeSet<String>,
     helper_forwarders: &mut BTreeMap<String, String>,
@@ -252,6 +259,7 @@ fn render_concrete_forwarder_declarations(
         enum_bindings,
         struct_bindings,
         specialization_modules,
+        imported_name_modules,
         rendered_specializations,
         helper_forwarders,
         &mut declarations,

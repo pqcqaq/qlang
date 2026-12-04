@@ -12,6 +12,7 @@ use crate::build_plan::{
     PrepareProjectTargetBuildError, report_project_build_dependency_error,
     target_prep_dependency_manifest_failure,
 };
+use crate::cli_utils::normalize_path;
 use crate::dependency_bridge_generic_specialization_errors::{
     DependencyGenericSpecializationModuleLoadError,
     dependency_generic_specialization_module_load_error_to_target_prep_error,
@@ -131,6 +132,44 @@ pub(crate) fn dependency_generic_specialization_modules(
             1
         },
     )
+}
+
+/// Loads the bridge modules of every package the consumer *transitively*
+/// references, nearest first, without the ones it references directly.
+///
+/// A dependency may spell a name as a bare call it imported from one of its own
+/// dependencies (`use std.string.join as base_join`), and a generic body
+/// copied into the consumer calls it under exactly that bare name. The defining
+/// package is then one edge further out than the consumer's direct references,
+/// so the bridge has to know its source to bind the name to the defining
+/// package's own export instead of leaving the copied body unresolved.
+///
+/// Direct references are filtered out by manifest path because they are already
+/// loaded by [`dependency_generic_specialization_modules`]: the closure walks
+/// nearest-first and would otherwise report each of them twice. The closure's
+/// own walk de-duplicates a cycle, so a package that references its dependent
+/// cannot grow the list without bound.
+pub(crate) fn dependency_reference_closure_generic_specialization_modules<E>(
+    owner_manifest: &ql_project::ProjectManifest,
+    direct_dependencies: &[ql_project::ProjectManifest],
+    map_manifest_error: impl FnOnce(ql_project::ProjectError) -> E,
+    map_module_error: impl FnOnce(DependencyGenericSpecializationModuleLoadError) -> E,
+) -> Result<Vec<DependencyGenericSpecializationSourceModule>, E> {
+    let direct_paths = direct_dependencies
+        .iter()
+        .map(|dependency| normalize_path(&dependency.manifest_path))
+        .collect::<std::collections::BTreeSet<_>>();
+    let closure = crate::project_reference_closure::load_reference_manifest_closure(owner_manifest)
+        .map_err(map_manifest_error)?;
+    let transitive = closure
+        .into_iter()
+        .filter(|dependency| !direct_paths.contains(&normalize_path(&dependency.manifest_path)))
+        .collect::<Vec<_>>();
+    if transitive.is_empty() {
+        return Ok(Vec::new());
+    }
+    load_dependency_generic_specialization_modules_from_dependencies(&transitive)
+        .map_err(map_module_error)
 }
 
 pub(crate) fn dependency_generic_specialization_modules_quiet(

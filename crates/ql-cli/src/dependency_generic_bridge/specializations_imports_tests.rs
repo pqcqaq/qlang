@@ -55,6 +55,7 @@ fn run() -> Int {
         &root,
         &dependency,
         &[option_module],
+        &[],
         &mut BTreeSet::new(),
     );
     let PublicFunctionSpecializationRender::Rendered(rendered) = rendered else {
@@ -113,6 +114,7 @@ fn run() -> [String; 3] {
         &root,
         &dependency,
         &[helper_module],
+        &[],
         &mut BTreeSet::new(),
     );
     let PublicFunctionSpecializationRender::Rendered(rendered) = rendered else {
@@ -178,6 +180,7 @@ fn run() -> Bool {
         &root,
         &dependency,
         &[helper_module],
+        &[],
         &mut BTreeSet::new(),
     );
     let PublicFunctionSpecializationRender::Rendered(rendered) = rendered else {

@@ -33,6 +33,7 @@ pub(crate) fn collect_dependency_public_function_forwarders_from_modules<E>(
     required_functions_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
     occupied_root_names: &BTreeSet<String>,
     specialization_modules: &[dependency_generic_bridge::SpecializationModule<'_>],
+    imported_name_modules: &[dependency_generic_bridge::SpecializationModule<'_>],
     required_types_by_module_path: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
     owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
     forwarders: &mut Vec<String>,
@@ -61,6 +62,7 @@ pub(crate) fn collect_dependency_public_function_forwarders_from_modules<E>(
                 required_functions_by_module_path.get(module_import_path),
                 occupied_root_names,
                 specialization_modules,
+                imported_name_modules,
                 required_types_by_module_path,
                 owners_by_symbol,
                 forwarders,
@@ -83,6 +85,7 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
     required_function_names: Option<&BTreeSet<String>>,
     occupied_root_names: &BTreeSet<String>,
     specialization_modules: &[dependency_generic_bridge::SpecializationModule<'_>],
+    imported_name_modules: &[dependency_generic_bridge::SpecializationModule<'_>],
     required_types_by_module_path: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
     owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
     forwarders: &mut Vec<String>,
@@ -115,6 +118,7 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
                 root_module,
                 module,
                 specialization_modules,
+                imported_name_modules,
                 rendered_specializations,
             );
             let rendered = match status {

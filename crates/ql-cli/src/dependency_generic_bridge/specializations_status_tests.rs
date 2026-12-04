@@ -33,6 +33,7 @@ fn main() -> Int {
         &root,
         &dependency,
         &[],
+        &[],
         &mut BTreeSet::new(),
     );
 
@@ -66,6 +67,7 @@ fn main() -> Int {
         dependency_source,
         &root,
         &dependency,
+        &[],
         &[],
         &mut BTreeSet::new(),
     );

@@ -64,6 +64,7 @@ pub(crate) fn collect_package_under_test_bridge_items(
             None,
             &occupied_root_names,
             specialization_modules,
+            &[],
             &mut required_types_by_module_path,
             &mut function_owners,
             &mut function_forwarders,
