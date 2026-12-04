@@ -13,14 +13,6 @@ pub enum Result[T, E] {
 // same host function itself (see `tests/smoke.ql`).
 extern "c" fn exit(code: Int) -> Never
 
-// `halt` keeps the type checker satisfied on the branch where `unwrap_ok` and
-// `expect_ok` must not return: it exits the process, and its `Never` return
-// type says exactly that, so no branch back to a value is needed. The
-// parameters stay so that a consumer's specialized copy of a generic caller can
-// still name it (a bridge copy is type-checked where the caller lives).
-fn halt[T, E](code: Int, value: Result[T, E]) -> Never {
-    exit(code);
-}
 
 pub fn is_ok[T, E](value: Result[T, E]) -> Bool {
     return match value {
@@ -46,21 +38,22 @@ pub fn unwrap_ok_or[T, E](value: Result[T, E], fallback: T) -> T {
 pub fn unwrap_ok[T, E](value: Result[T, E]) -> T {
     return match value {
         Result.Ok(inner) => inner,
-        Result.Err(_) => halt(1, value),
+        Result.Err(_) => exit(1),
     }
 }
 
 pub fn expect_ok[T, E](value: Result[T, E], code: Int) -> T {
     return match value {
         Result.Ok(inner) => inner,
-        Result.Err(_) => halt(code, value),
+        Result.Err(_) => exit(code),
     }
 }
 
-// `map_ok` and `and_then_ok` pin the error type to `Int`: a bridge for a
-// generic function carries one set of substitutions, and these two take the
-// success side as their variable while every error stays a status code.
-pub fn map_ok[T](value: Result[T, Int], transform: (T) -> T) -> Result[T, Int] {
+// `map_ok` and `and_then_ok` carry the success value across a type change
+// (`T` in, `U` out) but pin the error type to `Int`: every error these
+// two see is a status code, and pinning it keeps both substitutions of the
+// bridge to the success side and the error side it always has.
+pub fn map_ok[T, U](value: Result[T, Int], transform: (T) -> U) -> Result[U, Int] {
     return match value {
         Result.Ok(inner) => Result.Ok(transform(inner)),
         Result.Err(error) => Result.Err(error),
@@ -74,7 +67,7 @@ pub fn map_err[T, E](value: Result[T, E], transform: (E) -> E) -> Result[T, E] {
     }
 }
 
-pub fn and_then_ok[T](value: Result[T, Int], transform: (T) -> Result[T, Int]) -> Result[T, Int] {
+pub fn and_then_ok[T, U](value: Result[T, Int], transform: (T) -> Result[U, Int]) -> Result[U, Int] {
     return match value {
         Result.Ok(inner) => transform(inner),
         Result.Err(error) => Result.Err(error),

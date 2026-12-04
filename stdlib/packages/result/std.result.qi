@@ -21,11 +21,11 @@ pub fn unwrap_ok[T, E](value: Result[T, E]) -> T
 
 pub fn expect_ok[T, E](value: Result[T, E], code: Int) -> T
 
-pub fn map_ok[T](value: Result[T, Int], transform: (T) -> T) -> Result[T, Int]
+pub fn map_ok[T, U](value: Result[T, Int], transform: (T) -> U) -> Result[U, Int]
 
 pub fn map_err[T, E](value: Result[T, E], transform: (E) -> E) -> Result[T, E]
 
-pub fn and_then_ok[T](value: Result[T, Int], transform: (T) -> Result[T, Int]) -> Result[T, Int]
+pub fn and_then_ok[T, U](value: Result[T, Int], transform: (T) -> Result[U, Int]) -> Result[U, Int]
 
 pub fn or_ok[T, E](value: Result[T, E], fallback: Result[T, E]) -> Result[T, E]
 

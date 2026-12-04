@@ -5,7 +5,11 @@
 package std.hashmap
 
 use std.option.Option as Option
+use std.option.is_some as is_some
+use std.option.unwrap as unwrap
+use std.option.unwrap_or as unwrap_or
 use std.result.Result as Result
+use std.string.String.{len, byte_at}
 
 pub enum MapError {
     Grow,

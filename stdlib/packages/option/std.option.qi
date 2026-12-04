@@ -21,9 +21,9 @@ pub fn unwrap[T](value: Option[T]) -> T
 
 pub fn expect[T](value: Option[T], code: Int) -> T
 
-pub fn map[T](value: Option[T], transform: (T) -> T) -> Option[T]
+pub fn map[T, U](value: Option[T], transform: (T) -> U) -> Option[U]
 
-pub fn and_then[T](value: Option[T], transform: (T) -> Option[T]) -> Option[T]
+pub fn and_then[T, U](value: Option[T], transform: (T) -> Option[U]) -> Option[U]
 
 pub fn filter[T](value: Option[T], keep: (T) -> Bool) -> Option[T]
 

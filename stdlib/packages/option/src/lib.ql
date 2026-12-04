@@ -7,13 +7,6 @@ pub enum Option[T] {
 
 extern "c" pub fn exit(code: Int) -> Never
 
-// `halt` exits the process, and its `Never` return type says that no value
-// comes back, so no branch back to a value is needed. The parameters stay so
-// that a consumer's specialized copy of a generic caller can still name it (a
-// bridge copy is type-checked where the caller lives).
-fn halt[T](code: Int, value: Option[T]) -> Never {
-    exit(code);
-}
 
 pub fn is_some[T](value: Option[T]) -> Bool {
     return match value {
@@ -39,25 +32,25 @@ pub fn unwrap_or[T](value: Option[T], fallback: T) -> T {
 pub fn unwrap[T](value: Option[T]) -> T {
     return match value {
         Option.Some(inner) => inner,
-        Option.None => halt(1, value),
+        Option.None => exit(1),
     }
 }
 
 pub fn expect[T](value: Option[T], code: Int) -> T {
     return match value {
         Option.Some(inner) => inner,
-        Option.None => halt(code, value),
+        Option.None => exit(code),
     }
 }
 
-pub fn map[T](value: Option[T], transform: (T) -> T) -> Option[T] {
+pub fn map[T, U](value: Option[T], transform: (T) -> U) -> Option[U] {
     return match value {
         Option.Some(inner) => Option.Some(transform(inner)),
         Option.None => Option.None,
     }
 }
 
-pub fn and_then[T](value: Option[T], transform: (T) -> Option[T]) -> Option[T] {
+pub fn and_then[T, U](value: Option[T], transform: (T) -> Option[U]) -> Option[U] {
     return match value {
         Option.Some(inner) => transform(inner),
         Option.None => Option.None,

@@ -4,21 +4,18 @@ package std.memory
 //
 // A generic body reaches the consuming package by being copied there, and its
 // `extern "c"` block is carried along with the copy, so a generic body may
-// name `malloc` directly (measured 2026-12-04). What is still not carried
+// name `malloc` directly (measured 2026-12-04). What a copy does not carry
 // is a call to a PRIVATE helper of this package: the copied body then fails
-// in the consumer with `unresolved value`, so the generic forms below keep
-// their bodies free of calls to private helpers. The `*_bytes` functions are
-// therefore not a bridge requirement any more, just the untyped layer of this
-// package; a consumer imports only the generic entry points it calls.
+// in the consumer with `unresolved value`, so a generic form here calls
+// `malloc`/`free` or a public sibling, never a private helper. The
+// `*_bytes` functions below are the untyped floor of the package, not a
+// bridge concession; a consumer imports only the generic entry points it calls.
 
 extern "c" {
     fn malloc(bytes: Int) -> *mut U8
     fn calloc(count: Int, bytes: Int) -> *mut U8
     fn realloc(block: *mut U8, bytes: Int) -> *mut U8
     fn free(block: *mut U8)
-    fn memset(target: *mut U8, value: Int, bytes: Int) -> *mut U8
-    fn memcpy(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8
-    fn memmove(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8
 }
 
 /// A raw heap buffer that remembers how many bytes it owns.

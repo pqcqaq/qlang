@@ -1,7 +1,11 @@
 package std.hashmap
 
 use std.option.Option as Option
+use std.option.is_some as is_some
+use std.option.unwrap as unwrap
+use std.option.unwrap_or as unwrap_or
 use std.result.Result as Result
+use std.string.String.{len, byte_at}
 
 /// Why a map operation could not be carried out. `Grow` is the only
 /// recoverable failure a map has: the bucket arrays could not be reallocated
@@ -13,37 +17,23 @@ pub enum MapError {
     Grow,
 }
 
-/// Local shims over `std.option`'s generics: a generic stdlib function
-/// cannot be handed a call result directly, so the two private helpers below
-/// take an already-bound `Option[Int]`. They stay private, so the public
-/// surface is still `Result`/`Option` only.
-fn option_present(value: Option[Int]) -> Bool {
-    return match value {
-        Option.Some(inner) => true,
-        Option.None => false,
-    }
-}
-
-fn option_inner(value: Option[Int]) -> Int {
-    return match value {
-        Option.Some(inner) => inner,
-        Option.None => 0,
-    }
-}
 
 // An associative container over raw heap blocks: open addressing (linear probing)
 // with `Int` keys and `Int` values.
 //
-// This package is deliberately **concrete** rather than generic. Three measured
-// limits drove that decision:
+// The map is **concrete** rather than generic. That is a design choice, not a
+// language requirement: a generic struct now crosses a package boundary and is
+// usable there (measured 2026-12-04), so the concreteness buys a plainly
+// callable API over the limits below rather than any missing capability.
 //
-// 1. A generic function body is forwarded into the consuming package by
+// 1. A generic function body is copied into the consuming package by
 //    substituting type parameters in its source text. That copy does carry the
-//    package's `extern "c"` block, but not calls to private helpers; a
-//    generic map would also have to hand its bucket storage back over a package
-//    boundary. A concrete map is called normally, with nothing extra to import.
-// 2. A generic struct handed back over a package boundary is fine, but growing
-//    one by value would strand the caller's copy.
+//    package's `extern "c"` block, but not calls to private helpers, so
+//    generic code here may name `malloc`/`free` or a public sibling and may
+//    never call a private helper of this package.
+// 2. A generic struct crosses the boundary by value, so growing one returns a
+//    new struct the caller has to re-bind; a concrete map is grown in place
+//    through the state pointer it already holds.
 // 3. Field access does not auto-deref a `*mut Struct`, and `&expr` is only
 //    available on a local binding, so the state below is read into a local
 //    `MapState`, changed, and written back through its pointer.
@@ -152,49 +142,15 @@ pub fn hash_int(value: Int) -> Int {
     return mixed
 }
 
-fn string_address(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe {
-        (&text) as *const *const U8
-    }
-    return unsafe {
-        *view
-    }
-}
-
-fn string_length(text: String) -> Int {
-    let view: *const *const U8 = unsafe {
-        (&text) as *const *const U8
-    }
-    let length_slot: *const Int = unsafe {
-        view as *const Int
-    }
-    let second: *const Int = unsafe {
-        length_slot + 1
-    }
-    return unsafe {
-        *second
-    }
-}
-
-fn string_byte_at(text: String, index: Int) -> Int {
-    let base: *const U8 = string_address(text)
-    let cursor: *const U8 = unsafe {
-        base + index
-    }
-    let loaded: U8 = unsafe {
-        *cursor
-    }
-    return loaded as Int
-}
 
 /// FNV-1a over the string's bytes, folded through the same mix as `hash_int`
 /// so either kind of key lands under one bucket rule.
 pub fn hash_string(text: String) -> Int {
-    let width: Int = string_length(text)
+    let width: Int = text.len()
     var accumulator: Int = 0x1b3
     var index: Int = 0
     while index < width {
-        let byte: Int = string_byte_at(text, index)
+        let byte: Int = unwrap_or(text.byte_at(index), 0 - 1)
         accumulator = accumulator ^ byte
         accumulator = accumulator * MIX_1
         index = index + 1
@@ -514,10 +470,10 @@ pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Result[Bool, MapError
     }
     let current: MapState = state_read(map.state)
     let found: Option[Int] = probe_for_insert(current, key)
-    if !option_present(found) {
+    if !is_some(found) {
         return Result.Err(MapError.Grow)
     }
-    let slot: Int = option_inner(found)
+    let slot: Int = unwrap(found)
     let tag: U8 = tag_at(current, slot)
     write_slot(current, slot, key, value, TAG_USED)
     if tag == TAG_USED {
@@ -570,10 +526,10 @@ pub fn map_remove(map: MapIntInt, key: Int) -> Bool {
     }
     let state: MapState = state_read(map.state)
     let found: Option[Int] = find_slot(state, key)
-    if !option_present(found) {
+    if !is_some(found) {
         return false
     }
-    let slot: Int = option_inner(found)
+    let slot: Int = unwrap(found)
     write_slot(state, slot, 0, 0, TAG_GONE)
     let replacement: MapState = MapState { capacity: state.capacity, len: state.len - 1, tombstones: state.tombstones + 1, keys: state.keys, values: state.values, tags: state.tags }
     state_write(map.state, replacement)

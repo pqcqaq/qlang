@@ -123,9 +123,11 @@ fn build(block: *mut U8, bytes: Int) -> String {
     return out
 }
 
-/// The pointer half of a `String`'s `{pointer, length}` record. `text.len()`
-/// (`std.string`) answers the length half, but no method hands out the data
-/// pointer, and releasing the block needs one.
+/// The pointer half of a `String`'s `{pointer, length}` record.
+/// `text.len()` (`std.string`) answers the length half; `std.string` publishes
+/// no accessor for the data pointer, so releasing the block unpacks the record
+/// here. The gap is in the published surface, not in the language: a `cell()`
+/// method on `std.string` was measured to remove this helper.
 fn text_base(text: String) -> *const U8 {
     let view: *const *const U8 = unsafe {
         (&text) as *const *const U8
@@ -135,16 +137,6 @@ fn text_base(text: String) -> *const U8 {
     }
 }
 
-fn store_byte(block: *mut U8, index: Int, byte: Int) -> Int {
-    let cursor: *mut U8 = unsafe {
-        block + index
-    }
-    let narrowed: U8 = byte as U8
-    unsafe {
-        *cursor = narrowed;
-    }
-    return 0
-}
 
 fn load_byte(block: *const U8, index: Int) -> Int {
     let cursor: *const U8 = unsafe {
@@ -343,21 +335,15 @@ fn number_from_line(text: String) -> Option[Int] {
 
 fn parse_into_option(text: String) -> Option[Int] {
     let length: Int = text.len()
-    let pair: (Int, Bool) = parse_decimal(text, length)
-    let (value, ok) = pair
-    if ok {
-        return Option.Some(value)
-    }
-    return Option.None
+    return parse_decimal(text, length)
 }
 
 /// A decimal parse of the first `length` bytes. An empty string, a lone sign,
 /// a non-digit, and a digit that would overflow `Int` all report failure,
-/// mirroring `std.strconv.parse_int`'s `(value, ok)` shape.
-fn parse_decimal(text: String, length: Int) -> (Int, Bool) {
+/// mirroring `std.strconv.parse_int`'s result shape.
+fn parse_decimal(text: String, length: Int) -> Option[Int] {
     if length <= 0 {
-        let empty_failure: (Int, Bool) = (0, false)
-        return empty_failure
+        return Option.None
     }
     var index: Int = 0
     var negative: Bool = false
@@ -370,8 +356,7 @@ fn parse_decimal(text: String, length: Int) -> (Int, Bool) {
         index = 1
     }
     if index >= length {
-        let sign_failure: (Int, Bool) = (0, false)
-        return sign_failure
+        return Option.None
     }
     var value: Int = 0
     var running: Bool = true
@@ -382,19 +367,16 @@ fn parse_decimal(text: String, length: Int) -> (Int, Bool) {
         if running {
             let byte: Int = unwrap_or(text.byte_at(index), 0 - 1)
             if byte < DIGIT_ZERO {
-                let bad_low: (Int, Bool) = (0, false)
-                return bad_low
+                return Option.None
             }
             if byte > DIGIT_NINE {
-                let bad_high: (Int, Bool) = (0, false)
-                return bad_high
+                return Option.None
             }
             let digit: Int = byte - DIGIT_ZERO
             let scaled: Int = value * 10
             let next: Int = scaled + digit
             if next < scaled {
-                let overflowed: (Int, Bool) = (0, false)
-                return overflowed
+                return Option.None
             }
             value = next
             index = index + 1
@@ -402,9 +384,7 @@ fn parse_decimal(text: String, length: Int) -> (Int, Bool) {
     }
     if negative {
         let flipped: Int = 0 - value
-        let signed: (Int, Bool) = (flipped, true)
-        return signed
+        return Option.Some(flipped)
     }
-    let plain: (Int, Bool) = (value, true)
-    return plain
+    return Option.Some(value)
 }
