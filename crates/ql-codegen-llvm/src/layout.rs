@@ -340,6 +340,11 @@ pub(crate) enum ResolvedProjectionStep {
     ArrayIndex {
         ty: Ty,
     },
+    /// Reads one byte out of the place's `String` and widens it to `Int`, so the
+    /// place's remaining projections (and the load) see an `i64` slot.
+    StringByte {
+        ty: Ty,
+    },
     /// Loads the raw pointer held by the place so far and keeps projecting into the pointee.
     PointerDeref {
         ty: Ty,
@@ -352,6 +357,7 @@ impl ResolvedProjectionStep {
             Self::Field { ty, .. }
             | Self::TupleIndex { ty, .. }
             | Self::ArrayIndex { ty }
+            | Self::StringByte { ty }
             | Self::PointerDeref { ty } => ty.clone(),
         }
     }

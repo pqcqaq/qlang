@@ -5,7 +5,7 @@ fn rejects_unsupported_for_lowering() {
     let messages = emit_error(
         r#"
 fn main() -> Int {
-for value in 0 {
+for value in [] {
     break
 }
 return 0
@@ -1694,7 +1694,7 @@ fn rejects_unsupported_for_await_lowering_for_non_fixed_shape_iterables_without_
     let messages = emit_error_with_runtime_hooks(
         r#"
 async fn helper() -> Int {
-for await value in 0 {
+for await value in [] {
     break
 }
 return 0

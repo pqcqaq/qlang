@@ -27,7 +27,7 @@ extern "c" fn first()
 
 fn main() -> Int {
 defer first()
-for value in 0 {
+for value in [] {
     break
 }
 return 0
@@ -2744,7 +2744,7 @@ extern "c" fn first()
 
 async fn helper() -> Int {
 defer first()
-for await value in 0 {
+for await value in [] {
     break
 }
 return 0

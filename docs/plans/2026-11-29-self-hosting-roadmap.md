@@ -33,11 +33,11 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 - LLVM 表示是 `{ ptr, i64 }`。证据：`crates/ql-codegen-llvm/src/abi.rs:22`。
 - 布局固定 16 字节。证据：`crates/ql-codegen-llvm/src/abi.rs:26`。
-- `s[0]` 报 `indexing is not supported on type `String`; only arrays and tuples are indexable`。
+- `s[0]` **已可读**（2026-12-05）：取第 0 个**字节**、类型 `Int`；下标必须是 `Int`，负字面量编译期报错，写穿仍报 `assignment through indexing is not supported yet`。旧的 `indexing is not supported on type `String`; only arrays and tuples are indexable` 已不再出现。
 - `s.len()` 报 `unknown member `len` on type `String`。`String` 上没有方法，读它要靠库：`std.string` 的 2 个自由函数（`len` / `adopt`）与 20 个 `extend String` 方法（`len` / `byte_at` / `slice` / `concat` / `index_of` / `replace` / `split_into` / `cell` / `set_byte` 等）。方法必须先 `use std.string.String.{len}` 声明才挂到 `String` 上，只 `use std.string` 仍报 `unknown member`；挂上之后两种写法都可用：方法式 `text.len()` 与 `std.string` 的自由函数式。**`std.string` 自己的方法不能写成 `str.len(text)`**——`use std.string as str` 后 `str.len(text)` 报 `imported value lowering yet: `std.string` has no declaration in this module`，因为 `len` 是 `extend String` 的成员而不是包级函数；`std.array` 的 `len` 是包级自由函数，所以 `arr.len(values)` 可用。跨包 `extend String { pub fn len }` 也能给 `String` 加方法，但消费者必须写 `use dep.String.len` 才会挂上。实证（2026-12-04）：`text.len()` + `text.byte_at(1)` + `text.cell()` + `adopt(block, 3)` + `built.set_byte(0, 97)` 一起跑通，退出码 228。
 - `a + b` 报 `binary operator + expects numeric operands, found String and String`；拼接用 `std.string` 的 `concat`。
 - 能做的：当参数、当返回、`==`、字典序比较、放进 struct 字段，以及在库层做长度、切片、拼接、查找与替换。
-- `for c in s` 过 `ql check`，到 codegen 报 `does not support for lowering yet`。按字节扫描要写 `while` 加 `str.byte_at`。
+- `for c in s` **已可用**（2026-12-05）：按字节迭代、每轮一个 `Int`，与 `s[i]` 同一个字节序列；不可迭代的值改在类型检查报 `cannot iterate over a value of type `{ty}``。
 
 ### 字面量缺一半
 
@@ -99,6 +99,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 开工后已修掉的条目，留档用于说明“阻塞项清单不长在”：
 
+- `String` 索引与 `for` 迭代（2026-12-05）。`s[i]` 读第 `i` 个字节、类型 `Int`，`for byte in s` 按字节迭代；下标必须 `Int`，负字面量编译期报 ``string index `-1` is negative``，不设编译期上界也不做运行期越界检查，写穿仍被类型检查拒绝。可迭代性同时收紧：`for value in 0` 从 codegen 报错提前到类型检查报 ``cannot iterate over a value of type `Int```。实现在 `crates/ql-typeck/src/typing.rs` 的 `check_bracket` 与 `iterable_item_ty`、`crates/ql-codegen-llvm/src/{layout,emitter,renderer,shapes,abi}.rs` 的投影与 for 循环 lowering。回归：`ramdon_tests/executable_examples/99_sync_string_index_and_iterator.ql`（退出码 42）、`tests/codegen/pass/string_index_and_iteration.ll`、`crates/ql-typeck/tests/typing.rs` 的 6 个新回归、`crates/ql-cli/tests/project_run_dependency_string_index_iteration.rs`。
 - 位运算（2026-11-29）。`& | ^ << >>` 与一元 `~` 已实现，优先级与 Rust 一致，作用在 `Int` 上。实现在 `crates/ql-lexer/src/token.rs`、`crates/ql-parser/src/parser/expr.rs`、`crates/ql-codegen-llvm/src/renderer.rs`。回归：`ramdon_tests/executable_examples/62_sync_bitwise_and_shift_expressions.ql` 与 `tests/codegen/pass/bitwise_operators.ll`。
 - `as` 转换与窄整数字面量（2026-11-29）。整型之间可互转，`let n: U8 = 200` 这类字面量按期望类型落地并做范围检查。实现在 `crates/ql-ast/src/expr.rs`、`crates/ql-parser/src/parser/expr.rs`、`crates/ql-typeck/src/typing.rs`、`crates/ql-codegen-llvm/src/naming.rs`。回归：`ramdon_tests/executable_examples/63_sync_integer_cast_and_narrow_literals.ql` 与 `tests/codegen/pass/integer_cast_operators.ll`。
 - 裸指针（2026-11-29）。`*const T` / `*mut T` 类型、`&x` 取地址、`*p` 解引用、`none` 空值、指针 `==` / `!=` 已实现，解引用与取地址要求 `unsafe {}`。实现在 `crates/ql-ast/src/expr.rs` 的 `UnaryOp::Deref` / `AddressOf`、`crates/ql-parser/src/parser/expr.rs` 的一元产生式、`crates/ql-typeck/src/typing.rs` 的 `require_unsafe_context`、`crates/ql-codegen-llvm/src/abi.rs` 的 `Ty::Pointer` 映射。回归：`ramdon_tests/executable_examples/64_sync_raw_pointer_address_and_deref.ql`（退出码 66）、`65_sync_raw_pointer_none_null_values.ql`（退出码 42）、`tests/codegen/pass/raw_pointers.ll`。当时未做的 `*p = v` 赋值与指针算术已在 2026-11-30 补齐（见下方条目）；`*const` 到 `*mut` 的隐式转换仍需显式 cast。
@@ -167,7 +168,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 阶段 A 仍没有的（这些挡着下一个例子，不挡已达成的那条出口标准）：
 
-- 语言级 `String` 操作：`s[0]` 报 `indexing is not supported on type `String`; only arrays and tuples are indexable`，`a + b` 报 ``binary operator `+` expects numeric operands``；`String` 自身没有方法，方法来自 `std.string` 的 `extend String`（`use std.string.String.{len}` 之后 `text.len()`）。文本处理仍只能走库（2026-12-04 实测：`text.len()` / `text.byte_at(i)` / `text.cell()` / `text.set_byte(i, b)` 与自由函数 `adopt` 一起跑通）。
+- 语言级 `String` 操作：**索引与 `for` 已落地**（2026-12-05），剩下的缺口是 `a + b` 仍报 ``binary operator `+` expects numeric operands``；`String` 自身没有方法，方法来自 `std.string` 的 `extend String`（`use std.string.String.{len}` 之后 `text.len()`）。文本处理仍只能走库（2026-12-04 实测：`text.len()` / `text.byte_at(i)` / `text.cell()` / `text.set_byte(i, b)` 与自由函数 `adopt` 一起跑通）。
 - `&arr[i]` 与 `&holder.field` 取地址**已可用**（`7a31f106`，2026-12-04 实测：常量下标与运行时下标都可，`&holder.value` 在 `let holder` 上是 `*const Int`、在 `var holder` 上是 `*mut Int`）。仍报错的只剩临时值与调用结果的投影：`&make(42).value` 报 `cannot take the address of this expression; only local bindings, and fields or elements projected from them, can be borrowed into a raw pointer`。
 - 语言级 `Box[T]`：没有内置 `Box`，`unresolved type `Box``；`std.memory` 的 `Box[T]` 是库级 struct，得自己 `impl Drop` 或手动 `dealloc`。
 - 或模式、元组模式、范围模式（`0..10 =>` 报 ``expected `=>` in match arm``）、`p.0` 元组字段访问。`match` 已支持 struct 解构、enum payload、嵌套 unit 变体与 guard（2026-12-04）。

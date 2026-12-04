@@ -1199,7 +1199,8 @@ impl<'a> Checker<'a> {
                     );
                 }
                 let iterable_ty = self.check_expr(*iterable, None);
-                let item_ty = self.iterable_item_ty(&iterable_ty, *is_await);
+                let item_ty =
+                    self.iterable_item_ty(&iterable_ty, *is_await, self.module.stmt(stmt_id).span);
                 self.bind_pattern(*pattern, &item_ty);
                 self.loop_depth += 1;
                 self.check_block(*body);
@@ -2335,6 +2336,44 @@ impl<'a> Checker<'a> {
                 }
 
                 element.as_ref().clone()
+            }
+            Ty::Builtin(ql_resolve::BuiltinType::String) => {
+                // A `String` is a byte buffer, so indexing reads one byte widened to
+                // `Int` in `0..=255`. The length is a runtime value, so only a
+                // negative constant index is rejected here: there is no compile-time
+                // upper bound; the backend does not emit a runtime bounds check for
+                // indexing yet, same as for arrays.
+                let index_ty =
+                    self.check_expr(index_expr, Some(&Ty::Builtin(ql_resolve::BuiltinType::Int)));
+                if !index_ty.is_unknown()
+                    && !index_ty.compatible_with(&Ty::Builtin(ql_resolve::BuiltinType::Int))
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "string index must have type `Int`, found `{index_ty}`"
+                        ))
+                        .with_label(
+                            Label::new(self.module.expr(index_expr).span)
+                                .with_message("index expression here"),
+                        ),
+                    );
+                    return Ty::Unknown;
+                }
+
+                if let Some(index) = self.int_literal_expr(index_expr, &mut HashSet::new())
+                    && index < 0
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error(format!("string index `{index}` is negative"))
+                            .with_label(
+                                Label::new(self.module.expr(expr_id).span)
+                                    .with_message("index expression here"),
+                            ),
+                    );
+                    return Ty::Unknown;
+                }
+
+                Ty::Builtin(ql_resolve::BuiltinType::Int)
             }
             Ty::Tuple(tuple_items) => {
                 let index_ty =
@@ -6122,7 +6161,12 @@ impl<'a> Checker<'a> {
                 .is_some()
     }
 
-    fn iterable_item_ty(&self, iterable_ty: &Ty, auto_await_task_elements: bool) -> Ty {
+    fn iterable_item_ty(
+        &mut self,
+        iterable_ty: &Ty,
+        auto_await_task_elements: bool,
+        span: Span,
+    ) -> Ty {
         match iterable_ty {
             Ty::Array { element, .. } => {
                 let element_ty = element.as_ref().clone();
@@ -6151,6 +6195,24 @@ impl<'a> Checker<'a> {
                 } else {
                     element_ty
                 }
+            }
+            // A `String` iterable yields its bytes, widened to `Int` in `0..=255`,
+            // exactly like indexing it.
+            Ty::Builtin(ql_resolve::BuiltinType::String) => {
+                Ty::Builtin(ql_resolve::BuiltinType::Int)
+            }
+            // Anything else is not iterable. Before this the item type became
+            // `Unknown`, so `for value in 42` passed type checking and only broke
+            // later (or not at all).
+            other if !other.is_unknown() && !other.is_never() => {
+                self.diagnostics.push(
+                    Diagnostic::error(format!("cannot iterate over a value of type `{other}`"))
+                        .with_label(
+                            Label::new(span)
+                                .with_message("this value is not an array, a tuple, or a `String`"),
+                        ),
+                );
+                Ty::Unknown
             }
             _ => Ty::Unknown,
         }

@@ -1,5 +1,5 @@
 fn main() -> Int {
-    for value in 0 {
+    for value in [] {
         break
     }
     return 0

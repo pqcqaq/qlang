@@ -1041,7 +1041,7 @@ fn main() -> Int {
 
 边界：
 
-- `for` 用于数组和元组。`for value in 0` 能过 `ql check`，但后端报 “does not support `for` lowering yet”
+- `for` 用于定长数组、同元素类型的元组与 `String`（按字节，每轮一个 `Int`）。`for value in 0` 在类型检查就报 “cannot iterate over a value of type `Int`”
 - `loop` 是语句。`let x = loop { break 1 }` 会解析失败
 
 ### 控制语句

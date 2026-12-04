@@ -1793,6 +1793,123 @@ fn main() -> Int {
 }
 
 #[test]
+fn accepts_string_indexing_as_int_bytes() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn first(text: String) -> Int {
+    return text[0]
+}
+
+fn main() -> Int {
+    let text = "abc"
+    let head: Int = text[0]
+    let tail: Int = first(text)
+    return head + tail
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_string_index_with_non_int_index() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let text = "abc"
+    return text[true]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(&"string index must have type `Int`, found `Bool`".to_string()),
+        "expected the string index diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_negative_string_index() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let text = "abc"
+    return text[-1]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(&"string index `-1` is negative".to_string()),
+        "expected the negative string index diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_iterating_a_string_as_int_bytes() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn sum_bytes(text: String) -> Int {
+    var total = 0
+    for byte in text {
+        let value: Int = byte
+        total = total + value
+    }
+    return total
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_iterating_a_non_iterable_value() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    for value in 1 {
+        return value
+    }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(&"cannot iterate over a value of type `Int`".to_string()),
+        "expected the iteration diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_iterating_a_heterogeneous_tuple() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let pair = (1, true)
+    for value in pair {
+        let count: Int = 1
+    }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(&"cannot iterate over a value of type `(Int, Bool)`".to_string()),
+        "expected the iteration diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn accepts_assignment_to_mutable_bindings() {
     let diagnostics = diagnostic_messages(
         r#"

@@ -619,9 +619,11 @@ fn unsupported_surface_reports_documented_diagnostics() {
             &[&["only raw pointers can be dereferenced"]],
         ),
         (
-            "string-index",
-            "fn main() -> Int {\n    let s = \"abc\";\n    return s[0]\n}\n",
-            &[&["indexing is not supported on type"]],
+            // `s[0]` indexes a `String` now; assigning through it is what
+            // still rejects, because `String` bytes are read-only.
+            "string-index-assignment",
+            "fn main() -> Int {\n    let s = \"abc\";\n    s[0] = 97\n    return 0\n}\n",
+            &[&["assignment through indexing is not supported yet"]],
         ),
         (
             "string-member",

@@ -270,3 +270,9 @@ pub(crate) fn const_or_static_item_integer_literal(
 pub(crate) fn for_await_index_slot_name(block_id: mir::BasicBlockId) -> String {
     format!("%for_await_index_bb{}", block_id.index())
 }
+
+/// The runtime length of a `String` iterable, loaded once before the loop's first
+/// iteration because a `String` length is a value, not a type.
+pub(crate) fn for_await_len_slot_name(block_id: mir::BasicBlockId) -> String {
+    format!("%for_await_len_bb{}", block_id.index())
+}

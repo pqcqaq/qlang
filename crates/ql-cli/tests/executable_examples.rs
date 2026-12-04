@@ -514,6 +514,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/98_sync_result_void_payload.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_string_index_and_iterator",
+            source_relative: "ramdon_tests/executable_examples/99_sync_string_index_and_iterator.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

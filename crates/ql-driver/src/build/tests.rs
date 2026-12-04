@@ -10752,7 +10752,7 @@ fn build_file_surfaces_async_for_await_library_diagnostics_without_backend_noise
         "async_for_await_library.ql",
         r#"
 async fn helper() -> Int {
-    for await value in 0 {
+    for await value in [] {
         break
     }
     return 0
@@ -11653,7 +11653,7 @@ extern "c" fn first()
 
 fn main() -> Int {
     defer first()
-    for value in 0 {
+    for value in [] {
         break
     }
     return 0
@@ -18092,7 +18092,7 @@ async fn worker() -> Int {
 }
 
 async fn helper() -> Int {
-    for await value in 0 {
+    for await value in [] {
         break
     }
     return await worker()
@@ -21029,7 +21029,7 @@ fn build_file_surfaces_for_lowering_diagnostics() {
         "for_main.ql",
         r#"
 fn main() -> Int {
-    for value in 0 {
+    for value in [] {
         break
     }
     return 0
@@ -21138,7 +21138,7 @@ extern "c" fn first()
 
 async fn helper() -> Int {
     defer first()
-    for await value in 0 {
+    for await value in [] {
         break
     }
     return 0

@@ -18,9 +18,9 @@ use std::fmt::Write;
 
 use crate::abi::{
     align_to, const_or_static_item_integer_literal, const_or_static_item_type,
-    for_await_index_slot_name, is_supported_capture_ty, llvm_string_aggregate_ty,
-    llvm_string_literal_bytes, lower_llvm_type, scalar_abi_layout, seed_inferred_local_type,
-    string_loadable_abi_layout,
+    for_await_index_slot_name, for_await_len_slot_name, is_supported_capture_ty,
+    llvm_string_aggregate_ty, llvm_string_literal_bytes, lower_llvm_type, scalar_abi_layout,
+    seed_inferred_local_type, string_loadable_abi_layout,
 };
 use crate::analysis::{
     GuardScalarKind, SupportedBoolGuardAnalysis, callable_elided_block_tail_expr,
@@ -3939,6 +3939,75 @@ impl<'a> ModuleEmitter<'a> {
                                     )
                                 })
                             }
+                            (
+                                Operand::Place(iterable_place),
+                                Some(Ty::Builtin(BuiltinType::String)),
+                            ) => {
+                                Some((
+                                    SupportedForLoopIterableRoot::Place(iterable_place.clone()),
+                                    SupportedForLoopIterableKind::String,
+                                    Ty::Builtin(BuiltinType::Int),
+                                    // A `String` length is a runtime value, so the
+                                    // lowering reads it from the value itself and
+                                    // never uses this field.
+                                    0,
+                                ))
+                            }
+                            (
+                                Operand::Constant(Constant::Item { item, .. }),
+                                Some(Ty::Builtin(BuiltinType::String)),
+                            ) if const_or_static_item_type(
+                                self.input.hir,
+                                self.input.resolution,
+                                *item,
+                            )
+                            .is_some() =>
+                            {
+                                Some((
+                                    SupportedForLoopIterableRoot::Item(*item),
+                                    SupportedForLoopIterableKind::String,
+                                    Ty::Builtin(BuiltinType::Int),
+                                    // A `String` length is a runtime value, so the
+                                    // lowering reads it from the value itself and
+                                    // never uses this field.
+                                    0,
+                                ))
+                            }
+                            (
+                                Operand::Constant(Constant::Import(path)),
+                                Some(Ty::Builtin(BuiltinType::String)),
+                            ) => local_item_for_import_path(self.input.hir, path).and_then(
+                                |item_id| {
+                                    const_or_static_item_type(
+                                        self.input.hir,
+                                        self.input.resolution,
+                                        item_id,
+                                    )
+                                    .map(|_| {
+                                        (
+                                            SupportedForLoopIterableRoot::Item(item_id),
+                                            SupportedForLoopIterableKind::String,
+                                            Ty::Builtin(BuiltinType::Int),
+                                            // A `String` length is a runtime value,
+                                            // so the lowering reads it from the
+                                            // value itself and never uses this field.
+                                            0,
+                                        )
+                                    })
+                                },
+                            ),
+                            (
+                                Operand::Constant(constant @ Constant::String { .. }),
+                                Some(Ty::Builtin(BuiltinType::String)),
+                            ) => Some((
+                                SupportedForLoopIterableRoot::Constant(constant.clone()),
+                                SupportedForLoopIterableKind::String,
+                                Ty::Builtin(BuiltinType::Int),
+                                // A `String` length is a runtime value, so the
+                                // lowering reads it from the value itself and
+                                // never uses this field.
+                                0,
+                            )),
                             (Operand::Place(iterable_place), Some(Ty::Tuple(items)))
                                 if !items.is_empty()
                                     && !items.iter().any(is_void_ty)
@@ -7341,6 +7410,11 @@ impl<'a> ModuleEmitter<'a> {
                 Ty::Array { element, .. } => Ok(ResolvedProjectionStep::ArrayIndex {
                     ty: element.as_ref().clone(),
                 }),
+                // A `String` is a byte buffer: the projection reads one byte and
+                // widens it, so the place's LLVM type is `i64`, not `i8`.
+                Ty::Builtin(BuiltinType::String) => Ok(ResolvedProjectionStep::StringByte {
+                    ty: Ty::Builtin(BuiltinType::Int),
+                }),
                 Ty::Tuple(items) => {
                     let index = self.parse_tuple_projection_index(index, current_ty, span)?;
                     items.get(index).cloned().map_or_else(
@@ -8449,11 +8523,22 @@ impl<'a> ModuleEmitter<'a> {
             );
         }
         for block_id in body.block_ids() {
-            if function.supported_for_loops.contains_key(&block_id) {
+            let Some(loop_lowering) = function.supported_for_loops.get(&block_id) else {
+                continue;
+            };
+            let _ = writeln!(
+                output,
+                "  {} = alloca i64",
+                for_await_index_slot_name(block_id)
+            );
+            if matches!(
+                loop_lowering.iterable_kind,
+                SupportedForLoopIterableKind::String
+            ) {
                 let _ = writeln!(
                     output,
                     "  {} = alloca i64",
-                    for_await_index_slot_name(block_id)
+                    for_await_len_slot_name(block_id)
                 );
             }
         }
@@ -8461,16 +8546,20 @@ impl<'a> ModuleEmitter<'a> {
             let Some(loop_lowering) = function.supported_for_loops.get(&block_id) else {
                 continue;
             };
-            let SupportedForLoopIterableRoot::Item(item_id) = &loop_lowering.iterable_root else {
-                continue;
-            };
-            let Some(ty) =
-                const_or_static_item_type(self.input.hir, self.input.resolution, *item_id)
-            else {
-                panic!(
-                    "prepared `for` lowering for block {:?} should only materialize const/static iterable roots",
-                    block_id
-                );
+            let ty = match &loop_lowering.iterable_root {
+                SupportedForLoopIterableRoot::Item(item_id) => {
+                    let Some(ty) =
+                        const_or_static_item_type(self.input.hir, self.input.resolution, *item_id)
+                    else {
+                        panic!(
+                            "prepared `for` lowering for block {:?} should only materialize const/static iterable roots",
+                            block_id
+                        );
+                    };
+                    ty
+                }
+                SupportedForLoopIterableRoot::Constant(_) => Ty::Builtin(BuiltinType::String),
+                SupportedForLoopIterableRoot::Place(_) => continue,
             };
             let llvm_ty = self
                 .lower_llvm_type(

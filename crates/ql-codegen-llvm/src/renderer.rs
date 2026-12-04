@@ -12,7 +12,10 @@ use ql_typeck::{Ty, TyArrayLen, lower_type};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use crate::abi::{const_or_static_item_type, for_await_index_slot_name, llvm_string_aggregate_ty};
+use crate::abi::{
+    const_or_static_item_type, for_await_index_slot_name, for_await_len_slot_name,
+    llvm_string_aggregate_ty,
+};
 use crate::analysis::{
     GuardScalarKind, callable_elided_block_tail_expr,
     cleanup_bound_capturing_closure_value_for_expr, cleanup_capturing_closure_assignment,
@@ -2002,6 +2005,18 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     span,
                 );
             }
+            SupportedForLoopIterableKind::String => {
+                self.render_cleanup_string_for(
+                    output,
+                    iterable_slot,
+                    &iterable_ty,
+                    &item_ty,
+                    auto_await_task_elements,
+                    pattern,
+                    body,
+                    span,
+                );
+            }
             SupportedForLoopIterableKind::Tuple => {
                 self.render_cleanup_tuple_for(
                     output,
@@ -2077,6 +2092,96 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             LoweredValue {
                 ty: element_ty.clone(),
                 llvm_ty: element_llvm_ty.clone(),
+                repr: item_repr,
+            },
+            item_ty,
+            auto_await_task_elements,
+            step_label.clone(),
+            end_label.clone(),
+            body,
+            span,
+        );
+        let body_falls_through = self.cleanup_path_open;
+        if body_falls_through {
+            let _ = writeln!(output, "  br label %{step_label}");
+        }
+        let _ = writeln!(output, "{step_label}:");
+        let next_index = self.fresh_temp();
+        let _ = writeln!(output, "  {next_index} = add i64 {index}, 1");
+        let _ = writeln!(output, "  store i64 {next_index}, ptr {index_slot}");
+        let _ = writeln!(output, "  br label %{cond_label}");
+        let _ = writeln!(output, "{end_label}:");
+        self.cleanup_path_open = true;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_cleanup_string_for(
+        &mut self,
+        output: &mut String,
+        iterable_slot: String,
+        iterable_ty: &Ty,
+        item_ty: &Ty,
+        auto_await_task_elements: bool,
+        pattern: hir::PatternId,
+        body: hir::BlockId,
+        span: Span,
+    ) {
+        let iterable_llvm_ty = self
+            .emitter
+            .lower_llvm_type(iterable_ty, span, "cleanup for iterable")
+            .expect("supported cleanup lowering should lower cleanup `for` string iterables");
+        let index_slot = self.fresh_temp();
+        let len_slot = self.fresh_temp();
+        let cond_label = self.fresh_label("cleanup_for_cond");
+        let body_label = self.fresh_label("cleanup_for_body");
+        let step_label = self.fresh_label("cleanup_for_step");
+        let end_label = self.fresh_label("cleanup_for_end");
+        let len_ptr_ptr = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {len_ptr_ptr} = getelementptr inbounds {iterable_llvm_ty}, ptr {iterable_slot}, i32 0, i32 1"
+        );
+        let len = self.fresh_temp();
+        let _ = writeln!(output, "  {len} = load i64, ptr {len_ptr_ptr}");
+        let _ = writeln!(output, "  {index_slot} = alloca i64");
+        let _ = writeln!(output, "  {len_slot} = alloca i64");
+        let _ = writeln!(output, "  store i64 {len}, ptr {len_slot}");
+        let _ = writeln!(output, "  store i64 0, ptr {index_slot}");
+        let _ = writeln!(output, "  br label %{cond_label}");
+        let _ = writeln!(output, "{cond_label}:");
+        let index = self.fresh_temp();
+        let continue_flag = self.fresh_temp();
+        let _ = writeln!(output, "  {index} = load i64, ptr {index_slot}");
+        let bound = self.fresh_temp();
+        let _ = writeln!(output, "  {bound} = load i64, ptr {len_slot}");
+        let _ = writeln!(output, "  {continue_flag} = icmp ult i64 {index}, {bound}");
+        let _ = writeln!(
+            output,
+            "  br i1 {continue_flag}, label %{body_label}, label %{end_label}"
+        );
+        let _ = writeln!(output, "{body_label}:");
+        let data_ptr_ptr = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {data_ptr_ptr} = getelementptr inbounds {iterable_llvm_ty}, ptr {iterable_slot}, i32 0, i32 0"
+        );
+        let data_ptr = self.fresh_temp();
+        let _ = writeln!(output, "  {data_ptr} = load ptr, ptr {data_ptr_ptr}");
+        let byte_ptr = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {byte_ptr} = getelementptr inbounds i8, ptr {data_ptr}, i64 {index}"
+        );
+        let byte = self.fresh_temp();
+        let _ = writeln!(output, "  {byte} = load i8, ptr {byte_ptr}");
+        let item_repr = self.fresh_temp();
+        let _ = writeln!(output, "  {item_repr} = zext i8 {byte} to i64");
+        self.render_cleanup_for_item(
+            output,
+            pattern,
+            LoweredValue {
+                ty: Ty::Builtin(BuiltinType::Int),
+                llvm_ty: "i64".to_owned(),
                 repr: item_repr,
             },
             item_ty,
@@ -6137,11 +6242,24 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     "  {index} = load i64, ptr {}",
                     for_await_index_slot_name(block_id)
                 );
-                let _ = writeln!(
-                    output,
-                    "  {continue_flag} = icmp ult i64 {index}, {}",
-                    loop_lowering.iterable_len
-                );
+                if matches!(
+                    loop_lowering.iterable_kind,
+                    SupportedForLoopIterableKind::String
+                ) {
+                    let len = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {len} = load i64, ptr {}",
+                        for_await_len_slot_name(block_id)
+                    );
+                    let _ = writeln!(output, "  {continue_flag} = icmp ult i64 {index}, {len}");
+                } else {
+                    let _ = writeln!(
+                        output,
+                        "  {continue_flag} = icmp ult i64 {index}, {}",
+                        loop_lowering.iterable_len
+                    );
+                }
                 let _ = writeln!(
                     output,
                     "  br i1 {continue_flag}, label %{}, label %bb{}",
@@ -11954,6 +12072,39 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     );
                     current_ptr = next;
                 }
+                (mir::ProjectionElem::Index(index), ResolvedProjectionStep::StringByte { .. }) => {
+                    // The projection's value is one widened byte, not an address into the
+                    // aggregate, so materialize it in an `i64` slot the remaining
+                    // projections and the load can point at.
+                    let rendered_index = self.render_operand(output, index, span);
+                    assert!(
+                        rendered_index
+                            .ty
+                            .compatible_with(&Ty::Builtin(BuiltinType::Int)),
+                        "prepared string index at {span:?} should have type Int"
+                    );
+                    let data_ptr_ptr = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {data_ptr_ptr} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i32 0, i32 0"
+                    );
+                    let data_ptr = self.fresh_temp();
+                    let _ = writeln!(output, "  {data_ptr} = load ptr, ptr {data_ptr_ptr}");
+                    let byte_ptr = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {byte_ptr} = getelementptr inbounds i8, ptr {data_ptr}, {} {}",
+                        rendered_index.llvm_ty, rendered_index.repr
+                    );
+                    let byte = self.fresh_temp();
+                    let _ = writeln!(output, "  {byte} = load i8, ptr {byte_ptr}");
+                    let widened = self.fresh_temp();
+                    let _ = writeln!(output, "  {widened} = zext i8 {byte} to i64");
+                    let slot = self.fresh_temp();
+                    let _ = writeln!(output, "  {slot} = alloca i64");
+                    let _ = writeln!(output, "  store i64 {widened}, ptr {slot}");
+                    current_ptr = slot;
+                }
                 (mir::ProjectionElem::Deref, ResolvedProjectionStep::PointerDeref { .. }) => {
                     // The place slot holds the raw pointer value, so loading it yields the
                     // address the remaining projections (and the store) apply to.
@@ -12004,17 +12155,53 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         block_id: mir::BasicBlockId,
         loop_lowering: &SupportedForLoopLowering,
     ) {
-        let SupportedForLoopIterableRoot::Item(item_id) = &loop_lowering.iterable_root else {
-            return;
-        };
         let span = self.body.block(block_id).terminator.span;
-        let rendered = self.render_for_loop_item_root_value(output, *item_id, span);
+        match &loop_lowering.iterable_root {
+            SupportedForLoopIterableRoot::Item(item_id) => {
+                let rendered = self.render_for_loop_item_root_value(output, *item_id, span);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {}",
+                    rendered.llvm_ty,
+                    rendered.repr,
+                    for_iterable_slot_name(block_id)
+                );
+            }
+            SupportedForLoopIterableRoot::Constant(constant) => {
+                let rendered =
+                    self.render_operand(output, &Operand::Constant(constant.clone()), span);
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {}",
+                    rendered.llvm_ty,
+                    rendered.repr,
+                    for_iterable_slot_name(block_id)
+                );
+            }
+            SupportedForLoopIterableRoot::Place(_) => {}
+        }
+        if !matches!(
+            loop_lowering.iterable_kind,
+            SupportedForLoopIterableKind::String
+        ) {
+            return;
+        }
+        // A `String` length is a value: read it once here so the loop header
+        // compares against a slot instead of re-projecting the iterable.
+        let (iterable_ptr, _) =
+            self.render_for_loop_iterable_pointer(output, block_id, loop_lowering, span);
+        let len_ptr = self.fresh_temp();
         let _ = writeln!(
             output,
-            "  store {} {}, ptr {}",
-            rendered.llvm_ty,
-            rendered.repr,
-            for_iterable_slot_name(block_id)
+            "  {len_ptr} = getelementptr inbounds {llvm_string}, ptr {iterable_ptr}, i32 0, i32 1",
+            llvm_string = llvm_string_aggregate_ty()
+        );
+        let len = self.fresh_temp();
+        let _ = writeln!(output, "  {len} = load i64, ptr {len_ptr}");
+        let _ = writeln!(
+            output,
+            "  store i64 {len}, ptr {}",
+            for_await_len_slot_name(block_id)
         );
     }
 
@@ -12058,6 +12245,10 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     )
                 }),
             ),
+            SupportedForLoopIterableRoot::Constant(_) => (
+                for_iterable_slot_name(block_id),
+                Ty::Builtin(BuiltinType::String),
+            ),
         }
     }
 
@@ -12098,6 +12289,33 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     output,
                     "  {element} = load {element_llvm_ty}, ptr {element_ptr}"
                 );
+                self.render_loaded_for_loop_item(
+                    output,
+                    loop_lowering,
+                    &element_llvm_ty,
+                    &element,
+                    span,
+                );
+            }
+            SupportedForLoopIterableKind::String => {
+                // A `String` is `{ ptr, i64 }`: the projection takes the data
+                // pointer, indexes one byte, and widens it to the `Int` item.
+                let data_ptr_ptr = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {data_ptr_ptr} = getelementptr inbounds {iterable_llvm_ty}, ptr {iterable_ptr}, i32 0, i32 0"
+                );
+                let data_ptr = self.fresh_temp();
+                let _ = writeln!(output, "  {data_ptr} = load ptr, ptr {data_ptr_ptr}");
+                let byte_ptr = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {byte_ptr} = getelementptr inbounds i8, ptr {data_ptr}, i64 {index}"
+                );
+                let byte = self.fresh_temp();
+                let _ = writeln!(output, "  {byte} = load i8, ptr {byte_ptr}");
+                let element = self.fresh_temp();
+                let _ = writeln!(output, "  {element} = zext i8 {byte} to {element_llvm_ty}");
                 self.render_loaded_for_loop_item(
                     output,
                     loop_lowering,

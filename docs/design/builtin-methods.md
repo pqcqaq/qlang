@@ -138,14 +138,7 @@ error: target/docs-methods2/p14c_method_value_typed.ql:14:18: call argument has 
                    ^ expression here
 ```
 
-`String` 连下标都不支持：
-
-```text
-error: target/docs-methods2/p25_string_index.ql:3:12: indexing is not supported on type `String`; only arrays and tuples are indexable
-      return text[0]
-             ^^^^^^^ index access here
-```
-
+`String` 自身仍没有方法（`s.len()` 报 `unknown member `len` on type `String`），但它现在**可以索引**（**实测于 2026-12-05**）：`text[0]` 取第 0 个字节、类型 `Int`，所以 `text[0]` 与 `extend String` 的 `byte_at(0)` 同值。
 与 `docs/design/syntax.md:714-716` 的记载一致（“`extend` 对内置类型同样可用……泛型方法只能解析与检查、还不能生成代码”）。`docs/design/syntax.md:30` 的“已实现/未支持”表那行已经回改为 `extend`（内建类型）“已实现（2026-11-30）”，与本文口径一致（实测于 2026-12-02）。
 
 ### 0.1 三个完整示例（实跑）

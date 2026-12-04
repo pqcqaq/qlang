@@ -3,7 +3,8 @@
 use ql_hir::ItemId;
 use ql_hir::{self as hir};
 use ql_mir::{self as mir};
-use ql_mir::{Operand, Place};
+use ql_mir::{Constant, Operand, Place};
+use ql_resolve::BuiltinType;
 use ql_typeck::{Ty, TyArrayLen};
 
 use crate::layout::LoweredValue;
@@ -132,6 +133,8 @@ pub(crate) struct SupportedForLoopLowering {
     pub(crate) item_ty: Ty,
     pub(crate) auto_await_task_elements: bool,
     pub(crate) iterable_kind: SupportedForLoopIterableKind,
+    /// Fixed length for the `Array` and `Tuple` kinds; always `0` for `String`,
+    /// whose length is a runtime value read from the iterable each iteration.
     pub(crate) iterable_len: usize,
     pub(crate) body_target: mir::BasicBlockId,
 }
@@ -140,18 +143,29 @@ pub(crate) struct SupportedForLoopLowering {
 pub(crate) enum SupportedForLoopIterableKind {
     Array,
     Tuple,
+    String,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum SupportedForLoopIterableRoot {
     Place(Place),
     Item(ItemId),
+    /// A literal root, e.g. `for byte in "abc"`: MIR keeps the literal as an
+    /// operand instead of materializing a temporary place for it.
+    Constant(Constant),
 }
 
 pub(crate) fn cleanup_for_iterable_shape(
     ty: &Ty,
 ) -> Option<(SupportedForLoopIterableKind, Ty, usize)> {
     match ty {
+        // A `String` is a runtime-length byte buffer: the length is read from the
+        // value, so the `usize` here is unused (see `SupportedForLoopIterableKind::String`).
+        Ty::Builtin(BuiltinType::String) => Some((
+            SupportedForLoopIterableKind::String,
+            Ty::Builtin(BuiltinType::Int),
+            0,
+        )),
         Ty::Array { element, len } if !is_void_ty(element.as_ref()) => Some((
             SupportedForLoopIterableKind::Array,
             element.as_ref().clone(),

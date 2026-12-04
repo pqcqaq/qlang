@@ -2,7 +2,7 @@ extern "c" fn first()
 
 fn main() -> Int {
     defer first()
-    for value in 0 {
+    for value in [] {
         break
     }
     return 0

@@ -103,6 +103,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "runtime array index bounds check: `icmp ult` plus `llvm.trap` before every unchecked projection, and plain `inbounds` projections for literal indices and for-array iteration",
         },
         CoreIrCase {
+            name: "string_index_and_iteration_llvm_ir",
+            source_relative: "fixtures/codegen/pass/string_index_and_iteration.ql",
+            expected_relative: "tests/codegen/pass/string_index_and_iteration.ll",
+            context: "string indexing and `for` over `String` LLVM IR regression",
+        },
+        CoreIrCase {
             name: "integer_literal_radix_normalization_llvm_ir",
             source_relative: "fixtures/codegen/pass/integer_literal_radix_normalization.ql",
             expected_relative: "tests/codegen/pass/integer_literal_radix_normalization.ll",
