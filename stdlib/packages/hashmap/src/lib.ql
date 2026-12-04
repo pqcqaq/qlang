@@ -17,7 +17,6 @@ pub enum MapError {
     Grow,
 }
 
-
 // An associative container over raw heap blocks: open addressing (linear probing)
 // with `Int` keys and `Int` values.
 //
@@ -141,7 +140,6 @@ pub fn hash_int(value: Int) -> Int {
     mixed = mixed ^ shift_right_logical(mixed, 33)
     return mixed
 }
-
 
 /// FNV-1a over the string's bytes, folded through the same mix as `hash_int`
 /// so either kind of key lands under one bucket rule.

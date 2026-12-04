@@ -137,7 +137,6 @@ fn text_base(text: String) -> *const U8 {
     }
 }
 
-
 fn load_byte(block: *const U8, index: Int) -> Int {
     let cursor: *const U8 = unsafe {
         block + index

@@ -530,7 +530,6 @@ pub fn free_string(text: String) -> Int {
     return 0
 }
 
-
 /// Converts `text` (UTF-8 bytes, no terminator) into a freshly allocated
 /// UTF-16 block with a NUL unit, the shape every `_w` entry point wants. The
 /// caller owns the block and releases it with `release_wide`.

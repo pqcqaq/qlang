@@ -13,7 +13,6 @@ pub enum Result[T, E] {
 // same host function itself (see `tests/smoke.ql`).
 extern "c" fn exit(code: Int) -> Never
 
-
 pub fn is_ok[T, E](value: Result[T, E]) -> Bool {
     return match value {
         Result.Ok(_) => true,

@@ -7,7 +7,6 @@ pub enum Option[T] {
 
 extern "c" pub fn exit(code: Int) -> Never
 
-
 pub fn is_some[T](value: Option[T]) -> Bool {
     return match value {
         Option.Some(_) => true,
