@@ -6970,7 +6970,8 @@ impl<'a> ModuleEmitter<'a> {
                 self.input.resolution,
                 &expected_field.ty,
                 &actual_ty,
-            ) {
+            ) && !ql_typeck::same_valueless_value(&expected_field.ty, &actual_ty)
+            {
                 ctx.diagnostics.push(unsupported(
                     span,
                     "LLVM IR backend foundation encountered an enum variant value whose lowered type did not match the declaration",
@@ -8885,6 +8886,7 @@ impl<'a> ModuleEmitter<'a> {
         let mut variants = Vec::with_capacity(enum_decl.variants.len());
         let mut max_payload_size = 0;
         let mut max_payload_align = 1;
+        let mut payload_declared = false;
 
         for variant in &enum_decl.variants {
             let mut fields = Vec::new();
@@ -8899,14 +8901,8 @@ impl<'a> ModuleEmitter<'a> {
                             lower_type(self.input.hir, self.input.resolution, type_id),
                             &substitutions,
                         );
-                        if is_void_ty(&ty) {
-                            return Err(Diagnostic::error(format!(
-                                "LLVM IR backend foundation does not support {context} `{ty}` yet"
-                            ))
-                            .with_label(Label::new(span)));
-                        }
-                        let llvm_ty = self.lower_llvm_type(&ty, span, context)?;
-                        let layout = self.loadable_abi_layout(&ty, span, context)?;
+                        let (llvm_ty, layout) =
+                            self.enum_payload_field_layout(&ty, span, context)?;
                         payload_size = align_to(payload_size, layout.align);
                         payload_size += layout.size;
                         payload_align = payload_align.max(layout.align);
@@ -8923,14 +8919,8 @@ impl<'a> ModuleEmitter<'a> {
                             lower_type(self.input.hir, self.input.resolution, field.ty),
                             &substitutions,
                         );
-                        if is_void_ty(&ty) {
-                            return Err(Diagnostic::error(format!(
-                                "LLVM IR backend foundation does not support {context} `{ty}` yet"
-                            ))
-                            .with_label(Label::new(span)));
-                        }
-                        let llvm_ty = self.lower_llvm_type(&ty, span, context)?;
-                        let layout = self.loadable_abi_layout(&ty, span, context)?;
+                        let (llvm_ty, layout) =
+                            self.enum_payload_field_layout(&ty, span, context)?;
                         payload_size = align_to(payload_size, layout.align);
                         payload_size += layout.size;
                         payload_align = payload_align.max(layout.align);
@@ -8943,6 +8933,11 @@ impl<'a> ModuleEmitter<'a> {
                 }
             }
 
+            // A variant "has a payload" when it declares fields, whether or not
+            // those fields take any space: a `Void` payload is zero-sized but is
+            // still a field the patterns and the `?` operator destructure, so the
+            // payload type exists for it (an empty `{}` tuple) and the zero
+            // bytes it asks for still round-trip through the field GEP.
             let payload_llvm_ty = (!fields.is_empty()).then(|| {
                 format!(
                     "{{ {} }}",
@@ -8953,9 +8948,10 @@ impl<'a> ModuleEmitter<'a> {
                         .join(", ")
                 )
             });
-            if !fields.is_empty() {
+            if payload_llvm_ty.is_some() {
                 max_payload_size = max_payload_size.max(align_to(payload_size, payload_align));
                 max_payload_align = max_payload_align.max(payload_align);
+                payload_declared = true;
             }
 
             variants.push(EnumVariantLowering {
@@ -8965,8 +8961,18 @@ impl<'a> ModuleEmitter<'a> {
             });
         }
 
+        // A payload that is declared but takes no bytes keeps a storage slot: the
+        // `[0 x i8]` array is a well-formed zero-sized LLVM type, so the tag
+        // and payload GEPs a payload-bearing variant needs stay well-typed
+        // while the storage costs nothing. The enum keeps the same `{ i64, … }`
+        // shape a byte-sized payload gives it, so its layout, alignment and every
+        // pattern-lowering path stay the ones they already were.
         let storage = if max_payload_size == 0 {
-            None
+            payload_declared.then(|| EnumPayloadStorageLowering {
+                llvm_ty: "[0 x i8]".to_owned(),
+                size: 0,
+                align: 1,
+            })
         } else {
             Some(self.enum_payload_storage_lowering(
                 max_payload_size,
@@ -8998,6 +9004,34 @@ impl<'a> ModuleEmitter<'a> {
             storage,
             variants,
         })
+    }
+
+    /// The LLVM spelling of one enum payload field, and its ABI size and
+    /// alignment.
+    ///
+    /// A `Void` payload is **zero-sized**: it has no value to store, so it
+    /// occupies no bytes and asks for no alignment. That is what lets
+    /// `Result[Void, E]` exist at all — its `Ok` variant is tag-only, exactly
+    /// like a variant declared with no fields. A `Void` field of a *struct* is
+    /// still rejected elsewhere: a struct is not a tagged union, so a member
+    /// with no layout would leave the struct's own layout undefined.
+    ///
+    /// `void` is not a storable LLVM type, so the payload field is spelled as
+    /// the empty struct `{}` rather than as `void`. LLVM gives `{}` size 0 and
+    /// alignment 1, so the field's GEP and any zeroinitializer round-trip
+    /// stays well-typed.
+    fn enum_payload_field_layout(
+        &self,
+        ty: &Ty,
+        span: Span,
+        context: &str,
+    ) -> Result<(String, LoadableAbiLayout), Diagnostic> {
+        if is_void_ty(ty) {
+            return Ok(("{}".to_owned(), LoadableAbiLayout { size: 0, align: 1 }));
+        }
+        let llvm_ty = self.lower_llvm_type(ty, span, context)?;
+        let layout = self.loadable_abi_layout(ty, span, context)?;
+        Ok((llvm_ty, layout))
     }
 
     fn enum_payload_storage_lowering(

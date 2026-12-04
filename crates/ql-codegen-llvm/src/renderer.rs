@@ -1609,13 +1609,20 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         )
                     })
                     .expect("binding local should exist in MIR body");
-                let _ = writeln!(
-                    output,
-                    "  store {} {}, ptr {}",
-                    value.llvm_ty,
-                    value.repr,
-                    llvm_slot_name(self.body, binding_local)
-                );
+                // A `Void`-typed binding carries no value, so it has no slot to
+                // store one into: the local is slot-less, exactly like the value
+                // it names. This is only reachable through a destructured enum
+                // payload (a `Void` local of its own is rejected earlier), and
+                // the payload's zero bytes are already consumed by the GEP.
+                if !is_void_ty(&value.ty) {
+                    let _ = writeln!(
+                        output,
+                        "  store {} {}, ptr {}",
+                        value.llvm_ty,
+                        value.repr,
+                        llvm_slot_name(self.body, binding_local)
+                    );
+                }
             }
             PatternKind::Tuple(items) => {
                 let Ty::Tuple(item_tys) = &value.ty else {
@@ -5335,6 +5342,11 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             "  {field_ptr} = getelementptr inbounds {payload_ty}, ptr {payload_ptr}, i32 0, i32 0"
         );
         let rendered = self.render_loaded_pointer_value(output, field_ptr, field.ty.clone(), span);
+        // A `Void` payload has no value to load, so the unwrapped local stays
+        // slot-less just as the payload field stays zero-sized.
+        if is_void_ty(&field.ty) {
+            return;
+        }
         let _ = writeln!(
             output,
             "  store {} {}, ptr {}",

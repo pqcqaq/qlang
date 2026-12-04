@@ -253,6 +253,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "`?` on a generic enum whose error variant is a unit variant defines the `bb0_question_error` block the tag branch names, and that block skips the payload store while still rebuilding `Maybe.None` and returning it LLVM IR regression",
         },
         CoreIrCase {
+            name: "result_void_payload_llvm_ir",
+            source_relative: "fixtures/codegen/pass/result_void_payload.ql",
+            expected_relative: "tests/codegen/pass/result_void_payload.ll",
+            context: "an enum variant whose payload is `Void` (so `Result[Void, Int]` exists) lowers that payload as a zero-sized field spelled `{}` beside a `[0 x i8]` payload storage, so the enum's size and alignment stay tag-only, the `Ok(())` payload store is elided and the `Ok` arm binds a slot-less local LLVM IR regression",
+        },
+        CoreIrCase {
             name: "never_returning_call_llvm_ir",
             source_relative: "fixtures/codegen/pass/never_returning_call_build.ql",
             expected_relative: "tests/codegen/pass/never_returning_call_build.ll",
