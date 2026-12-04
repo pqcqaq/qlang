@@ -385,9 +385,9 @@ pub fn exists(path: String) -> Bool {
     return false
 }
 
-/// Deletes `path`. `Ok(0)` on success, `Err(IoError.Remove)` when the file is
+/// Deletes `path`. `Ok(())` on success, `Err(IoError.Remove)` when the file is
 /// absent or cannot be removed.
-pub fn remove_file(path: String) -> Result[Int, IoError] {
+pub fn remove_file(path: String) -> Result[Void, IoError] {
     let path_copy = w_string(path)
     let empty: *mut U16 = none
     if path_copy == empty {
@@ -398,12 +398,12 @@ pub fn remove_file(path: String) -> Result[Int, IoError] {
     if status != 0 {
         return Result.Err(IoError.Remove)
     }
-    return Result.Ok(0)
+    return Result.Ok(())
 }
 
-/// Renames `from` to `to`. `Ok(0)` on success, `Err(IoError.Rename)` on
+/// Renames `from` to `to`. `Ok(())` on success, `Err(IoError.Rename)` on
 /// failure.
-pub fn rename_file(from: String, to: String) -> Result[Int, IoError] {
+pub fn rename_file(from: String, to: String) -> Result[Void, IoError] {
     let from_copy = w_string(from)
     let to_copy = w_string(to)
     let empty: *mut U16 = none
@@ -421,13 +421,13 @@ pub fn rename_file(from: String, to: String) -> Result[Int, IoError] {
     if status != 0 {
         return Result.Err(IoError.Rename)
     }
-    return Result.Ok(0)
+    return Result.Ok(())
 }
 
-/// Creates the directory `path`. `Ok(0)` on success, `Err(IoError.CreateDir)`
+/// Creates the directory `path`. `Ok(())` on success, `Err(IoError.CreateDir)`
 /// on failure. The parent must already exist: this does not create intermediate
 /// directories.
-pub fn create_dir(path: String) -> Result[Int, IoError] {
+pub fn create_dir(path: String) -> Result[Void, IoError] {
     let path_copy = w_string(path)
     let empty: *mut U16 = none
     if path_copy == empty {
@@ -438,12 +438,12 @@ pub fn create_dir(path: String) -> Result[Int, IoError] {
     if status != 0 {
         return Result.Err(IoError.CreateDir)
     }
-    return Result.Ok(0)
+    return Result.Ok(())
 }
 
-/// Removes the empty directory `path`. `Ok(0)` on success,
+/// Removes the empty directory `path`. `Ok(())` on success,
 /// `Err(IoError.RemoveDir)` on failure.
-pub fn remove_dir(path: String) -> Result[Int, IoError] {
+pub fn remove_dir(path: String) -> Result[Void, IoError] {
     let path_copy = w_string(path)
     let empty: *mut U16 = none
     if path_copy == empty {
@@ -454,7 +454,7 @@ pub fn remove_dir(path: String) -> Result[Int, IoError] {
     if status != 0 {
         return Result.Err(IoError.RemoveDir)
     }
-    return Result.Ok(0)
+    return Result.Ok(())
 }
 
 /// Joins `parent` and `child` into one path with exactly one separator

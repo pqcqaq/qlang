@@ -53,6 +53,17 @@ fn int_status(result: Result[Int, IoError]) -> Int {
     }
 }
 
+/// The failing operation's number, `0` when the operation completed. The four
+/// actions that answer nothing on success (`remove_file` / `rename_file` /
+/// `create_dir` / `remove_dir`) carry `Void`, so their `Ok` arm has no
+/// number to hand back.
+fn void_status(result: Result[Void, IoError]) -> Int {
+    return match result {
+        Result.Ok(unit) => 0,
+        Result.Err(reason) => 0 - reason_code(reason),
+    }
+}
+
 /// The failing operation's number, `0` when the operation completed.
 fn text_error_code(result: Result[String, IoError]) -> Int {
     return match result {
@@ -77,10 +88,10 @@ fn file_error_code(result: Result[File, IoError]) -> Int {
 /// `?`.
 fn start_dir() -> Result[Int, IoError] {
     let inner = join_path(base_dir(), "inner")
-    let stale_inner: Result[Int, IoError] = remove_dir(inner)
-    let stale_base: Result[Int, IoError] = remove_dir(base_dir())
-    let made: Int = create_dir(base_dir())?
-    return Result.Ok(made)
+    let stale_inner: Result[Void, IoError] = remove_dir(inner)
+    let stale_base: Result[Void, IoError] = remove_dir(base_dir())
+    create_dir(base_dir())?
+    return Result.Ok(0)
 }
 
 fn file_path(name: String) -> String {
@@ -251,7 +262,7 @@ fn handle_status() -> Result[Int, IoError] {
     let at_byte: U8 = unsafe { *first_slot }
     let from_current: Int = reader.handle.seek(1, SeekFrom.Current)?
     let closed_reader: Int = reader.handle.close()?
-    let removed: Int = remove_file(path)?
+    remove_file(path)?
     let released = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
@@ -274,7 +285,6 @@ fn handle_status() -> Result[Int, IoError] {
         check_int(at_byte as Int, 99),
         check_int(from_current, 4),
         check_int(closed_reader, 0),
-        check_int(removed, 0),
         check_int(released, 0),
     ]))
 }
@@ -301,7 +311,7 @@ fn missing_status() -> Result[Int, IoError] {
         check_int(missing_code, 1),
         check_bool(present, false),
         check_int(deeper_code, 1),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released_deeper, 0),
         check_int(released, 0),
     ]))
@@ -327,8 +337,8 @@ fn double_close_status() -> Result[Int, IoError] {
     // same record: the record is closed, so this releases nothing.
     let through_file: Int = close_file(reader)?
     let empty_twice: Int = reader_alias.close()?
-    let removed: Int = remove_file(path)?
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    remove_file(path)?
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
@@ -338,8 +348,7 @@ fn double_close_status() -> Result[Int, IoError] {
         check_int(size, 2),
         check_int(through_file, 0),
         check_int(empty_twice, 0),
-        check_int(removed, 0),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released, 0),
     ]))
 }
@@ -367,8 +376,8 @@ fn closed_state_status() -> Result[Int, IoError] {
     let untouched_slot: *const U8 = unsafe { block as *const U8 }
     let untouched: U8 = unsafe { *untouched_slot }
     let closed_again: Int = watcher.close()?
-    let removed: Int = remove_file(path)?
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    remove_file(path)?
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
@@ -382,8 +391,7 @@ fn closed_state_status() -> Result[Int, IoError] {
         check_int(int_status(wrote), 0 - 3),
         check_int(untouched as Int, 7),
         check_int(closed_again, 0),
-        check_int(removed, 0),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released, 0),
     ]))
 }
@@ -410,8 +418,8 @@ fn append_status() -> Result[Int, IoError] {
     let last_slot: *const U8 = unsafe { base_slot + 6 }
     let last: U8 = unsafe { *last_slot }
     let closed_reader: Int = reader.handle.close()?
-    let removed: Int = remove_file(path)?
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    remove_file(path)?
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
@@ -425,8 +433,7 @@ fn append_status() -> Result[Int, IoError] {
         check_int(taken, 7),
         check_int(last as Int, 103),
         check_int(closed_reader, 0),
-        check_int(removed, 0),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released, 0),
     ]))
 }
@@ -447,16 +454,16 @@ fn one_shot_status() -> Result[Int, IoError] {
     let last = expect_byte(text, 11)
     let middle = expect_byte(text, 7)
     let freed = free_string(text)
-    let rename_status: Int = rename_file(path, renamed)?
+    rename_file(path, renamed)?
     let old_gone = exists(path)
     let new_size = join_path(base_dir(), "renamed.txt")
     let size_via_handle: File = open(new_size, OpenMode.Read)?
     let size: Int = size_via_handle.handle.size()?
     let closed: Int = size_via_handle.handle.close()?
-    let removed: Int = remove_file(renamed)?
+    remove_file(renamed)?
     let missing_remove = remove_file(renamed)
-    let missing_code = int_status(missing_remove)
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    let missing_code = void_status(missing_remove)
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released_a = free_string(path)
     let released_b = free_string(renamed)
     let released_c = free_string(new_size)
@@ -469,13 +476,11 @@ fn one_shot_status() -> Result[Int, IoError] {
         check_int(last, 100),
         check_int(middle, 119),
         check_int(freed, 0),
-        check_int(rename_status, 0),
         check_bool(old_gone, false),
         check_int(size, 12),
         check_int(closed, 0),
-        check_int(removed, 0),
         check_int(missing_code, 0 - 6),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released_a, 0),
         check_int(released_b, 0),
         check_int(released_c, 0),
@@ -489,12 +494,12 @@ fn read_file_missing_status() -> Result[Int, IoError] {
     let status: Int = start_dir()?
     let path = file_path("nope.txt")
     let code = text_error_code(read_file(path))
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
         check_int(code, 1),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released, 0),
     ]))
 }
@@ -515,8 +520,8 @@ fn empty_status() -> Result[Int, IoError] {
     let untouched_slot: *const U8 = unsafe { block as *const U8 }
     let untouched: U8 = unsafe { *untouched_slot }
     let closed_reader: Int = reader.handle.close()?
-    let removed: Int = remove_file(path)?
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    remove_file(path)?
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
@@ -526,8 +531,7 @@ fn empty_status() -> Result[Int, IoError] {
         check_int(taken, 0),
         check_int(untouched as Int, 9),
         check_int(closed_reader, 0),
-        check_int(removed, 0),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released, 0),
     ]))
 }
@@ -551,8 +555,8 @@ fn short_read_status() -> Result[Int, IoError] {
     let third_slot: *const U8 = unsafe { base_slot + 2 }
     let third: U8 = unsafe { *third_slot }
     let closed_reader: Int = reader.handle.close()?
-    let removed: Int = remove_file(path)?
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    remove_file(path)?
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
@@ -563,8 +567,7 @@ fn short_read_status() -> Result[Int, IoError] {
         check_int(second as Int, 121),
         check_int(third as Int, 3),
         check_int(closed_reader, 0),
-        check_int(removed, 0),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released, 0),
     ]))
 }
@@ -582,16 +585,15 @@ fn negative_capacity_status() -> Result[Int, IoError] {
     let refused = reader.handle.read(block, 0 - 1)
     let refused_code = int_status(refused)
     let closed: Int = reader.handle.close()?
-    let removed: Int = remove_file(path)?
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    remove_file(path)?
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
         check_int(written, 3),
         check_int(refused_code, 0 - 2),
         check_int(closed, 0),
-        check_int(removed, 0),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released, 0),
     ]))
 }
@@ -601,7 +603,7 @@ fn negative_capacity_status() -> Result[Int, IoError] {
 fn nested_status() -> Result[Int, IoError] {
     let status: Int = start_dir()?
     let inner = join_path(base_dir(), "inner")
-    let nested: Int = create_dir(inner)?
+    create_dir(inner)?
     let path = join_path(inner, "nested.txt")
     let writer: File = open(path, OpenMode.Write)?
     let written: Int = writer.handle.write("nested")?
@@ -609,21 +611,18 @@ fn nested_status() -> Result[Int, IoError] {
     let reader: File = open(path, OpenMode.Read)?
     let size: Int = reader.handle.size()?
     let closed_reader: Int = reader.handle.close()?
-    let removed: Int = remove_file(path)?
-    let removed_inner: Int = remove_dir(inner)?
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    remove_file(path)?
+    remove_dir(inner)?
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released_a = free_string(inner)
     let released_b = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
-        check_int(nested, 0),
         check_int(written, 6),
         check_int(closed, 0),
         check_int(size, 6),
         check_int(closed_reader, 0),
-        check_int(removed, 0),
-        check_int(removed_inner, 0),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released_a, 0),
         check_int(released_b, 0),
     ]))
@@ -647,8 +646,8 @@ fn wide_position_status() -> Result[Int, IoError] {
     let beyond_here: Int = reader.handle.seek(0, SeekFrom.Current)?
     let from_end: Int = reader.handle.seek(0 - 2, SeekFrom.End)?
     let closed: Int = reader.handle.close()?
-    let removed: Int = remove_file(path)?
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    remove_file(path)?
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
@@ -659,8 +658,7 @@ fn wide_position_status() -> Result[Int, IoError] {
         check_int(beyond_here, 4294967396),
         check_int(from_end, 3),
         check_int(closed, 0),
-        check_int(removed, 0),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released, 0),
     ]))
 }
@@ -675,8 +673,8 @@ fn utf8_path_status() -> Result[Int, IoError] {
     let status: Int = start_dir()?
     let folder = join_path(base_dir(), "中文目录")
     let stale_remove = remove_dir(folder)
-    let stale_code = int_status(stale_remove)
-    let made: Int = create_dir(folder)?
+    let stale_code = void_status(stale_remove)
+    create_dir(folder)?
     let folder_exists = exists(folder)
     let path = join_path(folder, "中文.txt")
     let written: Int = write_file(path, "中文内容")?
@@ -684,25 +682,22 @@ fn utf8_path_status() -> Result[Int, IoError] {
     let text: String = read_file(path)?
     let length = text.len()
     let freed_text = free_string(text)
-    let removed: Int = remove_file(path)?
+    remove_file(path)?
     let gone = exists(path)
-    let dropped: Int = remove_dir(folder)?
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    remove_dir(folder)?
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released_folder = free_string(folder)
     let released_path = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
         check_int(stale_code, 0 - 9),
-        check_int(made, 0),
         check_bool(folder_exists, true),
         check_int(written, 12),
         check_bool(path_exists, true),
         check_int(length, 12),
         check_int(freed_text, 0),
-        check_int(removed, 0),
         check_bool(gone, false),
-        check_int(dropped, 0),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released_folder, 0),
         check_int(released_path, 0),
     ]))
@@ -727,8 +722,8 @@ fn scope_close_status() -> Result[Int, IoError] {
     let seventh_slot: *const U8 = unsafe { first_slot + 6 }
     let byte_d: U8 = unsafe { *seventh_slot }
     let closed: Int = reader.handle.close()?
-    let removed: Int = remove_file(path)?
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    remove_file(path)?
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
@@ -738,8 +733,7 @@ fn scope_close_status() -> Result[Int, IoError] {
         check_int(byte_f as Int, 102),
         check_int(byte_d as Int, 100),
         check_int(closed, 0),
-        check_int(removed, 0),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released, 0),
     ]))
 }
@@ -772,8 +766,8 @@ fn early_close_status() -> Result[Int, IoError] {
     let fifth_slot: *const U8 = unsafe { first_slot + 4 }
     let byte_y: U8 = unsafe { *fifth_slot }
     let closed: Int = reader.handle.close()?
-    let removed: Int = remove_file(path)?
-    let empty_remove: Result[Int, IoError] = remove_dir(base_dir())
+    remove_file(path)?
+    let empty_remove: Result[Void, IoError] = remove_dir(base_dir())
     let released = free_string(path)
     return Result.Ok(sum_statuses([
         check_int(status, 0),
@@ -783,8 +777,7 @@ fn early_close_status() -> Result[Int, IoError] {
         check_int(byte_e as Int, 101),
         check_int(byte_y as Int, 121),
         check_int(closed, 0),
-        check_int(removed, 0),
-        check_int(int_status(empty_remove), 0),
+        check_int(void_status(empty_remove), 0),
         check_int(released, 0),
     ]))
 }

@@ -77,13 +77,13 @@ pub fn read_file(path: String) -> Result[String, IoError]
 
 pub fn exists(path: String) -> Bool
 
-pub fn remove_file(path: String) -> Result[Int, IoError]
+pub fn remove_file(path: String) -> Result[Void, IoError]
 
-pub fn rename_file(from: String, to: String) -> Result[Int, IoError]
+pub fn rename_file(from: String, to: String) -> Result[Void, IoError]
 
-pub fn create_dir(path: String) -> Result[Int, IoError]
+pub fn create_dir(path: String) -> Result[Void, IoError]
 
-pub fn remove_dir(path: String) -> Result[Int, IoError]
+pub fn remove_dir(path: String) -> Result[Void, IoError]
 
 pub fn join_path(parent: String, child: String) -> String
 
