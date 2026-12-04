@@ -6,10 +6,10 @@ use std.result.Result as Result
 // Assertions return 0 when the check holds and 1 when it fails, so a test
 // program can sum the statuses and return the total.
 //
-// assert_eq and assert_ne compare with the language `==` / `!=` operator.
-// Only integer, float, bool and string equality lower to machine code today;
-// array and enum arguments are rejected by the LLVM backend at build time.
-// Compare aggregates element by element instead.
+// assert_eq and assert_ne compare with the language `==` / `!=` operator, so
+// their arguments can be any value the operator accepts: numbers, `Bool`, `String`,
+// raw pointers, and structs, tuples, fixed arrays and enums compared component by
+// component.
 pub fn assert_eq[T](left: T, right: T) -> Int {
     if left == right {
         return 0

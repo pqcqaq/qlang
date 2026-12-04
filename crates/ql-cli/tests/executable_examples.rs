@@ -499,6 +499,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/95_sync_sizeof_builtin.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_aggregate_equality",
+            source_relative: "ramdon_tests/executable_examples/96_sync_aggregate_equality.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

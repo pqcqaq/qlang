@@ -43,8 +43,9 @@ use crate::naming::{
     bool_match_guard_block_name, compare_opcode, for_await_setup_block_name,
     for_await_tuple_check_block_name, for_await_tuple_item_block_name, for_iterable_slot_name,
     integer_cast_opcode, integer_llvm_bit_width, integer_match_dispatch_block_name,
-    integer_match_guard_block_name, integer_ty_is_signed, is_float_ty, is_integer_ty, is_void_ty,
-    llvm_place_name, llvm_slot_name, question_payload_block_name, signed_integer_min_literal,
+    integer_match_guard_block_name, integer_ty_is_signed, is_comparable_ty, is_float_ty,
+    is_integer_ty, is_pointer_ty, is_scalar_equality_ty, is_void_ty, llvm_place_name,
+    llvm_slot_name, question_payload_block_name, signed_integer_min_literal,
     transparent_backend_value_ty, void_ty,
 };
 use crate::shapes::{
@@ -6838,11 +6839,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         if *is_align { "alignof" } else { "sizeof" },
                     )
                     .expect("supported `sizeof`/`alignof` operands should lower to an ABI layout");
-                let value = if *is_align {
-                    layout.align
-                } else {
-                    layout.size
-                };
+                let value = if *is_align { layout.align } else { layout.size };
                 Some(LoweredValue {
                     ty: Ty::Builtin(BuiltinType::Int),
                     llvm_ty: "i64".to_owned(),
@@ -7648,6 +7645,11 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 if matches!(left.ty, Ty::Builtin(BuiltinType::String)) {
                     return self.render_string_binary_comparison(output, op, left, right);
                 }
+                if matches!(op, BinaryOp::EqEq | BinaryOp::BangEq)
+                    && !is_scalar_equality_ty(&left.ty)
+                {
+                    return self.render_structural_equality(output, op, left, right, span);
+                }
 
                 let temp = self.fresh_temp();
                 let opcode = compare_opcode(op, &left.ty);
@@ -7665,6 +7667,311 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             BinaryOp::Assign => {
                 panic!("prepared functions should not contain assignment expressions")
             }
+        }
+    }
+
+    /// `==`/`!=` on a struct, enum, tuple or fixed array: the two values are
+    /// equal when every component is equal. `!=` is the negation of the same
+    /// comparison instead of a second walk over the components.
+    fn render_structural_equality(
+        &mut self,
+        output: &mut String,
+        op: BinaryOp,
+        left: LoweredValue,
+        right: LoweredValue,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let equal = self.render_structurally_equal(output, &left, &right, span)?;
+        let repr = match op {
+            BinaryOp::EqEq => equal,
+            BinaryOp::BangEq => {
+                let temp = self.fresh_temp();
+                let _ = writeln!(output, "  {temp} = xor i1 {equal}, true");
+                temp
+            }
+            _ => unreachable!("structural equality should only render `==` and `!=`"),
+        };
+        Some(LoweredValue {
+            ty: Ty::Builtin(BuiltinType::Bool),
+            llvm_ty: "i1".to_owned(),
+            repr,
+        })
+    }
+
+    /// The `i1` operand holding whether both aggregates are structurally equal,
+    /// or the `true` constant when the type has no components to compare.
+    fn render_structurally_equal(
+        &mut self,
+        output: &mut String,
+        left: &LoweredValue,
+        right: &LoweredValue,
+        span: Span,
+    ) -> Option<String> {
+        if matches!(left.ty, Ty::Builtin(BuiltinType::String)) {
+            return Some(
+                self.render_string_binary_comparison(
+                    output,
+                    BinaryOp::EqEq,
+                    left.clone(),
+                    right.clone(),
+                )?
+                .repr,
+            );
+        }
+
+        match (&left.ty, &right.ty) {
+            (Ty::Array { element, len }, Ty::Array { .. }) => {
+                let len = known_array_len(len)
+                    .expect("supported fixed-array values should have a concrete length");
+                let element_llvm_ty = self
+                    .emitter
+                    .lower_llvm_type(element, span, "structural equality array element")
+                    .expect("supported fixed-array elements should lower to LLVM types");
+                let mut accumulated: Option<String> = None;
+                for index in 0..len {
+                    let left_item = self.extract_aggregate_value(
+                        output,
+                        left,
+                        index,
+                        element.as_ref().clone(),
+                        element_llvm_ty.clone(),
+                    );
+                    let right_item = self.extract_aggregate_value(
+                        output,
+                        right,
+                        index,
+                        element.as_ref().clone(),
+                        element_llvm_ty.clone(),
+                    );
+                    let equal =
+                        self.render_structurally_equal(output, &left_item, &right_item, span)?;
+                    accumulated =
+                        Some(self.accumulate_equality(output, accumulated, &equal, "and"));
+                }
+                Some(accumulated.unwrap_or_else(|| "true".to_owned()))
+            }
+            (Ty::Tuple(items), Ty::Tuple(_)) => {
+                let mut accumulated: Option<String> = None;
+                for (index, item) in items.iter().enumerate() {
+                    let item_llvm_ty = self
+                        .emitter
+                        .lower_llvm_type(item, span, "structural equality tuple item")
+                        .expect("supported tuple items should lower to LLVM types");
+                    let left_item = self.extract_aggregate_value(
+                        output,
+                        left,
+                        index,
+                        item.clone(),
+                        item_llvm_ty.clone(),
+                    );
+                    let right_item = self.extract_aggregate_value(
+                        output,
+                        right,
+                        index,
+                        item.clone(),
+                        item_llvm_ty,
+                    );
+                    let equal =
+                        self.render_structurally_equal(output, &left_item, &right_item, span)?;
+                    accumulated =
+                        Some(self.accumulate_equality(output, accumulated, &equal, "and"));
+                }
+                Some(accumulated.unwrap_or_else(|| "true".to_owned()))
+            }
+            _ => {
+                if let Ok(fields) =
+                    self.emitter
+                        .struct_field_lowerings(&left.ty, span, "structural equality")
+                {
+                    let mut accumulated: Option<String> = None;
+                    for (index, field) in fields.iter().enumerate() {
+                        let left_field = self.extract_aggregate_value(
+                            output,
+                            left,
+                            index,
+                            field.ty.clone(),
+                            field.llvm_ty.clone(),
+                        );
+                        let right_field = self.extract_aggregate_value(
+                            output,
+                            right,
+                            index,
+                            field.ty.clone(),
+                            field.llvm_ty.clone(),
+                        );
+                        let equal = self.render_structurally_equal(
+                            output,
+                            &left_field,
+                            &right_field,
+                            span,
+                        )?;
+                        accumulated =
+                            Some(self.accumulate_equality(output, accumulated, &equal, "and"));
+                    }
+                    return Some(accumulated.unwrap_or_else(|| "true".to_owned()));
+                }
+
+                if let Ok(enum_lowering) =
+                    self.emitter
+                        .enum_lowering(&left.ty, span, "structural equality")
+                {
+                    return self.render_enum_structurally_equal(
+                        output,
+                        left,
+                        right,
+                        &enum_lowering,
+                        span,
+                    );
+                }
+
+                if is_pointer_ty(&left.ty) || is_comparable_ty(&left.ty) {
+                    let temp = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {temp} = {} {} {}, {}",
+                        compare_opcode(BinaryOp::EqEq, &left.ty),
+                        left.llvm_ty,
+                        left.repr,
+                        right.repr
+                    );
+                    return Some(temp);
+                }
+
+                None
+            }
+        }
+    }
+
+    /// Two enum values are equal when their tags match and the payload of that
+    /// variant compares equal field by field. Only the active variant's payload
+    /// is compared: the other variants overlay the same storage, so reading them
+    /// would compare unrelated bytes.
+    fn render_enum_structurally_equal(
+        &mut self,
+        output: &mut String,
+        left: &LoweredValue,
+        right: &LoweredValue,
+        enum_lowering: &EnumLowering,
+        span: Span,
+    ) -> Option<String> {
+        let left_tag = self.extract_aggregate_value(
+            output,
+            left,
+            0,
+            Ty::Builtin(BuiltinType::Int),
+            "i64".to_owned(),
+        );
+        let right_tag = self.extract_aggregate_value(
+            output,
+            right,
+            0,
+            Ty::Builtin(BuiltinType::Int),
+            "i64".to_owned(),
+        );
+        let tags_equal = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {tags_equal} = icmp eq i64 {}, {}",
+            left_tag.repr, right_tag.repr
+        );
+
+        let left_slot = self.materialize_loadable_value_slot(output, left);
+        let right_slot = self.materialize_loadable_value_slot(output, right);
+
+        let mut variant_matches: Option<String> = None;
+        for (index, variant) in enum_lowering.variants.iter().enumerate() {
+            let active = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {active} = icmp eq i64 {}, {index}",
+                left_tag.repr
+            );
+
+            if variant.fields.is_empty() {
+                variant_matches =
+                    Some(self.accumulate_equality(output, variant_matches, &active, "or"));
+                continue;
+            }
+
+            let variant_payload_llvm_ty = variant
+                .payload_llvm_ty
+                .as_ref()
+                .expect("enum variants with fields should have a payload type")
+                .clone();
+            let left_payload_ptr =
+                self.enum_variant_payload_ptr(output, &left_slot, enum_lowering, variant);
+            let right_payload_ptr =
+                self.enum_variant_payload_ptr(output, &right_slot, enum_lowering, variant);
+
+            let mut payload_equal: Option<String> = None;
+            for (field_index, field) in variant.fields.iter().enumerate() {
+                let left_field_ptr = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {left_field_ptr} = getelementptr inbounds {variant_payload_llvm_ty}, ptr {left_payload_ptr}, i32 0, i32 {field_index}"
+                );
+                let right_field_ptr = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {right_field_ptr} = getelementptr inbounds {variant_payload_llvm_ty}, ptr {right_payload_ptr}, i32 0, i32 {field_index}"
+                );
+                let left_field = self.render_loaded_pointer_value(
+                    output,
+                    left_field_ptr,
+                    field.ty.clone(),
+                    span,
+                );
+                let right_field = self.render_loaded_pointer_value(
+                    output,
+                    right_field_ptr,
+                    field.ty.clone(),
+                    span,
+                );
+                let equal =
+                    self.render_structurally_equal(output, &left_field, &right_field, span)?;
+                payload_equal =
+                    Some(self.accumulate_equality(output, payload_equal, &equal, "and"));
+            }
+
+            let payload_equal = payload_equal.unwrap_or_else(|| "true".to_owned());
+            let variant_equal = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {variant_equal} = and i1 {active}, {payload_equal}"
+            );
+            variant_matches =
+                Some(self.accumulate_equality(output, variant_matches, &variant_equal, "or"));
+        }
+
+        match variant_matches {
+            Some(variant_matches) => {
+                let result = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {result} = and i1 {tags_equal}, {variant_matches}"
+                );
+                Some(result)
+            }
+            None => Some(tags_equal),
+        }
+    }
+
+    /// Fold `next` into `accumulated` with `opcode`, starting the fold from the
+    /// identity of `and` (`true`) or `or` (`false`).
+    fn accumulate_equality(
+        &mut self,
+        output: &mut String,
+        accumulated: Option<String>,
+        next: &str,
+        opcode: &str,
+    ) -> String {
+        match accumulated {
+            Some(previous) => {
+                let temp = self.fresh_temp();
+                let _ = writeln!(output, "  {temp} = {opcode} i1 {previous}, {next}");
+                temp
+            }
+            None => next.to_owned(),
         }
     }
 
@@ -8232,11 +8539,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         if *is_align { "alignof" } else { "sizeof" },
                     )
                     .expect("supported `sizeof`/`alignof` operands should lower to an ABI layout");
-                let value = if *is_align {
-                    layout.align
-                } else {
-                    layout.size
-                };
+                let value = if *is_align { layout.align } else { layout.size };
                 LoweredValue {
                     ty: Ty::Builtin(BuiltinType::Int),
                     llvm_ty: "i64".to_owned(),

@@ -18,7 +18,7 @@ use crate::types::{
     GenericBindings, Ty, TyArrayLen, generic_type_substitutions, infer_generic_bindings,
     integer_bit_width, integer_value_fits, integer_value_fits_i128, item_display_name,
     local_item_for_import_binding, lower_type, never_ty, none_null_pointer_ty,
-    substitute_generic_bindings, substitute_generic_ty, void_ty,
+    structurally_comparable, substitute_generic_bindings, substitute_generic_ty, void_ty,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -226,8 +226,16 @@ impl<'a> Checker<'a> {
     /// Equality reads no operand as the expected type, so it has to be symmetric:
     /// `a == b` and `b == a` must reach the same verdict. Assignment and call
     /// arguments keep the directed `value_compatible` rules.
+    ///
+    /// Both operands must also be structurally comparable: the backend lowers
+    /// `==` on an aggregate by comparing it component by component, so a pair of
+    /// value types it cannot take apart (a struct with a `Void` field, a
+    /// function value) would type check here and only fail in code generation.
+    /// Asking the backend's own predicate keeps the two passes agreeing.
     fn equality_compatible(&self, left: &Ty, right: &Ty) -> bool {
-        self.value_compatible(left, right) || self.value_compatible(right, left)
+        (self.value_compatible(left, right) || self.value_compatible(right, left))
+            && structurally_comparable(self.module, self.resolution, left)
+            && structurally_comparable(self.module, self.resolution, right)
     }
 
     /// `none` is a raw pointer value only, so comparing it against a non-pointer is
@@ -5203,18 +5211,30 @@ impl<'a> Checker<'a> {
                 if self.equality_compatible(&left_ty, &right_ty) {
                     Ty::Builtin(ql_resolve::BuiltinType::Bool)
                 } else {
-                    self.diagnostics.push(
-                        Diagnostic::error(format!(
+                    // Two compatible operands the backend still cannot take
+                    // apart get their own message: the operand pair is not the
+                    // problem, the fact that it has no component-wise
+                    // comparison is.
+                    let message = if self.value_compatible(&left_ty, &right_ty)
+                        || self.value_compatible(&right_ty, &left_ty)
+                    {
+                        format!(
+                            "equality operator `{}` expects structurally comparable operands, found `{}` and `{}`",
+                            op_text(op),
+                            left_ty,
+                            right_ty
+                        )
+                    } else {
+                        format!(
                             "equality operator `{}` expects compatible operands, found `{}` and `{}`",
                             op_text(op),
                             left_ty,
                             right_ty
-                        ))
-                        .with_label(
-                            Label::new(self.module.expr(expr_id).span)
-                                .with_message("expression here"),
-                        ),
-                    );
+                        )
+                    };
+                    self.diagnostics.push(Diagnostic::error(message).with_label(
+                        Label::new(self.module.expr(expr_id).span).with_message("expression here"),
+                    ));
                     Ty::Unknown
                 }
             }

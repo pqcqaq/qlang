@@ -799,6 +799,240 @@ pub(crate) fn item_display_name(module: &Module, item_id: ItemId) -> String {
     }
 }
 
+/// Whether `ty`'s values can be compared for structural equality: every
+/// component of a struct, enum payload, tuple or fixed array is itself
+/// comparable, recursively.
+///
+/// The backend lowers `==` on an aggregate as a comparison of every component
+/// in turn, so it can only accept the types this predicate accepts. Type
+/// checking asks the same question, which keeps `ql check` and `ql build` from
+/// disagreeing about one comparison: a struct with a `Void` field is rejected by
+/// both instead of type checking and then failing during code generation.
+///
+/// The comparable leaves are the ones the backend can compare on its own:
+/// integers, floats, `Bool`, `String` (by contents), and raw pointers (by
+/// address). A function value is not comparable; `Unknown` and generic
+/// parameters stay accepted so a generic body still type checks before it is
+/// instantiated.
+pub fn structurally_comparable(module: &Module, resolution: &ResolutionMap, ty: &Ty) -> bool {
+    structurally_comparable_inner(module, resolution, ty, 0)
+}
+
+/// Bounds the recursion so a recursive aggregate reached by value, which has no
+/// finite layout, terminates instead of recursing until the stack overflows.
+const MAX_STRUCTURAL_COMPARABILITY_DEPTH: usize = 64;
+
+fn structurally_comparable_inner(
+    module: &Module,
+    resolution: &ResolutionMap,
+    ty: &Ty,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_STRUCTURAL_COMPARABILITY_DEPTH {
+        return false;
+    }
+
+    if let Some(target) = transparent_value_alias_target(module, resolution, ty) {
+        return structurally_comparable_inner(module, resolution, &target, depth + 1);
+    }
+
+    match ty {
+        Ty::Unknown | Ty::Generic(_) => true,
+        Ty::Builtin(builtin) => matches!(
+            builtin,
+            BuiltinType::Bool
+                | BuiltinType::Int
+                | BuiltinType::UInt
+                | BuiltinType::I8
+                | BuiltinType::I16
+                | BuiltinType::I32
+                | BuiltinType::I64
+                | BuiltinType::ISize
+                | BuiltinType::U8
+                | BuiltinType::U16
+                | BuiltinType::U32
+                | BuiltinType::U64
+                | BuiltinType::USize
+                | BuiltinType::F32
+                | BuiltinType::F64
+                | BuiltinType::String
+        ),
+        Ty::Pointer { .. } => true,
+        Ty::Array { element, .. } => {
+            structurally_comparable_inner(module, resolution, element, depth + 1)
+        }
+        Ty::Tuple(items) => items
+            .iter()
+            .all(|item| structurally_comparable_inner(module, resolution, item, depth + 1)),
+        Ty::Item { item_id, args, .. } => {
+            structurally_comparable_item(module, resolution, *item_id, args, depth)
+        }
+        Ty::Import { path, args } | Ty::Named { path, args } => {
+            match resolve_local_aggregate_item(module, resolution, path) {
+                Some(item_id) => {
+                    structurally_comparable_item(module, resolution, item_id, args, depth)
+                }
+                None => false,
+            }
+        }
+        Ty::Callable { .. } | Ty::TaskHandle(_) => false,
+    }
+}
+
+fn structurally_comparable_item(
+    module: &Module,
+    resolution: &ResolutionMap,
+    item_id: ItemId,
+    args: &[Ty],
+    depth: usize,
+) -> bool {
+    match &module.item(item_id).kind {
+        ItemKind::Struct(struct_decl) => generic_type_substitutions(&struct_decl.generics, args)
+            .is_some_and(|substitutions| {
+                struct_decl.fields.iter().all(|field| {
+                    structurally_comparable_inner(
+                        module,
+                        resolution,
+                        &substitute_generic_ty(
+                            lower_type(module, resolution, field.ty),
+                            &substitutions,
+                        ),
+                        depth + 1,
+                    )
+                })
+            }),
+        ItemKind::Enum(enum_decl) => generic_type_substitutions(&enum_decl.generics, args)
+            .is_some_and(|substitutions| {
+                enum_decl
+                    .variants
+                    .iter()
+                    .all(|variant| match &variant.fields {
+                        ql_hir::VariantFields::Unit => true,
+                        ql_hir::VariantFields::Tuple(items) => items.iter().all(|&item| {
+                            structurally_comparable_inner(
+                                module,
+                                resolution,
+                                &substitute_generic_ty(
+                                    lower_type(module, resolution, item),
+                                    &substitutions,
+                                ),
+                                depth + 1,
+                            )
+                        }),
+                        ql_hir::VariantFields::Struct(fields) => fields.iter().all(|field| {
+                            structurally_comparable_inner(
+                                module,
+                                resolution,
+                                &substitute_generic_ty(
+                                    lower_type(module, resolution, field.ty),
+                                    &substitutions,
+                                ),
+                                depth + 1,
+                            )
+                        }),
+                    })
+            }),
+        // An opaque alias has no components to compare, and every other item
+        // kind is not a value type.
+        ItemKind::TypeAlias(_)
+        | ItemKind::Function(_)
+        | ItemKind::Const(_)
+        | ItemKind::Static(_)
+        | ItemKind::Trait(_)
+        | ItemKind::Impl(_)
+        | ItemKind::Extend(_)
+        | ItemKind::ExternBlock(_) => false,
+    }
+}
+
+/// The target of a transparent `type` alias; `None` when `ty` is not one.
+fn transparent_value_alias_target(
+    module: &Module,
+    resolution: &ResolutionMap,
+    ty: &Ty,
+) -> Option<Ty> {
+    let Ty::Item { item_id, args, .. } = ty else {
+        return None;
+    };
+    let ItemKind::TypeAlias(alias) = &module.item(*item_id).kind else {
+        return None;
+    };
+    if alias.is_opaque || alias.generics.len() != args.len() {
+        return None;
+    }
+    let substitutions = generic_type_substitutions(&alias.generics, args)?;
+    Some(substitute_generic_ty(
+        lower_type(module, resolution, alias.ty),
+        &substitutions,
+    ))
+}
+
+/// The struct or enum item a `Ty::Import`/`Ty::Named` path names, resolved by
+/// the same rule code generation uses: only a package-qualified spelling
+/// (`qual.S`) resolves by its last segment, and only when the leading segment
+/// really names an import of this module.
+fn resolve_local_aggregate_item(
+    module: &Module,
+    resolution: &ResolutionMap,
+    path: &str,
+) -> Option<ItemId> {
+    let segments: Vec<&str> = path.split('.').collect();
+    let (qualifier, name) = (segments.first()?, segments.last()?);
+    if segments.len() < 2 || qualifier == name || names_local_type_item(module, qualifier) {
+        return None;
+    }
+    if !names_imported_module(module, resolution, qualifier) {
+        return None;
+    }
+
+    let mut candidates =
+        module
+            .items
+            .iter()
+            .copied()
+            .filter(|item_id| match &module.item(*item_id).kind {
+                ItemKind::Struct(struct_decl) => struct_decl.name == *name,
+                ItemKind::Enum(enum_decl) => enum_decl.name == *name,
+                _ => false,
+            });
+    let item_id = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    Some(item_id)
+}
+
+fn names_local_type_item(module: &Module, name: &str) -> bool {
+    module
+        .items
+        .iter()
+        .copied()
+        .any(|item_id| match &module.item(item_id).kind {
+            ItemKind::Struct(struct_decl) => struct_decl.name == name,
+            ItemKind::Enum(enum_decl) => enum_decl.name == name,
+            _ => false,
+        })
+}
+
+/// Whether `name` heads an import of this module, either as the first segment
+/// of a `use` path or as a module-scope import binding.
+fn names_imported_module(module: &Module, resolution: &ResolutionMap, name: &str) -> bool {
+    module.uses.iter().any(|use_decl| {
+        use_decl
+            .prefix
+            .segments
+            .first()
+            .is_some_and(|first| first == name)
+    }) || resolution
+        .scopes
+        .scopes()
+        .iter()
+        .flat_map(|scope| scope.type_bindings.iter())
+        .any(|binding| {
+            binding.name == name && matches!(binding.resolution, TypeResolution::Import(_))
+        })
+}
+
 pub(crate) fn void_ty() -> Ty {
     Ty::Builtin(BuiltinType::Void)
 }

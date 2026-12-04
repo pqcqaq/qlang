@@ -276,6 +276,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/sizeof_builtin.ll",
             context: "`sizeof`/`alignof` fold to integer literals in the IR: `sizeof(Int)`=8, `sizeof(U8)`=1, `sizeof(Pair)`=16, `sizeof(*mut Int)`=8, `alignof(U16)`=2, `alignof(Pair)`=8, and `sizeof(Pair) * 2` is a constant `mul i64 16, 2`, with no `sizeof` call and no `sizeof` symbol anywhere",
         },
+        CoreIrCase {
+            name: "aggregate_equality_llvm_ir",
+            source_relative: "fixtures/codegen/pass/aggregate_equality.ql",
+            expected_relative: "tests/codegen/pass/aggregate_equality.ll",
+            context: "`==`/`!=` on a struct, a fixed array, a tuple and an enum compares one component at a time: every field of a struct, every element of an array or tuple and every field of the enum's active variant is read with `extractvalue` (or a `getelementptr` into the payload slot) and folded with `and i1`, an enum also compares the two tags first, a `String` field reuses the `memcmp` helper, and `!=` is one `xor i1 ... , true` over the same comparison LLVM IR regression",
+        },
     ]
 }
 

@@ -12,7 +12,7 @@ use ql_mir::{
 use ql_resolve::{BuiltinType, TypeResolution, ValueResolution};
 use ql_runtime::{RuntimeHook, RuntimeHookSignature};
 use ql_span::Span;
-use ql_typeck::{MethodTarget, Ty, TyArrayLen, lower_type};
+use ql_typeck::{MethodTarget, Ty, TyArrayLen, lower_type, structurally_comparable};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
@@ -7469,13 +7469,23 @@ impl<'a> ModuleEmitter<'a> {
                 if is_pointer_ty(&left_ty) {
                     return Some(Ty::Builtin(BuiltinType::Bool));
                 }
-                if is_comparable_ty(&left_ty) || matches!(left_ty, Ty::Builtin(BuiltinType::String))
+                // Equality on an aggregate compares it component by component, so
+                // it needs every component to be comparable on its own. A generic
+                // operand is excluded: it is not a value the renderer can take
+                // apart, and a comparison inside a generic body is checked once
+                // that body is instantiated.
+                if is_comparable_ty(&left_ty)
+                    || matches!(left_ty, Ty::Builtin(BuiltinType::String))
+                    || (!matches!(left_ty, Ty::Generic(_))
+                        && structurally_comparable(self.input.hir, self.input.resolution, &left_ty))
                 {
                     Some(Ty::Builtin(BuiltinType::Bool))
                 } else {
                     diagnostics.push(unsupported(
                         span,
-                        "LLVM IR backend foundation only supports integer, float, bool, or string equality comparisons",
+                        format!(
+                            "LLVM IR backend foundation cannot compare `{left_ty}` structurally"
+                        ),
                     ));
                     None
                 }

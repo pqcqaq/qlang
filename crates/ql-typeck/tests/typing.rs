@@ -4273,6 +4273,214 @@ fn main() -> Bool {
 }
 
 #[test]
+fn accepts_equality_between_aggregate_values() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+enum Shape {
+    Dot,
+    Circle(Int),
+}
+
+fn same_points(left: Point, right: Point) -> Bool {
+    return left == right
+}
+
+fn same_tuples(left: (Int, Bool), right: (Int, Bool)) -> Bool {
+    return left != right
+}
+
+fn same_arrays(left: [Int; 2], right: [Int; 2]) -> Bool {
+    return left == right
+}
+
+fn same_shapes(left: Shape, right: Shape) -> Bool {
+    return left == right
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_equality_between_structurally_incomparable_aggregates() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Holder {
+    value: Int,
+    nothing: Void,
+}
+
+fn main() -> Int {
+    let first: Holder = Holder { value: 1, nothing: nothing() }
+    let second: Holder = Holder { value: 1, nothing: nothing() }
+    if first == second {
+        return 1
+    }
+    return 0
+}
+
+fn nothing() -> Void {
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| message
+            == "equality operator `==` expects structurally comparable operands, found `Holder` and `Holder`"),
+        "expected a structural comparability diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_equality_between_structurally_incomparable_nested_aggregates() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Holder {
+    value: Int,
+    nothing: Void,
+}
+
+struct Nested {
+    holder: Holder,
+    label: String,
+}
+
+fn main() -> Int {
+    let first: Nested = Nested { holder: Holder { value: 1, nothing: nothing() }, label: "a" }
+    let second: Nested = Nested { holder: Holder { value: 1, nothing: nothing() }, label: "a" }
+    if first != second {
+        return 1
+    }
+    return 0
+}
+
+fn nothing() -> Void {
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| message
+            == "equality operator `!=` expects structurally comparable operands, found `Nested` and `Nested`"),
+        "expected a structural comparability diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_equality_between_enum_payload_aggregates_with_an_incomparable_variant() {
+    let diagnostics = diagnostic_messages(
+        r#"
+enum Choice {
+    Nothing,
+    Value(Int),
+    Holder(Void),
+}
+
+fn main() -> Int {
+    let first: Choice = Choice.Value(1)
+    let second: Choice = Choice.Value(1)
+    if first == second {
+        return 1
+    }
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| message
+            == "equality operator `==` expects structurally comparable operands, found `Choice` and `Choice`"),
+        "expected a structural comparability diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_equality_between_aggregates_with_comparable_leaves_only() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Mixed {
+    text: String,
+    pair: (Int, Bool),
+    list: [Int; 3],
+}
+
+enum Tagged {
+    Empty,
+    Text(String),
+    Pair { first: Int, second: Int },
+}
+
+fn same_mixed(left: Mixed, right: Mixed) -> Bool {
+    return left == right
+}
+
+fn same_tagged(left: Tagged, right: Tagged) -> Bool {
+    return left != right
+}
+
+fn same_tuples(left: (Mixed, Tagged), right: (Mixed, Tagged)) -> Bool {
+    return left == right
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_equality_between_aggregates_held_in_a_transparent_alias() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+type Spot = Point
+
+type Spots = [Point; 2]
+
+fn same_spots(left: Spot, right: Spot) -> Bool {
+    return left == right
+}
+
+fn same_lists(left: Spots, right: Spots) -> Bool {
+    return left != right
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn accepts_bitwise_and_shift_expressions_on_int_operands() {
     let diagnostics = diagnostic_messages(
         r#"
@@ -6429,9 +6637,8 @@ fn main() -> Int {
     );
 
     assert!(
-        messages.iter().any(|message| message.contains(
-            "`sizeof` does not accept a type without a layout, found `Never`"
-        )),
+        messages.iter().any(|message| message
+            .contains("`sizeof` does not accept a type without a layout, found `Never`")),
         "expected the no-layout diagnostic for `sizeof(Never)`, got {messages:?}"
     );
 }
@@ -6447,9 +6654,8 @@ fn main() -> Int {
     );
 
     assert!(
-        messages.iter().any(|message| message.contains(
-            "`alignof` does not accept a type without a layout, found `Void`"
-        )),
+        messages.iter().any(|message| message
+            .contains("`alignof` does not accept a type without a layout, found `Void`")),
         "expected the no-layout diagnostic for `alignof(Void)`, got {messages:?}"
     );
 }
@@ -6465,9 +6671,8 @@ fn main() -> Int {
     );
 
     assert!(
-        messages.iter().any(|message| message.contains(
-            "`sizeof` does not accept a type without a layout, found `(Int) -> Int`"
-        )),
+        messages.iter().any(|message| message
+            .contains("`sizeof` does not accept a type without a layout, found `(Int) -> Int`")),
         "expected the no-layout diagnostic for `sizeof((Int) -> Int)`, got {messages:?}"
     );
 }

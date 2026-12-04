@@ -498,6 +498,12 @@ pub(crate) fn is_pointer_ty(ty: &Ty) -> bool {
     matches!(ty, Ty::Pointer { .. })
 }
 
+/// True when `eq`/`ne` on `ty` lowers to a single scalar compare instead of
+/// the component-wise walk an aggregate needs.
+pub(crate) fn is_scalar_equality_ty(ty: &Ty) -> bool {
+    is_pointer_ty(ty) || is_comparable_ty(ty)
+}
+
 pub(crate) fn is_pointer_equality(op: BinaryOp) -> bool {
     matches!(op, BinaryOp::EqEq | BinaryOp::BangEq)
 }

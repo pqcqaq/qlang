@@ -50,9 +50,10 @@ fn main() -> Int {
 
     let left: [Int; 3] = [1, 2, 3]
     let right: [Int; 3] = [1, 2, 3]
-    let element_wise_check = sum([assert_eq(left[0], right[0]), assert_eq(left[1], right[1]), assert_eq(left[2], right[2])])
-    if element_wise_check != 0 { return 17 }
+    let other: [Int; 3] = [1, 2, 4]
+    let aggregate_check = sum([assert_eq(left, right), assert_ne(left, other)])
+    if aggregate_check != 0 { return 17 }
 
-    let status_total = eq_pass + ne_pass + some_pass + none_pass + ok_pass + err_pass + element_wise_check
+    let status_total = eq_pass + ne_pass + some_pass + none_pass + ok_pass + err_pass + aggregate_check
     return assert_eq(status_total, 0)
 }
