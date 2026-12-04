@@ -124,6 +124,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 `ql fmt --write` 先在同目录写临时文件，再原子替换。证据：`crates/ql-driver/src/atomic_write.rs:8`。它保留注释原文，只规范化注释周围的排版，实测于 2026-12-03。内容没有变化时不写盘——`.qi` 的新鲜度按修改时间判定，一次空转的 `ql fmt --write` 不该把接口产物变成 stale（实测于 2026-12-03：对已 canonical 的源再跑一次，修改时间不变）。
 
+`ql check <包内单个 .ql 文件>` **不检查你给的那个文件**（2026-12-04 实测，`target/lead11/p7`）：`ql check app/src/main.ql` 与 `ql check app/standalone.ql`（后者不在任何 target 里、含类型错误）都只输出 `ok: …\src\main.ql` 并退出 0。原因是 `crates/ql-cli/src/check_command.rs` 的 `check_path` 把「包内源文件」直接路由成整包检查（`resolve_project_check_command_scope` → `Project`，见 `crates/ql-cli/src/project_targets/paths.rs:93-109`），交给 `check_package_path` 分析包的全部模块，传入的 `path` 只用于定位清单。所以拿它当「这个文件能编过吗」的证据会得出错误结论——单个文件要用 `ql build x.ql --emit exe`。修法：`path` 是 `.ql` 文件时走文件模式（`check_files_path` 已经给每个文件套了它所属包的一次性上下文，见 `crates/ql-cli/src/check_files_context.rs:1-22`），但 `411dae2f` 把「包内文件」显式收敛到包，改动要先确认 `crates/ql-cli/tests/project_check_*` 的期望。
 `ql check stdlib/examples/starter` 退出 0。`ql run stdlib/examples/starter` 退出 0。实测。
 
 阶段 A 的出口门——一个纯 Qlang 程序走通 `ql build` + `ql run` 全链路——是 `examples/stdlib-pipeline`（793 行，依赖 `std.string` 与 `std.io`，非 workspace 成员）。它现在有回归：`crates/ql-cli/tests/project_run_examples_pipeline.rs` 从 workspace 根 `ql run examples/stdlib-pipeline`（就地、临时目录不参与），断言退出码 42、stdout/stderr 皆空、`target/examples/stdlib-pipeline/summary.tsv` 的前四行恰为 `# records: 7` / `# skipped: 5` / `# keys: 4` / `# total: 139`，所以示例一旦坏掉（如 `std.io.read_all` 改名成 `read_file` 那次）会失败而不是腐烂成静默。实测 2026-12-01。
