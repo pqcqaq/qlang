@@ -650,9 +650,10 @@ fn split_into_buffer(text: String, separator: String, buffer: *mut String, capac
 // Rule 1 of `docs/design/stdlib-api.md`: the first parameter *is* the value
 // being operated on, so these are methods, and a caller writes `text.len()`
 // rather than `std.string.len(text)`. The byte-level functions above stay in
-// this file as private helpers: they take the receiver by value, which is the
-// one form an `extend` body can always pass (`&self` is rejected, see the
-// package comment).
+// this file as private helpers: they take the receiver by value, so a method
+// that already holds a `&self` receiver loads it once and passes that copy on.
+// A method that only reads the receiver is `&self` rather than `self`, so a
+// `let` binding or a temporary can call it.
 //
 // Rule 5: a read that can miss returns `Option`, and an action that can fail
 // returns `Result` -- there is no `-1` and there is no status `Int` on this
@@ -671,10 +672,9 @@ fn split_into_buffer(text: String, separator: String, buffer: *mut String, capac
 extend String {
     /// The data pointer half of the record, `{ ptr, i64 }`'s first field,
     /// for a caller that hands the bytes to a C function or releases the block.
-    /// `len` answers the other half. Read through the receiver's own address,
-    /// the same way every private helper in this file does, because `&self` is
-    /// not available in an `extend` body.
-    pub fn cell(self) -> *const U8 {
+    /// `len` answers the other half. `address_of` reads the same half through
+    /// the receiver's own address.
+    pub fn cell(&self) -> *const U8 {
         return address_of(self)
     }
 
@@ -702,18 +702,18 @@ extend String {
 
     /// Byte length, not the character count: the ABI stores bytes and this
     /// package never decodes UTF-8.
-    pub fn len(self) -> Int {
+    pub fn len(&self) -> Int {
         return width_of(self)
     }
 
-    pub fn is_empty(self) -> Bool {
+    pub fn is_empty(&self) -> Bool {
         return width_of(self) == 0
     }
 
     /// The byte at `index`, or `Option.None` when `index` is out of range --
     /// `-1` used to stand for the miss and could collide with no byte value,
     /// but it also read as "program failed" in a process exit code.
-    pub fn byte_at(self, index: Int) -> Option[Int] {
+    pub fn byte_at(&self, index: Int) -> Option[Int] {
         let byte: Int = byte_at_index(self, index)
         if byte < 0 {
             return Option.None
@@ -724,21 +724,21 @@ extend String {
     /// The lexicographic three way comparison, `-1` / `0` / `1`. The three
     /// values are the comparison's own result, not a miss: `starts_with`,
     /// `ends_with` and the sort call sites depend on the sign only.
-    pub fn order(self, other: String) -> Int {
+    pub fn order(&self, other: String) -> Int {
         return order_text(self, other)
     }
 
-    pub fn starts_with(self, prefix: String) -> Bool {
+    pub fn starts_with(&self, prefix: String) -> Bool {
         return starts_with_text(self, prefix)
     }
 
-    pub fn ends_with(self, suffix: String) -> Bool {
+    pub fn ends_with(&self, suffix: String) -> Bool {
         return ends_with_text(self, suffix)
     }
 
     /// The first byte offset where `needle` matches, or `Option.None`. An
     /// empty needle matches at `0`, the empty substring convention.
-    pub fn index_of(self, needle: String) -> Option[Int] {
+    pub fn index_of(&self, needle: String) -> Option[Int] {
         let offset: Int = index_of_text(self, needle)
         if offset < 0 {
             return Option.None
@@ -748,7 +748,7 @@ extend String {
 
     /// The last byte offset where `needle` matches, or `Option.None`. An empty
     /// needle reports the byte length, the last position it matches at.
-    pub fn last_index_of(self, needle: String) -> Option[Int] {
+    pub fn last_index_of(&self, needle: String) -> Option[Int] {
         let offset: Int = last_index_of_text(self, needle)
         if offset < 0 {
             return Option.None
@@ -756,7 +756,7 @@ extend String {
         return Option.Some(offset)
     }
 
-    pub fn contains(self, needle: String) -> Bool {
+    pub fn contains(&self, needle: String) -> Bool {
         return contains_text(self, needle)
     }
 

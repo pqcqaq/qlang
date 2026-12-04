@@ -16,27 +16,27 @@ pub fn adopt(block: *U8, bytes: Int) -> String
 pub fn join[N](values: [String; N], separator: String) -> String
 
 extend String {
-    pub fn cell(self) -> *const U8
+    pub fn cell(&self) -> *const U8
 
     pub fn set_byte(var self, index: Int, byte: Int) -> Bool
 
-    pub fn len(self) -> Int
+    pub fn len(&self) -> Int
 
-    pub fn is_empty(self) -> Bool
+    pub fn is_empty(&self) -> Bool
 
-    pub fn byte_at(self, index: Int) -> Option[Int]
+    pub fn byte_at(&self, index: Int) -> Option[Int]
 
-    pub fn order(self, other: String) -> Int
+    pub fn order(&self, other: String) -> Int
 
-    pub fn starts_with(self, prefix: String) -> Bool
+    pub fn starts_with(&self, prefix: String) -> Bool
 
-    pub fn ends_with(self, suffix: String) -> Bool
+    pub fn ends_with(&self, suffix: String) -> Bool
 
-    pub fn index_of(self, needle: String) -> Option[Int]
+    pub fn index_of(&self, needle: String) -> Option[Int]
 
-    pub fn last_index_of(self, needle: String) -> Option[Int]
+    pub fn last_index_of(&self, needle: String) -> Option[Int]
 
-    pub fn contains(self, needle: String) -> Bool
+    pub fn contains(&self, needle: String) -> Bool
 
     pub fn concat(self, other: String) -> String
 
