@@ -243,10 +243,7 @@ pub fn measure(text: String) -> Int {
 }
 
 pub fn join_all[N](values: [String; N], separator: String) -> String {
-    let base: *const String = unsafe {
-        &values[0]
-    }
-    return base_join(base, N, separator)
+    return base_join(values, separator)
 }
 "#,
     );
