@@ -223,6 +223,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "`defer` of a method call lowers to a direct call at scope exit with the receiver as argument zero, alongside a free-function `defer`, in reverse registration order LLVM IR regression",
         },
         CoreIrCase {
+            name: "match_nested_enum_payload_llvm_ir",
+            source_relative: "fixtures/codegen/pass/match_nested_enum_payload.ql",
+            expected_relative: "tests/codegen/pass/match_nested_enum_payload.ll",
+            context: "enum `match` on a nested variant pattern compares the outer tag and the payload's tag, so `Outer.Wrap(Inner.Empty)` and `Outer.Wrap(Inner.Full)` are separate arms and `Outer.Wrap(inner)` keeps binding its payload LLVM IR regression",
+        },
+        CoreIrCase {
             name: "match_struct_destructuring_llvm_ir",
             source_relative: "fixtures/codegen/pass/match_struct_destructuring.ql",
             expected_relative: "tests/codegen/pass/match_struct_destructuring.ll",

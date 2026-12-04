@@ -1196,6 +1196,14 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         span,
                     ));
                 }
+                if let Some(variant_index) = self.enum_pattern_variant_index(pattern, &value.ty) {
+                    return Some(self.render_enum_tag_test(
+                        output,
+                        value.clone(),
+                        variant_index,
+                        span,
+                    ));
+                }
                 let literal = supported_bool_match_pattern(
                     self.emitter.input.hir,
                     self.emitter.input.resolution,
@@ -1306,6 +1314,34 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 condition
             }
             PatternKind::Struct { fields, .. } => {
+                if matches!(
+                    &value.ty,
+                    Ty::Item { item_id, .. }
+                        if matches!(&self.emitter.input.hir.item(*item_id).kind, ItemKind::Enum(_))
+                ) {
+                    let PatternKind::Struct { path, .. } =
+                        pattern_kind(self.emitter.input.hir, pattern)
+                    else {
+                        unreachable!("checked struct pattern")
+                    };
+                    let Some((_, variant_index)) = self.enum_pattern_variant(path, &value.ty)
+                    else {
+                        panic!(
+                            "supported match-pattern lowering at {span:?} should only test struct patterns on enum values with dispatchable variants"
+                        );
+                    };
+                    let condition =
+                        self.render_enum_tag_test(output, value.clone(), variant_index, span);
+                    let sub_patterns = fields.iter().map(|field| field.pattern).collect::<Vec<_>>();
+                    return self.render_enum_payload_field_conditions(
+                        output,
+                        condition,
+                        pattern,
+                        &sub_patterns,
+                        value,
+                        span,
+                    );
+                }
                 let field_layouts = self
                     .emitter
                     .struct_field_lowerings(&value.ty, span, "struct pattern")
@@ -1342,11 +1378,159 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 }
                 condition
             }
+            PatternKind::TupleStruct { path, items } => {
+                let Some((_, variant_index)) = self.enum_pattern_variant(path, &value.ty) else {
+                    panic!(
+                        "supported match-pattern lowering at {span:?} should only test tuple-struct patterns on enum values"
+                    );
+                };
+                let condition =
+                    self.render_enum_tag_test(output, value.clone(), variant_index, span);
+                self.render_enum_payload_field_conditions(
+                    output, condition, pattern, items, value, span,
+                )
+            }
+
             PatternKind::Binding(_) | PatternKind::Wildcard => None,
             _ => panic!(
-                "supported match-pattern lowering at {span:?} should only test binding, wildcard, literal, tuple, fixed-array, or struct patterns"
+                "supported match-pattern lowering at {span:?} should only test binding, wildcard, literal, tuple, fixed-array, struct, or enum variant patterns"
             ),
         }
+    }
+
+    /// The variant index a variant pattern names on an enum value, if it names one.
+    fn enum_pattern_variant_index(&self, pattern: hir::PatternId, ty: &Ty) -> Option<usize> {
+        let path = match pattern_kind(self.emitter.input.hir, pattern) {
+            PatternKind::Path(path) => path,
+            _ => return None,
+        };
+        self.enum_pattern_variant(path, ty)
+            .map(|(_, variant_index)| variant_index)
+    }
+
+    /// The lowered variant and its index for a variant pattern applied to an enum value.
+    fn enum_pattern_variant(&self, path: &ql_ast::Path, ty: &Ty) -> Option<(EnumLowering, usize)> {
+        let enum_lowering = self
+            .emitter
+            .enum_lowering(ty, Span::default(), "enum match pattern")
+            .ok()?;
+        let (variant_index, _) = self
+            .emitter
+            .enum_variant_lowering_for_path(
+                &enum_lowering,
+                path,
+                ty,
+                Span::default(),
+                "enum match pattern",
+            )
+            .ok()?;
+        Some((enum_lowering, variant_index))
+    }
+
+    /// Render the test of one enum value's tag against a variant index.
+    fn render_enum_tag_test(
+        &mut self,
+        output: &mut String,
+        value: LoweredValue,
+        variant_index: usize,
+        _span: Span,
+    ) -> LoweredValue {
+        let tag = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {tag} = extractvalue {} {}, 0",
+            value.llvm_ty, value.repr
+        );
+        let compare = self.fresh_temp();
+        let _ = writeln!(output, "  {compare} = icmp eq i64 {tag}, {variant_index}");
+        LoweredValue {
+            ty: Ty::Builtin(BuiltinType::Bool),
+            llvm_ty: "i1".to_owned(),
+            repr: compare,
+        }
+    }
+
+    /// Extend `condition` with the payload tests of an enum variant pattern.
+    ///
+    /// The payload fields are loaded exactly like [`Self::bind_pattern_value`]
+    /// loads them, and each sub-pattern's own tests are combined with `and i1`.
+    fn render_enum_payload_field_conditions(
+        &mut self,
+        output: &mut String,
+        mut condition: LoweredValue,
+        pattern: hir::PatternId,
+        sub_patterns: &[hir::PatternId],
+        value: &LoweredValue,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let (enum_lowering, _) = {
+            let path = match pattern_kind(self.emitter.input.hir, pattern) {
+                PatternKind::Path(path)
+                | PatternKind::TupleStruct { path, .. }
+                | PatternKind::Struct { path, .. } => path,
+                _ => panic!(
+                    "supported match-pattern lowering at {span:?} should only test enum variant patterns"
+                ),
+            };
+            self.enum_pattern_variant(path, &value.ty).expect(
+                "supported match-pattern lowering should only test enum variants that lower",
+            )
+        };
+        let variant = {
+            let path = match pattern_kind(self.emitter.input.hir, pattern) {
+                PatternKind::Path(path)
+                | PatternKind::TupleStruct { path, .. }
+                | PatternKind::Struct { path, .. } => path,
+                _ => unreachable!("checked enum variant pattern"),
+            };
+            let (_, variant) = self
+                .emitter
+                .enum_variant_lowering_for_path(
+                    &enum_lowering,
+                    path,
+                    &value.ty,
+                    span,
+                    "enum match pattern",
+                )
+                .expect("supported match-pattern lowering should only test known enum variants");
+            variant
+        };
+        assert_eq!(
+            sub_patterns.len(),
+            variant.fields.len(),
+            "supported match-pattern lowering at {span:?} should only test enum variant patterns with matching arity"
+        );
+        if sub_patterns.is_empty() {
+            return Some(condition);
+        }
+        let enum_slot = self.materialize_loadable_value_slot(output, value);
+        let payload_ptr =
+            self.enum_variant_payload_ptr(output, &enum_slot, &enum_lowering, variant);
+        let payload_llvm_ty = variant
+            .payload_llvm_ty
+            .clone()
+            .expect("enum variant patterns with fields should have payloads");
+        let mut current = Some(condition);
+        for (index, (sub_pattern, field)) in
+            sub_patterns.iter().zip(variant.fields.iter()).enumerate()
+        {
+            let field_ptr = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {field_ptr} = getelementptr inbounds {payload_llvm_ty}, ptr {payload_ptr}, i32 0, i32 {index}"
+            );
+            let field_value =
+                self.render_loaded_pointer_value(output, field_ptr, field.ty.clone(), span);
+            current = self.render_destructure_condition_step(
+                output,
+                current,
+                *sub_pattern,
+                &field_value,
+                span,
+            );
+        }
+        condition = current.expect("enum payload conditions stay present");
+        Some(condition)
     }
 
     fn render_destructure_condition_step(
@@ -5817,41 +6001,72 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                                 }
                             };
 
-                            match arm.variant_index {
-                                Some(variant_index) => {
-                                    let compare = self.fresh_temp();
-                                    let _ = writeln!(
+                            let nested_condition = arm
+                                .nested_pattern
+                                .then(|| {
+                                    self.render_destructure_pattern_condition(
                                         output,
-                                        "  {compare} = icmp eq i64 {tag}, {variant_index}"
-                                    );
-                                    match arm.guard {
-                                        SupportedBoolGuard::Always => {
-                                            let _ = writeln!(
-                                                output,
-                                                "  br i1 {compare}, label %bb{}, label %{false_target}",
-                                                arm.target.index()
-                                            );
-                                        }
-                                        SupportedBoolGuard::Dynamic(_) => {
-                                            let _ = writeln!(
-                                                output,
-                                                "  br i1 {compare}, label %{guard_target}, label %{false_target}"
-                                            );
-                                        }
-                                    }
-                                }
-                                None => match arm.guard {
+                                        arm.pattern,
+                                        &rendered,
+                                        terminator.span,
+                                    )
+                                })
+                                .flatten();
+                            if let Some(condition) = nested_condition {
+                                match arm.guard {
                                     SupportedBoolGuard::Always => {
                                         let _ = writeln!(
                                             output,
-                                            "  br label %bb{}",
+                                            "  br i1 {}, label %bb{}, label %{false_target}",
+                                            condition.repr,
                                             arm.target.index()
                                         );
                                     }
                                     SupportedBoolGuard::Dynamic(_) => {
-                                        let _ = writeln!(output, "  br label %{guard_target}");
+                                        let _ = writeln!(
+                                            output,
+                                            "  br i1 {}, label %{guard_target}, label %{false_target}",
+                                            condition.repr
+                                        );
                                     }
-                                },
+                                }
+                            } else {
+                                match arm.variant_index {
+                                    Some(variant_index) => {
+                                        let compare = self.fresh_temp();
+                                        let _ = writeln!(
+                                            output,
+                                            "  {compare} = icmp eq i64 {tag}, {variant_index}"
+                                        );
+                                        match arm.guard {
+                                            SupportedBoolGuard::Always => {
+                                                let _ = writeln!(
+                                                    output,
+                                                    "  br i1 {compare}, label %bb{}, label %{false_target}",
+                                                    arm.target.index()
+                                                );
+                                            }
+                                            SupportedBoolGuard::Dynamic(_) => {
+                                                let _ = writeln!(
+                                                    output,
+                                                    "  br i1 {compare}, label %{guard_target}, label %{false_target}"
+                                                );
+                                            }
+                                        }
+                                    }
+                                    None => match arm.guard {
+                                        SupportedBoolGuard::Always => {
+                                            let _ = writeln!(
+                                                output,
+                                                "  br label %bb{}",
+                                                arm.target.index()
+                                            );
+                                        }
+                                        SupportedBoolGuard::Dynamic(_) => {
+                                            let _ = writeln!(output, "  br label %{guard_target}");
+                                        }
+                                    },
+                                }
                             }
 
                             if let SupportedBoolGuard::Dynamic(expr_id) = arm.guard {

@@ -504,6 +504,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/96_sync_aggregate_equality.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_match_nested_enum_payload",
+            source_relative: "ramdon_tests/executable_examples/97_sync_match_nested_enum_payload.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

@@ -6237,6 +6237,66 @@ fn run(command: Command, ready: Bool) -> Int {
 }
 
 #[test]
+fn accepts_nested_enum_payload_patterns_that_cover_every_inner_variant() {
+    let diagnostics = diagnostic_messages(
+        r#"
+enum Inner {
+    Empty,
+    Full,
+}
+
+enum Outer {
+    Wrap(Inner),
+    Alone,
+}
+
+fn classify(value: Outer) -> Int {
+    return match value {
+        Outer.Wrap(Inner.Empty) => 42,
+        Outer.Wrap(Inner.Full) => 1,
+        Outer.Alone => 2,
+    }
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_nested_enum_payload_patterns_that_omit_inner_variants() {
+    let diagnostics = diagnostic_messages(
+        r#"
+enum Inner {
+    Empty,
+    Full,
+}
+
+enum Outer {
+    Wrap(Inner),
+    Alone,
+}
+
+fn classify(value: Outer) -> Int {
+    return match value {
+        Outer.Wrap(Inner.Empty) => 42,
+        Outer.Alone => 2,
+    }
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| message
+            == "match is not exhaustive: enum `Outer` variant `Wrap` is not covered by any arm"),
+        "expected the uncovered `Wrap` diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn const_cycle_detection_reports_self_and_mutual_references() {
     let direct = diagnostic_messages(
         r#"

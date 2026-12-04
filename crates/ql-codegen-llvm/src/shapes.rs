@@ -301,6 +301,9 @@ pub(crate) struct SupportedDestructureMatchArm {
 #[derive(Clone, Debug)]
 pub(crate) struct SupportedEnumMatchArm {
     pub(crate) variant_index: Option<usize>,
+    /// The arm's payload tests a nested enum variant, so dispatch compares the
+    /// payload tags with the pattern instead of the arm's own variant tag alone.
+    pub(crate) nested_pattern: bool,
     pub(crate) pattern: hir::PatternId,
     pub(crate) guard: SupportedBoolGuard,
     pub(crate) target: mir::BasicBlockId,

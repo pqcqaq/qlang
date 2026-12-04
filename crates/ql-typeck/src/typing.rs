@@ -5832,22 +5832,16 @@ impl<'a> Checker<'a> {
             return None;
         }
 
-        let mut covered = HashSet::new();
-        for arm in arms {
-            if !self.arm_counts_for_exhaustiveness(arm) {
-                continue;
-            }
-            if let Some(variant_name) = self.enum_variant_name_for_pattern(item_id, arm.pattern)
-                && self.variant_payload_is_total(arm.pattern)
-            {
-                covered.insert(variant_name.to_owned());
-            }
-        }
+        let patterns = arms
+            .iter()
+            .filter(|arm| self.arm_counts_for_exhaustiveness(arm))
+            .map(|arm| arm.pattern)
+            .collect::<Vec<_>>();
 
         let missing = enum_decl
             .variants
             .iter()
-            .filter(|variant| !covered.contains(&variant.name))
+            .filter(|variant| !self.enum_variant_is_covered(item_id, &variant.name, &patterns))
             .map(|variant| variant.name.clone())
             .collect::<Vec<_>>();
 
@@ -5870,6 +5864,95 @@ impl<'a> Checker<'a> {
             missing.join(", "),
             if missing.len() == 1 { "is" } else { "are" },
         ))
+    }
+
+    /// Report whether the arms cover every value of one variant of `enum_item_id`.
+    ///
+    /// A pattern that names the variant covers all of it when its payload
+    /// sub-patterns cannot reject a value. A refutable payload makes the arm a
+    /// test on the payload, so a payload that is itself an enum is covered only
+    /// when those arms together cover every variant of that payload type
+    /// (`Wrap(Inner.Empty)` plus `Wrap(Inner.Full)` covers `Wrap`). Any other
+    /// refutable payload needs one arm that destructures it totally.
+    fn enum_variant_is_covered(
+        &self,
+        enum_item_id: ItemId,
+        variant_name: &str,
+        patterns: &[PatternId],
+    ) -> bool {
+        if patterns.iter().any(|&pattern_id| {
+            matches!(
+                self.module.pattern(pattern_id).kind,
+                PatternKind::Binding(_) | PatternKind::Wildcard
+            )
+        }) {
+            return true;
+        }
+
+        let mut nested_payload: Option<(Ty, Vec<PatternId>)> = None;
+        for &pattern_id in patterns {
+            if self.enum_variant_name_for_pattern(enum_item_id, pattern_id) != Some(variant_name) {
+                continue;
+            }
+            let PatternKind::TupleStruct { items, .. } = &self.module.pattern(pattern_id).kind
+            else {
+                // A path names a unit variant, and a struct pattern names the
+                // variant together with its payload shape.
+                if self.variant_payload_is_total(pattern_id) {
+                    return true;
+                }
+                continue;
+            };
+            if items.iter().all(|&item| self.pattern_is_total(item)) {
+                return true;
+            }
+            let Some((payload_ty, inner)) = self.single_nested_enum_payload(pattern_id) else {
+                continue;
+            };
+            nested_payload
+                .get_or_insert_with(|| (payload_ty, Vec::new()))
+                .1
+                .push(inner);
+        }
+
+        let Some((payload_ty, inner_patterns)) = nested_payload else {
+            return false;
+        };
+        let Ty::Item {
+            item_id: inner_item_id,
+            ..
+        } = payload_ty
+        else {
+            return false;
+        };
+        let ItemKind::Enum(inner_decl) = &self.module.item(inner_item_id).kind else {
+            return false;
+        };
+
+        inner_decl.variants.iter().all(|variant| {
+            self.enum_variant_is_covered(inner_item_id, &variant.name, &inner_patterns)
+        })
+    }
+
+    /// The payload type and sub-pattern of a single-field tuple-struct pattern
+    /// whose payload is an enum, which is the only shape this coverage recursion
+    /// descends into.
+    fn single_nested_enum_payload(&self, pattern_id: PatternId) -> Option<(Ty, PatternId)> {
+        let PatternKind::TupleStruct { items, .. } = &self.module.pattern(pattern_id).kind else {
+            return None;
+        };
+        let [inner] = items.as_slice() else {
+            return None;
+        };
+        let expected = self.pattern_types.get(&pattern_id)?;
+        let payload_types = self.tuple_struct_pattern_items(pattern_id, expected)?;
+        let [payload_ty] = payload_types.as_slice() else {
+            return None;
+        };
+        if !matches!(payload_ty, Ty::Item { .. }) {
+            return None;
+        }
+        Some((payload_ty.clone(), *inner))
     }
 
     /// Report whether a variant arm leaves no value of that variant unmatched.

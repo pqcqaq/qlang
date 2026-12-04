@@ -1,6 +1,6 @@
 # Executable Examples
 
-The regression test `executable_examples_build_and_run` builds each of these 95 files with
+The regression test `executable_examples_build_and_run` builds each of these 96 files with
 `ql build --emit exe`, runs the binary, and asserts the recorded exit code.
 
 | File | Covers | Exit |
@@ -100,6 +100,7 @@ The regression test `executable_examples_build_and_run` builds each of these 95 
 | `93_sync_semicolonless_call_statements.ql` | a `;`-less statement may start with a call or an index, not only with a block-shaped expression; only a bare name still needs its `;` | `42` |
 | `94_sync_diverging_if_without_annotation.ql` | an `if` none of whose branches hands control back types as the bottom type `Never` even without a `let` annotation, in both value and statement position | `42` |
 | `95_sync_sizeof_builtin.ql` | `sizeof`/`alignof` as compile-time constants: `sizeof(Int)`, `sizeof(U8)`, `sizeof(Pair)`, `sizeof(*mut Int)`, `alignof(U16)`, `alignof(Pair)`, and `sizeof(T)` inside a generic body folding per instantiation | `42` |
+| `97_sync_match_nested_enum_payload.ql` | a `match` arm whose payload is itself a variant pattern: `Outer.Wrap(Inner.Empty)` and `Outer.Wrap(Inner.Full)` are separate arms with no `_` arm (exhaustiveness descends into the payload, and the backend compares the outer and the payload tag), while `Outer.Wrap(inner)` still binds the whole payload | `42` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

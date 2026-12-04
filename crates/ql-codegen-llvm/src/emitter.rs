@@ -3751,6 +3751,7 @@ impl<'a> ModuleEmitter<'a> {
                                             }
                                             ordered_arms.push(SupportedEnumMatchArm {
                                                 variant_index: None,
+                                                nested_pattern: false,
                                                 pattern: arm.pattern,
                                                 guard,
                                                 target: arm.target,
@@ -3764,7 +3765,8 @@ impl<'a> ModuleEmitter<'a> {
                                             // silently never be compared. Keep those
                                             // rejected instead of matching every
                                             // payload of the variant.
-                                            if !self.enum_payload_pattern_binds_only(arm.pattern) {
+                                            if !self.enum_payload_pattern_is_supported(arm.pattern)
+                                            {
                                                 supported = false;
                                                 break;
                                             }
@@ -3781,6 +3783,8 @@ impl<'a> ModuleEmitter<'a> {
                                             };
                                             ordered_arms.push(SupportedEnumMatchArm {
                                                 variant_index: Some(variant_index),
+                                                nested_pattern: self
+                                                    .enum_arm_tests_nested_variant(arm.pattern),
                                                 pattern: arm.pattern,
                                                 guard,
                                                 target: arm.target,
@@ -4991,34 +4995,87 @@ impl<'a> ModuleEmitter<'a> {
         })
     }
 
-    /// Whether an enum arm pattern only binds payload values instead of testing them.
+    /// Whether an enum arm pattern is one the enum `match` lowering can compare.
     ///
-    /// Enum match lowering compares the variant tag alone, so a literal nested in a
-    /// payload is never compared: such an arm would match every value of its
-    /// variant. Accept only patterns whose every nested leaf is a binding or a
-    /// wildcard; a path nested in a payload is a unit-variant test, so it stays
-    /// rejected too.
-    fn enum_payload_pattern_binds_only(&self, pattern: hir::PatternId) -> bool {
+    /// The lowering compares the variant tag of the scrutinee, and of every enum
+    /// payload a pattern descends into, so a nested path must name a variant and
+    /// every nested sub-pattern must be a binding, a wildcard, or a shape this
+    /// comparison walks. A literal nested in a payload is not compared by the tag
+    /// tests, so it stays rejected instead of matching every payload of its
+    /// variant.
+    fn enum_payload_pattern_is_supported(&self, pattern: hir::PatternId) -> bool {
         if matches!(pattern_kind(self.input.hir, pattern), PatternKind::Path(_)) {
             return true;
         }
-        self.nested_enum_payload_binds_only(pattern)
+        self.nested_enum_payload_pattern_is_supported(pattern)
     }
 
-    fn nested_enum_payload_binds_only(&self, pattern: hir::PatternId) -> bool {
+    fn nested_enum_payload_pattern_is_supported(&self, pattern: hir::PatternId) -> bool {
         match pattern_kind(self.input.hir, pattern) {
             PatternKind::Binding(_) | PatternKind::Wildcard => true,
+            PatternKind::Path(_) => resolved_enum_variant_index_for_pattern(
+                self.input.hir,
+                self.input.resolution,
+                pattern,
+            )
+            .is_some(),
             PatternKind::Tuple(items) | PatternKind::Array(items) => items
                 .iter()
-                .all(|item| self.nested_enum_payload_binds_only(*item)),
+                .all(|item| self.nested_enum_payload_pattern_is_supported(*item)),
             PatternKind::TupleStruct { items, .. } => items
                 .iter()
-                .all(|item| self.nested_enum_payload_binds_only(*item)),
+                .all(|item| self.nested_enum_payload_pattern_is_supported(*item)),
             PatternKind::Struct { fields, .. } => fields
                 .iter()
-                .all(|field| self.nested_enum_payload_binds_only(field.pattern)),
-            PatternKind::Path(_)
-            | PatternKind::Integer(_)
+                .all(|field| self.nested_enum_payload_pattern_is_supported(field.pattern)),
+            PatternKind::Integer(_)
+            | PatternKind::String(_)
+            | PatternKind::Bool(_)
+            | PatternKind::NoneLiteral => false,
+        }
+    }
+
+    /// Whether some sub-pattern of an arm's enum payload tests a nested variant.
+    ///
+    /// The arm's own variant tag is compared by the dispatch block, so only the
+    /// payload is walked here. A `true` sends the arm through the nested pattern
+    /// comparison, which tests the outer tag too.
+    fn enum_arm_tests_nested_variant(&self, pattern: hir::PatternId) -> bool {
+        match pattern_kind(self.input.hir, pattern) {
+            PatternKind::TupleStruct { items, .. } => items
+                .iter()
+                .any(|item| self.enum_payload_tests_nested_variant(*item)),
+            PatternKind::Struct { fields, .. } => fields
+                .iter()
+                .any(|field| self.enum_payload_tests_nested_variant(field.pattern)),
+            _ => false,
+        }
+    }
+
+    fn enum_payload_tests_nested_variant(&self, pattern: hir::PatternId) -> bool {
+        let names_variant = || {
+            resolved_enum_variant_index_for_pattern(self.input.hir, self.input.resolution, pattern)
+                .is_some()
+        };
+        match pattern_kind(self.input.hir, pattern) {
+            PatternKind::Binding(_) | PatternKind::Wildcard => false,
+            PatternKind::Path(_) => names_variant(),
+            PatternKind::Tuple(items) | PatternKind::Array(items) => items
+                .iter()
+                .any(|item| self.enum_payload_tests_nested_variant(*item)),
+            PatternKind::TupleStruct { items, .. } => {
+                names_variant()
+                    || items
+                        .iter()
+                        .any(|item| self.enum_payload_tests_nested_variant(*item))
+            }
+            PatternKind::Struct { fields, .. } => {
+                names_variant()
+                    || fields
+                        .iter()
+                        .any(|field| self.enum_payload_tests_nested_variant(field.pattern))
+            }
+            PatternKind::Integer(_)
             | PatternKind::String(_)
             | PatternKind::Bool(_)
             | PatternKind::NoneLiteral => false,
