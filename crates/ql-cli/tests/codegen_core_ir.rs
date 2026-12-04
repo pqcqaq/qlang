@@ -145,9 +145,9 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "growable vector container LLVM IR regression",
         },
         CoreIrCase {
-            name: "entry_argc_argv_llvm_ir",
-            source_relative: "fixtures/codegen/pass/entry_argc_argv.ql",
-            expected_relative: "tests/codegen/pass/entry_argc_argv.ll",
+            name: "main_with_arguments_llvm_ir",
+            source_relative: "fixtures/codegen/pass/main_with_arguments.ql",
+            expected_relative: "tests/codegen/pass/main_with_arguments.ll",
             context: "argc/argv entry wrapper LLVM IR regression",
         },
         CoreIrCase {

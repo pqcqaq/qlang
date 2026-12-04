@@ -158,6 +158,7 @@ return 0
 fn rejects_entry_parameter_shapes_other_than_argc_and_argv() {
     let sources = [
         "fn main(value: Int) -> Int {\nreturn value\n}\n",
+        "fn main(argc: String) -> Int {\nreturn 0\n}\n",
         "fn main(argc: Int, argv: *const U8) -> Int {\nreturn argc\n}\n",
         "fn main(argc: I32, argv: *mut *mut U8) -> Int {\nreturn 0\n}\n",
         "fn main(argv: *mut *mut U8, argc: Int) -> Int {\nreturn argc\n}\n",
