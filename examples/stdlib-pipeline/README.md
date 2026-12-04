@@ -111,7 +111,7 @@ key 数与扫描时累加的值比一遍。它不改变输出，只决定退出�
 error: `ql run` found conflicting direct dependency public function imports for `len`
 note: first package: `std.array`
 note: conflicting package: `std.string`
-hint: keep direct dependency public function names unique until package-qualified dependency call lowering lands
+hint: rename one import (`use dep.describe as other_name`) so each package gets its own local name, or call through a module alias (`use dep as name`)
 ```
 
 `std.array` 与 `std.string` 都导出 `len` / `is_empty` / `contains` / `index_of`，

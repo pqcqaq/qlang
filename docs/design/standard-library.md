@@ -407,23 +407,23 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 
 这条曾经决定了 `std.test` 不能只留 6 个 `assert_eq[T]` 就宣称「断言通用」：它对数组/枚举是**假通过**。
 
-**4. 模块限定调用（`core.max_int(...)`）——2026-12-02 复核后已可用，本条的当年形态如下。** 今天的规则是：`use std.core` 之后写 `core.max(...)` 可用（`ql run` exit 41 的探针）；不起别名写全 `std.core.max(...)` 仍报 `cannot lower unresolved names`；`use <dep> as <alias>` 之后 `<alias>.max(...)` 也可用。当年的形态：`ql check` 回 `ok`，`ql run` 报：
+**4. 模块限定调用（`core.max_int(...)`）——2026-12-02 复核后已可用，2026-12-05 复核后边界更清楚。** 今天的规则是：`use std.core` 之后写 `core.max(...)` 可用；`use std.array as array` 之后 `array.len(values)` 可用；`use <dep> as <alias>` 之后 `<alias>.max(...)` 也可用；两个直接依赖导出同名 `pub fn` 时，各起别名后 `alpha.twice(10)` / `beta.twice(10)` 同时可用。**仍然不行的两种写法**：不起别名写全 `std.core.max(...)`（已 `use std.array` 再写 `std.array.len(values)` 也一样）仍报 `cannot lower unresolved names`；**单文件模式**（不经过包/工作区）里 `use std.array as array` + `array.len(values)` 报 ``imported value lowering yet: `std.array` has no declaration in this module``。当年的形态：`ql check` 回 `ok`，`ql run` 报：
 
 ```
 error: LLVM IR backend foundation cannot lower unresolved names
 ```
 
-所以调用方必须 `use core.max_int as max_int` 平铺导入，而平铺导入正是第 5 条冲突的来源。Go 的 `strings.TrimSpace` 风格依赖**包限定调用的 lowering**；缺了它，「一物一名」只能靠全库唯一来保障，`option.map` 与 `result.map` 就不能同名。
+所以调用方必须 `use core.max_int as max_int` 平铺导入，而平铺导入正是第 5 条冲突的来源。Go 的 `strings.TrimSpace` 风格依赖**包限定调用的 lowering**；缺了它，「一物一名」只能靠全库唯一来保障，`option.map` 与 `result.map` 就不能同名。**纠正（2026-12-05 实测）**：这款 lowering 在项目模式里已经有了（本节开头两种写法），所以第 5 条的「全库唯一」现在只剩**扁平同名导入**这一个形态；限定调用不需要唯一名字。
 
 **5. 跨包的公开函数名必须全图唯一。** `option` 与 `result` 都导出 `unwrap_or` 时，两个包作为同一程序的直接依赖，`ql run` 报：
 
 ```
 error: ql run found conflicting direct dependency public function imports for `unwrap_or`
 note: conflicting package: `result`
-hint: keep direct dependency public function names unique until package-qualified dependency call lowering lands
+hint: rename one import (`use dep.describe as other_name`) so each package gets its own local name, or call through a module alias (`use dep as name`)
 ```
 
-诊断自己写出了出路：**在包限定调用落地前，导出名必须全库唯一**。这是本设计里 `map_ok`/`and_then_ok`/`unwrap_ok_or`/`unwrap_ok`/`expect_ok` 这套 `_ok` 后缀的直接原因 —— 它们是让位给工具链，不是设计偏好。这也是推荐方案 B 而不是 C 的原因之一。
+诊断自己写出了出路：**在包限定调用落地前，导出名必须全库唯一**。这是本设计里 `map_ok`/`and_then_ok`/`unwrap_ok_or`/`unwrap_ok`/`expect_ok` 这套 `_ok` 后缀的直接原因 —— 它们是让位给工具链，不是设计偏好。这也是推荐方案 B 而不是 C 的原因之一。**纠正（2026-12-05 实测）**：包限定调用已经在项目模式落地（第 4 条），所以这条规则收窄为「**扁平**同名导入仍冲突」；诊断文案本身也已换成 `rename one import (…), or call through a module alias (…)`，两条出路写在同一行里。`_ok` 后缀是历史账，不是今天的硬约束。
 
 **6. 跨包调用泛型函数的边界是「类型参数能不能推出来」，不是「调用点有没有标注」。** 2026-12-02 复核，旧标题「跨包调用未标注类型的泛型函数会失败」不成立 —— 旧文本的「不标注直接 `opt_map(x, f)` 报错」与「`(T) -> T` 是为了让调用点不必标注」两条都已反过来，只有「实参类型当场推不出来」这一半仍然成立：
 
@@ -560,10 +560,10 @@ hint: keep direct dependency public function names unique until package-qualifie
 error: `ql run` found conflicting direct dependency public function imports for `len`
 note: first package: `std.array`
 note: conflicting package: `std.string`
-hint: keep direct dependency public function names unique until package-qualified dependency call lowering lands
+hint: rename one import (`use dep.describe as other_name`) so each package gets its own local name, or call through a module alias (`use dep as name`)
 ```
 
-`ql check` 不报，只有 `ql run`/`ql test` 报。**订正（2026-12-01）**：旧句“改名导入也不救——判重按**原始符号名**，与 `as` 后的别名无关”**是错的**。实测：两个包各用不同别名导入同名函数（`use std.array.len as array_len` + `use std.string.len as string_len`）**exit 5 通过**（`target/api-audit/probe/q25-name-collision`）；只有**裸名**导入才报上面这条（`q26-collide-bare`）。所以 `as` 能救调用点，救不了符号表。这与 §4 第 3 条、§6 第 5 条是同一件事，`std.string` 的 `order` 让位 `compare` 就是它的第一次实战。要真正解开，仍等 §6「需要补的语言能力」第 1 条（包限定调用在 codegen 落地）。
+`ql check` 不报，只有 `ql run`/`ql test` 报。**订正（2026-12-05）**：这条只对**扁平**导入成立——`use a.twice as twice` 与 `use b.twice as twice` 同时出现才报（本次实测的提示文案见上）；`use a as alpha` + `use b as beta` 之后 `alpha.twice(10) + beta.twice(10)` 在项目模式里 `ql run` 退出 72 通过（探针 `target/lead13/rule10`）。**订正（2026-12-01）**：旧句“改名导入也不救——判重按**原始符号名**，与 `as` 后的别名无关”**是错的**。实测：两个包各用不同别名导入同名函数（`use std.array.len as array_len` + `use std.string.len as string_len`）**exit 5 通过**（`target/api-audit/probe/q25-name-collision`）；只有**裸名**导入才报上面这条（`q26-collide-bare`）。所以 `as` 能救调用点，救不了符号表。这与 §4 第 3 条、§6 第 5 条是同一件事，`std.string` 的 `order` 让位 `compare` 就是它的第一次实战。要真正解开，仍等 §6「需要补的语言能力」第 1 条（包限定调用在 codegen 落地）。
 
 ### 还在的东西
 
