@@ -18,7 +18,8 @@ use crate::types::{
     GenericBindings, Ty, TyArrayLen, generic_type_substitutions, infer_generic_bindings,
     integer_bit_width, integer_value_fits, integer_value_fits_i128, item_display_name,
     local_item_for_import_binding, lower_type, never_ty, none_null_pointer_ty,
-    structurally_comparable, substitute_generic_bindings, substitute_generic_ty, void_ty,
+    same_valueless_value, structurally_comparable, substitute_generic_bindings,
+    substitute_generic_ty, void_ty,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -3447,7 +3448,7 @@ impl<'a> Checker<'a> {
             }
         } {
             let return_ty = signature.ret.clone();
-            self.check_call_args(expr_id, &signature, args);
+            self.check_call_args(expr_id, &signature, args, true);
             return return_ty;
         }
 
@@ -3483,7 +3484,7 @@ impl<'a> Checker<'a> {
         };
 
         self.check_var_self_receiver_place(callee);
-        let argument_types = self.check_call_args(expr_id, &signature, args);
+        let argument_types = self.check_call_args(expr_id, &signature, args, false);
         let bindings = self.call_generic_bindings(&signature, argument_types.as_deref());
         self.check_call_bounds(callee, args, &signature, &bindings);
         let impl_bindings = self.callee_impl_bindings(callee);
@@ -4264,11 +4265,18 @@ impl<'a> Checker<'a> {
     /// Returns one actual type per declared parameter when the call names every
     /// parameter exactly once, and `None` otherwise so a partial or reordered
     /// argument list is never used to infer generic parameters.
+    ///
+    /// `payload_argument` says the parameters are an enum variant's payload
+    /// fields rather than a function signature. A payload field is stored inside
+    /// the enum value, and the backend lowers a `Void` payload as a zero-sized
+    /// one, so `Void` and `()` are the same value there. A function
+    /// parameter is a real slot, so the equivalence stays off for it.
     fn check_call_args(
         &mut self,
         expr_id: ExprId,
         signature: &Signature,
         args: &[CallArg],
+        payload_argument: bool,
     ) -> Option<Vec<Ty>> {
         let named = args.iter().any(|arg| matches!(arg, CallArg::Named { .. }));
         if !named {
@@ -4291,7 +4299,13 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 let actual = self.check_expr(*arg_expr, Some(&param.ty));
-                self.report_type_mismatch(*arg_expr, &param.ty, &actual, "call argument");
+                self.report_type_mismatch_or_valueless(
+                    *arg_expr,
+                    &param.ty,
+                    &actual,
+                    "call argument",
+                    payload_argument,
+                );
                 actual_types.push(actual);
             }
             if actual_types.len() != signature.params.len() {
@@ -4336,7 +4350,13 @@ impl<'a> Checker<'a> {
             seen.insert(name.clone());
             let param_ty = signature.params[index].ty.clone();
             let actual = self.check_expr(*value, Some(&param_ty));
-            self.report_type_mismatch(*value, &param_ty, &actual, "named call argument");
+            self.report_type_mismatch_or_valueless(
+                *value,
+                &param_ty,
+                &actual,
+                "named call argument",
+                payload_argument,
+            );
             actual_types[index] = actual;
         }
 
@@ -6805,6 +6825,28 @@ impl<'a> Checker<'a> {
             ))
             .with_label(Label::new(self.module.expr(expr_id).span).with_message("expression here")),
         );
+    }
+
+    /// Report a call-argument mismatch, additionally accepting `()` for `Void`
+    /// and `Void` for `()` when the argument fills an enum variant payload.
+    ///
+    /// Both spellings are the same value — neither carries anything — but they
+    /// are different slots: `()` is a size-0 tuple, `Void` has no layout at
+    /// all. Only a payload field is lowered as a zero-sized value, so only a
+    /// payload argument gets the equivalence; a `Void` parameter or a `Void`
+    /// local keeps its own diagnostic.
+    fn report_type_mismatch_or_valueless(
+        &mut self,
+        expr_id: ExprId,
+        expected: &Ty,
+        actual: &Ty,
+        context: &str,
+        payload_argument: bool,
+    ) {
+        if payload_argument && same_valueless_value(expected, actual) {
+            return;
+        }
+        self.report_type_mismatch(expr_id, expected, actual, context);
     }
 
     /// Re-type a function body whose paths all leave before its tail with the declared return type.

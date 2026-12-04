@@ -6736,3 +6736,75 @@ fn main() -> Int {
         "expected the no-layout diagnostic for `sizeof((Int) -> Int)`, got {messages:?}"
     );
 }
+
+#[test]
+fn accepts_unit_value_for_a_void_enum_payload() {
+    let diagnostics = diagnostic_messages(
+        r#"
+enum Result[V, E] {
+    Ok(V),
+    Err(E),
+}
+
+fn ok() -> Result[Void, Int] {
+    return Result.Ok(())
+}
+
+fn main() -> Int {
+    return match ok() {
+        Result.Ok(unit) => 42,
+        Result.Err(reason) => reason,
+    }
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics for `() -> Void` in an enum payload, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_mismatched_enum_payload_for_a_void_variant() {
+    let diagnostics = diagnostic_messages(
+        r#"
+enum Result[V, E] {
+    Ok(V),
+    Err(E),
+}
+
+fn ok() -> Result[Void, Int] {
+    return Result.Ok(1)
+}
+
+fn main() -> Int {
+    return 42
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .contains("call argument has type mismatch: expected `Void`, found `Int`")),
+        "expected a `Void`/`Int` payload mismatch, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn rejects_unit_value_for_a_void_local() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    let unit: Void = ()
+    return 42
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .contains("local binding value has type mismatch: expected `Void`, found `()`")),
+        "expected the local binding diagnostic to stay, got {diagnostics:?}"
+    );
+}

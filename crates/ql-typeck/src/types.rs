@@ -1037,6 +1037,23 @@ pub(crate) fn void_ty() -> Ty {
     Ty::Builtin(BuiltinType::Void)
 }
 
+/// `Void` and the unit tuple `()` are one value spelled two ways: neither
+/// carries any information, so a value of one satisfies the other.
+///
+/// They differ in what a *slot* of their type means. `()` is a real tuple
+/// with size 0 and alignment 1, so a `()` slot exists and holds nothing.
+/// `Void` is the result type of a function that returns nothing, and a
+/// `Void` slot has no layout at all, which is why a `Void` local or
+/// parameter stays rejected. The equivalence therefore applies where a value is
+/// passed and never where one is stored: a call argument may be `()` where
+/// `Void` is expected and the reverse, while `let x: Void = ()` keeps its
+/// own diagnostic.
+pub fn same_valueless_value(left: &Ty, right: &Ty) -> bool {
+    let is_void = |ty: &Ty| matches!(ty, Ty::Builtin(BuiltinType::Void));
+    let is_unit = |ty: &Ty| matches!(ty, Ty::Tuple(items) if items.is_empty());
+    (is_void(left) && is_unit(right)) || (is_unit(left) && is_void(right))
+}
+
 /// The type of an expression that never produces a value on any path: an `if` whose branches both
 /// leave the expression, or a `match` whose arms all do.
 ///
