@@ -11,14 +11,14 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（184 个 .rs、796 个 `#[test]`） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（185 个 .rs、797 个 `#[test]`） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（439 个 .ql）、`tests/codegen/pass/`（167 个 golden：154 个 .ll + 6 个 .h + 7 个 .txt） |
+| 代码生成 golden | `fixtures/codegen/pass/`（440 个 .ql）、`tests/codegen/pass/`（168 个 golden：155 个 .ll + 6 个 .h + 7 个 .txt） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（21 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
-| 可执行 smoke | `ramdon_tests/`（321 个跟踪文件：`executable_examples` 97 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
+| 可执行 smoke | `ramdon_tests/`（322 个跟踪文件：`executable_examples` 98 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
 
-规模：`crates/` 下 1093 个 .rs、496814 行（约 49.7 万，含测试）。提交 2688，最近提交 2026-12-04。
+规模：`crates/` 下 1094 个 .rs、497145 行（约 49.7 万，含测试）。提交 2702，最近提交 2026-12-04。
 
 17 个 lib crate 的 `src/lib.rs` 是门面，合计 407 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
 
