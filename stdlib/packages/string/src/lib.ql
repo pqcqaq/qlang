@@ -51,17 +51,6 @@ fn address_of(text: String) -> *const U8 {
     }
 }
 
-fn byte_at_or(text: String, index: Int) -> Int {
-    let base = address_of(text)
-    let cursor: *const U8 = unsafe {
-        base + index
-    }
-    let loaded: U8 = unsafe {
-        *cursor
-    }
-    return loaded as Int
-}
-
 /// Allocates `bytes` bytes and never a zero sized block, so that a zero length
 /// result still carries a non-null data pointer. A negative size (which an
 /// overflowed multiplication produces) and a failed `malloc` both report the
@@ -128,7 +117,7 @@ fn byte_at_index(text: String, index: Int) -> Int {
     if index >= width_of(text) {
         return 0 - 1
     }
-    return byte_at_or(text, index)
+    return text[index]
 }
 
 /// order is the lexicographic three way comparison, folded to `-1` / `0` /
@@ -143,8 +132,8 @@ fn order_text(left: String, right: String) -> Int {
     }
     var index = 0
     while index < shared {
-        let left_byte = byte_at_or(left, index)
-        let right_byte = byte_at_or(right, index)
+        let left_byte = left[index]
+        let right_byte = right[index]
         if left_byte < right_byte {
             return 0 - 1
         }
@@ -169,7 +158,7 @@ fn starts_with_text(text: String, prefix: String) -> Bool {
     }
     var index = 0
     while index < prefix_width {
-        if byte_at_or(text, index) != byte_at_or(prefix, index) {
+        if text[index] != prefix[index] {
             return false
         }
         index = index + 1
@@ -186,7 +175,7 @@ fn ends_with_text(text: String, suffix: String) -> Bool {
     let offset = text_width - suffix_width
     var index = 0
     while index < suffix_width {
-        if byte_at_or(text, offset + index) != byte_at_or(suffix, index) {
+        if text[offset + index] != suffix[index] {
             return false
         }
         index = index + 1
@@ -208,7 +197,7 @@ fn index_of_text(text: String, needle: String) -> Int {
         var offset = 0
         var matched = true
         while offset < needle_width {
-            if byte_at_or(text, start + offset) != byte_at_or(needle, offset) {
+            if text[start + offset] != needle[offset] {
                 matched = false
                 offset = needle_width
             } else {
@@ -283,7 +272,7 @@ fn slice_text(text: String, start: Int, end: Int) -> String {
 fn matches_at(text: String, start: Int, needle: String, needle_width: Int) -> Bool {
     var offset = 0
     while offset < needle_width {
-        if byte_at_or(text, start + offset) != byte_at_or(needle, offset) {
+        if text[start + offset] != needle[offset] {
             return false
         }
         offset = offset + 1
@@ -387,11 +376,11 @@ fn repeat_text(text: String, count: Int) -> String {
 fn trim_text(text: String) -> String {
     let width = width_of(text)
     var low = 0
-    while low < width && is_space_byte(byte_at_or(text, low)) {
+    while low < width && is_space_byte(text[low]) {
         low = low + 1
     }
     var high = width
-    while high > low && is_space_byte(byte_at_or(text, high - 1)) {
+    while high > low && is_space_byte(text[high - 1]) {
         high = high - 1
     }
     return slice_text(text, low, high)
@@ -407,7 +396,7 @@ fn to_upper_text(text: String) -> String {
     }
     var index = 0
     while index < width {
-        var value = byte_at_or(text, index)
+        var value = text[index]
         if value >= 97 && value <= 122 {
             value = value - 32
         }
@@ -427,7 +416,7 @@ fn to_lower_text(text: String) -> String {
     }
     var index = 0
     while index < width {
-        var value = byte_at_or(text, index)
+        var value = text[index]
         if value >= 65 && value <= 90 {
             value = value + 32
         }
@@ -469,8 +458,12 @@ pub fn join[N](values: [String; N], separator: String) -> String {
         if index > 0 {
             total = total + separator_width
         }
-        let slot: *const String = unsafe { &values[index] }
-        let value: String = unsafe { *slot }
+        let slot: *const String = unsafe {
+            &values[index]
+        }
+        let value: String = unsafe {
+            *slot
+        }
         total = total + width_of(value)
         index = index + 1
     }
@@ -485,8 +478,12 @@ pub fn join[N](values: [String; N], separator: String) -> String {
             copy_range(block, position, separator, 0, separator_width)
             position = position + separator_width
         }
-        let slot: *const String = unsafe { &values[index] }
-        let value: String = unsafe { *slot }
+        let slot: *const String = unsafe {
+            &values[index]
+        }
+        let value: String = unsafe {
+            *slot
+        }
         let width = width_of(value)
         copy_range(block, position, value, 0, width)
         position = position + width
@@ -551,7 +548,7 @@ fn replace_text(text: String, needle: String, replacement: String) -> String {
             copy_range(block, position, replacement, 0, replacement_width)
             position = position + replacement_width
             if needle_width == 0 {
-                let kept = byte_at_or(text, cursor)
+                let kept = text[cursor]
                 put_byte(block, position, kept)
                 position = position + 1
                 cursor = cursor + 1
@@ -559,7 +556,7 @@ fn replace_text(text: String, needle: String, replacement: String) -> String {
                 cursor = cursor + needle_width
             }
         } else {
-            let kept = byte_at_or(text, cursor)
+            let kept = text[cursor]
             put_byte(block, position, kept)
             position = position + 1
             cursor = cursor + 1
