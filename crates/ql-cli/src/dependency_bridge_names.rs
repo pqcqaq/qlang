@@ -397,6 +397,13 @@ fn render_dependency_bridge_param_list(function: &FunctionDecl, contents: &str) 
         .join(", ")
 }
 
+/// The type the consumer binds one bridged function to.
+///
+/// The return type is rendered with the same spelling the return suffix uses, so
+/// the `const <name>: <callable>` declaration and the `extern "c" fn` it binds
+/// have one type. A function written without `-> …` returns `Void`, exactly as
+/// [`Ty::from_function`] types it, so the absent return type is spelled `Void`
+/// rather than left out: a callable type is never rendered without a return.
 fn render_dependency_bridge_callable_type(function: &FunctionDecl, contents: &str) -> String {
     let params = function
         .params
@@ -411,7 +418,7 @@ fn render_dependency_bridge_callable_type(function: &FunctionDecl, contents: &st
         .return_type
         .as_ref()
         .map(|ty| span_text(contents, ty.span).trim().to_owned())
-        .unwrap_or_else(|| "()".to_owned());
+        .unwrap_or_else(|| IMPLICIT_RETURN_TYPE.to_owned());
     format!("({params}) -> {return_ty}")
 }
 
@@ -525,12 +532,27 @@ fn render_dependency_bridge_arg_list(function: &FunctionDecl) -> String {
         .join(", ")
 }
 
+/// The return type a function written without `-> …` returns.
+///
+/// `Ty::from_function` types such a function `Ty::Builtin(BuiltinType::Void)`,
+/// and `Ty` displays that builtin as `Void`, so every bridge renderer spells
+/// the absent return type `Void`. Rendering it as nothing (or as `()`) here
+/// while [`render_dependency_bridge_callable_type`] renders the same function
+/// another way gave the consumer a `const` whose type disagreed with the
+/// `extern "c" fn` it bound, and every call failed with
+/// ``global value has type mismatch: expected `(String) -> ()`, found
+/// `(String) -> Void```.
+pub(crate) const IMPLICIT_RETURN_TYPE: &str = "Void";
+
 fn render_dependency_bridge_return_suffix(function: &FunctionDecl, contents: &str) -> String {
-    function
-        .return_type
-        .as_ref()
-        .map(|ty| format!(" -> {}", span_text(contents, ty.span).trim()))
-        .unwrap_or_default()
+    format!(
+        " -> {}",
+        function
+            .return_type
+            .as_ref()
+            .map(|ty| span_text(contents, ty.span).trim().to_owned())
+            .unwrap_or_else(|| IMPLICIT_RETURN_TYPE.to_owned())
+    )
 }
 
 fn render_dependency_bridge_receiver_text(kind: ReceiverKind) -> &'static str {

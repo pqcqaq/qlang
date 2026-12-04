@@ -43,21 +43,25 @@ pub(super) fn render_dependency_bridge_param_list_with_substitutions(
         .join(", ")
 }
 
+/// The ` -> <type>` suffix one specialized forwarder declares, spelled the same
+/// way as the plain bridge's suffix.
+///
+/// A function written without `-> …` returns `Void` (see
+/// [`crate::dependency_bridge_names::IMPLICIT_RETURN_TYPE`]), so the suffix
+/// says `-> Void` rather than borrowing the source text's silence: the copied
+/// body is a body of a `Void` function either way, but a forwarder that is
+/// ever named as a value has to spell the return type out.
 pub(super) fn render_dependency_bridge_return_suffix_with_substitutions(
     function: &FunctionDecl,
     contents: &str,
     substitutions: &BTreeMap<String, String>,
 ) -> String {
-    function
+    let return_ty = function
         .return_type
         .as_ref()
-        .map(|ty| {
-            format!(
-                " -> {}",
-                render_dependency_bridge_type_with_substitutions(ty, contents, substitutions)
-            )
-        })
-        .unwrap_or_default()
+        .map(|ty| render_dependency_bridge_type_with_substitutions(ty, contents, substitutions))
+        .unwrap_or_else(|| crate::dependency_bridge_names::IMPLICIT_RETURN_TYPE.to_owned());
+    format!(" -> {return_ty}")
 }
 
 fn render_dependency_bridge_type_with_substitutions(
