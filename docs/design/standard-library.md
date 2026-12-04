@@ -397,13 +397,15 @@ error: duplicate overload of `max`: parameter types are the same `(Int, Int)`; o
 
 所以「一物一名」不再需要为 `max_int`/`max_ints` 的拆分让路：同名多签名这条路已经通了，缺的是包限定调用（第 4、5 条）——Go 正是靠它在 `slices.Max` 与 `math.Max` 之间区分。方法侧（`extend`/`impl` 里的同名方法）**还不支持重载**：同块报 ``duplicate method in extend block``、跨块报 ``ambiguous method `x` on type `T``，见 `docs/design/builtin-methods.md` 的 A.6。迁移后 `arr.first()` 与 `arr.first(predicate)` 这种同名多签名要等那一侧落地。
 
-**3. 数组与枚举的 `==` 在 `check` 通过、在 `build` 被拒。** `fn same[T](l: T, r: T) -> Bool { return l == r }` 配 `same([1, 2], [1, 2])`：`ql check` 回 `ok`，`ql build` 报：
+**3. 数组与枚举的 `==` —— 2026-12-04 起已可用（本条的当年形态如下）。** 今天 `==` / `!=` 按结构比较：struct 逐声明字段、数组与元组逐元素、enum 先比 tag 再比载荷、`String` 字段按内容（`memcmp`）、裸指针字段按地址；`ql check` 与 `ql build` 共用同一个判据 `structurally_comparable`（`crates/ql-typeck/src/types.rs`），所以不再有「check 通过、build 拒绝」的分裂。不能比较的类型（`Char`、`Bytes`、`Void`、`Never`、函数值、`TaskHandle`）在**类型检查阶段**就报 `equality operator `==` expects structurally comparable operands`。回归：`tests/codegen/pass/aggregate_equality.ll`、`ramdon_tests/executable_examples/96_sync_aggregate_equality.ql`（退出码 42）。`std.test` 的 `assert_eq` / `assert_ne` 因此对数组与 enum 也**真比较**（`stdlib/packages/test/tests/smoke.ql` 已把逐元素断言改成整数组比较）。
+
+当年的形态：`fn same[T](l: T, r: T) -> Bool { return l == r }` 配 `same([1, 2], [1, 2])`：`ql check` 回 `ok`，`ql build` 报：
 
 ```
 error: LLVM IR backend foundation only supports integer, float, bool, or string equality comparisons
 ```
 
-这条决定了 `std.test` 不能只留 6 个 `assert_eq[T]` 就宣称「断言通用」：它对数组/枚举是**假通过**。要 `assert_eq` 真正可用于聚合值，需要**派生结构相等性（structural equality derive）**，或至少让 `==` 对聚合类型在类型检查阶段报错而不是留到 codegen。
+这条曾经决定了 `std.test` 不能只留 6 个 `assert_eq[T]` 就宣称「断言通用」：它对数组/枚举是**假通过**。
 
 **4. 模块限定调用（`core.max_int(...)`）——2026-12-02 复核后已可用，本条的当年形态如下。** 今天的规则是：`use std.core` 之后写 `core.max(...)` 可用（`ql run` exit 41 的探针）；不起别名写全 `std.core.max(...)` 仍报 `cannot lower unresolved names`；`use <dep> as <alias>` 之后 `<alias>.max(...)` 也可用。当年的形态：`ql check` 回 `ok`，`ql run` 报：
 

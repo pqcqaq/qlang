@@ -30,7 +30,7 @@
 - `ql test stdlib` 是 6 passed / 0 failed（2026-11-29 修好；此前失败的真因是静态库链接顺序）。
 - 标准库用本地路径依赖消费，不是 prelude。
 - `std.test` 已在 2026-11-30 收敛成 6 个断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err`（`stdlib/packages/test/src/lib.ql` 53 行）。旧的 83 个 `expect_*` 转发函数与 54 行逐一重导出全部删除；`merge_statuses` 删除（与 `std.core.sum_ints` 逐字相同）。
-- `assert_eq` / `assert_ne` 只对标量可靠：数组与 enum 的 `==` 在 codegen 被拒（`LLVM IR backend foundation only supports integer, float, bool, or string equality comparisons`），数组断言要逐元素写。
+- `assert_eq` / `assert_ne` 现在对标量与聚合都可靠：数组与 enum 的 `==` 在 **2026-12-04** 起按结构比较（此前在 codegen 被拒，报 `LLVM IR backend foundation only supports integer, float, bool, or string equality comparisons`），数组断言不必再逐元素写。
 
 已从实现移除的 API 不要当现状写：`first3_array` / `reverse3_array` / `repeat3_array`、`sum3_int` / `max4_int` / `median3_int` / `all5_bool` / `is_ascending4_int`、`expect_*3/4/5`、`merge_status3/4/5/6`、以及全部 `expect_*`（2026-11-30 起改成 `assert_*`）。全仓库已无引用。
 

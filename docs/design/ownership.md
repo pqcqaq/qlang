@@ -305,7 +305,7 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
 每条给一个建议，不是给一个选项列表。
 
 1. **`data struct` 与 `copy(...)`：实现、删除，还是"解析了但没人读"？**
-   今天的状态是三者中最坏的：`data struct` 能解析（`influences.md:33`），`is_data` 标记保留到 HIR，**类型检查器不读这个标记**；`copy(...)` 未实现（`target/own-doc/p23_data_struct_copy.ql` 报 ``unknown member `copy` on type `Point` ``）；聚合 `==` 过 check 但后端拒绝（`target/own-doc/p24_data_struct_eq.ql`：``only supports integer, float, bool, or string equality comparisons``）。
+   今天的状态是三者中最坏的：`data struct` 能解析（`influences.md:33`），`is_data` 标记保留到 HIR，**类型检查器不读这个标记**；`copy(...)` 未实现（`target/own-doc/p23_data_struct_copy.ql` 报 ``unknown member `copy` on type `Point` ``）；聚合 `==` 在 2026-12-04 起按结构比较（当年是「过 check 但后端拒绝」，`target/own-doc/p24_data_struct_eq.ql` 报 ``only supports integer, float, bool, or string equality comparisons``）。
    **建议：把 `data struct` 与本文第二节合并 —— 它不该是"值类型"的标记，因为所有类型今天都是值类型。** 若将来要它，它唯一有意义的语义是"这个类型按字段逐位可比"（值相等），那就落成 `Eq`/`Hash` 的自动派生，与所有权无关（派生 `Eq` 不需要 `Clone`）。`copy(...)` 建议删除：它是"我在这里复制"的语法，正违反第一条硬要求。
 
 2. **droppable 类型最终要不要 `Clone`？**
