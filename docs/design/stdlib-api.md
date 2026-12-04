@@ -649,7 +649,7 @@ extend String {
 }
 ```
 
-`join` 留在 `std.array`（`extend [String; N] { join(separator) -> String }`），不在 `std.string`：主语是数组。今天它是 `*mut String + count` 的自由函数，因为“固定长度数组成员的公共泛型函数不能过桥”（源码注释 `stdlib/packages/string/src/lib.ql:367-371`）——目标面把这条约束消掉。
+`join` 留在 `std.array`（`extend [String; N] { join(separator) -> String }`），不在 `std.string`：主语是数组。**2026-12-04 实测：这条约束已经消掉了。**`std.string` 的 `join` 现在就是 `pub fn join[N](values: [String; N], separator: String) -> String`，依赖包导出它、消费者用 `join(values, "-")` 调用可以跑通（退出码 42，`target\lead10\probe-strjoin4`）；此前的 `*mut String + count` 形态与源码里“固定长度数组成员的公共泛型函数不能过桥”那句注释都删了。`std.array` 侧的 `extend [String; N] { join }` 仍未做。
 
 ### 3.6 `std.hashmap`
 

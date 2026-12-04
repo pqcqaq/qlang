@@ -285,22 +285,15 @@ fn case_status() -> Int {
 }
 
 fn join_status() -> Int {
-    let raw = malloc(64)
-    let buffer: *mut String = unsafe { raw as *mut String }
-    let slot0: *mut String = unsafe { buffer }
-    let slot1: *mut String = unsafe { buffer + 1 }
-    let slot2: *mut String = unsafe { buffer + 2 }
-    unsafe { *slot0 = "a" }
-    unsafe { *slot1 = "bb" }
-    unsafe { *slot2 = "ccc" }
-    let joined = join(buffer, 3, "-")
-    let joined_empty_separator = join(buffer, 3, "")
-    let joined_one = join(buffer, 1, "-")
-    let joined_none = join(buffer, 0, "-")
-    // `join_tail` was `join` over a window of the slot array: the window is
-    // pointer arithmetic at the call site (rule 3, one entry per action).
-    let tail_slots: *const String = unsafe { buffer + 1 }
-    let tailed = join(tail_slots, 2, "-")
+    let slots: [String; 3] = ["a", "bb", "ccc"]
+    let joined = join(slots, "-")
+    let joined_empty_separator = join(slots, "")
+    let one: [String; 1] = ["a"]
+    let joined_one = join(one, "-")
+    let none_slots: [String; 0] = []
+    let joined_none = join(none_slots, "-")
+    // `join_tail` was the window form: `concat` twice says the same.
+    let tailed = "bb".concat("-").concat("ccc")
     // `join_two` was `join` for two values: `concat` twice says the same.
     let paired = "a".concat("-").concat("bb")
     let statuses = sum_statuses([

@@ -450,21 +450,15 @@ pub fn adopt(block: *mut U8, bytes: Int) -> String {
     return build(block, bytes)
 }
 
-/// `join` copies the `count` strings reached through `values` into one fresh
-/// block with `separator` between neighbours, reporting the block through the
-/// return value; `count` of `0` yields the empty string and one value is
-/// copied without a separator.
+/// `join` copies the `N` strings of `values` into one fresh block with
+/// `separator` between neighbours, reporting the block through the return value;
+/// an array of length zero yields the empty string and one value is copied
+/// without a separator.
 ///
-/// The array is passed as a pointer plus a runtime count because a generic
-/// `join[N]([String; N])` cannot be exported: the toolchain refuses a bridge
-/// for a public generic function whose parameter is a fixed-length array.
-/// Each slot holds one `String` (`{ ptr, i64 }`) and the strings
-/// themselves stay valid.
-pub fn join(values: *const String, count: Int, separator: String) -> String {
-    return join_window(values, 0, count, separator)
-}
-
-fn join_window(values: *const String, offset: Int, count: Int, separator: String) -> String {
+/// Each slot holds one `String` (`{ ptr, i64 }`) and the strings themselves
+/// stay valid; the result is a fresh block the caller owns.
+pub fn join[N](values: [String; N], separator: String) -> String {
+    let count: Int = N
     if count <= 0 {
         return build(reserve(0), 0)
     }
@@ -475,12 +469,8 @@ fn join_window(values: *const String, offset: Int, count: Int, separator: String
         if index > 0 {
             total = total + separator_width
         }
-        let slot: *const String = unsafe {
-            values + offset + index
-        }
-        let value: String = unsafe {
-            *slot
-        }
+        let slot: *const String = unsafe { &values[index] }
+        let value: String = unsafe { *slot }
         total = total + width_of(value)
         index = index + 1
     }
@@ -495,12 +485,8 @@ fn join_window(values: *const String, offset: Int, count: Int, separator: String
             copy_range(block, position, separator, 0, separator_width)
             position = position + separator_width
         }
-        let slot: *const String = unsafe {
-            values + offset + index
-        }
-        let value: String = unsafe {
-            *slot
-        }
+        let slot: *const String = unsafe { &values[index] }
+        let value: String = unsafe { *slot }
         let width = width_of(value)
         copy_range(block, position, value, 0, width)
         position = position + width

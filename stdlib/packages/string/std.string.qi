@@ -13,7 +13,7 @@ pub enum CapacityError {
 
 pub fn adopt(block: *U8, bytes: Int) -> String
 
-pub fn join(values: *const String, count: Int, separator: String) -> String
+pub fn join[N](values: [String; N], separator: String) -> String
 
 extend String {
     pub fn cell(self) -> *const U8
