@@ -22,6 +22,10 @@ extern "c" {
 }
 
 /// A raw heap buffer that remembers how many bytes it owns.
+///
+/// Both fields are `pub`, so a caller reads `block.address` / `block.size`
+/// directly: this package used to export `block_address` / `block_size` /
+/// `block_is_empty`, and a field read says the same thing in one term.
 pub struct Block {
     address: *mut U8,
     size: Int,
@@ -173,18 +177,6 @@ pub fn box_release[T](boxed: Box[T]) -> Int {
 
 pub fn block_new(address: *mut U8, size: Int) -> Block {
     return Block { address: address, size: size }
-}
-
-pub fn block_address(block: Block) -> *mut U8 {
-    return block.address
-}
-
-pub fn block_size(block: Block) -> Int {
-    return block.size
-}
-
-pub fn block_is_empty(block: Block) -> Bool {
-    return block.address == none
 }
 
 pub fn block_release(block: Block) -> Int {

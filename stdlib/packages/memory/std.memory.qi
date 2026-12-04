@@ -43,10 +43,4 @@ pub fn box_release[T](boxed: Box[T]) -> Int
 
 pub fn block_new(address: *U8, size: Int) -> Block
 
-pub fn block_address(block: Block) -> *U8
-
-pub fn block_size(block: Block) -> Int
-
-pub fn block_is_empty(block: Block) -> Bool
-
 pub fn block_release(block: Block) -> Int

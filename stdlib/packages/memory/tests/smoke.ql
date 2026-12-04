@@ -4,11 +4,8 @@ use std.memory.alloc as alloc
 use std.memory.alloc_bytes as alloc_bytes
 use std.memory.alloc_zeroed as alloc_zeroed
 use std.memory.alloc_zeroed_bytes as alloc_zeroed_bytes
-use std.memory.block_address as block_address
-use std.memory.block_is_empty as block_is_empty
 use std.memory.block_new as block_new
 use std.memory.block_release as block_release
-use std.memory.block_size as block_size
 use std.memory.box_get as box_get
 use std.memory.box_new as box_new
 use std.memory.box_pointer as box_pointer
@@ -106,7 +103,7 @@ fn copy_bytes_local(target: *mut U8, source: *const U8, bytes: Int) -> Int {
 fn bytes_level() -> Int {
     let block: *mut U8 = alloc_bytes(32)
     let handle: Block = block_new(block, 32)
-    let address: *mut U8 = block_address(handle)
+    let address: *mut U8 = handle.address
     let cells: *mut Int = unsafe { address as *mut Int }
     let planted_first: Int = store(cells, 0, 11)
     let planted_second: Int = store(cells, 1, 22)
@@ -115,7 +112,7 @@ fn bytes_level() -> Int {
     let cleared: Int = clear_bytes(address, 32)
     let after_clear: Int = load(cells, 0)
     let freed: Int = block_release(handle)
-    return check_bool(block_is_empty(handle), false) + check_int(block_size(handle), 32) + check_int(first, 11) + check_int(second, 22) + check_int(cleared, 0) + check_int(after_clear, 0) + check_int(freed, 0)
+    return check_bool(handle.address == none, false) + check_int(handle.size, 32) + check_int(first, 11) + check_int(second, 22) + check_int(cleared, 0) + check_int(after_clear, 0) + check_int(freed, 0)
 }
 
 fn byte_copy_level() -> Int {
