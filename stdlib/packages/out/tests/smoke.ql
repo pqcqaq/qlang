@@ -15,6 +15,7 @@ use std.out.write_bytes as write_bytes
 use std.out.write_line as write_line
 use std.out.write_newline as write_newline
 use std.option.Option as Option
+use std.string.String.{cell}
 
 fn check_int(actual: Int, expected: Int) -> Int {
     if actual == expected {
@@ -49,14 +50,9 @@ extern "c" {
     fn free(block: *mut U8);
 }
 
-fn text_base(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    return unsafe { *view }
-}
-
 fn release(text: String) -> Int {
     unsafe {
-        free(text_base(text) as *mut U8);
+        free(text.cell() as *mut U8);
     }
     return 0}
 
@@ -152,7 +148,7 @@ fn ownership_status() -> Int {
     var line: Line = line_new()
     let ignored: Int = line.text("handed over")
     let rendered: String = line.finish()
-    let address: Int = unsafe { text_base(rendered) as Int }
+    let address: Int = rendered.cell() as Int
     let same: Int = check_text(rendered, "handed over")
     let released: Int = release(rendered)
     return sum_statuses([check_bool(address == 0, false), check_int(released, 0), same])

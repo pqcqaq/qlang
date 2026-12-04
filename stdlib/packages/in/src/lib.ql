@@ -65,7 +65,8 @@ package std.input
 
 use std.option.Option as Option
 use std.option.unwrap_or as unwrap_or
-use std.string.String.{len, byte_at}
+use std.string.adopt as adopt
+use std.string.String.{cell, len, byte_at}
 
 extern "c" {
     fn read(fd: Int, buffer: *mut U8, count: Int) -> Int
@@ -106,37 +107,6 @@ fn grow(block: *mut U8, bytes: Int) -> *mut U8 {
     return realloc(block, 1)
 }
 
-fn build(block: *mut U8, bytes: Int) -> String {
-    var out: String = ""
-    let out_slot: *mut *const U8 = unsafe {
-        (&out) as *mut *const U8
-    }
-    unsafe {
-        *out_slot = block;
-    }
-    let out_len: *mut Int = unsafe {
-        out_slot as *mut Int + 1
-    }
-    unsafe {
-        *out_len = bytes;
-    }
-    return out
-}
-
-/// The pointer half of a `String`'s `{pointer, length}` record.
-/// `text.len()` (`std.string`) answers the length half; `std.string` publishes
-/// no accessor for the data pointer, so releasing the block unpacks the record
-/// here. The gap is in the published surface, not in the language: a `cell()`
-/// method on `std.string` was measured to remove this helper.
-fn text_base(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe {
-        (&text) as *const *const U8
-    }
-    return unsafe {
-        *view
-    }
-}
-
 fn load_byte(block: *const U8, index: Int) -> Int {
     let cursor: *const U8 = unsafe {
         block + index
@@ -155,7 +125,7 @@ fn release_block(block: *mut U8) {
 }
 
 fn release_text(text: String) {
-    let block: *mut U8 = text_base(text) as *mut U8
+    let block: *mut U8 = text.cell() as *mut U8
     release_block(block)
 }
 
@@ -222,7 +192,7 @@ pub fn read_all() -> Option[String] {
         release_block(block)
         return Option.None
     }
-    return Option.Some(build(block, length))
+    return Option.Some(adopt(block, length))
 }
 
 /// Reads one line, without its terminator.
@@ -291,7 +261,7 @@ fn trim_and_build(block: *mut U8, length: Int, terminated: Bool) -> Option[Strin
             release_block(block)
             return Option.None
         }
-        return Option.Some(build(block, length))
+        return Option.Some(adopt(block, length))
     }
     var line_end: Int = length - 1
     if line_end > 0 {
@@ -301,7 +271,7 @@ fn trim_and_build(block: *mut U8, length: Int, terminated: Bool) -> Option[Strin
             line_end = before
         }
     }
-    let line: String = build(block, line_end)
+    let line: String = adopt(block, line_end)
     return Option.Some(line)
 }
 

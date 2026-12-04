@@ -6,7 +6,8 @@ package std.input
 
 use std.option.Option as Option
 use std.option.unwrap_or as unwrap_or
-use std.string.String.{len, byte_at}
+use std.string.adopt as adopt
+use std.string.String.{cell, len, byte_at}
 
 pub fn read_byte() -> Option[Int]
 

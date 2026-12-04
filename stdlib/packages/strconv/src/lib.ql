@@ -2,7 +2,8 @@ package std.strconv
 
 use std.option.Option as Option
 use std.option.unwrap_or as unwrap_or
-use std.string.String.{len, byte_at}
+use std.string.adopt as adopt
+use std.string.String.{len, byte_at, set_byte}
 
 // Number <-> text conversion in pure Qlang, byte oriented.
 //
@@ -55,33 +56,6 @@ fn reserve(bytes: Int) -> *mut U8 {
         return empty
     }
     return malloc(1)
-}
-
-fn build(block: *mut U8, bytes: Int) -> String {
-    var out: String = "x"
-    let out_slot: *mut *const U8 = unsafe {
-        (&out) as *mut *const U8
-    }
-    unsafe {
-        *out_slot = block;
-    }
-    let out_len: *mut Int = unsafe {
-        out_slot as *mut Int + 1
-    }
-    unsafe {
-        *out_len = bytes;
-    }
-    return out
-}
-
-fn store_byte(block: *mut U8, index: Int, byte: Int) {
-    let cursor: *mut U8 = unsafe {
-        block + index
-    }
-    let narrowed: U8 = byte as U8
-    unsafe {
-        *cursor = narrowed;
-    }
 }
 
 /// `normalized_radix` folds an unsupported base into `10` so that every public
@@ -137,25 +111,26 @@ pub fn format_int_radix(value: Int, radix: Int) -> String {
     let block = reserve(width)
     if block == none {
         let nothing: *mut U8 = none
-        return build(nothing, 0)
+        return adopt(nothing, 0)
     }
+    var text: String = adopt(block, width)
     var cursor = width
     var remaining = wide_value
     while remaining > 0 as U64 {
         let digit: U64 = remaining % wide_radix
         remaining = remaining / wide_radix
         cursor = cursor - 1
-        store_byte(block, cursor, digit_byte(digit as Int))
+        text.set_byte(cursor, digit_byte(digit as Int))
     }
     if cursor == width {
         cursor = width - 1
-        store_byte(block, cursor, 48)
+        text.set_byte(cursor, 48)
     }
     if value < 0 {
         cursor = cursor - 1
-        store_byte(block, cursor, 45)
+        text.set_byte(cursor, 45)
     }
-    return build(block, width)
+    return text
 }
 
 pub fn format_int(value: Int) -> String {
@@ -179,24 +154,25 @@ pub fn format_bool(value: Bool) -> String {
     let block = reserve(width)
     if block == none {
         let nothing: *mut U8 = none
-        return build(nothing, 0)
+        return adopt(nothing, 0)
     }
+    var text: String = adopt(block, width)
     var first: Int = 102
     if value {
         first = 116
     }
-    store_byte(block, 0, first)
+    text.set_byte(0, first)
     if value {
-        store_byte(block, 1, 114)
-        store_byte(block, 2, 117)
-        store_byte(block, 3, 101)
-        return build(block, 4)
+        text.set_byte(1, 114)
+        text.set_byte(2, 117)
+        text.set_byte(3, 101)
+        return text
     }
-    store_byte(block, 1, 97)
-    store_byte(block, 2, 108)
-    store_byte(block, 3, 115)
-    store_byte(block, 4, 101)
-    return build(block, 5)
+    text.set_byte(1, 97)
+    text.set_byte(2, 108)
+    text.set_byte(3, 115)
+    text.set_byte(4, 101)
+    return text
 }
 
 fn digit_value(byte: Int) -> Int {

@@ -3,6 +3,7 @@ use std.strconv.format_hex as format_hex
 use std.strconv.format_int as format_int
 use std.strconv.format_int_radix as format_int_radix
 use std.result.Result as Result
+use std.string.String.{cell}
 use std.strconv.ParseError as ParseError
 use std.strconv.parse_int as parse_int
 use std.strconv.parse_int_radix as parse_int_radix
@@ -101,13 +102,6 @@ extern "c" {
     fn free(block: *mut U8);
 }
 
-/// The byte block behind a `String`, read through the record's first field (the
-/// `{ ptr, i64 }` ABI `std.string` also relies on).
-fn text_base(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    return unsafe { *view }
-}
-
 /// Defect: `format_bool` answered with the string literals `"true"`/`"false"`,
 /// which live in read-only static data, while the package header promised that
 /// every block handed out belongs to the caller. A caller doing the documented
@@ -118,20 +112,20 @@ fn bool_ownership_status() -> Int {
     let when_true: String = format_bool(true)
     let when_false: String = format_bool(false)
     let also_true: String = format_bool(true)
-    let true_address: Int = unsafe { text_base(when_true) as Int }
-    let also_true_address: Int = unsafe { text_base(also_true) as Int }
-    let false_address: Int = unsafe { text_base(when_false) as Int }
+    let true_address: Int = unsafe { when_true.cell() as Int }
+    let also_true_address: Int = unsafe { also_true.cell() as Int }
+    let false_address: Int = unsafe { when_false.cell() as Int }
     let shared: Bool = true_address == also_true_address
     let distinct_from_false: Bool = true_address != false_address
     let null_block: Bool = true_address == 0
     unsafe {
-        free(text_base(when_true) as *mut U8);
+        free(when_true.cell() as *mut U8);
     }
     unsafe {
-        free(text_base(also_true) as *mut U8);
+        free(also_true.cell() as *mut U8);
     }
     unsafe {
-        free(text_base(when_false) as *mut U8);
+        free(when_false.cell() as *mut U8);
     }
     return sum_statuses([
         check_text(when_true, "true"),

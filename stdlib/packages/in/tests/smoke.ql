@@ -17,6 +17,7 @@ use std.input.read_byte as read_byte
 use std.input.read_int as read_int
 use std.input.read_line as read_line
 use std.option.Option as Option
+use std.string.String.{cell}
 
 fn check_int(actual: Int, expected: Int) -> Int {
     if actual == expected {
@@ -51,14 +52,9 @@ extern "c" {
     fn free(block: *mut U8)
 }
 
-fn text_base(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe { (&text) as *const *const U8 }
-    return unsafe { *view }
-}
-
 fn release(text: String) -> Int {
     unsafe {
-        free(text_base(text) as *mut U8);
+        free(text.cell() as *mut U8);
     }
     return 0
 }

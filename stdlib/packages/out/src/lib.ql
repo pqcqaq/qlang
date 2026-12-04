@@ -44,7 +44,8 @@ package std.out
 // cannot release it for the caller).
 
 use std.option.Option as Option
-use std.string.String.{len}
+use std.string.adopt as adopt
+use std.string.String.{cell, len, set_byte}
 
 extern "c" {
     fn _write(fd: Int, buffer: *const U8, count: Int) -> Int
@@ -65,48 +66,6 @@ const STDERR: Int = 2
 const LINE_FEED: Int = 10
 
 const CARRIAGE_RETURN: Int = 13
-
-/// The pointer half of a `String`'s `{pointer, length}` record. `text.len()`
-/// (`std.string`) answers the length half, but no method hands out the data
-/// pointer, and the `_write` calls and `free` all need one.
-fn text_base(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe {
-        (&text) as *const *const U8
-    }
-    return unsafe {
-        *view
-    }
-}
-
-/// Stamp `block` and `bytes` into a `String` value. The block becomes the
-/// caller's; this package never releases it.
-fn build(block: *mut U8, bytes: Int) -> String {
-    var out: String = "x"
-    let out_slot: *mut *const U8 = unsafe {
-        (&out) as *mut *const U8
-    }
-    unsafe {
-        *out_slot = block;
-    }
-    let out_len: *mut Int = unsafe {
-        out_slot as *mut Int + 1
-    }
-    unsafe {
-        *out_len = bytes;
-    }
-    return out
-}
-
-fn store_byte(block: *mut U8, index: Int, byte: Int) -> Int {
-    let cursor: *mut U8 = unsafe {
-        block + index
-    }
-    let narrowed: U8 = byte as U8
-    unsafe {
-        *cursor = narrowed;
-    }
-    return 0
-}
 
 fn load_byte(block: *const U8, index: Int) -> Int {
     let cursor: *const U8 = unsafe {
@@ -142,7 +101,7 @@ fn write_string_fd(fd: Int, text: String) -> Option[Int] {
     if bytes <= 0 {
         return Option.Some(0)
     }
-    return write_fd(fd, text_base(text), bytes)
+    return write_fd(fd, text.cell(), bytes)
 }
 
 /// `write_fd` plus one line feed, as a two call sequence: the text, then the
@@ -235,10 +194,11 @@ fn grow(block: *mut U8, bytes: Int) -> *mut U8 {
 }
 
 fn copy_range(source: *const U8, from: Int, into: *mut U8, at: Int, count: Int) -> Int {
+    var target: String = adopt(into, at + count)
     var copied: Int = 0
     while copied < count {
         let byte: Int = load_byte(source, from + copied)
-        store_byte(into, at + copied, byte)
+        target.set_byte(at + copied, byte)
         copied = copied + 1
     }
     return count
@@ -300,25 +260,26 @@ fn format_int_radix(value: Int, radix: Int) -> String {
     let block: *mut U8 = reserve(width)
     if block == none {
         let nothing: *mut U8 = none
-        return build(nothing, 0)
+        return adopt(nothing, 0)
     }
+    var text: String = adopt(block, width)
     var cursor: Int = width
     var remaining: U64 = wide_value
     while remaining > 0 as U64 {
         let digit: U64 = remaining % wide_radix
         remaining = remaining / wide_radix
         cursor = cursor - 1
-        store_byte(block, cursor, digit_byte_of(digit as Int))
+        text.set_byte(cursor, digit_byte_of(digit as Int))
     }
     if cursor == width {
         cursor = width - 1
-        store_byte(block, cursor, 48)
+        text.set_byte(cursor, 48)
     }
     if negative {
         cursor = cursor - 1
-        store_byte(block, cursor, 45)
+        text.set_byte(cursor, 45)
     }
-    return build(block, width)
+    return text
 }
 
 fn format_int(value: Int) -> String {
@@ -337,23 +298,24 @@ fn format_bool(value: Bool) -> String {
     let block: *mut U8 = reserve(width)
     if block == none {
         let nothing: *mut U8 = none
-        return build(nothing, 0)
+        return adopt(nothing, 0)
     }
+    var text: String = adopt(block, width)
     var first: Int = 102
     if value {
         first = 116
-        store_byte(block, 1, 114)
-        store_byte(block, 2, 117)
-        store_byte(block, 3, 101)
-        store_byte(block, 0, first)
-        return build(block, 4)
+        text.set_byte(1, 114)
+        text.set_byte(2, 117)
+        text.set_byte(3, 101)
+        text.set_byte(0, first)
+        return text
     }
-    store_byte(block, 0, first)
-    let second: Int = store_byte(block, 1, 97)
-    store_byte(block, 2, 108)
-    store_byte(block, 3, 115)
-    store_byte(block, 4, 101)
-    return build(block, 5)
+    text.set_byte(0, first)
+    text.set_byte(1, 97)
+    text.set_byte(2, 108)
+    text.set_byte(3, 115)
+    text.set_byte(4, 101)
+    return text
 }
 
 fn write_then_release(fd: Int, text: String) -> Option[Int] {
@@ -372,7 +334,7 @@ fn write_line_then_release(fd: Int, text: String) -> Option[Int] {
 /// `print_bool` / `print_hex`. A null block (a failed `reserve`) and the
 /// empty string are skipped, matching `std.io.free_string`.
 fn free_text(text: String) {
-    let block: *mut U8 = text_base(text) as *mut U8
+    let block: *mut U8 = text.cell() as *mut U8
     if block == none {
         return
     }
@@ -411,21 +373,22 @@ fn format_u64(value: U64) -> String {
     let block: *mut U8 = reserve(digits)
     if block == none {
         let nothing: *mut U8 = none
-        return build(nothing, 0)
+        return adopt(nothing, 0)
     }
+    var text: String = adopt(block, digits)
     var cursor: Int = digits
     var remaining: U64 = value
     while remaining > 0 as U64 {
         let digit: U64 = remaining % 10 as U64
         remaining = remaining / 10 as U64
         cursor = cursor - 1
-        store_byte(block, cursor, digit_byte_of(digit as Int))
+        text.set_byte(cursor, digit_byte_of(digit as Int))
     }
     if cursor == digits {
         cursor = digits - 1
-        store_byte(block, cursor, 48)
+        text.set_byte(cursor, 48)
     }
-    return build(block, digits)
+    return text
 }
 
 /// Writes `true` or `false` to stdout, with no terminator.
@@ -723,9 +686,9 @@ fn record_append_byte(record: *mut U8, value: Int) -> Int {
     let block: *mut U8 = unsafe {
         (&cell) as *mut U8
     }
-    store_byte(block, 0, value)
-    let single: *const U8 = block
-    return record_append_bytes(record, single, 1)
+    var single: String = adopt(block, 1)
+    single.set_byte(0, value)
+    return record_append_bytes(record, single.cell(), 1)
 }
 
 fn record_append_repeat(record: *mut U8, value: Int, count: Int) -> Int {
@@ -749,7 +712,7 @@ fn record_append_text(record: *mut U8, part: String) -> Int {
     if bytes <= 0 {
         return record_length(record)
     }
-    return record_append_bytes(record, text_base(part), bytes)
+    return record_append_bytes(record, part.cell(), bytes)
 }
 
 fn record_append_number(record: *mut U8, value: Int, base: Int) -> Int {
@@ -798,16 +761,16 @@ fn record_pad_to(record: *mut U8, width: Int) -> Int {
 fn record_take_text(record: *mut U8) -> String {
     if record == none {
         let nothing: *mut U8 = none
-        return build(nothing, 0)
+        return adopt(nothing, 0)
     }
     if record_owned(record) == 0 {
         let nothing: *mut U8 = none
-        return build(nothing, 0)
+        return adopt(nothing, 0)
     }
     let length: Int = record_length(record)
     let block: *mut U8 = record_base(record)
     record_set_slot(record, SLOT_OWNED, 0)
-    return build(block, length)
+    return adopt(block, length)
 }
 
 /// Release what the record owns, then the record itself. Skipping the buffer
