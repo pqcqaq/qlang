@@ -619,3 +619,7 @@ pub(crate) fn span_text(source: &str, span: ql_span::Span) -> String {
         .unwrap_or_default()
         .to_owned()
 }
+
+#[cfg(test)]
+#[path = "dependency_bridge_names_tests.rs"]
+mod tests;
