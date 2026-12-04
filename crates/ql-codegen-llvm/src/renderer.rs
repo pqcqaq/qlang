@@ -6246,12 +6246,38 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     loop_lowering.iterable_kind,
                     SupportedForLoopIterableKind::String
                 ) {
-                    let len = self.fresh_temp();
-                    let _ = writeln!(
-                        output,
-                        "  {len} = load i64, ptr {}",
-                        for_await_len_slot_name(block_id)
-                    );
+                    // A place-rooted `String` is projected here rather than read in the
+                    // entry block: the binding is only stored once its block runs, so an
+                    // entry-block read would load an uninitialized slot. Re-reading also
+                    // sees a loop body that reassigns the iterable.
+                    let len = match &loop_lowering.iterable_root {
+                        SupportedForLoopIterableRoot::Place(_) => {
+                            let (iterable_ptr, _) = self.render_for_loop_iterable_pointer(
+                                output,
+                                block_id,
+                                loop_lowering,
+                                terminator.span,
+                            );
+                            let len_ptr = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {len_ptr} = getelementptr inbounds {llvm_string}, ptr {iterable_ptr}, i32 0, i32 1",
+                                llvm_string = llvm_string_aggregate_ty()
+                            );
+                            let len = self.fresh_temp();
+                            let _ = writeln!(output, "  {len} = load i64, ptr {len_ptr}");
+                            len
+                        }
+                        _ => {
+                            let len = self.fresh_temp();
+                            let _ = writeln!(
+                                output,
+                                "  {len} = load i64, ptr {}",
+                                for_await_len_slot_name(block_id)
+                            );
+                            len
+                        }
+                    };
                     let _ = writeln!(output, "  {continue_flag} = icmp ult i64 {index}, {len}");
                 } else {
                     let _ = writeln!(
@@ -12186,8 +12212,15 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         ) {
             return;
         }
-        // A `String` length is a value: read it once here so the loop header
-        // compares against a slot instead of re-projecting the iterable.
+        // A `String` length is a value. `Item`/`Constant` roots are fixed and are read
+        // once here; a `Place` root is not, because its binding is stored by its own
+        // block and may be reassigned, so the loop header projects it every iteration.
+        if matches!(
+            loop_lowering.iterable_root,
+            SupportedForLoopIterableRoot::Place(_)
+        ) {
+            return;
+        }
         let (iterable_ptr, _) =
             self.render_for_loop_iterable_pointer(output, block_id, loop_lowering, span);
         let len_ptr = self.fresh_temp();

@@ -102,6 +102,8 @@ The regression test `executable_examples_build_and_run` builds each of these 96 
 | `95_sync_sizeof_builtin.ql` | `sizeof`/`alignof` as compile-time constants: `sizeof(Int)`, `sizeof(U8)`, `sizeof(Pair)`, `sizeof(*mut Int)`, `alignof(U16)`, `alignof(Pair)`, and `sizeof(T)` inside a generic body folding per instantiation | `42` |
 | `97_sync_match_nested_enum_payload.ql` | a `match` arm whose payload is itself a variant pattern: `Outer.Wrap(Inner.Empty)` and `Outer.Wrap(Inner.Full)` are separate arms with no `_` arm (exhaustiveness descends into the payload, and the backend compares the outer and the payload tag), while `Outer.Wrap(inner)` still binds the whole payload | `42` |
 | `99_sync_string_index_and_iterator.ql` | `String` is indexable: `s[i]` reads one byte as an `Int` in `0..=255` (the index must be an `Int`, a negative literal is a compile-time error, and the upper bound is a runtime length), and `for byte in s` iterates the same bytes; the iterable may be a `String` place, a literal, or a `const`/`static` | `42` |
+| `100_sync_string_iteration_in_main.ql` | `for byte in text` over a `let`-bound local of `main`'s body: the loop's length is projected in the loop header, so it is read after the binding is stored (an entry-block read loaded an uninitialized slot and crashed) | `42` |
+| `101_sync_string_iteration_over_local_binding.ql` | the same shape inside a called function, where the stale entry-block read did not crash but yielded a length of 0, so the loop never ran and the function silently returned a wrong answer | `42` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

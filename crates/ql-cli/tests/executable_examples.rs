@@ -519,6 +519,16 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/99_sync_string_index_and_iterator.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_string_iteration_in_main",
+            source_relative: "ramdon_tests/executable_examples/100_sync_string_iteration_in_main.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_string_iteration_over_local_binding",
+            source_relative: "ramdon_tests/executable_examples/101_sync_string_iteration_over_local_binding.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

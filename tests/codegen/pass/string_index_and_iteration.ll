@@ -37,52 +37,49 @@ entry:
   %l4_byte = alloca i64
   %l5__t1 = alloca i64
   %for_await_index_bb2 = alloca i64
-  %for_await_len_bb2 = alloca i64
   store { ptr, i64 } %arg0, ptr %l1_text
   store i64 -1, ptr %for_await_index_bb2
-  %t0 = getelementptr inbounds { ptr, i64 }, ptr %l1_text, i32 0, i32 1
-  %t1 = load i64, ptr %t0
-  store i64 %t1, ptr %for_await_len_bb2
   br label %bb0
 bb0:
   store i64 0, ptr %l2_total
-  %t2 = load i64, ptr %for_await_index_bb2
-  %t3 = add i64 %t2, 1
-  store i64 %t3, ptr %for_await_index_bb2
+  %t0 = load i64, ptr %for_await_index_bb2
+  %t1 = add i64 %t0, 1
+  store i64 %t1, ptr %for_await_index_bb2
   br label %bb2
 bb1:
-  %t4 = load i64, ptr %l0__return
-  ret i64 %t4
+  %t2 = load i64, ptr %l0__return
+  ret i64 %t2
 bb2:
-  %t5 = load i64, ptr %for_await_index_bb2
-  %t7 = load i64, ptr %for_await_len_bb2
-  %t6 = icmp ult i64 %t5, %t7
-  br i1 %t6, label %bb2_for_await_setup, label %bb4
+  %t3 = load i64, ptr %for_await_index_bb2
+  %t5 = getelementptr inbounds { ptr, i64 }, ptr %l1_text, i32 0, i32 1
+  %t6 = load i64, ptr %t5
+  %t4 = icmp ult i64 %t3, %t6
+  br i1 %t4, label %bb2_for_await_setup, label %bb4
 bb3:
-  %t8 = load i64, ptr %l3__t0
-  store i64 %t8, ptr %l4_byte
-  %t9 = load i64, ptr %l2_total
-  %t10 = load i64, ptr %l4_byte
-  %t11 = add i64 %t9, %t10
-  store i64 %t11, ptr %l5__t1
-  %t12 = load i64, ptr %l5__t1
-  store i64 %t12, ptr %l2_total
-  %t13 = load i64, ptr %for_await_index_bb2
-  %t14 = add i64 %t13, 1
-  store i64 %t14, ptr %for_await_index_bb2
+  %t7 = load i64, ptr %l3__t0
+  store i64 %t7, ptr %l4_byte
+  %t8 = load i64, ptr %l2_total
+  %t9 = load i64, ptr %l4_byte
+  %t10 = add i64 %t8, %t9
+  store i64 %t10, ptr %l5__t1
+  %t11 = load i64, ptr %l5__t1
+  store i64 %t11, ptr %l2_total
+  %t12 = load i64, ptr %for_await_index_bb2
+  %t13 = add i64 %t12, 1
+  store i64 %t13, ptr %for_await_index_bb2
   br label %bb2
 bb4:
-  %t15 = load i64, ptr %l2_total
-  store i64 %t15, ptr %l0__return
+  %t14 = load i64, ptr %l2_total
+  store i64 %t14, ptr %l0__return
   br label %bb1
 bb2_for_await_setup:
-  %t16 = load i64, ptr %for_await_index_bb2
-  %t17 = getelementptr inbounds { ptr, i64 }, ptr %l1_text, i32 0, i32 0
-  %t18 = load ptr, ptr %t17
-  %t19 = getelementptr inbounds i8, ptr %t18, i64 %t16
-  %t20 = load i8, ptr %t19
-  %t21 = zext i8 %t20 to i64
-  store i64 %t21, ptr %l3__t0
+  %t15 = load i64, ptr %for_await_index_bb2
+  %t16 = getelementptr inbounds { ptr, i64 }, ptr %l1_text, i32 0, i32 0
+  %t17 = load ptr, ptr %t16
+  %t18 = getelementptr inbounds i8, ptr %t17, i64 %t15
+  %t19 = load i8, ptr %t18
+  %t20 = zext i8 %t19 to i64
+  store i64 %t20, ptr %l3__t0
   br label %bb3
 }
 
@@ -99,83 +96,80 @@ entry:
   %l8__t4 = alloca i64
   %l9__t5 = alloca i64
   %for_await_index_bb2 = alloca i64
-  %for_await_len_bb2 = alloca i64
   store i64 -1, ptr %for_await_index_bb2
-  %t0 = getelementptr inbounds { ptr, i64 }, ptr %l1_text, i32 0, i32 1
-  %t1 = load i64, ptr %t0
-  store i64 %t1, ptr %for_await_len_bb2
   br label %bb0
 bb0:
-  %t2 = getelementptr inbounds [3 x i8], ptr @ql_str_0, i32 0, i32 0
-  %t3 = insertvalue { ptr, i64 } undef, ptr %t2, 0
-  %t4 = insertvalue { ptr, i64 } %t3, i64 2, 1
-  store { ptr, i64 } %t4, ptr %l1_text
-  %t5 = load { ptr, i64 }, ptr %l1_text
-  %t6 = call i64 @ql_string_index_and_iteration_0_first_byte({ ptr, i64 } %t5)
-  store i64 %t6, ptr %l2__t0
-  %t7 = load i64, ptr %l2__t0
-  store i64 %t7, ptr %l3_total
-  %t8 = load i64, ptr %l3_total
-  %t9 = getelementptr inbounds { ptr, i64 }, ptr %l1_text, i32 0, i32 0
-  %t10 = load ptr, ptr %t9
-  %t11 = getelementptr inbounds i8, ptr %t10, i64 1
-  %t12 = load i8, ptr %t11
-  %t13 = zext i8 %t12 to i64
-  %t14 = alloca i64
-  store i64 %t13, ptr %t14
-  %t15 = load i64, ptr %t14
-  %t16 = add i64 %t8, %t15
-  store i64 %t16, ptr %l4__t1
-  %t17 = load i64, ptr %l4__t1
-  store i64 %t17, ptr %l3_total
-  %t18 = load i64, ptr %for_await_index_bb2
-  %t19 = add i64 %t18, 1
-  store i64 %t19, ptr %for_await_index_bb2
+  %t0 = getelementptr inbounds [3 x i8], ptr @ql_str_0, i32 0, i32 0
+  %t1 = insertvalue { ptr, i64 } undef, ptr %t0, 0
+  %t2 = insertvalue { ptr, i64 } %t1, i64 2, 1
+  store { ptr, i64 } %t2, ptr %l1_text
+  %t3 = load { ptr, i64 }, ptr %l1_text
+  %t4 = call i64 @ql_string_index_and_iteration_0_first_byte({ ptr, i64 } %t3)
+  store i64 %t4, ptr %l2__t0
+  %t5 = load i64, ptr %l2__t0
+  store i64 %t5, ptr %l3_total
+  %t6 = load i64, ptr %l3_total
+  %t7 = getelementptr inbounds { ptr, i64 }, ptr %l1_text, i32 0, i32 0
+  %t8 = load ptr, ptr %t7
+  %t9 = getelementptr inbounds i8, ptr %t8, i64 1
+  %t10 = load i8, ptr %t9
+  %t11 = zext i8 %t10 to i64
+  %t12 = alloca i64
+  store i64 %t11, ptr %t12
+  %t13 = load i64, ptr %t12
+  %t14 = add i64 %t6, %t13
+  store i64 %t14, ptr %l4__t1
+  %t15 = load i64, ptr %l4__t1
+  store i64 %t15, ptr %l3_total
+  %t16 = load i64, ptr %for_await_index_bb2
+  %t17 = add i64 %t16, 1
+  store i64 %t17, ptr %for_await_index_bb2
   br label %bb2
 bb1:
-  %t20 = load i64, ptr %l0__return
-  ret i64 %t20
+  %t18 = load i64, ptr %l0__return
+  ret i64 %t18
 bb2:
-  %t21 = load i64, ptr %for_await_index_bb2
-  %t23 = load i64, ptr %for_await_len_bb2
-  %t22 = icmp ult i64 %t21, %t23
-  br i1 %t22, label %bb2_for_await_setup, label %bb4
+  %t19 = load i64, ptr %for_await_index_bb2
+  %t21 = getelementptr inbounds { ptr, i64 }, ptr %l1_text, i32 0, i32 1
+  %t22 = load i64, ptr %t21
+  %t20 = icmp ult i64 %t19, %t22
+  br i1 %t20, label %bb2_for_await_setup, label %bb4
 bb3:
-  %t24 = load i64, ptr %l5__t2
-  store i64 %t24, ptr %l6_byte
-  %t25 = load i64, ptr %l3_total
-  %t26 = load i64, ptr %l6_byte
-  %t27 = sub i64 %t25, %t26
-  store i64 %t27, ptr %l7__t3
-  %t28 = load i64, ptr %l7__t3
-  store i64 %t28, ptr %l3_total
-  %t29 = load i64, ptr %for_await_index_bb2
-  %t30 = add i64 %t29, 1
-  store i64 %t30, ptr %for_await_index_bb2
+  %t23 = load i64, ptr %l5__t2
+  store i64 %t23, ptr %l6_byte
+  %t24 = load i64, ptr %l3_total
+  %t25 = load i64, ptr %l6_byte
+  %t26 = sub i64 %t24, %t25
+  store i64 %t26, ptr %l7__t3
+  %t27 = load i64, ptr %l7__t3
+  store i64 %t27, ptr %l3_total
+  %t28 = load i64, ptr %for_await_index_bb2
+  %t29 = add i64 %t28, 1
+  store i64 %t29, ptr %for_await_index_bb2
   br label %bb2
 bb4:
-  %t31 = getelementptr inbounds [4 x i8], ptr @ql_str_1, i32 0, i32 0
-  %t32 = insertvalue { ptr, i64 } undef, ptr %t31, 0
-  %t33 = insertvalue { ptr, i64 } %t32, i64 3, 1
-  %t34 = call i64 @ql_string_index_and_iteration_1_sum_bytes({ ptr, i64 } %t33)
-  store i64 %t34, ptr %l8__t4
-  %t35 = load i64, ptr %l3_total
-  %t36 = load i64, ptr %l8__t4
-  %t37 = add i64 %t35, %t36
-  store i64 %t37, ptr %l9__t5
-  %t38 = load i64, ptr %l9__t5
-  store i64 %t38, ptr %l3_total
-  %t39 = load i64, ptr %l3_total
-  store i64 %t39, ptr %l0__return
+  %t30 = getelementptr inbounds [4 x i8], ptr @ql_str_1, i32 0, i32 0
+  %t31 = insertvalue { ptr, i64 } undef, ptr %t30, 0
+  %t32 = insertvalue { ptr, i64 } %t31, i64 3, 1
+  %t33 = call i64 @ql_string_index_and_iteration_1_sum_bytes({ ptr, i64 } %t32)
+  store i64 %t33, ptr %l8__t4
+  %t34 = load i64, ptr %l3_total
+  %t35 = load i64, ptr %l8__t4
+  %t36 = add i64 %t34, %t35
+  store i64 %t36, ptr %l9__t5
+  %t37 = load i64, ptr %l9__t5
+  store i64 %t37, ptr %l3_total
+  %t38 = load i64, ptr %l3_total
+  store i64 %t38, ptr %l0__return
   br label %bb1
 bb2_for_await_setup:
-  %t40 = load i64, ptr %for_await_index_bb2
-  %t41 = getelementptr inbounds { ptr, i64 }, ptr %l1_text, i32 0, i32 0
-  %t42 = load ptr, ptr %t41
-  %t43 = getelementptr inbounds i8, ptr %t42, i64 %t40
-  %t44 = load i8, ptr %t43
-  %t45 = zext i8 %t44 to i64
-  store i64 %t45, ptr %l5__t2
+  %t39 = load i64, ptr %for_await_index_bb2
+  %t40 = getelementptr inbounds { ptr, i64 }, ptr %l1_text, i32 0, i32 0
+  %t41 = load ptr, ptr %t40
+  %t42 = getelementptr inbounds i8, ptr %t41, i64 %t39
+  %t43 = load i8, ptr %t42
+  %t44 = zext i8 %t43 to i64
+  store i64 %t44, ptr %l5__t2
   br label %bb3
 }
 

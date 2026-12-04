@@ -109,6 +109,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "string indexing and `for` over `String` LLVM IR regression",
         },
         CoreIrCase {
+            name: "string_iteration_in_main_llvm_ir",
+            source_relative: "fixtures/codegen/pass/string_iteration_in_main.ql",
+            expected_relative: "tests/codegen/pass/string_iteration_in_main.ll",
+            context: "`for` over a place-rooted `String`: the length `load` sits in the loop header block, after the binding is stored, instead of the entry block",
+        },
+        CoreIrCase {
             name: "integer_literal_radix_normalization_llvm_ir",
             source_relative: "fixtures/codegen/pass/integer_literal_radix_normalization.ql",
             expected_relative: "tests/codegen/pass/integer_literal_radix_normalization.ll",

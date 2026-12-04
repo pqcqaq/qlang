@@ -8531,9 +8531,14 @@ impl<'a> ModuleEmitter<'a> {
                 "  {} = alloca i64",
                 for_await_index_slot_name(block_id)
             );
+            // A place-rooted `String` has no length slot: its length is projected in
+            // the loop header, where the binding is already stored.
             if matches!(
                 loop_lowering.iterable_kind,
                 SupportedForLoopIterableKind::String
+            ) && !matches!(
+                loop_lowering.iterable_root,
+                SupportedForLoopIterableRoot::Place(_)
             ) {
                 let _ = writeln!(
                     output,
