@@ -1,6 +1,6 @@
 # 当前支持基线
 
-> 最后同步：2026-12-01
+> 最后同步：2026-12-04
 
 这页是其它文档的唯一事实来源。每条能力写清生效范围和证据入口。没有证据的说法不写。
 
@@ -11,16 +11,16 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（179 个 .rs、778 个 `#[test]`） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（182 个 .rs、788 个 `#[test]`） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（435 个 .ql）、`tests/codegen/pass/`（163 个 golden：150 个 .ll + 6 个 .h + 7 个 .txt） |
+| 代码生成 golden | `fixtures/codegen/pass/`（438 个 .ql）、`tests/codegen/pass/`（166 个 golden：153 个 .ll + 6 个 .h + 7 个 .txt） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（21 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
-| 可执行 smoke | `ramdon_tests/`（318 个跟踪文件：`executable_examples` 94 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
+| 可执行 smoke | `ramdon_tests/`（320 个跟踪文件：`executable_examples` 96 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
 
-规模：`crates/` 下 1088 个 .rs、491568 行（约 49 万，含测试）。提交 2666，最近提交 2026-12-03。
+规模：`crates/` 下 1090 个 .rs、494163 行（约 49 万，含测试）。提交 2678，最近提交 2026-12-04。
 
-17 个 lib crate 的 `src/lib.rs` 是门面，合计 399 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
+17 个 lib crate 的 `src/lib.rs` 是门面，合计 390 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
 
 仓库没有 `.github/`、`spec/`、`rfcs/`、`benchmarks/`。因此没有 CI，也没有基准测试。
 
