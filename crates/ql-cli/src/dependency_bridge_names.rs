@@ -156,6 +156,21 @@ pub(crate) fn render_dependency_public_function_export_wrapper(
     Some(rendered)
 }
 
+/// Whether one `impl`/`extend` member is bridged across packages.
+///
+/// Two shapes cross the boundary: a method, whose receiver is the first
+/// parameter and whose remaining parameters are plain values, and an associated
+/// function, which has no receiver at all (`impl Thing { pub fn make(value:
+/// Int) -> Thing }`, `extend Int { pub fn answer() -> Int }`). The receiver
+/// shape decides how the bridge hands the value across -- a pointer for `self`,
+/// the value for `move self`, nothing for an associated function -- but both
+/// shapes cross as one `extern "c"` symbol, so both are admitted here.
+/// Whether one `impl`/`extend` member is reached through a receiver
+/// (`self`, `var self`, `move self`) rather than through its type name.
+pub(crate) fn dependency_bridge_method_takes_receiver(function: &FunctionDecl) -> bool {
+    matches!(function.params.first(), Some(Param::Receiver { .. }))
+}
+
 pub(crate) fn supports_dependency_public_method_import_bridge(function: &FunctionDecl) -> bool {
     function.visibility == Visibility::Public
         && function.abi.is_none()
@@ -163,12 +178,14 @@ pub(crate) fn supports_dependency_public_method_import_bridge(function: &Functio
         && !function.is_unsafe
         && function.generics.is_empty()
         && function.where_clause.is_empty()
-        && matches!(function.params.first(), Some(Param::Receiver { .. }))
         && function
             .params
             .iter()
-            .skip(1)
-            .all(|param| matches!(param, Param::Regular { .. }))
+            .enumerate()
+            .all(|(index, param)| match param {
+                Param::Receiver { .. } => index == 0,
+                Param::Regular { .. } => true,
+            })
 }
 
 fn supports_dependency_public_method_export_bridge(function: &FunctionDecl) -> bool {
@@ -231,7 +248,15 @@ pub(crate) fn render_imported_dependency_builtin_method_value_forwarder(
     if !supports_dependency_public_method_import_bridge(function) {
         return None;
     }
-    let receiver_kind = dependency_bridge_receiver_kind(function)?;
+    let Some(receiver_kind) = dependency_bridge_receiver_kind(function) else {
+        return render_imported_dependency_associated_function_value_forwarder(
+            module_import_path,
+            builtin_name,
+            local_name,
+            function,
+            contents,
+        );
+    };
     let receiver_param = free_forwarder_param_name(function, "bridge_receiver");
     let regular_params = render_dependency_bridge_param_list(function, contents);
     let params = if regular_params.is_empty() {
@@ -271,6 +296,42 @@ pub(crate) fn render_imported_dependency_builtin_method_value_forwarder(
     Some(rendered)
 }
 
+/// Renders one imported associated function as the free local item a bare call
+/// needs.
+///
+/// `use dep.answer as answer` followed by `answer()` names no member and no
+/// receiver, so the consumer's MIR keeps the import path and the backend finds
+/// no declaration to lower. The free forwarder is that declaration: a plain
+/// function of the imported local name, taking only the regular parameters and
+/// calling the export symbol.
+fn render_imported_dependency_associated_function_value_forwarder(
+    module_import_path: &[String],
+    builtin_name: &str,
+    local_name: &str,
+    function: &FunctionDecl,
+    contents: &str,
+) -> Option<String> {
+    if !supports_dependency_public_method_import_bridge(function) {
+        return None;
+    }
+    let params = render_dependency_bridge_param_list(function, contents);
+    let forwarded_args = render_dependency_bridge_arg_list(function);
+    let return_suffix = render_dependency_bridge_return_suffix(function, contents);
+    let export_name = dependency_public_method_export_name(
+        module_import_path,
+        builtin_name,
+        function.name.as_str(),
+    );
+    let mut rendered = format!("fn {local_name}({params}){return_suffix} {{\n");
+    if function.return_type.is_some() {
+        rendered.push_str(&format!("    return {export_name}({forwarded_args})\n"));
+    } else {
+        rendered.push_str(&format!("    {export_name}({forwarded_args})\n"));
+    }
+    rendered.push('}');
+    Some(rendered)
+}
+
 /// A parameter name of a rendered free forwarder that no regular parameter of the
 /// method already uses.
 fn free_forwarder_param_name(function: &FunctionDecl, base: &str) -> String {
@@ -283,6 +344,75 @@ fn free_forwarder_param_name(function: &FunctionDecl, base: &str) -> String {
         name.push('_');
     }
     name
+}
+
+/// Renders the consumer-side forwarder of one imported associated function.
+///
+/// An associated function is callable through its type name only
+/// (`Thing.make(...)`), and that spelling resolves against an `impl`/`extend`
+/// block holding a receiver-less `fn` of that name. So the forwarder is the
+/// same block its receiver-bearing siblings get, minus the receiver: the
+/// `extern "c"` symbol takes the plain parameters, and the block method
+/// forwards them.
+fn render_imported_dependency_associated_function_forwarder(
+    module_import_path: &[String],
+    block_keyword: &str,
+    receiver_type: &str,
+    function: &FunctionDecl,
+    contents: &str,
+) -> Option<String> {
+    if !supports_dependency_public_method_import_bridge(function) {
+        return None;
+    }
+    let ffi_params = render_dependency_bridge_param_list(function, contents);
+    let method_params = ffi_params.clone();
+    let forwarded_args = render_dependency_bridge_arg_list(function);
+    let return_suffix = render_dependency_bridge_return_suffix(function, contents);
+    let export_name = dependency_public_method_export_name(
+        module_import_path,
+        receiver_type,
+        function.name.as_str(),
+    );
+    let visibility = render_dependency_bridge_visibility_prefix(&function.visibility);
+    let mut rendered = format!("extern \"c\" fn {export_name}({ffi_params}){return_suffix}\n\n");
+    rendered.push_str(&format!("{block_keyword} {receiver_type} {{\n"));
+    rendered.push_str(&format!(
+        "    {visibility}fn {}({method_params}){return_suffix} {{\n",
+        function.name
+    ));
+    if function.return_type.is_some() {
+        rendered.push_str(&format!("        return {export_name}({forwarded_args})\n"));
+    } else {
+        rendered.push_str(&format!("        {export_name}({forwarded_args})\n"));
+    }
+    rendered.push_str("    }\n}");
+    Some(rendered)
+}
+
+/// Binds one imported associated function under the local name a consumer
+/// imports it by.
+///
+/// `Thing.make(...)` needs an `impl` block, but a bare or renamed use
+/// (`use dep.Thing.make as make_thing`, `use dep.Thing.{make}`) calls
+/// `make_thing(40)` directly and names no member at all. That call is a plain
+/// callable value, so the bridge binds the same export symbol as a `const`,
+/// exactly as a bridged free function does.
+pub(crate) fn render_imported_dependency_associated_function_local_alias(
+    module_import_path: &[String],
+    type_name: &str,
+    function: &FunctionDecl,
+    contents: &str,
+    local_name: &str,
+) -> Option<String> {
+    if !supports_dependency_public_method_import_bridge(function) {
+        return None;
+    }
+    let callable_type = render_dependency_bridge_callable_type(function, contents);
+    let export_name =
+        dependency_public_method_export_name(module_import_path, type_name, function.name.as_str());
+    Some(format!(
+        "const {local_name}: {callable_type} = {export_name}"
+    ))
 }
 
 /// Renders the consumer-side forwarder of one imported method.
@@ -300,7 +430,15 @@ fn render_imported_dependency_method_forwarder(
     if !supports_dependency_public_method_import_bridge(function) {
         return None;
     }
-    let receiver_kind = dependency_bridge_receiver_kind(function)?;
+    let Some(receiver_kind) = dependency_bridge_receiver_kind(function) else {
+        return render_imported_dependency_associated_function_forwarder(
+            module_import_path,
+            block_keyword,
+            receiver_type,
+            function,
+            contents,
+        );
+    };
     let ffi_params =
         render_dependency_bridge_method_ffi_param_list(receiver_type, function, contents);
     let method_params = render_dependency_bridge_method_param_list(function, contents)?;
@@ -330,6 +468,42 @@ fn render_imported_dependency_method_forwarder(
     Some(rendered)
 }
 
+/// Renders the exporting package's bridge body for one associated function.
+///
+/// A receiver-bearing method is reached as `receiver.method(...)`, so the
+/// wrapper can call the original. An associated function is reached as
+/// `Type.method(...)`, and that spelling resolves for a struct target only: a
+/// builtin target (`extend Int { pub fn answer() -> Int }`) has no type-name
+/// callee the backend can lower, and there is no receiver value to call it on
+/// either (a `Char`/`Bytes`/`F64` has no literal the bridge could write).
+/// The wrapper therefore carries the function's own body, copied from the
+/// exporting package's source: the body is compiled in the package that declares
+/// it, so every name it writes still resolves, and the exported symbol needs no
+/// call spelling at all.
+fn render_dependency_public_associated_function_export_wrapper(
+    module_import_path: &[String],
+    type_name: &str,
+    function: &FunctionDecl,
+    contents: &str,
+) -> Option<String> {
+    if !supports_dependency_public_method_export_bridge(function) {
+        return None;
+    }
+    let body = function.body.as_ref()?;
+    let params = render_dependency_bridge_param_list(function, contents);
+    let return_suffix = render_dependency_bridge_return_suffix(function, contents);
+    let body_source = span_text(contents, body.span);
+    let body_source = body_source.trim();
+    if body_source.is_empty() {
+        return None;
+    }
+    let export_name =
+        dependency_public_method_export_name(module_import_path, type_name, function.name.as_str());
+    Some(format!(
+        "extern \"c\" pub fn {export_name}({params}){return_suffix} {body_source}"
+    ))
+}
+
 pub(crate) fn render_dependency_public_method_export_wrapper(
     module_import_path: &[String],
     struct_name: &str,
@@ -339,7 +513,14 @@ pub(crate) fn render_dependency_public_method_export_wrapper(
     if !supports_dependency_public_method_export_bridge(function) {
         return None;
     }
-    let receiver_kind = dependency_bridge_receiver_kind(function)?;
+    let Some(receiver_kind) = dependency_bridge_receiver_kind(function) else {
+        return render_dependency_public_associated_function_export_wrapper(
+            module_import_path,
+            struct_name,
+            function,
+            contents,
+        );
+    };
     let ffi_params =
         render_dependency_bridge_method_ffi_param_list(struct_name, function, contents);
     let regular_args = render_dependency_bridge_arg_list(function);

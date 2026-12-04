@@ -54,6 +54,49 @@ impl Box {
 }
 
 #[test]
+fn export_wrappers_carry_an_associated_function_body() {
+    let source = r#"
+pub struct Box { value: Int }
+
+impl Box {
+    pub fn make(value: Int) -> Box {
+        return Box { value: value }
+    }
+}
+"#;
+
+    let wrappers = render_public_dependency_function_export_wrappers_for_package("dep", source);
+
+    // An associated function is reached through its type name, so the wrapper
+    // cannot call it the way a receiver method's wrapper does. It carries the
+    // function's own body instead, compiled where that body's names resolve.
+    assert!(
+        wrappers.contains("extern \"c\" pub fn __ql_bridge_method_dep_Box_make(value: Int) -> Box")
+    );
+    assert!(wrappers.contains("return Box { value: value }"));
+}
+
+#[test]
+fn export_wrappers_carry_a_builtin_extend_associated_function_body() {
+    let source = r#"
+extend Int {
+    pub fn answer() -> Int {
+        return 42
+    }
+}
+"#;
+
+    let wrappers = render_public_dependency_function_export_wrappers_for_package("dep", source);
+
+    // A builtin target has no `Type.name(...)` callee the backend lowers, and
+    // no receiver value to call the method on, so a copied body is the only
+    // spelling that keeps the export wrapper compilable.
+    assert!(wrappers.contains("extern \"c\" pub fn __ql_bridge_method_dep_Int_answer() -> Int"));
+    assert!(wrappers.contains("return 42"));
+    assert!(!wrappers.contains("Int.answer()"));
+}
+
+#[test]
 fn export_wrappers_take_a_move_receiver_by_value() {
     let source = r#"
 pub struct Box { value: Int }

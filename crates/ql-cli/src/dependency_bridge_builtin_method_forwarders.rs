@@ -39,8 +39,8 @@ use crate::dependency_bridge_builtin_types::{
 use crate::dependency_bridge_imports::collect_top_level_definition_names;
 use crate::dependency_bridge_modules::dependency_interface_module_import_path;
 use crate::dependency_bridge_names::{
-    DependencyExternOwner, record_dependency_extern_declaration,
-    render_imported_dependency_builtin_method_forwarder,
+    DependencyExternOwner, dependency_bridge_method_takes_receiver,
+    record_dependency_extern_declaration, render_imported_dependency_builtin_method_forwarder,
     render_imported_dependency_builtin_method_value_forwarder,
 };
 use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
@@ -142,16 +142,42 @@ pub(crate) fn collect_dependency_module_builtin_method_forwarders(
         let Some(builtin_name) = dependency_bridge_builtin_type_name(&extend_block.target) else {
             continue;
         };
-        let imported_methods = match imported_builtin_methods {
-            None => None,
+        // A receiver-bearing method is imported through the builtin type it is a
+        // member of (`use <package>.Int` / `use <package>.Int.twice`). An
+        // associated function has no receiver, so there is no member spelling of
+        // it to import: the consumer names it as a plain function of the module
+        // (`use <package>.answer as answer`) and calls `answer()`. That
+        // spelling is not one the builtin-typed map records, so it is
+        // collected here.
+        let module_imported = consumer_module
+            .map(|consumer| module_imported_associated_names(consumer, &module_import_path))
+            .unwrap_or_default();
+        // `None` here means the caller forwards every member of the block (the
+        // package-under-test path and the unit tests do that); `Some` is the
+        // consumer's own import map.
+        let imported_through_type = match imported_builtin_methods {
+            None => Some(None),
             Some(imports) => match imports.get(builtin_name) {
-                None => continue,
-                Some(methods) => methods.as_ref(),
+                None => None,
+                Some(methods) => Some(methods.as_ref()),
             },
         };
 
         for method in &extend_block.methods {
-            if imported_methods.is_some_and(|methods| !methods.contains(&method.name)) {
+            let takes_receiver = dependency_bridge_method_takes_receiver(method);
+            // A receiver-less member is only bridged when the consumer imports
+            // it by its own name: `use <package>.Int` imports the type, which
+            // imports its methods, not the associated functions of the module.
+            let imported = if takes_receiver {
+                match imported_through_type {
+                    None => false,
+                    Some(None) => true,
+                    Some(Some(methods)) => methods.contains(&method.name),
+                }
+            } else {
+                imported_builtin_methods.is_none() || module_imported.contains(&method.name)
+            };
+            if !imported {
                 continue;
             }
             let Some(forwarder) = render_imported_dependency_builtin_method_forwarder(
@@ -194,9 +220,18 @@ pub(crate) fn collect_dependency_module_builtin_method_forwarders(
             let Some(consumer_module) = consumer_module else {
                 continue;
             };
+            // The local-name spelling of an associated function is the module's
+            // own (`use <package>.answer`), not the builtin type's
+            // (`use <package>.Int.twice`), so it is looked up against the
+            // import path the consumer actually writes.
+            let value_import_path = if takes_receiver {
+                builtin_method_import_path(&module_import_path, builtin_name)
+            } else {
+                module_import_path.clone()
+            };
             for local_name in dependency_imported_bare_local_names(
                 consumer_module,
-                &builtin_method_import_path(&module_import_path, builtin_name),
+                &value_import_path,
                 &method.name,
             ) {
                 // The consumer's own top-level definition of that name is what
@@ -238,6 +273,31 @@ pub(crate) fn collect_dependency_module_builtin_method_forwarders(
     }
 
     Ok(())
+}
+
+/// The receiver-less `extend` members of one module the consumer imports by
+/// their own name (`use <package>.answer as answer`).
+///
+/// The type-named spellings (`use <package>.Int.twice`,
+/// `use <package>.Int.{twice}`) are the builtin-typed import map's business;
+/// only a bare `<package>.<name>` names an associated function's own symbol.
+fn module_imported_associated_names(
+    consumer_module: &Module,
+    module_import_path: &[String],
+) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for use_decl in &consumer_module.uses {
+        let Some(rest) = use_decl.prefix.segments.strip_prefix(module_import_path) else {
+            continue;
+        };
+        let [name] = rest else {
+            continue;
+        };
+        if builtin_type_name(name).is_none() {
+            names.insert(name.clone());
+        }
+    }
+    names
 }
 
 /// Records the type names the consumer must be able to name because one copied

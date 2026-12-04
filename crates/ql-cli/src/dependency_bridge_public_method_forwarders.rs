@@ -6,9 +6,14 @@ use ql_ast::Module;
 use crate::dependency_bridge_generic_method_forwarders::render_dependency_generic_method_mirror;
 use crate::dependency_bridge_imports::{
     collect_imported_dependency_externs, dependency_extern_is_imported,
+    dependency_import_local_names,
 };
 use crate::dependency_bridge_modules::dependency_interface_module_import_path;
-use crate::dependency_bridge_names::render_imported_dependency_public_method_forwarder;
+use crate::dependency_bridge_names::{
+    dependency_bridge_method_takes_receiver,
+    render_imported_dependency_associated_function_local_alias,
+    render_imported_dependency_public_method_forwarder,
+};
 use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
 use crate::dependency_bridge_public_types::{
     DependencyPublicTypeDecl, collect_dependency_public_function_type_dependencies,
@@ -152,7 +157,7 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
                 }
             }
 
-            if !emitted_methods.insert((struct_name.clone(), method_name)) {
+            if !emitted_methods.insert((struct_name.clone(), method_name.clone())) {
                 continue;
             }
 
@@ -164,8 +169,44 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
             ) {
                 forwarders.push(type_renames.apply(&module_import_path, &forwarder));
             }
+            // `Thing.make(...)` needs the `impl` block above, but a renamed or
+            // grouped use of the same member (`use dep.Thing.make as make_thing`,
+            // `use dep.Thing.{make}`) calls it by a plain local name instead,
+            // and that call carries no member at all. Binding the export symbol
+            // as a `const` per imported local name is what makes it resolve.
+            //
+            // Only an associated function has this spelling: a receiver-bearing
+            // method is a member of a *value* (`made.peek()`), never a local
+            // callable, and binding its pointer-taking export symbol as a
+            // `const` would declare a callable whose type no caller could use.
+            if dependency_bridge_method_takes_receiver(method) {
+                continue;
+            }
+            let type_import_path = struct_method_import_path(&module_import_path, &struct_name);
+            for local_name in
+                dependency_import_local_names(consumer, &type_import_path, &method_name, false)
+            {
+                let Some(local_alias) = render_imported_dependency_associated_function_local_alias(
+                    &module_import_path,
+                    &struct_name,
+                    method,
+                    contents,
+                    &local_name,
+                ) else {
+                    continue;
+                };
+                forwarders.push(type_renames.apply(&module_import_path, &local_alias));
+            }
         }
     }
+}
+
+/// The import path a consumer spells one struct member with: the module path,
+/// then the struct name, then the member name.
+fn struct_method_import_path(module_import_path: &[String], struct_name: &str) -> Vec<String> {
+    let mut path = module_import_path.to_vec();
+    path.push(struct_name.to_owned());
+    path
 }
 
 #[cfg(test)]

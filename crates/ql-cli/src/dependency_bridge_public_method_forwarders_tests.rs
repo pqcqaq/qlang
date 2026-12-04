@@ -5,6 +5,57 @@ use ql_parser::parse_source;
 use super::*;
 
 #[test]
+fn module_method_forwarders_cover_an_impl_associated_function() {
+    let dependency_source = r#"
+pub struct Box { value: Int }
+
+impl Box {
+    pub fn make(value: Int) -> Box {
+        return Box { value: value }
+    }
+
+    pub fn read(self) -> Int {
+        return self.value
+    }
+}
+"#;
+    let dependency_module = parse_source(dependency_source).unwrap();
+    let consumer_module = parse_source("use dep.Box\nuse dep.Box.make as make_box\n").unwrap();
+    let module_import_path = dependency_interface_module_import_path("dep", &dependency_module);
+    let mut required_types_by_module_path = BTreeMap::<Vec<String>, BTreeSet<String>>::new();
+    required_types_by_module_path
+        .entry(module_import_path.clone())
+        .or_default()
+        .insert("Box".to_owned());
+    let mut discovered_required_types = BTreeMap::<Vec<String>, BTreeSet<String>>::new();
+    let mut forwarders = Vec::new();
+
+    collect_dependency_module_public_method_forwarders(
+        "dep",
+        &dependency_module,
+        dependency_source,
+        &consumer_module,
+        &required_types_by_module_path,
+        &mut discovered_required_types,
+        &mut forwarders,
+        &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
+    );
+
+    let rendered = forwarders.join("\n\n");
+    // The associated function crosses twice: as the `impl` block member
+    // `Box.make(...)` resolves against, and as the local name a renamed use
+    // calls directly.
+    assert!(
+        rendered.contains("extern \"c\" fn __ql_bridge_method_dep_Box_make(value: Int) -> Box")
+    );
+    assert!(rendered.contains("impl Box {\n    pub fn make(value: Int) -> Box {"));
+    assert!(rendered.contains("const make_box: (Int) -> Box = __ql_bridge_method_dep_Box_make"));
+    // The receiver-bearing sibling still crosses as its member forwarder only.
+    assert!(rendered.contains("pub fn read(self) -> Int"));
+    assert!(!rendered.contains("const read"));
+}
+
+#[test]
 fn module_method_forwarders_follow_required_type_dependencies() {
     let dependency_source = r#"
 pub struct Box { value: Int }
