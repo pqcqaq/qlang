@@ -143,3 +143,150 @@ fn main() -> Int {
     )
     .expect("the `Result[Void, E]` program should emit the executable artifact");
 }
+
+/// A dependency may export `std.io`'s `remove_file`-shaped answer — a
+/// `Result[Void, IoError]` — and the consumer may match both arms on it.
+///
+/// This is the shape the standard library itself now uses for the four actions
+/// that only have something to say on failure (`remove_file` / `rename_file` /
+/// `create_dir` / `remove_dir`): the `Ok` arm carries `()`, the `Err` arm
+/// carries the *exporting* package's error enum. A consumer that names that
+/// enum across the boundary is the case a same-package test cannot reach, so the
+/// fixture keeps the two halves in separate packages: `dep` returns
+/// `remove_file`'s value unchanged, `app` matches `Ok` against a passing file
+/// and `Err` against a second removal of the now-absent file. The two arms are
+/// summed to `42`, so a run that took the wrong arm on either call is not 42.
+#[test]
+fn run_package_path_matches_a_dependency_re_exporting_the_void_payload_result() {
+    if !toolchain_available("`ql run` dependency re-exporting `Result[Void, IoError]` test") {
+        return;
+    }
+
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-project-run-dependency-result-void-std-io");
+    let dep_root = temp.path().join("dep");
+    let project_root = temp.path().join("app");
+    std::fs::create_dir_all(dep_root.join("src"))
+        .expect("create dependency source tree for the `std.io` `Result[Void, IoError]` test");
+    std::fs::create_dir_all(project_root.join("src"))
+        .expect("create app source tree for the `std.io` `Result[Void, IoError]` test");
+    let io_path = workspace_root.join("stdlib/packages/io");
+    let result_path = workspace_root.join("stdlib/packages/result");
+
+    temp.write(
+        "dep/qlang.toml",
+        &format!(
+            "[package]\nname = \"dep\"\n\n[dependencies]\n\"std.io\" = \"{}\"\n\"std.result\" = \"{}\"\n",
+            io_path.display().to_string().replace('\\', "/"),
+            result_path.display().to_string().replace('\\', "/")
+        ),
+    );
+    temp.write(
+        "dep/src/lib.ql",
+        "\
+use std.io.IoError as IoError
+use std.io.remove_file as remove_file
+use std.io.write_file as write_file
+use std.result.Result as Result
+
+/// Writes `text` and answers the byte count, or `-1` when nothing was written.
+pub fn put(path: String, text: String) -> Int {
+    let stored: Result[Int, IoError] = write_file(path, text)
+    return match stored {
+        Result.Ok(count) => count,
+        Result.Err(reason) => 0 - 1,
+    }
+}
+
+/// `remove_file` answers `Result[Void, IoError]`; this hands that shape
+/// straight across the package boundary.
+pub fn clean_up(path: String) -> Result[Void, IoError] {
+    return remove_file(path)
+}
+",
+    );
+    temp.write(
+        "app/qlang.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[dependencies]\ndep = \"../dep\"\n\"std.io\" = \"{}\"\n\"std.result\" = \"{}\"\n",
+            io_path.display().to_string().replace('\\', "/"),
+            result_path.display().to_string().replace('\\', "/")
+        ),
+    );
+    temp.write(
+        "app/src/main.ql",
+        "\
+use dep.clean_up as clean_up
+use dep.put as put
+use std.io.IoError as IoError
+use std.result.Result as Result
+
+fn main() -> Int {
+    let written: Int = put(\"scratch.txt\", \"scratch\")
+    if written != 7 {
+        return 1
+    }
+    let first: Result[Void, IoError] = clean_up(\"scratch.txt\")
+    let matched: Int = match first {
+        Result.Ok(unit) => 40,
+        Result.Err(reason) => 0,
+    }
+    let again: Result[Void, IoError] = clean_up(\"scratch.txt\")
+    let second: Int = match again {
+        Result.Ok(unit) => 0,
+        Result.Err(reason) => 2,
+    }
+    return matched + second
+}
+",
+    );
+
+    let dep_output = static_library_output_path(&dep_root.join("target/ql/debug"), "lib");
+    let interface_output = dep_root.join("dep.qi");
+    let executable_output = executable_output_path(&project_root.join("target/ql/debug"), "main");
+
+    let mut command = ql_command(&workspace_root);
+    command.current_dir(temp.path());
+    command.args(["run"]).arg(&project_root);
+    let output = run_command_capture(
+        &mut command,
+        "`ql run` dependency re-exporting `Result[Void, IoError]`",
+    );
+    let (stdout, stderr) = expect_exit_code(
+        "project-run-dependency-result-void-std-io",
+        "package path run matching on a dependency's `Result[Void, IoError]`",
+        &output,
+        42,
+    )
+    .expect(
+        "a dependency re-exporting `remove_file`'s `Result[Void, IoError]` should be matchable",
+    );
+    expect_silent_output(
+        "project-run-dependency-result-void-std-io",
+        "package path run matching on a dependency's `Result[Void, IoError]`",
+        &stdout,
+        &stderr,
+    )
+    .expect("the `Result[Void, IoError]` program should leave stdout/stderr to the program");
+    expect_file_exists(
+        "project-run-dependency-result-void-std-io",
+        &interface_output,
+        "synced dependency interface",
+        "package path run matching on a dependency's `Result[Void, IoError]`",
+    )
+    .expect("the `Result[Void, IoError]` program should emit the dependency interface");
+    expect_file_exists(
+        "project-run-dependency-result-void-std-io",
+        &dep_output,
+        "dependency package artifact",
+        "package path run matching on a dependency's `Result[Void, IoError]`",
+    )
+    .expect("the `Result[Void, IoError]` program should build the dependency package artifact");
+    expect_file_exists(
+        "project-run-dependency-result-void-std-io",
+        &executable_output,
+        "package executable",
+        "package path run matching on a dependency's `Result[Void, IoError]`",
+    )
+    .expect("the `Result[Void, IoError]` program should emit the executable artifact");
+}
