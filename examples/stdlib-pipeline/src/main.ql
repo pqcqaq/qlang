@@ -743,9 +743,9 @@ fn ensure_dir(path: String) -> Int {
     if present {
         return 0
     }
-    let made: Result[Int, IoError] = create_dir(path)
+    let made: Result[Void, IoError] = create_dir(path)
     return match made {
-        Result.Ok(count) => 0,
+        Result.Ok(unit) => 0,
         Result.Err(reason) => 1,
     }
 }

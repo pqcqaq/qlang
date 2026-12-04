@@ -145,12 +145,13 @@ fn line_ending_difference() -> Int {
     let right_free: Int = free_string(right)
     return status}
 
-/// `remove_file` answers `Result[Int, IoError]`. These three calls only
-/// clean up scratch files, so the answer is reduced to a count a case can add
-/// up: `0` when the file went away, `1` when it did not.
-fn cleanup_code(removed: Result[Int, IoError]) -> Int {
+/// `remove_file` answers `Result[Void, IoError]`, so its `Ok` arm carries no
+/// count. These three calls only clean up scratch files, so the answer is
+/// reduced to a count a case can add up: `0` when the file went away, `1`
+/// when it did not.
+fn cleanup_code(removed: Result[Void, IoError]) -> Int {
     return match removed {
-        Result.Ok(count) => 0,
+        Result.Ok(unit) => 0,
         Result.Err(reason) => 1,
     }
 }
