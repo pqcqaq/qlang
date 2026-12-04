@@ -178,18 +178,6 @@ fn slot_count(capacity: Int) -> Int {
     return rounded
 }
 
-fn state_read(state: *mut MapState) -> MapState {
-    return unsafe {
-        *state
-    }
-}
-
-fn state_write(state: *mut MapState, replacement: MapState) {
-    unsafe {
-        *state = replacement;
-    }
-}
-
 /// Builds a map whose bucket count is a power of two of at least eight. A
 /// failed allocation, or a capacity too large to represent, returns a map
 /// whose state pointer is null, and every other function treats that as an
@@ -227,7 +215,9 @@ pub fn map_new(capacity: Int) -> MapIntInt {
     let values: *mut Int = values_raw as *mut Int
     let tags: *mut U8 = tags_raw
     let state: *mut MapState = state_raw as *mut MapState
-    state_write(state, MapState { capacity: wanted, len: 0, tombstones: 0, keys: keys, values: values, tags: tags })
+    unsafe {
+        (*state) = MapState { capacity: wanted, len: 0, tombstones: 0, keys: keys, values: values, tags: tags };
+    }
     return MapIntInt { state: state }
 }
 
@@ -240,14 +230,14 @@ pub fn map_len(map: MapIntInt) -> Int {
     if !map_valid(map) {
         return 0
     }
-    return state_read(map.state).len
+    return unsafe { (*map.state).len }
 }
 
 pub fn map_capacity(map: MapIntInt) -> Int {
     if !map_valid(map) {
         return 0
     }
-    return state_read(map.state).capacity
+    return unsafe { (*map.state).capacity }
 }
 
 pub fn map_is_empty(map: MapIntInt) -> Bool {
@@ -258,7 +248,7 @@ pub fn map_tombstones(map: MapIntInt) -> Int {
     if !map_valid(map) {
         return 0
     }
-    return state_read(map.state).tombstones
+    return unsafe { (*map.state).tombstones }
 }
 
 // --- probing --------------------------------------------------------------
@@ -418,7 +408,7 @@ fn reinsert(target: MapState, old_keys: *mut Int, old_values: *mut Int, old_tags
 /// Doubles the bucket count and rehashes every live entry. A failed allocation
 /// leaves the map untouched and reports `1`.
 fn grow(map: MapIntInt) -> Int {
-    let state: MapState = state_read(map.state)
+    let state: MapState = unsafe { (*map.state) }
     let old_capacity: Int = state.capacity
     let old_keys: *mut Int = state.keys
     let old_values: *mut Int = state.values
@@ -442,7 +432,9 @@ fn grow(map: MapIntInt) -> Int {
         return 1
     }
     let fresh: MapState = MapState { capacity: wanted, len: state.len, tombstones: 0, keys: fresh_keys, values: fresh_values, tags: fresh_tags }
-    state_write(map.state, fresh)
+    unsafe {
+        (*map.state) = fresh;
+    }
     reinsert(fresh, old_keys, old_values, old_tags, old_capacity)
     free(old_keys as *mut U8)
     free(old_values as *mut U8)
@@ -458,7 +450,7 @@ pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Result[Bool, MapError
     if !map_valid(map) {
         return Result.Err(MapError.Grow)
     }
-    let state: MapState = state_read(map.state)
+    let state: MapState = unsafe { (*map.state) }
     // Grow once live entries plus tombstones reach 3/4 of the buckets, so a
     // probe run can never fill the block.
     let occupied: Int = state.len + state.tombstones
@@ -468,7 +460,7 @@ pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Result[Bool, MapError
             return Result.Err(MapError.Grow)
         }
     }
-    let current: MapState = state_read(map.state)
+    let current: MapState = unsafe { (*map.state) }
     let found: Option[Int] = probe_for_insert(current, key)
     if !is_some(found) {
         return Result.Err(MapError.Grow)
@@ -482,10 +474,14 @@ pub fn map_insert(map: MapIntInt, key: Int, value: Int) -> Result[Bool, MapError
     let replaced: MapState = MapState { capacity: current.capacity, len: current.len + 1, tombstones: current.tombstones, keys: current.keys, values: current.values, tags: current.tags }
     if tag == TAG_GONE {
         let reused: MapState = MapState { capacity: current.capacity, len: current.len + 1, tombstones: current.tombstones - 1, keys: current.keys, values: current.values, tags: current.tags }
-        state_write(map.state, reused)
+        unsafe {
+            (*map.state) = reused;
+        }
         return Result.Ok(true)
     }
-    state_write(map.state, replaced)
+    unsafe {
+        (*map.state) = replaced;
+    }
     return Result.Ok(true)
 }
 
@@ -497,7 +493,7 @@ pub fn map_get(map: MapIntInt, key: Int) -> Option[Int] {
     if !map_valid(map) {
         return Option.None
     }
-    let state: MapState = state_read(map.state)
+    let state: MapState = unsafe { (*map.state) }
     let slot: Option[Int] = find_slot(state, key)
     return match slot {
         Option.Some(found) => Option.Some(value_at(state, found)),
@@ -509,7 +505,7 @@ pub fn map_contains(map: MapIntInt, key: Int) -> Bool {
     if !map_valid(map) {
         return false
     }
-    let state: MapState = state_read(map.state)
+    let state: MapState = unsafe { (*map.state) }
     let slot: Option[Int] = find_slot(state, key)
     return match slot {
         Option.Some(found) => true,
@@ -524,7 +520,7 @@ pub fn map_remove(map: MapIntInt, key: Int) -> Bool {
     if !map_valid(map) {
         return false
     }
-    let state: MapState = state_read(map.state)
+    let state: MapState = unsafe { (*map.state) }
     let found: Option[Int] = find_slot(state, key)
     if !is_some(found) {
         return false
@@ -532,7 +528,9 @@ pub fn map_remove(map: MapIntInt, key: Int) -> Bool {
     let slot: Int = unwrap(found)
     write_slot(state, slot, 0, 0, TAG_GONE)
     let replacement: MapState = MapState { capacity: state.capacity, len: state.len - 1, tombstones: state.tombstones + 1, keys: state.keys, values: state.values, tags: state.tags }
-    state_write(map.state, replacement)
+    unsafe {
+        (*map.state) = replacement;
+    }
     return true
 }
 
@@ -544,7 +542,7 @@ pub fn map_slot_used(map: MapIntInt, slot: Int) -> Bool {
     if !map_valid(map) {
         return false
     }
-    let state: MapState = state_read(map.state)
+    let state: MapState = unsafe { (*map.state) }
     if slot < 0 {
         return false
     }
@@ -559,14 +557,14 @@ pub fn map_slot_key(map: MapIntInt, slot: Int) -> Option[Int] {
     if !map_slot_used(map, slot) {
         return Option.None
     }
-    return Option.Some(key_at(state_read(map.state), slot))
+    return Option.Some(key_at(unsafe { (*map.state) }, slot))
 }
 
 pub fn map_slot_value(map: MapIntInt, slot: Int) -> Option[Int] {
     if !map_slot_used(map, slot) {
         return Option.None
     }
-    return Option.Some(value_at(state_read(map.state), slot))
+    return Option.Some(value_at(unsafe { (*map.state) }, slot))
 }
 
 /// Counts the occupied slots; a consistent map reports the same number as
@@ -575,7 +573,7 @@ pub fn map_occupied(map: MapIntInt) -> Int {
     if !map_valid(map) {
         return 0
     }
-    let state: MapState = state_read(map.state)
+    let state: MapState = unsafe { (*map.state) }
     var occupied: Int = 0
     var slot: Int = 0
     while slot < state.capacity {
@@ -593,7 +591,7 @@ fn release_state(map: MapIntInt) {
     if !map_valid(map) {
         return
     }
-    let state: MapState = state_read(map.state)
+    let state: MapState = unsafe { (*map.state) }
     let keys: *mut Int = state.keys
     let values: *mut Int = state.values
     let tags: *mut U8 = state.tags
