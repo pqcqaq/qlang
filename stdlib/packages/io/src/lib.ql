@@ -75,7 +75,7 @@ package std.io
 
 use std.option.unwrap_or as unwrap_or
 use std.result.Result as Result
-use std.string.String.{concat, len, byte_at, slice}
+use std.string.String.{concat, len, byte_at, slice, cell}
 
 /// Why an `std.io` operation did not complete. One variant per operation, named
 /// after the operation rather than after an `errno`, because the only decision a
@@ -179,7 +179,7 @@ impl FileHandle {
             return Result.Err(IoError.Write)
         }
         let length = contents.len()
-        let base = text_base(contents)
+        let base = contents.cell()
         let handle = record_handle(self.record)
         let written: Int = fwrite(base, 1, length, handle)
         if written != length {
@@ -521,7 +521,7 @@ pub fn join_path(parent: String, child: String) -> String {
 /// any other `String` (a literal, for instance) is the caller's mistake:
 /// literals live in the module's read only data and are not heap blocks.
 pub fn free_string(text: String) -> Int {
-    let base: *mut U8 = text_base(text) as *mut U8
+    let base: *mut U8 = text.cell() as *mut U8
     let empty: *mut U8 = none
     if base == empty {
         return 0
@@ -530,19 +530,6 @@ pub fn free_string(text: String) -> Int {
     return 0
 }
 
-/// The `String` ABI is `{ ptr, i64 }` -- the data pointer first, the length
-/// second (`crates/ql-codegen-llvm/src/abi.rs`) -- and this is the only place
-/// that reads its pointer field as raw memory. `text.len()` (`std.string`)
-/// answers the length half, but no method hands out the data pointer, and the
-/// `_w` entry points, `fwrite` and `free` all need one.
-fn text_base(text: String) -> *const U8 {
-    let view: *const *const U8 = unsafe {
-        (&text) as *const *const U8
-    }
-    return unsafe {
-        *view
-    }
-}
 
 /// Converts `text` (UTF-8 bytes, no terminator) into a freshly allocated
 /// UTF-16 block with a NUL unit, the shape every `_w` entry point wants. The
@@ -553,7 +540,7 @@ fn text_base(text: String) -> *const U8 {
 /// malformed path is a path the filesystem rejects, not a null pointer.
 fn w_string(text: String) -> *mut U16 {
     let length = text.len()
-    let base = text_base(text)
+    let base = text.cell()
     let units: Int = length + 1
     let raw: *mut U16 = malloc(units * 2) as *mut U16
     let empty: *mut U16 = none

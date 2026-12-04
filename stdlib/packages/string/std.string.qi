@@ -11,9 +11,15 @@ pub enum CapacityError {
     TooSmall,
 }
 
+pub fn adopt(block: *U8, bytes: Int) -> String
+
 pub fn join(values: *const String, count: Int, separator: String) -> String
 
 extend String {
+    pub fn cell(self) -> *const U8
+
+    pub fn set_byte(var self, index: Int, byte: Int) -> Bool
+
     pub fn len(self) -> Int
 
     pub fn is_empty(self) -> Bool

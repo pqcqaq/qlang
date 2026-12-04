@@ -118,10 +118,6 @@ fn width_of(text: String) -> Int {
     }
 }
 
-fn is_empty_text(text: String) -> Bool {
-    return width_of(text) == 0
-}
-
 /// `byte_at`'s index check with `-1` for a miss. The `-1` stays under the
 /// public surface: `String.byte_at` turns it into `Option` (rule 5), and `-1`
 /// is the shape that keeps this helper's callers in `Int` arithmetic.
@@ -441,6 +437,19 @@ fn to_lower_text(text: String) -> String {
     return build(block, width)
 }
 
+/// Builds the `String` that owns `block`: `bytes` bytes starting at
+/// `block`, no copy and no terminator. The caller gives up the block --
+/// the result is the block's only owner, so releasing the result (with
+/// `std.io.free_string`, for instance) releases `block`. A null `block`
+/// with `bytes` `0` is the empty string, the shape `no_string` builds.
+///
+/// A free function rather than an `extend String` method: it has no
+/// receiver, and a receiver-less member of an `extend` block gets no
+/// cross-package bridge declaration (measured 2026-12-04).
+pub fn adopt(block: *mut U8, bytes: Int) -> String {
+    return build(block, bytes)
+}
+
 /// `join` copies the `count` strings reached through `values` into one fresh
 /// block with `separator` between neighbours, reporting the block through the
 /// return value; `count` of `0` yields the empty string and one value is
@@ -677,6 +686,37 @@ fn split_into_buffer(text: String, separator: String, buffer: *mut String, capac
 // receiver: a method returns a fresh block and the caller still releases it with
 // `std.io.free_string`.
 extend String {
+    /// The data pointer half of the record, `{ ptr, i64 }`'s first field,
+    /// for a caller that hands the bytes to a C function or releases the block.
+    /// `len` answers the other half. Read through the receiver's own address,
+    /// the same way every private helper in this file does, because `&self` is
+    /// not available in an `extend` body.
+    pub fn cell(self) -> *const U8 {
+        return address_of(self)
+    }
+
+    /// Writes `byte` at `index` in place, through the receiver's data pointer,
+    /// and reports whether `index` was in range. The length is not changed and
+    /// no block is allocated: this is the in-place primitive behind the string
+    /// builders in `std.out`, `std.in` and `std.strconv`.
+    ///
+    /// The receiver's block must be writable and not shared with a literal:
+    /// writing through a literal's data pointer corrupts the module's read only
+    /// data. Same unchecked precondition as `free_string`'s "only a heap block".
+    pub fn set_byte(var self, index: Int, byte: Int) -> Bool {
+        if index < 0 {
+            return false
+        }
+        if index >= width_of(self) {
+            return false
+        }
+        let block: *mut U8 = unsafe {
+            address_of(self) as *mut U8
+        }
+        put_byte(block, index, byte)
+        return true
+    }
+
     /// Byte length, not the character count: the ABI stores bytes and this
     /// package never decodes UTF-8.
     pub fn len(self) -> Int {

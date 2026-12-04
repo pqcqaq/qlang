@@ -147,7 +147,8 @@
       "default_profile": null,
       "dependencies": [
         "packages/option/qlang.toml",
-        "packages/result/qlang.toml"
+        "packages/result/qlang.toml",
+        "packages/string/qlang.toml"
       ],
       "manifest_path": "packages/hashmap/qlang.toml",
       "package_name": "std.hashmap",
