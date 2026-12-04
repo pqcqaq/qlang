@@ -11,16 +11,16 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（182 个 .rs、788 个 `#[test]`） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（184 个 .rs、796 个 `#[test]`） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（438 个 .ql）、`tests/codegen/pass/`（166 个 golden：153 个 .ll + 6 个 .h + 7 个 .txt） |
+| 代码生成 golden | `fixtures/codegen/pass/`（439 个 .ql）、`tests/codegen/pass/`（167 个 golden：154 个 .ll + 6 个 .h + 7 个 .txt） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（21 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
-| 可执行 smoke | `ramdon_tests/`（320 个跟踪文件：`executable_examples` 96 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
+| 可执行 smoke | `ramdon_tests/`（321 个跟踪文件：`executable_examples` 97 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
 
-规模：`crates/` 下 1090 个 .rs、494163 行（约 49 万，含测试）。提交 2678，最近提交 2026-12-04。
+规模：`crates/` 下 1093 个 .rs、496814 行（约 49.7 万，含测试）。提交 2688，最近提交 2026-12-04。
 
-17 个 lib crate 的 `src/lib.rs` 是门面，合计 390 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
+17 个 lib crate 的 `src/lib.rs` 是门面，合计 407 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
 
 仓库没有 `.github/`、`spec/`、`rfcs/`、`benchmarks/`。因此没有 CI，也没有基准测试。
 
@@ -154,7 +154,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 成员是 12 个 std 包加 1 个示例：`packages/{array,core,hashmap,in,io,memory,option,out,result,strconv,string,test}`（`in` 是 `std.input`、`out` 是 `std.out`）与 `examples/starter`。
 
-各包规模（`src/lib.ql`，**实测于 2026-12-04（HEAD `fbe4745d`）**，`^pub fn ` 与 `^    pub fn ` 分别计数、行数含空行）：`std.array` 237 行 / 21 个自由 fn（10 个定长 helper + 11 个 `vec_*`），`std.core` 154 / 16，`std.option` 90 / 10，`std.result` 110 / 12，`std.test` 53 / 6，`std.string` 801 / **1 个自由函数 + 18 个方法**（`extend String`），`std.memory` 193 / 19，`std.io` 715 / **12 个自由函数 + 8 个方法**（`FileHandle` 的 `is_open`/`read`/`write`/`seek`/`size`/`close` 加 `File` 的 `close`/`view`），`std.strconv` 275 / 6，`std.hashmap` 660 / **15 个自由函数 + 1 个方法**（`free`），`std.out` 827 / **16 个自由函数 + 11 个方法**（`Line`），`std.input` 410 / 4。十二包合计 **176** 个 `pub fn`（**138 个自由函数 + 38 个类型上的方法**）。实测命令：脚本 `target/lead10/measure_libs.py`，或 `Select-String -Path stdlib\packages\*\src\lib.ql -Pattern '^pub fn '`（138）、`-Pattern '^    pub fn '`（38）。
+各包规模（`src/lib.ql`，**实测于 2026-12-04（HEAD `06cc7bac`）**，`^pub fn ` 与 `^    pub fn ` 分别计数、行数含空行）：`std.array` 237 行 / 21 个自由 fn（10 个定长 helper + 11 个 `vec_*`），`std.core` 154 / 16，`std.option` 82 / 10，`std.result` 102 / 12，`std.test` 53 / 6，`std.string` 841 / **2 个自由函数 + 20 个方法**（`extend String` 19 个方法加 `cell` / `set_byte`；自由函数 `len` / `adopt`），`std.memory` 190 / 19，`std.io` 701 / **12 个自由函数 + 8 个方法**（`FileHandle` 的 `is_open`/`read`/`write`/`seek`/`size`/`close` 加 `File` 的 `close`/`view`），`std.strconv` 275 / 6，`std.hashmap` 614 / **15 个自由函数 + 1 个方法**（`free`），`std.out` 827 / **16 个自由函数 + 11 个方法**（`Line`），`std.input` 389 / 4。十二包合计 **179** 个 `pub fn`（**139 个自由函数 + 40 个类型上的方法**）。实测命令：脚本 `target/lead10/counts3.py`，或 `Select-String -Path stdlib\packages\*\src\lib.ql -Pattern '^pub fn '`（139）、`-Pattern '^    pub fn '`（40）。本轮（`ee47f11c`、`dfac2703`）删掉 hashmap / option / result / in / memory 里审计判为多余的绕行、给 `std.string` 加了 `cell` / `adopt` / `set_byte`，五个包合计减少 66 行、`std.string` 增加 40 行，`pub fn` 从 176 涨到 179。
 
 **历史值（保留作对照，勿再引用）**：本轮之前本段写 `std.string` 565 / 22、`std.memory` 236 / 29、`std.io` 478 / 13、`std.hashmap` 545 / 16、`std.strconv` 206 / 6，合计 155——那批数与当时的 HEAD 也有出入；随后按 `61fbcbf4` 快照订正为 159（152 自由 + 7 方法）；`5d335d15`（删 13 个冗余 `pub fn`）与 `array`/`string`/`memory` 的重写之后是 146；**`c35b615c`（2026-12-02）把 `std.io` 换成 `File` + `FileHandle` 两个类型之后是 149**（`io` 的 `pub fn` 从 17 涨到 20、自由函数从 11 涨到 12、方法从 6 涨到 8）；**2026-12-03 起 `std.out` 与 `std.input` 两个包计入，当时是 178 = 140 自由 + 38 方法；2026-12-04 复测是 176 = 138 自由 + 38 方法**（`std.array` 的 `vec_*` 从 12 收敛到 11、`std.memory` 删掉见证指针入口 `type_size`，`std.array` 与 `std.memory` 各少两个与一个自由函数）。
 

@@ -29,12 +29,12 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 ### 字符串是只读视图
 
-2026-12-02 复测，下列报错原文不变。
+2026-12-04 复测，下列报错原文不变。
 
 - LLVM 表示是 `{ ptr, i64 }`。证据：`crates/ql-codegen-llvm/src/abi.rs:22`。
 - 布局固定 16 字节。证据：`crates/ql-codegen-llvm/src/abi.rs:26`。
 - `s[0]` 报 `indexing is not supported on type `String`; only arrays and tuples are indexable`。
-- `s.len()` 报 `unknown member `len` on type `String`。`String` 上没有方法，读它要靠库函数：`std.string` 的 1 个自由函数与 18 个 `extend String` 方法（`len` / `byte_at` / `slice` / `concat` / `index_of` / `replace` / `split_into` 等）写成 `str.len(text)` 这样显式调用。跨包 `extend String { pub fn len }` 也能给 `String` 加方法，但消费者必须写 `use dep.String.len` 才会挂上；只写裸 `use dep` 仍报 `unknown member`。
+- `s.len()` 报 `unknown member `len` on type `String`。`String` 上没有方法，读它要靠库：`std.string` 的 2 个自由函数（`len` / `adopt`）与 20 个 `extend String` 方法（`len` / `byte_at` / `slice` / `concat` / `index_of` / `replace` / `split_into` / `cell` / `set_byte` 等）。方法必须先 `use std.string.String.{len}` 声明才挂到 `String` 上，只 `use std.string` 仍报 `unknown member`；挂上之后两种写法都可用：方法式 `text.len()` 与 `std.string` 的自由函数式。**`std.string` 自己的方法不能写成 `str.len(text)`**——`use std.string as str` 后 `str.len(text)` 报 `imported value lowering yet: `std.string` has no declaration in this module`，因为 `len` 是 `extend String` 的成员而不是包级函数；`std.array` 的 `len` 是包级自由函数，所以 `arr.len(values)` 可用。跨包 `extend String { pub fn len }` 也能给 `String` 加方法，但消费者必须写 `use dep.String.len` 才会挂上。实证（2026-12-04）：`text.len()` + `text.byte_at(1)` + `text.cell()` + `adopt(block, 3)` + `built.set_byte(0, 97)` 一起跑通，退出码 228。
 - `a + b` 报 `binary operator + expects numeric operands, found String and String`；拼接用 `std.string` 的 `concat`。
 - 能做的：当参数、当返回、`==`、字典序比较、放进 struct 字段，以及在库层做长度、切片、拼接、查找与替换。
 - `for c in s` 过 `ql check`，到 codegen 报 `does not support for lowering yet`。按字节扫描要写 `while` 加 `str.byte_at`。
@@ -86,7 +86,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - `Result`、`Option` 不在预置作用域。`fn f() -> Result[Int, Int]` 报 `unresolved type Result`。
 - 必须写 `use std.result.{Result}`。`use` 语句不接受行尾分号，写 `use std.result.{Result};` 报 `expected item declaration`。
 - 组导入可用：`use std.option.{Option}`、`use dep.{Handle, open_handle, write_marker}` 都能 `ql check` 通过并运行（2026-12-02 实测）。
-- 模块限定调用跨多个依赖也可用：`use std.array as arr` 加 `use std.string as str` 后，`arr.len(values)` 与 `str.len(text)` 同时可用（2026-12-02 实测）。
+- 模块限定调用跨多个依赖也可用：`use std.array as arr` 加 `use std.string as str` 后，`arr.len(values)` 与 `str.adopt(block, 3)` 同时可用（2026-12-04 实测；`str.len(text)` 不行，`len` 是 `extend String` 的成员，见 `### 字符串是只读视图`）。
 - 每个文件都要显式 `use`，`use` 语句不接受行尾分号这一点不变。编译器内部类型用起来会很啰嗦。这不是阻塞项，但会一直挂着。
 
 ## 已修的阻塞项
@@ -109,8 +109,14 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 跨包 `impl Drop` 与 `std.io` 的 RAII（2026-12-01，`std.io` 侧 2026-12-02）。接口文件现在记录 `impl Drop`，消费侧生成本地 `impl Drop` 并转发到依赖导出的 `extern "c"` 入口；在此之前，带析构的值跨包要么静默泄漏要么析构两次。`std.io` 的 `File` 直接用这条通道在作用域结束时关闭 `FILE*`，`FileHandle` 是可复制的视图，重复关闭幂等。实测于 2026-12-02：依赖包声明 `pub struct Handle` 加 `impl Drop` 写标记文件，消费侧 `ql run` 退出 42 且标记文件存在。回归：`crates/ql-cli/tests/project_run_dependency_destructor.rs`、`stdlib/packages/io/tests/smoke.ql`。
 - 关联调用（2026-12-01）。`Type.method(...)` 与 `impl[T] X[T]` 的方法现在有跨包转发器，消费侧可以调 `User.from_id(1)`。实测于 2026-12-02：`impl User { pub fn from_id(id: Int) -> User }` 之后 `User.from_id(1)` 的 `ql run` 退出 42。回归：`crates/ql-cli/tests/codegen_associated_calls_ir.rs`、`ramdon_tests/executable_examples/75_sync_associated_function_calls.ql`（退出码 42）。
 - 依赖里 `extend` 内置类型的方法（2026-12-01）。依赖包写 `extend String { pub fn len }`，消费侧 `use dep.String.len` 之后 `text.len()` 可达，走的是 struct 方法已有的 source-splice 通道；两个包给同一个内置类型扩同名方法是诊断而不是悄悄择一。实测于 2026-12-02：`use probe.extlib.String.len` 加 `text.len()` 的 `ql run` 退出 40。注意 `use dep` 这种裸包名不行，要写 `use dep.Type.method`。回归：`crates/ql-cli/tests/project_run_dependency_builtin_extend_methods.rs`。
-- 组导入与模块限定调用跨包（2026-12-01）。`use pkg.{a, b}` 与 `use pkg as p` 现在都能进 bridge，不再只支持单名 `use`。实测于 2026-12-02：`use std.option.{Option}`、`use dep.{Handle, open_handle, write_marker}`，以及 `use std.array as arr` 与 `use std.string as str` 并存后 `arr.len(values)` / `str.len(text)` 都 `ql run` 退出 42。回归：`crates/ql-cli/tests/project_run_dependency_group_imports.rs`。
+- 组导入与模块限定调用跨包（2026-12-01）。`use pkg.{a, b}` 与 `use pkg as p` 现在都能进 bridge，不再只支持单名 `use`。实测于 2026-12-02：`use std.option.{Option}`、`use dep.{Handle, open_handle, write_marker}`，以及 `use std.array as arr` 之后 `arr.len(values)` 的 `ql run` 退出 42（2026-12-04 订正：当时的 `str.len(text)` 分母其实是 `extend String` 的成员，不能那样调用，见 `### 字符串是只读视图`）。回归：`crates/ql-cli/tests/project_run_dependency_group_imports.rs`。
 
+- `sizeof` / `alignof`（2026-12-04）。`sizeof(Int)` = 8、`sizeof(Pair)` = 16、`alignof(U16)` = 2，泛型体里 `sizeof(T)` 按实例化折叠；无布局的类型（`Never`、函数指针）在 typeck 报 `does not accept a type without a layout`。实现在 `crates/ql-codegen-llvm/src/renderer.rs` 的 `render_rvalue` / `render_const_expr` 与 `crates/ql-codegen-llvm/src/emitter.rs` 的 `loadable_abi_layout`。回归：`ramdon_tests/executable_examples/95_sync_sizeof_builtin.ql`。
+- 聚合的结构相等（2026-12-04）。`struct`、`enum`（tag 与载荷）、tuple、定长数组、含 `String` 字段的聚合都可用 `==` / `!=`：struct 逐字段比较后 `and`，enum 先比 tag 再按各变体载荷比较，`String` 字段比内容，指针字段比地址。类型检查与后端共用同一张可比较性表（`crates/ql-typeck/src/types.rs` 的 `structurally_comparable`），所以 `ql check` 与 `ql run` 不会一个放过一个拒绝。回归：`ramdon_tests/executable_examples/96_sync_aggregate_equality.ql`、`tests/codegen/pass/aggregate_equality.ll`。
+- 嵌套在 payload 里的 enum 变体 `match`（2026-12-04）。`Outer.Wrap(Inner.Empty)` 这类模式与混合臂的穷尽性都支持，后端只比 tag，载荷里的字面量仍拒绝。回归：`ramdon_tests/executable_examples/97_sync_match_nested_enum_payload.ql`、`tests/codegen/pass/match_nested_enum_payload.ll`、`crates/ql-typeck/tests/typing.rs`。
+- 跨包泛型桥的两处缺口（2026-12-04）。①泛型体调依赖自己的**私有** helper：现在把 helper 连同泛型体一起复制进消费者（渲染成普通 `fn`，不泄漏 `pub fn`；helper 提到依赖的 `static` 时仍拒绝，因为复制会绑到消费者侧同名符号）；②泛型体调**依赖从别包 `use` 进来的名字**：绑定到定义包自己的 `__ql_bridge_*` 导出，链接靠消费者的引用闭包。回归：`crates/ql-cli/tests/project_run_dependency_generic_private_helper.rs`（5 条）。
+- 隐式返回类型跨包（2026-12-04）。`pub fn notify(text: String) { }` 没有写 `-> ...` 时，桥接渲染成 `Void` 而不是 `()`，与显式 `-> Void` 同一个拼写（此前两者不一致，任何消费者都会在全局值类型检查处失败）。回归：`crates/ql-cli/tests/project_run_dependency_implicit_void.rs`（3 条）与 `crates/ql-cli/src/dependency_bridge_names_tests.rs` 的 3 条单测。
+- `String` 的三个原语（2026-12-04）。`std.string` 的 `extend String` 增加 `cell(self) -> *const U8` 与 `set_byte(var self, index: Int, byte: Int) -> Bool`，包级增加 `adopt(block: *mut U8, bytes: Int) -> String`，四个包此前各自手写的 `text_base` / `build` / `store_byte` 可以退役。`adopt` 必须是包级自由函数，因为 `extend` 块里**没有接收者**的成员目前生成不了跨包桥（`dependency_bridge_names.rs` 先求接收者种类）；这是待修的语言缺口。
 ## 已经能用的
 
 这些是自举的地基，不需要重做：
@@ -151,10 +157,10 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 阶段 A 仍没有的（这些挡着下一个例子，不挡已达成的那条出口标准）：
 
-- 语言级 `String` 操作：`s[0]` 报 `indexing is not supported on type `String`; only arrays and tuples are indexable`，`s.len()` 报 ``unknown member `len` on type `String``，`a + b` 报 ``binary operator `+` expects numeric operands``。只能用 `std.string` 的 21 个 pub fn 显式调用（`str.len(s)`、`str.byte_at(s, i)`、`str.concat(a, b)`）。
-- `&arr[i]` 与 `&holder.field` 取地址：报 `cannot take the address of this expression; only local bindings can be borrowed into a raw pointer`。
+- 语言级 `String` 操作：`s[0]` 报 `indexing is not supported on type `String`; only arrays and tuples are indexable`，`a + b` 报 ``binary operator `+` expects numeric operands``；`String` 自身没有方法，方法来自 `std.string` 的 `extend String`（`use std.string.String.{len}` 之后 `text.len()`）。文本处理仍只能走库（2026-12-04 实测：`text.len()` / `text.byte_at(i)` / `text.cell()` / `text.set_byte(i, b)` 与自由函数 `adopt` 一起跑通）。
+- `&arr[i]` 与 `&holder.field` 取地址**已可用**（`7a31f106`，2026-12-04 实测：常量下标与运行时下标都可，`&holder.value` 在 `let holder` 上是 `*const Int`、在 `var holder` 上是 `*mut Int`）。仍报错的只剩临时值与调用结果的投影：`&make(42).value` 报 `cannot take the address of this expression; only local bindings, and fields or elements projected from them, can be borrowed into a raw pointer`。
 - 语言级 `Box[T]`：没有内置 `Box`，`unresolved type `Box``；`std.memory` 的 `Box[T]` 是库级 struct，得自己 `impl Drop` 或手动 `dealloc`。
-- 或模式、元组模式、范围模式（`0..10 =>` 报 ``expected `=>` in match arm``）、`p.0` 元组字段访问。
+- 或模式、元组模式、范围模式（`0..10 =>` 报 ``expected `=>` in match arm``）、`p.0` 元组字段访问。`match` 已支持 struct 解构、enum payload、嵌套 unit 变体与 guard（2026-12-04）。
 - 可变参数声明或数组初始化，替代固定 arity 包装。
 
 ### 阶段 B：能写编译器前端
