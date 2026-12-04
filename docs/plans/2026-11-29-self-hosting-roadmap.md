@@ -25,7 +25,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 没有语言级 `Box`；`Box[Int]` 报 `unresolved type `Box``。`std.memory` 有库级的 `Box[T] { pointer: *mut T }` 与 `Block`，是 `pub struct` 而不是内建类型。
 - 没有语言内置的 `Vec`。可增长数组现在是 `std.array` 的库级模式：`struct Vec[T] { store: *mut T, length: Int, capacity: Int }` 加 11 个 `vec_*` 函数（`vec_new` / `vec_push` / `vec_set` / `vec_len` / `vec_capacity` / `vec_free` 等，`realloc` / `free` 走 `extern "c"`）。回归：`ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql`（退出码 142）、`fixtures/codegen/pass/vec_grow_container.ql`。
 - 堆入口仍只有两条：codegen 内联的 runtime 支持，以及用户自己 `extern "c"` 声明 `malloc` / `realloc` / `free`。证据：`crates/ql-codegen-llvm/src/emitter.rs` 的 `render_runtime_heap_declarations`。没有语言级 `alloc` / `dealloc`。
-- 裸指针的缺口已补齐：`*p = v` 写穿、指针加减整数、指针相减、指针有序比较、指针互转与指针转整数都已实现（见 `## 已修的阻塞项`）。剩余的是 `&arr[i]` / `&holder.field` 取地址与越界偏移检查。
+- 裸指针的缺口已补齐：`*p = v` 写穿、指针加减整数、指针相减、指针有序比较、指针互转与指针转整数都已实现（见 `## 已修的阻塞项`）。`&arr[i]` / `&holder.field` 取地址自 2026-12-03 起也已可用；裸指针的 `*` 偏移仍没有越界检查，但**定长数组按运行期下标取值**在 2026-12-05 起先 `icmp ult` 再 `getelementptr`，越界 `llvm.trap`。
 
 ### 字符串是只读视图
 
@@ -116,6 +116,8 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 嵌套在 payload 里的 enum 变体 `match`（2026-12-04）。`Outer.Wrap(Inner.Empty)` 这类模式与混合臂的穷尽性都支持，后端只比 tag，载荷里的字面量仍拒绝。回归：`ramdon_tests/executable_examples/97_sync_match_nested_enum_payload.ql`、`tests/codegen/pass/match_nested_enum_payload.ll`、`crates/ql-typeck/tests/typing.rs`。
 - 跨包泛型桥的两处缺口（2026-12-04）。①泛型体调依赖自己的**私有** helper：现在把 helper 连同泛型体一起复制进消费者（渲染成普通 `fn`，不泄漏 `pub fn`；helper 提到依赖的 `static` 时仍拒绝，因为复制会绑到消费者侧同名符号）；②泛型体调**依赖从别包 `use` 进来的名字**：绑定到定义包自己的 `__ql_bridge_*` 导出，链接靠消费者的引用闭包。回归：`crates/ql-cli/tests/project_run_dependency_generic_private_helper.rs`（5 条）。
 - 隐式返回类型跨包（2026-12-04）。`pub fn notify(text: String) { }` 没有写 `-> ...` 时，桥接渲染成 `Void` 而不是 `()`，与显式 `-> Void` 同一个拼写（此前两者不一致，任何消费者都会在全局值类型检查处失败）。回归：`crates/ql-cli/tests/project_run_dependency_implicit_void.rs`（3 条）与 `crates/ql-cli/src/dependency_bridge_names_tests.rs` 的 3 条单测。
+- 关联函数的跨包桥（2026-12-05）。`impl Thing { pub fn make(v: Int) -> Thing }`、`extend Int { pub fn answer() -> Int }` 这类**没有接收者**的成员，现在与带接收者的方法走同一条两段桥：导出侧 `extern "c" pub fn __ql_bridge_method_<module>_<Type>_<name>(...)`（关联函数的体直接复制进包装，因为 `Type.name()` 这种拼写对内置类型没有可调目标），消费侧一个 `const` 别名 + 内置类型方法转发器。实测于 2026-12-05：`use dep.answer as answer` + `answer()` 退出 42、`use dep.Thing.make as make_thing` 后 `make_thing(41)` 与 `made.peek()` 一起退出 42。回归：`crates/ql-cli/tests/project_run_dependency_associated_functions.rs`。仍未做：消费者直接写 `Thing.make(...)` 而自己不写 `impl Thing`。
+- 运行期数组下标的越界 trap（2026-12-05）。见 `## 已经能用的` 里的裸指针一条与 `docs/roadmap/current-supported-surface.md`。
 - `String` 的三个原语（2026-12-04）。`std.string` 的 `extend String` 增加 `cell(self) -> *const U8` 与 `set_byte(var self, index: Int, byte: Int) -> Bool`，包级增加 `adopt(block: *mut U8, bytes: Int) -> String`，四个包此前各自手写的 `text_base` / `build` / `store_byte` 可以退役。`adopt` 必须是包级自由函数，因为 `extend` 块里**没有接收者**的成员目前生成不了跨包桥（`dependency_bridge_names.rs` 先求接收者种类）；这是待修的语言缺口。
 ## 已经能用的
 
@@ -134,7 +136,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 函数返回 struct 与返回定长数组，调用点取值可用。
 - 函数返回 `Option` 与 `Result` 已能在调用点 lower（2026-11-30 实测，见 `### 没有 prelude`）。
 - `?` 有真实的错误传播语义（2026-12-01 起）。`let inner: Int = take(value)?` 在成功时取到内值、失败时从当前函数提前返回错误，返回前跑完本帧的 `defer` 与析构。实测于 2026-12-02：`use std.result.Result as Result` 的项目里成功路径退出 43、错误路径退出 39。操作数不是 `Result` 或 `Option` 时是类型错误，不再是语法接受。
-- 裸指针：`*const T` / `*mut T`、`&x` 取地址、`*p` 解引用、`none` 空值、`*p = v` 写穿、指针算术与相减、指针有序比较、指针互转与指针转整数（`==` / `!=` 含与 `none`）。多级指针与 struct 字段里的指针同样可用。未实现：`&arr[i]` / `&holder.field` 取地址、越界偏移检查、整数转指针。
+- 裸指针：`*const T` / `*mut T`、`&x` 取地址、`*p` 解引用、`none` 空值、`*p = v` 写穿、指针算术与相减、指针有序比较、指针互转与指针转整数（`==` / `!=` 含与 `none`）。多级指针与 struct 字段里的指针同样可用。`&arr[i]` / `&holder.field` 取地址自 2026-12-03 起可用。定长数组的运行期下标取值在 2026-12-05 起先 `icmp ult` 再 `getelementptr`，越界 `llvm.trap`（`crates/ql-cli/tests/array_index_bounds_trap.rs`）。未实现：裸指针 `*` 偏移的越界检查、整数转指针。
 
 ## 阶段
 
