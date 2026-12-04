@@ -3686,8 +3686,10 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `var self` methods write through to the caller's place, so the receiver
-    /// must be an assignable place instead of a temporary or a read-only binding.
+    /// `var self` / `&mut self` methods write through to the caller's place, so
+    /// the receiver must be an assignable place instead of a temporary or a
+    /// read-only binding. A `&self` method only reads it, so it takes any
+    /// receiver expression and is deliberately absent from this check.
     fn check_var_self_receiver_place(&mut self, callee: ExprId) {
         let Some(MemberTarget::Method(target)) = self.member_targets.get(&callee).copied() else {
             return;

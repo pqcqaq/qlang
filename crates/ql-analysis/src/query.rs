@@ -3608,6 +3608,7 @@ fn render_receiver(kind: ReceiverKind) -> &'static str {
         ReceiverKind::Mutable => "var self",
         ReceiverKind::Move => "move self",
         ReceiverKind::Exclusive => "&mut self",
+        ReceiverKind::Shared => "&self",
     }
 }
 

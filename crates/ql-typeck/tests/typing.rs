@@ -2160,6 +2160,92 @@ fn main() -> Int {
 }
 
 #[test]
+fn accepts_ref_self_receiver_through_an_immutable_binding() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Bag {
+    total: Int,
+}
+
+impl Bag {
+    fn peek(&self) -> Int {
+        return self.total
+    }
+}
+
+fn main() -> Int {
+    let bag = Bag { total: 1 }
+    return bag.peek()
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn accepts_ref_self_receiver_on_a_temporary_value() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Bag {
+    total: Int,
+}
+
+impl Bag {
+    fn peek(&self) -> Int {
+        return self.total
+    }
+}
+
+fn make_bag() -> Bag {
+    return Bag { total: 1 }
+}
+
+fn main() -> Int {
+    return make_bag().peek()
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "a `&self` receiver only reads, so a temporary value may call it, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_ref_self_receiver_write_through_self() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Bag {
+    total: Int,
+}
+
+impl Bag {
+    fn set(&self, amount: Int) {
+        self.total = amount
+    }
+}
+
+fn main() {
+    let bag = Bag { total: 1 }
+    bag.set(2)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.starts_with("cannot assign to immutable receiver `self`")),
+        "expected an immutable receiver diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn reports_var_self_receiver_on_temporary_value() {
     let diagnostics = diagnostic_messages(
         r#"

@@ -272,7 +272,9 @@ pub(crate) fn render_imported_dependency_builtin_method_value_forwarder(
     );
     let mut rendered = format!("fn {local_name}({params}){return_suffix} {{\n");
     let forwarded_receiver = match receiver_kind {
-        ReceiverKind::ReadOnly => format!("unsafe {{ &{receiver_param} }}"),
+        ReceiverKind::ReadOnly | ReceiverKind::Shared => {
+            format!("unsafe {{ &{receiver_param} }}")
+        }
         ReceiverKind::Mutable | ReceiverKind::Exclusive => {
             // A `var self` method needs an assignable receiver place, and a
             // value parameter is not one. Rebinding it as a `var` gives the
@@ -531,7 +533,7 @@ pub(crate) fn render_dependency_public_method_export_wrapper(
     };
     let receiver_name = match receiver_kind {
         ReceiverKind::Mutable | ReceiverKind::Exclusive => "bridge_receiver",
-        ReceiverKind::ReadOnly | ReceiverKind::Move => "receiver",
+        ReceiverKind::ReadOnly | ReceiverKind::Shared | ReceiverKind::Move => "receiver",
     };
     let return_suffix = render_dependency_bridge_return_suffix(function, contents);
     let export_name = dependency_public_method_export_name(
@@ -655,7 +657,9 @@ pub(crate) fn render_dependency_bridge_ffi_receiver(
         Some(ReceiverKind::Mutable) | Some(ReceiverKind::Exclusive) => {
             format!("receiver: *mut {struct_name}")
         }
-        Some(ReceiverKind::ReadOnly) => format!("receiver: *const {struct_name}"),
+        Some(ReceiverKind::ReadOnly) | Some(ReceiverKind::Shared) => {
+            format!("receiver: *const {struct_name}")
+        }
         Some(ReceiverKind::Move) | None => format!("receiver: {struct_name}"),
     }
 }
@@ -671,7 +675,8 @@ pub(crate) fn render_dependency_bridge_ffi_receiver_arg(
     match receiver_kind {
         Some(ReceiverKind::Mutable)
         | Some(ReceiverKind::Exclusive)
-        | Some(ReceiverKind::ReadOnly) => {
+        | Some(ReceiverKind::ReadOnly)
+        | Some(ReceiverKind::Shared) => {
             format!("unsafe {{ &{name} }}")
         }
         Some(ReceiverKind::Move) | None => name.to_owned(),
@@ -691,7 +696,8 @@ pub(crate) fn render_dependency_bridge_ffi_method_call(
     match receiver_kind {
         Some(ReceiverKind::Mutable)
         | Some(ReceiverKind::Exclusive)
-        | Some(ReceiverKind::ReadOnly) => {
+        | Some(ReceiverKind::ReadOnly)
+        | Some(ReceiverKind::Shared) => {
             format!("unsafe {{ (*{name}).{method}{args} }}")
         }
         Some(ReceiverKind::Move) | None => format!("{name}.{method}{args}"),
@@ -745,6 +751,7 @@ fn render_dependency_bridge_return_suffix(function: &FunctionDecl, contents: &st
 fn render_dependency_bridge_receiver_text(kind: ReceiverKind) -> &'static str {
     match kind {
         ReceiverKind::ReadOnly => "self",
+        ReceiverKind::Shared => "&self",
         ReceiverKind::Mutable => "var self",
         ReceiverKind::Exclusive => "&mut self",
         ReceiverKind::Move => "move self",

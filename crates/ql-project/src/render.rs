@@ -381,6 +381,7 @@ fn render_function_signature(
                 ReceiverKind::Mutable => out.push_str("var self"),
                 ReceiverKind::Move => out.push_str("move self"),
                 ReceiverKind::Exclusive => out.push_str("&mut self"),
+ReceiverKind::Shared => out.push_str("&self"),
             },
         }
     }

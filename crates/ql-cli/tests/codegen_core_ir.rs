@@ -223,6 +223,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "destructor of a wrapper runs before its droppable field is destroyed LLVM IR regression",
         },
         CoreIrCase {
+            name: "ref_self_receiver_call_llvm_ir",
+            source_relative: "fixtures/codegen/pass/ref_self_receiver_call.ql",
+            expected_relative: "tests/codegen/pass/ref_self_receiver_call.ll",
+            context: "`&self` receiver passed by address as the first LLVM parameter, callable through a `let` binding, a member projection and a temporary LLVM IR regression",
+        },
+        CoreIrCase {
             name: "var_self_receiver_write_back_llvm_ir",
             source_relative: "fixtures/codegen/pass/var_self_receiver_write_back.ql",
             expected_relative: "tests/codegen/pass/var_self_receiver_write_back.ll",

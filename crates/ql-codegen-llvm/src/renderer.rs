@@ -4538,7 +4538,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                             )
                         });
                     let rendered_receiver = if receiver_param.by_reference {
-                        // A `var self` receiver takes the address of the
+                        // A by-reference receiver takes the address of the
                         // caller's place so the deferred call writes through to
                         // the caller.
                         let (place, _) = guard_expr_place_with_ty(
@@ -4551,7 +4551,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         )
                         .unwrap_or_else(|| {
                             panic!(
-                                "supported cleanup lowering at {span:?} should only pass `var self` cleanup-method receivers from places"
+                                "supported cleanup lowering at {span:?} should only pass by-reference cleanup-method receivers from places"
                             )
                         });
                         let (ptr, _) = self.render_place_pointer(output, &place, span);
@@ -6894,7 +6894,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                             // writes through to the caller's binding.
                             let Operand::Place(place) = &arg.value else {
                                 panic!(
-                                    "prepared `var self` receivers at {span:?} should lower to places"
+                                    "prepared by-reference receivers at {span:?} should lower to places"
                                 );
                             };
                             let (ptr, _) = self.render_place_pointer(output, place, span);
@@ -11983,7 +11983,8 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         ty
     }
 
-    /// Slot of the receiver local when the current method takes `var self`.
+    /// Slot of the receiver local when the current method takes its receiver by
+    /// reference.
     fn receiver_pointer_slot(&self, local: mir::LocalId) -> Option<String> {
         let param = self.prepared.signature.params.first()?;
         if !param.by_reference {
@@ -11999,7 +12000,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         llvm_place_name(self.emitter.input.module_name, self.body, local)
     }
 
-    /// Pointer a store into `place` must target: `var self` receivers and
+    /// Pointer a store into `place` must target: by-reference receivers and
     /// projected places resolve through `render_place_pointer`, while plain local
     /// slots keep their address.
     fn store_target_pointer(&mut self, output: &mut String, place: &Place, span: Span) -> String {
@@ -12022,8 +12023,9 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
     ) -> (String, Ty) {
         let place = self.canonical_task_handle_alias_place(place);
         let mut current_ptr = if let Some(slot) = self.receiver_pointer_slot(place.base) {
-            // `var self` receives a pointer to the caller's place, so every read
-            // and write of the receiver projects through that pointer.
+            // A by-reference receiver receives a pointer to the caller's place,
+            // so every read and write of the receiver projects through that
+            // pointer.
             let ptr = self.fresh_temp();
             let _ = writeln!(output, "  {ptr} = load ptr, ptr {slot}");
             ptr

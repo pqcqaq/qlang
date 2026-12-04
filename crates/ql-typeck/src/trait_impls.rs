@@ -429,8 +429,9 @@ fn render_signature(module: &Module, resolution: &ResolutionMap, function: &Func
                 match param.kind {
                     ReceiverKind::ReadOnly => "self",
                     ReceiverKind::Mutable => "var self",
-                    ReceiverKind::Move => "move self",
                     ReceiverKind::Exclusive => "&mut self",
+                    ReceiverKind::Shared => "&self",
+                    ReceiverKind::Move => "move self",
                 }
                 .to_owned(),
             ),

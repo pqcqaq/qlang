@@ -529,6 +529,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/101_sync_string_iteration_over_local_binding.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_ref_self_receiver",
+            source_relative: "ramdon_tests/executable_examples/102_sync_ref_self_receiver.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

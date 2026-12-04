@@ -105,6 +105,10 @@ pub enum ReceiverKind {
     /// `&mut self` written with the reference spelling; the same receiver as
     /// `Mutable` (`var self`).
     Exclusive,
+    /// `&self`: a by-reference receiver that reads the caller's place and may
+    /// not write it. Unlike `Mutable`, it needs no writable place at the call
+    /// site, so a `let` binding, a parameter or a temporary value can call it.
+    Shared,
 }
 
 /// Reusable generic parameter syntax from declaration sites.

@@ -1123,7 +1123,10 @@ impl<'a> BodyAnalyzer<'a> {
             Some(Param::Receiver(receiver))
                 if matches!(
                     receiver.kind,
-                    ReceiverKind::ReadOnly | ReceiverKind::Mutable | ReceiverKind::Exclusive
+                    ReceiverKind::ReadOnly
+                        | ReceiverKind::Mutable
+                        | ReceiverKind::Exclusive
+                        | ReceiverKind::Shared
                 )
         )
     }

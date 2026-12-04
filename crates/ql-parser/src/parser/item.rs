@@ -560,9 +560,13 @@ impl Parser {
                     self.expect(TokenKind::SelfKw, "expected `self` after `move`")?;
                     ReceiverKind::Move
                 } else if self.eat(TokenKind::Amp) {
-                    let _ = self.eat_mut_word();
+                    let is_mut = self.eat_mut_word();
                     self.expect(TokenKind::SelfKw, "expected `self` after `&`")?;
-                    ReceiverKind::Exclusive
+                    if is_mut {
+                        ReceiverKind::Exclusive
+                    } else {
+                        ReceiverKind::Shared
+                    }
                 } else {
                     self.expect(TokenKind::SelfKw, "expected `self`")?;
                     ReceiverKind::ReadOnly

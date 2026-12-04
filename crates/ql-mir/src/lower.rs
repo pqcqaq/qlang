@@ -2311,15 +2311,20 @@ impl<'a> BodyBuilder<'a> {
         current: BasicBlockId,
         scope: ScopeId,
     ) -> (BasicBlockId, Operand) {
-        let mutable_receiver = matches!(
+        // Every by-reference receiver takes the caller's place: a `var self` /
+        // `&mut self` method writes through it, a `&self` method reads it. A
+        // by-value receiver is an operand of its own.
+        let by_reference_receiver = matches!(
             self.hir.function(function).params.first(),
             Some(hir::Param::Receiver(receiver))
                 if matches!(
                     receiver.kind,
-                    ReceiverKind::Mutable | ReceiverKind::Exclusive
+                    ReceiverKind::Mutable
+                        | ReceiverKind::Exclusive
+                        | ReceiverKind::Shared
                 )
         );
-        if mutable_receiver {
+        if by_reference_receiver {
             let (current, place) = self.lower_expr_to_place(object, current, scope);
             return (current, Operand::Place(place));
         }

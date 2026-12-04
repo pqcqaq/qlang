@@ -1217,11 +1217,14 @@ impl<'a> ModuleEmitter<'a> {
                         ));
                         continue;
                     };
-                    // `var self` passes the receiver place by reference so writes inside
-                    // the method reach the caller's place instead of a discarded copy.
+                    // A reference receiver passes the caller's place by address: a
+                    // `var self` / `&mut self` method writes through it, a `&self`
+                    // method reads through it. A by-value receiver is copied.
                     let by_reference = matches!(
                         receiver.kind,
-                        ql_ast::ReceiverKind::Mutable | ql_ast::ReceiverKind::Exclusive
+                        ql_ast::ReceiverKind::Mutable
+                            | ql_ast::ReceiverKind::Exclusive
+                            | ql_ast::ReceiverKind::Shared
                     );
                     let receiver_llvm_ty = if by_reference {
                         "ptr".to_owned()
