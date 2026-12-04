@@ -299,9 +299,9 @@ package / workspace 的 library target 默认 `--emit staticlib`，见 `crates/q
 | --- | --- | --- |
 | crate 内回归 | `crates/*/tests/`、模块目录 `tests.rs`、`*_tests.rs`、`src/lib_tests.rs`、`src/tests/` | 按 crate 分组 |
 | UI diagnostics 快照 | 夹具 `tests/ui/`，驱动 `crates/ql-cli/tests/ui.rs` | 17 组 `.ql` + `.stderr` |
-| codegen 快照 | 夹具 `tests/codegen/{pass,fail}`，驱动 `crates/ql-cli/tests/` | 136 个黄金文件（123 个 `.ll` + 6 个 `.h` + 7 个 `.txt`）；失败侧 16 个 `.ql` 与 17 个 `.stderr` |
+| codegen 快照 | 夹具 `tests/codegen/{pass,fail}`，驱动 `crates/ql-cli/tests/` | 170 个黄金文件（157 个 `.ll` + 6 个 `.h` + 7 个 `.txt`，2026-12-05 实测）；失败侧 16 个 `.ql` 与 17 个 `.stderr` |
 | FFI 快照与集成 | `tests/ffi/`、`crates/ql-cli/tests/ffi*.rs` | 12 个 pass 文件 |
-| codegen 语料 | `fixtures/codegen/pass` | 408 个 `.ql` |
+| codegen 语料 | `fixtures/codegen/pass` | 442 个 `.ql`（2026-12-05 实测） |
 | parser 语料 | `fixtures/parser/{pass,fail}` | 各 3 个 |
 | executable smoke | `ramdon_tests/` | 287 个 `.ql`（sync 65 + async 222，另有 2 个 `README.md`） |
 

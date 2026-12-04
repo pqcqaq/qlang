@@ -1350,12 +1350,26 @@ impl<'a> ModuleEmitter<'a> {
                     .with_label(Label::new(function.span)),
                 );
             }
-            if !params.is_empty() {
-                diagnostics.push(Diagnostic::error(
-                    "entry function `main` must not take parameters in the P4 backend foundation",
-                )
-                .with_label(Label::new(function.span))
-                .with_note("future phases will extend `ql build` to package-aware entry signatures"));
+            if function.is_async && !params.is_empty() {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "entry function `main` cannot take `argc`/`argv` parameters when it is `async` in the P4 backend foundation",
+                    )
+                    .with_label(Label::new(function.span))
+                    .with_note(
+                        "the host entry wrapper drives `async fn main` through the task runtime and cannot hand it `argc`/`argv` yet",
+                    ),
+                );
+            } else if !params.is_empty() && !entry_takes_host_argc_argv(&params) {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "entry function `main` must take no parameters or exactly `argc: Int, argv: *mut *mut U8` in the P4 backend foundation",
+                    )
+                    .with_label(Label::new(function.span))
+                    .with_note(
+                        "the host `@main` wrapper passes the C `argc`/`argv` pair to that second shape only",
+                    ),
+                );
             }
             if function.abi.is_some() {
                 diagnostics.push(Diagnostic::error(
@@ -7945,8 +7959,23 @@ impl<'a> ModuleEmitter<'a> {
     }
 
     fn render_host_entry_wrapper(&self, output: &mut String, entry: &PreparedFunction) {
-        output.push_str("define i32 @main() {\n");
+        // `async fn main` never reaches a parameterized host wrapper: build_signature
+        // rejects that shape, and the task lifecycle below has no place for `argc`.
+        let host_argc_argv = entry_takes_host_argc_argv(&entry.signature.params);
+        if host_argc_argv {
+            output.push_str("define i32 @main(i32 %argc, ptr %argv) {\n");
+        } else {
+            output.push_str("define i32 @main() {\n");
+        }
         output.push_str("entry:\n");
+        let host_arguments = if host_argc_argv {
+            // The body declares `argc: Int` (i64) and `argv: *mut *mut U8`
+            // (ptr); the C entry hands us an i32 count, so widen it.
+            output.push_str("  %entry_argc = sext i32 %argc to i64\n");
+            "(i64 %entry_argc, ptr %argv)"
+        } else {
+            "()"
+        };
 
         if entry.signature.is_async
             && self.has_runtime_hook(RuntimeHook::ExecutorSpawn)
@@ -7977,7 +8006,7 @@ impl<'a> ModuleEmitter<'a> {
             // Call the task-create wrapper (returns opaque task ptr).
             let _ = writeln!(
                 output,
-                "  %async_main_task = call ptr @{}()",
+                "  %async_main_task = call ptr @{}{host_arguments}",
                 entry.signature.llvm_name
             );
             // Spawn into the default executor (null = implicit executor placeholder).
@@ -8023,14 +8052,14 @@ impl<'a> ModuleEmitter<'a> {
         } else if is_void_ty(&entry.signature.return_ty) {
             let _ = writeln!(
                 output,
-                "  call {} @{}()",
+                "  call {} @{}{host_arguments}",
                 entry.signature.return_llvm_ty, entry.signature.llvm_name
             );
             output.push_str("  ret i32 0\n");
         } else {
             let _ = writeln!(
                 output,
-                "  %entry_ret = call {} @{}()",
+                "  %entry_ret = call {} @{}{host_arguments}",
                 entry.signature.return_llvm_ty, entry.signature.llvm_name
             );
             output.push_str("  %entry_exit = trunc i64 %entry_ret to i32\n");
@@ -9410,4 +9439,31 @@ impl<'a> ModuleEmitter<'a> {
         }
         self.collect_field_destructors_of_ty(ty, queue);
     }
+}
+
+/// Whether these parameters are the one entry shape the host wrapper can serve:
+/// `fn main(argc: Int, argv: *mut *mut U8)`. `argc` widens from the C
+/// `i32` and `argv` is the C `char **` as an opaque pointer.
+fn entry_takes_host_argc_argv(params: &[ParamSignature]) -> bool {
+    let [argc, argv] = params else {
+        return false;
+    };
+    matches!(argc.ty, Ty::Builtin(BuiltinType::Int))
+        && argc.llvm_ty == "i64"
+        && !argc.by_reference
+        && !argv.by_reference
+        && argv.llvm_ty == "ptr"
+        && matches!(
+            &argv.ty,
+            Ty::Pointer {
+                is_const: false,
+                inner,
+            } if matches!(
+                inner.as_ref(),
+                Ty::Pointer {
+                    is_const: false,
+                    inner,
+                } if matches!(inner.as_ref(), Ty::Builtin(BuiltinType::U8))
+            )
+        )
 }

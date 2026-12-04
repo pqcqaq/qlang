@@ -60,6 +60,74 @@ name = "app"
 }
 
 #[test]
+fn run_package_path_hands_argc_and_argv_to_a_parameterized_main() {
+    if !toolchain_available("`ql run` argc/argv entry test") {
+        return;
+    }
+
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-project-run-argc-argv");
+    let project_root = temp.path().join("app");
+    std::fs::create_dir_all(project_root.join("src"))
+        .expect("create package source tree for argc/argv run test");
+    temp.write(
+        "app/qlang.toml",
+        r#"
+[package]
+name = "app"
+"#,
+    );
+    // `argc` counts the program name, so `-- a b c` exits 4 and no
+    // arguments exits 1.
+    temp.write(
+        "app/src/main.ql",
+        "fn main(argc: Int, argv: *mut *mut U8) -> Int { return argc }\n",
+    );
+
+    let mut command = ql_command(&workspace_root);
+    command.current_dir(temp.path());
+    command
+        .args(["run"])
+        .arg(&project_root)
+        .arg("--")
+        .args(["a", "b", "c"]);
+    let output = run_command_capture(&mut command, "`ql run` argc/argv entry with arguments");
+    let (stdout, stderr) = expect_exit_code(
+        "project-run-argc-argv",
+        "argc/argv entry with arguments",
+        &output,
+        4,
+    )
+    .expect("`ql run` should exit with the `argc` the program returned");
+    expect_silent_output(
+        "project-run-argc-argv",
+        "argc/argv entry with arguments",
+        &stdout,
+        &stderr,
+    )
+    .expect("`ql run` should leave stdout/stderr to the program");
+
+    let mut command = ql_command(&workspace_root);
+    command.current_dir(temp.path());
+    command.args(["run"]).arg(&project_root);
+    let output = run_command_capture(&mut command, "`ql run` argc/argv entry without arguments");
+    let (stdout, stderr) = expect_exit_code(
+        "project-run-argc-argv",
+        "argc/argv entry without arguments",
+        &output,
+        1,
+    )
+    .expect("`ql run` with no program arguments should exit 1");
+    expect_silent_output(
+        "project-run-argc-argv",
+        "argc/argv entry without arguments",
+        &stdout,
+        &stderr,
+    )
+    .expect("`ql run` should leave stdout/stderr to the program");
+}
+
+#[test]
 fn run_workspace_path_executes_the_only_runnable_target() {
     if !toolchain_available("`ql run` workspace test") {
         return;

@@ -11,9 +11,9 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（187 个 .rs、803 个 `#[test]`） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（187 个 .rs、804 个 `#[test]`；2026-12-05 实测） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（441 个 .ql）、`tests/codegen/pass/`（169 个 golden：156 个 .ll + 6 个 .h + 7 个 .txt） |
+| 代码生成 golden | `fixtures/codegen/pass/`（442 个 .ql）、`tests/codegen/pass/`（170 个 golden：157 个 .ll + 6 个 .h + 7 个 .txt；2026-12-05 实测） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（21 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
 | 可执行 smoke | `ramdon_tests/`（322 个跟踪文件：`executable_examples` 98 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
@@ -63,6 +63,10 @@ MinGW 的 GNU ld 不认这个参数（报 `cannot find /EXPORT:q_add`），所�
 `ql build --header` 只支持 `dylib` 和 `staticlib`。证据：`crates/ql-driver/src/build.rs:299-304`。
 
 程序入口是 `fn main() -> Int`。返回值就是进程退出码。实测 `fn main() -> Int { 7 }` 经 `ql run` 退出 7。
+
+入口还可以是 `fn main(argc: Int, argv: *mut *mut U8) -> Int`：宿主包装是 `define i32 @main(i32 %argc, ptr %argv)`，先把 C 的 `i32` 计数 `sext` 成 `Int` 的 `i64`，再把 `argv` 原样交给 Qlang 入口，退出码仍从返回值 `trunc i64 … to i32`。实测于 2026-12-05：`return argc` 的包 `ql run app -- a b c` 退出 4（`argc` 含程序名），不带程序参数退出 1；`unsafe` 里读 `argv[1]` 首字节，`-- A` 退出 65、`-- "hello world"` 退出 104（实参真的能读出来）。回归：`fixtures/codegen/pass/entry_argc_argv.ql` + `tests/codegen/pass/entry_argc_argv.ll`、`crates/ql-cli/tests/project_run_basic.rs` 的 `run_package_path_hands_argc_and_argv_to_a_parameterized_main`。
+
+别的入口形状是诊断而不是崩溃：两个参数但不是 `argc`/`argv` 这一对（`Int` + `*mut *mut U8`）报 ``entry function `main` must take no parameters or exactly `argc: Int, argv: *mut *mut U8` in the P4 backend foundation``；`async fn main` 带参数报 ``entry function `main` cannot take `argc`/`argv` parameters when it is `async` in the P4 backend foundation``（2026-12-05 实测，都是 `Span` 指在 `main` 上的 `error:`）。
 
 `struct` 按值传参可生成可执行文件。实测 `Point` 参数 + `--emit exe` 构建成功。
 

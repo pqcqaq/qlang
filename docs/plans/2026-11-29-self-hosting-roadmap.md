@@ -1,6 +1,6 @@
 # 自举路线图
 
-> 最后同步：2026-12-04。能力清单以 [当前支持基线](/roadmap/current-supported-surface) 为准；本页只保留自举的判断、阻塞项与推进切片。
+> 最后同步：2026-12-05。能力清单以 [当前支持基线](/roadmap/current-supported-surface) 为准；本页只保留自举的判断、阻塞项与推进切片。
 
 自举是 Qlang 的语言目标：用 Qlang 写 Qlang 编译器。本页把这条目标拆成判定标准、当前阻塞项和四个阶段。当前事实面以 [开发计划](/roadmap/development-plan) 与 [当前支持基线](/roadmap/current-supported-surface) 为准。
 
@@ -71,6 +71,12 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - `ql-runtime` 只有能力枚举、hook 契约与 `InlineExecutor`。它没有 native 实现。证据：`crates/ql-runtime/src/capability.rs`、`crates/ql-runtime/src/hook.rs`。
 - 进程 I/O 仍没有：既没有语言级的 `exec`，也没有 `ql-runtime` 的受控封装。要起子进程只能自己 `extern "c"` 声明 `system` 之类。
 
+### 命令行参数进得了 `main`，进程参数面仍窄
+
+- `fn main(argc: Int, argv: *mut *mut U8) -> Int` 已可用（2026-12-05）。宿主包装 `define i32 @main(i32 %argc, ptr %argv)` 把 C 的 `argc`/`argv` 交给 Qlang 入口，`argc` 先 `sext i32 %argc to i64`；返回值仍按 `trunc i64 … to i32` 当退出码。实测于 2026-12-05：`return argc` 的包 `ql run app -- a b c` 退出 4、不带参数退出 1；`unsafe` 里读 `argv[1]` 首字节，`-- A` 退出 65、`-- "hello world"` 退出 104。回归：`fixtures/codegen/pass/entry_argc_argv.ql`、`tests/codegen/pass/entry_argc_argv.ll`、`crates/ql-cli/tests/project_run_basic.rs`。
+- 参数面仍然只是裸 C 数组：没有 `String`、没有 `Vec[String]`、没有长度或越界的那种视图。要按字符串用还是自己走裸指针加 `none` 判断，`argv` 的 `*mut *mut U8` 与语言里的 `*mut` 一致。
+- `async fn main` 不接受这两个参数（报 ``entry function `main` cannot take `argc`/`argv` parameters when it is `async` in the P4 backend foundation``），别的入口形状也报诊断而不是崩溃；原因写在诊断的 `note` 里。
+
 ### 表达式面偏窄
 
 - 闭包用 `(x: Int) => x` 或 `(x) => x`，捕获也能用；`|x: Int| x` 不是 Qlang 写法，报 `expected expression`。
@@ -119,6 +125,8 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 关联函数的跨包桥（2026-12-05）。`impl Thing { pub fn make(v: Int) -> Thing }`、`extend Int { pub fn answer() -> Int }` 这类**没有接收者**的成员，现在与带接收者的方法走同一条两段桥：导出侧 `extern "c" pub fn __ql_bridge_method_<module>_<Type>_<name>(...)`（关联函数的体直接复制进包装，因为 `Type.name()` 这种拼写对内置类型没有可调目标），消费侧一个 `const` 别名 + 内置类型方法转发器。实测于 2026-12-05：`use dep.answer as answer` + `answer()` 退出 42、`use dep.Thing.make as make_thing` 后 `make_thing(41)` 与 `made.peek()` 一起退出 42。回归：`crates/ql-cli/tests/project_run_dependency_associated_functions.rs`。仍未做：消费者直接写 `Thing.make(...)` 而自己不写 `impl Thing`。
 - 运行期数组下标的越界 trap（2026-12-05）。见 `## 已经能用的` 里的裸指针一条与 `docs/roadmap/current-supported-surface.md`。
 - `String` 的三个原语（2026-12-04）。`std.string` 的 `extend String` 增加 `cell(self) -> *const U8` 与 `set_byte(var self, index: Int, byte: Int) -> Bool`，包级增加 `adopt(block: *mut U8, bytes: Int) -> String`，四个包此前各自手写的 `text_base` / `build` / `store_byte` 可以退役。`adopt` 必须是包级自由函数，因为 `extend` 块里**没有接收者**的成员目前生成不了跨包桥（`dependency_bridge_names.rs` 先求接收者种类）；这是待修的语言缺口。
+- 带 `argc`/`argv` 的入口（2026-12-05）。`fn main(argc: Int, argv: *mut *mut U8) -> Int` 现在能 `ql build` / `ql run`：宿主包装是 `define i32 @main(i32 %argc, ptr %argv)`，`argc` `sext` 成 `Int` 的 `i64` 后与 `argv` 一起交给 Qlang 入口，退出码照旧 `trunc i64 … to i32`；无参 `fn main` 的包装 IR 一个字节没变。实现在 `crates/ql-codegen-llvm/src/emitter.rs` 的 `entry_takes_host_argc_argv` 与 `render_host_entry_wrapper`，形状判定在 `build_signature` 里给诊断（`async fn main` 带参数、以及别的参数组合各有一条）。实测于 2026-12-05：`return argc` 的包 `ql run app -- a b c` 退出 4、不带参数退出 1；`unsafe` 读 `argv[1]` 首字节 `-- A` 退出 65。回归：`fixtures/codegen/pass/entry_argc_argv.ql`、`tests/codegen/pass/entry_argc_argv.ll`、`crates/ql-cli/tests/project_run_basic.rs` 的 `run_package_path_hands_argc_and_argv_to_a_parameterized_main`、`crates/ql-codegen-llvm/src/tests/basics.rs` 的五个用例。
+
 ## 已经能用的
 
 这些是自举的地基，不需要重做：

@@ -106,6 +106,91 @@ return
 }
 
 #[test]
+fn emits_host_argc_argv_entry_wrapper_for_parameterized_main() {
+    let rendered = emit(
+        r#"
+fn main(argc: Int, argv: *mut *mut U8) -> Int {
+return argc
+}
+"#,
+    );
+
+    assert!(rendered.contains("define i64 @ql_test_module_0_main(i64 %arg0, ptr %arg1)"));
+    assert!(rendered.contains("define i32 @main(i32 %argc, ptr %argv)"));
+    assert!(rendered.contains("%entry_argc = sext i32 %argc to i64"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_main(i64 %entry_argc, ptr %argv)"));
+    assert!(rendered.contains("%entry_exit = trunc i64 %entry_ret to i32"));
+    assert!(rendered.contains("ret i32 %entry_exit"));
+}
+
+#[test]
+fn emits_zero_exit_code_wrapper_for_parameterized_void_main() {
+    let rendered = emit(
+        r#"
+fn main(argc: Int, argv: *mut *mut U8) -> Void {
+return
+}
+"#,
+    );
+
+    assert!(rendered.contains("define void @ql_test_module_0_main(i64 %arg0, ptr %arg1)"));
+    assert!(rendered.contains("define i32 @main(i32 %argc, ptr %argv)"));
+    assert!(rendered.contains("call void @ql_test_module_0_main(i64 %entry_argc, ptr %argv)"));
+    assert!(rendered.contains("ret i32 0"));
+}
+
+#[test]
+fn keeps_the_bare_wrapper_for_a_main_that_takes_no_parameters() {
+    let rendered = emit(
+        r#"
+fn main() -> Int {
+return 0
+}
+"#,
+    );
+
+    assert!(rendered.contains("define i32 @main() {"));
+    assert!(rendered.contains("call i64 @ql_test_module_0_main()"));
+    assert!(!rendered.contains("%entry_argc"));
+}
+
+#[test]
+fn rejects_entry_parameter_shapes_other_than_argc_and_argv() {
+    let sources = [
+        "fn main(value: Int) -> Int {\nreturn value\n}\n",
+        "fn main(argc: Int, argv: *const U8) -> Int {\nreturn argc\n}\n",
+        "fn main(argc: I32, argv: *mut *mut U8) -> Int {\nreturn 0\n}\n",
+        "fn main(argv: *mut *mut U8, argc: Int) -> Int {\nreturn argc\n}\n",
+        "fn main(argc: Int, argv: *mut *mut U8, extra: Int) -> Int {\nreturn argc + extra\n}\n",
+    ];
+
+    for source in sources {
+        let messages = emit_error(source);
+        assert!(
+            messages.iter().any(|message| message
+                == "entry function `main` must take no parameters or exactly `argc: Int, argv: *mut *mut U8` in the P4 backend foundation"),
+            "{source} should be rejected, got {messages:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_a_parameterized_async_entry() {
+    let messages = emit_error(
+        r#"
+async fn main(argc: Int, argv: *mut *mut U8) -> Int {
+return argc
+}
+"#,
+    );
+
+    assert!(messages.iter().any(|message| {
+        message
+            == "entry function `main` cannot take `argc`/`argv` parameters when it is `async` in the P4 backend foundation"
+    }));
+}
+
+#[test]
 fn library_mode_exports_free_functions_without_host_main_wrapper() {
     let rendered = emit_library(
         r#"
