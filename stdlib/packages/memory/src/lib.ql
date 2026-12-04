@@ -4,12 +4,15 @@ package std.memory
 //
 // A generic body reaches the consuming package by being copied there, and its
 // `extern "c"` block is carried along with the copy, so a generic body may
-// name `malloc` directly (measured 2026-12-04). What a copy does not carry
-// is a call to a PRIVATE helper of this package: the copied body then fails
-// in the consumer with `unresolved value`, so a generic form here calls
-// `malloc`/`free` or a public sibling, never a private helper. The
-// `*_bytes` functions below are the untyped floor of the package, not a
-// bridge concession; a consumer imports only the generic entry points it calls.
+// name `malloc` directly (measured 2026-12-04). A copy also carries the
+// calls a generic body makes to a private helper of this package: `gcopy`
+// copies the helper too when the consumer does not import it, so a generic
+// form here may call `malloc`/`free` or a private or public sibling alike.
+// What a copy cannot carry is a TYPE the consumer cannot resolve: a generic
+// body that names a private struct fails there with `unresolved type`, so a
+// type named by a generic body must be `pub`. The `*_bytes` functions below
+// are the untyped floor of the package; a consumer imports only the generic
+// entry points it calls.
 
 extern "c" {
     fn malloc(bytes: Int) -> *mut U8

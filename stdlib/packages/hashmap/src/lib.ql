@@ -27,9 +27,11 @@ pub enum MapError {
 //
 // 1. A generic function body is copied into the consuming package by
 //    substituting type parameters in its source text. That copy does carry the
-//    package's `extern "c"` block, but not calls to private helpers, so
-//    generic code here may name `malloc`/`free` or a public sibling and may
-//    never call a private helper of this package.
+//    package's `extern "c"` block and the calls the body makes to a private
+//    helper (the helper is copied too), so generic code here may name
+//    `malloc`/`free` or a private or public sibling alike; a TYPE a generic
+//    body names still has to be `pub`, since the copy cannot resolve a
+//    private one.
 // 2. A generic struct crosses the boundary by value, so growing one returns a
 //    new struct the caller has to re-bind; a concrete map is grown in place
 //    through the state pointer it already holds.
