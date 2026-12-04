@@ -84,13 +84,17 @@ async 面已落地：`async fn` 体、`await`、`spawn`、`for await`、program-
 
 实测 `async fn main` 加 `for await`、`spawn` 加 `await` 都能 `--emit exe` 并运行。
 
-泛型函数定义直接进后端会报 `does not support generic functions yet`。证据：`crates/ql-codegen-llvm/src/emitter.rs:1127`。
+泛型函数定义直接进后端会报 `does not support generic functions yet`。证据：`crates/ql-codegen-llvm/src/emitter.rs:1167`（**行号订正于 2026-12-04**；原引 `:1127` 已被后续提交移动）。
 
 specialization 先把调用点展开成具体实例，实例本身已无泛型参数，因此能 lower。
 
 带 `[T]` 的泛型 free function 经 direct-call specialization 可用。
 
 实测 `first[T, N]` 生成 `__ql_bridge_local_first__generic_Int_3`。证据：`crates/ql-cli/src/build_single_source_input_tests.rs:112`。
+
+`sizeof(T)` 与 `alignof(T)` 是编译期常量（**2026-12-04 实测**）：`sizeof(Int)` = 8、`sizeof(U8)` = 1、`sizeof(*mut Int)` = 8、`sizeof(Pair)` = 16、`alignof(U16)` = 2、`alignof(Pair)` = 8，`sizeof(())` = 0 且 `alignof(())` = 1；两个都接受**类型**而不是值，泛型体里的 `sizeof(T)` 按实例化折叠（`fn width[T](value: T) -> Int { return sizeof(T) }` 用 `U8`／`Int` 分别得 1／8），IR 里没有任何 `sizeof` 符号或运行期调用，只有 `store i64 8` 这类整数字面量。取的是后端存这个类型时用的同一份 ABI 布局（`crates/ql-codegen-llvm/src/emitter.rs` 的 `loadable_abi_layout`），所以库层可以不再用「见证指针相减」这类技巧求元素大小：`stdlib/packages/memory` 的 `type_size[T](witness: *mut T)` 已删除（**实测于 2026-12-04**）。没有布局的类型在类型检查阶段就拒：`sizeof(Never)` 与 `sizeof(fn)` 报 `does not accept a type without a layout`；**数组长度里还不能写 `sizeof`**（`[U8; sizeof(Pair)]` 报 `expected ] after array type`，与 `[U8; SOME_CONST]` 同样失败，因为 `TyArrayLen` 只有具体长度或泛型参数两种）。回归：`ramdon_tests/executable_examples/95_sync_sizeof_builtin.ql`（退出码 42）；设计说明见 `docs/design/standard-library.md` §7。
+
+`==` / `!=` 对**聚合值按结构比较**（**2026-12-04 实测**）：struct 逐声明字段、数组与元组逐元素、enum 先比 tag 再比载荷、`String` 字段按内容（`memcmp`）、裸指针字段按地址；类型检查与后端共用同一个判据 `structurally_comparable`（`crates/ql-typeck/src/types.rs`，由 `equality_compatible` 调用），所以不再有「`ql check` 通过、`ql build` 才拒绝」的分裂。不能比较的类型（`Char`、`Bytes`、`Void`、`Never`、函数值、`TaskHandle`）在类型检查阶段报 ``equality operator `==` expects structurally comparable operands, found `Holder` and `Holder` ``。回归：`ramdon_tests/executable_examples/96_sync_aggregate_equality.ql`（退出码 42）、`tests/codegen/pass/aggregate_equality.ll`；`std.test` 的 `assert_eq`／`assert_ne` 因此对数组与 enum 也真比较。
 
 `ql mir`、`ql ownership`、`ql runtime`、`ql fmt` 对单文件均有输出。
 
@@ -179,7 +183,7 @@ trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包�
 
 调用侧：`first[T, N](values: [T; N])`，调用 `first([1, 2 + 3, 4])` 推得 `N = 3`。证据：`crates/ql-cli/src/dependency_generic_bridge/instantiations_arrays_tests.rs:65-88`。
 
-跨包后端仍保守。**订正（2026-12-03）**：依赖包 `extend <builtin>` 的方法**按裸名**导入后直接调用或当值用，已可用（`use dep.String.{size}` 后 `size(text)` 与 `apply(size, text)` 都 exit 42，证据 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`）——bridge 现在会为裸名补一个自由函数转发到同一个 `__ql_bridge_method_...` 导出。仍未接通：**普通导入的泛型函数**当值（`use std.option.is_none` 后 `check(is_none, ..)`）、依赖包里的**类型构造/关联函数**走裸名（`use std.result.ok` 后 `ok(..)`），以及跨包泛型参数类型本身。证据：`crates/ql-codegen-llvm/src/emitter.rs:7065`（**行号订正于 2026-12-03**；原引 `:7057` 已因后续提交移动）。
+跨包后端仍保守。**订正（2026-12-03）**：依赖包 `extend <builtin>` 的方法**按裸名**导入后直接调用或当值用，已可用（`use dep.String.{size}` 后 `size(text)` 与 `apply(size, text)` 都 exit 42，证据 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`）——bridge 现在会为裸名补一个自由函数转发到同一个 `__ql_bridge_method_...` 导出。仍未接通：**普通导入的泛型函数**当值（`use std.option.is_none` 后 `check(is_none, ..)`）、依赖包里的**类型构造/关联函数**走裸名（`use std.result.ok` 后 `ok(..)`），以及跨包泛型参数类型本身。证据：`crates/ql-codegen-llvm/src/emitter.rs:7133`（**行号订正于 2026-12-04**；原引 `:7065` 与更早的 `:7057` 已因后续提交移动）。
 
 `ql test stdlib` 当前 13 passed / 0 failed（**2026-12-03 实测**：清掉 `stdlib/packages/*/target` 与 `*.ql-build.lock` 后跑 `target/lead9/debug/ql.exe test stdlib`，输出 `test result: ok. 13 passed; 0 failed`，exit 0）。**订正（2026-12-02）**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，同一条命令 exit 1……那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原”——**这句现在不成立**：`impl Drop for File` 已随 `c35b615c` 落地，`std.io` 现在就是 `File`（拥有者）+ `FileHandle`（可复制视图），而 13 passed 正是在这个新面上测的。
 
@@ -249,8 +253,8 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 
 ## 未支持
 
-- 跨包值 lowering：把**依赖包 `extend <builtin>` 的方法**当值用（`apply(len, 41)` 里的 `len` 来自 `use std.string.String.{len}`）**已可用**（2026-12-03）：bridge 除了 `extend String { pub fn len(self) }` 那个成员转发表，还会按消费者导入的**裸名**渲染一个自由函数 `fn len(bridge_receiver: String) -> Int` 转发到同一个 `__ql_bridge_method_...` 导出；`var self` 先 `var receiver_place` 再 `unsafe { &receiver_place }`，`move self` 按值传；消费者自己声明了同名顶层定义时不再渲染（本地定义优先）。证据 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`（4 条，含别名导入与本地同名）。**仍未接通**：普通导入的**泛型自由函数**当值（`std.option.is_none`、`std.result.ok_or` 这类，泛型体本身就还不进后端）、依赖包里按裸名导入的**类型构造**（`use std.result.ok` 后 `ok(..)`）、以及**整个类型**的裸导入（`use std.string.String` 会把 `extend` 块里的 `Option`/`Result`/`CapacityError` 一并带成未解析类型）。诊断现在带上物品名：`` ... imported value lowering yet: `std.result.ok` has no declaration in this module ``，见 `crates/ql-codegen-llvm/src/emitter.rs:7065`。普通导入调用与 module-qualified / 分组导入（`array.at(...)`、`use std.option.{Option}`）已可用，证据 `crates/ql-cli/tests/project_run_dependency_group_imports.rs`。**行号订正于 2026-12-03**：`does not support imported value lowering yet` 的消息点即上面所引的 `:7065`（原引 `:7057` 已移动；`:6648` 是另一条 opaque-expression 诊断）。
-- 泛型函数体直接 lower：带 `generics` 的函数进后端即报错。见 `crates/ql-codegen-llvm/src/emitter.rs:1127`。
+- 跨包值 lowering：把**依赖包 `extend <builtin>` 的方法**当值用（`apply(len, 41)` 里的 `len` 来自 `use std.string.String.{len}`）**已可用**（2026-12-03）：bridge 除了 `extend String { pub fn len(self) }` 那个成员转发表，还会按消费者导入的**裸名**渲染一个自由函数 `fn len(bridge_receiver: String) -> Int` 转发到同一个 `__ql_bridge_method_...` 导出；`var self` 先 `var receiver_place` 再 `unsafe { &receiver_place }`，`move self` 按值传；消费者自己声明了同名顶层定义时不再渲染（本地定义优先）。证据 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`（4 条，含别名导入与本地同名）。**仍未接通**：普通导入的**泛型自由函数**当值（`std.option.is_none`、`std.result.ok_or` 这类，泛型体本身就还不进后端）、依赖包里按裸名导入的**类型构造**（`use std.result.ok` 后 `ok(..)`）。**`use std.string.String` 这种裸导入内建类型现在已可用**（**2026-12-04 实测**，`4ab3cf5a`）：导入一个名字时，如果该名字在模块作用域已经解析到内建类型，resolver 只绑定值命名空间、保留内建类型绑定，所以依赖包里 `use std.string.String` + `pub fn first_byte(text: String) -> Option[Int]` 的签名不再被读成依赖的名义类型 `std.string.String`（此前后端报 `does not support receiver parameter type `std.string.String``）；回归 `crates/ql-cli/tests/project_run_dependency_builtin_type_import.rs`。诊断现在带上物品名：`` ... imported value lowering yet: `std.result.ok` has no declaration in this module ``，见 `crates/ql-codegen-llvm/src/emitter.rs:7133`。普通导入调用与 module-qualified / 分组导入（`array.at(...)`、`use std.option.{Option}`）已可用，证据 `crates/ql-cli/tests/project_run_dependency_group_imports.rs`。**行号订正于 2026-12-04**：`does not support imported value lowering yet` 的消息点即上面所引的 `:7133`（更早的 `:7065`／`:7057` 都已移动；`:6648` 是另一条 opaque-expression 诊断）。
+- 泛型函数体直接 lower：带 `generics` 的函数进后端即报错。见 `crates/ql-codegen-llvm/src/emitter.rs:1167`（**行号订正于 2026-12-04**）。
 - 完整 trait solver：目前只有直接 trait method 调用。
 - effect system：语言层没有 effect 类型。
 - 并行调度：异步在程序内联按同步顺序执行。
