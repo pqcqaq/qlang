@@ -2101,6 +2101,65 @@ fn main() -> Int {
 }
 
 #[test]
+fn accepts_ref_mut_self_receiver_as_a_var_self_spelling() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Bag {
+    total: Int,
+}
+
+impl Bag {
+    fn bump(&mut self, amount: Int) -> Int {
+        self.total = self.total + amount
+        return self.total
+    }
+}
+
+fn main() -> Int {
+    var bag = Bag { total: 1 }
+    return bag.bump(40)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected no diagnostics, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_ref_mut_self_receiver_on_immutable_binding() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Bag {
+    total: Int,
+}
+
+impl Bag {
+    fn bump(&mut self, amount: Int) -> Int {
+        self.total = self.total + amount
+        return self.total
+    }
+}
+
+fn main() -> Int {
+    let bag = Bag { total: 1 }
+    return bag.bump(40)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message
+                == "cannot call a `var self` method through immutable binding `bag`; declare it with `var`"),
+        "expected an immutable receiver diagnostic, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn reports_var_self_receiver_on_temporary_value() {
     let diagnostics = diagnostic_messages(
         r#"

@@ -519,12 +519,38 @@ impl Parser {
         )
     }
 
-    fn parse_params(&mut self) -> Result<Vec<Param>, ()> {
-        let mut params = Vec::new();
+    /// Whether the `&` at the cursor starts a receiver (`&self`) rather than a
+    /// type or an expression: the word after it must be `self`.
+    ///
+    /// `mut` is a contextual word, not a keyword token, so `&mut self` is
+    /// matched by text the same way `*mut T` is.
+    fn reference_receiver_ahead(&self) -> bool {
+        if self.nth_kind(1) == TokenKind::SelfKw {
+            return true;
+        }
+        let is_mut_word = match self.tokens.get(self.idx + 1) {
+            Some(token) => token.kind == TokenKind::Ident && token.text == "mut",
+            None => false,
+        };
+        is_mut_word && self.nth_kind(2) == TokenKind::SelfKw
+    }
+
+    /// Eats the contextual `mut` word if it is at the cursor.
+    fn eat_mut_word(&mut self) -> bool {
+        if self.at(TokenKind::Ident) && self.current().text == "mut" {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_params(&mut self) -> Result<Vec<Param>, ()> {        let mut params = Vec::new();
         while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
             if self.at(TokenKind::SelfKw)
                 || (self.at(TokenKind::Var) && self.nth_kind(1) == TokenKind::SelfKw)
                 || (self.at(TokenKind::MoveKw) && self.nth_kind(1) == TokenKind::SelfKw)
+                || (self.at(TokenKind::Amp) && self.reference_receiver_ahead())
             {
                 let start = self.current_start();
                 let receiver = if self.eat(TokenKind::Var) {
@@ -533,6 +559,10 @@ impl Parser {
                 } else if self.eat(TokenKind::MoveKw) {
                     self.expect(TokenKind::SelfKw, "expected `self` after `move`")?;
                     ReceiverKind::Move
+                } else if self.eat(TokenKind::Amp) {
+                    let _ = self.eat_mut_word();
+                    self.expect(TokenKind::SelfKw, "expected `self` after `&`")?;
+                    ReceiverKind::Exclusive
                 } else {
                     self.expect(TokenKind::SelfKw, "expected `self`")?;
                     ReceiverKind::ReadOnly

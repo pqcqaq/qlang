@@ -873,7 +873,10 @@ impl<'a> Checker<'a> {
             .first()
             .and_then(|param| match param {
                 Param::Receiver(receiver) => {
-                    Some(matches!(receiver.kind, ql_ast::ReceiverKind::Mutable))
+                    Some(matches!(
+                        receiver.kind,
+                        ql_ast::ReceiverKind::Mutable | ql_ast::ReceiverKind::Exclusive
+                    ))
                 }
                 Param::Regular(_) => None,
             })
@@ -3692,7 +3695,10 @@ impl<'a> Checker<'a> {
         let Some(Param::Receiver(receiver)) = self.method(target).params.first() else {
             return;
         };
-        if receiver.kind != ql_ast::ReceiverKind::Mutable {
+        if !matches!(
+            receiver.kind,
+            ql_ast::ReceiverKind::Mutable | ql_ast::ReceiverKind::Exclusive
+        ) {
             return;
         }
         let ExprKind::Member { object, .. } = &self.module.expr(callee).kind else {

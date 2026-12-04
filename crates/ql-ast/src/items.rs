@@ -102,6 +102,9 @@ pub enum ReceiverKind {
     ReadOnly,
     Mutable,
     Move,
+    /// `&mut self` written with the reference spelling; the same receiver as
+    /// `Mutable` (`var self`).
+    Exclusive,
 }
 
 /// Reusable generic parameter syntax from declaration sites.

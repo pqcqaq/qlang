@@ -1054,7 +1054,10 @@ impl<'a> BodyBuilder<'a> {
                             root_scope,
                             "self".to_owned(),
                             receiver.span,
-                            matches!(receiver.kind, ReceiverKind::Mutable),
+                            matches!(
+                                receiver.kind,
+                                ReceiverKind::Mutable | ReceiverKind::Exclusive
+                            ),
                             LocalKind::Param,
                             LocalOrigin::Receiver,
                         );
@@ -2310,7 +2313,11 @@ impl<'a> BodyBuilder<'a> {
     ) -> (BasicBlockId, Operand) {
         let mutable_receiver = matches!(
             self.hir.function(function).params.first(),
-            Some(hir::Param::Receiver(receiver)) if receiver.kind == ReceiverKind::Mutable
+            Some(hir::Param::Receiver(receiver))
+                if matches!(
+                    receiver.kind,
+                    ReceiverKind::Mutable | ReceiverKind::Exclusive
+                )
         );
         if mutable_receiver {
             let (current, place) = self.lower_expr_to_place(object, current, scope);

@@ -734,6 +734,31 @@ impl Counter {
 }
 
 #[test]
+fn captures_precise_reference_mut_receiver_parameter_span() {
+    let source = r#"
+impl Counter {
+    fn bump(&mut self, amount: Int) -> Int {}
+}
+"#;
+    let module = parse_source(source).expect("receiver fixture should parse");
+    let impl_block = match &module.items[0].kind {
+        ItemKind::Impl(impl_block) => impl_block,
+        other => panic!("expected impl item, got {other:?}"),
+    };
+    let function = &impl_block.methods[0];
+    let Param::Receiver {
+        kind,
+        span: receiver_span,
+    } = &function.params[0]
+    else {
+        panic!("expected receiver parameter");
+    };
+
+    assert_eq!(*kind, ql_ast::ReceiverKind::Exclusive);
+    assert_eq!(&source[receiver_span.start..receiver_span.end], "&mut self");
+}
+
+#[test]
 fn captures_precise_path_segment_spans_for_variant_uses() {
     let source = r#"
 fn sample() {

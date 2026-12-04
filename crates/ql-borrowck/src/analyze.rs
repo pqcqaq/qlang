@@ -1121,7 +1121,10 @@ impl<'a> BodyAnalyzer<'a> {
         matches!(
             function.params.first(),
             Some(Param::Receiver(receiver))
-                if matches!(receiver.kind, ReceiverKind::ReadOnly | ReceiverKind::Mutable)
+                if matches!(
+                    receiver.kind,
+                    ReceiverKind::ReadOnly | ReceiverKind::Mutable | ReceiverKind::Exclusive
+                )
         )
     }
 

@@ -430,6 +430,7 @@ fn render_signature(module: &Module, resolution: &ResolutionMap, function: &Func
                     ReceiverKind::ReadOnly => "self",
                     ReceiverKind::Mutable => "var self",
                     ReceiverKind::Move => "move self",
+                    ReceiverKind::Exclusive => "&mut self",
                 }
                 .to_owned(),
             ),

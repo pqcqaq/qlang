@@ -229,6 +229,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "`var self` receiver passed by reference with caller-visible write back through bindings, member projections, and array elements LLVM IR regression",
         },
         CoreIrCase {
+            name: "ref_mut_self_receiver_write_back_llvm_ir",
+            source_relative: "fixtures/codegen/pass/ref_mut_self_receiver_write_back.ql",
+            expected_relative: "tests/codegen/pass/ref_mut_self_receiver_write_back.ll",
+            context: "`&mut self` is the `var self` receiver in a reference spelling: its LLVM IR is byte-identical to `var_self_receiver_write_back.ll` except function names and `source_filename`",
+        },
+        CoreIrCase {
             name: "pair_method_single_instantiation_llvm_ir",
             source_relative: "fixtures/codegen/pass/pair_method_single.ql",
             expected_relative: "tests/codegen/pass/pair_method_single.ll",
