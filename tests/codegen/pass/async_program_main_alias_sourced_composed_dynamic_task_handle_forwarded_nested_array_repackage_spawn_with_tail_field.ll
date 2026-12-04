@@ -3,6 +3,8 @@
 source_filename = "async_program_main_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_with_tail_field.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
+declare void @llvm.trap()
+
 declare ptr @malloc(i64)
 declare void @free(ptr)
 
@@ -199,102 +201,138 @@ bb0:
   store [2 x ptr] %t21, ptr %l12_alias
   %t22 = getelementptr inbounds { [2 x ptr], ptr }, ptr %l11_pending, i32 0, i32 0
   %t23 = load i64, ptr %l2_row
-  %t24 = getelementptr inbounds [2 x i64], ptr %l5_alias_slots, i64 0, i64 %t23
-  %t25 = load i64, ptr %t24
-  %t26 = getelementptr inbounds [2 x ptr], ptr %t22, i64 0, i64 %t25
-  %t27 = load ptr, ptr %t26
-  %t28 = call ptr @qlrt_task_await(ptr %t27)
-  %t29 = load i64, ptr %t28
-  call void @qlrt_task_result_release(ptr %t28)
-  store i64 %t29, ptr %l13__t7
-  %t30 = load i64, ptr %l13__t7
-  store i64 %t30, ptr %l14_first
-  %t31 = load i64, ptr %l14_first
-  %t32 = add i64 %t31, 9
-  store i64 %t32, ptr %l15__t8
-  %t33 = load i64, ptr %l15__t8
-  %t34 = call ptr @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_with_tail_field_3_worker(i64 %t33)
-  store ptr %t34, ptr %l16__t9
-  %t35 = load ptr, ptr %l16__t9
-  %t36 = getelementptr inbounds { [2 x ptr], ptr }, ptr %l11_pending, i32 0, i32 0
-  %t37 = load i64, ptr %l2_row
-  %t38 = getelementptr inbounds [2 x i64], ptr %l4_slots, i64 0, i64 %t37
-  %t39 = load i64, ptr %t38
-  %t40 = getelementptr inbounds [2 x ptr], ptr %t36, i64 0, i64 %t39
-  store ptr %t35, ptr %t40
-  %t41 = getelementptr inbounds { [2 x ptr], ptr }, ptr %l11_pending, i32 0, i32 0
-  %t42 = load i64, ptr %l2_row
-  %t43 = getelementptr inbounds [2 x i64], ptr %l5_alias_slots, i64 0, i64 %t42
-  %t44 = load i64, ptr %t43
-  %t45 = getelementptr inbounds [2 x ptr], ptr %t41, i64 0, i64 %t44
-  %t46 = load ptr, ptr %t45
-  %t47 = call ptr @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_with_tail_field_5_forward(ptr %t46)
-  store ptr %t47, ptr %l17__t10
-  %t48 = call ptr @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_with_tail_field_3_worker(i64 24)
-  store ptr %t48, ptr %l18__t11
-  %t49 = load ptr, ptr %l17__t10
-  %t50 = load ptr, ptr %l18__t11
-  %t51 = insertvalue [2 x ptr] undef, ptr %t49, 0
-  %t52 = insertvalue [2 x ptr] %t51, ptr %t50, 1
-  store [2 x ptr] %t52, ptr %l19__t12
-  %t53 = load [2 x ptr], ptr %l19__t12
-  %t54 = insertvalue { [2 x ptr] } undef, [2 x ptr] %t53, 0
-  store { [2 x ptr] } %t54, ptr %l20__t13
-  %t55 = load { [2 x ptr] }, ptr %l20__t13
-  %t56 = getelementptr inbounds { [2 x ptr], ptr }, ptr %l11_pending, i32 0, i32 1
-  %t57 = load ptr, ptr %t56
-  %t58 = insertvalue { { [2 x ptr] }, ptr } undef, { [2 x ptr] } %t55, 0
-  %t59 = insertvalue { { [2 x ptr] }, ptr } %t58, ptr %t57, 1
-  store { { [2 x ptr] }, ptr } %t59, ptr %l21__t14
-  %t60 = load { { [2 x ptr] }, ptr }, ptr %l21__t14
-  store { { [2 x ptr] }, ptr } %t60, ptr %l22_env
-  %t61 = getelementptr inbounds { { [2 x ptr] }, ptr }, ptr %l21__t14, i32 0, i32 0
-  %t62 = getelementptr inbounds { [2 x ptr] }, ptr %t61, i32 0, i32 0
-  %t63 = getelementptr inbounds [2 x ptr], ptr %t62, i64 0, i64 0
+  %t24 = icmp ult i64 %t23, 2
+  br i1 %t24, label %bounds_cont_26, label %bounds_trap_25
+bounds_trap_25:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_26:
+  %t27 = getelementptr [2 x i64], ptr %l5_alias_slots, i64 0, i64 %t23
+  %t28 = load i64, ptr %t27
+  %t29 = icmp ult i64 %t28, 2
+  br i1 %t29, label %bounds_cont_31, label %bounds_trap_30
+bounds_trap_30:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_31:
+  %t32 = getelementptr [2 x ptr], ptr %t22, i64 0, i64 %t28
+  %t33 = load ptr, ptr %t32
+  %t34 = call ptr @qlrt_task_await(ptr %t33)
+  %t35 = load i64, ptr %t34
+  call void @qlrt_task_result_release(ptr %t34)
+  store i64 %t35, ptr %l13__t7
+  %t36 = load i64, ptr %l13__t7
+  store i64 %t36, ptr %l14_first
+  %t37 = load i64, ptr %l14_first
+  %t38 = add i64 %t37, 9
+  store i64 %t38, ptr %l15__t8
+  %t39 = load i64, ptr %l15__t8
+  %t40 = call ptr @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_with_tail_field_3_worker(i64 %t39)
+  store ptr %t40, ptr %l16__t9
+  %t41 = load ptr, ptr %l16__t9
+  %t42 = getelementptr inbounds { [2 x ptr], ptr }, ptr %l11_pending, i32 0, i32 0
+  %t43 = load i64, ptr %l2_row
+  %t44 = icmp ult i64 %t43, 2
+  br i1 %t44, label %bounds_cont_46, label %bounds_trap_45
+bounds_trap_45:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_46:
+  %t47 = getelementptr [2 x i64], ptr %l4_slots, i64 0, i64 %t43
+  %t48 = load i64, ptr %t47
+  %t49 = icmp ult i64 %t48, 2
+  br i1 %t49, label %bounds_cont_51, label %bounds_trap_50
+bounds_trap_50:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_51:
+  %t52 = getelementptr [2 x ptr], ptr %t42, i64 0, i64 %t48
+  store ptr %t41, ptr %t52
+  %t53 = getelementptr inbounds { [2 x ptr], ptr }, ptr %l11_pending, i32 0, i32 0
+  %t54 = load i64, ptr %l2_row
+  %t55 = icmp ult i64 %t54, 2
+  br i1 %t55, label %bounds_cont_57, label %bounds_trap_56
+bounds_trap_56:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_57:
+  %t58 = getelementptr [2 x i64], ptr %l5_alias_slots, i64 0, i64 %t54
+  %t59 = load i64, ptr %t58
+  %t60 = icmp ult i64 %t59, 2
+  br i1 %t60, label %bounds_cont_62, label %bounds_trap_61
+bounds_trap_61:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_62:
+  %t63 = getelementptr [2 x ptr], ptr %t53, i64 0, i64 %t59
   %t64 = load ptr, ptr %t63
-  %t65 = call ptr @qlrt_executor_spawn(ptr null, ptr %t64)
-  store ptr %t65, ptr %l23__t15
-  %t66 = load ptr, ptr %l23__t15
-  store ptr %t66, ptr %l24_running
-  %t67 = load ptr, ptr %l23__t15
-  %t68 = call ptr @qlrt_task_await(ptr %t67)
-  %t69 = load i64, ptr %t68
-  call void @qlrt_task_result_release(ptr %t68)
-  store i64 %t69, ptr %l25__t16
-  %t70 = load i64, ptr %l25__t16
-  store i64 %t70, ptr %l26_second
-  %t71 = getelementptr inbounds { { [2 x ptr] }, ptr }, ptr %l21__t14, i32 0, i32 0
-  %t72 = getelementptr inbounds { [2 x ptr] }, ptr %t71, i32 0, i32 0
-  %t73 = getelementptr inbounds [2 x ptr], ptr %t72, i64 0, i64 1
-  %t74 = load ptr, ptr %t73
-  %t75 = call ptr @qlrt_task_await(ptr %t74)
-  %t76 = load i64, ptr %t75
-  call void @qlrt_task_result_release(ptr %t75)
-  store i64 %t76, ptr %l27__t17
-  %t77 = load i64, ptr %l27__t17
-  store i64 %t77, ptr %l28_extra
-  %t78 = getelementptr inbounds { { [2 x ptr] }, ptr }, ptr %l21__t14, i32 0, i32 1
-  %t79 = load ptr, ptr %t78
-  %t80 = call ptr @qlrt_task_await(ptr %t79)
-  %t81 = load i64, ptr %t80
-  call void @qlrt_task_result_release(ptr %t80)
-  store i64 %t81, ptr %l29__t18
-  %t82 = load i64, ptr %l29__t18
-  store i64 %t82, ptr %l30_tail
-  %t83 = load i64, ptr %l26_second
-  %t84 = load i64, ptr %l28_extra
-  %t85 = add i64 %t83, %t84
-  store i64 %t85, ptr %l31__t19
-  %t86 = load i64, ptr %l31__t19
-  %t87 = load i64, ptr %l30_tail
-  %t88 = add i64 %t86, %t87
-  store i64 %t88, ptr %l32__t20
-  %t89 = load i64, ptr %l32__t20
-  store i64 %t89, ptr %l0__return
+  %t65 = call ptr @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_with_tail_field_5_forward(ptr %t64)
+  store ptr %t65, ptr %l17__t10
+  %t66 = call ptr @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_with_tail_field_3_worker(i64 24)
+  store ptr %t66, ptr %l18__t11
+  %t67 = load ptr, ptr %l17__t10
+  %t68 = load ptr, ptr %l18__t11
+  %t69 = insertvalue [2 x ptr] undef, ptr %t67, 0
+  %t70 = insertvalue [2 x ptr] %t69, ptr %t68, 1
+  store [2 x ptr] %t70, ptr %l19__t12
+  %t71 = load [2 x ptr], ptr %l19__t12
+  %t72 = insertvalue { [2 x ptr] } undef, [2 x ptr] %t71, 0
+  store { [2 x ptr] } %t72, ptr %l20__t13
+  %t73 = load { [2 x ptr] }, ptr %l20__t13
+  %t74 = getelementptr inbounds { [2 x ptr], ptr }, ptr %l11_pending, i32 0, i32 1
+  %t75 = load ptr, ptr %t74
+  %t76 = insertvalue { { [2 x ptr] }, ptr } undef, { [2 x ptr] } %t73, 0
+  %t77 = insertvalue { { [2 x ptr] }, ptr } %t76, ptr %t75, 1
+  store { { [2 x ptr] }, ptr } %t77, ptr %l21__t14
+  %t78 = load { { [2 x ptr] }, ptr }, ptr %l21__t14
+  store { { [2 x ptr] }, ptr } %t78, ptr %l22_env
+  %t79 = getelementptr inbounds { { [2 x ptr] }, ptr }, ptr %l21__t14, i32 0, i32 0
+  %t80 = getelementptr inbounds { [2 x ptr] }, ptr %t79, i32 0, i32 0
+  %t81 = getelementptr inbounds [2 x ptr], ptr %t80, i64 0, i64 0
+  %t82 = load ptr, ptr %t81
+  %t83 = call ptr @qlrt_executor_spawn(ptr null, ptr %t82)
+  store ptr %t83, ptr %l23__t15
+  %t84 = load ptr, ptr %l23__t15
+  store ptr %t84, ptr %l24_running
+  %t85 = load ptr, ptr %l23__t15
+  %t86 = call ptr @qlrt_task_await(ptr %t85)
+  %t87 = load i64, ptr %t86
+  call void @qlrt_task_result_release(ptr %t86)
+  store i64 %t87, ptr %l25__t16
+  %t88 = load i64, ptr %l25__t16
+  store i64 %t88, ptr %l26_second
+  %t89 = getelementptr inbounds { { [2 x ptr] }, ptr }, ptr %l21__t14, i32 0, i32 0
+  %t90 = getelementptr inbounds { [2 x ptr] }, ptr %t89, i32 0, i32 0
+  %t91 = getelementptr inbounds [2 x ptr], ptr %t90, i64 0, i64 1
+  %t92 = load ptr, ptr %t91
+  %t93 = call ptr @qlrt_task_await(ptr %t92)
+  %t94 = load i64, ptr %t93
+  call void @qlrt_task_result_release(ptr %t93)
+  store i64 %t94, ptr %l27__t17
+  %t95 = load i64, ptr %l27__t17
+  store i64 %t95, ptr %l28_extra
+  %t96 = getelementptr inbounds { { [2 x ptr] }, ptr }, ptr %l21__t14, i32 0, i32 1
+  %t97 = load ptr, ptr %t96
+  %t98 = call ptr @qlrt_task_await(ptr %t97)
+  %t99 = load i64, ptr %t98
+  call void @qlrt_task_result_release(ptr %t98)
+  store i64 %t99, ptr %l29__t18
+  %t100 = load i64, ptr %l29__t18
+  store i64 %t100, ptr %l30_tail
+  %t101 = load i64, ptr %l26_second
+  %t102 = load i64, ptr %l28_extra
+  %t103 = add i64 %t101, %t102
+  store i64 %t103, ptr %l31__t19
+  %t104 = load i64, ptr %l31__t19
+  %t105 = load i64, ptr %l30_tail
+  %t106 = add i64 %t104, %t105
+  store i64 %t106, ptr %l32__t20
+  %t107 = load i64, ptr %l32__t20
+  store i64 %t107, ptr %l0__return
   br label %bb1
 bb1:
-  %t90 = load i64, ptr %l0__return
-  ret i64 %t90
+  %t108 = load i64, ptr %l0__return
+  ret i64 %t108
 }
 
 define ptr @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_forwarded_nested_array_repackage_spawn_with_tail_field_6_main__async_entry(ptr %frame) {

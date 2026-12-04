@@ -193,7 +193,7 @@ return match value {
 
     assert!(rendered.contains("bb0_match_guard0:"));
     assert!(rendered.contains("%l6_current"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr %l2_values, i64 0, i64 %"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr %l2_values, i64 0, i64 %"));
     assert!(rendered.contains("icmp slt i64"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
 }
@@ -376,7 +376,7 @@ return match value {
 
     assert!(rendered.contains("bb0_match_guard0:"));
     assert!(rendered.matches("add i64").count() >= 2);
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr %l2_values, i64 0, i64 %"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr %l2_values, i64 0, i64 %"));
     assert!(rendered.contains("icmp eq i64"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
 }
@@ -417,7 +417,7 @@ return first + second + third
 
     assert!(rendered.matches("_match_guard0").count() >= 3);
     assert!(rendered.matches("insertvalue [3 x i64]").count() >= 9);
-    assert!(rendered.matches("getelementptr inbounds [3 x i64]").count() >= 3);
+    assert!(rendered.matches("getelementptr [3 x i64]").count() >= 3);
     assert!(rendered.matches("add i64").count() >= 2);
     assert!(rendered.contains("icmp eq i64"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
@@ -1041,7 +1041,7 @@ return first + second + third
     assert!(rendered.contains("call i1 @ql_"));
     assert!(rendered.contains("insertvalue [3 x i64] undef, i64 3, 0"));
     assert!(rendered.contains("insertvalue { i1, i64 } undef, i1 true, 0"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
     assert!(rendered.contains("sub i64 %"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
 }
@@ -1106,7 +1106,7 @@ return first + second + third
     assert!(rendered.contains("call [3 x i64] @ql_"));
     assert!(rendered.contains("insertvalue { i1 } undef, i1 %"));
     assert!(rendered.contains("insertvalue { i64, i64 }"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
     assert!(rendered.contains("sub i64 %"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
 }
@@ -1162,7 +1162,7 @@ return first + second + third
     assert!(rendered.contains("call i64 @ql_"));
     assert!(rendered.contains("call i1 @ql_"));
     assert!(rendered.contains("getelementptr inbounds { [3 x i64] }, ptr"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
     assert!(rendered.contains("sub i64 %"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
 }
@@ -1282,7 +1282,7 @@ return first + second + third
     assert!(rendered.contains("call [3 x i64] @ql_"));
     assert!(rendered.contains("call i1 @ql_"));
     assert!(rendered.contains("insertvalue [3 x i64]"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
     assert!(rendered.contains("sub i64 %"));
     assert!(rendered.contains("icmp eq i64"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
@@ -1353,7 +1353,7 @@ return first + second + third
     assert!(rendered.contains("call i64 @ql_"));
     assert!(rendered.contains("call i1 @ql_"));
     assert!(rendered.contains("insertvalue [3 x i64]"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
     assert!(rendered.contains("sub i64 %"));
     assert!(rendered.contains("icmp eq i64"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
@@ -1427,7 +1427,7 @@ return first + second + third
     assert!(rendered.contains("call i64 @ql_"));
     assert!(rendered.contains("call i1 @ql_"));
     assert!(rendered.contains("insertvalue [3 x i64]"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
     assert!(rendered.contains("sub i64 %"));
     assert!(rendered.contains("icmp eq i64"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
@@ -1487,7 +1487,7 @@ return first + second + third
     assert!(rendered.contains("call i1 @ql_"));
     assert!(rendered.contains("insertvalue [3 x i64]"));
     assert!(rendered.contains("getelementptr inbounds { i1, i64 }, ptr"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
     assert!(rendered.contains("sub i64 %"));
     assert!(rendered.contains("icmp eq i64"));
     assert!(!rendered.contains("does not support `match` lowering yet"));
@@ -1558,7 +1558,7 @@ return first + second + third
     assert!(rendered.contains("insertvalue [3 x i64]"));
     assert!(rendered.contains("getelementptr inbounds { { i64 } }, ptr"));
     assert!(rendered.contains("getelementptr inbounds { i64 }, ptr"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
     assert!(rendered.contains("sub i64 %"));
     assert!(rendered.contains("icmp eq i64"));
     assert!(!rendered.contains("does not support `match` lowering yet"));

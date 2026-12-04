@@ -3,6 +3,8 @@
 source_filename = "async_program_main_alias_sourced_composed_dynamic_task_handle_reinit.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
+declare void @llvm.trap()
+
 declare ptr @malloc(i64)
 declare void @free(ptr)
 
@@ -172,48 +174,84 @@ bb0:
   %t14 = load [2 x i64], ptr %l8_slots
   store [2 x i64] %t14, ptr %l9_alias
   %t15 = load i64, ptr %l2_row
-  %t16 = getelementptr inbounds [2 x i64], ptr %l9_alias, i64 0, i64 %t15
-  %t17 = load i64, ptr %t16
-  %t18 = getelementptr inbounds [2 x ptr], ptr %l6_tasks, i64 0, i64 %t17
-  %t19 = load ptr, ptr %t18
-  %t20 = call ptr @qlrt_task_await(ptr %t19)
-  %t21 = load i64, ptr %t20
-  call void @qlrt_task_result_release(ptr %t20)
-  store i64 %t21, ptr %l10__t5
-  %t22 = load i64, ptr %l10__t5
-  store i64 %t22, ptr %l11_first
-  %t23 = load i64, ptr %l11_first
-  %t24 = add i64 %t23, 1
-  store i64 %t24, ptr %l12__t6
-  %t25 = load i64, ptr %l12__t6
-  %t26 = call ptr @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_reinit_0_worker(i64 %t25)
-  store ptr %t26, ptr %l13__t7
-  %t27 = load ptr, ptr %l13__t7
-  %t28 = load i64, ptr %l2_row
-  %t29 = getelementptr inbounds [2 x i64], ptr %l8_slots, i64 0, i64 %t28
-  %t30 = load i64, ptr %t29
-  %t31 = getelementptr inbounds [2 x ptr], ptr %l6_tasks, i64 0, i64 %t30
-  store ptr %t27, ptr %t31
-  %t32 = load i64, ptr %l2_row
-  %t33 = getelementptr inbounds [2 x i64], ptr %l9_alias, i64 0, i64 %t32
-  %t34 = load i64, ptr %t33
-  %t35 = getelementptr inbounds [2 x ptr], ptr %l6_tasks, i64 0, i64 %t34
-  %t36 = load ptr, ptr %t35
-  %t37 = call ptr @qlrt_task_await(ptr %t36)
-  %t38 = load i64, ptr %t37
-  call void @qlrt_task_result_release(ptr %t37)
-  store i64 %t38, ptr %l14__t8
-  %t39 = load i64, ptr %l14__t8
-  store i64 %t39, ptr %l15_final_value
-  %t40 = load i64, ptr %l15_final_value
-  %t41 = call i64 @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_reinit_2_score(i64 %t40)
-  store i64 %t41, ptr %l16__t9
-  %t42 = load i64, ptr %l16__t9
-  store i64 %t42, ptr %l0__return
+  %t16 = icmp ult i64 %t15, 2
+  br i1 %t16, label %bounds_cont_18, label %bounds_trap_17
+bounds_trap_17:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_18:
+  %t19 = getelementptr [2 x i64], ptr %l9_alias, i64 0, i64 %t15
+  %t20 = load i64, ptr %t19
+  %t21 = icmp ult i64 %t20, 2
+  br i1 %t21, label %bounds_cont_23, label %bounds_trap_22
+bounds_trap_22:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_23:
+  %t24 = getelementptr [2 x ptr], ptr %l6_tasks, i64 0, i64 %t20
+  %t25 = load ptr, ptr %t24
+  %t26 = call ptr @qlrt_task_await(ptr %t25)
+  %t27 = load i64, ptr %t26
+  call void @qlrt_task_result_release(ptr %t26)
+  store i64 %t27, ptr %l10__t5
+  %t28 = load i64, ptr %l10__t5
+  store i64 %t28, ptr %l11_first
+  %t29 = load i64, ptr %l11_first
+  %t30 = add i64 %t29, 1
+  store i64 %t30, ptr %l12__t6
+  %t31 = load i64, ptr %l12__t6
+  %t32 = call ptr @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_reinit_0_worker(i64 %t31)
+  store ptr %t32, ptr %l13__t7
+  %t33 = load ptr, ptr %l13__t7
+  %t34 = load i64, ptr %l2_row
+  %t35 = icmp ult i64 %t34, 2
+  br i1 %t35, label %bounds_cont_37, label %bounds_trap_36
+bounds_trap_36:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_37:
+  %t38 = getelementptr [2 x i64], ptr %l8_slots, i64 0, i64 %t34
+  %t39 = load i64, ptr %t38
+  %t40 = icmp ult i64 %t39, 2
+  br i1 %t40, label %bounds_cont_42, label %bounds_trap_41
+bounds_trap_41:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_42:
+  %t43 = getelementptr [2 x ptr], ptr %l6_tasks, i64 0, i64 %t39
+  store ptr %t33, ptr %t43
+  %t44 = load i64, ptr %l2_row
+  %t45 = icmp ult i64 %t44, 2
+  br i1 %t45, label %bounds_cont_47, label %bounds_trap_46
+bounds_trap_46:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_47:
+  %t48 = getelementptr [2 x i64], ptr %l9_alias, i64 0, i64 %t44
+  %t49 = load i64, ptr %t48
+  %t50 = icmp ult i64 %t49, 2
+  br i1 %t50, label %bounds_cont_52, label %bounds_trap_51
+bounds_trap_51:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_52:
+  %t53 = getelementptr [2 x ptr], ptr %l6_tasks, i64 0, i64 %t49
+  %t54 = load ptr, ptr %t53
+  %t55 = call ptr @qlrt_task_await(ptr %t54)
+  %t56 = load i64, ptr %t55
+  call void @qlrt_task_result_release(ptr %t55)
+  store i64 %t56, ptr %l14__t8
+  %t57 = load i64, ptr %l14__t8
+  store i64 %t57, ptr %l15_final_value
+  %t58 = load i64, ptr %l15_final_value
+  %t59 = call i64 @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_reinit_2_score(i64 %t58)
+  store i64 %t59, ptr %l16__t9
+  %t60 = load i64, ptr %l16__t9
+  store i64 %t60, ptr %l0__return
   br label %bb1
 bb1:
-  %t43 = load i64, ptr %l0__return
-  ret i64 %t43
+  %t61 = load i64, ptr %l0__return
+  ret i64 %t61
 }
 
 define ptr @ql_async_program_main_alias_sourced_composed_dynamic_task_handle_reinit_3_main__async_entry(ptr %frame) {

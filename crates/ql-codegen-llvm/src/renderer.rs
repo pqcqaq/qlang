@@ -5024,10 +5024,23 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                                     .compatible_with(&Ty::Builtin(BuiltinType::Int)),
                                 "prepared array index at {span:?} should have type Int"
                             );
+                            let constant_index = guard_literal_int(
+                                self.emitter.input.hir,
+                                self.emitter.input.resolution,
+                                *item,
+                            )
+                            .is_some();
+                            let checked = self.render_array_index_bounds_check(
+                                output,
+                                &current_ty,
+                                constant_index,
+                                &rendered_index,
+                            );
                             let next = self.fresh_temp();
+                            let inbounds = if checked { "" } else { "inbounds " };
                             let _ = writeln!(
                                 output,
-                                "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i64 0, {} {}",
+                                "  {next} = getelementptr {inbounds}{aggregate_llvm_ty}, ptr {current_ptr}, i64 0, {} {}",
                                 rendered_index.llvm_ty, rendered_index.repr
                             );
                             current_ptr = next;
@@ -7795,6 +7808,48 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
 
     fn render_arithmetic_trap_block(&self, output: &mut String, trap: &str) {
         let _ = write!(output, "{trap}:\n  call void @llvm.trap()\n  unreachable\n");
+    }
+
+    /// Emits the runtime bounds check for a fixed-length array index.
+    ///
+    /// Returns `true` when a check was emitted, which means the following
+    /// `getelementptr` must not be marked `inbounds` (an out-of-bounds index
+    /// would then be undefined behaviour instead of a trap).
+    fn render_array_index_bounds_check(
+        &mut self,
+        output: &mut String,
+        aggregate_ty: &Ty,
+        constant_index: bool,
+        rendered_index: &LoweredValue,
+    ) -> bool {
+        let Ty::Array { len, .. } = aggregate_ty else {
+            return false;
+        };
+        let Some(length) = len.as_known() else {
+            // A length that is only known through a generic parameter cannot be
+            // checked here; the caller keeps the unchecked projection.
+            return false;
+        };
+        if constant_index {
+            // Constant indices are checked while type checking; their IR keeps the
+            // plain `inbounds` projection it had before.
+            return false;
+        }
+        if !is_integer_ty(&rendered_index.ty) {
+            return false;
+        }
+        let in_bounds = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {in_bounds} = icmp ult {} {}, {length}",
+            rendered_index.llvm_ty, rendered_index.repr
+        );
+        let trap = self.fresh_label("bounds_trap");
+        let cont = self.fresh_label("bounds_cont");
+        let _ = writeln!(output, "  br i1 {in_bounds}, label %{cont}, label %{trap}");
+        self.render_arithmetic_trap_block(output, &trap);
+        let _ = writeln!(output, "{cont}:");
+        true
     }
 
     fn render_binary(
@@ -11660,10 +11715,23 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                                     .compatible_with(&Ty::Builtin(BuiltinType::Int)),
                                 "prepared array index at {span:?} should have type Int"
                             );
+                            let constant_index = guard_literal_int(
+                                self.emitter.input.hir,
+                                self.emitter.input.resolution,
+                                *item,
+                            )
+                            .is_some();
+                            let checked = self.render_array_index_bounds_check(
+                                output,
+                                &current_ty,
+                                constant_index,
+                                &rendered_index,
+                            );
                             let next = self.fresh_temp();
+                            let inbounds = if checked { "" } else { "inbounds " };
                             let _ = writeln!(
                                 output,
-                                "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i64 0, {} {}",
+                                "  {next} = getelementptr {inbounds}{aggregate_llvm_ty}, ptr {current_ptr}, i64 0, {} {}",
                                 rendered_index.llvm_ty, rendered_index.repr
                             );
                             current_ptr = next;
@@ -11866,10 +11934,22 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                             .compatible_with(&Ty::Builtin(BuiltinType::Int)),
                         "prepared array index at {span:?} should have type Int"
                     );
+                    // A fixed-length array with a runtime index is bounds-checked before the
+                    // address is formed: Qlang is default-safe, so reading or writing past the
+                    // end aborts through `llvm.trap` instead of touching foreign memory.
+                    // A literal index is already rejected by type checking when it is out of
+                    // bounds, so its lowering stays exactly as before (and keeps `inbounds`).
+                    let checked = self.render_array_index_bounds_check(
+                        output,
+                        &current_ty,
+                        matches!(&**index, Operand::Constant(Constant::Integer { .. })),
+                        &rendered_index,
+                    );
                     let next = self.fresh_temp();
+                    let inbounds = if checked { "" } else { "inbounds " };
                     let _ = writeln!(
                         output,
-                        "  {next} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i64 0, {} {}",
+                        "  {next} = getelementptr {inbounds}{aggregate_llvm_ty}, ptr {current_ptr}, i64 0, {} {}",
                         rendered_index.llvm_ty, rendered_index.repr
                     );
                     current_ptr = next;

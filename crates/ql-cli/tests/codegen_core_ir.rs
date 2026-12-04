@@ -97,6 +97,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "for-array LLVM IR regression",
         },
         CoreIrCase {
+            name: "array_index_bounds_check_llvm_ir",
+            source_relative: "fixtures/codegen/pass/array_index_bounds_check.ql",
+            expected_relative: "tests/codegen/pass/array_index_bounds_check.ll",
+            context: "runtime array index bounds check: `icmp ult` plus `llvm.trap` before every unchecked projection, and plain `inbounds` projections for literal indices and for-array iteration",
+        },
+        CoreIrCase {
             name: "integer_literal_radix_normalization_llvm_ir",
             source_relative: "fixtures/codegen/pass/integer_literal_radix_normalization.ql",
             expected_relative: "tests/codegen/pass/integer_literal_radix_normalization.ll",

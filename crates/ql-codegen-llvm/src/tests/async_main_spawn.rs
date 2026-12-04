@@ -175,12 +175,9 @@ return second + extra + tail
             .count()
             >= 2
     );
-    assert!(
-        rendered
-            .matches("getelementptr inbounds [2 x ptr], ptr")
-            .count()
-            >= 4
-    );
+    assert!(rendered.matches("[2 x ptr], ptr").count() >= 4);
+    assert!(rendered.contains("icmp ult i64 %t"));
+    assert!(rendered.contains("call void @llvm.trap()"));
     assert!(rendered.matches("store ptr").count() >= 7);
     assert!(!rendered.contains("does not support field or index projections yet"));
     assert!(!rendered.contains("does not support assignment to field or index projections yet"));
@@ -263,12 +260,9 @@ return second + extra + tail
             .count()
             >= 2
     );
-    assert!(
-        rendered
-            .matches("getelementptr inbounds [2 x ptr], ptr")
-            .count()
-            >= 4
-    );
+    assert!(rendered.matches("[2 x ptr], ptr").count() >= 4);
+    assert!(rendered.contains("icmp ult i64 %t"));
+    assert!(rendered.contains("call void @llvm.trap()"));
     assert!(rendered.matches("store ptr").count() >= 7);
     assert!(!rendered.contains("does not support field or index projections yet"));
     assert!(!rendered.contains("does not support assignment to field or index projections yet"));
@@ -360,12 +354,9 @@ return second + extra + tail
             .count()
             >= 2
     );
-    assert!(
-        rendered
-            .matches("getelementptr inbounds [2 x ptr], ptr")
-            .count()
-            >= 4
-    );
+    assert!(rendered.matches("[2 x ptr], ptr").count() >= 4);
+    assert!(rendered.contains("icmp ult i64 %t"));
+    assert!(rendered.contains("call void @llvm.trap()"));
     assert!(
         rendered
             .matches("getelementptr inbounds { i64 }, ptr")
@@ -448,12 +439,9 @@ return second + extra + tail
     assert!(rendered.matches("@qlrt_executor_spawn").count() >= 2);
     assert!(rendered.matches("@qlrt_task_await").count() >= 5);
     assert!(rendered.matches("_forward(").count() >= 2);
-    assert!(
-        rendered
-            .matches("getelementptr inbounds [2 x ptr], ptr")
-            .count()
-            >= 4
-    );
+    assert!(rendered.matches("[2 x ptr], ptr").count() >= 4);
+    assert!(rendered.contains("icmp ult i64 %t"));
+    assert!(rendered.contains("call void @llvm.trap()"));
     assert!(rendered.matches("store ptr").count() >= 8);
     assert!(!rendered.contains("does not support field or index projections yet"));
     assert!(!rendered.contains("does not support assignment to field or index projections yet"));

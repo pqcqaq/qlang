@@ -3,6 +3,8 @@
 source_filename = "async_program_main_guard_refined_dynamic_task_handle_reinit.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
+declare void @llvm.trap()
+
 declare ptr @malloc(i64)
 declare void @free(ptr)
 
@@ -172,26 +174,32 @@ bb2:
   br label %bb1
 bb3:
   %t19 = load i64, ptr %l1_index
-  %t20 = getelementptr inbounds [2 x ptr], ptr %l5_tasks, i64 0, i64 %t19
-  %t21 = load ptr, ptr %t20
-  %t22 = call ptr @qlrt_task_await(ptr %t21)
-  %t23 = load i64, ptr %t22
-  call void @qlrt_task_result_release(ptr %t22)
-  store i64 %t23, ptr %l8__t5
-  %t24 = load i64, ptr %l8__t5
-  store i64 %t24, ptr %l9_first
-  %t25 = load i64, ptr %l9_first
-  %t26 = add i64 %t25, 1
-  store i64 %t26, ptr %l10__t6
-  %t27 = load i64, ptr %l10__t6
-  %t28 = call ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_0_worker(i64 %t27)
-  store ptr %t28, ptr %l11__t7
-  %t29 = load ptr, ptr %l11__t7
-  %t30 = getelementptr inbounds [2 x ptr], ptr %l5_tasks, i64 0, i64 0
-  store ptr %t29, ptr %t30
-  %t31 = load ptr, ptr %l11__t7
-  store ptr %t31, ptr %l12__t8
-  %t32 = load ptr, ptr %l12__t8
+  %t20 = icmp ult i64 %t19, 2
+  br i1 %t20, label %bounds_cont_22, label %bounds_trap_21
+bounds_trap_21:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_22:
+  %t23 = getelementptr [2 x ptr], ptr %l5_tasks, i64 0, i64 %t19
+  %t24 = load ptr, ptr %t23
+  %t25 = call ptr @qlrt_task_await(ptr %t24)
+  %t26 = load i64, ptr %t25
+  call void @qlrt_task_result_release(ptr %t25)
+  store i64 %t26, ptr %l8__t5
+  %t27 = load i64, ptr %l8__t5
+  store i64 %t27, ptr %l9_first
+  %t28 = load i64, ptr %l9_first
+  %t29 = add i64 %t28, 1
+  store i64 %t29, ptr %l10__t6
+  %t30 = load i64, ptr %l10__t6
+  %t31 = call ptr @ql_async_program_main_guard_refined_dynamic_task_handle_reinit_0_worker(i64 %t30)
+  store ptr %t31, ptr %l11__t7
+  %t32 = load ptr, ptr %l11__t7
+  %t33 = getelementptr inbounds [2 x ptr], ptr %l5_tasks, i64 0, i64 0
+  store ptr %t32, ptr %t33
+  %t34 = load ptr, ptr %l11__t7
+  store ptr %t34, ptr %l12__t8
+  %t35 = load ptr, ptr %l12__t8
   br label %bb2
 }
 

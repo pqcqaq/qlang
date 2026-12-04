@@ -3,6 +3,8 @@
 source_filename = "nested_projection_reads.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
+declare void @llvm.trap()
+
 define i64 @ql_nested_projection_reads_2_pick_pair({ { i64, i64 }, [2 x i64] } %arg0) {
 entry:
   %l0__return = alloca i64
@@ -31,13 +33,19 @@ entry:
 bb0:
   %t0 = getelementptr inbounds { { i64, i64 }, [2 x i64] }, ptr %l1_outer, i32 0, i32 1
   %t1 = load i64, ptr %l2_index
-  %t2 = getelementptr inbounds [2 x i64], ptr %t0, i64 0, i64 %t1
-  %t3 = load i64, ptr %t2
-  store i64 %t3, ptr %l0__return
+  %t2 = icmp ult i64 %t1, 2
+  br i1 %t2, label %bounds_cont_4, label %bounds_trap_3
+bounds_trap_3:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_4:
+  %t5 = getelementptr [2 x i64], ptr %t0, i64 0, i64 %t1
+  %t6 = load i64, ptr %t5
+  store i64 %t6, ptr %l0__return
   br label %bb1
 bb1:
-  %t4 = load i64, ptr %l0__return
-  ret i64 %t4
+  %t7 = load i64, ptr %l0__return
+  ret i64 %t7
 }
 
 define i64 @ql_nested_projection_reads_4_main() {

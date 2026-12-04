@@ -875,7 +875,9 @@ return values[index]
     );
 
     assert!(rendered.contains("define i64 @ql_test_module_0_pick([3 x i64] %arg0, i64 %arg1)"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
+    assert!(rendered.contains("icmp ult i64 %t"));
+    assert!(rendered.contains("call void @llvm.trap()"));
     assert!(rendered.contains("i64 0, i64 %t"));
     assert!(rendered.contains("load i64, ptr"));
 }
@@ -910,7 +912,10 @@ return outer.values[index]
     );
     assert!(rendered.contains("getelementptr inbounds { { i64, i64 }, [2 x i64] }, ptr"));
     assert!(rendered.contains("getelementptr inbounds { i64, i64 }, ptr"));
-    assert!(rendered.contains("getelementptr inbounds [2 x i64], ptr"));
+    assert!(rendered.contains("getelementptr inbounds { { i64, i64 }, [2 x i64] }, ptr"));
+    assert!(rendered.contains("getelementptr inbounds { i64, i64 }, ptr"));
+    assert!(rendered.contains("getelementptr [2 x i64], ptr"));
+    assert!(rendered.contains("icmp ult i64 %t"));
 }
 
 #[test]
@@ -985,7 +990,8 @@ return values[index]
     );
 
     assert!(rendered.contains("define i64 @ql_test_module_0_write_at(i64 %arg0)"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
+    assert!(rendered.contains("icmp ult i64 %t"));
     assert!(rendered.contains("i64 0, i64 %t"));
     assert!(rendered.contains("store i64 9, ptr %t"));
 }
@@ -1003,8 +1009,10 @@ return matrix[row][col]
     );
 
     assert!(rendered.contains("define i64 @ql_test_module_0_write_cell(i64 %arg0, i64 %arg1)"));
-    assert!(rendered.contains("getelementptr inbounds [2 x [3 x i64]], ptr"));
-    assert!(rendered.contains("getelementptr inbounds [3 x i64], ptr"));
+    assert!(rendered.contains("getelementptr [2 x [3 x i64]], ptr"));
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
+    assert!(rendered.matches("icmp ult i64 %t").count() >= 2);
+    assert!(rendered.contains("getelementptr [3 x i64], ptr"));
     assert!(rendered.contains("store i64 9, ptr %t"));
 }
 

@@ -130,12 +130,9 @@ return score(value)
     assert!(rendered.contains("call ptr @qlrt_task_await(ptr %async_main_join)"));
     assert!(rendered.contains("call void @qlrt_task_result_release(ptr %async_main_res)"));
     assert!(rendered.matches("@qlrt_task_await").count() >= 2);
-    assert!(
-        rendered
-            .matches("getelementptr inbounds [2 x ptr], ptr")
-            .count()
-            >= 2
-    );
+    assert!(rendered.matches("[2 x ptr], ptr").count() >= 2);
+    assert!(rendered.contains("icmp ult i64 %t"));
+    assert!(rendered.contains("call void @llvm.trap()"));
     assert!(rendered.matches("store ptr").count() >= 4);
     assert!(rendered.matches("load i64, ptr %t").count() >= 1);
     assert!(rendered.matches("_score(").count() >= 2);
@@ -185,12 +182,9 @@ return score(first) + score(second)
     assert!(rendered.contains("define i32 @main()"));
     assert!(rendered.matches("@qlrt_executor_spawn").count() >= 2);
     assert!(rendered.matches("@qlrt_task_await").count() >= 3);
-    assert!(
-        rendered
-            .matches("getelementptr inbounds [2 x ptr], ptr")
-            .count()
-            >= 1
-    );
+    assert!(rendered.matches("[2 x ptr], ptr").count() >= 1);
+    assert!(rendered.contains("icmp ult i64 %t"));
+    assert!(rendered.contains("call void @llvm.trap()"));
     assert!(rendered.matches("load i64, ptr %t").count() >= 2);
     assert!(rendered.matches("_score(").count() >= 3);
     assert!(!rendered.contains("does not support field or index projections yet"));

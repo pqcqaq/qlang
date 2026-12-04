@@ -3,6 +3,8 @@
 source_filename = "projection_reads.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
+declare void @llvm.trap()
+
 define i64 @ql_projection_reads_1_pick_struct({ i1, i64 } %arg0) {
 entry:
   %l0__return = alloca i64
@@ -45,13 +47,19 @@ entry:
   br label %bb0
 bb0:
   %t0 = load i64, ptr %l2_index
-  %t1 = getelementptr inbounds [3 x i64], ptr %l1_values, i64 0, i64 %t0
-  %t2 = load i64, ptr %t1
-  store i64 %t2, ptr %l0__return
+  %t1 = icmp ult i64 %t0, 3
+  br i1 %t1, label %bounds_cont_3, label %bounds_trap_2
+bounds_trap_2:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_3:
+  %t4 = getelementptr [3 x i64], ptr %l1_values, i64 0, i64 %t0
+  %t5 = load i64, ptr %t4
+  store i64 %t5, ptr %l0__return
   br label %bb1
 bb1:
-  %t3 = load i64, ptr %l0__return
-  ret i64 %t3
+  %t6 = load i64, ptr %l0__return
+  ret i64 %t6
 }
 
 define i64 @ql_projection_reads_4_main() {

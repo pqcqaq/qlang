@@ -3,6 +3,8 @@
 source_filename = "pointer_address_of_field.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
+declare void @llvm.trap()
+
 define i64 @ql_pointer_address_of_field_3_bump({ i64 } %arg0) {
 entry:
   %l0__return = alloca i64
@@ -113,86 +115,92 @@ bb4:
   store [3 x i64] %t14, ptr %l10_values
   store i64 1, ptr %l11_index
   %t15 = load i64, ptr %l11_index
-  %t16 = getelementptr inbounds [3 x i64], ptr %l10_values, i64 0, i64 %t15
-  store ptr %t16, ptr %l13__t8
-  %t17 = load ptr, ptr %l13__t8
-  store ptr %t17, ptr %l12__t7
+  %t16 = icmp ult i64 %t15, 3
+  br i1 %t16, label %bounds_cont_18, label %bounds_trap_17
+bounds_trap_17:
+  call void @llvm.trap()
+  unreachable
+bounds_cont_18:
+  %t19 = getelementptr [3 x i64], ptr %l10_values, i64 0, i64 %t15
+  store ptr %t19, ptr %l13__t8
+  %t20 = load ptr, ptr %l13__t8
+  store ptr %t20, ptr %l12__t7
   br label %bb6
 bb5:
   store i64 1, ptr %l0__return
   br label %bb1
 bb6:
-  %t18 = load ptr, ptr %l12__t7
-  store ptr %t18, ptr %l14_element
-  %t19 = load ptr, ptr %l14_element
-  store i64 141, ptr %t19
+  %t21 = load ptr, ptr %l12__t7
+  store ptr %t21, ptr %l14_element
+  %t22 = load ptr, ptr %l14_element
+  store i64 141, ptr %t22
   br label %bb7
 bb7:
-  %t20 = getelementptr inbounds [3 x i64], ptr %l10_values, i64 0, i64 1
-  %t21 = load i64, ptr %t20
-  %t22 = icmp ne i64 %t21, 141
-  store i1 %t22, ptr %l17__t11
-  %t23 = load i1, ptr %l17__t11
-  br i1 %t23, label %bb9, label %bb8
+  %t23 = getelementptr inbounds [3 x i64], ptr %l10_values, i64 0, i64 1
+  %t24 = load i64, ptr %t23
+  %t25 = icmp ne i64 %t24, 141
+  store i1 %t25, ptr %l17__t11
+  %t26 = load i1, ptr %l17__t11
+  br i1 %t26, label %bb9, label %bb8
 bb8:
-  %t24 = insertvalue { i64 } undef, i64 7, 0
-  store { i64 } %t24, ptr %l18__t12
-  %t25 = load { i64 }, ptr %l18__t12
-  %t26 = insertvalue { { i64 } } undef, { i64 } %t25, 0
-  store { { i64 } } %t26, ptr %l19__t13
-  %t27 = load { { i64 } }, ptr %l19__t13
-  store { { i64 } } %t27, ptr %l20_outer
-  %t28 = getelementptr inbounds { { i64 } }, ptr %l20_outer, i32 0, i32 0
-  %t29 = getelementptr inbounds { i64 }, ptr %t28, i32 0, i32 0
-  store ptr %t29, ptr %l22__t15
-  %t30 = load ptr, ptr %l22__t15
-  store ptr %t30, ptr %l21__t14
+  %t27 = insertvalue { i64 } undef, i64 7, 0
+  store { i64 } %t27, ptr %l18__t12
+  %t28 = load { i64 }, ptr %l18__t12
+  %t29 = insertvalue { { i64 } } undef, { i64 } %t28, 0
+  store { { i64 } } %t29, ptr %l19__t13
+  %t30 = load { { i64 } }, ptr %l19__t13
+  store { { i64 } } %t30, ptr %l20_outer
+  %t31 = getelementptr inbounds { { i64 } }, ptr %l20_outer, i32 0, i32 0
+  %t32 = getelementptr inbounds { i64 }, ptr %t31, i32 0, i32 0
+  store ptr %t32, ptr %l22__t15
+  %t33 = load ptr, ptr %l22__t15
+  store ptr %t33, ptr %l21__t14
   br label %bb10
 bb9:
   store i64 2, ptr %l0__return
   br label %bb1
 bb10:
-  %t31 = load ptr, ptr %l21__t14
-  store ptr %t31, ptr %l23_nested
-  %t32 = load ptr, ptr %l23_nested
-  store i64 8, ptr %t32
+  %t34 = load ptr, ptr %l21__t14
+  store ptr %t34, ptr %l23_nested
+  %t35 = load ptr, ptr %l23_nested
+  store i64 8, ptr %t35
   br label %bb11
 bb11:
-  %t33 = getelementptr inbounds { i64 }, ptr %l2_holder, i32 0, i32 0
-  store ptr %t33, ptr %l26__t18
-  %t34 = load ptr, ptr %l26__t18
-  store ptr %t34, ptr %l25__t17
+  %t36 = getelementptr inbounds { i64 }, ptr %l2_holder, i32 0, i32 0
+  store ptr %t36, ptr %l26__t18
+  %t37 = load ptr, ptr %l26__t18
+  store ptr %t37, ptr %l25__t17
   br label %bb12
 bb12:
-  %t35 = load ptr, ptr %l25__t17
-  store ptr %t35, ptr %l27_shared
-  %t36 = load ptr, ptr %l27_shared
-  %t37 = load i64, ptr %t36
-  store i64 %t37, ptr %l30__t21
-  %t38 = load i64, ptr %l30__t21
-  store i64 %t38, ptr %l29__t20
+  %t38 = load ptr, ptr %l25__t17
+  store ptr %t38, ptr %l27_shared
+  %t39 = load ptr, ptr %l27_shared
+  %t40 = load i64, ptr %t39
+  store i64 %t40, ptr %l30__t21
+  %t41 = load i64, ptr %l30__t21
+  store i64 %t41, ptr %l29__t20
   br label %bb14
 bb13:
-  %t39 = load { i64 }, ptr %l2_holder
-  %t40 = call i64 @ql_pointer_address_of_field_3_bump({ i64 } %t39)
-  store i64 %t40, ptr %l34__t25
-  %t41 = load i64, ptr %l34__t25
-  %t42 = icmp ne i64 %t41, 43
-  store i1 %t42, ptr %l35__t26
-  %t43 = load i1, ptr %l35__t26
-  br i1 %t43, label %bb17, label %bb16
+  %t42 = load { i64 }, ptr %l2_holder
+  %t43 = call i64 @ql_pointer_address_of_field_3_bump({ i64 } %t42)
+  store i64 %t43, ptr %l34__t25
+  %t44 = load i64, ptr %l34__t25
+  %t45 = icmp ne i64 %t44, 43
+  store i1 %t45, ptr %l35__t26
+  %t46 = load i1, ptr %l35__t26
+  br i1 %t46, label %bb17, label %bb16
 bb14:
-  %t44 = load i64, ptr %l29__t20
-  %t45 = getelementptr inbounds { { i64 } }, ptr %l20_outer, i32 0, i32 0
-  %t46 = getelementptr inbounds { i64 }, ptr %t45, i32 0, i32 0
-  %t47 = load i64, ptr %t46
-  %t48 = add i64 %t44, %t47
-  store i64 %t48, ptr %l31__t22
-  %t49 = load i64, ptr %l31__t22
-  %t50 = icmp ne i64 %t49, 50
-  store i1 %t50, ptr %l32__t23
-  %t51 = load i1, ptr %l32__t23
-  br i1 %t51, label %bb15, label %bb13
+  %t47 = load i64, ptr %l29__t20
+  %t48 = getelementptr inbounds { { i64 } }, ptr %l20_outer, i32 0, i32 0
+  %t49 = getelementptr inbounds { i64 }, ptr %t48, i32 0, i32 0
+  %t50 = load i64, ptr %t49
+  %t51 = add i64 %t47, %t50
+  store i64 %t51, ptr %l31__t22
+  %t52 = load i64, ptr %l31__t22
+  %t53 = icmp ne i64 %t52, 50
+  store i1 %t53, ptr %l32__t23
+  %t54 = load i1, ptr %l32__t23
+  br i1 %t54, label %bb15, label %bb13
 bb15:
   store i64 3, ptr %l0__return
   br label %bb1
