@@ -70,11 +70,11 @@
       "patterns": [
         {
           "name": "keyword.control.qlang",
-          "match": "\\b(if|else|match|for|while|loop|in|return|break|continue|await|spawn|defer)\\b"
+          "match": "\\b(if|else|match|for|while|loop|in|return|break|continue|go|scope|defer)\\b"
         },
         {
           "name": "storage.modifier.qlang",
-          "match": "\\b(pub|unsafe|move|defer|async|await|spawn)\\b"
+          "match": "\\b(pub|unsafe|move|defer)\\b"
         },
         {
           "name": "storage.type.qlang",

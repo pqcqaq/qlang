@@ -407,6 +407,8 @@ closure capture 已 materialize 到 `ClosureDecl`。
 - 带 body 的顶层 `extern "c"` 用稳定 C 符号名，不走内部 mangled 名。
 - Library 模式导出可达 free function，并保留 reachable `extern "c"` 声明，避免 direct-call library 丢声明。
 
+> S2 说明（实测于 2026-12-06）：旧 `async`/`await`/`spawn` 前端入口已删除，下面是暂留但已不可达的内部表示描述，仅作历史参考。
+
 async lowering 策略是“runtime hook 契约 + thunk”，不自建未来状态机：
 
 1. async body 额外发射 `{llvm_name}__async_body`（`crates/ql-codegen-llvm/src/emitter.rs:1295`，实测于 2026-12-02）。

@@ -82,7 +82,7 @@ ql run demo.ql -- --flag
 
 程序入口是 `fn main() -> Int`。返回值即进程退出码。
 
-带命令行的程序写 `fn main(argc: Int, argv: *mut *mut U8) -> Int`：宿主包装 `define i32 @main(i32 %argc, ptr %argv)` 把 C 的 `argc`/`argv` 交给它，`argc` 含程序名。实测于 2026-12-05：`ql run app -- a b c` 配 `return argc` 退出 4，`unsafe` 里读 `argv[1]` 首字节配 `-- A` 退出 65。`async fn main` 暂不接受这两个参数，别的入口形状也有诊断。
+带命令行的程序写 `fn main(argc: Int, argv: *mut *mut U8) -> Int`：宿主包装 `define i32 @main(i32 %argc, ptr %argv)` 把 C 的 `argc`/`argv` 交给它，`argc` 含程序名。实测于 2026-12-05：`ql run app -- a b c` 配 `return argc` 退出 4，`unsafe` 里读 `argv[1]` 首字节配 `-- A` 退出 65。`async fn main` 已随 S2 删除（旧语法现在只给迁移诊断），别的入口形状也有诊断。
 
 ### `ql test`
 

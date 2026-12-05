@@ -11,7 +11,7 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 - **根上下文**：线程入口代码（非 fiber 代码）本身也是一个上下文。它调用
   `qlrt_task_yield` 时会把就绪队列跑到暂时排空再返回；它调用 `qlrt_task_join` 时会
   挂起自己，直到目标完成或所有任务都无法推进（此时给出 deadlock 陷阱）。
-- **eager 入队**：`spawn` 只创建并入队，不切换；任务在下一个调度点（`join` / `yield`
+- **eager 入队**：`go` 只创建并入队（句柄式与语句式 `go` 都立即入队），不切换；任务在下一个调度点（`join` / `yield`
   / 当前任务结束）开始运行。
 - **栈**：每个任务固定 16 KiB（可通过 `stack_size` 参数覆盖，最小 4 KiB，自动向上
   对齐到 16 字节）。栈底有 16 字节哨兵（canary）用于调试期检测越界，默认不主动检查。
@@ -41,7 +41,7 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 | `qlrt_task_park` | `void ()` | 挂起当前 fiber 直到 `qlrt_task_wake`；根上下文调用 trap |
 | `qlrt_task_wake` | `void (task: *mut QlTask)` | 唤醒被 park / join 等待中的任务；对已完成任务无操作 |
 | `qlrt_scope_enter` | `*mut QlScope ()` | 打开 nursery 作用域，可嵌套 |
-| `qlrt_scope_exit` | `void (scope: *mut QlScope)` | 关闭最内层作用域：按 spawn 顺序 join 并 free 其内任务；句柄不匹配 / 已关闭 trap |
+| `qlrt_scope_exit` | `void (scope: *mut QlScope)` | 关闭最内层作用域：按 `go` 提交顺序 join 并 free 其内任务；句柄不匹配 / 已关闭 trap |
 
 内部符号（不是 ABI，仅供本 crate 使用）：
 

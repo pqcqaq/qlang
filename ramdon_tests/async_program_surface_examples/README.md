@@ -1,15 +1,19 @@
-# Async Program-Surface Examples
+# Concurrency Program-Surface Examples (go / Task[T])
 
 This directory holds 222 `.ql` files, numbered `04` through `225` with no gaps.
 The regression test `async_program_surface_examples_build_and_run` builds each file with
 `ql build --emit exe`, runs the binary, and asserts the exit code recorded below.
 
-## Async main basics, aggregates, and task-handle payloads (`04`-`19`)
+S2 migration (实测于 2026-12-06): the old stackless surface was mechanically rewritten to
+`go` / `Task[T]` / `task.join()`; every recorded exit code is unchanged. Files keep their
+historical names so the regression matrix stays stable.
+
+## Program basics, aggregates, and task-handle payloads (`04`-`19`)
 
 | File | Locks | Exit |
 | --- | --- | --- |
 | `04_async_main_basics.ql` | basics | `28` |
-| `05_async_main_aggregates_and_for_await.ql` | aggregates and for await | `71` |
+| `05_async_main_aggregates_and_for_await.ql` | aggregates and task iteration joins | `71` |
 | `06_async_main_task_handle_payloads.ql` | task handle payloads | `39` |
 | `07_async_main_projection_reinit.ql` | projection reinit | `45` |
 | `08_async_main_dynamic_task_arrays.ql` | dynamic task arrays | `70` |
@@ -25,44 +29,44 @@ The regression test `async_program_surface_examples_build_and_run` builds each f
 | `18_async_main_aliased_projected_root_nested_repackage_reinit.ql` | aliased projected root nested repackage reinit | `33` |
 | `19_async_main_aliased_guard_refined_const_backed_nested_repackage_reinit.ql` | aliased guard refined const backed nested repackage reinit | `36` |
 
-## Aliased and composed repackage, then the spawn family (`20`-`72`)
+## Aliased and composed repackage, then the go family (`20`-`72`)
 
 | File | Locks | Exit |
 | --- | --- | --- |
-| `20_async_main_aliased_projected_root_nested_repackage_spawn.ql` | aliased projected nested repackage spawn | `34` |
-| `21_async_main_aliased_guard_refined_const_backed_nested_repackage_spawn.ql` | aliased guard refined nested repackage spawn | `38` |
-| `22_async_main_aliased_projected_root_array_repackage_spawn.ql` | aliased projected array repackage spawn | `37` |
-| `23_async_main_aliased_guard_refined_const_backed_array_repackage_spawn.ql` | aliased guard refined array repackage spawn | `40` |
-| `24_async_main_aliased_projected_root_nested_array_repackage_spawn.ql` | aliased projected nested array repackage spawn | `41` |
-| `25_async_main_aliased_guard_refined_const_backed_nested_array_repackage_spawn.ql` | aliased guard refined nested array repackage spawn | `46` |
-| `26_async_main_composed_dynamic_nested_array_repackage_spawn.ql` | composed dynamic nested array repackage spawn | `47` |
-| `27_async_main_alias_sourced_composed_dynamic_nested_array_repackage_spawn.ql` | alias sourced composed dynamic nested array repackage spawn | `48` |
-| `28_async_main_guarded_alias_sourced_composed_dynamic_nested_array_repackage_spawn.ql` | alias sourced composed dynamic nested array repackage spawn | `50` |
-| `29_async_main_aliased_projected_root_forwarded_nested_array_repackage_spawn.ql` | aliased projected forwarded nested array repackage spawn | `52` |
-| `30_async_main_aliased_guard_refined_const_backed_forwarded_nested_array_repackage_spawn.ql` | aliased guard refined forwarded nested array repackage spawn | `54` |
-| `31_async_main_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn_with_tail_field.ql` | alias sourced composed dynamic forwarded nested array repackage spawn with tail field | `59` |
-| `32_async_main_guarded_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn_with_tail_field.ql` | alias sourced composed dynamic forwarded nested array repackage spawn with tail field | `63` |
-| `33_async_main_const_backed_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | alias sourced composed dynamic forwarded nested array repackage spawn | `61` |
-| `34_async_main_guarded_const_backed_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | alias sourced composed dynamic forwarded nested array repackage spawn | `62` |
-| `35_async_main_guarded_const_backed_double_root_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double alias sourced composed dynamic forwarded nested array repackage spawn | `64` |
-| `36_async_main_guarded_const_backed_double_root_double_source_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double source alias sourced composed dynamic forwarded nested array repackage spawn | `66` |
-| `37_async_main_guarded_const_backed_double_root_double_source_row_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double source row alias sourced composed dynamic forwarded nested array repackage spawn | `68` |
-| `38_async_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double source row slot alias sourced composed dynamic forwarded nested array repackage spawn | `72` |
-| `39_async_main_guarded_const_backed_triple_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | triple double source row slot alias sourced composed dynamic forwarded nested array repackage spawn | `74` |
-| `40_async_main_guarded_const_backed_triple_root_triple_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | triple triple source row slot alias sourced composed dynamic forwarded nested array repackage spawn | `76` |
-| `41_async_main_guarded_const_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | triple triple source row slot tail alias sourced composed dynamic forwarded nested array repackage spawn | `78` |
-| `42_async_main_guarded_const_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_alias_nested_array_repackage_spawn.ql` | triple triple source row slot tail alias sourced composed dynamic forwarded nested array repackage spawn | `80` |
-| `43_async_main_guarded_const_backed_triple_root_triple_source_tail_queued_spawn.ql` | triple triple source tail queued spawn | `82` |
-| `44_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_spawn.ql` | triple triple source tail queue spawn | `84` |
-| `45_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_spawn.ql` | triple triple source tail queue alias spawn | `86` |
-| `46_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_chain_spawn.ql` | triple triple source tail queue chain spawn | `88` |
-| `47_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_alias_spawn.ql` | triple triple source tail queue local alias spawn | `90` |
-| `48_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_chain_spawn.ql` | triple triple source tail queue local chain spawn | `92` |
-| `49_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_forward_spawn.ql` | triple triple source tail queue local forward spawn | `94` |
-| `50_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_inline_forward_spawn.ql` | triple triple source tail queue local inline forward spawn | `96` |
-| `51_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_inline_forward_spawn.ql` | triple triple source tail bundle inline forward spawn | `98` |
-| `52_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_spawn.ql` | triple triple source tail bundle slot inline forward spawn | `100` |
-| `53_async_main_guarded_const_backed_triple_root_triple_source_tail_direct_inline_forward_spawn.ql` | triple triple source tail direct inline forward spawn | `102` |
+| `20_async_main_aliased_projected_root_nested_repackage_go.ql` | aliased projected nested repackage go | `34` |
+| `21_async_main_aliased_guard_refined_const_backed_nested_repackage_go.ql` | aliased guard refined nested repackage go | `38` |
+| `22_async_main_aliased_projected_root_array_repackage_go.ql` | aliased projected array repackage go | `37` |
+| `23_async_main_aliased_guard_refined_const_backed_array_repackage_go.ql` | aliased guard refined array repackage go | `40` |
+| `24_async_main_aliased_projected_root_nested_array_repackage_go.ql` | aliased projected nested array repackage go | `41` |
+| `25_async_main_aliased_guard_refined_const_backed_nested_array_repackage_go.ql` | aliased guard refined nested array repackage go | `46` |
+| `26_async_main_composed_dynamic_nested_array_repackage_go.ql` | composed dynamic nested array repackage go | `47` |
+| `27_async_main_alias_sourced_composed_dynamic_nested_array_repackage_go.ql` | alias sourced composed dynamic nested array repackage go | `48` |
+| `28_async_main_guarded_alias_sourced_composed_dynamic_nested_array_repackage_go.ql` | alias sourced composed dynamic nested array repackage go | `50` |
+| `29_async_main_aliased_projected_root_forwarded_nested_array_repackage_go.ql` | aliased projected forwarded nested array repackage go | `52` |
+| `30_async_main_aliased_guard_refined_const_backed_forwarded_nested_array_repackage_go.ql` | aliased guard refined forwarded nested array repackage go | `54` |
+| `31_async_main_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go_with_tail_field.ql` | alias sourced composed dynamic forwarded nested array repackage go with tail field | `59` |
+| `32_async_main_guarded_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go_with_tail_field.ql` | alias sourced composed dynamic forwarded nested array repackage go with tail field | `63` |
+| `33_async_main_const_backed_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | alias sourced composed dynamic forwarded nested array repackage go | `61` |
+| `34_async_main_guarded_const_backed_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | alias sourced composed dynamic forwarded nested array repackage go | `62` |
+| `35_async_main_guarded_const_backed_double_root_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | double alias sourced composed dynamic forwarded nested array repackage go | `64` |
+| `36_async_main_guarded_const_backed_double_root_double_source_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | double double source alias sourced composed dynamic forwarded nested array repackage go | `66` |
+| `37_async_main_guarded_const_backed_double_root_double_source_row_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | double double source row alias sourced composed dynamic forwarded nested array repackage go | `68` |
+| `38_async_main_guarded_const_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | double double source row slot alias sourced composed dynamic forwarded nested array repackage go | `72` |
+| `39_async_main_guarded_const_backed_triple_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | triple double source row slot alias sourced composed dynamic forwarded nested array repackage go | `74` |
+| `40_async_main_guarded_const_backed_triple_root_triple_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | triple triple source row slot alias sourced composed dynamic forwarded nested array repackage go | `76` |
+| `41_async_main_guarded_const_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | triple triple source row slot tail alias sourced composed dynamic forwarded nested array repackage go | `78` |
+| `42_async_main_guarded_const_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_alias_nested_array_repackage_go.ql` | triple triple source row slot tail alias sourced composed dynamic forwarded nested array repackage go | `80` |
+| `43_async_main_guarded_const_backed_triple_root_triple_source_tail_queued_go.ql` | triple triple source tail queued go | `82` |
+| `44_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_go.ql` | triple triple source tail queue go | `84` |
+| `45_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_alias_go.ql` | triple triple source tail queue alias go | `86` |
+| `46_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_root_chain_go.ql` | triple triple source tail queue chain go | `88` |
+| `47_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_alias_go.ql` | triple triple source tail queue local alias go | `90` |
+| `48_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_chain_go.ql` | triple triple source tail queue local chain go | `92` |
+| `49_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_forward_go.ql` | triple triple source tail queue local forward go | `94` |
+| `50_async_main_guarded_const_backed_triple_root_triple_source_tail_queue_local_inline_forward_go.ql` | triple triple source tail queue local inline forward go | `96` |
+| `51_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_inline_forward_go.ql` | triple triple source tail bundle inline forward go | `98` |
+| `52_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_go.ql` | triple triple source tail bundle slot inline forward go | `100` |
+| `53_async_main_guarded_const_backed_triple_root_triple_source_tail_direct_inline_forward_go.ql` | triple triple source tail direct inline forward go | `102` |
 | `54_async_main_guarded_const_backed_triple_root_triple_source_tail_direct_inline_forward_await.ql` | triple triple source tail direct inline forward await | `104` |
 | `55_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_await.ql` | triple triple source tail bundle slot inline forward await | `106` |
 | `56_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_inline_forward_await.ql` | triple triple source tail bundle inline forward await | `108` |
@@ -79,37 +83,37 @@ The regression test `async_program_surface_examples_build_and_run` builds each f
 | `67_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_forward_await.ql` | triple triple source tail bundle chain forward await | `130` |
 | `68_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_inline_forward_await.ql` | triple triple source tail bundle alias inline forward await | `132` |
 | `69_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_inline_forward_await.ql` | triple triple source tail bundle chain inline forward await | `134` |
-| `70_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_forward_spawn.ql` | triple triple source tail bundle forward spawn | `136` |
-| `71_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_forward_spawn.ql` | triple triple source tail bundle alias forward spawn | `138` |
-| `72_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_forward_spawn.ql` | triple triple source tail bundle chain forward spawn | `140` |
+| `70_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_forward_go.ql` | triple triple source tail bundle forward go | `136` |
+| `71_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_alias_forward_go.ql` | triple triple source tail bundle alias forward go | `138` |
+| `72_async_main_guarded_const_backed_triple_root_triple_source_tail_bundle_chain_forward_go.ql` | triple triple source tail bundle chain forward go | `140` |
 
 ## Static-alias-backed variants of the same family (`73`-`106`)
 
 | File | Locks | Exit |
 | --- | --- | --- |
 | `73_async_main_aliased_guard_refined_static_alias_backed_projected_root.ql` | aliased guard refined projected | `35` |
-| `74_async_main_aliased_guard_refined_static_alias_backed_nested_repackage_spawn.ql` | aliased guard refined nested repackage spawn | `42` |
-| `75_async_main_aliased_guard_refined_static_alias_backed_forwarded_nested_array_repackage_spawn.ql` | aliased guard refined forwarded nested array repackage spawn | `58` |
-| `76_async_main_guarded_static_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | sourced composed dynamic forwarded nested array repackage spawn | `65` |
-| `77_async_main_guarded_static_alias_backed_double_root_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double sourced composed dynamic forwarded nested array repackage spawn | `69` |
-| `78_async_main_guarded_static_alias_backed_double_root_double_source_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double sourced composed dynamic forwarded nested array repackage spawn | `71` |
-| `79_async_main_guarded_static_alias_backed_double_root_double_source_row_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double row sourced composed dynamic forwarded nested array repackage spawn | `73` |
-| `80_async_main_guarded_static_alias_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double double row slot sourced composed dynamic forwarded nested array repackage spawn | `77` |
-| `81_async_main_guarded_static_alias_backed_triple_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | double row slot sourced composed dynamic forwarded nested array repackage spawn | `79` |
-| `82_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | row slot sourced composed dynamic forwarded nested array repackage spawn | `81` |
-| `83_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_spawn.ql` | row slot tail sourced composed dynamic forwarded nested array repackage spawn | `84` |
-| `84_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_alias_nested_array_repackage_spawn.ql` | row slot tail sourced composed dynamic forwarded nested array repackage spawn | `86` |
-| `85_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queued_spawn.ql` | tail queued spawn | `88` |
-| `86_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_spawn.ql` | tail queue spawn | `90` |
-| `87_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_alias_spawn.ql` | tail queue spawn | `92` |
-| `88_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_chain_spawn.ql` | tail queue chain spawn | `94` |
-| `89_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_alias_spawn.ql` | tail queue local spawn | `96` |
-| `90_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_chain_spawn.ql` | tail queue local chain spawn | `98` |
-| `91_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_forward_spawn.ql` | tail queue local forward spawn | `100` |
-| `92_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_inline_forward_spawn.ql` | tail queue local inline forward spawn | `102` |
-| `93_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_inline_forward_spawn.ql` | tail bundle inline forward spawn | `104` |
-| `94_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_spawn.ql` | tail bundle slot inline forward spawn | `106` |
-| `95_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_direct_inline_forward_spawn.ql` | tail direct inline forward spawn | `108` |
+| `74_async_main_aliased_guard_refined_static_alias_backed_nested_repackage_go.ql` | aliased guard refined nested repackage go | `42` |
+| `75_async_main_aliased_guard_refined_static_alias_backed_forwarded_nested_array_repackage_go.ql` | aliased guard refined forwarded nested array repackage go | `58` |
+| `76_async_main_guarded_static_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | sourced composed dynamic forwarded nested array repackage go | `65` |
+| `77_async_main_guarded_static_alias_backed_double_root_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | double sourced composed dynamic forwarded nested array repackage go | `69` |
+| `78_async_main_guarded_static_alias_backed_double_root_double_source_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | double double sourced composed dynamic forwarded nested array repackage go | `71` |
+| `79_async_main_guarded_static_alias_backed_double_root_double_source_row_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | double double row sourced composed dynamic forwarded nested array repackage go | `73` |
+| `80_async_main_guarded_static_alias_backed_double_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | double double row slot sourced composed dynamic forwarded nested array repackage go | `77` |
+| `81_async_main_guarded_static_alias_backed_triple_root_double_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | double row slot sourced composed dynamic forwarded nested array repackage go | `79` |
+| `82_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | row slot sourced composed dynamic forwarded nested array repackage go | `81` |
+| `83_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_nested_array_repackage_go.ql` | row slot tail sourced composed dynamic forwarded nested array repackage go | `84` |
+| `84_async_main_guarded_static_alias_backed_triple_root_triple_source_row_slot_tail_alias_sourced_composed_dynamic_forwarded_alias_nested_array_repackage_go.ql` | row slot tail sourced composed dynamic forwarded nested array repackage go | `86` |
+| `85_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queued_go.ql` | tail queued go | `88` |
+| `86_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_go.ql` | tail queue go | `90` |
+| `87_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_alias_go.ql` | tail queue go | `92` |
+| `88_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_root_chain_go.ql` | tail queue chain go | `94` |
+| `89_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_alias_go.ql` | tail queue local go | `96` |
+| `90_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_chain_go.ql` | tail queue local chain go | `98` |
+| `91_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_forward_go.ql` | tail queue local forward go | `100` |
+| `92_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_queue_local_inline_forward_go.ql` | tail queue local inline forward go | `102` |
+| `93_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_inline_forward_go.ql` | tail bundle inline forward go | `104` |
+| `94_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_go.ql` | tail bundle slot inline forward go | `106` |
+| `95_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_direct_inline_forward_go.ql` | tail direct inline forward go | `108` |
 | `96_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_direct_inline_forward_await.ql` | tail direct inline forward await | `110` |
 | `97_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_slot_inline_forward_await.ql` | tail bundle slot inline forward await | `112` |
 | `98_async_main_guarded_static_alias_backed_triple_root_triple_source_tail_bundle_inline_forward_await.ql` | tail bundle inline forward await | `114` |
@@ -135,7 +139,7 @@ The regression test `async_program_surface_examples_build_and_run` builds each f
 | `113_async_main_import_alias_helper_task_submit.ql` | helper task | `42` |
 | `114_async_main_import_alias_helper_forward_submit.ql` | helper forward | `42` |
 
-## `for await` over task arrays, task tuples, const/static roots, and import aliases (`115`-`142`)
+## `task iteration` over task arrays, task tuples, const/static roots, and import aliases (`115`-`142`)
 
 | File | Locks | Exit |
 | --- | --- | --- |
@@ -168,27 +172,27 @@ The regression test `async_program_surface_examples_build_and_run` builds each f
 | `141_async_main_import_alias_const_tuple_for_await.ql` | import alias const tuple | `42` |
 | `142_async_main_import_alias_static_array_for_await.ql` | import alias static array | `42` |
 
-## Call-root, awaited aggregate projected task-handle consumes, and fixed-shape `for await` (`143`-`159`)
+## Call-root, awaited aggregate projected task-handle consumes, and fixed-shape `task iteration` (`143`-`159`)
 
 | File | Locks | Exit |
 | --- | --- | --- |
 | `143_async_main_call_root_projected_task_handle_consumes.ql` | call root task handle consumes | `42` |
-| `144_async_main_call_root_fixed_shape_for_await.ql` | call root fixed shape for await | `42` |
-| `145_async_main_import_alias_call_root_fixed_shape_for_await.ql` | import alias call root fixed shape for await | `42` |
-| `146_async_main_nested_call_root_fixed_shape_for_await.ql` | nested call root fixed shape for await | `42` |
-| `147_async_main_import_alias_nested_call_root_fixed_shape_for_await.ql` | import alias nested call root fixed shape for await | `42` |
+| `144_async_main_call_root_fixed_shape_for_await.ql` | call root fixed shape task iteration | `42` |
+| `145_async_main_import_alias_call_root_fixed_shape_for_await.ql` | import alias call root fixed shape task iteration | `42` |
+| `146_async_main_nested_call_root_fixed_shape_for_await.ql` | nested call root fixed shape task iteration | `42` |
+| `147_async_main_import_alias_nested_call_root_fixed_shape_for_await.ql` | import alias nested call root fixed shape task iteration | `42` |
 | `148_async_main_import_alias_call_root_projected_task_handle_consumes.ql` | import alias call root task handle consumes | `42` |
 | `149_async_main_import_alias_nested_call_root_projected_task_handle_consumes.ql` | import alias nested call root task handle consumes | `42` |
 | `150_async_main_import_alias_awaited_aggregate_projected_task_handle_consumes.ql` | import alias awaited aggregate task handle consumes | `42` |
 | `151_async_main_awaited_aggregate_projected_task_handle_consumes.ql` | awaited aggregate task handle consumes | `42` |
-| `152_async_main_inline_projected_fixed_shape_for_await.ql` | inline fixed shape for await | `42` |
+| `152_async_main_inline_projected_fixed_shape_for_await.ql` | inline fixed shape task iteration | `42` |
 | `153_async_main_inline_projected_task_handle_consumes.ql` | inline task handle consumes | `42` |
 | `154_async_main_import_alias_inline_projected_task_handle_consumes.ql` | import alias inline task handle consumes | `42` |
-| `155_async_main_import_alias_inline_projected_fixed_shape_for_await.ql` | import alias inline fixed shape for await | `42` |
-| `156_async_main_awaited_aggregate_projected_fixed_shape_for_await.ql` | awaited aggregate fixed shape for await | `42` |
-| `157_async_main_import_alias_awaited_aggregate_projected_fixed_shape_for_await.ql` | import alias awaited aggregate fixed shape for await | `42` |
+| `155_async_main_import_alias_inline_projected_fixed_shape_for_await.ql` | import alias inline fixed shape task iteration | `42` |
+| `156_async_main_awaited_aggregate_projected_fixed_shape_for_await.ql` | awaited aggregate fixed shape task iteration | `42` |
+| `157_async_main_import_alias_awaited_aggregate_projected_fixed_shape_for_await.ql` | import alias awaited aggregate fixed shape task iteration | `42` |
 | `158_async_main_nested_call_root_projected_task_handle_consumes.ql` | nested call root task handle consumes | `42` |
-| `159_async_main_inline_projected_fixed_shape_for_await_without_parens.ql` | inline fixed shape for await without parens | `42` |
+| `159_async_main_inline_projected_fixed_shape_for_await_without_parens.ql` | inline fixed shape task iteration without parens | `42` |
 
 ## Awaited match guards (`160`-`173`)
 
@@ -213,7 +217,7 @@ The regression test `async_program_surface_examples_build_and_run` builds each f
 
 | File | Locks | Exit |
 | --- | --- | --- |
-| `174_async_main_spawned_aggregate_results.ql` | spawned aggregate results | `21` |
+| `174_async_main_goed_aggregate_results.ql` | goed aggregate results | `21` |
 | `175_async_main_zero_sized_and_recursive_aggregate_results.ql` | zero sized and recursive aggregate results | `22` |
 | `176_async_main_zero_sized_helper_task_handle_flows.ql` | zero sized helper task handle flows | `5` |
 | `177_async_main_zero_sized_projected_task_handle_consumes.ql` | zero sized projected task handle consumes | `6` |
@@ -226,9 +230,9 @@ The regression test `async_program_surface_examples_build_and_run` builds each f
 | `184_async_main_zero_sized_inline_projected_task_handle_consumes.ql` | zero sized inline projected task handle consumes | `4` |
 | `185_async_main_zero_sized_nested_call_root_projected_task_handle_consumes.ql` | zero sized nested call root projected task handle consumes | `4` |
 | `186_async_main_recursive_aggregate_params.ql` | recursive aggregate params | `6` |
-| `187_async_main_spawned_recursive_aggregate_params.ql` | spawned recursive aggregate params | `6` |
+| `187_async_main_goed_recursive_aggregate_params.ql` | goed recursive aggregate params | `6` |
 | `188_async_main_conditional_task_handle_flows.ql` | conditional task handle flows | `6` |
-| `189_async_main_spawn_bound_task_handles.ql` | spawn bound task handles | `3` |
+| `189_async_main_go_bound_task_handles.ql` | go bound task handles | `3` |
 | `190_async_main_returned_task_handle_shapes.ql` | returned task handle shapes | `21` |
 | `191_async_main_projected_task_handle_reinit_families.ql` | projected task handle reinit families | `50` |
 | `192_async_main_guard_refined_dynamic_path_families.ql` | guard refined dynamic path families | `144` |
@@ -239,7 +243,7 @@ The regression test `async_program_surface_examples_build_and_run` builds each f
 | `197_async_main_aggregate_result_families.ql` | aggregate result families | `62` |
 | `198_async_main_dynamic_task_handle_path_families.ql` | dynamic task handle path families | `207` |
 | `199_async_main_aliased_projected_root_repackage_families.ql` | aliased projected root repackage families | `690` |
-| `200_async_main_aliased_projected_root_spawn_families.ql` | aliased projected root spawn families | `772` |
+| `200_async_main_aliased_projected_root_go_families.ql` | aliased projected root go families | `772` |
 | `201_async_unsafe_function_bodies.ql` | unsafe function bodies | `7` |
 
 ## Assignment expressions, including dynamic, tuple, nested projected, call-root, and the closing const-backed and guarded-arithmetic forwarded-task-handle cases (`202`-`225`)

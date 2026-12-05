@@ -29,7 +29,7 @@
 ## P2：后置能力
 
 - registry、publish、version solving。
-- 完整 trait solver、effect system、完整 async/runtime。
+- 完整 trait solver、effect system、并发运行时补齐（`try_join`、`std.task.detach`）。
 - 宏、反射、复杂元编程。
 - 直接全量 C++ 互操作。
 - 非 LLVM 后端。

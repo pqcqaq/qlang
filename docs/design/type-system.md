@@ -107,10 +107,10 @@ trait 用于静态分发与能力约束。object-safe 动态分发未实现：�
 
 ## 效果边界
 
-结论：P0 只显式化 `unsafe`、`async`、`ffi` 三类边界。
+结论：P0 只显式化 `unsafe`、`ffi` 两类边界。
 
 - `unsafe`：`unsafe {}` 已门控裸指针的解引用（`*p`）、取地址（`&x`）、写穿（`*p = v`）、指针算术与指针比较。块外使用报 `dereferencing a raw pointer requires an `unsafe` block`、`taking the address of a value requires an `unsafe` block`、`writing through a raw pointer requires an `unsafe` block`、`raw pointer arithmetic requires an `unsafe` block`、`comparing raw pointers requires an `unsafe` block`
-- `async`：`async fn`、`await`、`spawn`、`for await` 已落地
+- `async`：`async fn`、`await`、`spawn`、`for await` 已于 S2 删除，旧写法现在只报迁移诊断
 - `ffi`：`extern "c"` 声明与导出已落地
 
 后续再扩 `throws`、`Send` / `Sync` 与 `io` / `alloc` / `blocking`。效果系统整体未支持，见[当前支持基线](/roadmap/current-supported-surface)。

@@ -192,7 +192,7 @@ MIR 用显式 CFG 表达控制流与所有权动作，是 borrow、escape、drop
 - local / temp / return slot / lexical scope。
 - `defer` 注册与显式 cleanup 步骤；cleanup 有两种 `CleanupKind`：`Defer { expr }` 与 `Drop { local }`（`crates/ql-mir/src/scope.rs:34-45`）。
 
-`if` / block tail / `while` / `loop` / `break` / `continue` 已 lower 到显式 CFG。`match` 与 `for` / `for await` 保持为结构化高层 terminator，不硬编码成状态机。
+`if` / block tail / `while` / `loop` / `break` / `continue` 已 lower 到显式 CFG。`match` 与 `for` 保持为结构化高层 terminator，不硬编码成状态机。
 
 `ql-borrowck` 是 MIR 之上的独立 ownership facts 层。
 
@@ -301,9 +301,9 @@ package / workspace 的 library target 默认 `--emit staticlib`，见 `crates/q
 | UI diagnostics 快照 | 夹具 `tests/ui/`，驱动 `crates/ql-cli/tests/ui.rs` | 17 组 `.ql` + `.stderr` |
 | codegen 快照 | 夹具 `tests/codegen/{pass,fail}`，驱动 `crates/ql-cli/tests/` | 170 个黄金文件（157 个 `.ll` + 6 个 `.h` + 7 个 `.txt`，2026-12-05 实测）；失败侧 16 个 `.ql` 与 17 个 `.stderr` |
 | FFI 快照与集成 | `tests/ffi/`、`crates/ql-cli/tests/ffi*.rs` | 12 个 pass 文件 |
-| codegen 语料 | `fixtures/codegen/pass` | 442 个 `.ql`（2026-12-05 实测） |
+| codegen 语料 | `fixtures/codegen/pass` | 216 个 `.ql`（2026-12-06 实测） |
 | parser 语料 | `fixtures/parser/{pass,fail}` | 各 3 个 |
-| executable smoke | `ramdon_tests/` | 287 个 `.ql`（sync 65 + async 222，另有 2 个 `README.md`） |
+| executable smoke | `ramdon_tests/` | 334 个 `.ql`（sync 110 + 并发 222，另有 2 个 `README.md`；2026-12-06 实测） |
 
 - 黑盒用例驱动真实 `ql` 二进制，不直接调库函数。
 - `tests/ffi/pass/*.header-surface` 为单个夹具声明 header surface，避免特判散回测试源码。

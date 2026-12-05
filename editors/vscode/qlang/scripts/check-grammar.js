@@ -18,9 +18,9 @@ const patterns = grammar.patterns
   }));
 
 const cases = [
-  ...["if", "else", "match", "for", "while", "loop", "in", "return", "break", "continue", "await", "spawn", "defer"]
+  ...["if", "else", "match", "for", "while", "loop", "in", "return", "break", "continue", "go", "scope", "defer"]
     .map((keyword) => [keyword, "keyword.control.qlang"]),
-  ...["pub", "unsafe", "move", "async"].map((keyword) => [keyword, "storage.modifier.qlang"]),
+  ...["pub", "unsafe", "move"].map((keyword) => [keyword, "storage.modifier.qlang"]),
   ...["fn", "struct", "enum", "trait", "impl", "extend", "type", "opaque", "data", "extern", "where", "satisfies"]
     .map((keyword) => [keyword, "storage.type.qlang"]),
   ...["package", "let", "var", "const", "static", "use"].map((keyword) => [keyword, "keyword.declaration.qlang"]),

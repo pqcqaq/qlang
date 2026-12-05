@@ -208,7 +208,7 @@ AST 不含名字的含义。编译器还要知道：
 
 本仓库的运行时目前只有 hook 合同。
 
-具体内容见 `crates/ql-runtime`。完整 async/runtime 语言面未支持。
+具体内容见 `crates/ql-runtime`。并发运行时仍有 `try_join`、`std.task.detach` 未实现。
 
 ## 3. 常见专有名词速查
 
@@ -389,7 +389,7 @@ AST 不含名字的含义。编译器还要知道：
 | LSP | `crates/ql-lsp` | hover、definition、references、completion、rename、`workspace/symbol` 等 |
 | 黑盒诊断测试 | `tests/ui` | 锁定最终 CLI 诊断输出 |
 | 黑盒 codegen / FFI 测试 | `tests/codegen`、`tests/ffi` | 锁定产物和真实 C / Rust 宿主互操作行为 |
-| executable smoke 语料 | `ramdon_tests/` | committed sync / async 可执行 smoke corpus |
+| executable smoke 语料 | `ramdon_tests/` | committed sync / 并发可执行 smoke corpus |
 | 设计与路线图 | `docs/` | 愿景、语言设计、架构、路线图、阶段进展 |
 
 仓库里没有的目录：`.github/`、`spec/`、`rfcs/`、`benchmarks/`。
