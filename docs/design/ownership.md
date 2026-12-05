@@ -142,6 +142,7 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 | G11 | droppable 值放进字段后原绑定被重新读取（`p58`） | **今天直接报错**：赋值后再读原绑定报 ``local `f` was used after move``（探针 `g11`） | 写入即消费，原绑定不可再读 | 已修 |
 | G12 | 从 droppable 类型搬字段（`p37`） | **今天直接报错**：`cannot move out of field `inner` of `b` because type `Boxed` implements `Drop`（note "this move leaves a hole in a value its destructor still expects to be whole"，探针 `g12`） | `destructors.md` 第四节"第一版禁止从 `Drop` 类型的字段搬出"**已经是实现事实** | 已修 |
 | G13 | `impl Drop for Holder[Int]` + `fn make() -> Holder[Int]` | ok（`p69`，但结构体字面量必须写 `Holder { value: 1 }`，写 `Holder[Int] { value: 1 }` 是解析错误） | 具体实例化的 `Drop` 照常登记（`c0 drop l2 @ s0`、`$drop_flag(h)`），返回路径已在 `crates/ql-mir/src/lower.rs:1139` 清标志 → 继承的 G1/G3 分支已随它们一起修掉；`Holder[Int] { .. }` 字面量语法不通仍是独立的小缺口 | 仅剩字面量语法 |
+| G14 | 从“外层没有 `Drop`、但字段（或数组元素、元组槽位）有”的容器里把那个字段搬出（`take(boxed.inner)`、`return boxed.inner`、`[boxed.inner, ..]`、`take(arr[0])`） | **今天直接报错**：`cannot move out of field `inner` of `boxed` because type `Holder` owns a value of type `Inner`, which has a destructor`（2026-12-05 实测，`target/gendrop-audit/probe/p5e_field_move_double_drop` 从 run 207 变 check exit 1） | `reject_field_move_out_of_a_drop_type`（`crates/ql-borrowck/src/analyze.rs:842`）已将守卫从“外层类型 Drop”改成“`needs_drop(移动的字段类型)` 且 `contains_ty(外层类型)`”的对，此前只在 `BindPattern` 一处调用、所以呼叫参数/返回/聚合文字量都漏过；现在改在 `read_or_consume_operand`（所有按值操作数的入口）里判定 | 已修 |
 
 三条结构性观察比单条 gap 更重要：
 

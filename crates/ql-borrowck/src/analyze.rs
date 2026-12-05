@@ -621,10 +621,8 @@ impl<'a> BodyAnalyzer<'a> {
                 }
             }
             StatementKind::BindPattern { source, .. } => {
-                let mut reporter = reporter;
                 // Binding through a pattern takes the value by value, so a type with
                 // a `Drop` implementation moves into the binding instead of copying.
-                self.reject_field_move_out_of_a_drop_type(source, span, reporter.as_deref_mut());
                 self.read_or_consume_operand(states, refinements, source, span, reporter);
             }
             StatementKind::Eval { value } => {
@@ -674,11 +672,7 @@ impl<'a> BodyAnalyzer<'a> {
     ) {
         match value {
             Rvalue::Use(operand) => {
-                let mut reporter = reporter;
-                if self.consume_droppable_place(states, operand, span, reporter.as_deref_mut()) {
-                    return;
-                }
-                self.read_operand(states, refinements, operand, span, reporter)
+                self.read_or_consume_operand(states, refinements, operand, span, reporter)
             }
             Rvalue::Tuple(items) | Rvalue::Array(items) => {
                 let mut reporter = reporter;
@@ -826,12 +820,19 @@ impl<'a> BodyAnalyzer<'a> {
         }
     }
 
-    /// Reject moving a field out of a value whose type implements `Drop`.
+    /// Reject moving a droppable value out of a place inside another value.
     ///
-    /// The destructor of such a value runs on the whole value, so it must see
-    /// every field still in place; letting one field leave would leave the
-    /// destructor reading a hole. The design keeps this conservative on purpose:
-    /// no field-wise tracking, one rule that is easy to explain.
+    /// The container's drop glue walks every field still in place when the
+    /// container leaves its scope, so letting one of them leave first would
+    /// destroy the same value twice: once at the caller, and once as part of
+    /// the container. The condition is the *pair*, not the container alone —
+    /// `struct Plain { inner: Inner }` with no `impl Drop` of its own still
+    /// owns `inner`, because its drop glue is field glue. The design keeps this
+    /// conservative on purpose: no field-wise tracking, one rule that is easy to
+    /// explain.
+    ///
+    /// Reading a copyable field out of a droppable value is not a move of
+    /// anything, so it stays allowed (`mid.payload.tag` reads an `Int`).
     fn reject_field_move_out_of_a_drop_type(
         &self,
         source: &Operand,
@@ -847,33 +848,57 @@ impl<'a> BodyAnalyzer<'a> {
         let Some(first_projection) = place.projections.first() else {
             return;
         };
-        let ProjectionElem::Field(field) = first_projection else {
-            return;
-        };
-        let Some(ty) = self.local_ty(place.base) else {
-            return;
-        };
-        if !self.typeck.drop_impls().contains_ty(&ty) {
+        // A path that walks through a raw pointer does not name a value any
+        // container of this frame owns: `*self.record` reads whatever the
+        // pointer points at, and no scope exit destroys it.
+        if place
+            .projections
+            .iter()
+            .any(|projection| matches!(projection, ProjectionElem::Deref))
+        {
             return;
         }
-        // Reading a field whose own type is copyable copies it; only moving a
-        // value out of the outer value leaves a hole in it. Which of the two a
-        // place access is depends on the type of the place itself, not on the
-        // first field projection alone: `mid.payload.tag` reads an `Int` out of
-        // a droppable field, and copies it.
+        // Every kind of container element that leaves the container behind: a
+        // struct field, a tuple slot, an array element.
+        let element = match first_projection {
+            ProjectionElem::Field(field) => format!("field `{field}`"),
+            ProjectionElem::TupleIndex(index) => format!("tuple slot {index}"),
+            ProjectionElem::Index(_) => "an element".to_owned(),
+            ProjectionElem::Deref => return,
+        };
         let Some(moved_ty) = self.place_ty(place) else {
             return;
         };
         if !self.typeck.drop_impls().needs_drop(&moved_ty) {
             return;
         }
+        let Some(ty) = self.local_ty(place.base) else {
+            return;
+        };
+        // The container has to own something for this to be a hole in its own
+        // drop glue; a container of copyable fields would be copied, and the
+        // moved value leaves nothing behind for anyone to destroy.
+        if !self.typeck.drop_impls().contains_ty(&ty) {
+            return;
+        }
 
         let name = self.body.local(place.base).name.clone();
+        // Say which of the two ways `ty` owns the value: a type with its own
+        // destructor runs it, and a type without one destroys the field as part
+        // of its field glue. Both leave the same hole, but the diagnostic is
+        // the one place a reader learns which case they hit.
+        let owns = if self.typeck.drop_impls().method(&ty).is_some() {
+            format!("type `{ty}` implements `Drop`")
+        } else {
+            format!("type `{ty}` owns a value of type `{moved_ty}`, which has a destructor")
+        };
         reporter.diagnostics.push(
             Diagnostic::error(format!(
-                "cannot move out of field `{field}` of `{name}` because type `{ty}` implements `Drop`"
+                "cannot move out of {element} of `{name}` because {owns}"
             ))
-            .with_label(Label::new(span).with_message("this move leaves a hole in a value its destructor still expects to be whole")),
+            .with_label(Label::new(span).with_message(
+                "this move leaves a hole in a value its destructor still expects to be whole",
+            )),
         );
     }
 
@@ -937,6 +962,10 @@ impl<'a> BodyAnalyzer<'a> {
         reporter: Option<&mut Reporter>,
     ) {
         let mut reporter = reporter;
+        // A by-value operand is the only place a value can leave a container,
+        // so this is where the hole appears; whether the operand really does
+        // leave a droppable container is decided by the callee.
+        self.reject_field_move_out_of_a_drop_type(operand, span, reporter.as_deref_mut());
         if self.consume_droppable_place(states, operand, span, reporter.as_deref_mut()) {
             return;
         }

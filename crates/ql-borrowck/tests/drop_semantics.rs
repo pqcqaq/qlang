@@ -338,3 +338,160 @@ fn main() -> Int {
         "`boxed.payload.tag` reads an `Int` through an owner that has no destructor; it copies, got {messages:?}"
     );
 }
+
+#[test]
+fn moving_a_droppable_field_out_of_a_plain_owner_is_rejected() {
+    let messages = diagnostic_messages(
+        r#"
+struct Inner { value: Int }
+
+impl Drop for Inner {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+struct Holder { inner: Inner }
+
+fn take(value: Inner) -> Int {
+    return value.value
+}
+
+fn main() -> Int {
+    let boxed = Holder { inner: Inner { value: 7 } }
+    return take(boxed.inner)
+}
+"#,
+    );
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move out of field `inner` of `boxed` because type `Holder` owns a value of type `Inner`, which has a destructor"
+        )),
+        "a plain owner still drops its droppable field, so the field may not leave, got {messages:?}"
+    );
+}
+
+#[test]
+fn returning_a_droppable_field_out_of_a_plain_owner_is_rejected() {
+    let messages = diagnostic_messages(
+        r#"
+struct Inner { value: Int }
+
+impl Drop for Inner {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+struct Holder { inner: Inner }
+
+fn pull(boxed: Holder) -> Inner {
+    return boxed.inner
+}
+
+fn main() -> Int {
+    let boxed = Holder { inner: Inner { value: 7 } }
+    let pulled = pull(boxed)
+    return pulled.value
+}
+"#,
+    );
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move out of field `inner` of `boxed` because type `Holder` owns a value of type `Inner`, which has a destructor"
+        )),
+        "returning a droppable field leaves the same hole as passing it, got {messages:?}"
+    );
+}
+
+#[test]
+fn moving_a_droppable_element_out_of_an_array_is_rejected() {
+    let messages = diagnostic_messages(
+        r#"
+struct Inner { value: Int }
+
+impl Drop for Inner {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn take(value: Inner) -> Int {
+    return value.value
+}
+
+fn main() -> Int {
+    let arr: [Inner; 2] = [Inner { value: 1 }, Inner { value: 2 }]
+    return take(arr[0])
+}
+"#,
+    );
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move out of an element of `arr` because type `[Inner; 2]` owns a value of type `Inner`, which has a destructor"
+        )),
+        "an array drops every element still in place, got {messages:?}"
+    );
+}
+
+#[test]
+fn moving_a_droppable_field_into_an_aggregate_is_rejected() {
+    let messages = diagnostic_messages(
+        r#"
+struct Inner { value: Int }
+
+impl Drop for Inner {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+struct Holder { inner: Inner }
+
+fn main() -> Int {
+    let boxed = Holder { inner: Inner { value: 7 } }
+    let pair: [Inner; 2] = [boxed.inner, Inner { value: 2 }]
+    return pair[1].value
+}
+"#,
+    );
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move out of field `inner` of `boxed` because type `Holder` owns a value of type `Inner`, which has a destructor"
+        )),
+        "an aggregate element moves like a call argument, got {messages:?}"
+    );
+}
+
+#[test]
+fn a_field_reached_through_a_pointer_is_not_a_hole() {
+    let messages = diagnostic_messages(
+        r#"
+struct Payload { tag: Int, raw: *mut U8 }
+
+impl Drop for Payload {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn read(value: Payload) -> Int {
+    return unsafe { (*value.raw) as Int }
+}
+
+fn main() -> Int {
+    let payload = Payload { tag: 1, raw: none }
+    return read(payload)
+}
+"#,
+    );
+
+    assert!(
+        !messages.iter().any(|message| message.contains("cannot move out of")),
+        "a path through a raw pointer is not a value any frame owns, got {messages:?}"
+    );
+}

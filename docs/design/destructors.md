@@ -161,6 +161,7 @@ bb_skip: storage_dead f
 
 - 第一版只实现**整局部一个 flag**；
 - 若某类型的字段上出现过 `move self` 调用（`ql-borrowck` 已能看到 `PathMoveInfo`/`MovePathSegment`），且该类型实现了 `Drop`，则给出**编译错误**而不是错析构：``cannot move out of field `inner` of `o` because type `Outer` implements `Drop` ``；
+- 同一条也适用于**外层没有自己的 `Drop`、但字段有**的情形：析构链是字段链，字段离开容器同样穿一个洞，所以诊断变成 ``cannot move out of field `inner` of `boxed` because type `Holder` owns a value of type `Inner`, which has a destructor``。数组元素（`arr[0]`）与元组槽位同理，诊断分别写 `an element`/`tuple slot N`；经由原始指针（`(*p).field`）的路径不算，它命名的不是任何本帧拥有的值。
 - 四步之后的一步用**按字段 flag**（只对"静态检测到发生过字段移动"的类型生成，用户无感）换掉这条限制。
 
 选"先报错后放开"而不是"先错析构后修"：错析构会以 use-after-free 的形式在用户程序里出现，代价不可接受；而这条限制**触发面很小**——只在"类型实现了 `Drop`"且"有字段被 `move self` 消费"两个条件同时成立时才出现。
