@@ -1,0 +1,6 @@
+error: tests/ui/go_double_join.ql:6:18: `go`/`scope` lowering to the fiber task ABI is not implemented in this build; the S1 front-end parses and type-checks this syntax only
+      let handle = go work()
+                   ^^^^^^^^ concurrency syntax here
+error: tests/ui/go_double_join.ql:8:12: task handle `handle` is used after it was already consumed or moved
+      return handle.join()
+             ^^^^^^ handle used here
