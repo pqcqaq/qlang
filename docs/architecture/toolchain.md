@@ -169,7 +169,7 @@ stdlib/
 | `std.array` | canonical array API | `std.core` |
 | `std.test` | 测试断言 | `std.array`、`std.core`、`std.option`、`std.result` |
 | `std.string` | `String` 的查找、切分、大小写转换、拼接与替换 | 无 |
-| `std.io` | `FileHandle` / `File` 与文件级读写入口 | 无 |
+| `std.io` | `File`（拥有者兼调用面，`is_open`/`read`/`write`/`seek`/`size`/`close` 六个方法）与文件级读写入口 | 无 |
 | `std.memory` | `alloc_bytes` / `realloc_bytes` / `*[T]` 与 `Box` / `Block` 一族裸内存操作 | `std.core` |
 | `std.strconv` | 整数与字符串互转 | `std.core`、`std.string` |
 | `std.hashmap` | `HashMap[K, V]` 的 `map_*` 一族 | 无 |

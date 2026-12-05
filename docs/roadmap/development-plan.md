@@ -77,7 +77,7 @@
 ### 自举前置能力
 
 - 前四项已修（2026-11-29）：常量归一化、位运算、窄整数与 `as`、指针与 `none`，见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap) 的「已修的阻塞项」。
-- 堆与文件 I/O 也已落地（2026-11-30 / 2026-12-02 实测）：堆是 `std.array` 的 `vec_*` 加 `std.memory` 的库级容器；文件 I/O 是 `std.io` 的 `File` / `FileHandle` 加 RAII 关闭。`examples/record-report` 已经只用标准库写出 2837 行的真实程序。剩下的是字符串读写：`s[0]`、`s.len()`、`a + b` 仍不被语言接受，只能用 `std.string` 的 1 个自由函数与 18 个 `extend String` 方法显式调用。
+- 堆与文件 I/O 也已落地（2026-11-30 / 2026-12-02 实测）：堆是 `std.array` 的 `vec_*` 加 `std.memory` 的库级容器；文件 I/O 是 `std.io` 的 `File`（一个类型兼任拥有者与调用面，六个方法直接挂在它上面）加 RAII 关闭（实测于 2026-12-05；2026-12-02 那版是 `File` / `FileHandle` 两个类型）。`examples/record-report` 已经只用标准库写出 2837 行的真实程序。剩下的是字符串读写：`s[0]`、`s.len()`、`a + b` 仍不被语言接受，只能用 `std.string` 的 1 个自由函数与 18 个 `extend String` 方法显式调用。
 - 每条都先在 `crates/ql-typeck` 与 `crates/ql-codegen-llvm` 落地，再进 stdlib。
 - 完整判断、阻塞项清单与四阶段拆分见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 

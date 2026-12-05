@@ -76,7 +76,7 @@ impl Drop for Handle {
 
 pub fn write_marker(text: String) -> Result[Int, IoError] {
     let file: File = open(\"marker.txt\", OpenMode.Append)?
-    let written: Int = file.handle.write(text)?
+    let written: Int = file.write(text)?
     let closed: Int = file.close()?
     return Result.Ok(written)
 }
@@ -87,7 +87,7 @@ pub fn open_handle() -> Handle {
 
 fn marker_bytes() -> Result[Int, IoError] {
     let file: File = open(\"marker.txt\", OpenMode.Read)?
-    let size: Int = file.handle.size()?
+    let size: Int = file.size()?
     let closed: Int = file.close()?
     return Result.Ok(size)
 }

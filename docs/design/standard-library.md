@@ -461,7 +461,7 @@ hint: rename one import (`use dep.describe as other_name`) so each package gets 
 | `std.memory`（2026-12-02 实测） | **219** 行 | **20**（0 个方法） | 7（`malloc`、`calloc`、`realloc`、`free`、`memset`、`memcpy`、`memmove`） | **324** 行 |
 | `std.io`（2026-12-02 实测） | **741** 行 | **12 自由函数 + 8 个方法 = 20** | **14**（`_wfopen`、`fwrite`、`fread`、`fclose`、`_fseeki64`、`_ftelli64`、`_wremove`、`_wrename`、`_wmkdir`、`_wrmdir`、`_waccess`、`MultiByteToWideChar`、`malloc`、`free`） | **823** 行 |
 
-**这一行表的订正（2026-12-02，按 HEAD `4c350b21` 重测；括号里是 2026-12-01 的旧值）**：`std.string` 623→**739** 行（`pub fn` 22 自由 → **1 自由 + 18 个 `extend String` 方法**，因为字符串动作已方法化，只剩 `join` 还是自由函数，`stdlib/packages/string/src/lib.ql:416`）、冒烟 360→**381**；`std.memory` 288→**219** 行（29→**20** 个 `pub fn`，`zero_bytes`/`copy_bytes`/`move_bytes`/`at`/`get`/`set`/`fill`/`swap`/`realloc_typed` 已删）、冒烟 264→**324**；`std.io` 635→**741** 行（11 自由 + 6 方法 → **12 自由 + 8 方法**：`close_handle`/`close_file` 与 `File.close`/`File.view` 是新增的那几个；`FileHandle` 6 个方法与 `File` 2 个方法）、冒烟 635→**823**。**这一行表的订正（2026-12-01，按当时 HEAD 快照逐条实测）**：旧值 `std.string` 565 行 / smoke 352 行、`std.memory` 236/249、`std.io` 478 行 / 13 个 `pub fn` / 13 个 extern / smoke 332 行**全部对不上 HEAD**。实测命令：`(Get-Content <pkg>\src\lib.ql).Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^pub fn ').Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^\s+fn [a-z_0-9]+\(').Count`、`(Get-Content <pkg>\tests\smoke.ql).Count`。`std.io` 的 13→11 与“6 个方法”是两件事：函数数变了（`append_file`/`create_file`/`file_size`/`read_all` 这一代已不在，见下 §`std.io` 节），而且面已按 [stdlib-api.md §3.1](stdlib-api.md) 迁到 `File` 方法。
+**这一行表的订正（2026-12-02，按 HEAD `4c350b21` 重测；括号里是 2026-12-01 的旧值）**：`std.string` 623→**739** 行（`pub fn` 22 自由 → **1 自由 + 18 个 `extend String` 方法**，因为字符串动作已方法化，只剩 `join` 还是自由函数，`stdlib/packages/string/src/lib.ql:416`）、冒烟 360→**381**；`std.memory` 288→**219** 行（29→**20** 个 `pub fn`，`zero_bytes`/`copy_bytes`/`move_bytes`/`at`/`get`/`set`/`fill`/`swap`/`realloc_typed` 已删）、冒烟 264→**324**；`std.io` 635→**741** 行（11 自由 + 6 方法 → **12 自由 + 8 方法**：`close_handle`/`close_file` 与 `File.close`/`File.view` 是新增的那几个；`FileHandle` 6 个方法与 `File` 2 个方法）、冒烟 635→**823**。**再订正（2026-12-05 实测，HEAD `3691928e` 之后）**：`std.io` 现在是 **11 自由 + 6 方法 = 17 个 `pub fn`**——`FileHandle`、`File.view`、`close_handle` 已随 `&self` 落地删除（`FileHandle` 那 6 个方法就是 `File` 自己今天的 6 个方法，接收者从 `self` 换成了 `&self`），所以上面 12+8=20 那一格是 2026-12-02 的历史值。**这一行表的订正（2026-12-01，按当时 HEAD 快照逐条实测）**：旧值 `std.string` 565 行 / smoke 352 行、`std.memory` 236/249、`std.io` 478 行 / 13 个 `pub fn` / 13 个 extern / smoke 332 行**全部对不上 HEAD**。实测命令：`(Get-Content <pkg>\src\lib.ql).Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^pub fn ').Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^\s+fn [a-z_0-9]+\(').Count`、`(Get-Content <pkg>\tests\smoke.ql).Count`。`std.io` 的 13→11 与“6 个方法”是两件事：函数数变了（`append_file`/`create_file`/`file_size`/`read_all` 这一代已不在，见下 §`std.io` 节），而且面已按 [stdlib-api.md §3.1](stdlib-api.md) 迁到 `File` 方法。
 
 规模命令：`(Get-Content stdlib/packages/<pkg>/src/lib.ql).Count`、`(Select-String -Path ... -Pattern '^pub fn ').Count`、`(Select-String -Path ... -Pattern '^\s{4}fn [a-z_0-9]+\(').Count`。HEAD 快照现况（`stdlib/qlang.toml` 十个 std 包加 `examples/starter`）：`ql test stdlib` **11 passed / 0 failed**、`ql project emit-interface --check stdlib` **11 个 `ok interface`**、`ql check stdlib` 退出 0；十包合计 **159** 个 `pub fn`（**152 个自由函数 + 7 个类型上的方法**，`^pub fn ` 与 `^    pub fn ` 分别计数相加）。**再测（2026-12-02，实测于 2026-12-02，`stdlib/qlang.toml` 是 12 个 std 包加 `examples/starter`）**：`ql test stdlib` **13 passed / 0 failed**、`ql project emit-interface --check stdlib` **13 个 `ok interface`**、`ql check --sync-interfaces stdlib` 是 **14 行 `ok:`**、`ql check stdlib` 退出 0；**全库 178 个 `pub fn` = 140 个自由函数 + 38 个类型上的方法**（**2026-12-04 复测是 179 = 139 + 40**）。**旧值 155 无法从表里复算**：逐包自由函数相加是 152，155 与 13 是同一处旧口径的残留。**订正（2026-12-01）**：这些绿度是在 HEAD 快照（`target/api-audit/stdlib-head/`）上测的；当时工作树另有会话在改 `stdlib/packages/io`，工作树上 `ql test stdlib` 为 exit 1（`io/src/lib.ql:784:12: the destructor drop cannot be called; it runs automatically when the value leaves scope`），与本节的数字无关。
 
@@ -510,7 +510,7 @@ hint: rename one import (`use dep.describe as other_name`) so each package gets 
 
 > **订正（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`）**：本节 2026-12-01 的版本写「`std.io` 的公共面已迁到 `File` 方法 + `OpenMode`/`SeekFrom` 枚举，但**没有**换成 `Result[T, IoError]`——**`IoError` 在 HEAD 不存在**（`Select-String 'IoError'` 0 命中），io 的公共面一个 `Result` 都不返回」「`Result[T, IoError]` 是**提案**」。**这段今天完全反过来了**：`IoError` 存在（`stdlib/packages/io/src/lib.ql:85`，10 个变体），公共面**每一个可失败入口都回 `Result`**（`open`/`read`/`write`/`seek`/`size`/`close`/`close_handle`/`close_file`/`write_file`/`read_file`/`remove_file`/`rename_file`/`create_dir`/`remove_dir`），只有 `exists` / `is_open` / `free_string` / `join_path` 不是 `Result`。`Result[T, IoError]` 不再是提案，它就是今天的样子。
 >
-> 形状也定下来了：`open` 回 `Result[File, IoError]`，`File` 是**拥有者**（带 `impl Drop`、不可复制，只有 `close(move self) -> Result[Int, IoError]` 与 `view(var self) -> FileHandle`）；六个文件动作在可复制的 `FileHandle` 上（`is_open`/`read`/`write`/`seek`/`size`/`close`），用 `file.handle.read(...)` 这种形式调用。`close_file`、`File.close`、以及 `File` 的析构走同一个私有 `release_record`。
+> 形状也定下来了（**2026-12-02 的面，即历史**）：`open` 回 `Result[File, IoError]`，`File` 是**拥有者**（带 `impl Drop`、不可复制，只有 `close(move self) -> Result[Int, IoError]` 与 `view(var self) -> FileHandle`）；六个文件动作在可复制的 `FileHandle` 上（`is_open`/`read`/`write`/`seek`/`size`/`close`），用 `file.handle.read(...)` 这种形式调用。`close_file`、`File.close`、以及 `File` 的析构走同一个私有 `release_record`。**订正（实测于 2026-12-05）**：`&self` 落地后这层拆分没有了——六个动作就是 `File` 自己的方法（`is_open`/`read`/`write`/`seek`/`size` 是 `&self`，`close` 是 `move self`），`FileHandle` / `File.view` / `close_handle` 已删，调用写作 `file.read(...)`。下表是那个历史面的清单。
 >
 > 包内**已经用上 `?`**：`write_file`（`io/src/lib.ql:329-336`）与 `read_file`（`:345-365`）都写成 `let file: File = open(path, OpenMode.Read)?`，不再手写 `match`。
 
@@ -522,18 +522,18 @@ hint: rename one import (`use dep.describe as other_name`) so each package gets 
 | --- | --- | --- |
 | `IoError`（enum） | `{ Open, Read, Write, Seek, Close, Remove, Rename, CreateDir, RemoveDir, Alloc }`（`:85-96`） | 一个变体一个操作；不带 `errno` |
 | `OpenMode` / `SeekFrom`（enum） | `{ Read, Write, Append }` / `{ Start, Current, End }`（`:118`/`:125`） | — |
-| `FileHandle`（struct） | `{ record: *U8 }`（`:135`），6 个方法（`:139-245`） | 可复制视图 |
-| `FileHandle.is_open` | `(self) -> Bool`（`:143`） | 句柄是否还开着 |
-| `FileHandle.read` | `(self, buffer: *U8, capacity: Int) -> Result[Int, IoError]`（`:156`） | 读到 `buffer`，`Ok(读到的字节数)` |
-| `FileHandle.write` | `(self, contents: String) -> Result[Int, IoError]`（`:175`） | `Ok(写入字节数)` |
-| `FileHandle.seek` | `(self, offset: Int, from: SeekFrom) -> Result[Int, IoError]`（`:193`） | `Ok(新位置)` |
-| `FileHandle.size` | `(self) -> Result[Int, IoError]`（`:213`） | 字节大小；会恢复原来的位置 |
-| `FileHandle.close` | `(move self) -> Result[Int, IoError]`（`:242`） | 第二次 `close` 是编译期错误 |
-| `File`（struct） | `{ handle: FileHandle }`（`:250`），`impl Drop`（`:254`） | **拥有者**，不可复制；析构关文件 |
+| ~~`FileHandle`（struct）~~ | `{ record: *U8 }`（`:135`），6 个方法（`:139-245`） | **历史（2026-12-02 面，2026-12-05 已删）**：可复制视图 |
+| ~~`FileHandle.is_open`~~ | `(self) -> Bool`（`:143`） | **历史**；现在是 `File.is_open(&self)` |
+| ~~`FileHandle.read`~~ | `(self, buffer: *U8, capacity: Int) -> Result[Int, IoError]`（`:156`） | **历史**；现在是 `File.read(&self, ...)` |
+| ~~`FileHandle.write`~~ | `(self, contents: String) -> Result[Int, IoError]`（`:175`） | **历史**；现在是 `File.write(&self, ...)` |
+| ~~`FileHandle.seek`~~ | `(self, offset: Int, from: SeekFrom) -> Result[Int, IoError]`（`:193`） | **历史**；现在是 `File.seek(&self, ...)` |
+| ~~`FileHandle.size`~~ | `(self) -> Result[Int, IoError]`（`:213`） | **历史**；现在是 `File.size(&self)` |
+| ~~`FileHandle.close`~~ | `(move self) -> Result[Int, IoError]`（`:242`） | **历史**；现在是 `File.close(move self)` |
+| `File`（struct） | `{ record: *U8 }`，`impl Drop` | **拥有者且调用面**，不可复制；析构关文件；`is_open`/`read`/`write`/`seek`/`size` 是 `&self` 方法、`close` 是 `move self`（**实测于 2026-12-05**） |
 | `File.close` | `(move self) -> Result[Int, IoError]`（`:266`） | 显式提前关闭 |
-| `File.view` | `(var self) -> FileHandle`（`:275`） | 取可复制视图 |
+| ~~`File.view`~~ | `(var self) -> FileHandle`（`:275`） | **历史（2026-12-05 已删）**：取可复制视图 |
 | `open` | `(path: String, mode: OpenMode) -> Result[File, IoError]`（`:284`） | 失败即 `Err(IoError.Open)`，不存在半坏的 `File` |
-| `close_handle` | `(handle: FileHandle) -> Result[Int, IoError]`（`:314`） | 关视图 |
+| ~~`close_handle`~~ | `(handle: FileHandle) -> Result[Int, IoError]`（`:314`） | **历史（2026-12-05 已删）**：关视图 |
 | `close_file` | `(file: File) -> Result[Int, IoError]`（`:322`） | 等于 `file.close()`；要状态值时用它，不要状态值时 `defer file.close()` |
 | `write_file` | `(path: String, contents: String) -> Result[Int, IoError]`（`:329`） | `Ok(写入字节数)`；内部 `open? + write? + close?` |
 | `read_file` | `(path: String) -> Result[String, IoError]`（`:345`） | `Ok(整个文件)`，`String` 的字节长度就是文件大小；**本包分配，要 `free_string`** |

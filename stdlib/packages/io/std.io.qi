@@ -33,26 +33,8 @@ pub enum SeekFrom {
     End,
 }
 
-pub struct FileHandle {
-    record: *U8,
-}
-
-impl FileHandle {
-    pub fn is_open(self) -> Bool
-
-    pub fn read(self, buffer: *U8, capacity: Int) -> Result[Int, IoError]
-
-    pub fn write(self, contents: String) -> Result[Int, IoError]
-
-    pub fn seek(self, offset: Int, from: SeekFrom) -> Result[Int, IoError]
-
-    pub fn size(self) -> Result[Int, IoError]
-
-    pub fn close(move self) -> Result[Int, IoError]
-}
-
 pub struct File {
-    handle: FileHandle,
+    record: *U8,
 }
 
 impl Drop for File {
@@ -60,14 +42,20 @@ impl Drop for File {
 }
 
 impl File {
-    pub fn close(move self) -> Result[Int, IoError]
+    pub fn is_open(&self) -> Bool
 
-    pub fn view(var self) -> FileHandle
+    pub fn read(&self, buffer: *U8, capacity: Int) -> Result[Int, IoError]
+
+    pub fn write(&self, contents: String) -> Result[Int, IoError]
+
+    pub fn seek(&self, offset: Int, from: SeekFrom) -> Result[Int, IoError]
+
+    pub fn size(&self) -> Result[Int, IoError]
+
+    pub fn close(move self) -> Result[Int, IoError]
 }
 
 pub fn open(path: String, mode: OpenMode) -> Result[File, IoError]
-
-pub fn close_handle(handle: FileHandle) -> Result[Int, IoError]
 
 pub fn close_file(file: File) -> Result[Int, IoError]
 

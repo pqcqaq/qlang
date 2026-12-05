@@ -67,7 +67,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 ### 文件 I/O 已有，进程 I/O 仍没有
 
-- 文件 I/O 已经不是阻塞项。`std.io` 是纯 Qlang 包：`open` 返回一个持有 `FILE*` 的 `File`，`impl Drop for File` 在作用域结束时关闭它，`FileHandle` 是可复制的视图，提供 `is_open` / `read` / `write` / `seek` / `size` / `close`。另有一次性的 `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path`。路径走 `_w` 系列入口，非 ASCII 路径可用；位置是 64 位。回归：`stdlib/packages/io/tests/smoke.ql` 的 17 个 case。已经在用它的真实程序：`examples/record-report`。
+- 文件 I/O 已经不是阻塞项。`std.io` 是纯 Qlang 包：`open` 返回一个持有 `FILE*` 的 `File`，`impl Drop for File` 在作用域结束时关闭它，`File` 自己就是调用面（实测于 2026-12-05：`is_open` / `read` / `write` / `seek` / `size` 是 `&self` 方法，`close(move self)` 是唯一的提前归还；`FileHandle` 那个可复制视图已随 `&self` 落地删掉，`file.handle.X(..)` 现在写作 `file.X(..)`）。另有一次性的 `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path`。路径走 `_w` 系列入口，非 ASCII 路径可用；位置是 64 位。回归：`stdlib/packages/io/tests/smoke.ql` 的 17 个 case。已经在用它的真实程序：`examples/record-report`。
 - `ql-runtime` 只有能力枚举、hook 契约与 `InlineExecutor`。它没有 native 实现。证据：`crates/ql-runtime/src/capability.rs`、`crates/ql-runtime/src/hook.rs`。
 - 进程 I/O 仍没有：既没有语言级的 `exec`，也没有 `ql-runtime` 的受控封装。要起子进程只能自己 `extern "c"` 声明 `system` 之类。
 
@@ -115,7 +115,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - `?` 的真实传播与类型检查（2026-12-01）。`expr?` 在 MIR 里降成成功边与失败边两条路径，失败边按 `return` 把错误值交回调用方，并在返回前跑完本帧的 `defer` 与析构。类型检查同时收紧：操作数不是 `Result` 或 `Option` 时报 `` the `?` operator expects a `Result` or `Option` value, found `Step` ``，证据 `crates/ql-typeck/src/typing.rs:1527`。实测于 2026-12-02：`use std.result.Result as Result` 的项目里 `let inner: Int = take(value)?` 走成功路径退出 43，走错误路径退出 39。回归：`ramdon_tests/executable_examples/82_sync_question_mark_early_return_cleanup.ql`（退出码 42）、`crates/ql-cli/tests/codegen_cleanup_question_marks.rs`。
 - 符号按模块身份限定（2026-12-02）。`llvm_symbol_name(module_identity, item_id, name)` 把模块身份写进符号名，identity 是包名加源文件名 stem（例如 `std.io__lib`），两个包各有一个 `lib` 不再撞符号；`extern "c"` 导出的符号不限定。实现在 `crates/ql-codegen-llvm/src/naming.rs:541`。回归：`crates/ql-cli/tests/project_run_dependency_symbol_mangling.rs`；当时 140 份 golden IR 已按新符号名重基线，现在 `tests/codegen/pass/` 有 153 份 `.ll`（实测于 2026-12-04）。
 - `ql test` 转发被测包自己的析构（2026-12-02）。`ql test <pkg>` 生成的测试外壳现在会渲染被测包的 `impl Drop` 转发器，包内带析构的类型在测试进程里也能在作用域出口析构。回归：`crates/ql-cli/src/dependency_bridge_package_under_test_collection_tests.rs` 的 `package_under_test_collection_includes_drop_forwarders`。
-- 跨包 `impl Drop` 与 `std.io` 的 RAII（2026-12-01，`std.io` 侧 2026-12-02）。接口文件现在记录 `impl Drop`，消费侧生成本地 `impl Drop` 并转发到依赖导出的 `extern "c"` 入口；在此之前，带析构的值跨包要么静默泄漏要么析构两次。`std.io` 的 `File` 直接用这条通道在作用域结束时关闭 `FILE*`，`FileHandle` 是可复制的视图，重复关闭幂等。实测于 2026-12-02：依赖包声明 `pub struct Handle` 加 `impl Drop` 写标记文件，消费侧 `ql run` 退出 42 且标记文件存在。回归：`crates/ql-cli/tests/project_run_dependency_destructor.rs`、`stdlib/packages/io/tests/smoke.ql`。
+- 跨包 `impl Drop` 与 `std.io` 的 RAII（2026-12-01，`std.io` 侧 2026-12-02）。接口文件现在记录 `impl Drop`，消费侧生成本地 `impl Drop` 并转发到依赖导出的 `extern "c"` 入口；在此之前，带析构的值跨包要么静默泄漏要么析构两次。`std.io` 的 `File` 直接用这条通道在作用域结束时关闭 `FILE*`，重复关闭幂等（写作时 `FileHandle` 是可复制的视图，实测于 2026-12-05：那个视图已随 `&self` 落地删掉，`File` 一个类型兼任拥有者与调用面）。实测于 2026-12-02：依赖包声明 `pub struct Handle` 加 `impl Drop` 写标记文件，消费侧 `ql run` 退出 42 且标记文件存在。回归：`crates/ql-cli/tests/project_run_dependency_destructor.rs`、`stdlib/packages/io/tests/smoke.ql`。
 - 关联调用（2026-12-01）。`Type.method(...)` 与 `impl[T] X[T]` 的方法现在有跨包转发器，消费侧可以调 `User.from_id(1)`。实测于 2026-12-02：`impl User { pub fn from_id(id: Int) -> User }` 之后 `User.from_id(1)` 的 `ql run` 退出 42。回归：`crates/ql-cli/tests/codegen_associated_calls_ir.rs`、`ramdon_tests/executable_examples/75_sync_associated_function_calls.ql`（退出码 42）。
 - 依赖里 `extend` 内置类型的方法（2026-12-01）。依赖包写 `extend String { pub fn len }`，消费侧 `use dep.String.len` 之后 `text.len()` 可达，走的是 struct 方法已有的 source-splice 通道；两个包给同一个内置类型扩同名方法是诊断而不是悄悄择一。实测于 2026-12-02：`use probe.extlib.String.len` 加 `text.len()` 的 `ql run` 退出 40。注意 `use dep` 这种裸包名不行，要写 `use dep.Type.method`。回归：`crates/ql-cli/tests/project_run_dependency_builtin_extend_methods.rs`。
 - 组导入与模块限定调用跨包（2026-12-01）。`use pkg.{a, b}` 与 `use pkg as p` 现在都能进 bridge，不再只支持单名 `use`。实测于 2026-12-02：`use std.option.{Option}`、`use dep.{Handle, open_handle, write_marker}`，以及 `use std.array as arr` 之后 `arr.len(values)` 的 `ql run` 退出 42（2026-12-04 订正：当时的 `str.len(text)` 分母其实是 `extend String` 的成员，不能那样调用，见 `### 字符串是只读视图`）。回归：`crates/ql-cli/tests/project_run_dependency_group_imports.rs`。
@@ -165,7 +165,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 位运算：`&`、`|`、`^`、`<<`、`>>`、`~`。已于 2026-11-29 完成，见 `## 已修的阻塞项`。
 - 指针：`*const T` / `*mut T` 的类型、`none` 空值、`*p` 解引用、`&x` 取地址、`unsafe` 门控；写穿与指针算术已于 2026-11-30 完成，见 `## 已修的阻塞项`。
 - 堆：`Vec[T]` 库模式与 `malloc` / `free` 的 C ABI 路径已落地。`examples/record-report` 用 `std.memory` 与 `std.hashmap` 的库级容器完成聚合与排序。
-- 文件 I/O：`std.io` 的 `File` / `FileHandle` 用 RAII 关闭，`ql-runtime` 侧仍只有能力枚举与 hook 契约。`examples/record-report` 读写流水账与报告都走它。
+- 文件 I/O：`std.io` 的 `File` 一个类型（拥有者兼调用面，六个方法在它上面）用 RAII 关闭，`ql-runtime` 侧仍只有能力枚举与 hook 契约（实测于 2026-12-05；2026-12-02 那版是 `File` / `FileHandle` 两个类型）。`examples/record-report` 读写流水账与报告都走它。
 - 析构、`?` 的真实传播、struct 模式 `match`、关联调用、依赖里的 `extend` 方法：见 `## 已修的阻塞项`。
 
 阶段 A 仍没有的（这些挡着下一个例子，不挡已达成的那条出口标准）：

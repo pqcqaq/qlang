@@ -24,32 +24,28 @@ package std.io
 //   followed by leaving the scope is one `fclose`, not two. Call it when the
 //   caller wants the error status of the close itself, or wants the handle gone
 //   before the end of the scope.
-// - Two types, because a destructor and repeated method calls cannot share one
-//   value. A by-value receiver of a type with a destructor is a *move*
-//   (`file.write(..)` then `file.size()` is "used after move"). This was
-//   written when the language had no `&self`; `&self` exists now
-//   (2026-12-05), so that clause is no longer the reason -- the split stays
-//   because the view must be *copyable* and outlive the owner, which a
-//   `&self` call on the owner does not give (`docs/design/stdlib-api.md`,
-//   the section on `File`). So:
-//     * `File` is the **owner**: one binding, one destructor, no calls except
-//       `close`. It is *not* copyable.
-//     * `FileHandle` is the **view**: a copyable value carrying nothing but the
-//       shared record pointer, and the one that has the calls. Reading a `pub`
-//       field is a copy (not a move), so `file.handle.write(..)` does not
-//       disturb the owner: any number of views can come and go, and the owner
-//       still closes exactly once.
-//   `FileHandle` has no destructor on purpose. Two of them holding one record
-//   must not close twice; only the owner closes.
-// - The record is the shared mutable state that makes "the second close touches
-//   nothing" true: it holds `{ handle, open }`, and `record_claim` reads the
-//   flag and clears it in one place. Whichever of the destructor and `close`
-//   runs first wins; the other sees `open == 0` and does nothing.
-// - The record is deliberately never freed. A `FileHandle` copied out of a `File`
-//   can outlive the owner, and a freed record would answer `is_open()` by
-//   reading released memory. Sixteen bytes per `open` stay alive instead, which
-//   is the same trade the previous implementation made and is visible rather
-//   than unsound.
+// - **One type.** `File` is the owner *and* the call surface. `open` hands
+//   back one value and the file actions are methods on it; there is no second,
+//   copyable "view" type and no `.handle` hop. This is the UNIX shape the
+//   surface is named after: one value per `open`, and every later operation
+//   acts on that value.
+// - A method that only reads the record takes `&self`, so repeated calls do not
+//   consume the owner: `let file: File = open(..)?` then `file.size()`,
+//   `file.read(..)`, `file.write(..)` all borrow. `&self` (2026-12-05) passes
+//   the receiver by place and reads through it, so the owner binding stays
+//   usable and the call site needs no `var`. `read` still writes through the
+//   caller's `buffer`: that is what `self` *points at*, not `self`, and `&self`
+//   forbids writing the record, not the memory it names.
+// - **`close` is the one early release and it consumes** (`move self`): the
+//   calling binding is gone afterwards and the destructor then sees an already
+//   closed record. The normal path never calls it -- the destructor does.
+// - The record holds `{ handle, open }` and `record_claim` reads the flag and
+//   clears it in one place, so "the second close touches nothing" is decided
+//   there. Whichever of the destructor and `close` runs first wins; the other
+//   sees `open == 0` and does nothing.
+// - The record is deliberately never freed. Sixteen bytes per `open` stay alive
+//   so that a close path can never read a released record; that is visible
+//   rather than unsound.
 //
 // Conventions:
 // - Anything that can fail reports `Err(<operation>)` through `Result`, where
@@ -134,19 +130,27 @@ pub enum SeekFrom {
     End,
 }
 
-/// The calls of an open file, and a copyable value: it carries the shared record
-/// pointer and nothing else. Copies are what make repeated calls possible, and
-/// having no destructor is what makes them safe: closing twice is decided by the
-/// record, not by how many views existed.
-pub struct FileHandle {
+/// The owner of an open file, and the surface every file action is called on:
+/// exactly one of these is dropped per `open`, and the destructor is what closes
+/// it. It is a `Drop` type and therefore not copyable, so the value that
+/// closes is always the value `open` handed back.
+pub struct File {
     record: *mut U8,
 }
 
-impl FileHandle {
+impl Drop for File {
+    /// Closes what is still open. Idempotent against `close`: the record knows.
+    fn drop(move self) -> Void {
+        let status: Int = release_record(self.record)
+        return
+    }
+}
+
+impl File {
     /// Whether the handle is usable. This is a diagnostic now, not the failure
     /// report: every other method says `Err(<operation>)` on a handle that is
     /// not open, and `open` never hands one back.
-    pub fn is_open(self) -> Bool {
+    pub fn is_open(&self) -> Bool {
         let empty: *mut U8 = none
         if self.record == empty {
             return false
@@ -159,7 +163,7 @@ impl FileHandle {
     /// open, `capacity` is negative, or the read itself failed. `buffer` must
     /// hold at least `capacity` bytes; the bytes past the reported count are
     /// left untouched.
-    pub fn read(self, buffer: *mut U8, capacity: Int) -> Result[Int, IoError] {
+    pub fn read(&self, buffer: *mut U8, capacity: Int) -> Result[Int, IoError] {
         if capacity < 0 {
             return Result.Err(IoError.Read)
         }
@@ -178,7 +182,7 @@ impl FileHandle {
     /// `Err(IoError.Write)` when the file is not open or the write is short. A
     /// short write is a failure: the caller asked for the whole string, so a
     /// partial one is not a result it can use.
-    pub fn write(self, contents: String) -> Result[Int, IoError] {
+    pub fn write(&self, contents: String) -> Result[Int, IoError] {
         if !self.is_open() {
             return Result.Err(IoError.Write)
         }
@@ -196,7 +200,7 @@ impl FileHandle {
     /// absolute position, or `Err(IoError.Seek)` when the file is not open or
     /// is not seekable. One function rather than `seek` plus `tell`: the
     /// position after a successful seek is the position the caller asked about.
-    pub fn seek(self, offset: Int, from: SeekFrom) -> Result[Int, IoError] {
+    pub fn seek(&self, offset: Int, from: SeekFrom) -> Result[Int, IoError] {
         if !self.is_open() {
             return Result.Err(IoError.Seek)
         }
@@ -216,7 +220,7 @@ impl FileHandle {
     /// not seekable — sizing a file is two seeks, so it reports the operation
     /// that failed. The position is restored, so `size` can be asked at any
     /// point without disturbing a read or write in progress.
-    pub fn size(self) -> Result[Int, IoError] {
+    pub fn size(&self) -> Result[Int, IoError] {
         if !self.is_open() {
             return Result.Err(IoError.Seek)
         }
@@ -240,46 +244,13 @@ impl FileHandle {
         return Result.Ok(end)
     }
 
-    /// Releases the handle. `Ok(0)` on success, including when the handle is
-    /// already released or was never open; `Err(IoError.Close)` when `fclose`
-    /// itself failed. `move self` makes a second `close` on the same binding a
-    /// compile time error, and the shared record makes a second `close` through
-    /// another view a no-op.
+    /// Releases the handle now instead of at the end of the scope. `Ok(0)` on
+    /// success, including when the record is already released; `Err(IoError.Close)`
+    /// when `fclose` itself failed. `move self` makes a second `close` on the
+    /// same binding a compile time error, and the record makes the destructor's
+    /// later release a no-op.
     pub fn close(move self) -> Result[Int, IoError] {
         return release_result(self.record)
-    }
-}
-
-/// The owner of an open file: exactly one of these is dropped per `open`, and the
-/// destructor is what closes it. It is a `Drop` type and therefore not
-/// copyable; `handle` is the copyable view that carries the calls.
-pub struct File {
-    handle: FileHandle,
-}
-
-impl Drop for File {
-    /// Closes what is still open. Idempotent against `close`: the record knows.
-    fn drop(move self) -> Void {
-        let status: Int = release_record(self.handle.record)
-        return
-    }
-}
-
-impl File {
-    /// Releases the handle now instead of at the end of the scope.
-    /// `Ok(0)` on success, including when the handle is already released or was
-    /// never open.
-    pub fn close(move self) -> Result[Int, IoError] {
-        return self.handle.close()
-    }
-
-    /// The view, for a consumer that wants it as a value. Declared `var self`
-    /// because a by-value receiver of a `Drop` type moves the owner; that also
-    /// makes this method the signature the dependency bridge learns
-    /// `FileHandle`'s method forwarders from. Calling `file.handle` needs no
-    /// call at all, which is why this is not the usual spelling.
-    pub fn view(var self) -> FileHandle {
-        return self.handle
     }
 }
 
@@ -310,15 +281,7 @@ pub fn open(path: String, mode: OpenMode) -> Result[File, IoError] {
         let closed = fclose(handle)
         return Result.Err(IoError.Open)
     }
-    return Result.Ok(File { handle: FileHandle { record: record } })
-}
-
-/// Closes through a view and returns the status: the same release as
-/// `FileHandle.close`, spelled as a free function so `defer close_handle(file.handle)`
-/// has a name. A `FileHandle` that other views still hold is fine: the record
-/// decides, and it is closed once.
-pub fn close_handle(handle: FileHandle) -> Result[Int, IoError] {
-    return handle.close()
+    return Result.Ok(File { record: record })
 }
 
 /// Releases `file` early and returns the status. The destructor already closes a
@@ -334,7 +297,7 @@ pub fn close_file(file: File) -> Result[Int, IoError] {
 /// is short, or the close fails. `open` + `write` + `close`, spelled once.
 pub fn write_file(path: String, contents: String) -> Result[Int, IoError] {
     let file: File = open(path, OpenMode.Write)?
-    let written: Int = file.handle.write(contents)?
+    let written: Int = file.write(contents)?
     // The destructor would close, but this wrapper's result is the close's status
     // as well, so it closes early and reads it.
     let closed: Int = file.close()?
@@ -352,13 +315,13 @@ pub fn read_file(path: String) -> Result[String, IoError] {
     // Every early return here leaves `file` in scope, so the destructor closes it:
     // this function does not spell `close` once.
     let file: File = open(path, OpenMode.Read)?
-    let size: Int = file.handle.size()?
+    let size: Int = file.size()?
     let block: *mut U8 = malloc(size + 1)
     let empty: *mut U8 = none
     if block == empty {
         return Result.Err(IoError.Alloc)
     }
-    let taken: Int = file.handle.read(block, size)?
+    let taken: Int = file.read(block, size)?
     if taken != size {
         free(block)
         return Result.Err(IoError.Read)
@@ -615,8 +578,8 @@ fn whence_of(from: SeekFrom) -> Int {
 }
 
 /// The handle record: `{ handle: *mut U8, open: Int }` at a fixed layout,
-/// `16` bytes on this ABI. It is shared by every copy of a `File`, so "is
-/// this handle still open" has one answer no matter how many bindings hold it.
+/// `16` bytes on this ABI. One `File` owns it, so "is this handle still
+/// open" has exactly one answer: the record's.
 fn record_new(handle: *mut U8) -> *mut U8 {
     let record: *mut U8 = malloc(16)
     let empty: *mut U8 = none

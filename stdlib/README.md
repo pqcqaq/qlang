@@ -16,7 +16,7 @@
 | `std.array` | 22 | 10 个数组结构 helper（`len` / `at` / `sort` …）+ `Vec[T]` 与 12 个 `vec_*` |
 | `std.test` | 6 | 泛型断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err` |
 | `std.string` | 19（**1 个自由函数 + 18 个 `extend String` 方法**） | `String` 的查找、切分、大小写转换、拼接与替换 |
-| `std.io` | 20 | `FileHandle` / `File` 与读写、`read_file` / `write_file` 等文件级入口 |
+| `std.io` | 17 | `File` 上的 `&self` 读写方法，加 `read_file` / `write_file` 等文件级入口 |
 | `std.memory` | 20 | `Box` / `Block` 与 `*_bytes` 系列裸内存操作 |
 | `std.strconv` | 6 | `format_int` / `format_hex` / `parse_int` 一族整数与字符串互转 |
 | `std.hashmap` | 16 | `HashMap[K, V]` 的 `map_*` 系列插入、查询、删除与按槽遍历 |
