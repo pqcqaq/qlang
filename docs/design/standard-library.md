@@ -504,11 +504,13 @@ hint: rename one import (`use dep.describe as other_name`) so each package gets 
 
 跨包用这层**不需要**再额外 import helper（**实测于 2026-12-04**，HEAD `b9bb9b2d`：`use std.memory.alloc as alloc` + `let block: *mut Int = alloc(1)` 直接跑通，`write`/`read`/`release`、`Box[Int]` 的 `box_new`/`box_set`/`box_get`/`box_release` 同样只 import 自己要调的入口）。原因是两条 bridge 缺口在这一天补齐：泛型体被复制时会**带着本包的 `extern "c"` 块**（`cf381d96` 修的是私有 `extern` 块被写成 `fn fn` 的问题），以及依赖包**只导出模板、本模块没有实例化**时不再把模板漏给后端（`a8be03c4`）。**仍然限制**：泛型体调用本包**私有**（非 `pub`）helper 时，消费方照旧报 `unresolved value` 之类，所以 `std.memory` 的 `alloc_bytes`/`release_bytes` 等保持 `pub`；`std.array` 的 `vec_alloc`/`vec_release` 同理。
 
+**订正（2026-12-05，`task-119`）**：上面“只 import 自己要调的入口”对**模块别名**写法不成立——`use std.memory as memory` 后 `memory.alloc(1)` 报 `unresolved value `alloc_bytes``、`memory.release(pointer)` 报 `unresolved value `release_bytes``。原因：泛型体被复制进消费包后，函数体里的裸名 helper 需要一条局部 `const alloc_bytes = __ql_bridge_...` 别名，而 helper 转发在“消费包用模块别名导入该模块”时被跳过了（模块别名让 extern pass 看起来已处理该符号，实际它只搬运消费包源码引用的符号，不搬运复制体里才出现的符号）。已修：泛型体复制的 helper 现在按「导出声明 / 局部 `const` 别名」两段渲染，声明只发一次、别名始终补上（私有 helper 仍然是整段复制）。回归 `crates/ql-cli/tests/project_run_dependency_memory_generics.rs`（exit 42）。**仍然限制**：值位置泛型实参 `memory.alloc[Int](1)` 未支持（值位置不能写类型实参，见 `docs/design/syntax.md:448`、`:1331`），要靠返回类型标注或推断，例如 `let pointer: *mut Int = memory.alloc(1)`。
+
 ### `std.io`：文件
 
 读写走 C 的 `stdio`。**订正（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`）**：公开面**没有一个 `-1`/`Int` 状态码**了——整层是 `Result[T, IoError]`，`IoError` 是 10 个变体的枚举（`Open`/`Read`/`Write`/`Seek`/`Close`/`Remove`/`Rename`/`CreateDir`/`RemoveDir`/`Alloc`，`stdlib/packages/io/src/lib.ql:85-96`）。`-1` 只在包内 `extern "c"` 声明与私有 helper 里出现。下面这一段是**历史形态**，保留它是为了说明为什么这层要改；今天的公共面见本节末那张 2026-12-02 的签名表。
 
-> **订正（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`）**：本节 2026-12-01 的版本写「`std.io` 的公共面已迁到 `File` 方法 + `OpenMode`/`SeekFrom` 枚举，但**没有**换成 `Result[T, IoError]`——**`IoError` 在 HEAD 不存在**（`Select-String 'IoError'` 0 命中），io 的公共面一个 `Result` 都不返回」「`Result[T, IoError]` 是**提案**」。**这段今天完全反过来了**：`IoError` 存在（`stdlib/packages/io/src/lib.ql:85`，10 个变体），公共面**每一个可失败入口都回 `Result`**（`open`/`read`/`write`/`seek`/`size`/`close`/`close_handle`/`close_file`/`write_file`/`read_file`/`remove_file`/`rename_file`/`create_dir`/`remove_dir`），只有 `exists` / `is_open` / `free_string` / `join_path` 不是 `Result`。`Result[T, IoError]` 不再是提案，它就是今天的样子。
+> **订正（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`）**：本节 2026-12-01 的版本写「`std.io` 的公共面已迁到 `File` 方法 + `OpenMode`/`SeekFrom` 枚举，但**没有**换成 `Result[T, IoError]`——**`IoError` 在 HEAD 不存在**（`Select-String 'IoError'` 0 命中），io 的公共面一个 `Result` 都不返回」「`Result[T, IoError]` 是**提案**」。**这段今天完全反过来了**：`IoError` 存在（`stdlib/packages/io/src/lib.ql:85`，10 个变体），公共面**每一个可失败入口都回 `Result`**（`open`/`read`/`write`/`seek`/`size`/`close`/~~`close_handle`~~/`close_file`/`write_file`/`read_file`/`remove_file`/`rename_file`/`create_dir`/`remove_dir`；**2026-12-05 订正**：`close_handle` 已随 `FileHandle` / `File.view` 的删除一起消失，这一句列的是 2026-12-02 的历史面），只有 `exists` / `is_open` / `free_string` / `join_path` 不是 `Result`。`Result[T, IoError]` 不再是提案，它就是今天的样子。
 >
 > 形状也定下来了（**2026-12-02 的面，即历史**）：`open` 回 `Result[File, IoError]`，`File` 是**拥有者**（带 `impl Drop`、不可复制，只有 `close(move self) -> Result[Int, IoError]` 与 `view(var self) -> FileHandle`）；六个文件动作在可复制的 `FileHandle` 上（`is_open`/`read`/`write`/`seek`/`size`/`close`），用 `file.handle.read(...)` 这种形式调用。`close_file`、`File.close`、以及 `File` 的析构走同一个私有 `release_record`。**订正（实测于 2026-12-05）**：`&self` 落地后这层拆分没有了——六个动作就是 `File` 自己的方法（`is_open`/`read`/`write`/`seek`/`size` 是 `&self`，`close` 是 `move self`），`FileHandle` / `File.view` / `close_handle` 已删，调用写作 `file.read(...)`。下表是那个历史面的清单。
 >
@@ -627,21 +629,24 @@ fn main() -> Int {
 
 | 包 | `src/lib.ql` | `pub fn` | `tests/smoke.ql` |
 | --- | --- | --- | --- |
-| `std.out` | **781** 行 | **16 自由函数 + 11 个 `Line` 方法 = 27** | **183** 行 |
+| `std.out` | **741** 行 | **12 自由函数 + 10 个 `Line` 方法 = 22** | **179** 行 |
 | `std.input` | **380** 行 | **4**（0 个方法） | **113** 行 |
+
+**订正（2026-12-05 实测，`task-119` 清理后，HEAD `7ec2ed0f`）**：上表是 2026-12-02 的面。今天 `std.out` 是 **741** 行 / **12 自由函数 + 10 个 `Line` 方法 = 22** / smoke **179** 行——按审计 §5.1 的零调用名单删了 `write_error` / `write_error_line` / `write_error_bytes` / `print_u64` / `Line.repeat_byte` 五个 `pub fn`（仓内零调用、文档里没有公开契约，见下表已删的行），`print_u64` 的私有 `format_u64` 也一并消失。同一名单里 `or` / `or_ok` / `print_line` / `print_line_bool` / `print_line_hex` / `print_line_int` 也是仓内零调用，但它们是已发布的公共面，**保留**，源码里各加了一行中文保留说明。名单里的 `File.view` 在 2026-12-05 的 `&self` 收口里已随 `FileHandle` 先删掉了，不属于这次清理。
 
 ### `std.out`：失败是 `Option[Int]`，不是 `-1`
 
 每个写函数都回 `Option[Int]`：`Option.Some(写入字节数)` 或 `Option.None`（`_write` 报负值、或描述符被拒）。**没有 `-1` 哨兵**——理由与 [stdlib-api.md §2](stdlib-api.md) 规则 5 一致：负数一旦回到 `Int`，就会被 `main` 当退出码传出去，而进程退出码是这门语言另一个结果通道。
+
+**跨包桥缺陷（2026-12-05 修，`task-119`）**：只依赖 `std.out` + `std.string` 的消费包写 `use std.out.Line as Line` + `text.len()`（`len` 来自 `extend String`）时，`Line.write_out_line(move self) -> Option[Int]` 里的 `Option` 定义在 `std.option`——这对消费包只是**传递依赖**。此前方法桥只登记“同包候选”的类型依赖，`Option` 不被记为需要，类型声明阶段就不把 `std.option.Option` 转发进消费包，前端先报 `unresolved type `Option``，随后整个 `extend String` 转发集合被丢，表现为 `unknown member `len` on type `String``。修法：方法桥与函数桥一样，把签名里从别的包 import 的类型按**定义包路径**记进 `required_types_by_module_path`；类型声明阶段本来就会沿引用闭包加载定义包，因此 `Option` 能被转发。回归 `crates/ql-cli/tests/project_run_dependency_out_without_option.rs`（exit 42）。
 
 | 函数 | 签名 | 语义 |
 | --- | --- | --- |
 | `write` | `(text: String) -> Option[Int]` | 写到 stdout |
 | `write_line` | `(text: String) -> Option[Int]` | 写文本 + 一个换行 |
 | `write_bytes` | `(buffer: *const U8, count: Int) -> Option[Int]` | 裸字节到 stdout |
-| `write_error` / `write_error_line` / `write_error_bytes` | 同上三形 | 写到 stderr |
 | `write_newline` | `() -> Option[Int]` | 一个换行 |
-| `print_int` / `print_line_int` / `print_u64` / `print_bool` / `print_line_bool` / `print_hex` / `print_line_hex` | `(value) -> Option[Int]` | 按类型分名字的打印 |
+| `print_int` / `print_line_int` / `print_bool` / `print_line_bool` / `print_hex` / `print_line_hex` | `(value) -> Option[Int]` | 按类型分名字的打印 |
 | `print_line` | `(text: String) -> Option[Int]` | 与 `write_line` 同形；`print_*` 是给「按类型选名字」那一族的统一前缀 |
 
 **为什么每个打印都是分名字而不是重载**：同一个模块里两个 `pub fn print` 能编译，但**过不了跨包桥**——桥按符号名生成 forwarder，`print(Int)` 与 `print(String)` 都变成 `__ql_bridge_std_out_print`，链接期重定义。所以 `print_int`/`print_bool`/`print_hex` 与 `std.strconv` 的 `format_int`/`format_hex`/`format_bool` 是同一套让步。
@@ -657,7 +662,6 @@ fn main() -> Int {
 | `line_new`（自由函数） | `() -> Line` | 造一个空 builder |
 | `text` | `(var self, part: String) -> Int` | 追加一段文本 |
 | `number` / `hex` / `radix` / `boolean` / `byte` | `(var self, value…) -> Int` | 按类型追加一段 |
-| `repeat_byte` | `(var self, value: Int, count: Int) -> Int` | 重复一个字节 |
 | `pad_to` | `(var self, width: Int) -> Int` | 补到指定宽度 |
 | `len` | `(self) -> Int` | 已经攒了多少字节 |
 | `finish` | `(move self) -> String` | 收尾，把缓冲交给调用方 |
