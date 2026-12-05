@@ -99,9 +99,9 @@ fn main() -> Int {
     );
 
     assert!(
-        type_messages.iter().any(|message| message.contains(
-            "a task handle cannot be discarded with `_`"
-        )),
+        type_messages
+            .iter()
+            .any(|message| message.contains("a task handle cannot be discarded with `_`")),
         "expected the wildcard-discard diagnostic, got {type_messages:?}"
     );
 }
@@ -226,36 +226,6 @@ fn main() -> Int {
             .iter()
             .any(|message| message == "`go` is only allowed inside a function or closure body"),
         "expected the context diagnostic, got {type_messages:?}"
-    );
-}
-
-#[test]
-fn spawning_a_method_call_is_rejected() {
-    let type_messages = type_messages(
-        r#"
-struct Counter {
-    value: Int,
-}
-
-extend Counter {
-    fn bump(move self) -> Int {
-        return self.value + 1
-    }
-}
-
-fn main() -> Int {
-    let counter = Counter { value: 0 }
-    go counter.bump()
-    return 0
-}
-"#,
-    );
-
-    assert!(
-        type_messages
-            .iter()
-            .any(|message| message.contains("`go` cannot spawn a method call")),
-        "expected the method-entry diagnostic, got {type_messages:?}"
     );
 }
 

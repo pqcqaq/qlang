@@ -19,9 +19,4 @@ pub use api::{CodegenInput, CodegenMode, emit_module};
 pub use error::CodegenError;
 
 #[cfg(test)]
-pub(crate) use abi::build_async_task_result_layout;
-#[cfg(test)]
-pub(crate) use layout::AsyncTaskResultLayout;
-
-#[cfg(test)]
 mod tests;

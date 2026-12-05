@@ -138,25 +138,6 @@ fn main() -> Int {
 }
 
 #[test]
-fn rejects_a_drop_method_that_is_async() {
-    let diagnostics = diagnostic_messages(&source(
-        r#"
-impl Drop for File {
-    async fn drop(move self) -> Void {
-        return
-    }
-}
-
-fn main() -> Int {
-    return 0
-}
-"#,
-    ));
-
-    assert_eq!(diagnostics, vec!["`drop` cannot be `async`".to_string()]);
-}
-
-#[test]
 fn rejects_an_extra_method_in_a_drop_implementation() {
     let diagnostics = diagnostic_messages(&source(
         r#"

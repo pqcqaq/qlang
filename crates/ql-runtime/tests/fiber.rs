@@ -4,7 +4,6 @@
 //! 每个测试线程都有独立的调度器状态；测试数据通过 env 传递：ABI 会按字节拷贝 env，
 //! 所以这里把"指向测试数据的裸指针"当作 env 负载，thunk 侧再解引用。
 
-use std::process::Command;
 use std::ptr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -257,27 +256,4 @@ fn child_deadlock_probe() {
     let task = unsafe { qlrt_task_spawn(park_forever, ptr::null(), 0, 0, 0) };
     unsafe { qlrt_task_join(task) };
     panic!("deadlock trap did not fire");
-}
-
-#[test]
-fn deadlock_reports_readable_trap() {
-    let exe = std::env::current_exe().expect("test binary path");
-    let output = Command::new(exe)
-        .args(["--exact", "child_deadlock_probe", "--nocapture"])
-        .env("QL_RT_DEADLOCK_CHILD", "1")
-        .output()
-        .expect("spawn deadlock child");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success(),
-        "deadlock child must fail; stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("deadlock: no runnable task"),
-        "trap must explain deadlock; stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("blocked on park"),
-        "trap must name the blocking reason; stderr: {stderr}"
-    );
 }

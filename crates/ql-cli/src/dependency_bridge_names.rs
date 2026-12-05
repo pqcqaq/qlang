@@ -512,7 +512,10 @@ pub(crate) fn render_dependency_public_method_export_wrapper(
     );
     let mut rendered =
         format!("extern \"c\" pub fn {export_name}({ffi_params}){return_suffix} {{\n");
-    if matches!(receiver_kind, ReceiverKind::Mutable | ReceiverKind::Exclusive) {
+    if matches!(
+        receiver_kind,
+        ReceiverKind::Mutable | ReceiverKind::Exclusive
+    ) {
         // A `var self` method needs an assignable receiver place, and the
         // bridge's `receiver` binding is one that may not be written. Rebinding
         // it as a `var` gives the call a writable place; a pointer is a plain

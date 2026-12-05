@@ -235,61 +235,6 @@ fn probe() {
 }
 
 #[test]
-fn parses_for_heads_with_unparenthesized_struct_literal_iterables() {
-    let source = r#"
-struct Payload {
-    values: [Int; 2],
-}
-
-async fn probe() {
-    for value in Payload { values: [1, 2] }.values {}
-    for await value in Payload { values: [3, 4] }.values {}
-}
-"#;
-    let module = parse_source(source).expect("for heads should allow struct literal iterables");
-    let function = match &module.items[1].kind {
-        ItemKind::Function(function) => function,
-        other => panic!("expected function item, got {other:?}"),
-    };
-    let body = function.body.as_ref().expect("function should have a body");
-
-    assert!(matches!(
-        &body.statements[0].kind,
-        StmtKind::For {
-            is_await: false,
-            iterable,
-            ..
-        } if matches!(
-            &iterable.kind,
-            ExprKind::Member { object, field, .. }
-                if field == "values"
-                    && matches!(
-                        &object.kind,
-                        ExprKind::StructLiteral { path, .. }
-                            if path.segments.as_slice() == ["Payload"]
-                    )
-        )
-    ));
-    assert!(matches!(
-        &body.statements[1].kind,
-        StmtKind::For {
-            is_await: true,
-            iterable,
-            ..
-        } if matches!(
-            &iterable.kind,
-            ExprKind::Member { object, field, .. }
-                if field == "values"
-                    && matches!(
-                        &object.kind,
-                        ExprKind::StructLiteral { path, .. }
-                            if path.segments.as_slice() == ["Payload"]
-                    )
-        )
-    ));
-}
-
-#[test]
 fn parses_projected_struct_literals_in_control_flow_heads_without_paren_wrappers() {
     let source = r#"
 struct FlagState {

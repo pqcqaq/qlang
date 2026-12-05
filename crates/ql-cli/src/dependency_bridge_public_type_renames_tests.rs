@@ -70,7 +70,7 @@ fn module_alias_imports_qualify_the_copy_and_rewrite_the_consumer() {
     let rewrites = renames.consumer_rewrites(source);
     // Both spellings of `depa.Item` -- the annotation and the literal -- are
     // rewritten, so the distinct replacements are what the test pins down.
-    let mut replacements = rewrites
+    let replacements = rewrites
         .iter()
         .map(|rewrite| rewrite.replacement.clone())
         .collect::<std::collections::BTreeSet<_>>()

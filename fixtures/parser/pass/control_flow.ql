@@ -28,7 +28,7 @@ fn classify(command: Command, stream: Stream) -> Int {
         total = total + item
     }
 
-    for await event in stream {
+    for event in stream {
         total = total + event
     }
 

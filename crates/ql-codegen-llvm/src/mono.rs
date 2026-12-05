@@ -392,10 +392,7 @@ pub(crate) fn function_instantiations(
 }
 
 /// The declaration of a free function that still declares generics.
-fn generic_function<'a>(
-    input: &'a CodegenInput<'_>,
-    item_id: ItemId,
-) -> Option<&'a hir::Function> {
+fn generic_function<'a>(input: &'a CodegenInput<'_>, item_id: ItemId) -> Option<&'a hir::Function> {
     let ItemKind::Function(function) = &input.hir.item(item_id).kind else {
         return None;
     };

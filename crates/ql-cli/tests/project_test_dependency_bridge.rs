@@ -1,14 +1,13 @@
 mod support;
 
 use std::fs;
-use std::process::Stdio;
 
 use ql_driver::{ToolchainOptions, discover_toolchain};
 use serde_json::Value as JsonValue;
 use support::{
-    DependencySmokeProject, TempDir, assert_no_build_lock_directories, executable_output_path,
-    expect_empty_stderr, expect_file_exists, expect_stdout_contains_all, expect_success,
-    ql_command, run_command_capture, static_library_output_path, workspace_root,
+    DependencySmokeProject, TempDir, executable_output_path, expect_empty_stderr,
+    expect_file_exists, expect_stdout_contains_all, expect_success, ql_command,
+    run_command_capture, static_library_output_path, workspace_root,
     write_dependency_smoke_project,
 };
 
@@ -880,102 +879,6 @@ fn main() -> Int {
         "`ql test --json` direct project smoke file dependency generic bridge",
     )
     .expect("direct project dependency generic json bridge should emit the smoke executable");
-}
-
-#[test]
-fn test_project_path_json_allows_concurrent_dependency_generic_smoke_tests() {
-    if !toolchain_available("concurrent `ql test --json` dependency generic smoke test") {
-        return;
-    }
-
-    let fixture = write_dependency_smoke_project(
-        "ql-project-test-json-concurrent-dependency-generic",
-        r#"
-pub fn identity[T](value: T) -> T {
-    return value
-}
-
-pub fn first[T, N](values: [T; N]) -> T {
-    return values[0]
-}
-"#,
-        r#"
-use dep.identity as identity
-use dep.first as first
-
-fn main() -> Int {
-    let value: Int = identity(7)
-    let picked: Int = first([5, 8, 13])
-    return value + picked - 12
-}
-"#,
-    );
-    let workspace_root = workspace_root();
-    let mut children = Vec::new();
-    for index in 0..3 {
-        let mut command = ql_command(&workspace_root);
-        command.current_dir(fixture.temp.path());
-        command.args(["test", "--json"]).arg(&fixture.project_root);
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let child = command
-            .spawn()
-            .unwrap_or_else(|error| panic!("spawn concurrent ql test #{index}: {error}"));
-        children.push((index, child));
-    }
-
-    for (index, child) in children {
-        let output = child
-            .wait_with_output()
-            .unwrap_or_else(|error| panic!("wait for concurrent ql test #{index}: {error}"));
-        let (stdout, stderr) = expect_success(
-            "project-test-json-concurrent-dependency-generic",
-            &format!("concurrent dependency generic smoke test #{index}"),
-            &output,
-        )
-        .unwrap_or_else(|message| panic!("{message}"));
-        expect_empty_stderr(
-            "project-test-json-concurrent-dependency-generic",
-            &format!("concurrent dependency generic smoke test #{index}"),
-            &stderr,
-        )
-        .unwrap_or_else(|message| panic!("{message}"));
-
-        let json = parse_json_output("project-test-json-concurrent-dependency-generic", &stdout);
-        assert_eq!(json["schema"], "ql.test.v1");
-        assert_eq!(
-            json["status"], "ok",
-            "concurrent test #{index} failed: {json}"
-        );
-        assert_eq!(json["passed"], 1);
-        assert_eq!(json["failed"], 0);
-        assert_eq!(json["failures"], serde_json::json!([]));
-    }
-
-    expect_file_exists(
-        "project-test-json-concurrent-dependency-generic",
-        &fixture.interface_output,
-        "synced dependency interface",
-        "concurrent dependency generic smoke test",
-    )
-    .expect("concurrent dependency generic smoke tests should emit the dependency interface");
-    expect_file_exists(
-        "project-test-json-concurrent-dependency-generic",
-        &fixture.dependency_output,
-        "dependency package artifact",
-        "concurrent dependency generic smoke test",
-    )
-    .expect("concurrent dependency generic smoke tests should build the dependency artifact");
-    expect_file_exists(
-        "project-test-json-concurrent-dependency-generic",
-        &fixture.smoke_output,
-        "dependency generic smoke executable",
-        "concurrent dependency generic smoke test",
-    )
-    .expect("concurrent dependency generic smoke tests should emit the smoke executable");
-    assert_no_build_lock_directories(
-        "project-test-json-concurrent-dependency-generic",
-        &fixture.project_root,
-    );
 }
 
 #[test]

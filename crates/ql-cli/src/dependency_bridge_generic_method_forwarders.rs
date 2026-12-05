@@ -103,9 +103,13 @@ pub(crate) fn render_dependency_generic_method_mirror_with_helpers(
             else {
                 continue;
             };
-            let Some(bindings) =
-                helper_bindings(consumer, module, contents, &helper_names_used, &helper_names)
-            else {
+            let Some(bindings) = helper_bindings(
+                consumer,
+                module,
+                contents,
+                &helper_names_used,
+                &helper_names,
+            ) else {
                 continue;
             };
             helper_forwarders.extend(bindings);

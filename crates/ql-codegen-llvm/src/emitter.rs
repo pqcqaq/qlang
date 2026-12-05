@@ -213,8 +213,7 @@ pub(crate) struct ModuleEmitter<'a> {
     /// A generic function lowers once per concrete list of type arguments
     /// its call sites pinned down; a function nothing calls concretely has
     /// no entry and is not emitted, the same rule a generic struct follows.
-    pub(crate) function_instantiations:
-        HashMap<hir::ItemId, Vec<crate::mono::ImplInstantiation>>,
+    pub(crate) function_instantiations: HashMap<hir::ItemId, Vec<crate::mono::ImplInstantiation>>,
     pub(crate) const_closure_llvm_names: HashMap<hir::ExprId, String>,
     pub(crate) string_literal_llvm_names: HashMap<StringLiteralKey, String>,
     /// Diagnostics raised while rendering, where the renderer cannot fail.
@@ -502,9 +501,9 @@ impl<'a> ModuleEmitter<'a> {
                     return Some(signature);
                 }
                 let expected_ty = expected_ty?;
-                candidates.iter().find(|signature| {
-                    &signature.return_ty == expected_ty
-                })
+                candidates
+                    .iter()
+                    .find(|signature| &signature.return_ty == expected_ty)
             }
         }
     }
@@ -4920,13 +4919,8 @@ impl<'a> ModuleEmitter<'a> {
         span: Span,
     ) {
         if let Some(function) = self.resolve_direct_callee_function(callee)
-            && let Some(signature) = self.signature_for_call(
-                &function,
-                type_arguments,
-                length_arguments,
-                || None,
-                None,
-            )
+            && let Some(signature) =
+                self.signature_for_call(&function, type_arguments, length_arguments, || None, None)
             && let Some(ordered_args) = self.ordered_call_args(args, signature)
         {
             for (arg, param) in ordered_args.into_iter().zip(signature.params.iter()) {

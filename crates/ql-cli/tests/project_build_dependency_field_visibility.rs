@@ -179,7 +179,7 @@ fn main() -> Int {
     command.current_dir(temp.path());
     command.args(["build"]).arg(&project_root);
     let output = run_command_capture(&mut command, "`ql build` dependency public field");
-    let (stdout, stderr) = expect_exit_code(
+    let (_stdout, stderr) = expect_exit_code(
         "project-public-field",
         "package path build constructing a dependency's all-public struct",
         &output,

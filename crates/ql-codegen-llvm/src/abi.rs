@@ -15,9 +15,6 @@ use crate::layout::{LoadableAbiLayout, ScalarAbiLayout};
 use crate::naming::{is_void_ty, unsupported};
 use crate::shapes::known_array_len;
 
-#[cfg(test)]
-use crate::layout::AsyncTaskResultLayout;
-
 pub(crate) fn llvm_string_aggregate_ty() -> &'static str {
     "{ ptr, i64 }"
 }
@@ -84,79 +81,6 @@ pub(crate) fn lower_llvm_type(ty: &Ty, span: Span, context: &str) -> Result<Stri
             "LLVM IR backend foundation does not support {context} `{ty}` yet"
         ))
         .with_label(Label::new(span))),
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn build_async_task_result_layout(
-    ty: &Ty,
-    span: Span,
-) -> Result<AsyncTaskResultLayout, Diagnostic> {
-    if is_void_ty(ty) {
-        return Ok(AsyncTaskResultLayout::Void);
-    }
-
-    let llvm_ty = lower_llvm_type(ty, span, "async task result type")?;
-    let layout = loadable_abi_layout(ty, span, "async task result type")?;
-
-    Ok(AsyncTaskResultLayout::Loadable {
-        llvm_ty,
-        _size: layout.size,
-        align: layout.align,
-    })
-}
-
-#[cfg(test)]
-fn loadable_abi_layout(
-    ty: &Ty,
-    span: Span,
-    context: &str,
-) -> Result<LoadableAbiLayout, Diagnostic> {
-    match ty {
-        Ty::Array { element, len } => {
-            let element = loadable_abi_layout(element, span, context)?;
-            let Some(len) = known_array_len(len) else {
-                return Err(unsupported(
-                    span,
-                    format!(
-                        "LLVM IR backend foundation requires concrete array length for {context} `{ty}`"
-                    ),
-                ));
-            };
-            Ok(LoadableAbiLayout {
-                size: element.size * (len as u64),
-                align: element.align,
-            })
-        }
-        Ty::Builtin(BuiltinType::String) => Ok(string_loadable_abi_layout()),
-        Ty::Tuple(items) => {
-            if items.iter().any(is_void_ty) {
-                return Err(Diagnostic::error(format!(
-                    "LLVM IR backend foundation does not support {context} `{ty}` yet"
-                ))
-                .with_label(Label::new(span)));
-            }
-
-            let mut size = 0;
-            let mut align = 1;
-            for item in items {
-                let layout = loadable_abi_layout(item, span, context)?;
-                size = align_to(size, layout.align);
-                size += layout.size;
-                align = align.max(layout.align);
-            }
-            Ok(LoadableAbiLayout {
-                size: align_to(size, align),
-                align,
-            })
-        }
-        _ => {
-            let layout = scalar_abi_layout(ty, span, context)?;
-            Ok(LoadableAbiLayout {
-                size: layout.size,
-                align: layout.align,
-            })
-        }
     }
 }
 

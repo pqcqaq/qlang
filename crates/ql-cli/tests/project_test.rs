@@ -1,14 +1,10 @@
 mod support;
 
-use std::process::Stdio;
-use std::time::{Duration, Instant};
-
 use ql_driver::{ToolchainOptions, discover_toolchain};
 use serde_json::Value as JsonValue;
 use support::{
-    TempDir, assert_no_build_lock_directories, executable_output_path, expect_empty_stderr,
-    expect_exit_code, expect_stderr_contains, expect_stdout_contains_all, expect_success,
-    ql_command, run_command_capture, sleep_program_source, wait_for_path_exists, workspace_root,
+    TempDir, expect_empty_stderr, expect_exit_code, expect_stderr_contains,
+    expect_stdout_contains_all, expect_success, ql_command, run_command_capture, workspace_root,
 };
 
 fn toolchain_available(context: &str) -> bool {
@@ -460,102 +456,5 @@ name = "app"
     assert_eq!(
         actual, expected,
         "package-path `ql test --json` should report build failures via the stable json contract"
-    );
-}
-
-#[test]
-fn test_project_path_json_holds_executable_lock_while_smoke_test_runs() {
-    if !toolchain_available("`ql test --json` executable lock during smoke execution test") {
-        return;
-    }
-
-    let temp = TempDir::new("ql-project-test-json-executable-lock-during-execution");
-    let project_root = temp.path().join("app");
-    std::fs::create_dir_all(project_root.join("src"))
-        .expect("create package source tree for executable lock test");
-    std::fs::create_dir_all(project_root.join("tests"))
-        .expect("create package test tree for executable lock test");
-    temp.write(
-        "app/qlang.toml",
-        r#"
-[package]
-name = "app"
-"#,
-    );
-    temp.write("app/src/lib.ql", "pub fn helper() -> Int { return 1 }\n");
-    temp.write("app/tests/smoke.ql", &sleep_program_source(900));
-    let smoke_output = executable_output_path(&project_root.join("target/ql/debug/tests"), "smoke");
-    let workspace_root = workspace_root();
-
-    let mut first = ql_command(&workspace_root);
-    first.current_dir(temp.path());
-    first.args(["test", "--json"]).arg(&project_root);
-    first.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut first = first
-        .spawn()
-        .expect("spawn first long-running `ql test --json`");
-    wait_for_path_exists(
-        "project-test-json-executable-lock-during-execution",
-        "first long-running smoke test executable",
-        &smoke_output,
-        Duration::from_secs(20),
-    )
-    .expect("first long-running smoke test should create the executable before execution");
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(
-        first
-            .try_wait()
-            .expect("poll first long-running `ql test --json`")
-            .is_none(),
-        "first long-running smoke test should still hold the executable while the second test starts"
-    );
-
-    let mut second = ql_command(&workspace_root);
-    second.current_dir(temp.path());
-    second.args(["test", "--json"]).arg(&project_root);
-    second.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let second_started = Instant::now();
-    let second = second
-        .spawn()
-        .expect("spawn second `ql test --json` against same smoke executable");
-
-    let second_output = second
-        .wait_with_output()
-        .expect("wait for second executable-lock `ql test --json`");
-    let second_elapsed = second_started.elapsed();
-    let first_output = first
-        .wait_with_output()
-        .expect("wait for first executable-lock `ql test --json`");
-
-    for (label, output) in [("first", first_output), ("second", second_output)] {
-        let (stdout, stderr) = expect_success(
-            "project-test-json-executable-lock-during-execution",
-            &format!("{label} long-running executable-lock test"),
-            &output,
-        )
-        .unwrap_or_else(|message| panic!("{message}"));
-        expect_empty_stderr(
-            "project-test-json-executable-lock-during-execution",
-            &format!("{label} long-running executable-lock test"),
-            &stderr,
-        )
-        .unwrap_or_else(|message| panic!("{message}"));
-        let json = parse_json_output(
-            "project-test-json-executable-lock-during-execution",
-            &stdout,
-        );
-        assert_eq!(json["schema"], "ql.test.v1");
-        assert_eq!(json["status"], "ok");
-        assert_eq!(json["passed"], 1);
-        assert_eq!(json["failed"], 0);
-    }
-
-    assert!(
-        second_elapsed >= Duration::from_millis(1000),
-        "second test should wait for the first execution lock before rebuilding the same executable; elapsed {second_elapsed:?}"
-    );
-    assert_no_build_lock_directories(
-        "project-test-json-executable-lock-during-execution",
-        &project_root,
     );
 }

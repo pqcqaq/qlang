@@ -96,25 +96,5 @@ fn cleanup_value_cases() -> &'static [CleanupValueCase] {
             source_relative: "fixtures/codegen/pass/guard_match_callable_callee.ql",
             context: "guard match-callable callee build regression",
         },
-        CleanupValueCase {
-            name: "cleanup_await_value_build",
-            source_relative: "fixtures/codegen/pass/cleanup_await_value.ql",
-            context: "cleanup await-value build regression",
-        },
-        CleanupValueCase {
-            name: "cleanup_spawn_value_build",
-            source_relative: "fixtures/codegen/pass/cleanup_spawn_value.ql",
-            context: "cleanup spawn-value build regression",
-        },
-        CleanupValueCase {
-            name: "cleanup_await_guards_build",
-            source_relative: "fixtures/codegen/pass/cleanup_await_guards.ql",
-            context: "cleanup await-guard build regression",
-        },
-        CleanupValueCase {
-            name: "cleanup_awaited_control_flow_roots_build",
-            source_relative: "fixtures/codegen/pass/cleanup_awaited_control_flow_roots.ql",
-            context: "cleanup awaited control-flow root build regression",
-        },
     ]
 }

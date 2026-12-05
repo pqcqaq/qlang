@@ -119,11 +119,13 @@ impl HelperForwarder {
             Self::Export {
                 declaration,
                 local_alias,
-            } => Some(if imported || export_declaration_emitted || declaration.is_empty() {
-                local_alias.clone()
-            } else {
-                format!("{declaration}\n\n{local_alias}")
-            }),
+            } => Some(
+                if imported || export_declaration_emitted || declaration.is_empty() {
+                    local_alias.clone()
+                } else {
+                    format!("{declaration}\n\n{local_alias}")
+                },
+            ),
         }
     }
 }

@@ -57,15 +57,6 @@ fn cleanup_projected_root_cases() -> &'static [CleanupProjectedRootCase] {
             context: "fixed-shape for projected control-flow roots build regression",
         },
         CleanupProjectedRootCase {
-            name: "fixed_shape_for_await_projected_control_flow_roots_build",
-            source_relative: "fixtures/codegen/pass/fixed_shape_for_await_projected_control_flow_roots.ql",
-            emit: "staticlib",
-            expected_relative: "tests/codegen/pass/minimal_library.staticlib.txt",
-            mock_archiver: true,
-            uses_current_archiver_style: true,
-            context: "fixed-shape for-await projected control-flow roots build regression",
-        },
-        CleanupProjectedRootCase {
             name: "cleanup_block_for_projected_question_root_build",
             source_relative: "fixtures/codegen/pass/cleanup_block_for_projected_question_root.ql",
             emit: "obj",

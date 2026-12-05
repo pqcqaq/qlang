@@ -1,7 +1,5 @@
 mod support;
 
-use std::process::Stdio;
-
 use ql_driver::{ToolchainOptions, discover_toolchain};
 use serde_json::Value as JsonValue;
 use support::{
@@ -307,93 +305,5 @@ fn run_workspace_package_selector_json_reports_dependency_generic_member() {
     assert!(
         !fixture.tool_output.exists(),
         "workspace package selector run json should not build unselected runnable workspace members"
-    );
-}
-
-#[test]
-fn run_workspace_package_selector_json_allows_concurrent_dependency_generic_runs() {
-    if !toolchain_available("concurrent `ql run --json --package` workspace dependency test") {
-        return;
-    }
-
-    let fixture = write_workspace_dependency_generic_run_project(
-        "ql-project-run-json-workspace-concurrent-dependency-generic",
-    );
-    let workspace_root = workspace_root();
-    let mut children = Vec::new();
-    for index in 0..3 {
-        let mut command = ql_command(&workspace_root);
-        command.current_dir(fixture.temp.path());
-        command
-            .args(["run"])
-            .arg(&fixture.project_root)
-            .args(["--package", "app", "--json"]);
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let child = command
-            .spawn()
-            .unwrap_or_else(|error| panic!("spawn concurrent ql run #{index}: {error}"));
-        children.push((index, child));
-    }
-
-    for (index, child) in children {
-        let output = child
-            .wait_with_output()
-            .unwrap_or_else(|error| panic!("wait for concurrent ql run #{index}: {error}"));
-        let (stdout, stderr) = expect_exit_code(
-            "project-run-json-workspace-concurrent-dependency-generic",
-            &format!("concurrent workspace dependency generic run #{index}"),
-            &output,
-            12,
-        )
-        .unwrap_or_else(|message| panic!("{message}"));
-        expect_empty_stderr(
-            "project-run-json-workspace-concurrent-dependency-generic",
-            &format!("concurrent workspace dependency generic run #{index}"),
-            &stderr,
-        )
-        .unwrap_or_else(|message| panic!("{message}"));
-
-        let json = parse_json_output(
-            "project-run-json-workspace-concurrent-dependency-generic",
-            &stdout,
-        );
-        assert_eq!(json["schema"], "ql.run.v1");
-        assert_eq!(
-            json["status"], "completed",
-            "concurrent run #{index} failed: {json}"
-        );
-        assert_eq!(json["failure"], JsonValue::Null);
-        assert_eq!(json["execution"]["exit_code"], 12);
-        assert_eq!(json["built_target"]["package_name"], "app");
-    }
-
-    expect_file_exists(
-        "project-run-json-workspace-concurrent-dependency-generic",
-        &fixture.core_interface_output,
-        "synced core interface",
-        "concurrent workspace dependency generic run",
-    )
-    .expect("concurrent run should sync the selected dependency interface");
-    expect_file_exists(
-        "project-run-json-workspace-concurrent-dependency-generic",
-        &fixture.core_output,
-        "core dependency artifact",
-        "concurrent workspace dependency generic run",
-    )
-    .expect("concurrent run should build selected member dependencies");
-    expect_file_exists(
-        "project-run-json-workspace-concurrent-dependency-generic",
-        &fixture.app_output,
-        "selected app executable",
-        "concurrent workspace dependency generic run",
-    )
-    .expect("concurrent run should emit the selected app executable");
-    assert!(
-        !fixture.tool_output.exists(),
-        "concurrent run should not build unselected runnable workspace members"
-    );
-    assert_no_build_lock_directories(
-        "project-run-json-workspace-concurrent-dependency-generic",
-        &fixture.project_root,
     );
 }

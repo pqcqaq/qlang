@@ -1,3 +1,3 @@
-async fn main[T]() -> Int {
+fn main[T]() -> Int {
     return 0
 }

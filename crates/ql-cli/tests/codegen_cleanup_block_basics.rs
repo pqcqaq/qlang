@@ -57,11 +57,6 @@ fn cleanup_block_cases() -> &'static [CleanupBlockCase] {
             context: "cleanup block let destructuring build regression",
         },
         CleanupBlockCase {
-            name: "cleanup_fixed_array_destructuring_build",
-            source_relative: "fixtures/codegen/pass/cleanup_fixed_array_destructuring.ql",
-            context: "cleanup fixed-array destructuring build regression",
-        },
-        CleanupBlockCase {
             name: "cleanup_block_while_build",
             source_relative: "fixtures/codegen/pass/cleanup_block_while.ql",
             context: "cleanup block while build regression",

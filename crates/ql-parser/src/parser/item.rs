@@ -141,7 +141,7 @@ impl Parser {
     }
 
     fn parse_item_modifiers(&mut self) -> (bool, bool) {
-        let mut is_async = false;
+        let is_async = false;
         let mut is_unsafe = false;
 
         loop {
@@ -550,7 +550,8 @@ impl Parser {
         }
     }
 
-    fn parse_params(&mut self) -> Result<Vec<Param>, ()> {        let mut params = Vec::new();
+    fn parse_params(&mut self) -> Result<Vec<Param>, ()> {
+        let mut params = Vec::new();
         while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
             if self.at(TokenKind::SelfKw)
                 || (self.at(TokenKind::Var) && self.nth_kind(1) == TokenKind::SelfKw)

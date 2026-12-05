@@ -91,10 +91,5 @@ fn cleanup_callable_match_cases() -> &'static [CleanupCallableMatchCase] {
             source_relative: "fixtures/codegen/pass/cleanup_match_binding_arm.ql",
             context: "cleanup match binding arm build regression",
         },
-        CleanupCallableMatchCase {
-            name: "cleanup_branch_async_blocks_build",
-            source_relative: "fixtures/codegen/pass/cleanup_branch_async_blocks.ql",
-            context: "cleanup async branch-block build regression",
-        },
     ]
 }

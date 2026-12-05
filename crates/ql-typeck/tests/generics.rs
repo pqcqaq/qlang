@@ -241,19 +241,3 @@ fn main() -> Int {
         "expected no diagnostics, got {diagnostics:?}"
     );
 }
-
-#[test]
-fn substitutes_a_generic_async_return_type_inside_the_task_handle() {
-    assert_no_diagnostics(
-        r#"
-async fn pick_async[T](left: T, right: T) -> T {
-    return left
-}
-
-async fn main() -> Int {
-    let a = await pick_async(41, 0)
-    return a + 1
-}
-"#,
-    );
-}

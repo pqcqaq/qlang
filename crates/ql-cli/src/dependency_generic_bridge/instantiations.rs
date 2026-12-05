@@ -108,7 +108,13 @@ pub(super) fn collect_public_function_call_instantiation_status(
         enum_bindings,
         struct_bindings,
     );
-    scan_root_module_items(root_module, &root_bindings, &mut context, |_| true, |_| true);
+    scan_root_module_items(
+        root_module,
+        &root_bindings,
+        &mut context,
+        |_| true,
+        |_| true,
+    );
     PublicFunctionCallInstantiations::from_context(context)
 }
 
