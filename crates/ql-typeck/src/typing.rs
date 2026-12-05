@@ -18,8 +18,9 @@ use crate::types::{
     GenericBindings, Ty, TyArrayLen, function_array_length_generics, generic_type_substitutions,
     infer_deferred_generic_bindings, infer_generic_bindings, integer_bit_width, integer_value_fits,
     integer_value_fits_i128, item_display_name, local_item_for_import_binding, lower_type,
-    never_ty, none_null_pointer_ty, same_valueless_value, structurally_comparable,
-    substitute_generic_bindings, substitute_generic_ty, void_ty,
+    match_block_target, never_ty, none_null_pointer_ty, same_valueless_value,
+    structurally_comparable, substitute_generic_bindings, substitute_generic_lengths,
+    substitute_generic_ty, void_ty,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -4971,7 +4972,7 @@ impl<'a> Checker<'a> {
             &bindings,
             aligned_argument_types.as_deref(),
         );
-        self.call_return_ty(&signature, &bindings, &BTreeMap::new())
+        self.call_return_ty(&signature, &bindings, &ImplBindings::default())
     }
 
     /// Record the type arguments a call of a generic callee pinned down.
@@ -5132,29 +5133,46 @@ impl<'a> Checker<'a> {
     /// receiver is what says what they stand for: `Pair[Int].first_of()` returns
     /// `Int`. A receiver that names the type without arguments binds nothing, so
     /// the parameter stays generic and a mismatch is reported downstream.
-    fn callee_impl_bindings(&self, callee: ExprId) -> BTreeMap<String, Ty> {
+    ///
+    /// `extend [T; N]` declares its generics implicitly in the target type, so
+    /// they are read from the target and matched against the concrete receiver
+    /// (`[Bool; 2]` gives `T = Bool`, `N = 2`).
+    fn callee_impl_bindings(&self, callee: ExprId) -> ImplBindings {
         let Some(MemberTarget::Method(target)) = self.member_targets.get(&callee).copied() else {
-            return BTreeMap::new();
+            return ImplBindings::default();
         };
-        let generics = match &self.module.item(target.item_id).kind {
-            ItemKind::Impl(impl_block) => &impl_block.generics,
-            ItemKind::Extend(extend_block) => &extend_block.generics,
-            _ => return BTreeMap::new(),
+        let (block_generics, target_ty_id) = match &self.module.item(target.item_id).kind {
+            ItemKind::Impl(impl_block) => (&impl_block.generics, impl_block.target),
+            ItemKind::Extend(extend_block) => (&extend_block.generics, extend_block.target),
+            _ => return ImplBindings::default(),
         };
-        if generics.is_empty() {
-            return BTreeMap::new();
-        }
         let ExprKind::Member { object, .. } = &self.module.expr(callee).kind else {
-            return BTreeMap::new();
+            return ImplBindings::default();
         };
         let Some(receiver_ty) = self.expr_types.get(object) else {
-            return BTreeMap::new();
+            return ImplBindings::default();
         };
         let receiver_ty = self.transparent_receiver_ty(receiver_ty);
-        let Ty::Item { args, .. } = &receiver_ty else {
-            return BTreeMap::new();
+        // 显式类型参数 + 具名目标：按接收者的类型实参位置替换，保持原行为。
+        if !block_generics.is_empty()
+            && let Ty::Item { args, .. } = &receiver_ty
+        {
+            let types = generic_type_substitutions(block_generics, args).unwrap_or_default();
+            return ImplBindings {
+                types,
+                lengths: BTreeMap::new(),
+            };
+        }
+        // 目标本身带泛型（含 `extend [T; N]` 的隐式泛型）：从目标类型和具体
+        // 接收者反推替换，长度泛型在这里落成具体数字。
+        let target_ty = lower_type(self.module, self.resolution, target_ty_id);
+        let Some(bindings) = match_block_target(&target_ty, &receiver_ty) else {
+            return ImplBindings::default();
         };
-        generic_type_substitutions(generics, args).unwrap_or_default()
+        ImplBindings {
+            types: bindings.substitutions,
+            lengths: bindings.lengths,
+        }
     }
 
     /// The type of a call: the declared return type with the type parameters
@@ -5163,10 +5181,11 @@ impl<'a> Checker<'a> {
         &self,
         signature: &Signature,
         bindings: &GenericBindings,
-        impl_bindings: &BTreeMap<String, Ty>,
+        impl_bindings: &ImplBindings,
     ) -> Ty {
         let ret = substitute_generic_bindings(signature.ret.clone(), bindings);
-        let ret = substitute_generic_ty(ret, impl_bindings);
+        let ret = substitute_generic_ty(ret, &impl_bindings.types);
+        let ret = substitute_generic_lengths(ret, &impl_bindings.lengths);
         if signature.is_async {
             Ty::TaskHandle(Box::new(ret))
         } else {
@@ -7621,6 +7640,16 @@ fn takes_receiver(function: &Function) -> bool {
 enum AssignmentTargetPolicy {
     EnforceValueType,
     SkipValueType,
+}
+
+/// 方法调用接收者钉住的 `impl`/`extend` 块泛型替换。
+///
+/// 类型参数和长度参数分开保存：类型参数替换类型本身，长度参数把数组长度
+/// 从泛型名落成具体数字（`extend [T; N]` 的 `N` 只能从接收者得到）。
+#[derive(Default)]
+struct ImplBindings {
+    types: BTreeMap<String, Ty>,
+    lengths: BTreeMap<String, usize>,
 }
 
 struct Signature {

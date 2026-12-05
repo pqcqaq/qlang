@@ -559,6 +559,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/110_length_generics_value_folding.ql",
             expected_exit: 345,
         },
+        ExecutableExampleCase {
+            name: "extend_array_length_methods",
+            source_relative: "ramdon_tests/executable_examples/111_extend_array_length_methods.ql",
+            expected_exit: 79,
+        },
     ];
 
     assert_example_cases_run(

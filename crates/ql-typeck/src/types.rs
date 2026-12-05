@@ -1478,6 +1478,336 @@ pub(crate) fn integer_value_fits_i128(builtin: BuiltinType, value: i128) -> bool
     }
 }
 
+/// 目标类型里出现的泛型参数名，类型参数与长度参数各一组，按从左到右的顺序。
+///
+/// `extend` 块的目标类型可以隐式声明泛型（`extend [T; N]` 没有泛型列表，`T`
+/// 和 `N` 是写在目标里的名字），所以泛型名不能只看 `block.generics`：能从
+/// 目标类型本身读出来的名字才是最完整的来源。
+pub fn target_generic_names(target: &Ty) -> (Vec<String>, Vec<String>) {
+    let mut type_names = Vec::new();
+    let mut length_names = Vec::new();
+    collect_target_generic_names(target, &mut type_names, &mut length_names);
+    (type_names, length_names)
+}
+
+fn collect_target_generic_names(
+    target: &Ty,
+    type_names: &mut Vec<String>,
+    length_names: &mut Vec<String>,
+) {
+    match target {
+        Ty::Generic(name) => {
+            if !type_names.iter().any(|existing| existing == name) {
+                type_names.push(name.clone());
+            }
+        }
+        Ty::Array { element, len } => {
+            collect_target_generic_names(element, type_names, length_names);
+            if let TyArrayLen::Generic(name) = len
+                && !length_names.iter().any(|existing| existing == name)
+            {
+                length_names.push(name.clone());
+            }
+        }
+        Ty::Pointer { inner, .. } | Ty::TaskHandle(inner) => {
+            collect_target_generic_names(inner, type_names, length_names);
+        }
+        Ty::Tuple(items) => {
+            for item in items {
+                collect_target_generic_names(item, type_names, length_names);
+            }
+        }
+        Ty::Item { args, .. } | Ty::Import { args, .. } | Ty::Named { args, .. } => {
+            for arg in args {
+                collect_target_generic_names(arg, type_names, length_names);
+            }
+        }
+        Ty::Callable { params, ret } => {
+            for param in params {
+                collect_target_generic_names(param, type_names, length_names);
+            }
+            collect_target_generic_names(ret, type_names, length_names);
+        }
+        Ty::Unknown | Ty::Builtin(_) => {}
+    }
+}
+
+/// 从具体接收者类型反推一次块实例化，得到目标类型里每个泛型参数的绑定。
+///
+/// 目标里的泛型位置是“占位符”，具体类型是“值”：`[T; N]` 对上 `[Int; 3]`
+/// 就得到 `T = Int`、`N = 3`。只要有一个泛型没被钉住，或者具体类型里还残留
+/// 泛型/未知类型，就不算一次实例化。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockTargetBindings {
+    /// 目标类型里出现的类型泛型名，按从左到右的顺序。
+    pub type_names: Vec<String>,
+    /// 目标类型里出现的长度泛型名，同样按从左到右的顺序。
+    pub length_names: Vec<String>,
+    /// 类型泛型 → 具体类型。
+    pub substitutions: BTreeMap<String, Ty>,
+    /// 长度泛型 → 具体长度。
+    pub lengths: BTreeMap<String, usize>,
+}
+
+impl BlockTargetBindings {
+    /// 按顺序取出类型实参，用于符号命名与签名匹配。
+    pub fn type_arguments(&self) -> Vec<Ty> {
+        self.type_names
+            .iter()
+            .filter_map(|name| self.substitutions.get(name).cloned())
+            .collect()
+    }
+
+    /// 按顺序取出长度实参，用于符号命名与签名匹配。
+    pub fn length_arguments(&self) -> Vec<TyArrayLen> {
+        self.length_names
+            .iter()
+            .filter_map(|name| self.lengths.get(name).copied())
+            .map(TyArrayLen::Known)
+            .collect()
+    }
+
+    /// 目标类型本身在这些绑定下特化之后的具体类型。
+    pub fn receiver_ty(&self, target: &Ty) -> Ty {
+        let with_names = substitute_generic_ty(target.clone(), &self.substitutions);
+        substitute_generic_lengths(with_names, &self.lengths)
+    }
+}
+
+/// 把 `target` 里的泛型占位符与 `concrete` 对齐；对齐成功时每个占位符都有值。
+pub fn match_block_target(target: &Ty, concrete: &Ty) -> Option<BlockTargetBindings> {
+    if concrete.contains_unresolved() {
+        return None;
+    }
+    let (type_names, length_names) = target_generic_names(target);
+    let mut bindings = BlockTargetBindings {
+        type_names,
+        length_names,
+        substitutions: BTreeMap::new(),
+        lengths: BTreeMap::new(),
+    };
+    if !match_target_ty(target, concrete, &mut bindings) {
+        return None;
+    }
+    if bindings
+        .type_names
+        .iter()
+        .any(|name| !bindings.substitutions.contains_key(name))
+        || bindings
+            .length_names
+            .iter()
+            .any(|name| !bindings.lengths.contains_key(name))
+    {
+        return None;
+    }
+    Some(bindings)
+}
+
+fn match_target_ty(target: &Ty, concrete: &Ty, bindings: &mut BlockTargetBindings) -> bool {
+    match (target, concrete) {
+        (Ty::Generic(name), concrete) => {
+            if concrete.contains_unresolved() {
+                return false;
+            }
+            match bindings.substitutions.get(name) {
+                Some(bound) => bound == concrete,
+                None => {
+                    bindings.substitutions.insert(name.clone(), concrete.clone());
+                    true
+                }
+            }
+        }
+        (Ty::Builtin(target), Ty::Builtin(concrete)) => target == concrete,
+        (
+            Ty::Array {
+                element: target_element,
+                len: target_len,
+            },
+            Ty::Array {
+                element: concrete_element,
+                len: concrete_len,
+            },
+        ) => {
+            match_target_len(target_len, concrete_len, bindings)
+                && match_target_ty(target_element, concrete_element, bindings)
+        }
+        (
+            Ty::Pointer {
+                is_const: target_const,
+                inner: target_inner,
+            },
+            Ty::Pointer {
+                is_const: concrete_const,
+                inner: concrete_inner,
+            },
+        ) => target_const == concrete_const && match_target_ty(target_inner, concrete_inner, bindings),
+        (Ty::Tuple(target_items), Ty::Tuple(concrete_items)) => {
+            target_items.len() == concrete_items.len()
+                && target_items
+                    .iter()
+                    .zip(concrete_items)
+                    .all(|(target, concrete)| match_target_ty(target, concrete, bindings))
+        }
+        (Ty::TaskHandle(target_inner), Ty::TaskHandle(concrete_inner)) => {
+            match_target_ty(target_inner, concrete_inner, bindings)
+        }
+        (
+            Ty::Item {
+                item_id: target_item,
+                args: target_args,
+                ..
+            },
+            Ty::Item {
+                item_id: concrete_item,
+                args: concrete_args,
+                ..
+            },
+        ) => {
+            target_item == concrete_item
+                && target_args.len() == concrete_args.len()
+                && target_args
+                    .iter()
+                    .zip(concrete_args)
+                    .all(|(target, concrete)| match_target_ty(target, concrete, bindings))
+        }
+        (
+            Ty::Import {
+                path: target_path,
+                args: target_args,
+            },
+            Ty::Import {
+                path: concrete_path,
+                args: concrete_args,
+            },
+        )
+        | (
+            Ty::Named {
+                path: target_path,
+                args: target_args,
+            },
+            Ty::Named {
+                path: concrete_path,
+                args: concrete_args,
+            },
+        ) => {
+            target_path == concrete_path
+                && target_args.len() == concrete_args.len()
+                && target_args
+                    .iter()
+                    .zip(concrete_args)
+                    .all(|(target, concrete)| match_target_ty(target, concrete, bindings))
+        }
+        (
+            Ty::Callable {
+                params: target_params,
+                ret: target_ret,
+            },
+            Ty::Callable {
+                params: concrete_params,
+                ret: concrete_ret,
+            },
+        ) => {
+            target_params.len() == concrete_params.len()
+                && target_params
+                    .iter()
+                    .zip(concrete_params)
+                    .all(|(target, concrete)| match_target_ty(target, concrete, bindings))
+                && match_target_ty(target_ret, concrete_ret, bindings)
+        }
+        _ => false,
+    }
+}
+
+fn match_target_len(
+    target: &TyArrayLen,
+    concrete: &TyArrayLen,
+    bindings: &mut BlockTargetBindings,
+) -> bool {
+    match (target, concrete) {
+        (TyArrayLen::Known(target), TyArrayLen::Known(concrete)) => target == concrete,
+        (TyArrayLen::Generic(name), TyArrayLen::Known(len)) => {
+            match bindings.lengths.get(name) {
+                Some(bound) => bound == len,
+                None => {
+                    bindings.lengths.insert(name.clone(), *len);
+                    true
+                }
+            }
+        }
+        _ => false,
+    }
+}
+
+/// 把类型里还残留的数组长度参数换成具体长度。
+///
+/// 类型检查阶段按接收者反推出来的长度绑定可能是数字（`[Int; 3]`），替换后
+/// 的返回类型才能和调用方的具体类型对上。
+pub fn substitute_generic_lengths(ty: Ty, lengths: &BTreeMap<String, usize>) -> Ty {
+    if lengths.is_empty() {
+        return ty;
+    }
+    match ty {
+        Ty::Array { element, len } => Ty::Array {
+            element: Box::new(substitute_generic_lengths(*element, lengths)),
+            len: match len {
+                TyArrayLen::Generic(name) => lengths
+                    .get(&name)
+                    .copied()
+                    .map(TyArrayLen::Known)
+                    .unwrap_or(TyArrayLen::Generic(name)),
+                len => len,
+            },
+        },
+        Ty::Item {
+            item_id,
+            name,
+            args,
+        } => Ty::Item {
+            item_id,
+            name,
+            args: args
+                .into_iter()
+                .map(|arg| substitute_generic_lengths(arg, lengths))
+                .collect(),
+        },
+        Ty::Import { path, args } => Ty::Import {
+            path,
+            args: args
+                .into_iter()
+                .map(|arg| substitute_generic_lengths(arg, lengths))
+                .collect(),
+        },
+        Ty::Named { path, args } => Ty::Named {
+            path,
+            args: args
+                .into_iter()
+                .map(|arg| substitute_generic_lengths(arg, lengths))
+                .collect(),
+        },
+        Ty::Pointer { is_const, inner } => Ty::Pointer {
+            is_const,
+            inner: Box::new(substitute_generic_lengths(*inner, lengths)),
+        },
+        Ty::Tuple(items) => Ty::Tuple(
+            items
+                .into_iter()
+                .map(|item| substitute_generic_lengths(item, lengths))
+                .collect(),
+        ),
+        Ty::TaskHandle(inner) => {
+            Ty::TaskHandle(Box::new(substitute_generic_lengths(*inner, lengths)))
+        }
+        Ty::Callable { params, ret } => Ty::Callable {
+            params: params
+                .into_iter()
+                .map(|param| substitute_generic_lengths(param, lengths))
+                .collect(),
+            ret: Box::new(substitute_generic_lengths(*ret, lengths)),
+        },
+        Ty::Unknown | Ty::Builtin(_) | Ty::Generic(_) => ty,
+    }
+}
+
 fn builtin_name(builtin: BuiltinType) -> &'static str {
     match builtin {
         BuiltinType::Bool => "Bool",

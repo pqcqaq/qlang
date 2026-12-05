@@ -1,4 +1,5 @@
-//! 长度泛型（W2）在 LLVM IR 后端的实例化行为：长度参数折叠成运行期常量。
+//! 长度泛型（W2）在 LLVM IR 后端的实例化行为：长度参数折叠成运行期常量，
+//! 隐式泛型 `extend` 块按具体接收者实例化。
 //!
 //! 这些用例都关掉 CLI 的文本特化路径（`QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION=off`），
 //! 所以金样锁定的是后端自己按长度单体化的输出：符号带 `_lenN`，数组 ABI 是
@@ -21,6 +22,19 @@ fn length_parameters_fold_to_constants_in_instantiated_bodies() {
         "fixtures/codegen/pass/length_generics_values.ql",
         "tests/codegen/pass/length_generics_values.ll",
         "length generics value folding",
+    );
+}
+
+/// 隐式泛型 `extend` 块（`extend [Int; N]`、`extend [T, N] [T; N]`）在接收者
+/// 敲定后按长度实例化：每个长度一个方法体，`self[N - 1]` 折叠成具体下标，
+/// 返回类型 `T` 换成具体元素类型。
+#[test]
+fn implicit_generic_extend_blocks_instantiate_per_receiver() {
+    run_length_generics_case(
+        "length_generics_extend_methods_llvm_ir",
+        "fixtures/codegen/pass/length_generics_extend_methods.ql",
+        "tests/codegen/pass/length_generics_extend_methods.ll",
+        "array length extend method instantiation",
     );
 }
 

@@ -83,55 +83,128 @@ pub(crate) fn block_instantiations(
     let mut blocks: HashMap<ItemId, Vec<ImplInstantiation>> = HashMap::new();
 
     for &item_id in &input.hir.items {
-        let generics = match &input.hir.item(item_id).kind {
-            ItemKind::Impl(impl_block) if !impl_block.generics.is_empty() => &impl_block.generics,
-            ItemKind::Extend(extend_block) if !extend_block.generics.is_empty() => {
-                &extend_block.generics
-            }
-            _ => continue,
-        };
-        let target = match &input.hir.item(item_id).kind {
-            ItemKind::Impl(impl_block) => impl_block.target,
-            ItemKind::Extend(extend_block) => extend_block.target,
+        let (target, generics) = match &input.hir.item(item_id).kind {
+            ItemKind::Impl(impl_block) => (impl_block.target, &impl_block.generics),
+            ItemKind::Extend(extend_block) => (extend_block.target, &extend_block.generics),
             _ => continue,
         };
         let target_ty = lower_type(input.hir, input.resolution, target);
-        let Ty::Item {
+        if let Ty::Item {
             item_id: target_item,
             args,
             ..
         } = &target_ty
-        else {
-            continue;
-        };
-        let Some(struct_args) = structs.get(target_item) else {
-            continue;
-        };
-
-        for args_concrete in struct_args {
-            let Some(instantiation) = instantiation_from_target(
-                input.hir,
-                input.resolution,
-                item_id,
-                generics,
-                &target_ty,
-                args,
-                args_concrete,
-            ) else {
-                continue;
-            };
-            let entry = blocks.entry(item_id).or_default();
-            if entry.iter().any(|existing| {
-                existing.substitutions == instantiation.substitutions
-                    && existing.lengths == instantiation.lengths
-            }) {
+        {
+            // 具名类型目标：原有路径，从结构体类型的实参位置读块实例化。
+            if generics.is_empty() {
                 continue;
             }
-            entry.push(instantiation);
+            let Some(struct_args) = structs.get(target_item) else {
+                continue;
+            };
+
+            for args_concrete in struct_args {
+                let Some(instantiation) = instantiation_from_target(
+                    input.hir,
+                    input.resolution,
+                    item_id,
+                    generics,
+                    &target_ty,
+                    args,
+                    args_concrete,
+                ) else {
+                    continue;
+                };
+                let entry = blocks.entry(item_id).or_default();
+                if entry.iter().any(|existing| {
+                    existing.substitutions == instantiation.substitutions
+                        && existing.lengths == instantiation.lengths
+                }) {
+                    continue;
+                }
+                entry.push(instantiation);
+            }
+            continue;
+        }
+
+        // 数组之类内建目标（`extend [T; N]`）：泛型可以隐式声明在目标类型里，
+        // 泛型名要从目标本身读；每个具体接收者类型都反推出一次实例化。
+        let block_instantiations = instantiations_from_builtin_target(input, item_id, &target_ty);
+        if !block_instantiations.is_empty() {
+            blocks.insert(item_id, block_instantiations);
         }
     }
 
     blocks
+}
+
+/// `extend` 的目标不是具名类型时，从所有具体类型反推块实例化。
+///
+/// `extend [T; N]` 的 `T` 和 `N` 没有写在泛型列表里，所以只能用目标类型
+/// 本身去和每个具体接收者类型对齐：`[Int; 3]` 得到 `T = Int`、`N = 3`。
+fn instantiations_from_builtin_target(
+    input: &CodegenInput<'_>,
+    item_id: ItemId,
+    target_ty: &Ty,
+) -> Vec<ImplInstantiation> {
+    let (type_names, length_names) = ql_typeck::target_generic_names(target_ty);
+    if type_names.is_empty() && length_names.is_empty() {
+        return Vec::new();
+    }
+    let mut instantiations = Vec::new();
+    for concrete in concrete_types(input) {
+        let Some(bindings) = ql_typeck::match_block_target(target_ty, &concrete) else {
+            continue;
+        };
+        if instantiations.iter().any(|existing: &ImplInstantiation| {
+            existing.substitutions == bindings.substitutions && existing.lengths == bindings.lengths
+        }) {
+            continue;
+        }
+        let type_args = bindings.type_arguments();
+        let length_args = bindings.length_arguments();
+        let receiver_ty = bindings.receiver_ty(target_ty);
+        instantiations.push(ImplInstantiation {
+            item_id,
+            substitutions: bindings.substitutions,
+            args: type_args,
+            receiver_ty: Some(receiver_ty),
+            lengths: bindings.lengths,
+            length_args,
+        });
+    }
+    // 符号必须与类型的记录顺序无关。
+    instantiations.sort_by_cached_key(instantiation_sort_key);
+    instantiations
+}
+
+/// 类型检查记录下来的、已经完全具体的类型，去重后按固定顺序排列。
+fn concrete_types(input: &CodegenInput<'_>) -> Vec<Ty> {
+    let mut types: Vec<Ty> = input
+        .typeck
+        .known_types()
+        .filter(|ty| !ty.contains_unresolved())
+        .cloned()
+        .collect();
+    types.sort_by_cached_key(crate::naming::ty_symbol_component);
+    types.dedup();
+    types
+}
+
+/// 一次实例化在签名排序里的稳定键：先类型实参，后长度实参。
+fn instantiation_sort_key(instantiation: &ImplInstantiation) -> Vec<String> {
+    let mut key = instantiation
+        .args()
+        .iter()
+        .map(crate::naming::ty_symbol_component)
+        .collect::<Vec<_>>();
+    key.extend(
+        instantiation
+            .length_args
+            .iter()
+            .map(crate::naming::length_symbol_component),
+    );
+    key
 }
 
 /// One direct call of a generic function, spelled in the terms of the body that

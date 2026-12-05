@@ -17,6 +17,7 @@ pub use checker::{
 };
 pub use drop_impl::{DropImpls, check_module as check_drop_module};
 pub use types::{
-    Ty, TyArrayLen, function_array_length_generics, lower_type, same_valueless_value,
-    structurally_comparable,
+    BlockTargetBindings, Ty, TyArrayLen, function_array_length_generics, lower_type,
+    match_block_target, same_valueless_value, structurally_comparable, substitute_generic_lengths,
+    target_generic_names,
 };

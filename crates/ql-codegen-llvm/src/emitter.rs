@@ -1332,7 +1332,16 @@ impl<'a> ModuleEmitter<'a> {
     fn block_is_generic(&self, item: hir::ItemId) -> bool {
         match &self.input.hir.item(item).kind {
             ItemKind::Impl(impl_block) => !impl_block.generics.is_empty(),
-            ItemKind::Extend(extend_block) => !extend_block.generics.is_empty(),
+            ItemKind::Extend(extend_block) => {
+                if !extend_block.generics.is_empty() {
+                    return true;
+                }
+                // 隐式泛型（`extend [T; N]`）没有写在泛型列表里，只能从目标
+                // 类型本身读：只要目标里出现泛型名，这个块就按实例化发射。
+                let target = lower_type(self.input.hir, self.input.resolution, extend_block.target);
+                let (type_names, length_names) = ql_typeck::target_generic_names(&target);
+                !type_names.is_empty() || !length_names.is_empty()
+            }
             _ => false,
         }
     }
