@@ -104,6 +104,7 @@ The regression test `executable_examples_build_and_run` builds each of these 96 
 | `99_sync_string_index_and_iterator.ql` | `String` is indexable: `s[i]` reads one byte as an `Int` in `0..=255` (the index must be an `Int`, a negative literal is a compile-time error, and the upper bound is a runtime length), and `for byte in s` iterates the same bytes; the iterable may be a `String` place, a literal, or a `const`/`static` | `42` |
 | `100_sync_string_iteration_in_main.ql` | `for byte in text` over a `let`-bound local of `main`'s body: the loop's length is projected in the loop header, so it is read after the binding is stored (an entry-block read loaded an uninitialized slot and crashed) | `42` |
 | `101_sync_string_iteration_over_local_binding.ql` | the same shape inside a called function, where the stale entry-block read did not crash but yielded a length of 0, so the loop never ran and the function silently returned a wrong answer | `42` |
+| `105_sync_free_of_non_owned_string_is_refused.ql` | the `free_string` ownership gate: a literal is refused with a non-zero status while the process survives and the literal stays readable, a `malloc`-owned `String` still frees with `0`, and freeing it a second time is refused instead of trapping | `42` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

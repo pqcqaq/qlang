@@ -549,6 +549,12 @@ fn executable_examples_build_and_run() {
                 "ramdon_tests/executable_examples/104_sync_generic_array_length.ql",
             expected_exit: 49,
         },
+        ExecutableExampleCase {
+            name: "sync_free_of_non_owned_string_is_refused",
+            source_relative:
+                "ramdon_tests/executable_examples/105_sync_free_of_non_owned_string_is_refused.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
