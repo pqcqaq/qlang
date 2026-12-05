@@ -72,6 +72,14 @@ pub enum Rvalue {
     Call {
         callee: Operand,
         args: Vec<CallArgument>,
+        /// The concrete type arguments this call pinned down for a generic
+        /// callee, in the callee's declaration order; empty for every
+        /// non-generic call, and for a generic call whose arguments did not
+        /// make every type parameter concrete.
+        ///
+        /// It is a property of this call site, not of the callee: the same
+        /// generic function is instantiated once per distinct list.
+        type_arguments: Vec<ql_typeck::Ty>,
     },
     Binary {
         left: Operand,

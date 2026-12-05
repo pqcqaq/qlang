@@ -311,7 +311,7 @@ fn render_rvalue(hir: &hir::Module, body: &crate::MirBody, value: &Rvalue) -> St
                 )
             }
         }
-        Rvalue::Call { callee, args } => format!(
+        Rvalue::Call { callee, args, .. } => format!(
             "{}({})",
             render_operand(body, callee),
             args.iter()

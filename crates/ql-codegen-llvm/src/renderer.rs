@@ -6846,7 +6846,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         match value {
             Rvalue::Use(operand) => Some(self.render_operand(output, operand, span)),
             Rvalue::Question(operand) => Some(self.render_operand(output, operand, span)),
-            Rvalue::Call { callee, args } => {
+            Rvalue::Call { callee, args, .. } => {
                 if let Operand::Place(place) = callee
                     && place.projections.is_empty()
                     && let Some(closure_id) = self

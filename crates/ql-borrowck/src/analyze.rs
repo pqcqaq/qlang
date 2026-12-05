@@ -689,7 +689,7 @@ impl<'a> BodyAnalyzer<'a> {
             Rvalue::RepeatArray { value, .. } => {
                 self.read_or_consume_operand(states, refinements, value, span, reporter);
             }
-            Rvalue::Call { callee, args } => {
+            Rvalue::Call { callee, args, .. } => {
                 let mut reporter = reporter;
                 let pending_consume = self.classify_move_receiver_operand(
                     states,
@@ -2949,7 +2949,7 @@ impl<'a> BodyAnalyzer<'a> {
                 .flat_map(|item| self.closure_ids_in_operand(states, item))
                 .collect(),
             Rvalue::RepeatArray { value, .. } => self.closure_ids_in_operand(states, value),
-            Rvalue::Call { callee, args } => {
+            Rvalue::Call { callee, args, .. } => {
                 let callee_ids = self.closure_ids_in_operand(states, callee);
                 self.record_closure_escapes(
                     &callee_ids,

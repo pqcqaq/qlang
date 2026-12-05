@@ -844,7 +844,7 @@ impl<'a> ModuleEmitter<'a> {
             Rvalue::RepeatArray { value, .. } => {
                 self.collect_operand_function_values(value, queue);
             }
-            Rvalue::Call { callee, args } => {
+            Rvalue::Call { callee, args, .. } => {
                 if let Some(function) = self.resolve_direct_callee_function(callee) {
                     queue.push_back(function);
                 }
@@ -2047,7 +2047,7 @@ impl<'a> ModuleEmitter<'a> {
                     );
                 }
             }
-            Rvalue::Call { callee, args } => {
+            Rvalue::Call { callee, args, .. } => {
                 self.validate_direct_local_capturing_closure_operand(
                     callee,
                     true,
@@ -2820,7 +2820,7 @@ impl<'a> ModuleEmitter<'a> {
                     );
                 }
             }
-            Rvalue::Call { callee, args } => {
+            Rvalue::Call { callee, args, .. } => {
                 self.validate_ordinary_control_flow_capturing_closure_operand(
                     block_id,
                     callee,
@@ -3002,7 +3002,7 @@ impl<'a> ModuleEmitter<'a> {
             Rvalue::RepeatArray { value, .. } => {
                 self.collect_const_closure_targets_in_operand(value, queue, seen);
             }
-            Rvalue::Call { callee, args } => {
+            Rvalue::Call { callee, args, .. } => {
                 self.collect_const_closure_targets_in_operand(callee, queue, seen);
                 for arg in args {
                     self.collect_const_closure_targets_in_operand(&arg.value, queue, seen);
@@ -4464,7 +4464,7 @@ impl<'a> ModuleEmitter<'a> {
         async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
         span: Span,
     ) {
-        let Rvalue::Call { callee, args } = value else {
+        let Rvalue::Call { callee, args, .. } = value else {
             return;
         };
         if let Some(function) = self.resolve_direct_callee_function(callee)
@@ -6465,7 +6465,7 @@ impl<'a> ModuleEmitter<'a> {
             ),
             Rvalue::Cast { ty, .. } => Some(ty.clone()),
             Rvalue::SizeOf { .. } => Some(Ty::Builtin(BuiltinType::Int)),
-            Rvalue::Call { callee, args } => {
+            Rvalue::Call { callee, args, .. } => {
                 if let Some(function) = self.resolve_direct_callee_function(callee) {
                     let Some(signature) = self.signature_for_call(
                         &function,
