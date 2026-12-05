@@ -207,6 +207,12 @@ struct Checker<'a> {
     body_depth: usize,
     /// 按块作用域记录仍未消费的任务句柄，块退出时统一检查仿射性。
     task_handle_scopes: Vec<Vec<PendingTaskHandle>>,
+    /// 已经被消费或转移走的句柄局部变量。
+    ///
+    /// 句柄可以来自函数参数、字段/数组投影或别的句柄的转移，这些形态
+    /// 不进入待消费表（它们不属于本函数创建的责任）。若之后对被消费过的
+    /// 名字再消费一次，仍需按 T-01 报错，因此用这份集合记住历史。
+    task_handle_consumed: HashSet<LocalId>,
 }
 
 /// 一个块作用域内尚未消费的任务句柄。
@@ -255,6 +261,7 @@ impl<'a> Checker<'a> {
             question_plans: HashMap::new(),
             body_depth: 0,
             task_handle_scopes: Vec::new(),
+            task_handle_consumed: HashSet::new(),
             current_generic_bounds: BTreeMap::new(),
             ignored_impls,
         }
@@ -1510,6 +1517,12 @@ impl<'a> Checker<'a> {
     /// 再次消费就是仿射性违规。
     fn consume_task_handle(&mut self, local_id: LocalId, span: Span) {
         if self.take_pending_task_handle(local_id).is_some() {
+            self.task_handle_consumed.insert(local_id);
+            return;
+        }
+        // 句柄可能来自参数、投影或此前的转移，这类形态不在待消费表里，
+        // 消费它是合法的；只有确实被消费/转移过的名字再消费一次才报错。
+        if !self.task_handle_consumed.contains(&local_id) {
             return;
         }
         let name = self.module.local(local_id).name.clone();
@@ -1529,7 +1542,41 @@ impl<'a> Checker<'a> {
         let Some(local_id) = self.task_handle_binding_local(expr_id) else {
             return;
         };
-        let _ = self.take_pending_task_handle(local_id);
+        if self.take_pending_task_handle(local_id).is_some() {
+            self.task_handle_consumed.insert(local_id);
+        }
+    }
+
+    /// 句柄赋值 `target = value`：把消费责任从右值转移到目标局部变量（T-01）。
+    ///
+    /// 目标原先持有的未消费句柄若被直接覆盖，就是一次静默丢弃，按仿射性
+    /// 规则报错；目标是一个新绑定的局部变量时，它从这一行起被登记为待消费。
+    /// 写进字段/数组元素的句柄属于聚合值的拥有者，不在这里登记仿射性。
+    fn check_task_handle_assignment(&mut self, left: ExprId, right: ExprId) {
+        let Some(local_id) = self.task_handle_binding_local(left) else {
+            return;
+        };
+        if self.take_pending_task_handle(local_id).is_some() {
+            let name = self.module.local(local_id).name.clone();
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "task handle `{name}` is overwritten before it is consumed; join, try_join, cancel or std.task.detach it"
+                ))
+                .with_label(
+                    Label::new(self.module.expr(left).span)
+                        .with_message("handle overwritten here"),
+                ),
+            );
+        }
+        self.task_handle_consumed.remove(&local_id);
+        // 右值来自另一个局部句柄时，所有权从它转移到这里：摘掉它的待消费
+        // 记录并记为已转移，之后再用它会命中「已消费或已移动」诊断。
+        if let Some(source) = self.task_handle_binding_local(right)
+            && self.take_pending_task_handle(source).is_some()
+        {
+            self.task_handle_consumed.insert(source);
+        }
+        self.push_pending_task_handle(local_id, self.module.expr(left).span);
     }
 
     fn take_pending_task_handle(&mut self, local_id: LocalId) -> Option<Span> {
@@ -5665,6 +5712,13 @@ impl<'a> Checker<'a> {
                     }
                     AssignmentTargetPolicy::SkipValueType => self.check_expr(right, None),
                 };
+                // 句柄赋值也是一次所有权转移（T-01/T-08）：目标变量接管右值
+                // 句柄的消费责任，目标原先持有的未消费句柄必须先被消费。
+                if matches!(&left_ty, Ty::TaskHandle(_))
+                    || matches!(&right_ty, Ty::TaskHandle(_))
+                {
+                    self.check_task_handle_assignment(left, right);
+                }
                 if assignment_policy == AssignmentTargetPolicy::EnforceValueType {
                     self.report_type_mismatch(right, &left_ty, &right_ty, "assignment");
                     left_ty
