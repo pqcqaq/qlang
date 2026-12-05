@@ -23,7 +23,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 ### 没有内置容器
 
 - 没有语言级 `Box`；`Box[Int]` 报 `unresolved type `Box``。`std.memory` 有库级的 `Box[T] { pointer: *mut T }` 与 `Block`，是 `pub struct` 而不是内建类型。
-- 没有语言内置的 `Vec`。可增长数组现在是 `std.array` 的库级模式：`struct Vec[T] { store: *mut T, length: Int, capacity: Int }` 加 11 个 `vec_*` 函数（`vec_new` / `vec_push` / `vec_set` / `vec_len` / `vec_capacity` / `vec_free` 等，`realloc` / `free` 走 `extern "c"`）。回归：`ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql`（退出码 142）、`fixtures/codegen/pass/vec_grow_container.ql`。
+- 没有语言内置的 `Vec`。可增长数组现在是 `std.array` 的库级模式：`struct Vec[T] { store: *mut T, length: Int, slots: Int }` 加 `impl[T] Vec[T]` 的 10 个方法（`new`、`&self` 的 `len` / `capacity` / `is_empty` / `at`、`var self` 的 `set` / `push` / `pop` / `clear`、`move self` 的 `free`；`realloc` / `free` 走 `extern "c"`，另有 `vec_alloc` / `vec_release` 两个非泛型入口）。回归：`ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql`（退出码 142）、`fixtures/codegen/pass/vec_grow_container.ql`。
 - 堆入口仍只有两条：codegen 内联的 runtime 支持，以及用户自己 `extern "c"` 声明 `malloc` / `realloc` / `free`。证据：`crates/ql-codegen-llvm/src/emitter.rs` 的 `render_runtime_heap_declarations`。没有语言级 `alloc` / `dealloc`。
 - 裸指针的缺口已补齐：`*p = v` 写穿、指针加减整数、指针相减、指针有序比较、指针互转与指针转整数都已实现（见 `## 已修的阻塞项`）。`&arr[i]` / `&holder.field` 取地址自 2026-12-03 起也已可用；裸指针的 `*` 偏移仍没有越界检查，但**定长数组按运行期下标取值**在 2026-12-05 起先 `icmp ult` 再 `getelementptr`，越界 `llvm.trap`。
 
@@ -53,7 +53,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 数组类型只有 `{ element, len }`。证据：`crates/ql-typeck/src/types.rs:17`。
 - 数组字面量不能拼接：`[a, 4]` 报 `array literal item has type mismatch`。
 - `a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`；`extend [Int; N]` 能补上这类方法，但泛型接收者还不能生成代码。
-- `std.array` 现在有 21 个 `pub fn`：10 个定长数组 helper 加 11 个 `vec_*`（实测于 2026-12-04）。可增长容器只到库级模式（见 `### 没有内置容器`），没有语言内置容器类型。
+- `std.array` 现在有 22 个 `pub fn`：10 个定长数组 helper 加 `Vec[T]` 的 10 个方法与 `vec_alloc` / `vec_release`（实测于 2026-12-05）。可增长容器只到库级模式（见 `### 没有内置容器`），没有语言内置容器类型。
 - 关联容器有了库级实现：`std.hashmap` 的 `MapIntInt` 是 `Int` 到 `Int` 的开放寻址表（`map_new` / `map_insert` / `map_get` / `map_remove` / `map_contains` 等，实测于 2026-12-02）。够写以 `Int` 为键的符号表索引；键类型要换成 `String` 还得自己写一份。
 - 编译器需要可增长的 token 流、诊断表、符号表、图节点表。`Vec[T]` 模式够表达，但缺语言层容器与容量/生命周期便利。
 
@@ -106,7 +106,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 裸指针（2026-11-29）。`*const T` / `*mut T` 类型、`&x` 取地址、`*p` 解引用、`none` 空值、指针 `==` / `!=` 已实现，解引用与取地址要求 `unsafe {}`。实现在 `crates/ql-ast/src/expr.rs` 的 `UnaryOp::Deref` / `AddressOf`、`crates/ql-parser/src/parser/expr.rs` 的一元产生式、`crates/ql-typeck/src/typing.rs` 的 `require_unsafe_context`、`crates/ql-codegen-llvm/src/abi.rs` 的 `Ty::Pointer` 映射。回归：`ramdon_tests/executable_examples/64_sync_raw_pointer_address_and_deref.ql`（退出码 66）、`65_sync_raw_pointer_none_null_values.ql`（退出码 42）、`tests/codegen/pass/raw_pointers.ll`。当时未做的 `*p = v` 赋值与指针算术已在 2026-11-30 补齐（见下方条目）；`*const` 到 `*mut` 的隐式转换仍需显式 cast。
 - 整数常量归一化（2026-11-29）。十六进制、二进制、八进制、下划线写法现在先转成十进制再进 LLVM IR。实现在 `crates/ql-codegen-llvm/src/literals.rs`，接线在 `crates/ql-codegen-llvm/src/renderer.rs` 的三处常量渲染与 `src/analysis.rs` 的两处 match pattern 渲染。回归：`ramdon_tests/executable_examples/61_sync_integer_literal_radix_normalization.ql` 与 `tests/codegen/pass/integer_literal_radix_normalization.ll`。
 - 裸指针写穿与算术（2026-11-30）。`*p = v`、`p + n` / `p - n`、指针相减、指针有序比较、`&x` 的 const 跟随绑定、指针互转与指针转整数已实现。回归：`ramdon_tests/executable_examples/66_sync_raw_pointer_write_through_and_arithmetic.ql`（退出码 42）、`67_sync_raw_pointer_binding_address_identity.ql`（42）、`70_sync_raw_pointer_retype_and_address_casts.ql`（42）、`71_sync_raw_pointer_loop_address_of.ql`（42），以及 `fixtures/codegen/pass/pointer_write_through_and_arithmetic.ql`、`pointer_casts.ql`。仍未做：`&arr[i]` / `&holder.field` 取地址、越界偏移检查、整数转指针。
-- 可增长 `Vec` 库模式（2026-11-30）。`std.array` 增加 `vec_*` 函数（今天 11 个），`Vec[T]` 用裸指针与 `extern "c"` 的 `realloc` / `free` 表达。回归：`ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql`（退出码 142）与 `tests/codegen/pass/vec_grow_container.ll`。2026-12-01 的 API 收敛删掉了 `vec_at_or`，现存 12 个（实测于 2026-12-02）。
+- 可增长 `Vec` 库模式（2026-11-30，2026-12-05 方法化）。`std.array` 的 `Vec[T]` 用裸指针与 `extern "c"` 的 `realloc` / `free` 表达；2026-12-05 起表面是 `impl[T] Vec[T]` 的 10 个方法（`&self` 读、`var self` 改、`move self` 释放），11 个 `vec_*` 自由函数已删。回归：`ramdon_tests/executable_examples/69_sync_growable_vec_with_heap_allocation.ql`（退出码 142）与 `tests/codegen/pass/vec_grow_container.ll`。2026-12-01 的 API 收敛删掉了 `vec_at_or`（当时 12 个），2026-12-05 方法化之后`vec_*` 自由函数一个不剩，只剩 `vec_alloc` / `vec_release` 两个非泛型分配器入口。
 - 泛型返回类型从调用实参推断（2026-11-30）。`fn identity[T](value: T) -> T` 这类返回类型可复用实参类型。实现在 `crates/ql-typeck/src/types.rs` 与 `typing.rs`，回归 `crates/ql-typeck/tests/generics.rs`。
 - 跨包导入值的模块限定 bridge（2026-11-30）。依赖 `stdlib` 的项目可以导入并使用其公开函数与类型。实现在 `crates/ql-cli/src/dependency_bridge_package_import_values.rs` 与 `dependency_bridge_package_imports.rs`。
 - `var self` 按引用写回（2026-11-30）。`extend` 方法的 `var self` 现在写回调用方。回归：`ramdon_tests/executable_examples/72_sync_var_self_receiver_write_back.ql`（退出码 42）与 `tests/codegen/pass/var_self_receiver_write_back.ll`。
@@ -180,7 +180,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 目标：lexer、parser、HIR 三步能用 Qlang 重写。
 
-- 可增长集合：`Vec[T]` 库模式已落地（`push`、`len`、索引已有）；仍缺语言内置容器与 `into` 数组、自动容量/析构规则。
+- 可增长集合：`Vec[T]` 库模式已落地（`push`、`len`、`at`/`set` 已有）；仍缺语言内置容器与 `into` 数组、自动容量/析构规则。
 - `HashMap` 或等价的关联容器，供符号表用。现状：`std.hashmap` 有 `MapIntInt`（开放寻址，`Int` 键到 `Int` 值，含 `map_insert` / `map_get` / `map_remove` / `map_contains` / `map_len`），`String` 键的容器还没写。字符串符号表要先解决 `String` 键的哈希与所有权。
 - 泛型 struct 与泛型函数体直接 lower，不再只靠调用点展开。现状：上下文推断字面量的泛型 struct 可用；泛型 impl 方法按实例 lower（2026-12-01）；泛型 free function 体按调用点实例 lower 且支持泛型体内延迟实例化（2026-12-05）。仍缺长度泛型实例化与跨包 `.qi` 泛型。
 - 完整 `match`：或模式、元组模式、嵌套 pattern、整数范围、struct 解构。现状（2026-12-02 实测）：嵌套 pattern、payload 绑定、guard 与 struct 解构可用；或模式、元组模式、整数范围仍报 ``expected `=>` in match arm`` 或 `expected expression`。

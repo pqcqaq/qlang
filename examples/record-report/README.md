@@ -142,7 +142,7 @@ rejected-total          16
   `map_insert`（回 `Result[Bool, MapError]`）、`map_get`（回 `Option[Int]`，不再收回退值）、
   `map_len`、`map_capacity`、`map_slot_used`、`map_slot_key`、`map_slot_value`，
   以及 `MapIntInt` 自己的 `.free()`
-* **std.array**：类型 `Vec`，`vec_new`、`vec_push`、`vec_len`、`vec_free`、`vec_alloc`、
+* **std.array**：类型 `Vec`，`Vec.new`、`.push`、`.len`、`.free`、`.at`、`.set`、
   `vec_release`（`Vec[StoreAgg]` 存门店聚合行；排序是 lib 里手写的 `sort_stores`，
   没用 `std.array.sort` —— 它要的 `before` 闭包得按指针读）
 * **std.memory**：`alloc_bytes`、`release_bytes`（`Out` 的字节缓冲）

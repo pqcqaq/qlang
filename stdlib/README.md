@@ -62,9 +62,9 @@
 `Vec[T]` 是堆上的可增长容器，比数组多出运行期长度：
 
 - 分配：`vec_alloc` / `vec_release` / `vec_element_size`（后两者与 `realloc` / `free` 直接对应，**非泛型**）
-- 容器：`vec_new(capacity)`、`vec_len`、`vec_capacity`、`vec_is_empty`、`vec_set`、`vec_push`（容量从 4 起步翻倍）、`vec_pop`、`vec_clear`、`vec_free`
+- 容器（`Vec[T]` 的方法，2026-12-05 起）：`Vec.new(capacity)`、`&self` 的 `len`/`capacity`/`is_empty`/`at`、`var self` 的 `set`/`push`（容量从 4 起步翻倍）/`pop`/`clear`、`move self` 的 `free
 
-`vec_set` 与 `vec_push` 通过共享存储写元素，`vec_set` 只回状态（`0` 写成、`1` 下标越界）。元素读取走 `Option`：`at` 一族只服务定长数组，`Vec[T]` 的下标访问待 B06 后半（`Vec.at -> Option[T]`）落地。
+`var self` 的四个方法 `set` / `push` / `pop` / `clear` 就地改调用者**自己的绑定**——接收者按 place 传，所以不需要 `values = vec_push(values, x)` 这种交回，也因此只能对 `var` 绑定调用（对 `let` 绑定调 `push` 报 ``cannot call a `var self` method through immutable binding``）；`push` 容量从 4 起步翻倍，`set` 只回 `Bool`（`false` 表示下标越过当前长度）。`at`（定长数组与 `Vec[T]` 各一个）一律回 `Option[T]`，读不到就是 `Option.None`，不再有 `-1` 或回退值。`var` 参数目前不存在，所以改一个**参数**里的 `Vec` 仍只能由调用者自己持有绑定。
 
 ### `std.option`
 

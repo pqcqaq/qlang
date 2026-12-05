@@ -94,7 +94,7 @@ fn main() -> Int {
 
 > **订正（2026-12-02，实测于 2026-12-02）**：本节初稿写「`div` 用 `(Int, Bool)` 而不是 `Option[Int]`：解释器返回值是二元组」，2026-12-01 的订正写「`Option[Int]` 是目标形态，下方签名仍描述**今天**的实现」。**这两句今天都不是现状**：`stdlib/packages/core/src/lib.ql` 里是 `pub fn div(value: Int, divisor: Int) -> Option[Int]`、`rem(value: Int, divisor: Int) -> Option[Int]`，`(Int, Bool)` 与 `quotient_or_zero_int`/`remainder_or_zero_int` 一族已随 `4c350b21` 删除。下面的示例已按实测重写。
 
-### `std.array`：17 → 12（另加 13 个 `vec_*` 与 `Vec[T]`）
+### `std.array`：17 → 12（另加 `Vec[T]` 的 10 个方法 —— 历史版本写作「13 个 `vec_*`」）
 
 职责是「任意元素类型的切片结构操作」，与 `core` 的分界是：**结构归 `array`，算术归 `core`**。
 
@@ -332,13 +332,13 @@ fn main() -> Int {
 | 包 | 原 | 现 | 净变化 |
 | --- | --- | --- | --- |
 | `std.core` | 55 | 16 | -39 |
-| `std.array` | 17 | 12（+13 个 `vec_*`） | -5 |
+| `std.array` | 17 | 12（+`Vec[T]` 的 10 个方法） | -5 |
 | `std.option` | 6 | 10 | +4 |
 | `std.result` | 10 | 12 | +2 |
 | `std.test` | 83 | 6 | -77 |
 | 合计 | 171 | 69 | **-102** |
 
-`std.array` 的 13 个 `vec_*` 与 `Vec[T]` 是在本文成稿后新增的堆容器层，不在 §3 表内；上表「现」列计入它们后 `std.array` 实际是 21 个 `pub fn`（10 个定长 helper + 11 个 `vec_*`，实测于 2026-12-04），五包合计 65。迁移完成后的实测（2026-11-30）：`ql test stdlib` 6 passed / 0 failed、`ql project emit-interface --check stdlib` 6 个 `ok interface`。**这两个数已被包数扩张取代，订正（2026-12-01）**：HEAD `61fbcbf4` 上 `ql test stdlib` 是 **11 passed / 0 failed**、`ql project emit-interface --check stdlib` 是 **11 个 `ok interface`**（`target/api-audit/report.md` 的基线实测）。**再订正（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`）**：`stdlib` 已是 **12 个包**（多了 `std.out` / `std.input`），`ql test stdlib` 是 **13 passed / 0 failed**、`ql project emit-interface --check stdlib` 是 **13 个 `ok interface`**、`ql check --sync-interfaces stdlib` 是 **14 行 `ok:`**（12 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）。上表的 171 → 69 是五包时代的账，不能与今天全库的 176 个 `pub fn`（138 自由 + 38 方法，实测于 2026-12-04）直接相加。**另注**：同一份文档 §7 原写 `6 passed / 6 ok interface`，与它自己的 `:443` 的 11 个 `ok interface` 互相矛盾；11 是当时的正确值。**再订正（2026-12-03 实测，HEAD `e7e2da64`）**：今天 `ql test stdlib` **13 passed / 0 failed**、`ql project emit-interface --check stdlib` **13 个 `ok interface`**、十二包合计 **176 = 138 个自由函数 + 38 个类型上的方法**（2026-12-04 复测）。
+`std.array` 的 `Vec[T]` 是在本文成稿后新增的堆容器层，不在 §3 表内；**2026-12-05 方法化**：那 11 个 `vec_*` 自由函数已删，表面改成 `impl[T] Vec[T]` 的 10 个方法（`new`、`&self` 的 `len`/`capacity`/`is_empty`/`at`、`var self` 的 `set`/`push`/`pop`/`clear`、`move self` 的 `free`），只剩 `vec_alloc` / `vec_release` 两个非泛型分配器入口。上表「现」列计入它们后 `std.array` 实际是 22 个 `pub fn`（10 个定长 helper + 10 个方法 + 2 个分配器入口，实测于 2026-12-05），五包合计 66。迁移完成后的实测（2026-11-30）：`ql test stdlib` 6 passed / 0 failed、`ql project emit-interface --check stdlib` 6 个 `ok interface`。**这两个数已被包数扩张取代，订正（2026-12-01）**：HEAD `61fbcbf4` 上 `ql test stdlib` 是 **11 passed / 0 failed**、`ql project emit-interface --check stdlib` 是 **11 个 `ok interface`**（`target/api-audit/report.md` 的基线实测）。**再订正（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`）**：`stdlib` 已是 **12 个包**（多了 `std.out` / `std.input`），`ql test stdlib` 是 **13 passed / 0 failed**、`ql project emit-interface --check stdlib` 是 **13 个 `ok interface`**、`ql check --sync-interfaces stdlib` 是 **14 行 `ok:`**（12 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）。上表的 171 → 69 是五包时代的账，不能与今天全库的 169 个 `pub fn`（122 自由 + 47 方法，实测于 2026-12-05）直接相加。**另注**：同一份文档 §7 原写 `6 passed / 6 ok interface`，与它自己的 `:443` 的 11 个 `ok interface` 互相矛盾；11 是当时的正确值。**再订正（2026-12-03 实测，HEAD `e7e2da64`）**：今天 `ql test stdlib` **13 passed / 0 failed**、`ql project emit-interface --check stdlib` **13 个 `ok interface`**、十二包合计 **176 = 138 个自由函数 + 38 个类型上的方法**（2026-12-04 复测）。**再订正（2026-12-05 实测）**：`std.array` 的 `Vec[T]` 方法化之后全库是 **169 = 122 个自由函数 + 47 个类型上的方法**（`std.array` 的自由函数 21→12、方法 0→10；`std.out` 同日在 `6011cd24` 少了 5 个 `pub fn`）。
 
 ## 4. 命名规则
 
