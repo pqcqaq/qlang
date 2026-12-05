@@ -11,16 +11,16 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（187 个 .rs、804 个 `#[test]`；2026-12-05 实测） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（189 个 .rs、806 个 `#[test]`；2026-12-05 实测） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（442 个 .ql）、`tests/codegen/pass/`（170 个 golden：157 个 .ll + 6 个 .h + 7 个 .txt；2026-12-05 实测） |
+| 代码生成 golden | `fixtures/codegen/pass/`（446 个 .ql）、`tests/codegen/pass/`（174 个 golden：161 个 .ll + 6 个 .h + 7 个 .txt；2026-12-05 实测） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（21 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
-| 可执行 smoke | `ramdon_tests/`（322 个跟踪文件：`executable_examples` 98 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
+| 可执行 smoke | `ramdon_tests/`（326 个跟踪文件：`executable_examples` 102 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
 
-规模：`crates/` 下 1096 个 .rs、496987 行（约 49.7 万，含测试）。提交 2707，最近提交 2026-12-05。
+规模：`crates/` 下 1098 个 .rs、499341 行（约 49.9 万，含测试）。提交 2723，最近提交 2026-12-05。
 
-17 个 lib crate 的 `src/lib.rs` 是门面，合计 390 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
+17 个 lib crate 的 `src/lib.rs` 是门面，合计 407 行（拆分前 45444 行）。门面只含 `//!` 文档、`mod` 声明与 `pub use` 白名单。逐 crate 行数见 [仓库结构](/architecture/repository-structure)。
 
 仓库没有 `.github/`、`spec/`、`rfcs/`、`benchmarks/`。因此没有 CI，也没有基准测试。
 
@@ -100,6 +100,8 @@ specialization 先把调用点展开成具体实例，实例本身已无泛型�
 
 `==` / `!=` 对**聚合值按结构比较**（**2026-12-04 实测**）：struct 逐声明字段、数组与元组逐元素、enum 先比 tag 再比载荷、`String` 字段按内容（`memcmp`）、裸指针字段按地址；类型检查与后端共用同一个判据 `structurally_comparable`（`crates/ql-typeck/src/types.rs`，由 `equality_compatible` 调用），所以不再有「`ql check` 通过、`ql build` 才拒绝」的分裂。不能比较的类型（`Char`、`Bytes`、`Void`、`Never`、函数值、`TaskHandle`）在类型检查阶段报 ``equality operator `==` expects structurally comparable operands, found `Holder` and `Holder` ``。回归：`ramdon_tests/executable_examples/96_sync_aggregate_equality.ql`（退出码 42）、`tests/codegen/pass/aggregate_equality.ll`；`std.test` 的 `assert_eq`／`assert_ne` 因此对数组与 enum 也真比较。
 
+方法接收者有五种拼写（**2026-12-05 实测**，`5c827553` 与 `7b2198fa`）：`&self`、`&mut self`、`self`、`var self`、`move self`。`&mut self` 是 `var self` 的另一种拼写——两者生成的 IR 除 ModuleID / `source_filename` / 函数名外逐字节相同（golden `tests/codegen/pass/ref_mut_self_receiver_write_back.ll` 与 `var_self_receiver_write_back.ll`），调用点同样要求可写 place。`&self` 是新增语义：接收者按 place 传入、方法体只读，调用点不要求可写 place（`let` 绑定、参数、临时值、字段投影都能调），写 `self.f` 报 ``cannot assign to immutable receiver `self`; use `var self```。三者都不是新类型：方法体里 `self` 的类型仍是 impl 目标类型，`&self` 里 `(&self) as *const T` 一次就得到**调用者的 place**，所以 `std.string` 的 `address_of` / `width_of` 这类函数体搬进 `extend String` 作 `&self` 方法后一行未改即正确。跨包可用：依赖包声明 `&self` / `&mut self` 的方法，消费者两种都能调（`crates/ql-cli/tests/project_run_dependency_ref_self_receiver.rs`，退出码 44）。`std.string` 的 10 个只读方法已改成 `&self`。**仍不做**：接收者重载（`fn f(self)` 与 `fn f(&self)` 同名仍判 duplicate）、借用/别名检查（`&self` 与 `&mut self` 不互斥、调用期间改写 place 不报）、生命周期；`&self` 因此**不是可逃逸的 `&T` 值**，共享所有权仍走裸指针 + `unsafe`。`extend` 的**非 `pub` 成员仍不随被复制的泛型体一起进消费者包**，所以 `address_of` / `width_of` 只能留作包内自由函数（`stdlib/packages/string/tests/smoke.ql` 会报 ``unknown member `width` on type `String```）。
+
 `ql mir`、`ql ownership`、`ql runtime`、`ql fmt` 对单文件均有输出。
 
 `ql runtime` 打印 `runtime requirements: none` 这类要求清单。
@@ -159,7 +161,7 @@ task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定�
 
 成员是 12 个 std 包加 1 个示例：`packages/{array,core,hashmap,in,io,memory,option,out,result,strconv,string,test}`（`in` 是 `std.input`、`out` 是 `std.out`）与 `examples/starter`。
 
-各包规模（`src/lib.ql`，**实测于 2026-12-04（HEAD `06cc7bac`）**，`^pub fn ` 与 `^    pub fn ` 分别计数、行数含空行）：`std.array` 237 行 / 21 个自由 fn（10 个定长 helper + 11 个 `vec_*`），`std.core` 154 / 16，`std.option` 82 / 10，`std.result` 102 / 12，`std.test` 53 / 6，`std.string` 827 / **2 个自由函数 + 20 个方法**（`extend String` 19 个方法加 `cell` / `set_byte`；自由函数 `adopt` / `join[N](values: [String; N], separator: String)`），`std.memory` 190 / 19，`std.io` 701 / **12 个自由函数 + 8 个方法**（`FileHandle` 的 `is_open`/`read`/`write`/`seek`/`size`/`close` 加 `File` 的 `close`/`view`），`std.strconv` 251 / 6，`std.hashmap` 614 / **15 个自由函数 + 1 个方法**（`free`），`std.out` 790 / **16 个自由函数 + 11 个方法**（`Line`），`std.input` 359 / 4。十二包合计 **179** 个 `pub fn`（**139 个自由函数 + 40 个类型上的方法**）。实测命令：脚本 `target/lead10/counts3.py`，或 `Select-String -Path stdlib\packages\*\src\lib.ql -Pattern '^pub fn '`（139）、`-Pattern '^    pub fn '`（40）。本轮（`ee47f11c`、`dfac2703`）删掉 hashmap / option / result / in / memory 里审计判为多余的绕行、给 `std.string` 加了 `cell` / `adopt` / `set_byte`，五个包合计减少 66 行、`std.string` 净增 26 行；随后 `out` / `in` / `strconv` 里各一份的私有 `text_base` / `build` / `store_byte` 也换成同三个原语（`out` 827→790、`in` 389→359、`strconv` 275→251，共减 112 行，`pub fn` 不变），`pub fn` 从 176 涨到 179；`join` 随后从 `(values: *const String, count: Int, separator: String)` 改回泛型数组形态（2026-12-04 实测：依赖里 `pub fn join[N](values: [String; N], separator: String)` 由消费者以 `join(values, "-")` 调用，退出码 42）。
+各包规模（`src/lib.ql`，**实测于 2026-12-05**，`^pub fn ` 与 `^    pub fn ` 分别计数、行数含空行）：`std.array` 238 行 / 21 个自由 fn（10 个定长 helper + 11 个 `vec_*`），`std.core` 155 / 16，`std.option` 83 / 10，`std.result` 103 / 12，`std.test` 54 / 6，`std.string` 825 / **2 个自由函数 + 20 个方法**（`extend String` 19 个方法加 `cell`；自由函数 `adopt` / `join[N](values: [String; N], separator: String)`），`std.memory` 186 / 16，`std.io` 706 / **12 个自由函数 + 8 个方法**（`FileHandle` 的 `is_open`/`read`/`write`/`seek`/`size`/`close` 加 `File` 的 `close`/`view`），`std.strconv` 252 / 6，`std.hashmap` 615 / **15 个自由函数 + 1 个方法**（`free`），`std.out` 791 / **16 个自由函数 + 11 个方法**（`Line`），`std.input` 360 / 4。十二包合计 **176** 个 `pub fn`（**136 个自由函数 + 40 个类型上的方法**）。实测命令：`Select-String -Path stdlib\packages\*\src\lib.ql -Pattern '^pub fn '`（136）、`-Pattern '^    pub fn '`（40）。2026-12-05 的三笔变动：`std.memory` 删掉三个 `Block` 字段访问器（`block_address` / `block_size` / `block_is_empty`，19→16，`handle.address` / `handle.size` 直接读字段）、`std.hashmap` 删掉 `state_read` / `state_write` 并就地读 `(*map.state).field`（`pub fn` 不变）；`std.string` 的 10 个只读方法从 `self` 改成 `&self`（`pub fn` 不变）。
 
 **历史值（保留作对照，勿再引用）**：本轮之前本段写 `std.string` 565 / 22、`std.memory` 236 / 29、`std.io` 478 / 13、`std.hashmap` 545 / 16、`std.strconv` 206 / 6，合计 155——那批数与当时的 HEAD 也有出入；随后按 `61fbcbf4` 快照订正为 159（152 自由 + 7 方法）；`5d335d15`（删 13 个冗余 `pub fn`）与 `array`/`string`/`memory` 的重写之后是 146；**`c35b615c`（2026-12-02）把 `std.io` 换成 `File` + `FileHandle` 两个类型之后是 149**（`io` 的 `pub fn` 从 17 涨到 20、自由函数从 11 涨到 12、方法从 6 涨到 8）；**2026-12-03 起 `std.out` 与 `std.input` 两个包计入，当时是 178 = 140 自由 + 38 方法；2026-12-04 复测是 176 = 138 自由 + 38 方法**（`std.array` 的 `vec_*` 从 12 收敛到 11、`std.memory` 删掉见证指针入口 `type_size`，`std.array` 与 `std.memory` 各少两个与一个自由函数）。
 
