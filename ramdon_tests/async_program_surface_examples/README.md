@@ -1,12 +1,14 @@
 # Concurrency Program-Surface Examples (go / Task[T])
 
 This directory holds 222 `.ql` files, numbered `04` through `225` with no gaps.
-The regression test `async_program_surface_examples_build_and_run` builds each file with
+The regression test `concurrency_program_surface_examples_build_and_run` builds each file with
 `ql build --emit exe`, runs the binary, and asserts the exit code recorded below.
 
 S2 migration (实测于 2026-12-06): the old stackless surface was mechanically rewritten to
 `go` / `Task[T]` / `task.join()`; every recorded exit code is unchanged. Files keep their
-historical names so the regression matrix stays stable.
+historical names so the regression matrix stays stable. The directory name keeps the same
+historical `async_program_surface` prefix on purpose; the live concurrency surface it exercises
+is `go` / `Task[T]` / `task.join()`.
 
 ## Program basics, aggregates, and task-handle payloads (`04`-`19`)
 
@@ -290,7 +292,7 @@ cargo run -p ql-cli -- build ramdon_tests/async_program_surface_examples/04_asyn
 Run the targeted regression:
 
 ```powershell
-cargo test -p ql-cli async_program_surface_examples_build_and_run
+cargo test -p ql-cli concurrency_program_surface_examples_build_and_run
 ```
 
 Sync executable examples live in `ramdon_tests/executable_examples/`.

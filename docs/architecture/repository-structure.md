@@ -266,7 +266,7 @@ skip 规则在 `crates/ql-cli/src/cli_scan.rs`。扫描目录时跳过：
 
 未跳过的负例目录有两个：`tests/ui/` 与 `tests/codegen/fail/`。它们不在 skip 名单里，所以会被当普通源码检查。
 
-实跑 `ql check .` 的结果：退出码 1，47 条 error，覆盖 25 个文件，另有 28 个文件报 `ok`。出错文件里 17 个来自 `tests/ui/`，8 个来自 `tests/codegen/fail/`。
+实跑 `ql check .` 的结果（2026-12-06 实测）：退出码 1，72 条 error，覆盖 46 个文件，另有 52 个文件报 `ok`。出错文件里 32 个来自 `tests/ui/`，14 个来自 `tests/codegen/fail/`。
 
 需要全绿检查时，对具体文件或排除负例后的目录执行，不要对仓库根执行。
 
