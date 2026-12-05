@@ -1,0 +1,3 @@
+error: tests/codegen/fail/task_handle_join_twice_build.ql:16:12: task handle `task` is used after it was already consumed or moved
+      return task.join();
+             ^^^^ handle used here

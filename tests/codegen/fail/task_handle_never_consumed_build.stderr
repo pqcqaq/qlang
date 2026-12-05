@@ -1,0 +1,3 @@
+error: tests/codegen/fail/task_handle_never_consumed_build.ql:13:5: task handle `task` is never consumed; join, try_join, cancel or std.task.detach it
+      let task = go worker();
+      ^^^^^^^^ unconsumed task handle

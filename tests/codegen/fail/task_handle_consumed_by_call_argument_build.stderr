@@ -1,0 +1,8 @@
+error: tests/codegen/fail/task_handle_consumed_by_call_argument_build.ql:21:12: task handle `task` is used after it was already consumed or moved
+      return task.join();
+             ^^^^ handle used here
+error: tests/codegen/fail/task_handle_consumed_by_call_argument_build.ql:21:12: local `task` was used after move
+      return task.join();
+             ^^^^^^^^ use here
+      let first = consume(task);
+                  ^^^^^^^^ consumed here by a `Task[...]` call argument

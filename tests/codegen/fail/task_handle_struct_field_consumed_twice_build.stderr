@@ -1,0 +1,5 @@
+error: tests/codegen/fail/task_handle_struct_field_consumed_twice_build.ql:25:12: local `holder` was used after move
+      return consume(holder.task);
+             ^^^^^^^^ use here
+      let first = consume(holder.task);
+                  ^^^^^^^^ consumed here by a `Task[...]` call argument

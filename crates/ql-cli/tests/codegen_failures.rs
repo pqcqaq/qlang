@@ -154,5 +154,40 @@ fn codegen_fail_cases() -> &'static [FailCase] {
             expected_stderr_relative: "tests/codegen/fail/projected_root_const_dynamic_task_handle_use_after_move_build.stderr",
             extra_args: &[],
         },
+        FailCase {
+            name: "task_handle_join_twice_build",
+            source_relative: "tests/codegen/fail/task_handle_join_twice_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/task_handle_join_twice_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "task_handle_consumed_by_call_argument_build",
+            source_relative: "tests/codegen/fail/task_handle_consumed_by_call_argument_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/task_handle_consumed_by_call_argument_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "task_handle_struct_field_consumed_twice_build",
+            source_relative: "tests/codegen/fail/task_handle_struct_field_consumed_twice_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/task_handle_struct_field_consumed_twice_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "task_handle_array_element_consumed_twice_build",
+            source_relative: "tests/codegen/fail/task_handle_array_element_consumed_twice_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/task_handle_array_element_consumed_twice_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "task_handle_never_consumed_build",
+            source_relative: "tests/codegen/fail/task_handle_never_consumed_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/task_handle_never_consumed_build.stderr",
+            extra_args: &[],
+        },
     ]
 }
