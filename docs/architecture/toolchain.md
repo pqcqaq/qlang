@@ -68,6 +68,8 @@ package / workspace 的 library target 默认 `--emit staticlib`。这个默认�
 
 工具链发现规则见 `crates/ql-driver/src/toolchain.rs`：`QLANG_CLANG`、`QLANG_AR`、`QLANG_AR_STYLE` 可覆盖默认探测。
 
+`QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION` 控制 CLI 的本地泛型特化开关：默认开启，把本包泛型函数按调用现场展开成源码副本；设为 `0` / `off` / `false` / `no` 时关闭，改由 `ql-codegen-llvm` 按实例化各生成一份函数体（`ql_<module>_<index>_<name>__inst_<type>`）。关闭后还有形状会被拒绝：数组长度泛型（`[Int; N]`）与延迟实例化（调用现场的实参仍含 `T`）。
+
 ### `ql run`
 
 `ql run` 按 executable build 规则构建并执行程序。

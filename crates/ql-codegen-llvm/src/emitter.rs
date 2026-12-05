@@ -125,6 +125,13 @@ pub(crate) struct ModuleEmitter<'a> {
     /// A method of such a block lowers once per entry here; a block with no
     /// concrete instantiation is not emitted at all.
     pub(crate) impl_instantiations: HashMap<hir::ItemId, Vec<crate::mono::ImplInstantiation>>,
+    /// Instantiations of every generic free function, by function item.
+    ///
+    /// A generic function lowers once per concrete list of type arguments
+    /// its call sites pinned down; a function nothing calls concretely has
+    /// no entry and is not emitted, the same rule a generic struct follows.
+    pub(crate) function_instantiations:
+        HashMap<hir::ItemId, Vec<crate::mono::ImplInstantiation>>,
     pub(crate) const_closure_llvm_names: HashMap<hir::ExprId, String>,
     pub(crate) string_literal_llvm_names: HashMap<StringLiteralKey, String>,
 }
@@ -135,6 +142,7 @@ impl<'a> ModuleEmitter<'a> {
             input,
             signatures: SignatureTable::new(),
             impl_instantiations: HashMap::new(),
+            function_instantiations: HashMap::new(),
             const_closure_llvm_names: HashMap::new(),
             string_literal_llvm_names: HashMap::new(),
         }
@@ -164,9 +172,15 @@ impl<'a> ModuleEmitter<'a> {
         diagnostics.append(&mut check_integer_literals(self.input.hir));
 
         self.impl_instantiations = crate::mono::block_instantiations(&self.input);
+        self.function_instantiations = crate::mono::function_instantiations(&self.input);
 
         for function_ref in &reachable {
             let instantiations = match function_ref {
+                FunctionRef::Item(item) => self
+                    .function_instantiations
+                    .get(item)
+                    .cloned()
+                    .unwrap_or_default(),
                 FunctionRef::ImplMethod { item, .. } | FunctionRef::ExtendMethod { item, .. } => {
                     self.impl_instantiations
                         .get(item)
@@ -310,16 +324,20 @@ impl<'a> ModuleEmitter<'a> {
         Ok(self.render_module(&reachable, &prepared, &prepared_closures, entry))
     }
 
-    /// The instantiation a call refers to, selected by the receiver's type.
+    /// The instantiation a call refers to.
     ///
-    /// The receiver is only inferred when the callee actually has several
-    /// instantiations, so the common single-body call pays nothing. A call has no
-    /// receiver when it names an associated function (`Slot.make(40)`) or is made
-    /// through a path (`Pair.make`), so the type expected of the call's result is
-    /// the fallback: one instantiation's return type is what that position wants.
+    /// A callee with one signature is never ambiguous, so the common call pays
+    /// nothing. When it has several, the call itself says which one it is:
+    /// the type arguments it pinned down (a generic free function, whose
+    /// instantiations differ by nothing else) or the receiver's type (a
+    /// method of a generic block). A call has no receiver when it names an
+    /// associated function (`Slot.make(40)`) or goes through a path
+    /// (`Pair.make`), and then the type expected of the call's result is the
+    /// fallback: one instantiation's return type is what that position wants.
     pub(crate) fn signature_for_call(
         &self,
         function: &FunctionRef,
+        type_arguments: &[Ty],
         receiver_ty: impl FnOnce() -> Option<Ty>,
         expected_ty: Option<&Ty>,
     ) -> Option<&FunctionSignature> {
@@ -327,6 +345,13 @@ impl<'a> ModuleEmitter<'a> {
             [] => None,
             [only] => Some(only),
             candidates => {
+                if !type_arguments.is_empty()
+                    && let Some(signature) = candidates
+                        .iter()
+                        .find(|signature| signature.impl_args == type_arguments)
+                {
+                    return Some(signature);
+                }
                 if let Some(receiver_ty) = receiver_ty()
                     && let Some(signature) = candidates.iter().find(|signature| {
                         signature
@@ -339,7 +364,7 @@ impl<'a> ModuleEmitter<'a> {
                 }
                 let expected_ty = expected_ty?;
                 candidates.iter().find(|signature| {
-                    signature.receiver_ty.is_some() && &signature.return_ty == expected_ty
+                    &signature.return_ty == expected_ty
                 })
             }
         }
@@ -1161,7 +1186,12 @@ impl<'a> ModuleEmitter<'a> {
             FunctionBodyStyle::Declaration
         };
 
-        if !function.generics.is_empty() {
+        // A generic function is not itself a body to lower: it exists as one
+        // body per concrete instantiation, and only an instantiated signature
+        // has concrete parameter and return types. A generic function that no
+        // call instantiates (a function value, say) still reaches here with
+        // no instantiation, and is still refused.
+        if !function.generics.is_empty() && instantiation.is_none() {
             diagnostics.push(unsupported(
                 function.span,
                 "LLVM IR backend foundation does not support generic functions yet",
@@ -1402,7 +1432,7 @@ impl<'a> ModuleEmitter<'a> {
         let (impl_args, receiver_ty, substitutions_used) = match instantiation {
             Some(instantiation) => (
                 instantiation.args().to_vec(),
-                Some(instantiation.receiver_ty.clone()),
+                instantiation.receiver_ty.clone(),
                 instantiation.substitutions.clone(),
             ),
             None => (Vec::new(), None, BTreeMap::new()),
@@ -4520,6 +4550,18 @@ impl<'a> ModuleEmitter<'a> {
         diagnostics: &mut Vec<Diagnostic>,
         span: Span,
     ) -> Option<Ty> {
+        // A generic function exists only as one body per instantiation, so it
+        // has no address to take; only a call says which body is meant.
+        if let FunctionRef::Item(item) = function
+            && let ItemKind::Function(function) = &self.input.hir.item(item).kind
+            && !function.generics.is_empty()
+        {
+            diagnostics.push(unsupported(
+                span,
+                "LLVM IR backend foundation does not support generic functions yet",
+            ));
+            return None;
+        }
         let Some(signature) = self.signatures.get(&function) else {
             diagnostics.push(unsupported(
                 span,
@@ -6465,10 +6507,15 @@ impl<'a> ModuleEmitter<'a> {
             ),
             Rvalue::Cast { ty, .. } => Some(ty.clone()),
             Rvalue::SizeOf { .. } => Some(Ty::Builtin(BuiltinType::Int)),
-            Rvalue::Call { callee, args, .. } => {
+            Rvalue::Call {
+                callee,
+                args,
+                type_arguments,
+            } => {
                 if let Some(function) = self.resolve_direct_callee_function(callee) {
                     let Some(signature) = self.signature_for_call(
                         &function,
+                        type_arguments,
                         || {
                             let receiver = args.first()?;
                             self.infer_operand_type(

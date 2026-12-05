@@ -503,6 +503,21 @@ impl GenericBindings {
     pub(crate) fn type_binding(&self, name: &str) -> Option<&Ty> {
         self.types.get(name)
     }
+
+    /// Add the type parameters `other` pinned down that `self` left open.
+    ///
+    /// A call is bound by its arguments and its result slot alike:
+    /// `let n: *mut Int = null_ptr();` names its type parameter nowhere
+    /// but in the type its result is stored into. A parameter both bind is
+    /// already bound, so `other` only ever adds.
+    pub(crate) fn fill_open_types(&mut self, other: &GenericBindings) {
+        for (name, ty) in &other.types {
+            if self.types.contains_key(name) {
+                continue;
+            }
+            self.types.insert(name.clone(), ty.clone());
+        }
+    }
 }
 
 /// Infer the substitutions for a call by structurally matching each declared

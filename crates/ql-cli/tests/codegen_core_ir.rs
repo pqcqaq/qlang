@@ -1,6 +1,6 @@
 mod support;
 
-use support::codegen::{PassCase, run_pass_case};
+use support::codegen::{PassCase, run_pass_case, run_pass_case_with_env};
 use support::workspace_root;
 
 struct CoreIrCase {
@@ -38,6 +38,33 @@ fn core_ir_codegen_cases_match() {
         "core LLVM IR codegen regressions:\n\n{}",
         failures.join("\n\n")
     );
+}
+
+/// The backend's own output for a generic free function, with the CLI's
+/// source-copy pass switched off: one concrete body per instantiation and
+/// no `__ql_bridge_local_` symbol anywhere.
+#[test]
+fn generic_free_function_instantiations_emit_one_body_per_instantiation() {
+    let workspace_root = workspace_root();
+    let case = PassCase {
+        name: "generic_free_function_instantiations_llvm_ir",
+        source_relative: "fixtures/codegen/pass/generic_free_function_instantiations.ql",
+        emit: "llvm-ir",
+        expected_relative: "tests/codegen/pass/generic_free_function_instantiations.ll",
+        mock_compiler: false,
+        mock_archiver: false,
+        archiver_style: None,
+        header_surface: None,
+        expected_header_relative: None,
+    };
+    let result = run_pass_case_with_env(
+        &workspace_root,
+        &case,
+        &[("QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION", "off")],
+    );
+    if let Err(message) = result {
+        panic!("generic free function instantiations LLVM IR regression:\n\n{message}");
+    }
 }
 
 fn core_ir_cases() -> &'static [CoreIrCase] {

@@ -31,6 +31,17 @@ pub struct FailCase {
 }
 
 pub fn run_pass_case(workspace_root: &Path, case: &PassCase<'_>) -> Result<(), String> {
+    run_pass_case_with_env(workspace_root, case, &[])
+}
+
+/// Runs a pass case with extra environment variables, for a case that
+/// records behaviour an environment switch selects, such as the CLI's
+/// legacy local generic specialization pass.
+pub fn run_pass_case_with_env(
+    workspace_root: &Path,
+    case: &PassCase<'_>,
+    env: &[(&str, &str)],
+) -> Result<(), String> {
     let temp_prefix = short_temp_prefix(case.name);
     let temp = TempDir::new(&temp_prefix);
     let output_path = artifact_output_path(temp.path(), case.emit);
@@ -74,6 +85,9 @@ pub fn run_pass_case(workspace_root: &Path, case: &PassCase<'_>) -> Result<(), S
     }
     if let Some(style) = case.archiver_style {
         command.env("QLANG_AR_STYLE", style);
+    }
+    for (name, value) in env {
+        command.env(name, value);
     }
 
     let output = run_command_capture(

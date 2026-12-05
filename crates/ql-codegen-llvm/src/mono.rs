@@ -8,14 +8,16 @@
 //! recorded, and then lowers the one generic MIR body once per instantiation with
 //! that instantiation's substitutions applied.
 
-use ql_hir::{self as hir, ItemId, ItemKind};
+use ql_hir::{self as hir, FunctionRef, ItemId, ItemKind};
+use ql_mir::{self as mir};
 use ql_resolve::ResolutionMap;
 use ql_typeck::{Ty, lower_type};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::api::CodegenInput;
 
-/// One instantiation of an `impl`/`extend` block.
+/// One instantiation of an `impl`/`extend` block or of a generic free
+/// function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImplInstantiation {
     /// The `impl`/`extend` item this instantiation belongs to.
@@ -25,7 +27,10 @@ pub(crate) struct ImplInstantiation {
     /// The arguments themselves, kept in declaration order for symbol naming.
     pub(crate) args: Vec<Ty>,
     /// The block's target type with the arguments applied: `Pair[Int]`.
-    pub(crate) receiver_ty: Ty,
+    ///
+    /// `None` for a free function, whose instantiation has no receiver
+    /// type: its substitutions are the whole of what the call pinned down.
+    pub(crate) receiver_ty: Option<Ty>,
 }
 
 impl ImplInstantiation {
@@ -110,7 +115,7 @@ pub(crate) fn block_instantiations(
             let entry = blocks.entry(item_id).or_default();
             if entry
                 .iter()
-                .any(|existing| existing.receiver_ty == instantiation.receiver_ty)
+                .any(|existing| existing.substitutions == instantiation.substitutions)
             {
                 continue;
             }
@@ -119,6 +124,98 @@ pub(crate) fn block_instantiations(
     }
 
     blocks
+}
+
+/// The instantiations of every generic free function, by item.
+///
+/// A generic function has no target type whose instantiations could be read off
+/// the types in use, so its instantiations come from its call sites: typeck
+/// records the concrete type arguments each call pinned down, and MIR carries
+/// them on the call. One entry per distinct list, in declaration order, so the
+/// emitted symbols do not depend on visit order.
+///
+/// A generic function nothing calls concretely has no entry, and is then not
+/// emitted at all - the same rule a generic struct follows.
+pub(crate) fn function_instantiations(
+    input: &CodegenInput<'_>,
+) -> HashMap<ItemId, Vec<ImplInstantiation>> {
+    let mut functions: HashMap<ItemId, Vec<ImplInstantiation>> = HashMap::new();
+
+    for &body_id in input.mir.bodies() {
+        let body = input.mir.body(body_id);
+        for block in body.blocks() {
+            for &statement_id in &block.statements {
+                let mir::StatementKind::Assign { value, .. } = &body.statement(statement_id).kind
+                else {
+                    continue;
+                };
+                let mir::Rvalue::Call {
+                    callee,
+                    type_arguments,
+                    ..
+                } = value
+                else {
+                    continue;
+                };
+                if type_arguments.is_empty() {
+                    continue;
+                }
+                let mir::Operand::Constant(mir::Constant::Function { function, .. }) = callee else {
+                    continue;
+                };
+                let FunctionRef::Item(item_id) = *function else {
+                    continue;
+                };
+                let Some(function_item) = generic_function(input, item_id) else {
+                    continue;
+                };
+                let mut substitutions = BTreeMap::new();
+                for (parameter, argument) in function_item.generics.iter().zip(type_arguments.iter())
+                {
+                    substitutions.insert(parameter.name.clone(), argument.clone());
+                }
+                let entry = functions.entry(item_id).or_default();
+                if entry
+                    .iter()
+                    .any(|existing| existing.substitutions == substitutions)
+                {
+                    continue;
+                }
+                entry.push(ImplInstantiation {
+                    item_id,
+                    substitutions,
+                    args: type_arguments.clone(),
+                    receiver_ty: None,
+                });
+            }
+        }
+    }
+
+    for instantiations in functions.values_mut() {
+        instantiations.sort_by_cached_key(|instantiation| {
+            instantiation
+                .args()
+                .iter()
+                .map(crate::naming::ty_symbol_component)
+                .collect::<Vec<_>>()
+        });
+    }
+
+    functions
+}
+
+/// The declaration of a free function that still declares generics.
+fn generic_function<'a>(
+    input: &'a CodegenInput<'_>,
+    item_id: ItemId,
+) -> Option<&'a hir::Function> {
+    let ItemKind::Function(function) = &input.hir.item(item_id).kind else {
+        return None;
+    };
+    if function.generics.is_empty() {
+        return None;
+    }
+    Some(function)
 }
 
 /// Bind a block's generic parameters from one instantiation of its target type.
@@ -157,7 +254,7 @@ fn instantiation_from_target(
         item_id,
         substitutions,
         args: bound_args,
-        receiver_ty,
+        receiver_ty: Some(receiver_ty),
     })
 }
 

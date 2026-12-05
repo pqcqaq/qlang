@@ -3537,7 +3537,7 @@ impl<'a> Checker<'a> {
         self.check_var_self_receiver_place(callee);
         let argument_types = self.check_call_args(expr_id, &signature, args, false);
         let bindings = self.call_generic_bindings(&signature, argument_types.as_deref());
-        self.record_call_type_arguments(callee, &signature, &bindings);
+        self.record_call_type_arguments(callee, &signature, &bindings, expected);
         self.check_call_bounds(callee, args, &signature, &bindings);
         let impl_bindings = self.callee_impl_bindings(callee);
         self.call_return_ty(&signature, &bindings, &impl_bindings)
@@ -4536,7 +4536,7 @@ impl<'a> Checker<'a> {
         let aligned_argument_types =
             self.signature_argument_types(&signature, args, &argument_types);
         let bindings = self.call_generic_bindings(&signature, aligned_argument_types.as_deref());
-        self.record_call_type_arguments(callee, &signature, &bindings);
+        self.record_call_type_arguments(callee, &signature, &bindings, None);
         self.call_return_ty(&signature, &bindings, &BTreeMap::new())
     }
 
@@ -4553,10 +4553,20 @@ impl<'a> Checker<'a> {
         callee: ExprId,
         signature: &Signature,
         bindings: &GenericBindings,
+        expected: Option<&Ty>,
     ) {
         if signature.generics.is_empty() {
             return;
         }
+        let mut bindings = bindings.clone();
+        if let Some(expected) = expected {
+            bindings.fill_open_types(&infer_generic_bindings(
+                &signature.generics,
+                std::slice::from_ref(&signature.ret),
+                std::slice::from_ref(expected),
+            ));
+        }
+        let bindings = &bindings;
         let mut arguments = Vec::with_capacity(signature.generics.len());
         for name in &signature.generics {
             let Some(ty) = bindings.type_binding(name) else {
