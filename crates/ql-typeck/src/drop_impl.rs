@@ -23,26 +23,54 @@ pub(crate) const DROP_TRAIT_NAME: &str = "Drop";
 /// Name of the one method a `Drop` implementation may declare.
 pub(crate) const DROP_METHOD_NAME: &str = "drop";
 
-/// Every `impl Drop for X` in the module, keyed by the item the impl targets.
+/// What identifies one destructor: the targeted item and its type arguments.
+///
+/// `impl Drop for Holder[Int]` and `impl Drop for Holder[Bool]` are two
+/// destructors of one item, so the item alone does not name one.
+type DropKey = (ItemId, Vec<Ty>);
+
+/// The type arguments `target_ty` carries, which complete its destructor key.
+fn destructor_args(target_ty: &Ty) -> Vec<Ty> {
+    match target_ty {
+        Ty::Item { args, .. } => args.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// Every `impl Drop for X` in the module, keyed by the item the impl targets
+/// together with that item's type arguments.
+///
+/// The arguments are part of the key because a destructor destroys the type it
+/// is declared for: `impl Drop for Holder[Int]` describes how to destroy a
+/// `Holder[Int]`, and hands a `Holder[Bool]`'s bytes to a body that writes
+/// them as an `i64` if it is allowed to answer for one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DropImpls {
-    targets: HashMap<ItemId, MethodTarget>,
-    /// Every item whose values own something at all: one that declares
-    /// `impl Drop`, or one that holds a field which does. A value of such a
-    /// type is destroyed on scope exit even when the type declares no
-    /// destructor of its own, because its fields are.
+    targets: HashMap<(ItemId, Vec<Ty>), MethodTarget>,
+    /// Every item whose values own something at all: one that holds a field
+    /// which does. A value of such a type is destroyed on scope exit even when
+    /// the type declares no destructor of its own, because its fields are.
+    ///
+    /// This is a property of the declaration, so it holds for every
+    /// instantiation: `struct Holder[T] { file: File, tag: T }` owns a file
+    /// whatever `T` is. An `impl Drop` is not a property of the declaration
+    /// but of one type, so it is kept in `targets` instead.
     owning_items: HashSet<ItemId>,
 }
 
 impl DropImpls {
-    fn insert(&mut self, item_id: ItemId, target: MethodTarget) {
-        self.targets.insert(item_id, target);
+    fn insert(&mut self, item_id: ItemId, args: Vec<Ty>, target: MethodTarget) {
+        self.targets.insert((item_id, args), target);
     }
 
     /// Record every type that owns something, so `needs_drop` can answer for an
     /// aggregate that declares no destructor of its own.
     fn collect_owning_items(&mut self, module: &Module, resolution: &ResolutionMap) {
-        self.owning_items = self.targets.keys().copied().collect();
+        // Seeded empty on purpose: "this declaration owns something" comes only
+        // from its fields. An `impl Drop` on one type is not a property of the
+        // declaration, so it must not mark the other instantiations; `needs_drop`
+        // asks `targets` about the exact type as well.
+        self.owning_items.clear();
         loop {
             let mut changed = false;
             for &item_id in &module.items {
@@ -67,9 +95,11 @@ impl DropImpls {
         }
     }
 
-    /// Whether `item_id` declares an `impl Drop`.
+    /// Whether `item_id` declares an `impl Drop` for any type arguments.
     pub fn contains_item(&self, item_id: ItemId) -> bool {
-        self.targets.contains_key(&item_id)
+        self.targets
+            .keys()
+            .any(|(candidate, _)| *candidate == item_id)
     }
 
     /// Whether `ty` owns something, so leaving a scope must destroy it.
@@ -89,29 +119,36 @@ impl DropImpls {
     /// walk, so it claims nothing.
     pub fn needs_drop(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Item { item_id, .. } => self.owning_items.contains(item_id),
+            Ty::Item { item_id, args, .. } => {
+                self.owning_items.contains(item_id)
+                    || self.targets.contains_key(&(*item_id, args.clone()))
+            }
             Ty::Array { element, len } => len.as_known().is_some() && self.needs_drop(element),
             Ty::Tuple(items) => items.iter().any(|item| self.needs_drop(item)),
             _ => false,
         }
     }
 
-    /// The `drop` method `ty` declares itself, if it declares one.
+    /// The `drop` method `ty` declares itself, if it declares one **for that
+    /// very type**.
     ///
-    /// An aggregate without its own implementation has no destructor to call:
-    /// its fields are destroyed one by one instead.
+    /// The match is exact on the type arguments: `impl Drop for Holder[Int]` is
+    /// the destructor of `Holder[Int]` and of nothing else, so a `Holder[Bool]`
+    /// has no destructor and is destroyed field by field instead. An aggregate
+    /// without an implementation of its own has no destructor to call at all: its
+    /// fields are destroyed one by one.
     pub fn method(&self, ty: &Ty) -> Option<MethodTarget> {
-        let Ty::Item { item_id, .. } = ty else {
+        let Ty::Item { item_id, args, .. } = ty else {
             return None;
         };
-        self.targets.get(item_id).copied()
+        self.targets.get(&(*item_id, args.clone())).copied()
     }
 
-    /// Every target item together with the `drop` method implementing it.
-    pub fn iter(&self) -> impl Iterator<Item = (ItemId, MethodTarget)> + '_ {
+    /// Every target type together with the `drop` method implementing it.
+    pub fn iter(&self) -> impl Iterator<Item = (ItemId, &[Ty], MethodTarget)> + '_ {
         self.targets
             .iter()
-            .map(|(&item_id, &target)| (item_id, target))
+            .map(|((item_id, args), &target)| (*item_id, args.as_slice(), target))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -157,7 +194,7 @@ struct Checker<'a> {
     member_targets: &'a HashMap<ExprId, MemberTarget>,
     diagnostics: Vec<Diagnostic>,
     drop_impls: DropImpls,
-    drop_target_spans: HashMap<ItemId, Span>,
+    drop_target_spans: HashMap<DropKey, Span>,
 }
 
 impl<'a> Checker<'a> {
@@ -179,7 +216,7 @@ impl<'a> Checker<'a> {
     /// A `self` receiver is a bit-copy; `move self` transfers ownership and
     /// `var self` borrows in place. Neither copies, so both stay allowed.
     fn check_owning_receivers(&mut self) {
-        if self.drop_impls.owning_items.is_empty() {
+        if self.drop_impls.is_empty() && self.drop_impls.owning_items.is_empty() {
             return;
         }
 
@@ -236,7 +273,7 @@ impl<'a> Checker<'a> {
         let drop_impl_items = self
             .drop_impls
             .iter()
-            .map(|(_, target)| target.item_id)
+            .map(|(_, _, target)| target.item_id)
             .collect::<HashSet<_>>();
         if drop_impl_items.is_empty() {
             return;
@@ -344,7 +381,8 @@ impl<'a> Checker<'a> {
             return;
         };
 
-        if let Some(first_span) = self.drop_target_spans.get(&target_item) {
+        let drop_key = (target_item, destructor_args(&target_ty));
+        if let Some(first_span) = self.drop_target_spans.get(&drop_key) {
             let display = item_display_name(self.module, target_item);
             self.diagnostics.push(
                 Diagnostic::error(format!(
@@ -365,9 +403,11 @@ impl<'a> Checker<'a> {
             return;
         };
 
-        self.drop_target_spans.insert(target_item, impl_span);
+        let (_, args) = drop_key.clone();
+        self.drop_target_spans.insert(drop_key, impl_span);
         self.drop_impls.insert(
             target_item,
+            args,
             MethodTarget {
                 item_id,
                 method_index,
@@ -540,7 +580,7 @@ impl<'a> Checker<'a> {
         let drop_targets = self
             .drop_impls
             .iter()
-            .map(|(item_id, _)| item_id)
+            .map(|(item_id, _, _)| item_id)
             .collect::<HashSet<_>>();
 
         for &item_id in &self.module.items {

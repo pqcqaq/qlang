@@ -403,6 +403,166 @@ fn main() -> Int {
 }
 
 #[test]
+fn a_destructor_answers_only_for_the_type_it_is_declared_for() {
+    // `Holder[Int]`'s destructor describes how to destroy a `Holder[Int]`.
+    // `Holder[U8]` is a different type of the same item, so it has no
+    // destructor and is not destroyed; letting the one impl answer for both
+    // would hand its `{ i64 }` body a `{ i8 }`.
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Holder[T] {
+    tag: T,
+}
+
+impl Drop for Holder[Int] {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn observe() -> Int {
+    let small: Holder[U8] = Holder { tag: 1 }
+    return 0
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(diagnostics, Vec::<String>::new());
+}
+
+#[test]
+fn a_concrete_destructor_still_answers_for_its_own_type() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Holder[T] {
+    tag: T,
+}
+
+impl Drop for Holder[Int] {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn observe() -> Int {
+    let exact: Holder[Int] = Holder { tag: 7 }
+    return 0
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(diagnostics, Vec::<String>::new());
+}
+
+#[test]
+fn two_instantiations_may_each_declare_a_destructor() {
+    // The arguments are part of the key, so these are two destructors, not a
+    // duplicate implementation of one.
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Holder[T] {
+    tag: T,
+}
+
+impl Drop for Holder[Int] {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+impl Drop for Holder[Bool] {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(diagnostics, Vec::<String>::new());
+}
+
+#[test]
+fn one_instantiation_cannot_declare_its_destructor_twice() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Holder[T] {
+    tag: T,
+}
+
+impl Drop for Holder[Int] {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+impl Drop for Holder[Int] {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].contains("`Holder` already has a `Drop` implementation"));
+}
+
+#[test]
+fn a_type_without_a_destructor_of_its_own_owns_through_its_fields() {
+    // `Holder[T]` holds a `Cell`, which has a destructor, so a `Holder[Int]`
+    // owns one even though `Holder` declares no `Drop` of its own. Which `T` is
+    // does not matter: owning through a field is a property of the declaration.
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Cell {
+    value: Int,
+}
+
+impl Drop for Cell {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+struct Holder[T] {
+    cell: Cell,
+    tag: T,
+}
+
+impl Holder[Int] {
+    pub fn peek(self) -> Int {
+        return self.cell.value
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].contains("`Holder` owns a value with a destructor"));
+    assert!(diagnostics[0].contains("and `peek` takes it by value"));
+}
+
+#[test]
 fn rejects_a_by_value_self_receiver_on_a_drop_type() {
     let diagnostics = diagnostic_messages(&source(
         r#"
