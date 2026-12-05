@@ -8410,7 +8410,7 @@ impl<'a> ModuleEmitter<'a> {
         // 进声明区，避免把旧 async 的内联运行时带进新 IR。
         {
             let concurrency = self.concurrency.borrow();
-            for (_, (_, thunk)) in &concurrency.thunks {
+            for (_, thunk) in concurrency.thunks.values() {
                 body.push('\n');
                 body.push_str(thunk);
             }

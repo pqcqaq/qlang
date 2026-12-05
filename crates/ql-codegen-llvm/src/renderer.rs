@@ -99,6 +99,18 @@ struct TaskEnvArg {
     align: u64,
 }
 
+/// `render_task_spawn` 的入参集合：`go` 调用点的实参、类型实参与结果信息。
+/// 打包成结构体是为了让 spawn 降级函数的参数保持可读（否则会超过 7 个）。
+struct TaskSpawnLowering<'a> {
+    callee: &'a Operand,
+    args: &'a [mir::CallArgument],
+    type_arguments: &'a [Ty],
+    length_arguments: &'a [TyArrayLen],
+    result_ty: &'a Ty,
+    attach_to_scope: bool,
+    span: Span,
+}
+
 impl<'a, 'b> FunctionRenderer<'a, 'b> {
     fn cleanup_binding(&self, local: hir::LocalId) -> Option<&LoweredValue> {
         self.cleanup_bindings
@@ -186,13 +198,15 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             } => {
                 let spawned = self.render_task_spawn(
                     output,
-                    callee,
-                    args,
-                    type_arguments,
-                    length_arguments,
-                    result_ty,
-                    true,
-                    statement.span,
+                    TaskSpawnLowering {
+                        callee,
+                        args,
+                        type_arguments,
+                        length_arguments,
+                        result_ty,
+                        attach_to_scope: true,
+                        span: statement.span,
+                    },
                 );
                 debug_assert!(spawned.is_none(), "scope spawn produces no handle value");
             }
@@ -277,14 +291,17 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
     fn render_task_spawn(
         &mut self,
         output: &mut String,
-        callee: &Operand,
-        args: &[mir::CallArgument],
-        type_arguments: &[Ty],
-        length_arguments: &[TyArrayLen],
-        result_ty: &Ty,
-        attach_to_scope: bool,
-        span: Span,
+        request: TaskSpawnLowering<'_>,
     ) -> Option<LoweredValue> {
+        let TaskSpawnLowering {
+            callee,
+            args,
+            type_arguments,
+            length_arguments,
+            result_ty,
+            attach_to_scope,
+            span,
+        } = request;
         let Some(function) = self.emitter.resolve_direct_callee_function(callee) else {
             self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
                 span,
@@ -7381,13 +7398,15 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 result_ty,
             } => self.render_task_spawn(
                 output,
-                callee,
-                args,
-                type_arguments,
-                length_arguments,
-                result_ty,
-                false,
-                span,
+                TaskSpawnLowering {
+                    callee,
+                    args,
+                    type_arguments,
+                    length_arguments,
+                    result_ty,
+                    attach_to_scope: false,
+                    span,
+                },
             ),
             Rvalue::Binary {
                 left,

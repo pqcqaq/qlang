@@ -652,10 +652,10 @@ impl<'a> BodyAnalyzer<'a> {
             StatementKind::TaskJoin { task, result } => {
                 let mut reporter = reporter;
                 self.read_operand(states, refinements, task, span, reporter.as_deref_mut());
-                if let Some(place) = result {
-                    if place.projections.is_empty() {
-                        self.write_local(states, place.base, span, reporter);
-                    }
+                if let Some(place) = result
+                    && place.projections.is_empty()
+                {
+                    self.write_local(states, place.base, span, reporter);
                 }
             }
             StatementKind::TaskCancel { task } => {
