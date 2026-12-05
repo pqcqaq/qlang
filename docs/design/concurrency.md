@@ -1,6 +1,8 @@
 # 并发模型（规范）
 
-> **Status**: Accepted　**Version**: v1　**Date**: 2026-12-06　**Baseline**: `872ae726`
+> **Status**: Accepted　**Version**: v1.1　**Date**: 2026-12-06　**Baseline**: `872ae726`
+>
+> v1.1（2026-12-06）：S0 落地时补上 `qlrt_scope_spawn`——语句式 `go` 挂到 nursery，句柄式 `qlrt_task_spawn` 保持 detached；ABI 符号 13 → 14（§7）。这是澄清而不是模型变更。
 >
 > 本文件是 Qlang 并发模型的**唯一事实源**。实现、`.qi` 产物、其他文档与本文件冲突时以本文件为准；要改模型 MUST 先改本文件（§14）。关键词 MUST / MUST NOT / SHOULD / MAY 按 RFC 2119 解释。
 >
@@ -18,7 +20,7 @@
 | 并发入口 | 调用点前缀 `go f(args)`，求值为 `Task[T]` | C-02/C-05 |
 | 执行体 | 每任务一条独立**固定大小栈**的 fiber；函数体原样运行 | §8.1 |
 | 任务值 | `Task[T]` 仿射句柄，MUST 恰好消费一次 | T-01/T-03 |
-| ABI | 13 个 C ABI 导出符号（§7），S1 起冻结 | A-01 |
+| ABI | 14 个 C ABI 导出符号（§7，v1.1），S1 起冻结 | A-01 |
 
 最小的并发程序（最终语义）：
 
@@ -70,7 +72,7 @@ fn main() -> Int {
 - **C-01 唯一函数种类。** 任何声明、类型、`.qi`、trait 方法、函数值签名 MUST NOT 携带并发标记。S2 起 `async` / `await` / `spawn` / `for await` 是编译错误；保留为关键字只为给迁移诊断。— `[UI]`
 - **C-02 `go` 只作用于调用。** `go` 是前缀表达式，操作数 MUST 是调用表达式 `f(args)` / `h(args)`（`h` 为函数值或闭包）；MUST NOT 接受任意表达式（`go f(1) + 1` 错误）。— `[UI]`
 - **C-03 先求值后入队。** 被调函数与实参 MUST 按普通调用的从左到右顺序求值，实参 MUST 复制/移动进任务帧，然后入队；MUST NOT 把调用者栈上的 place 直接交给任务。— `[IR]`
-- **C-04 语句式 `go`。** `go f(args);` 作为表达式语句且值未被使用时，任务 MUST 挂到当前 nursery，结果 MUST 丢弃（含 Drop，见 T-05）；`let _ = go f(args)` MUST 报错并提示改用语句式。— `[UI]` `[EXE]`
+- **C-04 语句式 `go`。** `go f(args);` 作为表达式语句且值未被使用时，任务 MUST 挂到当前 nursery，结果 MUST 丢弃（含 Drop，见 T-05），lower 到 `qlrt_scope_spawn`（§7）；`let _ = go f(args)` MUST 报错并提示改用语句式。— `[UI]` `[EXE]`
 - **C-05 句柄式 `go`。** 其他位置的 `go` 求值为 `Task[T]`：可绑定、传参、返回、存字段/数组/泛型容器；MUST NOT 复制（无 Copy/Clone）。— `[UI]` `[IR]`
 - **C-06 函数体隐式 nursery。** 语句式 `go` 挂到最近的 `scope`，没有 `scope` 时挂到函数体 nursery；任何离开该块的 `return`（含 `?` 早退、`break`/`continue`）MUST 先 join 本 nursery 全部挂载任务。— `[EXE]` `[IR]`
 - **C-07 `scope`。** `scope { ... }` 是表达式，值是块尾表达式（无尾值时为 `Void`）；进入时压入 nursery，正常或提前退出时 MUST join 挂载任务；可嵌套。— `[EXE]` `[IR]`
@@ -146,8 +148,8 @@ fn main() -> Int {
 | HIR | `GoCall`/`Scope` 节点 | `Function.is_async`（`crates/ql-hir/src/node.rs:180`）、`For.is_await`（`body.rs:40`、`lower.rs:75,371`） |
 | typeck | `Task[T]` 表示、仿射消费数据流、`go` 只接调用、`scope` 值、内建方法、nursery 归属 | 染色规则（`typing.rs:900,1473-1503,4748`、`trait_impls.rs:448`）、`ffi.rs:365`、`drop_impl.rs:563`、`resolver.rs:283` |
 | analysis | runtime requirements 输出 `qlrt_task_*`/`qlrt_scope_*` | `runtime.rs:88-89,198-201` 的 async capability 采集 |
-| MIR | `go` → 拷帧 + `qlrt_task_spawn`；`join` → `qlrt_task_join` + free；`scope` → enter/exit + 局部句柄表；drop/清理顺序 | `is_await` 透传（`mir/src/decl.rs:108`、`lower.rs:1399,1419`、`render.rs:228,233`） |
-| codegen | 每个可被 `go` 调用的函数生成 `__task_body` thunk（读 env、调函数、写 out、丢弃时跑 drop glue）；`go` 站点只构造 env 并调 ABI；IR MUST 输出 `declare @qlrt_task_*` 而不是内联定义 | 整套 async 机器（`emitter.rs:1357-1413,8170-8530,8817`、`layout.rs:119-121,247,351`、`abi.rs:94-102`、`render_program_runtime_support`） |
+| MIR | `go` → 拷帧 + spawn（句柄式 `qlrt_task_spawn` / 语句式 `qlrt_scope_spawn`）；`join` → `qlrt_task_join` + free；`scope` → enter/exit + 局部句柄表；drop/清理顺序 | `is_await` 透传（`mir/src/decl.rs:108`、`lower.rs:1399,1419`、`render.rs:228,233`） |
+| codegen | 每个可被 `go` 调用的函数生成 `__task_body` thunk（读 env、调函数、写 out、丢弃时跑 drop glue）；`go` 站点只构造 env 并调 ABI（句柄式 `qlrt_task_spawn`，语句式 `qlrt_scope_spawn`）；IR MUST 输出 `declare @qlrt_task_*` 而不是内联定义 | 整套 async 机器（`emitter.rs:1357-1413,8170-8530,8817`、`layout.rs:119-121,247,351`、`abi.rs:94-102`、`render_program_runtime_support`） |
 | project | 生成 `.qi` 时不再输出 `async ` 前缀（`crates/ql-project/src/render.rs:362`） | — |
 | runtime | 真调度器 + `switch.S` + 栈池；capability 改为 Fiber/Scope/Join | `hook.rs` 6 变体、`capability.rs:7-11` 4 能力、`executor.rs` 的 `InlineExecutor`/`ReadyJoinHandle` |
 | driver | `fn main` 统一入口 | `build.rs:531` 的 async main 判定 |
@@ -157,14 +159,15 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 
 ## 7. 运行时 ABI
 
-**结论**：并发原语共 13 个 C ABI 符号（11 个 `qlrt_task_*` + 2 个 `qlrt_scope_*`），由 `ql-runtime` 导出、codegen 只声明。
+**结论**：并发原语共 14 个 C ABI 符号（11 个 `qlrt_task_*` + 3 个 `qlrt_scope_*`：`spawn`/`enter`/`exit`），由 `ql-runtime` 导出、codegen 只声明。
 
-- **A-01 稳定性。** 下表是 ABI v1。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
+- **A-01 稳定性。** 下表是 ABI v1.1。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
 - **A-02 约定。** 所有符号 `extern "C"`、`#[no_mangle]`；panic MUST NOT 跨 fiber 边界展开（跨边界即 abort）；指针参数 MUST 非空。
 
 | 符号 | C 签名 | 语义 |
 |---|---|---|
-| `qlrt_task_spawn` | `*mut QlTask (thunk: extern "C" fn(*mut u8, *mut u8), env: *const u8, env_size: usize, out_size: usize, stack_size: usize)` | 复制 `env` 进任务帧、按 `stack_size`（0 = 默认 16 KiB）分配栈、入就绪队列；thunk 收 `(env_ptr, out_ptr)` |
+| `qlrt_task_spawn` | `*mut QlTask (thunk: extern "C" fn(*mut u8, *mut u8), env: *const u8, env_size: usize, out_size: usize, stack_size: usize)` | 创建 **detached** 任务：复制 `env` 进任务帧、按 `stack_size`（0 = 默认 16 KiB）分配栈、入就绪队列；句柄归调用方，需 `join` + `free`（句柄式 `go`） |
+| `qlrt_scope_spawn` | 同 `qlrt_task_spawn` | 创建任务并挂到最内层 nursery，由 `qlrt_scope_exit` 负责 join + free（语句式 `go`）；没有活动作用域时 trap；不得再手动 `qlrt_task_free` |
 | `qlrt_task_join` | `*mut u8 (*mut QlTask)` | 阻塞当前 fiber 直到目标任务结束，返回结果缓冲 |
 | `qlrt_task_try_join` | `bool (*mut QlTask)` | 非阻塞轮询是否结束 |
 | `qlrt_task_result` | `*mut u8 (*mut QlTask)` | 取结果缓冲 |
@@ -178,7 +181,7 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 | `qlrt_scope_enter` | `void ()` | 压入 nursery，之后语句式 `go` 挂到这里 |
 | `qlrt_scope_exit` | `void ()` | join 本 nursery 全部挂载任务后弹出 |
 
-- **A-03 绑定与所有权。** `join` = `qlrt_task_join` + 读结果 + `qlrt_task_free`；`try_join` 未完成时 = `qlrt_task_try_join` 为假 → 转后台；`cancel` = `qlrt_task_cancel` + 转后台；`detach` = 转后台。转后台任务 MUST 在结束后由运行时释放记录、栈与结果缓冲。`env` 与结果缓冲归任务所有；`join` 把结果所有权移交给调用者后任务即释放；栈归任务，`qlrt_task_free` 归还栈池。
+- **A-03 绑定与所有权。** `join` = `qlrt_task_join` + 读结果 + `qlrt_task_free`；`try_join` 未完成时 = `qlrt_task_try_join` 为假 → 转后台；`cancel` = `qlrt_task_cancel` + 转后台；`detach` = 转后台。转后台任务 MUST 在结束后由运行时释放记录、栈与结果缓冲。语句式任务由 `qlrt_scope_exit` 统一 join + free，调用方 MUST NOT 再手动 `qlrt_task_free`（S0 对挂靠 scope 的任务 free 会 trap）。`env` 与结果缓冲归任务所有；`join` 把结果所有权移交给调用者后任务即释放；栈归任务，`qlrt_task_free` 归还栈池。
 
 ## 8. 栈、内存、调度与取消
 
@@ -248,8 +251,8 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 
 | 阶段 | 内容 | 入口条件 | 出口条件（验收） | 状态 |
 |---|---|---|---|---|
-| **S0** | `ql-runtime` 真调度器：栈池、`switch.S`、13 个 ABI 符号、park/wake、溢出陷阱 | ABI v1 冻结（task-131） | `cargo test -p ql-runtime`：切换往返、FIFO 顺序、park/wake、溢出 abort；C 冒烟调用 13 符号 | 进行中（`fiber-s0`） |
-| **S1** | 编译器表面：`go`/`scope`/`Task[T]` 全链路、仿射诊断、`.qi` 去前缀、thunk、`concurrency_*` 金样 | S0 ABI 可用 | `cargo test -p ql-cli --test codegen_concurrency_ir` + `[UI]` 负例 + `[EXE]` 新并发例 | 等 S0 |
+| **S0** | `ql-runtime` 真调度器：栈池、`switch.S`、14 个 ABI 符号、park/wake、溢出陷阱 | ABI v1.1 冻结（task-131） | `cargo test -p ql-runtime` 4+14+10 绿（切换往返、FIFO、scope、park/wake、溢出/死锁 trap） | 完成（`87586e4b`） |
+| **S1** | 编译器表面：`go`/`scope`/`Task[T]` 全链路、仿射诊断、`.qi` 去前缀、thunk、`concurrency_*` 金样 | S0 已冻结 ABI v1.1（§7） | `cargo test -p ql-cli --test codegen_concurrency_ir` + `[UI]` 负例 + `[EXE]` 新并发例 | 待派（task-133） |
 | **S2** | 删旧栈：lexer→codegen 的 async 机器、6 钩子、`InlineExecutor`；迁移 222 例；重录/删金样；codemod | S1 合入 | `cargo test -p ql-cli --test executable_examples` 全绿；`rg async` 为 0；`cargo test --workspace` | 未开始 |
 | **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | 未开始 |
 | **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | 未开始 |
@@ -265,7 +268,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 ## 13. 风险
 
 - **固定栈爆栈。** 默认 16 KiB 下深递归很快触顶；溢出是 abort 不是异常，S1 后 MUST 在教程/诊断里写明，并给出 `--task-stack-size` 的调大路径。
-- **ABI 进链接面。** `switch.S` 与 13 个符号要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
+- **ABI 进链接面。** `switch.S` 与 14 个符号要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
 - **迁移与死锁。** 120 个语义文件 + 73 个金样 + 546 个 async 测试要重录；语句式 `go` 的 join 会把旧 fire-and-forget 变成等待，误用会死锁（S3 的死锁诊断是兜底，不是解决）。
 - **取消与两套语义并存。** 协作式取消对不设检查点的任务无效；`std.task` 包到 S1/S4 才建，迁移期新旧语义并存，文档 MUST 明确切换点（S2）。
 
