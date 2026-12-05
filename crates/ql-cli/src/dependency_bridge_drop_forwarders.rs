@@ -266,6 +266,10 @@ pub(crate) fn collect_package_under_test_drop_forwarders(
     declarations
 }
 
+// 跨包类型的析构函数是私有符号，消费包无法直接调用，所以由定义包生成一个 `extern "c"` 导出
+// `__ql_bridge_drop_<module>_<type>(receiver: T)`，消费包在自己的 `impl Drop` 里转发：不转发则消费包的
+// MIR 不登记 drop（该类型在消费包看来没有析构），造成跨包泄漏。符号前缀 `__ql_bridge_` 用来区分
+// "桥接生成的代码"与用户代码，也便于在 `.ll` 里审计。
 /// Renders the consumer-side declaration of every dependency destructor bridge
 /// the importing module needs.
 ///

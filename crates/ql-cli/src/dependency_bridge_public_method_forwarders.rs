@@ -14,10 +14,12 @@ use crate::dependency_bridge_names::{
     render_imported_dependency_associated_function_local_alias,
     render_imported_dependency_public_method_forwarder,
 };
+use crate::dependency_bridge_public_function_forwarders::extend_imported_type_requirements;
 use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
 use crate::dependency_bridge_public_types::{
     DependencyPublicTypeDecl, collect_dependency_public_function_type_dependencies,
-    dependency_public_struct_method_bridge_candidates, dependency_public_type_bridge_candidates,
+    dependency_module_imported_type_owners, dependency_public_struct_method_bridge_candidates,
+    dependency_public_type_bridge_candidates,
 };
 use crate::dependency_bridge_source_modules::collect_dependency_source_modules;
 
@@ -72,6 +74,14 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
 ) {
     let module_import_path = dependency_interface_module_import_path(dependency_package, module);
     let type_candidates = dependency_public_type_bridge_candidates(module);
+    // A method signature can name a type the module imported from another
+    // package (`Line.write_out_line(self) -> Option[Int]`). The consumer's root
+    // module has no `use std.option.Option`, so unless the defining package's
+    // declaration is forwarded too the generated forwarder signature cannot be
+    // resolved -- and a single unresolved type in one forwarder drops the whole
+    // generated section. Same-module types are handled below; imported ones
+    // have to be recorded by their defining module path.
+    let imported_type_owners = dependency_module_imported_type_owners(module);
     let mut pending_types = required_types_by_module_path
         .get(&module_import_path)
         .cloned()
@@ -129,6 +139,11 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
                     method,
                     &type_candidates,
                 ));
+                extend_imported_type_requirements(
+                    method,
+                    &imported_type_owners,
+                    discovered_required_types,
+                );
             }
             let required_types = discovered_required_types
                 .entry(module_import_path.clone())
@@ -146,6 +161,11 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
         {
             let type_dependencies =
                 collect_dependency_public_function_type_dependencies(method, &type_candidates);
+            extend_imported_type_requirements(
+                method,
+                &imported_type_owners,
+                discovered_required_types,
+            );
             if !type_dependencies.is_empty() {
                 let required_types = discovered_required_types
                     .entry(module_import_path.clone())
