@@ -318,20 +318,20 @@ fn keyword_info(kind: TokenKind) -> Option<KeywordInfo> {
             summary: "Declares a function or method.",
             example: "fn add(left: Int, right: Int) -> Int { return left + right }",
         },
-        TokenKind::Async => KeywordInfo {
-            category: "modifier",
-            summary: "Marks a function body as asynchronous.",
-            example: "async fn load() -> Int { return await fetch() }",
+        TokenKind::LegacyAsync => KeywordInfo {
+            category: "migration",
+            summary: "Removed keyword: declare a plain `fn` and start work with `go`.",
+            example: "fn load() -> Int { return fetch() }",
         },
-        TokenKind::Await => KeywordInfo {
-            category: "control",
-            summary: "Waits for an async operation inside an async context.",
-            example: "let value = await load()",
+        TokenKind::LegacyAwait => KeywordInfo {
+            category: "migration",
+            summary: "Removed keyword: call `join()` on the task handle instead.",
+            example: "let value = fetch().join()",
         },
-        TokenKind::Spawn => KeywordInfo {
-            category: "control",
-            summary: "Starts an async task.",
-            example: "let task = spawn load()",
+        TokenKind::LegacySpawn => KeywordInfo {
+            category: "migration",
+            summary: "Removed keyword: write `go f(args)` to start a fiber task.",
+            example: "let task = go load()",
         },
         TokenKind::Defer => KeywordInfo {
             category: "control",
@@ -699,9 +699,6 @@ fn keyword_kind_for_label(label: &str) -> Option<TokenKind> {
         "let" => TokenKind::Let,
         "var" => TokenKind::Var,
         "fn" => TokenKind::Fn,
-        "async" => TokenKind::Async,
-        "await" => TokenKind::Await,
-        "spawn" => TokenKind::Spawn,
         "defer" => TokenKind::Defer,
         "return" => TokenKind::Return,
         "break" => TokenKind::Break,

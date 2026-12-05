@@ -182,7 +182,7 @@ impl Parser {
             if matches!(
                 self.current().kind,
                 TokenKind::Pub
-                    | TokenKind::Async
+                    | TokenKind::LegacyAsync
                     | TokenKind::Unsafe
                     | TokenKind::Fn
                     | TokenKind::Const

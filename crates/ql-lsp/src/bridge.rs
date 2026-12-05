@@ -2055,8 +2055,8 @@ fn lexical_semantic_token_type(kind: TokenKind) -> Option<u32> {
         | TokenKind::Let
         | TokenKind::Var
         | TokenKind::Fn
-        | TokenKind::Await
-        | TokenKind::Spawn
+        | TokenKind::LegacyAwait
+        | TokenKind::LegacySpawn
         | TokenKind::Defer
         | TokenKind::Return
         | TokenKind::Break
@@ -2086,7 +2086,7 @@ fn lexical_semantic_token_type(kind: TokenKind) -> Option<u32> {
         | TokenKind::FalseKw
         | TokenKind::SelfKw
         | TokenKind::MoveKw => SEMANTIC_TOKEN_KEYWORD,
-        TokenKind::Pub | TokenKind::Async | TokenKind::Unsafe => SEMANTIC_TOKEN_MODIFIER,
+        TokenKind::Pub | TokenKind::LegacyAsync | TokenKind::Unsafe => SEMANTIC_TOKEN_MODIFIER,
         TokenKind::String | TokenKind::FormatString => SEMANTIC_TOKEN_STRING,
         TokenKind::Int => SEMANTIC_TOKEN_NUMBER,
         TokenKind::Arrow
@@ -2140,7 +2140,7 @@ fn lexical_semantic_token_modifiers(kind: TokenKind) -> u32 {
     match kind {
         TokenKind::Const | TokenKind::Let | TokenKind::Var | TokenKind::Fn => 1,
         TokenKind::Static => (1 << 0) | (1 << 1),
-        TokenKind::Async => 1 << 3,
+        TokenKind::LegacyAsync => 1 << 3,
         TokenKind::Unsafe => 1 << 4,
         _ => 0,
     }

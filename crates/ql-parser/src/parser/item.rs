@@ -145,8 +145,13 @@ impl Parser {
         let mut is_unsafe = false;
 
         loop {
-            if !is_async && self.eat(TokenKind::Async) {
-                is_async = true;
+            if self.at(TokenKind::LegacyAsync) {
+                let span = self.current().span;
+                self.bump();
+                self.error_at(
+                    span,
+                    "`async fn` was removed from the language: write `fn` and start work with `go f(args)`",
+                );
                 continue;
             }
 

@@ -179,29 +179,25 @@ impl Parser {
                     ExprKind::Unsafe(self.parse_block()?),
                 ))
             }
-            TokenKind::Await => {
-                let start = self.current_start();
+            TokenKind::LegacyAwait => {
+                let span = self.current().span;
                 self.bump();
                 let expr = self.parse_prefix_expr(struct_literal_mode)?;
-                Ok(Expr::new(
-                    self.span_from(start),
-                    ExprKind::Unary {
-                        op: ql_ast::UnaryOp::Await,
-                        expr: Box::new(expr),
-                    },
-                ))
+                self.error_at(
+                    span,
+                    "`await` was removed from the language: call `task.join()` on the task handle instead",
+                );
+                Ok(expr)
             }
-            TokenKind::Spawn => {
-                let start = self.current_start();
+            TokenKind::LegacySpawn => {
+                let span = self.current().span;
                 self.bump();
                 let expr = self.parse_prefix_expr(struct_literal_mode)?;
-                Ok(Expr::new(
-                    self.span_from(start),
-                    ExprKind::Unary {
-                        op: ql_ast::UnaryOp::Spawn,
-                        expr: Box::new(expr),
-                    },
-                ))
+                self.error_at(
+                    span,
+                    "`spawn` was removed from the language: write `go f(args)` to start a fiber task",
+                );
+                Ok(expr)
             }
             TokenKind::Minus => {
                 let start = self.current_start();

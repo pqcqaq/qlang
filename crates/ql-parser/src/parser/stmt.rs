@@ -98,7 +98,15 @@ impl Parser {
 
             if self.eat(TokenKind::For) {
                 let stmt_start = self.tokens[self.idx.saturating_sub(1)].span.start;
-                let is_await = self.eat(TokenKind::Await);
+                let is_await = false;
+                if self.at(TokenKind::LegacyAwait) {
+                    let span = self.current().span;
+                    self.bump();
+                    self.error_at(
+                        span,
+                        "`for await` was removed from the language: iterate the container directly and call `task.join()` inside the loop body",
+                    );
+                }
                 let pattern = self.parse_pattern()?;
                 self.expect(TokenKind::In, "expected `in` in `for` loop")?;
                 let iterable = self.parse_head_expr()?;
@@ -268,8 +276,8 @@ impl Parser {
                 | TokenKind::LParen
                 | TokenKind::Unsafe
                 | TokenKind::MoveKw
-                | TokenKind::Await
-                | TokenKind::Spawn
+                | TokenKind::LegacyAwait
+                | TokenKind::LegacySpawn
                 | TokenKind::Bang
                 | TokenKind::Tilde
                 | TokenKind::Minus
