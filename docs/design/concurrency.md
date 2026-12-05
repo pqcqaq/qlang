@@ -1,81 +1,280 @@
-# 并发模型
+# 并发模型（规范）
 
-## 目标
+> **Status**: Accepted　**Version**: v1　**Date**: 2026-12-06　**Baseline**: `872ae726`
+>
+> 本文件是 Qlang 并发模型的**唯一事实源**。实现、`.qi` 产物、其他文档与本文件冲突时以本文件为准；要改模型 MUST 先改本文件（§14）。关键词 MUST / MUST NOT / SHOULD / MAY 按 RFC 2119 解释。
+>
+> 本文描述已接受的目标模型；基线 `872ae726` 里仍是旧的 `async` / `await` / `spawn` / `for await` 实现，S2 删除后本文件全部生效。文中代码示例一律是最终语义。
+>
+> 验收层：`[UI]` = `tests/ui` 诊断负例；`[IR]` = `tests/codegen/pass/*.ll` IR 金样；`[EXE]` = executable example（`cargo test -p ql-cli --test executable_examples`）；`[RT]` = `cargo test -p ql-runtime`；`[Sx]` = 阶段验收（§11）。标注日期的事实：本地复核 **实测于 2026-12-06**；全量盘点引自 `asyncaudit` 报告（**实测于 2026-12-05**）。
 
-结论：目标是默认无数据竞争、语法简单、能写服务端与并行任务，且异步语义可解释。
+## 1. 决策摘要
 
-## 结构化并发优先
+**结论**：一种函数、调用点选并发、固定栈 fiber、仿射任务句柄、显式 nursery。
 
-结论：只落地四个构造，其余仍是设计。
+| 项 | 决定 | 规范 |
+|---|---|---|
+| 函数种类 | 只有普通 `fn`；签名/`.qi` MUST NOT 出现并发标记 | C-01 |
+| 并发入口 | 调用点前缀 `go f(args)`，求值为 `Task[T]` | C-02/C-05 |
+| 执行体 | 每任务一条独立**固定大小栈**的 fiber；函数体原样运行 | §8.1 |
+| 任务值 | `Task[T]` 仿射句柄，MUST 恰好消费一次 | T-01/T-03 |
+| ABI | 13 个 C ABI 导出符号（§7），S1 起冻结 | A-01 |
 
-已落地：
+最小的并发程序（最终语义）：
 
-- `async fn`：`async fn main() -> Int` 可用，返回值即退出码
-- `await`：只接受任务句柄操作数
-- `spawn`：只接受 `async fn` 调用或返回任务句柄的 helper
-- `for await`：只在 `async fn` 内合法
+```ql
+fn work(n: Int) -> Int {
+    return n * 2
+}
 
-未实现：`async let`（解析报 `expected expression`）、`select`（报 ``unresolved type `select` ``，无此语法）、`timeout`、`cancel`。
+fn main() -> Int {
+    let t: Task[Int] = go work(21)   // 入队，主 fiber 继续
+    return t.join()                  // 阻塞到结束，取回 42；句柄被消费
+}
+```
 
-设计原则不变：任务的创建、等待、取消与错误传播都要有明确宿主作用域。
+## 2. 依据：为什么是有栈 fiber、为什么 `go` 在调用点
 
-## 发送性和共享性
+### 2.1 有栈
 
-结论：`Send` / `Sync` 是设计方向，语言与类型检查器里都还没有。
+**结论**：任务体就是普通函数体，不需要状态机改写。
 
-目标是可跨任务传递的类型自动满足 `Send`，可并发只读的类型满足 `Sync`，能力 trait 自动推导并允许显式标注。
+- 任务函数 MUST NOT 被改写成 `Future`/`poll`/状态机；普通调用点压在 fiber 栈上正常执行。不需要 `Pin`、不需要为每个挂起点保存/恢复活跃变量、不需要把局部变量提升进帧结构。
+- 签名只有一份：`fn` 就是 `fn`，泛型、trait、闭包、`.qi`、C ABI 都不产生"异步版本"。
+- 语言没有用户级引用、没有 GC：参数 MUST 按值复制/移动进任务栈，运行时 MUST NOT 扫描栈找根。 代价：每任务固定栈（默认 16 KiB，§8.1），任务数由内存决定；深递归吃栈而不是堆。
 
-现状：`crates/ql-typeck` 与 `crates/ql-lexer` 里没有 `Send` / `Sync` 名字，标准库也没有对应 trait。跨任务传递目前不做线程安全校验。
+### 2.2 `go` 在调用点
 
-## actor 作为高层模型
+**结论**：并发决定发生在调用点，而不是函数声明处。
 
-结论：actor 是设计方向，语言与标准库都没有实现。
+- 同一函数既可能被顺序调用，也可能被 `go` 调用；库作者不必提供 async 版本。 - 调用方决定是否并发，`.qi` 因此不含任何并发标记（C-01）——这是"无染色"的全部实现方式。
+- 缺点：实参在 `go` 处求值并拷进任务，函数值/闭包环境 MUST 按值复制进任务帧（C-03、E-04）。
 
-设计意图是让 actor 留在标准库与运行时，不做核心语法。理由有三点：
+### 2.3 决策登记：已否决方案
 
-- actor 适合 I/O 与状态机密集场景
-- 它能替代共享可变状态
-- API 可持续演进，不被语法锁死
+**结论**：下列方案已否决，后续实现不得重新引入；要重启 MUST 先改本文件。
 
-语言层需要提供隔离边界、消息类型检查与可取消任务模型。这三项都未实现。
+| 已否决 | 否决理由 | 重启条件 |
+|---|---|---|
+| stackless `async`/`await`（Future + 状态机 + executor） | 重新引入函数染色：签名分两类并传给泛型/trait/回调/`.qi`；每个 `await` 站点生成状态机与恢复逻辑；与"无 GC 无引用"的栈模型不匹配 | 放弃无染色与"任意调用点可挂起"两条目标 |
+| `go fn` / `async fn` 声明修饰符 | 把并发标在声明上就是染色；同一函数不能既顺序又并发用；`.qi`、LSP、fmt、trait 全要双份 | 接受两类函数与 `.qi` 双份 |
+| 可增长栈（分段/复制/heap 栈） | 需要栈映射或复制时修指针；虽无用户引用，仍可 `unsafe` 取栈地址，迁移语义难证；切换成本高 | 有实测数据证明固定栈不可用（爆栈率/内存） |
+| 强制取消 / 栈展开 | 需要 landing pad / 清理表与跨 fiber 展开 ABI；与 `defer`/Drop 顺序纠缠；当前 panic 策略是 abort | 先定义 unwind ABI，并接受运行时体积与调试复杂度 |
+| 抢占式公平性保证 | 需要安全点/信号/线程中断注入，平台差异大；M:1 协作式已覆盖大多数场景 | 有明确公平性需求与可移植 tick 实现 |
+| M:N 多线程调度（v1 不做） | 需要线程本地运行队列、跨线程唤醒、`Send`/`Sync` 检查；Qlang 今天没有 Send/Sync | S4 评估；另立规范版本 v2 |
 
-## 执行器策略
+## 3. 语法规则
 
-结论：编译器只做 lowering，不绑定唯一 runtime，这条已按契约落地。
+**结论**：新增 3 个构造（`go`、`scope`、`Task[T]`），删除 4 个旧构造（`async`、`await`、`spawn`、`for await`）。
 
-- `crates/ql-runtime` 定义 ABI 契约：`RuntimeCapability` 与六个 `qlrt_*` 钩子
-- 生成代码在模块内合成最小 `qlrt_*` 支持：`qlrt_async_frame_alloc`、`qlrt_async_task_create`、`qlrt_executor_spawn`、`qlrt_task_await`、`qlrt_task_result_release`、`qlrt_async_iter_next`
-- 运行时实现是 `InlineExecutor` 与 `ReadyJoinHandle`：单线程立即执行
-- 没有 polling 循环、取消与调度提示，`qlrt_async_iter_next` 协议标注为尚未冻结
+- **C-01 唯一函数种类。** 任何声明、类型、`.qi`、trait 方法、函数值签名 MUST NOT 携带并发标记。S2 起 `async` / `await` / `spawn` / `for await` 是编译错误；保留为关键字只为给迁移诊断。— `[UI]`
+- **C-02 `go` 只作用于调用。** `go` 是前缀表达式，操作数 MUST 是调用表达式 `f(args)` / `h(args)`（`h` 为函数值或闭包）；MUST NOT 接受任意表达式（`go f(1) + 1` 错误）。— `[UI]`
+- **C-03 先求值后入队。** 被调函数与实参 MUST 按普通调用的从左到右顺序求值，实参 MUST 复制/移动进任务帧，然后入队；MUST NOT 把调用者栈上的 place 直接交给任务。— `[IR]`
+- **C-04 语句式 `go`。** `go f(args);` 作为表达式语句且值未被使用时，任务 MUST 挂到当前 nursery，结果 MUST 丢弃（含 Drop，见 T-05）；`let _ = go f(args)` MUST 报错并提示改用语句式。— `[UI]` `[EXE]`
+- **C-05 句柄式 `go`。** 其他位置的 `go` 求值为 `Task[T]`：可绑定、传参、返回、存字段/数组/泛型容器；MUST NOT 复制（无 Copy/Clone）。— `[UI]` `[IR]`
+- **C-06 函数体隐式 nursery。** 语句式 `go` 挂到最近的 `scope`，没有 `scope` 时挂到函数体 nursery；任何离开该块的 `return`（含 `?` 早退、`break`/`continue`）MUST 先 join 本 nursery 全部挂载任务。— `[EXE]` `[IR]`
+- **C-07 `scope`。** `scope { ... }` 是表达式，值是块尾表达式（无尾值时为 `Void`）；进入时压入 nursery，正常或提前退出时 MUST join 挂载任务；可嵌套。— `[EXE]` `[IR]`
+- **C-08 `main` 是普通函数。** `fn main() -> Int` MUST 由运行时作为主 fiber 调用，返回值即退出码；`async fn main` MUST 报错（S2）。— `[EXE]` `[UI]`
+- **C-09 无隐式并发/等待。** 普通调用 `f(x)` MUST 保持同步顺序语义；除 `join` 与 nursery 退出外 MUST NOT 隐式等待或隐式变成任务。— `[EXE]`
+- **C-10 `go` 的位置。** MUST 只出现在函数体/闭包体内；MUST NOT 出现在 `static`/`const` 初始化、类型位置或 `defer` 操作数中。— `[UI]`
+- **C-11 任务内语义。** 任务体是普通调用；`return` 产出结果，`?` 早退正常，`defer` 按作用域执行；`panic`/trap MUST 终止整个进程（v1 不跨 fiber 展开）。— `[EXE]` `[S3]`
+- **C-12 `unsafe` 边界。** `go` 的实参表达式 MUST NOT 继承外层 `unsafe` 上下文（与旧 `spawn` 规则一致），需要时各自包 `unsafe {}`；裸指针实参只复制指针值，pointee 生命周期 MUST 由调用者保证。— `[UI]`
 
-因此“可替换执行器”现在是接口形态，不是可用的多执行器生态。
+```ql
+fn burn(n: Int) -> Void {
+    let mut i: Int = 0
+    while i < n { i = i + 1 }
+    return
+}
 
-## 并发错误处理
+fn main() -> Int {
+    scope {
+        go burn(10);        // 挂到本 scope，scope 退出时 join
+        go burn(20);
+    }                       // 两个任务都结束后才继续
+    return 0
+}
+```
 
-结论：设计目标是让并发错误与 `Result` 统一，尚未实现。
+## 4. 求值与启动
 
-- 子任务失败向上传播
-- 聚合任务收集多个失败
-- 取消是受控状态，不是异常副作用
+- **E-01 eager 启动。** `go` MUST 立即构造任务并入就绪队列；MUST NOT 在 `go` 处同步执行任务体。当前 fiber MUST 继续执行，直到下一个调度点（§8.3）才可能切到新任务。— `[EXE]` `[IR]`
+- **E-02 时序不可依赖。** 任务开始时刻、两个 `go` 的完成顺序、`join` 前任务是否已运行，MUST NOT 被程序或测试依赖；`[EXE]` 用例 MUST NOT 断言这些。— `[EXE]`
+- **E-03 与旧模型的关系（迁移必读）。** 旧 `spawn` 在 spawn 处同步跑完（两阶段惰性句柄 + inline 执行）；本模型统一为"入队即启"。旧测试里的执行时序断言 MUST 重写，退出码类断言不受影响（222 个例子全是纯函数，audit 2026-12-05）。语句式 `go` 还带来行为变化：旧 `spawn f()` 的 fire-and-forget 现在会在函数/`scope` 退出时被 join；确实要脱管 MUST 用句柄式 + `std.task.detach`。— §10
+- **E-04 参数所有权。** 实参 MUST 全部按值进入任务帧；任务 MUST NOT 访问调用者栈上数据；捕获闭包的环境 MUST 复制进任务帧（`env_size`，§7）。裸指针只复制值（C-12）。— `[IR]`
 
-现状：`await` 只取结果值，没有失败通道；取消钩子不存在。
+## 5. 类型与所有权
 
-## P0 与 P1 边界
+**结论**：`Task[T]` 是仿射句柄：每个句柄 MUST 恰好被消费一次，控制流每条路径都要消费。
 
-结论：P0 清单里只有三项落地。
+- **T-01 仿射。** `Task[T]` MUST NOT 实现 Copy/Clone，MUST NOT 有隐式 Drop；未消费的句柄 MUST 是编译错误（`task handle ... is never consumed; join, try_join, cancel or std.task.detach it`）。if/match/loop 的每条路径都要满足。— `[UI]`
+- **T-02 类型形态。** `Task[T]` 是编译器内建类型（对应今天 `Ty::TaskHandle`）；`T` MUST 有确定布局；`Task[Void]` 合法；`Task[T]` MUST 可放进 struct/enum/数组/泛型容器；MUST NOT 参与 `==`/`!=`（沿用今天 TaskHandle 规则）。— `[UI]`
+- **T-03 消费白名单。** 只有 `join`、`try_join`、`cancel`、`std.task.detach` 能消费句柄；消费后再用 MUST 是编译错误。— `[UI]`
+- **T-04 方法语义。**
 
-### P0
+| 方法 | 签名 | 语义 | 消费 |
+|---|---|---|---|
+| `join` | `pub fn join(move self) -> T` | 阻塞当前 fiber 直到任务结束，取回结果并按值移交调用者；随后释放任务 | 是 |
+| `try_join` | `pub fn try_join(move self) -> Option[T]` | 已结束返回 `Some(T)`；未结束则任务转后台、结果丢弃并返回 `Option.None`（不阻塞） | 是 |
+| `cancel` | `pub fn cancel(move self) -> Void` | 置取消位并把任务转后台，结果丢弃；任务 MUST 在下一个取消检查点观察 `std.task.cancelled()` 并尽快退出 | 是 |
+| `detach` | `std.task.detach[T](t: Task[T]) -> Void` | 显式脱管，结果丢弃；任务由运行时收尾 | 是 |
 
-`async fn`、`await`、`spawn` 已落地。`select`、`Send` / `Sync` 基础检查未实现。
+`std.task` 是这些原语的语言包装：`yield()`、`cancelled()`（查询当前任务，S3）、`detach(t)`；`join`/`try_join`/`cancel` 由编译器内建识别并 lower 到 §7 的 ABI。
 
-### P1
+- **T-05 结果所有权。** `join` 返回的 `T` 归调用者，其 Drop 在调用者 fiber 执行；语句式任务、`detach`、`try_join` 未完成时丢弃的结果，MUST 在任务 fiber 退出前执行其 drop glue。— `[IR]` `[EXE]`
+- **T-06 无跨任务借用。** 任务参数 MUST 完全拥有；语言没有用户级引用，跨任务共享只能走裸指针 + `unsafe`（C-12）；`&self` 接收者 MUST NOT 逃逸进任务（基线规则）。— `[UI]`
+- **T-07 nursery 归属。** 每个运行中任务 MUST 恰好属于一个 nursery：语句式任务属于最近的 `scope`/函数体 nursery；句柄式任务属于句柄持有者（不挂 nursery）；`detach` 后归运行时全局。`scope` 退出后其挂载任务 MUST 全部结束。— `[EXE]` `[IR]`
+- **T-08 跨函数传递。** 句柄 MAY 作为返回值/参数跨函数转移所有权（`.qi` 里就是普通类型 `Task[T]`）；接收方 MUST 消费它。— `[UI]` `[EXE]`
 
-actor 标准库、structured cancellation、tracing 都未实现。async stream 只有 `for await` 语法，流协议未冻结。
+```ql
+fn start(n: Int) -> Task[Int] {
+    return go work(n)      // 句柄所有权转移给调用者
+}
 
-### P2
+fn main() -> Int {
+    let t: Task[Int] = start(3)
+    return t.join()
+}
+```
 
-分布式 actor、effect-aware scheduler hints、更细粒度的并发静态分析。
+## 6. 编译器 lowering 面
 
-第一阶段不追求完整并发模型，但要提前固定语义边界。能力边界见[当前支持基线](/roadmap/current-supported-surface)。
+| 层 | 必做 | 必删 |
+|---|---|---|
+| lexer | 加 `go`、`scope` 关键字 | S2 删 `async`/`await`/`spawn`/`for await` 词法 |
+| AST | `ExprKind::Go(Call)`、`StmtKind::Scope(Block)` | `UnaryOp::Await/Spawn`（`crates/ql-ast/src/expr.rs:147-148`）、`Function.is_async`（`items.rs:75`）、`For.is_await`（`stmt.rs:48`） |
+| HIR | `GoCall`/`Scope` 节点 | `Function.is_async`（`crates/ql-hir/src/node.rs:180`）、`For.is_await`（`body.rs:40`、`lower.rs:75,371`） |
+| typeck | `Task[T]` 表示、仿射消费数据流、`go` 只接调用、`scope` 值、内建方法、nursery 归属 | 染色规则（`typing.rs:900,1473-1503,4748`、`trait_impls.rs:448`）、`ffi.rs:365`、`drop_impl.rs:563`、`resolver.rs:283` |
+| analysis | runtime requirements 输出 `qlrt_task_*`/`qlrt_scope_*` | `runtime.rs:88-89,198-201` 的 async capability 采集 |
+| MIR | `go` → 拷帧 + `qlrt_task_spawn`；`join` → `qlrt_task_join` + free；`scope` → enter/exit + 局部句柄表；drop/清理顺序 | `is_await` 透传（`mir/src/decl.rs:108`、`lower.rs:1399,1419`、`render.rs:228,233`） |
+| codegen | 每个可被 `go` 调用的函数生成 `__task_body` thunk（读 env、调函数、写 out、丢弃时跑 drop glue）；`go` 站点只构造 env 并调 ABI；IR MUST 输出 `declare @qlrt_task_*` 而不是内联定义 | 整套 async 机器（`emitter.rs:1357-1413,8170-8530,8817`、`layout.rs:119-121,247,351`、`abi.rs:94-102`、`render_program_runtime_support`） |
+| project | 生成 `.qi` 时不再输出 `async ` 前缀（`crates/ql-project/src/render.rs:362`） | — |
+| runtime | 真调度器 + `switch.S` + 栈池；capability 改为 Fiber/Scope/Join | `hook.rs` 6 变体、`capability.rs:7-11` 4 能力、`executor.rs` 的 `InlineExecutor`/`ReadyJoinHandle` |
+| driver | `fn main` 统一入口 | `build.rs:531` 的 async main 判定 |
+| LSP/fmt | `go`/`scope` 的高亮与排版 | async/await/spawn 完成项、语义 token、格式化分支 |
 
-async 是进行中的最小子集，不是成熟运行时。`crates/ql-runtime` 只有 ABI 契约与单线程实现。
+IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MUST 只有 `declare @qlrt_task_*` / `declare @qlrt_scope_*` 与 thunk；MUST NOT 再出现 `define ptr @qlrt_async_*` 这类内联运行时。
+
+## 7. 运行时 ABI
+
+**结论**：并发原语共 13 个 C ABI 符号（11 个 `qlrt_task_*` + 2 个 `qlrt_scope_*`），由 `ql-runtime` 导出、codegen 只声明。
+
+- **A-01 稳定性。** 下表是 ABI v1。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
+- **A-02 约定。** 所有符号 `extern "C"`、`#[no_mangle]`；panic MUST NOT 跨 fiber 边界展开（跨边界即 abort）；指针参数 MUST 非空。
+
+| 符号 | C 签名 | 语义 |
+|---|---|---|
+| `qlrt_task_spawn` | `*mut QlTask (thunk: extern "C" fn(*mut u8, *mut u8), env: *const u8, env_size: usize, out_size: usize, stack_size: usize)` | 复制 `env` 进任务帧、按 `stack_size`（0 = 默认 16 KiB）分配栈、入就绪队列；thunk 收 `(env_ptr, out_ptr)` |
+| `qlrt_task_join` | `*mut u8 (*mut QlTask)` | 阻塞当前 fiber 直到目标任务结束，返回结果缓冲 |
+| `qlrt_task_try_join` | `bool (*mut QlTask)` | 非阻塞轮询是否结束 |
+| `qlrt_task_result` | `*mut u8 (*mut QlTask)` | 取结果缓冲 |
+| `qlrt_task_free` | `void (*mut QlTask)` | 释放任务记录与栈 |
+| `qlrt_task_cancel` | `void (*mut QlTask)` | 置取消位（协作式） |
+| `qlrt_task_cancelled` | `bool (*mut QlTask)` | 查询取消位 |
+| `qlrt_task_yield` | `void ()` | 当前 fiber 让出，回就绪队列尾 |
+| `qlrt_task_self` | `*mut QlTask ()` | 当前任务 |
+| `qlrt_task_park` | `void ()` | 当前 fiber 阻塞，等 `wake` |
+| `qlrt_task_wake` | `void (*mut QlTask)` | 唤醒被 park 的任务 |
+| `qlrt_scope_enter` | `void ()` | 压入 nursery，之后语句式 `go` 挂到这里 |
+| `qlrt_scope_exit` | `void ()` | join 本 nursery 全部挂载任务后弹出 |
+
+- **A-03 绑定与所有权。** `join` = `qlrt_task_join` + 读结果 + `qlrt_task_free`；`try_join` 未完成时 = `qlrt_task_try_join` 为假 → 转后台；`cancel` = `qlrt_task_cancel` + 转后台；`detach` = 转后台。转后台任务 MUST 在结束后由运行时释放记录、栈与结果缓冲。`env` 与结果缓冲归任务所有；`join` 把结果所有权移交给调用者后任务即释放；栈归任务，`qlrt_task_free` 归还栈池。
+
+## 8. 栈、内存、调度与取消
+
+### 8.1 栈
+
+- **S-01 固定栈。** 每个任务 MUST 有独立固定大小栈，MUST NOT 增长；主 fiber 用 OS 栈。默认 16 KiB（64 位桌面）、8 KiB（32 位）、1–2 KiB（MCU，§9）；`stack_size` 参数可覆盖，构建标志 `--task-stack-size` MAY 改全局默认。— `[RT]`
+- **S-02 fail-closed。** 栈溢出 MUST 被检测并终止进程（OS 用 guard page，MCU 用 MPU/canary 或栈池边界），MUST NOT 静默写坏相邻栈；栈池耗尽同样 MUST abort（`go` 没有失败通道）。— `[RT]`
+
+### 8.2 内存
+
+- **S-03 栈池与无扫描。** 运行时 SHOULD 复用已释放栈；任务记录/结果缓冲从堆分配（MCU 可为静态池）；运行时 MUST NOT 扫描 fiber 栈——任务之间没有引用，内存安全由"参数按值 + 无用户引用"保证，每任务固定成本 = 栈 + 少量记录。
+
+### 8.3 调度与取消
+
+- **S-05 M:1。** v1 MUST 在单个 OS 线程运行全部任务（`main` 所在线程）；就绪队列 FIFO；无优先级、无公平性保证。
+- **S-06 调度点。** 仅这些位置 MUST 可切换：`join`（阻塞）、`std.task.yield()`、`park`、S4 起的阻塞 I/O、`scope` 退出 join、S3 起的可选 tick。`go` MUST NOT 是调度点（E-01）。
+- **S-07 抢占。** v1 MUST NOT 依赖抢占；S3 MAY 提供平台 tick 抢占（默认关），开启后 MUST 只保证“CPU 密集任务最终被切”，不保证时限与公平。
+- **S-08 死锁。** 所有 fiber 都 blocked 且就绪队列为空时，运行时 MUST 带诊断 abort（S3；S0 可先 abort 不带诊断），MUST NOT 挂死无输出。
+- **S-09 协作式取消。** `cancel` 只置位；任务 MUST 自己在检查点（循环、阻塞原语前后、S3 起的 `std.task.cancelled()`）观察并返回；运行时 MUST NOT 强制终止、展开或覆盖任务栈。取消即转后台（T-04），不再被 nursery 等待；进程退出时仍在跑的 detach/取消任务 MUST 被直接终止（无 unwind）。
+
+## 9. 裸机计划（S5）
+
+**结论**：同一模型、同一 ABI、静态栈池，不做线程。
+
+- **B-01 前提。** 目标 MUST 有：volatile MMIO（写寄存器）、关中断临界区原子性、`panic=abort`、可由链接脚本放置的静态段、启动代码。缺任一项 MUST 明确列为该 MCU 不支持。
+- **B-02 栈。** 栈池 MUST 是链接脚本里固定大小的静态数组，任务数上限 = 池槽数；每栈 1–2 KiB；溢出靠 MPU 保护或哨兵检查，MUST fail-closed。
+- **B-03 切换。** `switch.S` 用 PendSV（Cortex-M）或等价异常进入，保存 r4–r11 + LR；中断 MUST 能 `qlrt_task_wake` 被 park 的任务，唤醒 MUST 延迟到 PendSV 执行。
+- **B-04 约束。** `go` MUST 只在任务上下文调用，ISR 里 MUST NOT `go`（只 wake）；浮点 MUST 明确保存策略（默认不保存，用 FPU lazy stacking 或整数路径）；无堆时任务记录/结果缓冲 MUST 来自静态池。
+- **B-05 验收。** QEMU Cortex-M3 + semihosting：两个任务交替打印 10 轮、一个 SysTick 例子、一个 ISR wake 例子；ABI 冒烟进 `cargo test`。— `[S5]`
+
+## 10. 迁移
+
+**结论**：222 个旧例子 + 73 个 IR 金样是主工作量；机械部分靠 codemod，语义部分必须人工。
+
+### 10.1 机械改写规则
+
+| 旧写法 | 新写法 | 规模（实测） |
+|---|---|---|
+| `async fn f` | `fn f` | 532 处定义 / 222 例（audit 2026-12-05） |
+| `await f(x)` | `f(x)`（顺序语义不变） | 992 处（audit） |
+| `await t` / `await field` | `t.join()` | 含在上行 |
+| `spawn f(x)`（当语句） | `go f(x);` | 18 处（audit） |
+| `spawn H`（H 是已存在句柄） | 删 `spawn`，把 `go` 上移到 H 的创建点 | 108 处 / 72 文件（audit） |
+| `spawn helper()`（返回 `Task`） | 删 `spawn`；`go` 移进 helper 的创建点 | 22 处 / 15 文件（audit） |
+| `for await v in c`（元素不是任务） | `for v in c` | 26 处（audit） |
+| `for await t in c`（元素是 `Task`） | `for t in c { let v = t.join() }` | 39 处（audit，需逐点判型） |
+| `async fn main` | `fn main` | 222 例全量（221 个 `async fn main` + 1 个 `async unsafe fn main`，**实测于 2026-12-06**） |
+| `.qi` 的 `async ` 前缀 | 删除该行（`render.rs:362`） | 1 处生产代码 |
+| async 规则/拒绝分支 | 删除（`ffi.rs:365`、`drop_impl.rs:563`、`typing.rs` 染色） | 4 处生产代码 |
+
+文件级分类（`asyncaudit`，2026-12-05）：**102 个纯机械**、**120 个需人工语义决策**（`spawn-of-stored-handle` 72、`for-await-type-unresolved` 31、`spawn-helper-adopt` 15、`async-fn-returns-Task` 13 等，多标签）。
+
+### 10.2 语义上必须重录的部分
+
+- **执行时序**：旧 `spawn` 立即同步执行、旧惰性句柄在首次 `await` 才执行（探针 `spawn` 打印 A1BC / 惰性打印 AB2C，audit 2026-12-05）；新模型统一 eager。断言"body 在 X 时刻才跑"的测试 MUST 重写。旧 `qlrt_task_result_release` 在每次 `await` 后释放，新模型由 `join`/运行时所有权决定，相关断言 MUST 重录。
+- **IR 金样**：73 个含旧钩子的 `.ll`（2026-12-06 本地统计：73/166 个金样、共 1447 处 `@qlrt_*` 引用，其中 `qlrt_task_await` 与 `qlrt_task_result_release` 各 339 次调用、`qlrt_async_iter_next` 0 次调用）MUST 删除或重录为 `concurrency_*` 新金样。
+- **死代码**：241 个 async fixture 中 133 个已无测试引用（audit），迁移时可删。
+
+### 10.3 codemod
+
+S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
+
+- 只做 10.1 的机械改写；对 `spawn H`、`for await` 判型失败/时序变化的站点 MUST 输出 `must-review` 清单（文件:行 + 原因），不猜。
+- MUST 幂等；MUST NOT 改 golden、`tests/ui` 期望文本。 - 迁移后 MUST 全仓 `rg '\b(async|await|spawn)\b'` 为 0（注释与迁移文档除外）。
+
+## 11. 分片 S0–S5 与验收
+
+| 阶段 | 内容 | 入口条件 | 出口条件（验收） | 状态 |
+|---|---|---|---|---|
+| **S0** | `ql-runtime` 真调度器：栈池、`switch.S`、13 个 ABI 符号、park/wake、溢出陷阱 | ABI v1 冻结（task-131） | `cargo test -p ql-runtime`：切换往返、FIFO 顺序、park/wake、溢出 abort；C 冒烟调用 13 符号 | 进行中（`fiber-s0`） |
+| **S1** | 编译器表面：`go`/`scope`/`Task[T]` 全链路、仿射诊断、`.qi` 去前缀、thunk、`concurrency_*` 金样 | S0 ABI 可用 | `cargo test -p ql-cli --test codegen_concurrency_ir` + `[UI]` 负例 + `[EXE]` 新并发例 | 等 S0 |
+| **S2** | 删旧栈：lexer→codegen 的 async 机器、6 钩子、`InlineExecutor`；迁移 222 例；重录/删金样；codemod | S1 合入 | `cargo test -p ql-cli --test executable_examples` 全绿；`rg async` 为 0；`cargo test --workspace` | 未开始 |
+| **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | 未开始 |
+| **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | 未开始 |
+| **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | 未开始 |
+
+阶段规则：任一分片 MUST 先补 `[UI]`/`[RT]` 验收再合并；S0 ABI 变更 MUST 同步改 §7 与 task-131。
+
+## 12. 非目标
+
+- 可增长栈、分段栈、栈复制；"百万任务"类承诺（内存是硬上限，默认 16 KiB/任务）。 - 函数染色、`async` 语法、`Future`/`poll` 生态。
+- 强制取消/栈展开、跨 fiber 异常。 - M:N 多线程调度与 `Send`/`Sync`（S4 评估，属 v2）；跨任务借用/共享可变状态（只能裸指针 + `unsafe`）。
+
+## 13. 风险
+
+- **固定栈爆栈。** 默认 16 KiB 下深递归很快触顶；溢出是 abort 不是异常，S1 后 MUST 在教程/诊断里写明，并给出 `--task-stack-size` 的调大路径。
+- **ABI 进链接面。** `switch.S` 与 13 个符号要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
+- **迁移与死锁。** 120 个语义文件 + 73 个金样 + 546 个 async 测试要重录；语句式 `go` 的 join 会把旧 fire-and-forget 变成等待，误用会死锁（S3 的死锁诊断是兜底，不是解决）。
+- **取消与两套语义并存。** 协作式取消对不设检查点的任务无效；`std.task` 包到 S1/S4 才建，迁移期新旧语义并存，文档 MUST 明确切换点（S2）。
+
+## 14. 变更流程与不变量
+
+- **不变量 MUST 始终成立**：① 函数签名/`.qi` 无并发标记；② `Task[T]` 仿射、每路径恰好消费一次；③ 语句式任务属于最近 nursery 且退出前 join；④ 任务之间无借用；⑤ 固定栈 + fail-closed；⑥ `go` 不是调度点、不在 `go` 处同步执行。
+- 改模型 MUST 同时改本文件：状态从 `Accepted` 改回 `Draft`、`Version` 递增（v1.x 澄清，v2 改模型）、`Date` 更新。提交信息 MUST 带 `concurrency-spec:` 前缀（例：`concurrency-spec: freeze ABI v1`）；只改实现不改语义的提交不需要；实现先于文档时 MUST 在下一提交回填本文件，不允许实现与规范长期不一致。复核人：项目负责人 + runtime owner；ABI 变更另需 §7 与 task-131 同步。
+
+## 附录：实测数据来源
+
+- 收录口径：`ramdon_tests/async_program_surface_examples/*.ql` 共 222 个文件，222 个含 `async`、222 个含 `await`、97 个含 `spawn`、38 个含 `for await`（本地复核，**2026-12-06**）。 全量规模（532 / 992 / 162 / 65、102/120 文件分类、108/162 句柄、73 金样、546 测试）引自 `asyncaudit` 只读盘点（**实测于 2026-12-05**），命令与脚本见该报告 §6。
+- IR 钩子计数：`tests/codegen/**/*.ll` 166 个，73 个含 `@qlrt_*`，共 1447 处引用（**2026-12-06** 本地统计）。`.qi`：stdlib 内 13 个签入 `.qi`，0 个含 `async`；渲染器在 `crates/ql-project/src/render.rs:362` 输出前缀（**2026-12-06**）。 旧运行时：`crates/ql-runtime` 只有 `capability.rs` / `hook.rs` / `executor.rs` / `lib.rs` / `signature.rs`，6 个钩子、`InlineExecutor`，新符号 `qlrt_task_spawn` 等在基线 0 命中（**2026-12-06**）。

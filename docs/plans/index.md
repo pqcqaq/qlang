@@ -1,6 +1,6 @@
 # 设计稿总览
 
-> 最后同步：2026-11-29
+> 最后同步：2026-12-06
 
 `docs/plans/` 记录阶段设计和历史切片。它不记录当前状态。
 
@@ -19,6 +19,8 @@
 - [Stdlib generics and collections](/plans/2026-05-02-stdlib-generics-and-collections-roadmap)
 - [Phase 7 并发、异步与 Rust 互操作](/plans/phase-7-concurrency-and-rust-interop)
 - [Phase 8 `.qi` 接口产物与 Cross-File LSP](/plans/2026-04-05-phase8-interface-artifacts-and-cross-file-lsp)
+
+> Phase 7 的 async 部分已被 [并发模型（规范）](/design/concurrency) 取代（2026-12-06）：新模型是 `go` + `scope` + 仿射 `Task[T]`，S2 删除 `async`/`await`/`spawn`/`for await` 与 6 个旧的 `qlrt_async_*` 钩子。
 
 ## 已合并阶段稿
 

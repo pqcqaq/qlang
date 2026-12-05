@@ -2,7 +2,7 @@
 
 本文分两部分。第一部分是已实现语法，示例都能用 `ql check` 通过。第二部分是未支持的语法设想，只写边界。
 
-判定基线：`target/debug/ql.exe` 0.1.0，命令 `ql check <file>`，只看它回 `ok` 还是 `error`。编译产物由外部 clang 链接。async 能力按“最小子集”理解。
+判定基线：`target/debug/ql.exe` 0.1.0，命令 `ql check <file>`，只看它回 `ok` 还是 `error`。编译产物由外部 clang 链接。`async` / `await` / `spawn` / `for await` 属旧并发模型的最小实现；该模型已被 [并发模型（规范）](/design/concurrency) 取代（`go` + `scope` + `Task[T]`，S2 删除旧语法），本页旧写法仅作迁移参考。
 
 ## 目标
 
@@ -35,8 +35,8 @@
 | `?` | 已实现（2026-12-01）：操作数为 `Result[T, E]` / `Option[T]` 时求值为成功载荷，错误原样提前返回；跨包值同样可用（2026-12-02 实测） |
 | `Result` / `Option` | 由 stdlib 包提供，非内建 |
 | `f"..."` | 仅词法接受，不做插值 |
-| `async` / `await` / `spawn` / `for await` | 已实现（最小子集） |
-| `Task[T]` | 已实现 |
+| `async` / `await` / `spawn` / `for await` | 已实现（最小子集）；**已被取代**，见 [并发模型](/design/concurrency)，S2 删除 |
+| `Task[T]` | 已实现；仿射句柄语义按 [并发模型](/design/concurrency) S1 落地 |
 | `extern "c"` 块与顶层声明 | 已实现 |
 | `unsafe fn` / `unsafe` 块 | 已实现 |
 | `pub` | 已实现 |
@@ -105,6 +105,8 @@ fn main() -> Int {
 
 两点说明：`f"..."` 只把文本原样输出，不展开 `{...}`；这段示例用 `match` 展开，是因为它也要被 `ql build --emit llvm-ir` 的单文件路径接受——`?` 的传播语义见「错误传播」一节（2026-12-02 实测已实现，其值类型是载荷而不是原 `Result`）。
 
+另一点：示例里的 `async fn`、`for await`、`spawn` 是旧并发语法；并发模型已改为 `go` + `scope` + `Task[T].join()`（见[并发模型](/design/concurrency)），S2 迁移时本示例同步改写。
+
 ## 总体风格
 
 当前已落地的取向：
@@ -160,7 +162,7 @@ struct Tagged {
 
 `package` `use` `pub` `const` `static` `let` `var` `fn` `async` `await` `spawn` `defer` `return` `break` `continue` `if` `else` `match` `for` `while` `loop` `in` `where` `struct` `data` `enum` `trait` `impl` `extend` `type` `opaque` `extern` `unsafe` `is` `as` `satisfies` `none` `true` `false` `self` `move`
 
-注意：`is`、`satisfies` 只是占位保留字，没有对应语法（见第 8 节）。`as` 已是表达式级的整型转换，也仍用于导入别名。
+注意：`is`、`satisfies` 只是占位保留字，没有对应语法（见第 8 节）。`as` 已是表达式级的整型转换，也仍用于导入别名。`async`、`await`、`spawn` 是旧并发语法的保留字（S2 起仅用于迁移诊断，见[并发模型](/design/concurrency)）。
 
 判定依据：`crates/ql-lexer/src/lexer.rs:524`、`crates/ql-lexer/src/token.rs:102`。
 
@@ -271,7 +273,7 @@ static BUILD_LABEL: String = "dev"
 - 可赋值范围与存储条件一致（标量 + 编译期初值）；聚合类型与运行期初值的 static 只有可折叠的读语义
 - 在 `const` 初值、数组长度、`match` 分支模式等**要求编译期常量**的位置，`static` 仍按初始值折叠——这是有意的限制：改变量在 `static` 上的写入不会改变这些位置
 - 跨包：`pub static` 出现在 `.qi` 接口里，消费方按依赖桥重新声明它；因为它是外部可见的（不带 `internal`），同一个链接产物里**只有一个定义**，所有消费方与依赖本身读写的是同一个对象。2026-12-03 实测：依赖包导出 `pub static COUNT: Int = 0` 与 `bump`/`read`，消费方 `dep_bump()` 后再经中间包 `bump_a()` 加一、再 `dep_read()` 读到 **2**（若各持副本会读到 1）。`const` 相反，仍然按初始值在各处折叠
-- 单线程：`static` 没有同步语义，`async` 任务之间共享同一个 static 需自行保证不并发写
+- 单线程：`static` 没有同步语义；v1 并发是单 OS 线程协作式调度（见[并发模型](/design/concurrency)），但跨任务共享同一 static 仍需自行保证不并发写
 
 ### 类型别名与不透明类型
 
@@ -1040,7 +1042,7 @@ fn pick(flag: Bool) -> Int {
 
 ### 循环
 
-已实现 `for`、`for await`、`while`、`loop`。
+已实现 `for`、`for await`、`while`、`loop`（`for await` 属旧并发语法，S2 删除，见[并发模型](/design/concurrency)）。
 
 ```ql
 fn log(item: Int) -> Void { }
@@ -1064,7 +1066,7 @@ fn main() -> Int {
 }
 ```
 
-`for await` 只能在 `async fn` 内使用。
+`for await` 只能在 `async fn` 内使用（旧并发语法；并发模型改为普通 `fn` + `go`/`scope`，`for await` 在 S2 删除，见[并发模型](/design/concurrency)）。
 
 边界：
 
@@ -1142,6 +1144,8 @@ fn pick(result: Result[Int, Int]) -> Int {
 未支持 smart cast / 类型收窄。`if` 与 `match` 不做跨语句的类型事实保留，`is` 也没有语法。
 
 ## 12. 异步、错误与危险边界
+
+> **异步部分已被取代（2026-12-06）**：`async` / `await` / `spawn` / `for await` 的语法与语义由 [并发模型（规范）](/design/concurrency) 整体替换，S2 删除；本节保留旧实现描述，仅作迁移参考。新写法是 `go` + `scope` + `Task[T].join()`。
 
 ### 错误传播
 
@@ -1234,7 +1238,7 @@ async fn run() -> Int {
 
 ### `unsafe`
 
-已实现 `unsafe fn` 与 `unsafe` 块。它门控的具体语法是裸指针的解引用 `*p`、取地址 `&x`、写穿 `*p = v`，以及指针算术与指针比较。`unsafe fn` 并不免除块内门控：在 `unsafe fn` 体内直接 `return *pointer` 仍报 `dereferencing a raw pointer requires an `unsafe` block`，要在函数体里再包一层 `unsafe {}`。`unsafe` 是词法作用域，不传进闭包体与 `spawn` 的实参表达式：外层 `unsafe { let read = () => *pointer }` 与 `unsafe { spawn work(*pointer) }` 里放在闭包/实参位置的 `*pointer` 都仍报同一条诊断，要在闭包体或实参处再包一层 `unsafe {}`（`let read = () => unsafe { *pointer }`、`spawn work(unsafe { *pointer })`）。这与闭包不继承异步上下文的既有设计一致。
+已实现 `unsafe fn` 与 `unsafe` 块。它门控的具体语法是裸指针的解引用 `*p`、取地址 `&x`、写穿 `*p = v`，以及指针算术与指针比较。`unsafe fn` 并不免除块内门控：在 `unsafe fn` 体内直接 `return *pointer` 仍报 `dereferencing a raw pointer requires an `unsafe` block`，要在函数体里再包一层 `unsafe {}`。`unsafe` 是词法作用域，不传进闭包体与 `spawn` 的实参表达式：外层 `unsafe { let read = () => *pointer }` 与 `unsafe { spawn work(*pointer) }` 里放在闭包/实参位置的 `*pointer` 都仍报同一条诊断，要在闭包体或实参处再包一层 `unsafe {}`（`let read = () => unsafe { *pointer }`、`spawn work(unsafe { *pointer })`）。这与闭包不继承异步上下文的既有设计一致。`spawn` 是旧并发语法的任务创建；对应新规则是 `go` 的实参表达式同样不继承 `unsafe` 上下文（[并发模型](/design/concurrency) C-12）。
 
 ```ql
 unsafe fn raw() -> Int {
@@ -1281,13 +1285,13 @@ extern "c" pub fn q_add(left: I32, right: I32) -> I32 {
 - 类型实例化与值实例化、关联函数、实例方法（`&self` / `&mut self` / `self` / `var self` / `move self`）
 - 整数、字符串、布尔、`none` 字面量，数组与重复数组字面量
 - 字段访问、数组索引、调用、闭包、块表达式
-- `if`、`match`、`for`、`for await`、`while`、`loop`、`break`、`continue`、`defer`
+- `if`、`match`、`for`、`for await`（已废弃）、`while`、`loop`、`break`、`continue`、`defer`
 - 元组解构与基于元组的多返回值
 - 模式匹配：字面量、绑定、元组、数组、struct、枚举、守卫、`..`
 - 一元 `-` / `!` / `~` / `*` / `&`，二元算术、比较、逻辑与位运算 `& | ^ << >>`
 - 裸指针 `*T` / `*const T` / `*mut T`：声明、取地址、解引用、写穿、算术与比较（`unsafe` 门控）
 - `as` 整型转换
-- `async`、`await`、`spawn`、`Task[T]`（最小子集）
+- `async`、`await`、`spawn`、`Task[T]`（最小子集；**已废弃**，S2 删除，规范见[并发模型](/design/concurrency)）
 - `Result` / `Option`（stdlib 包）
 - `unsafe`、`extern "c"`
 

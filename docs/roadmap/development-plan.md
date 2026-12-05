@@ -52,7 +52,7 @@
 - test 已分成 command、discovery、execution、pipeline、reporting。
 - 已覆盖 package-under-test、direct dependency 和 local generic 三类桥接路径。
 - 还剩：与 build/run 对齐 selector、profile 和 JSON failure 合同。
-- `cargo test -p ql-cli --test executable_examples` 已绿：sync 102 例、async 222 例逐个构建并运行（实测于 2026-12-05）。
+- `cargo test -p ql-cli --test executable_examples` 已绿：sync 102 例、async 222 例逐个构建并运行（实测于 2026-12-05）；并发模型已定型为 `go` + `scope` + 仿射 `Task[T]`，旧 async 面在 S2 迁移（见[并发模型（规范）](/design/concurrency)）。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例是 Windows + MinGW 上 `--emit dylib` 导出符号用 MSVC 语法、GNU ld 不认，现在导出改走 `<stem>.export.def` 模块定义文件（`crates/ql-driver/src/toolchain.rs:192`）。
 
 ### project
@@ -86,7 +86,7 @@
 - registry、publish、version solving
 - 完整 generic monomorphization
 - 完整 workspace-wide rename/refactor/index
-- 更宽 async/runtime/Rust interop
+- 更宽 runtime/Rust interop（并发模型已定型，见[并发模型（规范）](/design/concurrency)）
 - 自动 prelude（自举所需的部分先行，其余后置）
 - trait solver 与 effect system（自举档位 B0 之前不做）
 - 多后端

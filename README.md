@@ -117,6 +117,7 @@ docs/                   VitePress 文档站、路线图、设计稿
 ## 主要文档
 
 - [当前支持基线](./docs/roadmap/current-supported-surface.md)
+- [并发模型（规范）](./docs/design/concurrency.md)
 - [开发计划](./docs/roadmap/development-plan.md)
 - [阶段总览](./docs/roadmap/phase-progress.md)
 - [功能清单](./docs/roadmap/feature-list.md)

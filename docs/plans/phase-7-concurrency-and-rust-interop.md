@@ -2,6 +2,8 @@
 
 > 最后同步：2026-11-29。本页保留 Phase 7 的判断与时间线，只在事实写错处做最小修正。
 
+> **2026-12-06 更新**：本页描述的 `async`/`await`/`spawn`/`for await` 栈已被 [并发模型（规范）](/design/concurrency) 取代（`go` + `scope` + 仿射 `Task[T]`，S2 删除旧实现）；下文的旧异步内容只作迁移参考。
+
 这页只保留阶段目标、当前已落地子集和下一步切片。当前事实面以 [开发计划](/roadmap/development-plan) 和 [当前支持基线](/roadmap/current-supported-surface) 为准。
 
 ## 目标

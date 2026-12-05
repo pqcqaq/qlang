@@ -22,22 +22,23 @@ features:
   - title: 可用方式
     details: 目前只有源码构建和本地 VSIX。没有 release、Marketplace 或 registry。
   - title: 当前重点
-    details: Phase 7 的 async/runtime/task-handle/Rust interop，Phase 8 的 package/workspace/`.qi`/dependency tooling，以及自举前置的语言能力。
+    details: Phase 7 的 runtime/task-handle/Rust interop（并发模型已定型为 `go` + `scope` + 仿射 `Task[T]`，见 [并发模型（规范）](/design/concurrency)），Phase 8 的 package/workspace/`.qi`/dependency tooling，以及自举前置的语言能力。
   - title: 当前边界
     details: 堆分配、字符串读写、可增长集合、文件与进程 I/O 都还没有。完整 workspace LSP 和 generic monomorphization 也还没到位。
   - title: 真相源
-    details: 文档与实现冲突时，以 crates、stdlib 和回归测试为准。
+    details: 文档与实现冲突时，以 crates、stdlib 和回归测试为准；并发模型例外——以 `/design/concurrency` 规范为准（Status: Accepted）。
 ---
 
 ## 阅读顺序
 
 1. [自举路线图](/plans/2026-11-29-self-hosting-roadmap)：语言目标、当前阻塞项和四阶段。
-2. [当前支持基线](/roadmap/current-supported-surface)：能依赖什么，不能依赖什么。
-3. [安装与版本配套](/getting-started/install)：怎么构建 `ql`、`qlsp` 和 VSIX。
-4. [开发计划](/roadmap/development-plan)：下一步做什么，按什么顺序。
-5. [阶段总览](/roadmap/phase-progress)：Phase 1–8 各自到哪一步。
-6. [VSCode 插件](/getting-started/vscode-extension)：编辑器侧已有什么能力。
-7. [编译器入门](/getting-started/compiler-primer)：术语与分层地图。
+2. [并发模型（规范）](/design/concurrency)：`go`/`scope`/`Task[T]` 的目标模型、运行时 ABI、S0–S5 分片与迁移。
+3. [当前支持基线](/roadmap/current-supported-surface)：能依赖什么，不能依赖什么。
+4. [安装与版本配套](/getting-started/install)：怎么构建 `ql`、`qlsp` 和 VSIX。
+5. [开发计划](/roadmap/development-plan)：下一步做什么，按什么顺序。
+6. [阶段总览](/roadmap/phase-progress)：Phase 1–8 各自到哪一步。
+7. [VSCode 插件](/getting-started/vscode-extension)：编辑器侧已有什么能力。
+8. [编译器入门](/getting-started/compiler-primer)：术语与分层地图。
 
 ## 文档规则
 
