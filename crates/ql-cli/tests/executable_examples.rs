@@ -543,6 +543,12 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/103_sync_string_index_bounds_trap.ql",
             expected_exit: -1073741795,
         },
+        ExecutableExampleCase {
+            name: "sync_generic_array_length",
+            source_relative:
+                "ramdon_tests/executable_examples/104_sync_generic_array_length.ql",
+            expected_exit: 49,
+        },
     ];
 
     assert_example_cases_run(
