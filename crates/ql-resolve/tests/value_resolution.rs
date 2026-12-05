@@ -3,7 +3,10 @@ mod support;
 use ql_hir::{ExprKind, FunctionRef, PatternKind, StmtKind};
 use ql_resolve::ValueResolution;
 
-use support::{find_function, find_impl_method, find_item_id, path, resolved};
+use support::{
+    diagnostic_messages, find_function, find_impl_method, find_item_id, path,
+    rendered_diagnostics, resolved,
+};
 
 #[test]
 fn resolves_function_parameters_in_body_uses() {
@@ -385,5 +388,65 @@ fn main() -> Int {
             .iter()
             .all(|diagnostic| diagnostic.message != "unresolved value `pkg`"),
         "multi-segment value paths should stay out of scope until module-path resolution exists"
+    );
+}
+
+#[test]
+fn reports_a_generic_parameter_used_as_a_value() {
+    let source = r#"
+fn scaled[N](value: Int) -> Int {
+    N * value
+}
+"#;
+    let messages = diagnostic_messages(source);
+
+    assert!(
+        messages
+            .iter()
+            .any(|message| message == "generic parameter `N` cannot be used as a value"),
+        "{messages:#?}"
+    );
+    assert!(
+        !messages
+            .iter()
+            .any(|message| message == "unresolved value `N`"),
+        "the generic-parameter diagnostic should replace the generic unresolved-value text: {messages:#?}"
+    );
+    let rendered = rendered_diagnostics(source);
+    assert!(
+        rendered.contains("has no runtime value"),
+        "the diagnostic should explain that a length parameter is substituted at the call site:\n{rendered}"
+    );
+}
+
+#[test]
+fn keeps_a_length_parameter_used_as_a_value_resolvable() {
+    let (module, resolution) = resolved(
+        r#"
+fn count[N](values: [Int; N]) -> Int {
+    N * 2
+}
+"#,
+    );
+
+    let function = find_function(&module, "count");
+    let body = module.block(function.body.expect("function should have a body"));
+    let tail = body
+        .tail
+        .expect("function body should have a tail expression");
+    let ExprKind::Binary { left, .. } = &module.expr(tail).kind else {
+        panic!("function tail should be a binary expression");
+    };
+    assert!(
+        matches!(
+            resolution.expr_resolution(*left),
+            Some(ql_resolve::ValueResolution::ArrayLengthGeneric(binding)) if binding.index == 0
+        ),
+        "a length parameter used as a value should resolve as an array length binding"
+    );
+    assert!(
+        resolution.diagnostics.is_empty(),
+        "{:#?}",
+        resolution.diagnostics
     );
 }

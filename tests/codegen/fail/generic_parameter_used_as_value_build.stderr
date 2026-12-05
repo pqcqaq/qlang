@@ -1,0 +1,4 @@
+error: tests/codegen/fail/generic_parameter_used_as_value_build.ql:2:12: generic parameter `N` cannot be used as a value
+      return N * value;
+             ^ generic parameters only appear in type and array length positions
+  note: a length parameter such as `[T; N]`'s `N` is substituted at the call site; it has no runtime value

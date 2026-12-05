@@ -30,6 +30,16 @@ fn codegen_fail_cases() -> &'static [FailCase] {
             expected_stderr_relative: "tests/codegen/fail/uninferable_generic_type_parameter_build.stderr",
             extra_args: &[],
         },
+        // 长度参数只能出现在类型与数组长度位置：`return N * value` 里的 `N`
+        // 没有对应的数组长度上下文，前端要给出明确诊断，而不是留到后端
+        // 报“无法降低未解析名字”或直接 ICE。
+        FailCase {
+            name: "generic_parameter_used_as_value_build",
+            source_relative: "tests/codegen/fail/generic_parameter_used_as_value_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/generic_parameter_used_as_value_build.stderr",
+            extra_args: &[],
+        },
         FailCase {
             name: "unsupported_extern_rust_abi_build",
             source_relative: "tests/codegen/fail/unsupported_extern_rust_abi_build.ql",

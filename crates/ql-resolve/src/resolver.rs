@@ -672,6 +672,17 @@ impl<'module> Resolver<'module> {
                     .resolution
                     .diagnostics
                     .push(invalid_self_diagnostic(expr.span)),
+                // 泛型参数不是运行期值：它要么是类型参数（只在类型位置有意义），
+                // 要么是数组长度参数（只在 `[T; N]` 的长度位置有意义）。把它当
+                // 值用是前端的名字错误，在这里给出明确诊断，而不是留到后端报
+                // “cannot lower unresolved names”。
+                None if matches!(
+                    self.lookup_type_name(name, scope),
+                    Some(TypeResolution::Generic(_))
+                ) => self
+                    .resolution
+                    .diagnostics
+                    .push(generic_parameter_as_value_diagnostic(name, expr.span)),
                 None => self
                     .resolution
                     .diagnostics
@@ -1028,6 +1039,23 @@ fn unresolved_value_diagnostic(name: &str, span: ql_span::Span) -> Diagnostic {
         .with_label(
             Label::new(span).with_message("could not resolve this value in the current scope"),
         )
+}
+
+/// 泛型参数被当成运行期值使用的诊断。
+///
+/// 类型参数只在类型位置有意义，长度参数（`[T; N]` 的 `N`）只在数组长度位置
+/// 有意义；两者都会在调用点被替换成具体内容，没有运行期的存储位置。
+fn generic_parameter_as_value_diagnostic(name: &str, span: ql_span::Span) -> Diagnostic {
+    Diagnostic::error(format!(
+        "generic parameter `{name}` cannot be used as a value"
+    ))
+    .with_code(UNRESOLVED_VALUE_CODE)
+    .with_label(Label::new(span).with_message(
+        "generic parameters only appear in type and array length positions",
+    ))
+    .with_note(
+        "a length parameter such as `[T; N]`'s `N` is substituted at the call site; it has no runtime value",
+    )
 }
 
 fn unresolved_type_diagnostic(name: &str, span: ql_span::Span) -> Diagnostic {
