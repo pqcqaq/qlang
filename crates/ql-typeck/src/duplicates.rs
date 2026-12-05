@@ -417,6 +417,9 @@ impl Checker {
                 self.check_expr(module, *value);
             }
             ExprKind::Block(block) | ExprKind::Unsafe(block) => self.check_block(module, *block),
+            // `go` 的操作数是调用，`scope` 是块；重复绑定检查只需递归进去。
+            ExprKind::Go(call) => self.check_expr(module, *call),
+            ExprKind::Scope(block) => self.check_block(module, *block),
             ExprKind::If {
                 condition,
                 then_branch,

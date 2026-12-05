@@ -145,6 +145,16 @@ pub(crate) fn analyze_module(
     let mut checker = Checker::new(module, resolution, ignored_impls);
     checker.check_module();
     let mut diagnostics = cyclic_global_diagnostics(module, resolution);
+    if let Some(span) = checker.concurrency_span {
+        // 前端已经完成解析/类型检查，但 MIR 与 LLVM 后端还没有 `go`/`scope`
+        // 的 fiber ABI 降级路径；这里显式报错，绝不静默生成同步调用。
+        diagnostics.push(
+            Diagnostic::error(
+                "`go`/`scope` lowering to the fiber task ABI is not implemented in this build; the S1 front-end parses and type-checks this syntax only",
+            )
+            .with_label(Label::new(span).with_message("concurrency syntax here")),
+        );
+    }
     diagnostics.extend(checker.diagnostics);
     TypingResult {
         diagnostics,
@@ -200,6 +210,25 @@ struct Checker<'a> {
     current_generic_bounds: BTreeMap<String, Vec<ItemId>>,
     nonexhaustive_matches: HashSet<ExprId>,
     question_plans: HashMap<ExprId, QuestionPlan>,
+    /// 当前函数/闭包体的嵌套深度；`go` 只允许出现在这些体内（C-10）。
+    body_depth: usize,
+    /// 按块作用域记录仍未消费的任务句柄，块退出时统一检查仿射性。
+    task_handle_scopes: Vec<Vec<PendingTaskHandle>>,
+    /// 第一次遇到 `go`/`scope` 的 span；MIR/代码生成还没有接上 fiber ABI，
+    /// 用它给整个模块补一条「尚未实现」的诊断，避免后端静默生成错误代码。
+    concurrency_span: Option<Span>,
+}
+
+/// 一个块作用域内尚未消费的任务句柄。
+///
+/// 仿射性（规范 T-01）要求每条控制流上恰好消费一次：这里按块记录
+/// `let t = go f()` 绑定的句柄，块退出时若既没被 join/try_join/cancel
+/// 也没被带出作用域，就报错。句柄被带出（返回、传参、绑定、块尾值）视为
+/// 所有权转移，由接收方负责消费（T-08）。
+#[derive(Clone, Debug)]
+struct PendingTaskHandle {
+    local: LocalId,
+    span: Span,
 }
 
 impl<'a> Checker<'a> {
@@ -234,6 +263,9 @@ impl<'a> Checker<'a> {
             literal_range_suppression: 0,
             nonexhaustive_matches: HashSet::new(),
             question_plans: HashMap::new(),
+            body_depth: 0,
+            task_handle_scopes: Vec::new(),
+            concurrency_span: None,
             current_generic_bounds: BTreeMap::new(),
             ignored_impls,
         }
@@ -923,7 +955,9 @@ impl<'a> Checker<'a> {
         }
 
         if let Some(body) = function.body {
+            self.body_depth += 1;
             let actual = self.check_block(body);
+            self.body_depth -= 1;
             let expected_return = self.current_return.clone();
             let body_flow = self.block_flow(body);
             if let Some(expected) = &expected_return {
@@ -1111,6 +1145,15 @@ impl<'a> Checker<'a> {
     }
 
     fn check_block(&mut self, block_id: BlockId) -> Ty {
+        // 进入块就压入一层任务句柄表：`go` 绑定的句柄只属于它所在的最内层
+        // 块（T-07），块退出时若仍未消费就触发仿射性诊断（T-01）。
+        self.task_handle_scopes.push(Vec::new());
+        let ty = self.check_block_inner(block_id);
+        self.finish_task_handle_scope();
+        ty
+    }
+
+    fn check_block_inner(&mut self, block_id: BlockId) -> Ty {
         let block = self.module.block(block_id);
         for &stmt_id in &block.statements {
             self.check_stmt(stmt_id);
@@ -1119,7 +1162,11 @@ impl<'a> Checker<'a> {
         let expected_return = self.current_return.clone();
         block
             .tail
-            .map(|expr_id| self.check_expr(expr_id, expected_return.as_ref()))
+            .map(|expr_id| {
+                // 块尾值把句柄带出本块属于所有权转移，不算「未消费」。
+                self.note_task_handle_escape(expr_id);
+                self.check_expr(expr_id, expected_return.as_ref())
+            })
             .unwrap_or_else(void_ty)
     }
 
@@ -1133,6 +1180,11 @@ impl<'a> Checker<'a> {
                 value,
             } => {
                 let declared_ty = ty.map(|ty_id| lower_type(self.module, self.resolution, ty_id));
+                // 只有由新语法 `go` 产生的句柄（以及它在绑定之间的转移）才纳入
+                // 仿射检查：旧 `async`/`spawn` 的 TaskHandle 仍由 S0 的
+                // await/move 语义处理，S1 期间必须保持原行为。
+                let affine_source = self.is_tracked_task_handle_source(*value);
+                self.note_task_handle_escape(*value);
                 let value_ty = self.check_expr(*value, declared_ty.as_ref());
                 if let Some(expected) = declared_ty.as_ref() {
                     self.report_type_mismatch_stmt(
@@ -1154,11 +1206,37 @@ impl<'a> Checker<'a> {
                     self.record_mutable_pattern_bindings(*pattern);
                 }
                 self.check_let_pattern_is_irrefutable(*pattern, *mutable);
+                // `let _ = go f();` 会让句柄立刻丢失而无人消费：T-01 要求显式
+                // join/cancel/detach，或改用语句式 `go f();` 挂到 nursery。
+                if matches!(&self.module.pattern(*pattern).kind, PatternKind::Wildcard)
+                    && matches!(&self.module.expr(*value).kind, ExprKind::Go(_))
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "a task handle cannot be discarded with `_`; write `go f();` to attach the task to the enclosing scope",
+                        )
+                        .with_label(
+                            Label::new(stmt.span).with_message("task handle discarded here"),
+                        ),
+                    );
+                }
+                // 句柄式 `go` 绑定的是仿射句柄：记到当前块，退出时若仍未
+                // 消费或转移就报错（T-01）。
+                if affine_source
+                    && matches!(value_ty, Ty::TaskHandle(_))
+                    && let PatternKind::Binding(local_id) = &self.module.pattern(*pattern).kind
+                {
+                    self.push_pending_task_handle(*local_id, stmt.span);
+                }
             }
             StmtKind::Return(expr) => {
                 let expected_return = self.current_return.clone();
                 let actual = expr
-                    .map(|expr_id| self.check_expr(expr_id, expected_return.as_ref()))
+                    .map(|expr_id| {
+                        // 返回句柄是所有权转移（T-08）。
+                        self.note_task_handle_escape(expr_id);
+                        self.check_expr(expr_id, expected_return.as_ref())
+                    })
                     .unwrap_or_else(void_ty);
                 if let Some(expected) = &expected_return {
                     self.report_type_mismatch_stmt(stmt_id, expected, &actual, "return value");
@@ -1236,6 +1314,19 @@ impl<'a> Checker<'a> {
 
     fn check_expr_statement(&mut self, expr_id: ExprId) {
         match &self.module.expr(expr_id).kind {
+            // 语句式 `go f();`：结果被丢弃，任务挂到最内层 nursery，由
+            // scope/函数退出统一 join+free，不产生需要消费的句柄（C-04/T-07）。
+            ExprKind::Go(call) => {
+                let call = *call;
+                self.check_go_statement(expr_id, call);
+                self.insert_statement_expr_type(expr_id);
+            }
+            // `scope { ... };` 作为语句时块尾值被丢弃，但块内的任务仍归它的
+            // nursery 所有，因此照常检查块本身。
+            ExprKind::Scope(block_id) => {
+                let ty = self.check_block(*block_id);
+                self.expr_types.insert(expr_id, ty);
+            }
             ExprKind::Block(block_id) => {
                 self.check_block_statement(*block_id);
                 self.insert_statement_expr_type(expr_id);
@@ -1293,6 +1384,246 @@ impl<'a> Checker<'a> {
         self.unsafe_depth -= 1;
     }
 
+    /// 检查 `go` 前缀表达式（规范 C-01），返回 `Task[Ret]`。
+    ///
+    /// 操作数必须是一次调用：解析器已经拒绝 `go f(1) + 1` 之类的形状，这里
+    /// 再拒绝方法调用——方法接收者需要被复制进任务帧，S1 只把自由函数与
+    /// 函数值当作任务入口。
+    fn check_go_expr(&mut self, expr_id: ExprId, call: ExprId) -> Ty {
+        // MIR/代码生成尚未接上 fiber ABI：记下第一个并发语法点，模块级补诊断。
+        if self.concurrency_span.is_none() {
+            self.concurrency_span = Some(self.module.expr(expr_id).span);
+        }
+        if self.body_depth == 0 {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "`go` is only allowed inside a function or closure body",
+                )
+                .with_label(
+                    Label::new(self.module.expr(expr_id).span)
+                        .with_message("`go` used outside a function body"),
+                ),
+            );
+            self.check_expr(call, None);
+            return Ty::TaskHandle(Box::new(Ty::Unknown));
+        }
+
+        let (callee, args) = match &self.module.expr(call).kind {
+            ExprKind::Call { callee, args } => (*callee, args.clone()),
+            // 理论上解析器已保证，这里兜底以免后端收到非调用操作数。
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::error("`go` expects a function call as its operand")
+                        .with_label(
+                            Label::new(self.module.expr(call).span)
+                                .with_message("not a call"),
+                        ),
+                );
+                self.check_expr(call, None);
+                return Ty::TaskHandle(Box::new(Ty::Unknown));
+            }
+        };
+
+        if matches!(self.module.expr(callee).kind, ExprKind::Member { .. }) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "`go` cannot spawn a method call; wrap it in a free function that takes the receiver as an argument",
+                )
+                .with_label(
+                    Label::new(self.module.expr(callee).span)
+                        .with_message("method callee is not a task entry"),
+                ),
+            );
+        }
+
+        let result_ty = self.check_call(call, callee, &args, None);
+        // 直接调 check_call 绕过了 check_expr 的写入，这里补上调用表达式的
+        // 类型，MIR/codegen 才能按普通调用读取它。
+        self.expr_types.insert(call, result_ty.clone());
+        Ty::TaskHandle(Box::new(result_ty))
+    }
+
+    /// 语句式 `go f(args);`：任务由最内层 nursery 接管（C-04/T-07），
+    /// 结果被丢弃，因此这里返回 void 且不登记仿射句柄。
+    fn check_go_statement(&mut self, expr_id: ExprId, call: ExprId) {
+        let ty = self.check_go_expr(expr_id, call);
+        // 句柄形态在语句位置被丢弃；只有 `go f();` 的丢弃是合法的。
+        match ty {
+            Ty::TaskHandle(_) => {
+                self.expr_types.insert(expr_id, void_ty());
+            }
+            other => {
+                self.expr_types.insert(expr_id, other);
+            }
+        }
+    }
+
+    /// 登记一个待消费的任务句柄。
+    fn push_pending_task_handle(&mut self, local_id: LocalId, span: Span) {
+        if let Some(frame) = self.task_handle_scopes.last_mut() {
+            frame.push(PendingTaskHandle {
+                local: local_id,
+                span,
+            });
+        }
+    }
+
+    /// 块退出时检查本层登记的句柄是否都被消费或转移（T-01）。
+    fn finish_task_handle_scope(&mut self) {
+        let Some(frame) = self.task_handle_scopes.pop() else {
+            return;
+        };
+        for pending in frame {
+            let name = self.module.local(pending.local).name.clone();
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "task handle `{name}` is never consumed; join, try_join, cancel or std.task.detach it"
+                ))
+                .with_label(
+                    Label::new(pending.span).with_message("unconsumed task handle"),
+                ),
+            );
+        }
+    }
+
+    /// 从一个表达式里取出它引用的局部变量（仅直接的名字引用）。
+    fn task_handle_binding_local(&self, expr_id: ExprId) -> Option<LocalId> {
+        match &self.module.expr(expr_id).kind {
+            ExprKind::Name(_) => match self.resolution.expr_resolution(expr_id) {
+                Some(ValueResolution::Local(local_id)) => Some(*local_id),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// 判断一个表达式是不是「新语法产生的仿射句柄」的来源。
+    ///
+    /// `go f()` 本身产生新句柄；`let u = t` 这类名字转移继承句柄身份。
+    /// 其他 TaskHandle 值（旧 `async` 调用、`spawn`、函数参数）不进入 S1
+    /// 的仿射表，避免改变旧 async 语义。
+    fn is_tracked_task_handle_source(&self, expr_id: ExprId) -> bool {
+        match &self.module.expr(expr_id).kind {
+            ExprKind::Go(_) => true,
+            ExprKind::Name(_) => self
+                .task_handle_binding_local(expr_id)
+                .is_some_and(|local_id| self.has_pending_task_handle(local_id)),
+            _ => false,
+        }
+    }
+
+    fn has_pending_task_handle(&self, local_id: LocalId) -> bool {
+        self.task_handle_scopes
+            .iter()
+            .rev()
+            .any(|frame| frame.iter().any(|pending| pending.local == local_id))
+    }
+
+    /// 消费一个任务句柄（join/try_join/cancel，T-03）。
+    ///
+    /// 从待消费表里摘掉；找不到说明它属于更内层的作用域或已被消费过，
+    /// 再次消费就是仿射性违规。
+    fn consume_task_handle(&mut self, local_id: LocalId, span: Span) {
+        if self.take_pending_task_handle(local_id).is_some() {
+            return;
+        }
+        let name = self.module.local(local_id).name.clone();
+        self.diagnostics.push(
+            Diagnostic::error(format!(
+                "task handle `{name}` is used after it was already consumed or moved"
+            ))
+            .with_label(Label::new(span).with_message("handle used here")),
+        );
+    }
+
+    /// 把句柄出现在移动位置记为所有权转移：返回、传参、绑定、块尾值。
+    ///
+    /// T-08 允许句柄跨函数边界转移，责任随之落到接收方；因此这里只从待
+    /// 消费表里移除，不再报「未消费」。
+    fn note_task_handle_escape(&mut self, expr_id: ExprId) {
+        let Some(local_id) = self.task_handle_binding_local(expr_id) else {
+            return;
+        };
+        let _ = self.take_pending_task_handle(local_id);
+    }
+
+    fn take_pending_task_handle(&mut self, local_id: LocalId) -> Option<Span> {
+        for frame in self.task_handle_scopes.iter_mut().rev() {
+            if let Some(index) = frame.iter().position(|pending| pending.local == local_id) {
+                return Some(frame.remove(index).span);
+            }
+        }
+        None
+    }
+
+    /// `Task` 是编译器内建句柄类型（T-02），不是普通结构体；它的
+    /// join/try_join/cancel/check_cancelled 在类型检查里直接处理，
+    /// 不走成员查找。返回 `Some` 表示这次调用已被识别。
+    fn check_task_handle_method_call(
+        &mut self,
+        callee: ExprId,
+        args: &[CallArg],
+    ) -> Option<Ty> {
+        let ExprKind::Member {
+            object,
+            field,
+            field_span,
+        } = &self.module.expr(callee).kind
+        else {
+            return None;
+        };
+        if !matches!(
+            field.as_str(),
+            "join" | "try_join" | "cancel" | "check_cancelled"
+        ) {
+            return None;
+        }
+        let (object, field_span, method_name) = (*object, *field_span, field.clone());
+        let object_ty = self.check_expr(object, None);
+        let Ty::TaskHandle(output) = object_ty else {
+            return None;
+        };
+
+        if !args.is_empty() {
+            self.diagnostics.push(
+                Diagnostic::error(format!("`Task::{method_name}` takes no arguments"))
+                    .with_label(Label::new(field_span).with_message("method declared here")),
+            );
+        }
+        // 参数仍要定型，避免后端看到没有类型的表达式。
+        for arg in args {
+            match arg {
+                CallArg::Positional(expr) | CallArg::Named { value: expr, .. } => {
+                    self.check_expr(*expr, None);
+                }
+            }
+        }
+
+        let consumes = matches!(
+            method_name.as_str(),
+            "join" | "try_join" | "cancel"
+        );
+        if consumes && let Some(local_id) = self.task_handle_binding_local(object) {
+            self.consume_task_handle(local_id, self.module.expr(object).span);
+        } else if method_name == "check_cancelled"
+            && let Some(local_id) = self.task_handle_binding_local(object)
+        {
+            // check_cancelled 借用句柄，不消费；这里什么也不做。
+            let _ = local_id;
+        }
+
+        let result_ty = match method_name.as_str() {
+            "join" => *output,
+            "cancel" => void_ty(),
+            "check_cancelled" => Ty::Builtin(BuiltinType::Bool),
+            // `Option[T]` 的表示要等句柄结果类型进 .qi 后才有稳定名字，
+            // S1 先给 unknown，避免错误推断出具体类型。
+            "try_join" => Ty::Unknown,
+            _ => Ty::Unknown,
+        };
+        Some(result_ty)
+    }
+
     fn check_block_statement(&mut self, block_id: BlockId) {
         let block = self.module.block(block_id);
         for &stmt_id in &block.statements {
@@ -1343,6 +1674,19 @@ impl<'a> Checker<'a> {
             } => self.check_repeat_array_literal(expr_id, *value, len, *len_span, expected),
             ExprKind::Block(block_id) => self.check_block(*block_id),
             ExprKind::Unsafe(block_id) => self.check_unsafe_block(*block_id),
+            // 句柄式 `go f()`：普通调用的结果类型外面包一层 `Task`。类型规则
+            // 完全复用普通调用检查，仿射性由块退出时统一检查（C-01/T-02）。
+            ExprKind::Go(call) => {
+                let call = *call;
+                self.check_go_expr(expr_id, call)
+            }
+            // `scope { ... }` 是表达式，值就是块尾值（无尾值时是 void，C-07）。
+            ExprKind::Scope(block_id) => {
+                if self.concurrency_span.is_none() {
+                    self.concurrency_span = Some(self.module.expr(expr_id).span);
+                }
+                self.check_block(*block_id)
+            }
             ExprKind::If {
                 condition,
                 then_branch,
@@ -2499,7 +2843,10 @@ impl<'a> Checker<'a> {
         self.in_async_function = false;
         self.loop_depth = 0;
         self.unsafe_depth = 0;
+        // 闭包体也是合法的 `go` 上下文（C-10）。
+        self.body_depth += 1;
         let body_ty = self.check_expr(body, expected_ret);
+        self.body_depth -= 1;
         self.current_return = old_return;
         self.in_async_function = old_in_async_function;
         self.loop_depth = old_loop_depth;
@@ -2620,6 +2967,9 @@ impl<'a> Checker<'a> {
     fn expr_flow(&self, expr_id: ExprId) -> ControlFlowSummary {
         match &self.module.expr(expr_id).kind {
             ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => self.block_flow(*block_id),
+            // `go f()` 的控制流就是操作数调用的控制流；`scope { ... }` 则跟随块。
+            ExprKind::Go(call) => self.expr_flow(*call),
+            ExprKind::Scope(block_id) => self.block_flow(*block_id),
             ExprKind::If {
                 condition,
                 then_branch,
@@ -3485,6 +3835,18 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         expected: Option<&Ty>,
     ) -> Ty {
+        // `Task` 句柄的内建方法不走普通成员解析（T-03/T-04）。
+        if let Some(ret) = self.check_task_handle_method_call(callee, args) {
+            return ret;
+        }
+        // 把任务句柄作为实参传入属于所有权转移（T-08），接收方负责消费。
+        for arg in args {
+            match arg {
+                CallArg::Positional(expr) | CallArg::Named { value: expr, .. } => {
+                    self.note_task_handle_escape(*expr);
+                }
+            }
+        }
         let associated_function_callee = self.callee_is_associated_function(callee);
         if let Some(signature) = match if associated_function_callee {
             Ok(None)
@@ -7495,6 +7857,12 @@ fn collect_global_references_in_expr(
             collect_global_references_in_expr(module, resolution, *value, out);
         }
         ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
+            collect_global_references_in_block(module, resolution, *block_id, out);
+        }
+        ExprKind::Go(call) => {
+            collect_global_references_in_expr(module, resolution, *call, out);
+        }
+        ExprKind::Scope(block_id) => {
             collect_global_references_in_block(module, resolution, *block_id, out);
         }
         ExprKind::If {
