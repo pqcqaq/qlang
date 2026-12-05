@@ -119,6 +119,36 @@ fn deferred_generic_instantiations_emit_one_body_per_enclosing_instantiation() {
     );
 }
 
+/// Length-generic arrays monomorphize per length on the instantiation path:
+/// `[T; N]` at `N = 3` and `N = 4` must produce two bodies with distinct
+/// symbols (`_len3` / `_len4`) and `[3 x i64]` / `[4 x i64]` ABI types, and a
+/// generic body that delegates to another length-generic function must reuse
+/// the enclosing instantiation's length instead of falling back to the CLI's
+/// textual specialization (`__ql_bridge_local_` must not appear).
+#[test]
+fn generic_array_length_instantiations_emit_one_body_per_length() {
+    let workspace_root = workspace_root();
+    let case = PassCase {
+        name: "generic_array_length_llvm_ir",
+        source_relative: "fixtures/codegen/pass/generic_array_length.ql",
+        emit: "llvm-ir",
+        expected_relative: "tests/codegen/pass/generic_array_length.ll",
+        mock_compiler: false,
+        mock_archiver: false,
+        archiver_style: None,
+        header_surface: None,
+        expected_header_relative: None,
+    };
+    let result = run_pass_case_with_env(
+        &workspace_root,
+        &case,
+        &[("QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION", "off")],
+    );
+    if let Err(message) = result {
+        panic!("generic array length LLVM IR regression:\n\n{message}");
+    }
+}
+
 fn core_ir_cases() -> &'static [CoreIrCase] {
     &[
         CoreIrCase {
