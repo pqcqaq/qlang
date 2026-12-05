@@ -80,6 +80,12 @@ pub enum Rvalue {
         /// It is a property of this call site, not of the callee: the same
         /// generic function is instantiated once per distinct list.
         type_arguments: Vec<ql_typeck::Ty>,
+        /// 调用点钉死的数组长度实参，按被调函数声明为长度参数（`[T; N]` 里的
+        /// `N`）的顺序；不是泛型调用或长度没推断出来时为空。
+        ///
+        /// 和 `type_arguments` 分开：长度实参是长度而不是类型，它决定数组的
+        /// 布局，后端每个具体长度都要生成一份实例。
+        length_arguments: Vec<ql_typeck::TyArrayLen>,
     },
     Binary {
         left: Operand,

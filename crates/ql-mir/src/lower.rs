@@ -2426,12 +2426,18 @@ impl<'a> BodyBuilder<'a> {
             .call_type_arguments(callee_expr)
             .map(<[ql_typeck::Ty]>::to_vec)
             .unwrap_or_default();
+        let length_arguments = self
+            .typeck
+            .call_array_lengths(callee_expr)
+            .map(<[ql_typeck::TyArrayLen]>::to_vec)
+            .unwrap_or_default();
         (
             current,
             Rvalue::Call {
                 callee,
                 args: lowered,
                 type_arguments,
+                length_arguments,
             },
         )
     }
