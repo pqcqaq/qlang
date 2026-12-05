@@ -717,6 +717,7 @@ fn render_constant(constant: &crate::Constant) -> String {
         crate::Constant::Function { name, .. } => name.clone(),
         crate::Constant::Item { name, .. } => name.clone(),
         crate::Constant::Import(path) => render_path(path),
+        crate::Constant::ArrayLength(name) => format!("array_length({name})"),
         crate::Constant::UnresolvedName(name) => format!("unresolved({name})"),
     }
 }

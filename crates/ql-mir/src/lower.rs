@@ -3070,7 +3070,9 @@ impl<'a> BodyBuilder<'a> {
                 .map(|local| Operand::Place(Place::local(local)))
                 .unwrap_or_else(|| Operand::Constant(Constant::UnresolvedName("self".to_owned()))),
             Some(ValueResolution::ArrayLengthGeneric(_)) => {
-                Operand::Constant(Constant::UnresolvedName(name.to_owned()))
+                // 长度参数在函数体里是一个值（`return N`、`xs[N - 1]` 都读它）。
+                // 具体数字要等实例化时才知道，所以这里只保留名字，后端按实例化折叠。
+                Operand::Constant(Constant::ArrayLength(name.to_owned()))
             }
             Some(ValueResolution::Function(function)) => Operand::Constant(Constant::Function {
                 function: *function,

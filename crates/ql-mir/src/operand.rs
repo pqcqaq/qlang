@@ -44,6 +44,11 @@ pub enum Constant {
     Function { function: FunctionRef, name: String },
     Item { item: ItemId, name: String },
     Import(Path),
+    /// 数组长度参数（`[T; N]` 里的 `N`）作为一个值出现。
+    ///
+    /// 长度参数不是运行期地址：它由调用点决定，实例化时已经钉成具体数字，
+    /// 所以 MIR 只保留名字，由后端在渲染实例化后的函数体时折叠成整型常量。
+    ArrayLength(String),
     UnresolvedName(String),
 }
 

@@ -554,6 +554,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/105_sync_free_of_non_owned_string_is_refused.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "length_generics_value_folding",
+            source_relative: "ramdon_tests/executable_examples/110_length_generics_value_folding.ql",
+            expected_exit: 345,
+        },
     ];
 
     assert_example_cases_run(

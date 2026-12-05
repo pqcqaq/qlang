@@ -1123,6 +1123,7 @@ impl<'a> ModuleEmitter<'a> {
                 | Constant::Bool(_)
                 | Constant::None
                 | Constant::Void
+                | Constant::ArrayLength(_)
                 | Constant::UnresolvedName(_),
             ) => {}
         }
@@ -3355,6 +3356,7 @@ impl<'a> ModuleEmitter<'a> {
                 | Constant::None
                 | Constant::Void
                 | Constant::Function { .. }
+                | Constant::ArrayLength(_)
                 | Constant::UnresolvedName(_),
             ) => {}
         }
@@ -4598,6 +4600,12 @@ impl<'a> ModuleEmitter<'a> {
                 &supported_matches,
                 &mut diagnostics,
             );
+        // 推断出来的本地类型可能还带着长度参数（比如 `[value; N]` 的类型）：
+        // 这个函数体是按实例化渲染的，长度要在这里统一落成具体数字，后面的
+        // 布局才能得到 `[3 x i64]` 这样的确定尺寸。
+        for ty in local_types.values_mut() {
+            *ty = crate::layout::substitute_generic_lengths(ty.clone(), &signature.lengths);
+        }
         let should_validate_local_types = diagnostics.is_empty();
         for local_id in body.local_ids() {
             if async_task_handles.contains_key(&local_id) {
@@ -7681,7 +7689,13 @@ impl<'a> ModuleEmitter<'a> {
         };
         let repeat_len = match len {
             hir::ArrayLen::Known(len) => TyArrayLen::Known(*len),
-            hir::ArrayLen::Generic(name) => TyArrayLen::Generic(name.clone()),
+            // 重复数组字面量 `[value; N]` 的长度可能是外层的长度参数：这个体已经
+            // 按实例化渲染，`N` 必须落成具体数字，否则本地类型无法给出布局。
+            hir::ArrayLen::Generic(name) => ctx
+                .lengths
+                .get(name.as_str())
+                .map(|len| TyArrayLen::Known(*len))
+                .unwrap_or_else(|| TyArrayLen::Generic(name.clone())),
         };
         if let Some((_, expected_len)) = expected_array.as_ref()
             && !expected_len.compatible_with(&repeat_len)
@@ -7794,6 +7808,10 @@ impl<'a> ModuleEmitter<'a> {
                         ));
                         None
                     }),
+                Constant::ArrayLength(_) => {
+                    // 长度参数是 `Int` 类型的值；具体数字由实例化决定，渲染时折叠。
+                    Some(Ty::Builtin(BuiltinType::Int))
+                }
                 Constant::UnresolvedName(_) => {
                     diagnostics.push(unsupported(
                         span,

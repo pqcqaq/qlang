@@ -9808,6 +9808,26 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     llvm_ty: "ptr".to_owned(),
                     repr: "null".to_owned(),
                 },
+                Constant::ArrayLength(name) => {
+                    // 长度参数不是运行期地址：实例化已经把它钉成具体数字，
+                    // 所以 `N`、`N - 1` 这样的长度表达式在这里折成整型常量。
+                    let length = self
+                        .prepared
+                        .signature
+                        .lengths
+                        .get(name.as_str())
+                        .copied()
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "prepared array length operand `{name}` should be bound by an instantiation"
+                            )
+                        });
+                    LoweredValue {
+                        ty: Ty::Builtin(BuiltinType::Int),
+                        llvm_ty: "i64".to_owned(),
+                        repr: length.to_string(),
+                    }
+                }
                 Constant::UnresolvedName(_) => {
                     panic!("prepared operands should not contain unsupported constants")
                 }
