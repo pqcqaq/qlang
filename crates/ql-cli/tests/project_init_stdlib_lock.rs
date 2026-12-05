@@ -189,6 +189,7 @@ default = "debug"
             "packages/option/qlang.toml",
             "packages/core/qlang.toml",
             "packages/result/qlang.toml",
+            "packages/memory/qlang.toml",
             "packages/array/qlang.toml",
             "packages/test/qlang.toml",
             "examples/starter/qlang.toml",

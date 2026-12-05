@@ -46,7 +46,39 @@
     {
       "default_profile": null,
       "dependencies": [
+        "packages/option/qlang.toml",
+        "packages/result/qlang.toml"
+      ],
+      "manifest_path": "packages/string/qlang.toml",
+      "package_name": "std.string",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/string/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [
+        "packages/core/qlang.toml"
+      ],
+      "manifest_path": "packages/memory/qlang.toml",
+      "package_name": "std.memory",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/memory/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [
         "packages/core/qlang.toml",
+        "packages/memory/qlang.toml",
         "packages/option/qlang.toml"
       ],
       "manifest_path": "packages/array/qlang.toml",
@@ -80,22 +112,7 @@
     {
       "default_profile": null,
       "dependencies": [
-        "packages/option/qlang.toml",
-        "packages/result/qlang.toml"
-      ],
-      "manifest_path": "packages/string/qlang.toml",
-      "package_name": "std.string",
-      "selected": true,
-      "targets": [
-        {
-          "kind": "lib",
-          "path": "packages/string/src/lib.ql"
-        }
-      ]
-    },
-    {
-      "default_profile": null,
-      "dependencies": [
+        "packages/memory/qlang.toml",
         "packages/option/qlang.toml",
         "packages/result/qlang.toml",
         "packages/string/qlang.toml"
@@ -107,21 +124,6 @@
         {
           "kind": "lib",
           "path": "packages/io/src/lib.ql"
-        }
-      ]
-    },
-    {
-      "default_profile": null,
-      "dependencies": [
-        "packages/core/qlang.toml"
-      ],
-      "manifest_path": "packages/memory/qlang.toml",
-      "package_name": "std.memory",
-      "selected": true,
-      "targets": [
-        {
-          "kind": "lib",
-          "path": "packages/memory/src/lib.ql"
         }
       ]
     },
@@ -225,11 +227,11 @@
     "packages/option/qlang.toml",
     "packages/core/qlang.toml",
     "packages/result/qlang.toml",
+    "packages/string/qlang.toml",
+    "packages/memory/qlang.toml",
     "packages/array/qlang.toml",
     "packages/test/qlang.toml",
-    "packages/string/qlang.toml",
     "packages/io/qlang.toml",
-    "packages/memory/qlang.toml",
     "packages/strconv/qlang.toml",
     "packages/hashmap/qlang.toml",
     "packages/out/qlang.toml",

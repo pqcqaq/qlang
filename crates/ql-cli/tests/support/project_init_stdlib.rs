@@ -43,6 +43,7 @@ fn repo_stdlib_checked_files(stdlib_root: &Path) -> Vec<PathBuf> {
         stdlib_root.join("packages/result/src/lib.ql"),
         stdlib_root.join("packages/array/src/lib.ql"),
         stdlib_root.join("packages/test/src/lib.ql"),
+        stdlib_root.join("packages/memory/src/lib.ql"),
         stdlib_root.join("examples/starter/src/lib.ql"),
         stdlib_root.join("examples/starter/src/main.ql"),
     ]
@@ -52,6 +53,7 @@ pub fn repo_stdlib_written_interfaces(stdlib_root: &Path) -> Vec<PathBuf> {
     vec![
         stdlib_root.join("packages/option/std.option.qi"),
         stdlib_root.join("packages/core/std.core.qi"),
+        stdlib_root.join("packages/memory/std.memory.qi"),
         stdlib_root.join("packages/array/std.array.qi"),
         stdlib_root.join("packages/result/std.result.qi"),
         stdlib_root.join("packages/test/std.test.qi"),
@@ -60,17 +62,21 @@ pub fn repo_stdlib_written_interfaces(stdlib_root: &Path) -> Vec<PathBuf> {
 
 fn repo_stdlib_loaded_interfaces(stdlib_root: &Path) -> Vec<PathBuf> {
     vec![
-        // `std.core` now declares a `std.option` dependency (its `div`/`rem`
-        // answer `Option[Int]`), so the traversal loads `std.option` once for
-        // `core` before `core` itself.
+        // `std.core` declares a `std.option` dependency (its `div`/`rem`
+        // answer `Option[Int]`), and `std.array` now declares a `std.memory`
+        // dependency for its release gate, so the traversal loads `std.option`
+        // once for `core`, and `std.memory` once through each consumer of
+        // `std.array` (`array` itself and `std.test`), before `core`/`array`.
         stdlib_root.join("packages/option/std.option.qi"),
         stdlib_root.join("packages/option/std.option.qi"),
         stdlib_root.join("packages/core/std.core.qi"),
+        stdlib_root.join("packages/memory/std.memory.qi"),
         stdlib_root.join("packages/option/std.option.qi"),
         stdlib_root.join("packages/array/std.array.qi"),
         stdlib_root.join("packages/core/std.core.qi"),
         stdlib_root.join("packages/option/std.option.qi"),
         stdlib_root.join("packages/result/std.result.qi"),
+        stdlib_root.join("packages/core/std.core.qi"),
         stdlib_root.join("packages/array/std.array.qi"),
         stdlib_root.join("packages/core/std.core.qi"),
         stdlib_root.join("packages/option/std.option.qi"),
@@ -78,7 +84,6 @@ fn repo_stdlib_loaded_interfaces(stdlib_root: &Path) -> Vec<PathBuf> {
         stdlib_root.join("packages/test/std.test.qi"),
     ]
 }
-
 fn json_path_list(paths: &[PathBuf]) -> JsonValue {
     serde_json::json!(paths.iter().map(|path| json_path(path)).collect::<Vec<_>>())
 }
@@ -677,8 +682,10 @@ pub fn assert_repo_stdlib_starter_check_json(
     assert_eq!(check_json["sync_interfaces"], false);
     assert_eq!(check_json["written_interfaces"], serde_json::json!([]));
     let starter_member = repo_stdlib_member_of_package(stdlib_root, "stdlib.starter");
-    // The selected package is checked on its own; its dependency interfaces are
-    // loaded, so both sets follow the starter manifest.
+    // The selected package is checked on its own; only its direct dependency
+    // interfaces are loaded (a dependency's own dependencies are not loaded
+    // transitively), so the expected set follows the starter's package
+    // references.
     let starter_sources: Vec<String> = repo_stdlib_member_targets(stdlib_root, &starter_member)
         .into_iter()
         .map(|(_, path)| json_path(&stdlib_root.join(&starter_member).join(path)))
@@ -689,7 +696,7 @@ pub fn assert_repo_stdlib_starter_check_json(
         "{context} should check only the selected starter package sources"
     );
     let mut dependency_interfaces: Vec<String> =
-        repo_stdlib_dependency_closure(stdlib_root, &starter_member)
+        repo_stdlib_direct_dependencies(stdlib_root, &starter_member)
             .into_iter()
             .map(|(member, package_name)| {
                 json_path(&stdlib_root.join(member).join(format!("{package_name}.qi")))
@@ -1522,9 +1529,13 @@ pub fn assert_repo_stdlib_lock_json(
     assert_eq!(
         lockfile["workspace_members"],
         serde_json::json!([
+            // Locked workspace members (and packages below) are listed in
+            // dependency order, so `std.memory` sits between its dependency
+            // `std.core` and its dependent `std.array`.
             "packages/option/qlang.toml",
             "packages/core/qlang.toml",
             "packages/result/qlang.toml",
+            "packages/memory/qlang.toml",
             "packages/array/qlang.toml",
             "packages/test/qlang.toml",
             "examples/starter/qlang.toml",
@@ -1536,7 +1547,7 @@ pub fn assert_repo_stdlib_lock_json(
         .unwrap_or_else(|| panic!("{context} should expose locked packages: {lock_json}"));
     assert_eq!(
         packages.len(),
-        6,
+        7,
         "{context} should lock every repo stdlib package"
     );
 
@@ -1562,8 +1573,18 @@ pub fn assert_repo_stdlib_lock_json(
         (
             "std.array",
             "packages/array/qlang.toml",
-            vec!["packages/core/qlang.toml", "packages/option/qlang.toml"],
+            vec![
+                "packages/core/qlang.toml",
+                "packages/memory/qlang.toml",
+                "packages/option/qlang.toml",
+            ],
             vec![("lib", "packages/array/src/lib.ql")],
+        ),
+        (
+            "std.memory",
+            "packages/memory/qlang.toml",
+            vec!["packages/core/qlang.toml"],
+            vec![("lib", "packages/memory/src/lib.ql")],
         ),
         (
             "std.test",
@@ -1620,10 +1641,13 @@ pub fn assert_repo_stdlib_lock_json(
 
 /// Files this fixture copies out of the repo's real `stdlib/` directory.
 ///
-/// Deliberately fixed: the fixture models the five-package matrix (see
-/// `STDLIB_PACKAGES`), so tests keep asserting against a stable, small workspace
-/// no matter how many packages the repo's own stdlib grows to.
-const REPO_STDLIB_FIXTURE_FILES: [&str; 19] = [
+/// Deliberately fixed: the fixture models the matrix of the packages the starter
+/// depends on (see `STDLIB_PACKAGES`) plus `std.memory`, which `std.array` now
+/// depends on for its release gate. `std.memory` is copied as a dependency-only
+/// member without tests, so the fixture's smoke-test matrix stays six tests and
+/// tests keep asserting against a stable, small workspace no matter how many
+/// packages the repo's own stdlib grows to.
+const REPO_STDLIB_FIXTURE_FILES: [&str; 21] = [
     "packages/core/qlang.toml",
     "packages/core/src/lib.ql",
     "packages/core/tests/smoke.ql",
@@ -1639,6 +1663,8 @@ const REPO_STDLIB_FIXTURE_FILES: [&str; 19] = [
     "packages/test/qlang.toml",
     "packages/test/src/lib.ql",
     "packages/test/tests/smoke.ql",
+    "packages/memory/qlang.toml",
+    "packages/memory/src/lib.ql",
     "examples/starter/qlang.toml",
     "examples/starter/src/lib.ql",
     "examples/starter/src/main.ql",
@@ -1927,18 +1953,85 @@ fn repo_stdlib_packages(stdlib_root: &Path) -> Vec<(String, String)> {
 
 /// The `.ql` test files the workspace discovers, relative to the stdlib root.
 ///
-/// Mirrors `ql test`'s discovery: every `.ql` file under a member's `tests/`
-/// tree, skipping hidden entries and the `target`/`fixtures` trees.
 /// Every `.ql` test file under the stdlib members' `tests/` directories, in the
-/// order `ql test` lists them: member order from the workspace manifest, files
-/// sorted within each member.
+/// order `ql test` lists them: dependency order (each local dependency's tests
+/// are listed before its dependents'), files sorted within each member.
 pub fn repo_stdlib_test_files(stdlib_root: &Path) -> Vec<String> {
     let mut files = Vec::new();
-    for member in repo_stdlib_members(stdlib_root) {
+    for member in repo_stdlib_dependency_ordered_members(stdlib_root) {
         let tests_root = repo_stdlib_member_dir(stdlib_root, &member).join("tests");
         collect_repo_stdlib_test_files(stdlib_root, &tests_root, &mut files);
     }
     files
+}
+
+/// The stdlib members in the order the CLI lists build/test targets: manifest
+/// order with every local dependency hoisted ahead of its dependent.
+///
+/// Mirrors `workspace_member_dependency_order` in `ql-project`: Kahn's algorithm
+/// over the member dependency graph, always taking the first unprocessed
+/// manifest member whose local dependencies have all been taken already.
+fn repo_stdlib_dependency_ordered_members(stdlib_root: &Path) -> Vec<String> {
+    let members = repo_stdlib_members(stdlib_root);
+    let manifest_paths: Vec<PathBuf> = members
+        .iter()
+        .map(|member| {
+            normalize_repo_stdlib_path(&repo_stdlib_manifest_path(&stdlib_root.join(member)))
+        })
+        .collect();
+    let mut indegrees = vec![0usize; members.len()];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
+    for (index, member) in members.iter().enumerate() {
+        let member_dir = repo_stdlib_member_dir(stdlib_root, member);
+        let manifest_path = repo_stdlib_manifest_path(&stdlib_root.join(member));
+        let mut local_dependencies = std::collections::BTreeSet::new();
+        for (_, reference) in repo_stdlib_manifest_dependencies(&manifest_path) {
+            let dependency_manifest =
+                normalize_repo_stdlib_path(&member_dir.join(&reference).join("qlang.toml"));
+            let Some(dependency_index) = manifest_paths
+                .iter()
+                .position(|candidate| *candidate == dependency_manifest)
+            else {
+                continue;
+            };
+            if local_dependencies.insert(dependency_index) {
+                indegrees[index] += 1;
+                dependents[dependency_index].push(index);
+            }
+        }
+    }
+
+    let mut ordered = Vec::with_capacity(members.len());
+    let mut processed = vec![false; members.len()];
+    while let Some(next_index) =
+        (0..members.len()).find(|&index| !processed[index] && indegrees[index] == 0)
+    {
+        processed[next_index] = true;
+        ordered.push(members[next_index].clone());
+        for &dependent_index in &dependents[next_index] {
+            indegrees[dependent_index] -= 1;
+        }
+    }
+    if ordered.len() != members.len() {
+        panic!("repo stdlib member local dependencies should not contain a cycle");
+    }
+    ordered
+}
+
+/// Lexically normalize a path so manifest references like `../memory` compare
+/// equal to the member paths read from the workspace manifest.
+fn normalize_repo_stdlib_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
 }
 
 /// The `.ql` test files of one stdlib package, in `ql test --package` order.
@@ -2017,6 +2110,21 @@ fn repo_stdlib_dependents(stdlib_root: &Path, package_name: &str) -> Vec<(String
         }
     }
     dependents
+}
+
+/// The direct local dependencies of a package, as member paths.
+fn repo_stdlib_direct_dependencies(stdlib_root: &Path, member: &str) -> Vec<(String, String)> {
+    let packages = repo_stdlib_packages(stdlib_root);
+    let manifest_path = repo_stdlib_member_dir(stdlib_root, member).join("qlang.toml");
+    repo_stdlib_manifest_dependencies(&manifest_path)
+        .into_iter()
+        .filter_map(|(dependency, _)| {
+            packages
+                .iter()
+                .find(|(_, package_name)| package_name == &dependency)
+                .map(|(dependency_member, _)| (dependency_member.clone(), dependency))
+        })
+        .collect()
 }
 
 /// The transitive dependency closure of a package, as member paths.
