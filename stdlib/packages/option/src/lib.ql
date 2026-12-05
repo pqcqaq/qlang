@@ -67,6 +67,7 @@ pub fn filter[T](value: Option[T], keep: (T) -> Bool) -> Option[T] {
     }
 }
 
+// 保留：这是 stdlib 的公开 API，审计里没有仓内调用只说明当前示例用不到；删除会破坏已发布的接口契约。
 pub fn or[T](value: Option[T], fallback: Option[T]) -> Option[T] {
     return match value {
         Option.Some(inner) => Option.Some(inner),

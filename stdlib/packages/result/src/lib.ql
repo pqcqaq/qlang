@@ -73,6 +73,7 @@ pub fn and_then_ok[T, U](value: Result[T, Int], transform: (T) -> Result[U, Int]
     }
 }
 
+// 保留：这是 stdlib 的公开 API，审计里没有仓内调用只说明当前示例用不到；删除会破坏已发布的接口契约。
 pub fn or_ok[T, E](value: Result[T, E], fallback: Result[T, E]) -> Result[T, E] {
     return match value {
         Result.Ok(inner) => Result.Ok(inner),

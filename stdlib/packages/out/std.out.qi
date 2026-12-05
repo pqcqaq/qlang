@@ -14,19 +14,11 @@ pub fn write_line(text: String) -> Option[Int]
 
 pub fn write_bytes(buffer: *const U8, count: Int) -> Option[Int]
 
-pub fn write_error(text: String) -> Option[Int]
-
-pub fn write_error_line(text: String) -> Option[Int]
-
-pub fn write_error_bytes(buffer: *const U8, count: Int) -> Option[Int]
-
 pub fn write_newline() -> Option[Int]
 
 pub fn print_int(value: Int) -> Option[Int]
 
 pub fn print_line_int(value: Int) -> Option[Int]
-
-pub fn print_u64(value: U64) -> Option[Int]
 
 pub fn print_bool(value: Bool) -> Option[Int]
 
@@ -58,8 +50,6 @@ impl Line {
     pub fn boolean(var self, value: Bool) -> Int
 
     pub fn byte(var self, value: Int) -> Int
-
-    pub fn repeat_byte(var self, value: Int, count: Int) -> Int
 
     pub fn pad_to(var self, width: Int) -> Int
 

@@ -159,21 +159,6 @@ pub fn write_bytes(buffer: *const U8, count: Int) -> Option[Int] {
     return write_fd(STDOUT, buffer, count)
 }
 
-/// The stderr counterpart of `write`, for diagnostics.
-pub fn write_error(text: String) -> Option[Int] {
-    return write_string_fd(STDERR, text)
-}
-
-/// The stderr counterpart of `write_line`.
-pub fn write_error_line(text: String) -> Option[Int] {
-    return write_string_line_fd(STDERR, text)
-}
-
-/// Writes `count` bytes starting at `buffer` to stderr, unchanged.
-pub fn write_error_bytes(buffer: *const U8, count: Int) -> Option[Int] {
-    return write_fd(STDERR, buffer, count)
-}
-
 /// Writes a bare line feed to stdout, for a blank line.
 pub fn write_newline() -> Option[Int] {
     return write_terminator_fd(STDOUT)
@@ -352,43 +337,11 @@ pub fn print_int(value: Int) -> Option[Int] {
     return write_then_release(STDOUT, text)
 }
 
+// 保留：这是 stdlib 的公开 API，审计里没有仓内调用只说明当前示例用不到；删除会破坏已发布的接口契约。
 /// Writes a decimal `Int` and a line feed to stdout.
 pub fn print_line_int(value: Int) -> Option[Int] {
     let text: String = format_int(value)
     return write_line_then_release(STDOUT, text)
-}
-
-/// Writes a decimal `U64` to stdout, with no terminator.
-///
-/// `U64` has no sign, so its whole range formats and the magnitude needs no
-/// negation; `print_int` is the `Int` one, and this is a separate name
-/// rather than an overload for the bridging reason in the header.
-pub fn print_u64(value: U64) -> Option[Int] {
-    let text: String = format_u64(value)
-    return write_then_release(STDOUT, text)
-}
-
-fn format_u64(value: U64) -> String {
-    let digits: Int = digit_count_of(value, 10 as U64)
-    let block: *mut U8 = reserve(digits)
-    if block == none {
-        let nothing: *mut U8 = none
-        return adopt(nothing, 0)
-    }
-    var text: String = adopt(block, digits)
-    var cursor: Int = digits
-    var remaining: U64 = value
-    while remaining > 0 as U64 {
-        let digit: U64 = remaining % 10 as U64
-        remaining = remaining / 10 as U64
-        cursor = cursor - 1
-        text.set_byte(cursor, digit_byte_of(digit as Int))
-    }
-    if cursor == digits {
-        cursor = digits - 1
-        text.set_byte(cursor, 48)
-    }
-    return text
 }
 
 /// Writes `true` or `false` to stdout, with no terminator.
@@ -397,6 +350,7 @@ pub fn print_bool(value: Bool) -> Option[Int] {
     return write_then_release(STDOUT, text)
 }
 
+// 保留：这是 stdlib 的公开 API，审计里没有仓内调用只说明当前示例用不到；删除会破坏已发布的接口契约。
 /// Writes `true` or `false` and a line feed to stdout.
 pub fn print_line_bool(value: Bool) -> Option[Int] {
     let text: String = format_bool(value)
@@ -411,12 +365,14 @@ pub fn print_hex(value: Int) -> Option[Int] {
     return write_then_release(STDOUT, text)
 }
 
+// 保留：这是 stdlib 的公开 API，审计里没有仓内调用只说明当前示例用不到；删除会破坏已发布的接口契约。
 /// Writes `value` as lower case hexadecimal digits and a line feed.
 pub fn print_line_hex(value: Int) -> Option[Int] {
     let text: String = format_hex(value)
     return write_line_then_release(STDOUT, text)
 }
 
+// 保留：这是 stdlib 的公开 API，审计里没有仓内调用只说明当前示例用不到；删除会破坏已发布的接口契约。
 /// Writes `text` and a line feed, the `String` counterpart of
 /// `print_line_int`. It is `write_line` under a name a caller looking for a
 /// printer will read first; there is no `print_string` because a `String` is
@@ -430,9 +386,9 @@ pub fn print_line(text: String) -> Option[Int] {
 /// The language has no variadics and no format strings, so a multi-part line
 /// is built by naming each part: `text` for a `String`, `number` for an
 /// `Int`, `hex` for an `Int` in hexadecimal, `boolean` for a `Bool`, `radix`
-/// for an `Int` in another base, `byte` for one raw byte, and `repeat_byte`
-/// for a run of them. Each method returns the byte count the record now
-/// holds, which is also the length `finish` will hand back.
+/// for an `Int` in another base, `byte` for one raw byte, and `pad_to` for
+/// filling a run up to a width. Each method returns the byte count the
+/// record now holds, which is also the length `finish` will hand back.
 ///
 /// # Ownership
 ///
@@ -495,11 +451,6 @@ impl Line {
     /// Appends `value` as a single byte, for punctuation and terminators.
     pub fn byte(var self, value: Int) -> Int {
         return record_append_byte(self.record, value)
-    }
-
-    /// Appends `count` copies of `value` as bytes, for a rule or an indent.
-    pub fn repeat_byte(var self, value: Int, count: Int) -> Int {
-        return record_append_repeat(self.record, value, count)
     }
 
     /// Appends enough spaces to bring the line to `width` columns, so a
