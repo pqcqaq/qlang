@@ -565,6 +565,62 @@ fn executable_examples_build_and_run() {
 }
 
 #[test]
+fn fiber_concurrency_examples_build_and_run() {
+    let workspace_root = workspace_root();
+    let examples_root = workspace_root.join("ramdon_tests/executable_examples");
+    assert!(
+        examples_root.is_dir(),
+        "expected sync executable examples under `{}`",
+        examples_root.display()
+    );
+
+    if !toolchain_available("fiber concurrency executable example test") {
+        return;
+    }
+
+    // `go`/`scope` 生成的程序需要链接 ql-runtime 的静态库（ABI v1.1 的
+    // qlrt_task_* / qlrt_scope_* 符号），这里按需构建一次并作为 --link-input 传入。
+    let Some(staticlib) = support::fiber_runtime_staticlib() else {
+        eprintln!("skipping fiber concurrency examples: ql-runtime staticlib unavailable");
+        return;
+    };
+    let link_inputs = vec![
+        "--link-input".to_string(),
+        staticlib.display().to_string(),
+    ];
+
+    let cases = [
+        ExecutableExampleCase {
+            name: "sync_go_handle_join",
+            source_relative: "ramdon_tests/executable_examples/106_sync_go_handle_join.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_go_statement_scope",
+            source_relative: "ramdon_tests/executable_examples/107_sync_go_statement_scope.ql",
+            expected_exit: 7,
+        },
+        ExecutableExampleCase {
+            name: "sync_go_cancel",
+            source_relative: "ramdon_tests/executable_examples/108_sync_go_cancel.ql",
+            expected_exit: 0,
+        },
+        ExecutableExampleCase {
+            name: "sync_go_nested_scope",
+            source_relative: "ramdon_tests/executable_examples/109_sync_go_nested_scope.ql",
+            expected_exit: 5,
+        },
+    ];
+
+    assert_fiber_example_cases_run(
+        &workspace_root,
+        &cases,
+        &link_inputs,
+        "fiber concurrency executable example regressions",
+    );
+}
+
+#[test]
 fn async_program_surface_examples_build_and_run() {
     let workspace_root = workspace_root();
     let examples_root = workspace_root.join("ramdon_tests/async_program_surface_examples");
@@ -1727,6 +1783,29 @@ fn assert_example_cases_run(
     );
 }
 
+/// 运行需要 `--link-input` 的并发可执行样例（ql-runtime 静态库）。
+fn assert_fiber_example_cases_run(
+    workspace_root: &Path,
+    cases: &[ExecutableExampleCase],
+    link_inputs: &[String],
+    failure_header: &str,
+) {
+    let mut failures = Vec::new();
+    for case in cases {
+        if let Err(message) =
+            run_executable_example_case_with_inputs(workspace_root, case, link_inputs)
+        {
+            failures.push(message);
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "{failure_header}:\n\n{}",
+        failures.join("\n\n")
+    );
+}
+
 #[derive(Clone, Copy)]
 struct ExecutableExampleCase {
     name: &'static str,
@@ -1738,6 +1817,14 @@ fn run_executable_example_case(
     workspace_root: &Path,
     case: &ExecutableExampleCase,
 ) -> Result<(), String> {
+    run_executable_example_case_with_inputs(workspace_root, case, &[])
+}
+
+fn run_executable_example_case_with_inputs(
+    workspace_root: &Path,
+    case: &ExecutableExampleCase,
+    link_inputs: &[String],
+) -> Result<(), String> {
     let temp = TempDir::new(&format!("ql-executable-example-{}", case.name));
     let output_path = executable_output_path(temp.path(), "artifact");
     let build_output = run_ql_build_capture(
@@ -1745,7 +1832,7 @@ fn run_executable_example_case(
         case.source_relative,
         "exe",
         &output_path,
-        &[],
+        link_inputs,
     );
     let (build_stdout, build_stderr) = expect_success(case.name, "build", &build_output)?;
 

@@ -12,6 +12,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -448,4 +449,62 @@ pub fn run_ql_build_capture(
         &mut command,
         format!("`ql build {relative_ql} --emit {emit}`"),
     )
+}
+
+/// ql-runtime 的 C 静态库产物：`TempDir` 必须活到进程结束，库文件才存在。
+struct FiberRuntimeStaticlib {
+    _temp: TempDir,
+    path: PathBuf,
+}
+
+/// 按需构建 ql-runtime 的静态库并返回其路径，供 `ql build --link-input` 使用。
+///
+/// 构建用独立的临时 target 目录，避免和外层 `cargo test` 抢同一个 target 锁。
+/// 返回 `None` 表示当前环境给不出可用的静态库（例如没有安装
+/// `x86_64-pc-windows-gnu` target），调用方应跳过相关用例并在输出里说明。
+pub fn fiber_runtime_staticlib() -> Option<PathBuf> {
+    static CACHE: OnceLock<Option<FiberRuntimeStaticlib>> = OnceLock::new();
+    CACHE
+        .get_or_init(build_fiber_runtime_staticlib)
+        .as_ref()
+        .map(|artifact| artifact.path.clone())
+}
+
+fn build_fiber_runtime_staticlib() -> Option<FiberRuntimeStaticlib> {
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-fiber-runtime-staticlib");
+    let target_dir = temp.path().join("target");
+    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
+        .current_dir(&workspace_root)
+        .args(["build", "-p", "ql-runtime", "--release", "--target-dir"])
+        .arg(&target_dir);
+
+    // QL 在 Windows 上用 clang（mingw）驱动链接，因此静态库必须按
+    // x86_64-pc-windows-gnu ABI 构建，而不是 host 的 MSVC ABI。
+    #[cfg(windows)]
+    let target_triple = {
+        command.args(["--target", "x86_64-pc-windows-gnu"]);
+        Some("x86_64-pc-windows-gnu")
+    };
+    #[cfg(not(windows))]
+    let target_triple = None;
+
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        eprintln!(
+            "fiber runtime staticlib unavailable: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        return None;
+    }
+
+    let lib = match target_triple {
+        Some(triple) => target_dir.join(triple).join("release").join("libql_runtime.a"),
+        None => target_dir.join("release").join("libql_runtime.a"),
+    };
+    lib.is_file().then(|| FiberRuntimeStaticlib {
+        _temp: temp,
+        path: lib,
+    })
 }
