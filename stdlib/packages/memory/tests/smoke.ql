@@ -312,5 +312,27 @@ fn zero_size_level() -> Int {
 }
 
 fn main() -> Int {
-    return bytes_level() + byte_copy_level() + realloc_level() + element_size_level() + typed_level() + zeroed_level() + box_level() + linked_level() + zero_size_level()
+    return bytes_level() + byte_copy_level() + realloc_level() + element_size_level() + typed_level() + zeroed_level() + box_level() + linked_level() + zero_size_level() + gate_level()
+}
+
+// `release_bytes` is gated on `block_is_owned` now: a pointer that is not a
+// live block of this process's heap is refused with `1` and the memory is not
+// touched. Before the gate, `free` on a non-heap address (a stack address, a
+// literal's read only data, an already released block) trapped with
+// `0xC0000374` STATUS_HEAP_CORRUPTION before the release could answer.
+// `block_is_owned` itself is exercised through the two release entry points
+// below, plus the null fast path and the live/double-release pair.
+fn gate_level() -> Int {
+    let local: Int = 7
+    let stack: *mut U8 = unsafe { (&local) as *mut U8 }
+    let refused: Int = release_bytes(stack)
+    let null_block: *mut U8 = none
+    let null_status: Int = release_bytes(null_block)
+    let live_block: *mut U8 = alloc_bytes(4)
+    let freed: Int = release_bytes(live_block)
+    let twice: Int = release_bytes(live_block)
+    let typed: *mut Int = alloc_bytes(sizeof(Int)) as *mut Int
+    let typed_freed: Int = release(typed)
+    let typed_twice: Int = release(typed)
+    return check_int(refused, 1) + check_int(null_status, 0) + check_int(freed, 0) + check_int(twice, 1) + check_int(typed_freed, 0) + check_int(typed_twice, 1)
 }

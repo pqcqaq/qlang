@@ -19,6 +19,8 @@ pub fn alloc_zeroed_bytes(count: Int, bytes: Int) -> *U8
 
 pub fn realloc_bytes(block: *U8, bytes: Int) -> *U8
 
+pub fn block_is_owned(block: *U8) -> Int
+
 pub fn release_bytes(block: *U8) -> Int
 
 pub fn alloc[T](count: Int) -> *T
