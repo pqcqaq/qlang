@@ -26,8 +26,12 @@ package std.io
 //   before the end of the scope.
 // - Two types, because a destructor and repeated method calls cannot share one
 //   value. A by-value receiver of a type with a destructor is a *move*
-//   (`file.write(..)` then `file.size()` is "used after move"), and there is
-//   no `&self` to fall back on. So:
+//   (`file.write(..)` then `file.size()` is "used after move"). This was
+//   written when the language had no `&self`; `&self` exists now
+//   (2026-12-05), so that clause is no longer the reason -- the split stays
+//   because the view must be *copyable* and outlive the owner, which a
+//   `&self` call on the owner does not give (`docs/design/stdlib-api.md`,
+//   the section on `File`). So:
 //     * `File` is the **owner**: one binding, one destructor, no calls except
 //       `close`. It is *not* copyable.
 //     * `FileHandle` is the **view**: a copyable value carrying nothing but the
