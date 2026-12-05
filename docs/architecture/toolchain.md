@@ -68,7 +68,7 @@ package / workspace 的 library target 默认 `--emit staticlib`。这个默认�
 
 工具链发现规则见 `crates/ql-driver/src/toolchain.rs`：`QLANG_CLANG`、`QLANG_AR`、`QLANG_AR_STYLE` 可覆盖默认探测。
 
-`QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION` 控制 CLI 的本地泛型特化开关：默认开启，把本包泛型函数按调用现场展开成源码副本；设为 `0` / `off` / `false` / `no` 时关闭，改由 `ql-codegen-llvm` 按实例化各生成一份函数体（`ql_<module>_<index>_<name>__inst_<type>`）。关闭后还有形状会被拒绝：数组长度泛型（`[Int; N]`）与延迟实例化（调用现场的实参仍含 `T`）。
+`QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION` 控制 CLI 的本地泛型特化开关：默认开启，把本包泛型函数按调用现场展开成源码副本；设为 `0` / `off` / `false` / `no` 时关闭，改由 `ql-codegen-llvm` 按实例化各生成一份函数体（`ql_<module>_<index>_<name>__inst_<type>`）。延迟实例化（泛型体内的调用实参仍写 `T`，由外层实例化再解析）在开关两侧都能 lower（2026-12-05）：后端把 `Rvalue::Call.type_arguments` 按当前函数实例化的 substitutions 替换，并从调用图做工作队列闭包，泛型 `impl`/`extend` 方法体按块实例化各展开一次。开关关闭后仍被拒绝的形状：数组长度泛型（`[T; N]`）、泛型函数**当值**用（无调用点可定实例化），以及跨包 `.qi` 签名里的泛型实例化。
 
 ### `ql run`
 

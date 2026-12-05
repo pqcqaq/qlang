@@ -483,3 +483,17 @@ cargo build -p ql-cli
 ## 13. 一句话契约
 
 > `impl[T] X[T]` 的方法，按 **`(方法, 全部类型实参)`** 单态化成 MIR body；**每个 body 有且只有一个 ABI 签名**；签名相同者合并、不同者各得一个符号；`T` 只出现在指针后面的实现**因此天然只生成一份**。递归类型是**类型错误**，不是后端崩溃。
+
+---
+
+## 14. 落地进展：延迟实例化与泛型函数按调用点实例化（2026-12-05）
+
+第 3 节选的「按 (泛型项, 具体类型实参) 单态化」已经落地到 `ql-codegen-llvm`，并且补上了当初没做到的「延迟实例化」那一层：
+
+- **typeck 记录符号化实参**：`record_call_type_arguments`（`crates/ql-typeck/src/typing.rs`）不再因为 `Ty::Generic` 早退，而是把「实参里仍然是 `T`」的绑定原样记进 `TypeckResult::call_type_arguments`；只有 `Ty::Unknown`（实参类型根本没推出来）才放弃记录。调用结果类型在 typeck 里也按同一份绑定回填，所以 `fn outer[T](value: T) -> Int { let back: T = inner(wrapped); }` 的 `back` 是 `T` 而不是 `inner` 自己的 `U`。调用点既没有实参也推不出参数时，typeck 现在直接报 ``cannot infer type parameter `T` for this call``（数组长度参数是长度泛型限制，不在此列——长度参数走 `GenericBindings::lengths`，本轮保持原状）。
+- **后端做替换 + 工作队列闭包**：`mono::function_instantiations` 先按 MIR body 的 `BodyOwner` 建调用点索引，再从非泛型函数体（以及每个 `impl[T]`/`extend[T]` 块的实例化）里播种具体实例化，然后 BFS：每发现一个新实例化，就用它的 substitutions 替换该函数体里调用点的 `type_arguments`，把新变具体的 callee 实例化入队。这样 `inner(wrapped)` 在 `outer` 的 `Int`/`Bool` 两份实例化里分别变成 `inner__inst_Int` / `inner__inst_Bool`。
+- **渲染侧替换**：`infer_rvalue_type` 与 `render_rvalue` 在调 `signature_for_call` 前，先用当前函数签名的 `substitutions` 替换调用点的 `type_arguments`（`TypeInferenceContext` 新增 `substitutions` 字段）。
+- **诊断而非崩溃**：`renderer.rs` 里 `signature_for_call(...).expect("callee signatures should exist")` 改成取不到签名就通过 `ModuleEmitter::report_renderer_diagnostic` 落一条 ``LLVM IR backend foundation could not pick an instantiation for this direct call`` 诊断，`emit()` 在 `render_module` 之后统一返回 `CodegenError`；渲染函数仍然不可失败，只是不再 panic。泛型函数**当值**用（没有调用点）由 `build_signature` / `infer_function_value_type` 继续拒绝，但只报一条 ``generic function `identity` can only be used as a call, not as a value``。
+- **legacy 文本特化开关**：`QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION` 默认仍开启，服务跨包 `.qi` 的已签名特化；本地扫描不再进入泛型 `impl`/`extend` 块体（那里没有块类型实参可替换，旧行为会生成 `fn __ql_bridge_local_identity__generic_T[T](value: T)` 这种 T 没替换的副本）。开关关闭时 `p25_deferred`、`p39_impl_calls_generic`、`probe_6881` 都是 exit 0。
+
+回归：`fixtures/codegen/pass/{nested_deferred_instantiation,generic_impl_method_body_instantiation,generic_function_calls_impl_method}.ql` 与同名 `.ll`（golden），`crates/ql-cli/tests/codegen_core_ir.rs` 的 `deferred_generic_instantiations_emit_one_body_per_enclosing_instantiation`；负例 `tests/codegen/fail/uninferable_generic_type_parameter_build.{ql,stderr}`（`cannot infer type parameter`）。

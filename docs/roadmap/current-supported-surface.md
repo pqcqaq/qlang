@@ -88,7 +88,7 @@ async 面已落地：`async fn` 体、`await`、`spawn`、`for await`、program-
 
 实测 `async fn main` 加 `for await`、`spawn` 加 `await` 都能 `--emit exe` 并运行。
 
-泛型函数定义直接进后端会报 `does not support generic functions yet`。证据：`crates/ql-codegen-llvm/src/emitter.rs:1167`（**行号订正于 2026-12-04**；原引 `:1127` 已被后续提交移动）。
+泛型自由函数按调用点 concrete 实例化各 lower 一份函数体（`__inst_Int` / `__inst_Bool`），后端 `mono::function_instantiations` 从 MIR 调用图做工作队列闭包；泛型 `impl`/`extend` 方法体按块实例化各展开一次。**延迟实例化已支持**（2026-12-05）：泛型体内的调用点实参仍写 `T` 时，typeck 记为符号化实参（`call_type_arguments` 可以含 `Ty::Generic`），实例化到外层函数时把调用点 `type_arguments` 用当前 substitutions 替换后再选签名，`fn inner[U](w: Wrap[U])` 被 `fn outer[T]` 调用可 build（探针 `p25_deferred`、`tests/codegen/pass/nested_deferred_instantiation.ll`）。泛型函数**当值**用（无法从值位置命名实例化）仍是拒绝路径，但现在只报一条可操作诊断：``generic function `identity` can only be used as a call, not as a value; call it directly so its type arguments are known``。尚未支持：数组长度泛型实例化（`[T; N]`）、跨包 `.qi` 里的泛型实例化。
 
 specialization 先把调用点展开成具体实例，实例本身已无泛型参数，因此能 lower。
 
@@ -261,7 +261,7 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 ## 未支持
 
 - 跨包值 lowering：把**依赖包 `extend <builtin>` 的方法**当值用（`apply(len, 41)` 里的 `len` 来自 `use std.string.String.{len}`）**已可用**（2026-12-03）：bridge 除了 `extend String { pub fn len(self) }` 那个成员转发表，还会按消费者导入的**裸名**渲染一个自由函数 `fn len(bridge_receiver: String) -> Int` 转发到同一个 `__ql_bridge_method_...` 导出；`var self` 先 `var receiver_place` 再 `unsafe { &receiver_place }`，`move self` 按值传；消费者自己声明了同名顶层定义时不再渲染（本地定义优先）。证据 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`（4 条，含别名导入与本地同名）。**仍未接通**：普通导入的**泛型自由函数**当值（`std.option.is_none`、`std.result.ok_or` 这类，泛型体本身就还不进后端）、依赖包里按裸名导入的**类型构造**（`use std.result.ok` 后 `ok(..)`）。**`use std.string.String` 这种裸导入内建类型现在已可用**（**2026-12-04 实测**，`4ab3cf5a`）：导入一个名字时，如果该名字在模块作用域已经解析到内建类型，resolver 只绑定值命名空间、保留内建类型绑定，所以依赖包里 `use std.string.String` + `pub fn first_byte(text: String) -> Option[Int]` 的签名不再被读成依赖的名义类型 `std.string.String`（此前后端报 `does not support receiver parameter type `std.string.String``）；回归 `crates/ql-cli/tests/project_run_dependency_builtin_type_import.rs`。诊断现在带上物品名：`` ... imported value lowering yet: `std.result.ok` has no declaration in this module ``，见 `crates/ql-codegen-llvm/src/emitter.rs:7133`。普通导入调用与 module-qualified / 分组导入（`array.at(...)`、`use std.option.{Option}`）已可用，证据 `crates/ql-cli/tests/project_run_dependency_group_imports.rs`。**行号订正于 2026-12-04**：`does not support imported value lowering yet` 的消息点即上面所引的 `:7133`（更早的 `:7065`／`:7057` 都已移动；`:6648` 是另一条 opaque-expression 诊断）。
-- 泛型函数体直接 lower：带 `generics` 的函数进后端即报错。见 `crates/ql-codegen-llvm/src/emitter.rs:1167`（**行号订正于 2026-12-04**）。
+- 泛型函数当值用：泛型函数没有可取的地址，只有调用点能说明要哪一份实例化。见 `crates/ql-codegen-llvm/src/emitter.rs` 的 `build_signature`（非入口函数）与 `infer_function_value_type`。
 - 指针不自动解引用：`unsafe { (*pointer).field }` 可用，但 `pointer.field` 报 `unknown member `count` on type `*mut State``（2026-12-04 实测，`target/lead11/p6`：读与写 `state.count = ...` 两处都报），所以每个「裸指针指向的 struct」的字段读写都要写成 `unsafe { (*pointer).field }` / `unsafe { (*pointer).field = value; }` —— `unsafe { (*x) }.f` 不成立，必须是一个表达式（2026-12-05 实测）。`std.hashmap` 曾为此写 21 行 `state_read` / `state_write`，`std.memory` 曾为此写 `block_address` / `block_size`，两组都已删掉并内联（`refactor(stdlib-hashmap)` / `refactor(stdlib-memory)`）。修法是成员查找前把 `Ty::Pointer { pointee }` 透明化一次（与 `transparent_receiver_ty` 同形，约 10 行），但 `p.x = 1` 的写入语义要一并定清楚，风险高于收益，暂不列为待办。
 - 完整 trait solver：目前只有直接 trait method 调用。
 - effect system：语言层没有 effect 类型。
@@ -278,7 +278,7 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 
 - dependency-aware backend：缺跨包值 lowering。已做到 public 常量、函数、`extern "c"`、类型与方法桥接。
 - stdlib 测试：13 个 smoke 全部通过（2026-12-03 复测：`ql test stdlib` → `13 passed; 0 failed`）。此前失败的真因是静态库链接顺序，不是符号缺失。
-- generic backend：缺泛型函数体直接 lower。已做到 direct-call specialization 与长度泛型读 `Int`。
+- generic backend：已做到泛型函数按调用点实例化（含泛型体内延迟实例化与泛型 `impl`/`extend` 方法体），长度泛型参数可当 `Int` 读。缺：数组长度泛型实例化（`[T; N]`）、泛型函数值、跨包 `.qi` 泛型。
 - runtime：缺独立 runtime 库与并行调度。已做到 program mode 内联 `qlrt_*`，`ql runtime` 报告能力需求。
 - 测试基线：一条未绿。仓库根 `ql check .` 的负例扫描；此前 `-p ql-cli --test ffi` 的 2 个 dylib 用例已修。
 - 负例扫描：缺分级扫描开关。已做到跳过 `fixtures/`、`ramdon_tests`、`target` 等目录，`tests/` 负例仍会报错。
