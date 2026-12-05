@@ -174,6 +174,32 @@ fn render_statement(hir: &hir::Module, body: &crate::MirBody, statement: &Statem
         StatementKind::RunCleanup { cleanup } => {
             format!("run_cleanup {}", render_cleanup(*cleanup))
         }
+        StatementKind::TaskSpawnScope { callee, args, .. } => format!(
+            "task_spawn_scope {}({})",
+            render_operand(body, callee),
+            args.iter()
+                .map(|arg| render_operand(body, &arg.value))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        StatementKind::TaskJoin { task, result } => format!(
+            "task_join {} -> {}",
+            render_operand(body, task),
+            match result {
+                Some(place) => render_place(body, place),
+                None => "discard".to_owned(),
+            }
+        ),
+        StatementKind::TaskCancel { task } => {
+            format!("task_cancel {}", render_operand(body, task))
+        }
+        StatementKind::TaskCheckCancelled { task, result } => format!(
+            "task_check_cancelled {} -> {}",
+            render_operand(body, task),
+            render_place(body, result)
+        ),
+        StatementKind::ScopeEnter { scope } => format!("scope_enter s{}", scope.index()),
+        StatementKind::ScopeExit { scope } => format!("scope_exit s{}", scope.index()),
     }
 }
 
@@ -359,6 +385,14 @@ fn render_rvalue(hir: &hir::Module, body: &crate::MirBody, value: &Rvalue) -> St
             ty
         ),
         Rvalue::OpaqueExpr(expr) => format!("<opaque {}>", render_expr(hir, *expr)),
+        Rvalue::TaskSpawn { callee, args, .. } => format!(
+            "task_spawn {}({})",
+            render_operand(body, callee),
+            args.iter()
+                .map(|arg| render_operand(body, &arg.value))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 

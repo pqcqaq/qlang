@@ -14,7 +14,7 @@ use ql_runtime::{RuntimeHook, RuntimeHookSignature};
 use ql_span::Span;
 use ql_typeck::{MethodTarget, Ty, TyArrayLen, lower_type, structurally_comparable};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
 use crate::abi::{
@@ -118,6 +118,88 @@ impl Drop for TypeUnfoldingGuard {
     }
 }
 
+/// `go`/`scope` 降级放进模块的补充内容。
+///
+/// 渲染阶段只拿得到 `&ModuleEmitter`，所以 thunk 与 qlrt 声明先登记在这里，
+/// 由 `render_module` 在函数体全部渲染完之后统一拼接。
+#[derive(Default)]
+pub(crate) struct ConcurrencySupport {
+    /// 实际用到的 `qlrt_*` 入口，按名字排序后输出 declare。
+    symbols: BTreeSet<&'static str>,
+    /// thunk 键 -> (符号名, 函数定义文本)。
+    thunks: BTreeMap<String, (String, String)>,
+    /// 已经分配过的 thunk 符号名，避免不同键撞名。
+    used_thunk_names: BTreeSet<String>,
+}
+
+impl ConcurrencySupport {
+    fn thunk_name(&mut self, hint: &str) -> String {
+        let base = format!("__go_thunk_{}", sanitize_llvm_identifier(hint));
+        if self.used_thunk_names.insert(base.clone()) {
+            return base;
+        }
+        let mut suffix = 1u32;
+        loop {
+            let candidate = format!("{base}_{suffix}");
+            if self.used_thunk_names.insert(candidate.clone()) {
+                return candidate;
+            }
+            suffix += 1;
+        }
+    }
+}
+
+/// 把 callee 的 LLVM 符号改写成可以拼进 thunk 名字的标识符。
+fn sanitize_llvm_identifier(name: &str) -> String {
+    let mut sanitized = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            sanitized.push(ch);
+        } else {
+            sanitized.push('_');
+        }
+    }
+    sanitized
+}
+
+/// 运行时入口的 LLVM 声明。
+///
+/// 这些符号由 ql-runtime 的 staticlib 提供；新 golden 只应出现 declare，
+/// 不允许把旧 async 的内联运行时定义带进来。
+pub(crate) fn qlrt_declaration(symbol: &'static str) -> &'static str {
+    match symbol {
+        "qlrt_task_spawn" => "declare ptr @qlrt_task_spawn(ptr, ptr, i64, i64, i64)",
+        "qlrt_scope_spawn" => "declare ptr @qlrt_scope_spawn(ptr, ptr, i64, i64, i64)",
+        "qlrt_task_join" => "declare ptr @qlrt_task_join(ptr)",
+        "qlrt_task_free" => "declare void @qlrt_task_free(ptr)",
+        "qlrt_task_cancel" => "declare void @qlrt_task_cancel(ptr)",
+        "qlrt_task_cancelled" => "declare i1 @qlrt_task_cancelled(ptr)",
+        "qlrt_scope_enter" => "declare ptr @qlrt_scope_enter()",
+        "qlrt_scope_exit" => "declare void @qlrt_scope_exit(ptr)",
+        _ => "",
+    }
+}
+
+/// nursery 句柄在函数入口占用的栈槽名。
+pub(crate) fn ql_scope_slot_name(scope: mir::ScopeId) -> String {
+    format!("%ql_go_scope_s{}", scope.index())
+}
+
+/// 函数体里出现过的 nursery 进入点，按首次出现顺序去重。
+pub(crate) fn concurrency_scope_enter_ids(body: &mir::MirBody) -> Vec<mir::ScopeId> {
+    let mut scopes = Vec::new();
+    for block_id in body.block_ids() {
+        for statement_id in &body.block(block_id).statements {
+            if let StatementKind::ScopeEnter { scope } = body.statement(*statement_id).kind
+                && !scopes.contains(&scope)
+            {
+                scopes.push(scope);
+            }
+        }
+    }
+    scopes
+}
+
 pub(crate) struct ModuleEmitter<'a> {
     pub(crate) input: CodegenInput<'a>,
     pub(crate) signatures: SignatureTable,
@@ -141,6 +223,8 @@ pub(crate) struct ModuleEmitter<'a> {
     /// found there is a backend bug; it is reported against the span instead of
     /// crashing the compiler.
     renderer_diagnostics: RefCell<Vec<Diagnostic>>,
+    /// `go`/`scope` 降级按需登记的 thunk 与运行时声明。
+    concurrency: RefCell<ConcurrencySupport>,
 }
 
 impl<'a> ModuleEmitter<'a> {
@@ -153,6 +237,7 @@ impl<'a> ModuleEmitter<'a> {
             const_closure_llvm_names: HashMap::new(),
             string_literal_llvm_names: HashMap::new(),
             renderer_diagnostics: RefCell::new(Vec::new()),
+            concurrency: RefCell::new(ConcurrencySupport::default()),
         }
     }
 
@@ -163,6 +248,31 @@ impl<'a> ModuleEmitter<'a> {
     /// construct instead of panicking.
     pub(crate) fn report_renderer_diagnostic(&self, diagnostic: Diagnostic) {
         self.renderer_diagnostics.borrow_mut().push(diagnostic);
+    }
+
+    /// 记下这次编译需要链接的运行时入口；`render_module` 统一输出声明。
+    pub(crate) fn mark_qlrt_symbol(&self, symbol: &'static str) {
+        self.concurrency.borrow_mut().symbols.insert(symbol);
+    }
+
+    /// 取得或生成一个 `go` thunk。
+    ///
+    /// `key` 由 callee 符号与实参/结果的 LLVM ABI 组成：调用点形状相同的
+    /// `go` 共用一个 thunk。`build` 只在首次生成时执行。
+    pub(crate) fn concurrency_thunk(
+        &self,
+        key: &str,
+        hint: &str,
+        build: impl FnOnce(&str) -> String,
+    ) -> String {
+        let mut concurrency = self.concurrency.borrow_mut();
+        if let Some((name, _)) = concurrency.thunks.get(key) {
+            return name.clone();
+        }
+        let name = concurrency.thunk_name(hint);
+        let body = build(&name);
+        concurrency.thunks.insert(key.to_owned(), (name.clone(), body));
+        name
     }
 
     /// Symbol of one item of this module, qualified by the module identity.
@@ -834,6 +944,21 @@ impl<'a> ModuleEmitter<'a> {
                                 }
                             }
                         }
+                        StatementKind::TaskSpawnScope { callee, args, .. } => {
+                            if let Some(function) = self.resolve_direct_callee_function(callee) {
+                                queue.push_back(function);
+                            }
+                            self.collect_operand_function_values(callee, &mut queue);
+                            for arg in args {
+                                self.collect_operand_function_values(&arg.value, &mut queue);
+                            }
+                        }
+                        StatementKind::TaskJoin { task, .. }
+                        | StatementKind::TaskCancel { task }
+                        | StatementKind::TaskCheckCancelled { task, .. } => {
+                            self.collect_operand_function_values(task, &mut queue);
+                        }
+                        StatementKind::ScopeEnter { .. } | StatementKind::ScopeExit { .. } => {}
                         StatementKind::StorageLive { .. }
                         | StatementKind::StorageDead { .. }
                         | StatementKind::RunCleanup { .. } => {}
@@ -907,6 +1032,15 @@ impl<'a> ModuleEmitter<'a> {
                 self.collect_operand_function_values(value, queue);
             }
             Rvalue::Call { callee, args, .. } => {
+                if let Some(function) = self.resolve_direct_callee_function(callee) {
+                    queue.push_back(function);
+                }
+                self.collect_operand_function_values(callee, queue);
+                for arg in args {
+                    self.collect_operand_function_values(&arg.value, queue);
+                }
+            }
+            Rvalue::TaskSpawn { callee, args, .. } => {
                 if let Some(function) = self.resolve_direct_callee_function(callee) {
                     queue.push_back(function);
                 }
@@ -1884,6 +2018,13 @@ impl<'a> ModuleEmitter<'a> {
 
         for statement in body.statements() {
             match &statement.kind {
+                // `go` 的调度语句不携带捕获闭包值，无需在这里登记。
+                StatementKind::TaskSpawnScope { .. }
+                | StatementKind::TaskJoin { .. }
+                | StatementKind::TaskCancel { .. }
+                | StatementKind::TaskCheckCancelled { .. }
+                | StatementKind::ScopeEnter { .. }
+                | StatementKind::ScopeExit { .. } => {}
                 StatementKind::Assign { place, value } => {
                     let forwarded_closure = if place.projections.is_empty() {
                         direct_local_capturing_closure_assignment_source(
@@ -2103,6 +2244,9 @@ impl<'a> ModuleEmitter<'a> {
         diagnostics: &mut Vec<Diagnostic>,
     ) {
         match value {
+            // `go` 实参里的捕获闭包由普通调用路径负责；句柄式 spawn 的
+            // 结果类型是 `Task[T]`，不可能是闭包，因此这里不需要额外校验。
+            Rvalue::TaskSpawn { .. } => {}
             Rvalue::Use(operand)
             | Rvalue::Question(operand)
             | Rvalue::Unary { operand, .. }
@@ -2622,6 +2766,13 @@ impl<'a> ModuleEmitter<'a> {
             for statement_id in &block.statements {
                 let statement = body.statement(*statement_id);
                 match &statement.kind {
+                    // 调度语句不参与普通控制流捕获闭包的候选登记。
+                    StatementKind::TaskSpawnScope { .. }
+                    | StatementKind::TaskJoin { .. }
+                    | StatementKind::TaskCancel { .. }
+                    | StatementKind::TaskCheckCancelled { .. }
+                    | StatementKind::ScopeEnter { .. }
+                    | StatementKind::ScopeExit { .. } => {}
                     StatementKind::Assign { value, .. } | StatementKind::Eval { value } => {
                         self.validate_ordinary_control_flow_capturing_closure_rvalue(
                             block_id,
@@ -2866,6 +3017,9 @@ impl<'a> ModuleEmitter<'a> {
         diagnostics: &mut Vec<Diagnostic>,
     ) {
         match value {
+            // `go` 的实参按普通函数值路径校验；这里不把它登记成
+            // 普通控制流捕获闭包候选（保守但正确）。
+            Rvalue::TaskSpawn { .. } => {}
             Rvalue::Use(operand)
             | Rvalue::Question(operand)
             | Rvalue::Unary { operand, .. }
@@ -3053,6 +3207,19 @@ impl<'a> ModuleEmitter<'a> {
         for block in body.blocks() {
             for statement_id in &block.statements {
                 match &body.statement(*statement_id).kind {
+                    // `go` 的 callee 与实参里可能有 const 闭包目标。
+                    StatementKind::TaskSpawnScope { callee, args, .. } => {
+                        self.collect_const_closure_targets_in_operand(callee, queue, seen);
+                        for arg in args {
+                            self.collect_const_closure_targets_in_operand(&arg.value, queue, seen);
+                        }
+                    }
+                    StatementKind::TaskJoin { task, .. }
+                    | StatementKind::TaskCancel { task }
+                    | StatementKind::TaskCheckCancelled { task, .. } => {
+                        self.collect_const_closure_targets_in_operand(task, queue, seen);
+                    }
+                    StatementKind::ScopeEnter { .. } | StatementKind::ScopeExit { .. } => {}
                     StatementKind::Assign { value, .. } | StatementKind::Eval { value } => {
                         self.collect_const_closure_targets_in_rvalue(value, queue, seen);
                     }
@@ -3101,6 +3268,12 @@ impl<'a> ModuleEmitter<'a> {
         seen: &mut HashSet<hir::ExprId>,
     ) {
         match value {
+            Rvalue::TaskSpawn { callee, args, .. } => {
+                self.collect_const_closure_targets_in_operand(callee, queue, seen);
+                for arg in args {
+                    self.collect_const_closure_targets_in_operand(&arg.value, queue, seen);
+                }
+            }
             Rvalue::Use(operand) | Rvalue::Question(operand) => {
                 self.collect_const_closure_targets_in_operand(operand, queue, seen);
             }
@@ -3470,6 +3643,71 @@ impl<'a> ModuleEmitter<'a> {
                         };
                         let _ = self.infer_rvalue_type(value, None, &mut infer, statement.span);
                     }
+                    StatementKind::TaskSpawnScope { callee, args, .. } => {
+                        // 语句形式的 `go f(args);`：结果由运行时丢弃，实参按
+                        // 调用规则求值并移动进任务环境。
+                        let _ = self.infer_operand_type(
+                            body,
+                            callee,
+                            &local_types,
+                            &async_task_handles,
+                            &mut diagnostics,
+                            statement.span,
+                        );
+                        for arg in args {
+                            let _ = self.infer_operand_type(
+                                body,
+                                &arg.value,
+                                &local_types,
+                                &async_task_handles,
+                                &mut diagnostics,
+                                statement.span,
+                            );
+                        }
+                    }
+                    StatementKind::TaskJoin { task, result } => {
+                        let task_ty = self.infer_operand_type(
+                            body,
+                            task,
+                            &local_types,
+                            &async_task_handles,
+                            &mut diagnostics,
+                            statement.span,
+                        );
+                        if let Some(Ty::TaskHandle(result_ty)) = task_ty
+                            && let Some(place) = result
+                            && place.projections.is_empty()
+                        {
+                            local_types.entry(place.base).or_insert((*result_ty).clone());
+                        }
+                    }
+                    StatementKind::TaskCancel { task } => {
+                        let _ = self.infer_operand_type(
+                            body,
+                            task,
+                            &local_types,
+                            &async_task_handles,
+                            &mut diagnostics,
+                            statement.span,
+                        );
+                    }
+                    StatementKind::TaskCheckCancelled { task, result } => {
+                        let _ = self.infer_operand_type(
+                            body,
+                            task,
+                            &local_types,
+                            &async_task_handles,
+                            &mut diagnostics,
+                            statement.span,
+                        );
+                        if result.projections.is_empty() {
+                            local_types
+                                .entry(result.base)
+                                .or_insert(Ty::Builtin(BuiltinType::Bool));
+                        }
+                    }
+                    // nursery 的进入/退出只影响调度顺序，不产生局部量。
+                    StatementKind::ScopeEnter { .. } | StatementKind::ScopeExit { .. } => {}
                     StatementKind::StorageLive { .. } | StatementKind::StorageDead { .. } => {}
                     StatementKind::RegisterCleanup { cleanup } => {
                         if !self.supports_cleanup_action(body.cleanup(*cleanup), body, &local_types)
@@ -4444,6 +4682,13 @@ impl<'a> ModuleEmitter<'a> {
         async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
     ) {
         match &statement.kind {
+            // 任务结果 local 的类型已在 `prepare_body` 里按句柄类型播种。
+            StatementKind::TaskSpawnScope { .. }
+            | StatementKind::TaskJoin { .. }
+            | StatementKind::TaskCancel { .. }
+            | StatementKind::TaskCheckCancelled { .. }
+            | StatementKind::ScopeEnter { .. }
+            | StatementKind::ScopeExit { .. } => {}
             StatementKind::Assign { place, value } => {
                 let mut diagnostics = Vec::new();
                 if let Some(expected_ty) = self.infer_place_type(
@@ -4500,6 +4745,13 @@ impl<'a> ModuleEmitter<'a> {
         lengths: &BTreeMap<String, usize>,
     ) {
         match &statement.kind {
+            // 调度语句不产生需要从 rvalue 反推类型的 temp。
+            StatementKind::TaskSpawnScope { .. }
+            | StatementKind::TaskJoin { .. }
+            | StatementKind::TaskCancel { .. }
+            | StatementKind::TaskCheckCancelled { .. }
+            | StatementKind::ScopeEnter { .. }
+            | StatementKind::ScopeExit { .. } => {}
             StatementKind::Assign { place, value } => {
                 let mut scratch = Vec::new();
                 let expected_ty = self.assignment_place_type(
@@ -4560,6 +4812,8 @@ impl<'a> ModuleEmitter<'a> {
         local_types: &mut HashMap<mir::LocalId, Ty>,
     ) {
         match value {
+            // `Task[T]` 不是可以从上下文期望类型播种的 temp 来源。
+            Rvalue::TaskSpawn { .. } => {}
             Rvalue::Use(operand) => {
                 self.seed_expected_temp_from_operand(body, operand, expected_ty, local_types);
             }
@@ -6591,6 +6845,32 @@ impl<'a> ModuleEmitter<'a> {
         span: Span,
     ) -> Option<Ty> {
         match value {
+            Rvalue::TaskSpawn {
+                callee,
+                args,
+                result_ty,
+                ..
+            } => {
+                let _ = self.infer_operand_type(
+                    ctx.body,
+                    callee,
+                    ctx.local_types,
+                    ctx.async_task_handles,
+                    ctx.diagnostics,
+                    span,
+                );
+                for arg in args {
+                    let _ = self.infer_operand_type(
+                        ctx.body,
+                        &arg.value,
+                        ctx.local_types,
+                        ctx.async_task_handles,
+                        ctx.diagnostics,
+                        span,
+                    );
+                }
+                Some(Ty::TaskHandle(Box::new(result_ty.clone())))
+            }
             Rvalue::Use(operand) => {
                 self.reject_none_in_non_pointer_slot(operand, expected_ty, ctx.diagnostics, span);
                 self.infer_operand_type(
@@ -8126,6 +8406,25 @@ impl<'a> ModuleEmitter<'a> {
             self.render_function(&mut body, closure);
         }
 
+        // `go`/`scope` 的 fiber 降级按需生成：thunk 体进 body，qlrt 入口
+        // 进声明区，避免把旧 async 的内联运行时带进新 IR。
+        {
+            let concurrency = self.concurrency.borrow();
+            for (_, (_, thunk)) in &concurrency.thunks {
+                body.push('\n');
+                body.push_str(thunk);
+            }
+            for symbol in &concurrency.symbols {
+                let declaration = qlrt_declaration(symbol);
+                if declaration.is_empty() {
+                    continue;
+                }
+                output.push('\n');
+                output.push_str(declaration);
+                output.push('\n');
+            }
+        }
+
         if body.contains("call void @llvm.trap()") {
             output.push('\n');
             output.push_str("declare void @llvm.trap()\n");
@@ -8696,6 +8995,10 @@ impl<'a> ModuleEmitter<'a> {
                 llvm_slot_name(body, local_id),
                 llvm_ty
             );
+        }
+        for scope in concurrency_scope_enter_ids(body) {
+            // nursery 句柄槽：ScopeEnter 写、ScopeExit 读。
+            let _ = writeln!(output, "  {} = alloca ptr", ql_scope_slot_name(scope));
         }
         for block_id in body.block_ids() {
             let Some(loop_lowering) = function.supported_for_loops.get(&block_id) else {

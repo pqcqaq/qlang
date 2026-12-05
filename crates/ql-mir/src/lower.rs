@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use ql_ast::{BinaryOp, Path, ReceiverKind, UnaryOp};
 use ql_hir::{
-    self as hir, CallArg, ExprId, ExprKind, Function, ItemId, ItemKind, Param, PatternId,
-    PatternKind, StmtKind,
+    self as hir, BlockId, CallArg, ExprId, ExprKind, Function, ItemId, ItemKind, Param, PatternId,
+    PatternKind, StmtId, StmtKind,
 };
 use ql_resolve::{BuiltinType, ImportBinding, ResolutionMap, ValueResolution};
 use ql_typeck::{MemberTarget, MethodTarget, TypeckResult, analyze_module as analyze_types};
@@ -14,6 +14,34 @@ use crate::{
     MatchArmTarget, MirBody, MirModule, MirScope, Operand, Place, ProjectionElem, Rvalue, ScopeId,
     ScopeKind, Statement, StatementKind, StaticGlobalInit, Terminator, TerminatorKind,
 };
+
+/// 一次调用被拆开的成分：callee、实参、以及调用点钉死的泛型/长度实参。
+///
+/// 普通调用（`Rvalue::Call`）与 `go` 的两种形态（句柄式 `Rvalue::TaskSpawn`、
+/// 语句式 `StatementKind::TaskSpawnScope`）共用这套成分降低，保证实参求值顺序、
+/// 重载选择与移动清理在三处完全一致。
+struct LoweredCall {
+    current: BasicBlockId,
+    callee: Operand,
+    args: Vec<CallArgument>,
+    type_arguments: Vec<ql_typeck::Ty>,
+    length_arguments: Vec<ql_typeck::TyArrayLen>,
+}
+
+/// `Task[T]` 上 S1 支持的内建方法（T-02..T-05）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskHandleMethod {
+    Join,
+    TryJoin,
+    Cancel,
+    CheckCancelled,
+}
+
+/// `Void` 与 `()` 都表示「没有值」；任务 join 的结果是它们时不需要结果落点。
+fn result_ty_is_unit(ty: &ql_typeck::Ty) -> bool {
+    matches!(ty, ql_typeck::Ty::Builtin(BuiltinType::Void))
+        || matches!(ty, ql_typeck::Ty::Tuple(items) if items.is_empty())
+}
 
 pub fn lower_module(hir: &hir::Module, resolution: &ResolutionMap) -> MirModule {
     let typeck = analyze_types(hir, resolution);
@@ -982,6 +1010,19 @@ impl<'a> BodyBuilder<'a> {
 
     fn lower(mut self) -> MirBody {
         let root_scope = self.alloc_scope(self.callable_span, ScopeKind::Function, None);
+        // 只有体内出现 `go` 或显式 `scope` 时才把函数体根作用域升级成隐式
+        // nursery（C-06）；普通函数因此不会多出 enter/exit 调用，既有 IR
+        // 黄金快照保持逐字节不变。
+        let root_nursery = match (self.function, self.closure_body) {
+            (Some(function), _) => function
+                .body
+                .is_some_and(|body| self.block_contains_concurrency(body)),
+            (None, Some(body)) => self.expr_contains_concurrency(body),
+            _ => false,
+        };
+        if root_nursery {
+            self.body.scope_mut(root_scope).nursery = true;
+        }
         let entry = self.new_block(self.callable_span);
         let return_block = self.new_block(self.callable_span);
         let return_local = self.body.alloc_local(LocalDecl {
@@ -1000,6 +1041,15 @@ impl<'a> BodyBuilder<'a> {
         self.set_terminator(return_block, self.callable_span, TerminatorKind::Return);
 
         self.lower_params(entry, root_scope);
+        if root_nursery {
+            // 隐式 nursery 必须在体内第一条语句之前进入；退出路径统一由
+            // `emit_scope_exit` 在 return/? 处发射 `ScopeExit`（join 早于析构）。
+            self.push_statement(
+                entry,
+                self.callable_span,
+                StatementKind::ScopeEnter { scope: root_scope },
+            );
+        }
 
         if let Some(function) = self.function {
             let body_block = function
@@ -1606,6 +1656,262 @@ impl<'a> BodyBuilder<'a> {
         after
     }
 
+    /// 预扫描：普通块内是否出现 `go` 或 `scope`。
+    ///
+    /// 用于在降低之前判定函数体根作用域要不要成为隐式 nursery（C-06）。
+    /// 闭包体不向下递归：闭包有独立的根作用域，判定在降低闭包体时单独做。
+    fn block_contains_concurrency(&self, block: BlockId) -> bool {
+        let block = self.hir.block(block);
+        block
+            .statements
+            .iter()
+            .any(|stmt| self.stmt_contains_concurrency(*stmt))
+            || block
+                .tail
+                .is_some_and(|tail| self.expr_contains_concurrency(tail))
+    }
+
+    fn stmt_contains_concurrency(&self, stmt: StmtId) -> bool {
+        match &self.hir.stmt(stmt).kind {
+            StmtKind::Let { value, .. } => self.expr_contains_concurrency(*value),
+            StmtKind::Return(Some(expr)) | StmtKind::Defer(expr) => {
+                self.expr_contains_concurrency(*expr)
+            }
+            StmtKind::While { condition, body } => {
+                self.expr_contains_concurrency(*condition) || self.block_contains_concurrency(*body)
+            }
+            StmtKind::Loop { body } => self.block_contains_concurrency(*body),
+            StmtKind::For { iterable, body, .. } => {
+                self.expr_contains_concurrency(*iterable) || self.block_contains_concurrency(*body)
+            }
+            StmtKind::Expr { expr, .. } => self.expr_contains_concurrency(*expr),
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => false,
+        }
+    }
+
+    fn expr_contains_concurrency(&self, expr: ExprId) -> bool {
+        match &self.hir.expr(expr).kind {
+            ExprKind::Go(_) | ExprKind::Scope(_) => true,
+            ExprKind::Tuple(items) | ExprKind::Array(items) => {
+                items.iter().any(|item| self.expr_contains_concurrency(*item))
+            }
+            ExprKind::RepeatArray { value, .. } => self.expr_contains_concurrency(*value),
+            ExprKind::Block(block) | ExprKind::Unsafe(block) => {
+                self.block_contains_concurrency(*block)
+            }
+            ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.expr_contains_concurrency(*condition)
+                    || self.block_contains_concurrency(*then_branch)
+                    || else_branch.is_some_and(|branch| self.expr_contains_concurrency(branch))
+            }
+            ExprKind::Match { value, arms } => {
+                self.expr_contains_concurrency(*value)
+                    || arms.iter().any(|arm| {
+                        arm.guard
+                            .is_some_and(|guard| self.expr_contains_concurrency(guard))
+                            || self.expr_contains_concurrency(arm.body)
+                    })
+            }
+            ExprKind::Call { callee, args } => {
+                self.expr_contains_concurrency(*callee)
+                    || args.iter().any(|arg| match arg {
+                        CallArg::Positional(expr) => self.expr_contains_concurrency(*expr),
+                        CallArg::Named { value, .. } => self.expr_contains_concurrency(*value),
+                    })
+            }
+            ExprKind::Member { object, .. } => self.expr_contains_concurrency(*object),
+            ExprKind::Bracket { target, items } => {
+                self.expr_contains_concurrency(*target)
+                    || items.iter().any(|item| self.expr_contains_concurrency(*item))
+            }
+            ExprKind::StructLiteral { fields, .. } => fields
+                .iter()
+                .any(|field| self.expr_contains_concurrency(field.value)),
+            ExprKind::Binary { left, right, .. } => {
+                self.expr_contains_concurrency(*left) || self.expr_contains_concurrency(*right)
+            }
+            ExprKind::Unary { expr, .. } => self.expr_contains_concurrency(*expr),
+            ExprKind::Question(inner) => self.expr_contains_concurrency(*inner),
+            ExprKind::Cast { expr, .. } => self.expr_contains_concurrency(*expr),
+            // 闭包体有独立的根作用域，不把外层函数变成 nursery。
+            ExprKind::Closure { .. }
+            | ExprKind::Name(_)
+            | ExprKind::Integer(_)
+            | ExprKind::String { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::NoneLiteral
+            | ExprKind::SizeOf { .. } => false,
+        }
+    }
+
+    /// 识别 `Task[T]` 上的内建方法（T-02..T-05）。
+    ///
+    /// typeck 已经把这些名字解析成内建方法，但不会给成员表达式写入
+    /// `MemberTarget`，所以 MIR 只能按「接收者类型是 `Task[T]` + 名字」识别，
+    /// 否则普通调用路径会把它当成字段访问而生成坏 IR。
+    fn task_handle_method(
+        &self,
+        callee: ExprId,
+    ) -> Option<(TaskHandleMethod, ExprId, ql_typeck::Ty)> {
+        let ExprKind::Member { object, field, .. } = &self.hir.expr(callee).kind else {
+            return None;
+        };
+        let ql_typeck::Ty::TaskHandle(result_ty) = self.typeck.expr_ty(*object)? else {
+            return None;
+        };
+        let method = match field.as_str() {
+            "join" => TaskHandleMethod::Join,
+            "try_join" => TaskHandleMethod::TryJoin,
+            "cancel" => TaskHandleMethod::Cancel,
+            "check_cancelled" => TaskHandleMethod::CheckCancelled,
+            _ => return None,
+        };
+        Some((method, *object, (**result_ty).clone()))
+    }
+
+    /// 降低一次任务句柄内建方法调用。
+    ///
+    /// 返回 `(current, Option<Operand>)`：`cancel` 与「结果为 `()`/`Void`」的
+    /// `join` 没有值；其余情况的值是已写入结果的临时量。句柄是仿射的，
+    /// join/try_join/cancel 之后接收者不再出现在 MIR 里。
+    fn lower_task_handle_method(
+        &mut self,
+        expr_id: ExprId,
+        method: TaskHandleMethod,
+        object: ExprId,
+        result_ty: ql_typeck::Ty,
+        current: BasicBlockId,
+        scope: ScopeId,
+    ) -> (BasicBlockId, Option<Operand>) {
+        let span = self.hir.expr(expr_id).span;
+        let (current, task) = self.lower_expr_to_operand(object, current, scope);
+        // 句柄在任务语句里只被读一次：先物化到临时量，保证求值顺序与
+        // 普通调用一致（接收者先求值），再按方法种类发射任务语句。
+        let (current, task_local) = self.materialize_operand(current, scope, span, task);
+        let task = Operand::Place(Place::local(task_local));
+        match method {
+            TaskHandleMethod::Join => {
+                if result_ty_is_unit(&result_ty) {
+                    self.push_statement(
+                        current,
+                        span,
+                        StatementKind::TaskJoin {
+                            task,
+                            result: None,
+                        },
+                    );
+                    (current, Some(Operand::Constant(Constant::Void)))
+                } else {
+                    let local = self.alloc_temp(scope, span);
+                    self.push_statement(current, span, StatementKind::StorageLive { local });
+                    self.push_statement(
+                        current,
+                        span,
+                        StatementKind::TaskJoin {
+                            task,
+                            result: Some(Place::local(local)),
+                        },
+                    );
+                    (current, Some(Operand::Place(Place::local(local))))
+                }
+            }
+            TaskHandleMethod::Cancel => {
+                self.push_statement(current, span, StatementKind::TaskCancel { task });
+                (current, Some(Operand::Constant(Constant::Void)))
+            }
+            TaskHandleMethod::CheckCancelled => {
+                let local = self.alloc_temp(scope, span);
+                self.push_statement(current, span, StatementKind::StorageLive { local });
+                self.push_statement(
+                    current,
+                    span,
+                    StatementKind::TaskCheckCancelled {
+                        task,
+                        result: Place::local(local),
+                    },
+                );
+                (current, Some(Operand::Place(Place::local(local))))
+            }
+            TaskHandleMethod::TryJoin => {
+                // `try_join` 需要 `Option[T]`，S1.5 由 typeck 给出显式
+                // not-implemented 诊断；这里不生成任何猜测性 IR。
+                (current, Some(Operand::Constant(Constant::Void)))
+            }
+        }
+    }
+
+    /// 语句式 `go f(args);`：结果由运行时丢弃，任务挂靠最内层 nursery（C-04）。
+    fn lower_go_statement(
+        &mut self,
+        expr_id: ExprId,
+        call: ExprId,
+        current: BasicBlockId,
+        scope: ScopeId,
+    ) -> BasicBlockId {
+        let span = self.hir.expr(expr_id).span;
+        let ExprKind::Call { callee, args } = &self.hir.expr(call).kind else {
+            // 解析器保证 `go` 的操作数是调用；类型检查已报错，这里不再造 IR。
+            return current;
+        };
+        let result_ty = self
+            .typeck
+            .expr_ty(call)
+            .cloned()
+            .unwrap_or(ql_typeck::Ty::Unknown);
+        let lowered = self.lower_call_components(*callee, args, current, scope);
+        self.push_statement(
+            lowered.current,
+            span,
+            StatementKind::TaskSpawnScope {
+                callee: lowered.callee,
+                args: lowered.args,
+                type_arguments: lowered.type_arguments,
+                length_arguments: lowered.length_arguments,
+                result_ty,
+            },
+        );
+        lowered.current
+    }
+
+    /// 句柄式 `go f(args)`：产出一个可消费的 `Task[T]` 值（C-01/T-01）。
+    fn lower_go_handle(
+        &mut self,
+        expr_id: ExprId,
+        call: ExprId,
+        current: BasicBlockId,
+        scope: ScopeId,
+    ) -> (BasicBlockId, Operand) {
+        let span = self.hir.expr(expr_id).span;
+        let result_ty = match self.typeck.expr_ty(expr_id) {
+            Some(ql_typeck::Ty::TaskHandle(result)) => (**result).clone(),
+            _ => self
+                .typeck
+                .expr_ty(call)
+                .cloned()
+                .unwrap_or(ql_typeck::Ty::Unknown),
+        };
+        let ExprKind::Call { callee, args } = &self.hir.expr(call).kind else {
+            return (current, Operand::Constant(Constant::Void));
+        };
+        let lowered = self.lower_call_components(*callee, args, current, scope);
+        self.materialize_rvalue(
+            lowered.current,
+            scope,
+            span,
+            Rvalue::TaskSpawn {
+                callee: lowered.callee,
+                args: lowered.args,
+                type_arguments: lowered.type_arguments,
+                length_arguments: lowered.length_arguments,
+                result_ty,
+            },
+        )
+    }
+
     fn lower_expr_statement(
         &mut self,
         expr_id: ExprId,
@@ -1615,7 +1921,29 @@ impl<'a> BodyBuilder<'a> {
         let expr = self.hir.expr(expr_id);
 
         match &expr.kind {
+            // 语句式 `go f(args);`：结果丢弃，任务挂到最内层 nursery（C-04）。
+            // typeck 把该表达式记为 Void/Never；句柄式 `go` 不应出现在纯语句
+            // 位置（仿射性会被 typeck 拒绝），这里保守地按表达式降低，绝不
+            // 静默丢弃句柄。
+            ExprKind::Go(call) => {
+                if matches!(
+                    self.typeck.expr_ty(expr_id),
+                    Some(ql_typeck::Ty::TaskHandle(_))
+                ) {
+                    let (current, _) = self.lower_go_handle(expr_id, *call, current, scope);
+                    current
+                } else {
+                    self.lower_go_statement(expr_id, *call, current, scope)
+                }
+            }
             ExprKind::Call { callee, args } => {
+                // `t.join();` / `t.cancel();` 等内建任务方法先于普通调用拦截。
+                if let Some((method, object, result_ty)) = self.task_handle_method(*callee) {
+                    let (current, _) = self.lower_task_handle_method(
+                        expr_id, method, object, result_ty, current, scope,
+                    );
+                    return current;
+                }
                 let (current, value) = self.lower_call_rvalue(*callee, args, current, scope);
                 self.push_statement(current, expr.span, StatementKind::Eval { value });
                 current
@@ -1653,6 +1981,19 @@ impl<'a> BodyBuilder<'a> {
         scope: ScopeId,
     ) -> (BasicBlockId, Operand) {
         let expr = self.hir.expr(expr_id);
+
+        // 任务句柄内建方法必须先于普通调用/字段路径拦截：typeck 不给这些
+        // 成员表达式写 `MemberTarget`，落到普通路径会被当成字段访问。
+        if let ExprKind::Call { callee, .. } = &expr.kind {
+            if let Some((method, object, result_ty)) = self.task_handle_method(*callee) {
+                let (current, value) =
+                    self.lower_task_handle_method(expr_id, method, object, result_ty, current, scope);
+                return (
+                    current,
+                    value.unwrap_or(Operand::Constant(Constant::Void)),
+                );
+            }
+        }
 
         match &expr.kind {
             ExprKind::Name(name) => (current, self.lower_name_operand(expr_id, name, scope)),
@@ -1903,11 +2244,9 @@ impl<'a> BodyBuilder<'a> {
                     self.materialize_operand(current, scope, expr.span, operand);
                 self.lower_question(expr_id, current, scope, scrutinee, expr.span)
             }
-            // `go`/`scope` 的 fiber ABI 降级属于下一片；类型检查已经用
-            // 「not implemented」诊断拒绝它们，这里只保留占位语义（Go 降为
-            // 同步调用、Scope 降为普通块），保证后端不会看到无法识别的 HIR
-            // 节点，也避免任何静默的错误代码路径。
-            ExprKind::Go(call) => self.lower_expr_to_operand(*call, current, scope),
+            // 句柄式 `go f(args)` 产出 `Task[T]`；任务入口由后端生成 thunk，
+            // 绝不退化成同步调用（E-01）。
+            ExprKind::Go(call) => self.lower_go_handle(expr_id, *call, current, scope),
             ExprKind::Scope(block_id) => {
                 let target = self.alloc_temp(scope, expr.span);
                 self.push_statement(
@@ -1916,10 +2255,17 @@ impl<'a> BodyBuilder<'a> {
                     StatementKind::StorageLive { local: target },
                 );
                 let join = self.new_block(expr.span);
-                let child = self.alloc_scope(
+                // 显式 `scope {}` 是独立 nursery（C-07）：进入块之前先
+                // `qlrt_scope_enter`，块退出时由 emit_scope_exit 统一 join。
+                let child = self.alloc_nursery_scope(
                     self.hir.block(*block_id).span,
                     ScopeKind::Block,
                     Some(scope),
+                );
+                self.push_statement(
+                    current,
+                    expr.span,
+                    StatementKind::ScopeEnter { scope: child },
                 );
                 self.lower_scoped_block(
                     *block_id,
@@ -2083,6 +2429,26 @@ impl<'a> BodyBuilder<'a> {
         join: BasicBlockId,
     ) {
         let expr = self.hir.expr(expr_id);
+
+        // 任务方法调用作为某个目标 place 的值（else 分支尾值、match 臂尾值等）。
+        if let ExprKind::Call { callee, .. } = &expr.kind {
+            if let Some((method, object, result_ty)) = self.task_handle_method(*callee) {
+                let (current, value) =
+                    self.lower_task_handle_method(expr_id, method, object, result_ty, entry, scope);
+                if let Some(value) = value {
+                    self.push_statement(
+                        current,
+                        expr.span,
+                        StatementKind::Assign {
+                            place: target,
+                            value: Rvalue::Use(value),
+                        },
+                    );
+                }
+                self.set_terminator(current, expr.span, TerminatorKind::Goto { target: join });
+                return;
+            }
+        }
 
         match &expr.kind {
             ExprKind::Block(block_id) => {
@@ -2370,7 +2736,31 @@ impl<'a> BodyBuilder<'a> {
             return (current, Rvalue::AggregateTupleStruct { path, items });
         }
 
-        let callee_expr = callee;
+
+        let lowered = self.lower_call_components(callee, args, current, scope);
+        (
+            lowered.current,
+            Rvalue::Call {
+                callee: lowered.callee,
+                args: lowered.args,
+                type_arguments: lowered.type_arguments,
+                length_arguments: lowered.length_arguments,
+            },
+        )
+    }
+
+    /// 把一次调用拆成 callee/实参/泛型实参，供普通调用与 `go` 共用。
+    ///
+    /// 保留原有求值顺序：先解析 callee（方法调用的接收者先求值并被移动），
+    /// 再按源码顺序求值实参，最后按被调函数声明对按值形参发射移动清理；
+    /// 重载选择发生在实参求值之前，与旧实现一致。
+    fn lower_call_components(
+        &mut self,
+        callee: ExprId,
+        args: &[CallArg],
+        current: BasicBlockId,
+        scope: ScopeId,
+    ) -> LoweredCall {        let callee_expr = callee;
         let (mut current, callee, mut lowered) =
             if let Some((member_expr, target)) = self.resolve_method_value_expr(callee) {
                 let hir::ExprKind::Member { object, field, .. } = &self.hir.expr(member_expr).kind
@@ -2458,15 +2848,13 @@ impl<'a> BodyBuilder<'a> {
             .call_array_lengths(callee_expr)
             .map(<[ql_typeck::TyArrayLen]>::to_vec)
             .unwrap_or_default();
-        (
+        LoweredCall {
             current,
-            Rvalue::Call {
-                callee,
-                args: lowered,
-                type_arguments,
-                length_arguments,
-            },
-        )
+            callee,
+            args: lowered,
+            type_arguments,
+            length_arguments,
+        }
     }
 
     /// Replace the callee of an overloaded call with the declaration the type
@@ -3256,6 +3644,15 @@ impl<'a> BodyBuilder<'a> {
             }
 
             let scope = self.body.scope(scope_id).clone();
+            // nursery 的 join 必须早于本作用域的 defer 与析构：挂靠任务可能
+            // 仍引用即将销毁的值，先销毁再 join 就是 use-after-free。
+            if scope.nursery {
+                self.push_statement(
+                    current,
+                    scope.span,
+                    StatementKind::ScopeExit { scope: scope_id },
+                );
+            }
             for cleanup in scope.cleanups.iter().rev() {
                 self.push_statement(
                     current,
@@ -3363,7 +3760,20 @@ impl<'a> BodyBuilder<'a> {
             locals: Vec::new(),
             cleanups: Vec::new(),
             drops: Vec::new(),
+            nursery: false,
         })
+    }
+
+    /// 分配一个显式 nursery 作用域（`scope { ... }`，C-07）。
+    fn alloc_nursery_scope(
+        &mut self,
+        span: ql_span::Span,
+        kind: ScopeKind,
+        parent: Option<ScopeId>,
+    ) -> ScopeId {
+        let scope = self.alloc_scope(span, kind, parent);
+        self.body.scope_mut(scope).nursery = true;
+        scope
     }
 
     fn new_block(&mut self, span: ql_span::Span) -> BasicBlockId {

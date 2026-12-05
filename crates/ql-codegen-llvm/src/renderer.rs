@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::abi::{
-    const_or_static_item_type, for_await_index_slot_name, for_await_len_slot_name,
+    align_to, const_or_static_item_type, for_await_index_slot_name, for_await_len_slot_name,
     llvm_string_aggregate_ty,
 };
 use crate::analysis::{
@@ -34,7 +34,7 @@ use crate::analysis::{
     supported_cleanup_string_match_pattern,
     supported_direct_local_capturing_closure_callee_closure, supported_integer_match_pattern,
 };
-use crate::emitter::ModuleEmitter;
+use crate::emitter::{ModuleEmitter, ql_scope_slot_name};
 use crate::layout::{
     AsyncTaskHandleInfo, AsyncTaskResultLayout, EnumLowering, EnumVariantLowering, LoweredValue,
     PreparedFunction, ResolvedProjectionStep, StringLiteralKey, callable_ty_from_signature,
@@ -87,6 +87,16 @@ pub(crate) struct FunctionRenderer<'a, 'b> {
 pub(crate) struct CleanupLoopLabels {
     continue_label: String,
     break_label: String,
+}
+
+/// `go` 调用点装进任务环境（env 缓冲）的一个实参。
+struct TaskEnvArg {
+    /// LLVM 类型，用于 `store` / `load` 与 thunk 内调用目标。
+    llvm_ty: String,
+    /// 在当前纤程里已经求值出来的 SSA 值（或按引用传入的指针）。
+    repr: String,
+    size: u64,
+    align: u64,
 }
 
 impl<'a, 'b> FunctionRenderer<'a, 'b> {
@@ -167,6 +177,336 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             StatementKind::RunCleanup { cleanup } => {
                 self.render_cleanup_action(output, *cleanup, statement.span);
             }
+            StatementKind::TaskSpawnScope {
+                callee,
+                args,
+                type_arguments,
+                length_arguments,
+                result_ty,
+            } => {
+                let spawned = self.render_task_spawn(
+                    output,
+                    callee,
+                    args,
+                    type_arguments,
+                    length_arguments,
+                    result_ty,
+                    true,
+                    statement.span,
+                );
+                debug_assert!(spawned.is_none(), "scope spawn produces no handle value");
+            }
+            StatementKind::TaskJoin { task, result } => {
+                let task = self.render_operand(output, task, statement.span);
+                let joined = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {joined} = call ptr @qlrt_task_join(ptr {})",
+                    task.repr
+                );
+                self.emitter.mark_qlrt_symbol("qlrt_task_join");
+                if let Some(place) = result
+                    && let Some(ty) = self.prepared_place_type(place, statement.span)
+                    && !is_void_ty(&ty)
+                {
+                    let llvm_ty = self
+                        .emitter
+                        .lower_llvm_type(&ty, statement.span, "`go` result")
+                        .expect("prepared `go` results should have a supported type");
+                    let value = self.fresh_temp();
+                    let _ = writeln!(output, "  {value} = load {llvm_ty}, ptr {joined}");
+                    let target = self.store_target_pointer(output, place, statement.span);
+                    let _ = writeln!(output, "  store {llvm_ty} {value}, ptr {target}");
+                }
+                // ABI 的 join 只交回结果缓冲，不释放任务；affine 句柄在这里
+                // 被消费，所以紧接着 free。
+                let _ = writeln!(
+                    output,
+                    "  call void @qlrt_task_free(ptr {})",
+                    task.repr
+                );
+                self.emitter.mark_qlrt_symbol("qlrt_task_free");
+            }
+            StatementKind::TaskCancel { task } => {
+                let task = self.render_operand(output, task, statement.span);
+                let _ = writeln!(
+                    output,
+                    "  call void @qlrt_task_cancel(ptr {})",
+                    task.repr
+                );
+                self.emitter.mark_qlrt_symbol("qlrt_task_cancel");
+            }
+            StatementKind::TaskCheckCancelled { task, result } => {
+                let task = self.render_operand(output, task, statement.span);
+                let cancelled = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {cancelled} = call i1 @qlrt_task_cancelled(ptr {})",
+                    task.repr
+                );
+                self.emitter.mark_qlrt_symbol("qlrt_task_cancelled");
+                let target = self.store_target_pointer(output, result, statement.span);
+                let _ = writeln!(output, "  store i1 {cancelled}, ptr {target}");
+            }
+            StatementKind::ScopeEnter { scope } => {
+                let entered = self.fresh_temp();
+                let _ = writeln!(output, "  {entered} = call ptr @qlrt_scope_enter()");
+                let slot = ql_scope_slot_name(*scope);
+                let _ = writeln!(output, "  store ptr {entered}, ptr {slot}");
+                self.emitter.mark_qlrt_symbol("qlrt_scope_enter");
+            }
+            StatementKind::ScopeExit { scope } => {
+                let slot = ql_scope_slot_name(*scope);
+                let scope_ptr = self.fresh_temp();
+                let _ = writeln!(output, "  {scope_ptr} = load ptr, ptr {slot}");
+                let _ = writeln!(
+                    output,
+                    "  call void @qlrt_scope_exit(ptr {scope_ptr})"
+                );
+                self.emitter.mark_qlrt_symbol("qlrt_scope_exit");
+            }
+        }
+    }
+
+    /// 把一个 `go` 调用点降级成纤维任务。
+    ///
+    /// 先在当前纤维里按源码顺序求值实参、装进 env 缓冲，再把 thunk
+    /// （从 env 载入实参 → 调用目标 → 把结果写进 out）交给运行时。
+    /// `attach_to_scope` 为真时对应语句形式 `go f(args);`：任务挂在最近的
+    /// nursery 上，结果由 `qlrt_scope_exit` 统一回收，这里不返回句柄。
+    fn render_task_spawn(
+        &mut self,
+        output: &mut String,
+        callee: &Operand,
+        args: &[mir::CallArgument],
+        type_arguments: &[Ty],
+        length_arguments: &[TyArrayLen],
+        result_ty: &Ty,
+        attach_to_scope: bool,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        let Some(function) = self.emitter.resolve_direct_callee_function(callee) else {
+            self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
+                span,
+                "the LLVM IR backend only lowers `go` for direct calls to named functions",
+            ));
+            return None;
+        };
+        let type_arguments = type_arguments
+            .iter()
+            .map(|argument| {
+                crate::layout::substitute_generic_names(
+                    argument,
+                    &self.prepared.signature.substitutions,
+                )
+            })
+            .collect::<Vec<_>>();
+        let length_arguments = length_arguments
+            .iter()
+            .map(|argument| {
+                crate::layout::specialize_length_argument(argument, &self.prepared.signature.lengths)
+            })
+            .collect::<Vec<_>>();
+        let Some(signature) = self.emitter.signature_for_call(
+            &function,
+            &type_arguments,
+            &length_arguments,
+            || None,
+            None,
+        ) else {
+            self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
+                span,
+                "the LLVM IR backend could not pick an instantiation for this `go` call",
+            ));
+            return None;
+        };
+        if signature.is_async {
+            self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
+                span,
+                "`go` cannot start an `async fn` as a fiber task yet",
+            ));
+            return None;
+        }
+        let Some(ordered_args) = self.emitter.ordered_call_args(args, signature) else {
+            self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
+                span,
+                "the LLVM IR backend could not map this `go` call's arguments to its parameters",
+            ));
+            return None;
+        };
+        // E-01：`go` 是立即入队，不是同步调用；实参因此在 spawn 之前按源码
+        // 顺序在当前纤维里求值一次。
+        let mut rendered_args = Vec::with_capacity(ordered_args.len());
+        for (index, arg) in ordered_args.iter().enumerate() {
+            let by_reference = signature
+                .params
+                .get(index)
+                .is_some_and(|param| param.by_reference);
+            if by_reference {
+                let Operand::Place(place) = &arg.value else {
+                    self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
+                        span,
+                        "`go` by-reference parameters should lower to places",
+                    ));
+                    return None;
+                };
+                let (ptr, _) = self.render_place_pointer(output, place, span);
+                rendered_args.push(TaskEnvArg {
+                    llvm_ty: "ptr".to_owned(),
+                    repr: ptr,
+                    size: 8,
+                    align: 8,
+                });
+                continue;
+            }
+            let value = self.render_operand(output, &arg.value, span);
+            if is_void_ty(&value.ty) {
+                // 零大小实参在 LLVM 调用约定里没有稳定的传值形式；不支持
+                // 就显式报错，绝不生成半截 IR。
+                self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
+                    span,
+                    "`go` does not support unit-typed arguments yet",
+                ));
+                return None;
+            }
+            let layout = match self
+                .emitter
+                .loadable_abi_layout(&value.ty, span, "`go` argument")
+            {
+                Ok(layout) => layout,
+                Err(diagnostic) => {
+                    self.emitter.report_renderer_diagnostic(diagnostic);
+                    return None;
+                }
+            };
+            rendered_args.push(TaskEnvArg {
+                llvm_ty: value.llvm_ty,
+                repr: value.repr,
+                size: layout.size,
+                align: layout.align.max(1),
+            });
+        }
+        // 实参装进 byte 缓冲（运行时把它拷进 fiber 帧），偏移按 ABI 对齐。
+        let mut offset = 0u64;
+        let mut env_align = 1u64;
+        let mut env_slots = Vec::with_capacity(rendered_args.len());
+        for arg in rendered_args {
+            let align = arg.align.max(1);
+            let size = arg.size;
+            offset = align_to(offset, align);
+            env_align = env_align.max(align);
+            env_slots.push((offset, arg));
+            offset += size;
+        }
+        let env_size = align_to(offset, env_align).max(1);
+        // 结果缓冲大小由静态结果类型决定；unit 结果不需要 out 缓冲。
+        let result_void = is_void_ty(&signature.return_ty);
+        let (out_size, out_align) = if result_void {
+            (0u64, 1u64)
+        } else {
+            match self
+                .emitter
+                .loadable_abi_layout(&signature.return_ty, span, "`go` result")
+            {
+                Ok(layout) => (layout.size.max(1), layout.align.max(1)),
+                Err(diagnostic) => {
+                    self.emitter.report_renderer_diagnostic(diagnostic);
+                    return None;
+                }
+            }
+        };
+        let env_slot = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {env_slot} = alloca [{env_size} x i8], align {env_align}"
+        );
+        for (slot_offset, arg) in &env_slots {
+            if arg.size == 0 {
+                continue;
+            }
+            let slot = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {slot} = getelementptr i8, ptr {env_slot}, i64 {slot_offset}"
+            );
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {slot}, align {}",
+                arg.llvm_ty, arg.repr, arg.align
+            );
+        }
+        // thunk：从 env 逐字段载入实参，调用目标，再把结果写进 out。
+        let callee_llvm_name = signature.llvm_name.clone();
+        let return_llvm_ty = signature.return_llvm_ty.clone();
+        let mut thunk_key = callee_llvm_name.clone();
+        for (_, arg) in &env_slots {
+            thunk_key.push('|');
+            thunk_key.push_str(&arg.llvm_ty);
+        }
+        thunk_key.push_str("->");
+        thunk_key.push_str(&return_llvm_ty);
+        let thunk_name =
+            self.emitter
+                .concurrency_thunk(&thunk_key, &callee_llvm_name, |name| {
+                    let mut thunk = String::new();
+                    let _ = writeln!(
+                        thunk,
+                        "define internal void @{name}(ptr %env, ptr %out) {{"
+                    );
+                    thunk.push_str("entry:\n");
+                    let mut loaded_args = Vec::with_capacity(env_slots.len());
+                    for (index, (slot_offset, arg)) in env_slots.iter().enumerate() {
+                        let slot = format!("%env_arg{index}");
+                        let value = format!("%arg{index}");
+                        let _ = writeln!(
+                            thunk,
+                            "  {slot} = getelementptr i8, ptr %env, i64 {slot_offset}"
+                        );
+                        let _ = writeln!(
+                            thunk,
+                            "  {value} = load {}, ptr {slot}, align {}",
+                            arg.llvm_ty, arg.align
+                        );
+                        loaded_args.push(format!("{} {value}", arg.llvm_ty));
+                    }
+                    let loaded_args = loaded_args.join(", ");
+                    if result_void {
+                        let _ = writeln!(
+                            thunk,
+                            "  call void @{callee_llvm_name}({loaded_args})"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            thunk,
+                            "  %result = call {return_llvm_ty} @{callee_llvm_name}({loaded_args})"
+                        );
+                        let _ = writeln!(
+                            thunk,
+                            "  store {return_llvm_ty} %result, ptr %out, align {out_align}"
+                        );
+                    }
+                    thunk.push_str("  ret void\n}\n");
+                    thunk
+                });
+        if attach_to_scope {
+            let _ = writeln!(
+                output,
+                "  call ptr @qlrt_scope_spawn(ptr @{thunk_name}, ptr {env_slot}, i64 {env_size}, i64 {out_size}, i64 0)"
+            );
+            self.emitter.mark_qlrt_symbol("qlrt_scope_spawn");
+            None
+        } else {
+            let task = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {task} = call ptr @qlrt_task_spawn(ptr @{thunk_name}, ptr {env_slot}, i64 {env_size}, i64 {out_size}, i64 0)"
+            );
+            self.emitter.mark_qlrt_symbol("qlrt_task_spawn");
+            Some(LoweredValue {
+                ty: Ty::TaskHandle(Box::new(result_ty.clone())),
+                llvm_ty: "ptr".to_owned(),
+                repr: task,
+            })
         }
     }
 
@@ -7033,6 +7373,22 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     }
                 }
             }
+            Rvalue::TaskSpawn {
+                callee,
+                args,
+                type_arguments,
+                length_arguments,
+                result_ty,
+            } => self.render_task_spawn(
+                output,
+                callee,
+                args,
+                type_arguments,
+                length_arguments,
+                result_ty,
+                false,
+                span,
+            ),
             Rvalue::Binary {
                 left,
                 op: BinaryOp::Assign,

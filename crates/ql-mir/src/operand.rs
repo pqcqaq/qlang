@@ -108,6 +108,18 @@ pub enum Rvalue {
         closure: ClosureId,
     },
     Question(Operand),
+    /// 句柄式 `go f(args)`：产出一个可被消费的仿射任务句柄（C-01/T-01）。
+    ///
+    /// 后端为每个调用点生成一个 `__go_thunk_*` 入口，把实参打包进环境缓冲区后
+    /// 调用 `qlrt_task_spawn`；返回值是 `Task[T]`，与同步调用完全不同（E-01）。
+    TaskSpawn {
+        callee: Operand,
+        args: Vec<CallArgument>,
+        type_arguments: Vec<ql_typeck::Ty>,
+        length_arguments: Vec<ql_typeck::TyArrayLen>,
+        /// 任务返回类型 `T`（不是 `Task[T]`），决定结果缓冲区尺寸。
+        result_ty: ql_typeck::Ty,
+    },
     /// `sizeof(T)` / `alignof(T)`.
     ///
     /// The value is the ABI size or alignment of `ty`, a compile-time constant

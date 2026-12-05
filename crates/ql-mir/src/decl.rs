@@ -2,7 +2,7 @@ use crate::ids::{BasicBlockId, CleanupId, LocalId, ScopeId, StatementId};
 use ql_hir::{ExprId, PatternId};
 use ql_span::Span;
 
-use crate::operand::{Operand, Place, Rvalue};
+use crate::operand::{CallArgument, Operand, Place, Rvalue};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LocalDecl {
@@ -78,6 +78,48 @@ pub enum StatementKind {
     },
     RunCleanup {
         cleanup: CleanupId,
+    },
+    /// 语句式 `go f(args);`：任务挂到最内层 nursery，结果由运行时丢弃（C-04）。
+    ///
+    /// 与句柄式的区别只在结果是否被接收，这里单独成一条语句，后端直接调用
+    /// `qlrt_scope_spawn`，不会退化成同步调用（E-01）。
+    TaskSpawnScope {
+        callee: Operand,
+        args: Vec<CallArgument>,
+        type_arguments: Vec<ql_typeck::Ty>,
+        length_arguments: Vec<ql_typeck::TyArrayLen>,
+        /// 任务返回类型；语句式 go 丢弃它，但后端仍需要它的尺寸来分配
+        /// 结果缓冲区（`qlrt_scope_spawn` 的 `out_size` 参数）。
+        result_ty: ql_typeck::Ty,
+    },
+    /// `t.join()`：阻塞等待任务完成，读回结果并释放句柄（T-02/T-03）。
+    ///
+    /// `qlrt_task_join` 只返回结果缓冲区指针，不释放句柄；本语句在同一个
+    /// 语句里紧接着调用 `qlrt_task_free`，因此不额外引入“未释放句柄”的
+    /// 中间状态，也不需要在 MIR 里保存裸指针临时量。
+    TaskJoin {
+        task: Operand,
+        /// 结果落点；任务返回 `void` 时为 `None`（只 join + free）。
+        result: Option<Place>,
+    },
+    /// `t.cancel()`：只置取消标志，不等待、不释放（T-05）。
+    TaskCancel {
+        task: Operand,
+    },
+    /// `t.check_cancelled()`：读取任务的取消标志（T-05）。
+    TaskCheckCancelled {
+        task: Operand,
+        result: Place,
+    },
+    /// 进入一个 nursery：`qlrt_scope_enter()` 并把返回的 `QlScope *` 存起来，
+    /// 供配对的 [`StatementKind::ScopeExit`] 使用。
+    ScopeEnter {
+        scope: ScopeId,
+    },
+    /// 退出 nursery：`qlrt_scope_exit(scope)`，运行时按 spawn 顺序 join 全部
+    /// 挂靠任务再释放（C-06/C-07）。
+    ScopeExit {
+        scope: ScopeId,
     },
 }
 

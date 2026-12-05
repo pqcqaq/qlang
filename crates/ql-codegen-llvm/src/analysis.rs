@@ -2203,7 +2203,13 @@ fn supported_direct_local_capturing_closure_locals_for_guard(
             | StatementKind::RegisterCleanup { .. }
             | StatementKind::RunCleanup { .. }
             | StatementKind::StorageLive { .. }
-            | StatementKind::StorageDead { .. } => {}
+            | StatementKind::StorageDead { .. }
+            | StatementKind::TaskSpawnScope { .. }
+            | StatementKind::TaskJoin { .. }
+            | StatementKind::TaskCancel { .. }
+            | StatementKind::TaskCheckCancelled { .. }
+            | StatementKind::ScopeEnter { .. }
+            | StatementKind::ScopeExit { .. } => {}
         }
     }
 
@@ -2486,7 +2492,13 @@ pub(crate) fn control_flow_capturing_closure_block_assignment(
             | StatementKind::StorageDead { .. } => {}
             StatementKind::Eval { .. }
             | StatementKind::RegisterCleanup { .. }
-            | StatementKind::RunCleanup { .. } => return None,
+            | StatementKind::RunCleanup { .. }
+            | StatementKind::TaskSpawnScope { .. }
+            | StatementKind::TaskJoin { .. }
+            | StatementKind::TaskCancel { .. }
+            | StatementKind::TaskCheckCancelled { .. }
+            | StatementKind::ScopeEnter { .. }
+            | StatementKind::ScopeExit { .. } => return None,
         }
     }
 
@@ -2558,11 +2570,21 @@ pub(crate) fn ordinary_control_flow_capturing_closure_block_reassigns_local(
             StatementKind::BindPattern { pattern, .. } => emitter
                 .binding_local_for_pattern(body, *pattern)
                 .is_some_and(|binding_local| binding_local == local),
+            StatementKind::TaskJoin { result, .. } => result.as_ref().is_some_and(|place| {
+                place.projections.is_empty() && place.base == local
+            }),
+            StatementKind::TaskCheckCancelled { result, .. } => {
+                result.projections.is_empty() && result.base == local
+            }
             StatementKind::Eval { .. }
             | StatementKind::RegisterCleanup { .. }
             | StatementKind::RunCleanup { .. }
             | StatementKind::StorageLive { .. }
-            | StatementKind::StorageDead { .. } => false,
+            | StatementKind::StorageDead { .. }
+            | StatementKind::TaskSpawnScope { .. }
+            | StatementKind::TaskCancel { .. }
+            | StatementKind::ScopeEnter { .. }
+            | StatementKind::ScopeExit { .. } => false,
         }
     })
 }

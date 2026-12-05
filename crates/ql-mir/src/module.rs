@@ -205,7 +205,9 @@ impl MirBody {
                 break;
             }
             let scope = self.scope(scope_id);
-            if !scope.cleanups.is_empty() || !scope.drops.is_empty() {
+            // nursery 的退出不是纯标记：必须调用 qlrt_scope_exit join 挂靠任务，
+            // 所以即使没有 defer/析构也要为退出单独生成一条路径。
+            if scope.nursery || !scope.cleanups.is_empty() || !scope.drops.is_empty() {
                 return true;
             }
             cursor = scope.parent;

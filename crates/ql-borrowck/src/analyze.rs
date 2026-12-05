@@ -634,6 +634,42 @@ impl<'a> BodyAnalyzer<'a> {
             StatementKind::RunCleanup { cleanup } => {
                 self.apply_cleanup(states, refinements, exclusions, *cleanup, reporter);
             }
+            StatementKind::TaskSpawnScope { callee, args, .. } => {
+                // `go f(args);` 把实参移进任务环境，语义与一次调用相同；结果
+                // 由运行时丢弃，因此这里只处理 callee 与实参的读取/移动。
+                let mut reporter = reporter;
+                self.read_operand(states, refinements, callee, span, reporter.as_deref_mut());
+                for arg in args {
+                    self.read_or_consume_operand(
+                        states,
+                        refinements,
+                        &arg.value,
+                        span,
+                        reporter.as_deref_mut(),
+                    );
+                }
+            }
+            StatementKind::TaskJoin { task, result } => {
+                let mut reporter = reporter;
+                self.read_operand(states, refinements, task, span, reporter.as_deref_mut());
+                if let Some(place) = result {
+                    if place.projections.is_empty() {
+                        self.write_local(states, place.base, span, reporter);
+                    }
+                }
+            }
+            StatementKind::TaskCancel { task } => {
+                self.read_operand(states, refinements, task, span, reporter);
+            }
+            StatementKind::TaskCheckCancelled { task, result } => {
+                let mut reporter = reporter;
+                self.read_operand(states, refinements, task, span, reporter.as_deref_mut());
+                if result.projections.is_empty() {
+                    self.write_local(states, result.base, span, reporter);
+                }
+            }
+            // nursery 的进入/退出只影响调度，不读写任何局部量。
+            StatementKind::ScopeEnter { .. } | StatementKind::ScopeExit { .. } => {}
         }
     }
 
@@ -688,6 +724,21 @@ impl<'a> BodyAnalyzer<'a> {
             }
             Rvalue::RepeatArray { value, .. } => {
                 self.read_or_consume_operand(states, refinements, value, span, reporter);
+            }
+            Rvalue::TaskSpawn { callee, args, .. } => {
+                // 句柄式 `go f(args)` 与调用一样按值移动实参，只是任务在
+                // 另一个纤程里执行；这里按普通调用的读取/移动规则处理。
+                let mut reporter = reporter;
+                self.read_operand(states, refinements, callee, span, reporter.as_deref_mut());
+                for arg in args {
+                    self.read_or_consume_operand(
+                        states,
+                        refinements,
+                        &arg.value,
+                        span,
+                        reporter.as_deref_mut(),
+                    );
+                }
             }
             Rvalue::Call { callee, args, .. } => {
                 let mut reporter = reporter;
@@ -2923,6 +2974,45 @@ impl<'a> BodyAnalyzer<'a> {
                 states[local.index()].clear();
             }
             StatementKind::RegisterCleanup { .. } | StatementKind::RunCleanup { .. } => {}
+            StatementKind::TaskSpawnScope { callee, args, .. } => {
+                let mut reporter = reporter;
+                let callee_ids = self.closure_ids_in_operand(states, callee);
+                self.record_closure_escapes(
+                    &callee_ids,
+                    span,
+                    ClosureEscapeKind::CallCallee,
+                    reporter.as_deref_mut(),
+                );
+                for arg in args {
+                    let arg_ids = self.closure_ids_in_operand(states, &arg.value);
+                    self.record_closure_escapes(
+                        &arg_ids,
+                        span,
+                        ClosureEscapeKind::CallArgument,
+                        reporter.as_deref_mut(),
+                    );
+                }
+            }
+            StatementKind::TaskJoin { task, result } => {
+                // join 只是读取被消费的任务句柄；结果 locals 里可能装的是
+                // 一个 closure 值，因此把它重置为空集合（不会逃逸）。
+                let _ = self.closure_ids_in_operand(states, task);
+                if let Some(place) = result {
+                    if place.projections.is_empty() {
+                        states[place.base.index()] = BTreeSet::new();
+                    }
+                }
+            }
+            StatementKind::TaskCancel { task } => {
+                let _ = self.closure_ids_in_operand(states, task);
+            }
+            StatementKind::TaskCheckCancelled { task, result } => {
+                let _ = self.closure_ids_in_operand(states, task);
+                if result.projections.is_empty() {
+                    states[result.base.index()] = BTreeSet::new();
+                }
+            }
+            StatementKind::ScopeEnter { .. } | StatementKind::ScopeExit { .. } => {}
         }
     }
 
@@ -2950,6 +3040,25 @@ impl<'a> BodyAnalyzer<'a> {
                 .collect(),
             Rvalue::RepeatArray { value, .. } => self.closure_ids_in_operand(states, value),
             Rvalue::Call { callee, args, .. } => {
+                let callee_ids = self.closure_ids_in_operand(states, callee);
+                self.record_closure_escapes(
+                    &callee_ids,
+                    span,
+                    ClosureEscapeKind::CallCallee,
+                    reporter.as_deref_mut(),
+                );
+                for arg in args {
+                    let arg_ids = self.closure_ids_in_operand(states, &arg.value);
+                    self.record_closure_escapes(
+                        &arg_ids,
+                        span,
+                        ClosureEscapeKind::CallArgument,
+                        reporter.as_deref_mut(),
+                    );
+                }
+                BTreeSet::new()
+            }
+            Rvalue::TaskSpawn { callee, args, .. } => {
                 let callee_ids = self.closure_ids_in_operand(states, callee);
                 self.record_closure_escapes(
                     &callee_ids,
