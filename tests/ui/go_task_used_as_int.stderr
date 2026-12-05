@@ -1,6 +1,3 @@
-error: tests/ui/go_task_used_as_int.ql:6:18: `go`/`scope` lowering to the fiber task ABI is not implemented in this build; the S1 front-end parses and type-checks this syntax only
-      let handle = go work()
-                   ^^^^^^^^ concurrency syntax here
 error: tests/ui/go_task_used_as_int.ql:7:5: return value has type mismatch: expected `Int`, found `Task[Int]`
       return handle
       ^^^^^^^^ statement here

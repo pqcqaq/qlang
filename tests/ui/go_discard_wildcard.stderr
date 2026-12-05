@@ -1,6 +1,3 @@
-error: tests/ui/go_discard_wildcard.ql:6:13: `go`/`scope` lowering to the fiber task ABI is not implemented in this build; the S1 front-end parses and type-checks this syntax only
-      let _ = go work()
-              ^^^^^^^^ concurrency syntax here
 error: tests/ui/go_discard_wildcard.ql:6:5: a task handle cannot be discarded with `_`; write `go f();` to attach the task to the enclosing scope
       let _ = go work()
       ^^^^^^^^ task handle discarded here
