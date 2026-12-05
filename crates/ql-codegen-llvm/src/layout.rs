@@ -58,6 +58,36 @@ impl SignatureTable {
             _ => None,
         }
     }
+
+    /// The signature of a destructor that destroys a value of type `ty`.
+    ///
+    /// A destructor takes the value it destroys, so the type being destroyed is
+    /// what picks the signature: the one whose receiver is exactly `ty`. That is
+    /// `receiver_ty` for a generic `impl Drop` (one signature per
+    /// instantiation) and the receiver parameter's type for a concrete
+    /// `impl Drop for Holder[Int]`, which is never instantiated.
+    ///
+    /// The match is exact on purpose. Handing a `Holder[Bool]` to the
+    /// destructor of `Holder[Int]` passes a narrower value than the parameter
+    /// type; LLVM's verifier does not reject that, and the callee then writes
+    /// through the wrong layout.
+    pub(crate) fn destructor_for(
+        &self,
+        function: FunctionRef,
+        ty: &Ty,
+    ) -> Option<&FunctionSignature> {
+        self.of(function).iter().find(|signature| {
+            signature.receiver_ty.as_ref().map_or_else(
+                || {
+                    signature
+                        .params
+                        .first()
+                        .is_some_and(|param| &param.ty == ty)
+                },
+                |receiver_ty| receiver_ty == ty,
+            )
+        })
+    }
 }
 
 #[derive(Clone, Debug)]

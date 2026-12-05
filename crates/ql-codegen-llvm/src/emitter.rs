@@ -698,7 +698,7 @@ impl<'a> ModuleEmitter<'a> {
         diagnostics: &mut Vec<Diagnostic>,
     ) {
         if let Some(target) = self.input.typeck.drop_impls().method(ty) {
-            self.check_destructor_signature(target, span, diagnostics);
+            self.check_destructor_signature(target, ty, span, diagnostics);
         }
         match ty {
             Ty::Array { element, .. } => {
@@ -725,17 +725,20 @@ impl<'a> ModuleEmitter<'a> {
     fn check_destructor_signature(
         &self,
         target: MethodTarget,
+        ty: &Ty,
         span: ql_span::Span,
         diagnostics: &mut Vec<Diagnostic>,
     ) {
         let function = method_function_ref(self.input.hir, target);
-        if !self.signatures.of(function).is_empty() {
+        if self.signatures.destructor_for(function, ty).is_some() {
             return;
         }
         diagnostics.push(unsupported(
             span,
             format!(
-                "a destructor reached by drop glue should be collected; `{}` has no lowered signature",
+                "a destructor reached by drop glue should be collected; `{}` has no lowered \
+                 signature taking `{ty}` — it destroys the type it is declared for, so another \
+                 instantiation of that type cannot use it",
                 self.input.hir.function(function).name
             ),
         ));

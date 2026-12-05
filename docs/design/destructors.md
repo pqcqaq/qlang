@@ -336,6 +336,8 @@ consume(f)      // 报错：local `f` was used after move
 | `var self` | 原地借用，不拷贝 | 合法（但 `var self` 再转发给 `move self` 方法今天仍会二次析构，见 `ownership.md` G15 的剩余缺口） |
 | `self` | 位拷贝一份有所有权的值 | **报错**：``X` owns a value with a destructor, so the value is not copyable, and `m` takes it by value`` |
 
+同一个坑的 codegen 那一半：销毁一个值时，哪一种实例化的析构函数被调用，由**被销毁值的类型**决定。`impl[T] Drop for Vec[T]` 每个实例化一个符号（`Vec[Int].drop` 与 `Vec[U8].drop` 是两个函数），所以`SignatureTable::destructor_for`（`crates/ql-codegen-llvm/src/layout.rs`）按"接收者类型**完全等于**被销毁的类型"选；具体实现（`impl Drop for Cell`，永不实例化）只有一个签名，它的接收者参数类型就是被销毁的类型，也算匹配。**不按返回类型猜、不"只有一个就用它"**：把 `Holder[Bool]` 交给 `Holder[Int]` 的析构函数传的是比形参更窄的值，LLVM 校验器**不报错**，被调方随后按错的布局读写。今天这种形状从静默错调变成诊断（`tests/codegen/fail/unsupported_destructor_of_another_instantiation_build.stderr`），根因（`DropImpls` 忽略类型实参）在 `ownership.md` 的 G 表里另记。
+
 判定在**声明点**做，因为"这个类型不可复制"是类型级的事实，与调用点无关：`check_owning_receivers`（`crates/ql-typeck/src/drop_impl.rs`）在 `drop_impl` 的 `Checker` 里按 `needs_drop(方法所属类型)` 把所有 `impl`/`extend` 块的接收者判一遍。它只能在 typing 之后跑——`Drop` 的知识（`DropImpls`）是 `typing::analyze_module` 的产物，`typing.rs` 里拿不到。
 
 本节规则的来处、边界与它今天**不覆盖**的十五类程序在 `docs/design/ownership.md`（第三节 G1–G15）：那份文档把"复制点变移动"定义为所有权模型的推论，并逐条列出这条例则今天还会放过的程序（droppable 值传参两次、返回 droppable 局部、`move self` 接收者标志不清、重新赋值不析构旧值、struct 不递归析构字段）与各自的级别。实现第 3/4 步之前先读那份的 §3.4。

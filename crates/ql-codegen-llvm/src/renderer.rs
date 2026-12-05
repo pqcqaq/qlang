@@ -198,7 +198,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         // its fields, which is what makes `struct Wrapper { file: File }` sound
         // without an `impl Drop` on the wrapper.
         if let Some(target) = self.body.drop_target(local) {
-            self.render_destructor_call(output, &place, target, span);
+            self.render_destructor_call(output, &place, target, &drop_ty, span);
         }
         self.render_field_drops(output, &place, drop_ty, span);
     }
@@ -267,21 +267,32 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
     /// declares: its destructor when it has one, its fields otherwise.
     fn render_value_drops(&mut self, output: &mut String, place: &mir::Place, ty: &Ty, span: Span) {
         if let Some(target) = self.emitter.input.typeck.drop_impls().method(ty) {
-            self.render_destructor_call(output, place, target, span);
+            self.render_destructor_call(output, place, target, ty, span);
         }
         self.render_field_drops(output, place, ty.clone(), span);
     }
 
-    /// Call the destructor `target` on the value at `place`.
+    /// Call the destructor `target` on the value at `place`, whose type is
+    /// `receiver_ty`.
+    ///
+    /// The value's own type picks which instantiation of the destructor runs;
+    /// `SignatureTable::destructor_for` is where that match happens, and it is
+    /// strict so that a value is never handed to a destructor declared for a
+    /// different instantiation of its type.
     fn render_destructor_call(
         &mut self,
         output: &mut String,
         place: &mir::Place,
         target: ql_typeck::MethodTarget,
+        receiver_ty: &Ty,
         span: Span,
     ) {
         let function = crate::emitter::method_function_ref(self.emitter.input.hir, target);
-        let Some(signature) = self.emitter.signatures.get(&function) else {
+        let signature = self
+            .emitter
+            .signatures
+            .destructor_for(function, receiver_ty);
+        let Some(signature) = signature else {
             // `ModuleEmitter::check_drop_glue_signatures` reports every destructor
             // reachable by drop glue without a signature as a diagnostic before any
             // function is rendered, so a missing signature never reaches here.
