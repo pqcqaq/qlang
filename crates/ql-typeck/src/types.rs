@@ -105,24 +105,35 @@ impl Ty {
         )
     }
 
+    /// Whether the type still names an unknown type anywhere in it.
+    ///
+    /// This is stricter than [`Ty::contains_unresolved`]: a type parameter that
+    /// only the enclosing generic instantiation will pin down is deferred, not
+    /// unknown, while a type inference failed to determine at all is unknown.
+    pub fn contains_unknown(&self) -> bool {
+        match self {
+            Self::Unknown => true,
+            Self::Generic(_) => false,
+            Self::Array { element, .. } => element.contains_unknown(),
+            Self::Pointer { inner, .. } | Self::TaskHandle(inner) => inner.contains_unknown(),
+            Self::Tuple(items) => items.iter().any(Self::contains_unknown),
+            Self::Item { args, .. }
+            | Self::Import { args, .. }
+            | Self::Named { args, .. } => args.iter().any(Self::contains_unknown),
+            Self::Callable { params, ret } => {
+                params.iter().any(Self::contains_unknown) || ret.contains_unknown()
+            }
+            Self::Builtin(_) => false,
+        }
+    }
+
     /// Whether the type still names a type parameter or an unknown type
     /// anywhere in it, so it is not a type a value can have once the
     /// program is concrete.
     pub fn contains_unresolved(&self) -> bool {
         match self {
-            Self::Generic(_) | Self::Unknown => true,
-            Self::Array { element, .. } => element.contains_unresolved(),
-            Self::Pointer { inner, .. } | Self::TaskHandle(inner) => {
-                inner.contains_unresolved()
-            }
-            Self::Tuple(items) => items.iter().any(Self::contains_unresolved),
-            Self::Item { args, .. }
-            | Self::Import { args, .. }
-            | Self::Named { args, .. } => args.iter().any(Self::contains_unresolved),
-            Self::Callable { params, ret } => {
-                params.iter().any(Self::contains_unresolved) || ret.contains_unresolved()
-            }
-            Self::Builtin(_) => false,
+            Self::Generic(_) => true,
+            _ => self.contains_unknown(),
         }
     }
 
@@ -520,6 +531,42 @@ impl GenericBindings {
     }
 }
 
+/// Collect the array length parameters `ty` spells, e.g. `N` in `[Int; N]`.
+///
+/// A length parameter is not a type parameter: it is bound through
+/// [`GenericBindings::lengths`] and a call that leaves one open is a limitation
+/// of length generics, not an uninferable type argument.
+pub(crate) fn collect_array_length_generic_names(ty: &Ty, names: &mut BTreeSet<String>) {
+    match ty {
+        Ty::Unknown | Ty::Builtin(_) | Ty::Generic(_) => {}
+        Ty::Array { element, len } => {
+            if let TyArrayLen::Generic(name) = len {
+                names.insert(name.clone());
+            }
+            collect_array_length_generic_names(element, names);
+        }
+        Ty::Item { args, .. } | Ty::Import { args, .. } | Ty::Named { args, .. } => {
+            for arg in args {
+                collect_array_length_generic_names(arg, names);
+            }
+        }
+        Ty::Pointer { inner, .. } | Ty::TaskHandle(inner) => {
+            collect_array_length_generic_names(inner, names);
+        }
+        Ty::Tuple(items) => {
+            for item in items {
+                collect_array_length_generic_names(item, names);
+            }
+        }
+        Ty::Callable { params, ret } => {
+            for param in params {
+                collect_array_length_generic_names(param, names);
+            }
+            collect_array_length_generic_names(ret, names);
+        }
+    }
+}
+
 /// Infer the substitutions for a call by structurally matching each declared
 /// parameter type against the actual argument type. A type parameter that no
 /// argument pins down, or that two arguments pin down differently, stays unbound,
@@ -543,6 +590,195 @@ pub(crate) fn infer_generic_bindings(
         bindings.lengths.remove(&name);
     }
     bindings
+}
+
+/// Infer the type arguments a call pins down when an argument is itself still a
+/// type parameter.
+///
+/// This is [`infer_generic_bindings`]'s deferred counterpart: `inner(w)` with
+/// `w: Wrap[T]` instantiates `U` at `T`, and the enclosing instantiation of the
+/// body makes `T` concrete. Only the call-site record uses this - type checking
+/// itself keeps refusing to bind a parameter to a still-generic argument, so a
+/// mismatch inside a generic body is still reported.
+pub(crate) fn infer_deferred_generic_bindings(
+    generics: &[String],
+    params: &[Ty],
+    args: &[Ty],
+) -> GenericBindings {
+    let declared: BTreeSet<&str> = generics.iter().map(String::as_str).collect();
+    let mut bindings = GenericBindings::default();
+    let mut conflicts = BTreeSet::new();
+
+    for (param, actual) in params.iter().zip(args.iter()) {
+        collect_deferred_bindings(param, actual, &declared, &mut bindings, &mut conflicts);
+    }
+
+    for name in conflicts {
+        bindings.types.remove(&name);
+        bindings.lengths.remove(&name);
+    }
+    bindings
+}
+
+fn collect_deferred_bindings(
+    param: &Ty,
+    actual: &Ty,
+    declared: &BTreeSet<&str>,
+    bindings: &mut GenericBindings,
+    conflicts: &mut BTreeSet<String>,
+) {
+    if actual.is_unknown() {
+        return;
+    }
+
+    match (param, actual) {
+        (Ty::Generic(name), actual) => {
+            if declared.contains(name.as_str()) {
+                bind_deferred_type(name, actual, bindings, conflicts);
+            }
+        }
+        (
+            Ty::Array {
+                element: param_element,
+                ..
+            },
+            Ty::Array {
+                element: actual_element,
+                ..
+            },
+        ) => collect_deferred_bindings(
+            param_element,
+            actual_element,
+            declared,
+            bindings,
+            conflicts,
+        ),
+        (
+            Ty::Item {
+                item_id: param_item,
+                args: param_args,
+                ..
+            },
+            Ty::Item {
+                item_id: actual_item,
+                args: actual_args,
+                ..
+            },
+        ) => {
+            if param_item == actual_item {
+                collect_deferred_arg_bindings(
+                    param_args,
+                    actual_args,
+                    declared,
+                    bindings,
+                    conflicts,
+                );
+            }
+        }
+        (
+            Ty::Import {
+                path: param_path,
+                args: param_args,
+            },
+            Ty::Import {
+                path: actual_path,
+                args: actual_args,
+            },
+        )
+        | (
+            Ty::Named {
+                path: param_path,
+                args: param_args,
+            },
+            Ty::Named {
+                path: actual_path,
+                args: actual_args,
+            },
+        ) => {
+            if param_path == actual_path {
+                collect_deferred_arg_bindings(
+                    param_args,
+                    actual_args,
+                    declared,
+                    bindings,
+                    conflicts,
+                );
+            }
+        }
+        (
+            Ty::Pointer {
+                inner: param_inner, ..
+            },
+            Ty::Pointer {
+                inner: actual_inner, ..
+            },
+        ) => collect_deferred_bindings(param_inner, actual_inner, declared, bindings, conflicts),
+        (Ty::Tuple(param_items), Ty::Tuple(actual_items)) => collect_deferred_arg_bindings(
+            param_items,
+            actual_items,
+            declared,
+            bindings,
+            conflicts,
+        ),
+        (Ty::TaskHandle(param_output), Ty::TaskHandle(actual_output)) => {
+            collect_deferred_bindings(param_output, actual_output, declared, bindings, conflicts)
+        }
+        (
+            Ty::Callable {
+                params: param_params,
+                ret: param_ret,
+            },
+            Ty::Callable {
+                params: actual_params,
+                ret: actual_ret,
+            },
+        ) => {
+            collect_deferred_arg_bindings(
+                param_params,
+                actual_params,
+                declared,
+                bindings,
+                conflicts,
+            );
+            collect_deferred_bindings(param_ret, actual_ret, declared, bindings, conflicts);
+        }
+        _ => {}
+    }
+}
+
+fn collect_deferred_arg_bindings(
+    param_args: &[Ty],
+    actual_args: &[Ty],
+    declared: &BTreeSet<&str>,
+    bindings: &mut GenericBindings,
+    conflicts: &mut BTreeSet<String>,
+) {
+    if param_args.len() != actual_args.len() {
+        return;
+    }
+    for (param, actual) in param_args.iter().zip(actual_args.iter()) {
+        collect_deferred_bindings(param, actual, declared, bindings, conflicts);
+    }
+}
+
+fn bind_deferred_type(
+    name: &str,
+    actual: &Ty,
+    bindings: &mut GenericBindings,
+    conflicts: &mut BTreeSet<String>,
+) {
+    if conflicts.contains(name) {
+        return;
+    }
+    match bindings.types.get(name) {
+        Some(existing) if existing == actual => {}
+        Some(_) => {
+            conflicts.insert(name.to_string());
+        }
+        None => {
+            bindings.types.insert(name.to_string(), actual.clone());
+        }
+    }
 }
 
 fn collect_generic_bindings(

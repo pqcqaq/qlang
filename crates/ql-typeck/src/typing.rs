@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ql_ast::{BinaryOp, Path};
 use ql_diagnostics::{Diagnostic, Label};
@@ -15,7 +15,8 @@ use crate::checker::{
     well_known_fallible_enum,
 };
 use crate::types::{
-    GenericBindings, Ty, TyArrayLen, generic_type_substitutions, infer_generic_bindings,
+    GenericBindings, Ty, TyArrayLen, collect_array_length_generic_names, generic_type_substitutions, infer_deferred_generic_bindings,
+    infer_generic_bindings,
     integer_bit_width, integer_value_fits, integer_value_fits_i128, item_display_name,
     local_item_for_import_binding, lower_type, never_ty, none_null_pointer_ty,
     same_valueless_value, structurally_comparable, substitute_generic_bindings,
@@ -3537,8 +3538,29 @@ impl<'a> Checker<'a> {
 
         self.check_var_self_receiver_place(callee);
         let argument_types = self.check_call_args(expr_id, &signature, args, false);
-        let bindings = self.call_generic_bindings(&signature, argument_types.as_deref());
-        self.record_call_type_arguments(callee, &signature, &bindings, expected);
+        let mut bindings = self.call_generic_bindings(&signature, argument_types.as_deref());
+        // The expected type of the call is the strongest concrete source: a
+        // `let value: Int = wrap(...)` pins the callee down even when an
+        // argument type is only known as a type parameter. Bind that first, so
+        // the deferred fill below only supplies parameters still open.
+        if let Some(expected) = expected {
+            bindings.fill_open_types(&infer_generic_bindings(
+                &signature.generics,
+                std::slice::from_ref(&signature.ret),
+                std::slice::from_ref(expected),
+            ));
+        }
+        bindings.fill_open_types(&self.deferred_call_bindings(
+            &signature,
+            argument_types.as_deref(),
+            expected,
+        ));
+        self.record_call_type_arguments(
+            callee,
+            &signature,
+            &bindings,
+            argument_types.as_deref(),
+        );
         self.check_call_bounds(callee, args, &signature, &bindings);
         let impl_bindings = self.callee_impl_bindings(callee);
         self.call_return_ty(&signature, &bindings, &impl_bindings)
@@ -4536,49 +4558,127 @@ impl<'a> Checker<'a> {
             Signature::from_function(self.module, self.resolution, self.module.function(selected));
         let aligned_argument_types =
             self.signature_argument_types(&signature, args, &argument_types);
-        let bindings = self.call_generic_bindings(&signature, aligned_argument_types.as_deref());
-        self.record_call_type_arguments(callee, &signature, &bindings, None);
+        let mut bindings = self.call_generic_bindings(&signature, aligned_argument_types.as_deref());
+        bindings.fill_open_types(&self.deferred_call_bindings(
+            &signature,
+            aligned_argument_types.as_deref(),
+            None,
+        ));
+        self.record_call_type_arguments(
+            callee,
+            &signature,
+            &bindings,
+            aligned_argument_types.as_deref(),
+        );
         self.call_return_ty(&signature, &bindings, &BTreeMap::new())
     }
 
-    /// Record the concrete type arguments a call of a generic callee pinned down.
+    /// Record the type arguments a call of a generic callee pinned down.
     ///
     /// The backend lowers one function per concrete instantiation, so it needs to
-    /// know which instantiations exist before it lowers any body. A binding that
-    /// is still a type parameter or unknown names no instantiation (the callee
-    /// may be inside a generic body that only becomes concrete at its own call
-    /// sites), so nothing is recorded and the backend keeps treating the callee as
-    /// one generic declaration.
+    /// know which instantiations exist before it lowers any body. An argument may
+    /// still name a type parameter: the callee sits inside a generic body that
+    /// only becomes concrete at its own call sites, so the record keeps the type
+    /// parameter and the backend substitutes it when that body is instantiated.
+    /// An argument that inference left `Unknown` names no instantiation and
+    /// nothing is recorded. A type parameter the call site cannot pin down at all
+    /// is reported: no instantiation can ever exist for that call.
     fn record_call_type_arguments(
         &mut self,
         callee: ExprId,
         signature: &Signature,
         bindings: &GenericBindings,
-        expected: Option<&Ty>,
+        argument_types: Option<&[Ty]>,
     ) {
         if signature.generics.is_empty() {
             return;
         }
-        let mut bindings = bindings.clone();
-        if let Some(expected) = expected {
-            bindings.fill_open_types(&infer_generic_bindings(
-                &signature.generics,
-                std::slice::from_ref(&signature.ret),
-                std::slice::from_ref(expected),
-            ));
-        }
+        let bindings = bindings;
         let bindings = &bindings;
         let mut arguments = Vec::with_capacity(signature.generics.len());
+        let mut uninferred = Vec::new();
         for name in &signature.generics {
-            let Some(ty) = bindings.type_binding(name) else {
-                return;
-            };
-            if ty.contains_unresolved() {
-                return;
+            match bindings.type_binding(name) {
+                Some(ty) if ty.contains_unknown() => return,
+                Some(ty) => arguments.push(ty.clone()),
+                None => uninferred.push(name.clone()),
             }
-            arguments.push(ty.clone());
         }
-        self.call_type_arguments.insert(callee, arguments);
+        if uninferred.is_empty() {
+            self.call_type_arguments.insert(callee, arguments);
+            return;
+        }
+        if argument_types.is_none() {
+            return;
+        }
+        // Length generics are recorded through `GenericBindings::lengths`, and
+        // a call that leaves one open is the `[T; N]` limitation, not an
+        // uninferable type argument: stay silent and record nothing, exactly as
+        // before deferred instantiation existed.
+        let mut length_generics = BTreeSet::new();
+        for param in &signature.params {
+            collect_array_length_generic_names(&param.ty, &mut length_generics);
+        }
+        collect_array_length_generic_names(&signature.ret, &mut length_generics);
+        if uninferred
+            .iter()
+            .all(|name| length_generics.contains(name.as_str()))
+        {
+            return;
+        }
+        for name in uninferred
+            .into_iter()
+            .filter(|name| !length_generics.contains(name.as_str()))
+        {
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "cannot infer type parameter `{name}` for this call"
+                ))
+                .with_label(
+                    Label::new(self.module.expr(callee).span)
+                        .with_message("this call leaves a type parameter unbound"),
+                ),
+            );
+        }
+    }
+
+    /// The bindings a call pins down when an argument is itself still a type
+    /// parameter.
+    ///
+    /// `inner(w)` inside `fn outer[T](w: Wrap[T])` instantiates `inner`'s `U`
+    /// at `T`; the body's own instantiation makes `T` concrete later. Type
+    /// checking keeps such a call's result type spelled in the enclosing
+    /// parameters, so the deferred bindings are folded into the ordinary ones
+    /// before the call's result type is read.
+    fn deferred_call_bindings(
+        &self,
+        signature: &Signature,
+        argument_types: Option<&[Ty]>,
+        expected: Option<&Ty>,
+    ) -> GenericBindings {
+        let mut declared = signature
+            .params
+            .iter()
+            .map(|param| param.ty.clone())
+            .collect::<Vec<_>>();
+        let mut actual = argument_types
+            .map(<[Ty]>::to_vec)
+            .unwrap_or_default();
+        if declared.len() != actual.len() {
+            declared.clear();
+            actual.clear();
+        }
+        // The result slot pins a parameter down the same way an argument does:
+        // `let got: *mut T = inner(count)` fixes `inner`'s `U` at `T`, exactly
+        // like `let got: Int = identity(n)` fixes it at `Int`.
+        if let Some(expected) = expected {
+            declared.push(signature.ret.clone());
+            actual.push(expected.clone());
+        }
+        if actual.is_empty() {
+            return GenericBindings::default();
+        }
+        infer_deferred_generic_bindings(&signature.generics, &declared, &actual)
     }
 
     /// Infer the generic parameter bindings of one call from its declared
