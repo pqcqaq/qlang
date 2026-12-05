@@ -2997,10 +2997,10 @@ impl<'a> BodyAnalyzer<'a> {
                 // join 只是读取被消费的任务句柄；结果 locals 里可能装的是
                 // 一个 closure 值，因此把它重置为空集合（不会逃逸）。
                 let _ = self.closure_ids_in_operand(states, task);
-                if let Some(place) = result {
-                    if place.projections.is_empty() {
-                        states[place.base.index()] = BTreeSet::new();
-                    }
+                if let Some(place) = result
+                    && place.projections.is_empty()
+                {
+                    states[place.base.index()] = BTreeSet::new();
                 }
             }
             StatementKind::TaskCancel { task } => {

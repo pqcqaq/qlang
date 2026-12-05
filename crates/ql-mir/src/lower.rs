@@ -1984,15 +1984,15 @@ impl<'a> BodyBuilder<'a> {
 
         // 任务句柄内建方法必须先于普通调用/字段路径拦截：typeck 不给这些
         // 成员表达式写 `MemberTarget`，落到普通路径会被当成字段访问。
-        if let ExprKind::Call { callee, .. } = &expr.kind {
-            if let Some((method, object, result_ty)) = self.task_handle_method(*callee) {
-                let (current, value) =
-                    self.lower_task_handle_method(expr_id, method, object, result_ty, current, scope);
-                return (
-                    current,
-                    value.unwrap_or(Operand::Constant(Constant::Void)),
-                );
-            }
+        if let ExprKind::Call { callee, .. } = &expr.kind
+            && let Some((method, object, result_ty)) = self.task_handle_method(*callee)
+        {
+            let (current, value) =
+                self.lower_task_handle_method(expr_id, method, object, result_ty, current, scope);
+            return (
+                current,
+                value.unwrap_or(Operand::Constant(Constant::Void)),
+            );
         }
 
         match &expr.kind {
@@ -2431,23 +2431,23 @@ impl<'a> BodyBuilder<'a> {
         let expr = self.hir.expr(expr_id);
 
         // 任务方法调用作为某个目标 place 的值（else 分支尾值、match 臂尾值等）。
-        if let ExprKind::Call { callee, .. } = &expr.kind {
-            if let Some((method, object, result_ty)) = self.task_handle_method(*callee) {
-                let (current, value) =
-                    self.lower_task_handle_method(expr_id, method, object, result_ty, entry, scope);
-                if let Some(value) = value {
-                    self.push_statement(
-                        current,
-                        expr.span,
-                        StatementKind::Assign {
-                            place: target,
-                            value: Rvalue::Use(value),
-                        },
-                    );
-                }
-                self.set_terminator(current, expr.span, TerminatorKind::Goto { target: join });
-                return;
+        if let ExprKind::Call { callee, .. } = &expr.kind
+            && let Some((method, object, result_ty)) = self.task_handle_method(*callee)
+        {
+            let (current, value) =
+                self.lower_task_handle_method(expr_id, method, object, result_ty, entry, scope);
+            if let Some(value) = value {
+                self.push_statement(
+                    current,
+                    expr.span,
+                    StatementKind::Assign {
+                        place: target,
+                        value: Rvalue::Use(value),
+                    },
+                );
             }
+            self.set_terminator(current, expr.span, TerminatorKind::Goto { target: join });
+            return;
         }
 
         match &expr.kind {

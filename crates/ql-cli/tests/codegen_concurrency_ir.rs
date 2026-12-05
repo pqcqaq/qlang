@@ -90,7 +90,7 @@ fn concurrency_ir_declares_fiber_runtime_instead_of_inlining_async() {
 
         for symbol in *symbols {
             assert!(
-                text.contains(&format!("declare")) && text.contains(*symbol),
+                text.contains("declare") && text.contains(*symbol),
                 "`{relative}` must declare `{symbol}`"
             );
         }

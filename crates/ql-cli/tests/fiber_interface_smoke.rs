@@ -58,7 +58,7 @@ fn main() -> Int {
 "#,
     );
 
-    let mut command = ql_command(&temp.path());
+    let mut command = ql_command(temp.path());
     command.args(["project", "emit-interface"]).arg(temp.path());
     let output = run_command_capture(
         &mut command,
@@ -68,7 +68,8 @@ fn main() -> Int {
         "fiber-interface-package",
         "`ql project emit-interface`",
         &output,
-    );
+    )
+    .expect("`ql project emit-interface` should succeed for a fiber package");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("wrote interface:"),
@@ -79,9 +80,10 @@ fn main() -> Int {
         "`ql project emit-interface`",
         &String::from_utf8_lossy(&output.stderr),
         "not implemented",
-    );
+    )
+    .expect("fiber interface emission should not report deferred lowering");
 
-    let interfaces = find_interface_files(&temp.path());
+    let interfaces = find_interface_files(temp.path());
     assert_eq!(
         interfaces.len(),
         1,
