@@ -125,113 +125,157 @@ pub fn vec_release(block: *mut U8) -> Int {
     return 0
 }
 
+/// `Vec[T]` is a growable array over one heap block: `store` points at the
+/// elements, `length` is how many of them are live and `slots` is how many
+/// the block has room for. The third field is called `slots` rather than
+/// `capacity` because a field and the `capacity(&self)` reader below cannot
+/// share a name inside this `impl`: `self.capacity` resolved to the method's
+/// `() -> Int` and four `push` lines stopped type checking.
 pub struct Vec[T] {
     store: *mut T,
     length: Int,
-    capacity: Int,
+    slots: Int,
 }
 
-pub fn vec_new[T](capacity: Int) -> Vec[T] {
-    let empty: *mut T = none
-    var store: *mut T = empty
-    var capacity_now: Int = 0
-    if capacity > 0 {
-        let raw: *mut U8 = vec_alloc(sizeof(T) * capacity)
-        store = raw as *mut T
-        capacity_now = capacity
-    }
-    return Vec { store: store, length: 0, capacity: capacity_now }
-}
-
-pub fn vec_len[T](vector: Vec[T]) -> Int {
-    return vector.length
-}
-
-pub fn vec_capacity[T](vector: Vec[T]) -> Int {
-    return vector.capacity
-}
-
-pub fn vec_is_empty[T](vector: Vec[T]) -> Bool {
-    return vector.length == 0
-}
-
-/// Writing goes through the shared element storage, so the caller keeps its own
-/// `Vec` and only gets a status back: `0` when the element was written and
-/// `1` when the index is outside the current length.
-pub fn vec_set[T](vector: Vec[T], index: Int, value: T) -> Int {
-    if index < 0 {
-        return 1
-    }
-    if index >= vector.length {
-        return 1
-    }
-    let slot: *mut T = unsafe {
-        vector.store + index
-    }
-    unsafe {
-        *slot = value;
-    }
-    return 0
-}
-
-/// Appending grows geometrically: capacity starts at four and doubles, and the
-/// elements that were already stored are copied into the larger block.
-pub fn vec_push[T](vector: Vec[T], value: T) -> Vec[T] {
-    var store: *mut T = vector.store
-    var capacity: Int = vector.capacity
-    if vector.length >= capacity {
-        let wanted: Int = if capacity < 4 {
-            4
-        } else {
-            capacity * 2
+/// The surface is methods, and the receiver says what each one does to the
+/// vector: `new` constructs, readers take `&self` (a borrow, so the call site
+/// needs no `var` binding), `set` / `push` / `pop` / `clear` take `var self`
+/// and write the caller's vector in place, and `free` takes `move self` so a
+/// second release of the same binding is a compile error rather than a double
+/// free. The mutators returning `Void` is deliberate: `values = vec_push(values,
+/// x)` rebuilt and reassigned a three-field struct per push, and a `Void`
+/// answer cannot be mistaken for the vector.
+///
+/// `free` stays an explicit call: a generic `impl Drop for Vec[T]` is not
+/// available yet (two instantiations silently lose one destructor call), so the
+/// release is `values.free()` and the compiler will not do it.
+impl[T] Vec[T] {
+    pub fn new(capacity: Int) -> Vec[T] {
+        let empty: *mut T = none
+        var store: *mut T = empty
+        var capacity_now: Int = 0
+        if capacity > 0 {
+            let raw: *mut U8 = vec_alloc(sizeof(T) * capacity)
+            store = raw as *mut T
+            capacity_now = capacity
         }
-        let raw: *mut U8 = vec_alloc(sizeof(T) * wanted)
-        let grown: *mut T = raw as *mut T
-        var index: Int = 0
-        while index < vector.length {
-            let source_slot: *mut T = unsafe {
-                store + index
-            }
-            let destination_slot: *mut T = unsafe {
-                grown + index
-            }
-            let element: T = unsafe {
-                *source_slot
-            }
-            unsafe {
-                *destination_slot = element;
-            }
-            index = index + 1
+        return Vec { store: store, length: 0, slots: capacity_now }
+    }
+
+    pub fn len(&self) -> Int {
+        return self.length
+    }
+
+    pub fn capacity(&self) -> Int {
+        return self.slots
+    }
+
+    pub fn is_empty(&self) -> Bool {
+        return self.length == 0
+    }
+
+    /// `None` when `index` is outside the current length, so a caller cannot
+    /// add a position and the absence of one up in one sum.
+    pub fn at(&self, index: Int) -> Option[T] {
+        if index < 0 {
+            return Option.None
         }
-        store = grown
-        capacity = wanted
+        if index >= self.length {
+            return Option.None
+        }
+        let slot: *mut T = unsafe {
+            self.store + index
+        }
+        return Option.Some(unsafe { *slot })
     }
-    let slot: *mut T = unsafe {
-        store + vector.length
-    }
-    unsafe {
-        *slot = value;
-    }
-    return Vec { store: store, length: vector.length + 1, capacity: capacity }
-}
 
-pub fn vec_pop[T](vector: Vec[T]) -> Vec[T] {
-    if vector.length == 0 {
-        return vector
+    /// Writes one element in place and reports whether it landed: `false` when
+    /// `index` is outside the current length. It never grows the vector.
+    pub fn set(var self, index: Int, value: T) -> Bool {
+        if index < 0 {
+            return false
+        }
+        if index >= self.length {
+            return false
+        }
+        let slot: *mut T = unsafe {
+            self.store + index
+        }
+        unsafe {
+            *slot = value;
+        }
+        return true
     }
-    return Vec { store: vector.store, length: vector.length - 1, capacity: vector.capacity }
-}
 
-pub fn vec_clear[T](vector: Vec[T]) -> Vec[T] {
-    return Vec { store: vector.store, length: 0, capacity: vector.capacity }
-}
-
-pub fn vec_free[T](vector: Vec[T]) -> Int {
-    let empty: *mut T = none
-    if vector.store == empty {
-        return 0
+    /// Appending grows geometrically: the capacity starts at four and doubles,
+    /// and the elements already stored are copied into the larger block.
+    pub fn push(var self, value: T) -> Void {
+        if self.length >= self.slots {
+            let wanted: Int = if self.slots < 4 {
+                4
+            } else {
+                self.slots * 2
+            }
+            let raw: *mut U8 = vec_alloc(sizeof(T) * wanted)
+            let grown: *mut T = raw as *mut T
+            var index: Int = 0
+            while index < self.length {
+                let source_slot: *mut T = unsafe {
+                    self.store + index
+                }
+                let destination_slot: *mut T = unsafe {
+                    grown + index
+                }
+                let element: T = unsafe {
+                    *source_slot
+                }
+                unsafe {
+                    *destination_slot = element;
+                }
+                index = index + 1
+            }
+            self.store = grown
+            self.slots = wanted
+        }
+        let slot: *mut T = unsafe {
+            self.store + self.length
+        }
+        unsafe {
+            *slot = value;
+        }
+        self.length = self.length + 1
+        return
     }
-    let raw: *mut U8 = vector.store as *mut U8
-    vec_release(raw)
-    return 0
+
+    /// Removes and returns the last element; `None` on an empty vector. The
+    /// block is kept, so a later `push` reuses the capacity.
+    pub fn pop(var self) -> Option[T] {
+        if self.length == 0 {
+            return Option.None
+        }
+        let slot: *mut T = unsafe {
+            self.store + self.length - 1
+        }
+        let element: T = unsafe { *slot }
+        self.length = self.length - 1
+        return Option.Some(element)
+    }
+
+    /// Keeps the block and its capacity; only the length returns to zero.
+    pub fn clear(var self) -> Void {
+        self.length = 0
+        return
+    }
+
+    /// Releases the block. `move self` consumes the binding, so a second
+    /// `free` on the same binding is a compile error instead of a double free.
+    pub fn free(move self) -> Void {
+        let empty: *mut T = none
+        if self.store == empty {
+            return
+        }
+        let raw: *mut U8 = self.store as *mut U8
+        vec_release(raw)
+        return
+    }
 }

@@ -10,16 +10,7 @@ use std.array.reverse as reverse
 use std.array.sort as sort
 use std.array.Vec as Vec
 use std.array.vec_alloc as vec_alloc
-use std.array.vec_capacity as vec_capacity
-use std.array.vec_clear as vec_clear
-use std.array.vec_free as vec_free
-use std.array.vec_is_empty as vec_is_empty
-use std.array.vec_len as vec_len
-use std.array.vec_new as vec_new
-use std.array.vec_pop as vec_pop
-use std.array.vec_push as vec_push
 use std.array.vec_release as vec_release
-use std.array.vec_set as vec_set
 use std.option.Option as Option
 use std.option.unwrap_or as unwrap_or
 
@@ -80,18 +71,6 @@ fn option_bool_or(value: Option[Bool], fallback: Bool) -> Bool {
 
 // The three `_or` entry points are gone: they collapsed `Option`'s two
 // branches into one value. A fallback is now spelled `unwrap_or(at(...), d)`.
-// A `Vec` element is read through `vec_get` below because `Vec`'s fields are
-// private to the package that declares it (this test lives inside `std.array`).
-fn vec_get[T](vector: Vec[T], index: Int) -> Option[T] {
-    if index < 0 {
-        return Option.None
-    }
-    if index >= vector.length {
-        return Option.None
-    }
-    let place: *mut T = unsafe { vector.store + index }
-    return Option.Some(unsafe { *place })
-}
 
 fn shape_status() -> Int {
     let four: [Int; 4] = [2, 3, 4, 5]
@@ -148,26 +127,59 @@ fn false_first(left: Bool, right: Bool) -> Bool {
 }
 
 fn vec_status() -> Int {
-    var ints: Vec[Int] = vec_new(2)
-    let empty_status = sum_statuses([check_bool(vec_is_empty(ints), true), check_int(vec_len(ints), 0), check_int(vec_capacity(ints), 2)])
-    ints = vec_push(ints, 11)
-    ints = vec_push(ints, 22)
-    let filled_status = sum_statuses([check_bool(vec_is_empty(ints), false), check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 2), check_int(option_int_or(vec_get(ints, 0), 0), 11), check_int(option_int_or(vec_get(ints, 1), 0), 22), check_int(option_int_or(vec_get(ints, 2), 99), 99), check_int(option_int_or(vec_get(ints, 0 - 1), 99), 99), check_int(vec_set(ints, 1, 44), 0), check_int(vec_set(ints, 5, 44), 1)])
-    let written_status = check_int(option_int_or(vec_get(ints, 1), 0), 44)
-    ints = vec_push(ints, 33)
-    let grown_status = sum_statuses([check_int(vec_len(ints), 3), check_int(vec_capacity(ints), 4), check_int(option_int_or(vec_get(ints, 0), 0), 11), check_int(option_int_or(vec_get(ints, 1), 0), 44), check_int(option_int_or(vec_get(ints, 2), 0), 33)])
-    ints = vec_pop(ints)
-    let pop_status = sum_statuses([check_int(vec_len(ints), 2), check_int(vec_capacity(ints), 4), check_int(option_int_or(vec_get(ints, 1), 0), 44)])
-    ints = vec_clear(ints)
-    let clear_status = sum_statuses([check_int(vec_len(ints), 0), check_int(vec_capacity(ints), 4), check_int(option_int_or(vec_get(ints, 0), 77), 77)])
+    var ints: Vec[Int] = Vec.new(2)
+    let empty_status = sum_statuses([check_bool(ints.is_empty(), true), check_int(ints.len(), 0), check_int(ints.capacity(), 2)])
+    ints.push(11)
+    ints.push(22)
+    let filled_status = sum_statuses([
+        check_bool(ints.is_empty(), false),
+        check_int(ints.len(), 2),
+        check_int(ints.capacity(), 2),
+        check_int(option_int_or(ints.at(0), 0), 11),
+        check_int(option_int_or(ints.at(1), 0), 22),
+        check_int(option_int_or(ints.at(2), 99), 99),
+        check_int(option_int_or(ints.at(0 - 1), 99), 99),
+        check_bool(ints.set(1, 44), true),
+        check_bool(ints.set(5, 44), false),
+    ])
+    let written_status = check_int(option_int_or(ints.at(1), 0), 44)
+    ints.push(33)
+    let grown_status = sum_statuses([
+        check_int(ints.len(), 3),
+        check_int(ints.capacity(), 4),
+        check_int(option_int_or(ints.at(0), 0), 11),
+        check_int(option_int_or(ints.at(1), 0), 44),
+        check_int(option_int_or(ints.at(2), 0), 33),
+    ])
+    let popped: Int = option_int_or(ints.pop(), 0 - 1)
+    let pop_status = sum_statuses([
+        check_int(popped, 33),
+        check_int(ints.len(), 2),
+        check_int(ints.capacity(), 4),
+        check_int(option_int_or(ints.at(1), 0), 44),
+    ])
+    ints.clear()
+    let clear_status = sum_statuses([
+        check_int(ints.len(), 0),
+        check_int(ints.capacity(), 4),
+        check_int(option_int_or(ints.at(0), 77), 77),
+    ])
     let size_status = check_int(sizeof(Int), 8)
-    var flags: Vec[Bool] = vec_new(0)
-    flags = vec_push(flags, true)
-    flags = vec_push(flags, false)
-    let bool_status = sum_statuses([check_int(vec_len(flags), 2), check_bool(option_bool_or(vec_get(flags, 0), false), true), check_bool(option_bool_or(vec_get(flags, 1), true), false)])
+    var flags: Vec[Bool] = Vec.new(0)
+    flags.push(true)
+    flags.push(false)
+    let bool_status = sum_statuses([
+        check_int(flags.len(), 2),
+        check_bool(option_bool_or(flags.at(0), false), true),
+        check_bool(option_bool_or(flags.at(1), true), false),
+        check_bool(option_bool_or(flags.pop(), true), false),
+    ])
     let alloc_status = check_int(vec_release(vec_alloc(16)), 0)
-    let free_status = sum_statuses([check_int(vec_free(ints), 0), check_int(vec_free(flags), 0)])
-    return empty_status + filled_status + written_status + grown_status + pop_status + clear_status + size_status + bool_status + alloc_status + free_status
+    // `free(move self)` consumes the binding, so nothing reads either vector
+    // afterwards: that is the point of the receiver form.
+    ints.free()
+    flags.free()
+    return empty_status + filled_status + written_status + grown_status + pop_status + clear_status + size_status + bool_status + alloc_status
 }
 
 fn main() -> Int {

@@ -77,18 +77,6 @@
 // items of the *library* unit. Declaring the library file as the bin is the
 // one arrangement that gives the executable and the tests the same code.
 
-use std.array.vec_alloc as vec_alloc
-
-use std.array.vec_free as vec_free
-
-use std.array.vec_len as vec_len
-
-use std.array.vec_new as vec_new
-
-use std.array.vec_push as vec_push
-
-use std.array.vec_release as vec_release
-
 use std.array.Vec as Vec
 
 use std.core.max as max_int
@@ -140,6 +128,8 @@ use std.strconv.format_int as format_int
 use std.strconv.parse_int as parse_int
 
 use std.option.Option as Option
+
+use std.option.unwrap_or as unwrap_or
 
 use std.string.String.{byte_at, len, order, slice}
 
@@ -1240,13 +1230,11 @@ fn find_store(stores: Vec[StoreAgg], text: String, start: Int, end: Int) -> Int 
     var found: Int = 0 - 1
     var running: Bool = true
     while running {
-        if walk >= vec_len(stores) {
+        if walk >= stores.len() {
             running = false
         }
         if running {
-            let base: *mut StoreAgg = stores.store
-            let slot: *mut StoreAgg = unsafe { base + walk }
-            let agg: StoreAgg = unsafe { *slot }
+            let agg: StoreAgg = read_store(stores, walk)
             if store_name_matches(agg, text, start, end) {
                 found = walk
                 running = false
@@ -1259,27 +1247,12 @@ fn find_store(stores: Vec[StoreAgg], text: String, start: Int, end: Int) -> Int 
     return found}
 
 fn read_store(stores: Vec[StoreAgg], index: Int) -> StoreAgg {
-    if index < 0 {
-        return empty_store()
-    }
-    if index >= vec_len(stores) {
-        return empty_store()
-    }
-    let base: *mut StoreAgg = stores.store
-    let slot: *mut StoreAgg = unsafe { base + index }
-    return unsafe { *slot }}
+    return unwrap_or(stores.at(index), empty_store())}
 
 fn write_store(stores: Vec[StoreAgg], index: Int, value: StoreAgg) -> Int {
-    if index < 0 {
+    var block: Vec[StoreAgg] = stores
+    if !block.set(index, value) {
         return 1
-    }
-    if index >= vec_len(stores) {
-        return 1
-    }
-    let base: *mut StoreAgg = stores.store
-    let slot: *mut StoreAgg = unsafe { base + index }
-    unsafe {
-        *slot = value;
     }
     return 0}
 /// Opens (or creates) the accumulator for one store name. The returned `index`
@@ -1291,7 +1264,7 @@ fn open_store(stores: Vec[StoreAgg], index_of: MapIntInt, text: String, start: I
     if found >= 0 {
         return (stores, found)
     }
-    if vec_len(stores) >= MAX_STORES {
+    if stores.len() >= MAX_STORES {
         return (stores, 0 - 1)
     }
     let stored: StoreAgg = StoreAgg {
@@ -1311,8 +1284,9 @@ fn open_store(stores: Vec[StoreAgg], index_of: MapIntInt, text: String, start: I
         last_seq: 0,
         has: true,
     }
-    let position: Int = vec_len(stores)
-    let grown: Vec[StoreAgg] = vec_push(stores, stored)
+    let position: Int = stores.len()
+    var grown: Vec[StoreAgg] = stores
+    grown.push(stored)
     let name_hash: Int = hash_string(stored.name)
     let landed: Result[Bool, MapError] = map_insert(index_of, name_hash, position + 1)
     if map_refused(landed) {
@@ -1528,7 +1502,7 @@ fn store_before(left: StoreAgg, right: StoreAgg) -> Bool {
     return left.name.order(right.name) < 0}
 
 fn sort_stores(stores: Vec[StoreAgg]) -> Vec[StoreAgg] {
-    var ordered: Vec[StoreAgg] = vec_new(0)
+    var ordered: Vec[StoreAgg] = Vec.new(0)
     var taken: [Bool; 64] = [
         false, false, false, false, false, false, false, false,
         false, false, false, false, false, false, false, false,
@@ -1539,7 +1513,7 @@ fn sort_stores(stores: Vec[StoreAgg]) -> Vec[StoreAgg] {
         false, false, false, false, false, false, false, false,
         false, false, false, false, false, false, false, false,
     ]
-    var width: Int = vec_len(stores)
+    var width: Int = stores.len()
     var picked: Int = 0
     while picked < width {
         var best: Int = 0 - 1
@@ -1561,7 +1535,7 @@ fn sort_stores(stores: Vec[StoreAgg]) -> Vec[StoreAgg] {
         }
         if best >= 0 {
             taken[best] = true
-            ordered = vec_push(ordered, read_store(stores, best))
+            ordered.push(read_store(stores, best))
         }
         picked = picked + 1
     }
@@ -1571,7 +1545,7 @@ fn sort_stores(stores: Vec[StoreAgg]) -> Vec[StoreAgg] {
 /// is a view of the same data rather than a second aggregate.
 
 fn rank_stores(stores: Vec[StoreAgg]) -> Vec[Int] {
-    var rank: Vec[Int] = vec_new(0)
+    var rank: Vec[Int] = Vec.new(0)
     var taken: [Bool; 64] = [
         false, false, false, false, false, false, false, false,
         false, false, false, false, false, false, false, false,
@@ -1582,7 +1556,7 @@ fn rank_stores(stores: Vec[StoreAgg]) -> Vec[Int] {
         false, false, false, false, false, false, false, false,
         false, false, false, false, false, false, false, false,
     ]
-    var width: Int = vec_len(stores)
+    var width: Int = stores.len()
     var placed: Int = 0
     while placed < width {
         var best: Int = 0 - 1
@@ -1604,7 +1578,7 @@ fn rank_stores(stores: Vec[StoreAgg]) -> Vec[Int] {
         }
         if best >= 0 {
             taken[best] = true
-            rank = vec_push(rank, best)
+            rank.push(best)
         }
         placed = placed + 1
     }
@@ -1620,15 +1594,7 @@ fn better_rank(candidate: StoreAgg, held: StoreAgg) -> Bool {
     return candidate.name.order(held.name) < 0}
 
 fn read_rank(rank: Vec[Int], position: Int) -> Int {
-    if position < 0 {
-        return 0 - 1
-    }
-    if position >= vec_len(rank) {
-        return 0 - 1
-    }
-    let base: *mut Int = rank.store
-    let slot: *mut Int = unsafe { base + position }
-    return unsafe { *slot}}
+    return unwrap_or(rank.at(position), 0 - 1)}
 
 // --- rendering ------------------------------------------------------------
 //
@@ -1720,7 +1686,7 @@ fn render_stores(out: Out, stores: Vec[StoreAgg]) -> Out {
     var walking: Out = out_text(out, "[stores]")
     walking = out_newline(walking)
     var index: Int = 0
-    let width: Int = vec_len(stores)
+    let width: Int = stores.len()
     while index < width {
         let row: StoreAgg = read_store(stores, index)
         walking = render_store_row(walking, row)
@@ -1735,7 +1701,7 @@ fn render_top(out: Out, stores: Vec[StoreAgg], rank: Vec[Int]) -> Out {
     var walking: Out = out_text(out, "[top]")
     walking = out_newline(walking)
     var position: Int = 0
-    let width: Int = vec_len(rank)
+    let width: Int = rank.len()
     while position < width {
         let index: Int = read_rank(rank, position)
         let row: StoreAgg = read_store(stores, index)
@@ -2414,7 +2380,7 @@ fn verify_report(view: ReportView, tally: Tally, stores: Vec[StoreAgg], checksum
 fn row_net_sum(stores: Vec[StoreAgg]) -> Int {
     var total: Int = 0
     var index: Int = 0
-    let width: Int = vec_len(stores)
+    let width: Int = stores.len()
     while index < width {
         let row: StoreAgg = read_store(stores, index)
         total = total + row.net
@@ -2425,7 +2391,7 @@ fn row_net_sum(stores: Vec[StoreAgg]) -> Int {
 fn row_count_sum(stores: Vec[StoreAgg]) -> Int {
     var total: Int = 0
     var index: Int = 0
-    let width: Int = vec_len(stores)
+    let width: Int = stores.len()
     while index < width {
         let row: StoreAgg = read_store(stores, index)
         total = total + row.count
@@ -2516,14 +2482,14 @@ fn journal_status(width: Int) -> Int {
 
 fn collect(text: String, width: Int) -> Run {
     let tally: Tally = empty_tally()
-    var stores: Vec[StoreAgg] = vec_new(0)
+    var stores: Vec[StoreAgg] = Vec.new(0)
     var index_of: MapIntInt = map_new(0)
     var seen: MapIntInt = map_new(0)
     let scan: Scan = scan_lines(text, width, tally, stores, index_of, seen)
     let counted: Int = map_len(seen)
     let keys: Int = map_len(index_of)
     var tally_out: Tally = scan.tally
-    tally_out.stores_n = vec_len(scan.stores)
+    tally_out.stores_n = scan.stores.len()
     var status: Int = scan.status
     if keys != tally_out.stores_n {
         status = STATUS_MAP_REFUSED
@@ -2534,7 +2500,7 @@ fn collect(text: String, width: Int) -> Run {
 
 fn release_store_names(stores: Vec[StoreAgg]) -> Int {
     var index: Int = 0
-    let width: Int = vec_len(stores)
+    let width: Int = stores.len()
     while index < width {
         let row: StoreAgg = read_store(stores, index)
         let dropped: Int = free_string(row.name)
@@ -2716,8 +2682,8 @@ pub fn render_for(journal: String) -> (String, Int) {
     let rank: Vec[Int] = rank_stores(ordered)
     let (body, written) = render_report(collected.tally, ordered, rank, collected.tally.checksum)
     let released: Int = release_store_names(ordered)
-    let rank_free: Int = vec_free(rank)
-    let store_free: Int = vec_free(ordered)
+    rank.free()
+    ordered.free()
     return (body, written)}
 
 /// Runs the whole pipeline over `journal` and writes `report`; the return value
@@ -2754,8 +2720,8 @@ pub fn run_pipeline(journal: String, report: String) -> Int {
     let back_free: Int = free_string(read_back)
     let verdict_status: Int = verify_report(view, collected.tally, ordered, collected.tally.checksum)
     let released: Int = release_store_names(ordered)
-    let rank_free: Int = vec_free(rank)
-    let store_free: Int = vec_free(ordered)
+    rank.free()
+    ordered.free()
     return verdict_status}
 
 /// `0` when running the pipeline twice over `journal` produces identical report

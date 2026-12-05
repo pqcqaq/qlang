@@ -4,62 +4,68 @@ extern "c" {
     fn free(block: *mut U8);
 }
 
+// A growable container whose surface is methods: `push` takes `var self` and
+// grows the caller's block in place (the realloc'd pointer is written back
+// through the receiver), readers take `&self`, and `free(move self)` consumes
+// the binding. `sizeof(T)` is the element size, so the allocating methods need
+// no generic helper underneath: a generic function body is not lowered on its
+// own yet, and a method of a generic type may not call one.
 struct Vec[T] {
     store: *mut T,
     length: Int,
     capacity: Int,
 }
 
-fn element_size[T](pointer: *mut T) -> Int {
-    let next: *mut T = unsafe { pointer + 1 }
-    let next_bytes: Int = unsafe { next as Int }
-    let base_bytes: Int = unsafe { pointer as Int }
-    return next_bytes - base_bytes
-}
+impl[T] Vec[T] {
+    fn new(capacity: Int) -> Vec[T] {
+        let bytes: Int = sizeof(T) * capacity
+        let store: *mut T = unsafe { malloc(bytes) as *mut T }
+        return Vec { store: store, length: 0, capacity: capacity }
+    }
 
-fn vec_new[T](capacity: Int) -> Vec[T] {
-    let probe: *mut T = none
-    let bytes: Int = element_size(probe) * capacity
-    let store: *mut T = unsafe { malloc(bytes) as *mut T }
-    return Vec { store: store, length: 0, capacity: capacity }
-}
-
-fn vec_push[T](vector: Vec[T], value: T) -> Vec[T] {
-    var store: *mut T = vector.store
-    var capacity: Int = vector.capacity
-    if vector.length >= capacity {
-        let probe: *mut T = none
-        let size: Int = element_size(probe)
-        let grown: Int = capacity * 2
-        if grown < 4 {
-            let next: *mut T = unsafe { realloc(store as *mut U8, size * 4) as *mut T }
-            store = next
-            capacity = 4
-        } else {
-            let next: *mut T = unsafe { realloc(store as *mut U8, size * grown) as *mut T }
-            store = next
-            capacity = grown
+    fn push(var self, value: T) -> Void {
+        if self.length >= self.capacity {
+            let size: Int = sizeof(T)
+            let grown: Int = self.capacity * 2
+            if grown < 4 {
+                let next: *mut T = unsafe { realloc(self.store as *mut U8, size * 4) as *mut T }
+                self.store = next
+                self.capacity = 4
+            } else {
+                let next: *mut T = unsafe { realloc(self.store as *mut U8, size * grown) as *mut T }
+                self.store = next
+                self.capacity = grown
+            }
         }
+        let slot: *mut T = unsafe {
+            self.store + self.length
+        }
+        unsafe {
+            *slot = value;
+        }
+        self.length = self.length + 1
+        return
     }
-    let slot: *mut T = unsafe { store + vector.length }
-    unsafe {
-        *slot = value;
-    }
-    return Vec { store: store, length: vector.length + 1, capacity: capacity }
-}
 
-fn vec_len[T](vector: Vec[T]) -> Int {
-    return vector.length
+    fn len(&self) -> Int {
+        return self.length
+    }
+
+    fn free(move self) -> Void {
+        let raw: *mut U8 = self.store as *mut U8
+        unsafe {
+            free(raw);
+        }
+        return
+    }
 }
 
 fn main() -> Int {
-    var vector: Vec[Int] = vec_new(2)
-    vector = vec_push(vector, 11)
-    vector = vec_push(vector, 22)
-    vector = vec_push(vector, 33)
-    let raw: *mut U8 = unsafe { vector.store as *mut U8 }
-    unsafe {
-        free(raw);
-    }
-    return vec_len(vector)
+    var vector: Vec[Int] = Vec.new(2)
+    vector.push(11)
+    vector.push(22)
+    vector.push(33)
+    let count: Int = vector.len()
+    vector.free()
+    return count
 }
