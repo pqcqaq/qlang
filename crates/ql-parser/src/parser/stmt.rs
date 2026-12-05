@@ -280,8 +280,14 @@ impl Parser {
 /// Expressions that end with their own `}` are complete statements and need no
 /// `;` after them, unlike value expressions.
 fn is_block_shaped_expr(expr: &Expr) -> bool {
+    // `scope { .. }` 是块状表达式，和 `unsafe`/`if`/`match` 一样可以不加分号独立成句；
+    // `go f()` 则是普通语句，仍和其他调用语句一样需要分号。
     matches!(
         expr.kind,
-        ExprKind::Block(_) | ExprKind::Unsafe(_) | ExprKind::If { .. } | ExprKind::Match { .. }
+        ExprKind::Block(_)
+            | ExprKind::Unsafe(_)
+            | ExprKind::Scope(_)
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
     )
 }

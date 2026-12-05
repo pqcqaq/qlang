@@ -228,6 +228,19 @@ impl Parser {
         });
     }
 
+    fn error_at(&mut self, span: ql_span::Span, message: &str) {
+        self.errors.push(ParseError {
+            message: message.into(),
+            span,
+        });
+    }
+
+    /// `go` / `scope` 是上下文关键字：只在具体语法位置按关键字解释，词法层仍是
+    /// 普通标识符。这样老代码里叫 `scope` 的方法名（如 `ping.scope(true)`）继续有效。
+    fn at_word(&self, word: &str) -> bool {
+        self.current().kind == TokenKind::Ident && self.current().text == word
+    }
+
     fn at(&self, kind: TokenKind) -> bool {
         self.current().kind == kind
     }

@@ -37,6 +37,15 @@ pub enum ExprKind {
     },
     Block(Block),
     Unsafe(Block),
+    /// `go f(args)`：把一次调用作为任务入队（S1 并发表面，见 docs/design/concurrency.md C-01）。
+    ///
+    /// 操作数只能是调用表达式（parser 已校验），因为任务入口必须是有确定
+    /// 签名的调用；句柄式与语句式的区分留给 typeck（由使用位置决定）。
+    Go(Box<Expr>),
+    /// `scope { ... }`：显式 nursery 作用域，块退出时统一 join 其中挂靠的任务（C-07）。
+    ///
+    /// 复用块结构，因此它可以有尾值、可以嵌套，和普通块的书写形式一致。
+    Scope(Block),
     If {
         condition: Box<Expr>,
         then_branch: Block,

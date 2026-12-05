@@ -159,6 +159,17 @@ impl Parser {
             return self.parse_closure();
         }
 
+        // 上下文关键字 `go`：`go f(...)` 把一次调用作为任务入队（C-01）。
+        if self.at_word("go") {
+            return self.parse_go_expr(struct_literal_mode);
+        }
+
+        // 上下文关键字 `scope`：只有后随 `{` 时才是作用域表达式，否则仍是普通标识符
+        // （老代码里存在同名方法 `ping.scope(...)`，不能被误吃掉）。
+        if self.at_word("scope") && self.nth_kind(1) == TokenKind::LBrace {
+            return self.parse_scope_expr();
+        }
+
         match self.current().kind {
             TokenKind::Unsafe => {
                 let start = self.current_start();
@@ -255,6 +266,34 @@ impl Parser {
             TokenKind::LParen => self.parse_paren_or_closure(struct_literal_mode),
             _ => self.parse_postfix_expr(struct_literal_mode),
         }
+    }
+
+    /// `go` 前缀表达式：操作数整体按表达式解析后再校验形状。
+    ///
+    /// 必须先整体解析再校验，`go f(1) + 1` 才会报“操作数不是调用”，而不是被
+    /// 拆成 `(go f(1)) + 1`，让 `Task[Int]` 这样的句柄类型参与算术。
+    fn parse_go_expr(&mut self, struct_literal_mode: StructLiteralMode) -> Result<Expr, ()> {
+        let start = self.current_start();
+        self.bump(); // `go`
+        let operand = self.parse_expr_with_struct_literals(struct_literal_mode)?;
+        if !matches!(operand.kind, ExprKind::Call { .. }) {
+            let span = operand.span;
+            self.error_at(span, "`go` expects a function call as its operand");
+            return Err(());
+        }
+        Ok(Expr::new(
+            self.span_from(start),
+            ExprKind::Go(Box::new(operand)),
+        ))
+    }
+
+    /// `scope { ... }`：显式 nursery 作用域表达式（C-07），块体沿用普通块的解析规则，
+    /// 所以可以有尾值、可以嵌套。
+    fn parse_scope_expr(&mut self) -> Result<Expr, ()> {
+        let start = self.current_start();
+        self.bump(); // `scope`
+        let block = self.parse_block()?;
+        Ok(Expr::new(self.span_from(start), ExprKind::Scope(block)))
     }
 
     fn parse_paren_or_closure(
