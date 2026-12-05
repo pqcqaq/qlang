@@ -692,6 +692,14 @@ impl<'module> Resolver<'module> {
             ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
                 self.resolve_block(*block_id, scope);
             }
+            // `go` 的操作数是一段普通调用表达式，按普通表达式解析名字；`scope` 的块
+            // 是新的名字作用域（块内的局部绑定不与外层共享）。
+            ExprKind::Go(call) => {
+                self.resolve_expr(*call, scope);
+            }
+            ExprKind::Scope(block_id) => {
+                self.resolve_block(*block_id, scope);
+            }
             ExprKind::If {
                 condition,
                 then_branch,

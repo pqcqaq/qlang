@@ -56,6 +56,14 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: 
             out.push(']');
         }
         ExprKind::Block(block) => format_block(block, indent, trivia, out),
+        ExprKind::Go(call) => {
+            out.push_str("go ");
+            format_expr(call, indent, trivia, out);
+        }
+        ExprKind::Scope(block) => {
+            out.push_str("scope ");
+            format_block(block, indent, trivia, out);
+        }
         ExprKind::Unsafe(block) => {
             out.push_str("unsafe ");
             format_block(block, indent, trivia, out);

@@ -494,6 +494,10 @@ impl Lowerer {
             },
             ast::ExprKind::Block(block) => ExprKind::Block(self.lower_block(block)),
             ast::ExprKind::Unsafe(block) => ExprKind::Unsafe(self.lower_block(block)),
+            // `go`/`scope` 是 S1 新增表面：HIR 只记录节点，语义（句柄仿射性、nursery
+            // 归属）全部在 typeck/MIR 里实现，老的 async 路径不受影响。
+            ast::ExprKind::Go(call) => ExprKind::Go(self.lower_expr(call)),
+            ast::ExprKind::Scope(block) => ExprKind::Scope(self.lower_block(block)),
             ast::ExprKind::If {
                 condition,
                 then_branch,

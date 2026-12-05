@@ -109,6 +109,11 @@ pub enum ExprKind {
     },
     Block(BlockId),
     Unsafe(BlockId),
+    /// `go f(args)`：操作数是一次调用表达式（C-01）。语句式/句柄式的区分在 typeck
+    /// 按使用位置决定，HIR 只保留“这里有一次异步入队”。
+    Go(ExprId),
+    /// `scope { ... }`：显式 nursery 块（C-07），块退出时统一 join 挂靠任务。
+    Scope(BlockId),
     If {
         condition: ExprId,
         then_branch: BlockId,
