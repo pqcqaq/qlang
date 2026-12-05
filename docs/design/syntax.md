@@ -25,7 +25,7 @@
 | 模块路径 `.`、`use`、分组导入、别名导入 | 已实现 |
 | 泛型 `[T]`、长度泛型 `[T, N]`、`[T; N]`、`[v; N]` | 已实现 |
 | `struct`、`data struct`、`enum`、`trait`、`impl` | 已实现 |
-| `self` / `var self` / `move self` | 已实现 |
+| `&self` / `&mut self` / `self` / `var self` / `move self` | 已实现 |
 | `extend`（用户定义类型） | 已实现 |
 | `extend`（`Int`、`String` 等内建类型） | 已实现（2026-11-30）；方法经 `use` 后可跨模块、跨包使用（2026-12-02 实测） |
 | 命名参数 | 已实现 |
@@ -624,13 +624,40 @@ impl User {
 
 已实现：
 
-- 首参数是 `self`：实例方法
-- 首参数不是 `self`：关联函数
-- `self`：只读接收者
-- `var self`：可变接收者，修改会写回调用者
+- 首参数是接收者（`&self` / `&mut self` / `self` / `var self` / `move self`）：实例方法
+- 首参数不是接收者：关联函数
+- `&self`：按引用传入、方法体只读；调用点不要求可写 place，`let` 绑定、参数与临时值都能调
+- `&mut self`：按引用传入、修改会写回调用者；调用点要求可写 place（`var` 绑定、字段、下标）
+- `var self`：`&mut self` 的另一种拼写，语义与生成的代码都相同
+- `self`：按值传入一份副本，不能写回
 - `move self`：消费接收者
 
-`var self` 的写回已验证：连续两次 `u.bump()` 都读到上一次的修改。
+`var self` / `&mut self` 的写回已验证：连续两次 `u.bump()` 都读到上一次的修改。`&self` 写 `self.f` 报 ``cannot assign to immutable receiver `self`; use `var self```；`&self` 方法不需要可写 place（`let p = ...; p.size()`）。
+
+```ql
+struct Counter { value: Int }
+
+impl Counter {
+    fn bump(&mut self, amount: Int) -> Int {
+        self.value = self.value + amount
+        return self.value
+    }
+
+    fn current(&self) -> Int {
+        return self.value
+    }
+}
+
+fn main() -> Int {
+    var counter: Counter = Counter { value: 0 }
+    counter.bump(1)
+    counter.bump(2)
+    if counter.current() != 3 {
+        return 1
+    }
+    return 42
+}
+```
 
 ### 命名参数与默认参数
 
@@ -1251,7 +1278,7 @@ extern "c" pub fn q_add(left: I32, right: I32) -> I32 {
 - `const`、`static`、`type`、`opaque type`
 - `struct`、`data struct`、`enum`、`trait`、`impl`、`extend`（用户类型）
 - 泛型参数 `[T]`、`where`、长度泛型 `[T, N]`、数组类型 `[T; N]`
-- 类型实例化与值实例化、关联函数、实例方法（`self` / `var self` / `move self`）
+- 类型实例化与值实例化、关联函数、实例方法（`&self` / `&mut self` / `self` / `var self` / `move self`）
 - 整数、字符串、布尔、`none` 字面量，数组与重复数组字面量
 - 字段访问、数组索引、调用、闭包、块表达式
 - `if`、`match`、`for`、`for await`、`while`、`loop`、`break`、`continue`、`defer`

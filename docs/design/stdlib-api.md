@@ -386,7 +386,7 @@ fn copy(src: String, dst: String) -> Int {
 
 **今天的真实面（2026-12-02 实测，`c35b615c`）**
 
-上面 `NOW` / `TARGET` 两块都停在“六个方法挂在 `File` 上”这个形状；落地时它被拆成了两个类型，因为**没有 `&self`**：`move self` 的接收者是一次移动，`var self` 的接收者虽然能写、也仍然是一次“拿走”（实测 `let seen = file.view()` 之后 `file` 已被消费、`seen.is_open()` 为 false，`target/doc-io/probe/io-view5`/`io-view6`/`io-view8`），所以“看一眼、读写一点、但不结束资源”的调用在 `File` 上一个都挂不住——挂上去就把 owner 消费了。于是：
+上面 `NOW` / `TARGET` 两块都停在“六个方法挂在 `File` 上”这个形状；落地时它被拆成了两个类型。当时记下的理由是**没有 `&self`**（`move self` 是一次移动、`var self` 也仍是“拿走”），但那个观察的根因是**依赖桥把接收者渲染成了按值 FFI 参数**，`8fcf263a` 已改掉（`var self` / `self` 今天按引用过桥，`file.view()` 不再消费 owner）。`&self` 在 2026-12-05 落地后这条理由彻底不成立（`&self` 只读、按 place 传、调用点不要求可写 place）。拆分仍然留着，但真正的理由换成**类型分工**：`FileHandle` 是**可复制的视图**，能从 `File` 里复制出来、比 owner 活得久、也能作为依赖桥的转发签名独立传递；`File` 只留“谁负责关”。于是：
 
 ```ql
 pub struct FileHandle { record: *mut U8 }          // 可复制，没有 Drop：六个方法挂这里

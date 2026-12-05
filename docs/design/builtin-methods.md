@@ -233,7 +233,7 @@ fn main() -> Int {
 
 - 不做运算符重载。`a + b` 走 `Ty` 的数字规则，`p15` 的报错就是它的边界；运算符重载是另一份设计。
 - 不做 trait 的默认方法、泛型约束求解（`docs/design/syntax.md:363` 已写“完整 trait solver / 泛型约束求解未支持”）。
-- 不做 `&self` 显式借用接收者（语言没有借用语法，见 `docs/design/runtime-memory.md:24`）。
+- ~~不做 `&self` 显式借用接收者~~——**已做（2026-12-05）**：`&self` 与 `&mut self` 是接收者的两个拼写，不是借用类型（`self` 的类型仍是实现目标类型，语言里没有 `&T`），见 A.3。仍然没有的是借用**检查**与生命周期，所以共享所有权仍要裸指针 + `unsafe`（`docs/design/runtime-memory.md:24`）。
 
 ### A.2 机制选择：`extend` 是唯一入口
 
@@ -255,13 +255,21 @@ fn main() -> Int {
 
 ### A.3 `self` 的语义（核心）
 
-结论：`self` 是按值传入的接收者，`var self` 是按位置传入并写回，`move self` 是消耗接收者。三者之外不新增接收者形态。
+结论：`&self` 是按位置传入、方法体不许写它，`&mut self` / `var self` 是按位置传入并写回（同一种接收者的两个拼写），`self` 是按值传入，`move self` 是消耗接收者。五种拼写之外不新增接收者形态。
 
 | 接收者 | 语义 | 能否改接收者 | 接收者能否继续用 | 接收者必须是什么 |
 | --- | --- | --- | --- | --- |
+| `&self` | 按 place 传入，方法体只读 | 否（写 `self.f` 报 ``cannot assign to immutable receiver `self`; use `var self```） | 能 | 任意表达式，含 `let` 绑定、参数与临时值 |
+| `&mut self` | 按 place 传入并写回 | 是 | 能（看到写回后的值） | 必须是可写 place（`var` 绑定、字段、下标） |
 | `self` | 值（聚合值与 `String` 隐式复制） | 否 | 能 | 任意表达式，含字面量与临时值 |
-| `var self` | 按 place 传入并写回 | 是 | 能（看到写回后的值） | 必须是 place（变量、字段、下标） |
+| `var self` | 按 place 传入并写回（`&mut self` 的另一种拼写） | 是 | 能（看到写回后的值） | 必须是 place（变量、字段、下标） |
 | `move self` | 消耗（移动检查） | 是（所有权已转移） | 不能 | 必须是 place 或临时值 |
+
+两个按引用拼写的 ABI：第一个 LLVM 参数对 `&self`、`&mut self`、`var self` 都是 `ptr`，方法体里 `self` 的类型仍是 `impl`/`extend` 的目标类型——`self` 不是 `&T`，这里没有 Ref 类型。`&mut self` 与 `var self` 生成的代码逐字节同形（`tests/codegen/pass/ref_mut_self_receiver_write_back.ll` 与 `var_self_receiver_write_back.ll` 只差函数名与 `source_filename`），所以选哪个拼写是读代码的人的事，不是语义的事。`&self` 与 `var self` 的唯一区别在调用点：`&self` 不要求可写 place，`let` 绑定、参数与临时值都能调（`ramdon_tests/executable_examples/100_sync_ref_self_receiver.ql`；`fixtures/codegen/pass/ref_self_receiver_call.ql`）。
+
+`&self` 里 `self` 是**一根指向调用者 place 的指针**，所以 `(&self) as *const T` 一次就是调用者的地址、`self.f` 是一次字段读。`std.string` 的 `address_of` / `width_of` 的两个函数体原样搬进 `extend String { fn base(&self) ... }` 后逐项验证通过（短串、长串、字段投影、临时值、空串，2026-12-05 实测 exit 42），**但没有采纳**：`extend` 里非 `pub` 的成员不会拼进消费者，而 `join[N]` 这类泛型方法体是**复制**进消费者包的，于是在消费侧 `separator.width()` 报 ``unknown member `width` on type `String```（`ql test stdlib` 里 `stdlib/packages/string/tests/smoke.ql:395` 实测），两个函数因此留在包里当自由函数。要采纳它们，得先让 `extend` 的私有成员随泛型体一起复制（与 2026-12-04 的私有 helper 复制同一条通道）。
+
+接收者重载仍不做：`&self` 与 `var self` 同名方法在 `crates/ql-hir` 的 duplicates 检查里是同一个身份，声明两份报重复。
 
 为什么 `self` 选值语义而不是借用：
 

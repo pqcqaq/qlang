@@ -179,13 +179,13 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 
 一个更要紧的事实：**`&f` 对 droppable 局部也照写不误**。`target/own-doc/p60_address_of_droppable.ql` check ok，MIR 里 `assign l5(_t2) = &l2(f)` 之后照常走 `run_cleanup c0`；`p` 复制到其他绑定没有限制。这就是 G10。
 
-### 4.2 一个可测量的代价：每个方法复制自己的接收者
+### 4.2 每个方法曾复制自己的接收者（已由 `&self` 改变）
 
-没有 `&self`，接收者只有三种形态（`docs/design/builtin-methods.md` A.3）：`self`（按值）、`var self`（按 place + 写回）、`move self`（消费）。所以：
+接收者今天有五种拼写（`docs/design/builtin-methods.md` A.3）：`&self`（只读、按引用）、`&mut self`（可写、按引用）、`self`（按值）、`var self`（按 place + 写回）、`move self`（消费）。`&mut self` 与 `var self` 是同一种接收者的两个拼写，生成的代码逐字节同形。
 
-- **`&self` 连解析都不通**：`target/own-doc/p8_extend_string_refself.ql`（`fn size(&self) -> Int`）报 ``expected parameter name``。`&` 在参数位置不是类型的一部分
-- 因此每个方法**按值收一份接收者**：`extend String { fn size(self) }` 编译通过且可调用（`target/own-doc/p7_extend_string_self.ql`：两次调用 exit=2）
-- 对一个 `[Int; 1024]` 调一次 `values.first()` 是 O(n) 的复制 —— `builtin-methods.md` 已记下这个代价，本文确认它成立且**不是实现缺陷，是没有借用模型的必然结果**
+这条是后来补上的：在此之前 `&self` **连解析都不通**（`target/own-doc/p8_extend_string_refself.ql` 报 ``expected parameter name``，`&` 在参数位置不是类型的一部分），于是每个方法都**按值收一份接收者**（`target/own-doc/p7_extend_string_self.ql`），对一个 `[Int; 1024]` 调一次 `values.first()` 是 O(n) 的复制。
+
+`&self` / `&mut self` 落地后这条代价消失：第一个 LLVM 参数对三种按引用接收者都是 `ptr`，方法体里 `self` 的类型仍是实现目标类型（不引入 `Ref` 类型），`&self` 的 `&self as *const T` 直接得到**调用者的 place**，所以 `std.string` 的 `address_of` / `width_of` 这类取字段的函数体原样搬进 `&self` 方法即可用（实测通过，但因 `extend` 私有成员不随泛型体复制进消费者而**暂不采纳**，见 `builtin-methods.md` A.3）。`&self` 与 `var self` 的区别只有一处：调用点不再要求可写 place，`let` 绑定、参数与临时值都能调 `&self` 方法（`ramdon_tests/executable_examples/100_sync_ref_self_receiver.ql`）。仍然没有的：接收者重载（同一类型的 `&self` 与 `var self` 同名方法仍是一个身份）、借用检查、生命周期。
 
 `var self` 的写回今天同包内已经可用：`target/own-doc/p42_var_self_writeback.ql`（`fn bump(var self)` + `c.value`）exit=82 —— 与 `builtin-methods.md` A.3 里"写回仍静默丢失（task-33）"的记录相冲突，那条记录已过期（另有 `p41_var_self_droppable.ql` 证明 droppable 类型上的 `var self` 能过 check，只是运行到 drop glue 时 ICE）。
 
@@ -196,7 +196,7 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 | 候选 | 优点 | 为什么否 |
 | --- | --- | --- |
 | 加生命周期引用 `&'a T` + 借用检查（Rust 路线） | 方法不再复制接收者；悬垂可查 | 需要一个完整的 region/生命周期推断、一套新的类型语法、一套新的错误信息；而标准库的设计**已经把所有权押在 `Drop` + 移动上**（`stdlib-api.md` 规则 8/9），生命周期是另一条平行的机制，两条同时长会把语言的教学面翻倍。另外 `principles.md:31` 的目标是"借用与移动推断"，但**推断**可以先用"复制 + 移动检查"满足，不需要新的类型构造 |
-| 只加 `&self`（无生命周期，"方法接收者不可移动"） | 方法不复制接收者，语法面最小 | 只要有 `&T` 就能逃出作用域（`p60` 已证明裸地址能逃），"不可移动的接收者"必须有生命周期才安全；只加一半会得到一个**看起来安全但可悬垂**的类型 |
+| 只加 `&self`（无生命周期，"方法接收者按 place 传、不可写"） | 方法不复制接收者，语法面最小 | **已采纳（2026-12-05）**，但按下面的口径：`&self` 不是类型、不是引用值，只是"这个接收者按 place 传、方法体不许写它"的一种拼写，所以不会造出可逃逸的 `&T`；缺失的仍是**生命周期检查**（`p60` 的裸地址照样能逃），`unsafe` 的责任不变，裸指针 + 显式 `unsafe` 仍是需要共享所有权时的唯一工具 |
 | **不加，保持裸指针 + 显式 `unsafe`**（选这条） | 语义面不扩大；`unsafe` 把责任明确交回给写的人；性能问题留在 ABI 层（`builtin-methods.md` 允许的"接收者按引用传"优化自由度内解决） | 代价：每个方法复制接收者，大聚合上的方法很贵 |
 
 选第三条，并给一条明确的缓解：**性能走 ABI 优化，不走语法**。`builtin-methods.md` A.3 已经把"接收者按值"与"接收者按引用传"的差别定为实现自由度 —— 也就是说，`fn size(self)` 的**语义**是拿一份副本（不可观察差异，因为它不修改原值），而**实现**可以只传地址。这条优化今天的落点是 `crates/ql-mir/src/lower.rs:676 fn takes_receiver`（为真时把 `*object` 经 `lower_expr_to_operand` 降成普通 `CallArgument`，接收者与普通实参走同一条路径）；旧版记的 `:1834-1842` 已漂移（今天 `:1834-1840` 是 `If` 分支的 `lower_scoped_block` 调用）。要动就在 codegen 侧动，不动类型系统。
