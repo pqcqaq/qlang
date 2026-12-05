@@ -1,6 +1,6 @@
 # 当前支持基线
 
-> 最后同步：2026-12-05
+> 最后同步：2026-12-06
 
 这页是其它文档的唯一事实来源。每条能力写清生效范围和证据入口。没有证据的说法不写。
 
@@ -11,12 +11,12 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（189 个 .rs、806 个 `#[test]`；2026-12-05 实测） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（189 个 .rs、822 个 `#[test]`；2026-12-06 实测） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（446 个 .ql）、`tests/codegen/pass/`（174 个 golden：161 个 .ll + 6 个 .h + 7 个 .txt；2026-12-05 实测） |
+| 代码生成 golden | `fixtures/codegen/pass/`（455 个 .ql）、`tests/codegen/pass/`（183 个 golden：170 个 .ll + 6 个 .h + 7 个 .txt；2026-12-06 实测） |
 | 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（21 组 .ql + .stderr） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
-| 可执行 smoke | `ramdon_tests/`（326 个跟踪文件：`executable_examples` 102 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README） |
+| 可执行 smoke | `ramdon_tests/`（334 个跟踪文件：`executable_examples` 110 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README；2026-12-06 实测） |
 
 规模：`crates/` 下 1098 个 .rs、499341 行（约 49.9 万，含测试）。提交 2723，最近提交 2026-12-05。
 
@@ -108,11 +108,13 @@ specialization 先把调用点展开成具体实例，实例本身已无泛型�
 
 `ql runtime` 打印 `runtime requirements: none` 这类要求清单。
 
-task runtime 目前由 codegen 内联。program mode 下这些符号以 IR 定义写进产物。
+旧 async 机器（S2 删除）的 task runtime 目前仍由 codegen 内联；program mode 下这些符号以 IR 定义写进产物。
 
-符号：`qlrt_async_frame_alloc`、`qlrt_async_task_create`、`qlrt_executor_spawn`、`qlrt_task_await`、`qlrt_task_result_release`。证据：`crates/ql-codegen-llvm/src/emitter.rs:7874` 的 `render_program_runtime_support`。
+旧钩子符号：`qlrt_async_frame_alloc`、`qlrt_async_task_create`、`qlrt_executor_spawn`、`qlrt_task_await`、`qlrt_task_result_release`。证据：`crates/ql-codegen-llvm/src/emitter.rs` 的 `render_program_runtime_support`。
 
-`ql-runtime` crate 本身只有能力枚举、hook 契约、trait 与 `InlineExecutor`。它不含任何 native 运行时实现。证据：`crates/ql-runtime/src/`（`capability.rs`、`hook.rs`、`executor.rs`）。
+`go`/`scope` 的 fiber task ABI（**实测于 2026-12-06**，S1.5）：`let handle = go f(args)` 产出仿射句柄 `Task[T]`，`handle.join()` 取回 `T` 并消费句柄、`handle.cancel()` 置协作取消位；语句式 `go f();` 与 `scope { ... }` 把任务挂到 nursery，nursery 出口按 spawn 顺序 join（嵌套 LIFO）。每个 `go` 站点生成一个 `__go_thunk_<callee>` 把实参从 env 搬到目标函数调用；codegen 只 `declare` ABI v1.1 的 `qlrt_task_spawn`/`qlrt_task_join`/`qlrt_task_free`/`qlrt_task_cancel`/`qlrt_task_cancelled`/`qlrt_scope_spawn`/`qlrt_scope_enter`/`qlrt_scope_exit`，IR 里不再出现内联并发运行时。可执行产物必须 `ql build/run/test --link-input <libql_runtime.a>`（Windows 需 `x86_64-pc-windows-gnu` target 的 staticlib）。证据：`crates/ql-mir/src/lower.rs`（`TaskSpawn`/`TaskJoin`/nursery 作用域）、`crates/ql-codegen-llvm/src/renderer.rs`（`render_task_spawn`）、IR 金样 `tests/codegen/pass/go_*.ll`、可执行例 `ramdon_tests/executable_examples/106`–`109`、`cargo test -p ql-cli --test codegen_concurrency_ir`。**仍不做**：`try_join`（显式 `Option[T]` 表示是 S2）、显式 `Task[T]` 类型注解语法、`std.task.detach`、`.qi` 里的并发标记；`.qi` 对含并发语法的包只保证不崩溃并输出 v1 头部（`crates/ql-cli/tests/fiber_interface_smoke.rs`）。
+
+`ql-runtime` crate 现在同时含两层：能力枚举 / hook 契约 / `InlineExecutor`（旧 async 用），以及 ABI v1.1 的 fiber 运行时实现（`crates/ql-runtime/src/fiber/`：栈池、`switch.S`、调度器、park/wake、14 个导出符号）。证据：`crates/ql-runtime/src/fiber/abi.rs`、`crates/ql-runtime/tests/fiber.rs`。
 
 ## CLI 与项目
 

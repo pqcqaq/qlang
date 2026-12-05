@@ -1,6 +1,6 @@
 # 自举路线图
 
-> 最后同步：2026-12-05。能力清单以 [当前支持基线](/roadmap/current-supported-surface) 为准；本页只保留自举的判断、阻塞项与推进切片。
+> 最后同步：2026-12-06。能力清单以 [当前支持基线](/roadmap/current-supported-surface) 为准；本页只保留自举的判断、阻塞项与推进切片。
 
 自举是 Qlang 的语言目标：用 Qlang 写 Qlang 编译器。本页把这条目标拆成判定标准、当前阻塞项和四个阶段。当前事实面以 [开发计划](/roadmap/development-plan) 与 [当前支持基线](/roadmap/current-supported-surface) 为准。
 
@@ -147,6 +147,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 函数返回 struct 与返回定长数组，调用点取值可用。
 - 函数返回 `Option` 与 `Result` 已能在调用点 lower（2026-11-30 实测，见 `### 没有 prelude`）。
 - `?` 有真实的错误传播语义（2026-12-01 起）。`let inner: Int = take(value)?` 在成功时取到内值、失败时从当前函数提前返回错误，返回前跑完本帧的 `defer` 与析构。实测于 2026-12-02：`use std.result.Result as Result` 的项目里成功路径退出 43、错误路径退出 39。操作数不是 `Result` 或 `Option` 时是类型错误，不再是语法接受。
+- `go`/`scope`/仿射 `Task[T]`（**实测于 2026-12-06**，S1.5）：`let handle = go f(args)` 得到句柄，`handle.join()` / `handle.cancel()` 消费句柄；语句式 `go f();` 与 `scope { ... }` 由 nursery 在出口按 spawn 顺序 join（嵌套 LIFO）。IR 金样 `tests/codegen/pass/go_*.ll`、可执行例 `ramdon_tests/executable_examples/106`–`109`。可执行产物需要 `--link-input` 指向 `ql-runtime` 的 staticlib（ABI v1.1）。仍未做：`try_join`、显式 `Task[T]` 类型注解语法（S2）。
 - 裸指针：`*const T` / `*mut T`、`&x` 取地址、`*p` 解引用、`none` 空值、`*p = v` 写穿、指针算术与相减、指针有序比较、指针互转与指针转整数（`==` / `!=` 含与 `none`）。多级指针与 struct 字段里的指针同样可用。`&arr[i]` / `&holder.field` 取地址自 2026-12-03 起可用。定长数组的运行期下标取值在 2026-12-05 起先 `icmp ult` 再 `getelementptr`，越界 `llvm.trap`（`crates/ql-cli/tests/array_index_bounds_trap.rs`）。未实现：裸指针 `*` 偏移的越界检查、整数转指针。
 
 ## 阶段

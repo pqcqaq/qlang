@@ -181,6 +181,8 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 | `qlrt_scope_enter` | `void ()` | 压入 nursery，之后语句式 `go` 挂到这里 |
 | `qlrt_scope_exit` | `void ()` | join 本 nursery 全部挂载任务后弹出 |
 
+- **A-04 链接方式（S1.5 接线，实测于 2026-12-06）。** codegen 对 14 个符号只发 `declare`，不在产物里内联运行时；可执行产物必须把 `ql-runtime` 的静态库交给链接器：`ql build/run/test <path> --link-input <libql_runtime.a>`（可重复，路径按调用目录解析）。`crates/ql-runtime` 的 `crate-type` 同时是 `["rlib", "staticlib"]`（Rust 侧仍按 rlib 依赖）。Windows 上 `ql-runtime` 的 staticlib 是 `x86_64-pc-windows-gnu` ABI（需 `rustup target add x86_64-pc-windows-gnu`）；driver 在存在外部链接输入时自动追加 `ws2_32`/`userenv`/`bcrypt`/`ntdll` 等 Rust std 需要的系统库，纯 QL 链接行为不变。没传 `--link-input` 时链接期报 `undefined symbol: qlrt_task_*`，不会退化成同步调用。
+
 - **A-03 绑定与所有权。** `join` = `qlrt_task_join` + 读结果 + `qlrt_task_free`；`try_join` 未完成时 = `qlrt_task_try_join` 为假 → 转后台；`cancel` = `qlrt_task_cancel` + 转后台；`detach` = 转后台。转后台任务 MUST 在结束后由运行时释放记录、栈与结果缓冲。语句式任务由 `qlrt_scope_exit` 统一 join + free，调用方 MUST NOT 再手动 `qlrt_task_free`（S0 对挂靠 scope 的任务 free 会 trap）。`env` 与结果缓冲归任务所有；`join` 把结果所有权移交给调用者后任务即释放；栈归任务，`qlrt_task_free` 归还栈池。
 
 ## 8. 栈、内存、调度与取消
@@ -252,7 +254,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 | 阶段 | 内容 | 入口条件 | 出口条件（验收） | 状态 |
 |---|---|---|---|---|
 | **S0** | `ql-runtime` 真调度器：栈池、`switch.S`、14 个 ABI 符号、park/wake、溢出陷阱 | ABI v1.1 冻结（task-131） | `cargo test -p ql-runtime` 4+14+10 绿（切换往返、FIFO、scope、park/wake、溢出/死锁 trap） | 完成（`87586e4b`） |
-| **S1** | 编译器表面：`go`/`scope`/`Task[T]` 全链路、仿射诊断、`.qi` 去前缀、thunk、`concurrency_*` 金样 | S0 已冻结 ABI v1.1（§7） | `cargo test -p ql-cli --test codegen_concurrency_ir` + `[UI]` 负例 + `[EXE]` 新并发例 | 待派（task-133） |
+| **S1** | 编译器表面：`go`/`scope`/`Task[T]` 全链路、仿射诊断、`.qi` 去前缀、thunk、`concurrency_*` 金样 | S0 已冻结 ABI v1.1（§7） | `cargo test -p ql-cli --test codegen_concurrency_ir` + `[UI]` 负例 + `[EXE]` 新并发例 | 完成（S1.5 接线，实测于 2026-12-06；`codegen_concurrency_ir` 2 passed、fiber 可执行例 106–109 退出码 42/7/0/5、`ql-runtime` staticlib 经 `--link-input` 链入） |
 | **S2** | 删旧栈：lexer→codegen 的 async 机器、6 钩子、`InlineExecutor`；迁移 222 例；重录/删金样；codemod | S1 合入 | `cargo test -p ql-cli --test executable_examples` 全绿；`rg async` 为 0；`cargo test --workspace` | 未开始 |
 | **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | 未开始 |
 | **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | 未开始 |
