@@ -41,6 +41,7 @@ pub(crate) fn print_usage() {
     );
     eprintln!("  ql ffi header <file> [--surface exports|imports|both] [-o <output>]");
     eprintln!("  ql fmt <file> [--write]");
+    eprintln!("  ql fix --async <file-or-dir> [--write]");
     eprintln!("  ql mir <file>");
     eprintln!("  ql ownership <file>");
     eprintln!("  ql runtime <file>");

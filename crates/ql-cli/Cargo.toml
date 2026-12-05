@@ -15,6 +15,7 @@ ql-ast.workspace = true
 ql-diagnostics.workspace = true
 ql-driver.workspace = true
 ql-fmt.workspace = true
+ql-lexer.workspace = true
 ql-parser.workspace = true
 ql-project.workspace = true
 ql-runtime.workspace = true

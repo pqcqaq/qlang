@@ -65,6 +65,7 @@ mod dependency_bridge_reporting;
 mod dependency_bridge_source_modules;
 mod dependency_generic_bridge;
 mod ffi_command;
+mod fix_command;
 mod fmt_command;
 mod package_sibling_merge;
 mod project_dependencies;
@@ -132,6 +133,7 @@ fn run() -> Result<(), u8> {
     match command.as_str() {
         "check" => check_command::check_cli_path(args),
         "fmt" => fmt_command::fmt_path(args),
+        "fix" => fix_command::fix_path(args),
         "mir" => analysis_commands::mir_path(&mut args),
         "ownership" => analysis_commands::ownership_path(&mut args),
         "runtime" => analysis_commands::runtime_path(&mut args),

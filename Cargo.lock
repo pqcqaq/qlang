@@ -462,6 +462,7 @@ dependencies = [
  "ql-diagnostics",
  "ql-driver",
  "ql-fmt",
+ "ql-lexer",
  "ql-parser",
  "ql-project",
  "ql-runtime",
