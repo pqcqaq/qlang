@@ -1,13 +1,13 @@
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
-    let first_task = worker(1)
-    let second_task = worker(2)
-    let first_running = spawn first_task
-    let second_running = spawn second_task
-    let first = await first_running
-    let second = await second_running
+fn main() -> Int {
+    let first_task = go worker(1)
+    let second_task = go worker(2)
+    let first_running = first_task
+    let second_running = second_task
+    let first = first_running.join()
+    let second = second_running.join()
     return first + second
 }

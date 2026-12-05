@@ -1,16 +1,16 @@
 use make_handle as run
 
 fn make_handle(value: Int) -> Task[Int] {
-    return worker(value)
+    return go worker(value)
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var total = 0
-    for await value in [run(value: 20), run(value: 22)] {
+    for __task in [run(value: 20), run(value: 22)] { let value = __task.join();
         total = total + value
     }
     return total

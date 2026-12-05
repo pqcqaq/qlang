@@ -3,41 +3,41 @@ struct Pending {
     value: Int,
 }
 
-async fn left() -> Int {
+fn left() -> Int {
     return 1
 }
 
-async fn right() -> Int {
+fn right() -> Int {
     return 2
 }
 
-async fn tuple_outer() -> (Task[Int], Task[Int]) {
-    return (left(), right())
+fn tuple_outer() -> (Task[Int], Task[Int]) {
+    return (go left(), go right())
 }
 
-async fn array_outer() -> [Task[Int]; 2] {
-    return [left(), right()]
+fn array_outer() -> [Task[Int]; 2] {
+    return [go left(), go right()]
 }
 
-async fn nested_outer() -> [Pending; 2] {
+fn nested_outer() -> [Pending; 2] {
     return [
-        Pending { task: left(), value: 10 },
-        Pending { task: right(), value: 20 },
+        Pending { task: go left(), value: 10 },
+        Pending { task: go right(), value: 20 },
     ]
 }
 
-async fn main() -> Int {
-    let pair = await tuple_outer()
-    let first = await pair[0]
-    let second = await pair[1]
+fn main() -> Int {
+    let pair = tuple_outer()
+    let first = pair[0].join()
+    let second = pair[1].join()
 
-    let tasks = await array_outer()
-    let third = await tasks[0]
-    let fourth = await tasks[1]
+    let tasks = array_outer()
+    let third = tasks[0].join()
+    let fourth = tasks[1].join()
 
-    let pending = await nested_outer()
-    let fifth = await pending[0].task
-    let sixth = await pending[1].task
+    let pending = nested_outer()
+    let fifth = pending[0].task.join()
+    let sixth = pending[1].task.join()
 
     return first
         + second

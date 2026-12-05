@@ -11,15 +11,15 @@ struct TaskPair {
     right: Task[Wrap],
 }
 
-async fn worker() -> Wrap {
+fn worker() -> Wrap {
     return Wrap { values: [] }
 }
 
-async fn outer() -> Task[Wrap] {
-    return worker()
+fn outer() -> Task[Wrap] {
+    return go worker()
 }
 
-async fn take_zero(values: [Int; 0], wrap: Wrap, nested: [[Int; 0]; 1]) -> Wrap {
+fn take_zero(values: [Int; 0], wrap: Wrap, nested: [[Int; 0]; 1]) -> Wrap {
     return wrap
 }
 
@@ -27,32 +27,32 @@ fn score(value: Wrap) -> Int {
     return 1
 }
 
-async fn main() -> Int {
-    let zero = await take_zero([], Wrap { values: [] }, [[]])
+fn main() -> Int {
+    let zero = take_zero([], Wrap { values: [] }, [[]])
 
-    let next = await outer()
-    let nested = await next
+    let next = outer()
+    let nested = next.join()
 
-    var tuple = (worker(), worker())
-    let tuple_first = await tuple[0]
-    tuple[0] = worker()
-    let tuple_second = await tuple[0]
+    var tuple = (go worker(), go worker())
+    let tuple_first = tuple[0].join()
+    tuple[0] = go worker()
+    let tuple_second = tuple[0].join()
 
-    var array = [worker(), worker()]
-    let array_first = await array[0]
-    array[0] = worker()
-    let array_second = await array[0]
+    var array = [go worker(), go worker()]
+    let array_first = array[0].join()
+    array[0] = go worker()
+    let array_second = array[0].join()
 
-    var pair = TaskPair { left: worker(), right: worker() }
-    let struct_first = await pair.left
-    pair.left = worker()
-    let struct_second = await pair.left
+    var pair = TaskPair { left: go worker(), right: go worker() }
+    let struct_first = pair.left.join()
+    pair.left = go worker()
+    let struct_second = pair.left.join()
 
-    var tasks = [worker(), worker()]
+    var tasks = [go worker(), go worker()]
     let slot = Slot { value: 0 }
-    let dynamic_first = await tasks[slot.value]
-    tasks[slot.value] = worker()
-    let dynamic_second = await tasks[slot.value]
+    let dynamic_first = tasks[slot.value].join()
+    tasks[slot.value] = go worker()
+    let dynamic_second = tasks[slot.value].join()
 
     return score(zero)
         + score(nested)

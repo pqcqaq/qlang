@@ -1,15 +1,15 @@
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn make_pair(base: Int) -> ([Task[Int]; 2], Int) {
-    return ([worker(base), worker(base + 2)], 0)
+fn make_pair(base: Int) -> ([Task[Int]; 2], Int) {
+    return ([go worker(base), go worker(base + 2)], 0)
 }
 
-async fn main() -> Int {
-    let pair = await make_pair(20)
+fn main() -> Int {
+    let pair = make_pair(20)
     var total = 0
-    for await value in pair[0] {
+    for __task in pair[0] { let value = __task.join();
         total = total + value
     }
     return total

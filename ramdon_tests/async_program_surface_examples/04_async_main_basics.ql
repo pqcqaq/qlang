@@ -1,13 +1,13 @@
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
 fn make_handle(value: Int) -> Task[Int] {
-    return worker(value)
+    return go worker(value)
 }
 
 fn local_return_handle(value: Int) -> Task[Int] {
-    let task = worker(value)
+    let task = go worker(value)
     return task
 }
 
@@ -15,28 +15,28 @@ fn forward(task: Task[Int]) -> Task[Int] {
     return task
 }
 
-async fn main() -> Int {
-    let direct = await worker(1)
+fn main() -> Int {
+    let direct = worker(1)
 
-    let bound = worker(2)
-    let bound_value = await bound
+    let bound = go worker(2)
+    let bound_value = bound.join()
 
-    let running = spawn worker(3)
-    let spawned = await running
+    let running = go worker(3)
+    let spawned = running.join()
 
     let helper = make_handle(4)
-    let helper_value = await helper
+    let helper_value = helper.join()
 
     let local_returned = local_return_handle(5)
-    let local_returned_value = await local_returned
+    let local_returned_value = local_returned.join()
 
     let forwarded_source = make_handle(6)
     let forwarded = forward(forwarded_source)
-    let forwarded_value = await forwarded
+    let forwarded_value = forwarded.join()
 
     let spawned_source = make_handle(7)
-    let spawned_running = spawn forward(spawned_source)
-    let spawned_forwarded_value = await spawned_running
+    let spawned_running = forward(spawned_source)
+    let spawned_forwarded_value = spawned_running.join()
 
     return direct
         + bound_value

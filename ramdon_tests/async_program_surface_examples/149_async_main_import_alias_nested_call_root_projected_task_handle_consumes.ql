@@ -31,14 +31,14 @@ struct DeepEnvelope {
     outer: BundleEnvelope,
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
 fn tuple_env(base: Int) -> TupleEnvelope {
     return TupleEnvelope {
         payload: TuplePayload {
-            values: (worker(base), worker(base + 1)),
+            values: (go worker(base), go worker(base + 1)),
         },
     }
 }
@@ -46,8 +46,8 @@ fn tuple_env(base: Int) -> TupleEnvelope {
 fn pair_env(base: Int) -> PairEnvelope {
     return PairEnvelope {
         payload: Pair {
-            left: worker(base),
-            right: worker(base + 1),
+            left: go worker(base),
+            right: go worker(base + 1),
         },
     }
 }
@@ -56,18 +56,18 @@ fn deep_env(base: Int) -> DeepEnvelope {
     return DeepEnvelope {
         outer: BundleEnvelope {
             payload: Bundle {
-                tasks: [worker(base), worker(base + 1)],
+                tasks: [go worker(base), go worker(base + 1)],
             },
         },
     }
 }
 
-async fn main() -> Int {
-    let first = await tuples(10).payload.values[0]
-    let running = spawn pairs(11).payload.left
-    let third = await deep(20).outer.payload.tasks[0]
-    let last_running = spawn deep(0).outer.payload.tasks[1]
-    let second = await running
-    let last = await last_running
+fn main() -> Int {
+    let first = tuples(10).payload.values[0].join()
+    let running = pairs(11).payload.left
+    let third = deep(20).outer.payload.tasks[0].join()
+    let last_running = deep(0).outer.payload.tasks[1]
+    let second = running.join()
+    let last = last_running.join()
     return first + second + third + last
 }

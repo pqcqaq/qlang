@@ -1,13 +1,13 @@
 use worker as run
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
-    let pending = (run(value: 20), run(value: 22))
-    let first = await pending[0]
-    let running = spawn pending[1]
-    let second = await running
+fn main() -> Int {
+    let pending = (go run(value: 20), go run(value: 22))
+    let first = pending[0].join()
+    let running = pending[1]
+    let second = running.join()
     return first + second
 }

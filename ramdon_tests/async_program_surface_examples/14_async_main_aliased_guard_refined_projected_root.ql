@@ -6,21 +6,21 @@ struct Slot {
     value: Int,
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var pending = Pending {
-        tasks: [worker(7), worker(11)],
+        tasks: [go worker(7), go worker(11)],
     }
     let slot = Slot { value: 0 }
     let alias = pending.tasks
     if slot.value == 0 {
-        let first = await alias[slot.value]
-        pending.tasks[0] = worker(first + 3)
+        let first = alias[slot.value].join()
+        pending.tasks[0] = go worker(first + 3)
     }
-    let second = await alias[0]
-    let tail = await pending.tasks[1]
+    let second = alias[0].join()
+    let tail = pending.tasks[1].join()
     return second + tail
 }

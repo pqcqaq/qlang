@@ -4,13 +4,13 @@ fn forward(task: Task[Int]) -> Task[Int] {
     return task
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
-    let first = await forward(run(value: 20))
-    let running = spawn forward(run(value: 22))
-    let second = await running
+fn main() -> Int {
+    let first = forward(go run(value: 20)).join()
+    let running = forward(go run(value: 22))
+    let second = running.join()
     return first + second
 }

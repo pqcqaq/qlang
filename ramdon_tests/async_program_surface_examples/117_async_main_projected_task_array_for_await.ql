@@ -2,18 +2,18 @@ struct Pending {
     tasks: [Task[Int]; 2],
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
 fn make_pending(base: Int) -> Pending {
-    return Pending { tasks: [worker(base), worker(base + 2)] }
+    return Pending { tasks: [go worker(base), go worker(base + 2)] }
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     let pending = make_pending(20)
     var total = 0
-    for await value in pending.tasks {
+    for __task in pending.tasks { let value = __task.join();
         total = total + value
     }
     return total

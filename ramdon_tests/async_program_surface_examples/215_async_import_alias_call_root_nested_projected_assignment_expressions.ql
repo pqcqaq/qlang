@@ -17,12 +17,12 @@ fn make_env() -> Env {
     return Env { holder: Holder { pair: Pair { value: 1, values: [2, 3] } } }
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
-    let first = env().holder.pair.value = await worker(4)
+fn main() -> Int {
+    let first = env().holder.pair.value = worker(4)
     let second = env().holder.pair.values[1] = first + 6
     return first + second
 }

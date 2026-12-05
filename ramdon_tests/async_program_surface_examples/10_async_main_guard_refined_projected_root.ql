@@ -6,30 +6,30 @@ struct Pending {
     tasks: [Task[Int]; 2],
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn guard_refined(index: Int) -> Int {
-    var tasks = [worker(10), worker(20)]
+fn guard_refined(index: Int) -> Int {
+    var tasks = [go worker(10), go worker(20)]
     if index == 0 {
-        let first = await tasks[index]
-        tasks[0] = worker(first + 5)
+        let first = tasks[index].join()
+        tasks[0] = go worker(first + 5)
     }
-    let refreshed = await tasks[0]
-    let tail = await tasks[1]
+    let refreshed = tasks[0].join()
+    let tail = tasks[1].join()
     return refreshed + tail
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var pending = Pending {
-        tasks: [worker(3), worker(4)],
+        tasks: [go worker(3), go worker(4)],
     }
     let slot = Slot { value: 0 }
-    let first = await pending.tasks[slot.value]
-    pending.tasks[slot.value] = worker(first + 7)
-    let refreshed = await pending.tasks[slot.value]
-    let helper_total = await guard_refined(0)
-    let tail = await pending.tasks[1]
+    let first = pending.tasks[slot.value].join()
+    pending.tasks[slot.value] = go worker(first + 7)
+    let refreshed = pending.tasks[slot.value].join()
+    let helper_total = guard_refined(0)
+    let tail = pending.tasks[1].join()
     return helper_total + refreshed + tail
 }

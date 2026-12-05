@@ -12,7 +12,7 @@ struct Envelope {
     tail: Task[Int],
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
@@ -24,26 +24,26 @@ fn forward(task: Task[Int]) -> Task[Int] {
     return task
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     let row = choose()
     let slots = [row, row]
     let alias_slots = slots
     var pending = Pending {
-        tasks: [worker(9), worker(14)],
-        tail: worker(17),
+        tasks: [go worker(9), go worker(14)],
+        tail: go worker(17),
     }
     let alias = pending.tasks
-    let first = await alias[alias_slots[row]]
-    pending.tasks[slots[row]] = worker(first + 9)
+    let first = alias[alias_slots[row]].join()
+    pending.tasks[slots[row]] = go worker(first + 9)
     let env = Envelope {
         bundle: Bundle {
-            tasks: [forward(alias[alias_slots[row]]), worker(24)],
+            tasks: [forward(alias[alias_slots[row]]), go worker(24)],
         },
         tail: pending.tail,
     }
-    let running = spawn env.bundle.tasks[0]
-    let second = await running
-    let extra = await env.bundle.tasks[1]
-    let tail = await env.tail
+    let running = env.bundle.tasks[0]
+    let second = running.join()
+    let extra = env.bundle.tasks[1].join()
+    let tail = env.tail.join()
     return second + extra + tail
 }

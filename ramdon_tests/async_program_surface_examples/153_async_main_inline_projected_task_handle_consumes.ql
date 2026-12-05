@@ -19,41 +19,41 @@ struct DeepEnvelope {
     outer: BundleEnvelope,
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
-    let first = await (TuplePayload {
-        values: (worker(10), worker(11)),
+fn main() -> Int {
+    let first = (TuplePayload {
+        values: (go worker(10), go worker(11)),
     })
-        .values[0]
-    let running = spawn (Pair {
-        left: worker(11),
-        right: worker(12),
+        .values[0].join()
+    let running = (Pair {
+        left: go worker(11),
+        right: go worker(12),
     })
         .left
-    let third = await (DeepEnvelope {
+    let third = (DeepEnvelope {
         outer: BundleEnvelope {
             payload: Bundle {
-                tasks: [worker(20), worker(21)],
+                tasks: [go worker(20), go worker(21)],
             },
         },
     })
         .outer
         .payload
-        .tasks[0]
-    let last_running = spawn (DeepEnvelope {
+        .tasks[0].join()
+    let last_running = (DeepEnvelope {
         outer: BundleEnvelope {
             payload: Bundle {
-                tasks: [worker(0), worker(1)],
+                tasks: [go worker(0), go worker(1)],
             },
         },
     })
         .outer
         .payload
         .tasks[1]
-    let second = await running
-    let last = await last_running
+    let second = running.join()
+    let last = last_running.join()
     return first + second + third + last
 }

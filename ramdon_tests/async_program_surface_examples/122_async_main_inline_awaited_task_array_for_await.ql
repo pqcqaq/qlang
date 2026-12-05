@@ -1,14 +1,14 @@
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn make_tasks(base: Int) -> [Task[Int]; 2] {
-    return [worker(base), worker(base + 2)]
+fn make_tasks(base: Int) -> [Task[Int]; 2] {
+    return [go worker(base), go worker(base + 2)]
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var total = 0
-    for await value in await make_tasks(20) {
+    for __task in make_tasks(20) { let value = __task.join();
         total = total + value
     }
     return total

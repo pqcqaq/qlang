@@ -1,16 +1,16 @@
 use make_handle as run
 
 fn make_handle(value: Int) -> Task[Int] {
-    return worker(value)
+    return go worker(value)
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
-    let first = await run(value: 20)
-    let running = spawn run(value: 22)
-    let second = await running
+fn main() -> Int {
+    let first = run(value: 20).join()
+    let running = run(value: 22)
+    let second = running.join()
     return first + second
 }

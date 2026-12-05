@@ -7,7 +7,7 @@ struct TaskPair {
     right: Task[Wrap],
 }
 
-async fn worker() -> Wrap {
+fn worker() -> Wrap {
     return Wrap { values: [] }
 }
 
@@ -15,29 +15,29 @@ fn score(value: Wrap) -> Int {
     return 1
 }
 
-async fn main() -> Int {
-    var tuple = (worker(), worker())
-    let tuple_first = await tuple[0]
-    tuple[0] = worker()
-    let tuple_second = await tuple[0]
+fn main() -> Int {
+    var tuple = (go worker(), go worker())
+    let tuple_first = tuple[0].join()
+    tuple[0] = go worker()
+    let tuple_second = tuple[0].join()
 
-    var array = [worker(), worker()]
-    let array_first = await array[0]
-    array[0] = worker()
-    let array_second = await array[0]
+    var array = [go worker(), go worker()]
+    let array_first = array[0].join()
+    array[0] = go worker()
+    let array_second = array[0].join()
 
-    var pair = TaskPair { left: worker(), right: worker() }
-    let struct_first = await pair.left
-    pair.left = worker()
-    let struct_second = await pair.left
+    var pair = TaskPair { left: go worker(), right: go worker() }
+    let struct_first = pair.left.join()
+    pair.left = go worker()
+    let struct_second = pair.left.join()
 
     let flag = true
-    var conditional = [worker(), worker()]
+    var conditional = [go worker(), go worker()]
     if flag {
-        let first = await conditional[0]
-        conditional[0] = worker()
+        let first = conditional[0].join()
+        conditional[0] = go worker()
     }
-    let conditional_value = await conditional[0]
+    let conditional_value = conditional[0].join()
 
     return score(tuple_first)
         + score(tuple_second)

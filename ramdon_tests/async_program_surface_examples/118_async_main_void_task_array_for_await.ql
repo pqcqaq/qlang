@@ -1,10 +1,10 @@
-async fn ping() -> Void {
+fn ping() -> Void {
     return
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var total = 0
-    for await _ in [ping(), ping()] {
+    for __task in [go ping(), go ping()] { __task.join();
         total = total + 1
     }
     return total

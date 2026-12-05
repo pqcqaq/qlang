@@ -34,7 +34,7 @@ struct DeepTaskEnvelope {
     outer: TaskArrayEnvelope,
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
@@ -57,7 +57,7 @@ fn tuple_env(base: Int) -> ScalarTupleEnvelope {
 fn task_tuple_env(base: Int) -> TaskTupleEnvelope {
     return TaskTupleEnvelope {
         payload: TaskTuplePayload {
-            values: (worker(base), worker(base + 1)),
+            values: (go worker(base), go worker(base + 1)),
         },
     }
 }
@@ -66,24 +66,24 @@ fn deep_task_env(base: Int) -> DeepTaskEnvelope {
     return DeepTaskEnvelope {
         outer: TaskArrayEnvelope {
             payload: TaskArrayPayload {
-                tasks: [worker(base), worker(base + 1)],
+                tasks: [go worker(base), go worker(base + 1)],
             },
         },
     }
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var total = 0
-    for await value in array_env(8).payload.values {
+    for value in array_env(8).payload.values {
         total = total + value
     }
-    for await value in tuple_env(4).payload.values {
+    for value in tuple_env(4).payload.values {
         total = total + value
     }
-    for await value in task_tuple_env(2).payload.values {
+    for __task in task_tuple_env(2).payload.values { let value = __task.join();
         total = total + value
     }
-    for await value in deep_task_env(5).outer.payload.tasks {
+    for __task in deep_task_env(5).outer.payload.tasks { let value = __task.join();
         total = total + value
     }
     return total

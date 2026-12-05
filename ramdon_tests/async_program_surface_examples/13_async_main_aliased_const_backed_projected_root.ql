@@ -4,18 +4,18 @@ struct Pending {
 
 const INDEX: Int = 0
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var pending = Pending {
-        tasks: [worker(6), worker(9)],
+        tasks: [go worker(6), go worker(9)],
     }
     let alias = pending.tasks
-    let first = await alias[INDEX]
-    pending.tasks[0] = worker(first + 2)
-    let second = await alias[INDEX]
-    let tail = await pending.tasks[1]
+    let first = alias[INDEX].join()
+    pending.tasks[0] = go worker(first + 2)
+    let second = alias[INDEX].join()
+    let tail = pending.tasks[1].join()
     return second + tail
 }

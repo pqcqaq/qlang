@@ -7,19 +7,19 @@ struct Pair {
     right: Int,
 }
 
-async fn empty_values() -> [Int; 0] {
+fn empty_values() -> [Int; 0] {
     return []
 }
 
-async fn wrapped() -> Wrap {
+fn wrapped() -> Wrap {
     return Wrap { values: [] }
 }
 
-async fn spawned_wrap() -> Wrap {
+fn spawned_wrap() -> Wrap {
     return Wrap { values: [] }
 }
 
-async fn recursive_worker() -> (Pair, [Int; 2]) {
+fn recursive_worker() -> (Pair, [Int; 2]) {
     return (Pair { left: 1, right: 2 }, [3, 4])
 }
 
@@ -31,17 +31,17 @@ fn score_recursive(result: (Pair, [Int; 2])) -> Int {
     return result[0].left + result[0].right + result[1][0] + result[1][1]
 }
 
-async fn main() -> Int {
-    let zero_values = await empty_values()
-    let zero_value = await wrapped()
+fn main() -> Int {
+    let zero_values = empty_values()
+    let zero_value = wrapped()
 
-    let zero_task = spawn spawned_wrap()
-    let spawned_zero_value = await zero_task
+    let zero_task = go spawned_wrap()
+    let spawned_zero_value = zero_task.join()
 
-    let recursive_value = await recursive_worker()
+    let recursive_value = recursive_worker()
 
-    let recursive_task = spawn recursive_worker()
-    let spawned_recursive_value = await recursive_task
+    let recursive_task = go recursive_worker()
+    let spawned_recursive_value = recursive_task.join()
 
     return score_zero(zero_values, zero_value)
         + score_zero([], spawned_zero_value)

@@ -13,11 +13,11 @@ struct State {
     values: Pair,
 }
 
-async fn fetch_value(value: Int) -> Int {
+fn fetch_value(value: Int) -> Int {
     return value
 }
 
-async fn load_state(value: Int) -> State {
+fn load_state(value: Int) -> State {
     return State {
         values: Pair {
             left: value,
@@ -41,20 +41,20 @@ fn matches(expected: Int, value: Pair) -> Bool {
     return value.right == expected
 }
 
-async fn main() -> Int {
-    let first = await load_scalar(value: 20)
+fn main() -> Int {
+    let first = load_scalar(value: 20)
     let from_scalar = match first {
         current if shift(delta: 2, value: current) == 22 => 20,
         _ => 0,
     }
 
-    let second = await load_pairs(value: 20)
+    let second = load_pairs(value: 20)
     let from_projection = match second {
         current if check(expected: 22, value: current.values) => 20,
         _ => 0,
     }
 
-    let third = await load_pairs(value: 20)
+    let third = load_pairs(value: 20)
     let from_call_root = match third {
         current if check(expected: 22, value: make_pair(value: current.values.left)) => 22,
         _ => 0,

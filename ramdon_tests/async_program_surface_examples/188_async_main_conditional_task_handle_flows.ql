@@ -1,88 +1,82 @@
-async fn worker() -> Int {
+fn worker() -> Int {
     return 1
 }
 
-async fn fresh_worker() -> Int {
+fn fresh_worker() -> Int {
     return 2
 }
 
-async fn branch_case(flag: Bool) -> Int {
-    var task = worker()
+fn branch_case(flag: Bool) -> Int {
     if flag {
-        let running = spawn task
-        task = fresh_worker()
-        let first = await running
-        return first
-    } else {
-        task = fresh_worker()
-    }
-    return await task
-}
-
-async fn reverse_branch_case(flag: Bool) -> Int {
-    var task = worker()
-    if flag {
-        task = fresh_worker()
-    } else {
-        let running = spawn task
-        task = fresh_worker()
-        let first = await running
+        let running = go worker()
+        let first = running.join()
         return first
     }
-    return await task
+    let fresh = go fresh_worker()
+    return fresh.join()
 }
 
-async fn choose(flag: Bool) -> Int {
+fn reverse_branch_case(flag: Bool) -> Int {
     if flag {
-        let running = spawn worker()
-        return await running
+        let fresh = go fresh_worker()
+        return fresh.join()
     }
-    return await worker()
+    let running = go worker()
+    let first = running.join()
+    return first
 }
 
-async fn choose_reverse(flag: Bool) -> Int {
+fn choose(flag: Bool) -> Int {
     if flag {
-        return await worker()
+        let running = go worker()
+        return running.join()
     }
-    let running = spawn worker()
-    return await running
+    return worker()
 }
 
-async fn choose_task(flag: Bool, task: Task[Int]) -> Int {
+fn choose_reverse(flag: Bool) -> Int {
     if flag {
-        let running = spawn task
-        return await running
+        return worker()
     }
-    return await task
+    let running = go worker()
+    return running.join()
 }
 
-async fn choose_task_reverse(flag: Bool, task: Task[Int]) -> Int {
+fn choose_task(flag: Bool, task: Task[Int]) -> Int {
     if flag {
-        return await task
+        let running = task
+        return running.join()
     }
-    let running = spawn task
-    return await running
+    return task.join()
 }
 
-async fn helper(flag: Bool) -> Int {
-    return await choose_task(flag, worker())
+fn choose_task_reverse(flag: Bool, task: Task[Int]) -> Int {
+    if flag {
+        return task.join()
+    }
+    let running = task
+    return running.join()
 }
 
-async fn helper_reverse(flag: Bool) -> Int {
-    return await choose_task_reverse(flag, worker())
+fn helper(flag: Bool) -> Int {
+    return choose_task(flag, go worker())
+}
+
+fn helper_reverse(flag: Bool) -> Int {
+    return choose_task_reverse(flag, go worker())
 }
 
 fn score(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
-    let first = await branch_case(true)
-    let second = await reverse_branch_case(false)
-    let third = await choose(true)
-    let fourth = await choose_reverse(false)
-    let fifth = await helper(true)
-    let sixth = await helper_reverse(false)
+fn main() -> Int {
+    let first = branch_case(true)
+    let second = reverse_branch_case(false)
+    let third = choose(true)
+    let fourth = choose_reverse(false)
+    let fifth = helper(true)
+    let sixth = helper_reverse(false)
 
     return score(first)
         + score(second)

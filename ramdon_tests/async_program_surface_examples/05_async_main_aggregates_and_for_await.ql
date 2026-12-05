@@ -3,19 +3,19 @@ struct Pair {
     right: Int,
 }
 
-async fn tuple_worker() -> (Bool, Int) {
+fn tuple_worker() -> (Bool, Int) {
     return (true, 2)
 }
 
-async fn array_worker() -> [Int; 3] {
+fn array_worker() -> [Int; 3] {
     return [3, 4, 5]
 }
 
-async fn pair_worker() -> Pair {
+fn pair_worker() -> Pair {
     return Pair { left: 6, right: 7 }
 }
 
-async fn combine(pair: Pair, values: [Int; 2]) -> Int {
+fn combine(pair: Pair, values: [Int; 2]) -> Int {
     return pair.left + pair.right + values[0] + values[1]
 }
 
@@ -34,16 +34,16 @@ fn score_pair(pair: Pair) -> Int {
     return pair.left + pair.right
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var total = 0
-    for await value in [1, 2, 3] {
+    for value in [1, 2, 3] {
         total = total + value
     }
 
-    let tuple_value = await tuple_worker()
-    let array_value = await array_worker()
-    let pair_value = await pair_worker()
-    let combined = await combine(Pair { left: 8, right: 9 }, [10, 11])
+    let tuple_value = tuple_worker()
+    let array_value = array_worker()
+    let pair_value = pair_worker()
+    let combined = combine(Pair { left: 8, right: 9 }, [10, 11])
 
     return total
         + score_tuple(tuple_value)

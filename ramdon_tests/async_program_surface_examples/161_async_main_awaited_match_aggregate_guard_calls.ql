@@ -7,7 +7,7 @@ struct State {
     values: Pair,
 }
 
-async fn load_state(value: Int) -> State {
+fn load_state(value: Int) -> State {
     return State {
         values: Pair {
             left: value,
@@ -27,14 +27,14 @@ fn matches(expected: Int, value: Pair) -> Bool {
     return value.right == expected
 }
 
-async fn main() -> Int {
-    let first = await load_state(value: 20)
+fn main() -> Int {
+    let first = load_state(value: 20)
     let from_projection = match first {
         current if matches(expected: 22, value: current.values) => 20,
         _ => 0,
     }
 
-    let second = await load_state(value: 20)
+    let second = load_state(value: 20)
     let from_call_root = match second {
         current if matches(expected: 22, value: pair(value: current.values.left)) => 22,
         _ => 0,

@@ -6,44 +6,44 @@ struct Pending {
     tasks: [Task[Int]; 2],
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
-    var literal_tasks = [worker(1), worker(2)]
-    let literal_first = await literal_tasks[0]
-    literal_tasks[0] = worker(literal_first + 2)
-    let literal_second = await literal_tasks[0]
+fn main() -> Int {
+    var literal_tasks = [go worker(1), go worker(2)]
+    let literal_first = literal_tasks[0].join()
+    literal_tasks[0] = go worker(literal_first + 2)
+    let literal_second = literal_tasks[0].join()
 
     let flag = true
-    var conditional_literal_tasks = [worker(3), worker(4)]
+    var conditional_literal_tasks = [go worker(3), go worker(4)]
     if flag {
-        let conditional_literal_first = await conditional_literal_tasks[0]
-        conditional_literal_tasks[0] = worker(conditional_literal_first + 2)
+        let conditional_literal_first = conditional_literal_tasks[0].join()
+        conditional_literal_tasks[0] = go worker(conditional_literal_first + 2)
     }
-    let conditional_literal_final = await conditional_literal_tasks[0]
+    let conditional_literal_final = conditional_literal_tasks[0].join()
 
     let slot = Slot { value: 0 }
 
-    var stable_dynamic_tasks = [worker(5), worker(6)]
-    let stable_dynamic_first = await stable_dynamic_tasks[slot.value]
-    stable_dynamic_tasks[slot.value] = worker(stable_dynamic_first + 2)
-    let stable_dynamic_second = await stable_dynamic_tasks[slot.value]
+    var stable_dynamic_tasks = [go worker(5), go worker(6)]
+    let stable_dynamic_first = stable_dynamic_tasks[slot.value].join()
+    stable_dynamic_tasks[slot.value] = go worker(stable_dynamic_first + 2)
+    let stable_dynamic_second = stable_dynamic_tasks[slot.value].join()
 
-    var conditional_dynamic_tasks = [worker(7), worker(8)]
+    var conditional_dynamic_tasks = [go worker(7), go worker(8)]
     if flag {
-        let conditional_dynamic_first = await conditional_dynamic_tasks[slot.value]
-        conditional_dynamic_tasks[slot.value] = worker(conditional_dynamic_first + 2)
+        let conditional_dynamic_first = conditional_dynamic_tasks[slot.value].join()
+        conditional_dynamic_tasks[slot.value] = go worker(conditional_dynamic_first + 2)
     }
-    let conditional_dynamic_final = await conditional_dynamic_tasks[slot.value]
+    let conditional_dynamic_final = conditional_dynamic_tasks[slot.value].join()
 
     var pending = Pending {
-        tasks: [worker(9), worker(10)],
+        tasks: [go worker(9), go worker(10)],
     }
-    let projected_root_first = await pending.tasks[slot.value]
-    pending.tasks[slot.value] = worker(projected_root_first + 2)
-    let projected_root_second = await pending.tasks[slot.value]
+    let projected_root_first = pending.tasks[slot.value].join()
+    pending.tasks[slot.value] = go worker(projected_root_first + 2)
+    let projected_root_second = pending.tasks[slot.value].join()
 
     return literal_first
         + literal_second

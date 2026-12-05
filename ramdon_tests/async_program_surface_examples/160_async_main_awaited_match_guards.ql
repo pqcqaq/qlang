@@ -7,11 +7,11 @@ struct State {
     slot: Slot,
 }
 
-async fn fetch_value(value: Int) -> Int {
+fn fetch_value(value: Int) -> Int {
     return value
 }
 
-async fn load_state(value: Int) -> State {
+fn load_state(value: Int) -> State {
     return State {
         slot: Slot {
             ready: true,
@@ -24,13 +24,13 @@ fn offset(delta: Int, value: Int) -> Int {
     return value + delta
 }
 
-async fn main() -> Int {
-    let first = await fetch_value(value: 20)
+fn main() -> Int {
+    let first = fetch_value(value: 20)
     let from_scalar = match first {
         current if offset(delta: 2, value: current) == 22 => 20,
         _ => 0,
     }
-    let second = await load_state(value: 22)
+    let second = load_state(value: 22)
     let from_aggregate = match second {
         current if current.slot.ready => current.slot.value,
         _ => 0,

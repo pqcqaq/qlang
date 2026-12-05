@@ -15,119 +15,119 @@ const ARITH_INDEX: Int = STEP - 1
 static BASE: Int = 2
 static ARITH_SLOT: Slot = Slot { value: BASE - 2 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn direct_guard_refine(index: Int) -> Int {
-    var tasks = [worker(1), worker(2)]
+fn direct_guard_refine(index: Int) -> Int {
+    var tasks = [go worker(1), go worker(2)]
     if index == 0 {
-        let first = await tasks[index]
-        tasks[0] = worker(first + 1)
+        let first = tasks[index].join()
+        tasks[0] = go worker(first + 1)
     }
-    let final_value = await tasks[0]
-    let tail = await tasks[1]
+    let final_value = tasks[0].join()
+    let tail = tasks[1].join()
     return final_value + tail
 }
 
-async fn projected_guard_refine() -> Int {
-    var tasks = [worker(3), worker(4)]
+fn projected_guard_refine() -> Int {
+    var tasks = [go worker(3), go worker(4)]
     let slot = Slot { value: 0 }
     if slot.value == 0 {
-        let first = await tasks[slot.value]
-        tasks[0] = worker(first + 1)
+        let first = tasks[slot.value].join()
+        tasks[0] = go worker(first + 1)
     }
-    let final_value = await tasks[0]
-    let tail = await tasks[1]
+    let final_value = tasks[0].join()
+    let tail = tasks[1].join()
     return final_value + tail
 }
 
-async fn aliased_projected_root_guard_refine() -> Int {
+fn aliased_projected_root_guard_refine() -> Int {
     var pending = Pending {
-        tasks: [worker(5), worker(6)],
+        tasks: [go worker(5), go worker(6)],
     }
     let slot = Slot { value: 0 }
     let alias = pending.tasks
     if slot.value == 0 {
-        let first = await alias[slot.value]
-        pending.tasks[0] = worker(first + 1)
+        let first = alias[slot.value].join()
+        pending.tasks[0] = go worker(first + 1)
     }
-    let final_value = await alias[0]
-    let tail = await pending.tasks[1]
+    let final_value = alias[0].join()
+    let tail = pending.tasks[1].join()
     return final_value + tail
 }
 
-async fn const_backed_alias_root_guard_refine() -> Int {
+fn const_backed_alias_root_guard_refine() -> Int {
     var pending = Pending {
-        tasks: [worker(7), worker(8)],
+        tasks: [go worker(7), go worker(8)],
     }
     let alias = pending.tasks
     let slot = Slot { value: INDEX }
     if slot.value == 0 {
-        let first = await alias[slot.value]
-        pending.tasks[0] = worker(first + 1)
+        let first = alias[slot.value].join()
+        pending.tasks[0] = go worker(first + 1)
     }
-    let final_value = await alias[0]
-    let tail = await pending.tasks[1]
+    let final_value = alias[0].join()
+    let tail = pending.tasks[1].join()
     return final_value + tail
 }
 
-async fn arithmetic_const_guard_refine() -> Int {
-    var tasks = [worker(9), worker(10)]
+fn arithmetic_const_guard_refine() -> Int {
+    var tasks = [go worker(9), go worker(10)]
     if ARITH_INDEX == 0 {
-        let first = await tasks[ARITH_INDEX]
-        tasks[0] = worker(first + 1)
+        let first = tasks[ARITH_INDEX].join()
+        tasks[0] = go worker(first + 1)
     }
-    let final_value = await tasks[0]
-    let tail = await tasks[1]
+    let final_value = tasks[0].join()
+    let tail = tasks[1].join()
     return final_value + tail
 }
 
-async fn arithmetic_projected_guard_refine() -> Int {
-    var tasks = [worker(11), worker(12)]
+fn arithmetic_projected_guard_refine() -> Int {
+    var tasks = [go worker(11), go worker(12)]
     let slot = Slot { value: 2 - 2 }
     if slot.value == 0 {
-        let first = await tasks[slot.value]
-        tasks[0] = worker(first + 1)
+        let first = tasks[slot.value].join()
+        tasks[0] = go worker(first + 1)
     }
-    let final_value = await tasks[0]
-    let tail = await tasks[1]
+    let final_value = tasks[0].join()
+    let tail = tasks[1].join()
     return final_value + tail
 }
 
-async fn arithmetic_const_alias_guard_refine() -> Int {
-    var tasks = [worker(13), worker(14)]
+fn arithmetic_const_alias_guard_refine() -> Int {
+    var tasks = [go worker(13), go worker(14)]
     if ARITH_INDEX_ALIAS == 0 {
-        let first = await tasks[ARITH_INDEX_ALIAS]
-        tasks[0] = worker(first + 1)
+        let first = tasks[ARITH_INDEX_ALIAS].join()
+        tasks[0] = go worker(first + 1)
     }
-    let final_value = await tasks[0]
-    let tail = await tasks[1]
+    let final_value = tasks[0].join()
+    let tail = tasks[1].join()
     return final_value + tail
 }
 
-async fn arithmetic_static_alias_projected_root_guard_refine() -> Int {
+fn arithmetic_static_alias_projected_root_guard_refine() -> Int {
     var pending = Pending {
-        tasks: [worker(15), worker(16)],
+        tasks: [go worker(15), go worker(16)],
     }
     let alias = pending.tasks
     if ARITH_SLOT_ALIAS.value == 0 {
-        let first = await alias[ARITH_SLOT_ALIAS.value]
-        pending.tasks[0] = worker(first + 1)
+        let first = alias[ARITH_SLOT_ALIAS.value].join()
+        pending.tasks[0] = go worker(first + 1)
     }
-    let final_value = await alias[0]
-    let tail = await pending.tasks[1]
+    let final_value = alias[0].join()
+    let tail = pending.tasks[1].join()
     return final_value + tail
 }
 
-async fn main() -> Int {
-    let first = await direct_guard_refine(0)
-    let second = await projected_guard_refine()
-    let third = await aliased_projected_root_guard_refine()
-    let fourth = await const_backed_alias_root_guard_refine()
-    let fifth = await arithmetic_const_guard_refine()
-    let sixth = await arithmetic_projected_guard_refine()
-    let seventh = await arithmetic_const_alias_guard_refine()
-    let eighth = await arithmetic_static_alias_projected_root_guard_refine()
+fn main() -> Int {
+    let first = direct_guard_refine(0)
+    let second = projected_guard_refine()
+    let third = aliased_projected_root_guard_refine()
+    let fourth = const_backed_alias_root_guard_refine()
+    let fifth = arithmetic_const_guard_refine()
+    let sixth = arithmetic_projected_guard_refine()
+    let seventh = arithmetic_const_alias_guard_refine()
+    let eighth = arithmetic_static_alias_projected_root_guard_refine()
     return first + second + third + fourth + fifth + sixth + seventh + eighth
 }

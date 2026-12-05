@@ -3,31 +3,31 @@ struct TaskPair {
     right: Task[Int],
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
-    var tuple = (worker(1), worker(2))
-    let tuple_first = await tuple[0]
-    let tuple_running = spawn tuple[1]
-    let tuple_spawned = await tuple_running
-    tuple[0] = worker(7)
-    let tuple_second = await tuple[0]
+fn main() -> Int {
+    var tuple = (go worker(1), go worker(2))
+    let tuple_first = tuple[0].join()
+    let tuple_running = tuple[1]
+    let tuple_spawned = tuple_running.join()
+    tuple[0] = go worker(7)
+    let tuple_second = tuple[0].join()
 
-    var array = [worker(3), worker(4)]
-    let array_first = await array[0]
-    let array_running = spawn array[1]
-    let array_spawned = await array_running
-    array[0] = worker(8)
-    let array_second = await array[0]
+    var array = [go worker(3), go worker(4)]
+    let array_first = array[0].join()
+    let array_running = array[1]
+    let array_spawned = array_running.join()
+    array[0] = go worker(8)
+    let array_second = array[0].join()
 
-    var pair = TaskPair { left: worker(5), right: worker(6) }
-    let struct_first = await pair.left
-    let struct_running = spawn pair.right
-    let struct_spawned = await struct_running
-    pair.left = worker(9)
-    let struct_second = await pair.left
+    var pair = TaskPair { left: go worker(5), right: go worker(6) }
+    let struct_first = pair.left.join()
+    let struct_running = pair.right
+    let struct_spawned = struct_running.join()
+    pair.left = go worker(9)
+    let struct_second = pair.left.join()
 
     return tuple_first
         + tuple_spawned

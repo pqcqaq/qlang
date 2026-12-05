@@ -28,13 +28,13 @@ static SELECTED: Int = match MATCH_KEY {
     _ => 0,
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     if ENABLED && STATE.ready {
-        return await worker(SELECTED)
+        return worker(SELECTED)
     }
     return 0
 }

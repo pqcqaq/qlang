@@ -1,10 +1,10 @@
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var total = 0
-    for await value in (worker(20), worker(22)) {
+    for __task in (go worker(20), go worker(22)) { let value = __task.join();
         total = total + value
     }
     return total

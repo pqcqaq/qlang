@@ -7,7 +7,7 @@ struct Pending {
     fallback: Task[Int],
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
@@ -15,42 +15,42 @@ fn choose() -> Int {
     return 0
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var index = 0
 
-    var tasks = [worker(1), worker(2)]
-    tasks[index] = worker(3)
-    let first = await tasks[0]
+    var tasks = [go worker(1), go worker(2)]
+    tasks[index] = go worker(3)
+    let first = tasks[0].join()
 
-    var precise = [worker(4), worker(5)]
+    var precise = [go worker(4), go worker(5)]
     let slot = Slot { value: 0 }
-    let second = await precise[slot.value]
-    precise[slot.value] = worker(second + 1)
-    let third = await precise[slot.value]
+    let second = precise[slot.value].join()
+    precise[slot.value] = go worker(second + 1)
+    let third = precise[slot.value].join()
 
     let pending = Pending {
-        tasks: [worker(6), worker(7)],
-        fallback: worker(8),
+        tasks: [go worker(6), go worker(7)],
+        fallback: go worker(8),
     }
-    let running = spawn pending.tasks[index]
-    let fourth = await running
-    let fifth = await pending.fallback
+    let running = pending.tasks[index]
+    let fourth = running.join()
+    let fifth = pending.fallback.join()
 
     var projected = Pending {
-        tasks: [worker(9), worker(10)],
-        fallback: worker(11),
+        tasks: [go worker(9), go worker(10)],
+        fallback: go worker(11),
     }
-    let sixth = await projected.tasks[slot.value]
-    projected.tasks[slot.value] = worker(sixth + 1)
-    let seventh = await projected.tasks[slot.value]
+    let sixth = projected.tasks[slot.value].join()
+    projected.tasks[slot.value] = go worker(sixth + 1)
+    let seventh = projected.tasks[slot.value].join()
 
     let row = choose()
-    var composed = [worker(12), worker(13)]
+    var composed = [go worker(12), go worker(13)]
     let slots = [row, row]
     let alias = slots
-    let eighth = await composed[alias[row]]
-    composed[slots[row]] = worker(eighth + 1)
-    let ninth = await composed[alias[row]]
+    let eighth = composed[alias[row]].join()
+    composed[slots[row]] = go worker(eighth + 1)
+    let ninth = composed[alias[row]].join()
 
     return first
         + second

@@ -10,11 +10,11 @@ struct FlagState {
     ready: Bool,
 }
 
-async fn fetch_flag(value: Bool) -> Bool {
+fn fetch_flag(value: Bool) -> Bool {
     return value
 }
 
-async fn fetch_value(value: Int) -> Int {
+fn fetch_value(value: Int) -> Int {
     return value
 }
 
@@ -46,20 +46,20 @@ fn seed(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
-    let first = await fetch_flag(value: true)
+fn main() -> Int {
+    let first = fetch_flag(value: true)
     let from_bool = match first {
         true if allow(extra: flag(pack(3)[slot(3)] == literal(4)), state: make(flag(pack(3)[slot(3)] == literal(4)))) => 10,
         false => 0,
     }
 
-    let second = await fetch_value(value: 3)
+    let second = fetch_value(value: 3)
     let from_inline = match second {
         current if [pack(current)[slot(current)], literal(8), literal(9)][0] == literal(4) => 12,
         _ => 0,
     }
 
-    let third = await fetch_value(value: 3)
+    let third = fetch_value(value: 3)
     let from_guard_call = match third {
         current if check(expected: literal(4), value: [pack(current)[slot(current)], literal(8), 9][0]) => 20,
         _ => 0,

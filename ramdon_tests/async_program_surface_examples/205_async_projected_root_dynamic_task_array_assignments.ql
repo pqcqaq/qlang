@@ -2,15 +2,15 @@ struct Pending {
     tasks: [Task[Int]; 2],
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var index = 1
-    var pending = Pending { tasks: [worker(3), worker(4)] }
-    pending.tasks[index] = worker(9)
-    let left = await pending.tasks[0]
-    let right = await pending.tasks[1]
+    var pending = Pending { tasks: [go worker(3), go worker(4)] }
+    pending.tasks[index] = go worker(9)
+    let left = pending.tasks[0].join()
+    let right = pending.tasks[1].join()
     return left + right
 }

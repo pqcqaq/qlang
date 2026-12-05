@@ -29,44 +29,44 @@ fn scalar(value: Int) -> Int {
     return value
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     var total = 0
-    for await value in (ScalarArrayPayload {
+    for value in (ScalarArrayPayload {
         values: [make_value(8), make_value(9)],
     })
         .values
     {
         total = total + value
     }
-    for await value in (ScalarTuplePayload {
+    for value in (ScalarTuplePayload {
         values: (make_value(4), make_value(5)),
     })
         .values
     {
         total = total + value
     }
-    for await value in (TaskTuplePayload {
-        values: (run(2), run(3)),
+    for __task in (TaskTuplePayload {
+        values: (go run(2), go run(3)),
     })
         .values
-    {
+    { let value = __task.join();
         total = total + value
     }
-    for await value in (DeepPending {
+    for __task in (DeepPending {
         outer: PendingEnvelope {
             payload: Pending {
-                tasks: [run(5), run(6)],
+                tasks: [go run(5), go run(6)],
             },
         },
     })
         .outer
         .payload
         .tasks
-    {
+    { let value = __task.join();
         total = total + value
     }
     return total

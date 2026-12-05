@@ -5,7 +5,7 @@ struct Bundle {
     values: [Int; 3],
 }
 
-async fn fetch_value(value: Int) -> Int {
+fn fetch_value(value: Int) -> Int {
     return value
 }
 
@@ -27,20 +27,20 @@ fn scalar_matches(value: Int, expected: Int) -> Bool {
     return value == expected
 }
 
-async fn main() -> Int {
-    let first = await fetch_value(value: 3)
+fn main() -> Int {
+    let first = fetch_value(value: 3)
     let from_projection = match first {
         current if pack(current).values[slot(current)] == 4 => 10,
         _ => 0,
     }
 
-    let second = await fetch_value(value: 3)
+    let second = fetch_value(value: 3)
     let from_direct_call = match second {
         current if ready(pack(current).values[slot(current)]) => 12,
         _ => 0,
     }
 
-    let third = await fetch_value(value: 3)
+    let third = fetch_value(value: 3)
     let from_guard_call = match third {
         current if check(value: pack(current).values[slot(current)], expected: 4) => 20,
         _ => 0,

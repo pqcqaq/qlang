@@ -3,15 +3,15 @@ struct Pair {
     right: Int,
 }
 
-async fn tuple_worker() -> (Bool, Int) {
+fn tuple_worker() -> (Bool, Int) {
     return (true, 1)
 }
 
-async fn array_worker() -> [Int; 3] {
+fn array_worker() -> [Int; 3] {
     return [2, 3, 4]
 }
 
-async fn pair_worker() -> Pair {
+fn pair_worker() -> Pair {
     return Pair { left: 5, right: 6 }
 }
 
@@ -30,14 +30,14 @@ fn score_pair(pair: Pair) -> Int {
     return pair.left + pair.right
 }
 
-async fn main() -> Int {
-    let tuple_task = spawn tuple_worker()
-    let array_task = spawn array_worker()
-    let pair_task = spawn pair_worker()
+fn main() -> Int {
+    let tuple_task = go tuple_worker()
+    let array_task = go array_worker()
+    let pair_task = go pair_worker()
 
-    let tuple_value = await tuple_task
-    let array_value = await array_task
-    let pair_value = await pair_task
+    let tuple_value = tuple_task.join()
+    let array_value = array_task.join()
+    let pair_value = pair_task.join()
 
     return score_tuple(tuple_value) + score_array(array_value) + score_pair(pair_value)
 }

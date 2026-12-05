@@ -10,11 +10,11 @@ struct State {
     ready: Bool,
 }
 
-async fn fetch_flag(value: Bool) -> Bool {
+fn fetch_flag(value: Bool) -> Bool {
     return value
 }
 
-async fn fetch_value(value: Int) -> Int {
+fn fetch_value(value: Int) -> Int {
     return value
 }
 
@@ -38,24 +38,24 @@ fn matches(value: Int, expected: Int) -> Bool {
     return value == expected
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     let config = Config {
         slot: Slot { value: 3 },
     }
 
-    let first = await fetch_flag(value: true)
+    let first = fetch_flag(value: true)
     let from_bool = match first {
         true if enabled(extra: bundle(config.slot.value)[offset(config.slot.value)] == 4, state: state(bundle(config.slot.value)[offset(config.slot.value)] == 4)) => 10,
         false => 0,
     }
 
-    let second = await fetch_value(value: 3)
+    let second = fetch_value(value: 3)
     let from_inline = match second {
         current if [bundle(config.slot.value)[offset(config.slot.value)], current + 5, 9][0] == 4 => 12,
         _ => 0,
     }
 
-    let third = await fetch_value(value: 3)
+    let third = fetch_value(value: 3)
     let from_guard_call = match third {
         current if matches(expected: 4, value: [bundle(config.slot.value)[offset(config.slot.value)], current, 9][0]) => 20,
         _ => 0,

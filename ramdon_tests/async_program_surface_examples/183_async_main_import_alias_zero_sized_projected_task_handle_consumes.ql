@@ -38,44 +38,44 @@ struct DeepEnvelope {
     outer: BundleEnvelope,
 }
 
-async fn worker() -> Wrap {
+fn worker() -> Wrap {
     return Wrap { values: [] }
 }
 
 fn tuple_tasks() -> (Task[Wrap], Task[Wrap]) {
-    return (worker(), worker())
+    return (go worker(), go worker())
 }
 
 fn pair_tasks() -> Pair {
-    return Pair { left: worker(), right: worker() }
+    return Pair { left: go worker(), right: go worker() }
 }
 
 fn bundle_tasks() -> Bundle {
-    return Bundle { tasks: [worker(), worker()] }
+    return Bundle { tasks: [go worker(), go worker()] }
 }
 
-async fn make_tuple_env() -> TupleEnvelope {
+fn make_tuple_env() -> TupleEnvelope {
     return TupleEnvelope {
         payload: TuplePayload {
-            values: (worker(), worker()),
+            values: (go worker(), go worker()),
         },
     }
 }
 
-async fn make_pair_env() -> PairEnvelope {
+fn make_pair_env() -> PairEnvelope {
     return PairEnvelope {
         payload: Pair {
-            left: worker(),
-            right: worker(),
+            left: go worker(),
+            right: go worker(),
         },
     }
 }
 
-async fn make_deep_env() -> DeepEnvelope {
+fn make_deep_env() -> DeepEnvelope {
     return DeepEnvelope {
         outer: BundleEnvelope {
             payload: Bundle {
-                tasks: [worker(), worker()],
+                tasks: [go worker(), go worker()],
             },
         },
     }
@@ -85,17 +85,17 @@ fn score(value: Wrap) -> Int {
     return 1
 }
 
-async fn main() -> Int {
-    let first = await tuples()[0]
-    let running = spawn pairs().left
-    let third = await bundles().tasks[0]
+fn main() -> Int {
+    let first = tuples()[0].join()
+    let running = pairs().left
+    let third = bundles().tasks[0].join()
 
-    let fourth = await (await tuple_env()).payload.values[0]
-    let awaited_running = spawn (await pair_env()).payload.left
-    let sixth = await (await deep_env()).outer.payload.tasks[0]
+    let fourth = (tuple_env()).payload.values[0].join()
+    let awaited_running = (pair_env()).payload.left
+    let sixth = (deep_env()).outer.payload.tasks[0].join()
 
-    let second = await running
-    let fifth = await awaited_running
+    let second = running.join()
+    let fifth = awaited_running.join()
 
     return score(first)
         + score(second)

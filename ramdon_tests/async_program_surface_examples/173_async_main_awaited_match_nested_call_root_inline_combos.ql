@@ -5,7 +5,7 @@ struct Bundle {
     values: [Int; 3],
 }
 
-async fn fetch_value(value: Int) -> Int {
+fn fetch_value(value: Int) -> Int {
     return value
 }
 
@@ -27,20 +27,20 @@ fn matches(pair: (Int, Int), expected: Int) -> Bool {
     return pair[1] == expected
 }
 
-async fn main() -> Int {
-    let first = await fetch_value(value: 3)
+fn main() -> Int {
+    let first = fetch_value(value: 3)
     let from_inline_projection = match first {
         current if [pack(current).values[slot(current)], current + 1, 6][0] == 4 => 10,
         _ => 0,
     }
 
-    let second = await fetch_value(value: 3)
+    let second = fetch_value(value: 3)
     let from_inline_array_arg = match second {
         current if contains([current, pack(current).values[slot(current)], 9], 4) => 12,
         _ => 0,
     }
 
-    let third = await fetch_value(value: 3)
+    let third = fetch_value(value: 3)
     let from_inline_tuple_arg = match third {
         current if matches((8, pack(current).values[slot(current)]), 4) => 20,
         _ => 0,

@@ -6,18 +6,18 @@ struct Env {
     bundle: Bundle,
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn make_env(base: Int) -> Env {
-    return Env { bundle: Bundle { tasks: [worker(base), worker(base + 2)] } }
+fn make_env(base: Int) -> Env {
+    return Env { bundle: Bundle { tasks: [go worker(base), go worker(base + 2)] } }
 }
 
-async fn main() -> Int {
-    let env = await make_env(20)
+fn main() -> Int {
+    let env = make_env(20)
     var total = 0
-    for await value in env.bundle.tasks {
+    for __task in env.bundle.tasks { let value = __task.join();
         total = total + value
     }
     return total

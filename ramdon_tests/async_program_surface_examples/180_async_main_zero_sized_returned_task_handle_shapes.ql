@@ -7,37 +7,37 @@ struct Pending {
     second: Task[Wrap],
 }
 
-async fn worker() -> Wrap {
+fn worker() -> Wrap {
     return Wrap { values: [] }
 }
 
 fn schedule() -> Task[Wrap] {
-    let task = worker()
+    let task = go worker()
     return task
 }
 
-async fn outer_task() -> Task[Wrap] {
-    return worker()
+fn outer_task() -> Task[Wrap] {
+    return go worker()
 }
 
-async fn outer_pending() -> Pending {
-    return Pending { first: worker(), second: worker() }
+fn outer_pending() -> Pending {
+    return Pending { first: go worker(), second: go worker() }
 }
 
 fn score(value: Wrap) -> Int {
     return 1
 }
 
-async fn main() -> Int {
-    let first = await schedule()
-    let second = await schedule()
+fn main() -> Int {
+    let first = schedule().join()
+    let second = schedule().join()
 
-    let next = await outer_task()
-    let third = await next
+    let next = outer_task()
+    let third = next.join()
 
-    let pending = await outer_pending()
-    let fourth = await pending.first
-    let fifth = await pending.second
+    let pending = outer_pending()
+    let fourth = pending.first.join()
+    let fifth = pending.second.join()
 
     return score(first)
         + score(second)

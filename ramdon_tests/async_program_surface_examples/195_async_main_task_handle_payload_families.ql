@@ -3,47 +3,47 @@ struct Pending {
     value: Int,
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
-async fn outer_task(value: Int) -> Task[Int] {
-    return worker(value)
+fn outer_task(value: Int) -> Task[Int] {
+    return go worker(value)
 }
 
-async fn tuple_payload(base: Int) -> (Task[Int], Task[Int]) {
-    return (worker(base), worker(base + 1))
+fn tuple_payload(base: Int) -> (Task[Int], Task[Int]) {
+    return (go worker(base), go worker(base + 1))
 }
 
-async fn array_payload(base: Int) -> [Task[Int]; 2] {
-    return [worker(base), worker(base + 1)]
+fn array_payload(base: Int) -> [Task[Int]; 2] {
+    return [go worker(base), go worker(base + 1)]
 }
 
-async fn nested_payload(base: Int) -> [Pending; 2] {
+fn nested_payload(base: Int) -> [Pending; 2] {
     return [
-        Pending { task: worker(base), value: base + 10 },
-        Pending { task: worker(base + 1), value: base + 11 },
+        Pending { task: go worker(base), value: base + 10 },
+        Pending { task: go worker(base + 1), value: base + 11 },
     ]
 }
 
-async fn main() -> Int {
-    let next = await outer_task(1)
-    let first = await next
+fn main() -> Int {
+    let next = outer_task(1)
+    let first = next.join()
 
-    let pair = await tuple_payload(2)
-    let second = await pair[0]
-    let pair_running = spawn pair[1]
-    let third = await pair_running
+    let pair = tuple_payload(2)
+    let second = pair[0].join()
+    let pair_running = pair[1]
+    let third = pair_running.join()
 
-    let tasks = await array_payload(4)
-    let fourth = await tasks[0]
-    let array_running = spawn tasks[1]
-    let fifth = await array_running
+    let tasks = array_payload(4)
+    let fourth = tasks[0].join()
+    let array_running = tasks[1]
+    let fifth = array_running.join()
 
-    let pending = await nested_payload(6)
-    let sixth = await pending[0].task
-    let nested_running = spawn pending[1].task
-    let seventh = await nested_running
+    let pending = nested_payload(6)
+    let sixth = pending[0].task.join()
+    let nested_running = pending[1].task
+    let seventh = nested_running.join()
 
     return first
         + second

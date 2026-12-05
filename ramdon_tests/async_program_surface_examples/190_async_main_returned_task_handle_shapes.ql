@@ -3,40 +3,40 @@ struct Pending {
     second: Task[Int],
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
 fn schedule(value: Int) -> Task[Int] {
-    let task = worker(value)
+    let task = go worker(value)
     return task
 }
 
-async fn outer_task(value: Int) -> Task[Int] {
-    return worker(value)
+fn outer_task(value: Int) -> Task[Int] {
+    return go worker(value)
 }
 
-async fn outer_pending(base: Int) -> Pending {
-    return Pending { first: worker(base), second: worker(base + 1) }
+fn outer_pending(base: Int) -> Pending {
+    return Pending { first: go worker(base), second: go worker(base + 1) }
 }
 
-async fn main() -> Int {
-    let first = await schedule(1)
+fn main() -> Int {
+    let first = schedule(1).join()
 
-    let second_running = spawn schedule(2)
-    let second = await second_running
+    let second_running = schedule(2)
+    let second = second_running.join()
 
-    let third_task = await outer_task(3)
-    let third = await third_task
+    let third_task = outer_task(3)
+    let third = third_task.join()
 
-    let fourth_task = await outer_task(4)
-    let fourth_running = spawn fourth_task
-    let fourth = await fourth_running
+    let fourth_task = outer_task(4)
+    let fourth_running = fourth_task
+    let fourth = fourth_running.join()
 
-    let pending = await outer_pending(5)
-    let fifth = await pending.first
-    let sixth_running = spawn pending.second
-    let sixth = await sixth_running
+    let pending = outer_pending(5)
+    let fifth = pending.first.join()
+    let sixth_running = pending.second
+    let sixth = sixth_running.join()
 
     return first + second + third + fourth + fifth + sixth
 }

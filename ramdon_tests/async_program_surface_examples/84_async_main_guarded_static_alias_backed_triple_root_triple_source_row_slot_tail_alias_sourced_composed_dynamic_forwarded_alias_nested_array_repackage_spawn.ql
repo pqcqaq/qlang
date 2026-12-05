@@ -19,7 +19,7 @@ struct Envelope {
 
 static SLOT: Slot = Slot { value: 0 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
@@ -27,7 +27,7 @@ fn forward(task: Task[Int]) -> Task[Int] {
     return task
 }
 
-async fn main() -> Int {
+fn main() -> Int {
     let row_root = INDEX_ALIAS.value
     let row = row_root
     let slots = [row, row]
@@ -35,7 +35,7 @@ async fn main() -> Int {
     let slot_alias_root = slot_root
     let alias_slots = slot_alias_root
     var pending = Pending {
-        tasks: [worker(11), worker(17)],
+        tasks: [go worker(11), go worker(17)],
     }
     let root = pending.tasks
     let root_alias = root
@@ -43,21 +43,21 @@ async fn main() -> Int {
     let slot = Slot { value: INDEX_ALIAS.value }
     let slot_alias = slot
     if slot_alias.value == 0 {
-        let first = await alias[alias_slots[row]]
-        pending.tasks[slots[row]] = worker(first + 20)
+        let first = alias[alias_slots[row]].join()
+        pending.tasks[slots[row]] = go worker(first + 20)
     }
     let tail_tasks = pending.tasks
     let forwarded = forward(alias[alias_slots[row]])
     let running_task = forwarded
     let env = Envelope {
         bundle: Bundle {
-            tasks: [running_task, worker(38)],
+            tasks: [running_task, go worker(38)],
         },
         tail: tail_tasks[1],
     }
-    let running = spawn env.bundle.tasks[0]
-    let second = await running
-    let extra = await env.bundle.tasks[1]
-    let tail = await env.tail
+    let running = env.bundle.tasks[0]
+    let second = running.join()
+    let extra = env.bundle.tasks[1].join()
+    let tail = env.tail.join()
     return second + extra + tail
 }

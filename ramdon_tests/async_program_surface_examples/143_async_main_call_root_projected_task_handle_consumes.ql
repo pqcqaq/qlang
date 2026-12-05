@@ -7,28 +7,28 @@ struct Bundle {
     tasks: [Task[Int]; 2],
 }
 
-async fn worker(value: Int) -> Int {
+fn worker(value: Int) -> Int {
     return value
 }
 
 fn tuple_tasks(base: Int) -> (Task[Int], Task[Int]) {
-    return (worker(base), worker(base + 1))
+    return (go worker(base), go worker(base + 1))
 }
 
 fn pair_tasks(base: Int) -> Pair {
-    return Pair { left: worker(base), right: worker(base + 1) }
+    return Pair { left: go worker(base), right: go worker(base + 1) }
 }
 
 fn bundle_tasks(base: Int) -> Bundle {
-    return Bundle { tasks: [worker(base), worker(base + 1)] }
+    return Bundle { tasks: [go worker(base), go worker(base + 1)] }
 }
 
-async fn main() -> Int {
-    let first = await tuple_tasks(10)[0]
-    let running = spawn pair_tasks(11).left
-    let third = await bundle_tasks(20).tasks[0]
-    let last_running = spawn bundle_tasks(0).tasks[1]
-    let second = await running
-    let last = await last_running
+fn main() -> Int {
+    let first = tuple_tasks(10)[0].join()
+    let running = pair_tasks(11).left
+    let third = bundle_tasks(20).tasks[0].join()
+    let last_running = bundle_tasks(0).tasks[1]
+    let second = running.join()
+    let last = last_running.join()
     return first + second + third + last
 }

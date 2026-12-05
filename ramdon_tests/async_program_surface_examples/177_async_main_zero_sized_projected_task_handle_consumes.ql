@@ -7,7 +7,7 @@ struct TaskPair {
     right: Task[Wrap],
 }
 
-async fn worker() -> Wrap {
+fn worker() -> Wrap {
     return Wrap { values: [] }
 }
 
@@ -15,21 +15,21 @@ fn score(value: Wrap) -> Int {
     return 1
 }
 
-async fn main() -> Int {
-    let tuple = (worker(), worker())
-    let tuple_first = await tuple[0]
-    let tuple_running = spawn tuple[1]
-    let tuple_second = await tuple_running
+fn main() -> Int {
+    let tuple = (go worker(), go worker())
+    let tuple_first = tuple[0].join()
+    let tuple_running = tuple[1]
+    let tuple_second = tuple_running.join()
 
-    let array = [worker(), worker()]
-    let array_first = await array[0]
-    let array_running = spawn array[1]
-    let array_second = await array_running
+    let array = [go worker(), go worker()]
+    let array_first = array[0].join()
+    let array_running = array[1]
+    let array_second = array_running.join()
 
-    let pair = TaskPair { left: worker(), right: worker() }
-    let struct_first = await pair.left
-    let struct_running = spawn pair.right
-    let struct_second = await struct_running
+    let pair = TaskPair { left: go worker(), right: go worker() }
+    let struct_first = pair.left.join()
+    let struct_running = pair.right
+    let struct_second = struct_running.join()
 
     return score(tuple_first)
         + score(tuple_second)

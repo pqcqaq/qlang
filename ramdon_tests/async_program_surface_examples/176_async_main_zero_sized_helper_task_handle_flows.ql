@@ -2,16 +2,16 @@ struct Wrap {
     values: [Int; 0],
 }
 
-async fn worker() -> Wrap {
+fn worker() -> Wrap {
     return Wrap { values: [] }
 }
 
-async fn other() -> Wrap {
+fn other() -> Wrap {
     return Wrap { values: [] }
 }
 
 fn schedule() -> Task[Wrap] {
-    return worker()
+    return go worker()
 }
 
 fn forward(task: Task[Wrap]) -> Task[Wrap] {
@@ -22,22 +22,22 @@ fn score(value: Wrap) -> Int {
     return 1
 }
 
-async fn main() -> Int {
-    let direct = await schedule()
+fn main() -> Int {
+    let direct = schedule().join()
 
     let bound = schedule()
-    let bound_value = await bound
+    let bound_value = bound.join()
 
-    let spawned = spawn schedule()
-    let spawned_value = await spawned
+    let spawned = schedule()
+    let spawned_value = spawned.join()
 
-    let task = other()
+    let task = go other()
     let forwarded = forward(task)
-    let forwarded_value = await forwarded
+    let forwarded_value = forwarded.join()
 
-    let next = worker()
-    let running = spawn forward(next)
-    let running_value = await running
+    let next = go worker()
+    let running = forward(next)
+    let running_value = running.join()
 
     return score(direct)
         + score(bound_value)
