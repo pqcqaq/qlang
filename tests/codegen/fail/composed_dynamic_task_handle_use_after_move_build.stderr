@@ -1,5 +1,5 @@
-error: tests/codegen/fail/composed_dynamic_task_handle_use_after_move_build.ql:9:12: local `tasks` was used after move
-      return await tasks[slots[row]]
+error: tests/codegen/fail/composed_dynamic_task_handle_use_after_move_build.ql:26:12: local `tasks` was used after move
+      return consume(tasks[slots[row]]);
              ^^^^^^^^ use here
-      let first = await tasks[slots[row]]
-                  ^^^^^^^^ consumed here by `await`
+      let first = consume(tasks[slots[row]]);
+                  ^^^^^^^^ consumed here by a `Task[...]` call argument

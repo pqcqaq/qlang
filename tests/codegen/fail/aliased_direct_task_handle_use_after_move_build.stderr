@@ -1,5 +1,3 @@
-error: tests/codegen/fail/aliased_direct_task_handle_use_after_move_build.ql:13:12: local `task` was used after move
-      return await task
-             ^^^^^^^^ use here
-      let first = await alias
-                  ^^^^^^^^ consumed here by `await`
+error: tests/codegen/fail/aliased_direct_task_handle_use_after_move_build.ql:18:12: task handle `task` is used after it was already consumed or moved
+      return task.join();
+             ^^^^ handle used here

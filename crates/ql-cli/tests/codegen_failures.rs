@@ -93,5 +93,66 @@ fn codegen_fail_cases() -> &'static [FailCase] {
             expected_stderr_relative: "tests/codegen/fail/executable_header_build.stderr",
             extra_args: &["--header"],
         },
+        // S2 之后 `async fn`/`await`/`spawn` 已从语言里删除，句柄仿射性由
+        // `go`/`Task[T]`/`join()` 表达。下面这批 fixture 是旧 async 版
+        // use-after-move 用例的迁移结果，外加新语法下独有的重复消费形态；
+        // 它们此前因为旧的专用 driver 被删掉而没有任何测试引用（见
+        // report.md 的「游离 fixture」一节），统一挂到这里。
+        FailCase {
+            name: "composed_dynamic_task_handle_use_after_move_build",
+            source_relative: "tests/codegen/fail/composed_dynamic_task_handle_use_after_move_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/composed_dynamic_task_handle_use_after_move_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "alias_sourced_composed_dynamic_task_handle_use_after_move_build",
+            source_relative: "tests/codegen/fail/alias_sourced_composed_dynamic_task_handle_use_after_move_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/alias_sourced_composed_dynamic_task_handle_use_after_move_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "aliased_direct_task_handle_use_after_move_build",
+            source_relative: "tests/codegen/fail/aliased_direct_task_handle_use_after_move_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/aliased_direct_task_handle_use_after_move_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "aliased_direct_task_handle_tuple_repackage_use_after_move_build",
+            source_relative: "tests/codegen/fail/aliased_direct_task_handle_tuple_repackage_use_after_move_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/aliased_direct_task_handle_tuple_repackage_use_after_move_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "aliased_dynamic_task_handle_root_use_after_move_build",
+            source_relative: "tests/codegen/fail/aliased_dynamic_task_handle_root_use_after_move_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/aliased_dynamic_task_handle_root_use_after_move_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "aliased_dynamic_task_handle_root_tuple_repackage_use_after_move_build",
+            source_relative: "tests/codegen/fail/aliased_dynamic_task_handle_root_tuple_repackage_use_after_move_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/aliased_dynamic_task_handle_root_tuple_repackage_use_after_move_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "dynamic_task_array_index_assignment_after_consume_build",
+            source_relative: "tests/codegen/fail/dynamic_task_array_index_assignment_after_consume_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/dynamic_task_array_index_assignment_after_consume_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "projected_root_const_dynamic_task_handle_use_after_move_build",
+            source_relative: "tests/codegen/fail/projected_root_const_dynamic_task_handle_use_after_move_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/projected_root_const_dynamic_task_handle_use_after_move_build.stderr",
+            extra_args: &[],
+        },
     ]
 }
