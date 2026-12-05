@@ -25,6 +25,7 @@ mod cli_analysis;
 mod cli_build_profile;
 mod cli_diagnostics;
 mod cli_json_diagnostics;
+mod cli_link_inputs;
 mod cli_scan;
 mod cli_usage;
 mod cli_utils;

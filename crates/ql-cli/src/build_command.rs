@@ -15,6 +15,8 @@ pub(crate) fn build_cli_path(args: &mut impl Iterator<Item = String>) -> Result<
     };
 
     let options = parse_build_args(args)?;
+    // `--link-input` 在命令入口统一登记，构建出口再合并进链接输入。
+    crate::cli_link_inputs::set_link_inputs(options.link_inputs.clone());
     if options.list {
         return list_build_targets_path(Path::new(&path), &options.selector, options.json);
     }
@@ -37,6 +39,7 @@ struct BuildCliOptions {
     profile_overridden: bool,
     json: bool,
     list: bool,
+    link_inputs: Vec<PathBuf>,
 }
 
 fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliOptions, u8> {
@@ -46,6 +49,7 @@ fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliO
     let mut emit_interface = false;
     let mut json = false;
     let mut list = false;
+    let mut link_inputs = Vec::new();
     let mut selector = ProjectTargetSelector::default();
     let remaining = args.collect::<Vec<_>>();
     let mut index = 0;
@@ -116,6 +120,14 @@ fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliO
             "--list" => {
                 list = true;
             }
+            "--link-input" => {
+                crate::cli_link_inputs::parse_link_input_option(
+                    "`ql build`",
+                    &remaining,
+                    &mut index,
+                    &mut link_inputs,
+                )?;
+            }
             "--header-surface" => {
                 index += 1;
                 let Some(value) = remaining.get(index) else {
@@ -166,6 +178,7 @@ fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliO
         profile_overridden,
         json,
         list,
+        link_inputs,
     })
 }
 

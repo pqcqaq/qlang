@@ -135,9 +135,40 @@ impl DiscoveredToolchain {
                 .iter()
                 .map(|path| path.display().to_string()),
         );
+        // 外部链接输入通常是 Rust 产出的 staticlib（例如 ql-runtime 的 fiber 调度器）。
+        // Rust 标准库会引用 Windows 平台库（Winsock、用户环境、加密、NTDLL 等），
+        // 这些依赖不会出现在 QL 自己生成的 COFF 目标文件里，因此需要在最终链接时补齐。
+        // 对只链接 QL 目标的既有用例，不引入额外平台库，保持链接行为不变。
+        if !additional_inputs.is_empty() {
+            self.push_windows_platform_libraries(&mut args);
+        }
         args.push("-o".to_owned());
         args.push(output_executable.display().to_string());
         self.run_clang(args)
+    }
+
+    /// 追加 Windows 平台库，供外部 staticlib（Rust 运行时）解析其 std 的导入符号。
+    ///
+    /// 这些库只在实际引用到相应符号时才会被链接器拉入，因此对既有纯 QL
+    /// 程序没有行为影响；非 Windows 目标上完全不追加。
+    fn push_windows_platform_libraries(&self, args: &mut Vec<String>) {
+        if !cfg!(windows) {
+            return;
+        }
+        for library in [
+            "-lws2_32",
+            "-luserenv",
+            "-lbcrypt",
+            "-lntdll",
+            "-ladvapi32",
+            "-lole32",
+            "-loleaut32",
+            "-lpsapi",
+            "-ldbghelp",
+            "-lshell32",
+        ] {
+            args.push(library.to_owned());
+        }
     }
 
     pub fn link_object_to_dynamic_library(
@@ -172,6 +203,9 @@ impl DiscoveredToolchain {
                 .iter()
                 .map(|path| path.display().to_string()),
         );
+        if !additional_inputs.is_empty() {
+            self.push_windows_platform_libraries(&mut args);
+        }
         args.push("-o".to_owned());
         args.push(output_dynamic_library.display().to_string());
 

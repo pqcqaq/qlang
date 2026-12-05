@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ql_driver::BuildProfile;
 
@@ -26,6 +26,7 @@ pub(crate) struct TestCommandOptions {
 
 pub(crate) fn test_cli_path(args: &mut impl Iterator<Item = String>) -> Result<(), u8> {
     let options = parse_test_args(args)?;
+    crate::cli_link_inputs::set_link_inputs(options.link_inputs.clone());
     test_path(Path::new(&options.path), &options.command_options)
 }
 
@@ -181,6 +182,7 @@ fn test_path(path: &Path, command_options: &TestCommandOptions) -> Result<(), u8
 struct TestCliOptions {
     path: String,
     command_options: TestCommandOptions,
+    link_inputs: Vec<PathBuf>,
 }
 
 fn parse_test_args(args: &mut impl Iterator<Item = String>) -> Result<TestCliOptions, u8> {
@@ -188,6 +190,7 @@ fn parse_test_args(args: &mut impl Iterator<Item = String>) -> Result<TestCliOpt
     let mut path = None;
     let mut command_options = TestCommandOptions::default();
     let mut profile_override = None;
+    let mut link_inputs = Vec::new();
     let mut index = 0;
 
     while index < remaining.len() {
@@ -221,6 +224,14 @@ fn parse_test_args(args: &mut impl Iterator<Item = String>) -> Result<TestCliOpt
             }
             "--json" => {
                 command_options.json = true;
+            }
+            "--link-input" => {
+                crate::cli_link_inputs::parse_link_input_option(
+                    "`ql test`",
+                    &remaining,
+                    &mut index,
+                    &mut link_inputs,
+                )?;
             }
             "--filter" => {
                 index += 1;
@@ -269,6 +280,7 @@ fn parse_test_args(args: &mut impl Iterator<Item = String>) -> Result<TestCliOpt
     Ok(TestCliOptions {
         path,
         command_options,
+        link_inputs,
     })
 }
 

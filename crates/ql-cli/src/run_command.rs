@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ql_driver::BuildProfile;
 
@@ -10,6 +10,7 @@ use crate::run_pipeline::run_path;
 
 pub(crate) fn run_cli_path(args: &mut impl Iterator<Item = String>) -> Result<(), u8> {
     let options = parse_run_args(args)?;
+    crate::cli_link_inputs::set_link_inputs(options.link_inputs.clone());
 
     if options.list {
         return list_runnable_targets_path(
@@ -36,6 +37,7 @@ struct RunCliOptions {
     program_args: Vec<String>,
     json: bool,
     list: bool,
+    link_inputs: Vec<PathBuf>,
 }
 
 fn parse_run_args(args: &mut impl Iterator<Item = String>) -> Result<RunCliOptions, u8> {
@@ -46,6 +48,7 @@ fn parse_run_args(args: &mut impl Iterator<Item = String>) -> Result<RunCliOptio
     let mut program_args = Vec::new();
     let mut json = false;
     let mut list = false;
+    let mut link_inputs = Vec::new();
     let mut passthrough = false;
     let mut index = 0;
 
@@ -72,6 +75,14 @@ fn parse_run_args(args: &mut impl Iterator<Item = String>) -> Result<RunCliOptio
             }
             "--list" => {
                 list = true;
+            }
+            "--link-input" => {
+                crate::cli_link_inputs::parse_link_input_option(
+                    "`ql run`",
+                    &remaining,
+                    &mut index,
+                    &mut link_inputs,
+                )?;
             }
             "--release" => {
                 set_cli_build_profile("`ql run`", &mut profile_override, BuildProfile::Release)?;
@@ -118,6 +129,7 @@ fn parse_run_args(args: &mut impl Iterator<Item = String>) -> Result<RunCliOptio
         program_args,
         json,
         list,
+        link_inputs,
     })
 }
 
