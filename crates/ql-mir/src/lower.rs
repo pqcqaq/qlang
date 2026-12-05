@@ -1903,6 +1903,33 @@ impl<'a> BodyBuilder<'a> {
                     self.materialize_operand(current, scope, expr.span, operand);
                 self.lower_question(expr_id, current, scope, scrutinee, expr.span)
             }
+            // `go`/`scope` 的 fiber ABI 降级属于下一片；类型检查已经用
+            // 「not implemented」诊断拒绝它们，这里只保留占位语义（Go 降为
+            // 同步调用、Scope 降为普通块），保证后端不会看到无法识别的 HIR
+            // 节点，也避免任何静默的错误代码路径。
+            ExprKind::Go(call) => self.lower_expr_to_operand(*call, current, scope),
+            ExprKind::Scope(block_id) => {
+                let target = self.alloc_temp(scope, expr.span);
+                self.push_statement(
+                    current,
+                    expr.span,
+                    StatementKind::StorageLive { local: target },
+                );
+                let join = self.new_block(expr.span);
+                let child = self.alloc_scope(
+                    self.hir.block(*block_id).span,
+                    ScopeKind::Block,
+                    Some(scope),
+                );
+                self.lower_scoped_block(
+                    *block_id,
+                    current,
+                    child,
+                    Some(Place::local(target)),
+                    join,
+                );
+                (join, Operand::Place(Place::local(target)))
+            }
             ExprKind::Block(_)
             | ExprKind::Unsafe(_)
             | ExprKind::If { .. }
@@ -2787,6 +2814,8 @@ impl<'a> BodyBuilder<'a> {
             ExprKind::Member { object, .. } => {
                 self.collect_expr_captures(*object, captures, seen);
             }
+            // 占位：类型检查已拒绝 `go`/`scope`，这里不追捕获。
+            ExprKind::Go(_) | ExprKind::Scope(_) => {}
             ExprKind::Bracket { target, items } => {
                 self.collect_expr_captures(*target, captures, seen);
                 for item in items {

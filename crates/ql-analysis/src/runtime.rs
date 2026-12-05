@@ -133,6 +133,8 @@ impl<'a> RuntimeRequirementCollector<'a> {
     fn visit_expr(&mut self, expr_id: ExprId) {
         let expr = self.module.expr(expr_id);
         match &expr.kind {
+            // S1: `go`/`scope` 暂不参与运行时能力遍历（并发 lowering 尚未实现）。
+            ExprKind::Go(_) | ExprKind::Scope(_) => {}
             ExprKind::Tuple(items) | ExprKind::Array(items) => {
                 for &item in items {
                     self.visit_expr(item);

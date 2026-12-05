@@ -174,6 +174,9 @@ impl LiteralRangeChecker<'_> {
             hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
                 self.check_block(*block_id);
             }
+            // S1 并发节点：typeck 在 codegen 之前就会拒绝，这里按调用/块继续检查字面量。
+            hir::ExprKind::Go(call) => self.check_expr(*call),
+            hir::ExprKind::Scope(block_id) => self.check_block(*block_id),
             hir::ExprKind::If {
                 condition,
                 then_branch,

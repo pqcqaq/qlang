@@ -322,6 +322,8 @@ fn collect_dependency_method_occurrences_in_expr(
     occurrences: &mut Vec<DependencyMethodOccurrence>,
 ) {
     match &expr.kind {
+        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
+        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => {}
         ql_ast::ExprKind::Tuple(items) | ql_ast::ExprKind::Array(items) => {
             for item in items {
                 collect_dependency_method_occurrences_in_expr(
@@ -924,6 +926,8 @@ fn collect_dependency_value_occurrences_in_expr(
     occurrences: &mut Vec<DependencyValueOccurrence>,
 ) {
     match &expr.kind {
+        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
+        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => {}
         ql_ast::ExprKind::Tuple(items) | ql_ast::ExprKind::Array(items) => {
             for item in items {
                 collect_dependency_value_occurrences_in_expr(

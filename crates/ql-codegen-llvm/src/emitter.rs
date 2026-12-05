@@ -548,6 +548,13 @@ impl<'a> ModuleEmitter<'a> {
             hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
                 self.collect_string_literals_in_block(*block_id, literals, next_index);
             }
+            // S1 并发节点：typeck 在 codegen 之前就会拒绝，这里仍按调用/块收集字面量。
+            hir::ExprKind::Go(call) => {
+                self.collect_string_literals_in_expr(*call, literals, next_index);
+            }
+            hir::ExprKind::Scope(block_id) => {
+                self.collect_string_literals_in_block(*block_id, literals, next_index);
+            }
             hir::ExprKind::If {
                 condition,
                 then_branch,
@@ -1046,6 +1053,11 @@ impl<'a> ModuleEmitter<'a> {
             hir::ExprKind::Block(block_id) | hir::ExprKind::Unsafe(block_id) => {
                 self.collect_guard_block_callees(*block_id, queue);
             }
+            // S1 并发节点：typeck 在 codegen 之前就会拒绝，这里按调用/块继续收集。
+            hir::ExprKind::Go(call) => {
+                self.collect_guard_expr_callees_with_const_items(*call, queue, visited_items)
+            }
+            hir::ExprKind::Scope(block_id) => self.collect_guard_block_callees(*block_id, queue),
             hir::ExprKind::If {
                 condition,
                 then_branch,
@@ -3212,6 +3224,13 @@ impl<'a> ModuleEmitter<'a> {
                 self.collect_const_closure_targets_in_expr(*value, queue, seen, visited_items);
             }
             hir::ExprKind::Block(block) | hir::ExprKind::Unsafe(block) => {
+                self.collect_const_closure_targets_in_block(*block, queue, seen, visited_items)
+            }
+            // S1 并发节点：typeck 在 codegen 之前就会拒绝，这里按调用/块继续收集。
+            hir::ExprKind::Go(call) => {
+                self.collect_const_closure_targets_in_expr(*call, queue, seen, visited_items)
+            }
+            hir::ExprKind::Scope(block) => {
                 self.collect_const_closure_targets_in_block(*block, queue, seen, visited_items)
             }
             hir::ExprKind::If {

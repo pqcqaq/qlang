@@ -142,6 +142,8 @@ fn collect_dependency_public_global_expr_dependencies<'a>(
     dependencies: &mut DependencyPublicGlobalExprDependencies,
 ) -> bool {
     match &expr.kind {
+        // S1: `go`/`scope` 暂不参与依赖桥扫描（并发 lowering 尚未实现）。
+        ExprKind::Go(_) | ExprKind::Scope(_) => true,
         ExprKind::Integer(_) | ExprKind::String { .. } | ExprKind::Bool(_) => true,
         ExprKind::Name(name) => {
             if global_candidates.contains_key(name) {

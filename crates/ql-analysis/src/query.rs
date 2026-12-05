@@ -1070,6 +1070,8 @@ impl<'a> QueryIndexBuilder<'a> {
     fn index_expr_async_contexts(&mut self, expr_id: ExprId) {
         let expr = self.module.expr(expr_id);
         match &expr.kind {
+            // S1: `go`/`scope` 暂不参与 IDE 侧索引（并发 lowering 尚未实现）。
+            ExprKind::Go(_) | ExprKind::Scope(_) => {}
             ExprKind::Name(_)
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
@@ -1218,6 +1220,8 @@ impl<'a> QueryIndexBuilder<'a> {
     fn index_expr_loop_control_contexts(&mut self, expr_id: ExprId, loop_depth: usize) {
         let expr = self.module.expr(expr_id);
         match &expr.kind {
+            // S1: `go`/`scope` 暂不参与 IDE 侧索引（并发 lowering 尚未实现）。
+            ExprKind::Go(_) | ExprKind::Scope(_) => {}
             ExprKind::Name(_)
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
@@ -1867,6 +1871,8 @@ impl<'a> QueryIndexBuilder<'a> {
         }
 
         match &expr.kind {
+            // S1: `go`/`scope` 暂不参与 IDE 侧索引（并发 lowering 尚未实现）。
+            ExprKind::Go(_) | ExprKind::Scope(_) => {}
             ExprKind::Name(_)
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
@@ -2137,6 +2143,8 @@ impl<'a> QueryIndexBuilder<'a> {
     fn index_expr_local_definitions(&mut self, expr_id: ExprId) {
         let expr = self.module.expr(expr_id);
         match &expr.kind {
+            // S1: `go`/`scope` 暂不参与 IDE 侧索引（并发 lowering 尚未实现）。
+            ExprKind::Go(_) | ExprKind::Scope(_) => {}
             ExprKind::Name(_)
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
@@ -2344,6 +2352,8 @@ impl<'a> QueryIndexBuilder<'a> {
     fn index_expr_use(&mut self, expr_id: ExprId) {
         let expr = self.module.expr(expr_id);
         match &expr.kind {
+            // S1: `go`/`scope` 暂不参与 IDE 侧索引（并发 lowering 尚未实现）。
+            ExprKind::Go(_) | ExprKind::Scope(_) => {}
             ExprKind::Name(_) => {
                 if let Some(resolution) = self.resolution.expr_resolution(expr_id)
                     && let Some(symbol) = self.symbol_for_value_resolution(

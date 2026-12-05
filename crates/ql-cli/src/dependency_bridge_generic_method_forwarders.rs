@@ -431,6 +431,8 @@ impl NameAvailability<'_> {
 
     fn visit_expression(&mut self, expression: &Expr) {
         match &expression.kind {
+            // S1: `go`/`scope` 暂不参与依赖桥扫描（并发 lowering 尚未实现）。
+            ExprKind::Go(_) | ExprKind::Scope(_) => {}
             ExprKind::Name(name) => self.visit_name(name),
             ExprKind::Integer(_)
             | ExprKind::String { .. }

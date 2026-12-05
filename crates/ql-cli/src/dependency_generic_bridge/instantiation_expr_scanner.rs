@@ -33,6 +33,11 @@ impl ExprInstantiationScanner<'_, '_> {
         bindings: &ValueTypeBindings,
     ) {
         match &expr.kind {
+            // S1: `go` 的操作数仍是调用，继续按调用扫描；`scope` 是块，暂不扫描。
+            ExprKind::Go(call) => {
+                self.scan_expr(call, expected_ty, return_expected_ty, bindings);
+            }
+            ExprKind::Scope(_) => {}
             ExprKind::Call { callee, args } => {
                 self.scan_call_expr(callee, args, expected_ty, return_expected_ty, bindings);
             }

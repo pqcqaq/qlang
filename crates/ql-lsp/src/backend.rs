@@ -4205,6 +4205,8 @@ fn trait_method_call_implementation_query_in_expr(
     offset: usize,
 ) -> Option<TraitMethodImplementationQuery> {
     match &analysis.hir().expr(expr_id).kind {
+        // S1: `go`/`scope` 暂不参与 trait 方法实现查询（并发 lowering 尚未实现）。
+        ql_hir::ExprKind::Go(_) | ql_hir::ExprKind::Scope(_) => None,
         ql_hir::ExprKind::Tuple(items) | ql_hir::ExprKind::Array(items) => {
             items.iter().find_map(|item| {
                 trait_method_call_implementation_query_in_expr(

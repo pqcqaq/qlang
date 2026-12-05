@@ -553,6 +553,8 @@ fn dependency_member_completion_binding_in_expr(
     iterable_scopes: &mut DependencyIterableScopes,
 ) -> Option<DependencyStructBinding> {
     match &expr.kind {
+        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
+        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => None,
         ql_ast::ExprKind::Tuple(items) | ql_ast::ExprKind::Array(items) => {
             items.iter().find_map(|item| {
                 dependency_member_completion_binding_in_expr(
@@ -1165,6 +1167,8 @@ fn dependency_question_wrapped_reference_in_expr(
     kind: DependencyQuestionWrappedReferenceKind,
 ) -> bool {
     match &expr.kind {
+        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
+        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => false,
         ql_ast::ExprKind::Tuple(items) | ql_ast::ExprKind::Array(items) => items
             .iter()
             .any(|item| dependency_question_wrapped_reference_in_expr(item, offset, kind)),

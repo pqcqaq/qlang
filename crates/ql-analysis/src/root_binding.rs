@@ -115,6 +115,8 @@ fn dependency_value_root_iterable_binding_in_expr(
     offset: usize,
 ) -> Option<DependencyStructBinding> {
     match &expr.kind {
+        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
+        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => None,
         ql_ast::ExprKind::Name(name)
             if dependency_struct_field_completion_span_contains(expr.span, offset) =>
         {
@@ -328,6 +330,8 @@ fn dependency_value_root_binding_in_expr(
     offset: usize,
 ) -> Option<DependencyStructBinding> {
     match &expr.kind {
+        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
+        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => None,
         ql_ast::ExprKind::Name(name)
             if dependency_struct_field_completion_span_contains(expr.span, offset) =>
         {

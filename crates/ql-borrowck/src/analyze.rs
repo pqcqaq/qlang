@@ -3306,6 +3306,20 @@ impl<'a> BodyAnalyzer<'a> {
             hir::ExprKind::Block(block) | hir::ExprKind::Unsafe(block) => {
                 self.eval_cleanup_block(states, *block, refinements, exclusions, reporter, use_site)
             }
+            // S1 的并发表面：`go` 只包一个调用表达式，`scope` 是块。
+            // typeck 会在进入借用检查之前对并发节点报"lowering 未实现"并拒绝编译，
+            // 这里仍按 operand/块继续求值，保证流程分析在结构上是完备的。
+            hir::ExprKind::Go(call) => self.eval_cleanup_expr(
+                states,
+                *call,
+                refinements,
+                exclusions,
+                reporter,
+                use_site.with_span(self.hir.expr(*call).span),
+            ),
+            hir::ExprKind::Scope(block) => {
+                self.eval_cleanup_block(states, *block, refinements, exclusions, reporter, use_site)
+            }
             hir::ExprKind::If {
                 condition,
                 then_branch,
@@ -4817,6 +4831,11 @@ fn collect_immutable_binding_values_in_expr(
         hir::ExprKind::Block(block) | hir::ExprKind::Unsafe(block) => {
             collect_immutable_binding_values_in_block(hir, *block, values);
         }
+        // 并发节点在借用检查前已被 typeck 拒绝；这里仍按调用/块递归，避免遍历不完整。
+        hir::ExprKind::Go(call) => collect_immutable_binding_values_in_expr(hir, *call, values),
+        hir::ExprKind::Scope(block) => {
+            collect_immutable_binding_values_in_block(hir, *block, values)
+        }
         hir::ExprKind::If {
             condition,
             then_branch,
@@ -4949,6 +4968,13 @@ fn collect_task_handle_call_plans_in_expr(
         }
         hir::ExprKind::Block(block) | hir::ExprKind::Unsafe(block) => {
             collect_task_handle_call_plans_in_block(hir, resolution, typeck, *block, plans);
+        }
+        // 并发节点在借用检查前已被 typeck 拒绝；这里仍按调用/块递归，避免遍历不完整。
+        hir::ExprKind::Go(call) => {
+            collect_task_handle_call_plans_in_expr(hir, resolution, typeck, *call, plans)
+        }
+        hir::ExprKind::Scope(block) => {
+            collect_task_handle_call_plans_in_block(hir, resolution, typeck, *block, plans)
         }
         hir::ExprKind::If {
             condition,

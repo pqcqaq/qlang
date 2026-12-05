@@ -54,6 +54,9 @@ fn collect_statement(statement: &Stmt, callees: &mut Vec<NamedCallee>) {
 
 fn collect_expr(expr: &Expr, callees: &mut Vec<NamedCallee>) {
     match &expr.kind {
+        // S1: `go` 的操作数仍是调用，继续按调用扫描；`scope` 是块，暂不扫描。
+        ExprKind::Go(call) => collect_expr(call, callees),
+        ExprKind::Scope(_) => {}
         ExprKind::Call { callee, args } => {
             if let ExprKind::Name(name) = &callee.kind {
                 callees.push(NamedCallee { name: name.clone() });

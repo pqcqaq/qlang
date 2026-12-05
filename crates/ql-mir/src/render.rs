@@ -453,6 +453,8 @@ fn render_expr(hir: &hir::Module, expr_id: ExprId) -> String {
         }
         hir::ExprKind::Block(_) => "{ ... }".to_owned(),
         hir::ExprKind::Unsafe(_) => "unsafe { ... }".to_owned(),
+        hir::ExprKind::Scope(_) => "scope { ... }".to_owned(),
+        hir::ExprKind::Go(call) => format!("go {}", render_expr(hir, *call)),
         hir::ExprKind::If { .. } => "if ...".to_owned(),
         hir::ExprKind::Match { .. } => "match ...".to_owned(),
         hir::ExprKind::Closure {

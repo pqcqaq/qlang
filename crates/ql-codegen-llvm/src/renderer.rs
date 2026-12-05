@@ -8858,6 +8858,13 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     repr: llvm_integer_literal(value),
                 }
             }
+            // 常量表达式里不可能出现 `go`/`scope`（typeck 已拒绝），给一个保守的 i32 占位，
+            // 目的是让常量求值在结构上完备且不触发 ICE。
+            hir::ExprKind::Go(_) | hir::ExprKind::Scope(_) => LoweredValue {
+                ty: Ty::Builtin(BuiltinType::Int),
+                llvm_ty: "i32".to_owned(),
+                repr: "0".to_owned(),
+            },
             hir::ExprKind::String { value, is_format } => {
                 self.render_string_literal_value(output, value, *is_format, span)
             }

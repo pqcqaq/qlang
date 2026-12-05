@@ -174,6 +174,8 @@ fn collect_expr_references(
     references: &mut Vec<Span>,
 ) {
     match &expr.kind {
+        // S1: `go`/`scope` 暂不参与依赖桥扫描（并发 lowering 尚未实现）。
+        ExprKind::Go(_) | ExprKind::Scope(_) => {}
         ExprKind::Member { object, field, .. } => {
             if field == symbol
                 && let ExprKind::Name(object_name) = &object.kind
@@ -387,6 +389,8 @@ fn collect_pattern_bindings(pattern: &Pattern, bound_names: &mut Vec<String>) {
 
 fn collect_expr_bindings(expr: &Expr, bound_names: &mut Vec<String>) {
     match &expr.kind {
+        // S1: `go`/`scope` 暂不参与依赖桥扫描（并发 lowering 尚未实现）。
+        ExprKind::Go(_) | ExprKind::Scope(_) => {}
         ExprKind::Member { object, .. } => collect_expr_bindings(object, bound_names),
         ExprKind::Call { callee, args } => {
             collect_expr_bindings(callee, bound_names);

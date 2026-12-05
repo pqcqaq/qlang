@@ -3467,6 +3467,29 @@ pub(crate) fn cleanup_expr_mentions_binding_local_outside_direct_local_capturing
                 cleanup_aliases,
             )
         }
+        // S1 并发节点：typeck 在 codegen 之前就会拒绝，这里按调用/块递归保持遍历完备。
+        hir::ExprKind::Go(call) => {
+            cleanup_expr_mentions_binding_local_outside_direct_local_capturing_closure_call(
+                module,
+                resolution,
+                body,
+                supported,
+                *call,
+                binding_locals,
+                cleanup_aliases,
+            )
+        }
+        hir::ExprKind::Scope(block_id) => {
+            cleanup_block_mentions_binding_local_outside_direct_local_capturing_closure_call(
+                module,
+                resolution,
+                body,
+                supported,
+                *block_id,
+                binding_locals,
+                cleanup_aliases,
+            )
+        }
         hir::ExprKind::If {
             condition,
             then_branch,
