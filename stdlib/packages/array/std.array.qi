@@ -4,6 +4,7 @@
 // source: src/lib.ql
 package std.array
 
+use std.memory.block_is_owned as block_is_owned
 use std.option.Option as Option
 
 pub fn len[T, N](values: [T; N]) -> Int

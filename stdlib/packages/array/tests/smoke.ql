@@ -180,7 +180,19 @@ fn vec_status() -> Int {
     ints.free()
     flags.free()
     return empty_status + filled_status + written_status + grown_status + pop_status + clear_status + size_status + bool_status + alloc_status
-}
+    let alloc_block: *mut U8 = vec_alloc(16)
+    let alloc_status = sum_statuses([
+        check_int(vec_release(alloc_block), 0),
+        // 闸门：同一个块第二次走 vec_release 会被拒绝并返回 1，不会再进
+        // CRT free（未加闸门前这里是二次释放，进程以 0xC0000374 退出）。
+        check_int(vec_release(alloc_block), 1),
+    ])
+    // `free(move self)` 消费绑定：方法面上的二次释放是编译错误
+    // （local ... was used after move），不会走到运行期的双重释放；
+    // 运行期闸门保护的仍是原始 vec_release 入口和伪造的 Vec 值。
+    ints.free()
+    flags.free()
+    return empty_status + filled_status + written_status + grown_status + pop_status + clear_status + size_status + bool_status + alloc_status}
 
 fn main() -> Int {
     return shape_status() + search_status() + predicate_status() + ordering_status() + vec_status()

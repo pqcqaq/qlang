@@ -1,5 +1,6 @@
 package std.array
 
+use std.memory.block_is_owned as block_is_owned
 use std.option.Option as Option
 
 pub fn len[T, N](values: [T; N]) -> Int {
@@ -120,7 +121,24 @@ pub fn vec_alloc(bytes: Int) -> *mut U8 {
     return realloc(empty, bytes)
 }
 
+/// Releases the store that `vec_alloc` returned. `0` = freed (or `block` was
+/// null); a non-zero status means the release was **refused** and the memory
+/// was not touched: the store is not a live block of the process heap, or it was
+/// already released. `Vec.free` takes `move self` and forwards here, so the
+/// method surface cannot double free; a stale or forged `Vec` value that still
+/// holds the released store reaches this entry point and is refused safely.
 pub fn vec_release(block: *mut U8) -> Int {
+    let empty: *mut U8 = none
+    if block == empty {
+        return 0
+    }
+    // 闸门：与 std.io.free_string / std.memory.release_bytes 共用同一个
+    // `block_is_owned`（Win32 实现与限制的说明都在 std.memory 那里）。查不出
+    // "这是本进程堆的存活块"就拒绝并原样返回，绝不把非法指针交给 CRT free。
+    let owned: Int = block_is_owned(block)
+    if owned == 0 {
+        return 1
+    }
     free(block)
     return 0
 }
