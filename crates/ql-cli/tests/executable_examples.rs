@@ -538,6 +538,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/102_sync_ref_self_receiver.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_string_index_bounds_trap",
+            source_relative: "ramdon_tests/executable_examples/103_sync_string_index_bounds_trap.ql",
+            expected_exit: -1073741795,
+        },
     ];
 
     assert_example_cases_run(

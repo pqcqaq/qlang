@@ -2353,8 +2353,9 @@ impl<'a> Checker<'a> {
                 // A `String` is a byte buffer, so indexing reads one byte widened to
                 // `Int` in `0..=255`. The length is a runtime value, so only a
                 // negative constant index is rejected here: there is no compile-time
-                // upper bound; the backend does not emit a runtime bounds check for
-                // indexing yet, same as for arrays.
+                // upper bound, so the backend bounds-checks every string index against
+                // the runtime length and traps past the end, exactly like a runtime
+                // array index.
                 let index_ty =
                     self.check_expr(index_expr, Some(&Ty::Builtin(ql_resolve::BuiltinType::Int)));
                 if !index_ty.is_unknown()

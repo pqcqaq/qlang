@@ -7959,6 +7959,36 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         let _ = write!(output, "{trap}:\n  call void @llvm.trap()\n  unreachable\n");
     }
 
+    /// Emits the runtime bounds guard shared by array and `String` indexing.
+    ///
+    /// `length` is the bound as an LLVM `i64` operand: a literal for a
+    /// fixed-length array, or a temporary holding the runtime length for a
+    /// `String`. Returns `true` when a check was emitted, which means the
+    /// following `getelementptr` must not be marked `inbounds` (an
+    /// out-of-bounds index would then be undefined behaviour instead of a trap).
+    fn render_bounds_guard(
+        &mut self,
+        output: &mut String,
+        rendered_index: &LoweredValue,
+        length: &str,
+    ) -> bool {
+        if !is_integer_ty(&rendered_index.ty) {
+            return false;
+        }
+        let in_bounds = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {in_bounds} = icmp ult {} {}, {length}",
+            rendered_index.llvm_ty, rendered_index.repr
+        );
+        let trap = self.fresh_label("bounds_trap");
+        let cont = self.fresh_label("bounds_cont");
+        let _ = writeln!(output, "  br i1 {in_bounds}, label %{cont}, label %{trap}");
+        self.render_arithmetic_trap_block(output, &trap);
+        let _ = writeln!(output, "{cont}:");
+        true
+    }
+
     /// Emits the runtime bounds check for a fixed-length array index.
     ///
     /// Returns `true` when a check was emitted, which means the following
@@ -7987,18 +8017,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         if !is_integer_ty(&rendered_index.ty) {
             return false;
         }
-        let in_bounds = self.fresh_temp();
-        let _ = writeln!(
-            output,
-            "  {in_bounds} = icmp ult {} {}, {length}",
-            rendered_index.llvm_ty, rendered_index.repr
-        );
-        let trap = self.fresh_label("bounds_trap");
-        let cont = self.fresh_label("bounds_cont");
-        let _ = writeln!(output, "  br i1 {in_bounds}, label %{cont}, label %{trap}");
-        self.render_arithmetic_trap_block(output, &trap);
-        let _ = writeln!(output, "{cont}:");
-        true
+        self.render_bounds_guard(output, rendered_index, &length.to_string())
     }
 
     fn render_binary(
@@ -12116,6 +12135,24 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                             .compatible_with(&Ty::Builtin(BuiltinType::Int)),
                         "prepared string index at {span:?} should have type Int"
                     );
+                    // A `String` learns its length at run time, so every byte projection is
+                    // bounds-checked against the loaded length: reading past the buffer
+                    // aborts through `llvm.trap` instead of touching foreign memory. It
+                    // reuses the same guard a fixed-array index uses. A constant index is
+                    // checked too, because type checking cannot reject one without knowing
+                    // the length.
+                    let len_ptr = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {len_ptr} = getelementptr inbounds {aggregate_llvm_ty}, ptr {current_ptr}, i32 0, i32 1"
+                    );
+                    let len_value = self.fresh_temp();
+                    let _ = writeln!(output, "  {len_value} = load i64, ptr {len_ptr}");
+                    let checked = self.render_bounds_guard(output, &rendered_index, &len_value);
+                    assert!(
+                        checked,
+                        "a string index at {span:?} should lower to an integer bound"
+                    );
                     let data_ptr_ptr = self.fresh_temp();
                     let _ = writeln!(
                         output,
@@ -12126,7 +12163,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     let byte_ptr = self.fresh_temp();
                     let _ = writeln!(
                         output,
-                        "  {byte_ptr} = getelementptr inbounds i8, ptr {data_ptr}, {} {}",
+                        "  {byte_ptr} = getelementptr i8, ptr {data_ptr}, {} {}",
                         rendered_index.llvm_ty, rendered_index.repr
                     );
                     let byte = self.fresh_temp();

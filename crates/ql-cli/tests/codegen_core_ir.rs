@@ -130,6 +130,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "runtime array index bounds check: `icmp ult` plus `llvm.trap` before every unchecked projection, and plain `inbounds` projections for literal indices and for-array iteration",
         },
         CoreIrCase {
+            name: "string_index_bounds_check_llvm_ir",
+            source_relative: "fixtures/codegen/pass/string_index_bounds_check.ql",
+            expected_relative: "tests/codegen/pass/string_index_bounds_check.ll",
+            context: "runtime string index bounds check: every byte projection loads the runtime length, checks it with `icmp ult`, and traps through `llvm.trap`; a `for` byte loop keeps its `inbounds` body load",
+        },
+        CoreIrCase {
             name: "string_index_and_iteration_llvm_ir",
             source_relative: "fixtures/codegen/pass/string_index_and_iteration.ql",
             expected_relative: "tests/codegen/pass/string_index_and_iteration.ll",
