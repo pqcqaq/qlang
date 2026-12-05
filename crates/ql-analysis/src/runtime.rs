@@ -121,7 +121,7 @@ impl<'a> RuntimeRequirementCollector<'a> {
                     self.visit_expr(*iterable);
                     self.visit_block(*body);
                 }
-                StmtKind::Expr { expr, .. } => self.visit_expr(*expr),
+                StmtKind::Expr { expr, .. } => self.visit_statement_expr(*expr),
                 StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
             }
         }
@@ -130,11 +130,40 @@ impl<'a> RuntimeRequirementCollector<'a> {
         }
     }
 
+    /// 语句位置的表达式有额外语义：语句式 `go f();` 的结果被丢弃，任务挂到
+    /// 最近的 nursery，因此它需要 `qlrt_scope_*` 而不是句柄式的 `qlrt_task_*`。
+    fn visit_statement_expr(&mut self, expr_id: ExprId) {
+        let expr = self.module.expr(expr_id);
+        if let ExprKind::Go(call) = &expr.kind {
+            self.push(
+                RuntimeCapability::FiberTaskScope,
+                self.root_span(expr.span),
+            );
+            self.visit_expr(*call);
+            return;
+        }
+        self.visit_expr(expr_id);
+    }
+
     fn visit_expr(&mut self, expr_id: ExprId) {
         let expr = self.module.expr(expr_id);
         match &expr.kind {
-            // S1: `go`/`scope` 暂不参与运行时能力遍历（并发 lowering 尚未实现）。
-            ExprKind::Go(_) | ExprKind::Scope(_) => {}
+            // S1.5 起 `go`/`scope` 已经接到 fiber task ABI：句柄式 `go f()`
+            // 需要 qlrt_task_*，显式 `scope {}` 需要 qlrt_scope_* nursery。
+            ExprKind::Go(call) => {
+                self.push(
+                    RuntimeCapability::FiberTaskSpawn,
+                    self.root_span(expr.span),
+                );
+                self.visit_expr(*call);
+            }
+            ExprKind::Scope(block_id) => {
+                self.push(
+                    RuntimeCapability::FiberTaskScope,
+                    self.root_span(expr.span),
+                );
+                self.visit_block(*block_id);
+            }
             ExprKind::Tuple(items) | ExprKind::Array(items) => {
                 for &item in items {
                     self.visit_expr(item);

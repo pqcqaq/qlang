@@ -8257,6 +8257,42 @@ trait Runner {
 }
 
 #[test]
+fn runtime_requirements_capture_fiber_task_capabilities() {
+    let source = r#"
+fn helper() -> Int {
+    return 1
+}
+
+fn main() -> Int {
+    let handle = go helper()
+    let value = scope {
+        go helper();
+        7
+    }
+    return handle.join() + value
+}
+"#;
+
+    let analysis = analyzed(source);
+    let requirements = analysis.runtime_requirements();
+
+    assert_eq!(
+        requirements
+            .iter()
+            .map(|requirement| requirement.capability)
+            .collect::<Vec<_>>(),
+        vec![
+            RuntimeCapability::FiberTaskSpawn,
+            RuntimeCapability::FiberTaskScope,
+            RuntimeCapability::FiberTaskScope,
+        ]
+    );
+    assert_eq!(requirements[0].span, nth_span(source, "go", 1));
+    assert_eq!(requirements[1].span, nth_span(source, "scope", 1));
+    assert_eq!(requirements[2].span, nth_span(source, "go", 2));
+}
+
+#[test]
 fn runtime_requirements_return_empty_when_runtime_surface_is_absent() {
     let source = r#"
 fn main() -> Int {

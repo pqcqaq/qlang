@@ -64,6 +64,10 @@ pub const fn runtime_hooks_for_capability(capability: RuntimeCapability) -> &'st
         RuntimeCapability::TaskSpawn => TASK_SPAWN_HOOKS,
         RuntimeCapability::TaskAwait => TASK_AWAIT_HOOKS,
         RuntimeCapability::AsyncIteration => ASYNC_ITERATION_HOOKS,
+        // fiber task ABI 由链接进来的 ql-runtime 静态库直接提供（ABI v1.1 的
+        // qlrt_task_* / qlrt_scope_* 符号），不经过内联 LLVM hook，因此这里
+        // 没有需要内联的 hook；能力本身仍会出现在分析结果里供链接步骤使用。
+        RuntimeCapability::FiberTaskSpawn | RuntimeCapability::FiberTaskScope => &[],
     }
 }
 

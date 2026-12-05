@@ -754,6 +754,8 @@ fn runtime_requirement_message(
         RuntimeCapability::AsyncFunctionBodies
         | RuntimeCapability::TaskAwait
         | RuntimeCapability::TaskSpawn
+        | RuntimeCapability::FiberTaskSpawn
+        | RuntimeCapability::FiberTaskScope
             if matches!(
                 emit,
                 BuildEmit::StaticLibrary
@@ -790,6 +792,11 @@ fn runtime_requirement_message(
         }
         RuntimeCapability::AsyncIteration => {
             Some("LLVM IR backend foundation does not support `for await` lowering yet")
+        }
+        // fiber task ABI 只对会产出机器码/IR 的构建生效；接口、头文件等纯描述
+        // 产物不需要它。
+        RuntimeCapability::FiberTaskSpawn | RuntimeCapability::FiberTaskScope => {
+            Some("fiber tasks require a build that can link the ql-runtime task ABI")
         }
     }
 }

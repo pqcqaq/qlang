@@ -145,6 +145,8 @@ fn runtime_capabilities_expose_stable_names() {
         RuntimeCapability::TaskSpawn,
         RuntimeCapability::TaskAwait,
         RuntimeCapability::AsyncIteration,
+        RuntimeCapability::FiberTaskSpawn,
+        RuntimeCapability::FiberTaskScope,
     ];
 
     assert_eq!(
@@ -157,8 +159,14 @@ fn runtime_capabilities_expose_stable_names() {
             "task-spawn",
             "task-await",
             "async-iteration",
+            "fiber-task-spawn",
+            "fiber-task-scope",
         ]
     );
+
+    // fiber task ABI 由链接的 ql-runtime 静态库提供，不产生内联 hook。
+    assert!(runtime_hooks_for_capability(RuntimeCapability::FiberTaskSpawn).is_empty());
+    assert!(runtime_hooks_for_capability(RuntimeCapability::FiberTaskScope).is_empty());
 }
 
 #[test]

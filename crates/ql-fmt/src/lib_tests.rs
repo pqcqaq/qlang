@@ -136,6 +136,38 @@ fn main() -> Int {
 }
 
 #[test]
+fn formats_go_and_scope_concurrency_forms() {
+    let source = r#"
+fn helper(value:Int)->Int{return value}
+
+fn main()->Int{
+let handle=go helper(1)
+let value=scope{
+go helper(2);
+7
+}
+return handle.join()+value
+}
+"#;
+    let formatted = format_source(source).expect("format go/scope source");
+    let reformatted = format_source(&formatted).expect("format go/scope source again");
+
+    assert_eq!(formatted, reformatted, "formatting should be a fixed point");
+    assert!(
+        formatted.contains("let handle = go helper(1)"),
+        "expected handle-form `go` on the right-hand side, got {formatted}"
+    );
+    assert!(
+        formatted.contains("let value = scope {\n        go helper(2);\n        7\n    }"),
+        "expected statement-form `go` plus block tail inside `scope`, got {formatted}"
+    );
+    assert!(
+        formatted.contains("return handle.join() + value"),
+        "expected the task first-class method to format in place, got {formatted}"
+    );
+}
+
+#[test]
 fn formats_sizeof_and_alignof_as_type_operand_builtins() {
     let source = r#"
 fn main()->Int{
