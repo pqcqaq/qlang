@@ -4686,9 +4686,28 @@ impl<'a> ModuleEmitter<'a> {
         async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
     ) {
         match &statement.kind {
+            // 语句式 `go f(args);`：结果的 local 由运行时丢弃，但实参仍需按
+            // 形参类型播种，和普通调用保持一致。
+            StatementKind::TaskSpawnScope {
+                callee,
+                args,
+                type_arguments,
+                length_arguments,
+                ..
+            } => {
+                self.seed_expected_temp_from_call_parts(
+                    body,
+                    callee,
+                    args,
+                    type_arguments,
+                    length_arguments,
+                    local_types,
+                    async_task_handles,
+                    statement.span,
+                );
+            }
             // 任务结果 local 的类型已在 `prepare_body` 里按句柄类型播种。
-            StatementKind::TaskSpawnScope { .. }
-            | StatementKind::TaskJoin { .. }
+            StatementKind::TaskJoin { .. }
             | StatementKind::TaskCancel { .. }
             | StatementKind::TaskCheckCancelled { .. }
             | StatementKind::ScopeEnter { .. }
@@ -4857,11 +4876,57 @@ impl<'a> ModuleEmitter<'a> {
         async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
         span: Span,
     ) {
-        let Rvalue::Call { callee, args, .. } = value else {
-            return;
+        // 普通调用与句柄式 `go` 共享同一套实参求值：两者的实参 temp 都要按
+        // 目标函数形参类型提前播种，才能让空数组字面量等需要期望类型的
+        // 操作数在 MIR 里拿到具体类型。
+        let (callee, args, type_arguments, length_arguments) = match value {
+            Rvalue::Call {
+                callee,
+                args,
+                type_arguments,
+                length_arguments,
+            } => (callee, args, type_arguments, length_arguments),
+            Rvalue::TaskSpawn {
+                callee,
+                args,
+                type_arguments,
+                length_arguments,
+                ..
+            } => (callee, args, type_arguments, length_arguments),
+            _ => return,
         };
+        self.seed_expected_temp_from_call_parts(
+            body,
+            callee,
+            args,
+            type_arguments,
+            length_arguments,
+            local_types,
+            async_task_handles,
+            span,
+        );
+    }
+
+    /// 按「callee + 实参列表」把形参类型播种到实参 temp local 上。
+    fn seed_expected_temp_from_call_parts(
+        &self,
+        body: &mir::MirBody,
+        callee: &Operand,
+        args: &[mir::CallArgument],
+        type_arguments: &[Ty],
+        length_arguments: &[ql_typeck::TyArrayLen],
+        local_types: &mut HashMap<mir::LocalId, Ty>,
+        async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+        span: Span,
+    ) {
         if let Some(function) = self.resolve_direct_callee_function(callee)
-            && let Some(signature) = self.signatures.get(&function)
+            && let Some(signature) = self.signature_for_call(
+                &function,
+                type_arguments,
+                length_arguments,
+                || None,
+                None,
+            )
             && let Some(ordered_args) = self.ordered_call_args(args, signature)
         {
             for (arg, param) in ordered_args.into_iter().zip(signature.params.iter()) {
