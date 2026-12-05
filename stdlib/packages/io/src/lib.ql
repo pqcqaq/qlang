@@ -73,6 +73,7 @@ package std.io
 //   ownership to its caller: `read_file` and `join_path` are released with
 //   `free_string`.
 
+use std.memory.block_is_owned as block_is_owned
 use std.option.unwrap_or as unwrap_or
 use std.result.Result as Result
 use std.string.String.{concat, len, byte_at, slice, cell}
@@ -484,14 +485,30 @@ pub fn join_path(parent: String, child: String) -> String {
     return joined
 }
 
-/// Releases a `String` that `read_file` or `join_path` allocated. Calling it on
-/// any other `String` (a literal, for instance) is the caller's mistake:
-/// literals live in the module's read only data and are not heap blocks.
+/// Releases a `String` that `read_file` or `join_path` allocated. `0` = freed
+/// (or the `String` is empty); a non-zero status means the release was
+/// **refused** and the memory was not touched: the `String` is not a heap block
+/// of this process (a literal, for instance — literals live in the module's
+/// read only data), or it was already released.
+///
+/// Why the gate exists: freeing a literal's static pointer used to corrupt the
+/// UCRT heap and kill the process with 0xC0000374 before this function could
+/// return anything. The check is `std.memory.block_is_owned`; its Chinese
+/// comment carries the rationale and the two limits (Win32 only; ABA is not
+/// detected). Call sites that do not check the status keep working: they just
+/// no longer crash.
 pub fn free_string(text: String) -> Int {
     let base: *mut U8 = text.cell() as *mut U8
     let empty: *mut U8 = none
     if base == empty {
         return 0
+    }
+    // 闸门：返回值 1 才表示"本进程堆的存活块"。查不出来就拒绝并原样返回，
+    // 不碰这块内存（fail-closed）——对字面量/已释放块做 free 会让 UCRT 堆
+    // 0xC0000374 直接带走进程，比"多返回一个错误码"糟得多。
+    let owned: Int = block_is_owned(base)
+    if owned == 0 {
+        return 1
     }
     free(base)
     return 0

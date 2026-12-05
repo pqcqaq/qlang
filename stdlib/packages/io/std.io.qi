@@ -4,6 +4,7 @@
 // source: src/lib.ql
 package std.io
 
+use std.memory.block_is_owned as block_is_owned
 use std.option.unwrap_or as unwrap_or
 use std.result.Result as Result
 use std.string.String.{concat, len, byte_at, slice, cell}

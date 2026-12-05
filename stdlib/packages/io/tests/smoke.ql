@@ -797,6 +797,21 @@ fn write_then_close(path: String) -> Result[Int, IoError] {
     return Result.Ok(written)
 }
 
+/// `free_string` is now gated on `std.memory.block_is_owned`: a `String` that
+/// is not a live heap block is refused with a non-zero status and the memory is
+/// not touched. Before the gate this case could not exist — `free_string("abc")`
+/// reached `free` on a read only page and killed the process with
+/// `0xC0000374` (STATUS_HEAP_CORRUPTION). The assertion reads the literal after
+/// the refusal, so "refused" also means "still intact".
+fn gate_status() -> Int {
+    let literal: String = "abc"
+    let refused: Int = free_string(literal)
+    let first = expect_byte(literal, 0)
+    let empty_literal: String = ""
+    let empty_refused: Int = free_string(empty_literal)
+    return check_int(refused, 1) + check_int(first, 97) + check_int(empty_refused, 1)
+}
+
 /// Case order: bit `n` of the exit code is case `n` below.
 fn main() -> Int {
     return encode_statuses([
@@ -816,6 +831,7 @@ fn main() -> Int {
         int_status(utf8_path_status()),
         int_status(scope_close_status()),
         int_status(early_close_status()),
+        gate_status(),
     ])
 }
 
