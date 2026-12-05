@@ -15,12 +15,11 @@ use crate::checker::{
     well_known_fallible_enum,
 };
 use crate::types::{
-    GenericBindings, Ty, TyArrayLen, collect_array_length_generic_names, generic_type_substitutions, infer_deferred_generic_bindings,
-    infer_generic_bindings,
-    integer_bit_width, integer_value_fits, integer_value_fits_i128, item_display_name,
-    local_item_for_import_binding, lower_type, never_ty, none_null_pointer_ty,
-    same_valueless_value, structurally_comparable, substitute_generic_bindings,
-    substitute_generic_ty, void_ty,
+    GenericBindings, Ty, TyArrayLen, function_array_length_generics, generic_type_substitutions,
+    infer_deferred_generic_bindings, infer_generic_bindings, integer_bit_width, integer_value_fits,
+    integer_value_fits_i128, item_display_name, local_item_for_import_binding, lower_type,
+    never_ty, none_null_pointer_ty, same_valueless_value, structurally_comparable,
+    substitute_generic_bindings, substitute_generic_ty, void_ty,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -32,6 +31,11 @@ pub(crate) struct TypingResult {
     pub member_targets: HashMap<ExprId, MemberTarget>,
     pub call_targets: HashMap<ExprId, FunctionRef>,
     pub call_type_arguments: HashMap<ExprId, Vec<Ty>>,
+    /// 每个泛型调用点钉死的数组长度实参，按被调函数声明的长度参数顺序。
+    ///
+    /// 和 `call_type_arguments` 分开存放：长度参数绑定的是长度而不是类型，
+    /// 后端给每个具体长度实例生成一份函数体，必须能拿到数字。
+    pub call_array_lengths: HashMap<ExprId, Vec<TyArrayLen>>,
     pub nonexhaustive_matches: HashSet<ExprId>,
     pub question_plans: HashMap<ExprId, QuestionPlan>,
 }
@@ -150,6 +154,7 @@ pub(crate) fn analyze_module(
         member_targets: checker.member_targets,
         call_targets: checker.call_targets,
         call_type_arguments: checker.call_type_arguments,
+        call_array_lengths: checker.call_array_lengths,
         nonexhaustive_matches: checker.nonexhaustive_matches,
         question_plans: checker.question_plans,
     }
@@ -172,6 +177,9 @@ struct Checker<'a> {
     /// the callee one instantiation the backend can lower as its own function;
     /// see `ql_codegen_llvm::mono::function_instantiations`.
     call_type_arguments: HashMap<ExprId, Vec<Ty>>,
+    /// 每个泛型调用点钉死的数组长度实参，按长度参数声明顺序；和
+    /// `call_type_arguments` 一样只在全部长度参数都推断出来时记录。
+    call_array_lengths: HashMap<ExprId, Vec<TyArrayLen>>,
     param_types: HashMap<ParamBinding, Ty>,
     self_type: Option<Ty>,
     self_is_mutable: bool,
@@ -214,6 +222,7 @@ impl<'a> Checker<'a> {
             member_targets: HashMap::new(),
             call_targets: HashMap::new(),
             call_type_arguments: HashMap::new(),
+            call_array_lengths: HashMap::new(),
             param_types: HashMap::new(),
             self_type: None,
             self_is_mutable: false,
@@ -3544,23 +3553,19 @@ impl<'a> Checker<'a> {
         // argument type is only known as a type parameter. Bind that first, so
         // the deferred fill below only supplies parameters still open.
         if let Some(expected) = expected {
-            bindings.fill_open_types(&infer_generic_bindings(
+            let expected_bindings = infer_generic_bindings(
                 &signature.generics,
                 std::slice::from_ref(&signature.ret),
                 std::slice::from_ref(expected),
-            ));
+            );
+            bindings.fill_open_types(&expected_bindings);
+            bindings.fill_open_lengths(&expected_bindings);
         }
-        bindings.fill_open_types(&self.deferred_call_bindings(
-            &signature,
-            argument_types.as_deref(),
-            expected,
-        ));
-        self.record_call_type_arguments(
-            callee,
-            &signature,
-            &bindings,
-            argument_types.as_deref(),
-        );
+        let deferred_bindings =
+            self.deferred_call_bindings(&signature, argument_types.as_deref(), expected);
+        bindings.fill_open_types(&deferred_bindings);
+        bindings.fill_open_lengths(&deferred_bindings);
+        self.record_call_type_arguments(callee, &signature, &bindings, argument_types.as_deref());
         self.check_call_bounds(callee, args, &signature, &bindings);
         let impl_bindings = self.callee_impl_bindings(callee);
         self.call_return_ty(&signature, &bindings, &impl_bindings)
@@ -4310,6 +4315,7 @@ impl<'a> Checker<'a> {
             Ty::Callable { params, ret } => Some(Signature {
                 is_async: false,
                 generics: Vec::new(),
+                length_generics: Vec::new(),
                 params: params
                     .iter()
                     .cloned()
@@ -4558,12 +4564,12 @@ impl<'a> Checker<'a> {
             Signature::from_function(self.module, self.resolution, self.module.function(selected));
         let aligned_argument_types =
             self.signature_argument_types(&signature, args, &argument_types);
-        let mut bindings = self.call_generic_bindings(&signature, aligned_argument_types.as_deref());
-        bindings.fill_open_types(&self.deferred_call_bindings(
-            &signature,
-            aligned_argument_types.as_deref(),
-            None,
-        ));
+        let mut bindings =
+            self.call_generic_bindings(&signature, aligned_argument_types.as_deref());
+        let deferred_bindings =
+            self.deferred_call_bindings(&signature, aligned_argument_types.as_deref(), None);
+        bindings.fill_open_types(&deferred_bindings);
+        bindings.fill_open_lengths(&deferred_bindings);
         self.record_call_type_arguments(
             callee,
             &signature,
@@ -4593,43 +4599,64 @@ impl<'a> Checker<'a> {
         if signature.generics.is_empty() {
             return;
         }
-        let bindings = bindings;
-        let bindings = &bindings;
+        let length_generics: BTreeSet<&str> = signature
+            .length_generics
+            .iter()
+            .map(String::as_str)
+            .collect();
         let mut arguments = Vec::with_capacity(signature.generics.len());
         let mut uninferred = Vec::new();
         for name in &signature.generics {
+            if length_generics.contains(name.as_str()) {
+                continue;
+            }
             match bindings.type_binding(name) {
                 Some(ty) if ty.contains_unknown() => return,
                 Some(ty) => arguments.push(ty.clone()),
                 None => uninferred.push(name.clone()),
             }
         }
-        if uninferred.is_empty() {
-            self.call_type_arguments.insert(callee, arguments);
+        let mut length_arguments = Vec::with_capacity(signature.length_generics.len());
+        let mut uninferred_lengths = Vec::new();
+        for name in &signature.length_generics {
+            match bindings.length_binding(name) {
+                Some(len) => length_arguments.push(len.clone()),
+                None => uninferred_lengths.push(name.clone()),
+            }
+        }
+        // 同一组实参把长度参数钉成两个长度时，直接说清冲突；否则这个参数会退化成
+        // 「不可推断」，后端再报成整函数不可用，和真实原因差得很远。
+        for (name, first, second) in bindings.length_conflicts() {
+            if !length_generics.contains(name) {
+                continue;
+            }
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "array length argument `{second}` conflicts with `{first}` for `{name}`"
+                ))
+                .with_label(
+                    Label::new(self.module.expr(callee).span).with_message(
+                        "this call pins the length parameter to two different lengths",
+                    ),
+                ),
+            );
+        }
+        if uninferred.is_empty() && uninferred_lengths.is_empty() {
+            if !arguments.is_empty() {
+                self.call_type_arguments.insert(callee, arguments);
+            }
+            if !length_arguments.is_empty() {
+                self.call_array_lengths.insert(callee, length_arguments);
+            }
             return;
         }
         if argument_types.is_none() {
             return;
         }
-        // Length generics are recorded through `GenericBindings::lengths`, and
-        // a call that leaves one open is the `[T; N]` limitation, not an
-        // uninferable type argument: stay silent and record nothing, exactly as
-        // before deferred instantiation existed.
-        let mut length_generics = BTreeSet::new();
-        for param in &signature.params {
-            collect_array_length_generic_names(&param.ty, &mut length_generics);
-        }
-        collect_array_length_generic_names(&signature.ret, &mut length_generics);
-        if uninferred
-            .iter()
-            .all(|name| length_generics.contains(name.as_str()))
-        {
-            return;
-        }
-        for name in uninferred
-            .into_iter()
-            .filter(|name| !length_generics.contains(name.as_str()))
-        {
+        // A call that leaves a length parameter open is the `[T; N]` limitation,
+        // not an uninferable type argument: stay silent and record nothing, as
+        // before deferred instantiation existed. Conflicts were reported above.
+        for name in uninferred {
             self.diagnostics.push(
                 Diagnostic::error(format!(
                     "cannot infer type parameter `{name}` for this call"
@@ -5007,6 +5034,7 @@ impl<'a> Checker<'a> {
         Ok(Some(Signature {
             is_async: false,
             generics: Vec::new(),
+            length_generics: Vec::new(),
             params: types
                 .iter()
                 .map(|&type_id| SignatureParam {
@@ -7196,7 +7224,12 @@ enum AssignmentTargetPolicy {
 struct Signature {
     is_async: bool,
     /// Declared type parameter names, still unsubstituted in `params` and `ret`.
+    ///
+    /// 这是 `function.generics` 的完整名字列表：长度参数也列在这里，只是它们
+    /// 绑定的是长度，调用点记录时要跳过，改由 `length_generics` 走长度通道。
     generics: Vec<String>,
+    /// 声明为数组长度参数的泛型名（`[T; N]` 里的 `N`），按声明顺序。
+    length_generics: Vec<String>,
     params: Vec<SignatureParam>,
     ret: Ty,
 }
@@ -7210,6 +7243,7 @@ impl Signature {
                 .iter()
                 .map(|generic| generic.name.clone())
                 .collect(),
+            length_generics: function_array_length_generics(module, resolution, function),
             params: function
                 .params
                 .iter()

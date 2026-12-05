@@ -133,6 +133,8 @@ pub struct TypeckResult {
     member_targets: HashMap<ExprId, MemberTarget>,
     call_targets: HashMap<ExprId, FunctionRef>,
     call_type_arguments: HashMap<ExprId, Vec<crate::Ty>>,
+    /// 每个泛型调用点钉死的数组长度实参，按被调函数声明的长度参数顺序。
+    call_array_lengths: HashMap<ExprId, Vec<crate::TyArrayLen>>,
     nonexhaustive_matches: HashSet<ExprId>,
     question_plans: HashMap<ExprId, QuestionPlan>,
     drop_impls: drop_impl::DropImpls,
@@ -178,6 +180,18 @@ impl TypeckResult {
     /// whose own call sites supply the type later).
     pub fn call_type_arguments(&self, callee: ExprId) -> Option<&[crate::Ty]> {
         self.call_type_arguments
+            .get(&callee)
+            .map(std::vec::Vec::as_slice)
+    }
+
+    /// 调用点钉死的数组长度实参，按被调函数声明的长度参数顺序。
+    ///
+    /// 与 [`Self::call_type_arguments`] 并列但独立：长度参数不是类型参数，
+    /// 后端按「元素类型 + 长度」生成实例，长度必须以数字形式单独传下去。
+    /// `None` 表示这个调用没有可用的长度实例（不是泛型调用，或某个长度参数
+    /// 没被钉死）——此时调用只可能留在调用点内联处理。
+    pub fn call_array_lengths(&self, callee: ExprId) -> Option<&[crate::TyArrayLen]> {
+        self.call_array_lengths
             .get(&callee)
             .map(std::vec::Vec::as_slice)
     }
@@ -245,6 +259,7 @@ pub fn analyze_module(module: &Module, resolution: &ResolutionMap) -> TypeckResu
         member_targets: typing.member_targets,
         call_targets: typing.call_targets,
         call_type_arguments: typing.call_type_arguments,
+        call_array_lengths: typing.call_array_lengths,
         nonexhaustive_matches: typing.nonexhaustive_matches,
         question_plans: typing.question_plans,
         drop_impls,

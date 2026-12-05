@@ -1,0 +1,3 @@
+error: tests/ui/type_array_length_conflict.ql:8:12: array length argument `4` conflicts with `3` for `N`
+      return same_len(a, b)
+             ^^^^^^^^ this call pins the length parameter to two different lengths

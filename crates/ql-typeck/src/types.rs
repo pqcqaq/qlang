@@ -506,13 +506,33 @@ pub(crate) fn substitute_generic_ty(ty: Ty, substitutions: &BTreeMap<String, Ty>
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GenericBindings {
     types: BTreeMap<String, Ty>,
-    lengths: BTreeMap<String, usize>,
+    /// 每个调用点钉死的数组长度参数。
+    ///
+    /// 绑定的是完整的 [`TyArrayLen`] 而不是具体长度：泛型体把自身的长度参数
+    /// 透传给被调函数（`inner[N]`）时，被调参数被钉在符号长度上，而不是数字。
+    lengths: BTreeMap<String, TyArrayLen>,
+    /// 同一组实参把同一个长度参数钉成两个不同长度的冲突记录。
+    length_conflicts: BTreeMap<String, (TyArrayLen, TyArrayLen)>,
 }
 
 impl GenericBindings {
     /// The concrete type a type parameter was bound to, when the call pinned it.
     pub(crate) fn type_binding(&self, name: &str) -> Option<&Ty> {
         self.types.get(name)
+    }
+
+    /// 调用点钉死的数组长度参数，未推断出时返回 `None`。
+    pub(crate) fn length_binding(&self, name: &str) -> Option<&TyArrayLen> {
+        self.lengths.get(name)
+    }
+
+    /// 长度参数的冲突：`(参数名, 首个绑定, 与之冲突的绑定)`，按首次出现顺序。
+    pub(crate) fn length_conflicts(
+        &self,
+    ) -> impl Iterator<Item = (&str, &TyArrayLen, &TyArrayLen)> {
+        self.length_conflicts
+            .iter()
+            .map(|(name, (first, second))| (name.as_str(), first, second))
     }
 
     /// Add the type parameters `other` pinned down that `self` left open.
@@ -527,6 +547,19 @@ impl GenericBindings {
                 continue;
             }
             self.types.insert(name.clone(), ty.clone());
+        }
+    }
+
+    /// 补上 `other` 推断出的、`self` 仍留空的数组长度参数。
+    ///
+    /// 回填发生在类型参数之后，因为长度参数常常只能从返回槽位或形参的
+    /// 嵌套数组结构里推出来；已有绑定保持不变，`other` 只增不改。
+    pub(crate) fn fill_open_lengths(&mut self, other: &GenericBindings) {
+        for (name, len) in &other.lengths {
+            if self.lengths.contains_key(name) {
+                continue;
+            }
+            self.lengths.insert(name.clone(), len.clone());
         }
     }
 }
@@ -565,6 +598,39 @@ pub(crate) fn collect_array_length_generic_names(ty: &Ty, names: &mut BTreeSet<S
             collect_array_length_generic_names(ret, names);
         }
     }
+}
+
+/// 函数声明的数组长度参数名，按声明顺序返回。
+///
+/// 长度参数和类型参数共用 `function.generics` 这一个形参列表，只有出现在形参
+/// 或返回类型数组长度位置上的名字才是长度参数。长度参数需要单独的通道传递：
+/// 它绑定的是长度而不是类型，`[T; N]` 里的 `N` 不能当成类型实参。
+pub fn function_array_length_generics(
+    module: &Module,
+    resolution: &ResolutionMap,
+    function: &Function,
+) -> Vec<String> {
+    let mut length_names = BTreeSet::new();
+    for param in &function.params {
+        if let Param::Regular(param) = param {
+            collect_array_length_generic_names(
+                &lower_type(module, resolution, param.ty),
+                &mut length_names,
+            );
+        }
+    }
+    if let Some(return_type) = function.return_type {
+        collect_array_length_generic_names(
+            &lower_type(module, resolution, return_type),
+            &mut length_names,
+        );
+    }
+    function
+        .generics
+        .iter()
+        .map(|generic| generic.name.clone())
+        .filter(|name| length_names.contains(name))
+        .collect()
 }
 
 /// Infer the substitutions for a call by structurally matching each declared
@@ -640,19 +706,22 @@ fn collect_deferred_bindings(
         (
             Ty::Array {
                 element: param_element,
-                ..
+                len: param_len,
             },
             Ty::Array {
                 element: actual_element,
-                ..
+                len: actual_len,
             },
-        ) => collect_deferred_bindings(
-            param_element,
-            actual_element,
-            declared,
-            bindings,
-            conflicts,
-        ),
+        ) => {
+            // 泛型体把自身长度参数透传给被调函数（`inner[N]`）时，被调参数被钉
+            // 在符号长度上；只有完全未知的长度才表示这个参数留待后续推断。
+            if let TyArrayLen::Generic(name) = param_len
+                && declared.contains(name.as_str())
+            {
+                bind_generic_length(name, actual_len, bindings, conflicts);
+            }
+            collect_deferred_bindings(param_element, actual_element, declared, bindings, conflicts)
+        }
         (
             Ty::Item {
                 item_id: param_item,
@@ -808,12 +877,12 @@ fn collect_generic_bindings(
                 len: actual_len,
             },
         ) => {
-            // Only a known length pins an array length generic; a length that is
-            // itself unknown or generic says nothing about this parameter.
-            if let (TyArrayLen::Generic(name), TyArrayLen::Known(len)) = (param_len, actual_len)
+            // 只有具体长度能钉死数组长度参数；长度未知或本身是符号长度时，
+            // 由延迟推断（`collect_deferred_bindings`）接手，这里不绑定。
+            if let (TyArrayLen::Generic(name), TyArrayLen::Known(_)) = (param_len, actual_len)
                 && declared.contains(name.as_str())
             {
-                bind_generic_length(name, *len, bindings, conflicts);
+                bind_generic_length(name, actual_len, bindings, conflicts);
             }
             collect_generic_bindings(param_element, actual_element, declared, bindings, conflicts);
         }
@@ -948,7 +1017,7 @@ fn bind_generic_type(
 
 fn bind_generic_length(
     name: &str,
-    len: usize,
+    len: &TyArrayLen,
     bindings: &mut GenericBindings,
     conflicts: &mut BTreeSet<String>,
 ) {
@@ -956,12 +1025,17 @@ fn bind_generic_length(
         return;
     }
     match bindings.lengths.get(name) {
-        Some(existing) if *existing == len => {}
-        Some(_) => {
+        Some(existing) if existing == len => {}
+        Some(existing) => {
+            // 记下两个长度，好让调用点报出「实参把长度参数钉成了两个值」，
+            // 而不是误判成类型参数不可推断。
+            bindings
+                .length_conflicts
+                .insert(name.to_string(), (existing.clone(), len.clone()));
             conflicts.insert(name.to_string());
         }
         None => {
-            bindings.lengths.insert(name.to_string(), len);
+            bindings.lengths.insert(name.to_string(), len.clone());
         }
     }
 }
@@ -972,7 +1046,7 @@ pub(crate) fn substitute_generic_bindings(ty: Ty, bindings: &GenericBindings) ->
     substitute_generic_array_lengths(ty, &bindings.lengths)
 }
 
-fn substitute_generic_array_lengths(ty: Ty, lengths: &BTreeMap<String, usize>) -> Ty {
+fn substitute_generic_array_lengths(ty: Ty, lengths: &BTreeMap<String, TyArrayLen>) -> Ty {
     if lengths.is_empty() {
         return ty;
     }
@@ -983,7 +1057,7 @@ fn substitute_generic_array_lengths(ty: Ty, lengths: &BTreeMap<String, usize>) -
             len: match len {
                 TyArrayLen::Generic(name) => lengths
                     .get(&name)
-                    .map(|len| TyArrayLen::Known(*len))
+                    .cloned()
                     .unwrap_or(TyArrayLen::Generic(name)),
                 len => len,
             },

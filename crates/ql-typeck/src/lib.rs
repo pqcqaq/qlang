@@ -16,4 +16,7 @@ pub use checker::{
     analyze_module, check_module,
 };
 pub use drop_impl::{DropImpls, check_module as check_drop_module};
-pub use types::{Ty, TyArrayLen, lower_type, same_valueless_value, structurally_comparable};
+pub use types::{
+    Ty, TyArrayLen, function_array_length_generics, lower_type, same_valueless_value,
+    structurally_comparable,
+};
