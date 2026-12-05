@@ -29,6 +29,30 @@ fn parse_build_args_accepts_json_list_emit_interface_and_output() {
 }
 
 #[test]
+fn parse_build_args_accepts_repeated_link_inputs() {
+    let options = parse(&[
+        "--link-input",
+        "target/runtime/libql_runtime.a",
+        "--link-input",
+        "target/runtime/extra.lib",
+    ])
+    .expect("build args should parse");
+
+    assert_eq!(
+        options.link_inputs,
+        vec![
+            std::path::PathBuf::from("target/runtime/libql_runtime.a"),
+            std::path::PathBuf::from("target/runtime/extra.lib"),
+        ]
+    );
+}
+
+#[test]
+fn parse_build_args_rejects_link_input_without_value() {
+    assert!(parse(&["--link-input"]).is_err());
+}
+
+#[test]
 fn parse_build_args_rejects_conflicting_profile_options() {
     assert!(parse(&["--release", "--profile", "debug"]).is_err());
 }

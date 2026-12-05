@@ -47,3 +47,32 @@ fn parse_test_args_rejects_duplicate_target_selectors() {
 
     assert_eq!(parse_test_args(&mut args).map(|_| ()), Err(1));
 }
+
+#[test]
+fn parse_test_args_accepts_repeated_link_inputs() {
+    let mut args = vec![
+        "pkg".to_owned(),
+        "--link-input".to_owned(),
+        "target/runtime/libql_runtime.a".to_owned(),
+        "--link-input".to_owned(),
+        "target/runtime/extra.lib".to_owned(),
+    ]
+    .into_iter();
+
+    let parsed = parse_test_args(&mut args).expect("valid test args");
+
+    assert_eq!(
+        parsed.link_inputs,
+        vec![
+            std::path::PathBuf::from("target/runtime/libql_runtime.a"),
+            std::path::PathBuf::from("target/runtime/extra.lib"),
+        ]
+    );
+}
+
+#[test]
+fn parse_test_args_rejects_link_input_without_value() {
+    let mut args = vec!["pkg".to_owned(), "--link-input".to_owned()].into_iter();
+
+    assert_eq!(parse_test_args(&mut args).map(|_| ()), Err(1));
+}
