@@ -63,7 +63,7 @@ impl Line {
 
     pub fn pad_to(var self, width: Int) -> Int
 
-    pub fn len(self) -> Int
+    pub fn len(&self) -> Int
 
     pub fn finish(move self) -> String
 
