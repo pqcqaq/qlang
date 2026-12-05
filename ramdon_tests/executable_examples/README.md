@@ -1,6 +1,6 @@
 # Executable Examples
 
-The regression test `executable_examples_build_and_run` builds each of these 96 files with
+The regression test `executable_examples_build_and_run` builds each listed file with
 `ql build --emit exe`, runs the binary, and asserts the recorded exit code.
 
 | File | Covers | Exit |
@@ -105,6 +105,8 @@ The regression test `executable_examples_build_and_run` builds each of these 96 
 | `100_sync_string_iteration_in_main.ql` | `for byte in text` over a `let`-bound local of `main`'s body: the loop's length is projected in the loop header, so it is read after the binding is stored (an entry-block read loaded an uninitialized slot and crashed) | `42` |
 | `101_sync_string_iteration_over_local_binding.ql` | the same shape inside a called function, where the stale entry-block read did not crash but yielded a length of 0, so the loop never ran and the function silently returned a wrong answer | `42` |
 | `105_sync_free_of_non_owned_string_is_refused.ql` | the `free_string` ownership gate: a literal is refused with a non-zero status while the process survives and the literal stays readable, a `malloc`-owned `String` still frees with `0`, and freeing it a second time is refused instead of trapping | `42` |
+| `110_length_generics_value_folding.ql` | W2 length generics as values: `return N`, `[value; N]` and `values[N - 1]` fold to concrete integers once a length parameter is instantiated | `345` |
+| `111_extend_array_length_methods.ql` | W2 implicit-generic `extend` blocks on arrays: `extend [Int; N]` and `extend [T, N] [T; N]` methods instantiate per receiver length | `79` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

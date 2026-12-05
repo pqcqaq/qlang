@@ -52,7 +52,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 - 数组类型只有 `{ element, len }`。证据：`crates/ql-typeck/src/types.rs:17`。
 - 数组字面量不能拼接：`[a, 4]` 报 `array literal item has type mismatch`。
-- `a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`；`extend [Int; N]` 能补上这类方法，但泛型接收者还不能生成代码。
+- `a.len()` 在数组上报 `unknown member `len` on type `[Int; 3]`；`extend [Int; N]` 能补上这类方法，但泛型接收者还不能生成代码。**订正（2026-12-06，W2 phase2）**：`extend [Int; N]` / `extend [T, N] [T; N]` 的方法现在能生成代码并按接收者长度各实例化一份（例 111 exit 79）；`a.len()` 仍报 `unknown member`，因为 `std.array` 还没有给数组补 `len` 方法。
 - `std.array` 现在有 22 个 `pub fn`：10 个定长数组 helper 加 `Vec[T]` 的 10 个方法与 `vec_alloc` / `vec_release`（实测于 2026-12-05）。可增长容器只到库级模式（见 `### 没有内置容器`），没有语言内置容器类型。
 - 关联容器有了库级实现：`std.hashmap` 的 `MapIntInt` 是 `Int` 到 `Int` 的开放寻址表（`map_new` / `map_insert` / `map_get` / `map_remove` / `map_contains` 等，实测于 2026-12-02）。够写以 `Int` 为键的符号表索引；键类型要换成 `String` 还得自己写一份。
 - 编译器需要可增长的 token 流、诊断表、符号表、图节点表。`Vec[T]` 模式够表达，但缺语言层容器与容量/生命周期便利。
@@ -61,9 +61,11 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 - 泛型函数体已能按调用点实例化 lower（2026-12-05）：后端 `mono::function_instantiations` 从 MIR 调用图做工作队列闭包，`__inst_<type>` 每实例化一份；泛型体内实参仍写 `T` 的调用也支持（延迟实例化），`impl[T]`/`extend[T]` 方法体按块实例化展开。
 - 仍不支持：数组长度泛型实例化（`[T; N]`）、跨包 `.qi` 里的泛型实例化；泛型函数**当值**用仍拒绝，但只报一条 ``generic function `identity` can only be used as a call, not as a value`` 诊断（2026-12-05 起），不再有 `T` 参数/返回值级联。
+  **订正（2026-12-06，W2 phase2）**：单包内的数组长度泛型实例化已落地——`[T; N]` 的函数、`impl`/`extend` 方法、`return N`/`[v; N]`/`N - 1` 都按长度单体化；跨包 `.qi` 的长度泛型**函数**也可用。仍不支持：跨包数组 `extend` 方法（C ABI 桥无法为未知长度生成 wrapper，现为明确 ``unknown member `m` on type `[Int; N]` `` 前端诊断，非 ICE）、长度表达式语法（`[Int; 3 + 1]`，R10 out of scope）、`fn f[N]() -> Int` 这类没有长度位置的泛型参数的值实参（`f[3]()` turbofish 无语法）。证据：`fixtures/codegen/pass/length_generics_values.ql`、`fixtures/codegen/pass/length_generics_extend_methods.ql`、`crates/ql-cli/tests/codegen_length_generics_ir.rs`、可执行例 110/111、`crates/ql-cli/tests/project_run_dependency_length_generics.rs`。
 - 泛型 struct 现在能部分用：`let b: Box2[Int] = Box2 { value: 42 }` 这类由上下文推断字面量的写法能 `ql build`；显式写 `Box2[Int] { value: 42 }` 仍报 ``expected `;` or end of block``。泛型 impl 的方法也已能 lower（2026-12-01）。
 - 跨包导入值现在走 module-qualified bridge：本地项目依赖 `stdlib` 后可以导入类型与函数并构建运行（2026-12-02 实测）。`extend <builtin>` 方法**按裸名**导入后当值用也已接通（2026-12-03，见 `docs/design/stdlib-api.md` 的 E3 与 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`）；普通泛型自由函数当值报的是 `does not support generic functions yet`（`crates/ql-codegen-llvm/src/emitter.rs:1167`），与 `imported value lowering`（`:7133`）是两条不同的拒绝路径（订正于 2026-12-03：此前把前者记成了后者）。
 - monomorphization 只差长度泛型与跨包 `.qi` 两角（2026-12-05）：泛型自由函数、泛型 `impl`/`extend` 方法体、延迟实例化都已按实例 lower；`[T; N]` 的长度实参还没有地方记录（`Rvalue::Call.type_arguments` 只有 `Vec<Ty>`）。
+  **订正（2026-12-06，W2 phase2）**：上述两角已补上——`Rvalue::Call` 现在同时带 `type_arguments: Vec<Ty>` 与 `length_arguments: Vec<TyArrayLen>`（`crates/ql-mir/src/operand.rs`），单体化按 `(类型替换, 长度替换)` 双键实例化并各发射一份函数体/方法体；跨包 `.qi` 导出的长度泛型函数由 bridge 按调用点数组绑定长度（`project_run_dependency_length_generics.rs`）。剩余一角是跨包数组 `extend` 方法（ABI 桥无法为未知长度生成 wrapper），见上一条订正。
 
 ### 文件 I/O 已有，进程 I/O 仍没有
 
@@ -142,7 +144,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - `match` 可作表达式，`if` 可作表达式。
 - `trait` 声明与 `impl Trait for Type`；`extend` 给 struct 加方法。
 - `extern "c"` 块、`unsafe {}` 块、`ql ffi header` 生成头文件。
-- 泛型 free function 的按调用点实例化（含泛型体内延迟实例化，2026-12-05）；泛型返回类型可从调用实参推断；上下文推断字面量的泛型 struct 可用（`let b: Box2[Int] = Box2 { value: 42 }`）；数组长度泛型参数可当 `Int` 读。
+- 泛型 free function 的按调用点实例化（含泛型体内延迟实例化，2026-12-05）；泛型返回类型可从调用实参推断；上下文推断字面量的泛型 struct 可用（`let b: Box2[Int] = Box2 { value: 42 }`）；数组长度泛型参数可当 `Int` 读。**W2（2026-12-06）**：`[T; N]` 的函数/`impl`/`extend` 方法按长度实例化，长度参数在体里折叠成具体数字（`return N`、`[v; N]`、`v[N - 1]`）；隐式泛型 `extend [T, N] [T; N]` 按接收者反推 `T`/`N`。证据：`fixtures/codegen/pass/length_generics_values.ql`、`fixtures/codegen/pass/length_generics_extend_methods.ql`、例 110/111。
 - 函数值传递与调用。
 - 函数返回 struct 与返回定长数组，调用点取值可用。
 - 函数返回 `Option` 与 `Result` 已能在调用点 lower（2026-11-30 实测，见 `### 没有 prelude`）。
@@ -184,6 +186,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 可增长集合：`Vec[T]` 库模式已落地（`push`、`len`、`at`/`set` 已有）；仍缺语言内置容器与 `into` 数组、自动容量/析构规则。
 - `HashMap` 或等价的关联容器，供符号表用。现状：`std.hashmap` 有 `MapIntInt`（开放寻址，`Int` 键到 `Int` 值，含 `map_insert` / `map_get` / `map_remove` / `map_contains` / `map_len`），`String` 键的容器还没写。字符串符号表要先解决 `String` 键的哈希与所有权。
 - 泛型 struct 与泛型函数体直接 lower，不再只靠调用点展开。现状：上下文推断字面量的泛型 struct 可用；泛型 impl 方法按实例 lower（2026-12-01）；泛型 free function 体按调用点实例 lower 且支持泛型体内延迟实例化（2026-12-05）。仍缺长度泛型实例化与跨包 `.qi` 泛型。
+  **订正（2026-12-06，W2 phase2）**：长度泛型实例化已缺转有——单包 `[T; N]` 的函数、`impl`/`extend` 方法按长度 lower，长度参数在实例化后的体里折叠为常量；跨包 `.qi` 长度泛型函数也可用。仍缺：跨包数组 `extend` 方法、长度表达式语法。
 - 完整 `match`：或模式、元组模式、嵌套 pattern、整数范围、struct 解构。现状（2026-12-02 实测）：嵌套 pattern、payload 绑定、guard 与 struct 解构可用；或模式、元组模式、整数范围仍报 ``expected `=>` in match arm`` 或 `expected expression`。
 - 闭包与函数值：`(x: Int) => x` 的完整形态，含捕获。
 - `?` 的真实传播语义已于 2026-12-01 完成（见 `## 已修的阻塞项`），不再是本阶段的前置条件。

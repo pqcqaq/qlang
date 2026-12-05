@@ -170,9 +170,19 @@ trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包�
 
 调用侧：`first[T, N](values: [T; N])`，调用 `first([1, 2 + 3, 4])` 推得 `N = 3`。证据：`crates/ql-cli/src/dependency_generic_bridge/instantiations_arrays_tests.rs:65-88`。
 
+**W2 长度泛型（实测于 2026-12-06）**：
+
+- 长度参数作为值出现时按实例化折叠：`return N`、`[value; N]`、`values[N - 1]` 在单体化的函数体里都是具体数字（IR 里是 `sub i64 3, 1`、N 个 `insertvalue`、`ret i64 N`），后端不再把 `N` 当未解析名字。证据：`fixtures/codegen/pass/length_generics_values.ql` + `tests/codegen/pass/length_generics_values.ll`，`crates/ql-cli/tests/codegen_length_generics_ir.rs`，可执行例 `ramdon_tests/executable_examples/110_length_generics_value_folding.ql`（exit 345，两模式）。
+- 隐式泛型 `extend` 块按具体接收者实例化：`extend [Int; N] { fn head ... }`、`extend [T, N] [T; N] { fn first(self) -> T }` 的 `T`/`N` 从目标类型读出，接收者敲定后每个长度各生成一份方法体（符号 `__inst_lenN`，数组 ABI 是 `[N x i64]`）。证据：`fixtures/codegen/pass/length_generics_extend_methods.ql` + 同名 `.ll`，可执行例 `ramdon_tests/executable_examples/111_extend_array_length_methods.ql`（exit 79，两模式），typeck 单测 `crates/ql-typeck/tests/extend_array_length_methods.rs`。
+- 跨包 `.qi`：依赖包导出的长度泛型函数（`pub fn head[N](values: [Int; N]) -> Int`）在消费者包里按调用点具体数组绑定并实例化，含 `values[N - 1]`；证据 `crates/ql-cli/tests/project_run_dependency_length_generics.rs` 的 `run_package_path_binds_dependency_length_generics_from_concrete_arrays`（exit 16）。
+- 跨包数组 `extend` 方法仍不桥接：依赖包 `extend [Int; N]` 的方法没有可用的 `extern "c"` wrapper（每个长度的 ABI 不同，导出包无法为未知消费者实例化生成），消费者看到的是前端诊断 ``unknown member `head` on type `[Int; 3]` ``，不是 ICE/后端报错。证据：同文件 `run_package_path_reports_unbridged_dependency_array_extend_method`。
+- `N` 没有长度上下文却当值用（如 `fn scaled[N](value: Int) -> Int { return N * value }` 里 `N` 不在任何数组长度位置）给出明确诊断 ``generic parameter `N` cannot be used as a value``（note 说明长度参数在调用点替换、没有运行期值），不再落到后端的 “cannot lower unresolved names”。证据：`crates/ql-resolve/tests/value_resolution.rs`、`tests/codegen/fail/generic_parameter_used_as_value_build.ql` + `.stderr`。
+- 仍不支持：长度表达式（`[Int; 3 + 1]`、`[Int; N + 1]`）在语法层就报 `expected ] after array type`，属 R10 的显式 out of scope；`fn f[N]() -> Int` 这种完全不出现长度位置的泛型参数在 `f[3]()` turbofish 上也没有值实参语法。
+
+
 跨包后端仍保守。**订正（2026-12-03）**：依赖包 `extend <builtin>` 的方法**按裸名**导入后直接调用或当值用，已可用（`use dep.String.{size}` 后 `size(text)` 与 `apply(size, text)` 都 exit 42，证据 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`）——bridge 现在会为裸名补一个自由函数转发到同一个 `__ql_bridge_method_...` 导出。仍未接通：**普通导入的泛型函数**当值（`use std.option.is_none` 后 `check(is_none, ..)`）、依赖包里的**类型构造/关联函数**走裸名（`use std.result.ok` 后 `ok(..)`），以及跨包泛型参数类型本身。证据：`crates/ql-codegen-llvm/src/emitter.rs:7133`（**行号订正于 2026-12-04**；原引 `:7065` 与更早的 `:7057` 已因后续提交移动）。
 
-`ql test stdlib` 当前 13 passed / 0 failed（**2026-12-03 实测**：清掉 `stdlib/packages/*/target` 与 `*.ql-build.lock` 后跑 `target/lead9/debug/ql.exe test stdlib`，输出 `test result: ok. 13 passed; 0 failed`，exit 0）。**订正（2026-12-02）**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，同一条命令 exit 1……那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原”——**这句现在不成立**：`impl Drop for File` 已随 `c35b615c` 落地。**2026-12-05 订正**：`std.io` 现在只有 `File` 一个类型——唯一所有者，文件动作是 `&self` 方法，`close` 是 `move self`，record 由 `impl Drop` 释放；`FileHandle`（可复制视图）、`File.view`、`close_handle` 已在 2026-12-05 的 `&self` 收口里删除，不再有“拥有者 + 可复制视图”两个类型。13 passed 是在这个单类型面上测的。
+`ql test stdlib` 当前 13 passed / 0 failed（**2026-12-03 实测**：清掉 `stdlib/packages/*/target` 与 `*.ql-build.lock` 后跑 `target/lead9/debug/ql.exe test stdlib`，输出 `test result: ok. 13 passed; 0 failed`，exit 0）。**订正（2026-12-02）**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，同一条命令 exit 1……那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原”——**这句现在不成立**：`impl Drop for File` 已随 `c35b615c` 落地。**2026-12-05 订正**：`std.io` 现在只有 `File` 一个类型——唯一所有者，文件动作是 `&self` 方法，`close` 是 `move self`，record 由 `impl Drop` 释放；`FileHandle`（可复制视图）、`File.view`、`close_handle` 已在 2026-12-05 的 `&self` 收口里删除，不再有“拥有者 + 可复制视图”两个类型。13 passed 是在这个单类型面上测的。**2026-12-06 复测（W2 phase2）**：`ql test stdlib` → `test result: ok. 20 passed; 0 failed`（exit 0），`ql check stdlib` exit 0；20 对应当时 20 个 target。上面 13 的句子保留为 2026-12-03 的历史记录。
 
 失败已修（2026-11-29）。此前报的是链接期缺 bridge 符号（`undefined reference to __ql_bridge_std_core_implies_bool` 等），但真因是**静态库链接顺序**（消费者要排在被依赖库之前，GNU ld 单遍顺序扫描），不是符号缺失——bridge 符号本身一直生成完整。
 
@@ -257,8 +267,8 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 ## 主要缺口
 
 - dependency-aware backend：缺跨包值 lowering。已做到 public 常量、函数、`extern "c"`、类型与方法桥接。
-- stdlib 测试：13 个 smoke 全部通过（2026-12-03 复测：`ql test stdlib` → `13 passed; 0 failed`）。此前失败的真因是静态库链接顺序，不是符号缺失。
-- generic backend：已做到泛型函数按调用点实例化（含泛型体内延迟实例化与泛型 `impl`/`extend` 方法体），长度泛型参数可当 `Int` 读。缺：数组长度泛型实例化（`[T; N]`）、泛型函数值、跨包 `.qi` 泛型。
+- stdlib 测试：13 个 smoke 全部通过（2026-12-03 复测：`ql test stdlib` → `13 passed; 0 failed`）。此前失败的真因是静态库链接顺序，不是符号缺失。**2026-12-06 复测（W2 phase2）**：20 passed / 0 failed。
+- generic backend：已做到泛型函数按调用点实例化（含泛型体内延迟实例化与泛型 `impl`/`extend` 方法体），长度泛型实例化与长度参数折叠（W2，2026-12-06）；单包内 `[T; N]` 的函数、`impl`/`extend` 方法、`return N`/`[v; N]`/`N - 1` 都已按长度单体化，跨包 `.qi` 的长度泛型函数也可用。仍缺：跨包数组 `extend` 方法（C ABI 桥无法为未知长度生成 wrapper，现为明确 `unknown member` 诊断）、泛型函数值、长度表达式语法（`[Int; 3 + 1]`）。
 - runtime：缺独立 runtime 库与并行调度。已做到 program mode 内联 `qlrt_*`，`ql runtime` 报告能力需求。
 - 测试基线：一条未绿。仓库根 `ql check .` 的负例扫描；此前 `-p ql-cli --test ffi` 的 2 个 dylib 用例已修。
 - 负例扫描：缺分级扫描开关。已做到跳过 `fixtures/`、`ramdon_tests`、`target` 等目录，`tests/` 负例仍会报错。
