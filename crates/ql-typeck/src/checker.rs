@@ -132,6 +132,7 @@ pub struct TypeckResult {
     local_types: HashMap<LocalId, crate::Ty>,
     member_targets: HashMap<ExprId, MemberTarget>,
     call_targets: HashMap<ExprId, FunctionRef>,
+    call_type_arguments: HashMap<ExprId, Vec<crate::Ty>>,
     nonexhaustive_matches: HashSet<ExprId>,
     question_plans: HashMap<ExprId, QuestionPlan>,
     drop_impls: drop_impl::DropImpls,
@@ -166,6 +167,19 @@ impl TypeckResult {
     /// overloaded function, so later phases call the selected declaration.
     pub fn call_target(&self, callee: ExprId) -> Option<FunctionRef> {
         self.call_targets.get(&callee).copied()
+    }
+
+    /// The concrete type arguments a call of a generic callee pinned down, in
+    /// the callee's declaration order, when they are all concrete.
+    ///
+    /// `None` means the call is not a generic instantiation the backend can
+    /// lower: either the callee declares no generics, or an argument did not
+    /// pin one of them to a concrete type (a call inside a generic body
+    /// whose own call sites supply the type later).
+    pub fn call_type_arguments(&self, callee: ExprId) -> Option<&[crate::Ty]> {
+        self.call_type_arguments
+            .get(&callee)
+            .map(std::vec::Vec::as_slice)
     }
 
     /// Iterate every call whose callee names an overloaded function together
@@ -230,6 +244,7 @@ pub fn analyze_module(module: &Module, resolution: &ResolutionMap) -> TypeckResu
         local_types: typing.local_types,
         member_targets: typing.member_targets,
         call_targets: typing.call_targets,
+        call_type_arguments: typing.call_type_arguments,
         nonexhaustive_matches: typing.nonexhaustive_matches,
         question_plans: typing.question_plans,
         drop_impls,

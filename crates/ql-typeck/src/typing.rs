@@ -30,6 +30,7 @@ pub(crate) struct TypingResult {
     pub local_types: HashMap<LocalId, Ty>,
     pub member_targets: HashMap<ExprId, MemberTarget>,
     pub call_targets: HashMap<ExprId, FunctionRef>,
+    pub call_type_arguments: HashMap<ExprId, Vec<Ty>>,
     pub nonexhaustive_matches: HashSet<ExprId>,
     pub question_plans: HashMap<ExprId, QuestionPlan>,
 }
@@ -147,6 +148,7 @@ pub(crate) fn analyze_module(
         local_types: checker.local_types,
         member_targets: checker.member_targets,
         call_targets: checker.call_targets,
+        call_type_arguments: checker.call_type_arguments,
         nonexhaustive_matches: checker.nonexhaustive_matches,
         question_plans: checker.question_plans,
     }
@@ -163,6 +165,12 @@ struct Checker<'a> {
     mutable_locals: HashSet<LocalId>,
     member_targets: HashMap<ExprId, MemberTarget>,
     call_targets: HashMap<ExprId, FunctionRef>,
+    /// The concrete type arguments each generic call pinned down, by callee
+    /// expression, in the callee's declaration order. Recorded only when every
+    /// declared type parameter is bound to a concrete type, because only then is
+    /// the callee one instantiation the backend can lower as its own function;
+    /// see `ql_codegen_llvm::mono::function_instantiations`.
+    call_type_arguments: HashMap<ExprId, Vec<Ty>>,
     param_types: HashMap<ParamBinding, Ty>,
     self_type: Option<Ty>,
     self_is_mutable: bool,
@@ -204,6 +212,7 @@ impl<'a> Checker<'a> {
             mutable_locals: HashSet::new(),
             member_targets: HashMap::new(),
             call_targets: HashMap::new(),
+            call_type_arguments: HashMap::new(),
             param_types: HashMap::new(),
             self_type: None,
             self_is_mutable: false,
@@ -3528,6 +3537,7 @@ impl<'a> Checker<'a> {
         self.check_var_self_receiver_place(callee);
         let argument_types = self.check_call_args(expr_id, &signature, args, false);
         let bindings = self.call_generic_bindings(&signature, argument_types.as_deref());
+        self.record_call_type_arguments(callee, &signature, &bindings);
         self.check_call_bounds(callee, args, &signature, &bindings);
         let impl_bindings = self.callee_impl_bindings(callee);
         self.call_return_ty(&signature, &bindings, &impl_bindings)
@@ -4526,7 +4536,38 @@ impl<'a> Checker<'a> {
         let aligned_argument_types =
             self.signature_argument_types(&signature, args, &argument_types);
         let bindings = self.call_generic_bindings(&signature, aligned_argument_types.as_deref());
+        self.record_call_type_arguments(callee, &signature, &bindings);
         self.call_return_ty(&signature, &bindings, &BTreeMap::new())
+    }
+
+    /// Record the concrete type arguments a call of a generic callee pinned down.
+    ///
+    /// The backend lowers one function per concrete instantiation, so it needs to
+    /// know which instantiations exist before it lowers any body. A binding that
+    /// is still a type parameter or unknown names no instantiation (the callee
+    /// may be inside a generic body that only becomes concrete at its own call
+    /// sites), so nothing is recorded and the backend keeps treating the callee as
+    /// one generic declaration.
+    fn record_call_type_arguments(
+        &mut self,
+        callee: ExprId,
+        signature: &Signature,
+        bindings: &GenericBindings,
+    ) {
+        if signature.generics.is_empty() {
+            return;
+        }
+        let mut arguments = Vec::with_capacity(signature.generics.len());
+        for name in &signature.generics {
+            let Some(ty) = bindings.type_binding(name) else {
+                return;
+            };
+            if ty.contains_unresolved() {
+                return;
+            }
+            arguments.push(ty.clone());
+        }
+        self.call_type_arguments.insert(callee, arguments);
     }
 
     /// Infer the generic parameter bindings of one call from its declared

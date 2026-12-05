@@ -105,6 +105,27 @@ impl Ty {
         )
     }
 
+    /// Whether the type still names a type parameter or an unknown type
+    /// anywhere in it, so it is not a type a value can have once the
+    /// program is concrete.
+    pub fn contains_unresolved(&self) -> bool {
+        match self {
+            Self::Generic(_) | Self::Unknown => true,
+            Self::Array { element, .. } => element.contains_unresolved(),
+            Self::Pointer { inner, .. } | Self::TaskHandle(inner) => {
+                inner.contains_unresolved()
+            }
+            Self::Tuple(items) => items.iter().any(Self::contains_unresolved),
+            Self::Item { args, .. }
+            | Self::Import { args, .. }
+            | Self::Named { args, .. } => args.iter().any(Self::contains_unresolved),
+            Self::Callable { params, ret } => {
+                params.iter().any(Self::contains_unresolved) || ret.contains_unresolved()
+            }
+            Self::Builtin(_) => false,
+        }
+    }
+
     pub fn is_never(&self) -> bool {
         matches!(self, Self::Builtin(BuiltinType::Never))
     }
