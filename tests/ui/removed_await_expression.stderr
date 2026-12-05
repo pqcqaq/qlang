@@ -1,0 +1,3 @@
+error: tests/ui/removed_await_expression.ql:7:12: `await` was removed from the language: call `task.join()` on the task handle instead
+      return await task
+             ^^^^^

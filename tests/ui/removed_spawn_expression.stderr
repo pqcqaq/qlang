@@ -1,0 +1,3 @@
+error: tests/ui/removed_spawn_expression.ql:6:5: `spawn` was removed from the language: write `go f(args)` to start a fiber task
+      spawn run()
+      ^^^^^

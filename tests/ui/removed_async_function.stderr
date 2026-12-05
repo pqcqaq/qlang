@@ -1,0 +1,3 @@
+error: tests/ui/removed_async_function.ql:1:1: `async fn` was removed from the language: write `fn` and start work with `go f(args)`
+  async fn load() -> Int {
+  ^^^^^

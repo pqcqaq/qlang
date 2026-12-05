@@ -1,0 +1,3 @@
+error: tests/ui/removed_for_await.ql:2:9: `for await` was removed from the language: iterate the container directly and call `task.join()` inside the loop body
+      for await value in [1, 2] {
+          ^^^^^
