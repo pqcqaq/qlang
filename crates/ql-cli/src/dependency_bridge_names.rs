@@ -30,37 +30,6 @@ pub(crate) fn supports_dependency_public_function_export_bridge(function: &Funct
     supports_dependency_public_function_import_bridge(function) && function.body.is_some()
 }
 
-/// Declares one imported dependency public function and binds it to its local
-/// name.
-///
-/// The definition lives in the exporting package: a library build emits
-/// `extern "c" pub fn __ql_bridge_<module>_<symbol>` for each bridged public
-/// function, so the consumer only has to declare that symbol and name it. An
-/// intermediate `fn __ql_bridge_local_<module>_<symbol>` forwarder would also
-/// be defined by every package that imports the same symbol -- the name carries
-/// only the exporting package's module path, not the importer's identity -- and
-/// the linker then reports `multiple definition` of one `ql_<item>_...`
-/// symbol. Binding the `const` straight to the exported symbol keeps exactly one
-/// definition per bridged function.
-pub(crate) fn render_imported_dependency_public_function_forwarder(
-    module_import_path: &[String],
-    function: &FunctionDecl,
-    contents: &str,
-) -> Option<String> {
-    let export_declaration = render_imported_dependency_public_function_export_declaration(
-        module_import_path,
-        function,
-        contents,
-    )?;
-    let local_alias = render_imported_dependency_public_function_local_alias(
-        module_import_path,
-        function,
-        contents,
-        function.name.as_str(),
-    )?;
-    Some(format!("{export_declaration}\n\n{local_alias}"))
-}
-
 /// Declares the `extern "c"` symbol one imported dependency public function is
 /// reached through.
 ///

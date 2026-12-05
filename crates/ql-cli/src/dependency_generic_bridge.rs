@@ -76,15 +76,67 @@ pub struct SourceRewrite {
     pub replacement: String,
 }
 
+/// One declaration a copied generic body needs so a bare-name helper call
+/// resolves in the consuming package.
+///
+/// The kind matters because the passes that publish the same symbol overlap: a
+/// public helper of an imported module is already exported by the non-generic
+/// forwarder pass, and a C entry point is copied by the extern pass, while the
+/// bare name itself is what the pasted body spells and therefore still has to
+/// be bound.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum HelperForwarder {
+    /// A complete local definition copied from the dependency (a private
+    /// helper): emitted as-is, it collides only on its bare name.
+    Definition(String),
+    /// The bare `extern "c"` declaration of a C entry point, which the extern
+    /// pass copies when the consumer imports the name.
+    ExternDeclaration(String),
+    /// The export symbol's declaration plus the `const` alias that binds the
+    /// bare name. An empty declaration means another helper already rendered
+    /// the same symbol's declaration, so only the alias is new.
+    Export {
+        declaration: String,
+        local_alias: String,
+    },
+}
+
+impl HelperForwarder {
+    /// Renders the text to add, or `None` when another pass already declares it.
+    ///
+    /// `imported` says the consuming module imports the helper's module, so the
+    /// non-generic forwarder pass emitted the export declaration;
+    /// `export_declaration_emitted` says this module's own forwarder pass really
+    /// did (it can skip a symbol it cannot render).
+    pub(crate) fn render(
+        &self,
+        imported: bool,
+        export_declaration_emitted: bool,
+    ) -> Option<String> {
+        match self {
+            Self::Definition(text) => Some(text.clone()),
+            Self::ExternDeclaration(text) => (!imported).then(|| text.clone()),
+            Self::Export {
+                declaration,
+                local_alias,
+            } => Some(if imported || export_declaration_emitted || declaration.is_empty() {
+                local_alias.clone()
+            } else {
+                format!("{declaration}\n\n{local_alias}")
+            }),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RenderedPublicFunctionSpecializations {
     pub declarations: String,
     pub call_rewrites: Vec<SourceRewrite>,
-    /// `extern "c"` forwarders for the concrete helpers the copied bodies
-    /// call, keyed by the bare name the copied body spells. They are not part
-    /// of [`Self::declarations`] because a specialization is registered under a
+    /// Forwarders for the concrete helpers the copied bodies call, keyed by the
+    /// bare name the copied body spells. They are not part of
+    /// [`Self::declarations`] because a specialization is registered under a
     /// qualified symbol while these are real root-module definitions.
-    pub helper_forwarders: std::collections::BTreeMap<String, String>,
+    pub helper_forwarders: std::collections::BTreeMap<String, HelperForwarder>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

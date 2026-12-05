@@ -15,12 +15,11 @@ use super::rendering::{
 };
 use super::struct_bindings::StructTypeBindings;
 use super::{
-    SourceRewrite, SpecializationModule, supports_local_function_specialization,
+    HelperForwarder, SourceRewrite, SpecializationModule, supports_local_function_specialization,
     supports_public_function_specialization,
 };
 use crate::dependency_bridge_names::{
     render_imported_dependency_public_function_export_declaration,
-    render_imported_dependency_public_function_forwarder,
     render_imported_dependency_public_function_local_alias,
     supports_dependency_public_function_import_bridge,
 };
@@ -30,7 +29,7 @@ pub(super) struct SpecializedForwarderRenderContext<'a, 'm> {
     enum_bindings: &'a EnumTypeBindings,
     struct_bindings: &'a StructTypeBindings,
     rendered_specializations: &'a mut BTreeSet<String>,
-    helper_forwarders: &'a mut BTreeMap<String, String>,
+    helper_forwarders: &'a mut BTreeMap<String, HelperForwarder>,
     declarations: &'a mut Vec<String>,
     specialization_modules: &'a [SpecializationModule<'m>],
     /// Modules the *dependency* references transitively. A copied body may call a
@@ -47,7 +46,7 @@ impl<'a, 'm> SpecializedForwarderRenderContext<'a, 'm> {
         specialization_modules: &'a [SpecializationModule<'m>],
         imported_name_modules: &'a [SpecializationModule<'m>],
         rendered_specializations: &'a mut BTreeSet<String>,
-        helper_forwarders: &'a mut BTreeMap<String, String>,
+        helper_forwarders: &'a mut BTreeMap<String, HelperForwarder>,
         declarations: &'a mut Vec<String>,
     ) -> Self {
         Self {
@@ -220,19 +219,40 @@ impl<'a, 'm> SpecializedForwarderRenderContext<'a, 'm> {
             return;
         }
         if let Some(helper) = concrete_package_helper(specialization_module, name) {
-            if let Some(forwarder) = render_imported_dependency_public_function_forwarder(
-                module_import_path,
-                helper,
-                contents,
+            // The copied body spells the helper by its bare name, so the `const`
+            // alias is what has to exist; the export declaration is shared with
+            // the module's non-generic forwarder pass and rendered only when
+            // that pass did not already emit it.
+            if let (Some(declaration), Some(local_alias)) = (
+                render_imported_dependency_public_function_export_declaration(
+                    module_import_path,
+                    helper,
+                    contents,
+                ),
+                render_imported_dependency_public_function_local_alias(
+                    module_import_path,
+                    helper,
+                    contents,
+                    name,
+                ),
             ) {
-                self.helper_forwarders.insert(name.to_owned(), forwarder);
+                self.helper_forwarders.insert(
+                    name.to_owned(),
+                    HelperForwarder::Export {
+                        declaration,
+                        local_alias,
+                    },
+                );
             }
             return;
         }
         if let Some(declaration) =
             concrete_package_extern_declaration(specialization_module, name, contents)
         {
-            self.helper_forwarders.insert(name.to_owned(), declaration);
+            self.helper_forwarders.insert(
+                name.to_owned(),
+                HelperForwarder::ExternDeclaration(declaration),
+            );
             return;
         }
         self.bind_dependency_imported_name(name, specialization_module);
@@ -301,7 +321,9 @@ impl<'a, 'm> SpecializedForwarderRenderContext<'a, 'm> {
         let name = helper.name.clone();
         self.helper_forwarders.insert(
             name.clone(),
-            format!("fn {name}({params}){return_suffix} {rendered_body}"),
+            HelperForwarder::Definition(format!(
+                "fn {name}({params}){return_suffix} {rendered_body}"
+            )),
         );
         self.collect_specialized_body_helper_forwarders_for_body(
             module_import_path,
@@ -366,16 +388,26 @@ impl<'a, 'm> SpecializedForwarderRenderContext<'a, 'm> {
             // One `extern "c"` declaration per exported symbol: the same
             // function imported under two names gets one declaration and one
             // `const` per local name, not two declarations of one symbol.
-            let already_declared = self
-                .helper_forwarders
-                .values()
-                .any(|rendered| rendered.contains(&export_declaration));
-            let forwarder = if already_declared {
-                local_alias
-            } else {
-                format!("{export_declaration}\n\n{local_alias}")
-            };
-            self.helper_forwarders.insert(name.to_owned(), forwarder);
+            let already_declared = self.helper_forwarders.values().any(|rendered| {
+                matches!(
+                    rendered,
+                    HelperForwarder::Export {
+                        declaration,
+                        ..
+                    } if declaration == &export_declaration
+                )
+            });
+            self.helper_forwarders.insert(
+                name.to_owned(),
+                HelperForwarder::Export {
+                    declaration: if already_declared {
+                        String::new()
+                    } else {
+                        export_declaration
+                    },
+                    local_alias,
+                },
+            );
             return;
         }
     }

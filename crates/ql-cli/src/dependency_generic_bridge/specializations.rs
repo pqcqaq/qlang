@@ -22,8 +22,8 @@ use super::struct_bindings::{
 };
 use super::substitutions::TypeSubstitutions;
 use super::{
-    PublicFunctionSpecializationRender, RenderedPublicFunctionSpecializations, SourceRewrite,
-    SpecializationGap, SpecializationModule, supports_local_function_specialization,
+    HelperForwarder, PublicFunctionSpecializationRender, RenderedPublicFunctionSpecializations,
+    SourceRewrite, SpecializationGap, SpecializationModule, supports_local_function_specialization,
     supports_public_function_specialization,
 };
 
@@ -251,7 +251,7 @@ fn render_concrete_forwarder_declarations(
     imported_name_modules: &[SpecializationModule<'_>],
     concrete_instantiations: &BTreeSet<TypeSubstitutions>,
     rendered_specializations: &mut BTreeSet<String>,
-    helper_forwarders: &mut BTreeMap<String, String>,
+    helper_forwarders: &mut BTreeMap<String, HelperForwarder>,
 ) -> Option<Vec<String>> {
     let mut declarations = Vec::new();
     let mut forwarder_context = SpecializedForwarderRenderContext::new(

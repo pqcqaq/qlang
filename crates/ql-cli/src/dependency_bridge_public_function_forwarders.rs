@@ -205,28 +205,35 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
                 // The copied body spells the helper by its bare name, so the
                 // declaration is a real root-module definition and collides on
                 // that bare name. A name the consumer already declares (its own
-                // definition, or the forwarder of an explicit import) is left
-                // alone: the copied body resolves to that existing definition.
-                // A helper the non-generic branch below already forwards for this
-                // module (`owners_by_symbol` is populated in declaration order,
-                // and helpers are declared before the generic functions that call
-                // them), a symbol an earlier module of the same package already
-                // bridged, and a C entry point the consumer imports as an
-                // extern (copied by the extern pass, which runs later) are all
-                // already declared.
+                // definition, or the forwarder of an explicit bare or group
+                // import) is left alone: the copied body resolves to that
+                // existing definition.
                 if occupied_root_names.contains(&helper_name)
                     || owners_by_symbol.contains_key(&helper_name)
-                    || imported_externs.is_some_and(|imports| {
-                        dependency_extern_is_imported(imports, &module_import_path, &helper_name)
-                    })
                 {
                     continue;
                 }
+                // A module the consumer imports by its path (`use std.memory as
+                // memory`) is not the same thing as naming one of its symbols:
+                // the non-generic branch above emitted the export declaration,
+                // but the bare name the pasted body calls still needs its
+                // `const` alias. `HelperForwarder::render` decides what is new.
+                let imported = imported_externs.is_some_and(|imports| {
+                    dependency_extern_is_imported(imports, &module_import_path, &helper_name)
+                });
+                let export_declaration_emitted = owners_by_symbol.contains_key(
+                    &dependency_qualified_symbol_name(&module_import_path, &helper_name),
+                );
+                let Some(helper_text) =
+                    helper_forwarder.render(imported, export_declaration_emitted)
+                else {
+                    continue;
+                };
                 record_dependency_extern_declaration(
                     dependency_package,
                     dependency_manifest_path,
                     &helper_name,
-                    type_renames.apply(&module_import_path, &helper_forwarder),
+                    type_renames.apply(&module_import_path, &helper_text),
                     owners_by_symbol,
                     forwarders,
                 )
@@ -363,7 +370,7 @@ fn dependency_qualified_symbol_name(module_import_path: &[String], symbol_name: 
 
 /// Requires the declaration of every type name the bridged signature imported
 /// rather than declared from the importing module itself.
-fn extend_imported_type_requirements(
+pub(crate) fn extend_imported_type_requirements(
     function: &ql_ast::FunctionDecl,
     imported_type_owners: &BTreeMap<String, Vec<String>>,
     required_types_by_module_path: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
