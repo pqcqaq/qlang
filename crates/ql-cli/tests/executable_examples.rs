@@ -584,10 +584,7 @@ fn fiber_concurrency_examples_build_and_run() {
         eprintln!("skipping fiber concurrency examples: ql-runtime staticlib unavailable");
         return;
     };
-    let link_inputs = vec![
-        "--link-input".to_string(),
-        staticlib.display().to_string(),
-    ];
+    let link_inputs = vec!["--link-input".to_string(), staticlib.display().to_string()];
 
     let cases = [
         ExecutableExampleCase {

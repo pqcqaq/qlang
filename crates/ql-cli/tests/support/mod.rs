@@ -500,7 +500,10 @@ fn build_fiber_runtime_staticlib() -> Option<FiberRuntimeStaticlib> {
     }
 
     let lib = match target_triple {
-        Some(triple) => target_dir.join(triple).join("release").join("libql_runtime.a"),
+        Some(triple) => target_dir
+            .join(triple)
+            .join("release")
+            .join("libql_runtime.a"),
         None => target_dir.join("release").join("libql_runtime.a"),
     };
     lib.is_file().then(|| FiberRuntimeStaticlib {

@@ -1692,9 +1692,9 @@ impl<'a> BodyBuilder<'a> {
     fn expr_contains_concurrency(&self, expr: ExprId) -> bool {
         match &self.hir.expr(expr).kind {
             ExprKind::Go(_) | ExprKind::Scope(_) => true,
-            ExprKind::Tuple(items) | ExprKind::Array(items) => {
-                items.iter().any(|item| self.expr_contains_concurrency(*item))
-            }
+            ExprKind::Tuple(items) | ExprKind::Array(items) => items
+                .iter()
+                .any(|item| self.expr_contains_concurrency(*item)),
             ExprKind::RepeatArray { value, .. } => self.expr_contains_concurrency(*value),
             ExprKind::Block(block) | ExprKind::Unsafe(block) => {
                 self.block_contains_concurrency(*block)
@@ -1726,7 +1726,9 @@ impl<'a> BodyBuilder<'a> {
             ExprKind::Member { object, .. } => self.expr_contains_concurrency(*object),
             ExprKind::Bracket { target, items } => {
                 self.expr_contains_concurrency(*target)
-                    || items.iter().any(|item| self.expr_contains_concurrency(*item))
+                    || items
+                        .iter()
+                        .any(|item| self.expr_contains_concurrency(*item))
             }
             ExprKind::StructLiteral { fields, .. } => fields
                 .iter()
@@ -1799,10 +1801,7 @@ impl<'a> BodyBuilder<'a> {
                     self.push_statement(
                         current,
                         span,
-                        StatementKind::TaskJoin {
-                            task,
-                            result: None,
-                        },
+                        StatementKind::TaskJoin { task, result: None },
                     );
                     (current, Some(Operand::Constant(Constant::Void)))
                 } else {
@@ -1989,10 +1988,7 @@ impl<'a> BodyBuilder<'a> {
         {
             let (current, value) =
                 self.lower_task_handle_method(expr_id, method, object, result_ty, current, scope);
-            return (
-                current,
-                value.unwrap_or(Operand::Constant(Constant::Void)),
-            );
+            return (current, value.unwrap_or(Operand::Constant(Constant::Void)));
         }
 
         match &expr.kind {
@@ -2736,7 +2732,6 @@ impl<'a> BodyBuilder<'a> {
             return (current, Rvalue::AggregateTupleStruct { path, items });
         }
 
-
         let lowered = self.lower_call_components(callee, args, current, scope);
         (
             lowered.current,
@@ -2760,7 +2755,8 @@ impl<'a> BodyBuilder<'a> {
         args: &[CallArg],
         current: BasicBlockId,
         scope: ScopeId,
-    ) -> LoweredCall {        let callee_expr = callee;
+    ) -> LoweredCall {
+        let callee_expr = callee;
         let (mut current, callee, mut lowered) =
             if let Some((member_expr, target)) = self.resolve_method_value_expr(callee) {
                 let hir::ExprKind::Member { object, field, .. } = &self.hir.expr(member_expr).kind

@@ -1605,10 +1605,8 @@ impl<'a> Checker<'a> {
                 // `Option[T]` 的稳定表示要等句柄结果类型进 .qi（S2）之后才有；
                 // 这里显式报未实现，绝不静默推断成 Unknown 让后端生成坏代码。
                 self.diagnostics.push(
-                    Diagnostic::error(
-                        "`try_join` is not implemented yet; use `join` or `cancel`",
-                    )
-                    .with_label(Label::new(field_span).with_message("`try_join` here")),
+                    Diagnostic::error("`try_join` is not implemented yet; use `join` or `cancel`")
+                        .with_label(Label::new(field_span).with_message("`try_join` here")),
                 );
                 Ty::Unknown
             }

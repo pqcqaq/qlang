@@ -234,20 +234,12 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 }
                 // ABI 的 join 只交回结果缓冲，不释放任务；affine 句柄在这里
                 // 被消费，所以紧接着 free。
-                let _ = writeln!(
-                    output,
-                    "  call void @qlrt_task_free(ptr {})",
-                    task.repr
-                );
+                let _ = writeln!(output, "  call void @qlrt_task_free(ptr {})", task.repr);
                 self.emitter.mark_qlrt_symbol("qlrt_task_free");
             }
             StatementKind::TaskCancel { task } => {
                 let task = self.render_operand(output, task, statement.span);
-                let _ = writeln!(
-                    output,
-                    "  call void @qlrt_task_cancel(ptr {})",
-                    task.repr
-                );
+                let _ = writeln!(output, "  call void @qlrt_task_cancel(ptr {})", task.repr);
                 self.emitter.mark_qlrt_symbol("qlrt_task_cancel");
             }
             StatementKind::TaskCheckCancelled { task, result } => {
@@ -273,10 +265,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 let slot = ql_scope_slot_name(*scope);
                 let scope_ptr = self.fresh_temp();
                 let _ = writeln!(output, "  {scope_ptr} = load ptr, ptr {slot}");
-                let _ = writeln!(
-                    output,
-                    "  call void @qlrt_scope_exit(ptr {scope_ptr})"
-                );
+                let _ = writeln!(output, "  call void @qlrt_scope_exit(ptr {scope_ptr})");
                 self.emitter.mark_qlrt_symbol("qlrt_scope_exit");
             }
         }
@@ -303,10 +292,11 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             span,
         } = request;
         let Some(function) = self.emitter.resolve_direct_callee_function(callee) else {
-            self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
-                span,
-                "the LLVM IR backend only lowers `go` for direct calls to named functions",
-            ));
+            self.emitter
+                .report_renderer_diagnostic(crate::naming::unsupported(
+                    span,
+                    "the LLVM IR backend only lowers `go` for direct calls to named functions",
+                ));
             return None;
         };
         let type_arguments = type_arguments
@@ -321,7 +311,10 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         let length_arguments = length_arguments
             .iter()
             .map(|argument| {
-                crate::layout::specialize_length_argument(argument, &self.prepared.signature.lengths)
+                crate::layout::specialize_length_argument(
+                    argument,
+                    &self.prepared.signature.lengths,
+                )
             })
             .collect::<Vec<_>>();
         let Some(signature) = self.emitter.signature_for_call(
@@ -331,17 +324,19 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             || None,
             None,
         ) else {
-            self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
-                span,
-                "the LLVM IR backend could not pick an instantiation for this `go` call",
-            ));
+            self.emitter
+                .report_renderer_diagnostic(crate::naming::unsupported(
+                    span,
+                    "the LLVM IR backend could not pick an instantiation for this `go` call",
+                ));
             return None;
         };
         if signature.is_async {
-            self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
-                span,
-                "`go` cannot start an `async fn` as a fiber task yet",
-            ));
+            self.emitter
+                .report_renderer_diagnostic(crate::naming::unsupported(
+                    span,
+                    "`go` cannot start an `async fn` as a fiber task yet",
+                ));
             return None;
         }
         let Some(ordered_args) = self.emitter.ordered_call_args(args, signature) else {
@@ -361,10 +356,11 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 .is_some_and(|param| param.by_reference);
             if by_reference {
                 let Operand::Place(place) = &arg.value else {
-                    self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
-                        span,
-                        "`go` by-reference parameters should lower to places",
-                    ));
+                    self.emitter
+                        .report_renderer_diagnostic(crate::naming::unsupported(
+                            span,
+                            "`go` by-reference parameters should lower to places",
+                        ));
                     return None;
                 };
                 let (ptr, _) = self.render_place_pointer(output, place, span);
@@ -380,10 +376,11 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             if is_void_ty(&value.ty) {
                 // 零大小实参在 LLVM 调用约定里没有稳定的传值形式；不支持
                 // 就显式报错，绝不生成半截 IR。
-                self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
-                    span,
-                    "`go` does not support unit-typed arguments yet",
-                ));
+                self.emitter
+                    .report_renderer_diagnostic(crate::naming::unsupported(
+                        span,
+                        "`go` does not support unit-typed arguments yet",
+                    ));
                 return None;
             }
             let layout = match self
@@ -462,49 +459,43 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         }
         thunk_key.push_str("->");
         thunk_key.push_str(&return_llvm_ty);
-        let thunk_name =
-            self.emitter
-                .concurrency_thunk(&thunk_key, &callee_llvm_name, |name| {
-                    let mut thunk = String::new();
+        let thunk_name = self
+            .emitter
+            .concurrency_thunk(&thunk_key, &callee_llvm_name, |name| {
+                let mut thunk = String::new();
+                let _ = writeln!(thunk, "define internal void @{name}(ptr %env, ptr %out) {{");
+                thunk.push_str("entry:\n");
+                let mut loaded_args = Vec::with_capacity(env_slots.len());
+                for (index, (slot_offset, arg)) in env_slots.iter().enumerate() {
+                    let slot = format!("%env_arg{index}");
+                    let value = format!("%arg{index}");
                     let _ = writeln!(
                         thunk,
-                        "define internal void @{name}(ptr %env, ptr %out) {{"
+                        "  {slot} = getelementptr i8, ptr %env, i64 {slot_offset}"
                     );
-                    thunk.push_str("entry:\n");
-                    let mut loaded_args = Vec::with_capacity(env_slots.len());
-                    for (index, (slot_offset, arg)) in env_slots.iter().enumerate() {
-                        let slot = format!("%env_arg{index}");
-                        let value = format!("%arg{index}");
-                        let _ = writeln!(
-                            thunk,
-                            "  {slot} = getelementptr i8, ptr %env, i64 {slot_offset}"
-                        );
-                        let _ = writeln!(
-                            thunk,
-                            "  {value} = load {}, ptr {slot}, align {}",
-                            arg.llvm_ty, arg.align
-                        );
-                        loaded_args.push(format!("{} {value}", arg.llvm_ty));
-                    }
-                    let loaded_args = loaded_args.join(", ");
-                    if result_void {
-                        let _ = writeln!(
-                            thunk,
-                            "  call void @{callee_llvm_name}({loaded_args})"
-                        );
-                    } else {
-                        let _ = writeln!(
-                            thunk,
-                            "  %result = call {return_llvm_ty} @{callee_llvm_name}({loaded_args})"
-                        );
-                        let _ = writeln!(
-                            thunk,
-                            "  store {return_llvm_ty} %result, ptr %out, align {out_align}"
-                        );
-                    }
-                    thunk.push_str("  ret void\n}\n");
-                    thunk
-                });
+                    let _ = writeln!(
+                        thunk,
+                        "  {value} = load {}, ptr {slot}, align {}",
+                        arg.llvm_ty, arg.align
+                    );
+                    loaded_args.push(format!("{} {value}", arg.llvm_ty));
+                }
+                let loaded_args = loaded_args.join(", ");
+                if result_void {
+                    let _ = writeln!(thunk, "  call void @{callee_llvm_name}({loaded_args})");
+                } else {
+                    let _ = writeln!(
+                        thunk,
+                        "  %result = call {return_llvm_ty} @{callee_llvm_name}({loaded_args})"
+                    );
+                    let _ = writeln!(
+                        thunk,
+                        "  store {return_llvm_ty} %result, ptr %out, align {out_align}"
+                    );
+                }
+                thunk.push_str("  ret void\n}\n");
+                thunk
+            });
         if attach_to_scope {
             let _ = writeln!(
                 output,

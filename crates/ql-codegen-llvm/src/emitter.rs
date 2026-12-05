@@ -271,7 +271,9 @@ impl<'a> ModuleEmitter<'a> {
         }
         let name = concurrency.thunk_name(hint);
         let body = build(&name);
-        concurrency.thunks.insert(key.to_owned(), (name.clone(), body));
+        concurrency
+            .thunks
+            .insert(key.to_owned(), (name.clone(), body));
         name
     }
 
@@ -3678,7 +3680,9 @@ impl<'a> ModuleEmitter<'a> {
                             && let Some(place) = result
                             && place.projections.is_empty()
                         {
-                            local_types.entry(place.base).or_insert((*result_ty).clone());
+                            local_types
+                                .entry(place.base)
+                                .or_insert((*result_ty).clone());
                         }
                     }
                     StatementKind::TaskCancel { task } => {

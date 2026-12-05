@@ -2570,9 +2570,9 @@ pub(crate) fn ordinary_control_flow_capturing_closure_block_reassigns_local(
             StatementKind::BindPattern { pattern, .. } => emitter
                 .binding_local_for_pattern(body, *pattern)
                 .is_some_and(|binding_local| binding_local == local),
-            StatementKind::TaskJoin { result, .. } => result.as_ref().is_some_and(|place| {
-                place.projections.is_empty() && place.base == local
-            }),
+            StatementKind::TaskJoin { result, .. } => result
+                .as_ref()
+                .is_some_and(|place| place.projections.is_empty() && place.base == local),
             StatementKind::TaskCheckCancelled { result, .. } => {
                 result.projections.is_empty() && result.base == local
             }

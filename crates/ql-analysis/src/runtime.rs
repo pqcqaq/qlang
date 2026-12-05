@@ -135,10 +135,7 @@ impl<'a> RuntimeRequirementCollector<'a> {
     fn visit_statement_expr(&mut self, expr_id: ExprId) {
         let expr = self.module.expr(expr_id);
         if let ExprKind::Go(call) = &expr.kind {
-            self.push(
-                RuntimeCapability::FiberTaskScope,
-                self.root_span(expr.span),
-            );
+            self.push(RuntimeCapability::FiberTaskScope, self.root_span(expr.span));
             self.visit_expr(*call);
             return;
         }
@@ -151,17 +148,11 @@ impl<'a> RuntimeRequirementCollector<'a> {
             // S1.5 起 `go`/`scope` 已经接到 fiber task ABI：句柄式 `go f()`
             // 需要 qlrt_task_*，显式 `scope {}` 需要 qlrt_scope_* nursery。
             ExprKind::Go(call) => {
-                self.push(
-                    RuntimeCapability::FiberTaskSpawn,
-                    self.root_span(expr.span),
-                );
+                self.push(RuntimeCapability::FiberTaskSpawn, self.root_span(expr.span));
                 self.visit_expr(*call);
             }
             ExprKind::Scope(block_id) => {
-                self.push(
-                    RuntimeCapability::FiberTaskScope,
-                    self.root_span(expr.span),
-                );
+                self.push(RuntimeCapability::FiberTaskScope, self.root_span(expr.span));
                 self.visit_block(*block_id);
             }
             ExprKind::Tuple(items) | ExprKind::Array(items) => {

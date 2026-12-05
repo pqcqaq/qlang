@@ -23,10 +23,7 @@ pub(crate) fn set_link_inputs(link_inputs: Vec<PathBuf>) {
 
 /// 读取 `--link-input` 收集到的额外链接输入；未传该选项时返回空列表。
 pub(crate) fn link_inputs() -> Vec<PathBuf> {
-    slot()
-        .lock()
-        .map(|slot| slot.clone())
-        .unwrap_or_default()
+    slot().lock().map(|slot| slot.clone()).unwrap_or_default()
 }
 
 /// 解析一个 `--link-input <path>` 选项：`index` 指向选项名，成功时前移到路径。
