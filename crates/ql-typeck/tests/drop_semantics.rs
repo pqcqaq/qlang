@@ -401,3 +401,128 @@ fn main() -> Int {
 
     assert_eq!(diagnostics, Vec::<String>::new());
 }
+
+#[test]
+fn rejects_a_by_value_self_receiver_on_a_drop_type() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+impl File {
+    pub fn peek(self) -> Int {
+        return self.handle
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].contains("`File` owns a value with a destructor"));
+    assert!(diagnostics[0].contains("and `peek` takes it by value"));
+}
+
+#[test]
+fn rejects_a_by_value_self_receiver_that_forwards_to_a_move_self_method() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Owner {
+    value: Int,
+}
+
+impl Drop for Owner {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+impl Owner {
+    pub fn consume(move self) -> Int {
+        return self.value
+    }
+
+    pub fn wrap(self) -> Int {
+        return self.consume()
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].contains("and `wrap` takes it by value"));
+}
+
+#[test]
+fn rejects_a_by_value_self_receiver_on_a_type_that_owns_a_droppable_field() {
+    let diagnostics = diagnostic_messages(
+        r#"
+struct Inner {
+    counter: Int,
+}
+
+impl Drop for Inner {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+struct Holder {
+    inner: Inner,
+}
+
+impl Holder {
+    pub fn peek(self) -> Int {
+        return 7
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    );
+
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].contains("`Holder` owns a value with a destructor"));
+    assert!(diagnostics[0].contains("and `peek` takes it by value"));
+}
+
+#[test]
+fn allows_move_self_and_var_self_receivers_on_a_drop_type() {
+    let diagnostics = diagnostic_messages(&source(
+        r#"
+impl Drop for File {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+impl File {
+    pub fn consume(move self) -> Int {
+        return self.handle
+    }
+
+    pub fn peek(var self) -> Int {
+        return self.handle
+    }
+}
+
+fn main() -> Int {
+    return 0
+}
+"#,
+    ));
+
+    assert_eq!(diagnostics, Vec::<String>::new());
+}

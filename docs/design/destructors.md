@@ -328,7 +328,17 @@ consume(f)      // 报错：local `f` was used after move
 
 这是"UNIX 式小原语"的取舍：唯一所有权靠类型标记，不靠调用点约定。代价是"想真的复制一份"变成显式的事（重新 `open_file` 或写自己的 `duplicate` 函数），我们接受这个代价，因为复制一个持有系统资源的值本来就该多想一秒。
 
-本节规则的来处、边界与它今天**不覆盖**的十三类程序在 `docs/design/ownership.md`（第三节 G1–G13）：那份文档把"复制点变移动"定义为所有权模型的推论，并逐条列出这条例则今天还会放过的程序（droppable 值传参两次、返回 droppable 局部、`move self` 接收者标志不清、重新赋值不析构旧值、struct 不递归析构字段）与各自的级别。实现第 3/4 步之前先读那份的 §3.4。
+这条规则同样管到**接收者**：`impl Drop for X`（或 `X` 的字段有析构）之后，`X` 的方法不能写成按值 `self`。按值 `self` 就是一次位拷贝——被调方拿到一份拷贝，转发给 `move self` 方法或返回时那份拷贝被析构，调用方自己的原值在作用域出口再析构一次（2026-12-05 实测：`target/lead13/p40/main.ql` 的 `wrap(self)` 转发给 `consume(move self)`，run 42 = 两次析构；去掉这层转发或把接收者改成 `move self` 就是一次）。所以接收者只有这几种写法：
+
+| 接收者 | 语义 | 今天 |
+| --- | --- | --- |
+| `move self` | 所有权移动进方法，方法结束时析构 | 合法；MIR 里是 `$drop_flag(self)` 加 `c0 drop l1 @ s0` |
+| `var self` | 原地借用，不拷贝 | 合法（但 `var self` 再转发给 `move self` 方法今天仍会二次析构，见 `ownership.md` G15 的剩余缺口） |
+| `self` | 位拷贝一份有所有权的值 | **报错**：``X` owns a value with a destructor, so the value is not copyable, and `m` takes it by value`` |
+
+判定在**声明点**做，因为"这个类型不可复制"是类型级的事实，与调用点无关：`check_owning_receivers`（`crates/ql-typeck/src/drop_impl.rs`）在 `drop_impl` 的 `Checker` 里按 `needs_drop(方法所属类型)` 把所有 `impl`/`extend` 块的接收者判一遍。它只能在 typing 之后跑——`Drop` 的知识（`DropImpls`）是 `typing::analyze_module` 的产物，`typing.rs` 里拿不到。
+
+本节规则的来处、边界与它今天**不覆盖**的十五类程序在 `docs/design/ownership.md`（第三节 G1–G15）：那份文档把"复制点变移动"定义为所有权模型的推论，并逐条列出这条例则今天还会放过的程序（droppable 值传参两次、返回 droppable 局部、`move self` 接收者标志不清、重新赋值不析构旧值、struct 不递归析构字段）与各自的级别。实现第 3/4 步之前先读那份的 §3.4。
 
 ## 九、分期落地（每步的可观察验收信号）
 

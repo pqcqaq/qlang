@@ -300,7 +300,7 @@ impl Line {
         return record_append_byte(self.record, value)
     }
 
-    fn len(self) -> Int {
+    fn len(var self) -> Int {
         return record_read_slot(self.record, SLOT_LENGTH)
     }
 

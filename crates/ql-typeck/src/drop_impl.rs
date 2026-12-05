@@ -139,9 +139,6 @@ pub fn check_module(
         drop_target_spans: HashMap::new(),
     };
     checker.check_module();
-    checker
-        .drop_impls
-        .collect_owning_items(checker.module, checker.resolution);
 
     let mut diagnostics = std::mem::take(&mut checker.diagnostics);
     diagnostics.sort_by_key(|diagnostic| {
@@ -167,9 +164,70 @@ impl<'a> Checker<'a> {
     fn check_module(&mut self) {
         self.check_trait_declarations();
         self.check_drop_impls();
+        self.drop_impls
+            .collect_owning_items(self.module, self.resolution);
+        self.check_owning_receivers();
         self.check_inherent_drop_methods();
         self.check_drop_used_as_a_type();
         self.check_destructor_not_called();
+    }
+
+    /// A value that owns something is not copyable, so a receiver that takes it
+    /// by value would be a copy of an owned value: the copy is destroyed inside
+    /// the method while the caller's original is destroyed too.
+    ///
+    /// A `self` receiver is a bit-copy; `move self` transfers ownership and
+    /// `var self` borrows in place. Neither copies, so both stay allowed.
+    fn check_owning_receivers(&mut self) {
+        if self.drop_impls.owning_items.is_empty() {
+            return;
+        }
+
+        for &item_id in &self.module.items {
+            let (methods, target) = match &self.module.item(item_id).kind {
+                ItemKind::Impl(impl_block) => (&impl_block.methods, impl_block.target),
+                ItemKind::Extend(extend_block) => (&extend_block.methods, extend_block.target),
+                _ => continue,
+            };
+            let target_ty = lower_type(self.module, self.resolution, target);
+            if !self.drop_impls.needs_drop(&target_ty) {
+                continue;
+            }
+            let Some(target_item) = target_item_id(&target_ty) else {
+                continue;
+            };
+            let display = item_display_name(self.module, target_item);
+
+            let mut sites = Vec::new();
+            for method in methods {
+                let Some(Param::Receiver(receiver)) = method.params.first() else {
+                    continue;
+                };
+                if receiver.kind != ReceiverKind::ReadOnly {
+                    continue;
+                }
+                // A method misleadingly named `drop` is already reported as the
+                // real problem; a second diagnostic about its receiver only
+                // buries that one.
+                if method.name == DROP_METHOD_NAME {
+                    continue;
+                }
+                sites.push((receiver.span, method.name.clone()));
+            }
+            for (span, method_name) in sites {
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "`{display}` owns a value with a destructor, so the value is \
+                         not copyable, and `{method_name}` takes it by value: a `self` \
+                         receiver copies the owner, so the copy is destroyed while the \
+                         caller still destroys the original"
+                    ))
+                    .with_label(Label::new(span).with_message(
+                        "take the receiver by `move self` so ownership moves instead of copying",
+                    )),
+                );
+            }
+        }
     }
 
     /// The destructor has no callable name: a `Drop` implementation's `drop`

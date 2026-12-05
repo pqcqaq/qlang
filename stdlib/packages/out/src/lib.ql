@@ -510,7 +510,7 @@ impl Line {
 
     /// The number of bytes appended so far, which is the length of the text
     /// `finish` will hand back.
-    pub fn len(self) -> Int {
+    pub fn len(var self) -> Int {
         return record_length(self.record)
     }
 

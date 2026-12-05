@@ -510,6 +510,10 @@ fn executable_examples_build_and_run() {
             expected_exit: 42,
         },
         ExecutableExampleCase {
+            name: "sync_move_self_receiver_forwarding",
+            source_relative: "ramdon_tests/executable_examples/98_sync_move_self_receiver_forwarding.ql",
+            expected_exit: 42,
+        },        ExecutableExampleCase {
             name: "sync_result_void_payload",
             source_relative: "ramdon_tests/executable_examples/98_sync_result_void_payload.ql",
             expected_exit: 42,
