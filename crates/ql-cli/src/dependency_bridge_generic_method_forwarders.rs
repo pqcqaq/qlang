@@ -39,13 +39,27 @@ use ql_ast::{
 /// only rendered for a type the consumer actually requires, which is the caller's
 /// `required_types_by_module_path` filter; a type reached only through another
 /// type's signature is emitted with that other block.
-pub(crate) fn render_dependency_generic_method_mirror(
+/// The mirrored `impl` block plus the helper bindings its bodies need.
+pub(crate) struct RenderedGenericMethodMirror {
+    /// One `extern "c"` declaration plus `const` alias per dependency
+    /// function a mirrored body calls, in the order the methods named them.
+    pub(crate) helper_forwarders: Vec<String>,
+    /// The `impl[T] T[T] { .. }` block.
+    pub(crate) block: String,
+}
+
+/// [`render_dependency_generic_method_mirror`], also reporting the helper
+/// bindings the mirrored bodies need at the consumer's module level.
+///
+/// A declaration rendered here is a module item, so a caller mirroring several
+/// types of one module has to dedupe the list itself.
+pub(crate) fn render_dependency_generic_method_mirror_with_helpers(
     consumer: &Module,
     module: &Module,
     contents: &str,
     struct_name: &str,
     struct_decl: &StructDecl,
-) -> Option<String> {
+) -> Option<RenderedGenericMethodMirror> {
     let generic_names = struct_decl
         .generics
         .iter()
@@ -64,6 +78,8 @@ pub(crate) fn render_dependency_generic_method_mirror(
 
     let mut mirrored_methods = BTreeSet::new();
     let mut rendered_methods = Vec::new();
+    let mut helper_forwarders = Vec::new();
+    let helper_names = BTreeSet::new();
     for item in &module.items {
         let ItemKind::Impl(impl_block) = &item.kind else {
             continue;
@@ -80,10 +96,19 @@ pub(crate) fn render_dependency_generic_method_mirror(
         for method in &impl_block.methods {
             if !mirrored_methods.insert(method.name.clone())
                 || declared_by_consumer.contains(&method.name)
-                || !supports_dependency_generic_method_mirror(method, &unavailable_names)
             {
                 continue;
             }
+            let Some(helper_names_used) = mirror_method_helper_names(method, &unavailable_names)
+            else {
+                continue;
+            };
+            let Some(bindings) =
+                helper_bindings(consumer, module, contents, &helper_names_used, &helper_names)
+            else {
+                continue;
+            };
+            helper_forwarders.extend(bindings);
             let rendered = render_mirrored_method_source(contents, method);
             rendered_methods.push(rendered);
         }
@@ -100,7 +125,78 @@ pub(crate) fn render_dependency_generic_method_mirror(
         rendered.push('\n');
     }
     rendered.push('}');
-    Some(rendered)
+    Some(RenderedGenericMethodMirror {
+        helper_forwarders,
+        block: rendered,
+    })
+}
+
+/// Binds each bare name a mirrored body calls to its package's export symbol.
+///
+/// A mirrored body is copied as source, so a call it writes to one of the
+/// dependency package's own concrete functions names nothing in the consumer.
+/// The dependency library does export `__ql_bridge_<module>_<symbol>` for
+/// each of its `pub` non-generic functions, and the consumer links the
+/// reference closure, so declaring that symbol plus a `const` alias under the
+/// body's own name makes the call resolve while the single definition stays in
+/// the dependency. This is what lets a generic body that allocates (`Vec`'s
+/// `push` calls `vec_alloc`) cross the boundary at all.
+///
+/// `None` when any name cannot be served that way: a generic or `extern "c"`
+/// dependency function has no such export, and a name bound to a non-function
+/// item is not a call the consumer could complete.
+fn helper_bindings(
+    consumer: &Module,
+    module: &Module,
+    contents: &str,
+    helper_names_used: &BTreeSet<String>,
+    already_bound: &BTreeSet<String>,
+) -> Option<Vec<String>> {
+    let module_import_path = module
+        .package
+        .as_ref()
+        .map(|package| package.path.segments.clone())
+        .unwrap_or_default();
+    let mut bindings = Vec::new();
+    for name in helper_names_used {
+        if already_bound.contains(name) {
+            continue;
+        }
+        // A name the consumer imports itself is already forwarded by the public
+        // function pass, so binding it here again would declare one `const`
+        // twice.
+        let mut symbol_path = module_import_path.clone();
+        symbol_path.push(name.clone());
+        if consumer_binds_use(consumer, &symbol_path, name) {
+            continue;
+        }
+        let function = module.items.iter().find_map(|item| match &item.kind {
+            ItemKind::Function(function)
+                if function.name == *name
+                    && crate::dependency_bridge_names::supports_dependency_public_function_import_bridge(
+                        function,
+                    ) =>
+            {
+                Some(function)
+            }
+            _ => None,
+        })?;
+        let declaration =
+            crate::dependency_bridge_names::render_imported_dependency_public_function_export_declaration(
+                &module_import_path,
+                function,
+                contents,
+            )?;
+        let local_alias =
+            crate::dependency_bridge_names::render_imported_dependency_public_function_local_alias(
+                &module_import_path,
+                function,
+                contents,
+                name,
+            )?;
+        bindings.push(format!("{declaration}\n\n{local_alias}"));
+    }
+    Some(bindings)
 }
 
 /// Whether an `impl` block writes exactly the struct's own generic parameters as
@@ -136,44 +232,6 @@ fn dependency_impl_block_targets_generic_struct(
                 && path.segments.len() == 1
                 && path.segments.first() == Some(generic_name))
     })
-}
-
-/// Whether a generic type's method can be mirrored into a consumer as source.
-fn supports_dependency_generic_method_mirror(
-    function: &FunctionDecl,
-    unavailable_names: &BTreeSet<String>,
-) -> bool {
-    if function.visibility != Visibility::Public
-        || function.abi.is_some()
-        || function.is_async
-        || function.is_unsafe
-        || !function.generics.is_empty()
-        || !function.where_clause.is_empty()
-    {
-        return false;
-    }
-    // A receiver is optional: an associated function (`Bag.new(capacity)`) has
-    // none and is mirrored into the same block as a `impl[T] Bag[T]` item, which
-    // a local call site resolves like any other associated function.
-    let receiver_offset = match function.params.first() {
-        Some(Param::Receiver { .. }) => 1,
-        Some(Param::Regular { .. }) | None => 0,
-    };
-    if !function
-        .params
-        .iter()
-        .skip(receiver_offset)
-        .all(|param| matches!(param, Param::Regular { .. }))
-    {
-        return false;
-    }
-    let Some(body) = &function.body else {
-        return false;
-    };
-
-    let mut locals = function_param_names(function);
-    collect_block_local_names(body, &mut locals);
-    !dependency_body_names_unavailable(body, &locals, unavailable_names)
 }
 
 fn function_param_names(function: &FunctionDecl) -> BTreeSet<String> {
@@ -269,30 +327,65 @@ fn collect_pattern_names(pattern: &Pattern, names: &mut BTreeSet<String>) {
     }
 }
 
-/// Whether the method body names something the consumer's module cannot resolve.
+/// The unavailable names a method body calls, when every one of them is a plain
+/// function call the consumer can bind to its package's export symbol.
 ///
-/// The consumer receives the struct declaration, its methods, and the bridged
-/// signatures of what it calls; it does not receive the dependency module's own
-/// declarations or imports, so a body that calls a helper function of the
-/// dependency package keeps its meaning nowhere else.
-fn dependency_body_names_unavailable(
-    body: &Block,
-    locals: &BTreeSet<String>,
+/// `Some(names)` means the body resolves in the consumer once those names are
+/// bound (see [`helper_bindings`]); `None` means it names something no binding
+/// can serve, so the method cannot be mirrored.
+///
+/// A name used as a call target is the servable case: a caller that mirrors
+/// the body can declare the dependency's export symbol under that name. A name
+/// used any other way (a value, a type, a struct literal) has no such export
+/// to point at.
+fn mirror_method_helper_names(
+    method: &FunctionDecl,
     unavailable_names: &BTreeSet<String>,
-) -> bool {
+) -> Option<BTreeSet<String>> {
+    if method.visibility != Visibility::Public
+        || method.abi.is_some()
+        || method.is_async
+        || method.is_unsafe
+        || !method.generics.is_empty()
+        || !method.where_clause.is_empty()
+    {
+        return None;
+    }
+    let receiver_offset = match method.params.first() {
+        Some(Param::Receiver { .. }) => 1,
+        Some(Param::Regular { .. }) | None => 0,
+    };
+    if !method
+        .params
+        .iter()
+        .skip(receiver_offset)
+        .all(|param| matches!(param, Param::Regular { .. }))
+    {
+        return None;
+    }
+    let body = method.body.as_ref()?;
+
+    let mut locals = function_param_names(method);
+    collect_block_local_names(body, &mut locals);
     let mut check = NameAvailability {
-        locals,
+        locals: &locals,
         unavailable_names,
         unavailable: false,
+        called: BTreeSet::new(),
     };
     check.visit_block(body);
-    check.unavailable
+    if check.unavailable {
+        return None;
+    }
+    Some(check.called)
 }
 
 struct NameAvailability<'a> {
     locals: &'a BTreeSet<String>,
     unavailable_names: &'a BTreeSet<String>,
     unavailable: bool,
+    /// The unavailable names the body uses as a call target.
+    called: BTreeSet<String>,
 }
 
 impl NameAvailability<'_> {
@@ -373,7 +466,14 @@ impl NameAvailability<'_> {
             }
             ExprKind::Closure { body, .. } => self.visit_expression(body),
             ExprKind::Call { callee, args } => {
-                self.visit_expression(callee);
+                if let ExprKind::Name(name) = &callee.kind
+                    && !self.locals.contains(name)
+                    && self.unavailable_names.contains(name)
+                {
+                    self.called.insert(name.clone());
+                } else {
+                    self.visit_expression(callee);
+                }
                 for arg in args {
                     match arg {
                         ql_ast::CallArg::Positional(value) => self.visit_expression(value),

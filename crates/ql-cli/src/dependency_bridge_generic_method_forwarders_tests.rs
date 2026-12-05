@@ -17,13 +17,14 @@ fn mirror_with_consumer(
             _ => None,
         })
         .expect("dependency declares the struct");
-    render_dependency_generic_method_mirror(
+    render_dependency_generic_method_mirror_with_helpers(
         &consumer_module,
         &dependency_module,
         dependency_source,
         struct_name,
         struct_decl,
     )
+    .map(|mirror| mirror.block)
 }
 
 fn mirror(dependency_source: &str, struct_name: &str) -> Option<String> {

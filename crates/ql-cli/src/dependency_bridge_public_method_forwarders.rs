@@ -3,7 +3,7 @@ use std::path::Path;
 
 use ql_ast::Module;
 
-use crate::dependency_bridge_generic_method_forwarders::render_dependency_generic_method_mirror;
+use crate::dependency_bridge_generic_method_forwarders::render_dependency_generic_method_mirror_with_helpers;
 use crate::dependency_bridge_imports::{
     collect_imported_dependency_externs, dependency_extern_is_imported,
     dependency_import_local_names,
@@ -114,7 +114,7 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
             .filter(|candidate| candidate.decl.is_generic())
         {
             if let DependencyPublicTypeDecl::Struct(struct_decl) = candidate.decl
-                && let Some(mirror) = render_dependency_generic_method_mirror(
+                && let Some(mirror) = render_dependency_generic_method_mirror_with_helpers(
                     consumer,
                     module,
                     contents,
@@ -122,7 +122,15 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
                     struct_decl,
                 )
             {
-                forwarders.push(type_renames.apply(&module_import_path, &mirror));
+                // The helper bindings are module items, so two types of one
+                // module that call the same helper would declare it twice.
+                for binding in &mirror.helper_forwarders {
+                    let binding = type_renames.apply(&module_import_path, binding);
+                    if !forwarders.contains(&binding) {
+                        forwarders.push(binding);
+                    }
+                }
+                forwarders.push(type_renames.apply(&module_import_path, &mirror.block));
             }
             // A mirrored signature can return or take another generic type of the
             // same module (`pair_value(self) -> Pair[T]`), and the consumer only
