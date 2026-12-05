@@ -37,20 +37,22 @@ pub(crate) fn render_local_generic_function_specializations(
     let mut declarations = Vec::new();
     let mut source_rewrites = Vec::new();
     let mut rendered_specializations = BTreeSet::new();
-    for item in &module.items {
-        let ItemKind::Function(function) = &item.kind else {
-            continue;
-        };
-        let Some(rendered) = dependency_generic_bridge::render_local_function_specializations(
-            function,
-            source,
-            &module,
-            &mut rendered_specializations,
-        ) else {
-            continue;
-        };
-        declarations.push(rendered.declarations);
-        source_rewrites.extend(rendered.call_rewrites);
+    if legacy_local_generic_specialization_enabled() {
+        for item in &module.items {
+            let ItemKind::Function(function) = &item.kind else {
+                continue;
+            };
+            let Some(rendered) = dependency_generic_bridge::render_local_function_specializations(
+                function,
+                source,
+                &module,
+                &mut rendered_specializations,
+            ) else {
+                continue;
+            };
+            declarations.push(rendered.declarations);
+            source_rewrites.extend(rendered.call_rewrites);
+        }
     }
 
     RenderedDependencyBridgeItems {
@@ -59,6 +61,27 @@ pub(crate) fn render_local_generic_function_specializations(
             &crate::trait_default_method_forwarders::render_trait_default_method_forwarders(source),
         ),
         source_rewrites: drop_rewrites_of_resolved_overloads(source, source_rewrites),
+    }
+}
+
+/// Whether the CLI still specializes generic free functions by copying their
+/// source text into `<name>__ql_bridge_local_..._generic_<T>` items.
+///
+/// The backend lowers a generic free function once per concrete instantiation on
+/// its own, so the copied text is redundant — and worse, it is what hides a
+/// backend gap: with the pass on, the original generic declaration is never
+/// reachable and the backend's "does not support generic functions" refusal is
+/// never exercised. `QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION=0` turns the
+/// pass off so a build lowers the generic declaration with the normal backend.
+///
+/// It stays a switch rather than a deletion while the remaining shapes (a
+/// generic function whose type arguments are still generic at the call site) are
+/// still carried by the copied text; see
+/// `target/mono-audit/report.md` §5.
+fn legacy_local_generic_specialization_enabled() -> bool {
+    match std::env::var("QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION") {
+        Ok(value) => !matches!(value.trim(), "0" | "off" | "false" | "no"),
+        Err(_) => true,
     }
 }
 
