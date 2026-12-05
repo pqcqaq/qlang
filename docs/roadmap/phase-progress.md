@@ -16,7 +16,7 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 | Phase 4 | 已完成 | 文本 LLVM IR 后端；obj/exe/dylib/staticlib 走外部 clang 与 llvm-ar |
 | Phase 5 | 已完成 | C ABI、header projection、C/Rust 宿主示例 |
 | Phase 6 | 已完成 | 单文件 hover、definition、rename、completion、semantic tokens、symbols |
-| Phase 7 | 进行中 | async、runtime、task-handle、Rust interop 的保守扩面 |
+| Phase 7 | 进行中 | `go`/`scope`/`Task[T]` fiber 并发、runtime、Rust interop 的保守扩面；旧 async 表面已在 S2 删除 |
 | Phase 8 | 进行中 | package/workspace、`.qi`、本地依赖、dependency-backed tooling、cross-file LSP |
 
 ## 各阶段当前边界
@@ -35,10 +35,10 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 ### Phase 7
 
 - 已落地：`async` / `await` / `spawn` / `for await` 的语法节点与上下文诊断；`ql-runtime` 的最小 hook 与能力枚举；`ql runtime` 输出 runtime requirements。
-- 已落地：保守 async lowering，覆盖 program-mode async `main` 和保守 async library 子集；`staticlib` / `dylib` 的 async 导出面。
+- （历史）保守 async lowering：S2 删除了该实现，`[IR]` 改为 `concurrency_*` 金样。
 - 已落地：Rust host 通过 C ABI 加生成 header 调用 Qlang。
 - 还剩：前端已支持、backend 仍保守拒绝的路径；cleanup、control-flow、projection、task-handle reinit 收口到同一份 lowering。
-- 已绿：`crates/ql-cli/tests/executable_examples.rs` 的 sync 102 例与 async 222 例（实测于 2026-12-05）。
+- 已绿：`crates/ql-cli/tests/executable_examples.rs` 的 sync 110 例与并发 222 例（原 async 语料已迁移，实测于 2026-12-06）。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例的 Windows + MinGW dylib 导出问题已修（`crates/ql-driver/src/toolchain.rs:192`）。
 
 ### Phase 8

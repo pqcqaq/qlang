@@ -718,3 +718,11 @@ fn main() -> Int {
 ```
 
 **2026-12-02 实测**：探针 `target/docs-result/probes/out`（`[dependencies]` 里 `"std.out"` / `"std.input"` 写本地路径）`ql run` 退出 **42**，屏幕上依次是 `hello`、`42`、`true`、`ff`、`count=7`。这段也把两件今天做不到的事写在注释之外：`read_line()` 的返回值**不能**再调 `std.string` 的 `len`（跨包导入值 lowering 会报 `does not support imported value lowering yet`），所以示例用 `match` 只取「有没有读到」；`Line` 的 `var self` 方法要 `var builder`。
+
+## 并发任务类型 `Task[T]`
+
+`Task[T]` 是编译器内建（builtin）的仿射句柄类型，不是 stdlib 包：`go f(args)` 产出 `Task[T]`，`join()` 取回 `T` 并消费句柄，`cancel()` 置协作取消位并消费句柄。完整语义、运行时 ABI 与迁移规则见 [并发模型（规范）](/design/concurrency)。
+
+- 已实现（S1.5，实测于 2026-12-06）：`join` / `cancel` / `check_cancelled`，语句形式 `go f();` 挂当前 nursery，`scope {}` 作用域结束前 join 全部子任务。
+- 未实现（显式诊断，不静默 `Unknown`）：`try_join()` 报 “not implemented yet”，`std.task.detach` 尚无实现。
+- 旧语法 `async fn` / `await` / `spawn` / `for await` 已在 S2 删除，解析即报迁移诊断；存量代码用 `ql fix --async` 迁移。

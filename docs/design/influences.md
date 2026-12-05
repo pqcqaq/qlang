@@ -40,7 +40,7 @@
 
 - `extend Type { ... }` 可解析、可检查、可生成代码
 - 同名时 `impl` 方法优先于 `extend`，冲突有专门诊断
-- 支持延迟解析的类型路径与块内 `async` 方法
+- 支持延迟解析的类型路径与块内方法调用（早期块内 `async` 方法已随 S2 删除）
 
 原文的“扩展方法必须显式导入”今天有对应门控：跨包的 `extend` 方法要 `use` 到才可见，不 import 报 `unknown member`（2026-12-02 实测：跨包 `extend String` 的 `size` 在 `use dep.String.size` 后可用，去掉 `use` 后报 `unknown member`；回归测试 `crates/ql-cli/tests/project_run_dependency_builtin_extend_methods.rs:72-76`、`project_test_current_package_builtin_extend_methods.rs:205-217`）。
 
@@ -83,7 +83,7 @@
 
 结论：仅停留在设计方向。
 
-取消原因、超时与上下文传播没有语言面语法。运行时契约里没有取消钩子，`async let`、`select`、`timeout` 都还不能解析。详见[并发模型](/design/concurrency)。
+取消原因、超时与上下文传播没有语言面语法。运行时契约里没有取消钩子，`async let`、`select`、`timeout` 都还不能解析。详见[并发模型](/design/concurrency)。（S2 起 `async let` / `for await` 已不在语言表面，相关能力留给 `scope` / `Task.cancel`。）
 
 ## 从 TypeScript 借什么
 
@@ -133,7 +133,7 @@ let config: ServerConfig = ServerConfig {
 | 3 | 命名参数、默认参数、扩展方法 | 命名参数与 `extend` 已落地，其余未实现 |
 | 4 | 单一官方工具链与统一格式化 | 已落地 |
 | 5 | 小 trait 哲学 | 原则保留，标准库无 trait |
-| 6 | async 取消上下文模型 | 未实现 |
+| 6 | async 取消上下文模型 | 未实现（S2 已删除 `async` 表面；取消由 `Task.cancel()` 提供） |
 | 7 | `satisfies` 操作符 | 未实现 |
 | 8 | project references 与 `.qi` 接口产物 | 已落地 |
 

@@ -62,7 +62,7 @@ FFI 与 ABI 策略先于宏与反射，错误信息与迁移工具先于高级�
 
 后端口径：`ql-codegen-llvm` 产出文本 LLVM IR，不链接 libLLVM。`obj`、`exe`、`dylib`、`staticlib` 由外部 `clang` 生成，见 `crates/ql-driver/src/toolchain.rs`。
 
-现状：P0 主链路可用。P1 的 Rust 互操作只到 C ABI，并发模型只有最小子集。
+现状：P0 主链路可用。P1 的 Rust 互操作只到 C ABI；并发模型（`go` + `scope` + 仿射 `Task[T]` + 固定栈 fiber）已形成最小闭环，S2 删除了 stackless `async`/`await`/`spawn` 表面。
 
 ## 8. 借鉴成熟语言，但不复制历史包袱
 

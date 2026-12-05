@@ -2,7 +2,7 @@
 
 本文分两部分。第一部分是已实现语法，示例都能用 `ql check` 通过。第二部分是未支持的语法设想，只写边界。
 
-判定基线：`target/debug/ql.exe` 0.1.0，命令 `ql check <file>`，只看它回 `ok` 还是 `error`。编译产物由外部 clang 链接。`async` / `await` / `spawn` / `for await` 属旧并发模型的最小实现；该模型已被 [并发模型（规范）](/design/concurrency) 取代（`go` + `scope` + `Task[T]`，S2 删除旧语法），本页旧写法仅作迁移参考。
+判断工具：`target/debug/ql.exe` 0.1.0。先跑 `ql check <file>`：只打印 `ok` 或 `error`，不触发外部 clang 链接。`async` / `await` / `spawn` / `for await` 是旧模型的语法，已被 [并发模型（规范）](/design/concurrency) 取代为 `go` + `scope` + `Task[T]`；S2 起这四种形态解析时直接给迁移诊断，本页样例已按新语法改写，迁移参考 `ql fix --async`。
 
 ## 目标
 
@@ -35,7 +35,7 @@
 | `?` | 已实现（2026-12-01）：操作数为 `Result[T, E]` / `Option[T]` 时求值为成功载荷，错误原样提前返回；跨包值同样可用（2026-12-02 实测） |
 | `Result` / `Option` | 由 stdlib 包提供，非内建 |
 | `f"..."` | 仅词法接受，不做插值 |
-| `async` / `await` / `spawn` / `for await` | 已实现（最小子集）；**已被取代**，见 [并发模型](/design/concurrency)，S2 删除 |
+| `async` / `await` / `spawn` / `for await` | 已删除：S2 起解析即给迁移诊断（`async fn` → `fn`、`await t` → `t.join()`、`spawn f()` → `go f()`、`for await` → `for`），存量代码用 `ql fix --async` 迁移（见 [并发模型](/design/concurrency)） |
 | `Task[T]` | 已实现；仿射句柄语义按 [并发模型](/design/concurrency) S1 落地 |
 | `extern "c"` 块与顶层声明 | 已实现 |
 | `unsafe fn` / `unsafe` 块 | 已实现 |
@@ -81,17 +81,17 @@ fn parse_port(raw: Int) -> Result[Int, HttpError] {
     }
 }
 
-async fn handle(port: Int) -> Result[Int, HttpError] {
+fn handle(port: Int) -> Result[Int, HttpError] {
     defer finish(port)
     return Result.Ok(port)
 }
 
 fn finish(port: Int) -> Void { }
 
-pub async fn serve(config: Config) -> Result[Int, HttpError] {
+pub fn serve(config: Config) -> Result[Int, HttpError] {
     let port = config.port
-    for await value in [port, port] {
-        spawn handle(value)
+    for value in [port, port] {
+        go handle(value)
     }
     return Result.Ok(port)
 }

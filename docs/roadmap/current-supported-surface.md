@@ -11,12 +11,12 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（189 个 .rs、822 个 `#[test]`；2026-12-06 实测） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（179 个 .rs；2026-12-06 实测，S2 删除了旧 async 表面测试） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（455 个 .ql）、`tests/codegen/pass/`（183 个 golden：170 个 .ll + 6 个 .h + 7 个 .txt；2026-12-06 实测） |
-| 失败快照 | `tests/codegen/fail/`（16 个 .ql + 17 个 .stderr）、`tests/ui/`（21 组 .ql + .stderr） |
+| 代码生成 golden | `fixtures/codegen/pass/`（216 个 .ql）、`tests/codegen/pass/`（99 个 .ll + 6 个 .h + 7 个 .txt；2026-12-06 实测，旧 async 金样已替换为 `concurrency_*`） |
+| 失败快照 | `tests/codegen/fail/`（17 个 .ql + 18 个 .stderr）、`tests/ui/`（32 组 .ql + .stderr，含 4 条旧语法迁移负例） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
-| 可执行 smoke | `ramdon_tests/`（334 个跟踪文件：`executable_examples` 110 个 .ql、`async_program_surface_examples` 222 个 .ql、2 个 README；2026-12-06 实测） |
+| 可执行 smoke | `ramdon_tests/`（334 个跟踪文件：`executable_examples` 110 个 .ql、`async_program_surface_examples` 222 个已迁移到 `go`/`Task[T]` 的 .ql、2 个 README；2026-12-06 实测） |
 
 规模：`crates/` 下 1098 个 .rs、499341 行（约 49.9 万，含测试）。提交 2723，最近提交 2026-12-05。
 
@@ -84,37 +84,13 @@ MinGW 的 GNU ld 不认这个参数（报 `cannot find /EXPORT:q_add`），所�
 
 分支落空（divergence）现在按底类型 `Never` 参与统一：`match` 的某个臂、或 `if` 的某个分支如果永远不产出值——`return`、`break`/`continue`，或者调用返回 `Never` 的函数——它的类型是 `Ty::Builtin(BuiltinType::Never)`，而底类型对任何期望类型都兼容，所以表达式由真正产值的那些分支决定类型。于是 `let value: Int = if flag { return 1 } else { return 2 }`（两个分支都落空，绑定不可达）、`let value: Int = match flag { true => { return 1 }, false => { return 2 } }`（整个 `match` 都落空）都能通过，`return match flag { true => { return 7 }, false => 42 }`（一个落空臂 + 一个值臂）也被类型化成 `Int`。两个都产值的臂类型不同仍报原来的诊断 `match arms must produce a consistent type`，`if` 两个分支类型不同报 `if branches must produce a consistent type`。函数体尾位置上的全落空 `if`/`match` 在类型检查收尾时改用声明的返回类型回填（`retype_diverging_body_tail`），这样 MIR 不会为一个永远不会被赋值的临时量生成无类型的局部（**实测于 2026-12-03**）。回归：`ramdon_tests/executable_examples/91_sync_match_flow_diverging_arms.ql`（退出码 42，含一个活着的 `Drop` 值在落空臂上仍然被析构）、`tests/codegen/pass/match_flow_diverging_arms.ql` + `tests/codegen/pass/match_flow_diverging_arms.ll`（落空臂的块以 `call void` + `unreachable` 结束，没有写进 `match` 临时量）、`crates/ql-typeck/tests/typing.rs` 的 5 个新回归。语句位置同样不需要临时量：`if flag { return 1 } else { return 2 }`（之后还有代码）、`let value = if flag { return 1 } else { return 2 }`（无注解）现在都按语句降级、各分支以 `unreachable` 收尾，不再产生 `could not infer LLVM type for MIR local` 或非法的 `store void void`（**实测于 2026-12-03**）；`let value: Int = ...` 带注解的形状照旧。回归：`ramdon_tests/executable_examples/94_sync_diverging_if_without_annotation.ql`（退出码 42，`route_if` 无注解绑定、`route_stmt`／`route_match` 语句位置、`route_stmt_mixed` 一个 `return` 臂加一个 `Never` 调用臂）与 `fixtures/codegen/pass/diverging_if_statement.ql` + `tests/codegen/pass/diverging_if_statement.ll`（golden 里没有 `void` 型的 `store`/`alloca`）。仍未做：`let x = void_call()`（返回 `Void` 的函数当有值绑定）仍报类型不匹配，`loop` 当底类型表达式也未支持。
 
-> **2026-12-06 更新**：下面 async 段描述的是即将删除的旧实现。并发模型已定为 `go` + `scope` + 仿射 `Task[T]` + 固定栈 fiber，规范见 [并发模型（规范）](/design/concurrency)；S2 删除旧语法与 codegen 内联的 `qlrt_async_*`/`qlrt_task_*` 钩子。
+> **2026-12-06（S2）更新**：stackless `async` / `await` / `spawn` / `for await` 已从语言表面删除——解析即报迁移诊断（`tests/ui/removed_async_function.ql`、`removed_await_expression.ql`、`removed_spawn_expression.ql`、`removed_for_await.ql`），存量代码用 `ql fix --async` 机械迁移。并发模型是 `go` + `scope` + 仿射 `Task[T]` + 固定栈 fiber，规范见 [并发模型](/design/concurrency)。
 
-async 面已落地：`async fn` 体、`await`、`spawn`、`for await`、program-mode async `main`。
+`go`/`scope` 的 fiber task ABI（**实测于 2026-12-06**，S1.5）：`let handle = go f(args)` 产出仿射句柄 `Task[T]`，`handle.join()` 取回 `T` 并消费句柄、`handle.cancel()` 置协作取消位；语句形式 `go f();` 挂到当前 nursery，作用域退出时 join。`ql-runtime` 提供 ABI v1.1 的 fiber 实现（`crates/ql-runtime/src/fiber/`：栈池、`switch`、park/wake），用 `--link-input` 链接 `libql_runtime.a`。
 
-实测 `async fn main` 加 `for await`、`spawn` 加 `await` 都能 `--emit exe` 并运行。
+历史：2026-12-06 之前实现过 stackless `async fn` / `await` / `spawn` / `for await` / program-mode async `main`；S2 删除了这些语法面，旧 async 内部表示（frame、`InlineExecutor`、6 个旧 hook）暂留于 codegen/runtime 但已不可达，留待后续切片清理。
 
-泛型自由函数按调用点 concrete 实例化各 lower 一份函数体（`__inst_Int` / `__inst_Bool`），后端 `mono::function_instantiations` 从 MIR 调用图做工作队列闭包；泛型 `impl`/`extend` 方法体按块实例化各展开一次。**延迟实例化已支持**（2026-12-05）：泛型体内的调用点实参仍写 `T` 时，typeck 记为符号化实参（`call_type_arguments` 可以含 `Ty::Generic`），实例化到外层函数时把调用点 `type_arguments` 用当前 substitutions 替换后再选签名，`fn inner[U](w: Wrap[U])` 被 `fn outer[T]` 调用可 build（探针 `p25_deferred`、`tests/codegen/pass/nested_deferred_instantiation.ll`）。泛型函数**当值**用（无法从值位置命名实例化）仍是拒绝路径，但现在只报一条可操作诊断：``generic function `identity` can only be used as a call, not as a value; call it directly so its type arguments are known``。尚未支持：数组长度泛型实例化（`[T; N]`）、跨包 `.qi` 里的泛型实例化。
-
-specialization 先把调用点展开成具体实例，实例本身已无泛型参数，因此能 lower。
-
-带 `[T]` 的泛型 free function 经 direct-call specialization 可用。
-
-实测 `first[T, N]` 生成 `__ql_bridge_local_first__generic_Int_3`。证据：`crates/ql-cli/src/build_single_source_input_tests.rs:112`。
-
-`sizeof(T)` 与 `alignof(T)` 是编译期常量（**2026-12-04 实测**）：`sizeof(Int)` = 8、`sizeof(U8)` = 1、`sizeof(*mut Int)` = 8、`sizeof(Pair)` = 16、`alignof(U16)` = 2、`alignof(Pair)` = 8，`sizeof(())` = 0 且 `alignof(())` = 1；两个都接受**类型**而不是值，泛型体里的 `sizeof(T)` 按实例化折叠（`fn width[T](value: T) -> Int { return sizeof(T) }` 用 `U8`／`Int` 分别得 1／8），IR 里没有任何 `sizeof` 符号或运行期调用，只有 `store i64 8` 这类整数字面量。取的是后端存这个类型时用的同一份 ABI 布局（`crates/ql-codegen-llvm/src/emitter.rs` 的 `loadable_abi_layout`），所以库层可以不再用「见证指针相减」这类技巧求元素大小：`stdlib/packages/memory` 的 `type_size[T](witness: *mut T)` 已删除（**实测于 2026-12-04**）。没有布局的类型在类型检查阶段就拒：`sizeof(Never)` 与 `sizeof(fn)` 报 `does not accept a type without a layout`；**数组长度里还不能写 `sizeof`**（`[U8; sizeof(Pair)]` 报 `expected ] after array type`，与 `[U8; SOME_CONST]` 同样失败，因为 `TyArrayLen` 只有具体长度或泛型参数两种）。回归：`ramdon_tests/executable_examples/95_sync_sizeof_builtin.ql`（退出码 42）；设计说明见 `docs/design/standard-library.md` §7。
-
-`==` / `!=` 对**聚合值按结构比较**（**2026-12-04 实测**）：struct 逐声明字段、数组与元组逐元素、enum 先比 tag 再比载荷、`String` 字段按内容（`memcmp`）、裸指针字段按地址；类型检查与后端共用同一个判据 `structurally_comparable`（`crates/ql-typeck/src/types.rs`，由 `equality_compatible` 调用），所以不再有「`ql check` 通过、`ql build` 才拒绝」的分裂。不能比较的类型（`Char`、`Bytes`、`Void`、`Never`、函数值、`TaskHandle`）在类型检查阶段报 ``equality operator `==` expects structurally comparable operands, found `Holder` and `Holder` ``。回归：`ramdon_tests/executable_examples/96_sync_aggregate_equality.ql`（退出码 42）、`tests/codegen/pass/aggregate_equality.ll`；`std.test` 的 `assert_eq`／`assert_ne` 因此对数组与 enum 也真比较。
-
-方法接收者有五种拼写（**2026-12-05 实测**，`5c827553` 与 `7b2198fa`）：`&self`、`&mut self`、`self`、`var self`、`move self`。`&mut self` 是 `var self` 的另一种拼写——两者生成的 IR 除 ModuleID / `source_filename` / 函数名外逐字节相同（golden `tests/codegen/pass/ref_mut_self_receiver_write_back.ll` 与 `var_self_receiver_write_back.ll`），调用点同样要求可写 place。`&self` 是新增语义：接收者按 place 传入、方法体只读，调用点不要求可写 place（`let` 绑定、参数、临时值、字段投影都能调），写 `self.f` 报 ``cannot assign to immutable receiver `self`; use `var self```。三者都不是新类型：方法体里 `self` 的类型仍是 impl 目标类型，`&self` 里 `(&self) as *const T` 一次就得到**调用者的 place**，所以 `std.string` 的 `address_of` / `width_of` 这类函数体搬进 `extend String` 作 `&self` 方法后一行未改即正确。跨包可用：依赖包声明 `&self` / `&mut self` 的方法，消费者两种都能调（`crates/ql-cli/tests/project_run_dependency_ref_self_receiver.rs`，退出码 44）。`std.string` 的 10 个只读方法已改成 `&self`。**仍不做**：接收者重载（`fn f(self)` 与 `fn f(&self)` 同名仍判 duplicate）、借用/别名检查（`&self` 与 `&mut self` 不互斥、调用期间改写 place 不报）、生命周期；`&self` 因此**不是可逃逸的 `&T` 值**，共享所有权仍走裸指针 + `unsafe`。`extend` 的**非 `pub` 成员仍不随被复制的泛型体一起进消费者包**，所以 `address_of` / `width_of` 只能留作包内自由函数（`stdlib/packages/string/tests/smoke.ql` 会报 ``unknown member `width` on type `String```）。
-
-`ql mir`、`ql ownership`、`ql runtime`、`ql fmt` 对单文件均有输出。
-
-`ql runtime` 打印 `runtime requirements: none` 这类要求清单。
-
-旧 async 机器（S2 删除）的 task runtime 目前仍由 codegen 内联；program mode 下这些符号以 IR 定义写进产物。
-
-旧钩子符号：`qlrt_async_frame_alloc`、`qlrt_async_task_create`、`qlrt_executor_spawn`、`qlrt_task_await`、`qlrt_task_result_release`。证据：`crates/ql-codegen-llvm/src/emitter.rs` 的 `render_program_runtime_support`。
-
-`go`/`scope` 的 fiber task ABI（**实测于 2026-12-06**，S1.5）：`let handle = go f(args)` 产出仿射句柄 `Task[T]`，`handle.join()` 取回 `T` 并消费句柄、`handle.cancel()` 置协作取消位；语句式 `go f();` 与 `scope { ... }` 把任务挂到 nursery，nursery 出口按 spawn 顺序 join（嵌套 LIFO）。每个 `go` 站点生成一个 `__go_thunk_<callee>` 把实参从 env 搬到目标函数调用；codegen 只 `declare` ABI v1.1 的 `qlrt_task_spawn`/`qlrt_task_join`/`qlrt_task_free`/`qlrt_task_cancel`/`qlrt_task_cancelled`/`qlrt_scope_spawn`/`qlrt_scope_enter`/`qlrt_scope_exit`，IR 里不再出现内联并发运行时。可执行产物必须 `ql build/run/test --link-input <libql_runtime.a>`（Windows 需 `x86_64-pc-windows-gnu` target 的 staticlib）。证据：`crates/ql-mir/src/lower.rs`（`TaskSpawn`/`TaskJoin`/nursery 作用域）、`crates/ql-codegen-llvm/src/renderer.rs`（`render_task_spawn`）、IR 金样 `tests/codegen/pass/go_*.ll`、可执行例 `ramdon_tests/executable_examples/106`–`109`、`cargo test -p ql-cli --test codegen_concurrency_ir`。**仍不做**：`try_join`（显式 `Option[T]` 表示是 S2）、显式 `Task[T]` 类型注解语法、`std.task.detach`、`.qi` 里的并发标记；`.qi` 对含并发语法的包只保证不崩溃并输出 v1 头部（`crates/ql-cli/tests/fiber_interface_smoke.rs`）。
-
-`ql-runtime` crate 现在同时含两层：能力枚举 / hook 契约 / `InlineExecutor`（旧 async 用），以及 ABI v1.1 的 fiber 运行时实现（`crates/ql-runtime/src/fiber/`：栈池、`switch.S`、调度器、park/wake、14 个导出符号）。证据：`crates/ql-runtime/src/fiber/abi.rs`、`crates/ql-runtime/tests/fiber.rs`。
+`try_join` 与 `std.task.detach` 仍未实现（显式诊断，不静默 `Unknown`）。
 
 ## CLI 与项目
 

@@ -52,7 +52,7 @@
 - test 已分成 command、discovery、execution、pipeline、reporting。
 - 已覆盖 package-under-test、direct dependency 和 local generic 三类桥接路径。
 - 还剩：与 build/run 对齐 selector、profile 和 JSON failure 合同。
-- `cargo test -p ql-cli --test executable_examples` 已绿：sync 102 例、async 222 例逐个构建并运行（实测于 2026-12-05）；并发模型已定型为 `go` + `scope` + 仿射 `Task[T]`，旧 async 面在 S2 迁移（见[并发模型（规范）](/design/concurrency)）。
+- `cargo test -p ql-cli --test executable_examples` 已绿：sync 110 例、并发 222 例逐个构建并运行（原 async 语料已迁移为 `go`/`Task[T]`，实测于 2026-12-06）；旧 async 表面已删除。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例是 Windows + MinGW 上 `--emit dylib` 导出符号用 MSVC 语法、GNU ld 不认，现在导出改走 `<stem>.export.def` 模块定义文件（`crates/ql-driver/src/toolchain.rs:192`）。
 
 ### project

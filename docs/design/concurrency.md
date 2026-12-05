@@ -248,6 +248,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 
 - 只做 10.1 的机械改写；对 `spawn H`、`for await` 判型失败/时序变化的站点 MUST 输出 `must-review` 清单（文件:行 + 原因），不猜。
 - MUST 幂等；MUST NOT 改 golden、`tests/ui` 期望文本。 - 迁移后 MUST 全仓 `rg '\b(async|await|spawn)\b'` 为 0（注释与迁移文档除外）。
+- **实现状态（2026-12-06，S2）**：`crates/ql-cli/src/fix_command.rs` 已实现上述规则；`ql fix --async <path> [--write]`，默认 dry-run，`--write` 原子写回。`[UI]` 负例见 `tests/ui/removed_*`，集成测试见 `crates/ql-cli/tests/fix_async.rs`。
 
 ## 11. 分片 S0–S5 与验收
 
@@ -255,12 +256,21 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 |---|---|---|---|---|
 | **S0** | `ql-runtime` 真调度器：栈池、`switch.S`、14 个 ABI 符号、park/wake、溢出陷阱 | ABI v1.1 冻结（task-131） | `cargo test -p ql-runtime` 4+14+10 绿（切换往返、FIFO、scope、park/wake、溢出/死锁 trap） | 完成（`87586e4b`） |
 | **S1** | 编译器表面：`go`/`scope`/`Task[T]` 全链路、仿射诊断、`.qi` 去前缀、thunk、`concurrency_*` 金样 | S0 已冻结 ABI v1.1（§7） | `cargo test -p ql-cli --test codegen_concurrency_ir` + `[UI]` 负例 + `[EXE]` 新并发例 | 完成（S1.5 接线，实测于 2026-12-06；`codegen_concurrency_ir` 2 passed、fiber 可执行例 106–109 退出码 42/7/0/5、`ql-runtime` staticlib 经 `--link-input` 链入） |
-| **S2** | 删旧栈：lexer→codegen 的 async 机器、6 钩子、`InlineExecutor`；迁移 222 例；重录/删金样；codemod | S1 合入 | `cargo test -p ql-cli --test executable_examples` 全绿；`rg async` 为 0；`cargo test --workspace` | 未开始 |
+| **S2** | 旧语法从语言表面移除（`async` / `await` / `spawn` / `for await` 解析即报迁移诊断）；222 个示例迁到 `go`/`Task[T]`；`[IR]` 金样换成 `concurrency_*`；`ql fix --async` codemod；文档更新 | S1 完成 | `cargo test --workspace --no-fail-fast` 全绿；`ql test stdlib` 通过；222 例逐个运行退出码不变；`tests/ui` 含 4 条旧语法负例 | **完成**（实测于 2026-12-06；内部旧 async 表示暂留，见 §11.1） |
 | **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | 未开始 |
 | **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | 未开始 |
 | **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | 未开始 |
 
 阶段规则：任一分片 MUST 先补 `[UI]`/`[RT]` 验收再合并；S0 ABI 变更 MUST 同步改 §7 与 task-131。
+
+
+### 11.1 S2 落地说明（实测于 2026-12-06）
+
+- 语言表面：`async` / `await` / `spawn` / `for await` 不再进入 AST；parser 对四种旧形态各给一条迁移诊断（`tests/ui/removed_async_function.ql`、`removed_await_expression.ql`、`removed_spawn_expression.ql`、`removed_for_await.ql`）。
+- 迁移：`ramdon_tests/async_program_surface_examples` 的 222 个示例全部改为 `go` / `Task[T]` / `join()`，逐例运行退出码与迁移前一致（迁移规则见 §10.1）。
+- IR 金样：旧 async `.ll` 金样及其 fixture 删除；`crates/ql-cli/tests/codegen_concurrency_ir.rs` 覆盖 5 个案例（原 `go_*` 三例 + 迁移后的 handle join 与 Task 数组 join）。
+- codemod：`ql fix --async`（默认 dry-run，`--write` 落盘）已实现 §10.1 的机械改写；`spawn <已存在句柄>` 与无法判定元素类型的 `for await` 输出 `must-review` 清单而不是猜测（见 §10.3）。
+- 未完成项：`try_join` 与 `std.task.detach` 仍未实现（保留显式诊断，不静默 `Unknown`）；旧 async 的内部表示（codegen / runtime / analysis 的 frame、executor、hook 路径）暂留但已不可达，留待后续切片清理，不影响 `go` 路径与 ABI v1.1。
 
 ## 12. 非目标
 
