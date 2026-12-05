@@ -361,6 +361,7 @@ impl<'a> ModuleEmitter<'a> {
         &self,
         function: &FunctionRef,
         type_arguments: &[Ty],
+        length_arguments: &[TyArrayLen],
         receiver_ty: impl FnOnce() -> Option<Ty>,
         expected_ty: Option<&Ty>,
     ) -> Option<&FunctionSignature> {
@@ -368,10 +369,13 @@ impl<'a> ModuleEmitter<'a> {
             [] => None,
             [only] => Some(only),
             candidates => {
-                if !type_arguments.is_empty()
-                    && let Some(signature) = candidates
-                        .iter()
-                        .find(|signature| signature.impl_args == type_arguments)
+                // 数组长度实参也要一起匹配：`f[Int, 3]` 和 `f[Int, 4]` 的类型
+                // 实参相同、只有长度不同，光看类型实参会挑错实例。
+                if (!type_arguments.is_empty() || !length_arguments.is_empty())
+                    && let Some(signature) = candidates.iter().find(|signature| {
+                        signature.impl_args == type_arguments
+                            && signature.length_args == length_arguments
+                    })
                 {
                     return Some(signature);
                 }
@@ -1199,12 +1203,18 @@ impl<'a> ModuleEmitter<'a> {
         let specializations = instantiation
             .map(|instantiation| instantiation.substitutions.clone())
             .unwrap_or_default();
+        // 长度绑定和类型替换分开走：`[T; N]` 的元素类型靠 `specializations`，
+        // 长度靠 `specialized_lengths`，两套都应用完才是这个实例的真实类型。
+        let specialized_lengths = instantiation
+            .map(|instantiation| instantiation.lengths.clone())
+            .unwrap_or_default();
         let specialize = |ty: &Ty| {
-            if specializations.is_empty() {
+            let ty = if specializations.is_empty() {
                 ty.clone()
             } else {
                 crate::layout::substitute_generic_names(ty, &specializations)
-            }
+            };
+            crate::layout::substitute_generic_lengths(ty, &specialized_lengths)
         };
         let body_style = if function.body.is_some() {
             FunctionBodyStyle::Definition
@@ -1471,26 +1481,38 @@ impl<'a> ModuleEmitter<'a> {
             return Err(diagnostics);
         }
 
-        let (impl_args, receiver_ty, substitutions_used) = match instantiation {
-            Some(instantiation) => (
-                instantiation.args().to_vec(),
-                instantiation.receiver_ty.clone(),
-                instantiation.substitutions.clone(),
-            ),
-            None => (Vec::new(), None, BTreeMap::new()),
-        };
+        let (impl_args, length_args, receiver_ty, substitutions_used, lengths_used) =
+            match instantiation {
+                Some(instantiation) => (
+                    instantiation.args().to_vec(),
+                    instantiation.length_args.clone(),
+                    instantiation.receiver_ty.clone(),
+                    instantiation.substitutions.clone(),
+                    instantiation.lengths.clone(),
+                ),
+                None => (
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                ),
+            };
         // One symbol per instantiation: two instantiations of one method must not
         // share a name, or LLVM would keep whichever body it saw first.
-        let llvm_name = if impl_args.is_empty() {
+        // 数组长度同样是布局的一部分：`f[Int, 3]` 与 `f[Int, 4]` 是两个函数体。
+        let llvm_name = if impl_args.is_empty() && length_args.is_empty() {
             llvm_name
         } else {
-            crate::naming::instantiated_symbol_name(&llvm_name, &impl_args)
+            crate::naming::instantiated_symbol_name(&llvm_name, &impl_args, &length_args)
         };
         Ok(FunctionSignature {
             function_ref,
             impl_args,
             receiver_ty,
             substitutions: substitutions_used,
+            lengths: lengths_used,
+            length_args,
             name: function.name.clone(),
             llvm_name,
             span: function.span,
@@ -1619,6 +1641,8 @@ impl<'a> ModuleEmitter<'a> {
                 impl_args: Vec::new(),
                 receiver_ty: None,
                 substitutions: BTreeMap::new(),
+                lengths: BTreeMap::new(),
+                length_args: Vec::new(),
                 name: format!("{}::closure{}", parent_llvm_name, closure_id.index()),
                 llvm_name: closure_llvm_name(parent_llvm_name, closure_id),
                 span: closure.span,
@@ -1732,6 +1756,8 @@ impl<'a> ModuleEmitter<'a> {
                 impl_args: Vec::new(),
                 receiver_ty: None,
                 substitutions: BTreeMap::new(),
+                lengths: BTreeMap::new(),
+                length_args: Vec::new(),
                 name: format!("{}::closure0", global.name),
                 llvm_name,
                 span: self.input.hir.expr(closure_expr).span,
@@ -3356,6 +3382,7 @@ impl<'a> ModuleEmitter<'a> {
             &mut local_types,
             &async_task_handles,
             &signature.substitutions,
+            &signature.lengths,
         );
 
         for block_id in body.block_ids() {
@@ -3377,6 +3404,7 @@ impl<'a> ModuleEmitter<'a> {
                             local_types: &local_types,
                             async_task_handles: &async_task_handles,
                             substitutions: &signature.substitutions,
+                            lengths: &signature.lengths,
                             diagnostics: &mut diagnostics,
                         };
                         if let Some(ty) = self.infer_rvalue_type(
@@ -3418,6 +3446,7 @@ impl<'a> ModuleEmitter<'a> {
                             local_types: &local_types,
                             async_task_handles: &async_task_handles,
                             substitutions: &signature.substitutions,
+                            lengths: &signature.lengths,
                             diagnostics: &mut diagnostics,
                         };
                         let _ = self.infer_rvalue_type(value, None, &mut infer, statement.span);
@@ -4358,6 +4387,7 @@ impl<'a> ModuleEmitter<'a> {
         local_types: &mut HashMap<mir::LocalId, Ty>,
         async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
         substitutions: &BTreeMap<String, Ty>,
+        lengths: &BTreeMap<String, usize>,
     ) {
         let max_passes = body.locals().len().max(1);
         for _ in 0..max_passes {
@@ -4377,6 +4407,7 @@ impl<'a> ModuleEmitter<'a> {
                         local_types,
                         async_task_handles,
                         substitutions,
+                        lengths,
                     );
                 }
             }
@@ -4447,6 +4478,7 @@ impl<'a> ModuleEmitter<'a> {
         local_types: &mut HashMap<mir::LocalId, Ty>,
         async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
         substitutions: &BTreeMap<String, Ty>,
+        lengths: &BTreeMap<String, usize>,
     ) {
         match &statement.kind {
             StatementKind::Assign { place, value } => {
@@ -4464,6 +4496,7 @@ impl<'a> ModuleEmitter<'a> {
                     local_types,
                     async_task_handles,
                     substitutions,
+                    lengths,
                     diagnostics: &mut scratch,
                 };
                 if let Some(ty) =
@@ -6564,6 +6597,7 @@ impl<'a> ModuleEmitter<'a> {
                 callee,
                 args,
                 type_arguments,
+                length_arguments,
             } => {
                 if let Some(function) = self.resolve_direct_callee_function(callee) {
                     // The call is written in the generic body's terms: its type
@@ -6575,9 +6609,16 @@ impl<'a> ModuleEmitter<'a> {
                             crate::layout::substitute_generic_names(argument, ctx.substitutions)
                         })
                         .collect::<Vec<_>>();
+                    let length_arguments = length_arguments
+                        .iter()
+                        .map(|argument| {
+                            crate::layout::specialize_length_argument(argument, ctx.lengths)
+                        })
+                        .collect::<Vec<_>>();
                     let Some(signature) = self.signature_for_call(
                         &function,
                         &type_arguments,
+                        &length_arguments,
                         || {
                             let receiver = args.first()?;
                             self.infer_operand_type(

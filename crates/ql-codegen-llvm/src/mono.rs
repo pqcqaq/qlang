@@ -11,7 +11,7 @@
 use ql_hir::{self as hir, FunctionRef, ItemId, ItemKind};
 use ql_mir::{self as mir, BodyOwner};
 use ql_resolve::ResolutionMap;
-use ql_typeck::{Ty, lower_type};
+use ql_typeck::{Ty, TyArrayLen, lower_type};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::api::CodegenInput;
@@ -31,6 +31,14 @@ pub(crate) struct ImplInstantiation {
     /// `None` for a free function, whose instantiation has no receiver
     /// type: its substitutions are the whole of what the call pinned down.
     pub(crate) receiver_ty: Option<Ty>,
+    /// 数组长度参数的绑定：`[T; N]` 里的 `N` 具体是多少。
+    ///
+    /// 和 `substitutions` 分开：长度参数不参与类型替换，`[T; N]` 的元素类型由
+    /// `substitutions` 决定、长度由这里决定。自由函数的实例化会填，块的实例
+    /// 化为空（块的泛型参数只能是类型参数）。
+    pub(crate) lengths: BTreeMap<String, usize>,
+    /// 长度实参，按声明顺序，用于符号名区分 `f[Int, 3]` 与 `f[Int, 4]`。
+    pub(crate) length_args: Vec<TyArrayLen>,
 }
 
 impl ImplInstantiation {
@@ -113,10 +121,10 @@ pub(crate) fn block_instantiations(
                 continue;
             };
             let entry = blocks.entry(item_id).or_default();
-            if entry
-                .iter()
-                .any(|existing| existing.substitutions == instantiation.substitutions)
-            {
+            if entry.iter().any(|existing| {
+                existing.substitutions == instantiation.substitutions
+                    && existing.lengths == instantiation.lengths
+            }) {
                 continue;
             }
             entry.push(instantiation);
@@ -131,6 +139,8 @@ pub(crate) fn block_instantiations(
 struct SymbolicCall {
     callee: ItemId,
     type_arguments: Vec<Ty>,
+    /// 调用点写下的长度实参，同样还拼着外层泛型体的符号长度。
+    length_arguments: Vec<TyArrayLen>,
 }
 
 /// Every direct call of a generic function, by the MIR body that makes it.
@@ -148,15 +158,17 @@ fn symbolic_calls(input: &CodegenInput<'_>) -> HashMap<BodyOwner, Vec<SymbolicCa
                 let mir::Rvalue::Call {
                     callee,
                     type_arguments,
+                    length_arguments,
                     ..
                 } = value
                 else {
                     continue;
                 };
-                if type_arguments.is_empty() {
+                if type_arguments.is_empty() && length_arguments.is_empty() {
                     continue;
                 }
-                let mir::Operand::Constant(mir::Constant::Function { function, .. }) = callee else {
+                let mir::Operand::Constant(mir::Constant::Function { function, .. }) = callee
+                else {
                     continue;
                 };
                 let FunctionRef::Item(item_id) = *function else {
@@ -168,6 +180,7 @@ fn symbolic_calls(input: &CodegenInput<'_>) -> HashMap<BodyOwner, Vec<SymbolicCa
                 calls.entry(body.owner).or_default().push(SymbolicCall {
                     callee: item_id,
                     type_arguments: type_arguments.clone(),
+                    length_arguments: length_arguments.clone(),
                 });
             }
         }
@@ -185,38 +198,81 @@ fn concrete_instantiation(
     input: &CodegenInput<'_>,
     item_id: ItemId,
     type_arguments: &[Ty],
+    length_arguments: &[TyArrayLen],
 ) -> Option<ImplInstantiation> {
     let function_item = generic_function(input, item_id)?;
-    if type_arguments.len() != function_item.generics.len() {
+    let (type_names, length_names) = function_generic_names(input, function_item);
+    if type_arguments.len() != type_names.len() || length_arguments.len() != length_names.len() {
         return None;
     }
     let mut substitutions = BTreeMap::new();
-    for (parameter, argument) in function_item.generics.iter().zip(type_arguments) {
+    for (name, argument) in type_names.iter().zip(type_arguments) {
         if is_unresolved(argument) {
             return None;
         }
-        substitutions.insert(parameter.name.clone(), argument.clone());
+        substitutions.insert((*name).to_string(), argument.clone());
+    }
+    let mut lengths = BTreeMap::new();
+    let mut concrete_lengths = Vec::with_capacity(length_names.len());
+    for (name, argument) in length_names.iter().zip(length_arguments) {
+        // 还没有变成具体数字的长度说明外层实例化还没把它钉死：现在不建实例。
+        let TyArrayLen::Known(len) = argument else {
+            return None;
+        };
+        lengths.insert((*name).to_string(), *len);
+        concrete_lengths.push(TyArrayLen::Known(*len));
     }
     Some(ImplInstantiation {
         item_id,
         substitutions,
         args: type_arguments.to_vec(),
         receiver_ty: None,
+        lengths,
+        length_args: concrete_lengths,
     })
+}
+
+/// 函数声明的类型参数与长度参数，各自按声明顺序。
+///
+/// 两类参数共用 `function.generics`，但调用点记录分成两条通道，这里按同一套
+/// 规则拆开：出现在数组长度位置上的名字是长度参数，其余是类型参数。
+fn function_generic_names<'a>(
+    input: &CodegenInput<'_>,
+    function: &'a hir::Function,
+) -> (Vec<&'a str>, Vec<&'a str>) {
+    let length_names =
+        ql_typeck::function_array_length_generics(input.hir, input.resolution, function);
+    let mut type_names = Vec::new();
+    let mut lengths = Vec::new();
+    for generic in &function.generics {
+        if length_names.contains(&generic.name) {
+            lengths.push(generic.name.as_str());
+        } else {
+            type_names.push(generic.name.as_str());
+        }
+    }
+    (type_names, lengths)
 }
 
 /// Read a body's call in the terms of one instantiation of the enclosing body.
 fn substitute_call(
     input: &CodegenInput<'_>,
     call: &SymbolicCall,
-    substitutions: &BTreeMap<String, Ty>,
+    instantiation: &ImplInstantiation,
 ) -> Option<ImplInstantiation> {
     let type_arguments = call
         .type_arguments
         .iter()
-        .map(|argument| crate::layout::substitute_generic_names(argument, substitutions))
+        .map(|argument| {
+            crate::layout::substitute_generic_names(argument, &instantiation.substitutions)
+        })
         .collect::<Vec<_>>();
-    concrete_instantiation(input, call.callee, &type_arguments)
+    let length_arguments = call
+        .length_arguments
+        .iter()
+        .map(|argument| crate::layout::specialize_length_argument(argument, &instantiation.lengths))
+        .collect::<Vec<_>>();
+    concrete_instantiation(input, call.callee, &type_arguments, &length_arguments)
 }
 
 fn enqueue_new(
@@ -225,10 +281,10 @@ fn enqueue_new(
     instantiation: ImplInstantiation,
 ) {
     let entry = functions.entry(instantiation.item_id).or_default();
-    if entry
-        .iter()
-        .any(|existing| existing.substitutions == instantiation.substitutions)
-    {
+    if entry.iter().any(|existing| {
+        existing.substitutions == instantiation.substitutions
+            && existing.lengths == instantiation.lengths
+    }) {
         return;
     }
     entry.push(instantiation.clone());
@@ -264,9 +320,12 @@ pub(crate) fn function_instantiations(
             // spelled.
             BodyOwner::Item(item_id) if generic_function(input, item_id).is_none() => {
                 for call in body_calls {
-                    let Some(instantiation) =
-                        concrete_instantiation(input, call.callee, &call.type_arguments)
-                    else {
+                    let Some(instantiation) = concrete_instantiation(
+                        input,
+                        call.callee,
+                        &call.type_arguments,
+                        &call.length_arguments,
+                    ) else {
                         continue;
                     };
                     enqueue_new(&mut functions, &mut queue, instantiation);
@@ -281,8 +340,7 @@ pub(crate) fn function_instantiations(
                 };
                 for block_instantiation in block_instantiations {
                     for call in body_calls {
-                        let Some(instantiation) =
-                            substitute_call(input, call, &block_instantiation.substitutions)
+                        let Some(instantiation) = substitute_call(input, call, block_instantiation)
                         else {
                             continue;
                         };
@@ -305,7 +363,7 @@ pub(crate) fn function_instantiations(
             continue;
         };
         for call in body_calls {
-            let Some(next) = substitute_call(input, call, &instantiation.substitutions) else {
+            let Some(next) = substitute_call(input, call, &instantiation) else {
                 continue;
             };
             enqueue_new(&mut functions, &mut queue, next);
@@ -314,11 +372,19 @@ pub(crate) fn function_instantiations(
 
     for instantiations in functions.values_mut() {
         instantiations.sort_by_cached_key(|instantiation| {
-            instantiation
+            let mut key = instantiation
                 .args()
                 .iter()
                 .map(crate::naming::ty_symbol_component)
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            // 长度实参接在类型实参之后排序，没有长度参数的实例顺序与原来一致。
+            key.extend(
+                instantiation
+                    .length_args
+                    .iter()
+                    .map(crate::naming::length_symbol_component),
+            );
+            key
         });
     }
 
@@ -376,6 +442,8 @@ fn instantiation_from_target(
         substitutions,
         args: bound_args,
         receiver_ty: Some(receiver_ty),
+        lengths: BTreeMap::new(),
+        length_args: Vec::new(),
     })
 }
 

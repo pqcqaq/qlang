@@ -8,7 +8,7 @@ use ql_mir::{self as mir};
 use ql_mir::{BodyOwner, LocalOrigin};
 use ql_resolve::{BuiltinType, ResolutionMap};
 use ql_span::Span;
-use ql_typeck::{Ty, lower_type};
+use ql_typeck::{Ty, TyArrayLen, lower_type};
 use std::collections::BTreeMap;
 use std::env::consts::{ARCH, OS};
 
@@ -580,20 +580,42 @@ pub(crate) fn llvm_symbol_name(module_identity: &str, item_id: ItemId, name: &st
     )
 }
 
-/// Symbol of one instantiation of a generic item: the plain symbol plus the type
-/// arguments the body was specialized at.
+/// Symbol of one instantiation of a generic item: the plain symbol plus the
+/// type arguments and array lengths the body was specialized at.
 ///
 /// The type names, not the LLVM types, keep the symbol stable across backends and
 /// readable in `ql mir`/`ql ownership` output; `Vec[Int]` and `Vec[Bool]` must
-/// never share a symbol because their layouts differ.
-pub(crate) fn instantiated_symbol_name(base: &str, impl_args: &[Ty]) -> String {
+/// never share a symbol because their layouts differ. Array lengths are part of
+/// the layout of a `[T; N]` parameter, so `f[Int, 3]` and `f[Int, 4]` must not
+/// share one either.
+pub(crate) fn instantiated_symbol_name(
+    base: &str,
+    impl_args: &[Ty],
+    length_args: &[TyArrayLen],
+) -> String {
     let mut name = base.to_owned();
     name.push_str("__inst");
     for arg in impl_args {
         name.push('_');
         name.push_str(&sanitize_symbol(&ty_symbol_component(arg)));
     }
+    // 长度实参接在类型实参之后：`f[Int, 3]` 和 `f[Int, 4]` 必须落到不同的符号，
+    // 否则两个不同布局的函数体会被链接成同一个定义。
+    for len in length_args {
+        name.push('_');
+        name.push_str(&sanitize_symbol(&length_symbol_component(len)));
+    }
     name
+}
+
+/// Readable spelling of an array length argument used inside a mangled symbol.
+///
+/// 加 `len` 前缀，避免长度 `3` 和某个类型实参的拼写撞在一起（`Int` vs `3`）。
+pub(crate) fn length_symbol_component(len: &TyArrayLen) -> String {
+    match len {
+        TyArrayLen::Known(len) => format!("len{len}"),
+        TyArrayLen::Generic(name) => format!("len{name}"),
+    }
 }
 
 /// Readable spelling of a type argument used inside a mangled symbol.

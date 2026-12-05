@@ -6861,6 +6861,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 callee,
                 args,
                 type_arguments,
+                length_arguments,
             } => {
                 if let Operand::Place(place) = callee
                     && place.projections.is_empty()
@@ -6889,15 +6890,23 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                             )
                         })
                         .collect::<Vec<_>>();
+                    let length_arguments = length_arguments
+                        .iter()
+                        .map(|argument| {
+                            crate::layout::specialize_length_argument(
+                                argument,
+                                &self.prepared.signature.lengths,
+                            )
+                        })
+                        .collect::<Vec<_>>();
                     let Some(signature) = self.emitter.signature_for_call(
                         &function,
                         &type_arguments,
+                        &length_arguments,
                         || {
                             let receiver = args.first()?;
                             match &receiver.value {
-                                mir::Operand::Place(place) => {
-                                    self.prepared_place_type(place, span)
-                                }
+                                mir::Operand::Place(place) => self.prepared_place_type(place, span),
                                 _ => None,
                             }
                         },

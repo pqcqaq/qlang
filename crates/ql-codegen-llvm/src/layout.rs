@@ -4,7 +4,7 @@ use ql_diagnostics::Diagnostic;
 use ql_hir::FunctionRef;
 use ql_mir::{self as mir};
 use ql_span::Span;
-use ql_typeck::Ty;
+use ql_typeck::{Ty, TyArrayLen};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::shapes::{
@@ -29,10 +29,10 @@ impl SignatureTable {
 
     pub(crate) fn insert(&mut self, signature: FunctionSignature) {
         let entry = self.entries.entry(signature.function_ref).or_default();
-        if let Some(index) = entry
-            .iter()
-            .position(|existing| existing.impl_args == signature.impl_args)
-        {
+        if let Some(index) = entry.iter().position(|existing| {
+            existing.impl_args == signature.impl_args
+                && existing.length_args == signature.length_args
+        }) {
             entry[index] = signature;
             return;
         }
@@ -106,6 +106,13 @@ pub(crate) struct FunctionSignature {
     /// Every type the body mentions is spelled in terms of these generic names, so
     /// each parameter, local, and projection is read through this map.
     pub(crate) substitutions: BTreeMap<String, Ty>,
+    /// 数组长度参数的绑定：`[T; N]` 里的 `N` 具体是多少。
+    ///
+    /// 和 `substitutions` 并列：类型名走那边，长度名走这里，泛型体的类型要经
+    /// 过两套映射才是这个实例的真实布局。
+    pub(crate) lengths: BTreeMap<String, usize>,
+    /// 长度实参，按声明顺序，参与符号名区分 `f[Int, 3]` 与 `f[Int, 4]`。
+    pub(crate) length_args: Vec<TyArrayLen>,
     pub(crate) name: String,
     pub(crate) llvm_name: String,
     pub(crate) span: Span,
@@ -128,10 +135,100 @@ impl FunctionSignature {
     /// always spell them with the generic names the source wrote; every one of them
     /// has to pass through here before it can become an LLVM type.
     pub(crate) fn specialize_ty(&self, ty: &Ty) -> Ty {
-        if self.substitutions.is_empty() {
+        if self.substitutions.is_empty() && self.lengths.is_empty() {
             return ty.clone();
         }
-        substitute_generic_names(ty, &self.substitutions)
+        let ty = if self.substitutions.is_empty() {
+            ty.clone()
+        } else {
+            substitute_generic_names(ty, &self.substitutions)
+        };
+        substitute_generic_lengths(ty, &self.lengths)
+    }
+}
+
+/// 把 `ty` 里的数组符号长度替换成 `lengths` 绑定的具体长度。
+///
+/// 长度参数不在 `substitutions` 里：`Ty::Generic` 描述类型，`[T; N]` 的 `N`
+/// 是 `TyArrayLen::Generic`，要单独一套映射才能落成 LLVM 的定长数组类型。
+pub(crate) fn substitute_generic_lengths(ty: Ty, lengths: &BTreeMap<String, usize>) -> Ty {
+    if lengths.is_empty() {
+        return ty;
+    }
+    match ty {
+        Ty::Array { element, len } => Ty::Array {
+            element: Box::new(substitute_generic_lengths(*element, lengths)),
+            len: match len {
+                TyArrayLen::Generic(name) => lengths
+                    .get(&name)
+                    .map_or(TyArrayLen::Generic(name), |len| TyArrayLen::Known(*len)),
+                len => len,
+            },
+        },
+        Ty::Item {
+            item_id,
+            name,
+            args,
+        } => Ty::Item {
+            item_id,
+            name,
+            args: args
+                .into_iter()
+                .map(|arg| substitute_generic_lengths(arg, lengths))
+                .collect(),
+        },
+        Ty::Import { path, args } => Ty::Import {
+            path,
+            args: args
+                .into_iter()
+                .map(|arg| substitute_generic_lengths(arg, lengths))
+                .collect(),
+        },
+        Ty::Named { path, args } => Ty::Named {
+            path,
+            args: args
+                .into_iter()
+                .map(|arg| substitute_generic_lengths(arg, lengths))
+                .collect(),
+        },
+        Ty::Pointer { is_const, inner } => Ty::Pointer {
+            is_const,
+            inner: Box::new(substitute_generic_lengths(*inner, lengths)),
+        },
+        Ty::Tuple(items) => Ty::Tuple(
+            items
+                .into_iter()
+                .map(|item| substitute_generic_lengths(item, lengths))
+                .collect(),
+        ),
+        Ty::TaskHandle(output) => {
+            Ty::TaskHandle(Box::new(substitute_generic_lengths(*output, lengths)))
+        }
+        Ty::Callable { params, ret } => Ty::Callable {
+            params: params
+                .into_iter()
+                .map(|param| substitute_generic_lengths(param, lengths))
+                .collect(),
+            ret: Box::new(substitute_generic_lengths(*ret, lengths)),
+        },
+        other => other,
+    }
+}
+
+/// 把一个调用点记录的长度实参放到某个实例化的长度绑定里读出来。
+///
+/// 泛型体里的调用点把外层长度参数写成符号长度（`inner[N]`），外层实例化把它们
+/// 换成具体数字后，内层调用才是可特化的具体实例。
+pub(crate) fn specialize_length_argument(
+    argument: &TyArrayLen,
+    lengths: &BTreeMap<String, usize>,
+) -> TyArrayLen {
+    match argument {
+        TyArrayLen::Generic(name) => lengths.get(name).map_or_else(
+            || TyArrayLen::Generic(name.clone()),
+            |len| TyArrayLen::Known(*len),
+        ),
+        argument => argument.clone(),
     }
 }
 
@@ -401,5 +498,7 @@ pub(crate) struct TypeInferenceContext<'a> {
     /// with its generic parameter names, and every type read out of it - a call
     /// site's type arguments included - has to pass through these first.
     pub(crate) substitutions: &'a BTreeMap<String, Ty>,
+    /// 当前函数体实例化的长度绑定，和 `substitutions` 一起特化体内类型。
+    pub(crate) lengths: &'a BTreeMap<String, usize>,
     pub(crate) diagnostics: &'a mut Vec<Diagnostic>,
 }
