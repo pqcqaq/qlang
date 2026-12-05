@@ -13,6 +13,7 @@ use ql_resolve::{BuiltinType, TypeResolution, ValueResolution};
 use ql_runtime::{RuntimeHook, RuntimeHookSignature};
 use ql_span::Span;
 use ql_typeck::{MethodTarget, Ty, TyArrayLen, lower_type, structurally_comparable};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
@@ -134,6 +135,12 @@ pub(crate) struct ModuleEmitter<'a> {
         HashMap<hir::ItemId, Vec<crate::mono::ImplInstantiation>>,
     pub(crate) const_closure_llvm_names: HashMap<hir::ExprId, String>,
     pub(crate) string_literal_llvm_names: HashMap<StringLiteralKey, String>,
+    /// Diagnostics raised while rendering, where the renderer cannot fail.
+    ///
+    /// Rendering runs after every check that can reject a body, so a problem
+    /// found there is a backend bug; it is reported against the span instead of
+    /// crashing the compiler.
+    renderer_diagnostics: RefCell<Vec<Diagnostic>>,
 }
 
 impl<'a> ModuleEmitter<'a> {
@@ -145,7 +152,17 @@ impl<'a> ModuleEmitter<'a> {
             function_instantiations: HashMap::new(),
             const_closure_llvm_names: HashMap::new(),
             string_literal_llvm_names: HashMap::new(),
+            renderer_diagnostics: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Record a diagnostic raised during rendering.
+    ///
+    /// `emit` returns the collected diagnostics as the module error, so a
+    /// renderer that cannot lower one construct reports it and skips the
+    /// construct instead of panicking.
+    pub(crate) fn report_renderer_diagnostic(&self, diagnostic: Diagnostic) {
+        self.renderer_diagnostics.borrow_mut().push(diagnostic);
     }
 
     /// Symbol of one item of this module, qualified by the module identity.
@@ -172,7 +189,8 @@ impl<'a> ModuleEmitter<'a> {
         diagnostics.append(&mut check_integer_literals(self.input.hir));
 
         self.impl_instantiations = crate::mono::block_instantiations(&self.input);
-        self.function_instantiations = crate::mono::function_instantiations(&self.input);
+        self.function_instantiations =
+            crate::mono::function_instantiations(&self.input, &self.impl_instantiations);
 
         for function_ref in &reachable {
             let instantiations = match function_ref {
@@ -321,7 +339,12 @@ impl<'a> ModuleEmitter<'a> {
 
         self.string_literal_llvm_names = self.collect_string_literal_llvm_names();
 
-        Ok(self.render_module(&reachable, &prepared, &prepared_closures, entry))
+        let module = self.render_module(&reachable, &prepared, &prepared_closures, entry);
+        let renderer_diagnostics = self.renderer_diagnostics.take();
+        if !renderer_diagnostics.is_empty() {
+            return Err(CodegenError::new(dedupe_diagnostics(renderer_diagnostics)));
+        }
+        Ok(module)
     }
 
     /// The instantiation a call refers to.
@@ -1190,11 +1213,27 @@ impl<'a> ModuleEmitter<'a> {
         };
 
         // A generic function is not itself a body to lower: it exists as one
-        // body per concrete instantiation, and only an instantiated signature
-        // has concrete parameter and return types. A generic function that no
-        // call instantiates (a function value, say) still reaches here with
-        // no instantiation, and is still refused.
+        // body per concrete instantiation. Reaching here without one means the
+        // function was used as a value rather than called (there is no explicit
+        // type-argument syntax to name an instantiation), and that is the only
+        // construct the backend refuses. Stop here so the report is this one
+        // diagnostic instead of a cascade about the bare type parameters.
+        //
+        // The entry function is not called by the program itself, so a generic
+        // entry keeps the long-standing "does not support generic functions"
+        // report instead: nothing can name the instantiation of an entry.
         if !function.generics.is_empty() && instantiation.is_none() {
+            if !is_entry {
+                diagnostics.push(unsupported(
+                    function.span,
+                    format!(
+                        "generic function `{}` can only be used as a call, not as a value; \
+                         call it directly so its type arguments are known",
+                        function.name
+                    ),
+                ));
+                return Err(diagnostics);
+            }
             diagnostics.push(unsupported(
                 function.span,
                 "LLVM IR backend foundation does not support generic functions yet",
@@ -3312,7 +3351,12 @@ impl<'a> ModuleEmitter<'a> {
             self.collect_task_handle_place_aliases(body, &local_types, &mut diagnostics);
         let mut supported_for_loops = HashMap::new();
         let mut supported_matches = HashMap::new();
-        self.propagate_expected_temp_local_types(body, &mut local_types, &async_task_handles);
+        self.propagate_expected_temp_local_types(
+            body,
+            &mut local_types,
+            &async_task_handles,
+            &signature.substitutions,
+        );
 
         for block_id in body.block_ids() {
             let block = body.block(block_id);
@@ -3332,6 +3376,7 @@ impl<'a> ModuleEmitter<'a> {
                             body,
                             local_types: &local_types,
                             async_task_handles: &async_task_handles,
+                            substitutions: &signature.substitutions,
                             diagnostics: &mut diagnostics,
                         };
                         if let Some(ty) = self.infer_rvalue_type(
@@ -3372,6 +3417,7 @@ impl<'a> ModuleEmitter<'a> {
                             body,
                             local_types: &local_types,
                             async_task_handles: &async_task_handles,
+                            substitutions: &signature.substitutions,
                             diagnostics: &mut diagnostics,
                         };
                         let _ = self.infer_rvalue_type(value, None, &mut infer, statement.span);
@@ -4311,6 +4357,7 @@ impl<'a> ModuleEmitter<'a> {
         body: &mir::MirBody,
         local_types: &mut HashMap<mir::LocalId, Ty>,
         async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+        substitutions: &BTreeMap<String, Ty>,
     ) {
         let max_passes = body.locals().len().max(1);
         for _ in 0..max_passes {
@@ -4329,6 +4376,7 @@ impl<'a> ModuleEmitter<'a> {
                         statement,
                         local_types,
                         async_task_handles,
+                        substitutions,
                     );
                 }
             }
@@ -4398,6 +4446,7 @@ impl<'a> ModuleEmitter<'a> {
         statement: &mir::Statement,
         local_types: &mut HashMap<mir::LocalId, Ty>,
         async_task_handles: &HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+        substitutions: &BTreeMap<String, Ty>,
     ) {
         match &statement.kind {
             StatementKind::Assign { place, value } => {
@@ -4414,6 +4463,7 @@ impl<'a> ModuleEmitter<'a> {
                     body,
                     local_types,
                     async_task_handles,
+                    substitutions,
                     diagnostics: &mut scratch,
                 };
                 if let Some(ty) =
@@ -6516,9 +6566,18 @@ impl<'a> ModuleEmitter<'a> {
                 type_arguments,
             } => {
                 if let Some(function) = self.resolve_direct_callee_function(callee) {
+                    // The call is written in the generic body's terms: its type
+                    // arguments may still name this body's parameters, and only
+                    // the instantiation substitutes them out.
+                    let type_arguments = type_arguments
+                        .iter()
+                        .map(|argument| {
+                            crate::layout::substitute_generic_names(argument, ctx.substitutions)
+                        })
+                        .collect::<Vec<_>>();
                     let Some(signature) = self.signature_for_call(
                         &function,
-                        type_arguments,
+                        &type_arguments,
                         || {
                             let receiver = args.first()?;
                             self.infer_operand_type(
@@ -6534,7 +6593,7 @@ impl<'a> ModuleEmitter<'a> {
                     ) else {
                         ctx.diagnostics.push(unsupported(
                             span,
-                            "LLVM IR backend foundation could not resolve the direct callee declaration",
+                            "LLVM IR backend foundation could not pick an instantiation for this direct call",
                         ));
                         return None;
                     };

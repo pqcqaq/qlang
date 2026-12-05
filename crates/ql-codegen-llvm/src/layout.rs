@@ -397,5 +397,9 @@ pub(crate) struct TypeInferenceContext<'a> {
     pub(crate) body: &'a mir::MirBody,
     pub(crate) local_types: &'a HashMap<mir::LocalId, Ty>,
     pub(crate) async_task_handles: &'a HashMap<mir::LocalId, AsyncTaskHandleInfo>,
+    /// The substitutions of the signature being lowered: the body is spelled
+    /// with its generic parameter names, and every type read out of it - a call
+    /// site's type arguments included - has to pass through these first.
+    pub(crate) substitutions: &'a BTreeMap<String, Ty>,
     pub(crate) diagnostics: &'a mut Vec<Diagnostic>,
 }

@@ -9,10 +9,10 @@
 //! that instantiation's substitutions applied.
 
 use ql_hir::{self as hir, FunctionRef, ItemId, ItemKind};
-use ql_mir::{self as mir};
+use ql_mir::{self as mir, BodyOwner};
 use ql_resolve::ResolutionMap;
 use ql_typeck::{Ty, lower_type};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::api::CodegenInput;
 
@@ -126,20 +126,16 @@ pub(crate) fn block_instantiations(
     blocks
 }
 
-/// The instantiations of every generic free function, by item.
-///
-/// A generic function has no target type whose instantiations could be read off
-/// the types in use, so its instantiations come from its call sites: typeck
-/// records the concrete type arguments each call pinned down, and MIR carries
-/// them on the call. One entry per distinct list, in declaration order, so the
-/// emitted symbols do not depend on visit order.
-///
-/// A generic function nothing calls concretely has no entry, and is then not
-/// emitted at all - the same rule a generic struct follows.
-pub(crate) fn function_instantiations(
-    input: &CodegenInput<'_>,
-) -> HashMap<ItemId, Vec<ImplInstantiation>> {
-    let mut functions: HashMap<ItemId, Vec<ImplInstantiation>> = HashMap::new();
+/// One direct call of a generic function, spelled in the terms of the body that
+/// makes it.
+struct SymbolicCall {
+    callee: ItemId,
+    type_arguments: Vec<Ty>,
+}
+
+/// Every direct call of a generic function, by the MIR body that makes it.
+fn symbolic_calls(input: &CodegenInput<'_>) -> HashMap<BodyOwner, Vec<SymbolicCall>> {
+    let mut calls: HashMap<BodyOwner, Vec<SymbolicCall>> = HashMap::new();
 
     for &body_id in input.mir.bodies() {
         let body = input.mir.body(body_id);
@@ -166,28 +162,153 @@ pub(crate) fn function_instantiations(
                 let FunctionRef::Item(item_id) = *function else {
                     continue;
                 };
-                let Some(function_item) = generic_function(input, item_id) else {
-                    continue;
-                };
-                let mut substitutions = BTreeMap::new();
-                for (parameter, argument) in function_item.generics.iter().zip(type_arguments.iter())
-                {
-                    substitutions.insert(parameter.name.clone(), argument.clone());
-                }
-                let entry = functions.entry(item_id).or_default();
-                if entry
-                    .iter()
-                    .any(|existing| existing.substitutions == substitutions)
-                {
+                if generic_function(input, item_id).is_none() {
                     continue;
                 }
-                entry.push(ImplInstantiation {
-                    item_id,
-                    substitutions,
-                    args: type_arguments.clone(),
-                    receiver_ty: None,
+                calls.entry(body.owner).or_default().push(SymbolicCall {
+                    callee: item_id,
+                    type_arguments: type_arguments.clone(),
                 });
             }
+        }
+    }
+
+    calls
+}
+
+/// The instantiation a call spelled `type_arguments` names.
+///
+/// `None` while one of the arguments is still unresolved: an enclosing generic
+/// body pins it down when it is itself instantiated, and the call is expanded
+/// again from that instantiation's substitutions.
+fn concrete_instantiation(
+    input: &CodegenInput<'_>,
+    item_id: ItemId,
+    type_arguments: &[Ty],
+) -> Option<ImplInstantiation> {
+    let function_item = generic_function(input, item_id)?;
+    if type_arguments.len() != function_item.generics.len() {
+        return None;
+    }
+    let mut substitutions = BTreeMap::new();
+    for (parameter, argument) in function_item.generics.iter().zip(type_arguments) {
+        if is_unresolved(argument) {
+            return None;
+        }
+        substitutions.insert(parameter.name.clone(), argument.clone());
+    }
+    Some(ImplInstantiation {
+        item_id,
+        substitutions,
+        args: type_arguments.to_vec(),
+        receiver_ty: None,
+    })
+}
+
+/// Read a body's call in the terms of one instantiation of the enclosing body.
+fn substitute_call(
+    input: &CodegenInput<'_>,
+    call: &SymbolicCall,
+    substitutions: &BTreeMap<String, Ty>,
+) -> Option<ImplInstantiation> {
+    let type_arguments = call
+        .type_arguments
+        .iter()
+        .map(|argument| crate::layout::substitute_generic_names(argument, substitutions))
+        .collect::<Vec<_>>();
+    concrete_instantiation(input, call.callee, &type_arguments)
+}
+
+fn enqueue_new(
+    functions: &mut HashMap<ItemId, Vec<ImplInstantiation>>,
+    queue: &mut VecDeque<ImplInstantiation>,
+    instantiation: ImplInstantiation,
+) {
+    let entry = functions.entry(instantiation.item_id).or_default();
+    if entry
+        .iter()
+        .any(|existing| existing.substitutions == instantiation.substitutions)
+    {
+        return;
+    }
+    entry.push(instantiation.clone());
+    queue.push_back(instantiation);
+}
+
+/// The instantiations of every generic free function, by item.
+///
+/// A generic function has no target type whose instantiations could be read off
+/// the types in use, so its instantiations come from its call sites: typeck
+/// records the type arguments each call pinned down, and MIR carries them on
+/// the call. A call inside another generic body is spelled with that body's
+/// type parameters, so it only names an instantiation once the enclosing body
+/// is itself instantiated. Discovery is therefore a worklist: seed it with the
+/// calls of bodies that are lowered as written (non-generic functions, and
+/// methods of generic blocks under each block instantiation), then expand each
+/// discovered instantiation's body through its own substitutions until no new
+/// instantiation appears.
+///
+/// A generic function nothing calls concretely has no entry, and is then not
+/// emitted at all - the same rule a generic struct follows.
+pub(crate) fn function_instantiations(
+    input: &CodegenInput<'_>,
+    blocks: &HashMap<ItemId, Vec<ImplInstantiation>>,
+) -> HashMap<ItemId, Vec<ImplInstantiation>> {
+    let calls = symbolic_calls(input);
+    let mut functions: HashMap<ItemId, Vec<ImplInstantiation>> = HashMap::new();
+    let mut queue: VecDeque<ImplInstantiation> = VecDeque::new();
+
+    for (owner, body_calls) in &calls {
+        match *owner {
+            // A non-generic body is lowered once, so its calls are concrete as
+            // spelled.
+            BodyOwner::Item(item_id) if generic_function(input, item_id).is_none() => {
+                for call in body_calls {
+                    let Some(instantiation) =
+                        concrete_instantiation(input, call.callee, &call.type_arguments)
+                    else {
+                        continue;
+                    };
+                    enqueue_new(&mut functions, &mut queue, instantiation);
+                }
+            }
+            // A method of a generic block is lowered once per block
+            // instantiation: its body's calls are read through that
+            // instantiation's substitutions.
+            BodyOwner::ImplMethod { item, .. } | BodyOwner::ExtendMethod { item, .. } => {
+                let Some(block_instantiations) = blocks.get(&item) else {
+                    continue;
+                };
+                for block_instantiation in block_instantiations {
+                    for call in body_calls {
+                        let Some(instantiation) =
+                            substitute_call(input, call, &block_instantiation.substitutions)
+                        else {
+                            continue;
+                        };
+                        enqueue_new(&mut functions, &mut queue, instantiation);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    while let Some(instantiation) = queue.pop_front() {
+        let Some(body) = input
+            .mir
+            .body_for_owner(BodyOwner::Item(instantiation.item_id))
+        else {
+            continue;
+        };
+        let Some(body_calls) = calls.get(&body.owner) else {
+            continue;
+        };
+        for call in body_calls {
+            let Some(next) = substitute_call(input, call, &instantiation.substitutions) else {
+                continue;
+            };
+            enqueue_new(&mut functions, &mut queue, next);
         }
     }
 

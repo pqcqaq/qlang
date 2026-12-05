@@ -108,7 +108,7 @@ pub(super) fn collect_public_function_call_instantiation_status(
         enum_bindings,
         struct_bindings,
     );
-    scan_root_module_items(root_module, &root_bindings, &mut context, |_| true);
+    scan_root_module_items(root_module, &root_bindings, &mut context, |_| true, |_| true);
     PublicFunctionCallInstantiations::from_context(context)
 }
 
@@ -128,9 +128,21 @@ pub(super) fn collect_local_function_call_instantiations(
         enum_bindings,
         struct_bindings,
     );
-    scan_root_module_items(root_module, &root_bindings, &mut context, |function| {
-        function.generics.is_empty()
-    });
+    // A method of a generic block is one body per instantiation, and this pass
+    // has no block substitutions: scanning it would read the method's type
+    // parameters as if they were the callee's arguments. The backend discovers
+    // that instantiation from the block's own instantiations instead.
+    scan_root_module_items(
+        root_module,
+        &root_bindings,
+        &mut context,
+        |function| function.generics.is_empty(),
+        |item| match &item.kind {
+            ItemKind::Impl(impl_block) => impl_block.generics.is_empty(),
+            ItemKind::Extend(extend_block) => extend_block.generics.is_empty(),
+            _ => true,
+        },
+    );
     let (_, instantiations) = context.finish();
     instantiations
 }
@@ -140,9 +152,10 @@ fn scan_root_module_items(
     root_bindings: &ValueTypeBindings,
     context: &mut InstantiationScanContext<'_>,
     should_scan_function: impl Fn(&FunctionDecl) -> bool,
+    should_scan_item: impl Fn(&Item) -> bool,
 ) {
     for item in &root_module.items {
-        if should_scan_root_item(item, &should_scan_function) {
+        if should_scan_root_item(item, &should_scan_function, &should_scan_item) {
             collect_dependency_generic_function_instantiations_from_item(
                 item,
                 root_bindings,
@@ -155,10 +168,11 @@ fn scan_root_module_items(
 fn should_scan_root_item(
     item: &Item,
     should_scan_function: &impl Fn(&FunctionDecl) -> bool,
+    should_scan_item: &impl Fn(&Item) -> bool,
 ) -> bool {
     match &item.kind {
         ItemKind::Function(function) => should_scan_function(function),
-        _ => true,
+        _ => should_scan_item(item),
     }
 }
 

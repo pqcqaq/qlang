@@ -67,6 +67,58 @@ fn generic_free_function_instantiations_emit_one_body_per_instantiation() {
     }
 }
 
+/// A call inside a generic body is pinned down by the enclosing instantiation:
+/// `inner(wrapped)` with `wrapped: Wrap[T]`, a generic method body calling
+/// `identity(self.value)`, and a generic free function whose body calls a
+/// generic `impl` method all lower once per concrete enclosing instantiation,
+/// with no `__ql_bridge_local_` symbol anywhere.
+#[test]
+fn deferred_generic_instantiations_emit_one_body_per_enclosing_instantiation() {
+    let workspace_root = workspace_root();
+    let mut failures = Vec::new();
+
+    for (source_relative, expected_relative) in [
+        (
+            "fixtures/codegen/pass/nested_deferred_instantiation.ql",
+            "tests/codegen/pass/nested_deferred_instantiation.ll",
+        ),
+        (
+            "fixtures/codegen/pass/generic_impl_method_body_instantiation.ql",
+            "tests/codegen/pass/generic_impl_method_body_instantiation.ll",
+        ),
+        (
+            "fixtures/codegen/pass/generic_function_calls_impl_method.ql",
+            "tests/codegen/pass/generic_function_calls_impl_method.ll",
+        ),
+    ] {
+        let case = PassCase {
+            name: "deferred_generic_instantiation_llvm_ir",
+            source_relative,
+            emit: "llvm-ir",
+            expected_relative,
+            mock_compiler: false,
+            mock_archiver: false,
+            archiver_style: None,
+            header_surface: None,
+            expected_header_relative: None,
+        };
+        let result = run_pass_case_with_env(
+            &workspace_root,
+            &case,
+            &[("QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION", "off")],
+        );
+        if let Err(message) = result {
+            failures.push(format!("{source_relative}:\n\n{message}"));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "deferred generic instantiation LLVM IR regressions:\n\n{}",
+        failures.join("\n\n")
+    );
+}
+
 fn core_ir_cases() -> &'static [CoreIrCase] {
     &[
         CoreIrCase {

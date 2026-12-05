@@ -24,6 +24,13 @@ fn codegen_failure_cases_match() {
 fn codegen_fail_cases() -> &'static [FailCase] {
     &[
         FailCase {
+            name: "uninferable_generic_type_parameter_build",
+            source_relative: "tests/codegen/fail/uninferable_generic_type_parameter_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/uninferable_generic_type_parameter_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
             name: "unsupported_extern_rust_abi_build",
             source_relative: "tests/codegen/fail/unsupported_extern_rust_abi_build.ql",
             emit: "llvm-ir",

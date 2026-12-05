@@ -6878,23 +6878,41 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         output, &lowering, args, span,
                     )
                 } else if let Some(function) = self.emitter.resolve_direct_callee_function(callee) {
-                    let signature = self
-                        .emitter
-                        .signature_for_call(
-                            &function,
-                            type_arguments,
-                            || {
-                                let receiver = args.first()?;
-                                match &receiver.value {
-                                    mir::Operand::Place(place) => {
-                                        self.prepared_place_type(place, span)
-                                    }
-                                    _ => None,
+                    // The body is rendered once per instantiation, so the call's
+                    // type arguments are read through this body's substitutions.
+                    let type_arguments = type_arguments
+                        .iter()
+                        .map(|argument| {
+                            crate::layout::substitute_generic_names(
+                                argument,
+                                &self.prepared.signature.substitutions,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let Some(signature) = self.emitter.signature_for_call(
+                        &function,
+                        &type_arguments,
+                        || {
+                            let receiver = args.first()?;
+                            match &receiver.value {
+                                mir::Operand::Place(place) => {
+                                    self.prepared_place_type(place, span)
                                 }
-                            },
-                            expected_ty,
-                        )
-                        .expect("callee signatures should exist");
+                                _ => None,
+                            }
+                        },
+                        expected_ty,
+                    ) else {
+                        // A direct call must have been pinned to one concrete
+                        // instantiation during preparation; if it was not, the
+                        // module is rejected with a diagnostic rather than
+                        // panicking half-way through rendering.
+                        self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
+                            span,
+                            "LLVM IR backend foundation could not pick an instantiation for this direct call",
+                        ));
+                        return None;
+                    };
                     let ordered_args = self
                         .emitter
                         .ordered_call_args(args, signature)
