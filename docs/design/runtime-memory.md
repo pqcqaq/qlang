@@ -63,7 +63,7 @@
 
 目标形态：作用域退出自动释放资源、`defer` 控制清理顺序、FFI 资源经包装类型接入析构。
 
-现状：`defer expr` 可解析、可检查，并进入 MIR 的 cleanup。析构器与 `Drop` 已落地：MIR 有 `CleanupKind::Drop` + `$drop_flag` + `RunCleanup` 节点，`std.io` 的 `File` 就用 `impl Drop` 自动关闭。FFI 资源包装类型已有一个样板（`File` 一个类型既是拥有者又是调用面，见 [destructors.md 第十节](destructors.md)；那个第十节记的是 2026-12-02 的 `File` / `FileHandle` 两类型面，2026-12-05 已收成一个类型，实测于 2026-12-05）；套接字、锁与映射内存本身仍未实现。
+现状：`defer expr` 可解析、可检查，并进入 MIR 的 cleanup。析构器与 `Drop` 已落地：MIR 有 `CleanupKind::Drop` + `$drop_flag` + `RunCleanup` 节点，`std.io` 的 `File` 就用 `impl Drop` 自动关闭。FFI 资源包装类型已有一个样板（`File` 一个类型既是拥有者又是调用面：五个 `&self` 动作加 `close(move self)`，`impl Drop` 自动关闭，见 [destructors.md 第十节](destructors.md)；2026-12-05 起只有一个类型，实测于 2026-12-05）；套接字、锁与映射内存本身仍未实现。
 
 `defer` 的可观测行为已实测（2026-12-01，`ql.exe run`）：作用域退出按逆注册序执行；`return`、`break` 路径都会执行；循环体内每轮注册每轮执行。`impl Drop for X` 今天能编译、能运行，且**作用域退出会自动调用析构**（2026-12-02 实测：`ql mir` 里带 `impl Drop` 的局部有 `drop_flag`、scope 的 `drops=[c0]`，退出时出现 `run_cleanup c0` 与 `drop lN`，形如 `c0 drop l2 @ s0`；`ramdon_tests/executable_examples/77_sync_destructors_run_at_scope_exit.ql` exit=42）。`drop` 不能被显式调用（`the destructor `drop` cannot be called; it runs automatically when the value leaves scope`）。
 

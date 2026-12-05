@@ -193,11 +193,11 @@ bb_skip: storage_dead f
 
 ## 六、FFI 句柄
 
-结论：目标形态是 `impl Drop for File`，调用方写 `let f = open_file(path)` 就没有下文。**这一形态已在 `std.io` 落地（2026-12-02，`c35b615c`）**，见第十节；本节下面两小节保留写作时的形状与推理，把“当时只能退到 `defer`”的路线记清楚。
+结论：目标形态是 `impl Drop for File`，调用方写 `let f = open_file(path)` 就没有下文。**这一形态已在 `std.io` 落地（2026-12-02，`c35b615c`；2026-12-05 `c52223e5` 收成一个类型）**，见第十节；本节下面两小节保留写作时的形状与推理，把“当时只能退到 `defer`”的路线记清楚。
 
 ### 写作时的同构写法（`std.io` 已不用它）
 
-下面这段是 2026-12-01 写作时“`impl Drop` 还没落地，能怎么凑出等价行为”的示意：自由函数 + `defer`。**它今天仍然能编译运行**（2026-12-02 实测：把这段原样放进一个包，`ql check` exit 0、`ql run` exit 1——那个 1 是 `main` 的返回值，与写作时记的 `t1_handle_freefns.ql` exit=1 相符；`target/doc-io/probe/legacy-freefns`），但**不是 `std.io` 现在的形状**——`stdlib/packages/io/src/lib.ql` 在 2026-12-02 换成了第十节那两个类型。留着它是为了解释“当时为什么只能这么写”。
+下面这段是 2026-12-01 写作时“`impl Drop` 还没落地，能怎么凑出等价行为”的示意：自由函数 + `defer`。**它今天仍然能编译运行**（2026-12-02 实测：把这段原样放进一个包，`ql check` exit 0、`ql run` exit 1——那个 1 是 `main` 的返回值，与写作时记的 `t1_handle_freefns.ql` exit=1 相符；`target/doc-io/probe/legacy-freefns`），但**不是 `std.io` 现在的形状**——`stdlib/packages/io/src/lib.ql` 在 2026-12-02 换成了带 `impl Drop` 的形状（当时是 `File` + `FileHandle` 两个类型，2026-12-05 收成一个，见第十节）。留着它是为了解释“当时为什么只能这么写”。
 
 ```ql
 extern "c" {
@@ -233,16 +233,16 @@ fn main() -> Int {
 }
 ```
 
-这段有两个"将就"，**今天的 `std.io` 两个都用不着了**（`std.io` 已换成下面第十节那两个类型；下面的代码按原样留着，所以里面还看得见 `open: Bool`——它只是“写作时那套”的标本，不代表 `std.io` 今天的形状）：
-1. ~~资源类型上还挂着 `open: Bool` 这种手写状态位——等 `Drop` 与不可复制语义落地后删掉~~ **已在 `std.io` 里删掉（2026-12-02）**：`File` 不再带状态位，`FileHandle.is_open()` 读的是共享 record 里的 flag（`stdlib/packages/io/src/lib.ql` 的 `record_is_open`）。
+这段有两个"将就"，**今天的 `std.io` 两个都用不着了**（`std.io` 已换成下面第十节的 `impl Drop` 形状，2026-12-05 起只有一个类型；下面的代码按原样留着，所以里面还看得见 `open: Bool`——它只是“写作时那套”的标本，不代表 `std.io` 今天的形状）：
+1. ~~资源类型上还挂着 `open: Bool` 这种手写状态位——等 `Drop` 与不可复制语义落地后删掉~~ **已在 `std.io` 里删掉（2026-12-02）**：`File` 不再带状态位，`File.is_open()` 读的是 record 里的 flag（`stdlib/packages/io/src/lib.ql` 的 `record_is_open`）。
 2. `close_file` 返回 `Int` 而不是 `Void`：`free` 返回 `Void`，而 `-> Void` 的函数体里"调用语句不在块尾就不解析"（`stdlib/packages/io/src/lib.ql` 的 `release` 注释已记这条权宜）；`impl Drop` 的 `-> Void` 方法体里可以直接写裸调用（已实测 `r2_drop_bare_void.ql`、`r1_drop_body_void.ql` check/run 均通过）
 
-**订正（2026-12-02 实测）**：下面这句旧版写“手动 `f.drop()` 今天可以写了…所以 `defer f.drop()` 不再 panic”——**不成立，`drop` 被禁止直接调用**。`marker.drop()` 报 `the destructor `drop` cannot be called; it runs automatically when the value leaves scope`（`ql run` exit 1，`target/doc-io/probe/drop-call`）；`defer file.drop()` 同样被拒（同一诊断，`target/doc-io/probe/io-defer-drop`）。把“`defer` 里的方法调用已能 lower”读成“可以显式析构”是两件事：前者说的是 `defer trail.mark(1)` 这类普通方法。今天的显式提前归还入口只有 `close(move self)`（`FileHandle.close` / `File.close` / 自由函数 `close_handle`/`close_file`），而 `defer file.close()` 实测可用（`target/doc-io/probe/io-defer-close` exit 0，写 10000 字节后读回 10000）。
+**订正（2026-12-02 实测）**：下面这句旧版写“手动 `f.drop()` 今天可以写了…所以 `defer f.drop()` 不再 panic”——**不成立，`drop` 被禁止直接调用**。`marker.drop()` 报 `the destructor `drop` cannot be called; it runs automatically when the value leaves scope`（`ql run` exit 1，`target/doc-io/probe/drop-call`）；`defer file.drop()` 同样被拒（同一诊断，`target/doc-io/probe/io-defer-drop`）。把“`defer` 里的方法调用已能 lower”读成“可以显式析构”是两件事：前者说的是 `defer trail.mark(1)` 这类普通方法。今天的显式提前归还入口只有 `close(move self)` 与自由函数 `close_file(file)`（`close_file` 体内就是 `file.close()`；`close_handle` 已随 `FileHandle` 在 2026-12-05 删除），而 `defer file.close()` 实测可用（`target/doc-io/probe/io-defer-close` exit 0，写 10000 字节后读回 10000）。
 
 ### 目标形态（2026-12-02 起在 `std.io` 落地）
 
 ```ql
-// 目标：不需要 defer，使用者不写 close（`std.io` 现在真是这个形状，只是多一层视图类型）
+// 目标：不需要 defer，使用者不写 close（`std.io` 现在真是这个形状，且只有一个类型）
 data struct File {
     raw: *mut U8,
 }
@@ -263,16 +263,16 @@ fn main() -> Int {
 }
 ```
 
-`File.open(path)` 现在可用（2026-12-01 修复）。那条泛化修复本身仍然成立（`User.from_id(41)`、`User.double` 当值取用、`extend` 里的 `User.sentinel()` 都有回归：`ramdon_tests/executable_examples/75_sync_associated_function_calls.ql` 退出码 42），但**它的结论“本文档的示例可以按 `File.open(path)` 与 `open_file(path)` 两种写法给出”对 `std.io` 不成立**——`std.io` 的 `File` 上没有关联函数 `open`。实测于 2026-12-02：`File.open(path, OpenMode.Write)` 报 `unknown associated function `open` on type `File``（`ql run` exit 1，`target/doc-io/probe/io-assoc2`），因为真正建句柄的是自由函数 `open`（`stdlib/packages/io/src/lib.ql`），`File` 上只挂了 `close(move self)` 与 `view(var self)`。所以下面第十节的调用点示例一律用 `open(path, mode)`。
+`File.open(path)` 现在可用（2026-12-01 修复）。那条泛化修复本身仍然成立（`User.from_id(41)`、`User.double` 当值取用、`extend` 里的 `User.sentinel()` 都有回归：`ramdon_tests/executable_examples/75_sync_associated_function_calls.ql` 退出码 42），但**它的结论“本文档的示例可以按 `File.open(path)` 与 `open_file(path)` 两种写法给出”对 `std.io` 不成立**——`std.io` 的 `File` 上没有关联函数 `open`。实测于 2026-12-02：`File.open(path, OpenMode.Write)` 报 `unknown associated function `open` on type `File``（`ql run` exit 1，`target/doc-io/probe/io-assoc2`），因为真正建句柄的是自由函数 `open`（`stdlib/packages/io/src/lib.ql`），`File` 上挂着五个 `&self` 动作与 `close(move self)`（见第十节）。所以下面第十节的调用点示例一律用 `open(path, mode)`。
 
 ### 对 stdlib 的替换关系
 
-**订正（2026-12-02，实测于 2026-12-02）**：本节旧版写“`stdlib/packages/io/src/lib.ql` 今天全是自由函数…**没有任何 handle 类型**”——**已不成立**。今天 `std.io` 就是本节目标里的形态：`File`（有 `impl Drop`、不可复制、只有 `close(move self)` 与 `view(var self) -> FileHandle`）包住 `FileHandle`（可复制视图，带 `is_open`/`read`/`write`/`seek`/`size`/`close`，从 `file.handle` 取），细节与理由见下面的第十节。所以下表“写作时”一列只作对照保留，迁移已经做完：
+**订正（2026-12-02，实测于 2026-12-02；2026-12-05 收成一个类型）**：本节旧版写“`stdlib/packages/io/src/lib.ql` 今天全是自由函数…**没有任何 handle 类型**”——**已不成立**。今天 `std.io` 就是本节目标里的形态：`File` 有 `impl Drop`、不可复制、既是唯一所有者又是调用面——五个 `&self` 动作（`is_open`/`read`/`write`/`seek`/`size`）加一个消耗动作 `close(move self)`，细节与理由见下面的第十节。所以下表“写作时”一列只作对照保留，迁移已经做完：
 
-| 写作时（无 `Drop`） | 目标 | 今天（2026-12-02） |
+| 写作时（无 `Drop`） | 目标 | 今天（2026-12-05） |
 | --- | --- | --- |
-| `write_file(path, contents) -> Int` | 保留（一次性小写入不值得建句柄） | 保留；体内 `open` + `handle.write` + `close`，析构兜底 |
-| `read_all(path) -> (String, Int)` | 保留但契约补一句“调用方负责 `free_string`”；新增 `open_file`/`read_into`/`close` 句柄 API | 落地成 `read_file(path) -> (String, Int)`：`open` + `handle.size` + `handle.read`，函数体里**一次 `close` 都不写**，提前返回全由析构收 |
+| `write_file(path, contents) -> Int` | 保留（一次性小写入不值得建句柄） | 保留；体内 `open` + `file.write` + `close`，析构兜底 |
+| `read_all(path) -> (String, Int)` | 保留但契约补一句“调用方负责 `free_string`”；新增 `open_file`/`read_into`/`close` 句柄 API | 落地成 `read_file(path) -> (String, Int)`：`open` + `file.size` + `file.read`，函数体里**一次 `close` 都不写**，提前返回全由析构收 |
 | `free_string(String) -> Int` | 保留（`String` 不析构，见第 7 节） | 保留，未变 |
 | `release(*mut U8) -> Int`（私有） | 由 `impl Drop` 取代 | 私有层改叫 `release_record`：`File` 的析构与 `close` **共用这一个体**，进体先 `record_claim` 清 open flag，所以谁先跑谁关、后跑的那个是 no-op；`free` 仍由另一个私有 `release` 承担（`String` 块与路径块） |
 
@@ -359,57 +359,85 @@ consume(f)      // 报错：local `f` was used after move
 
 第 3 步与第 4 步之间要处理一个顺序问题：borrowck 在 MIR 之后，flag 的清零点若由 borrowck 决定，MIR 层不能再猜。建议：**lower 只在初始化点插 `flag = true`，清零点由 borrowck 提供 `MoveInfo` 后由 MIR 补插**，并在 `crates/ql-mir` 里提供一个入口函数做这件事，避免流水线顺序被改动。
 
-## 十、现状（2026-12-02 实测）
+## 十、现状（2026-12-05 实测：一个类型）
 
-结论：`std.io` 已经是第六节想要的目标形态——`File` 有 `impl Drop`、不可复制，忘了 `close` 也会真的把文件关掉；为了做到这一点它拆成了两个类型。本节写清拆的理由、代价，以及逐条实测。
+结论：`std.io` 已经是第六节想要的目标形态——`File` 有 `impl Drop`、不可复制，忘了 `close` 也会真的把文件关掉；并且只有一个类型：`File` 自己是唯一的所有者，也是所有文件动作的调用面（2026-12-05 `c52223e5` 把 2026-12-02 的 `File` + `FileHandle` 收成了一个）。本节写清今天的形状、那层拆分的历史，以及逐条实测。
 
-### 两个类型，不是一个
+### 一个类型：拥有者兼调用面
 
 ```ql
-pub struct FileHandle { record: *mut U8 }          // 可复制：只有这一根指针
-pub struct File { pub handle: FileHandle }          // 拥有者：有 impl Drop，不可复制
+pub struct File { record: *mut U8 }          // 唯一的所有者；impl Drop；不可复制
+
+impl Drop for File {
+    fn drop(move self) -> Void { ... }        // 作用域退出自动 fclose
+}
+
+impl File {
+    pub fn is_open(&self) -> Bool
+    pub fn read(&self, buffer: *mut U8, capacity: Int) -> Result[Int, IoError]
+    pub fn write(&self, contents: String) -> Result[Int, IoError]
+    pub fn seek(&self, offset: Int, from: SeekFrom) -> Result[Int, IoError]
+    pub fn size(&self) -> Result[Int, IoError]
+    pub fn close(move self) -> Result[Int, IoError]   // 唯一的消耗动作
+}
+
+pub fn open(path: String, mode: OpenMode) -> Result[File, IoError]
+pub fn close_file(file: File) -> Result[Int, IoError]  // 体内就是 file.close()
 ```
 
-- `File`：`impl Drop for File` 的 `drop(move self) -> Void`；成员只有 `close(move self) -> Int` 与 `view(var self) -> FileHandle`。`view` 与 `file.handle` 等价，但 `var self` 接收者今天**按引用跨过依赖桥**（2026-12-02 提交 `8fcf263a`），不再消费 owner，见下一条。
-- `FileHandle`：`is_open(self)`、`read(self, buffer, capacity) -> Int`、`write(self, contents) -> Int`、`seek(self, offset, from) -> Int`、`size(self) -> Int`、`close(move self) -> Int`，全部**不带 `Drop`**，因此可以随便复制、随便调；用 `file.handle` 取。
+行号（`stdlib/packages/io/src/lib.ql`，2026-12-05 复核）：`File` 在 `:137-139`，`impl Drop` 在 `:141-147`，`impl File` 在 `:149`（`is_open` `:153`、`read` `:166`、`write` `:185`、`seek` `:203`、`size` `:223`、`close` `:252`），`open` 在 `:261`，`close_file` 在 `:291`。
 
-**取视图的写法（2026-12-02 实测，按 `8fcf263a` 之后的行为订正）**：`file.view()` 与 `file.handle` 都可用，`view` 不再关闭文件。`File.view` 的注释自己就说 “Calling `file.handle` needs no call at all, which is why this is not the usual spelling”——它存在是为了让依赖桥学到 `FileHandle` 的方法转发签名。**旧版本节写“`view` 今天别调、它会消费 owner”已作废**：`self` / `var self` 接收者在语言里本来就是引用而不是值（`crates/ql-mir/src/lower.rs:939-946` 只给 `move self` 登记析构），是依赖桥把它渲染成了按值 FFI 参数，于是 `impl Drop` 类型在 wrapper 里多出一个 owner、`view` 进了析构把调用方还持有的文件关掉。`8fcf263a` 把桥上的接收者改成按引用（`*mut` for `var self`、`*const` for `self`、只有 `move self` 按值；`crates/ql-cli/src/dependency_bridge_names.rs`），borrowck 也把引用接收者的实参当“读”而不是“消费”。实测（2026-12-02，`<repo>/target/lead9/debug/ql.exe run`，两个包 `viewp`，依赖 `std.io`）：`var file: File = open(...)` → `let seen = file.view()` → `seen.write("0123456789")` 回 10 → `file.handle.is_open()` 仍为 true → `file.close()` 回 0 → 之后 `seen.is_open()` 为 false，`main` 走 `return 42`，**exit 42、文件落地 10 字节**。文档示例仍推荐 `file.handle`（少一次调用），但 `view` 不再是陷阱。对 `let first = file` 这类**值**复制，`Drop` 类型仍不可复制（见下一条，实测 exit 1）。
+**五个方法用 `&self` 借用。** `&self` 按 place 传、方法体只读 `self`，调用点不要求可写 place：同一个 `let` 绑定可以连续调用 `is_open` / `read` / `write` / `seek` / `size`，不需要 `var`，也不消耗绑定（实测于 2026-12-05，探针 `target/docsio/probe/single`：一个 `let file: File = open(...)` 上连调 `is_open` → `write` → `write` → `size` → `seek` → `close`，`ql run` exit 0）。
 
-**为什么拆成两个类型（理由按 `8fcf263a` 之后订正）。** `move self` 是一次移动（第四节、第八节）；`self` / `var self` 是引用、不是消费（`crates/ql-mir/src/lower.rs:939-946` 只给 `move self` 登记析构；实测 2026-12-02：同一个 `var file` 上连调两次 `file.view()`，两次都拿到活句柄、`file.handle.is_open()` 仍为 true、`file.close()` 回 0，exit 42）。所以旧版“`var self` 仍然是一次拿走、方法一个都挂不上去”**已不成立**，拆分的理由不再是“接收者只能二选一”，而是：`FileHandle` 是**可复制的视图**（只持一根 record 指针、无 `Drop`），能从 `File` 里复制出来、比 owner 活得久、也能作为依赖桥的转发签名独立传递；`File` 只留“谁负责关”这一件事，它的 `Drop` 让主人不可复制（实测于 2026-12-02：`let second: File = first` 之后再用 `first.handle`，`ql run` exit 1，`local `first` was used after move`，note 是 `consumed here because the type has a `Drop` implementation and is not copyable`，`target/doc-io/probe/io-copy2`）。
+**只有 `close(move self)` 消耗它。** 值移进方法、方法结束时析构，之后原绑定失效。2026-12-02 实测的“`File` 不可复制”在单类型下同样成立：`File` 是 `Drop` 类型，`let second: File = first` 是移动而不是复制，再用 `first` 报 ``local `first` was used after move``，note 是 ``consumed here because the type has a `Drop` implementation and is not copyable``（2026-12-05 复核，`target/docsio/probe/copy`，`ql run` exit 1）。
 
-于是读写类调用挂在第二个类型上：它持的是**同一根 record 指针**，可复制，没有析构，随便调不消耗任何东西；`File` 只负责“谁负责关”。“拥有者 + 视图”这个形状因此是**接口分层**的选择（`FileHandle` 可独立传递、可长期持有），而不是接收者规则逼出来的唯一解。
+**删掉的三个入口。** `FileHandle`、`File.view`、`close_handle` 已随 `c52223e5` 删除：`first.view()` 报 ``unknown member `view` on type `File` ``，`FileHandle` 报 ``unresolved type `FileHandle` ``、`first.handle` 报 ``unknown member `handle` on type `File` ``，`use std.io.close_handle` 报 ``package `std.io` does not export `close_handle` ``（实测于 2026-12-05，探针 `target/docsio/probe/gone`；`git grep -n 'FileHandle\|close_handle\|\.view(' -- stdlib` 无命中）。
+
+**`open` 失败只回 `Err`。** 失败路径是 `Err(IoError.Open)`，不返回半个 `File`、也没有“零句柄”值（实测于 2026-12-05，探针 `target/docsio/probe/failed-open`：打开不存在的路径得到 `Err(IoError.Open)`，`ql run` exit 0）。
+
+### 历史：2026-12-02 的两类型面（2026-12-05 已收成一个）
+
+~~`pub struct FileHandle { record: *mut U8 }`（可复制视图）+ `pub struct File { pub handle: FileHandle }`（拥有者，`impl Drop`）~~
+
+- ~~`File` 只挂 `close(move self)` 与 `view(var self) -> FileHandle`；`is_open`/`read`/`write`/`seek`/`size`/`close` 挂在可复制的 `FileHandle` 上，用 `file.handle` 取。~~
+- 当时拆的理由（2026-12-02）：没有 `&self`。`move self` 是一次移动；`self` / `var self` 在语言里本来就是引用而不是值（`crates/ql-mir/src/lower.rs:939-946` 只给 `move self` 登记析构），但要到 `8fcf263a` 才把依赖桥上的接收者改成按引用——在那之前桥把它渲染成按值 FFI 参数，`impl Drop` 类型在 wrapper 里多出一个 owner、进析构就把调用方还持有的文件关掉，于是“不消耗 owner 的调用面”只能靠另一个可复制类型。
+- 它怎么消失的（2026-12-05）：`&self` 接收者落地之后，“不消耗 owner 的调用面”由 `&self` 直接提供，同一个 `File` 就能既当所有者又当调用面，于是 `FileHandle` / `File.view` / `close_handle` 一起删掉（`c52223e5`）。旧版推荐“`file.handle` 少一次调用”——今天没有这个选项，写法就是 `file.read(...)` / `file.write(...)`。
 
 ### 关闭只有一个决策点
 
 两条路都走同一个私有体：
 
 ```
-File.drop(move self)  ──┐
-                        ├─> release_record(record) ─> record_claim(record) ─> fclose
-close(move self) ───────┘                        （清 open flag）
+File.drop(move self)   ──┐
+                         ├─> release_record(record) ─> record_claim(record) ─> fclose
+File.close(move self) ───┘                         （清 open flag）
 ```
 
-`record_claim` 把“读 flag”与“清 flag”放在同一个函数里（`stdlib/packages/io/src/lib.ql` 的注释原文：reading the flag and clearing it happen in this one function），谁先到谁关，后到的看到 flag 已是 false 就直接返回成功。实测于 2026-12-02：写 10000 字节后**连续调用两次** `close_handle(file.handle)`，两次都返回 0、进程 exit 0、文件 10000 字节（`target/doc-io/probe/io-double-close`）——析构再来一次也不会二次 `fclose`。
+`record_claim` 把“读 flag”与“清 flag”放在同一个函数里（`stdlib/packages/io/src/lib.ql:618-620` 的注释原文：Reading the flag and clearing it happen in this one function so the "was it open" decision has a single implementation；`release_record` 的注释也写 This is the one body behind both `File`'s destructor and `close`），谁先到谁关，后到的看到 flag 已是 false 就直接返回成功。实测于 2026-12-05（探针 `target/docsio/probe/double-close`）：写 10000 字节后显式 `close(move self)`，之后方法接收者自己的析构再 release 一次，进程 exit 0、读回 10000 字节——析构再来一次不会二次 `fclose`。
 
-显式提前归还有两个入口：`file.close()`（或 `defer file.close()`）拿关闭状态，`close_file(file)` / `close_handle(handle)` 是自由函数形状。实测于 2026-12-02：`defer file.close()` 之后写 10000 字节，`ql run` exit 0、读回 10000（`target/doc-io/probe/io-defer-close`）。**`defer file.drop()` 不行**：`drop` 被编译器禁止直接调用（`the destructor `drop` cannot be called; it runs automatically when the value leaves scope`，`target/doc-io/probe/io-defer-drop` exit 1）——这是对的，显式析构会绕过“只关一次”的唯一决策点。
+显式提前归还有两个入口：`file.close()`（或 `defer file.close()`）拿关闭状态，`close_file(file)` 是自由函数形状（体内就是 `file.close()`）。实测于 2026-12-02（形状未变）：`defer file.close()` 之后写 10000 字节，`ql run` exit 0、读回 10000（`target/doc-io/probe/io-defer-close`）。**`defer file.drop()` 不行**：`drop` 被编译器禁止直接调用（`the destructor `drop` cannot be called; it runs automatically when the value leaves scope`，`target/doc-io/probe/io-defer-drop` exit 1）——这是对的，显式析构会绕过“只关一次”的唯一决策点。
 
 ### record 故意不释放
 
-`FileHandle` 可以从 `File` 里复制出来并比 owner 活得久（`let h = file.handle` 之后 `file` 出作用域就被析构）。record 若在这时 `free`，一个还活着的 `h.is_open()` 就会读已释放内存。所以 `File` 的析构**只关文件、不释放 record**：那个 16 字节（`malloc(16)`：文件指针 + open flag）留着。
+`release_record`（`stdlib/packages/io/src/lib.ql:634-648`）只 `record_claim` + `fclose`，**不 `free` record**：record 是 `malloc(16)`（文件指针 + open flag，`record_new` `:583-597`）。为什么不能在第一处 release 就 `free`：显式 `close(move self)` 之后方法接收者自己在方法出口还要析构一次（上一节的“关闭只有一个决策点”），那次析构仍要读 record 里的 flag 才知道“是不是已经关过”；record 若已释放，第二次读就是读已释放内存。代价是**每次 `open` 漏 16 字节**。
 
-代价与为什么可接受：代价是**每次 `open` 漏 16 字节**，进程生命周期长的程序会慢慢涨；可接受是因为**正确性只依赖 open flag**，而 flag 活在 record 里，谁都能安全读；把 record 也释放掉需要“最后一个视图何时消失”的判定，那正是本设计明确不做的引用计数（第七节）。要收这 16 字节得有共享所有权；`&self` **不**够——它只让方法不复制接收者、不要求可写 place（2026-12-05 已落地，见 `docs/design/builtin-methods.md` A.3），既不记录“谁还活着”，也不推迟任何一次释放。所以这是**记录在案的取舍**，不是遗漏。
+历史说明（2026-12-02）：这条在二类型面下的理由是“`FileHandle` 视图能比 owner 活得久，提前 `free` 会让还活着的 `h.is_open()` 读已释放内存”。视图删掉之后那个前提不存在了：`File` 是唯一所有者，最后一次 release 总是这个值自己的析构，理论上可以在析构里把 record 一并释放；**今天的实现没做这一步**（`release_record` 只 `fclose`），所以 16 字节的代价仍在，记为已知取舍，不是遗漏。
 
 ### 实测清单
 
-| 事实 | 证据（实测于 2026-12-02） |
+本节的探针在仓库的 `target/docsio/probe/` 下，用从 `7ec2ed0f` 构建的 `ql` 运行（`cargo build -p ql-cli --target-dir target/docsio/cargo`）。仓库自带的 `target/debug/ql.exe` 是 2026-12-05 05:57 的旧构建，还不认识 `&self`（读当前 `stdlib/packages/io/src/lib.ql` 直接报 parse 错），所以本节没有一条用它跑。
+
+| 事实 | 证据 |
 | --- | --- |
-| 忘 `close` 也真的落盘 | `target/lead/probe/io-close`：写 10000 字节、全程不调 `close`，`ql run` exit 0，文件 10000 字节（旧文档里的“只剩 8192”不再成立） |
-| `std.io` 的 smoke 全绿 | `ql test stdlib` → `13 passed; 0 failed`，exit 0（实测于 2026-12-03） |
+| 忘 `close` 也真的落盘 | 2026-12-05 探针 `target/docsio/probe/drop-flush`：只写不关、靠析构关闭，随后 `read_file` 读回 `"drop-flush"`，`ql run` exit 0；2026-12-02 `target/lead/probe/io-close` 写 10000 字节同结论 |
+| `std.io` 的 smoke 全绿 | `ql test stdlib` → `13 passed; 0 failed`，exit 0（2026-12-05 在收成一个类型之后的 HEAD 上复核，`packages/io/tests/smoke.ql ... ok`；2026-12-03 同样 13 passed） |
 | 包内 `Drop` 在 `ql test` 下被正确转发 | `cargo test -p ql-cli --test project_test_current_package_destructor` → `2 passed`（含 `?` 提前返回那条） |
 | 依赖包的 `Drop` 跨包可运行 | `cargo test -p ql-cli --test project_run_dependency_destructor` → `1 passed` |
-| `File` 不可复制 | `io-copy2`：移动后使用报 `local `first` was used after move`（exit 1） |
-| 二次关闭安全 | `io-double-close`：两次 `close_handle` 都 exit 0、都好 |
-| 失败 `open` 仍回一个值 | `io-failed-open`：打开一个不存在的路径后 `file.handle.is_open()` 为 false，`open` 仍回一个值、不报错（`stdlib-api.md` §2.3 记的“失败=零句柄”契约未变） |
+| 一个 `let` 绑定连调五个 `&self` 方法 | 2026-12-05 探针 `target/docsio/probe/single`：`is_open`/`write`/`write`/`size`/`seek`/`close` 全在同一个 `let file` 上，退出码 0 |
+| `File` 不可复制 | 2026-12-05 探针 `target/docsio/probe/copy`：`let second = first` 后使用 `first` 报 ``local `first` was used after move``（exit 1）；2026-12-02 `io-copy2` 同结论 |
+| 二次关闭安全 | 2026-12-05 探针 `target/docsio/probe/double-close`：显式 `close` 后析构再 release 一次，exit 0、读回 10000 字节 |
+| 失败 `open` 不返回半个 `File` | 2026-12-05 探针 `target/docsio/probe/failed-open`：`Err(IoError.Open)`，exit 0 |
+| 删掉的 `FileHandle` / `view` / `close_handle` | 2026-12-05 探针 `target/docsio/probe/gone`：三条诊断；`git grep` 对 `stdlib` 无命中 |
 
 ## 十一、非目标与风险
 

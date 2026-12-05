@@ -32,7 +32,7 @@
 | 字段读 `let i = o.inner` | 复制字段，`o` 整体仍可用 | `target/own-doc/p2_move_field.ql`：exit=12 |
 | `self` 接收者 | 复制一份，方法内的修改不回到调用方 | `target/own-doc/p51_self_method_mutation.ql`：两次调用各 42，exit=84 |
 
-**"复制 = 位复制"的代价在哪里**：一个 `*mut U8` 字段被复制，是**两个值指向同一个堆对象**。这不是缺陷，而是今天整个标准库共享堆内存的机制：`String` 就是这么实现的（`let a = "x"; let b = a` 之后两者共用一个缓冲），`std.io` 的 `File` 包着 `FileHandle`，而 `FileHandle` 就是一个 `*mut U8` 的 `record` 字段（`stdlib/packages/io/src/lib.ql:135-137`，`pub struct FileHandle { record: *mut U8 }`，实测于 2026-12-02）。位复制是把"谁拥有那块堆"这个问题**推迟**了，而不是回答了它。
+**"复制 = 位复制"的代价在哪里**：一个 `*mut U8` 字段被复制，是**两个值指向同一个堆对象**。这不是缺陷，而是今天整个标准库共享堆内存的机制：`String` 就是这么实现的（`let a = "x"; let b = a` 之后两者共用一个缓冲）。`std.io` 的 `File` 曾经是另一个例子——它包着可复制的 `FileHandle`，而 `FileHandle` 就是一个 `*mut U8` 的 `record` 字段（2026-12-02 实测）；2026-12-05 收成一个类型之后**不再成立**：`pub struct File { record: *mut U8 }`（`stdlib/packages/io/src/lib.ql:137-139`）带 `impl Drop`，`let second: File = first` 是移动而不是复制，再用 `first` 报 ``local `first` was used after move``（实测于 2026-12-05，探针 `target/docsio/probe/copy`）。所以今天"两个值指向同一个堆对象"的活例子只剩 `String`（以及第四节那种裸指针别名）。位复制是把"谁拥有那块堆"这个问题**推迟**了，而不是回答了它。
 
 所以第一节的一句话定义要写在这里：**"复制"在本文里始终指位复制，且本文只讨论"复制是否还能发生" —— 复制出来的两个值是否都还被允许被析构。** 复制本身没有语义，析构才把复制变成问题。
 
@@ -298,9 +298,9 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
 
 结论：`docs/design/stdlib-api.md` 的规则 7/8 不是口味，是本节三条的推论。
 
-1. **接收者按值，除非写 `move self`**。`fn read(self, ...)` 每次调用拿一份副本；`fn close(move self)` 是唯一能把值消费掉、把"之后还能不能用"这件事变成编译期事实的形态。这条的直接后果：`File` 的 `close` 必须是 `move self`，而 `is_open(self)` 可以是 `self`。证据（2026-12-02 复核后的行号，`4c350b21` 把 stdlib 改成 `Result`/`Option` 之后重排过）：`stdlib/packages/io/src/lib.ql:266` 是 `File` 的 `pub fn close(move self) -> Result[Int, IoError]`、`:242` 是 `FileHandle` 的 `close`、`:250` 是 `pub struct File`（`impl Drop for File` 在 `:254`）；`target/own-doc/p34_drop_move_self_then_use.ql` 证明两次 `close` 会被拒。
+1. **接收者：消费写 `move self`，借用写 `&self`，按值 `self` 在有析构的类型上是编译错误**。`impl Drop` 的类型按值 `self` 就是一次位拷贝，被调方多出一份 owner 会二次析构，所以 `check_owning_receivers`（`crates/ql-typeck/src/drop_impl.rs`）在**声明点**就拒掉它（实测于 2026-12-05，探针 `target/docsio/probe/recv/bad-receiver.ql`：``error: ...: `Owner` owns a value with a destructor, so the value is not copyable, and `by_value` takes it by value: a `self` receiver copies the owner, so the copy is destroyed while the caller still destroys the original``，hint 是 `take the receiver by `move self` so ownership moves instead of copying`；同一目录的 `good.ql` 里 `peek(&self)` 连调两次 + `consume(move self)` 收尾，exit 0；见 `destructors.md` 第八节）。于是只剩下两种接收者：`move self` 是唯一能把值消费掉、把"之后还能不能用"变成编译期事实的形态；`&self` 只借用，不复制也不消耗，`let` 绑定连 `var` 都不需要。这条的直接后果就是 `std.io` 今天的形状：`File` 用 `close(move self)` 消费，`is_open` / `read` / `write` / `seek` / `size` 全部用 `&self`（`stdlib/packages/io/src/lib.ql:153-252`，2026-12-05 实测，探针 `target/docsio/probe/single`，一个 `let file` 上连调五个 `&self` 方法）；`target/own-doc/p34_drop_move_self_then_use.ql` 证明两次 `close` 会被拒。
 
-2. **返回堆值就是转移所有权，没有 opt-in 语法**。`fn open(path, mode) -> File` 返回的是一个新值，调用方成为它的所有者；没有 `unique_ptr`、没有 `#[must_consume]`、没有 `Result<File, _>` 的所有权标注。今天这条**在缺失的析构下退化成"返回一个副本，原值随作用域走"**（§5.6 的 G3），但 API 的语义已经按目标写对了。
+2. **返回堆值就是转移所有权，没有 opt-in 语法**。`fn open(path, mode) -> File` 返回的是一个新值，调用方成为它的所有者；没有 `unique_ptr`、没有 `#[must_consume]`、没有 `Result<File, _>` 上的所有权标注。今天这条已经按目标成立：G3（返回 droppable 局部）已修（`crates/ql-mir/src/lower.rs:1139` 在 `return` 之后清 `$drop_flag`），而 `open` 返回的 `File` 带 `impl Drop`、不可复制，`Result[File, IoError]` 里也只是一个 `File`。
 
 3. **`free` / `close` 在所有权结束时消失**。`close_file` 是过渡替身（`stdlib-api.md` 规则 9），`free_string` 是 `String` 豁免的出口（`destructors.md` 第七节）。**`String` 的豁免是本节唯一一处"所有权不覆盖"**：`let a = "x"; let b = a` 之后两个 `String` 共用一块缓冲、没有 `Drop`、谁都可以忘掉 `free_string`（`target/own-doc/p9_string_copy.ql` 与 `p36_droppable_holds_string.ql` 共同证明：一个 droppable struct **可以**持有一个它不拥有的 `String`，check ok）。这条豁免的成本是"`String` 不是资源"，收益是"不用改 ABI、不用给 `String` 加引用计数"。本文接受它，因为替代方案（`String` 有 `Drop`）会立刻撞上 G1（每一个 `String` 复制都是双 free）。
 

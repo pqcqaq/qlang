@@ -92,7 +92,7 @@
 
 失败一律走 `Result[T, <Domain>Error]`，不用 `-1` 哨兵、不用 `(T, Bool)`、不用 `Int` 状态码；每个包只有**一个**自己的错误枚举（`IoError` / `ParseError` / `MapError`），错误里不塞 errno，需要区分就自己拿 `match` 分支，取退出码用枚举上的 `code` 方法。
 
-- `std.io`：`open(path, mode) -> Result[File, IoError]`、`File.handle.read/write/seek/size -> Result[Int, IoError]`、`close(move self) -> Result[Int, IoError]`；`read_file -> Result[String, IoError]`（字节数就是 `String` 的长度，失败分支交回的是字面量 `""`，**不能**再交给 `free_string`）、`write_file -> Result[Int, IoError]`（写出的字节数）；`remove_file` / `rename_file` / `create_dir` / `remove_dir` 只在失败时有话说，成功臂是 `Result.Ok(())`，所以回 `Result[Void, IoError]`。`exists(path) -> Bool` 仍是「有没有」的查询，`is_open` 只作诊断。
+- `std.io`：`open(path, mode) -> Result[File, IoError]`；`File` 是唯一的所有者，`is_open` / `read` / `write` / `seek` / `size` 都是 `&self` 方法（`let` 绑定就能连续调用）、`close(move self) -> Result[Int, IoError]` 是唯一的消耗动作，自由函数 `close_file(file) -> Result[Int, IoError]` 保留（体内就是 `file.close()`），析构也会关同一个文件；`read_file -> Result[String, IoError]`（字节数就是 `String` 的长度，失败分支交回的是字面量 `""`，**不能**再交给 `free_string`）、`write_file -> Result[Int, IoError]`（写出的字节数）；`remove_file` / `rename_file` / `create_dir` / `remove_dir` 只在失败时有话说，成功臂是 `Result.Ok(())`，所以回 `Result[Void, IoError]`。`exists(path) -> Bool` 仍是「有没有」的查询，`is_open` 只作诊断。
 - `std.strconv`：`parse_int` / `parse_int_radix -> Result[Int, ParseError]`，`ParseError` 区分 `Empty` / `Sign` / `Digit(byte)` / `Overflow` / `BadRadix`。
 - `std.hashmap`：`map_insert -> Result[Bool, MapError]`（`Ok(true)` 是新键、`Ok(false)` 是覆盖、`Err(MapError.Grow)` 是长不了）、`map_get -> Option[Int]`、`map_remove -> Bool`、`map_slot_key` / `map_slot_value` 也回 `Option[Int]`。
 
