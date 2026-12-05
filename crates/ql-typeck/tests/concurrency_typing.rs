@@ -1,23 +1,18 @@
-//! S1 并发表面（`go` / `scope` / `Task[T]`）的类型检查测试。
+//! S1.5 并发表面（`go` / `scope` / `Task[T]`）的类型检查测试。
 //!
-//! 当前切片只实现到“解析 + 类型检查 + 仿射句柄诊断”：typeck 会对每个并发节点补一条
-//! “lowering 未实现”的模块级诊断，避免后端在 MIR/codegen 未实现时生成错误代码。
-//! 因此下面的断言会先过滤掉那条诊断，只验证仿射句柄规则本身。
+//! S1.5 起 `go`/`scope` 已经由 MIR 与 LLVM 后端降级到 fiber task ABI，
+//! typeck 不再补“lowering 未实现”的占位诊断。因此下面的断言直接验证
+//! 类型规则与仿射句柄规则本身。
 
 mod support;
-
-const LOWERING_DEFERRED: &str = "`go`/`scope` lowering to the fiber task ABI is not implemented";
 
 fn messages(source: &str) -> Vec<String> {
     support::diagnostic_messages(source)
 }
 
-/// 去掉“lowering 未实现”那条占位诊断，只留下真正的类型/所有权诊断。
+/// 并发语法现在应当只产出真正的类型/所有权诊断。
 fn type_messages(source: &str) -> Vec<String> {
     messages(source)
-        .into_iter()
-        .filter(|message| !message.contains(LOWERING_DEFERRED))
-        .collect()
 }
 
 fn find_function<'a>(hir: &'a ql_hir::Module, name: &str) -> &'a ql_hir::Function {
@@ -291,7 +286,7 @@ fn main() -> Int {
 }
 
 #[test]
-fn lowering_is_explicitly_deferred_for_concurrency_syntax() {
+fn lowering_is_no_longer_reported_as_deferred() {
     let diagnostics = messages(
         r#"
 fn work() -> Int {
@@ -305,10 +300,10 @@ fn main() -> Int {
 "#,
     );
 
+    // S1.5 已把 `go`/`scope` 接到 fiber ABI，typeck 不应再报任何
+    // “lowering 未实现”的占位诊断。
     assert!(
-        diagnostics
-            .iter()
-            .any(|message| message.contains(LOWERING_DEFERRED)),
-        "the S1 slice must state that lowering is deferred, got {diagnostics:?}"
+        diagnostics.is_empty(),
+        "concurrency syntax should type-check cleanly, got {diagnostics:?}"
     );
 }

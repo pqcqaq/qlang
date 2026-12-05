@@ -144,17 +144,10 @@ pub(crate) fn analyze_module(
 ) -> TypingResult {
     let mut checker = Checker::new(module, resolution, ignored_impls);
     checker.check_module();
+    // S1.5 起 `go`/`scope` 已由 MIR 与 LLVM 后端降级到 fiber task ABI，
+    // typeck 不再补「lowering 未实现」的占位诊断；并发语法只受仿射句柄
+    // 规则（T-01/T-03）约束。
     let mut diagnostics = cyclic_global_diagnostics(module, resolution);
-    if let Some(span) = checker.concurrency_span {
-        // 前端已经完成解析/类型检查，但 MIR 与 LLVM 后端还没有 `go`/`scope`
-        // 的 fiber ABI 降级路径；这里显式报错，绝不静默生成同步调用。
-        diagnostics.push(
-            Diagnostic::error(
-                "`go`/`scope` lowering to the fiber task ABI is not implemented in this build; the S1 front-end parses and type-checks this syntax only",
-            )
-            .with_label(Label::new(span).with_message("concurrency syntax here")),
-        );
-    }
     diagnostics.extend(checker.diagnostics);
     TypingResult {
         diagnostics,
@@ -214,9 +207,6 @@ struct Checker<'a> {
     body_depth: usize,
     /// 按块作用域记录仍未消费的任务句柄，块退出时统一检查仿射性。
     task_handle_scopes: Vec<Vec<PendingTaskHandle>>,
-    /// 第一次遇到 `go`/`scope` 的 span；MIR/代码生成还没有接上 fiber ABI，
-    /// 用它给整个模块补一条「尚未实现」的诊断，避免后端静默生成错误代码。
-    concurrency_span: Option<Span>,
 }
 
 /// 一个块作用域内尚未消费的任务句柄。
@@ -265,7 +255,6 @@ impl<'a> Checker<'a> {
             question_plans: HashMap::new(),
             body_depth: 0,
             task_handle_scopes: Vec::new(),
-            concurrency_span: None,
             current_generic_bounds: BTreeMap::new(),
             ignored_impls,
         }
@@ -1390,10 +1379,6 @@ impl<'a> Checker<'a> {
     /// 再拒绝方法调用——方法接收者需要被复制进任务帧，S1 只把自由函数与
     /// 函数值当作任务入口。
     fn check_go_expr(&mut self, expr_id: ExprId, call: ExprId) -> Ty {
-        // MIR/代码生成尚未接上 fiber ABI：记下第一个并发语法点，模块级补诊断。
-        if self.concurrency_span.is_none() {
-            self.concurrency_span = Some(self.module.expr(expr_id).span);
-        }
         if self.body_depth == 0 {
             self.diagnostics.push(
                 Diagnostic::error(
@@ -1616,9 +1601,17 @@ impl<'a> Checker<'a> {
             "join" => *output,
             "cancel" => void_ty(),
             "check_cancelled" => Ty::Builtin(BuiltinType::Bool),
-            // `Option[T]` 的表示要等句柄结果类型进 .qi 后才有稳定名字，
-            // S1 先给 unknown，避免错误推断出具体类型。
-            "try_join" => Ty::Unknown,
+            "try_join" => {
+                // `Option[T]` 的稳定表示要等句柄结果类型进 .qi（S2）之后才有；
+                // 这里显式报未实现，绝不静默推断成 Unknown 让后端生成坏代码。
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "`try_join` is not implemented yet; use `join` or `cancel`",
+                    )
+                    .with_label(Label::new(field_span).with_message("`try_join` here")),
+                );
+                Ty::Unknown
+            }
             _ => Ty::Unknown,
         };
         Some(result_ty)
@@ -1681,12 +1674,7 @@ impl<'a> Checker<'a> {
                 self.check_go_expr(expr_id, call)
             }
             // `scope { ... }` 是表达式，值就是块尾值（无尾值时是 void，C-07）。
-            ExprKind::Scope(block_id) => {
-                if self.concurrency_span.is_none() {
-                    self.concurrency_span = Some(self.module.expr(expr_id).span);
-                }
-                self.check_block(*block_id)
-            }
+            ExprKind::Scope(block_id) => self.check_block(*block_id),
             ExprKind::If {
                 condition,
                 then_branch,
