@@ -307,6 +307,8 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
 
 3. **`free` / `close` 在所有权结束时消失**。`close_file` 是过渡替身（`stdlib-api.md` 规则 9），`free_string` 是 `String` 豁免的显式出口（`destructors.md` 第七节），2026-12-05 起 fail-closed：误释放返回非零、不崩进程（见 [standard-library.md](standard-library.md) 第七节）。**`String` 的豁免是本节唯一一处"所有权不覆盖"**：`let a = "x"; let b = a` 之后两个 `String` 共用一块缓冲、没有 `Drop`、谁都可以忘掉 `free_string`（`target/own-doc/p9_string_copy.ql` 与 `p36_droppable_holds_string.ql` 共同证明：一个 droppable struct **可以**持有一个它不拥有的 `String`，check ok）。这条豁免的成本是"`String` 不是资源"，收益是"不用改布局、不用给 `String` 加引用计数"。误释放已由 P0 闸门变成返回非零，但"忘了释放"仍是泄漏。本文接受它作为**过渡形态**：替代方案（`String` 有 `Drop`）会立刻撞上 G1（每一个 `String` 复制都是双 free），且要等六个前置条件——逐条见 [String 所有权计划](../plans/2026-12-05-string-ownership-plan.md) 与本文第八节。
 
+**同一容器的只读窗口：`StringView`（2026-12-06 落地，[String 所有权计划](../plans/2026-12-05-string-ownership-plan.md) 的 **P1** 范围；不改 P0 的「可复制 + 显式 `free_string` + 运行期 fail-closed」形态，也不碰 P2 的 `impl Drop for String` 禁令）**。既然 `String` 的生命周期由调用方手动结束，只读场景就不该再复制一份字节：`std.string` 新增 `pub struct StringView { cell: *const U8, length: Int }`，`String.view(&self) -> StringView` 借出「指针 + 字节长度」，零拷贝。**规则一句话**：*只需要读的地方传视图（`StringView` 参数或 `.view()`），需要写、替换、释放的地方仍然传 `String`*。视图不是所有者——它没有 `free` 入口（`free_string(text.view())` 是类型错误，见 `crates/ql-cli/tests/project_run_string_view.rs`），`copy()` 是唯一把视图变成新所有者（新 `String`）的路径；字面量也不会隐式变成视图，必须显式 `.view()`。这条与 P0 的 fail-closed 守卫同向：守卫只放行真正的 `String` 所有者，视图连门都进不去，所以守卫**不需要**为视图加例外。调用点没有任何 `String` 方法被静默改成按视图收参——`*_view` 变体是并列新增（详见 [standard-library.md §7 `std.string`](standard-library.md)）。已知限制：语言没有生命周期语法，视图的有效期靠调用点约定（被借的 `String` 堆块在视图使用期间仍存活），编译器不检查这一点。
+
 ## 七、未决问题与建议
 
 每条给一个建议，不是给一个选项列表。

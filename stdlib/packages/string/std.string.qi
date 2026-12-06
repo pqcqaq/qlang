@@ -15,6 +15,37 @@ impl CapacityError {
     pub fn code(&self) -> Int
 }
 
+pub struct StringView {
+    cell: *const U8,
+    length: Int,
+}
+
+impl StringView {
+    pub fn len(&self) -> Int
+
+    pub fn is_empty(&self) -> Bool
+
+    pub fn pointer(&self) -> *const U8
+
+    pub fn byte_at(&self, index: Int) -> Option[Int]
+
+    pub fn order(&self, other: StringView) -> Int
+
+    pub fn starts_with(&self, prefix: StringView) -> Bool
+
+    pub fn ends_with(&self, suffix: StringView) -> Bool
+
+    pub fn index_of(&self, needle: StringView) -> Option[Int]
+
+    pub fn last_index_of(&self, needle: StringView) -> Option[Int]
+
+    pub fn contains(&self, needle: StringView) -> Bool
+
+    pub fn split_count(&self, separator: StringView) -> Int
+
+    pub fn copy(&self) -> String
+}
+
 pub fn adopt(block: *U8, bytes: Int) -> String
 
 pub fn join[N](values: [String; N], separator: String) -> String
@@ -59,4 +90,18 @@ extend String {
     pub fn split_count(self, separator: String) -> Int
 
     pub fn split_into(self, separator: String, buffer: *String, capacity: Int) -> Result[Int, CapacityError]
+
+    pub fn view(&self) -> StringView
+
+    pub fn order_view(&self, other: StringView) -> Int
+
+    pub fn starts_with_view(&self, prefix: StringView) -> Bool
+
+    pub fn ends_with_view(&self, suffix: StringView) -> Bool
+
+    pub fn index_of_view(&self, needle: StringView) -> Option[Int]
+
+    pub fn last_index_of_view(&self, needle: StringView) -> Option[Int]
+
+    pub fn contains_view(&self, needle: StringView) -> Bool
 }

@@ -3,7 +3,9 @@ package std.strconv
 use std.option.Option as Option
 use std.option.unwrap_or as unwrap_or
 use std.string.adopt as adopt
-use std.string.String.{len, byte_at, set_byte}
+use std.string.String.{len, byte_at, set_byte, view}
+use std.string.StringView as StringView
+use std.string.StringView.{len, byte_at}
 
 // Number <-> text conversion in pure Qlang, byte oriented.
 //
@@ -203,12 +205,8 @@ fn digit_value(byte: Int) -> Int {
     return 0 - 1
 }
 
-/// `parse_int_radix` accepts an optional single `+` or `-` and then one or
-/// more digits of `radix`; it does not trim whitespace and does not accept an
-/// underscore separator. Overflow of `Int` is a failure, not a wrapped value.
-/// Every failure is an `Err(ParseError)` that names the reason, so a caller
-/// that wants to report "expected a digit, found `a`" has the byte.
-pub fn parse_int_radix(text: String, radix: Int) -> Result[Int, ParseError] {
+/// `parse_int_radix` 的只读视图版本：解析只读，不需要按值收一个 `String`。
+pub fn parse_int_radix_view(text: StringView, radix: Int) -> Result[Int, ParseError] {
     if radix < 2 {
         return Result.Err(ParseError.BadRadix)
     }
@@ -261,6 +259,16 @@ pub fn parse_int_radix(text: String, radix: Int) -> Result[Int, ParseError] {
     return Result.Ok(total as Int)
 }
 
+/// `parse_int_radix` 按值收 `String` 的兼容入口：内部只把接收者折成视图。
+pub fn parse_int_radix(text: String, radix: Int) -> Result[Int, ParseError] {
+    return parse_int_radix_view(text.view(), radix)
+}
+
+/// `parse_int` 的只读视图版本。
+pub fn parse_int_view(text: StringView) -> Result[Int, ParseError] {
+    return parse_int_radix_view(text, 10)
+}
+
 pub fn parse_int(text: String) -> Result[Int, ParseError] {
-    return parse_int_radix(text, 10)
+    return parse_int_view(text.view())
 }

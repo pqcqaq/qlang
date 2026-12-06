@@ -592,6 +592,13 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/117_sync_drop_whole_value_move.ql",
             expected_exit: 42,
         },
+        // `std.string` 只读视图 `StringView`：零拷贝借字节、`*_view` 并列查询、
+        // `copy()` 独立分配、视图进不了 `free` 入口（见例内注释）。
+        ExecutableExampleCase {
+            name: "sync_stdlib_string_view",
+            source_relative: "ramdon_tests/executable_examples/118_sync_stdlib_string_view.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

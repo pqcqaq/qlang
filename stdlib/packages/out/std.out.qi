@@ -6,11 +6,17 @@ package std.out
 
 use std.option.Option as Option
 use std.string.adopt as adopt
-use std.string.String.{cell, len, set_byte}
+use std.string.String.{cell, len, set_byte, view}
+use std.string.StringView as StringView
+use std.string.StringView.{len, pointer}
 
 pub fn write(text: String) -> Option[Int]
 
 pub fn write_line(text: String) -> Option[Int]
+
+pub fn write_view(text: StringView) -> Option[Int]
+
+pub fn write_line_view(text: StringView) -> Option[Int]
 
 pub fn write_bytes(buffer: *const U8, count: Int) -> Option[Int]
 

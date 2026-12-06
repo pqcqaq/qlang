@@ -45,7 +45,9 @@ package std.out
 
 use std.option.Option as Option
 use std.string.adopt as adopt
-use std.string.String.{cell, len, set_byte}
+use std.string.String.{cell, len, set_byte, view}
+use std.string.StringView as StringView
+use std.string.StringView.{len, pointer}
 
 extern "c" {
     fn _write(fd: Int, buffer: *const U8, count: Int) -> Int
@@ -96,24 +98,34 @@ fn write_fd(fd: Int, buffer: *const U8, count: Int) -> Option[Int] {
     return Option.Some(written)
 }
 
-fn write_string_fd(fd: Int, text: String) -> Option[Int] {
+/// 只读视图版的写入口：字节指针与长度直接从 `StringView` 取，不需要先有
+/// 一个 `String`。这是「只是读」的调用点应当用的形状。
+fn write_view_fd(fd: Int, text: StringView) -> Option[Int] {
     let bytes: Int = text.len()
     if bytes <= 0 {
         return Option.Some(0)
     }
-    return write_fd(fd, text.cell(), bytes)
+    return write_fd(fd, text.pointer(), bytes)
+}
+
+fn write_string_fd(fd: Int, text: String) -> Option[Int] {
+    return write_view_fd(fd, text.view())
 }
 
 /// `write_fd` plus one line feed, as a two call sequence: the text, then the
 /// terminator. The terminator is a one byte array on the stack, so the caller
 /// pays no allocation for it.
-fn write_string_line_fd(fd: Int, text: String) -> Option[Int] {
-    let first: Option[Int] = write_string_fd(fd, text)
+fn write_view_line_fd(fd: Int, text: StringView) -> Option[Int] {
+    let first: Option[Int] = write_view_fd(fd, text)
     let total: Option[Int] = match first {
         Option.Some(counted) => write_line_total_fd(fd, counted),
         Option.None => Option.None,
     }
     return total
+}
+
+fn write_string_line_fd(fd: Int, text: String) -> Option[Int] {
+    return write_view_line_fd(fd, text.view())
 }
 
 /// The terminator's write, added to the text's byte count so `write_line`'s
@@ -147,6 +159,17 @@ pub fn write(text: String) -> Option[Int] {
 /// Writes `text` and then one line feed to stdout.
 pub fn write_line(text: String) -> Option[Int] {
     return write_string_line_fd(STDOUT, text)
+}
+
+/// `write` 的只读视图版本：接受一个 `StringView`（例如 `text.view()`）而
+/// 不必按值收一个 `String`，适合「已有视图、只写一次」的调用点。
+pub fn write_view(text: StringView) -> Option[Int] {
+    return write_view_fd(STDOUT, text)
+}
+
+/// `write_line` 的只读视图版本，写完同样补一个换行字节。
+pub fn write_line_view(text: StringView) -> Option[Int] {
+    return write_view_line_fd(STDOUT, text)
 }
 
 /// Writes `count` bytes starting at `buffer` to stdout, unchanged.

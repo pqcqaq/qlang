@@ -118,24 +118,127 @@ fn width_of(text: String) -> Int {
     }
 }
 
-/// `byte_at`'s index check with `-1` for a miss. The `-1` stays under the
-/// public surface: `String.byte_at` turns it into `Option` (rule 5), and `-1`
-/// is the shape that keeps this helper's callers in `Int` arithmetic.
-fn byte_at_index(text: String, index: Int) -> Int {
+// --- 只读视图：`StringView` ------------------------------------------------
+//
+// `StringView` 与 `String` 的 ABI 相同，都是 `{ 数据指针, 字节长度 }`，但它
+// 只读、没有析构、也没有任何释放入口：取得视图不复制字节，也不转移所有权，
+// 底层块仍由原来的 `String` 持有。因此 `view` 只用于「只是读一下」的调用
+// 点；凡是会返回新块（`concat`/`slice`/`trim`/...）或需要转移所有权的入口
+// 仍以 `String` 为准。二者之间没有隐式转换：字面量要先写 `"abc".view()`，
+// 把视图传给 `String` 参数是类型错误，把 `String` 传给视图参数也是类型
+// 错误。视图的读取函数与 `String` 的同名方法同口径（字节、不解释 UTF-8）。
+pub struct StringView {
+    cell: *const U8,
+    length: Int,
+}
+
+impl StringView {
+    /// 字节长度，与 `String.len` 同口径：不解释 UTF-8。
+    pub fn len(&self) -> Int {
+        return view_width(self)
+    }
+
+    pub fn is_empty(&self) -> Bool {
+        return view_width(self) == 0
+    }
+
+    /// 视图的数据指针（`{ ptr, i64 }` 的第一半），可以交给 C 函数；
+    /// 视图本身不给调用方释放这块内存。
+    pub fn pointer(&self) -> *const U8 {
+        return view_pointer(self)
+    }
+
+    /// 越界返回 `Option.None`，与 `String.byte_at` 一致。
+    pub fn byte_at(&self, index: Int) -> Option[Int] {
+        return view_offset_option(view_byte_at_index(self, index))
+    }
+
+    pub fn order(&self, other: StringView) -> Int {
+        return view_order_text(self, other)
+    }
+
+    pub fn starts_with(&self, prefix: StringView) -> Bool {
+        return view_starts_with_text(self, prefix)
+    }
+
+    pub fn ends_with(&self, suffix: StringView) -> Bool {
+        return view_ends_with_text(self, suffix)
+    }
+
+    pub fn index_of(&self, needle: StringView) -> Option[Int] {
+        return view_offset_option(view_index_of_text(self, needle))
+    }
+
+    pub fn last_index_of(&self, needle: StringView) -> Option[Int] {
+        return view_offset_option(view_last_index_of_text(self, needle))
+    }
+
+    pub fn contains(&self, needle: StringView) -> Bool {
+        return view_contains_text(self, needle)
+    }
+
+    pub fn split_count(&self, separator: StringView) -> Int {
+        return view_split_count_text(self, separator)
+    }
+
+    /// 把视图覆盖的字节复制成一块新的 `String`，由调用方拥有并负责用
+    /// `std.io.free_string` 释放；这是只读世界把所有权交出去的那一步。
+    pub fn copy(&self) -> String {
+        return view_copy(self)
+    }
+}
+
+/// 从 `String` 取得视图：只读它的两个字段，不复制字节，也不改变所有权。
+fn view_of(text: String) -> StringView {
+    let pointer: *const U8 = address_of(text)
+    let length: Int = width_of(text)
+    return StringView { cell: pointer, length: length }
+}
+
+fn view_pointer(view: StringView) -> *const U8 {
+    return view.cell
+}
+
+fn view_width(view: StringView) -> Int {
+    return view.length
+}
+
+/// 视图上的无检查取字节（私有）：越界是调用方已经排除过的前置条件。
+fn view_byte(view: StringView, index: Int) -> Int {
+    let base: *const U8 = view.cell
+    let slot: *const U8 = unsafe {
+        base + index
+    }
+    let value: U8 = unsafe {
+        *slot
+    }
+    return value as Int
+}
+
+/// `byte_at` 在视图上的索引检查，未命中给 `-1`；`-1` 只留在私有 helper 里，
+/// 公开面（`StringView.byte_at` / `String.byte_at`）把它折成 `Option`。
+fn view_byte_at_index(view: StringView, index: Int) -> Int {
     if index < 0 {
         return 0 - 1
     }
-    if index >= width_of(text) {
+    if index >= view_width(view) {
         return 0 - 1
     }
-    return text[index]
+    return view_byte(view, index)
 }
 
-/// order is the lexicographic three way comparison, folded to `-1` / `0` /
-/// `1` so callers only depend on the sign.
-fn order_text(left: String, right: String) -> Int {
-    let left_width = width_of(left)
-    let right_width = width_of(right)
+/// 把「未命中给 `-1`」的私有结果折成公开的 `Option`，只读入口共用。
+fn view_offset_option(offset: Int) -> Option[Int] {
+    if offset < 0 {
+        return Option.None
+    }
+    return Option.Some(offset)
+}
+
+/// 视图上的字典序三路比较，折叠成 `-1` / `0` / `1`，与 `String.order` 同值。
+fn view_order_text(left: StringView, right: StringView) -> Int {
+    let left_width = view_width(left)
+    let right_width = view_width(right)
     let shared = if left_width < right_width {
         left_width
     } else {
@@ -143,8 +246,8 @@ fn order_text(left: String, right: String) -> Int {
     }
     var index = 0
     while index < shared {
-        let left_byte = left[index]
-        let right_byte = right[index]
+        let left_byte = view_byte(left, index)
+        let right_byte = view_byte(right, index)
         if left_byte < right_byte {
             return 0 - 1
         }
@@ -162,14 +265,14 @@ fn order_text(left: String, right: String) -> Int {
     return 0
 }
 
-fn starts_with_text(text: String, prefix: String) -> Bool {
-    let prefix_width = width_of(prefix)
-    if prefix_width > width_of(text) {
+fn view_starts_with_text(text: StringView, prefix: StringView) -> Bool {
+    let prefix_width = view_width(prefix)
+    if prefix_width > view_width(text) {
         return false
     }
     var index = 0
     while index < prefix_width {
-        if text[index] != prefix[index] {
+        if view_byte(text, index) != view_byte(prefix, index) {
             return false
         }
         index = index + 1
@@ -177,16 +280,16 @@ fn starts_with_text(text: String, prefix: String) -> Bool {
     return true
 }
 
-fn ends_with_text(text: String, suffix: String) -> Bool {
-    let suffix_width = width_of(suffix)
-    let text_width = width_of(text)
+fn view_ends_with_text(text: StringView, suffix: StringView) -> Bool {
+    let suffix_width = view_width(suffix)
+    let text_width = view_width(text)
     if suffix_width > text_width {
         return false
     }
     let offset = text_width - suffix_width
     var index = 0
     while index < suffix_width {
-        if text[offset + index] != suffix[index] {
+        if view_byte(text, offset + index) != view_byte(suffix, index) {
             return false
         }
         index = index + 1
@@ -194,12 +297,10 @@ fn ends_with_text(text: String, suffix: String) -> Bool {
     return true
 }
 
-/// The first byte offset where `needle` matches, or `-1` for a miss (private;
-/// `String.index_of` turns it into `Option`). An empty needle matches at `0`,
-/// following the empty substring convention.
-fn index_of_text(text: String, needle: String) -> Int {
-    let needle_width = width_of(needle)
-    let text_width = width_of(text)
+/// 视图上的 `index_of`：空针在 `0` 处命中，未命中给 `-1`（私有）。
+fn view_index_of_text(text: StringView, needle: StringView) -> Int {
+    let needle_width = view_width(needle)
+    let text_width = view_width(text)
     if needle_width > text_width {
         return 0 - 1
     }
@@ -208,7 +309,7 @@ fn index_of_text(text: String, needle: String) -> Int {
         var offset = 0
         var matched = true
         while offset < needle_width {
-            if text[start + offset] != needle[offset] {
+            if view_byte(text, start + offset) != view_byte(needle, offset) {
                 matched = false
                 offset = needle_width
             } else {
@@ -223,8 +324,113 @@ fn index_of_text(text: String, needle: String) -> Int {
     return 0 - 1
 }
 
+fn view_contains_text(text: StringView, needle: StringView) -> Bool {
+    return view_index_of_text(text, needle) >= 0
+}
+
+/// 视图上 `matches_at` 的对应物：`needle`（宽度已算好）是否从 `start` 开始。
+fn view_matches_at(text: StringView, start: Int, needle: StringView, needle_width: Int) -> Bool {
+    var offset = 0
+    while offset < needle_width {
+        if view_byte(text, start + offset) != view_byte(needle, offset) {
+            return false
+        }
+        offset = offset + 1
+    }
+    return true
+}
+
+/// 视图上的 `last_index_of`：空针报字节长度，未命中给 `-1`（私有）。
+fn view_last_index_of_text(text: StringView, needle: StringView) -> Int {
+    let needle_width = view_width(needle)
+    let text_width = view_width(text)
+    if needle_width > text_width {
+        return 0 - 1
+    }
+    var start = text_width - needle_width
+    while start >= 0 {
+        if view_matches_at(text, start, needle, needle_width) {
+            return start
+        }
+        start = start - 1
+    }
+    return 0 - 1
+}
+
+/// 视图上的不重叠出现次数：空针报 `len + 1`。
+fn view_count_matches_text(text: StringView, needle: StringView) -> Int {
+    let needle_width = view_width(needle)
+    let text_width = view_width(text)
+    if needle_width == 0 {
+        return text_width + 1
+    }
+    var matches = 0
+    var start = 0
+    while start + needle_width <= text_width {
+        if view_matches_at(text, start, needle, needle_width) {
+            matches = matches + 1
+            start = start + needle_width
+        } else {
+            start = start + 1
+        }
+    }
+    return matches
+}
+
+/// 视图上的 `split_count`：分隔符不出现报 `1`，空分隔符报 `len + 1`。
+fn view_split_count_text(text: StringView, separator: StringView) -> Int {
+    if view_width(separator) == 0 {
+        return view_width(text) + 1
+    }
+    return view_count_matches_text(text, separator) + 1
+}
+
+/// 把视图覆盖的字节复制成一块新 `String`；视图本身不受影响，结果归调用方。
+fn view_copy(text: StringView) -> String {
+    let width = view_width(text)
+    let block = reserve(width)
+    if block == none {
+        return no_string()
+    }
+    if width > 0 {
+        memcpy(block, view_pointer(text), width)
+    }
+    return build(block, width)
+}
+
+/// `byte_at`'s index check with `-1` for a miss. The `-1` stays under the
+/// public surface: `String.byte_at` turns it into `Option` (rule 5), and `-1`
+/// is the shape that keeps this helper's callers in `Int` arithmetic. The
+/// check itself lives in `view_byte_at_index`: `String` 入口只把接收者折成
+/// 视图再走同一条路径，字节语义只有一份。
+fn byte_at_index(text: String, index: Int) -> Int {
+    return view_byte_at_index(view_of(text), index)
+}
+
+/// order is the lexicographic three way comparison, folded to `-1` / `0` /
+/// `1` so callers only depend on the sign. `String` 参数只在这里折成视图，
+/// 实际比较由 `view_order_text` 完成。
+fn order_text(left: String, right: String) -> Int {
+    return view_order_text(view_of(left), view_of(right))
+}
+
+fn starts_with_text(text: String, prefix: String) -> Bool {
+    return view_starts_with_text(view_of(text), view_of(prefix))
+}
+
+fn ends_with_text(text: String, suffix: String) -> Bool {
+    return view_ends_with_text(view_of(text), view_of(suffix))
+}
+
+/// The first byte offset where `needle` matches, or `-1` for a miss (private;
+/// `String.index_of` turns it into `Option`). An empty needle matches at `0`,
+/// following the empty substring convention.
+fn index_of_text(text: String, needle: String) -> Int {
+    return view_index_of_text(view_of(text), view_of(needle))
+}
+
 fn contains_text(text: String, needle: String) -> Bool {
-    return index_of_text(text, needle) >= 0
+    return view_contains_text(view_of(text), view_of(needle))
 }
 
 /// `concat` copies both inputs into one fresh block; the inputs stay valid.
@@ -279,16 +485,10 @@ fn slice_text(text: String, start: Int, end: Int) -> String {
 }
 
 /// `matches_at` reports whether `needle` (with pre-computed `needle_width`)
-/// starts at `start`; an empty needle matches at every in-range start.
+/// starts at `start`; an empty needle matches at every in-range start. 纯字节
+/// 比较只有 `view_matches_at` 一份，`String` 入口折成视图后转过去。
 fn matches_at(text: String, start: Int, needle: String, needle_width: Int) -> Bool {
-    var offset = 0
-    while offset < needle_width {
-        if text[start + offset] != needle[offset] {
-            return false
-        }
-        offset = offset + 1
-    }
-    return true
+    return view_matches_at(view_of(text), start, view_of(needle), needle_width)
 }
 
 /// `put_byte` writes one byte into a fresh block; the value is masked by the
@@ -338,19 +538,7 @@ fn is_space_byte(value: Int) -> Bool {
 /// byte length, the last position the empty substring matches at, mirroring
 /// `index_of`'s opening match at `0`.
 fn last_index_of_text(text: String, needle: String) -> Int {
-    let needle_width = width_of(needle)
-    let text_width = width_of(text)
-    if needle_width > text_width {
-        return 0 - 1
-    }
-    var start = text_width - needle_width
-    while start >= 0 {
-        if matches_at(text, start, needle, needle_width) {
-            return start
-        }
-        start = start - 1
-    }
-    return 0 - 1
+    return view_last_index_of_text(view_of(text), view_of(needle))
 }
 
 /// `repeat` concatenates `count` copies of `text` into one fresh block; a
@@ -507,22 +695,7 @@ pub fn join[N](values: [String; N], separator: String) -> String {
 /// left to right; an empty needle matches between every byte, so the count is
 /// `width_of(text) + 1`.
 fn count_matches(text: String, needle: String) -> Int {
-    let needle_width = width_of(needle)
-    let text_width = width_of(text)
-    if needle_width == 0 {
-        return text_width + 1
-    }
-    var matches = 0
-    var start = 0
-    while start + needle_width <= text_width {
-        if matches_at(text, start, needle, needle_width) {
-            matches = matches + 1
-            start = start + needle_width
-        } else {
-            start = start + 1
-        }
-    }
-    return matches
+    return view_count_matches_text(view_of(text), view_of(needle))
 }
 
 /// `replace` rewrites every non-overlapping occurrence of `needle` with
@@ -586,10 +759,7 @@ fn replace_text(text: String, needle: String, replacement: String) -> String {
 /// `width_of(text) + 1` pieces, the same convention `replace` uses for an empty
 /// needle.
 fn split_count_text(text: String, separator: String) -> Int {
-    if width_of(separator) == 0 {
-        return width_of(text) + 1
-    }
-    return count_matches(text, separator) + 1
+    return view_split_count_text(view_of(text), view_of(separator))
 }
 
 /// `split_into` writes the pieces of `text` split on `separator` into the
@@ -831,5 +1001,47 @@ extend String {
         }
         let written: Int = split_into_buffer(self, separator, buffer, capacity)
         return Result.Ok(written)
+    }
+
+    // --- 只读视图入口 -------------------------------------------------------
+    //
+    // `view` 与 `*_view` 是「只读」这一半的入口：它们不分配、不转移所有权，
+    // 也不改变上面任何一个按值 `String` 方法的签名。先加视图变体而不是静默
+    // 迁移，是为了让现有调用点在编译期不受影响；需要零拷贝时改用视图版本，
+    // 需要新块时继续用 `String` 版本。字面量没有隐式转换，写 `"abc".view()`。
+
+    /// 从接收者取得只读视图：不复制字节、不转移所有权（见 `StringView`）。
+    pub fn view(&self) -> StringView {
+        return view_of(self)
+    }
+
+    /// `order` 的视图入参版本：两个操作数都只读，都不必是 `String`。
+    pub fn order_view(&self, other: StringView) -> Int {
+        return view_order_text(view_of(self), other)
+    }
+
+    /// `starts_with` 的视图入参版本。
+    pub fn starts_with_view(&self, prefix: StringView) -> Bool {
+        return view_starts_with_text(view_of(self), prefix)
+    }
+
+    /// `ends_with` 的视图入参版本。
+    pub fn ends_with_view(&self, suffix: StringView) -> Bool {
+        return view_ends_with_text(view_of(self), suffix)
+    }
+
+    /// `index_of` 的视图入参版本，未命中仍是 `Option.None`。
+    pub fn index_of_view(&self, needle: StringView) -> Option[Int] {
+        return view_offset_option(view_index_of_text(view_of(self), needle))
+    }
+
+    /// `last_index_of` 的视图入参版本，未命中仍是 `Option.None`。
+    pub fn last_index_of_view(&self, needle: StringView) -> Option[Int] {
+        return view_offset_option(view_last_index_of_text(view_of(self), needle))
+    }
+
+    /// `contains` 的视图入参版本。
+    pub fn contains_view(&self, needle: StringView) -> Bool {
+        return view_contains_text(view_of(self), needle)
     }
 }
