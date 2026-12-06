@@ -1,0 +1,3 @@
+error: tests/ui/drop_move_self_returned_from_shared_receiver.ql:20:9: cannot move out of `self` in a `&self` method because the receiver is a borrowed reference of the caller's value, which the caller still owns and destroys
+          return self
+          ^^^^^^^^ the caller owns the original, so the value would be destroyed here and again by the caller

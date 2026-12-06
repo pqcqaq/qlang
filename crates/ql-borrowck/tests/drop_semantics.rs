@@ -637,3 +637,194 @@ fn main() -> Int {{
         "整值移动（绑定、传参、`move self` 接收者）不该被拒绝，got {messages:?}"
     );
 }
+
+#[test]
+fn forwarding_a_move_self_method_from_a_var_self_receiver_is_rejected() {
+    let source = format!(
+        "{FILE}impl File {{
+    fn close(move self) -> Int {{
+        return self.handle
+    }}
+    fn forward(var self) -> Int {{
+        return self.close()
+    }}
+}}
+
+fn main() -> Int {{
+    var file = File {{ handle: 1 }}
+    return file.forward()
+}}"
+    );
+    let messages = diagnostic_messages(&source);
+
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| message.contains("cannot move out of `self`"))
+            .count(),
+        1,
+        "转发 `move self` 方法会把调用方的值搬走，应该恰好报一次，got {messages:?}"
+    );
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move out of `self` in a `var self` method because the receiver is an in-place \
+             borrow of the caller's value, which the caller still owns and destroys"
+        )),
+        "expected the forwarded receiver move to be rejected, got {messages:?}"
+    );
+}
+
+#[test]
+fn passing_a_var_self_receiver_by_value_is_rejected() {
+    let source = format!(
+        "{FILE}impl File {{
+    fn forward(var self) -> Int {{
+        return consume(self)
+    }}
+}}
+
+fn consume(file: File) -> Int {{
+    return file.handle
+}}
+
+fn main() -> Int {{
+    var file = File {{ handle: 1 }}
+    return file.forward()
+}}"
+    );
+    let messages = diagnostic_messages(&source);
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move out of `self` in a `var self` method because the receiver is an in-place \
+             borrow of the caller's value, which the caller still owns and destroys"
+        )),
+        "expected the by-value receiver argument to be rejected, got {messages:?}"
+    );
+}
+
+#[test]
+fn returning_a_var_self_receiver_is_rejected() {
+    let messages = diagnostic_messages(&format!(
+        "{FILE}impl File {{
+    fn escape(var self) -> File {{
+        return self
+    }}
+}}
+
+fn main() -> Int {{
+    var file = File {{ handle: 1 }}
+    let copy = file.escape()
+    return copy.handle
+}}"
+    ));
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move out of `self` in a `var self` method because the receiver is an in-place \
+             borrow of the caller's value, which the caller still owns and destroys"
+        )),
+        "expected returning the in-place receiver to be rejected, got {messages:?}"
+    );
+}
+
+#[test]
+fn returning_a_shared_receiver_is_rejected() {
+    let messages = diagnostic_messages(&format!(
+        "{FILE}impl File {{
+    fn escape(&self) -> File {{
+        return self
+    }}
+}}
+
+fn main() -> Int {{
+    let file = File {{ handle: 1 }}
+    let copy = file.escape()
+    return copy.handle
+}}"
+    ));
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move out of `self` in a `&self` method because the receiver is a borrowed \
+             reference of the caller's value, which the caller still owns and destroys"
+        )),
+        "expected returning the shared receiver to be rejected, got {messages:?}"
+    );
+}
+
+#[test]
+fn forwarding_a_move_self_method_from_an_exclusive_receiver_is_rejected() {
+    let messages = diagnostic_messages(&format!(
+        "{FILE}impl File {{
+    fn close(move self) -> Int {{
+        return self.handle
+    }}
+    fn forward(&mut self) -> Int {{
+        return self.close()
+    }}
+}}
+
+fn main() -> Int {{
+    var file = File {{ handle: 1 }}
+    return file.forward()
+}}"
+    ));
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move out of `self` in a `&mut self` method because the receiver is a mutably \
+             borrowed reference of the caller's value, which the caller still owns and destroys"
+        )),
+        "expected forwarding out of a mutably borrowed receiver to be rejected, got {messages:?}"
+    );
+}
+
+#[test]
+fn whole_value_moves_of_a_borrowed_receiver_stay_legal() {
+    let source = format!(
+        "{FILE}impl File {{
+    fn close(move self) -> Int {{
+        return self.handle
+    }}
+    fn forward_mut(var self) -> Int {{
+        return self.peek()
+    }}
+    fn peek(&self) -> Int {{
+        return self.handle
+    }}
+    fn bump(var self) -> Int {{
+        self.handle = self.handle + 1
+        return self.handle
+    }}
+}}
+
+fn consume(file: File) -> Int {{
+    return file.handle
+}}
+
+fn main() -> Int {{
+    var file = File {{ handle: 1 }}
+    let seen = file.peek()
+    let bumped = file.bump()
+    let forwarded = file.forward_mut()
+    let moved = file
+    let first = consume(moved)
+    let second = File {{ handle: 2 }}
+    let last = second.close()
+    let pair = (1, 2)
+    let slot = pair[0]
+    let whole = pair
+    let total = slot + whole[1]
+    return seen + bumped + forwarded + first + last + total
+}}"
+    );
+    let messages = diagnostic_messages(&source);
+
+    assert!(
+        !messages
+            .iter()
+            .any(|message| message.contains("cannot move")),
+        "读 Copy 字段、借用接收者转发借用方法、整值移动都不该被拒绝，got {messages:?}"
+    );
+}

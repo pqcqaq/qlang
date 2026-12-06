@@ -1052,6 +1052,81 @@ impl<'a> BodyAnalyzer<'a> {
         )
     }
 
+    /// 当前 body 的接收者是不是「借来的」——`&self` / `&mut self` / `var self`
+    /// （以及旧拼写里按只读引用处理的裸 `self`）。
+    ///
+    /// 这些接收者在 MIR 里是调用方 place 的引用，不是本帧拥有的值，退出作用域
+    /// 时也不登记析构；只有 `move self` 是真正的所有权转移。
+    fn borrowed_receiver_kind(&self) -> Option<ReceiverKind> {
+        match self.function.params.first() {
+            Some(Param::Receiver(receiver)) if receiver.kind != ReceiverKind::Move => {
+                Some(receiver.kind)
+            }
+            _ => None,
+        }
+    }
+
+    /// 拒绝从「借用的接收者」里整值搬出（G15）。
+    ///
+    /// `&self` / `&mut self` / `var self` 借的是调用方的 place：调用方在调用点
+    /// 没有交出所有权，作用域出口仍会析构自己那个值。被调方若把这个值按值交给
+    /// 参数、转发给 `move self` 方法或 `return` 出去，被调方析构一次、调用方再
+    /// 析构一次——同一个值被销毁两次（`var self` 转发 `move self`、`&self` 直接
+    /// `return self` 都有运行期探针实测到析构器跑两次）。
+    ///
+    /// 只有 `move self` 放行：调用方在调用点就知道所有权走了。返回是否报过错；
+    /// 报过就不再登记这次移动，免得同一 body 里后续读 `self` 再报一串
+    /// used-after-move 噪音。
+    fn reject_move_of_a_borrowed_receiver(
+        &self,
+        local: MirLocalId,
+        path: &[MovePathSegment],
+        span: ql_span::Span,
+        reporter: Option<&mut Reporter>,
+    ) -> bool {
+        let Some(reporter) = reporter else {
+            return false;
+        };
+        if !path.is_empty() {
+            return false;
+        }
+        if self.receiver_local != Some(local) {
+            return false;
+        }
+        let Some(kind) = self.borrowed_receiver_kind() else {
+            return false;
+        };
+        let Some(ty) = self.local_ty(local) else {
+            return false;
+        };
+        if !self.typeck.drop_impls().contains_ty(&ty) {
+            return false;
+        }
+        let (receiver, borrow) = match kind {
+            ReceiverKind::Shared => ("`&self`", "a borrowed reference"),
+            ReceiverKind::Exclusive => ("`&mut self`", "a mutably borrowed reference"),
+            ReceiverKind::Mutable => ("`var self`", "an in-place borrow"),
+            // 裸 `self`（`ReadOnly`）：对无析构类型按只读引用处理；有析构类型的
+            // 声明已在 `check_owning_receivers` 被拒，这里兜住其余还能走到的形状。
+            ReceiverKind::ReadOnly => ("`self`", "a borrowed reference"),
+            ReceiverKind::Move => return false,
+        };
+        if !reporter.borrowed_receiver_moves.insert((local, span)) {
+            return true;
+        }
+        reporter.diagnostics.push(
+            Diagnostic::error(format!(
+                "cannot move out of `self` in a {receiver} method because the receiver is \
+                 {borrow} of the caller's value, which the caller still owns and destroys"
+            ))
+            .with_label(Label::new(span).with_message(
+                "the caller owns the original, so the value would be destroyed here and again \
+                 by the caller",
+            )),
+        );
+        true
+    }
+
     /// 一个值能否「复制着离开」容器而不在容器里留洞。
     ///
     /// 标量、原始指针、以及不带析构的普通聚合都是位拷贝：容器里那个值仍然
@@ -1546,8 +1621,14 @@ impl<'a> BodyAnalyzer<'a> {
         path: &[MovePathSegment],
         span: ql_span::Span,
         reason: MoveReason,
-        reporter: Option<&mut Reporter>,
+        mut reporter: Option<&mut Reporter>,
     ) {
+        // 借用的接收者只能读或原地写，整个搬走会把调用方仍然拥有的值也析构掉
+        // （G15）；这是所有「整值移动」的共同收口点，放在这里一次覆盖
+        // `read_or_consume_operand` 与 `classify_move_receiver_operand` 两条路径。
+        if self.reject_move_of_a_borrowed_receiver(local, path, span, reporter.as_deref_mut()) {
+            return;
+        }
         self.record_event(
             reporter,
             span,
@@ -4430,6 +4511,11 @@ struct Reporter {
     events: Vec<LocalEvent>,
     diagnostics: Vec<Diagnostic>,
     emitted: HashSet<DiagnosticKey>,
+    // 同一个「借用的接收者整值搬出」（G15）可能被两条路径各处理一次：方法值
+    // 接收者（`classify_move_receiver_operand`）和同一调用的第 0 个实参
+    // （`read_or_consume_operand`）指向同一个 `self`。按（局部, span）去重，
+    // 只报一条。
+    borrowed_receiver_moves: HashSet<(MirLocalId, ql_span::Span)>,
 }
 
 #[derive(Default)]
