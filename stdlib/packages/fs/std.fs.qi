@@ -1,0 +1,51 @@
+// qlang interface v1
+// package: std.fs
+
+// source: src/lib.ql
+package std.fs
+
+use std.memory.block_is_owned as block_is_owned
+use std.result.Result as Result
+use std.string.adopt as adopt
+use std.string.String.{cell, len}
+
+pub enum FsError {
+    Open,
+    Read,
+    Write,
+    Seek,
+    Close,
+    Remove,
+    Rename,
+    CreateDir,
+    RemoveDir,
+    Alloc,
+}
+
+impl FsError {
+    pub fn code(&self) -> Int
+}
+
+pub fn read_file(path: String) -> Result[String, FsError]
+
+pub fn write_file(path: String, contents: String) -> Result[Int, FsError]
+
+pub fn append_file(path: String, contents: String) -> Result[Int, FsError]
+
+pub fn exists(path: String) -> Bool
+
+pub fn is_file(path: String) -> Bool
+
+pub fn is_dir(path: String) -> Bool
+
+pub fn size(path: String) -> Result[Int, FsError]
+
+pub fn remove_file(path: String) -> Result[Void, FsError]
+
+pub fn remove_dir(path: String) -> Result[Void, FsError]
+
+pub fn rename(from: String, to: String) -> Result[Void, FsError]
+
+pub fn create_dir(path: String) -> Result[Void, FsError]
+
+pub fn free_string(text: String) -> Int

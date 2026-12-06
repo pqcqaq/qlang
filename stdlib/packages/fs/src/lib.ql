@@ -1,0 +1,377 @@
+package std.fs
+
+// 整文件读写的 CRT 薄封装：fopen / fread / fwrite / fclose / _wremove /
+// _wrename / _wmkdir / _wrmdir，查询走 GetFileAttributesW。handle 级的
+// open / read / write / close / seek 已由 `std.io.File` 提供，本包只做
+// “一次调用读完/写完整个文件”的直映射，不提供 builder、链式或路径拼装
+// 便利层（2026-12-07 方向收缩：语言层机制落地前不长期押注便利组合 API，
+// 已写好的便利层列入“机制后重写候选”）。
+//
+// 为什么不复用 `std.io.IoError` 而是自带 `FsError`：错误类型会编进
+// `std.fs.qi`，直接复用 `std.io` 的类型会让每个消费者为了在名字层面写
+// `Result[String, IoError]` 而多一条对 `std.io` 的依赖，也让 io 接口一改
+// 就要重生成 fs.qi。`FsError` 的 `code` 与 `IoError` 同名变体逐一相同
+// （1..10），跨包比较错误只需比数字。
+//
+// 所有权与关闭：本包没有句柄类型、没有 Drop、没有泛型，所有句柄都在一次
+// 调用内 fopen -> 读/写 -> fclose，失败路径也先 fclose 再返回 Err；调用方
+// 拿到的只有值（Int / Bool / String），`read_file` 返回的 String 用
+// `free_string` 释放。裸指针只在包内 helpers 之间传递，不跨包。
+
+use std.memory.block_is_owned as block_is_owned
+use std.result.Result as Result
+use std.string.adopt as adopt
+use std.string.String.{cell, len}
+
+extern "c" {
+    fn _wfopen(path: *const U16, mode: *const U16) -> *mut U8
+    fn fread(buffer: *mut U8, size: Int, count: Int, handle: *mut U8) -> Int
+    fn fwrite(buffer: *const U8, size: Int, count: Int, handle: *mut U8) -> Int
+    fn fclose(handle: *mut U8) -> Int
+    fn _fseeki64(handle: *mut U8, offset: Int, origin: Int) -> Int
+    fn _ftelli64(handle: *mut U8) -> Int
+    fn _wremove(path: *const U16) -> Int
+    fn _wrename(old_path: *const U16, new_path: *const U16) -> Int
+    fn _wmkdir(path: *const U16) -> Int
+    fn _wrmdir(path: *const U16) -> Int
+    fn GetFileAttributesW(path: *const U16) -> Int
+    fn MultiByteToWideChar(codepage: Int, flags: Int, source: *const U8, count: Int, target: *mut U16, capacity: Int) -> Int
+    fn malloc(size: Int) -> *mut U8
+    fn free(block: *mut U8)
+}
+
+// 文件操作的失败原因，按“哪一步失败”分类。`0` 留给成功（Result.Ok），
+// 正值稳定且只追加：Open=1 Read=2 Write=3 Seek=4 Close=5 Remove=6
+// Rename=7 CreateDir=8 RemoveDir=9 Alloc=10。
+pub enum FsError {
+    Open,
+    Read,
+    Write,
+    Seek,
+    Close,
+    Remove,
+    Rename,
+    CreateDir,
+    RemoveDir,
+    Alloc,
+}
+
+impl FsError {
+    pub fn code(&self) -> Int {
+        return match self {
+            FsError.Open => 1,
+            FsError.Read => 2,
+            FsError.Write => 3,
+            FsError.Seek => 4,
+            FsError.Close => 5,
+            FsError.Remove => 6,
+            FsError.Rename => 7,
+            FsError.CreateDir => 8,
+            FsError.RemoveDir => 9,
+            FsError.Alloc => 10,
+        }
+    }
+}
+
+/// 读整个文件：`Ok(contents)`（空文件是长度为 0 的 String），失败给
+/// `Err(<哪一步>)`。缓冲由本函数分配，所有权随返回值交给调用方；用完用
+/// `free_string` 释放。路径按**进程工作目录**解析（与包目录无关），UTF-8
+/// 输入转 UTF-16 后走 `_wfopen`，因此非 ASCII 路径可用。
+pub fn read_file(path: String) -> Result[String, FsError] {
+    let empty_handle: *mut U8 = none
+    let handle: *mut U8 = open_handle(path, "rb")
+    if handle == empty_handle {
+        return Result.Err(FsError.Open)
+    }
+    // 长度先测：fread 的次数是“元素个数”，不知道长度就只能按块猜。
+    let measured: Int = measure(handle)
+    if measured < 0 {
+        fclose(handle)
+        return Result.Err(FsError.Seek)
+    }
+    // +1 让空文件也能得到一个非空块，并给字符串尾部一个 NUL，读得越界也不会
+    // 踩到别的分配（长度仍然只是 measured）。
+    let block: *mut U8 = malloc(measured + 1)
+    let empty_block: *mut U8 = none
+    if block == empty_block {
+        fclose(handle)
+        return Result.Err(FsError.Alloc)
+    }
+    let taken: Int = fread(block, 1, measured, handle)
+    let closed: Int = fclose(handle)
+    if taken != measured {
+        free(block)
+        return Result.Err(FsError.Read)
+    }
+    if closed != 0 {
+        free(block)
+        return Result.Err(FsError.Close)
+    }
+    let stop: *mut U8 = unsafe {
+        block + measured
+    }
+    unsafe {
+        *stop = 0;
+    }
+    return Result.Ok(adopt(block, measured))
+}
+
+/// 覆盖写整个文件：`Ok(写入字节数)`，失败给 `Err(<哪一步>)`。短写算
+/// `FsError.Write`；close 失败算 `FsError.Close`（此时字节可能已经落盘，
+/// 调用方不能把 Err 当成“什么都没写”）。
+pub fn write_file(path: String, contents: String) -> Result[Int, FsError] {
+    return write_whole(path, contents, "wb", FsError.Write)
+}
+
+/// 追加到文件末尾：`Ok(本次追加的字节数)`，不改变已有内容。文件不存在时
+/// 创建（`"ab"` 的 fopen 语义）。
+pub fn append_file(path: String, contents: String) -> Result[Int, FsError] {
+    return write_whole(path, contents, "ab", FsError.Write)
+}
+
+/// 路径是否存在（文件或目录都算）。用 `GetFileAttributesW` 问一次，顺带
+/// 就是 `is_file` / `is_dir` 的同一个事实源；`0xFFFFFFFF`
+/// （INVALID_FILE_ATTRIBUTES）表示不存在。
+pub fn exists(path: String) -> Bool {
+    let attributes: Int = query_attributes(path)
+    if attributes < 0 {
+        return false
+    }
+    return true
+}
+
+/// 是否是一个**非目录**的目录项。目录、不存在的路径都是 false；符号链接
+/// 解析后的目标属性决定答案（Win32 这一层不做额外的链接区分）。
+pub fn is_file(path: String) -> Bool {
+    let attributes: Int = query_attributes(path)
+    if attributes < 0 {
+        return false
+    }
+    if (attributes & 16) != 0 {
+        return false
+    }
+    return true
+}
+
+/// 是否是目录（`FILE_ATTRIBUTE_DIRECTORY` = 0x10）。
+pub fn is_dir(path: String) -> Bool {
+    let attributes: Int = query_attributes(path)
+    if attributes < 0 {
+        return false
+    }
+    if (attributes & 16) != 0 {
+        return true
+    }
+    return false
+}
+
+/// 文件字节数：`Ok(size)`（空文件 `Ok(0)`），打不开给 `Err(FsError.Open)`，
+/// 在“打开”和“测长”两步之间失败给 `Err(FsError.Seek)`。目录不是文件：
+/// 对它 fopen 失败，因此这里是 `Err(FsError.Open)`，不是 0。
+pub fn size(path: String) -> Result[Int, FsError] {
+    let empty_handle: *mut U8 = none
+    let handle: *mut U8 = open_handle(path, "rb")
+    if handle == empty_handle {
+        return Result.Err(FsError.Open)
+    }
+    let measured: Int = measure(handle)
+    let closed: Int = fclose(handle)
+    if measured < 0 {
+        return Result.Err(FsError.Seek)
+    }
+    if closed != 0 {
+        return Result.Err(FsError.Close)
+    }
+    return Result.Ok(measured)
+}
+
+/// 删除文件：`Ok(())` 或 `Err(FsError.Remove)`（不存在、被占用都归这一类，
+/// 与 CRT `remove` 的单一返回值一致）。文件名是 UTF-8，`_wremove` 收 UTF-16。
+pub fn remove_file(path: String) -> Result[Void, FsError] {
+    let path_copy = w_string(path)
+    let empty: *mut U16 = none
+    if path_copy == empty {
+        return Result.Err(FsError.Remove)
+    }
+    let status: Int = _wremove(path_copy)
+    free(path_copy as *mut U8)
+    if status != 0 {
+        return Result.Err(FsError.Remove)
+    }
+    return Result.Ok(())
+}
+
+/// 删除空目录：`Ok(())` 或 `Err(FsError.RemoveDir)`。`_rmdir` 不递归，目录非
+/// 空会失败，这正是 CRT 的直映射语义。
+pub fn remove_dir(path: String) -> Result[Void, FsError] {
+    let path_copy = w_string(path)
+    let empty: *mut U16 = none
+    if path_copy == empty {
+        return Result.Err(FsError.RemoveDir)
+    }
+    let status: Int = _wrmdir(path_copy)
+    free(path_copy as *mut U8)
+    if status != 0 {
+        return Result.Err(FsError.RemoveDir)
+    }
+    return Result.Ok(())
+}
+
+/// 重命名/移动目录项：`Ok(())` 或 `Err(FsError.Rename)`。同卷替换是 CRT
+/// `rename` 的语义；跨卷移动不保证。
+pub fn rename(from: String, to: String) -> Result[Void, FsError] {
+    let from_copy = w_string(from)
+    let to_copy = w_string(to)
+    let empty: *mut U16 = none
+    if from_copy == empty {
+        free(to_copy as *mut U8)
+        return Result.Err(FsError.Rename)
+    }
+    if to_copy == empty {
+        free(from_copy as *mut U8)
+        return Result.Err(FsError.Rename)
+    }
+    let status: Int = _wrename(from_copy, to_copy)
+    free(from_copy as *mut U8)
+    free(to_copy as *mut U8)
+    if status != 0 {
+        return Result.Err(FsError.Rename)
+    }
+    return Result.Ok(())
+}
+
+/// 创建单层目录：`Ok(())` 或 `Err(FsError.CreateDir)`。父目录必须已存在，
+/// 不递归建中间层（CRT `_mkdir` 的直映射）。
+pub fn create_dir(path: String) -> Result[Void, FsError] {
+    let path_copy = w_string(path)
+    let empty: *mut U16 = none
+    if path_copy == empty {
+        return Result.Err(FsError.CreateDir)
+    }
+    let status: Int = _wmkdir(path_copy)
+    free(path_copy as *mut U8)
+    if status != 0 {
+        return Result.Err(FsError.CreateDir)
+    }
+    return Result.Ok(())
+}
+
+/// 释放 `read_file` 分配回来的 String。`0` = 释放成功（空 String 也算），
+/// 非 0 = **拒绝释放**且没碰那块内存：它不属于本进程堆（比如字面量），或
+/// 已经释放过。闸门是 `std.memory.block_is_owned`；不加闸门时对字面量
+/// `free` 会以 0xC0000374 带走 UCRT 堆。同 `std.io.free_string` 的契约。
+pub fn free_string(text: String) -> Int {
+    let base: *mut U8 = text.cell() as *mut U8
+    let empty: *mut U8 = none
+    if base == empty {
+        return 0
+    }
+    let owned: Int = block_is_owned(base)
+    if owned == 0 {
+        return 1
+    }
+    free(base)
+    return 0
+}
+
+/// 覆盖写/追加写的公共实现：`mode` 是 `"wb"` 或 `"ab"`，`short` 是短写时
+/// 报告的原因（两种写都报 `FsError.Write`，参数保留是为了让调用点读起来
+/// 直接对应“这是哪一种写”）。
+fn write_whole(path: String, contents: String, mode: String, short: FsError) -> Result[Int, FsError] {
+    let empty_handle: *mut U8 = none
+    let handle: *mut U8 = open_handle(path, mode)
+    if handle == empty_handle {
+        return Result.Err(FsError.Open)
+    }
+    let width: Int = contents.len()
+    let written: Int = fwrite(contents.cell(), 1, width, handle)
+    let closed: Int = fclose(handle)
+    if written != width {
+        return Result.Err(short)
+    }
+    if closed != 0 {
+        return Result.Err(FsError.Close)
+    }
+    return Result.Ok(written)
+}
+
+/// 打开一个 CRT 文件句柄：路径与模式都先转 UTF-16，失败返回空指针。调用方
+/// 负责 `fclose`，所以这里没有所有权类型——句柄不跨函数边界，不进 Result。
+fn open_handle(path: String, mode: String) -> *mut U8 {
+    let empty: *mut U8 = none
+    let path_copy = w_string(path)
+    let no_units: *mut U16 = none
+    if path_copy == no_units {
+        return empty
+    }
+    let mode_copy = w_string(mode)
+    if mode_copy == no_units {
+        free(path_copy as *mut U8)
+        return empty
+    }
+    let handle: *mut U8 = _wfopen(path_copy, mode_copy)
+    free(path_copy as *mut U8)
+    free(mode_copy as *mut U8)
+    return handle
+}
+
+/// 量出当前句柄的字节长度并把位置留在开头（`size`/`read_file` 共用）：
+/// seek 到尾部 + ftell + seek 回 0。任何一步失败返回 `-1`（包内哨兵，不出
+/// 现在公开 API 里；文件长度不可能是负数）。
+fn measure(handle: *mut U8) -> Int {
+    let moved: Int = _fseeki64(handle, 0, 2)
+    if moved != 0 {
+        return 0 - 1
+    }
+    let total: Int = _ftelli64(handle)
+    if total < 0 {
+        return 0 - 1
+    }
+    let rewound: Int = _fseeki64(handle, 0, 0)
+    if rewound != 0 {
+        return 0 - 1
+    }
+    return total
+}
+
+/// 问一次 `GetFileAttributesW`，返回属性位或 `-1`（不存在/路径非法）。
+///
+/// 返回值是 32 位 `DWORD` 而不是 `Int` 的地方：x64 ABI 下 `EAX` 之外的
+/// 高位没有保证，所以先 `& 0xFFFFFFFF` 再比较 `INVALID_FILE_ATTRIBUTES`，
+/// 不能直接拿符号位判断。
+fn query_attributes(path: String) -> Int {
+    let path_copy = w_string(path)
+    let empty: *mut U16 = none
+    if path_copy == empty {
+        return 0 - 1
+    }
+    let raw: Int = GetFileAttributesW(path_copy)
+    free(path_copy as *mut U8)
+    let masked: Int = raw & 4294967295
+    if masked == 4294967295 {
+        return 0 - 1
+    }
+    return masked
+}
+
+/// UTF-8 String -> 带 NUL 的 UTF-16 块（每个 `_w` 入口都要求这个形状）。
+/// `65001` 是 CP_UTF8；`0` = 不启用“非法字节直接失败”，坏字节变 U+FFFD，
+/// 于是非法路径是“文件系统拒绝的路径”，不是空指针。调用方用 `free` 释放。
+fn w_string(text: String) -> *mut U16 {
+    let length = text.len()
+    let base = text.cell()
+    let units = length + 1
+    let raw: *mut U16 = malloc(units * 2) as *mut U16
+    let empty: *mut U16 = none
+    if raw == empty {
+        return raw
+    }
+    let written: Int = MultiByteToWideChar(65001, 0, base, length, raw, units)
+    let stop: *mut U16 = unsafe {
+        raw + written
+    }
+    unsafe {
+        *stop = 0;
+    }
+    return raw
+}

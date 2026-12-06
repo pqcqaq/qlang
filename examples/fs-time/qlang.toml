@@ -1,0 +1,9 @@
+[package]
+name = "examples.fs-time"
+
+[dependencies]
+"std.fs" = "../../stdlib/packages/fs"
+"std.time" = "../../stdlib/packages/time"
+"std.result" = "../../stdlib/packages/result"
+"std.string" = "../../stdlib/packages/string"
+"std.option" = "../../stdlib/packages/option"

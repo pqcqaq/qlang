@@ -1,0 +1,11 @@
+// qlang interface v1
+// package: std.time
+
+// source: src/lib.ql
+package std.time
+
+pub fn wall_seconds() -> Int
+
+pub fn monotonic_ms() -> Int
+
+pub fn sleep_ms(millis: Int) -> Void

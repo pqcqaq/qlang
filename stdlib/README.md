@@ -1,10 +1,12 @@
 # Qlang Stdlib
 
-> 最后同步：2026-12-06（S4.0：新增 `std.chan` / `std.atomic` / `std.thread` 三个包与 ABI v1.3 运行时链接说明；同日错误契约 `code()`、文档纠偏与 S5.0 平台说明也已合入）
+> 最后同步：2026-12-07（追加 `std.fs` / `std.time` 两个纯 `extern "c"` CRT 直映射包；包数 17→19、`ql test stdlib` 24→26 passed、版本控制里的 `.qi` 18→20 个、`emit-interface --check` 18→20 个 `ok interface`）。
+
+> 历史：2026-12-06（S4.0：新增 `std.chan` / `std.atomic` / `std.thread` 三个包与 ABI v1.3 运行时链接说明；同日错误契约 `code()`、文档纠偏与 S5.0 平台说明也已合入）
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
 
-它由 `stdlib/qlang.toml` 描述，成员是 **17 个包和 1 个示例**（S4.0 于 2026-12-06 加入 `std.chan` / `std.atomic` / `std.thread` 三个包与 `std.sync`；`std.task` 于 S3 加入）。`ql` 通过本地路径依赖消费它。三个 S4.0 包调用 `ql-runtime` 的 ABI v1.3 符号，自 2026-12-06 起链接阶段自动定位/构建并链入 `libql_runtime.a`，`ql test stdlib` 不再需要 `--link-input`（该参数仍用于额外用户库；见“验证”）。
+它由 `stdlib/qlang.toml` 描述，成员是 **19 个包和 1 个示例**（2026-12-07 追加 `std.fs` 与 `std.time`）（S4.0 于 2026-12-06 加入 `std.chan` / `std.atomic` / `std.thread` 三个包与 `std.sync`；`std.task` 于 S3 加入）。`ql` 通过本地路径依赖消费它。三个 S4.0 包调用 `ql-runtime` 的 ABI v1.3 符号，自 2026-12-06 起链接阶段自动定位/构建并链入 `libql_runtime.a`，`ql test stdlib` 不再需要 `--link-input`（该参数仍用于额外用户库；见“验证”）。
 ## 包
 
 | 包 | 导出函数 | 内容 |
@@ -25,14 +27,18 @@
 | `std.chan` | 18（**9 个自由 helper + 9 个 `chan[T]` 方法**） | S4.0 有界泛型通道：`new` / `send` / `recv` / `try_send` / `try_recv` / `close` / `free` / `capacity` / `len`；容量 0 是会合通道 |
 | `std.atomic` | 39（**17 个自由函数 + 22 个方法**） | S4.0 堆单元原子类型：`AtomicInt` / `AtomicBool` / `AtomicPtr[T]` 的 load/store/fetch_add/compare_exchange + `fence`；内存序用五个 `order_*()` 函数（0..4，默认 seq_cst） |
 | `std.thread` | 2 | S4.0 受控阻塞 worker：`sleep(ms)`（根上下文 park 等完成包，不算死锁）与 `workers()` |
+| `std.fs` | 13（**12 个自由函数 + 1 个 `FsError.code` 方法**） | 2026-12-07 新增，CRT 直映射：`read_file` / `write_file` / `append_file`、`exists` / `is_file` / `is_dir` / `size`、`remove_file` / `remove_dir` / `rename` / `create_dir`、`free_string`；`FsError` 与 `IoError` 同码表（1..10） |
+| `std.time` | 3 | 2026-12-07 新增：`wall_seconds`（CRT `time`）、`monotonic_ms`（QPC，实测 10 MHz）、`sleep_ms`（`_sleep`，实测粒度约 15.6 ms） |
 
-导出函数每个包按 `pub fn` 计数（**2026-12-06 实测**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 21**、io **11 + 7**、memory 17、strconv **6 + 1**、hashmap **15 + 2**、out **12 + 10**、in 4、task 3、chan **9 + 9**、atomic **17 + 22**、thread 2、sync 19，**合计 255 个 `pub fn` = 154 个自由函数 + 101 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 23 就是 2 + 21）。方法数里各含 1 个 `code`：四个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` 于 2026-12-06 各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`），所以 173 = 126 + 47 的旧账已过期；写作时的 149 = 140 + 9 既少了 `std.out`/`std.input` 两个包，也把 `std.string` 记成了方法化之前的 21。
+导出函数每个包按 `pub fn` 计数（**2026-12-06 实测**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 21**、io **11 + 7**、memory 17、strconv **6 + 1**、hashmap **15 + 2**、out **12 + 10**、in 4、task 3、chan **9 + 9**、atomic **17 + 22**、thread 2、sync 19、fs **12 + 1**、time 3，**合计 271 个 `pub fn` = 169 个自由函数 + 102 个类型上的方法**（2026-12-07 复测）。表里“导出函数”一列是 `pub fn` 总数（string 的 23 就是 2 + 21）。方法数里各含 1 个 `code`：五个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError` 于 2026-12-06（前四个）与 2026-12-07（`FsError`）各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`），所以 173 = 126 + 47 的旧账已过期；写作时的 149 = 140 + 9 既少了 `std.out`/`std.input` 两个包，也把 `std.string` 记成了方法化之前的 21。
 
-S4.0 后全 workspace 实测（**2026-12-06**，同样的两条 `Select-String` 口径）：17 个包合计 **255 个 `pub fn` = 154 个自由函数 + 101 个类型上的方法**（错误契约给 4 个错误枚举各加 1 个 `code` 方法后复测）；其中 `std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 31 行 / 3、`std.sync` 369 行 / 19。
+全 workspace 实测（**2026-12-07**，同样的两条 `Select-String` 口径）：19 个包合计 **271 个 `pub fn` = 169 个自由函数 + 102 个类型上的方法**（错误契约给 5 个错误枚举各加 1 个 `code` 方法后复测）；其中 `std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 31 行 / 3、`std.sync` 369 行 / 0 + 19、`std.fs` 377 行 / 12 + 1、`std.time` 83 行 / 3。
 
 ## 示例
 
 `examples/starter` 是 `ql project init --stdlib` 使用的真实 starter 模板。
+
+根目录的 `examples/fs-time` 是 2026-12-07 新增的最小真实用例：在示例包目录下建 `target/fs-time/`，写文件、读回、追加、用 `monotonic_ms` 量 `sleep_ms`、再清理；`main` 不打印任何东西，成功退出码 **42**（`ql run examples/fs-time` 实测 `$LASTEXITCODE` = 42）。
 
 它同时有 lib 和 bin 两个 target，`src/main.ql` 是 `fn main() -> Int`。
 
@@ -224,20 +230,20 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib
 ```
 
-四条都应退出 0。**2026-12-06 实测（S4.0）**：`check --sync-interfaces` **19 行 `ok:`**（17 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **18 个 `ok interface`**；不带 `--link-input` 的 `test stdlib` 是 **24 passed、0 failed**（原 20 + 四个 S4 包各 1 个 smoke；运行时静态库自动链接）。`ql check stdlib` 退出 0。
+四条都应退出 0。**2026-12-07 实测**：`check --sync-interfaces` **21 行 `ok:`**（19 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **20 个 `ok interface`**；不带 `--link-input` 的 `test stdlib` 是 **26 passed、0 failed**（24 + 本次 `std.fs` / `std.time` 各 1 个 smoke；运行时静态库自动链接）。`ql check stdlib` 退出 0。
 单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
 
 ```powershell
 .\target\debug\ql.exe test stdlib/packages/core --package std.core
 ```
 
-不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（24 passed；运行时静态库自动链接）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
+不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（26 passed；运行时静态库自动链接）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
 
 `unwrap` / `expect` / `unwrap_ok` / `expect_ok` 在失败分支调 `extern "c" fn exit`。`std.option` 把它声明为 `pub extern "c" fn exit(code: Int)`，所以消费方不必自己声明；`std.result` 保持私有（两个直接依赖不能导出同名符号），只调 `std.result` 取值族的程序要在自己的源码里写一份 `extern "c" fn exit(code: Int)`。
 
 ## `.qi` 接口产物
 
-- **17 个包**的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 **18 个**（2026-12-06 实测：`git ls-files "stdlib/*.qi"`）。
+- **19 个包**的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 **20 个**（2026-12-07 实测；17 包时是 18 个）。
 - `.gitignore` 用 `*.qi` 加白名单管理：`!stdlib/packages/*/*.qi`、`!stdlib/examples/*/*.qi`。
 - `stdlib/qlang.lock` 也在版本控制里。
 - `check --sync-interfaces` **只校验、不重写**已存在的 `.qi`（2026-12-06 实测：源文件更新后它仍报 stale）；要重建这些产物请用 `ql project emit-interface stdlib/packages/<pkg>/qlang.toml`（写盘，且会顺带写整个 workspace 的接口）或顶层的 `ql project emit-interface stdlib`。`project emit-interface --check` 只校验，不写盘。

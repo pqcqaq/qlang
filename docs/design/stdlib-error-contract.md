@@ -48,3 +48,15 @@
 - **不迁移 268 个调用点**：把 `Int` 状态码入口改成 `Result`（或反过来）会跨包改签名，属 S4 的迁移面；本轮只加 `code()`，让既有 `Int` 角色有唯一来源。
 - **不给 `std.test` 的断言改 `Result`/`Never`**：`Never` 虽已落地（`test.AssertError`），断言是“可求和的失败位”，`main` 靠求和退出码定位（见 [stdlib-api.md](stdlib-api.md) 文首的“理由订正”）；改形态会破坏测试协议，属 S4。
 - **不引入错误文本**：变体不带 `String` payload，保持零分配与确定性退出码。
+
+## 6. 2026-12-07 追加：`std.fs.FsError`
+
+`std.fs` 是 CRT 直映射包（`_wfopen` / `fread` / `fwrite` / `fclose` / `_wremove` / `_wrename` / `_wmkdir` / `_wrmdir` / `GetFileAttributesW`），失败形态沿用本契约第 1、4 条，但错误类型**单独声明为 `std.fs.FsError`，不复用 `std.io.IoError`**：
+
+| 包 | 枚举 | 变体 → 码 |
+| --- | --- | --- |
+| `std.fs` | `FsError` | `Open` 1、`Read` 2、`Write` 3、`Seek` 4、`Close` 5、`Remove` 6、`Rename` 7、`CreateDir` 8、`RemoveDir` 9、`Alloc` 10 |
+
+理由：`std.fs` 只依赖 `std.result` / `std.string` / `std.memory`，不依赖 `std.io`；若要复用 `IoError`，`std.fs.qi` 里就得把 `std.io` 的类型搬进来，既多一个编译期依赖，也让两个包的错误码演化互相绑死。两张码表**刻意逐项同值**（1..10），所以调用方按 `code()` 分支时不必记两套数字；`std.fs/tests/smoke.ql` 的 `code_status()` 同样按字面值钉住码表（测试与实现不同错的独立 oracle）。新枚举的 `code()` 也遵守第 5 条：`0` 不出现、只增不改、不复用。
+
+验收（2026-12-07 实测，19 包）：`ql test stdlib` **26 passed / 0 failed**、`ql check stdlib` 退出 0、`ql check --sync-interfaces stdlib` **21 行 `ok:`**、`ql project emit-interface --check stdlib` **20 个 `ok interface`**、版本控制里的 `.qi` **20 个**。本文第 0–5 节的 16 包 / 4990 行 / 236 个 `pub fn` 是 2026-12-06 的快照，不再重算。
