@@ -19,8 +19,7 @@ use crate::ffi::{
 };
 use crate::platform::{Platform, write_boot_sources};
 use crate::toolchain::{
-    DiscoveredToolchain, ToolchainError, ToolchainOptions, discover_bare_linker,
-    discover_toolchain,
+    DiscoveredToolchain, ToolchainError, ToolchainOptions, discover_bare_linker, discover_toolchain,
 };
 use crate::{replace_file_atomically, write_file_atomically};
 
@@ -294,11 +293,56 @@ pub fn build_file_with_link_inputs(
     build_source_with_link_inputs(path, &source, options, additional_link_inputs)
 }
 
+/// 构建阶段：产物是否会真正进入链接。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeLinkStage {
+    /// 可执行文件/动态库：有链接阶段，需要把运行时静态库放进链接输入。
+    Link,
+    /// object/llvm-ir/asm/staticlib：没有链接阶段，只把能力上报给调用方记录，
+    /// 不追加任何链接输入（IR 与其它不链接产物保持逐字节不变）。
+    NoLink,
+}
+
+/// 链接产物需要 ql-runtime 并发 ABI 时，驱动向调用方索取静态库链接输入的回调。
+///
+/// 驱动不知道 `ql-runtime` 静态库在哪里（开发树、发行包、临时 target 目录各不相同），
+/// 也不该在构建里自己调 cargo：定位/构建/缓存属于 CLI 的打包知识。回调收到的是按
+/// 首次出现顺序去重后的能力列表与当前阶段；返回的路径追加在既有链接输入之后。
+/// 返回 `Err` 的文本会成为诊断的 note，所以必须可操作（缺什么、该跑哪条命令）。
+///
+/// `NoLink` 阶段的返回值会被驱动忽略：它存在的意义是让调用方观察到“依赖库编译
+/// 单元需要哪些运行时能力”，以便后续链接该库的可执行文件时补齐静态库。
+pub type RuntimeLinkInputResolver<'a> =
+    dyn Fn(&[RuntimeCapability], RuntimeLinkStage) -> Result<Vec<PathBuf>, String> + 'a;
+
 pub fn build_source_with_link_inputs(
     path: &Path,
     source: &str,
     options: &BuildOptions,
     additional_link_inputs: &[PathBuf],
+) -> Result<BuildArtifact, BuildError> {
+    // 驱动层自身不自动链接 ql-runtime：没有 resolver 时保持旧行为（只链调用方给的
+    // 输入）。CLI 在唯一构建出口按分析出来的能力注入真正的静态库路径。
+    build_source_with_link_inputs_and_runtime(
+        path,
+        source,
+        options,
+        additional_link_inputs,
+        &|_capabilities, _stage| Ok(Vec::new()),
+    )
+}
+
+/// 与 [`build_source_with_link_inputs`] 相同，但**只在链接产物（可执行文件/动态库）
+/// 真的需要 ql-runtime 并发 ABI 时**向 `resolve_runtime_link_inputs` 索取静态库。
+///
+/// 这是 link-stage-only 的约束点：`.ll`/`.s`/`.o`/`staticlib` 没有链接阶段，不解析
+/// 运行时库，因此 IR 金样逐字节不变；普通程序没有 runtime 能力需求，链接命令也不变。
+pub fn build_source_with_link_inputs_and_runtime(
+    path: &Path,
+    source: &str,
+    options: &BuildOptions,
+    additional_link_inputs: &[PathBuf],
+    resolve_runtime_link_inputs: &RuntimeLinkInputResolver<'_>,
 ) -> Result<BuildArtifact, BuildError> {
     if options.c_header.is_some() && !build_emit_supports_c_header(options.emit) {
         return Err(BuildError::InvalidInput(format!(
@@ -315,7 +359,15 @@ pub fn build_source_with_link_inputs(
         options.module_identity.as_deref(),
         platform,
     )?;
-    let outputs = resolve_build_outputs(path, options, additional_link_inputs)?;
+    let link_inputs = link_inputs_with_runtime_staticlib(
+        path,
+        &codegen,
+        options,
+        additional_link_inputs,
+        resolve_runtime_link_inputs,
+        platform,
+    )?;
+    let outputs = resolve_build_outputs(path, options, &link_inputs)?;
 
     if let Some(parent) = outputs.output_path.parent() {
         fs::create_dir_all(parent).map_err(|error| BuildError::Io {
@@ -331,7 +383,7 @@ pub fn build_source_with_link_inputs(
         &outputs.output_path,
         &codegen.ir,
         &codegen.exported_symbols,
-        additional_link_inputs,
+        &link_inputs,
         &options.toolchain,
     )?;
 
@@ -363,6 +415,157 @@ pub fn build_source_with_link_inputs(
         path: outputs.output_path,
         c_header,
     })
+}
+
+/// 把 ql-runtime 静态库补进链接输入：只在“会真正链接”的 emit 上做，且只做一次。
+///
+/// 不变量：
+/// - 只在 `executable`/`dylib` 上追加链接输入（`object`/`llvm-ir`/`asm`/`staticlib`
+///   不链接，未定义符号留给最终链接方），所以 IR 金样与 `--emit llvm-ir` 的输出保持
+///   不变；不链接的构建仍会上报能力（供调用方记住依赖库的运行时需求）；
+/// - 调用方已经通过 `--link-input` 给了 ql-runtime（文件名识别）时不重复添加，
+///   避免同一批 `qlrt_*` 符号被链接两次；
+/// - 裸机目标没有 ql-runtime 实现，给可操作诊断而不是把宿主静态库塞进裸机链接。
+fn link_inputs_with_runtime_staticlib(
+    path: &Path,
+    codegen: &BuildCodegenPreparation,
+    options: &BuildOptions,
+    additional_link_inputs: &[PathBuf],
+    resolve_runtime_link_inputs: &RuntimeLinkInputResolver<'_>,
+    platform: Platform,
+) -> Result<Vec<PathBuf>, BuildError> {
+    let mut link_inputs = additional_link_inputs.to_vec();
+    let capabilities = required_runtime_capabilities(&codegen.analysis);
+    let stage = if build_emit_links_artifact(options.emit) {
+        RuntimeLinkStage::Link
+    } else {
+        // 依赖库（staticlib/object）里的 qlrt_* 调用只有链接最终产物时才解析；
+        // 这里只上报能力，不追加链接输入，产物保持与改动前逐字节一致。记录失败
+        // 不影响依赖库产物：可操作诊断留到链接阶段（或显式 --link-input）再给。
+        if !capabilities.is_empty() {
+            let _ = resolve_runtime_link_inputs(&capabilities, RuntimeLinkStage::NoLink);
+        }
+        return Ok(link_inputs);
+    };
+    if link_inputs
+        .iter()
+        .any(|input| is_runtime_staticlib_path(input))
+    {
+        return Ok(link_inputs);
+    }
+    // 链接阶段即使当前编译单元没有运行时能力也要询问：项目依赖库是单独编译的
+    // staticlib，它需要 ql-runtime 时能力记录在调用方，当前单元（HIR）看不到。
+    if capabilities.is_empty() {
+        let runtime_inputs = match resolve_runtime_link_inputs(&capabilities, stage) {
+            Ok(inputs) => inputs,
+            Err(detail) => {
+                return Err(runtime_link_failure(path, codegen, &capabilities, detail));
+            }
+        };
+        for input in runtime_inputs {
+            if !link_inputs.contains(&input) {
+                link_inputs.push(input);
+            }
+        }
+        return Ok(link_inputs);
+    }
+    if platform.is_bare_metal() {
+        return Err(runtime_link_failure(
+            path,
+            codegen,
+            &capabilities,
+            "the ql-runtime concurrency ABI is host-only today: build this program for the host \
+             platform, or keep fiber/channel/atomic/thread code out of bare-metal targets"
+                .to_owned(),
+        ));
+    }
+    let runtime_inputs = match resolve_runtime_link_inputs(&capabilities, stage) {
+        Ok(inputs) => inputs,
+        Err(detail) => return Err(runtime_link_failure(path, codegen, &capabilities, detail)),
+    };
+    for input in runtime_inputs {
+        if !link_inputs.contains(&input) {
+            link_inputs.push(input);
+        }
+    }
+    Ok(link_inputs)
+}
+
+/// 是否有链接阶段；只有这两类产物会把运行时静态库交给链接器。
+fn build_emit_links_artifact(emit: BuildEmit) -> bool {
+    matches!(emit, BuildEmit::Executable | BuildEmit::DynamicLibrary)
+}
+
+/// 按分析结果收集能力：同一能力在多个调用点出现只算一次，顺序保持首次出现。
+fn required_runtime_capabilities(analysis: &ql_analysis::Analysis) -> Vec<RuntimeCapability> {
+    let mut capabilities = Vec::new();
+    for requirement in analysis.runtime_requirements() {
+        if !capabilities.contains(&requirement.capability) {
+            capabilities.push(requirement.capability);
+        }
+    }
+    capabilities
+}
+
+/// 文件名识别：CLI 的 `--link-input` 与自动注入都以 ql-runtime 的产物名结尾。
+fn is_runtime_staticlib_path(path: &Path) -> bool {
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let file_name = file_name.to_ascii_lowercase();
+    matches!(
+        file_name.as_str(),
+        "libql_runtime.a" | "libql_runtime.lib" | "ql_runtime.lib"
+    )
+}
+
+/// 把“需要运行时但没有可链接静态库”变成带调用点标签的可操作诊断，而不是让
+/// clang 打一屏 `undefined reference to qlrt_*`。
+fn runtime_link_failure(
+    path: &Path,
+    codegen: &BuildCodegenPreparation,
+    capabilities: &[RuntimeCapability],
+    detail: String,
+) -> BuildError {
+    let requirements = codegen.analysis.runtime_requirements();
+    let abilities = describe_capabilities(capabilities);
+    let summary = if abilities.is_empty() {
+        // 当前编译单元没有直接调用 qlrt_*，但项目依赖库需要运行时（能力记录在调用方）。
+        "this program's project dependencies need the ql-runtime concurrency ABI, but no runtime \
+         static library could be linked"
+            .to_owned()
+    } else {
+        format!(
+            "this program needs the ql-runtime concurrency ABI ({abilities}), but no runtime \
+             static library could be linked"
+        )
+    };
+    let mut diagnostic = Diagnostic::error(summary);
+    for capability in capabilities {
+        if let Some(requirement) = requirements
+            .iter()
+            .find(|requirement| requirement.capability == *capability)
+        {
+            diagnostic = diagnostic.with_label(
+                Label::new(requirement.span)
+                    .with_message("this code needs the ql-runtime concurrency ABI"),
+            );
+        }
+    }
+    diagnostic = diagnostic.with_note(detail);
+    BuildError::Diagnostics {
+        path: path.to_path_buf(),
+        source: codegen.source.clone(),
+        diagnostics: vec![diagnostic],
+    }
+}
+
+fn describe_capabilities(capabilities: &[RuntimeCapability]) -> String {
+    capabilities
+        .iter()
+        .map(|capability| capability.stable_name())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn prepare_build_codegen(
@@ -515,7 +718,8 @@ fn resolve_build_outputs(
                 path: PathBuf::from("."),
                 error,
             })?;
-            let mut path = default_output_path(&build_root, input_path, options.profile, options.emit);
+            let mut path =
+                default_output_path(&build_root, input_path, options.profile, options.emit);
             // 裸机可执行产物是 ELF，不是宿主平台的 .exe/无后缀。
             if let Some(extension) = platform.executable_extension() {
                 path.set_extension(extension);
@@ -577,11 +781,7 @@ fn emit_build_artifact(
                 error,
             })
         }
-        BuildEmit::Assembly => build_assembly_file(
-            output_path,
-            ir,
-            toolchain_options,
-        ),
+        BuildEmit::Assembly => build_assembly_file(output_path, ir, toolchain_options),
         BuildEmit::Object => build_object_file(output_path, ir, toolchain_options),
         BuildEmit::Executable => {
             build_executable_file(output_path, ir, additional_link_inputs, toolchain_options)
@@ -998,12 +1198,11 @@ fn build_bare_executable_file(
             )
             .map_err(|error| workspace.toolchain_failure_with_ir(error))?;
 
-        let boot_sources = write_boot_sources(platform, &scratch_dir).map_err(|error| {
-            BuildError::Io {
+        let boot_sources =
+            write_boot_sources(platform, &scratch_dir).map_err(|error| BuildError::Io {
                 path: scratch_dir.clone(),
                 error,
-            }
-        })?;
+            })?;
         let mut boot_objects = Vec::with_capacity(boot_sources.len());
         for (index, source) in boot_sources.iter().enumerate() {
             let object = scratch_dir.join(format!("boot{index}.o"));
@@ -1017,16 +1216,17 @@ fn build_bare_executable_file(
             Some(path) => path.clone(),
             None => {
                 let path = scratch_dir.join(platform.linker_script_file_name());
-                let contents = platform.default_linker_script().ok_or_else(|| {
-                    BuildError::Toolchain {
-                        error: ToolchainError::InvocationFailed {
-                            program: platform.name().to_owned(),
-                            status: None,
-                            stderr: "no embedded linker script for this platform".to_owned(),
-                        },
-                        preserved_artifacts: workspace.preserved_ir_and_object(),
-                    }
-                })?;
+                let contents =
+                    platform
+                        .default_linker_script()
+                        .ok_or_else(|| BuildError::Toolchain {
+                            error: ToolchainError::InvocationFailed {
+                                program: platform.name().to_owned(),
+                                status: None,
+                                stderr: "no embedded linker script for this platform".to_owned(),
+                            },
+                            preserved_artifacts: workspace.preserved_ir_and_object(),
+                        })?;
                 fs::write(&path, contents).map_err(|error| BuildError::Io {
                     path: path.clone(),
                     error,

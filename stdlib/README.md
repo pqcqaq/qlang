@@ -4,8 +4,7 @@
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
 
-它由 `stdlib/qlang.toml` 描述，成员是 **17 个包和 1 个示例**（S4.0 于 2026-12-06 加入 `std.chan` / `std.atomic` / `std.thread` 三个包与 `std.sync`；`std.task` 于 S3 加入）。`ql` 通过本地路径依赖消费它。三个 S4.0 包调用 `ql-runtime` 的 ABI v1.3 符号，`ql test stdlib` 需带 `--link-input <libql_runtime.a>`（见“验证”）。
-
+它由 `stdlib/qlang.toml` 描述，成员是 **17 个包和 1 个示例**（S4.0 于 2026-12-06 加入 `std.chan` / `std.atomic` / `std.thread` 三个包与 `std.sync`；`std.task` 于 S3 加入）。`ql` 通过本地路径依赖消费它。三个 S4.0 包调用 `ql-runtime` 的 ABI v1.3 符号，自 2026-12-06 起链接阶段自动定位/构建并链入 `libql_runtime.a`，`ql test stdlib` 不再需要 `--link-input`（该参数仍用于额外用户库；见“验证”）。
 ## 包
 
 | 包 | 导出函数 | 内容 |
@@ -115,7 +114,8 @@ S4.0 后全 workspace 实测（**2026-12-06**，同样的两条 `Select-String` 
 ### `std.chan` / `std.atomic` / `std.thread`（S4.0，2026-12-06）
 
 三个包是 ABI v1.3 运行时原语的 Qlang 表面。它们**不是**语言内建类型，也没有泛型 `Drop`，
-所以释放是显式的；使用前必须给可执行产物链入 `ql-runtime` 静态库（`--link-input`）。
+所以释放是显式的；可执行产物必须链入 `ql-runtime` 静态库——工具链会按需自动定位/构建，
+也仍可用 `--link-input` 显式指定。
 
 - `std.chan`：`chan[T]` 是有界 FIFO，`chan.new(capacity)` 建通道；`send(v) -> Bool`（false = 已关闭）、
   `recv() -> Option[T]`（`None` = 已关闭且空）、`try_send(v) -> Option[Bool]`（`None` = 当前不可发送）、
@@ -190,7 +190,7 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 "std.thread" = "../stdlib/packages/thread"
 ```
 
-S4.0 的三个包依赖 `ql-runtime` 的 ABI v1.3：`ql run/build/test` 要带 `--link-input <libql_runtime.a>`，否则链接期报 `undefined symbol: qlrt_chan_new` 等（不会退化成同步调用）。
+S4.0 的三个包依赖 `ql-runtime` 的 ABI v1.3：`ql run/build/test` 在链接阶段会自动定位已有构建产物（或从 checkout 现场 `cargo build -p ql-runtime`）并链入 `libql_runtime.a`，所以默认无需 `--link-input`；该参数仍可用，用于显式指定静态库（`QLANG_RUNTIME_STATICLIB` 环境变量同样可用）。
 
 源码按 package path 平铺导入。模块限定调用今天分两种写法（2026-12-02 实测，探针在 `target/docs-fix/probe/mq`）：`use std.core` 之后直接写 `core.max(2, 1)` **可用**（exit 41）；`use std.core as c` 之后写 `c.max(2, 1)` **也可用**（exit 41）；但把包路径整体写成调用前缀的 `std.core.max(2, 1)` 仍报 `LLVM IR backend foundation cannot lower unresolved names`。回归见 `crates/ql-cli/tests/project_run_dependency_module_qualified_calls.rs:85-95`。
 
@@ -214,25 +214,24 @@ use std.test.assert_eq as assert_eq
 
 ## 验证
 
-日常签入用这几条（S4.0 起 `test` 需要 `--link-input`，因为三个新包调用 ABI v1.3 符号；旧 20 个 smoke 不依赖 runtime，但新包会让纯 `ql test stdlib` 在链接期失败）：
+日常签入用这几条（S4.0 起 `test` 的链接阶段会自动补 `ql-runtime` 静态库，无需 `--link-input`；工具链会优先复用已有构建产物，找不到时从 checkout 现场构建）：
 
 ```powershell
 .\target\debug\ql.exe project targets stdlib
 .\target\debug\ql.exe check --sync-interfaces stdlib
 .\target\debug\ql.exe project emit-interface --check stdlib
-# 先构建运行时静态库（Windows gnu ABI）：cargo build -p ql-runtime --release --target x86_64-pc-windows-gnu
-.\target\debug\ql.exe test stdlib --link-input <repo>/target/x86_64-pc-windows-gnu/release/libql_runtime.a
+# 运行时静态库无需手工构建/指定：链接期自动复用已有产物或现场构建
+.\target\debug\ql.exe test stdlib
 ```
 
-四条都应退出 0。**2026-12-06 实测（S4.0）**：`check --sync-interfaces` **19 行 `ok:`**（17 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **18 个 `ok interface`**；`test --link-input` 是 **24 passed、0 failed**（原 20 + `std.chan`/`std.atomic`/`std.thread`/`std.sync` 各 1 个 smoke）。`ql check stdlib` 退出 0。
-
+四条都应退出 0。**2026-12-06 实测（S4.0）**：`check --sync-interfaces` **19 行 `ok:`**（17 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **18 个 `ok interface`**；不带 `--link-input` 的 `test stdlib` 是 **24 passed、0 failed**（原 20 + 四个 S4 包各 1 个 smoke；运行时静态库自动链接）。`ql check stdlib` 退出 0。
 单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
 
 ```powershell
 .\target\debug\ql.exe test stdlib/packages/core --package std.core
 ```
 
-不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（20 passed；加 `--link-input <libql_runtime.a>` 后 24 passed）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
+不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（24 passed；运行时静态库自动链接）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
 
 `unwrap` / `expect` / `unwrap_ok` / `expect_ok` 在失败分支调 `extern "c" fn exit`。`std.option` 把它声明为 `pub extern "c" fn exit(code: Int)`，所以消费方不必自己声明；`std.result` 保持私有（两个直接依赖不能导出同名符号），只调 `std.result` 取值族的程序要在自己的源码里写一份 `extern "c" fn exit(code: Int)`。
 

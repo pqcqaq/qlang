@@ -15,8 +15,9 @@ pub(crate) use atomic_write::replace_file_atomically;
 pub use atomic_write::write_file_atomically;
 pub use build::{
     BuildArtifact, BuildCHeaderOptions, BuildEmit, BuildError, BuildOptions, BuildOutputLock,
-    BuildProfile, acquire_build_output_locks, build_file, build_file_with_link_inputs,
-    build_source_with_link_inputs, default_output_path,
+    BuildProfile, RuntimeLinkInputResolver, RuntimeLinkStage, acquire_build_output_locks, build_file,
+    build_file_with_link_inputs, build_source_with_link_inputs,
+    build_source_with_link_inputs_and_runtime, default_output_path,
 };
 pub use ffi::{
     CHeaderArtifact, CHeaderError, CHeaderOptions, CHeaderSurface, default_c_header_output_path,

@@ -97,6 +97,7 @@ mod run_pipeline;
 mod run_project;
 mod run_reporting;
 mod run_targets;
+mod runtime_link;
 mod test_command;
 mod test_discovery;
 mod test_execution;

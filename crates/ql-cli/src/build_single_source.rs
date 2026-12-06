@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use ql_driver::{BuildArtifact, BuildError, BuildOptions, build_source_with_link_inputs};
+use ql_driver::{
+    BuildArtifact, BuildError, BuildOptions, build_source_with_link_inputs_and_runtime,
+};
 
 use crate::build_single_source_input::prepare_single_source;
 use crate::build_single_source_reporting::{
@@ -98,5 +100,15 @@ pub(crate) fn build_single_source_target_with_inputs_result(
     // 追加在后，避免影响项目内已有依赖库的链接顺序契约。
     let mut link_inputs = additional_link_inputs.to_vec();
     link_inputs.extend(crate::cli_link_inputs::link_inputs());
-    build_source_with_link_inputs(path, prepared_source.source(), options, &link_inputs)
+    // 链接输入（依赖库、--link-input）之后，由运行时解析器按分析出的 fiber/chan/
+    // atomic/thread 能力补 ql-runtime 静态库；不链接的 emit 由驱动侧跳过。
+    build_source_with_link_inputs_and_runtime(
+        path,
+        prepared_source.source(),
+        options,
+        &link_inputs,
+        &|capabilities, stage| {
+            crate::runtime_link::resolve_runtime_link_inputs(capabilities, stage)
+        },
+    )
 }
