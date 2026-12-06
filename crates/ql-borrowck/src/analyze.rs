@@ -8,7 +8,7 @@ use ql_mir::{
     LocalId as MirLocalId, LocalOrigin, MirBody, MirModule, Operand, Place, ProjectionElem, Rvalue,
     StatementKind, TerminatorKind,
 };
-use ql_resolve::{ResolutionMap, ValueResolution};
+use ql_resolve::{BuiltinType, ResolutionMap, ValueResolution};
 use ql_typeck::{MemberTarget, MethodTarget, Ty, TypeckResult, lower_type};
 
 use crate::{
@@ -620,9 +620,13 @@ impl<'a> BodyAnalyzer<'a> {
                     self.read_place(states, refinements, place, span, reporter);
                 }
             }
-            StatementKind::BindPattern { source, .. } => {
+            StatementKind::BindPattern { pattern, source, .. } => {
                 // Binding through a pattern takes the value by value, so a type with
                 // a `Drop` implementation moves into the binding instead of copying.
+                let mut reporter = reporter;
+                // 枚举 payload 的搬出也发生在这里：绑定会为拿到的 payload 登记
+                // 析构，而来源枚举值不登记，所以那个值会短暂地有两个所有者。
+                self.reject_enum_payload_move(*pattern, source, span, reporter.as_deref_mut());
                 self.read_or_consume_operand(states, refinements, source, span, reporter);
             }
             StatementKind::Eval { value } => {
@@ -916,19 +920,25 @@ impl<'a> BodyAnalyzer<'a> {
         }
     }
 
-    /// Reject moving a droppable value out of a place inside another value.
+    /// 拒绝把「有主」的值的一部分从它所在的容器里搬出去。
     ///
-    /// The container's drop glue walks every field still in place when the
-    /// container leaves its scope, so letting one of them leave first would
-    /// destroy the same value twice: once at the caller, and once as part of
-    /// the container. The condition is the *pair*, not the container alone —
-    /// `struct Plain { inner: Inner }` with no `impl Drop` of its own still
-    /// owns `inner`, because its drop glue is field glue. The design keeps this
-    /// conservative on purpose: no field-wise tracking, one rule that is easy to
-    /// explain.
+    /// 带析构的值是一个整体：析构函数拿到的是完整值，它按约定释放自己手里的
+    /// 每一个字段/元素/payload。把一个部分单独搬走，等于在容器里穿一个洞，
+    /// 容器退出作用域时仍按整值析构，同一块内存就会释放两次。所以这里只有
+    /// 一条规则：**这种值只能整值移动**（`let b = a`、`take(a)`、`return a`、
+    /// `return self`），不能拆开搬。
     ///
-    /// Reading a copyable field out of a droppable value is not a move of
-    /// anything, so it stays allowed (`mid.payload.tag` reads an `Int`).
+    /// 触发条件不是「容器自己有 `impl Drop`」这一个事实，而是两种「容器会为
+    /// 自己持有的东西负责」的情形：
+    /// - 容器有 `impl Drop`：析构函数可能释放任何手工所有权字段，包括
+    ///   `String`/`Bytes` 这种不进 `Drop` 表的内建（它们由调用方
+    ///   `free_string` 手工释放），所以只要搬走的不是位拷贝，就是洞；
+    /// - 容器自己没有 `Drop`，但字段析构链上挂着可析构类型：搬走那个字段
+    ///   同样穿洞。
+    ///
+    /// 读可复制字段（`guard.tag` 是 `Int`）不是搬，放行。析构函数体是唯一
+    /// 例外：`fn drop(move self)` 的本职工作就是把 `self` 手里的字段交出去
+    /// （`free_string(self.text)`），而它不再登记 `self` 的析构，所以合法。
     fn reject_field_move_out_of_a_drop_type(
         &self,
         source: &Operand,
@@ -944,9 +954,8 @@ impl<'a> BodyAnalyzer<'a> {
         let Some(first_projection) = place.projections.first() else {
             return;
         };
-        // A path that walks through a raw pointer does not name a value any
-        // container of this frame owns: `*self.record` reads whatever the
-        // pointer points at, and no scope exit destroys it.
+        // 走原始指针的路径命名的不是本帧拥有的值：`*self.record` 读的是指针
+        // 指向的东西，没有作用域出口会析构它。
         if place
             .projections
             .iter()
@@ -954,39 +963,56 @@ impl<'a> BodyAnalyzer<'a> {
         {
             return;
         }
-        // Every kind of container element that leaves the container behind: a
-        // struct field, a tuple slot, an array element.
+        // 析构函数体是唯一允许拆 `self` 的地方：它搬字段正是析构的职责。
+        if self.is_destructor_receiver_place(place) {
+            return;
+        }
+        // 枚举 payload 的搬出走 `BindPattern`，不走投影，由
+        // `reject_enum_payload_move` 负责；这里只管字段、元组槽位、数组元素。
         let element = match first_projection {
             ProjectionElem::Field(field) => format!("field `{field}`"),
             ProjectionElem::TupleIndex(index) => format!("tuple slot {index}"),
-            ProjectionElem::Index(_) => "an element".to_owned(),
+            ProjectionElem::Index(index) => {
+                // 元组下标在 MIR 里与数组下标共用 `Index` 投影，按容器类型
+                // 决定措辞：`t[0]` 说的是「tuple slot 0」而不是「an element」。
+                match (self.local_ty(place.base), &**index) {
+                    (Some(Ty::Tuple(_)), Operand::Constant(Constant::Integer { value, .. })) => {
+                        format!("tuple slot {}", value.trim())
+                    }
+                    _ => "an element".to_owned(),
+                }
+            }
             ProjectionElem::Deref => return,
         };
         let Some(moved_ty) = self.place_ty(place) else {
             return;
         };
-        if !self.typeck.drop_impls().needs_drop(&moved_ty) {
-            return;
-        }
         let Some(ty) = self.local_ty(place.base) else {
             return;
         };
-        // The container has to own something for this to be a hole in its own
-        // drop glue; a container of copyable fields would be copied, and the
-        // moved value leaves nothing behind for anyone to destroy.
-        if !self.typeck.drop_impls().contains_ty(&ty) {
+        let has_own_drop = self.typeck.drop_impls().method(&ty).is_some();
+        let owns_field_glue = self.typeck.drop_impls().contains_ty(&ty);
+        // 容器不为自己手里的东西负责（没有 `Drop`、字段析构链也断在可复制处），
+        // 搬走一部分不会留下任何会再被释放的洞。
+        if !has_own_drop && !owns_field_glue {
             return;
         }
-
         let name = self.body.local(place.base).name.clone();
-        // Say which of the two ways `ty` owns the value: a type with its own
-        // destructor runs it, and a type without one destroys the field as part
-        // of its field glue. Both leave the same hole, but the diagnostic is
-        // the one place a reader learns which case they hit.
-        let owns = if self.typeck.drop_impls().method(&ty).is_some() {
+        // 两种情形的措辞不同，因为读者要知道是哪条规则挡住了自己：
+        // 有自有 `Drop` 时搬走任何非位拷贝的部分都不行（析构函数可能手工
+        // 释放任何字段）；只有字段析构链时，只有搬走「带析构的那部分」才
+        // 穿洞，搬可复制部分不产生第二个所有者。
+        let owns = if has_own_drop {
+            if self.is_copyable_part(&moved_ty) {
+                return;
+            }
             format!("type `{ty}` implements `Drop`")
         } else {
-            format!("type `{ty}` owns a value of type `{moved_ty}`, which has a destructor")
+            if self.typeck.drop_impls().needs_drop(&moved_ty) {
+                format!("type `{ty}` owns a value of type `{moved_ty}`, which has a destructor")
+            } else {
+                return;
+            }
         };
         reporter.diagnostics.push(
             Diagnostic::error(format!(
@@ -996,6 +1022,140 @@ impl<'a> BodyAnalyzer<'a> {
                 "this move leaves a hole in a value its destructor still expects to be whole",
             )),
         );
+    }
+
+    /// 判断 `place` 是否就是析构函数体的接收者（`fn drop(move self)` 里的
+    /// `self`）。
+    ///
+    /// 只有「当前 body 是某个 trait 实现里的 `drop` 方法」且「place 的基局部
+    /// 是接收者」时成立。析构函数体不再登记接收者的析构（见 `ql-mir` 的
+    /// `is_destructor_body`），因此它把 `self` 的字段交出去不会二次释放；
+    /// 反过来，普通 `move self` 方法里的 `self` 仍会登记析构，搬字段必须报错。
+    fn is_destructor_receiver_place(&self, place: &Place) -> bool {
+        let LocalOrigin::Receiver = self.body.local(place.base).origin else {
+            return false;
+        };
+        self.is_in_destructor_body()
+    }
+
+    /// 当前 body 是否是某个 trait 实现里的 `drop` 方法。
+    fn is_in_destructor_body(&self) -> bool {
+        let BodyOwner::ImplMethod { item, .. } = self.body.owner else {
+            return false;
+        };
+        if self.function.name != "drop" {
+            return false;
+        }
+        matches!(
+            &self.hir.item(item).kind,
+            ItemKind::Impl(impl_block) if impl_block.trait_ty.is_some()
+        )
+    }
+
+    /// 一个值能否「复制着离开」容器而不在容器里留洞。
+    ///
+    /// 标量、原始指针、以及不带析构的普通聚合都是位拷贝：容器里那个值仍然
+    /// 完整有效，读出去不构成移动。`String`/`Bytes` 是两个特殊的内建：它们
+    /// 不在 `Drop` 表里（用户不能给它们实现 `Drop`，只能 `free_string`/
+    /// `release_bytes` 手工释放），但一份拷贝就是第二个所有者，所以这里按
+    /// 「不可复制」处理；否则 `return self.text` 这种搬法会绕过整值移动规则。
+    fn is_copyable_part(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Builtin(BuiltinType::String | BuiltinType::Bytes) => false,
+            Ty::Builtin(_) | Ty::Pointer { .. } => true,
+            Ty::Array { element, .. } => self.is_copyable_part(element),
+            Ty::Tuple(items) => items.iter().all(|item| self.is_copyable_part(item)),
+            // 「不带析构的普通聚合」在本语言里可复制（`struct Plain { value: Int }`
+            // 可以连读两次），所以只有 `Drop` 表说它拥有东西时才不可复制。
+            Ty::Item { .. } => !self.typeck.drop_impls().needs_drop(ty),
+            Ty::Unknown
+            | Ty::Generic(_)
+            | Ty::Import { .. }
+            | Ty::Named { .. }
+            | Ty::TaskHandle(_)
+            | Ty::Callable { .. } => false,
+        }
+    }
+
+    /// 拒绝从枚举 payload 里搬出「有主」的值。
+    ///
+    /// 枚举自己没有析构 glue（见 `ql-mir` 的 `emit_aggregate_takes_ownership`：
+    /// 构造枚举时不从来源局部里拿所有权，枚举值退出作用域也不销毁 payload）。
+    /// 但 `match` 把 payload 绑进绑定时会按普通绑定登记析构，于是同一个值出现
+    /// 两个所有者：来源局部作用域出口析构一次，绑定析构一次。按「带析构的值
+    /// 只能整值移动」的规则，这种拆 payload 的搬出直接拒绝；要取出整值就把
+    /// 它作为整体传进/传出，而不是从枚举里抠出来。
+    ///
+    /// 只看不可复制 payload（`Box[Owned]`）；`Option[String]` 的 payload 是
+    /// `String`，它没有自动析构，抠出来不会二次释放，保持现状以便 stdlib 继续用。
+    fn reject_enum_payload_move(
+        &self,
+        pattern: hir::PatternId,
+        _source: &Operand,
+        span: ql_span::Span,
+        reporter: Option<&mut Reporter>,
+    ) {
+        let Some(reporter) = reporter else {
+            return;
+        };
+        // 析构函数体里 match 自己的 payload 正是把字段交出去的地方：
+        // 它不再登记 `self` 的析构，抠出来恰好释放一次。
+        if self.is_in_destructor_body() {
+            return;
+        }
+        // 这个语句是不是在拆枚举？MIR 的 payload 绑定语句只带模式与来源，而
+        // 来源通常是 match 的临时局部（没有类型记录），所以按模式的匹配类型
+        // 判断：类型检查器为每个模式记下它匹配的那个值的类型，变体模式的匹配
+        // 类型就是枚举本身。
+        let Some(pattern_ty) = self.typeck.pattern_ty(pattern) else {
+            return;
+        };
+        let Ty::Item { item_id, .. } = pattern_ty else {
+            return;
+        };
+        if !matches!(self.hir.item(*item_id).kind, ItemKind::Enum(_)) {
+            return;
+        }
+        let Some(payload_ty) = self.droppable_pattern_binding_ty(pattern) else {
+            return;
+        };
+        reporter.diagnostics.push(
+            Diagnostic::error(format!(
+                "cannot move a payload out of an enum value because the payload is a value of \
+                 type `{payload_ty}`, which has a destructor"
+            ))
+            .with_label(Label::new(span).with_message(
+                "the binding would own a second copy of a value the enum value still owns, so \
+                 it would be destroyed twice",
+            )),
+        );
+    }
+
+    /// 模式里第一个「有主」（可析构）绑定的类型，没有则 `None`。
+    fn droppable_pattern_binding_ty(&self, pattern: hir::PatternId) -> Option<Ty> {
+        let pattern = self.hir.pattern(pattern);
+        match &pattern.kind {
+            hir::PatternKind::Binding(local) => {
+                let local = *self.binding_locals.get(local)?;
+                let ty = self.local_ty(local)?;
+                self.typeck.drop_impls().needs_drop(&ty).then_some(ty)
+            }
+            hir::PatternKind::Tuple(items) | hir::PatternKind::Array(items) => items
+                .iter()
+                .find_map(|item| self.droppable_pattern_binding_ty(*item)),
+            hir::PatternKind::TupleStruct { items, .. } => items
+                .iter()
+                .find_map(|item| self.droppable_pattern_binding_ty(*item)),
+            hir::PatternKind::Struct { fields, .. } => fields
+                .iter()
+                .find_map(|field| self.droppable_pattern_binding_ty(field.pattern)),
+            hir::PatternKind::Path(_)
+            | hir::PatternKind::Integer(_)
+            | hir::PatternKind::String(_)
+            | hir::PatternKind::Bool(_)
+            | hir::PatternKind::NoneLiteral
+            | hir::PatternKind::Wildcard => None,
+        }
     }
 
     /// Reject taking the address of a value whose type has a destructor.
