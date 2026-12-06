@@ -78,6 +78,9 @@ pub(crate) fn collect_dependency_module_public_type_declarations(
                     symbol: local_symbol,
                 });
             }
+            // 候选表来自桥接后的依赖源码；查不到说明依赖接口里确实声明了这个
+            // 符号，却没有任何可搬运的声明——这是依赖输入的问题，不是编译器
+            // 不变量错误，所以必须变成可诊断的错误而不是 panic。
             let candidate = type_candidates.get(&ordered_symbol).ok_or_else(|| {
                 DependencyPublicTypeBridgeError::UnsupportedSymbol {
                     symbol: ordered_symbol.clone(),

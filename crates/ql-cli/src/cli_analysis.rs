@@ -26,6 +26,11 @@ pub(crate) fn analyze_source(source: &str) -> Result<(), Vec<Diagnostic>> {
 
 /// Run one analysis step behind a panic boundary, so an internal compiler panic
 /// becomes a diagnostic instead of aborting the whole process.
+///
+///
+/// 为什么在这里兜 panic：单个模块的 lowering/类型检查出错不应该让整个
+/// `ql check`/`ql build` 进程带着栈回溯退出；调用方需要的是带位置的 ICE
+/// 诊断。panic 只作为最后一道防线，正常错误路径一律走 `Result`。
 pub(crate) fn guarded_analysis<T>(run: impl FnOnce() -> T) -> Result<T, Diagnostic> {
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(value) => Ok(value),

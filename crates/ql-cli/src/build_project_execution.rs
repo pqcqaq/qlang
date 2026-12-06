@@ -21,6 +21,8 @@ use crate::project_target_build::{
 /// with. Every target in a plan is built under the same choices, so they travel
 /// through preparation as one value instead of three positional booleans.
 #[derive(Clone, Copy)]
+/// 三个 emit 开关在整条构建路径上同进同出：逐个按位置传递时，每新增一种
+/// emit 都要修改调用链上每一层签名，所以合成一个值一次传到底。
 pub(crate) struct BuildEmitFlags {
     pub(crate) emit_interface: bool,
     pub(crate) emit_overridden: bool,

@@ -488,6 +488,8 @@ pub(crate) fn build_json_target_prep_failure(
             dependency_package,
             dependency_manifest_path,
         } => BuildJsonTargetPrepDetails::new(
+            // 机器可读的 error_kind 是稳定契约（编辑器/CI 按它分支），所以
+            // 新增失败种类时只追加新的字符串，不改动已有取值。
             "dependency-type-unsupported",
             format!(
                 "cannot synthesize direct dependency public type bridge for `{symbol}` because no bridgeable declaration was found"

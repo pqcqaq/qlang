@@ -376,6 +376,9 @@ fn prepare_build_codegen(
             });
         }
         Err(payload) => {
+            // 与 CLI 的 guarded_analysis 同一策略：构建阶段内部 panic 也转成
+            // 头部诊断，让多目标构建能继续处理其余目标并统一汇报，而不是在最
+            // 深的 lowering/codegen 处炸掉整个进程。
             return Err(BuildError::Diagnostics {
                 path: path.to_path_buf(),
                 source: source.clone(),

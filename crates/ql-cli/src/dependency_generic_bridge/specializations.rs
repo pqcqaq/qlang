@@ -194,6 +194,11 @@ pub(crate) fn render_local_function_specializations(
 /// Every render step below needs the same environment; assembling it once keeps
 /// the steps from growing another positional argument each time a binding table
 /// is added.
+///
+/// 一次泛型特化渲染所需的只读环境。
+///
+/// 这些字段此前作为位置参数逐个下传，渲染每多一步就多一个参数；改成在调用点
+/// 组装一次，内部各步骤共享同一份视图，也避免顺序传参时错位。
 struct SpecializationRenderSite<'a> {
     module_import_path: &'a [String],
     function: &'a FunctionDecl,
