@@ -1,4 +1,4 @@
-# ql-runtime 有栈 fiber ABI（S0–S3，ABI v1.2）
+# ql-runtime 有栈 fiber ABI（S0–S4.0，ABI v1.3）
 
 本文档是 `crates/ql-runtime/src/fiber/` 的稳定契约：codegen（S1）之后只依赖这里列出的
 C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由演进。改动签名必须有意识地进行，
@@ -6,11 +6,21 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 
 > v1.2（2026-12-06，S3）：新增 `qlrt_task_detach`（14 → 15 个符号）；`try_join`/`cancel`
 > 的"转后台"由 codegen 组合本表原语完成，既有符号语义不变。规范见 `docs/design/concurrency.md` §7。
+>
+> v1.3（2026-12-06，S4.0）：新增 24 个符号——有界通道 9 个 `qlrt_chan_*`、堆原子单元
+> 11 个 `qlrt_atomic_*`、受控阻塞 worker 4 个 `qlrt_thread_*`（15 → 39）；既有符号
+> 语义不变，仍是 M:1 + 协作式。根上下文可以合法地阻塞在通道/worker 完成包上
+> （`block_root`，不是 `qlrt_task_park`），跨线程等待按规范 §8.3 S-10 不算死锁；
+> 任务句柄仍严格线程亲和，跨线程使用由 owner epoch 校验后 trap（S0 的"未定义行为、
+> 不检测"从 v1.3 起改为"检测并 trap"）。规范见 `docs/design/concurrency.md` §7.1–§7.3、§8.3。
 
 ## 1. 执行模型
 
 - **单线程 M:1**：一个 OS 线程上跑 N 个有栈 fiber，协作式调度。调度器状态是
-  `thread_local`，句柄不可跨线程传递（跨线程使用属于未定义行为，S0 不检测）。
+  `thread_local`；S4.0 起每个任务记录 owner epoch，`join`/`free`/`wake` 等句柄操作
+  跨线程调用会 trap（`cross-thread use of fiber #N: task handles are thread-affine
+  in S4.0 ...`），不再是未定义行为。受控阻塞 worker（§2.4）只执行宿主阻塞操作，
+  不运行 fiber，也不做 work stealing。
 - **根上下文**：线程入口代码（非 fiber 代码）本身也是一个上下文。它调用
   `qlrt_task_yield` 时会把就绪队列跑到暂时排空再返回；它调用 `qlrt_task_join` 时会
   挂起自己，直到目标完成或所有任务都无法推进（此时给出 deadlock 陷阱）。
@@ -27,6 +37,11 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 - **唤醒**：`join` 的目标完成时唤醒其 joiner；`qlrt_task_wake` 唤醒被 park 的任务：
   目标处于 `Blocked` 时立刻入就绪队列，处于 `Running` 时记一次"唤醒许可"
   （`wake_pending`，下一次 `park` 直接返回，不丢事件），`Ready`/`Done` 时无操作。
+- **外部等待（S4.0）**：通道/worker 等由本线程之外推进的等待会把根上下文或 fiber
+  放进 `block_external`。根上下文走 `block_root`（挂起自己、让就绪队列推进），
+  不是 `qlrt_task_park`，因此 `main` 里做阻塞收发合法。就绪队列空而有在线 worker
+  时，调度器阻塞 OS 线程等完成包（规范 S-10，不判死锁）；全部上下文都堵在本线程
+  通道上时，1 s 耐心窗口后带提示 abort。
 
 ## 2. ABI 签名表
 
@@ -50,6 +65,51 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 | `qlrt_task_wake` | `void (task: *mut QlTask)` | 唤醒被 park / join 等待中的任务；对已完成任务无操作 |
 | `qlrt_scope_enter` | `*mut QlScope ()` | 打开 nursery 作用域，可嵌套 |
 | `qlrt_scope_exit` | `void (scope: *mut QlScope)` | 关闭最内层作用域：按 `go` 提交顺序 join 并 free 其内任务；句柄不匹配 / 已关闭 trap |
+
+### 2.1 通道（ABI v1.3，`chan.rs`）
+
+通道是 `std.chan.chan[T]` 的底座：容量 0 = 会合通道；发送/接收无法立即完成时阻塞**调用上下文**，
+阻塞期间调度器继续推进其它任务。元素按 `elem_size` 字节复制。
+
+| 符号 | 签名 | 语义 |
+| --- | --- | --- |
+| `qlrt_chan_new` | `*mut u8 (elem_size: usize, capacity: usize)` | 分配通道；`elem_size` 1..=4096、`capacity` <= 1<<20，越界 trap |
+| `qlrt_chan_send` | `i32 (*mut u8, value: *const u8)` | 复制一个元素入队；满则阻塞；0 = 入队、1 = 已关闭 |
+| `qlrt_chan_recv` | `*mut u8 (*mut u8)` | 取出元素复制到本线程接收缓冲并返回其地址（下次同线程通道操作前有效）；空且未关则阻塞；关闭且空返 null |
+| `qlrt_chan_try_send` | `i32 (*mut u8, *const u8)` | 0 = 入队、1 = 已关闭、2 = would-block |
+| `qlrt_chan_try_recv` | `*mut u8 (*mut u8)` | null = 当前无值（would-block 或关闭且空） |
+| `qlrt_chan_close` | `void (*mut u8)` | 幂等关闭并唤醒全部等待者；缓冲内元素仍可被 recv 排空 |
+| `qlrt_chan_free` | `void (*mut u8)` | 释放；未先 close 或仍有等待者时 trap |
+| `qlrt_chan_capacity` | `usize (*mut u8)` | 设计容量（会合通道为 0） |
+| `qlrt_chan_len` | `usize (*mut u8)` | 当前缓冲元素数（会合通道恒 0） |
+
+### 2.2 原子（ABI v1.3，`atomic.rs`）
+
+单元是 16 字节头（魔数 + 数据宽度）+ 8 字节对齐的数据区；内存序用 `i32`：0=relaxed、
+1=acquire、2=release、3=acq_rel、4=seq_cst。load 只收 0/1/4、store 只收 0/2/4、
+compare-exchange 失败序不得强于成功序；非法组合 trap。
+
+| 符号 | 签名 | 语义 |
+| --- | --- | --- |
+| `qlrt_atomic_alloc` / `qlrt_atomic_free` | `*mut u8 (bytes: usize)` / `void (*mut u8)` | 分配/释放单元（1..=4096 字节） |
+| `qlrt_atomic_load_i64` / `store_i64` | `i64 (*mut u8, i32)` / `void (*mut u8, i64, i32)` | 8 字节读写 |
+| `qlrt_atomic_fetch_add_i64` | `i64 (*mut u8, delta: i64, i32)` | 原子加，返回旧值 |
+| `qlrt_atomic_compare_exchange_i64` | `i64 (*mut u8, expected: i64, desired: i64, success: i32, failure: i32)` | 成功写入 desired；返回旧值（等于 expected 即成功） |
+| `qlrt_atomic_load_u8` / `store_u8` | `u8 (*mut u8, i32)` / `void (*mut u8, u8, i32)` | 1 字节单元 |
+| `qlrt_atomic_load_ptr` / `store_ptr` | `*mut u8 (*mut u8, i32)` / `void (*mut u8, *mut u8, i32)` | 指针宽度单元 |
+| `qlrt_atomic_fence` | `void (i32)` | 栅栏 |
+
+### 2.3 受控阻塞 worker（ABI v1.3，`thread.rs` + `owner.rs`）
+
+worker 池大小 = `available_parallelism` 夹到 2..=4；worker 只执行宿主阻塞操作，完成后把
+"唤醒目标"投递回 owner 线程的队列（Mutex + Condvar），绝不跨线程解引用任务指针。
+
+| 符号 | 签名 | 语义 |
+| --- | --- | --- |
+| `qlrt_thread_sleep` | `void (millis: u64)` | 在 worker 上睡眠，调用上下文 park 到完成包到达（S-10） |
+| `qlrt_thread_spawn_blocking` | `u64 (function: extern "C" fn(*mut u8), env: *mut u8, env_size: usize)` | 投递 thunk；`env` 所有权移交并在完成后释放；`env_size > 0` 且 `env` null trap |
+| `qlrt_thread_wait` | `i32 (job_id: u64)` | 等待完成：0 = 完成、1 = 未知/已回收 id |
+| `qlrt_thread_workers` | `usize ()` | 池大小 |
 
 内部符号（不是 ABI，仅供本 crate 使用）：
 
@@ -113,13 +173,24 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 | detach 已 join 的任务 | `detach of fiber #N: the task was already joined` |
 | fiber 结束时仍有未关闭作用域 | `fiber #N finished with N scope(s) still open` |
 | 非 x86_64-windows 目标上使用 fiber | `fiber bootstrap trampoline is unavailable on this target` |
+| 跨线程使用任务句柄 | `cross-thread use of fiber #N: task handles are thread-affine in S4.0 (owner epoch A, current thread epoch B); only the owner thread may join, free or wake a task` |
+| 通道未 close 就 free | `qlrt_chan_free: channel is still open; call qlrt_chan_close first` |
+| 释放仍有等待者的通道 | `qlrt_chan_free: N task(s) are still waiting on this channel` |
+| 通道句柄 null / 魔数不符 | `qlrt_chan: null channel handle` / `invalid channel handle (magic mismatch)` |
+| 通道参数越界 | `qlrt_chan_new: element size N out of range (expected 1..=4096)` / `qlrt_chan_new: capacity N exceeds the limit M` |
+| 原子单元 null / 未对齐 / 魔数不符 | `qlrt_atomic: null atomic cell handle` / `qlrt_atomic: misaligned atomic cell handle` / `qlrt_atomic: invalid atomic cell handle (magic mismatch)` |
+| 原子宽度不足 / 非法内存序 | `qlrt_atomic: cell is N byte(s) wide but this operation needs M` / `qlrt_atomic: memory order N is not valid for a load`（store / compare-exchange 各有对应文本） |
+| worker 池不可用 / 作业丢失 | `qlrt_thread_sleep: the blocking worker pool is unavailable` / `qlrt_thread_wait: ...` |
+| 通道全堵死（1 s 耐心窗口） | `deadlock: no runnable task; ...; all N blocked context(s) are waiting on channels and no other OS thread woke them within 1000ms; the channel's peer can never run on this thread` |
 
 ## 6. 线程与异步
 
-本运行时明确不做：多线程调度、抢占、异步 I/O、`Pin`/状态机、裸机。所有 API 都是同步
-阻塞语义；S2 起语言面是 `go` + `scope` + 仿射 `Task[T]`，旧 `async`/`await`/
-`spawn`/`for await` 与六个 `qlrt_async_*` 钩子已删除（S3 清理了运行时里残留的
-hook/executor 表面），`park/wake` 仍是未来阻塞原语的底座。
+本运行时明确不做：多线程**调度**（work stealing / M:N / 任务在 worker 上运行）、抢占、
+S4.0 的异步 I/O/reactor（S4.3）、`Pin`/状态机、裸机。所有 API 都是同步阻塞语义；
+S4.0 起有一个 2–4 线程的受控阻塞 worker 池（只跑宿主阻塞操作，完成后跨线程投递唤醒），
+这是 S-05 的"外部等待"扩展，不改变 M:1 调度模型。语言面是 `go` + `scope` + 仿射
+`Task[T]`，旧 `async`/`await`/`spawn`/`for await` 与六个 `qlrt_async_*` 钩子已删除
+（S3 清理了运行时里残留的 hook/executor 表面）；`park/wake` 仍是未来阻塞原语的底座。
 
 ## 7. 调试与测试
 
@@ -130,5 +201,9 @@ hook/executor 表面），`park/wake` 仍是未来阻塞原语的底座。
 - 测试：`cargo test -p ql-runtime`。`tests/fiber.rs`（19 例）覆盖交错顺序、join 返回值、
   作用域 join、detached 手动 join、cancel 标志、park/wake、10k 次 spawn/join 无泄漏、
   子进程死锁陷阱，以及 S3 的 detach 所有权/回收、`try_join` + `detach` 组合、
-  根上下文 `cancelled`、保护页溢出 fail-closed、红区兜底路径。`stack.rs` 单测覆盖
-  保护页/红区布局与栈池复用。实测开销见 `target/fiber/report.md`。
+  根上下文 `cancelled`、保护页溢出 fail-closed、红区兜底路径。`tests/chan_atomic_thread.rs`
+  （17 例，实测于 2026-12-06）覆盖通道 FIFO/会合握手、根上下文阻塞收发、关闭后排空、
+  try_* 的 would-block、原子 fetch_add 并发与 compare-exchange 旧值、跨线程 worker 唤醒、
+  任务记录回收、以及 6 个 trap 子进程探针（未 close 就 free、null 句柄、通道全堵死死锁、
+  非法内存序、非法失败序、跨线程任务句柄）。`stack.rs` 单测覆盖保护页/红区布局与栈池
+  复用。实测开销见 `target/fiber/report.md`。

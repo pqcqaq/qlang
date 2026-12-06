@@ -1,11 +1,13 @@
 # 并发模型（规范）
 
-> **Status**: Accepted　**Version**: v1.2　**Date**: 2026-12-06　**Baseline**: `872ae726`
+> **Status**: Accepted　**Version**: v1.3　**Date**: 2026-12-06　**Baseline**: `983cf53a`
 >
 > v1.1（2026-12-06）：S0 落地时补上 `qlrt_scope_spawn`——语句式 `go` 挂到 nursery，句柄式 `qlrt_task_spawn` 保持 detached；ABI 符号 13 → 14（§7）。这是澄清而不是模型变更。
 >
-> v1.2（2026-12-06）：S3 落地。`try_join` 的 `Option[T]` 结果按 §4 T-04 实现（codegen 组合 `qlrt_task_try_join` 查询 + join/detach 分支）；`std.task.detach` 以内部句柄方法实现；新增 ABI 符号 `qlrt_task_detach`（14 → 15，§7），既有符号语义不变。这是澄清 + 纯新增，不是模型变更。
+> v1.2（2026-12-06）：S3 落地。`try_join` 的 `Option[T]` 结果按 §4 T-04 实现（codegen 组合 `qlrt_task_try_join` 查询 + join/detach 分支）；`std.task.detach` 以内部句柄方法实现；新增 ABI 符号 `qlrt_task_detach`（14 → 15，§7），既有符号语义不变。既有符号语义不变。这是澄清 + 纯新增，不是模型变更。
 >
+> v1.3（2026-12-06）：S4.0 落地。ABI v1.2 → v1.3：新增 24 个符号——有界通道 9 个 `qlrt_chan_*`、堆原子单元 11 个 `qlrt_atomic_*`、受控阻塞工作线程 4 个 `qlrt_thread_*`（15 → 39，§7.1–§7.3），既有 15 个符号语义不变。通道/原子经 stdlib （`std.chan`/`std.atomic`/`std.thread`）暴露，M:1 模型不变；根上下文或 fiber 等待本线程之外推进的完成事件时不再被误判为死锁（新 S-10，channel 死锁在耐心窗口后带提示 abort）。这是澄清 + 纯新增，不是模型变更。
+
 > 本文件是 Qlang 并发模型的**唯一事实源**。实现、`.qi` 产物、其他文档与本文件冲突时以本文件为准；要改模型 MUST 先改本文件（§14）。关键词 MUST / MUST NOT / SHOULD / MAY 按 RFC 2119 解释。
 >
 > 本文描述已接受的目标模型；基线 `872ae726` 里仍是旧的 `async` / `await` / `spawn` / `for await` 实现，S2 删除后本文件全部生效。文中代码示例一律是最终语义。
@@ -22,7 +24,7 @@
 | 并发入口 | 调用点前缀 `go f(args)`，求值为 `Task[T]` | C-02/C-05 |
 | 执行体 | 每任务一条独立**固定大小栈**的 fiber；函数体原样运行 | §8.1 |
 | 任务值 | `Task[T]` 仿射句柄，MUST 恰好消费一次 | T-01/T-03 |
-| ABI | 15 个 C ABI 导出符号（§7，v1.2），S1 起冻结 | A-01 |
+| ABI | 39 个 C ABI 导出符号（§7，v1.3）：15 个任务/作用域 + 9 个通道 + 11 个原子 + 4 个受控 worker；S1 起冻结 | A-01 |
 
 最小的并发程序（最终语义）：
 
@@ -162,9 +164,9 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 
 ## 7. 运行时 ABI
 
-**结论**：并发原语共 15 个 C ABI 符号（12 个 `qlrt_task_*` + 3 个 `qlrt_scope_*`：`spawn`/`enter`/`exit`），由 `ql-runtime` 导出、codegen 只声明。
+**结论**：并发原语共 39 个 C ABI 符号，由 `ql-runtime` 导出、codegen 只声明：15 个 fiber 任务/作用域符号（12 个 `qlrt_task_*` + 3 个 `qlrt_scope_*`，v1.2，见下表）、9 个通道符号（`qlrt_chan_*`，v1.3）、11 个原子符号（`qlrt_atomic_*`，v1.3）与 4 个受控阻塞 worker 符号（`qlrt_thread_*`，v1.3）。通道与原子**不是语言内建类型**：语言层没有 `Ty::Chan`/`Ty::Atomic`，也没有泛型 `Drop`，因此以 stdlib 泛型包 + 不透明 heap 句柄的形式落在 `std.chan`/`std.atomic`；M:1 调度模型（S-05）与 §8 的语义不变。
 
-- **A-01 稳定性。** 下表是 ABI v1.2（v1.1 + S3 新增的 `qlrt_task_detach`）。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
+- **A-01 稳定性。** 下表是 ABI v1.2 的 15 个 fiber 符号（v1.1 + S3 新增的 `qlrt_task_detach`）；v1.3 新增的通道/原子/worker 符号在 §7.1–§7.3，命名空间分别是 `qlrt_chan_*`/`qlrt_atomic_*`/`qlrt_thread_*`。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
 - **A-02 约定。** 所有符号 `extern "C"`、`#[no_mangle]`；panic MUST NOT 跨 fiber 边界展开（跨边界即 abort）；指针参数 MUST 非空。
 
 | 符号 | C 签名 | 语义 |
@@ -188,6 +190,83 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 - **A-04 链接方式（S1.5 接线，实测于 2026-12-06）。** codegen 对 15 个符号只发 `declare`，不在产物里内联运行时；可执行产物必须把 `ql-runtime` 的静态库交给链接器：`ql build/run/test <path> --link-input <libql_runtime.a>`（可重复，路径按调用目录解析）。`crates/ql-runtime` 的 `crate-type` 同时是 `["rlib", "staticlib"]`（Rust 侧仍按 rlib 依赖）。Windows 上 `ql-runtime` 的 staticlib 是 `x86_64-pc-windows-gnu` ABI（需 `rustup target add x86_64-pc-windows-gnu`）；driver 在存在外部链接输入时自动追加 `ws2_32`/`userenv`/`bcrypt`/`ntdll` 等 Rust std 需要的系统库，纯 QL 链接行为不变。没传 `--link-input` 时链接期报 `undefined symbol: qlrt_task_*`，不会退化成同步调用。
 
 - **A-03 绑定与所有权。** `join` = `qlrt_task_join` + 读结果 + `qlrt_task_free`；`try_join` 未完成时 = `qlrt_task_try_join` 为假 → 转后台；`cancel` = `qlrt_task_cancel` + 转后台；`detach` = 转后台。转后台任务 MUST 在结束后由运行时释放记录、栈与结果缓冲。语句式任务由 `qlrt_scope_exit` 统一 join + free，调用方 MUST NOT 再手动 `qlrt_task_free`（S0 对挂靠 scope 的任务 free 会 trap）。`env` 与结果缓冲归任务所有；`join` 把结果所有权移交给调用者后任务即释放；栈归任务，`qlrt_task_free` 归还栈池。
+- **A-05 通道/原子/worker 句柄规则（v1.3）。** 通道句柄：`send` 按值复制入队、`recv` 按值复制出队（`chan[T]` 的元素是复制语义）；句柄 MUST NOT 在 QL 层复制（复制句柄会 double free，文档约定禁止）；`free` MUST 在 `close` 之后调用且等待者已退出，否则 trap。原子单元：单元本身是堆分配、可跨线程原子访问（happens-before 由内存序建立），但 `free` MUST 由分配线程在线程退出前完成；魔数/宽度/内存序校验失败一律 trap。worker 作业：`qlrt_thread_spawn_blocking` 返回的 id 由 `qlrt_thread_wait` 消费并回收，未知 id 返回 1；`env` 所有权随作业移交并在完成后释放；worker 不运行 fiber、不持有任务指针。**任务句柄仍严格线程亲和**：跨线程 `join`/`free`/`wake` 按 owner epoch 校验 trap。
+
+### 7.1 通道 ABI（v1.3，实测于 2026-12-06）
+
+**结论**：有界 FIFO 通道，容量 0 表示会合通道；发送/接收在无法立即完成时阻塞**调用上下文**
+（fiber 走 `block_current`，根上下文走 `block_root`，因此 `main` 里阻塞收发是合法路径，
+不会触发 `qlrt_task_park` 的根上下文 trap）。
+
+| 符号 | C 签名 | 语义 |
+|---|---|---|
+| `qlrt_chan_new` | `*mut u8 (elem_size: usize, capacity: usize)` | 分配通道。`elem_size` MUST 在 `1..=4096`，`capacity` MUST `<= 1<<20`（越界 trap）；返回不透明句柄 |
+| `qlrt_chan_send` | `i32 (*mut u8, value: *const u8)` | 复制 `elem_size` 字节入队；缓冲满时阻塞直到有空间；返 0 = 已入队、1 = 通道已关闭（MUST NOT 入队） |
+| `qlrt_chan_recv` | `*mut u8 (*mut u8)` | 取出一个元素并复制到本线程的接收缓冲，返回其地址（下次同线程通道调用前有效）；空且未关时阻塞；关闭且空返 null |
+| `qlrt_chan_try_send` | `i32 (*mut u8, *const u8)` | 0 = 已入队、1 = 已关闭、2 = 当前不可发送（would-block；会合通道无等待接收者时为 2） |
+| `qlrt_chan_try_recv` | `*mut u8 (*mut u8)` | null = 当前没有值（would-block 或已关闭且空，对 `Option[T]` 等价） |
+| `qlrt_chan_close` | `void (*mut u8)` | 幂等置关闭位并唤醒全部等待者；缓冲中剩余元素仍可 `recv` |
+| `qlrt_chan_free` | `void (*mut u8)` | 释放通道；**未先 `close` 时 trap**（`qlrt_chan_free: channel is still open; ...`），仍有等待者时同样 trap |
+| `qlrt_chan_capacity` | `usize (*mut u8)` | 设计容量（会合通道为 0） |
+| `qlrt_chan_len` | `usize (*mut u8)` | 当前缓冲元素数（会合通道恒为 0） |
+
+- **CH-01 FIFO 与所有权。** 通道只有一个 FIFO；发送按值复制，接收方拿到副本（`chan[T]` 的
+  `T` 是 `Copy` 风格的按值语义）。通道句柄与元素所有权约定见 A-05。
+- **CH-02 关闭。** 关闭后 `send` 失败（返回 false）、`recv` 先排空再返回 `None`、`try_*` 报
+  已关闭。没有自动关闭：语言层没有泛型 `Drop`，`chan[T]` 的释放是显式的
+  `free(move self)`（内部先 `close`）。`chan[T]` **不可复制**是文档约定（结构体本身可复制，
+  复制句柄会 double free）。
+- **CH-03 阻塞与死锁。** 发送/接收是 S-06 调度点；阻塞时运行时把等待者登记到通道，并在
+  凑齐 FIFO 语义后唤醒。所有上下文都堵在同线程通道上时，运行时在 1 s 耐心窗口后带提示
+  abort（`deadlock: ... all N blocked context(s) are waiting on channels ...`）。等待由其它
+  线程推进的通道（例如受控 worker/跨线程投递）时按 S-10 处理，不算死锁。
+
+### 7.2 原子 ABI（v1.3，实测于 2026-12-06）
+
+**结论**：原子单元是**堆单元**（`std.atomic` 只持有 `*mut U8`），因为语言层拒绝对
+`&self.field` 取址，无法把字段交给原子指令。内存序用 `Int` 传递，五档且数值稳定。
+
+| 符号 | C 签名 | 语义 |
+|---|---|---|
+| `qlrt_atomic_alloc` | `*mut u8 (bytes: usize)` | 分配零初始化单元（1..=4096 字节；16 字节头 + 8 字节对齐数据区） |
+| `qlrt_atomic_free` | `void (*mut u8)` | 释放单元 |
+| `qlrt_atomic_load_i64` | `i64 (*mut u8, order: i32)` | 读 8 字节 |
+| `qlrt_atomic_store_i64` | `void (*mut u8, value: i64, order: i32)` | 写 8 字节 |
+| `qlrt_atomic_fetch_add_i64` | `i64 (*mut u8, delta: i64, order: i32)` | 原子加，返回**旧值** |
+| `qlrt_atomic_compare_exchange_i64` | `i64 (*mut u8, expected: i64, desired: i64, success: i32, failure: i32)` | 成功则写 `desired`；返回**旧值**（等于 `expected` 即成功） |
+| `qlrt_atomic_load_u8` / `qlrt_atomic_store_u8` | `u8 (*mut u8, order)` / `void (*mut u8, u8, order)` | 1 字节单元 |
+| `qlrt_atomic_load_ptr` / `qlrt_atomic_store_ptr` | `*mut u8 (*mut u8, order)` / `void (*mut u8, *mut u8, order)` | 指针宽度单元 |
+| `qlrt_atomic_fence` | `void (order: i32)` | 栅栏 |
+
+- **AT-01 内存序编码。** `0 = relaxed`、`1 = acquire`、`2 = release`、`3 = acq_rel`、
+  `4 = seq_cst`；stdlib 的默认顺序是 `4`（顺序一致），弱序只有显式 `*_with(order)` 才拿到。
+  load 只接受 0/1/4，store 只接受 0/2/4，compare-exchange 的失败序不得强于成功序；越界或
+  非法组合在 ABI 边界 trap（不静默降级）。没有 `volatile` 语义（S5 再议）。
+- **AT-02 happens-before。** 所有操作遵守 §8.2 的运行时内存规则：原子操作本身不 park、
+  不经过调度器，可在根上下文与 fiber 里无条件使用；跨线程对同一单元的原子访问是安全的，
+  但 `free` 必须由分配者在线程退出前完成。
+- **AT-03 句柄校验。** 每次访问校验 16 字节头的魔数与数据宽度（拿 8 字节句柄去 `load` 1 字节
+  单元会 trap），不做静默越界。
+
+### 7.3 受控阻塞 worker ABI（v1.3，实测于 2026-12-06）
+
+**结论**：S4.0 的"外部等待"用固定大小的受控阻塞 worker 池实现；worker **不跑 fiber**，
+只执行宿主阻塞操作并把完成包投递回 owner 线程的队列（不做 work stealing，不扩 M:N）。
+语言层没有函数指针类型，QL 无法把任意函数交给 worker，因此 S4.0 唯一用户可见原语是
+`std.thread.sleep(ms)`；通用 `spawn_blocking` 的 C ABI 先落地，QL 表面留到有函数值以后。
+
+| 符号 | C 签名 | 语义 |
+|---|---|---|
+| `qlrt_thread_sleep` | `void (millis: u64)` | 在 worker 上睡眠，调用上下文 park 直到完成包到达（S-10） |
+| `qlrt_thread_spawn_blocking` | `u64 (function: extern "C" fn(*mut u8), env: *mut u8, env_size: usize)` | 投递任意 thunk 到 worker 池，`env` 所有权移交（完成后释放） |
+| `qlrt_thread_wait` | `i32 (job_id: u64)` | 等待作业完成；0 = 完成、1 = 未知/已回收 id |
+| `qlrt_thread_workers` | `usize ()` | 当前池大小（`available_parallelism` 夹到 2..=4） |
+
+- **TH-01 owner 线程与唤醒。** 每个作业记录所属 owner 的 epoch；worker 完成后只把
+  "唤醒目标"投递到该 owner 的队列（Mutex+Condvar），owner 在 park/yield 时排空队列并唤醒
+  对应任务。跨线程绝不直接解引用任务指针。-- `[RT]`
+- **TH-02 错误。** 池不可用、作业记录丢失、`env_size > 0` 但 `env` 为 null 都是确定文本 trap；
+  `qlrt_thread_wait` 对未知 id 返回 1 而不是 abort。
 
 ## 8. 栈、内存、调度与取消
 
@@ -207,6 +286,7 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 - **S-07 抢占。** v1 MUST NOT 依赖抢占；S3 MAY 提供平台 tick 抢占（默认关），开启后 MUST 只保证“CPU 密集任务最终被切”，不保证时限与公平。
 - **S-08 死锁。** 所有 fiber 都 blocked 且就绪队列为空时，运行时 MUST 带诊断 abort（S3；S0 可先 abort 不带诊断），MUST NOT 挂死无输出。
 - **S-09 协作式取消。** `cancel` 只置位；任务 MUST 自己在检查点（循环、阻塞原语前后、S3 起的 `std.task.cancelled()`）观察并返回；运行时 MUST NOT 强制终止、展开或覆盖任务栈。取消即转后台（T-04），不再被 nursery 等待；进程退出时仍在跑的 detach/取消任务 MUST 被直接终止（无 unwind）。
+- **S-10 外部等待不是死锁。** 上下文（根或 fiber）等待由一个线程之外的执行体推进的完成事件时（S4 起：受控阻塞 worker、阻塞 I/O/reactor 的完成包），运行时 MUST 阻塞 OS 线程等待该事件，MUST NOT 报告死锁；死锁判定只在就绪队列为空、本线程没有在线的外部等待者、也没有可等待的完成事件时成立。通道等待若全部堵在本线程且没有外部推进方，运行时 SHOULD 在有限耐心窗口（当前 1 s）后带提示 abort，而不是无限挂起。-- `[RT]`
 
 ## 9. 裸机计划（S5）
 
@@ -262,7 +342,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 | **S1** | 编译器表面：`go`/`scope`/`Task[T]` 全链路、仿射诊断、`.qi` 去前缀、thunk、`concurrency_*` 金样 | S0 已冻结 ABI v1.1（§7） | `cargo test -p ql-cli --test codegen_concurrency_ir` + `[UI]` 负例 + `[EXE]` 新并发例 | 完成（S1.5 接线，实测于 2026-12-06；`codegen_concurrency_ir` 2 passed、fiber 可执行例 106–109 退出码 42/7/0/5、`ql-runtime` staticlib 经 `--link-input` 链入） |
 | **S2** | 旧语法从语言表面移除（`async` / `await` / `spawn` / `for await` 解析即报迁移诊断）；222 个示例迁到 `go`/`Task[T]`；`[IR]` 金样换成 `concurrency_*`；`ql fix --async` codemod；文档更新 | S1 完成 | `cargo test --workspace --no-fail-fast` 全绿；`ql test stdlib` 通过；222 例逐个运行退出码不变；`tests/ui` 含 4 条旧语法负例 | **完成**（实测于 2026-12-06；内部旧 async 表示暂留，见 §11.1） |
 | **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | **完成**（实测于 2026-12-06：`try_join`/`detach`/`cancelled` 全链路；`[RT]` 19 例含保护页/红区溢出与 detach 所有权；`[IR]` 新增 `go_try_join_handle`/`go_handle_detach` 与 S-06 切换点断言；`[EXE]` 112/113；旧 async hook/executor 表面删除，见 §11.2） |
-| **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | 未开始 |
+| **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | **进行中**：S4.0（通道/原子/受控 worker，ABI v1.3）完成，实测于 2026-12-06，见 §11.3；S4.1–S4.4 未开始 |
 | **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | 未开始 |
 
 阶段规则：任一分片 MUST 先补 `[UI]`/`[RT]` 验收再合并；S0 ABI 变更 MUST 同步改 §7 与 task-131。
@@ -284,10 +364,46 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 - **栈溢出。** Windows 用 `VirtualAlloc` + `PAGE_GUARD` 保护页、Linux/Android 用 `mmap` + `mprotect(PROT_NONE)`；任一不可用或分配失败时退回堆栈 + 256 B 红区。受保护栈的溢出由 OS 直接终止进程（fail-closed，没有 qlang 诊断文本）；红区路径在任务入口/恢复处检查，trap 文本 `stack overflow in fiber #N (entry|resume): ...`。`QL_RT_STACK_GUARD=off` 是测试用内部旋钮，强制红区路径。
 - **性能（release，本机 Windows，7 次中位数）。** spawn+join+free 155.1 → 145.7 ns/op（栈池命中抵消保护页分配），上下文切换 8.1 → 8.3 ns（保护栈上恢复检查编译期跳过，红区路径才做边界检查）。
 - **旧 async 内部。** runtime 的 `executor.rs`/`hook.rs`/`signature.rs`、6 个旧 hook 的 IR 声明/定义、analysis 的 async capability 分支已删除（grep 只剩文档/注释/负例断言）。codegen 里 `async_task_handles` 签名链仍保留但不可达、不发射 IR；删除需要重写 codegen 类型推断参数链，记为后续切片。
+### 11.3 S4.0 落地说明（实测于 2026-12-06）
+
+- **ABI v1.3。** 新增 24 个 C ABI 符号（§7.1–§7.3），既有 15 个符号签名与语义不变；`crate-type`
+  仍是 `rlib` + `staticlib`，codegen 只发 `declare`，产物里不内联任何运行时实现。通道/原子/worker
+  的句柄与释放规则见 A-05。
+- **运行时。** `crates/ql-runtime/src/fiber/` 新增 `chan.rs`（有界 FIFO、会合通道、close/free、
+  等待者登记、1 s 通道死锁提示）、`atomic.rs`（heap cell + 五档内存序 + 头校验）、
+  `thread.rs`（2–4 个受控阻塞 worker、完成包跨线程投递）与 `owner.rs`（owner epoch 登记、
+  Mutex+Condvar 唤醒队列）。`sched.rs` 的 `take_next` 改为"排空跨线程唤醒 → 就绪队列 →
+  在线 worker 阻塞等待（S-10） → 通道耐心窗口 → 死锁诊断"，新增 `block_external`/
+  `block_on_chan`/`block_on_worker`/`deliver_wake`；`validate` 增加 owner epoch 校验，任务
+  句柄跨线程使用会 trap（`cross-thread use of fiber #N: task handles are thread-affine in S4.0`）。
+- **stdlib。** 新包 `std.chan`（`chan[T]` + `new/send/recv/try_send/try_recv/close(&self)/free(move self)/capacity/len`；
+  `close(&self)` 与 plan 草案的 `close(move self)` 不同：`free(move self)` 必须在 `close` 之后调用，
+  语言没有析构，`close` 消费句柄会让 `free` 不可达，此偏差记录在此）、`std.atomic`
+  （`AtomicInt`/`AtomicBool`/`AtomicPtr[T]` + 五个 `order_*()` 函数；内存序常量不能用
+  `pub const` 跨包，因 imported value lowering 不支持）、`std.thread`（`sleep`/`workers`）。
+  三个包已加入 `stdlib/qlang.toml` 与 `stdlib/qlang.lock`，`.qi` 由
+  `ql project emit-interface stdlib` 生成（`--check` 干净）；`ql test stdlib --link-input
+  <libql_runtime.a>` 23 passed（原 20 + 新 3），`ql check stdlib` 0。
+- **能力采集。** `ql-analysis` 在 `ExprKind::Call` 的 `Name` 前缀上识别 `qlrt_chan_*`/
+  `qlrt_atomic_*`/`qlrt_thread_*`，新增 capability `fiber-chan`/`fiber-atomic`/`fiber-thread`；
+  `ql runtime <file>` 输出三条 `runtime requirement`；`ql-driver` 的
+  `runtime_requirement_message` 对需要代码但没开链接的构建给出 ABI v1.3 提示。
+- **验收。** `[RT]`：`cargo test -p ql-runtime` 6 unit + 17 `chan_atomic_thread` + 19 `fiber`
+  全绿（含通道 ping-pong、根上下文会合收发、原子 fetch_add 并发、跨线程 worker 唤醒、
+  6 个 trap 子进程探针）；`[EXE]/项目态`：`crates/ql-cli/tests/project_run_s4_abi.rs` 3 例
+  （stdlib 项目 `ql run --link-input` 退出 42、IR fixture declare 7 个符号、`ql runtime` 报三条
+  能力）；`[IR]`：fixture `fixtures/codegen/pass/s4_abi_surface.ql`。数字均为本地实测。
+- **已知限制 / deferred。** `chan[T]` 的副本不可复制仅是文档约定（结构体可复制）；会合通道的
+  `len` 恒为 0；通道死锁提示是启发式（1 s 耐心窗口）；worker 池固定 2–4 且无 work stealing、
+  无 task 指针跨线程释放；owner epoch 的 REGISTRY 只增不删（每线程常量级泄漏）；`std.sync`
+  （Semaphore/WaitGroup）、阻塞 I/O/reactor、M:N 评估属 S4.1–S4.4；`std.io` 的 fiber-aware
+  透明改造推迟到 S4.3。
+
 ## 12. 非目标
 
 - 可增长栈、分段栈、栈复制；"百万任务"类承诺（内存是硬上限，默认 16 KiB/任务）。 - 函数染色、`async` 语法、`Future`/`poll` 生态。
 - 强制取消/栈展开、跨 fiber 异常。 - M:N 多线程调度与 `Send`/`Sync`（S4 评估，属 v2）；跨任务借用/共享可变状态（只能裸指针 + `unsafe`）。
+- S4.0 不做：`select!`/无界通道/`for` over 通道、`Mutex`/`Condvar`（需要泛型 `Drop` 或 RAII 保护）、`volatile` 语义（S5 再议）、work stealing 与任务在 worker 上运行（worker 只执行宿主阻塞操作，不跑 fiber，S-05 不变）。
 
 ## 13. 风险
 

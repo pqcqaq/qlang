@@ -11,9 +11,9 @@
 | 范围 | 入口 |
 | --- | --- |
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
-| CLI 与 project 回归 | `crates/ql-cli/tests/*`（179 个 .rs；2026-12-06 实测，S2 删除了旧 async 表面测试） |
+| CLI 与 project 回归 | `crates/ql-cli/tests/*`（189 个 .rs；2026-12-06 实测，含 S4.0 新增的 `project_run_s4_abi.rs`） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（220 个 .ql）、`tests/codegen/pass/`（103 个 .ll + 6 个 .h + 7 个 .txt；2026-12-06 实测，旧 async 金样已替换为 `concurrency_*`）；裸机平台金样 `fixtures/codegen/bare/pass/`（1 个 .ql）+ `tests/codegen/bare/pass/`（1 个 .ll） |
+| 代码生成 golden | `fixtures/codegen/pass/`（221 个 .ql，含 S4.0 的 `s4_abi_surface.ql`）、`tests/codegen/pass/`（103 个 .ll + 6 个 .h + 7 个 .txt；2026-12-06 实测，旧 async 金样已替换为 `concurrency_*`）；裸机平台金样 `fixtures/codegen/bare/pass/`（1 个 .ql）+ `tests/codegen/bare/pass/`（1 个 .ll） |
 | 失败快照 | `tests/codegen/fail/`（28 个 .ql + 29 个 .stderr；含 10 个 `task_handle_*` 句柄仿射负例，其中 5 个是 2026-12-06 新增的投影/跨函数返回/重绑定/聚合缺口，2026-12-06 实测）、`tests/ui/`（32 组 .ql + .stderr，含 4 条旧语法迁移负例） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
 | 可执行 smoke | `ramdon_tests/`（334 个跟踪文件：`executable_examples` 110 个 .ql、`async_program_surface_examples` 222 个已迁移到 `go`/`Task[T]` 的 .ql、2 个 README；2026-12-06 实测） |
@@ -104,6 +104,10 @@ CLI：`--platform <host|thumbv7m>`、`--linker-script`、`--link-arg`（可重�
 
 S3（实测于 2026-12-06）补齐：`try_join()` 返回 `std.option.Option[T]`（未完成时任务转后台、结果丢弃、返回 `Option.None`），`std.task` 包提供 `yield()` / `cancelled()` / `detach[T](t: Task[T])`；`cancel()` 只置位，由 codegen 紧跟 `qlrt_task_detach` 完成转后台。ABI 升到 v1.2（新增 `qlrt_task_detach`）。`try_join` 的返回值需要调用模块 `use std.option.Option as Option`（单文件 build 不支持 imported value lowering；丢弃结果则无需导入）；`std.task.detach` 的实参类型需可从上下文推出（`let handle: Task[Int] = go f()` 或具体句柄绑定）。旧 async 的 runtime/analysis 表面（`InlineExecutor`、6 个旧 hook、async capability）已删除。
 
+S4.0（实测于 2026-12-06）落地运行时并发原语与三个 stdlib 包：ABI 升到 **v1.3**（新增 24 个符号：9 个 `qlrt_chan_*`、11 个 `qlrt_atomic_*`、4 个 `qlrt_thread_*`，共 39 个）。`std.chan` 提供有界泛型通道 `chan[T]`（`new`/`send`/`recv`/`try_send`/`try_recv`/`close`/`free`/`capacity`/`len`；容量 0 为会合通道；根上下文与 fiber 都可合法阻塞，`main` 里收发不会触发 park trap）；`std.atomic` 提供堆单元原子类型 `AtomicInt`/`AtomicBool`/`AtomicPtr[T]`（load/store/fetch_add/compare_exchange，五档内存序，默认 seq_cst，顺序用 `order_*()` 函数传，因为 `pub const` 跨包值 lowering 尚不支持）；`std.thread` 提供 `sleep(ms)`（受控阻塞 worker 执行、owner park 等完成包，规范 S-10，不算死锁）与 `workers()`。任务句柄仍严格线程亲和：跨线程 `join`/`free`/`wake` 现在**检测并 trap**（owner epoch），不再是未定义行为。能力采集识别 `qlrt_chan_*`/`qlrt_atomic_*`/`qlrt_thread_*`，`ql runtime` 输出 `fiber-chan`/`fiber-atomic`/`fiber-thread`。回归：`cargo test -p ql-runtime`（6 + 17 + 19 例，含 6 个 trap 子进程探针）、`crates/ql-cli/tests/project_run_s4_abi.rs`（3 例：项目态 `ql run --link-input` 退出 42、IR fixture declare 7 个 ABI 符号、`ql runtime` 报三条能力）。规范：[并发模型](/design/concurrency) v1.3 §7.1–§7.3、§8.3 S-10。
+
+三个新 stdlib 包加入 `stdlib/qlang.toml`/`stdlib/qlang.lock` 并签入 `.qi`；`ql test stdlib` 需要 `--link-input <libql_runtime.a>`（新包调用 ABI v1.3 符号；旧 20 个 smoke 不依赖 runtime，纯 `ql test stdlib` 仍会在新包链接期失败）。
+
 ## CLI 与项目
 
 `ql` 已实现 11 个命令入口：version、check、fmt、mir、ownership、runtime、build、run、test、project、ffi。证据：`crates/ql-cli/src/main.rs:120-171`。
@@ -133,7 +137,7 @@ S3（实测于 2026-12-06）补齐：`try_join()` 返回 `std.option.Option[T]`�
 
 `ql project emit-interface` 写包级 `.qi`。`ql project lock` 写 `qlang.lock`。实测均可写。
 
-`ql project emit-interface --check stdlib` 校验已提交的 `.qi` 是否最新。实测 13 个成员（12 个 std 包加 1 个示例）全 `ok interface`，退出 0。
+`ql project emit-interface --check stdlib` 校验已提交的 `.qi` 是否最新。S4.0 实测 17 个成员（16 个 std 包加 1 个示例）全 `ok interface`，退出 0；签入 `.qi` 共 16 个。
 
 并发写入有输出路径级跨进程锁。证据：`crates/ql-driver/src/build.rs:683`（`pub fn acquire_build_output_locks(`）。
 
@@ -151,15 +155,15 @@ S3（实测于 2026-12-06）补齐：`try_join()` 返回 `std.option.Option[T]`�
 
 `stdlib` 是普通 Qlang workspace，不是内置 prelude。证据：`stdlib/qlang.toml`。
 
-成员是 13 个 std 包加 1 个示例：`packages/{array,core,hashmap,in,io,memory,option,out,result,strconv,string,task,test}`（`in` 是 `std.input`、`out` 是 `std.out`、`task` 是 `std.task`，2026-12-06 起计入）与 `examples/starter`。
+成员是 16 个 std 包加 1 个示例：`packages/{array,atomic,chan,core,hashmap,in,io,memory,option,out,result,strconv,string,task,test,thread}`（`in` 是 `std.input`、`out` 是 `std.out`）与 `examples/starter`。
 
-各包规模（`src/lib.ql`，`^pub fn ` 与 `^    pub fn ` 分别计数、行数含空行）。**2026-12-06 复测（当前面，13 包，加了 4 个错误枚举 `code` 之后）**：`std.array` 299 行 / 22 = 12 自由 + 10 方法，`std.core` 154 / 16，`std.option` 83 / 10，`std.result` 103 / 12，`std.test` 53 / 6，`std.string` 835 / **23 = 2 自由 + 21 方法**，`std.memory` 254 / 17，`std.io` 705 / **18 = 11 自由 + 7 方法**，`std.strconv` 266 / **7 = 6 自由 + 1 方法**，`std.hashmap` 625 / **17 = 15 自由 + 2 方法**，`std.out` 741 / 22 = 12 自由 + 10 方法，`std.input` 359 / 4，`std.task` 32 / 3；十三包合计 **177** 个 `pub fn`（**126 个自由函数 + 51 个方法**），`lib.ql` 合计 **4509** 行，`ql test stdlib` **20 passed / 0 failed**。以下 2026-12-05 记录保留作历史：各包规模（`src/lib.ql`，**实测于 2026-12-05**，`^pub fn ` 与 `^    pub fn ` 分别计数、行数含空行）：`std.array` 281 行 / **12 个自由函数 + 10 个方法**（10 个定长 helper 加 `vec_alloc` / `vec_release` 两个分配器入口；`Vec[T]` 的 `new`/`len`/`capacity`/`is_empty`/`at`/`set`/`push`/`pop`/`clear`/`free` 共 10 个方法），`std.core` 155 / 16，`std.option` 83 / 10，`std.result` 103 / 12，`std.test` 54 / 6，`std.string` 825 / **2 个自由函数 + 20 个方法**（`extend String` 19 个方法加 `cell`；自由函数 `adopt` / `join[N](values: [String; N], separator: String)`），`std.memory` 186 / 16，`std.io` 669 / **11 个自由函数 + 6 个方法**（`File` 自己的 `is_open`/`read`/`write`/`seek`/`size` 五个 `&self` 方法加 `close(move self)`；`FileHandle` / `view` / `close_handle` 已删，实测于 2026-12-05），`std.strconv` 252 / 6，`std.hashmap` 615 / **15 个自由函数 + 1 个方法**（`free`），`std.out` 741 / **12 个自由函数 + 10 个方法**（`Line`；`6011cd24` 删掉零调用的 `write_error` / `write_error_line` / `write_error_bytes` / `print_u64` 与 `Line.repeat_byte`），`std.input` 360 / 4。十二包合计 **169** 个 `pub fn`（**122 个自由函数 + 47 个类型上的方法**）。实测命令：`Select-String -Path stdlib\packages\*\src\lib.ql -Pattern '^pub fn '`（122）、`-Pattern '^    pub fn '`（47）。2026-12-05 的三笔变动：`std.memory` 删掉三个 `Block` 字段访问器（`block_address` / `block_size` / `block_is_empty`，19→16，`handle.address` / `handle.size` 直接读字段）、`std.hashmap` 删掉 `state_read` / `state_write` 并就地读 `(*map.state).field`（`pub fn` 不变）；`std.string` 的 10 个只读方法从 `self` 改成 `&self`（`pub fn` 不变）；`std.array` 的 `Vec[T]` 从 11 个 `vec_*` 自由函数改成 10 个方法（21→22 个 `pub fn`，自由函数 21→12，方法 0→10，实测于 2026-12-05）；`std.io` 把 `FileHandle` 收进 `File`（20→17 个 `pub fn`、706→669 行，实测于 2026-12-05）。
+各包规模（`src/lib.ql`，**实测于 2026-12-05**，`^pub fn ` 与 `^    pub fn ` 分别计数、行数含空行）：`std.array` 281 行 / **12 个自由函数 + 10 个方法**（10 个定长 helper 加 `vec_alloc` / `vec_release` 两个分配器入口；`Vec[T]` 的 `new`/`len`/`capacity`/`is_empty`/`at`/`set`/`push`/`pop`/`clear`/`free` 共 10 个方法），`std.core` 155 / 16，`std.option` 83 / 10，`std.result` 103 / 12，`std.test` 54 / 6，`std.string` 825 / **2 个自由函数 + 20 个方法**（`extend String` 19 个方法加 `cell`；自由函数 `adopt` / `join[N](values: [String; N], separator: String)`），`std.memory` 186 / 16，`std.io` 669 / **11 个自由函数 + 6 个方法**（`File` 自己的 `is_open`/`read`/`write`/`seek`/`size` 五个 `&self` 方法加 `close(move self)`；`FileHandle` / `view` / `close_handle` 已删，实测于 2026-12-05），`std.strconv` 252 / 6，`std.hashmap` 615 / **15 个自由函数 + 1 个方法**（`free`），`std.out` 741 / **12 个自由函数 + 10 个方法**（`Line`；`6011cd24` 删掉零调用的 `write_error` / `write_error_line` / `write_error_bytes` / `print_u64` 与 `Line.repeat_byte`），`std.input` 360 / 4。十二包合计 **169** 个 `pub fn`（**122 个自由函数 + 47 个类型上的方法**）。实测命令：`Select-String -Path stdlib\packages\*\src\lib.ql -Pattern '^pub fn '`（122）、`-Pattern '^    pub fn '`（47）。S4.0 新增四包（`std.task` 32 行 / 3 自由函数、`std.chan` 157 行 / **9 个自由 helper + 9 个方法**、`std.atomic` 294 行 / **17 个自由函数（含五个 `order_*` 与 `fence`）+ 22 个方法**、`std.thread` 30 行 / 2），十六包实测合计 **232** 个 `pub fn`（**154 自由函数 + 78 方法**，2026-12-06 实测命令同上）。2026-12-05 的三笔变动：`std.memory` 删掉三个 `Block` 字段访问器（`block_address` / `block_size` / `block_is_empty`，19→16，`handle.address` / `handle.size` 直接读字段）、`std.hashmap` 删掉 `state_read` / `state_write` 并就地读 `(*map.state).field`（`pub fn` 不变）；`std.string` 的 10 个只读方法从 `self` 改成 `&self`（`pub fn` 不变）；`std.array` 的 `Vec[T]` 从 11 个 `vec_*` 自由函数改成 10 个方法（21→22 个 `pub fn`，自由函数 21→12，方法 0→10，实测于 2026-12-05）；`std.io` 把 `FileHandle` 收进 `File`（20→17 个 `pub fn`、706→669 行，实测于 2026-12-05）。
 
 **历史值（保留作对照，勿再引用）**：本轮之前本段写 `std.string` 565 / 22、`std.memory` 236 / 29、`std.io` 478 / 13、`std.hashmap` 545 / 16、`std.strconv` 206 / 6，合计 155——那批数与当时的 HEAD 也有出入；随后按 `61fbcbf4` 快照订正为 159（152 自由 + 7 方法）；`5d335d15`（删 13 个冗余 `pub fn`）与 `array`/`string`/`memory` 的重写之后是 146；**`c35b615c`（2026-12-02）把 `std.io` 换成 `File` + `FileHandle` 两个类型之后是 149**（`io` 的 `pub fn` 从 17 涨到 20、自由函数从 11 涨到 12、方法从 6 涨到 8）；**2026-12-03 起 `std.out` 与 `std.input` 两个包计入，当时是 178 = 140 自由 + 38 方法；2026-12-04 复测是 176 = 138 自由 + 38 方法**（`std.array` 的 `vec_*` 从 12 收敛到 11、`std.memory` 删掉见证指针入口 `type_size`，`std.array` 与 `std.memory` 各少两个与一个自由函数）。
 
 每个包有 `qlang.toml`、`std.<pkg>.qi`、`src/lib.ql`、`tests/smoke.ql`。
 
-`ql project targets stdlib` 列出 13 个 std 包加 1 个示例，各自 `lib: src/lib.ql`。
+| `ql project targets stdlib` 列出 16 个 std 包加 1 个示例，各自 `lib: src/lib.ql`。 |
 
 `ql check --sync-interfaces stdlib` 退出 0，并逐包回报 `ok:`（2026-12-06 实测 15 行 `ok:`，0 error）；但**它只校验、不重写**已提交的 `.qi`——源文件改过后要写盘得用 `ql project emit-interface stdlib/packages/<pkg>/qlang.toml`（或 `ql project emit-interface stdlib`），再 `project emit-interface --check` 应回 14 个 `ok interface`。
 
@@ -194,7 +198,7 @@ trait method bridge 有真实运行 smoke：`Reader for Box` 的 `read` 跨包�
 
 跨包后端仍保守。**订正（2026-12-03）**：依赖包 `extend <builtin>` 的方法**按裸名**导入后直接调用或当值用，已可用（`use dep.String.{size}` 后 `size(text)` 与 `apply(size, text)` 都 exit 42，证据 `crates/ql-cli/tests/project_run_dependency_builtin_method_values.rs`）——bridge 现在会为裸名补一个自由函数转发到同一个 `__ql_bridge_method_...` 导出。仍未接通：**普通导入的泛型函数**当值（`use std.option.is_none` 后 `check(is_none, ..)`）、依赖包里的**类型构造/关联函数**走裸名（`use std.result.ok` 后 `ok(..)`），以及跨包泛型参数类型本身。证据：`crates/ql-codegen-llvm/src/emitter.rs:7133`（**行号订正于 2026-12-04**；原引 `:7065` 与更早的 `:7057` 已因后续提交移动）。
 
-`ql test stdlib` 当前 13 passed / 0 failed（**2026-12-03 实测**：清掉 `stdlib/packages/*/target` 与 `*.ql-build.lock` 后跑 `target/lead9/debug/ql.exe test stdlib`，输出 `test result: ok. 13 passed; 0 failed`，exit 0）。**订正（2026-12-02）**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，同一条命令 exit 1……那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原”——**这句现在不成立**：`impl Drop for File` 已随 `c35b615c` 落地。**2026-12-05 订正**：`std.io` 现在只有 `File` 一个类型——唯一所有者，文件动作是 `&self` 方法，`close` 是 `move self`，record 由 `impl Drop` 释放；`FileHandle`（可复制视图）、`File.view`、`close_handle` 已在 2026-12-05 的 `&self` 收口里删除，不再有“拥有者 + 可复制视图”两个类型。13 passed 是在这个单类型面上测的。**2026-12-06 复测（W2 phase2）**：`ql test stdlib` → `test result: ok. 20 passed; 0 failed`（exit 0），`ql check stdlib` exit 0；20 对应当时 20 个 target。上面 13 的句子保留为 2026-12-03 的历史记录。
+`ql test stdlib` 当前 **23 passed / 0 failed**（**2026-12-06 实测**，需带 `--link-input <libql_runtime.a>`，因为 S4.0 的三个新包调用 ABI v1.3 符号；纯 `ql test stdlib` 会在这三个 smoke 的链接期失败）；基线（S3 末）是 20 passed / 0 failed（**2026-12-06 实测**：清掉 `stdlib/packages/*/target` 与 `*.ql-build.lock` 后跑 `ql.exe test stdlib`，输出 `test result: ok. 13 passed; 0 failed`，exit 0）。**订正（2026-12-02）**：本句旧版写“当时工作树另有会话在改 `stdlib/packages/io`，同一条命令 exit 1……那次改动是一次未落地的 `impl Drop for File` 尝试，已被还原”——**这句现在不成立**：`impl Drop for File` 已随 `c35b615c` 落地。**2026-12-05 订正**：`std.io` 现在只有 `File` 一个类型——唯一所有者，文件动作是 `&self` 方法，`close` 是 `move self`，record 由 `impl Drop` 释放；`FileHandle`（可复制视图）、`File.view`、`close_handle` 已在 2026-12-05 的 `&self` 收口里删除，不再有“拥有者 + 可复制视图”两个类型。13 passed 是在这个单类型面上测的。**2026-12-06 复测（W2 phase2）**：`ql test stdlib` → `test result: ok. 20 passed; 0 failed`（exit 0），`ql check stdlib` exit 0；20 对应当时 20 个 target。上面 13 的句子保留为 2026-12-03 的历史记录。
 
 失败已修（2026-11-29）。此前报的是链接期缺 bridge 符号（`undefined reference to __ql_bridge_std_core_implies_bool` 等），但真因是**静态库链接顺序**（消费者要排在被依赖库之前，GNU ld 单遍顺序扫描），不是符号缺失——bridge 符号本身一直生成完整。
 
@@ -281,7 +285,7 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 - dependency-aware backend：缺跨包值 lowering。已做到 public 常量、函数、`extern "c"`、类型与方法桥接。
 - stdlib 测试：13 个 smoke 全部通过（2026-12-03 复测：`ql test stdlib` → `13 passed; 0 failed`）。此前失败的真因是静态库链接顺序，不是符号缺失。**2026-12-06 复测（W2 phase2）**：20 passed / 0 failed。
 - generic backend：已做到泛型函数按调用点实例化（含泛型体内延迟实例化与泛型 `impl`/`extend` 方法体），长度泛型实例化与长度参数折叠（W2，2026-12-06）；单包内 `[T; N]` 的函数、`impl`/`extend` 方法、`return N`/`[v; N]`/`N - 1` 都已按长度单体化，跨包 `.qi` 的长度泛型函数也可用。仍缺：跨包数组 `extend` 方法（C ABI 桥无法为未知长度生成 wrapper，现为明确 `unknown member` 诊断）、泛型函数值、长度表达式语法（`[Int; 3 + 1]`）。
-- runtime：缺独立 runtime 库与并行调度。已做到 program mode 内联 `qlrt_*`，`ql runtime` 报告能力需求。
+- runtime：缺并行调度（M:N）与阻塞 I/O/reactor。已做到 `ql-runtime` 独立 staticlib（`--link-input`）、ABI v1.3 的 fiber/通道/原子/受控阻塞 worker（S4.0，2026-12-06），`ql runtime` 报告能力需求（含 `fiber-chan`/`fiber-atomic`/`fiber-thread`）。
 - 测试基线：一条未绿。仓库根 `ql check .` 的负例扫描；此前 `-p ql-cli --test ffi` 的 2 个 dylib 用例已修。
 - 负例扫描：缺分级扫描开关。已做到跳过 `fixtures/`、`ramdon_tests`、`target` 等目录，`tests/` 负例仍会报错。
 - CI：缺流水线。目前只有本地 `cargo test` 与手工 CLI 验证。
