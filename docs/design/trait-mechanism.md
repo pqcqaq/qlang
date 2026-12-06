@@ -146,6 +146,8 @@ M1（`use 类型` 带出方法）改的是**可见性/导入**（`ergonomics-mec
 
 非名义类型（内置类型/数组/元组/指针/函数值）只走 extend（`:4537-4605` 的 `supports_extend_methods`），这也是 `p43_builtin_direct`/`p44_string_impl` 报 `unknown member` 的原因。泛型参数没有 impl/extend 可查，只查上界（`:1085`）。
 
+M4.2a 的算术操作符协议直接复用这张表：`a + b` 在 typeck 命中「左右同一个具名类型」后调用同一个 `select_member_target` 找 `op_add`（当前 `crates/ql-typeck/src/typing.rs:4992`；协议入口是同一文件 `:4377` 的 `check_operator_protocol`），所以 impl > extend 的优先级与普通方法逐条一致，没有独立的操作符注册表，也没有运行时间接调用 —— MIR 把它降成一次普通方法调用（`crates/ql-mir/src/lower.rs:2394` 的 Binary 臂 → `Rvalue::Call`）。内建数值、指针与 `String + String` 在查表之前返回；`==`/`!=` 与 `+=` 不经过协议（2026-12-07 实测）。trait 默认方法作为协议方法体的那条路径本切片没有验证，仍受 §4.1 记录的 trait 方法 codegen 缺口限制。
+
 RFC 建议把上述顺序写进 `syntax.md`/`type-system.md` 并冻结；两条具名冲突规则：
 
 - `impl` 与 `extend` 同名同签名时**impl 优先**（`p18b_extend_vs_impl` run exit 10，印证 impl 胜出；精确规则待用一条 `[UI]` 固化）；

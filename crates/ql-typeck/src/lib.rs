@@ -7,6 +7,11 @@ mod checker;
 mod drop_impl;
 mod duplicates;
 mod imported_methods;
+/// 用户类型操作符协议（M4.2a）：`a + b` 何时等于 `a.op_add(b)`。
+///
+/// 作为门的公开面很小：协议表（`protocol_for`）、协议记录与签名问题类型。
+/// 真正的解析在 `typing.rs`，诊断文本也由本模块构造（见模块文档）。
+pub mod operator_protocol;
 mod trait_impls;
 mod type_size;
 mod types;

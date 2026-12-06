@@ -106,7 +106,27 @@ M4 的目标（沿用 `ergonomics-mechanisms.md` §4.1–4.7，按实测修订�
 
 与 §5.2 实施步骤的差异：`Rvalue::StringConcat` 的 lowering 点落在 `ql-mir/src/lower.rs` 的 Binary 分支（按 typeck 判定提前分流），而不是在通用 Binary 构造之后改写；其余步骤（typeck、codegen、声明注入、borrowck 登记）与计划一致。
 
-仍未实现（按 §6/§8 不变）：`+=`（M4.1b，等 M6 P2 的非 Copy/析构）、用户类型协议与 `Index` 只读（M4.2）、`==`/`!=` 继续内建优先。
+仍未实现（按 §6/§8 不变）：`+=`（M4.1b，等 M6 P2 的非 Copy/析构）、用户类型协议的剩余部分与 `Index` 只读（M4.2b）、`==`/`!=` 继续内建优先。
+
+### 2.5 实施状态（M4.2a 已落地，2026-12-07 实测）
+
+M4.2a 给五个算术操作符接上用户类型的**前缀协议**：同包 `impl`/`extend` 块里声明 `op_add` / `op_sub` / `op_mul` / `op_div` / `op_rem`，左右操作数是同一个具名类型时，`a + b` 等价于 `a.op_add(b)`（其余四个同理）。跨包（`.qi` imported 通道）、比较操作符、`==`/`!=`、`+=` 都不在本切片。
+
+| 触点 | 落地位置 | 实测口径 |
+| --- | --- | --- |
+| typeck 协议表 | `crates/ql-typeck/src/operator_protocol.rs`（新增 187 行；模块声明在 `crates/ql-typeck/src/lib.rs:14`） | `protocol_for` 只认 `Add/Sub/Mul/Div/Rem` → `+ - * / %` → `op_add … op_rem`，`==`/`!=` 不在表内。`check_signature` 依次拒绝：没有接收者、接收者之外的参数不是恰好 1 个、右操作数参数带默认值、右操作数参数类型与右操作数不兼容。`same_nominal_operand_ty` 要求两侧都是同一个 `Ty::Item` 且泛型实参双向兼容 —— 泛型参数、`Ty::Import`、字面量都不命中，避免把 `T + T` 或跨包类型卷进来。 |
+| typeck 钩子 | `crates/ql-typeck/src/typing.rs:4377` `check_operator_protocol`，调用点 `:6402`（`check_binary` 算术分支、数值/指针/内建 `String` 判定之后、`expects numeric operands` 之前） | 命中后把 `MemberTarget::Method` 记到 `expr_id` 上（MIR 的唯一依据），并复用成员查找 `select_member_target`（当前 `typing.rs:4992`，impl > extend > trait 默认 > 字段）。泛型接收者的返回类型从接收者钉死（`method_impl_bindings` + `call_generic_bindings` 只吃右操作数），`Pair[Int] + Pair[Int]` 得到 `Pair[Int]` 而不是留着 `T`。返回类型不限（`+` 返回 `Int` 也合法）。 |
+| MIR | `crates/ql-mir/src/lower.rs:2394` Binary 臂；新增 `lower_operator_call`（`:3075`）；`lower_call_arguments`（`:3162`）由 `lower_call_components`（`:3108`）抽出 | Binary 上有方法目标 → 直接生成 `Rvalue::Call { callee: Constant::Function { method_function_ref(...) }, args: [receiver, right] }`。接收者按方法接收者模式 lower（`&self` 按 place、`self`/`var self` 按值并写回），右操作数按形参 by-value。**codegen 零改动**：IR 里就是一次普通 `call`。 |
+| 诊断 | 同上 typeck 分支 | 命中：无诊断。具名同型但没有协议方法：``binary operator `+` is not defined for `Pair``` + note 给出可复制的 ``fn op_add(self, other: Pair) -> Pair``（原来那条 `expects numeric operands, found `Pair` and `Pair`` 只留给非具名同型）。签名不合法：`operator protocol method `op_add` …` 四条文案。歧义：沿用成员访问的 ``ambiguous method `op_add` on type `Pair`; multiple matching methods found``。 |
+
+测试入口（2026-12-07 实测）：typeck 14 条 `crates/ql-typeck/tests/operator_protocol.rs`（五个符号全表；缺失方法文案；返回类型由方法决定；`self`/`&self`/`var self` 三种接收者；泛型接收者实例化与实参必须同型；无接收者/参数个数/默认值/右操作数类型四条签名诊断；两个候选报歧义；普通方法名 `add` 不参与；同包 `fn op_add` 不带 `pub` 也可用；内建数值与 `String + String` 不回归）。IR 金样 `fixtures/codegen/pass/operator_protocol.ql`、`operator_protocol_generic.ql` → `tests/codegen/pass/operator_protocol.ll`、`operator_protocol_generic.ll`（`crates/ql-cli/tests/codegen_core_ir.rs:455`、`:461` 的 `operator_protocol_llvm_ir` / `operator_protocol_generic_llvm_ir`；generic 金样里可见 `@…op_add__inst_Int` 实例化）。可执行例 `ramdon_tests/executable_examples/133_sync_operators_struct.ql`、`134_sync_operators_generic.ql`（均 exit 42；覆盖字段写回与 `Int/Bool/String` 三个实例化）。项目模式 `crates/ql-cli/tests/project_run_operator_protocol.rs:124` 的 `project_check_then_run_resolves_the_operator_protocol_across_files`（同包两个文件，`ql check` 通过 + `ql run` exit 42）。
+
+实现期确认的边界：
+
+- **内建永远优先**：数值算术、指针、`String + String` 在查协议表之前就返回；全量 typeck 测试与既有金样逐字节不变。
+- **同包可见性等同普通方法**：`fn op_add` 不带 `pub` 在同包另一个文件里也能驱动 `+`（实测 `ql check` 两文件 ok）；`pub` 过滤是跨包 `.qi` 通道的事，留给 M4.2b。
+- **返回类型由方法决定**：`a + b + c` 要求 `a + b` 的结果类型自己也有 `op_add`，与手写 `a.op_add(b).op_add(c)` 相同。
+- 顺带观察（未纳入本切片验收）：项目模式下依赖包的 `pub struct` 与方法经 bridge 复制成本地 `Ty::Item`，消费方 `a + b` 在 `ql run`（探测 exit 63）与 `ql check --sync-interfaces` 都能跑通；纯 `.qi` imported 通道未验证，M4.2b 负责两条通道一致，因此**不宣称跨包操作符已支持**。
 
 ---
 

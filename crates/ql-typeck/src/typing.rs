@@ -15,6 +15,7 @@ use crate::checker::{
     well_known_fallible_enum,
 };
 use crate::imported_methods::{ImportedMemberSelection, ImportedMethod, ImportedMethodTable};
+use crate::operator_protocol;
 use crate::types::{
     GenericBindings, Ty, TyArrayLen, function_array_length_generics, generic_type_substitutions,
     infer_deferred_generic_bindings, infer_generic_bindings, integer_bit_width, integer_value_fits,
@@ -4314,6 +4315,20 @@ impl<'a> Checker<'a> {
         let Some(MemberTarget::Method(target)) = self.member_targets.get(&callee).copied() else {
             return;
         };
+        let ExprKind::Member { object, .. } = &self.module.expr(callee).kind else {
+            return;
+        };
+        let object = *object;
+        self.check_receiver_place(target, object);
+    }
+
+    /// `var self` / `&mut self` 方法的接收者必须是一个可写 place。
+    ///
+    /// 普通方法调用从 `ExprKind::Member` 里拿到接收者表达式；M4.2a 的操作符
+    /// 路径没有成员节点（`a + b` 的左边就是接收者），所以把「取接收者」留在
+    /// 调用方，这里只接收已解析的 `(target, receiver)`。两条路径共用同一份
+    /// 可写性判定与文案，`a.op_add(b)` 与 `a + b` 的报错不会分叉。
+    fn check_receiver_place(&mut self, target: MethodTarget, object: ExprId) {
         let Some(Param::Receiver(receiver)) = self.method(target).params.first() else {
             return;
         };
@@ -4323,10 +4338,6 @@ impl<'a> Checker<'a> {
         ) {
             return;
         }
-        let ExprKind::Member { object, .. } = &self.module.expr(callee).kind else {
-            return;
-        };
-        let object = *object;
         let place_mutability = self.receiver_place_mutability(object);
         if place_mutability == Some(true) {
             return;
@@ -4348,6 +4359,97 @@ impl<'a> Checker<'a> {
         self.diagnostics.push(
             Diagnostic::error(message).with_label(Label::new(span).with_message("receiver here")),
         );
+    }
+
+    /// M4.2a：把 `a OP b` 决议成同包的 `op_add` 一类方法。
+    ///
+    /// 返回 `None` 表示「这条表达式不归协议管」——操作符不在协议表里
+    /// （`==`/`&&`/位运算等），或左右不是名义同型的用户类型。调用方随后继续
+    /// 走原有诊断，老文案不变（左右不同型、`T + T` 等仍报原来的错误）。
+    ///
+    /// 返回 `Some(ty)` 表示协议已经接手：要么找到了方法并记录了解析结果
+    /// （`ty` 是方法签名算出的返回类型），要么找到候选但签名不合法、已经
+    /// 报过更具体的错（`ty` 是 `Unknown`，调用方不再叠一条 numeric 诊断）。
+    ///
+    /// 可见性沿用 M1 的成员规则：同包内 `fn op_add` 不带 `pub` 也能用；
+    /// 跨包（imported 方法表）通道是 M4.2b 的范围，这里不查，因此不会从别包
+    /// 泄漏私有方法进来。
+    fn check_operator_protocol(
+        &mut self,
+        expr_id: ExprId,
+        left: ExprId,
+        op: BinaryOp,
+        left_ty: &Ty,
+        right_ty: &Ty,
+    ) -> Option<Ty> {
+        let protocol = operator_protocol::protocol_for(op)?;
+        if !operator_protocol::same_nominal_operand_ty(left_ty, right_ty) {
+            return None;
+        }
+        let span = self.module.expr(expr_id).span;
+        match self.select_member_target(left_ty, protocol.method) {
+            SelectedMember::Method(target) => {
+                let declared = self.method(target);
+                let has_receiver = matches!(declared.params.first(), Some(Param::Receiver(_)));
+                let signature = Signature::from_function(self.module, self.resolution, declared);
+                if let Err(problem) = operator_protocol::check_signature(
+                    has_receiver,
+                    &signature,
+                    right_ty,
+                    |expected, actual| self.value_compatible(expected, actual),
+                ) {
+                    self.diagnostics
+                        .push(operator_protocol::signature_diagnostic(
+                            span, protocol, &problem,
+                        ));
+                    return Some(Ty::Unknown);
+                }
+                // 泛型接收者（`extend [T] Pair[T]`）：返回类型里的块泛型只能从
+                // 接收者钉死——`other: Pair[T]` 的 `T` 与接收者同源，不能从实参
+                // 重新推断，否则 `Pair[Int] + Pair[Int]` 的返回类型会留着泛型名。
+                let impl_bindings = self.method_impl_bindings(target, left_ty);
+                let argument_types = [right_ty.clone()];
+                let bindings = self.call_generic_bindings(&signature, Some(&argument_types));
+                // 方法自己声明的类型参数（少见但允许）按普通调用一样记录，
+                // MIR 的单态化与 codegen 的泛型实例都要用到。
+                self.record_call_type_arguments(
+                    expr_id,
+                    &signature,
+                    &bindings,
+                    Some(&argument_types),
+                );
+                // 类型检查器与 MIR 的契约：Binary 表达式上记录的方法目标，就是
+                // MIR 把这条 `+` 改走方法调用的唯一依据（见 ql-mir lower.rs 的
+                // Binary 臂）。不记录的话后端会把用户类型当数值算。
+                self.member_targets
+                    .insert(expr_id, MemberTarget::Method(target));
+                self.check_receiver_place(target, left);
+                Some(self.call_return_ty(&signature, &bindings, &impl_bindings))
+            }
+            // 具名同型却没有协议方法：给出「未定义 + 怎么加」的诊断。具名字段
+            // 同名（`op_add` 是字段而不是方法）也归到这里——`a OP b` 调用的
+            // 只能是方法，字段同名不构成实现。
+            SelectedMember::Missing | SelectedMember::Field { .. } => {
+                self.diagnostics
+                    .push(operator_protocol::undefined_diagnostic(
+                        span, protocol, left_ty,
+                    ));
+                Some(Ty::Unknown)
+            }
+            // 多个候选（典型是 `impl` 与 `extend` 之外的多个 `extend` 块、或
+            // trait 默认方法撞名）：不猜，直接报歧义。M4.2a 不统一各条诊断的
+            // 措辞，这里沿用成员访问既有的「ambiguous method」说法。
+            SelectedMember::AmbiguousMethod => {
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "ambiguous method `{}` on type `{left_ty}`; multiple matching methods found",
+                        protocol.method
+                    ))
+                    .with_label(Label::new(span).with_message("expression here")),
+                );
+                Some(Ty::Unknown)
+            }
+        }
     }
 
     /// Name of the binding a place expression is rooted at, when it has one.
@@ -5102,7 +5204,13 @@ impl<'a> Checker<'a> {
                 | ValueResolution::SelfValue => {}
             }
         }
-        if let Some(MemberTarget::Method(target)) = self.member_targets.get(&callee).copied() {
+        // 操作符协议也会在 Binary 表达式上记录 `MemberTarget::Method`（M4.2a），
+        // 但那个表达式没有成员节点，不是一次方法调用。`call_signature` 只服务
+        // 真正的调用，必须限定在成员表达式上：否则 `(a + b)(x)` 会把 `+` 决议
+        // 到的方法当成被调方的签名，报出与源码无关的错误。
+        if matches!(self.module.expr(callee).kind, ExprKind::Member { .. })
+            && let Some(MemberTarget::Method(target)) = self.member_targets.get(&callee).copied()
+        {
             let function = self.method(target);
             return Some(Signature::from_function(
                 self.module,
@@ -5576,16 +5684,26 @@ impl<'a> Checker<'a> {
         let Some(MemberTarget::Method(target)) = self.member_targets.get(&callee).copied() else {
             return ImplBindings::default();
         };
-        let (block_generics, target_ty_id) = match &self.module.item(target.item_id).kind {
-            ItemKind::Impl(impl_block) => (&impl_block.generics, impl_block.target),
-            ItemKind::Extend(extend_block) => (&extend_block.generics, extend_block.target),
-            _ => return ImplBindings::default(),
-        };
         let ExprKind::Member { object, .. } = &self.module.expr(callee).kind else {
             return ImplBindings::default();
         };
         let Some(receiver_ty) = self.expr_types.get(object) else {
             return ImplBindings::default();
+        };
+        self.method_impl_bindings(target, receiver_ty)
+    }
+
+    /// 同一个 `impl`/`extend` 块泛型替换，但接收者类型由调用方给。
+    ///
+    /// 普通方法调用从 `ExprKind::Member` 的 object 取接收者；M4.2a 的操作符
+    /// 路径没有成员节点（`a + b` 的接收者就是左操作数本身），只能把已经算好
+    /// 的 `left_ty` 直接传进来。两处共用同一份 `extend [T; N]` 隐式泛型/长度
+    /// 泛型推导，泛型实例的返回类型不会因为入口不同而分叉。
+    fn method_impl_bindings(&self, target: MethodTarget, receiver_ty: &Ty) -> ImplBindings {
+        let (block_generics, target_ty_id) = match &self.module.item(target.item_id).kind {
+            ItemKind::Impl(impl_block) => (&impl_block.generics, impl_block.target),
+            ItemKind::Extend(extend_block) => (&extend_block.generics, extend_block.target),
+            _ => return ImplBindings::default(),
         };
         let receiver_ty = self.transparent_receiver_ty(receiver_ty);
         // 显式类型参数 + 具名目标：按接收者的类型实参位置替换，保持原行为。
@@ -6272,6 +6390,17 @@ impl<'a> Checker<'a> {
                         self.report_zero_divisor(expr_id, op);
                         return Ty::Unknown;
                     }
+                    return result_ty;
+                }
+                // M4.2a：内建规则都不命中，但左右是同一个用户具名类型时，
+                // `a OP b` 等价于 `a.op_add(b)`（协议名见 `operator_protocol`）。
+                // 顺序是有意的：放在数值/指针/内建 `String` 之后，保证内建语义
+                // 永远优先；放在报错之前，命中时不再报「expects numeric operands」。
+                // 操作数类型直接复用上面检查好的 `left_ty`/`right_ty`，不重新
+                // `check_expr`——重查同一个表达式会二次报错，也会破坏求值顺序。
+                if let Some(result_ty) =
+                    self.check_operator_protocol(expr_id, left, op, &left_ty, &right_ty)
+                {
                     return result_ty;
                 }
                 let diagnostic = Diagnostic::error(format!(
@@ -8109,17 +8238,21 @@ struct ImplBindings {
     lengths: BTreeMap<String, usize>,
 }
 
-struct Signature {
+/// 一个函数/方法在调用点看到的形状：泛型声明、普通参数（接收者已滤掉）、返回类型。
+///
+/// 也对 `operator_protocol` 可见（`pub(crate)`）：操作符协议方法就是普通方法，
+/// 签名校验必须读同一份结构，不能在协议模块里再拼一份「参数类型」的平行表示。
+pub(crate) struct Signature {
     is_async: bool,
     /// Declared type parameter names, still unsubstituted in `params` and `ret`.
     ///
     /// 这是 `function.generics` 的完整名字列表：长度参数也列在这里，只是它们
     /// 绑定的是长度，调用点记录时要跳过，改由 `length_generics` 走长度通道。
-    generics: Vec<String>,
+    pub(crate) generics: Vec<String>,
     /// 声明为数组长度参数的泛型名（`[T; N]` 里的 `N`），按声明顺序。
-    length_generics: Vec<String>,
-    params: Vec<SignatureParam>,
-    ret: Ty,
+    pub(crate) length_generics: Vec<String>,
+    pub(crate) params: Vec<SignatureParam>,
+    pub(crate) ret: Ty,
 }
 
 impl Signature {
@@ -8152,10 +8285,10 @@ impl Signature {
     }
 }
 
-struct SignatureParam {
+pub(crate) struct SignatureParam {
     name: Option<String>,
-    ty: Ty,
-    has_default: bool,
+    pub(crate) ty: Ty,
+    pub(crate) has_default: bool,
 }
 
 /// Where a function declaration can be called from, which decides whether its

@@ -451,6 +451,18 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/aggregate_equality.ll",
             context: "`==`/`!=` on a struct, a fixed array, a tuple and an enum compares one component at a time: every field of a struct, every element of an array or tuple and every field of the enum's active variant is read with `extractvalue` (or a `getelementptr` into the payload slot) and folded with `and i1`, an enum also compares the two tags first, a `String` field reuses the `memcmp` helper, and `!=` is one `xor i1 ... , true` over the same comparison LLVM IR regression",
         },
+        CoreIrCase {
+            name: "operator_protocol_llvm_ir",
+            source_relative: "fixtures/codegen/pass/operator_protocol.ql",
+            expected_relative: "tests/codegen/pass/operator_protocol.ll",
+            context: "M4.2a `Point + Point`: the binary expression lowers to one ordinary method call to `@...op_add` with the receiver as the first argument and the right operand as the only positional argument, both `{ i64, i64 }` by value; no integer `add` and no new `Rvalue` kind appears in the IR",
+        },
+        CoreIrCase {
+            name: "operator_protocol_generic_llvm_ir",
+            source_relative: "fixtures/codegen/pass/operator_protocol_generic.ql",
+            expected_relative: "tests/codegen/pass/operator_protocol_generic.ll",
+            context: "M4.2a generic receiver `extend [T] Pair[T]`: `Pair[Int] + Pair[Int]` calls the single monomorphized `@...op_add__inst_Int`; the block generic is pinned by the receiver's type argument and the return type is the concrete `{ i64, i64 }`, not a generic leftover",
+        },
     ]
 }
 

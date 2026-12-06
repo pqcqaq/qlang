@@ -116,6 +116,8 @@ The regression test `executable_examples_build_and_run` builds each listed file 
 | `123_sync_trait_bound_default_dispatch.ql` | M2-S1 default methods through a bound: `value.label()` resolves by method name + instantiated receiver type to the CLI forwarder's per-type `extend Type` copy, including the copy's own `self.name()` call | `42` |
 | `130_sync_string_concat.ql` | M4.1 `String + String`: literal/variable/parameter/chained/empty concatenation agrees with `String.concat` on bytes and length, the result owns a fresh `malloc` block (address differs from both inputs) and can be `free`d, and both operands stay readable afterwards | `42` |
 | `131_sync_string_concat_unicode.ql` | M4.1 `String + String` over UTF-8: concatenation copies bytes (中 = 3, 文 = 3, 🙂 = 4), empty sides are length arithmetic, a two-empty-sides result still owns a non-null one-byte block, and every fresh block can be `free`d | `42` |
+| `133_sync_operators_struct.ql` | M4.2a arithmetic operator protocols: `Pair + Pair`/`-`/`*`/`/`/`%` on a same-package struct resolve to `op_add`/`op_sub`/`op_mul`/`op_div`/`op_rem` declared in `extend Pair`; `self`, `&self` and `var self` receivers all dispatch, `var self` writes back, and the mapped result type is whatever the method returns | `42` |
+| `134_sync_operators_generic.ql` | M4.2a generic receivers: `extend [T] Pair[T]` provides `op_add` (swaps halves) and `op_sub`; `Pair[Int]`, `Pair[Bool]` and `Pair[String]` each instantiate their own method copy and the operator results are asserted field by field | `42` |
 
 Examples marked `(project)` are directories with a `qlang.toml`; they are covered by
 `project_executable_examples_build_and_run`, which builds and runs them with `ql run`.

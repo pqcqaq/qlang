@@ -2386,6 +2386,26 @@ impl<'a> BodyBuilder<'a> {
                 )
             }
             ExprKind::Binary { left, op, right } => {
+                // M4.2a：这条 `+` 已被类型检查决议成用户方法（`a + b` 等价于
+                // `a.op_add(b)`）。语义由方法体决定（接收者可能被消费，返回类型
+                // 也可能不是数值），所以不能把操作数当算术交给后端；这里改走
+                // 普通方法调用，后续的移动清理、drop 与泛型实例化与手写的
+                // `a.op_add(b)` 走完全相同的路径。
+                if let Some(MemberTarget::Method(target)) = self.typeck.member_target(expr_id) {
+                    let lowered =
+                        self.lower_operator_call(expr_id, target, *left, *right, current, scope);
+                    return self.materialize_rvalue(
+                        lowered.current,
+                        scope,
+                        expr.span,
+                        Rvalue::Call {
+                            callee: lowered.callee,
+                            args: lowered.args,
+                            type_arguments: lowered.type_arguments,
+                            length_arguments: lowered.length_arguments,
+                        },
+                    );
+                }
                 let (current, left) = self.lower_expr_to_operand(*left, current, scope);
                 let (current, right) = self.lower_expr_to_operand(*right, current, scope);
                 self.materialize_rvalue(
@@ -3043,6 +3063,43 @@ impl<'a> BodyBuilder<'a> {
         )
     }
 
+    /// 把一条已决议为用户方法的二元运算降级成普通方法调用（M4.2a）。
+    ///
+    /// 形状与手写的 `left.op_add(right)` 完全一致：左操作数是接收者，右操作数
+    /// 是唯一的位置实参。接收者用 `lower_receiver_operand`（`&self` 借、`self`
+    /// 移、`var self` 取地址）——它必须拿到左操作数的表达式而不是值，否则
+    /// `var self` 的写回会落在复制出来的临时值上。
+    ///
+    /// 实参一侧不在这里展开：交给 `lower_call_arguments`，与普通调用共用同一条
+    /// 「求值 → 按签名发射移动清理 → 取方法泛型实参」的流水线。
+    fn lower_operator_call(
+        &mut self,
+        expr_id: ExprId,
+        target: MethodTarget,
+        left: ExprId,
+        right: ExprId,
+        current: BasicBlockId,
+        scope: ScopeId,
+    ) -> LoweredCall {
+        let function = method_function_ref(self.hir, target);
+        let name = self.hir.function(function).name.clone();
+        let (current, receiver) = self.lower_receiver_operand(left, function, current, scope);
+        let callee = Operand::Constant(Constant::Function { function, name });
+        // 接收者已经排在实参首位；源码里 `a + b` 的右操作数就是唯一的位置实参，
+        // 类型检查也按这个形状（一个普通参数）校验过方法签名。
+        self.lower_call_arguments(
+            expr_id,
+            callee,
+            vec![CallArgument {
+                name: None,
+                value: receiver,
+            }],
+            &[CallArg::Positional(right)],
+            current,
+            scope,
+        )
+    }
+
     /// 把一次调用拆成 callee/实参/泛型实参，供普通调用与 `go` 共用。
     ///
     /// 保留原有求值顺序：先解析 callee（方法调用的接收者先求值并被移动），
@@ -3056,7 +3113,7 @@ impl<'a> BodyBuilder<'a> {
         scope: ScopeId,
     ) -> LoweredCall {
         let callee_expr = callee;
-        let (mut current, callee, mut lowered) =
+        let (current, callee, lowered) =
             if let Some((member_expr, target)) = self.resolve_method_value_expr(callee) {
                 let hir::ExprKind::Member { object, field, .. } = &self.hir.expr(member_expr).kind
                 else {
@@ -3092,6 +3149,25 @@ impl<'a> BodyBuilder<'a> {
                 (current, callee, Vec::with_capacity(args.len()))
             };
 
+        self.lower_call_arguments(callee_expr, callee, lowered, args, current, scope)
+    }
+
+    /// 把「已解析的 callee + 已降低的接收者 + 实参表达式」降低成一次调用。
+    ///
+    /// 普通 `Rvalue::Call`、`go` 的两种形态和 M4.2a 的操作符协议（`a + b`
+    /// 等价于 `a.op_add(b)`）共用这一份实现。求值顺序、重载选择、省略默认
+    /// 实参的内联、按值形参的移动清理、方法泛型实参的取法必须只有一份：
+    /// 任何一处特例都会让 `a + b` 和手写的 `a.op_add(b)` 在 drop 时机或
+    /// 泛型单态化上悄悄分叉。
+    fn lower_call_arguments(
+        &mut self,
+        callee_expr: ExprId,
+        callee: Operand,
+        mut lowered: Vec<CallArgument>,
+        args: &[CallArg],
+        mut current: BasicBlockId,
+        scope: ScopeId,
+    ) -> LoweredCall {
         // The type checker picks the overload whose parameters accept these
         // arguments, so lower the call against that declaration.
         let callee = self.select_overload_callee(callee_expr, callee);

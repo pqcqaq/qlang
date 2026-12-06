@@ -661,6 +661,19 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/131_sync_string_concat_unicode.ql",
             expected_exit: 42,
         },
+        // M4.2a 算术操作符协议：`a + b` 等价于 `a.op_add(b)`。第一个例子覆盖
+        // 同包结构体与三种接收者（`self`/`&self`/`var self`）和五个 op_* 方法；
+        // 第二个例子覆盖泛型接收者 `extend [T] Pair[T]` 的多份实例化。
+        ExecutableExampleCase {
+            name: "sync_operators_struct",
+            source_relative: "ramdon_tests/executable_examples/133_sync_operators_struct.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_operators_generic",
+            source_relative: "ramdon_tests/executable_examples/134_sync_operators_generic.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
