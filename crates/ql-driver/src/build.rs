@@ -946,6 +946,7 @@ fn runtime_requirement_message(
         | RuntimeCapability::FiberChan
         | RuntimeCapability::FiberAtomic
         | RuntimeCapability::FiberThread
+        | RuntimeCapability::FiberIo
             if produces_code =>
         {
             None
@@ -955,8 +956,9 @@ fn runtime_requirement_message(
         }
         RuntimeCapability::FiberChan
         | RuntimeCapability::FiberAtomic
-        | RuntimeCapability::FiberThread => Some(
-            "channels, atomics and blocking workers require a build that can link the ql-runtime ABI v1.3",
+        | RuntimeCapability::FiberThread
+        | RuntimeCapability::FiberIo => Some(
+            "channels, atomics, blocking workers and async file I/O require a build that can link the ql-runtime ABI v1.3+",
         ),
     }
 }

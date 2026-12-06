@@ -176,9 +176,18 @@ fn runtime_staticlib_candidates(target_dir: &Path, target: &RuntimeTarget) -> Ve
         .collect()
 }
 
-/// 按优先级返回候选 target 目录：`CARGO_TARGET_DIR` > 各 checkout 的 `target/` >
-/// 可执行文件所在的 target 目录。只用于查找，不用于构建（构建固定写
+/// 按优先级返回候选 target 目录：`CARGO_TARGET_DIR` > 可执行文件所在的 target 目录 >
+/// 各 checkout 的 `target/`。只用于查找，不用于构建（构建固定写
 /// `<checkout>/target`，避免环境变量把产物带偏）。
+///
+/// 为什么“可执行文件所在的 target 目录”要排在 checkout 根之前：`ql` 可执行文件
+/// 是用哪份源码树、哪个 target 目录构建的，那个 target 目录里的
+/// `libql_runtime.a` 才和当前进程是同一次构建；而 `checkout_roots()` 从**当前
+/// 工作目录**向上找源码树，在“worktree 嵌套在另一个 checkout 的 target/ 下”
+/// 的场景（例如 `F:\qlang\target\s4io\wt`）会先命中外层 checkout 的 `target/`，
+/// 那里可能是另一个提交构建的旧静态库，缺新符号时链接会报一屏 `undefined
+/// reference to qlrt_*`。先查 exe target 目录即可让嵌套 worktree 复用自己那份
+/// 产物，同时普通 `target/debug/ql.exe` 场景下两者是同一路径（去重后无变化）。
 fn candidate_target_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(configured) =
@@ -186,11 +195,11 @@ fn candidate_target_dirs() -> Vec<PathBuf> {
     {
         dirs.push(PathBuf::from(configured));
     }
-    for root in checkout_roots() {
-        dirs.push(root.join("target"));
-    }
     if let Some(exe_target_dir) = current_exe_target_dir() {
         dirs.push(exe_target_dir);
+    }
+    for root in checkout_roots() {
+        dirs.push(root.join("target"));
     }
     dedupe_paths(dirs)
 }

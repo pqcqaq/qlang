@@ -229,6 +229,8 @@ impl<'a> RuntimeRequirementCollector<'a> {
             Some(RuntimeCapability::FiberAtomic)
         } else if name.starts_with("qlrt_thread_") {
             Some(RuntimeCapability::FiberThread)
+        } else if name.starts_with("qlrt_io_") {
+            Some(RuntimeCapability::FiberIo)
         } else {
             None
         }
