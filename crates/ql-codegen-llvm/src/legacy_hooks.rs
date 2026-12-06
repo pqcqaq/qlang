@@ -9,7 +9,6 @@
 //! 再为它们生成 IR，符号名也只是占位（永不发射）。
 #![allow(dead_code)]
 
-
 /// 已退休的旧 async hook 种类。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub(crate) enum RuntimeHook {

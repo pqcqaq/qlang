@@ -104,9 +104,7 @@ impl<'a> RuntimeRequirementCollector<'a> {
                     self.visit_block(*body);
                 }
                 StmtKind::Loop { body } => self.visit_block(*body),
-                StmtKind::For {
-                    iterable, body, ..
-                } => {
+                StmtKind::For { iterable, body, .. } => {
                     self.visit_expr(*iterable);
                     self.visit_block(*body);
                 }

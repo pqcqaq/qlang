@@ -3,6 +3,7 @@
 mod closures;
 
 use crate::error::CodegenError;
+use crate::legacy_hooks::{RuntimeHook, RuntimeHookSignature};
 use ql_ast::{BinaryOp, UnaryOp, Visibility};
 use ql_diagnostics::{Diagnostic, Label};
 use ql_hir::{self as hir};
@@ -10,7 +11,6 @@ use ql_hir::{FunctionRef, ItemId, ItemKind, Param, PatternKind};
 use ql_mir::{self as mir};
 use ql_mir::{Constant, LocalOrigin, Operand, Place, Rvalue, StatementKind, TerminatorKind};
 use ql_resolve::{BuiltinType, TypeResolution};
-use crate::legacy_hooks::{RuntimeHook, RuntimeHookSignature};
 use ql_span::Span;
 use ql_typeck::{MethodTarget, Ty, TyArrayLen, lower_type, structurally_comparable};
 use std::cell::RefCell;
@@ -5234,7 +5234,6 @@ impl<'a> ModuleEmitter<'a> {
             output.push_str("declare i32 @memcmp(ptr, ptr, i64)\n");
         }
 
-
         if !self.string_literal_llvm_names.is_empty() {
             output.push('\n');
             self.render_string_literal_globals(&mut output);
@@ -5415,8 +5414,6 @@ impl<'a> ModuleEmitter<'a> {
     fn has_runtime_hook(&self, _hook: RuntimeHook) -> bool {
         false
     }
-
-
 
     /// 退休 hook 没有签名：遗留 lowering 只会在不可达分支里查它。
     pub(crate) fn runtime_hook_signature(

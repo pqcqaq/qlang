@@ -259,7 +259,6 @@ fn child_deadlock_probe() {
     panic!("deadlock trap did not fire");
 }
 
-
 // ---------------------------------------------------------------------------
 // S3：detach / cancel / nursery 所有权（A-03、T-04、S-09）
 // ---------------------------------------------------------------------------
@@ -360,10 +359,7 @@ fn join_free_double_detach_of_detached_task_trap_with_readable_diagnostics() {
         ("double-detach", "detach of already-detached fiber"),
     ] {
         run_child_probe(
-            &[
-                ("QL_RT_DETACH_CHILD", scenario),
-                ("QL_RT_EXPECT", expect),
-            ],
+            &[("QL_RT_DETACH_CHILD", scenario), ("QL_RT_EXPECT", expect)],
             expect,
         );
     }

@@ -623,8 +623,7 @@ fn fiber_concurrency_examples_build_and_run() {
         },
         ExecutableExampleCase {
             name: "sync_go_scope_value_early_exit",
-            source_relative:
-                "ramdon_tests/executable_examples/113_sync_go_scope_value_early_exit.ql",
+            source_relative: "ramdon_tests/executable_examples/113_sync_go_scope_value_early_exit.ql",
             expected_exit: 11,
         },
     ];

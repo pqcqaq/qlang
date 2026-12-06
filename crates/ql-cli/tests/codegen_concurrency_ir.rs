@@ -99,10 +99,7 @@ fn concurrency_ir_declares_fiber_runtime_instead_of_inlining_async() {
                 "qlrt_scope_exit",
             ],
         ),
-        (
-            "go_handle_detach",
-            &["qlrt_task_spawn", "qlrt_task_detach"],
-        ),
+        ("go_handle_detach", &["qlrt_task_spawn", "qlrt_task_detach"]),
         (
             "go_try_join_handle",
             &[

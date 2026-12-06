@@ -704,7 +704,10 @@ fn runtime_requirement_diagnostic(
         .map(|message| Diagnostic::error(message).with_label(Label::new(requirement.span)))
 }
 
-fn runtime_requirement_message(capability: RuntimeCapability, emit: BuildEmit) -> Option<&'static str> {
+fn runtime_requirement_message(
+    capability: RuntimeCapability,
+    emit: BuildEmit,
+) -> Option<&'static str> {
     // fiber 任务 ABI 只对会产出机器码/IR 的构建生效；接口、头文件等纯描述
     // 产物不需要链接 ql-runtime。
     let produces_code = matches!(
@@ -717,7 +720,9 @@ fn runtime_requirement_message(capability: RuntimeCapability, emit: BuildEmit) -
             | BuildEmit::Object
     );
     match capability {
-        RuntimeCapability::FiberTaskSpawn | RuntimeCapability::FiberTaskScope if produces_code => None,
+        RuntimeCapability::FiberTaskSpawn | RuntimeCapability::FiberTaskScope if produces_code => {
+            None
+        }
         RuntimeCapability::FiberTaskSpawn | RuntimeCapability::FiberTaskScope => {
             Some("fiber tasks require a build that can link the ql-runtime task ABI")
         }

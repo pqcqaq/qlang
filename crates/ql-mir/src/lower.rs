@@ -1859,14 +1859,12 @@ impl<'a> BodyBuilder<'a> {
                 } else {
                     Some(self.alloc_temp(scope, span))
                 };
-                let option_ty = self
-                    .typeck
-                    .expr_ty(expr_id)
-                    .cloned()
-                    .unwrap_or_else(|| ql_typeck::Ty::Import {
+                let option_ty = self.typeck.expr_ty(expr_id).cloned().unwrap_or_else(|| {
+                    ql_typeck::Ty::Import {
                         path: "std.option.Option".to_owned(),
                         args: vec![result_ty.clone()],
-                    });
+                    }
+                });
                 self.push_statement(current, span, StatementKind::StorageLive { local: ready });
                 self.push_statement(
                     current,
@@ -1896,21 +1894,9 @@ impl<'a> BodyBuilder<'a> {
                             result: None,
                         },
                     );
-                    self.set_terminator(
-                        join_block,
-                        span,
-                        TerminatorKind::Goto { target: cont },
-                    );
-                    self.push_statement(
-                        detach_block,
-                        span,
-                        StatementKind::TaskDetach { task },
-                    );
-                    self.set_terminator(
-                        detach_block,
-                        span,
-                        TerminatorKind::Goto { target: cont },
-                    );
+                    self.set_terminator(join_block, span, TerminatorKind::Goto { target: cont });
+                    self.push_statement(detach_block, span, StatementKind::TaskDetach { task });
+                    self.set_terminator(detach_block, span, TerminatorKind::Goto { target: cont });
                     return (cont, None);
                 }
 
@@ -2124,8 +2110,9 @@ impl<'a> BodyBuilder<'a> {
         if let ExprKind::Call { callee, .. } = &expr.kind
             && let Some((method, object, result_ty)) = self.task_handle_method(*callee)
         {
-            let (current, value) =
-                self.lower_task_handle_method(expr_id, method, object, result_ty, current, scope, false);
+            let (current, value) = self.lower_task_handle_method(
+                expr_id, method, object, result_ty, current, scope, false,
+            );
             return (current, value.unwrap_or(Operand::Constant(Constant::Void)));
         }
 
@@ -2568,8 +2555,8 @@ impl<'a> BodyBuilder<'a> {
         if let ExprKind::Call { callee, .. } = &expr.kind
             && let Some((method, object, result_ty)) = self.task_handle_method(*callee)
         {
-            let (current, value) =
-                self.lower_task_handle_method(expr_id, method, object, result_ty, entry, scope, false);
+            let (current, value) = self
+                .lower_task_handle_method(expr_id, method, object, result_ty, entry, scope, false);
             if let Some(value) = value {
                 self.push_statement(
                     current,

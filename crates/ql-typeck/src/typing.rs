@@ -1621,11 +1621,7 @@ impl<'a> Checker<'a> {
             args: vec![output],
         }
     }
-    fn check_task_handle_method_call(
-        &mut self,
-        callee: ExprId,
-        args: &[CallArg],
-    ) -> Option<Ty> {
+    fn check_task_handle_method_call(&mut self, callee: ExprId, args: &[CallArg]) -> Option<Ty> {
         let ExprKind::Member {
             object,
             field,

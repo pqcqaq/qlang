@@ -4,13 +4,13 @@
 //! 函数体准备入口 `prepare_function`/`prepare_body` 及 `prepare_body` 驱动的
 //! 期望临时变量类型传播。边界按当前代码结构判定，公共 API 与行为不变。
 
+use crate::legacy_hooks::RuntimeHook;
 use ql_diagnostics::{Diagnostic, Label};
 use ql_hir::{self as hir};
 use ql_hir::{FunctionRef, ItemId, ItemKind, PatternKind};
 use ql_mir::{self as mir};
 use ql_mir::{BodyOwner, Constant, LocalOrigin, Operand, Rvalue, StatementKind, TerminatorKind};
 use ql_resolve::{BuiltinType, ValueResolution};
-use crate::legacy_hooks::RuntimeHook;
 use ql_span::Span;
 use ql_typeck::Ty;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -2095,16 +2095,14 @@ impl<'a> ModuleEmitter<'a> {
                         );
                         if let Some(Ty::TaskHandle(_)) = task_ty {
                             if ready.projections.is_empty() {
-                                local_types.entry(ready.base).or_insert(Ty::Builtin(
-                                    ql_resolve::BuiltinType::Bool,
-                                ));
+                                local_types
+                                    .entry(ready.base)
+                                    .or_insert(Ty::Builtin(ql_resolve::BuiltinType::Bool));
                             }
                             if let Some(result) = result
                                 && result.projections.is_empty()
                             {
-                                local_types
-                                    .entry(result.base)
-                                    .or_insert(result_ty.clone());
+                                local_types.entry(result.base).or_insert(result_ty.clone());
                             }
                         }
                     }
