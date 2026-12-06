@@ -90,7 +90,7 @@ MinGW 的 GNU ld 不认这个参数（报 `cannot find /EXPORT:q_add`），所�
 
 历史：2026-12-06 之前实现过 stackless `async fn` / `await` / `spawn` / `for await` / program-mode async `main`；S2 删除了这些语法面，旧 async 内部表示（frame、`InlineExecutor`、6 个旧 hook）暂留于 codegen/runtime 但已不可达，留待后续切片清理。
 
-`try_join` 与 `std.task.detach` 仍未实现（显式诊断，不静默 `Unknown`）。
+S3（实测于 2026-12-06）补齐：`try_join()` 返回 `std.option.Option[T]`（未完成时任务转后台、结果丢弃、返回 `Option.None`），`std.task` 包提供 `yield()` / `cancelled()` / `detach[T](t: Task[T])`；`cancel()` 只置位，由 codegen 紧跟 `qlrt_task_detach` 完成转后台。ABI 升到 v1.2（新增 `qlrt_task_detach`）。`try_join` 的返回值需要调用模块 `use std.option.Option as Option`（单文件 build 不支持 imported value lowering；丢弃结果则无需导入）；`std.task.detach` 的实参类型需可从上下文推出（`let handle: Task[Int] = go f()` 或具体句柄绑定）。旧 async 的 runtime/analysis 表面（`InlineExecutor`、6 个旧 hook、async capability）已删除。
 
 ## CLI 与项目
 

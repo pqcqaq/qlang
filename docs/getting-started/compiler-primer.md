@@ -208,7 +208,7 @@ AST 不含名字的含义。编译器还要知道：
 
 本仓库的运行时目前只有 hook 合同。
 
-具体内容见 `crates/ql-runtime`。并发运行时仍有 `try_join`、`std.task.detach` 未实现。
+具体内容见 `crates/ql-runtime`。S3 起 `try_join`、`std.task.detach`、`std.task.cancelled` 已实现，ABI 为 v1.2（新增 `qlrt_task_detach`）。
 
 ## 3. 常见专有名词速查
 

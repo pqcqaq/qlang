@@ -723,6 +723,6 @@ fn main() -> Int {
 
 `Task[T]` 是编译器内建（builtin）的仿射句柄类型，不是 stdlib 包：`go f(args)` 产出 `Task[T]`，`join()` 取回 `T` 并消费句柄，`cancel()` 置协作取消位并消费句柄。完整语义、运行时 ABI 与迁移规则见 [并发模型（规范）](/design/concurrency)。
 
-- 已实现（S1.5，实测于 2026-12-06）：`join` / `cancel` / `check_cancelled`，语句形式 `go f();` 挂当前 nursery，`scope {}` 作用域结束前 join 全部子任务。
-- 未实现（显式诊断，不静默 `Unknown`）：`try_join()` 报 “not implemented yet”，`std.task.detach` 尚无实现。
+- 已实现（S1.5/S3，实测于 2026-12-06）：`join` / `try_join` / `cancel` / `check_cancelled` / 内部 detach 句柄方法；语句形式 `go f();` 挂当前 nursery，`scope {}` 作用域结束前 join 全部子任务。`try_join()` 返回 `Option[T]`（`std.option.Option`；读取返回值需在调用模块 `use std.option.Option as Option`），未完成时任务转后台并返回 `Option.None`。
+- `std.task` 包（S3，实测于 2026-12-06）：`stdlib/packages/task` 提供 `yield()` / `cancelled()` / `detach[T](t: Task[T])`。`detach` 走内部句柄方法，调用处实参类型需可从上下文推出（`let handle: Task[Int] = go f()` 或具体句柄绑定）。
 - 旧语法 `async fn` / `await` / `spawn` / `for await` 已在 S2 删除，解析即报迁移诊断；存量代码用 `ql fix --async` 迁移。

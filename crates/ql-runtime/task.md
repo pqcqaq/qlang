@@ -1,8 +1,11 @@
-# ql-runtime 有栈 fiber ABI（S0）
+# ql-runtime 有栈 fiber ABI（S0–S3，ABI v1.2）
 
 本文档是 `crates/ql-runtime/src/fiber/` 的稳定契约：codegen（S1）之后只依赖这里列出的
 C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由演进。改动签名必须有意识地进行，
 并在提交信息里注明 ABI 变更。
+
+> v1.2（2026-12-06，S3）：新增 `qlrt_task_detach`（14 → 15 个符号）；`try_join`/`cancel`
+> 的"转后台"由 codegen 组合本表原语完成，既有符号语义不变。规范见 `docs/design/concurrency.md` §7。
 
 ## 1. 执行模型
 
@@ -14,7 +17,11 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 - **eager 入队**：`go` 只创建并入队（句柄式与语句式 `go` 都立即入队），不切换；任务在下一个调度点（`join` / `yield`
   / 当前任务结束）开始运行。
 - **栈**：每个任务固定 16 KiB（可通过 `stack_size` 参数覆盖，最小 4 KiB，自动向上
-  对齐到 16 字节）。栈底有 16 字节哨兵（canary）用于调试期检测越界，默认不主动检查。
+  对齐到 16 字节）。Windows 上分配 `VirtualAlloc` 内存并把最低页设为 `PAGE_GUARD`，
+  Linux/Android 上 `mmap` + `mprotect(PROT_NONE)` 保护页；两者都不可用或分配失败时
+  退回普通堆栈 + 256 字节红区（红区内填充哨兵）。保护页溢出由 OS 直接终止进程
+  （fail-closed，无诊断文本）；红区路径在任务入口/恢复处检查，trap 见 §5。
+  默认大小的受保护栈释放后进线程本地栈池（上限 64），spawn 复用。
 - **阻塞**：`join` / `park` 只阻塞"当前 fiber"，不会阻塞 OS 线程；被阻塞期间调度器
   继续在就绪队列上推进其它 fiber。
 - **唤醒**：`join` 的目标完成时唤醒其 joiner；`qlrt_task_wake` 唤醒被 park 的任务：
@@ -31,11 +38,12 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 | `qlrt_task_spawn` | `*mut QlTask (thunk: extern "C" fn(*mut u8, *mut u8), env: *const u8, env_size: usize, out_size: usize, stack_size: usize)` | 创建 detached 任务并入队；`env` 按 `env_size` 拷贝一份，`out` 为零初始化的 `out_size` 字节结果缓冲；`stack_size == 0` → 16 KiB；句柄归调用方，需 `join` + `free` |
 | `qlrt_scope_spawn` | 同上 | 创建任务并挂到最内层 nursery 作用域，由 `qlrt_scope_exit` 负责 join + free；语句形式 `go` 使用它；没有活动作用域时 trap |
 | `qlrt_task_join` | `*mut u8 (task: *mut QlTask)` | 阻塞当前 fiber 直到目标完成，返回结果缓冲；对已完成任务立即返回；重复 join trap |
-| `qlrt_task_try_join` | `bool (task: *mut QlTask)` | 非阻塞查询是否已完成（不消费 join 状态） |
+| `qlrt_task_try_join` | `bool (task: *mut QlTask)` | 非阻塞查询是否已完成（不消费 join 状态；codegen 用它组合 `try_join`：true → `join`+`free`，false → `detach`） |
 | `qlrt_task_result` | `*mut u8 (task: *mut QlTask)` | 结果缓冲；任务未完成返回 null |
 | `qlrt_task_free` | `void (task: *mut QlTask)` | 释放已完成任务；未完成 / 挂靠 scope 的任务 trap；释放后句柄不可再用 |
-| `qlrt_task_cancel` | `void (task: *mut QlTask)` | 设置协作式取消标志，不中断正在运行的 fiber |
-| `qlrt_task_cancelled` | `bool (task: *mut QlTask)` | 读取取消标志（任务内可用 `qlrt_task_self()` 自查） |
+| `qlrt_task_cancel` | `void (task: *mut QlTask)` | 设置协作式取消标志，不中断正在运行的 fiber；只置位，转后台由调用方随后 `qlrt_task_detach` 完成 |
+| `qlrt_task_detach` | `void (task: *mut QlTask)` | 转后台：把任务从 nursery 摘出、结果丢弃，结束后由运行时释放记录/栈/结果缓冲；已完成的任务立即释放；已 detach / 已 join 的句柄 trap |
+| `qlrt_task_cancelled` | `bool (task: *mut QlTask)` | 读取取消标志（任务内可用 `qlrt_task_self()` 自查）；根上下文传 null 返回 false |
 | `qlrt_task_yield` | `void ()` | 当前 fiber 排到就绪队列尾部；根上下文把就绪队列跑到排空 |
 | `qlrt_task_self` | `*mut QlTask ()` | 当前 fiber 句柄；根上下文返回 null |
 | `qlrt_task_park` | `void ()` | 挂起当前 fiber 直到 `qlrt_task_wake`；根上下文调用 trap |
@@ -100,15 +108,18 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 | 根上下文调用 `qlrt_task_park` | `qlrt_task_park: cannot park the root context; use qlrt_task_yield instead` |
 | join 自己 / 多个等待者 | `join on self (fiber #N): this would deadlock` / `fiber #N already has a joiner; S0 allows a single waiter` |
 | spawn 时 `env` 为 null 但 `env_size > 0` | `qlrt_task_spawn: env is null but env_size > 0` |
-| 栈耗尽（栈底哨兵被写坏，任务结束时检查） | `stack overflow in fiber #N: the guard canary at the stack base was overwritten (stack size N bytes)` |
+| 红区栈溢出（无保护页时的兜底，任务入口/恢复检查） | `stack overflow in fiber #N (entry|resume): saved stack pointer is outside the N-byte stack (guard G bytes); the fiber recursed past its fixed stack` / `stack overflow in fiber #N (resume): the guard canary at the stack base was overwritten (stack size N bytes)` |
+| 对已 detach 任务 join / free / 再次 detach | `join of detached fiber #N: detach transferred ownership to the runtime` / `free of detached fiber #N: the runtime owns it and frees it on completion` / `detach of already-detached fiber #N` |
+| detach 已 join 的任务 | `detach of fiber #N: the task was already joined` |
 | fiber 结束时仍有未关闭作用域 | `fiber #N finished with N scope(s) still open` |
 | 非 x86_64-windows 目标上使用 fiber | `fiber bootstrap trampoline is unavailable on this target` |
 
 ## 6. 线程与异步
 
-S0 明确不做：多线程调度、抢占、异步 I/O、`Pin`/状态机、裸机。所有 API 都是同步阻塞
-语义，S1 的 `async` 在 S2 阶段会编译成同一套 `spawn/join/park/wake` 调用（或者加一层
-`qlrt_async_*` 桥接），ABI 不需要为此改变：`park/wake` 就是最原始的 future poll 原语。
+本运行时明确不做：多线程调度、抢占、异步 I/O、`Pin`/状态机、裸机。所有 API 都是同步
+阻塞语义；S2 起语言面是 `go` + `scope` + 仿射 `Task[T]`，旧 `async`/`await`/
+`spawn`/`for await` 与六个 `qlrt_async_*` 钩子已删除（S3 清理了运行时里残留的
+hook/executor 表面），`park/wake` 仍是未来阻塞原语的底座。
 
 ## 7. 调试与测试
 
@@ -116,6 +127,8 @@ S0 明确不做：多线程调度、抢占、异步 I/O、`Pin`/状态机、裸�
   `context_switches`、`parks`、`wakes`。
 - `runtime::fiber::live_task_count()` 返回仍存活（未 free）的任务数，用于泄漏测试。
 - `crate::fiber::stack::Stack::canary_intact()` 可在调试期检查栈底哨兵。
-- 测试：`cargo test -p ql-runtime`，其中 `tests/fiber.rs` 覆盖交错顺序、join 返回值、
+- 测试：`cargo test -p ql-runtime`。`tests/fiber.rs`（19 例）覆盖交错顺序、join 返回值、
   作用域 join、detached 手动 join、cancel 标志、park/wake、10k 次 spawn/join 无泄漏、
-  子进程死锁陷阱。实测开销见 `target/fiber/report.md`。
+  子进程死锁陷阱，以及 S3 的 detach 所有权/回收、`try_join` + `detach` 组合、
+  根上下文 `cancelled`、保护页溢出 fail-closed、红区兜底路径。`stack.rs` 单测覆盖
+  保护页/红区布局与栈池复用。实测开销见 `target/fiber/report.md`。

@@ -1,8 +1,10 @@
 # 并发模型（规范）
 
-> **Status**: Accepted　**Version**: v1.1　**Date**: 2026-12-06　**Baseline**: `872ae726`
+> **Status**: Accepted　**Version**: v1.2　**Date**: 2026-12-06　**Baseline**: `872ae726`
 >
 > v1.1（2026-12-06）：S0 落地时补上 `qlrt_scope_spawn`——语句式 `go` 挂到 nursery，句柄式 `qlrt_task_spawn` 保持 detached；ABI 符号 13 → 14（§7）。这是澄清而不是模型变更。
+>
+> v1.2（2026-12-06）：S3 落地。`try_join` 的 `Option[T]` 结果按 §4 T-04 实现（codegen 组合 `qlrt_task_try_join` 查询 + join/detach 分支）；`std.task.detach` 以内部句柄方法实现；新增 ABI 符号 `qlrt_task_detach`（14 → 15，§7），既有符号语义不变。这是澄清 + 纯新增，不是模型变更。
 >
 > 本文件是 Qlang 并发模型的**唯一事实源**。实现、`.qi` 产物、其他文档与本文件冲突时以本文件为准；要改模型 MUST 先改本文件（§14）。关键词 MUST / MUST NOT / SHOULD / MAY 按 RFC 2119 解释。
 >
@@ -20,7 +22,7 @@
 | 并发入口 | 调用点前缀 `go f(args)`，求值为 `Task[T]` | C-02/C-05 |
 | 执行体 | 每任务一条独立**固定大小栈**的 fiber；函数体原样运行 | §8.1 |
 | 任务值 | `Task[T]` 仿射句柄，MUST 恰好消费一次 | T-01/T-03 |
-| ABI | 14 个 C ABI 导出符号（§7，v1.1），S1 起冻结 | A-01 |
+| ABI | 15 个 C ABI 导出符号（§7，v1.2），S1 起冻结 | A-01 |
 
 最小的并发程序（最终语义）：
 
@@ -121,7 +123,7 @@ fn main() -> Int {
 | `cancel` | `pub fn cancel(move self) -> Void` | 置取消位并把任务转后台，结果丢弃；任务 MUST 在下一个取消检查点观察 `std.task.cancelled()` 并尽快退出 | 是 |
 | `detach` | `std.task.detach[T](t: Task[T]) -> Void` | 显式脱管，结果丢弃；任务由运行时收尾 | 是 |
 
-`std.task` 是这些原语的语言包装：`yield()`、`cancelled()`（查询当前任务，S3）、`detach(t)`；`join`/`try_join`/`cancel` 由编译器内建识别并 lower 到 §7 的 ABI。
+`std.task` 是这些原语的语言包装：`yield()`、`cancelled()`（查询当前任务，S3）、`detach(t)`；`join`/`try_join`/`cancel` 由编译器内建识别并 lower 到 §7 的 ABI。`std.task.detach` 的库函数体调用内部句柄方法（不对用户文档化），原因见 §11.2。读取 `try_join` 的返回值要求调用方模块 `use std.option.Option as Option`；只丢弃结果时不需要导入（§11.2）。
 
 - **T-05 结果所有权。** `join` 返回的 `T` 归调用者，其 Drop 在调用者 fiber 执行；语句式任务、`detach`、`try_join` 未完成时丢弃的结果，MUST 在任务 fiber 退出前执行其 drop glue。— `[IR]` `[EXE]`
 - **T-06 无跨任务借用。** 任务参数 MUST 完全拥有；语言没有用户级引用，跨任务共享只能走裸指针 + `unsafe`（C-12）；`&self` 接收者 MUST NOT 逃逸进任务（基线规则）。— `[UI]`
@@ -160,9 +162,9 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 
 ## 7. 运行时 ABI
 
-**结论**：并发原语共 14 个 C ABI 符号（11 个 `qlrt_task_*` + 3 个 `qlrt_scope_*`：`spawn`/`enter`/`exit`），由 `ql-runtime` 导出、codegen 只声明。
+**结论**：并发原语共 15 个 C ABI 符号（12 个 `qlrt_task_*` + 3 个 `qlrt_scope_*`：`spawn`/`enter`/`exit`），由 `ql-runtime` 导出、codegen 只声明。
 
-- **A-01 稳定性。** 下表是 ABI v1.1。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
+- **A-01 稳定性。** 下表是 ABI v1.2（v1.1 + S3 新增的 `qlrt_task_detach`）。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
 - **A-02 约定。** 所有符号 `extern "C"`、`#[no_mangle]`；panic MUST NOT 跨 fiber 边界展开（跨边界即 abort）；指针参数 MUST 非空。
 
 | 符号 | C 签名 | 语义 |
@@ -174,7 +176,8 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 | `qlrt_task_result` | `*mut u8 (*mut QlTask)` | 取结果缓冲 |
 | `qlrt_task_free` | `void (*mut QlTask)` | 释放任务记录与栈 |
 | `qlrt_task_cancel` | `void (*mut QlTask)` | 置取消位（协作式） |
-| `qlrt_task_cancelled` | `bool (*mut QlTask)` | 查询取消位 |
+| `qlrt_task_cancelled` | `bool (*mut QlTask)` | 查询取消位；根 fiber 没有任务记录，传 null 返回 false |
+| `qlrt_task_detach` | `void (*mut QlTask)` | 把任务转后台：摘下 nursery、结果丢弃，结束后由运行时释放记录/栈/结果缓冲；`try_join` 未完成分支、`cancel` 的后半、`std.task.detach` 共用；已 detach / 已 join 的句柄 trap |
 | `qlrt_task_yield` | `void ()` | 当前 fiber 让出，回就绪队列尾 |
 | `qlrt_task_self` | `*mut QlTask ()` | 当前任务 |
 | `qlrt_task_park` | `void ()` | 当前 fiber 阻塞，等 `wake` |
@@ -182,7 +185,7 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 | `qlrt_scope_enter` | `void ()` | 压入 nursery，之后语句式 `go` 挂到这里 |
 | `qlrt_scope_exit` | `void ()` | join 本 nursery 全部挂载任务后弹出 |
 
-- **A-04 链接方式（S1.5 接线，实测于 2026-12-06）。** codegen 对 14 个符号只发 `declare`，不在产物里内联运行时；可执行产物必须把 `ql-runtime` 的静态库交给链接器：`ql build/run/test <path> --link-input <libql_runtime.a>`（可重复，路径按调用目录解析）。`crates/ql-runtime` 的 `crate-type` 同时是 `["rlib", "staticlib"]`（Rust 侧仍按 rlib 依赖）。Windows 上 `ql-runtime` 的 staticlib 是 `x86_64-pc-windows-gnu` ABI（需 `rustup target add x86_64-pc-windows-gnu`）；driver 在存在外部链接输入时自动追加 `ws2_32`/`userenv`/`bcrypt`/`ntdll` 等 Rust std 需要的系统库，纯 QL 链接行为不变。没传 `--link-input` 时链接期报 `undefined symbol: qlrt_task_*`，不会退化成同步调用。
+- **A-04 链接方式（S1.5 接线，实测于 2026-12-06）。** codegen 对 15 个符号只发 `declare`，不在产物里内联运行时；可执行产物必须把 `ql-runtime` 的静态库交给链接器：`ql build/run/test <path> --link-input <libql_runtime.a>`（可重复，路径按调用目录解析）。`crates/ql-runtime` 的 `crate-type` 同时是 `["rlib", "staticlib"]`（Rust 侧仍按 rlib 依赖）。Windows 上 `ql-runtime` 的 staticlib 是 `x86_64-pc-windows-gnu` ABI（需 `rustup target add x86_64-pc-windows-gnu`）；driver 在存在外部链接输入时自动追加 `ws2_32`/`userenv`/`bcrypt`/`ntdll` 等 Rust std 需要的系统库，纯 QL 链接行为不变。没传 `--link-input` 时链接期报 `undefined symbol: qlrt_task_*`，不会退化成同步调用。
 
 - **A-03 绑定与所有权。** `join` = `qlrt_task_join` + 读结果 + `qlrt_task_free`；`try_join` 未完成时 = `qlrt_task_try_join` 为假 → 转后台；`cancel` = `qlrt_task_cancel` + 转后台；`detach` = 转后台。转后台任务 MUST 在结束后由运行时释放记录、栈与结果缓冲。语句式任务由 `qlrt_scope_exit` 统一 join + free，调用方 MUST NOT 再手动 `qlrt_task_free`（S0 对挂靠 scope 的任务 free 会 trap）。`env` 与结果缓冲归任务所有；`join` 把结果所有权移交给调用者后任务即释放；栈归任务，`qlrt_task_free` 归还栈池。
 
@@ -258,7 +261,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 | **S0** | `ql-runtime` 真调度器：栈池、`switch.S`、14 个 ABI 符号、park/wake、溢出陷阱 | ABI v1.1 冻结（task-131） | `cargo test -p ql-runtime` 4+14+10 绿（切换往返、FIFO、scope、park/wake、溢出/死锁 trap） | 完成（`87586e4b`） |
 | **S1** | 编译器表面：`go`/`scope`/`Task[T]` 全链路、仿射诊断、`.qi` 去前缀、thunk、`concurrency_*` 金样 | S0 已冻结 ABI v1.1（§7） | `cargo test -p ql-cli --test codegen_concurrency_ir` + `[UI]` 负例 + `[EXE]` 新并发例 | 完成（S1.5 接线，实测于 2026-12-06；`codegen_concurrency_ir` 2 passed、fiber 可执行例 106–109 退出码 42/7/0/5、`ql-runtime` staticlib 经 `--link-input` 链入） |
 | **S2** | 旧语法从语言表面移除（`async` / `await` / `spawn` / `for await` 解析即报迁移诊断）；222 个示例迁到 `go`/`Task[T]`；`[IR]` 金样换成 `concurrency_*`；`ql fix --async` codemod；文档更新 | S1 完成 | `cargo test --workspace --no-fail-fast` 全绿；`ql test stdlib` 通过；222 例逐个运行退出码不变；`tests/ui` 含 4 条旧语法负例 | **完成**（实测于 2026-12-06；内部旧 async 表示暂留，见 §11.1） |
-| **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | 未开始 |
+| **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | **完成**（实测于 2026-12-06：`try_join`/`detach`/`cancelled` 全链路；`[RT]` 19 例含保护页/红区溢出与 detach 所有权；`[IR]` 新增 `go_try_join_handle`/`go_handle_detach` 与 S-06 切换点断言；`[EXE]` 112/113；旧 async hook/executor 表面删除，见 §11.2） |
 | **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | 未开始 |
 | **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | 未开始 |
 
@@ -271,8 +274,16 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 - 迁移：`ramdon_tests/async_program_surface_examples` 的 222 个示例全部改为 `go` / `Task[T]` / `join()`，逐例运行退出码与迁移前一致（迁移规则见 §10.1）。
 - IR 金样：旧 async `.ll` 金样及其 fixture 删除；`crates/ql-cli/tests/codegen_concurrency_ir.rs` 覆盖 5 个案例（原 `go_*` 三例 + 迁移后的 handle join 与 Task 数组 join）。
 - codemod：`ql fix --async`（默认 dry-run，`--write` 落盘）已实现 §10.1 的机械改写；`spawn <已存在句柄>` 与无法判定元素类型的 `for await` 输出 `must-review` 清单而不是猜测（见 §10.3）。
-- 未完成项：`try_join` 与 `std.task.detach` 仍未实现（保留显式诊断，不静默 `Unknown`）；旧 async 的内部表示（codegen / runtime / analysis 的 frame、executor、hook 路径）暂留但已不可达，留待后续切片清理，不影响 `go` 路径与 ABI v1.1。
+- 当时的未完成项（S3 已补齐，见 §11.2）：`try_join` 与 `std.task.detach` 在 S2 结束时仍保留显式诊断；runtime/analysis 的旧 async frame、executor、hook 路径在 S3 删除，codegen 的 `async_task_handles` 签名链暂留但不可达。S2 产物是 ABI v1.1，S3 起为 v1.2。
 
+### 11.2 S3 落地说明（实测于 2026-12-06）
+
+- **`try_join`。** typeck 结果类型是 `std.option.Option[T]`：模块 `use std.option.Option as Option` 时解析为 `Ty::Item`，否则为 `Ty::Import`。MIR 新增 `TaskTryJoin{task, ready, result: Option<Place>}` 与 `TaskDetach{task}`；codegen 发 `%ready = call i1 @qlrt_task_try_join(ptr)`：true 分支 `join`（内含 `free`）后构造 `Option.Some(T)`，false 分支 `detach` 后构造 `Option.None`；结果被丢弃时省略 Option 物化。读取返回值 MUST 导入 `std.option.Option`（单文件 build 目前不支持 imported value lowering；只在 package 里读）。
+- **`std.task`。** 新 stdlib 包 `stdlib/packages/task`（`yield`/`cancelled`/`detach`）。`detach[T](task: Task[T])` 的库函数体调用内部句柄方法——泛型 `extern` 声明在 codegen 里无法实例化会被拒绝（`generic function ... can only be used as a call, not as a value`），而泛型库函数的 body-copy 机制能把这个内建方法带到调用方。调用 `std.task.detach` 时实参类型需可由上下文推出（`let handle: Task[Int] = go f()` 或具体句柄绑定），这是当前泛型桥的已知限制。
+- **取消与 scope。** `qlrt_task_cancel` 只置位；A-03 的"转后台"由 codegen 紧跟 `qlrt_task_detach` 完成。`qlrt_task_cancelled(null)` 返回 false（根 fiber 没有任务记录，`std.task.cancelled()` 在 `main` 里安全）。`scope` 嵌套、早退与表达式值由 `[EXE]` 113 覆盖；nursery 按 spawn 顺序 join（与 `crates/ql-runtime/task.md` §5 一致）。
+- **栈溢出。** Windows 用 `VirtualAlloc` + `PAGE_GUARD` 保护页、Linux/Android 用 `mmap` + `mprotect(PROT_NONE)`；任一不可用或分配失败时退回堆栈 + 256 B 红区。受保护栈的溢出由 OS 直接终止进程（fail-closed，没有 qlang 诊断文本）；红区路径在任务入口/恢复处检查，trap 文本 `stack overflow in fiber #N (entry|resume): ...`。`QL_RT_STACK_GUARD=off` 是测试用内部旋钮，强制红区路径。
+- **性能（release，本机 Windows，7 次中位数）。** spawn+join+free 155.1 → 145.7 ns/op（栈池命中抵消保护页分配），上下文切换 8.1 → 8.3 ns（保护栈上恢复检查编译期跳过，红区路径才做边界检查）。
+- **旧 async 内部。** runtime 的 `executor.rs`/`hook.rs`/`signature.rs`、6 个旧 hook 的 IR 声明/定义、analysis 的 async capability 分支已删除（grep 只剩文档/注释/负例断言）。codegen 里 `async_task_handles` 签名链仍保留但不可达、不发射 IR；删除需要重写 codegen 类型推断参数链，记为后续切片。
 ## 12. 非目标
 
 - 可增长栈、分段栈、栈复制；"百万任务"类承诺（内存是硬上限，默认 16 KiB/任务）。 - 函数染色、`async` 语法、`Future`/`poll` 生态。
@@ -281,7 +292,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 ## 13. 风险
 
 - **固定栈爆栈。** 默认 16 KiB 下深递归很快触顶；溢出是 abort 不是异常，S1 后 MUST 在教程/诊断里写明，并给出 `--task-stack-size` 的调大路径。
-- **ABI 进链接面。** `switch.S` 与 14 个符号要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
+- **ABI 进链接面。** `switch.S` 与 15 个符号要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
 - **迁移与死锁。** 120 个语义文件 + 73 个金样 + 546 个 async 测试要重录；语句式 `go` 的 join 会把旧 fire-and-forget 变成等待，误用会死锁（S3 的死锁诊断是兜底，不是解决）。
 - **取消与两套语义并存。** 协作式取消对不设检查点的任务无效；`std.task` 包到 S1/S4 才建，迁移期新旧语义并存，文档 MUST 明确切换点（S2）。
 
