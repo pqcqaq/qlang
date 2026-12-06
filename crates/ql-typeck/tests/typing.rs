@@ -126,6 +126,58 @@ fn main(flag: Bool) -> String {
 }
 
 #[test]
+fn accepts_const_backed_array_lengths_in_type_positions() {
+    let diagnostics = diagnostic_messages(
+        r#"
+const CAP: Int = 4
+
+struct Holder {
+    items: [Int; CAP],
+}
+
+fn last(values: [Int; CAP]) -> Int {
+    return values[CAP - 1]
+}
+
+fn main() -> Int {
+    let holder: Holder = Holder { items: [1, 2, 3, 4] }
+    return last(holder.items)
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected const backed array lengths to resolve in struct fields and signatures, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_const_backed_array_length_mismatch_in_struct_literal() {
+    let diagnostics = diagnostic_messages(
+        r#"
+const CAP: Int = 4
+
+struct Holder {
+    items: [Int; CAP],
+}
+
+fn main() -> Int {
+    let holder: Holder = Holder { items: [1, 2, 3] }
+    return holder.items[0]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.contains(
+            &"array literal has length mismatch: expected 4 item(s), found 3".to_string()
+        ),
+        "expected the folded `const` length to drive array literal checking, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn reports_undeclared_generic_fixed_array_length_in_function_signatures() {
     let diagnostics = diagnostic_messages(
         r#"

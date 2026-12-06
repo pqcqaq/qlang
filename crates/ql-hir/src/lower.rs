@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use ql_ast as ast;
 use ql_span::Span;
 
@@ -15,18 +17,28 @@ pub fn lower_module(ast: &ast::Module) -> Module {
 
 struct Lowerer {
     module: Module,
+    /// 本模块里以整数字面量初始化的 `const`，只用于把 `[T; NAME]` 里的名字
+    /// 折成具体长度；不做通用常量求值。
+    const_lengths: HashMap<String, usize>,
+    /// 当前正在 lowered 的声明所处的长度/类型参数名。名字在此列表里时永远
+    /// 保持 `ArrayLen::Generic`，因为它在实例化前没有具体值；否则同名 `const`
+    /// 会被误折。
+    active_generics: Vec<String>,
 }
 
 impl Lowerer {
     fn new() -> Self {
         Self {
             module: Module::default(),
+            const_lengths: HashMap::new(),
+            active_generics: Vec::new(),
         }
     }
 
     fn lower_module(mut self, ast: &ast::Module) -> Module {
         self.module.package = ast.package.clone();
         self.module.uses = ast.uses.clone();
+        self.const_lengths = collect_const_lengths(ast);
 
         for item in &ast.items {
             let item_id = self.lower_item(item);
@@ -69,26 +81,34 @@ impl Lowerer {
     }
 
     fn lower_function(&mut self, function: &ast::FunctionDecl) -> Function {
+        let generics = self.lower_generics(&function.generics, function.span);
+        self.push_generic_names(&generics);
+        let params = function
+            .params
+            .iter()
+            .map(|param| self.lower_param(param))
+            .collect();
+        let return_type = function
+            .return_type
+            .as_ref()
+            .map(|ty| self.lower_type_expr(ty));
+        let where_clause = self.lower_where_clause(&function.where_clause);
+        let body = function.body.as_ref().map(|block| self.lower_block(block));
+        self.pop_generic_names(generics.len());
+
         Function {
             span: function.span,
             visibility: function.visibility.clone(),
             is_async: function.is_async,
             is_unsafe: function.is_unsafe,
             abi: function.abi.clone(),
-            generics: self.lower_generics(&function.generics, function.span),
+            generics,
             name: function.name.clone(),
             name_span: function.name_span,
-            params: function
-                .params
-                .iter()
-                .map(|param| self.lower_param(param))
-                .collect(),
-            return_type: function
-                .return_type
-                .as_ref()
-                .map(|ty| self.lower_type_expr(ty)),
-            where_clause: self.lower_where_clause(&function.where_clause),
-            body: function.body.as_ref().map(|block| self.lower_block(block)),
+            params,
+            return_type,
+            where_clause,
+            body,
         }
     }
 
@@ -125,6 +145,35 @@ impl Lowerer {
             .collect()
     }
 
+    /// 把一组声明的泛型参数记进作用域，随后的类型/签名 lowering 看到这些
+    /// 名字时保持 `ArrayLen::Generic`。
+    fn push_generic_names(&mut self, generics: &[GenericParam]) {
+        self.active_generics
+            .extend(generics.iter().map(|generic| generic.name.clone()));
+    }
+
+    fn pop_generic_names(&mut self, count: usize) {
+        self.active_generics
+            .truncate(self.active_generics.len() - count);
+    }
+
+    /// 解析 `[T; NAME]` 的长度。字面量最优先；然后是当前声明作用域里的泛型
+    /// 参数（实例化前没有具体值，必须留给 mono 折叠）；最后才看模块级整数
+    /// 字面量 `const`。泛型优先于 `const` 是为了让同名 `const N` 不劫持
+    /// `struct S[N] { xs: [Int; N] }` 的字段类型。
+    fn array_length(&self, len: &str) -> ArrayLen {
+        if let Some(len) = ast::parse_usize_literal(len) {
+            return ArrayLen::Known(len);
+        }
+        if self.active_generics.iter().any(|generic| generic == len) {
+            return ArrayLen::Generic(len.to_owned());
+        }
+        match self.const_lengths.get(len) {
+            Some(len) => ArrayLen::Known(*len),
+            None => ArrayLen::Generic(len.to_owned()),
+        }
+    }
+
     fn lower_where_clause(&mut self, predicates: &[ast::WherePredicate]) -> Vec<WherePredicate> {
         predicates
             .iter()
@@ -147,6 +196,15 @@ impl Lowerer {
     }
 
     fn lower_struct(&mut self, struct_decl: &ast::StructDecl, span: Span) -> Struct {
+        let generics = self.lower_generics(&struct_decl.generics, span);
+        self.push_generic_names(&generics);
+        let fields = struct_decl
+            .fields
+            .iter()
+            .map(|field| self.lower_field(field, span))
+            .collect();
+        self.pop_generic_names(generics.len());
+
         Struct {
             span,
             visibility: struct_decl.visibility.clone(),
@@ -154,12 +212,8 @@ impl Lowerer {
             is_data: struct_decl.is_data,
             name: struct_decl.name.clone(),
             name_span: struct_decl.name_span,
-            generics: self.lower_generics(&struct_decl.generics, span),
-            fields: struct_decl
-                .fields
-                .iter()
-                .map(|field| self.lower_field(field, span))
-                .collect(),
+            generics,
+            fields,
         }
     }
 
@@ -181,18 +235,23 @@ impl Lowerer {
     }
 
     fn lower_enum(&mut self, enum_decl: &ast::EnumDecl, span: Span) -> Enum {
+        let generics = self.lower_generics(&enum_decl.generics, span);
+        self.push_generic_names(&generics);
+        let variants = enum_decl
+            .variants
+            .iter()
+            .map(|variant| self.lower_variant(variant, span))
+            .collect();
+        self.pop_generic_names(generics.len());
+
         Enum {
             span,
             visibility: enum_decl.visibility.clone(),
             is_extern: enum_decl.is_extern,
             name: enum_decl.name.clone(),
             name_span: enum_decl.name_span,
-            generics: self.lower_generics(&enum_decl.generics, span),
-            variants: enum_decl
-                .variants
-                .iter()
-                .map(|variant| self.lower_variant(variant, span))
-                .collect(),
+            generics,
+            variants,
         }
     }
 
@@ -218,61 +277,86 @@ impl Lowerer {
     }
 
     fn lower_trait(&mut self, trait_decl: &ast::TraitDecl, span: Span) -> Trait {
+        let generics = self.lower_generics(&trait_decl.generics, span);
+        self.push_generic_names(&generics);
+        let methods = trait_decl
+            .methods
+            .iter()
+            .map(|method| self.lower_function(method))
+            .collect();
+        self.pop_generic_names(generics.len());
+
         Trait {
             span,
             visibility: trait_decl.visibility.clone(),
             name: trait_decl.name.clone(),
             name_span: trait_decl.name_span,
-            generics: self.lower_generics(&trait_decl.generics, span),
-            methods: trait_decl
-                .methods
-                .iter()
-                .map(|method| self.lower_function(method))
-                .collect(),
+            generics,
+            methods,
         }
     }
 
     fn lower_impl(&mut self, impl_block: &ast::ImplBlock, span: Span) -> Impl {
+        let generics = self.lower_generics(&impl_block.generics, span);
+        self.push_generic_names(&generics);
+        let trait_ty = impl_block
+            .trait_ty
+            .as_ref()
+            .map(|ty| self.lower_type_expr(ty));
+        let target = self.lower_type_expr(&impl_block.target);
+        let where_clause = self.lower_where_clause(&impl_block.where_clause);
+        let methods = impl_block
+            .methods
+            .iter()
+            .map(|method| self.lower_function(method))
+            .collect();
+        self.pop_generic_names(generics.len());
+
         Impl {
             span,
-            generics: self.lower_generics(&impl_block.generics, span),
-            trait_ty: impl_block
-                .trait_ty
-                .as_ref()
-                .map(|ty| self.lower_type_expr(ty)),
-            target: self.lower_type_expr(&impl_block.target),
-            where_clause: self.lower_where_clause(&impl_block.where_clause),
-            methods: impl_block
-                .methods
-                .iter()
-                .map(|method| self.lower_function(method))
-                .collect(),
+            generics,
+            trait_ty,
+            target,
+            where_clause,
+            methods,
         }
     }
 
     fn lower_extend(&mut self, extend_block: &ast::ExtendBlock, span: Span) -> Extend {
+        let generics = self.lower_generics(&extend_block.generics, span);
+        self.push_generic_names(&generics);
+        let target = self.lower_type_expr(&extend_block.target);
+        let where_clause = self.lower_where_clause(&extend_block.where_clause);
+        let methods = extend_block
+            .methods
+            .iter()
+            .map(|method| self.lower_function(method))
+            .collect();
+        self.pop_generic_names(generics.len());
+
         Extend {
             span,
-            generics: self.lower_generics(&extend_block.generics, span),
-            target: self.lower_type_expr(&extend_block.target),
-            where_clause: self.lower_where_clause(&extend_block.where_clause),
-            methods: extend_block
-                .methods
-                .iter()
-                .map(|method| self.lower_function(method))
-                .collect(),
+            generics,
+            target,
+            where_clause,
+            methods,
         }
     }
 
     fn lower_type_alias(&mut self, alias: &ast::TypeAliasDecl, span: Span) -> TypeAlias {
+        let generics = self.lower_generics(&alias.generics, span);
+        self.push_generic_names(&generics);
+        let ty = self.lower_type_expr(&alias.ty);
+        self.pop_generic_names(generics.len());
+
         TypeAlias {
             span,
             visibility: alias.visibility.clone(),
             is_opaque: alias.is_opaque,
             name: alias.name.clone(),
             name_span: alias.name_span,
-            generics: self.lower_generics(&alias.generics, span),
-            ty: self.lower_type_expr(&alias.ty),
+            generics,
+            ty,
         }
     }
 
@@ -297,9 +381,7 @@ impl Lowerer {
             },
             ast::TypeExprKind::Array { element, len } => TypeKind::Array {
                 element: self.lower_type_expr(element),
-                len: ast::parse_usize_literal(len)
-                    .map(ArrayLen::Known)
-                    .unwrap_or_else(|| ArrayLen::Generic(len.clone())),
+                len: self.array_length(len),
             },
             ast::TypeExprKind::Named { path, args } => TypeKind::Named {
                 path: path.clone(),
@@ -615,6 +697,19 @@ impl Lowerer {
             },
         }
     }
+}
+
+fn collect_const_lengths(ast: &ast::Module) -> HashMap<String, usize> {
+    let mut lengths = HashMap::new();
+    for item in &ast.items {
+        if let ast::ItemKind::Const(global) = &item.kind
+            && let ast::ExprKind::Integer(text) = &global.value.kind
+            && let Some(len) = ast::parse_usize_literal(text)
+        {
+            lengths.insert(global.name.clone(), len);
+        }
+    }
+    lengths
 }
 
 fn prefer_span(candidate: Span, fallback: Span) -> Span {

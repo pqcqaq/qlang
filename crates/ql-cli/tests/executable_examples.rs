@@ -569,6 +569,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/112_sync_string_escapes.ql",
             expected_exit: 215,
         },
+        ExecutableExampleCase {
+            name: "const_array_length_field",
+            source_relative: "ramdon_tests/executable_examples/114_const_array_length_field.ql",
+            expected_exit: 41,
+        },
     ];
 
     assert_example_cases_run(
