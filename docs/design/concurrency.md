@@ -166,7 +166,7 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 
 ## 7. 运行时 ABI
 
-**结论**：并发原语共 39 个 C ABI 符号，由 `ql-runtime` 导出、codegen 只声明：15 个 fiber 任务/作用域符号（12 个 `qlrt_task_*` + 3 个 `qlrt_scope_*`，v1.2，见下表）、9 个通道符号（`qlrt_chan_*`，v1.3）、11 个原子符号（`qlrt_atomic_*`，v1.3）与 4 个受控阻塞 worker 符号（`qlrt_thread_*`，v1.3）。通道与原子**不是语言内建类型**：语言层没有 `Ty::Chan`/`Ty::Atomic`，也没有泛型 `Drop`，因此以 stdlib 泛型包 + 不透明 heap 句柄的形式落在 `std.chan`/`std.atomic`；M:1 调度模型（S-05）与 §8 的语义不变。
+**结论**：并发原语共 40 个 C ABI 符号，由 `ql-runtime` 导出、codegen 只声明：15 个 fiber 任务/作用域符号（12 个 `qlrt_task_*` + 3 个 `qlrt_scope_*`，v1.2，见下表）、9 个通道符号（`qlrt_chan_*`，v1.3）、11 个原子符号（`qlrt_atomic_*`，v1.3）与 5 个受控阻塞 worker 符号（`qlrt_thread_*`，v1.3；S4.2 追加 `qlrt_thread_spawn_blocking_borrowed`）。通道与原子**不是语言内建类型**：语言层没有 `Ty::Chan`/`Ty::Atomic`，也没有泛型 `Drop`，因此以 stdlib 泛型包 + 不透明 heap 句柄的形式落在 `std.chan`/`std.atomic`；M:1 调度模型（S-05）与 §8 的语义不变。
 
 - **A-01 稳定性。** 下表是 ABI v1.2 的 15 个 fiber 符号（v1.1 + S3 新增的 `qlrt_task_detach`）；v1.3 新增的通道/原子/worker 符号在 §7.1–§7.3，命名空间分别是 `qlrt_chan_*`/`qlrt_atomic_*`/`qlrt_thread_*`。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
 - **A-02 约定。** 所有符号 `extern "C"`、`#[no_mangle]`；panic MUST NOT 跨 fiber 边界展开（跨边界即 abort）；指针参数 MUST 非空。
@@ -250,17 +250,20 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 - **AT-03 句柄校验。** 每次访问校验 16 字节头的魔数与数据宽度（拿 8 字节句柄去 `load` 1 字节
   单元会 trap），不做静默越界。
 
-### 7.3 受控阻塞 worker ABI（v1.3，实测于 2026-12-06）
+### 7.3 受控阻塞 worker ABI（v1.3，实测于 2026-12-06；S4.2 追加 borrowed 入口，实测于 2026-12-07）
 
 **结论**：S4.0 的"外部等待"用固定大小的受控阻塞 worker 池实现；worker **不跑 fiber**，
 只执行宿主阻塞操作并把完成包投递回 owner 线程的队列（不做 work stealing，不扩 M:N）。
-语言层没有函数指针类型，QL 无法把任意函数交给 worker，因此 S4.0 唯一用户可见原语是
-`std.thread.sleep(ms)`；通用 `spawn_blocking` 的 C ABI 先落地，QL 表面留到有函数值以后。
+S4.0 时语言层还没有函数值，QL 侧唯一用户可见原语是 `std.thread.sleep(ms)`；S4.2 起
+QL 函数值可以直接作为裸 C 函数指针传给 extern（形参类型 `(*mut U8) -> Void`），
+ABI 侧因此补了借用式入口 `qlrt_thread_spawn_blocking_borrowed`，并以
+`std.task.spawn_blocking(fn, env)` / `std.task.join_blocking(job)` 暴露给用户（见 §11.4）。
 
 | 符号 | C 签名 | 语义 |
 |---|---|---|
 | `qlrt_thread_sleep` | `void (millis: u64)` | 在 worker 上睡眠，调用上下文 park 直到完成包到达（S-10） |
 | `qlrt_thread_spawn_blocking` | `u64 (function: extern "C" fn(*mut u8), env: *mut u8, env_size: usize)` | 投递任意 thunk 到 worker 池，`env` 所有权移交（完成后释放） |
+| `qlrt_thread_spawn_blocking_borrowed` | `u64 (function: extern "C-unwind" fn(*mut u8), env: *mut u8)` | S4.2：借用式投递；`env` 归调用方（不释放、不复制）；thunk 允许 unwind 且 panic 在 worker 上被隔离 |
 | `qlrt_thread_wait` | `i32 (job_id: u64)` | 等待作业完成；0 = 完成、1 = 未知/已回收 id |
 | `qlrt_thread_workers` | `usize ()` | 当前池大小（`available_parallelism` 夹到 2..=4） |
 
@@ -269,6 +272,13 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
   对应任务。跨线程绝不直接解引用任务指针。-- `[RT]`
 - **TH-02 错误。** 池不可用、作业记录丢失、`env_size > 0` 但 `env` 为 null 都是确定文本 trap；
   `qlrt_thread_wait` 对未知 id 返回 1 而不是 abort。
+- **TH-03 panic 隔离（A-02 在 worker 上的落点）。** worker 上的 panic MUST 在 worker 边界被
+  `catch_unwind` 拦截，MUST NOT 展开到 owner 栈；`qlrt_thread_wait` 看到 panic 结局时 MUST
+  以确定文本 trap（`the blocking job panicked on its worker thread`）。隔离后池 MUST 继续服务
+  后续作业（worker 线程不因单个作业 panic 退出）。-- `[RT]`
+- **TH-04 借用 env 与 join 顺序。** borrowed 入口的 `env` 借用语义由调用方保证（活到
+  `qlrt_thread_wait` 返回）；作业完成记录 MUST 在 `wait` 成功时回收，且回收顺序跟随每个作业
+  自己的完成事件，而不是派发顺序；`wait` 只允许派发它的 owner 线程调用（其它线程 trap）。-- `[RT]`
 
 ## 8. 栈、内存、调度与取消
 
@@ -344,7 +354,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 | **S1** | 编译器表面：`go`/`scope`/`Task[T]` 全链路、仿射诊断、`.qi` 去前缀、thunk、`concurrency_*` 金样 | S0 已冻结 ABI v1.1（§7） | `cargo test -p ql-cli --test codegen_concurrency_ir` + `[UI]` 负例 + `[EXE]` 新并发例 | 完成（S1.5 接线，实测于 2026-12-06；`codegen_concurrency_ir` 2 passed、fiber 可执行例 106–109 退出码 42/7/0/5、`ql-runtime` staticlib 经 `--link-input` 链入） |
 | **S2** | 旧语法从语言表面移除（`async` / `await` / `spawn` / `for await` 解析即报迁移诊断）；222 个示例迁到 `go`/`Task[T]`；`[IR]` 金样换成 `concurrency_*`；`ql fix --async` codemod；文档更新 | S1 完成 | `cargo test --workspace --no-fail-fast` 全绿；`ql test stdlib` 通过；222 例逐个运行退出码不变；`tests/ui` 含 4 条旧语法负例 | **完成**（实测于 2026-12-06；内部旧 async 表示暂留，见 §11.1） |
 | **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | **完成**（实测于 2026-12-06：`try_join`/`detach`/`cancelled` 全链路；`[RT]` 19 例含保护页/红区溢出与 detach 所有权；`[IR]` 新增 `go_try_join_handle`/`go_handle_detach` 与 S-06 切换点断言；`[EXE]` 112/113；旧 async hook/executor 表面删除，见 §11.2） |
-| **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | **进行中**：S4.0（通道/原子/受控 worker，ABI v1.3）完成，实测于 2026-12-06，见 §11.3；S4.1–S4.4 未开始 |
+| **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | **进行中**：S4.0（通道/原子/受控 worker，ABI v1.3）完成，实测于 2026-12-06，见 §11.3；S4.2（`spawn_blocking` 的 QL 面 + worker panic 隔离 + 借用式 ABI 入口）完成，实测于 2026-12-07，见 §11.4；S4.1、S4.3–S4.4 未开始 |
 | **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | **进行中**：S5.0 平台切片完成（`--platform thumbv7m` 的文本 IR 平台化、`rust-lld` ELF 链接与启动垫片，实测于 2026-12-06，见 [`platforms.md`](/design/platforms)）；运行时静态栈池、PendSV/SysTick、MPU/哨兵与 QEMU 验收未开始（本机未装 QEMU） |
 
 阶段规则：任一分片 MUST 先补 `[UI]`/`[RT]` 验收再合并；S0 ABI 变更 MUST 同步改 §7 与 task-131。
@@ -401,8 +411,39 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
   （Semaphore/WaitGroup）、阻塞 I/O/reactor、M:N 评估属 S4.1–S4.4；`std.io` 的 fiber-aware
   透明改造推迟到 S4.3。
 
-## 12. 非目标
+### 11.4 S4.2 落地说明（实测于 2026-12-07）
 
+- **ABI v1.3 追加（append-only）。** 新增 1 个符号 `qlrt_thread_spawn_blocking_borrowed`
+  （§7.3）：与 S4.0 的 `qlrt_thread_spawn_blocking` 的区别只在 `env` 所有权——borrowed 入口
+  **借用**调用方内存（不复制、不释放），thunk 类型是 `extern "C-unwind"`，因此 QL 函数值
+  可以直接作为裸 C 函数指针传入而不需要代码生成 env 拷贝。既有 4 个 worker 符号与 15 个
+  fiber 符号签名、语义不变；并发 ABI 总数 39 → 40。
+- **运行时（`fiber/thread.rs` 重写）。** 作业模型拆成 `JobAction::{Sleep, Thunk, BorrowedThunk}`，
+  每个 `Job` 记录 owner epoch、`done` 与 `outcome`（OK/PANICKED）；worker 在
+  `catch_unwind` 里执行 thunk，先写 outcome 再写 done（Release/SeqCst）再向 owner 队列投递
+  完成包。`qlrt_thread_wait` 按"记录快照 → owner 校验（跨线程 trap）→ 完成则回收记录、
+  panic 结局 trap、否则 `sched::block_on_worker` park"循环；panic MUST NOT 展开到 owner
+  （A-02），隔离后 worker 继续服务后续作业。`sched.rs` 把"在线等待 worker 的上下文计数"
+  由 `worker_waiters` 更名为 `pending_external`（语义不变：>0 时 owner 在 Condvar 上等
+  外部事件而不是判死锁，S-10；通道 1 s 耐心窗口与 S-08 死锁诊断的边界不变）。
+- **stdlib。** `std.task` 新增 `spawn_blocking(function: (*mut U8) -> Void, env: *mut U8) -> Int`
+  与 `join_blocking(job: Int) -> Int`（`stdlib/packages/task/src/lib.ql` + 重新生成的
+  `std.task.qi`）；`std.task` 的头注释与 `std.thread` 里"语言没有函数指针类型、通用 thunk
+  deferred 到 S4.2"的历史说明不再准确，S4.2 已把 QL 函数值到 C 函数指针的通路打通。
+- **测试。** `[RT]` 新增 `crates/ql-runtime/src/fiber/tests.rs`（8 例：完成唤醒、四个并发
+  job 各自 join、两个 fiber 同时阻塞在 worker 后都能 join、池耗尽 workers+3 全部完成、
+  完成记录按作业自身完成顺序回收、worker panic 转 trap 与 panic 隔离后池继续服务的两个
+  子进程探针）；`cargo test -p ql-runtime` 全绿。`[EXE]` 新增 118
+  `ramdon_tests/executable_examples/118_sync_spawn_blocking.ql`（退出码 42：两个作业逆序
+  join、句柄回收后重试返回 1），注册在 `executable_examples.rs` 的 fiber/并发段（需要
+  `--link-input libql_runtime.a`）。`ql test stdlib` 由 24 增至 25 passed（新增
+  `stdlib/packages/task/tests/spawn_blocking.ql`：根上下文派发 + fiber 内派发两条路径）。
+- **已知限制 / deferred。** QL 侧 env 仍是裸指针借用（没有闭包捕获，生命周期靠调用方
+  `unsafe` 保证）；作业句柄是 `Int`、只能在其 owner 线程 wait；单文件 `ql build` 仍不能
+  import stdlib，所以 `[EXE]` 118 直接声明 ABI 符号；`std.thread` 的历史注释未改（不在
+  S4.2 写范围）。
+
+## 12. 非目标
 - 可增长栈、分段栈、栈复制；"百万任务"类承诺（内存是硬上限，默认 16 KiB/任务）。 - 函数染色、`async` 语法、`Future`/`poll` 生态。
 - 强制取消/栈展开、跨 fiber 异常。 - M:N 多线程调度与 `Send`/`Sync`（S4 评估，属 v2）；跨任务借用/共享可变状态（只能裸指针 + `unsafe`）。
 - S4.0 不做：`select!`/无界通道/`for` over 通道、`Mutex`/`Condvar`（需要泛型 `Drop` 或 RAII 保护）、`volatile` 语义（S5 再议）、work stealing 与任务在 worker 上运行（worker 只执行宿主阻塞操作，不跑 fiber，S-05 不变）。
@@ -410,7 +451,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 ## 13. 风险
 
 - **固定栈爆栈。** 默认 16 KiB 下深递归很快触顶；溢出是 abort 不是异常，S1 后 MUST 在教程/诊断里写明，并给出 `--task-stack-size` 的调大路径。
-- **ABI 进链接面。** `switch.S` 与 39 个符号（ABI v1.3）要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
+- **ABI 进链接面。** `switch.S` 与 40 个符号（ABI v1.3；S4.2 追加 borrowed worker 入口）要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
 - **迁移与死锁。** 120 个语义文件 + 73 个金样 + 546 个 async 测试要重录；语句式 `go` 的 join 会把旧 fire-and-forget 变成等待，误用会死锁（S3 的死锁诊断是兜底，不是解决）。
 - **取消与两套语义并存。** 协作式取消对不设检查点的任务无效；`std.task` 包到 S1/S4 才建，迁移期新旧语义并存，文档 MUST 明确切换点（S2）。
 
@@ -422,4 +463,4 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 ## 附录：实测数据来源
 
 - 收录口径：`ramdon_tests/async_program_surface_examples/*.ql` 共 222 个文件；S2 迁移前 222 个含 `async`、222 个含 `await`、97 个含 `spawn`、38 个含 `for await`，迁移后四种形态均为 0（**2026-12-06** 本地复核）。 全量规模（532 / 992 / 162 / 65、102/120 文件分类、108/162 句柄、73 金样、546 测试）引自 `asyncaudit` 只读盘点（**实测于 2026-12-05**），命令与脚本见该报告 §6。
-- IR 钩子计数：`tests/codegen/**/*.ll` 107 个，含 `@qlrt_task_await` 的 0 个；8 个含 `@qlrt_*`、共 96 处引用（**2026-12-06** 本地统计）。`.qi`：stdlib 内 17 个签入 `.qi`，0 个含 `async`；渲染器仍保留 `if function.is_async` 的 `"async "` 前缀分支（`crates/ql-project/src/render.rs:362`），但语法面已移除，该分支不可达（**2026-12-06**）。 旧运行时：S2/S3 已删除 `hook.rs`/`executor.rs`/`signature.rs` 与 6 个旧钩子；当前 `crates/ql-runtime` 是 `capability.rs` + `fiber/`（`sched.rs`/`stack.rs`/`chan.rs`/`atomic.rs`/`thread.rs`/`owner.rs` 等），ABI v1.3 共 39 个符号（**2026-12-06**）。
+- IR 钩子计数：`tests/codegen/**/*.ll` 107 个，含 `@qlrt_task_await` 的 0 个；8 个含 `@qlrt_*`、共 96 处引用（**2026-12-06** 本地统计）。`.qi`：stdlib 内 17 个签入 `.qi`，0 个含 `async`；渲染器仍保留 `if function.is_async` 的 `"async "` 前缀分支（`crates/ql-project/src/render.rs:362`），但语法面已移除，该分支不可达（**2026-12-06**）。 旧运行时：S2/S3 已删除 `hook.rs`/`executor.rs`/`signature.rs` 与 6 个旧钩子；当前 `crates/ql-runtime` 是 `capability.rs` + `fiber/`（`sched.rs`/`stack.rs`/`chan.rs`/`atomic.rs`/`thread.rs`/`owner.rs` 等），ABI v1.3 共 39 个符号（**2026-12-06**；S4.2 追加 borrowed worker 入口后 40 个，**2026-12-07**）。

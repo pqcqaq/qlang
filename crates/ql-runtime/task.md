@@ -108,8 +108,19 @@ worker 池大小 = `available_parallelism` 夹到 2..=4；worker 只执行宿主
 | --- | --- | --- |
 | `qlrt_thread_sleep` | `void (millis: u64)` | 在 worker 上睡眠，调用上下文 park 到完成包到达（S-10） |
 | `qlrt_thread_spawn_blocking` | `u64 (function: extern "C" fn(*mut u8), env: *mut u8, env_size: usize)` | 投递 thunk；`env` 所有权移交并在完成后释放；`env_size > 0` 且 `env` null trap |
-| `qlrt_thread_wait` | `i32 (job_id: u64)` | 等待完成：0 = 完成、1 = 未知/已回收 id |
+| `qlrt_thread_spawn_blocking_borrowed` | `u64 (function: extern "C-unwind" fn(*mut u8), env: *mut u8)` | S4.2 借用式投递：`env` 归调用方（不复制、不释放）；thunk 的 panic 在 worker 边界被拦截 |
+| `qlrt_thread_wait` | `i32 (job_id: u64)` | 等待完成：0 = 完成、1 = 未知/已回收 id；只允许派发它的 owner 线程调用 |
 | `qlrt_thread_workers` | `usize ()` | 池大小 |
+
+S4.2 的实现约定（`thread.rs`）：
+
+- 每个作业记录 `owner epoch`、`done` 与 `outcome`；worker 在 `catch_unwind` 里执行 thunk，
+  先写 outcome、再写 done、最后向 owner 投递完成包（Release/SeqCst 顺序保证 owner 读得到结局）。
+- worker 上的 panic MUST 在 worker 边界被拦下（`outcome = PANICKED`），`qlrt_thread_wait`
+  看到该结局时以确定文本 trap；隔离后 worker 线程继续服务后续作业，池不塌缩。
+- 完成记录在 `wait` 成功时回收；回收与派发顺序无关，跟随每个作业自己的完成事件。
+- `env` 的两种所有权模式按入口区分：非 borrowed 入口转移给运行时（作业 `Drop` 释放，
+  按 8 字节对齐），borrowed 入口只借不释放。
 
 内部符号（不是 ABI，仅供本 crate 使用）：
 
@@ -181,6 +192,8 @@ worker 池大小 = `available_parallelism` 夹到 2..=4；worker 只执行宿主
 | 原子单元 null / 未对齐 / 魔数不符 | `qlrt_atomic: null atomic cell handle` / `qlrt_atomic: misaligned atomic cell handle` / `qlrt_atomic: invalid atomic cell handle (magic mismatch)` |
 | 原子宽度不足 / 非法内存序 | `qlrt_atomic: cell is N byte(s) wide but this operation needs M` / `qlrt_atomic: memory order N is not valid for a load`（store / compare-exchange 各有对应文本） |
 | worker 池不可用 / 作业丢失 | `qlrt_thread_sleep: the blocking worker pool is unavailable` / `qlrt_thread_wait: ...` |
+| worker 作业 panic（S4.2 隔离后由 `wait` 转成 trap） | `qlrt_thread_wait: the blocking job panicked on its worker thread; panics must not cross the fiber boundary (A-02)` |
+| 在非 owner 线程 wait 阻塞作业 | `qlrt_thread_wait: a blocking job can only be waited on the owner thread that spawned it` |
 | 通道全堵死（1 s 耐心窗口） | `deadlock: no runnable task; ...; all N blocked context(s) are waiting on channels and no other OS thread woke them within 1000ms; the channel's peer can never run on this thread` |
 
 ## 6. 线程与异步
@@ -188,9 +201,13 @@ worker 池大小 = `available_parallelism` 夹到 2..=4；worker 只执行宿主
 本运行时明确不做：多线程**调度**（work stealing / M:N / 任务在 worker 上运行）、抢占、
 S4.0 的异步 I/O/reactor（S4.3）、`Pin`/状态机、裸机。所有 API 都是同步阻塞语义；
 S4.0 起有一个 2–4 线程的受控阻塞 worker 池（只跑宿主阻塞操作，完成后跨线程投递唤醒），
-这是 S-05 的"外部等待"扩展，不改变 M:1 调度模型。语言面是 `go` + `scope` + 仿射
-`Task[T]`，旧 `async`/`await`/`spawn`/`for await` 与六个 `qlrt_async_*` 钩子已删除
-（S3 清理了运行时里残留的 hook/executor 表面）；`park/wake` 仍是未来阻塞原语的底座。
+这是 S-05 的"外部等待"扩展，不改变 M:1 调度模型。S4.2 起池支持借用式 thunk
+（`qlrt_thread_spawn_blocking_borrowed`）：QL 函数值作为裸 C 函数指针传入，stdlib 用
+`std.task.spawn_blocking(fn, env)` / `std.task.join_blocking(job)` 暴露；worker 上
+**不跑 fiber**，panic 在 worker 边界被隔离（A-02），不会展开到 owner 栈。语言面是
+`go` + `scope` + 仿射 `Task[T]`，旧 `async`/`await`/`spawn`/`for await` 与六个
+`qlrt_async_*` 钩子已删除（S3 清理了运行时里残留的 hook/executor 表面）；
+`park/wake` 仍是未来阻塞原语的底座。
 
 ## 7. 调试与测试
 
@@ -205,5 +222,8 @@ S4.0 起有一个 2–4 线程的受控阻塞 worker 池（只跑宿主阻塞操
   （17 例，实测于 2026-12-06）覆盖通道 FIFO/会合握手、根上下文阻塞收发、关闭后排空、
   try_* 的 would-block、原子 fetch_add 并发与 compare-exchange 旧值、跨线程 worker 唤醒、
   任务记录回收、以及 6 个 trap 子进程探针（未 close 就 free、null 句柄、通道全堵死死锁、
-  非法内存序、非法失败序、跨线程任务句柄）。`stack.rs` 单测覆盖保护页/红区布局与栈池
-  复用。实测开销见 `target/fiber/report.md`。
+  非法内存序、非法失败序、跨线程任务句柄）。`fiber/tests.rs`（8 例，S4.2）覆盖 borrowed
+  作业完成唤醒、四个并发 job 各自 join、两个 fiber 同时阻塞在 worker 上后都能 join、
+  池耗尽（workers + 3 个作业）全部完成、完成记录按作业自身完成顺序回收，以及 worker
+  panic 的两个子进程探针（panic 转 trap、panic 隔离后池继续服务）。`stack.rs` 单测覆盖
+  保护页/红区布局与栈池复用。实测开销见 `target/fiber/report.md`。
