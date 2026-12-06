@@ -5871,17 +5871,26 @@ impl<'a> Checker<'a> {
                     }
                     return result_ty;
                 }
-                self.diagnostics.push(
-                    Diagnostic::error(format!(
-                        "binary operator `{}` expects numeric operands, found `{}` and `{}`",
-                        op_text(op),
-                        left_ty,
-                        right_ty
-                    ))
-                    .with_label(
-                        Label::new(self.module.expr(expr_id).span).with_message("expression here"),
-                    ),
+                let mut diagnostic = Diagnostic::error(format!(
+                    "binary operator `{}` expects numeric operands, found `{}` and `{}`",
+                    op_text(op),
+                    left_ty,
+                    right_ty
+                ))
+                .with_label(
+                    Label::new(self.module.expr(expr_id).span).with_message("expression here"),
                 );
+                // 为什么只给 String + String 加 note：`+` 在 Qlang 里只重载数值与
+                // 指针，字符串拼接没有对应 lowering；不解释的话用户只能从"要数值
+                // 操作数"里自己猜替代写法。别的类型组合没有众所周知的替代写法，
+                // 保持原来的两行诊断。
+                if self.value_is_string(&left_ty) && self.value_is_string(&right_ty) {
+                    diagnostic = diagnostic.with_note(
+                        "`String` concatenation is not supported with `+`; call the `concat` method instead (`a.concat(b)`, imported with `use std.string.String.concat`)",
+                    );
+                }
+                self.diagnostics.push(diagnostic);
+
                 Ty::Unknown
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {

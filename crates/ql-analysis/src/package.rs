@@ -27,6 +27,7 @@ use crate::types::{
     Analysis, DependencyInterface, PackageAnalysis, PackageAnalysisError, PackageModuleAnalysis,
     PackageModuleDiagnostics,
 };
+use crate::unknown_member_hints::enrich_unknown_member_diagnostics;
 /// Analyze one source string. Parse failures are returned as diagnostics directly.
 /// Resolution and type diagnostics are stored on the returned [`Analysis`] even when errors exist.
 pub fn analyze_source(source: &str) -> Result<Analysis, Vec<Diagnostic>> {
@@ -154,10 +155,18 @@ pub fn analyze_package_with_source_overrides(
             continue;
         }
         if analysis.has_errors() {
+            // 为什么在这里再加载一次依赖：单模块分析不解析依赖，所以“依赖包给
+            // 内建类型挂了方法、消费者漏导入”在这里只表现为 unknown member；而
+            // 依赖接口本来要等到下面导入检查才加载。把提示补早一点，用户拿到的
+            // 仍是同一条早期错误，只是多了“哪个包定义、导入怎么写”。加载失败
+            // 不归这条错误路径管（导入检查会报），此时干脆不给提示。
+            let mut diagnostics = analysis.diagnostics().to_vec();
+            let dependencies = load_package_dependencies(&manifest).unwrap_or_default();
+            enrich_unknown_member_diagnostics(&mut diagnostics, &dependencies);
             return Err(PackageAnalysisError::SourceDiagnostics {
                 path: file,
                 source,
-                diagnostics: analysis.diagnostics().to_vec(),
+                diagnostics,
             });
         }
         sources.push(source);

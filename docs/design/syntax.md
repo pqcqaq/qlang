@@ -840,6 +840,21 @@ fn main() -> Int {
 
 指针上的 `*`、`&`、`+`、`-`、`<` 都归 `unsafe` 门控，见第 12 节。
 
+### 字符串拼接
+
+`+` 只接受数值与指针操作数，**`String` 不能用 `+` 拼接**：`a + b` 报 ``binary operator `+` expects numeric operands, found `String` and `String```（实测于 2026-12-06），诊断同时带一条 note 指向 `concat`。拼接用 `std.string` 给 `String` 挂的 `extend String` 方法 `concat`，方法要导入才挂到 `String` 上：
+
+```ql
+use std.string.String.concat
+// 也可以组导入：use std.string.String.{concat, len}
+
+fn compose(a: String, b: String) -> String {
+    return a.concat(b)
+}
+```
+
+`a.concat(b)` 返回新的 `String`。实测于 2026-12-06：`"ab".concat("cd")` 之后 `joined.len()` 得 4、`joined[1]` 读到 98（`'b'`）。跨包依赖包里 `extend String { pub fn ... }` 定义的方法同理，导入写成 `use <包名>.String.<方法名>`；依赖包定义了这个方法但消费者没导入时，`unknown member` 诊断会追加一条 note 指出是哪个包定义、导入该怎么写。两点限制：**单文件入口没有依赖桥**，同一个导入在单文件下解析不到成员，`a.concat(b)` 仍报 `unknown member`，所以字符串方法只在整包编译（`ql build <目录>`）时可用；`f"..."` 前缀只被词法接受、不做插值（见第 1 节），拼字符串不要依赖 f-string。数组同样不能用 `+` 拼接。
+
 ### 块表达式
 
 已实现。块尾表达式是返回值。

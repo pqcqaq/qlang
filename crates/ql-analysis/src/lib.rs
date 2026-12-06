@@ -26,6 +26,7 @@ mod runtime;
 mod struct_field_occurrences;
 mod symbol_index;
 mod types;
+mod unknown_member_hints;
 mod value_occurrences;
 
 pub use package::{
