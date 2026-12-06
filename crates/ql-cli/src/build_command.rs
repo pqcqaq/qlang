@@ -162,6 +162,31 @@ fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliO
                 };
                 build_options.toolchain.linker = Some(ProgramInvocation::new(value));
             }
+            other if other.starts_with("--platform=") => {
+                let value = &other["--platform=".len()..];
+                let Some(platform) = Platform::from_name(value) else {
+                    eprintln!(
+                        "error: unknown platform `{value}`; known platforms: {}",
+                        Platform::known_names().join(", ")
+                    );
+                    return Err(1);
+                };
+                build_options.toolchain.platform = Some(platform);
+            }
+            other if other.starts_with("--linker-script=") => {
+                build_options.toolchain.linker_script =
+                    Some(PathBuf::from(&other["--linker-script=".len()..]));
+            }
+            other if other.starts_with("--link-arg=") => {
+                build_options
+                    .toolchain
+                    .link_args
+                    .push(other["--link-arg=".len()..].to_owned());
+            }
+            other if other.starts_with("--ld-path=") => {
+                build_options.toolchain.linker =
+                    Some(ProgramInvocation::new(&other["--ld-path=".len()..]));
+            }
             "--link-input" => {
                 crate::cli_link_inputs::parse_link_input_option(
                     "`ql build`",

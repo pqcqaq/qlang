@@ -47,6 +47,15 @@ fn thumbv7m_ir_snapshot_matches() {
 }
 
 #[test]
+fn equals_form_platform_flag_matches_snapshot() {
+    let root = workspace_root();
+    let expected = normalize_trimmed(&read_normalized_file(&root.join(GOLDEN), "expected snapshot"));
+    let actual = build_ir("equals_form_platform", &["--platform=thumbv7m"]);
+    expect_snapshot_matches("equals_form_platform", "artifact snapshot", &expected, &actual)
+        .expect("--platform=thumbv7m should behave like the spaced form");
+}
+
+#[test]
 fn host_ir_omits_platform_header_lines() {
     let actual = build_ir("host_ir_platform_neutral", &[]);
     assert!(
