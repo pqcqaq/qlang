@@ -9,3 +9,7 @@ pub fn yield() -> Void
 pub fn cancelled() -> Bool
 
 pub fn detach[T](task: Task[T]) -> Void
+
+pub fn spawn_blocking(function: (*U8) -> Void, env: *U8) -> Int
+
+pub fn join_blocking(job: Int) -> Int
