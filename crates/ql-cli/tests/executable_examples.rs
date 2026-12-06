@@ -6,7 +6,7 @@ use std::process::Command;
 use ql_driver::{ToolchainOptions, discover_toolchain};
 use support::{
     TempDir, executable_output_path, expect_exit_code, expect_file_exists, expect_silent_output,
-    expect_success, run_command_capture, run_ql_build_capture, workspace_root,
+    expect_success, ql_command, run_command_capture, run_ql_build_capture, workspace_root,
 };
 
 #[test]
@@ -1834,6 +1834,71 @@ fn concurrency_program_surface_examples_build_and_run() {
         &link_inputs,
         "concurrency executable example regressions",
     );
+}
+
+/// Examples that need a package/workspace layout cannot be built as one loose
+/// source file. These run through `ql run <project dir>` instead, which builds
+/// the workspace, links the executable, and keeps the example's documented exit
+/// code as the asserted result.
+#[test]
+fn project_executable_examples_build_and_run() {
+    let workspace_root = workspace_root();
+    if !toolchain_available("project executable example test") {
+        return;
+    }
+
+    let cases = [ProjectExecutableExampleCase {
+        name: "sync_method_autodiscovery",
+        project_relative: "ramdon_tests/executable_examples/119_sync_method_autodiscovery",
+        expected_exit: 16,
+    }];
+
+    let mut failures = Vec::new();
+    for case in &cases {
+        if let Err(message) = run_project_executable_example_case(&workspace_root, case) {
+            failures.push(message);
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "project executable example regressions:\n\n{}",
+        failures.join("\n\n")
+    );
+}
+
+#[derive(Clone, Copy)]
+struct ProjectExecutableExampleCase {
+    name: &'static str,
+    project_relative: &'static str,
+    expected_exit: i32,
+}
+
+fn run_project_executable_example_case(
+    workspace_root: &Path,
+    case: &ProjectExecutableExampleCase,
+) -> Result<(), String> {
+    let project_path = workspace_root.join(case.project_relative);
+    let mut command = ql_command(workspace_root);
+    command.current_dir(workspace_root);
+    command.arg("run").arg(&project_path);
+    let output = run_command_capture(
+        &mut command,
+        format!("`ql run` project example `{}`", case.name),
+    );
+    let (stdout, stderr) = expect_exit_code(
+        case.name,
+        "project executable example run",
+        &output,
+        case.expected_exit,
+    )?;
+    expect_silent_output(
+        case.name,
+        "project executable example run",
+        &stdout,
+        &stderr,
+    )?;
+    Ok(())
 }
 
 fn toolchain_available(context: &str) -> bool {

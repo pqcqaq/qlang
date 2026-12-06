@@ -19,6 +19,7 @@ use ql_resolve::resolve_module;
 use ql_typeck::analyze_module as analyze_types;
 
 use crate::dependency_imports::dependency_import_diagnostics;
+use crate::dependency_methods::imported_method_table;
 use crate::query::QueryIndex;
 use crate::root_binding::parse_errors_to_diagnostics;
 use crate::runtime;
@@ -177,6 +178,32 @@ pub fn analyze_package_with_source_overrides(
     }
 
     let dependencies = load_package_dependencies(&manifest)?;
+
+    // A clean module resolves no dependency declaration at all, so a call into
+    // an imported type would stay unchecked. The imported type's public methods
+    // come from the dependency interfaces, and the checker reports what the
+    // plain pass cannot see: a missing, private, or ambiguous method.
+    for (module, source) in modules.iter().zip(sources.iter()) {
+        if module.analysis.has_errors() {
+            continue;
+        }
+        let imported_methods = imported_method_table(module.analysis.resolution(), &dependencies);
+        if imported_methods.is_empty() {
+            continue;
+        }
+        let typeck = ql_typeck::analyze_module_with_imported_methods(
+            module.analysis.hir(),
+            module.analysis.resolution(),
+            &imported_methods,
+        );
+        if !typeck.diagnostics().is_empty() {
+            return Err(PackageAnalysisError::SourceDiagnostics {
+                path: module.path.clone(),
+                source: source.clone(),
+                diagnostics: typeck.diagnostics().to_vec(),
+            });
+        }
+    }
 
     let mut import_diagnostics = Vec::new();
     for (module, source) in modules.iter().zip(sources.iter()) {

@@ -12,6 +12,7 @@ mod completion_resolution;
 mod completion_sites;
 mod dependency_imports;
 mod dependency_interface;
+mod dependency_methods;
 mod dependency_semantic;
 mod implementation;
 mod member_completion;

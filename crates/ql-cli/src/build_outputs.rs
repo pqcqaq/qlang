@@ -43,7 +43,13 @@ pub(crate) fn project_target_build_options(
     let mut target_options =
         apply_manifest_default_profile(options, member.default_profile, profile_overridden);
     apply_package_module_identity(&mut target_options, member);
-    if !emit_overridden && target.kind == BuildTargetKind::Library {
+    // A package library target always emits a static library: an executable emission
+    // needs an entry function the library does not have. Dependency builds in
+    // particular always compile as libraries, so inheriting `--emit exe` from the
+    // command line would fail on the dependency instead of the requested target.
+    if target.kind == BuildTargetKind::Library
+        && (!emit_overridden || target_options.emit == BuildEmit::Executable)
+    {
         target_options.emit = BuildEmit::StaticLibrary;
     }
     if target_options.output.is_none() {
@@ -67,7 +73,13 @@ pub(crate) fn project_dependency_target_build_options(
     let mut target_options =
         apply_manifest_default_profile(options, member.default_profile, profile_overridden);
     apply_package_module_identity(&mut target_options, member);
-    if !emit_overridden && target.kind == BuildTargetKind::Library {
+    // A package library target always emits a static library: an executable emission
+    // needs an entry function the library does not have. Dependency builds in
+    // particular always compile as libraries, so inheriting `--emit exe` from the
+    // command line would fail on the dependency instead of the requested target.
+    if target.kind == BuildTargetKind::Library
+        && (!emit_overridden || target_options.emit == BuildEmit::Executable)
+    {
         target_options.emit = BuildEmit::StaticLibrary;
     }
     target_options.output = Some(project_target_output_path(

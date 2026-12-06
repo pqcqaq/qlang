@@ -1833,6 +1833,38 @@ fn builtin_name(builtin: BuiltinType) -> &'static str {
     }
 }
 
+/// The builtin type a type name denotes, if any.
+///
+/// Dependency interfaces store method signatures as source type expressions, so
+/// rebuilding those into [`Ty`] needs to recognize `Int`, `String`, ... without
+/// going through the resolver's private builtin table.
+pub fn builtin_type(name: &str) -> Option<BuiltinType> {
+    let builtin = match name {
+        "Bool" => BuiltinType::Bool,
+        "Char" => BuiltinType::Char,
+        "String" => BuiltinType::String,
+        "Bytes" => BuiltinType::Bytes,
+        "Void" => BuiltinType::Void,
+        "Never" => BuiltinType::Never,
+        "Int" => BuiltinType::Int,
+        "UInt" => BuiltinType::UInt,
+        "I8" => BuiltinType::I8,
+        "I16" => BuiltinType::I16,
+        "I32" => BuiltinType::I32,
+        "I64" => BuiltinType::I64,
+        "ISize" => BuiltinType::ISize,
+        "U8" => BuiltinType::U8,
+        "U16" => BuiltinType::U16,
+        "U32" => BuiltinType::U32,
+        "U64" => BuiltinType::U64,
+        "USize" => BuiltinType::USize,
+        "F32" => BuiltinType::F32,
+        "F64" => BuiltinType::F64,
+        _ => return None,
+    };
+    Some(builtin)
+}
+
 fn write_named(f: &mut fmt::Formatter<'_>, name: &str, args: &[Ty]) -> fmt::Result {
     f.write_str(name)?;
     if !args.is_empty() {

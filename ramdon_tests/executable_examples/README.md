@@ -110,6 +110,10 @@ The regression test `executable_examples_build_and_run` builds each listed file 
 | `114_const_array_length_field.ql` | module-level `const CAP: Int = 4` used as an array length in a struct field/parameter position: HIR folds it to `[Int; 4]`, so the backend no longer rejects the return type | `41` |
 | `115_const_array_repeat_length.ql` | module-level `const CAP: Int = 5` used as the length of a repeat array literal (`[1; CAP]`) and of the matching `[Int; CAP]` annotation: both fold to 5 instead of failing the "must be an array length generic" check | `41` |
 | `116_loop_body_tail_if_statement.ql` | loop bodies are statement positions: a tail `if/else` with mismatched branch values (`Int` vs `Bool`) no longer poisons the loop with "if branches must produce a consistent type" | `31` |
+| `119_sync_method_autodiscovery/` (project) | methods of an imported type: the consumer writes only `use dep.Bag`, then `bag.push(...)`/`bag.len()` resolve to the dependency interface's public methods; built and run through `ql run` because a project layout is required | `16` |
+
+Examples marked `(project)` are directories with a `qlang.toml`; they are covered by
+`project_executable_examples_build_and_run`, which builds and runs them with `ql run`.
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

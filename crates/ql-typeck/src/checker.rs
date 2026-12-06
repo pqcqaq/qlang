@@ -241,8 +241,28 @@ pub fn check_module(module: &Module, resolution: &ResolutionMap) -> Vec<Diagnost
 
 /// Run duplicate and first-pass typing checks and preserve queryable semantic results.
 pub fn analyze_module(module: &Module, resolution: &ResolutionMap) -> TypeckResult {
+    analyze_module_with_imported_methods(module, resolution, &crate::ImportedMethodTable::new())
+}
+
+/// Like [`analyze_module`], but member lookup on imported types also consults the
+/// public methods their defining packages declare.
+///
+/// A `use dep.Bag` import carries the package's public `impl`/`extend` methods, so
+/// `bag.push(value)` resolves without a per-method import. Callers without a
+/// dependency interface (bare sources, interface emission) keep the plain entry
+/// point above, whose empty table leaves every existing behaviour unchanged.
+pub fn analyze_module_with_imported_methods(
+    module: &Module,
+    resolution: &ResolutionMap,
+    imported_methods: &crate::ImportedMethodTable,
+) -> TypeckResult {
     let trait_impls = trait_impls::check_module(module, resolution);
-    let typing = typing::analyze_module(module, resolution, trait_impls.ignored_impls());
+    let typing = typing::analyze_module(
+        module,
+        resolution,
+        trait_impls.ignored_impls(),
+        imported_methods,
+    );
     let (drop_diagnostics, drop_impls) =
         drop_impl::check_module(module, resolution, &typing.member_targets);
     let mut diagnostics = duplicates::check_module(module);

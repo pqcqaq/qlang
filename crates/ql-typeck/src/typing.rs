@@ -14,6 +14,7 @@ use crate::checker::{
     FallibleEnum, FieldTarget, MemberTarget, MethodTarget, QuestionPlan, WellKnownFallibleEnum,
     well_known_fallible_enum,
 };
+use crate::imported_methods::{ImportedMemberSelection, ImportedMethod, ImportedMethodTable};
 use crate::types::{
     GenericBindings, Ty, TyArrayLen, function_array_length_generics, generic_type_substitutions,
     infer_deferred_generic_bindings, infer_generic_bindings, integer_bit_width, integer_value_fits,
@@ -142,8 +143,9 @@ pub(crate) fn analyze_module(
     module: &Module,
     resolution: &ResolutionMap,
     ignored_impls: &HashSet<ItemId>,
+    imported_methods: &ImportedMethodTable,
 ) -> TypingResult {
-    let mut checker = Checker::new(module, resolution, ignored_impls);
+    let mut checker = Checker::new(module, resolution, ignored_impls, imported_methods);
     checker.check_module();
     // S1.5 起 `go`/`scope` 已由 MIR 与 LLVM 后端降级到 fiber task ABI，
     // typeck 不再补「lowering 未实现」的占位诊断；并发语法只受仿射句柄
@@ -197,6 +199,10 @@ struct Checker<'a> {
     /// impl blocks a later duplicate shadows; their methods must not be
     /// selectable, so the surviving implementation keeps resolving.
     ignored_impls: &'a HashSet<ItemId>,
+    /// Public methods the loaded dependency packages declare for their types.
+    /// Empty without dependency interfaces, which keeps a bare source build
+    /// unchanged.
+    imported_methods: &'a ImportedMethodTable,
     /// The trait bounds the function being checked declares, by type parameter
     /// name, as the trait items they name. A receiver whose type is still a
     /// type parameter has no `impl` block of its own, so its member lookup goes
@@ -235,6 +241,7 @@ impl<'a> Checker<'a> {
         module: &'a Module,
         resolution: &'a ResolutionMap,
         ignored_impls: &'a HashSet<ItemId>,
+        imported_methods: &'a ImportedMethodTable,
     ) -> Self {
         Self {
             module,
@@ -264,6 +271,7 @@ impl<'a> Checker<'a> {
             task_handle_scopes: Vec::new(),
             task_handle_consumed: HashSet::new(),
             current_generic_bounds: BTreeMap::new(),
+            imported_methods,
             ignored_impls,
         }
     }
@@ -4325,6 +4333,11 @@ impl<'a> Checker<'a> {
             );
             return Ty::Unknown;
         }
+        if let Ty::Import { path, args } = &lookup_ty
+            && let Some(ty) = self.resolve_imported_member(expr_id, &object_ty, path, args, field)
+        {
+            return ty;
+        }
         if !matches!(lookup_ty, Ty::Item { .. }) && !self.supports_extend_methods(&lookup_ty) {
             // Receivers that cannot carry methods stay silent; `Ty::Unknown` is
             // deliberately included so it does not start resolving `extend`
@@ -4379,6 +4392,219 @@ impl<'a> Checker<'a> {
                 Ty::Unknown
             }
         }
+    }
+
+    /// Member access on a type that is only imported (`use dep.Bag`).
+    ///
+    /// A type import carries the defining package's public `impl`/`extend`
+    /// methods, so `bag.push(value)` resolves without a per-method import.
+    /// In-module declarations for the imported type (an `extend Bag` the
+    /// consumer writes, or a bridged forwarder) stay visible and take part in
+    /// conflict detection: when both a local declaration and an imported method
+    /// match, that is a real ambiguity and gets a candidate list instead of a
+    /// silent first-match. `None` means "this type is not described by any
+    /// dependency interface and the module declares nothing", which keeps the
+    /// historical silent behaviour for receivers the checker cannot type.
+    fn resolve_imported_member(
+        &mut self,
+        expr_id: ExprId,
+        object_ty: &Ty,
+        type_path: &str,
+        type_args: &[Ty],
+        field: &str,
+    ) -> Option<Ty> {
+        let local = self.select_imported_local_method(object_ty, field);
+        let table = self.imported_methods;
+        match table.resolve_member(type_path, field) {
+            ImportedMemberSelection::UnknownType => match local {
+                MethodSelection::None => None,
+                MethodSelection::Ambiguous => {
+                    self.push_ambiguous_imported_method_diagnostic(expr_id, object_ty, field, &[]);
+                    Some(Ty::Unknown)
+                }
+                MethodSelection::Unique(target) => {
+                    self.member_targets
+                        .insert(expr_id, MemberTarget::Method(target));
+                    Some(Ty::from_function(
+                        self.module,
+                        self.resolution,
+                        self.method(target),
+                    ))
+                }
+            },
+            ImportedMemberSelection::Method(method) => match local {
+                MethodSelection::None => Some(self.imported_method_callable_ty(method, type_args)),
+                _ => {
+                    self.push_ambiguous_imported_method_diagnostic(
+                        expr_id,
+                        object_ty,
+                        field,
+                        &[method],
+                    );
+                    Some(Ty::Unknown)
+                }
+            },
+            ImportedMemberSelection::Ambiguous(candidates) => {
+                self.push_ambiguous_imported_method_diagnostic(
+                    expr_id,
+                    object_ty,
+                    field,
+                    &candidates,
+                );
+                Some(Ty::Unknown)
+            }
+            ImportedMemberSelection::Private(private) => match local {
+                // A consumer-side declaration of the same name is a method in
+                // its own right; the dependency's private helper is irrelevant.
+                MethodSelection::Unique(target) => {
+                    self.member_targets
+                        .insert(expr_id, MemberTarget::Method(target));
+                    Some(Ty::from_function(
+                        self.module,
+                        self.resolution,
+                        self.method(target),
+                    ))
+                }
+                MethodSelection::Ambiguous => {
+                    self.push_ambiguous_imported_method_diagnostic(expr_id, object_ty, field, &[]);
+                    Some(Ty::Unknown)
+                }
+                MethodSelection::None => {
+                    self.push_private_imported_method_diagnostic(
+                        expr_id, object_ty, field, &private,
+                    );
+                    Some(Ty::Unknown)
+                }
+            },
+            ImportedMemberSelection::NoSuchMethod => match local {
+                MethodSelection::Unique(target) => {
+                    self.member_targets
+                        .insert(expr_id, MemberTarget::Method(target));
+                    Some(Ty::from_function(
+                        self.module,
+                        self.resolution,
+                        self.method(target),
+                    ))
+                }
+                MethodSelection::Ambiguous => {
+                    self.push_ambiguous_imported_method_diagnostic(expr_id, object_ty, field, &[]);
+                    Some(Ty::Unknown)
+                }
+                MethodSelection::None => {
+                    // The interface knows the type but not the method: this is a
+                    // genuinely missing member, not an unresolvable receiver.
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "unknown member `{field}` on type `{object_ty}`"
+                        ))
+                        .with_label(
+                            Label::new(self.module.expr(expr_id).span)
+                                .with_message("member access here"),
+                        ),
+                    );
+                    Some(Ty::Unknown)
+                }
+            },
+        }
+    }
+
+    /// The in-module `impl`/`extend` methods declared for `object_ty`, which may
+    /// be an imported type.
+    fn select_imported_local_method(&self, object_ty: &Ty, field: &str) -> MethodSelection {
+        match self.select_method_target(object_ty, field, MethodSource::Impl) {
+            MethodSelection::None => {
+                self.select_method_target(object_ty, field, MethodSource::Extend)
+            }
+            selection => selection,
+        }
+    }
+
+    /// The callable type of an imported method, with the receiver's type
+    /// arguments substituted into the signature.
+    fn imported_method_callable_ty(&self, method: &ImportedMethod, type_args: &[Ty]) -> Ty {
+        let bindings: BTreeMap<String, Ty> = method
+            .type_generics
+            .iter()
+            .cloned()
+            .zip(type_args.iter().cloned())
+            .collect();
+        Ty::Callable {
+            params: method
+                .params
+                .iter()
+                .map(|param| param.to_ty(&bindings))
+                .collect(),
+            ret: Box::new(match &method.ret {
+                Some(ret) => ret.to_ty(&bindings),
+                None => void_ty(),
+            }),
+        }
+    }
+
+    fn push_ambiguous_imported_method_diagnostic(
+        &mut self,
+        expr_id: ExprId,
+        object_ty: &Ty,
+        field: &str,
+        candidates: &[&ImportedMethod],
+    ) {
+        let mut diagnostic = Diagnostic::error(format!(
+            "ambiguous method `{field}` on type `{object_ty}`; multiple matching methods found"
+        ))
+        .with_label(Label::new(self.module.expr(expr_id).span).with_message("member access here"));
+        for (index, candidate) in candidates.iter().enumerate() {
+            diagnostic.notes.push(format!(
+                "candidate {}: `{}.{field}` declared in package `{}` at {}:{}",
+                index + 1,
+                candidate.origin.type_path,
+                candidate.origin.package,
+                candidate.origin.source_path,
+                candidate.origin.line
+            ));
+        }
+        if let Some(first) = candidates.first() {
+            diagnostic.notes.push(format!(
+                "package `{}` gives `{}` two public definitions of `{field}`; keep exactly \
+                 one of them, or rename one so the call has a single target",
+                first.origin.package, first.origin.type_path
+            ));
+            diagnostic.notes.push(format!(
+                "when the definitions come from different packages, an explicit method import \
+                 `use <package>.{}.{field}` names the one to call",
+                first.origin.type_path
+            ));
+        } else {
+            diagnostic.notes.push(format!(
+                "this module declares `{field}` for `{object_ty}` and the imported package \
+                 defines it too; remove the local declaration or rename one of them. An \
+                 explicit `use <package>.{object_ty}.{field}` does not resolve the conflict"
+            ));
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
+    fn push_private_imported_method_diagnostic(
+        &mut self,
+        expr_id: ExprId,
+        object_ty: &Ty,
+        field: &str,
+        candidates: &[&ImportedMethod],
+    ) {
+        let mut diagnostic = Diagnostic::error(format!(
+            "method `{field}` on type `{object_ty}` is private to package `{}`",
+            candidates
+                .first()
+                .map(|method| method.origin.package.as_str())
+                .unwrap_or("its defining package")
+        ))
+        .with_label(Label::new(self.module.expr(expr_id).span).with_message("member access here"));
+        for candidate in candidates {
+            diagnostic.notes.push(format!(
+                "it is declared at {}:{}; mark it `pub` in the defining package to expose it",
+                candidate.origin.source_path, candidate.origin.line
+            ));
+        }
+        self.diagnostics.push(diagnostic);
     }
 
     /// Return the item a type name in expression position denotes.
