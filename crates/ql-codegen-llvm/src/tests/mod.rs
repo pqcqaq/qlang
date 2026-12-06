@@ -1,6 +1,6 @@
 use ql_analysis::analyze_source;
 
-use super::{CodegenInput, CodegenMode, emit_module};
+use super::{CodegenInput, CodegenMode, PlatformSpec, emit_module};
 
 fn emit(source: &str) -> String {
     emit_with_mode(source, CodegenMode::Program)
@@ -26,6 +26,7 @@ fn emit_with_mode(source: &str, mode: CodegenMode) -> String {
         mir: analysis.mir(),
         resolution: analysis.resolution(),
         typeck: analysis.typeck(),
+        platform: PlatformSpec::host(),
     })
     .expect("codegen should succeed")
 }
@@ -50,6 +51,7 @@ fn emit_error_with_mode(source: &str, mode: CodegenMode) -> Vec<String> {
         mir: analysis.mir(),
         resolution: analysis.resolution(),
         typeck: analysis.typeck(),
+        platform: PlatformSpec::host(),
     })
     .expect_err("codegen should fail")
     .into_diagnostics()

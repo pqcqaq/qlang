@@ -13,14 +13,18 @@ use std::fmt::Write;
 use crate::analysis::guard_literal_int_expr;
 use crate::layout::{LoadableAbiLayout, ScalarAbiLayout};
 use crate::naming::{is_void_ty, unsupported};
+use crate::platform::PlatformSpec;
 use crate::shapes::known_array_len;
 
+/// `String` 在 IR 里的结构类型。长度字段固定 i64（ABI 约定），与指针宽度无关，
+/// 所以这里不需要平台参数；体积/对齐由 [`PlatformSpec::string_abi_layout`] 按
+/// 目标指针宽度推导。
 pub(crate) fn llvm_string_aggregate_ty() -> &'static str {
     "{ ptr, i64 }"
 }
 
-pub(crate) fn string_loadable_abi_layout() -> LoadableAbiLayout {
-    LoadableAbiLayout { size: 16, align: 8 }
+pub(crate) fn string_loadable_abi_layout(platform: &PlatformSpec) -> LoadableAbiLayout {
+    platform.string_abi_layout()
 }
 
 pub(crate) fn llvm_string_literal_bytes(value: &str) -> String {
@@ -86,6 +90,7 @@ pub(crate) fn lower_llvm_type(ty: &Ty, span: Span, context: &str) -> Result<Stri
 
 pub(crate) fn scalar_abi_layout(
     ty: &Ty,
+    platform: &PlatformSpec,
     span: Span,
     context: &str,
 ) -> Result<ScalarAbiLayout, Diagnostic> {
@@ -108,7 +113,13 @@ pub(crate) fn scalar_abi_layout(
         | Ty::Builtin(BuiltinType::F64)
         | Ty::TaskHandle(_)
         | Ty::Pointer { .. } => Ok(ScalarAbiLayout { size: 8, align: 8 }),
-        Ty::Builtin(BuiltinType::String) => Ok(ScalarAbiLayout { size: 16, align: 8 }),
+        Ty::Builtin(BuiltinType::String) => {
+            let layout = platform.string_abi_layout();
+            Ok(ScalarAbiLayout {
+                size: layout.size,
+                align: layout.align,
+            })
+        }
         _ => Err(Diagnostic::error(format!(
             "LLVM IR backend foundation does not support {context} `{ty}` yet"
         ))

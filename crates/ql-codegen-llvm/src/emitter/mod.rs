@@ -46,11 +46,12 @@ use crate::layout::{
 use crate::literals::{check_integer_literals, static_global_init_text};
 use crate::naming::{
     backend_value_compatible, backend_value_is_bool, both_raw_pointers, dedupe_diagnostics,
-    default_target_triple, for_iterable_slot_name, function_body_owner, function_sort_key,
+    for_iterable_slot_name, function_body_owner, function_sort_key,
     is_comparable_ty, is_integer_ty, is_numeric_ty, is_pointer_equality, is_pointer_ty, is_void_ty,
     library_function_refs, llvm_slot_name, llvm_symbol_name, lowered_param_index,
     receiver_param_type, sanitize_symbol, transparent_backend_value_ty, unsupported, void_ty,
 };
+use crate::platform::PlatformSpec;
 use crate::renderer::FunctionRenderer;
 use crate::shapes::{
     SupportedForLoopIterableKind, SupportedForLoopIterableRoot, cleanup_for_iterable_shape,
@@ -151,19 +152,26 @@ fn sanitize_llvm_identifier(name: &str) -> String {
 ///
 /// 这些符号由 ql-runtime 的 staticlib 提供；新 golden 只应出现 declare，
 /// 不允许把旧 async 的内联运行时定义带进来。
-pub(crate) fn qlrt_declaration(symbol: &'static str) -> &'static str {
+///
+/// `usize` 类参数的宽度按平台取（[`PlatformSpec::abi_word_ty`]）：ABI v1.3 把
+/// 它们固定成 u64，所以宿主与 32 位裸机都声明 i64，运行时负责把 `usize` 抬宽；
+/// 这样 codegen 不需要在任何目标上插 trunc/zext，调用点的值语义保持不变。
+pub(crate) fn qlrt_declaration(symbol: &'static str, platform: &PlatformSpec) -> String {
+    let word = platform.abi_word_ty();
     match symbol {
-        "qlrt_task_spawn" => "declare ptr @qlrt_task_spawn(ptr, ptr, i64, i64, i64)",
-        "qlrt_scope_spawn" => "declare ptr @qlrt_scope_spawn(ptr, ptr, i64, i64, i64)",
-        "qlrt_task_join" => "declare ptr @qlrt_task_join(ptr)",
-        "qlrt_task_free" => "declare void @qlrt_task_free(ptr)",
-        "qlrt_task_try_join" => "declare i1 @qlrt_task_try_join(ptr)",
-        "qlrt_task_detach" => "declare void @qlrt_task_detach(ptr)",
-        "qlrt_task_cancel" => "declare void @qlrt_task_cancel(ptr)",
-        "qlrt_task_cancelled" => "declare i1 @qlrt_task_cancelled(ptr)",
-        "qlrt_scope_enter" => "declare ptr @qlrt_scope_enter()",
-        "qlrt_scope_exit" => "declare void @qlrt_scope_exit(ptr)",
-        _ => "",
+        "qlrt_task_spawn" => format!("declare ptr @qlrt_task_spawn(ptr, ptr, {word}, {word}, {word})"),
+        "qlrt_scope_spawn" => {
+            format!("declare ptr @qlrt_scope_spawn(ptr, ptr, {word}, {word}, {word})")
+        }
+        "qlrt_task_join" => "declare ptr @qlrt_task_join(ptr)".to_owned(),
+        "qlrt_task_free" => "declare void @qlrt_task_free(ptr)".to_owned(),
+        "qlrt_task_try_join" => "declare i1 @qlrt_task_try_join(ptr)".to_owned(),
+        "qlrt_task_detach" => "declare void @qlrt_task_detach(ptr)".to_owned(),
+        "qlrt_task_cancel" => "declare void @qlrt_task_cancel(ptr)".to_owned(),
+        "qlrt_task_cancelled" => "declare i1 @qlrt_task_cancelled(ptr)".to_owned(),
+        "qlrt_scope_enter" => "declare ptr @qlrt_scope_enter()".to_owned(),
+        "qlrt_scope_exit" => "declare void @qlrt_scope_exit(ptr)".to_owned(),
+        _ => String::new(),
     }
 }
 
@@ -5165,7 +5173,11 @@ impl<'a> ModuleEmitter<'a> {
             "source_filename = \"{}.ql\"",
             self.input.source_file
         );
-        let _ = writeln!(output, "target triple = \"{}\"", default_target_triple());
+        let _ = writeln!(output, "target triple = \"{}\"", self.input.platform.llvm_triple);
+        // datalayout 只对裸机显式写出：宿主 IR 从不含这一行，写出来会改动既有 golden 的字节。
+        if let Some(data_layout) = self.input.platform.data_layout {
+            let _ = writeln!(output, "target datalayout = \"{data_layout}\"");
+        }
 
         let mut body = String::new();
         for function_ref in reachable {
@@ -5214,12 +5226,12 @@ impl<'a> ModuleEmitter<'a> {
                 body.push_str(thunk);
             }
             for symbol in &concurrency.symbols {
-                let declaration = qlrt_declaration(symbol);
+                let declaration = qlrt_declaration(symbol, &self.input.platform);
                 if declaration.is_empty() {
                     continue;
                 }
                 output.push('\n');
-                output.push_str(declaration);
+                output.push_str(&declaration);
                 output.push('\n');
             }
         }
@@ -5231,7 +5243,9 @@ impl<'a> ModuleEmitter<'a> {
 
         if body.contains("call i32 @memcmp(") {
             output.push('\n');
-            output.push_str("declare i32 @memcmp(ptr, ptr, i64)\n");
+            let memcmp_declaration =
+            format!("declare i32 @memcmp(ptr, ptr, {})\n", self.input.platform.memcmp_length_ty());
+            output.push_str(&memcmp_declaration);
         }
 
         if !self.string_literal_llvm_names.is_empty() {
@@ -5971,7 +5985,7 @@ impl<'a> ModuleEmitter<'a> {
                     align: element.align,
                 })
             }
-            Ty::Builtin(BuiltinType::String) => Ok(string_loadable_abi_layout()),
+            Ty::Builtin(BuiltinType::String) => Ok(string_loadable_abi_layout(&self.input.platform)),
             Ty::Tuple(items) => {
                 if items.iter().any(is_void_ty) {
                     return Err(Diagnostic::error(format!(
@@ -6021,7 +6035,7 @@ impl<'a> ModuleEmitter<'a> {
                     }
                     ItemKind::Enum(_) => Ok(self.enum_lowering(ty, span, context)?.layout),
                     _ => {
-                        let layout = scalar_abi_layout(ty, span, context)?;
+                        let layout = scalar_abi_layout(ty, &self.input.platform, span, context)?;
                         Ok(LoadableAbiLayout {
                             size: layout.size,
                             align: layout.align,
@@ -6030,7 +6044,7 @@ impl<'a> ModuleEmitter<'a> {
                 }
             }
             _ => {
-                let layout = scalar_abi_layout(ty, span, context)?;
+                let layout = scalar_abi_layout(ty, &self.input.platform, span, context)?;
                 Ok(LoadableAbiLayout {
                     size: layout.size,
                     align: layout.align,

@@ -514,10 +514,13 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 thunk.push_str("  ret void\n}\n");
                 thunk
             });
+        // ABI v1.3：三个 `usize` 参数固定按平台 ABI 字宽（当前恒为 i64）声明，
+        // 值本身仍是 64 位槽，所以调用点不需要插 trunc/zext。
+        let word = self.emitter.input.platform.abi_word_ty();
         if attach_to_scope {
             let _ = writeln!(
                 output,
-                "  call ptr @qlrt_scope_spawn(ptr @{thunk_name}, ptr {env_slot}, i64 {env_size}, i64 {out_size}, i64 0)"
+                "  call ptr @qlrt_scope_spawn(ptr @{thunk_name}, ptr {env_slot}, {word} {env_size}, {word} {out_size}, {word} 0)"
             );
             self.emitter.mark_qlrt_symbol("qlrt_scope_spawn");
             None
@@ -525,7 +528,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             let task = self.fresh_temp();
             let _ = writeln!(
                 output,
-                "  {task} = call ptr @qlrt_task_spawn(ptr @{thunk_name}, ptr {env_slot}, i64 {env_size}, i64 {out_size}, i64 0)"
+                "  {task} = call ptr @qlrt_task_spawn(ptr @{thunk_name}, ptr {env_slot}, {word} {env_size}, {word} {out_size}, {word} 0)"
             );
             self.emitter.mark_qlrt_symbol("qlrt_task_spawn");
             Some(LoweredValue {
@@ -7103,7 +7106,8 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 let _ = writeln!(output, "{memcmp_label}:");
                 let _ = writeln!(
                     output,
-                    "  {memcmp_result} = call i32 @memcmp(ptr {left_ptr}, ptr {right_ptr}, i64 {left_len})"
+                    "  {memcmp_result} = call i32 @memcmp(ptr {left_ptr}, ptr {right_ptr}, {} {left_len})",
+                    self.emitter.input.platform.memcmp_length_ty()
                 );
                 let _ = writeln!(
                     output,
@@ -7158,7 +7162,8 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 );
                 let _ = writeln!(
                     output,
-                    "  {memcmp_result} = call i32 @memcmp(ptr {left_ptr}, ptr {right_ptr}, i64 {min_len})"
+                    "  {memcmp_result} = call i32 @memcmp(ptr {left_ptr}, ptr {right_ptr}, {} {min_len})",
+                    self.emitter.input.platform.memcmp_length_ty()
                 );
                 let _ = writeln!(output, "  {memcmp_eq} = icmp eq i32 {memcmp_result}, 0");
                 let _ = writeln!(

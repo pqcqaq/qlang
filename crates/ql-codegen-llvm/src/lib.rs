@@ -12,12 +12,14 @@ mod layout;
 mod legacy_hooks;
 mod literals;
 mod mono;
+mod platform;
 mod naming;
 mod renderer;
 mod shapes;
 
 pub use api::{CodegenInput, CodegenMode, emit_module};
 pub use error::CodegenError;
+pub use platform::{PlatformKernel, PlatformSpec};
 
 #[cfg(test)]
 mod tests;

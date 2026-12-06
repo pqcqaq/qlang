@@ -7,6 +7,7 @@ use ql_resolve::ResolutionMap;
 use ql_typeck::TypeckResult;
 
 use crate::emitter::ModuleEmitter;
+use crate::platform::PlatformSpec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodegenMode {
@@ -29,6 +30,9 @@ pub struct CodegenInput<'a> {
     pub mir: &'a mir::MirModule,
     pub resolution: &'a ResolutionMap,
     pub typeck: &'a TypeckResult,
+    /// 目标平台。宿主行为必须与引入平台前一致，裸机则改变 triple、datalayout
+    /// 和 `String` 等含指针聚合的布局。
+    pub platform: PlatformSpec,
 }
 
 pub fn emit_module(input: CodegenInput<'_>) -> Result<String, CodegenError> {
