@@ -6,6 +6,7 @@
 
 use std::alloc::{Layout, alloc, dealloc};
 use std::ptr;
+use std::sync::atomic::AtomicBool;
 
 use super::stack::Stack;
 use super::switch;
@@ -46,6 +47,8 @@ pub(crate) enum Waiter {
 pub struct QlTask {
     pub(crate) magic: u64,
     pub(crate) id: u64,
+    /// 登记该任务的 OS 线程 epoch（S4.0）：任务句柄线程亲和，跨线程使用会 trap。
+    pub(crate) owner_epoch: u64,
     /// 上下文切换保存的栈指针（bootstrap 前指向伪造的入口保存区）。
     pub(crate) sp: *mut u8,
     pub(crate) stack: Stack,
@@ -60,7 +63,9 @@ pub struct QlTask {
     pub(crate) state: TaskState,
     pub(crate) done: bool,
     pub(crate) joined: bool,
-    pub(crate) cancelled: bool,
+    /// 取消位：S4.0 起用原子量存，为 S4.4 的跨线程取消预留（S-09 语义不变：
+    /// 只置位，不抢占）。读写都用 SeqCst，与工作线程的完成事件统一。
+    pub(crate) cancelled: AtomicBool,
     /// 已脱管：所有权交给运行时，任务结束后由回收路径释放记录、栈与结果
     /// 缓冲（A-03 / T-05）。脱管任务不再被 join 或 nursery 等待。
     pub(crate) detached: bool,
@@ -95,6 +100,7 @@ impl QlTask {
         out_size: usize,
         stack_size: usize,
         id: u64,
+        owner_epoch: u64,
     ) -> *mut QlTask {
         unsafe {
             let env_copy = if env_size == 0 {
@@ -125,6 +131,7 @@ impl QlTask {
             let task = QlTask {
                 magic: TASK_MAGIC,
                 id,
+                owner_epoch,
                 sp: ptr::null_mut(),
                 stack,
                 stack_reclaimed: false,
@@ -136,7 +143,7 @@ impl QlTask {
                 state: TaskState::Ready,
                 done: false,
                 joined: false,
-                cancelled: false,
+                cancelled: AtomicBool::new(false),
                 detached: false,
                 wake_pending: false,
                 joiner: Waiter::None,

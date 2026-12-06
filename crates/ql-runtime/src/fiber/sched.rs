@@ -13,10 +13,20 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ptr;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
+use super::owner;
 use super::switch;
 use super::task::{QlScope, QlTask, TaskState, Waiter};
 use super::trap;
+
+/// 所有上下文都阻塞在通道上时，给跨线程投递留的耐心窗口。
+///
+/// 超时后仍无任何就绪/可唤醒上下文，就按死锁报告（而不是永远挂着）：通道的
+/// 另一头只能在别的 OS 线程上，1 秒足够任何正常投递，超过它基本可以断定是
+/// 单线程内的自等待。受控 worker 等待不受这个限制（S-10：外部等待不算死锁）。
+const CHAN_DEADLOCK_PATIENCE: Duration = Duration::from_secs(1);
 
 thread_local! {
     static STATE: RefCell<Scheduler> = RefCell::new(Scheduler::new());
@@ -54,6 +64,11 @@ struct Scheduler {
     root_waiting_on: *mut QlTask,
     root_wait_reason: &'static str,
     root_scopes: Vec<*mut QlScope>,
+    /// 有多少上下文正阻塞在通道上（S4.0）。全部阻塞时用它区分"通道死锁"
+    /// 与普通死锁，并给出带通道提示的诊断。
+    chan_waiters: usize,
+    /// 有多少上下文在等受控阻塞 worker（S-10：外部等待，不算死锁）。
+    worker_waiters: usize,
     stats: RuntimeStats,
 }
 
@@ -67,6 +82,8 @@ impl Scheduler {
             root_waiting_on: ptr::null_mut(),
             root_wait_reason: "",
             root_scopes: Vec::new(),
+            chan_waiters: 0,
+            worker_waiters: 0,
             stats: RuntimeStats::default(),
         }
     }
@@ -110,7 +127,8 @@ pub(crate) unsafe fn spawn(
             state.stats.tasks_spawned += 1;
             state.stats.tasks_spawned
         });
-        let task = QlTask::create(thunk, env, env_size, out_size, stack_size, id);
+        let owner_epoch = owner::current_epoch();
+        let task = QlTask::create(thunk, env, env_size, out_size, stack_size, id, owner_epoch);
         if attach_to_scope {
             let scope = with_scopes(|scopes| scopes.last().copied()).unwrap_or(ptr::null_mut());
             if scope.is_null() {
@@ -127,23 +145,58 @@ pub(crate) unsafe fn spawn(
 }
 
 /// 弹出下一个可运行的上下文；没有就给出可读的 deadlock 陷阱。
+///
+/// S4.0 起这里还承担"外部等待"的挂起：当所有上下文都阻塞、而某个受控 worker
+/// 或通道对端可能从别的 OS 线程投递唤醒时，本线程在 owner 队列上休眠，等唤醒
+/// 到达再重新调度（S-10：外部等待不算死锁）。
 unsafe fn take_next() -> Next {
-    let candidate = with_state(|state| {
-        if let Some(task) = state.ready.pop_front() {
-            Some(Next::Fiber(task))
-        } else if state.root_suspended && state.root_runnable {
-            Some(Next::Root)
-        } else {
-            None
+    loop {
+        // 先把跨线程唤醒落地：它们只改任务/根上下文状态，不切换上下文。
+        owner::take_pending_wakes();
+        let (candidate, chan_waiters, worker_waiters) = with_state(|state| {
+            let candidate =
+                state.ready.pop_front().map(Next::Fiber).or_else(|| {
+                    (state.root_suspended && state.root_runnable).then_some(Next::Root)
+                });
+            (candidate, state.chan_waiters, state.worker_waiters)
+        });
+        if let Some(next) = candidate {
+            return next;
         }
-    });
-    match candidate {
-        Some(next) => next,
-        None => deadlock_trap(),
+        if worker_waiters > 0 {
+            // 有受控 worker 在跑：外部等待，休眠到它投递完成事件（S-10）。
+            owner::wait_for_wake(None);
+            continue;
+        }
+        if chan_waiters > 0 {
+            // 全部阻塞在通道上：给跨线程投递留有限耐心，超时按死锁报告。
+            owner::wait_for_wake(Some(CHAN_DEADLOCK_PATIENCE));
+            let still_stuck = with_state(|state| {
+                state.ready.is_empty()
+                    && state.chan_waiters > 0
+                    && !(state.root_suspended && state.root_runnable)
+            });
+            if still_stuck {
+                deadlock_trap_with(&format!(
+                    "all {chan_waiters} blocked context(s) are waiting on channels and no other \
+                     OS thread woke them within {}ms; the channel's peer can never run on this \
+                     thread",
+                    CHAN_DEADLOCK_PATIENCE.as_millis()
+                ));
+            }
+            continue;
+        }
+        deadlock_trap();
     }
 }
 
+/// 普通死锁（无额外提示）。
 fn deadlock_trap() -> ! {
+    deadlock_trap_with("")
+}
+
+/// 带补充提示的死锁陷阱；保留 `deadlock: no runnable task` 前缀供既有测试匹配。
+fn deadlock_trap_with(hint: &str) -> ! {
     let current_task = current();
     let (ready_len, root_suspended, root_runnable, target, reason) = with_state(|state| {
         (
@@ -182,11 +235,16 @@ fn deadlock_trap() -> ! {
         // SAFETY: 等待目标在 join 期间由 joiner 持有，仍然存活。
         unsafe { format!("fiber #{}", (*target).id) }
     };
-    trap::trap(&format!(
+    let mut message = format!(
         "deadlock: no runnable task; current = {who} ({why}); ready queue = {ready_len}; \
          root suspended = {root_suspended}, root runnable = {root_runnable}, \
          root waiting on = {target_desc}"
-    ))
+    );
+    if !hint.is_empty() {
+        message.push_str("; ");
+        message.push_str(hint);
+    }
+    trap::trap(&message)
 }
 
 /// 切到 `next` 并等它切回来；返回时当前上下文已恢复运行。
@@ -289,7 +347,10 @@ pub(crate) fn reap_finished_stacks() {
     }
 }
 
-/// 阻塞当前上下文直到被 join 目标 / wake 唤醒。
+/// 阻塞当前上下文直到被 join 目标 / 通道 / 受控 worker 唤醒。
+///
+/// 与 join 的等待者协议不同，`target` 为 null 表示"外部事件"（通道对端或 worker
+/// 会通过 [`owner::notify`] 投递唤醒），此时不会有 joiner 置位，全靠唤醒路径。
 ///
 /// # Safety
 ///
@@ -301,11 +362,23 @@ pub(crate) unsafe fn block_current(reason: &'static str, target: *mut QlTask) {
             block_root(reason, target);
             return;
         }
+        // 唤醒可能已在运行期间到达（Running 态只能挂起 wake_pending）：先消费它，
+        // 不进入阻塞，让调用方的 loop 重新检查条件（避免丢唤醒）。
+        if (*current_task).wake_pending {
+            (*current_task).wake_pending = false;
+            return;
+        }
         (*current_task).state = TaskState::Blocked;
         (*current_task).wait_reason = reason;
         (*current_task).wait_target = target;
         let next = take_next();
-        switch_to(next);
+        match next {
+            Next::Fiber(task) if task == current_task => {
+                // 外部唤醒在阻塞点前落地，把自己重新放进了就绪队列：等价空切换。
+                (*current_task).state = TaskState::Running;
+            }
+            other => switch_to(other),
+        }
         // 被唤醒后继续执行。
         (*current_task).state = TaskState::Running;
         (*current_task).wait_reason = "";
@@ -313,16 +386,84 @@ pub(crate) unsafe fn block_current(reason: &'static str, target: *mut QlTask) {
     }
 }
 
+/// 阻塞当前上下文等外部事件（通道对端 / 受控 worker）。
+///
+/// # Safety
+///
+/// 必须在运行时上下文中调用；根上下文走 `block_root`，不会触发根 park trap。
+pub(crate) unsafe fn block_external(reason: &'static str) {
+    unsafe {
+        // 跨线程唤醒需要本线程已登记 epoch；这里保证登记发生在任何阻塞之前。
+        owner::current_epoch();
+        let current_task = current();
+        if current_task.is_null() {
+            // 先把已经到达的唤醒落地，block_root 会消费"根已可运行"的许可。
+            owner::take_pending_wakes();
+            block_root(reason, ptr::null_mut());
+        } else {
+            block_current(reason, ptr::null_mut());
+        }
+    }
+}
+
+/// 在通道上阻塞；计入 `chan_waiters` 供死锁诊断使用。
+///
+/// # Safety
+///
+/// 同 [`block_external`]。
+pub(crate) unsafe fn block_on_chan(reason: &'static str) {
+    unsafe {
+        with_state(|state| state.chan_waiters += 1);
+        block_external(reason);
+        with_state(|state| state.chan_waiters -= 1);
+    }
+}
+
+/// 在受控 worker 上阻塞；计入 `worker_waiters`，让调度器无限期等待（S-10）。
+///
+/// # Safety
+///
+/// 同 [`block_external`]。
+pub(crate) unsafe fn block_on_worker(reason: &'static str) {
+    unsafe {
+        with_state(|state| state.worker_waiters += 1);
+        block_external(reason);
+        with_state(|state| state.worker_waiters -= 1);
+    }
+}
+
 /// 挂起根上下文；只有就绪队列排空、且根等待的条件已满足时才会被恢复。
 unsafe fn block_root(reason: &'static str, target: *mut QlTask) {
     unsafe {
+        // 根上下文的唤醒许可可能已经到达（跨线程 notify 只置 root_runnable）：
+        // 先落地队列再决定是否真的挂起，避免"唤醒早于阻塞"后把自己切给自己。
+        owner::take_pending_wakes();
         with_state(|state| {
             state.root_suspended = true;
-            state.root_runnable = false;
             state.root_waiting_on = target;
             state.root_wait_reason = reason;
         });
+        let already_runnable = with_state(|state| state.root_runnable);
+        if already_runnable {
+            with_state(|state| {
+                state.root_suspended = false;
+                state.root_waiting_on = ptr::null_mut();
+                state.root_wait_reason = "";
+            });
+            return;
+        }
+        with_state(|state| state.root_runnable = false);
         let next = take_next();
+        if matches!(next, Next::Root) {
+            // take_next 里排空队列后根已可运行：等价空切换，直接恢复。
+            with_state(|state| {
+                state.root_suspended = false;
+                state.root_runnable = false;
+                state.root_waiting_on = ptr::null_mut();
+                state.root_wait_reason = "";
+            });
+            return;
+        }
         switch_to(next);
         with_state(|state| {
             state.root_suspended = false;
@@ -330,6 +471,27 @@ unsafe fn block_root(reason: &'static str, target: *mut QlTask) {
             state.root_waiting_on = ptr::null_mut();
             state.root_wait_reason = "";
         });
+    }
+}
+
+/// 把一条唤醒交给调度器：null 目标是根上下文，其余复用光标态唤醒。
+///
+/// 只允许在目标任务的 owner 线程上调用（`owner::take_pending_wakes` 与同线程
+/// 直投路径都满足这一点）；外部线程永远只入队。
+///
+/// # Safety
+///
+/// `task` 若非空必须是本线程存活的句柄。
+pub(crate) unsafe fn deliver_wake(task: *mut QlTask) {
+    unsafe {
+        if task.is_null() {
+            with_state(|state| {
+                state.root_runnable = true;
+                state.stats.wakes += 1;
+            });
+            return;
+        }
+        wake(task);
     }
 }
 
@@ -603,7 +765,7 @@ pub(crate) unsafe fn cancel(task: *mut QlTask) {
                 (*task).id
             ));
         }
-        (*task).cancelled = true;
+        (*task).cancelled.store(true, Ordering::SeqCst);
     }
 }
 
@@ -620,7 +782,7 @@ pub(crate) unsafe fn cancelled(task: *mut QlTask) -> bool {
     }
     unsafe {
         validate(task);
-        (*task).cancelled
+        (*task).cancelled.load(Ordering::SeqCst)
     }
 }
 
@@ -731,7 +893,11 @@ pub(crate) unsafe fn finish_current_task() -> ! {
     }
 }
 
-/// 轻量句柄校验：只能识破 null 与明显错误的魔数。
+/// 轻量句柄校验：null、魔数，以及 S4.0 起的 owner 线程亲和。
+///
+/// 任务句柄仍然**只在 spawn 它的 OS 线程上**有效：S4.0 的跨线程只允许投递唤醒
+/// （见 `fiber::owner`），不允许在别的线程上推进、join 或释放任务。用 epoch 而
+/// 不是 `ThreadId` 比较，避免 OS 复用线程 id 时把旧句柄误判为新线程的句柄。
 unsafe fn validate(task: *mut QlTask) {
     unsafe {
         if task.is_null() {
@@ -739,6 +905,17 @@ unsafe fn validate(task: *mut QlTask) {
         }
         if (*task).magic != super::task::task_magic() {
             trap::trap("invalid task handle (magic mismatch)");
+        }
+        let current_epoch = owner::current_epoch();
+        if (*task).owner_epoch != current_epoch {
+            trap::trap(&format!(
+                "cross-thread use of fiber #{}: task handles are thread-affine in S4.0 (owner \
+                 epoch {}, current thread epoch {}); only the owner thread may join, free or \
+                 wake a task",
+                (*task).id,
+                (*task).owner_epoch,
+                current_epoch
+            ));
         }
     }
 }
