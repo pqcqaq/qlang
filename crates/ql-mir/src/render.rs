@@ -375,6 +375,12 @@ fn render_rvalue(hir: &hir::Module, body: &crate::MirBody, value: &Rvalue) -> St
             render_binary(*op),
             render_operand(body, right)
         ),
+        // 内建拼接在 MIR 里写成 `++`，与数值 `+` 区分开。
+        Rvalue::StringConcat { left, right } => format!(
+            "{} ++ {}",
+            render_operand(body, left),
+            render_operand(body, right)
+        ),
         Rvalue::Unary { op, operand } => {
             format!("{}{}", render_unary(*op), render_operand(body, operand))
         }

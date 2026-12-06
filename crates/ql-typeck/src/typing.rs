@@ -6087,6 +6087,16 @@ impl<'a> Checker<'a> {
                     }
                     return Ty::Builtin(ql_resolve::BuiltinType::Int);
                 }
+                // `String + String` 是编译器内建的拼接（M4.1）：两段字节顺序相接，
+                // 结果是一个新分配的 `String`，两个操作数被消耗。它不走数值/指针
+                // 重载表，而是由 MIR 的 `Rvalue::StringConcat` 显式承接，因此这里
+                // 只把类型定成 `String`，语义实现留给 lowering。
+                if op == BinaryOp::Add
+                    && self.value_is_string(&left_ty)
+                    && self.value_is_string(&right_ty)
+                {
+                    return Ty::Builtin(ql_resolve::BuiltinType::String);
+                }
                 if let Some(result_ty) = self.compatible_numeric_result_ty(&left_ty, &right_ty) {
                     if matches!(op, BinaryOp::Div | BinaryOp::Rem)
                         && self.is_integer_value_ty(&result_ty)
@@ -6097,7 +6107,7 @@ impl<'a> Checker<'a> {
                     }
                     return result_ty;
                 }
-                let mut diagnostic = Diagnostic::error(format!(
+                let diagnostic = Diagnostic::error(format!(
                     "binary operator `{}` expects numeric operands, found `{}` and `{}`",
                     op_text(op),
                     left_ty,
@@ -6106,15 +6116,9 @@ impl<'a> Checker<'a> {
                 .with_label(
                     Label::new(self.module.expr(expr_id).span).with_message("expression here"),
                 );
-                // 为什么只给 String + String 加 note：`+` 在 Qlang 里只重载数值与
-                // 指针，字符串拼接没有对应 lowering；不解释的话用户只能从"要数值
-                // 操作数"里自己猜替代写法。别的类型组合没有众所周知的替代写法，
-                // 保持原来的两行诊断。
-                if self.value_is_string(&left_ty) && self.value_is_string(&right_ty) {
-                    diagnostic = diagnostic.with_note(
-                        "`String` concatenation is not supported with `+`; call the `concat` method instead (`a.concat(b)`, imported with `use std.string.String.concat`)",
-                    );
-                }
+                // `String` 只与 `String` 相加（M4.1 内建拼接）；`String - String`、
+                // `String + Int` 这类组合仍走原来的"要数值操作数"诊断，不给拼接
+                // note —— 那条 note 指向的写法对非 `Add`／非双 `String` 并不成立。
                 self.diagnostics.push(diagnostic);
 
                 Ty::Unknown

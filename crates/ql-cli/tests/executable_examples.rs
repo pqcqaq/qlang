@@ -638,6 +638,23 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/124_sync_trait_generic_impl_default_dispatch.ql",
             expected_exit: 42,
         },
+        // `String + String` 内建拼接（M4.1）：字面量/变量/参数/链式/空串的字节
+        // 与长度、结果是独立的 `malloc` 块（与两个输入地址都不同）、可正常
+        // `free`，且操作数在拼接后仍可读（见例内注释）。
+        ExecutableExampleCase {
+            name: "sync_string_concat",
+            source_relative: "ramdon_tests/executable_examples/130_sync_string_concat.ql",
+            expected_exit: 42,
+        },
+        // `String + String` 的 UTF-8 与空串口径（M4.1）：按字节拼接、多字节
+        // 字符原样保留、空串两侧只做长度加法、双空串结果仍拥有非空堆块
+        // （见例内注释）。
+        ExecutableExampleCase {
+            name: "sync_string_concat_unicode",
+            source_relative: "ramdon_tests/executable_examples/131_sync_string_concat_unicode.ql",
+            expected_exit: 42,
+        }
+        },
     ];
 
     assert_example_cases_run(

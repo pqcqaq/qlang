@@ -648,7 +648,7 @@ pub fn starts_with(text: String, prefix: String) -> Bool
 pub fn ends_with(text: String, suffix: String) -> Bool
 pub fn text_index_of(text: String, needle: String) -> Int     // **提案名（未落地）**；HEAD 是 index_of
 pub fn text_contains(text: String, needle: String) -> Bool    // **提案名（未落地）**；HEAD 是 contains
-pub fn concat(left: String, right: String) -> String   // TARGET：left.concat(right)（`+` 不支持 String）
+pub fn concat(left: String, right: String) -> String   // **2026-12-07 实测**：`+` 已支持 String（M4.1 编译器内建 lowering，见 `operator-overloading.md` §2.4）；本提案保留为 `left.concat(right)` 形态，`+` 与 `concat` 同语义、互不替代
 pub fn slice(text: String, start: Int, end: Int) -> String
 pub fn last_index_of(text: String, needle: String) -> Int
 pub fn repeat(text: String, count: Int) -> String

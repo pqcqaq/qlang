@@ -97,6 +97,16 @@ pub enum Rvalue {
         op: BinaryOp,
         right: Operand,
     },
+    /// `String + String`（M4.1）：两段字节顺序相接，结果是一个新分配的
+    /// `String`。
+    ///
+    /// 单独成一个 rvalue 而不是继续用 `Binary`：它是编译器内建的拼接，
+    /// 有自己的所有权语义（两个操作数都被消耗）和唯一一套 lowering
+    /// （malloc + memcpy），后端不需要再去猜 `+` 在这里是数值还是拼接。
+    StringConcat {
+        left: Operand,
+        right: Operand,
+    },
     Unary {
         op: UnaryOp,
         operand: Operand,

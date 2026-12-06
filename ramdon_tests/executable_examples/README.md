@@ -113,6 +113,8 @@ The regression test `executable_examples_build_and_run` builds each listed file 
 | `119_sync_method_autodiscovery/` (project) | methods of an imported type: the consumer writes only `use dep.Bag`, then `bag.push(...)`/`bag.len()` resolve to the dependency interface's public methods; built and run through `ql run` because a project layout is required | `16` |
 | `122_sync_trait_bound_static_dispatch.ql` | M2-S1 trait bound dispatch: a method called through an inline bound, a `where` bound, a multi-bound or a forwarded generic bound lowers to the concrete impl method of the instantiated type | `42` |
 | `123_sync_trait_bound_default_dispatch.ql` | M2-S1 default methods through a bound: `value.label()` resolves by method name + instantiated receiver type to the CLI forwarder's per-type `extend Type` copy, including the copy's own `self.name()` call | `42` |
+| `130_sync_string_concat.ql` | M4.1 `String + String`: literal/variable/parameter/chained/empty concatenation agrees with `String.concat` on bytes and length, the result owns a fresh `malloc` block (address differs from both inputs) and can be `free`d, and both operands stay readable afterwards | `42` |
+| `131_sync_string_concat_unicode.ql` | M4.1 `String + String` over UTF-8: concatenation copies bytes (中 = 3, 文 = 3, 🙂 = 4), empty sides are length arithmetic, a two-empty-sides result still owns a non-null one-byte block, and every fresh block can be `free`d | `42` |
 
 Examples marked `(project)` are directories with a `qlang.toml`; they are covered by
 `project_executable_examples_build_and_run`, which builds and runs them with `ql run`.

@@ -695,7 +695,7 @@ impl<'a> ModuleEmitter<'a> {
                     );
                 }
             }
-            Rvalue::Binary { left, right, .. } => {
+            Rvalue::Binary { left, right, .. } | Rvalue::StringConcat { left, right } => {
                 self.validate_direct_local_capturing_closure_operand(
                     left,
                     false,
@@ -1484,7 +1484,7 @@ impl<'a> ModuleEmitter<'a> {
                     );
                 }
             }
-            Rvalue::Binary { left, right, .. } => {
+            Rvalue::Binary { left, right, .. } | Rvalue::StringConcat { left, right } => {
                 self.validate_ordinary_control_flow_capturing_closure_operand(
                     block_id,
                     left,
@@ -1671,7 +1671,7 @@ impl<'a> ModuleEmitter<'a> {
                     self.collect_const_closure_targets_in_operand(&arg.value, queue, seen);
                 }
             }
-            Rvalue::Binary { left, right, .. } => {
+            Rvalue::Binary { left, right, .. } | Rvalue::StringConcat { left, right } => {
                 self.collect_const_closure_targets_in_operand(left, queue, seen);
                 self.collect_const_closure_targets_in_operand(right, queue, seen);
             }
@@ -3291,6 +3291,7 @@ impl<'a> ModuleEmitter<'a> {
             }
             Rvalue::Call { .. }
             | Rvalue::Binary { .. }
+            | Rvalue::StringConcat { .. }
             | Rvalue::Unary { .. }
             | Rvalue::Cast { .. }
             | Rvalue::Closure { .. }

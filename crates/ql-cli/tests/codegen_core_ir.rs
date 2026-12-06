@@ -224,6 +224,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             context: "string indexing and `for` over `String` LLVM IR regression",
         },
         CoreIrCase {
+            name: "string_concat_llvm_ir",
+            source_relative: "fixtures/codegen/pass/string_concat.ql",
+            expected_relative: "tests/codegen/pass/string_concat.ll",
+            context: "M4.1 `String + String`: one `Rvalue::StringConcat` lowers to `malloc` + `memcpy` + `{ ptr, i64 }` assembly, with `malloc(1)` for the empty result and a null-block fallback",
+        },
+        CoreIrCase {
             name: "string_iteration_in_main_llvm_ir",
             source_relative: "fixtures/codegen/pass/string_iteration_in_main.ql",
             expected_relative: "tests/codegen/pass/string_iteration_in_main.ll",

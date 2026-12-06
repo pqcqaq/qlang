@@ -90,6 +90,24 @@ M4 的目标（沿用 `ergonomics-mechanisms.md` §4.1–4.7，按实测修订�
 3. `docs/design/builtin-methods.md:234` 写"不做运算符重载"——那是该文档的范围声明，M4 实施后需补一句"见 `operator-overloading.md`"。
 4. `docs/design/standard-library.md:400` 已记录 2026-12-04 结构相等可用，:387/:390 记录泛型 `T` 的 `<`/`+` 报错，与实测一致，作为交叉佐证。
 
+### 2.4 实施状态（M4.1 已落地，2026-12-07 实测）
+
+`String + String` 按 §5.2 的路径 A 落地，`ql run` 实测单文件与项目两种模式都 exit 42：
+
+| 触点 | 落地位置 | 实测口径 |
+| --- | --- | --- |
+| typeck | `crates/ql-typeck/src/typing.rs` 的 `check_binary` `Add` 分支 | 两侧都是 `String` 时在数值判定之前返回 `Ty::String`；原 `:6113-6116` 的 concat 专用 note 删除 |
+| MIR | `crates/ql-mir/src/operand.rs` 的 `Rvalue::StringConcat { left, right }`，`crates/ql-mir/src/lower.rs` 的 Binary 分支按 typeck 静态判定分流 | 渲染为 `a ++ b`（`render.rs`），MIR 单测直接断言该变体存在、数值 `+` 不被误降 |
+| codegen | `crates/ql-codegen-llvm/src/renderer/mod.rs` 的 `render_string_concat`；`emitter/mod.rs` 按需注入声明 | 拆 `{ptr, len}` → `malloc(len_l + len_r)`（总长为 0 时 `malloc(1)`）→ 两次 `memcpy` → 组装聚合值；分配失败退化成 `{null, 0}`（与 stdlib `concat_text` 逐条对齐）。`malloc`/`memcpy` 声明用 `declare ptr @…(` 探测去重，既有 extern 声明的金样不重复注入 |
+| borrowck | `crates/ql-borrowck/src/analyze.rs` 的 `StringConcat` arm | 两个操作数按 consume（移动）登记，为 M6 P2 的非 Copy `String` 铺路；P2 前 `String` 是 Copy，该登记不产生新诊断 |
+| 诊断 | 同上 typeck 分支 | `String + String` 无诊断；`String + Int`/`Int + String` 保留原文本 ``binary operator `+` expects numeric operands, found `String` and `Int```，且**不再带** concat note（note 随放行删除）；数值 `+` 文本与行为不变 |
+
+测试入口：typeck `crates/ql-typeck/tests/string_concatenation.rs`（4 条：双 `String` 放行含链式/字面量、`String + Int` 原文本、`Int + Int` 不回归、泛型 `T + String` 不误放行）；MIR `crates/ql-mir/tests/lowering.rs`（显式 `++` 与数值反例 2 条）；IR 金样 `fixtures/codegen/pass/string_concat.ql` → `tests/codegen/pass/string_concat.ll`（`crates/ql-cli/tests/codegen_core_ir.rs` 的 `string_concat_llvm_ir`）；可执行例 `ramdon_tests/executable_examples/130_sync_string_concat.ql`、`131_sync_string_concat_unicode.ql`（均 exit 42，手工 `free` 结果块并校验两操作数在拼接后仍可读）；项目模式 `crates/ql-cli/tests/project_run_string_concat.rs`（2 条，真实 stdlib：结果交给 `std.io.free_string` 返回 0、字面量返回 1）。
+
+与 §5.2 实施步骤的差异：`Rvalue::StringConcat` 的 lowering 点落在 `ql-mir/src/lower.rs` 的 Binary 分支（按 typeck 判定提前分流），而不是在通用 Binary 构造之后改写；其余步骤（typeck、codegen、声明注入、borrowck 登记）与计划一致。
+
+仍未实现（按 §6/§8 不变）：`+=`（M4.1b，等 M6 P2 的非 Copy/析构）、用户类型协议与 `Index` 只读（M4.2）、`==`/`!=` 继续内建优先。
+
 ---
 
 ## 3. 机制盘点（基线实测）
@@ -359,8 +377,8 @@ M4 的目标（沿用 `ergonomics-mechanisms.md` §4.1–4.7，按实测修订�
 
 | 场景 | 基线（实测） | M4 后 |
 | --- | --- | --- |
-| `String + String` | `binary operator '+' expects numeric operands, found 'String' and 'String'` + concat note | 无诊断（合法） |
-| `String + Int` | 同上 + note | 保留文本，note 改为"`String` 只能与 `String` 相加；与数值请显式转换"（待定，见 §11） |
+| `String + String` | `binary operator '+' expects numeric operands, found 'String' and 'String'` + concat note | 已实现（M4.1，2026-12-07）：无诊断，结果为新分配的 `String`（`malloc` + 两次 `memcpy`） |
+| `String + Int` | 同上 + note | 保留原文本 ``binary operator `+` expects numeric operands, found `String` and `Int```，note 已随 `String + String` 放行删除（实测无 note）；`Int + String` 同 |
 | `Pair + Pair` | `binary operator '+' expects numeric operands, found 'Pair' and 'Pair'` | M4.2：`type 'Pair' does not provide '+' ; implement 'extend Pair { fn add(self, other: Pair) -> Pair }'` |
 | `Pair < Pair` | `comparison operator '<' expects compatible numeric or string operands, found 'Pair' and 'Pair'` | M4.2：提示 `lt` 协议 |
 | `v[i]`（用户类型） | `indexing is not supported on type ...; only arrays and tuples are indexable` | M4.2：提示 `index` 协议 |
@@ -376,6 +394,8 @@ M4 的目标（沿用 `ergonomics-mechanisms.md` §4.1–4.7，按实测修订�
 | `docs/design/standard-library.md` | `:387/:390/:400` | 更新 `+`/`<` 现状 |
 | `docs/design/trait-mechanism.md` | §9 附近 | 记录"M4 内建协议白名单"与未来 `Self` 收敛 |
 | `docs/roadmap/current-supported-surface.md` | 全文相关行 | M4 能力表更新 |
+
+**2026-12-07 实施记录**：M4.1 落地时已同步 `docs/design/stdlib-api.md:651`（`concat` 行注明 `+` 已支持、`concat` 保留）、`docs/design/ergonomics-mechanisms.md` §4.2（`String + String` 的实际口径改为编译器内建 lowering，不再是 `String.concat` 方法派发）、`docs/roadmap/current-supported-surface.md`（能力表与 `String` 段）。其余文档项（`stdlib-api-guidelines.md` 阶段 5、`builtin-methods.md:234`、`standard-library.md`、`trait-mechanism.md` §9）随 M4.2 一并处理。
 
 ### 10.4 性能与后续迁移点
 

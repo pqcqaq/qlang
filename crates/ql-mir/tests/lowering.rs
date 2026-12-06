@@ -179,3 +179,48 @@ fn choose(value: Int) -> Int {
         "an exhaustive match should not trap, got:\n{rendered}"
     );
 }
+
+/// M4.1：`String + String` 必须在 MIR 里是一个显式的 `Rvalue::StringConcat`
+/// （渲染成 `a ++ b`），不能继续借数值 `Binary` 表达 —— 后端要靠这个区分
+/// 「算术加法」和「分配 + 两段拷贝 + 消耗两个操作数」。
+#[test]
+fn lowers_string_concatenation_as_explicit_rvalue() {
+    let rendered = render(
+        r#"
+fn join(left: String, right: String) -> String {
+    return left + right
+}
+
+fn main() -> Int {
+    let a = "a"
+    let b = "b"
+    let ab = a + b
+    let chained = a + b + "c"
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        rendered.contains("++"),
+        "`String + String` should lower to an explicit StringConcat rvalue, got:\n{rendered}"
+    );
+}
+
+/// 反例守卫：数值 `+` 仍是普通 `Binary`，不会被误降成拼接。
+#[test]
+fn lowers_integer_addition_as_ordinary_binary() {
+    let rendered = render(
+        r#"
+fn main() -> Int {
+    let total = 1 + 2
+    return total
+}
+"#,
+    );
+
+    assert!(
+        !rendered.contains("++"),
+        "integer addition must not become a StringConcat rvalue, got:\n{rendered}"
+    );
+}

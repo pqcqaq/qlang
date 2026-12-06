@@ -241,6 +241,8 @@ stdlib 里 **0 个 `trait` 声明**，所有抽象靠具体类型 + 自由函数
   - `v[i] = x` 写 → `IndexMut.index_mut(var v, i) -> *mut T` 或内建 place 写。这是 M4 的硬骨头：需要 MIR 的 place 模型（当前赋值目标只支持局部/字段/数组投影）。
 - 顺序：先 `Add`/`PartialEq`/`Ord`（纯 typeck+codegen 调用），后 `Index`/`IndexMut`（需要 MIR place + drop-through-index），最后 `String` 的 `+`/索引（依赖 `String` 所有权方案，M6/ownership）。
 
+> **实测订正（2026-12-07，M4.1 落地）**：`String + String` 没有按本节的解糖方案实施。实测单文件模式下 `String` 方法不可见（`unknown member`），`+` 又必须无 import 可用，所以它走**编译器内建 lowering**：typeck 直接判 `String` → MIR `Rvalue::StringConcat` → codegen `malloc(total_len)` + 两次 `memcpy`（空结果 `malloc(1)`、分配失败退化成空串），语义唯一真源是 stdlib `concat_text`；`String.concat` 作为普通库方法保留，两者不再等价映射。`==`/`!=` 继续内建结构/内容相等，不改为 `PartialEq.eq/ne`；用户类型协议、`Index` 只读仍属 M4.2 未实现。`+=`（`AddAssign`）也未落地，等 M6 P2 的非 Copy `String`/析构，当前 `a += b` 仍是语法错误。细节与证据见 `operator-overloading.md` §2.4、§5.2。
+
 ### 4.3 编译器触点
 
 | 层 | 位置 | 要做什么 |

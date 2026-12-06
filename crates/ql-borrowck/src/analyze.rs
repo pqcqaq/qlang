@@ -859,6 +859,24 @@ impl<'a> BodyAnalyzer<'a> {
                 self.read_operand(states, refinements, left, span, reporter.as_deref_mut());
                 self.read_operand(states, refinements, right, span, reporter);
             }
+            // M4.1：`String + String` 消耗两个操作数（拼接结果拥有自己的字节）。
+            //
+            // 这里刻意用 `read_or_consume_operand` 而不是 `read_operand`：它就是
+            // 「按值交给别处」的消耗入口。当前 `String` 还不在 `Drop` 表里
+            // （M6 P2 之前 `String` 是 Copy 的只读世界值），所以实际不会报
+            // used-after-move；等 P2 把 `String` 变成非 Copy，这条登记自动生效，
+            // 不需要再改这里。
+            Rvalue::StringConcat { left, right } => {
+                let mut reporter = reporter;
+                self.read_or_consume_operand(
+                    states,
+                    refinements,
+                    left,
+                    span,
+                    reporter.as_deref_mut(),
+                );
+                self.read_or_consume_operand(states, refinements, right, span, reporter);
+            }
             Rvalue::Unary { op, operand } => {
                 let mut reporter = reporter;
                 if let Some((target, reason)) = self
@@ -3471,6 +3489,11 @@ impl<'a> BodyAnalyzer<'a> {
                 BTreeSet::new()
             }
             Rvalue::Binary { left, right, .. } => self
+                .closure_ids_in_operand(states, left)
+                .into_iter()
+                .chain(self.closure_ids_in_operand(states, right))
+                .collect(),
+            Rvalue::StringConcat { left, right } => self
                 .closure_ids_in_operand(states, left)
                 .into_iter()
                 .chain(self.closure_ids_in_operand(states, right))

@@ -631,8 +631,11 @@ fn unsupported_surface_reports_documented_diagnostics() {
             &[&["unknown member `len` on type `String`"]],
         ),
         (
-            "string-add",
-            "fn main() -> Int {\n    let a = \"x\";\n    let b = \"y\";\n    return a + b\n}\n",
+            // `String + String` is a built-in concatenation since M4.1; mixing
+            // a `String` with a number still rejects with the original numeric
+            // operator diagnostic.
+            "string-plus-int",
+            "fn main() -> Int {\n    let a = \"x\";\n    let b = 1;\n    return a + b\n}\n",
             &[&["expects numeric operands"]],
         ),
         (

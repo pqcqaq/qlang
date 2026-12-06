@@ -5504,6 +5504,16 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     span,
                 },
             ),
+            // M4.1：`String + String` 的 lowering 只有一份 —— 分配一块新内存、
+            // 把两段字节各拷一次、把结果组装成 `{ ptr, i64 }`。语义与
+            // stdlib 的 `String.concat`（`concat_text`）逐条对齐：
+            // 长度为 0 时也 `malloc(1)`（保证空串数据指针非空）、分配失败退化为
+            // 空串、两个输入保持可用（这里没有写它们）。
+            Rvalue::StringConcat { left, right } => {
+                let left = self.render_operand(output, left, span);
+                let right = self.render_operand(output, right, span);
+                Some(self.render_string_concat(output, left, right))
+            }
             Rvalue::Binary {
                 left,
                 op: BinaryOp::Assign,
@@ -7057,6 +7067,183 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 Some(temp)
             }
             _ => None,
+        }
+    }
+
+    /// `String + String` 的唯一 lowering。
+    ///
+    /// 语义逐条对齐 stdlib 的 `concat_text`（`stdlib/packages/string/src/lib.ql`）：
+    ///
+    /// * `total = left_len + right_len`（i64 相加，溢出按 i64 回绕，与 stdlib 的
+    ///   `Int` 加法一致；回绕成负数的块按分配失败处理）；
+    /// * `total > 0` 时 `malloc(total)`，`total == 0` 时 `malloc(1)`（清零不写，
+    ///   只是让空串的数据指针非空），其余（负长度）与 `malloc` 返回 null 都退化为
+    ///   `no_string()`：`{ null, 0 }`；
+    /// * 只有长度为正的段才 `memcpy`，所以空串不会触碰内存；
+    /// * 拷贝完把 `{ block, total }` 组装成结果 `String`。两个输入只读、保持可用。
+    fn render_string_concat(
+        &mut self,
+        output: &mut String,
+        left: LoweredValue,
+        right: LoweredValue,
+    ) -> LoweredValue {
+        debug_assert!(matches!(left.ty, Ty::Builtin(BuiltinType::String)));
+        debug_assert!(matches!(right.ty, Ty::Builtin(BuiltinType::String)));
+
+        let word_ty = self.emitter.input.platform.abi_word_ty();
+        let llvm_string_ty = llvm_string_aggregate_ty().to_owned();
+
+        let left_ptr = self.fresh_temp();
+        let left_len = self.fresh_temp();
+        let right_ptr = self.fresh_temp();
+        let right_len = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {left_ptr} = extractvalue {} {}, 0",
+            left.llvm_ty, left.repr
+        );
+        let _ = writeln!(
+            output,
+            "  {left_len} = extractvalue {} {}, 1",
+            left.llvm_ty, left.repr
+        );
+        let _ = writeln!(
+            output,
+            "  {right_ptr} = extractvalue {} {}, 0",
+            right.llvm_ty, right.repr
+        );
+        let _ = writeln!(
+            output,
+            "  {right_len} = extractvalue {} {}, 1",
+            right.llvm_ty, right.repr
+        );
+
+        // reserve(total)：正数走 malloc(total)，零走 malloc(1)，负数报失败。
+        let total = self.fresh_temp();
+        let positive = self.fresh_temp();
+        let empty = self.fresh_temp();
+        let block_bytes = self.fresh_temp();
+        let block_one = self.fresh_temp();
+        let block = self.fresh_temp();
+        let alloc_label = self.fresh_label("string_concat_alloc");
+        let alloc_empty_label = self.fresh_label("string_concat_alloc_empty");
+        let alloc_one_label = self.fresh_label("string_concat_alloc_one");
+        let alloc_failed_label = self.fresh_label("string_concat_alloc_failed");
+        let alloc_done_label = self.fresh_label("string_concat_alloc_done");
+
+        let _ = writeln!(output, "  {total} = add {word_ty} {left_len}, {right_len}");
+        let _ = writeln!(output, "  {positive} = icmp sgt {word_ty} {total}, 0");
+        let _ = writeln!(
+            output,
+            "  br i1 {positive}, label %{alloc_label}, label %{alloc_empty_label}"
+        );
+        let _ = writeln!(output, "{alloc_label}:");
+        let _ = writeln!(
+            output,
+            "  {block_bytes} = call ptr @malloc({word_ty} {total})"
+        );
+        let _ = writeln!(output, "  br label %{alloc_done_label}");
+        let _ = writeln!(output, "{alloc_empty_label}:");
+        let _ = writeln!(output, "  {empty} = icmp eq {word_ty} {total}, 0");
+        let _ = writeln!(
+            output,
+            "  br i1 {empty}, label %{alloc_one_label}, label %{alloc_failed_label}"
+        );
+        let _ = writeln!(output, "{alloc_one_label}:");
+        let _ = writeln!(output, "  {block_one} = call ptr @malloc({word_ty} 1)");
+        let _ = writeln!(output, "  br label %{alloc_done_label}");
+        let _ = writeln!(output, "{alloc_failed_label}:");
+        let _ = writeln!(output, "  br label %{alloc_done_label}");
+        let _ = writeln!(output, "{alloc_done_label}:");
+        let _ = writeln!(
+            output,
+            "  {block} = phi ptr [ {block_bytes}, %{alloc_label} ], [ {block_one}, %{alloc_one_label} ], [ null, %{alloc_failed_label} ]"
+        );
+
+        // 分配失败（null）直接退回 no_string()，与 stdlib 的 `concat_text` 一致。
+        let block_is_null = self.fresh_temp();
+        let failed_label = self.fresh_label("string_concat_failed");
+        let copy_label = self.fresh_label("string_concat_copy");
+        let copy_left_label = self.fresh_label("string_concat_copy_left");
+        let after_left_label = self.fresh_label("string_concat_after_left");
+        let copy_right_label = self.fresh_label("string_concat_copy_right");
+        let built_label = self.fresh_label("string_concat_built");
+        let end_label = self.fresh_label("string_concat_end");
+        let left_nonzero = self.fresh_temp();
+        let right_nonzero = self.fresh_temp();
+        let copied_left = self.fresh_temp();
+        let tail = self.fresh_temp();
+        let copied_right = self.fresh_temp();
+        let result_ptr = self.fresh_temp();
+        let result_len = self.fresh_temp();
+        let with_ptr = self.fresh_temp();
+        let with_len = self.fresh_temp();
+
+        let _ = writeln!(output, "  {block_is_null} = icmp eq ptr {block}, null");
+        let _ = writeln!(
+            output,
+            "  br i1 {block_is_null}, label %{failed_label}, label %{copy_label}"
+        );
+        let _ = writeln!(output, "{failed_label}:");
+        let _ = writeln!(output, "  br label %{end_label}");
+        let _ = writeln!(output, "{copy_label}:");
+        let _ = writeln!(
+            output,
+            "  {left_nonzero} = icmp sgt {word_ty} {left_len}, 0"
+        );
+        let _ = writeln!(
+            output,
+            "  br i1 {left_nonzero}, label %{copy_left_label}, label %{after_left_label}"
+        );
+        let _ = writeln!(output, "{copy_left_label}:");
+        let _ = writeln!(
+            output,
+            "  {copied_left} = call ptr @memcpy(ptr {block}, ptr {left_ptr}, {word_ty} {left_len})"
+        );
+        let _ = writeln!(output, "  br label %{after_left_label}");
+        let _ = writeln!(output, "{after_left_label}:");
+        let _ = writeln!(
+            output,
+            "  {right_nonzero} = icmp sgt {word_ty} {right_len}, 0"
+        );
+        let _ = writeln!(
+            output,
+            "  br i1 {right_nonzero}, label %{copy_right_label}, label %{built_label}"
+        );
+        let _ = writeln!(output, "{copy_right_label}:");
+        let _ = writeln!(
+            output,
+            "  {tail} = getelementptr i8, ptr {block}, {word_ty} {left_len}"
+        );
+        let _ = writeln!(
+            output,
+            "  {copied_right} = call ptr @memcpy(ptr {tail}, ptr {right_ptr}, {word_ty} {right_len})"
+        );
+        let _ = writeln!(output, "  br label %{built_label}");
+        let _ = writeln!(output, "{built_label}:");
+        let _ = writeln!(output, "  br label %{end_label}");
+        let _ = writeln!(output, "{end_label}:");
+        let _ = writeln!(
+            output,
+            "  {result_ptr} = phi ptr [ null, %{failed_label} ], [ {block}, %{built_label} ]"
+        );
+        let _ = writeln!(
+            output,
+            "  {result_len} = phi {word_ty} [ 0, %{failed_label} ], [ {total}, %{built_label} ]"
+        );
+        let _ = writeln!(
+            output,
+            "  {with_ptr} = insertvalue {llvm_string_ty} undef, ptr {result_ptr}, 0"
+        );
+        let _ = writeln!(
+            output,
+            "  {with_len} = insertvalue {llvm_string_ty} {with_ptr}, {word_ty} {result_len}, 1"
+        );
+
+        LoweredValue {
+            ty: Ty::Builtin(BuiltinType::String),
+            llvm_ty: llvm_string_ty,
+            repr: with_len,
         }
     }
 

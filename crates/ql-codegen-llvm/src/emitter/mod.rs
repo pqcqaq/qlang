@@ -1106,7 +1106,7 @@ impl<'a> ModuleEmitter<'a> {
                     self.collect_operand_function_values(&arg.value, queue);
                 }
             }
-            Rvalue::Binary { left, right, .. } => {
+            Rvalue::Binary { left, right, .. } | Rvalue::StringConcat { left, right } => {
                 self.collect_operand_function_values(left, queue);
                 self.collect_operand_function_values(right, queue);
             }
@@ -3989,6 +3989,27 @@ impl<'a> ModuleEmitter<'a> {
                 }
                 Some(target_ty)
             }
+            // M4.1：`String + String` 由后端直接发射 malloc/memcpy，结果类型固定
+            // 是 `String`；两个操作数必须已经归一化成 `String`。
+            Rvalue::StringConcat { left, right } => {
+                let left_ty = self.infer_operand_type(
+                    ctx.body,
+                    left,
+                    ctx.local_types,
+                    ctx.async_task_handles,
+                    ctx.diagnostics,
+                    span,
+                )?;
+                let right_ty = self.infer_operand_type(
+                    ctx.body,
+                    right,
+                    ctx.local_types,
+                    ctx.async_task_handles,
+                    ctx.diagnostics,
+                    span,
+                )?;
+                self.validate_string_concat_operands(&left_ty, &right_ty, span, ctx.diagnostics)
+            }
             Rvalue::Binary { left, op, right } => {
                 let left_ty = self.infer_operand_type(
                     ctx.body,
@@ -4963,6 +4984,33 @@ impl<'a> ModuleEmitter<'a> {
         })
     }
 
+    /// 校验 M4.1 的 `String + String`：两侧必须是（透明别名归一化后的）
+    /// `String`，结果也按 `String` 记账。类型检查已经保证正常程序只有这一种
+    /// 组合能走到这里；这个校验兜住泛型实例化/透明别名等后端才看得见的形状。
+    fn validate_string_concat_operands(
+        &self,
+        left_ty: &Ty,
+        right_ty: &Ty,
+        span: Span,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<Ty> {
+        let left_ty = transparent_backend_value_ty(self.input.hir, self.input.resolution, left_ty);
+        let right_ty =
+            transparent_backend_value_ty(self.input.hir, self.input.resolution, right_ty);
+        let string_ty = Ty::Builtin(BuiltinType::String);
+        if left_ty == string_ty && right_ty == string_ty {
+            Some(string_ty)
+        } else {
+            diagnostics.push(unsupported(
+                span,
+                format!(
+                    "LLVM IR backend foundation only supports `String + String` concatenation, found `{left_ty}` and `{right_ty}`"
+                ),
+            ));
+            None
+        }
+    }
+
     fn validate_binary_operands(
         &self,
         op: BinaryOp,
@@ -5402,6 +5450,27 @@ impl<'a> ModuleEmitter<'a> {
                 self.input.platform.memcmp_length_ty()
             );
             output.push_str(&memcmp_declaration);
+        }
+
+        // M4.1 `String + String` 直接发射 malloc/memcpy（不绕 stdlib 的 extern
+        // 声明），这里按实际调用补声明。长度参数与 `Int`/`String` 的长度同宽，
+        // 用平台的 ABI 字宽而不是写死 i64。
+        if body.contains("call ptr @malloc(") && !body.contains("declare ptr @malloc(") {
+            output.push('\n');
+            let malloc_declaration = format!(
+                "declare ptr @malloc({})\n",
+                self.input.platform.abi_word_ty()
+            );
+            output.push_str(&malloc_declaration);
+        }
+
+        if body.contains("call ptr @memcpy(") && !body.contains("declare ptr @memcpy(") {
+            output.push('\n');
+            let memcpy_declaration = format!(
+                "declare ptr @memcpy(ptr, ptr, {})\n",
+                self.input.platform.abi_word_ty()
+            );
+            output.push_str(&memcpy_declaration);
         }
 
         if !self.string_literal_llvm_names.is_empty() {

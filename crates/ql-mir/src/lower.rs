@@ -2305,6 +2305,27 @@ impl<'a> BodyBuilder<'a> {
                 self.lower_expr_into_target(expr_id, current, scope, Place::local(target), join);
                 (join, Operand::Place(Place::local(target)))
             }
+            // M4.1：`String + String` 是内建拼接。用类型检查结果判定，而不是
+            // 继续把 `+` 交给后端 —— 同一段 `+` 在数值上是算术、在这里是
+            // 「分配 + 两段 memcpy + 消耗两个操作数」，MIR 显式区分开。
+            ExprKind::Binary {
+                left,
+                op: BinaryOp::Add,
+                right,
+            } if matches!(
+                self.typeck.expr_ty(expr_id),
+                Some(ql_typeck::Ty::Builtin(BuiltinType::String))
+            ) =>
+            {
+                let (current, left) = self.lower_expr_to_operand(*left, current, scope);
+                let (current, right) = self.lower_expr_to_operand(*right, current, scope);
+                self.materialize_rvalue(
+                    current,
+                    scope,
+                    expr.span,
+                    Rvalue::StringConcat { left, right },
+                )
+            }
             ExprKind::Binary { left, op, right } => {
                 let (current, left) = self.lower_expr_to_operand(*left, current, scope);
                 let (current, right) = self.lower_expr_to_operand(*right, current, scope);
