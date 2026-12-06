@@ -346,11 +346,25 @@ consume(f)      // 报错：local `f` was used after move
 | `var self` | 原地借用，不拷贝 | 合法（但 `var self` 再转发给 `move self` 方法今天仍会二次析构，见 `ownership.md` G15 的剩余缺口） |
 | `self` | 位拷贝一份有所有权的值 | **报错**：``X` owns a value with a destructor, so the value is not copyable, and `m` takes it by value`` |
 
+### 带析构类型只能整值移动（2026-12-06 收口）
+
+结论：带析构的值只能**整值移动**——`let b = a`、传参、`return r`、`move self` 接收者、往聚合字面量里写字段，都是把整个值搬走；但不能从它里面「拆零件」：字段（`holder.inner`）、元组槽位（`pair[0]`）、数组元素（`items[0]`）、枚举 payload（`match slot { Slot.Full(buffer) => ... }`）一律禁止搬出（取地址 `&x` 也被 G10 拒掉）。
+
+为什么只能整值移动：析构函数是按**整个值**写的。`impl Drop for Frame` 的 body 拿到 `move self` 后，假定每个字段都还完整——`free_string(self.text)` 会释放 `text` 背后的缓冲区。若允许把 `self.text` 搬走，`self` 就变成一个「部分初始化」的值：它的析构函数仍会按 `needs_drop` 递归析构该字段（struct 逐字段、数组逐元素），于是同一块内存被释放两次；反过来，如果 MIR 干脆没给这个路径登记析构（今天的枚举 payload 绑定正是如此），那就是泄漏。两条路都不可接受，所以规则只有一条：**要拿走它的东西，就把整个值拿走**。整值移动不产生「一半所有权」：接收方在作用域结束时析构一次，调用方的 drop flag 在移动点被清零（`emit_move_clears`）。
+
+唯一的例外是析构函数自己：`fn drop(move self)` 的 body 正当与否，恰恰取决于它能不能把字段交给 `free_string`/`free_bytes` 这类外部函数，所以检查器显式放行「在 `fn drop` 体里搬出 `self` 的字段」。这条例外不是漏洞——`self` 在这个 body 里不会再被第二个析构函数析构。
+
+今天的两处实现（`crates/ql-borrowck/src/analyze.rs`，2026-12-06）：
+- `reject_field_move_out_of_a_drop_type`：字段/元组槽位/数组元素的按值读。守卫 =「被搬走的部分不可复制（`is_copyable_part`：`String`/`Bytes` 与带析构类型都不可复制）」+「外层类型带析构（自有 `Drop`，或只靠字段拥有）」。措辞对齐诊断 C0：`cannot move out of field `inner` of `value` because type `Holder` owns a value of type `Inner`, which has a destructor`；外层有自有 `Drop` 时写 `because type `Frame` implements `Drop``；元组槽位单独写 `tuple slot N`。
+- `reject_enum_payload_move`：`match` 里按值绑定的 payload。措辞 `cannot move a payload out of an enum value because the payload is a value of type `X`, which has a destructor`。
+
+证据：`tests/ui/drop_move_out_of_self.{ql,stderr}` 与 `tests/ui/drop_move_enum_payload.{ql,stderr}`（负例快照）；`fixtures/codegen/pass/drop_whole_value_move.ql` + `tests/codegen/pass/drop_whole_value_move.ll`（合法整值移动的 IR 黄金）；`ramdon_tests/executable_examples/117_sync_drop_whole_value_move.ql`（整值移动按预期恰好析构两次）；`crates/ql-borrowck/tests/drop_semantics.rs` 的四个用例。
+
 同一个坑的 codegen 那一半：销毁一个值时，哪一种实例化的析构函数被调用，由**被销毁值的类型**决定。`impl[T] Drop for Vec[T]` 每个实例化一个符号（`Vec[Int].drop` 与 `Vec[U8].drop` 是两个函数），所以`SignatureTable::destructor_for`（`crates/ql-codegen-llvm/src/layout.rs`）按"接收者类型**完全等于**被销毁的类型"选；具体实现（`impl Drop for Cell`，永不实例化）只有一个签名，它的接收者参数类型就是被销毁的类型，也算匹配。**不按返回类型猜、不"只有一个就用它"**：把 `Holder[Bool]` 交给 `Holder[Int]` 的析构函数传的是比形参更窄的值，LLVM 校验器**不报错**，被调方随后按错的布局读写。今天这种形状从静默错调变成诊断（`tests/codegen/fail/unsupported_destructor_of_another_instantiation_build.stderr`），根因已修（`DropImpls` 的键改成 `(ItemId, Vec<Ty>)`，见 `ownership.md` G16）：`impl Drop for Holder[Int]` 只对 `Holder[Int]` 生效，`Holder[Bool]` 没有析构函数、按字段销毁。这样 codegen 侧的严格匹配才总有那个签名可调，而不是把它变回"静默不析构"。
 
 判定在**声明点**做，因为"这个类型不可复制"是类型级的事实，与调用点无关：`check_owning_receivers`（`crates/ql-typeck/src/drop_impl.rs`）在 `drop_impl` 的 `Checker` 里按 `needs_drop(方法所属类型)` 把所有 `impl`/`extend` 块的接收者判一遍。它只能在 typing 之后跑——`Drop` 的知识（`DropImpls`）是 `typing::analyze_module` 的产物，`typing.rs` 里拿不到。
 
-本节规则的来处、边界与它今天**不覆盖**的十五类程序在 `docs/design/ownership.md`（第三节 G1–G15）：那份文档把"复制点变移动"定义为所有权模型的推论，并逐条列出这条例则今天还会放过的程序（droppable 值传参两次、返回 droppable 局部、`move self` 接收者标志不清、重新赋值不析构旧值、struct 不递归析构字段）与各自的级别。实现第 3/4 步之前先读那份的 §3.4。
+本节规则的来处、边界与它今天**不覆盖**的十七类程序在 `docs/design/ownership.md`（第三节 G1–G17）：那份文档把"复制点变移动"定义为所有权模型的推论，并逐条列出这条例则今天还会放过的程序（droppable 值传参两次、返回 droppable 局部、`move self` 接收者标志不清、重新赋值不析构旧值、struct 不递归析构字段）与各自的级别。实现第 3/4 步之前先读那份的 §3.4。
 
 ## 九、分期落地（每步的可观察验收信号）
 

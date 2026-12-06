@@ -123,6 +123,8 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 
 九条全 ok。**这就是 `destructors.md` 第八节的规则今天的状态：规则写下来了，检查一条都没有。**
 
+（2026-12-06 复核：上表 116/117 两行已经过时——从 droppable 容器里搬字段、搬元组槽位或数组元素现在是诊断而不是 ok，见 §3.4 的 G12/G14 与后面的 G17 条；本条表格保留的是 2026-12-01 的历史实测。）
+
 ### 3.4 已经接受但错的程序（soundness gaps）
 
 每个 gap 给两件事：它今天在 MIR 里是什么形状，以及**它今天到底还错不错**。（2026-12-02 复核后，本表大多数行已从"接上 drop glue 就 P0"变成"已修"或"直接报错"；仍开着的是 G6、G10–G13，以及 G7 的泄漏。）分级口径：P0 = 运行期一块内存被释放两次或读到已释放内存；P1 = 泄漏（不毁内存，但"确定性释放"这条契约不成立）；P2 = 语义意外但今天无害。
@@ -151,6 +153,8 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 1. **G1–G6 的六个面已按 2026-12-02 的实现修掉**：`crates/ql-mir/src/lower.rs` 的 `emit_move_clears`（定义 `:2589`）有七处调用——`:1139`（return）、`:1458`（RepeatArray）、`:1726`（`?` 的 error_local）、`:1757`（`return` 里 `$return` 赋值之后）、`:2128`（调用实参）、`:2315`（聚合字面量）、`:2585`（BindPattern），实测于 2026-12-02。`emit_reassignment_drop_flag`（定义 `:2755`，调用点 `:1372` 与 `:1511`）仍只为重新赋值重置标志、**不析构旧值**——这是 G7 与 §5.3 的剩余缺口。
 2. **G8/G9 的根因那一行已修**：`crates/ql-typeck/src/drop_impl.rs:90` 的 `needs_drop` 现在**按字段递归**（`:55-57` 逐字段调用），不再是 `contains_ty` 的 `ItemId` 精确匹配；所以"是否有析构"重新是类型的结构性质，"拥有资源的类型"可以组合（§6 规则 2 依赖它）。2026-12-02 探针 `g8`/`g9` 的 MIR 里 struct 局部与数组局部都有 `drops=[c0]`。
 3. **G10 是第四节的结论**：没有借用模型时，`&x` 是一个可以随便逃走的裸地址，而移动检查只跟踪"绑定的移动状态"，完全不介入裸指针的可见性。
+
+**G17（2026-12-06 收口）：只许整值移动的最后两个形状。** G12/G14 之后还剩两处 check 会放过「搬零件」：枚举 payload 按值绑定（`match slot { Slot.Full(buffer) => ... }`，修复前 check ok，运行期析构 **0 次**——泄漏，P1）与「外层实现 `Drop`、字段类型是 `String`/`Bytes`」的字段搬出（`struct Frame { text: String }` + `fn take_text(move self) -> String { return self.text }`，修复前 check ok，被调方法先析构 `self.text`、调用方再释放返回的拷贝，同一缓冲区双 free，P0）。今天两者都直接报错：`cannot move a payload out of an enum value because the payload is a value of type `X`, which has a destructor` / `cannot move out of field `text` of `self` because type `Frame` implements `Drop`（2026-12-06 实测，`F:\qlang\target\movecheck\probes\matrix\e3rt`、`s1_string_field` 从 check exit 0 变 exit 1）。修复在 `crates/ql-borrowck/src/analyze.rs`：新增 `reject_enum_payload_move`（在 `BindPattern` 处按 `pattern_ty` + `droppable_pattern_binding_ty` 判定），`reject_field_move_out_of_a_drop_type` 用 `is_copyable_part` 把 `String`/`Bytes` 也算作不可复制（`needs_drop` 对它们为 false，旧守卫因此漏过）、元组槽位措辞改成 `tuple slot N`、并显式放行 `fn drop(move self)` 体内的字段搬出（这是析构函数的本职，stdlib 的 `free_string(self.text)` 依赖它）。规则与证据见 `destructors.md` 第八节「带析构类型只能整值移动」。
 
 ### 3.5 检查器今天漏掉它们的原因（不是"还没做"，是"位置不对"）
 
