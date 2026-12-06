@@ -1,7 +1,12 @@
+use std.io.AsyncFile as AsyncFile
 use std.io.File as File
 use std.io.IoError as IoError
 use std.io.OpenMode as OpenMode
 use std.io.SeekFrom as SeekFrom
+use std.io.async_backend as async_backend
+use std.io.async_open as async_open
+use std.io.async_read_file as async_read_file
+use std.io.async_write_file as async_write_file
 use std.io.close_file as close_file
 use std.io.create_dir as create_dir
 use std.io.exists as exists
@@ -829,8 +834,95 @@ fn gate_status() -> Int {
     return check_int(refused, 1) + check_int(first, 97) + check_int(empty_refused, 1)
 }
 
+/// Case 19: the additive `AsyncFile` free-function surface. The same bytes are
+/// written, sized and read back through the runtime ABI (`qlrt_io_*`) instead
+/// of C stdio; the backend reports one of the two supported values (`1` = IOCP
+/// reactor, `0` = the synchronous fallback), never anything else.
+fn async_round_trip_status() -> Int {
+    // `start_dir` can only remove an *empty* scratch directory, so whatever a
+    // previous run (or the other async case) left here is cleared first.
+    let stale_async: Result[Void, IoError] = remove_file(file_path("async.txt"))
+    let stale_handle: Result[Void, IoError] = remove_file(file_path("async-handle.txt"))
+    let started: Result[Int, IoError] = start_dir()
+    let start_status: Int = match started {
+        Result.Ok(unit) => 0,
+        Result.Err(reason) => reason_code(reason),
+    }
+    if start_status != 0 {
+        return start_status
+    }
+    let path: String = file_path("async.txt")
+    let write_status: Int = check_int(int_status(async_write_file(path, "iocp")), 4)
+    let read_status: Int = match async_read_file(path) {
+        Result.Ok(contents) => {
+            let bytes: Int = contents.len()
+            free_string(contents)
+            check_int(bytes, 4)
+        }
+        Result.Err(reason) => reason_code(reason),
+    }
+    let backend: Int = async_backend()
+    let backend_status: Int = check_bool(backend >= 0 && backend <= 1, true)
+    let leftover: Result[Void, IoError] = remove_file(path)
+    return write_status + read_status + backend_status
+}
+
+/// Case 20: the owning-handle half of `AsyncFile`. `async_open` + methods +
+/// `move self` `close` is a different code path from the free functions above,
+/// and the "second close is a no-op" rule is shared with `File` through
+/// `record_claim`, so its `Ok(0)` is pinned here too. The `Result` is threaded
+/// with `?` rather than matched: `AsyncFile` has a destructor, so its payload
+/// cannot be moved out of the enum by a `match` arm.
+fn async_handle_score(path: String) -> Result[Int, IoError] {
+    let file: AsyncFile = async_open(path, OpenMode.Write)?
+    let wrote: Int = file.write("async handle")?
+    if wrote != 12 {
+        return Result.Err(IoError.Write)
+    }
+    let bytes: Int = file.size()?
+    if bytes != 12 {
+        return Result.Err(IoError.Seek)
+    }
+    let pending: Int = file.pending()
+    if pending != 0 {
+        return Result.Err(IoError.Write)
+    }
+    let moved: Int = file.seek(0, SeekFrom.Start)?
+    if moved != 0 {
+        return Result.Err(IoError.Seek)
+    }
+    file.cancel()?
+    let closed: Int = file.close()?
+    if closed != 0 {
+        return Result.Err(IoError.Close)
+    }
+    return Result.Ok(0)
+}
+
+fn async_handle_status() -> Int {
+    let stale_async: Result[Void, IoError] = remove_file(file_path("async.txt"))
+    let stale_handle: Result[Void, IoError] = remove_file(file_path("async-handle.txt"))
+    let started: Result[Int, IoError] = start_dir()
+    let start_status: Int = match started {
+        Result.Ok(unit) => 0,
+        Result.Err(reason) => reason_code(reason),
+    }
+    if start_status != 0 {
+        return start_status
+    }
+    let path: String = file_path("async-handle.txt")
+    let status: Int = int_status(async_handle_score(path))
+    let leftover: Result[Void, IoError] = remove_file(path)
+    return status
+}
+
 /// Case order: bit `n` of the exit code is case `n` below.
 fn main() -> Int {
+    // `start_dir` can only remove an empty scratch directory, so a previous
+    // run that aborted mid-case would strand a file there and break every
+    // later case. Clear the two files the async cases own before encoding.
+    let stale_async: Result[Void, IoError] = remove_file(file_path("async.txt"))
+    let stale_handle: Result[Void, IoError] = remove_file(file_path("async-handle.txt"))
     return encode_statuses([
         join_status(),
         int_status(handle_status()),
@@ -850,6 +942,8 @@ fn main() -> Int {
         int_status(early_close_status()),
         gate_status(),
         code_status(),
+        async_round_trip_status(),
+        async_handle_status(),
     ])
 }
 

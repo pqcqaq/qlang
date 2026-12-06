@@ -47,6 +47,15 @@ package std.io
 //   so that a close path can never read a released record; that is visible
 //   rather than unsound.
 //
+// Async files (S4.3):
+// - `AsyncFile` is the additive, runtime backed sibling of `File`: same
+//   `{handle, open}` record shape and the same `Result` surface, but
+//   `read`/`write`/`seek`/`size`/`flush` go through `qlrt_io_*`. On Windows the
+//   owner thread parks on an IOCP completion port, so one fiber waiting on a
+//   pipe or a slow device does not stall the others; other platforms run the
+//   same calls synchronously (identical values, no concurrency win).
+// - `File` is untouched: the C stdio surface above stays the portable default.
+//
 // Conventions:
 // - Anything that can fail reports `Err(<operation>)` through `Result`, where
 //   the payload names the operation that did not complete (`IoError.Read`,
@@ -96,6 +105,8 @@ pub enum IoError {
     CreateDir,
     RemoveDir,
     Alloc,
+    /// S4.3：在途的异步操作被 `AsyncFile.cancel` 取消（返回码 `-2`）。
+    Cancelled,
 }
 
 impl IoError {
@@ -114,6 +125,7 @@ impl IoError {
             IoError.CreateDir => 8,
             IoError.RemoveDir => 9,
             IoError.Alloc => 10,
+            IoError.Cancelled => 11,
         }
     }
 }
@@ -133,6 +145,18 @@ extern "c" {
     fn MultiByteToWideChar(codepage: Int, flags: Int, source: *const U8, count: Int, target: *mut U16, capacity: Int) -> Int
     fn malloc(size: Int) -> *mut U8
     fn free(block: *mut U8)
+    // S4.3：异步文件 ABI（qlrt_io_*）。Windows 下由 IOCP reactor 实现；其它
+    // 平台是可移植的同步实现，签名与返回值语义完全相同（见 io.rs 的后端契约）。
+    fn qlrt_io_open(path: *const U16, mode: Int) -> *mut U8
+    fn qlrt_io_read(file: *mut U8, buffer: *mut U8, capacity: Int) -> Int
+    fn qlrt_io_write(file: *mut U8, buffer: *const U8, length: Int) -> Int
+    fn qlrt_io_seek(file: *mut U8, offset: Int, whence: Int) -> Int
+    fn qlrt_io_size(file: *mut U8) -> Int
+    fn qlrt_io_flush(file: *mut U8) -> Int
+    fn qlrt_io_pending(file: *mut U8) -> Int
+    fn qlrt_io_cancel(file: *mut U8) -> Int
+    fn qlrt_io_close(file: *mut U8) -> Int
+    fn qlrt_io_backend() -> Int
 }
 
 /// How a file is opened. An enum rather than the `"rb"` / `"wb"` / `"ab"`
@@ -702,4 +726,260 @@ fn set_open_field(record: *mut U8, flag: Int) {
     unsafe {
         *open_slot = flag;
     }
+}
+
+// ============================================================================
+// AsyncFile（S4.3）
+//
+// 与 `File` 并列的第二种文件面：同样的 `{handle, open}` 记录、同样的
+// `Result[_, IoError]` 约定、同样的"析构函数关闭"生命周期，但每个操作都走
+// 运行时的 `qlrt_io_*`，而不是 C stdio。记录形状刻意与 `File` 相同，
+// 所以 `record_claim` / `record_is_open` / `set_open_field` 直接复用：
+// "第二次 close 什么都不做" 仍然只有一处实现。
+//
+// 为什么是加法而不是替换：`File` 的 `fopen` 面在 24 个 stdlib 测试上有冻结
+// 的语义，S4.3 不重写它；`AsyncFile` 是给并发读写用的新面，旧代码零改动。
+// ============================================================================
+
+/// 运行时文件对象的拥有者：与 [`File`] 同一个生命周期形状（一个 `open` 对应
+/// 一个析构），但句柄由 `qlrt_io_*` 管理，`Drop` 调 `qlrt_io_close`。
+///
+/// 在 Windows 上，`read`/`write` 遇到 `ERROR_IO_PENDING` 时会把当前 fiber
+/// 挂起并交给调度器去完成端口收包；其它 fiber 照常运行，所以一个慢管道
+/// 不会阻塞整个程序。非 Windows 平台同样可用，只是操作同步完成。
+pub struct AsyncFile {
+    record: *mut U8,
+}
+
+impl Drop for AsyncFile {
+    /// 关闭仍然打开的运行时文件对象。和 [`File`] 一样，记录里的 `open` 标志
+    /// 让"析构 + `close`"只关一次：先跑的那个赢。
+    fn drop(move self) -> Void {
+        let status: Int = async_release_record(self.record)
+        return
+    }
+}
+
+impl AsyncFile {
+    /// 句柄是否还可用。诊断用；每个会失败的方法本身也返回 `Err`。
+    pub fn is_open(&self) -> Bool {
+        let empty: *mut U8 = none
+        if self.record == empty {
+            return false
+        }
+        return record_is_open(self.record)
+    }
+
+    /// 从当前文件位置读至多 `capacity` 字节；返回字节数（`0` = 文件末尾），
+    /// 失败返回 `Err(IoError.Read)`，被取消返回 `Err(IoError.Cancelled)`。
+    /// `buffer` 至少要有 `capacity` 字节；超出返回值的部分不被改动。
+    pub fn read(&self, buffer: *mut U8, capacity: Int) -> Result[Int, IoError] {
+        if capacity < 0 {
+            return Result.Err(IoError.Read)
+        }
+        if !self.is_open() {
+            return Result.Err(IoError.Read)
+        }
+        let handle = record_handle(self.record)
+        let taken: Int = qlrt_io_read(handle, buffer, capacity)
+        return async_status(taken, IoError.Read)
+    }
+
+    /// 写入 `contents` 的全部字节并返回字节数；短写、句柄不可用返回
+    /// `Err(IoError.Write)`，被取消返回 `Err(IoError.Cancelled)`。
+    pub fn write(&self, contents: String) -> Result[Int, IoError] {
+        if !self.is_open() {
+            return Result.Err(IoError.Write)
+        }
+        let length = contents.len()
+        let base = contents.cell()
+        let handle = record_handle(self.record)
+        let written: Int = qlrt_io_write(handle, base, length)
+        if written < 0 {
+            return async_status(written, IoError.Write)
+        }
+        if written != length {
+            // 短写在同步后端也可能发生（磁盘满），运行时的约定是"返回写了多少"，
+            // 而这里的公开约定是"要么全写，要么报错"——与 `File.write` 一致。
+            return Result.Err(IoError.Write)
+        }
+        return Result.Ok(written)
+    }
+
+    /// 把位置移到 `offset`（相对 `from`）并返回新的绝对位置，失败返回
+    /// `Err(IoError.Seek)`。
+    pub fn seek(&self, offset: Int, from: SeekFrom) -> Result[Int, IoError] {
+        if !self.is_open() {
+            return Result.Err(IoError.Seek)
+        }
+        let handle = record_handle(self.record)
+        let moved: Int = qlrt_io_seek(handle, offset, whence_of(from))
+        return async_status(moved, IoError.Seek)
+    }
+
+    /// 文件字节数；失败返回 `Err(IoError.Seek)`（与 `File.size` 同一个错误
+    /// 变体：它是一次定位查询）。
+    pub fn size(&self) -> Result[Int, IoError] {
+        if !self.is_open() {
+            return Result.Err(IoError.Seek)
+        }
+        let handle = record_handle(self.record)
+        let bytes: Int = qlrt_io_size(handle)
+        return async_status(bytes, IoError.Seek)
+    }
+
+    /// 把缓冲刷到设备；`Ok(())` 或 `Err(IoError.Write)`。
+    pub fn flush(&self) -> Result[Void, IoError] {
+        if !self.is_open() {
+            return Result.Err(IoError.Write)
+        }
+        let handle = record_handle(self.record)
+        let status: Int = qlrt_io_flush(handle)
+        if status < 0 {
+            return Result.Err(IoError.Write)
+        }
+        return Result.Ok(())
+    }
+
+    /// 该对象上在途的异步操作数。诊断/测试用：同步后端恒为 `0`，IOCP 后端在
+    /// 一次 `read`/`write` 挂起时为 `1`。
+    pub fn pending(&self) -> Int {
+        if !self.is_open() {
+            return 0
+        }
+        let handle = record_handle(self.record)
+        return qlrt_io_pending(handle)
+    }
+
+    /// 取消该对象上全部在途操作。被取消的调用以 `Err(IoError.Cancelled)` 返回；
+    /// `Ok(())` 表示请求已提交（没有在途操作时也算成功）。
+    pub fn cancel(&self) -> Result[Void, IoError] {
+        if !self.is_open() {
+            return Result.Err(IoError.Cancelled)
+        }
+        let handle = record_handle(self.record)
+        let status: Int = qlrt_io_cancel(handle)
+        if status < 0 {
+            return Result.Err(IoError.Cancelled)
+        }
+        return Result.Ok(())
+    }
+
+    /// 立即释放运行时文件对象，返回 `Ok(0)`（已释放也是成功）或
+    /// `Err(IoError.Close)`。`move self` 让同一绑定上的第二次 `close` 变成
+    /// 编译错误，记录让析构函数的释放变成空操作。
+    pub fn close(move self) -> Result[Int, IoError] {
+        return async_release_result(self.record)
+    }
+}
+
+/// 异步面的唯一构造器：`Ok(AsyncFile)`，或 `Err(IoError.Open)`（路径无法
+/// 转换、设备打开失败、记录分配失败）。
+pub fn async_open(path: String, mode: OpenMode) -> Result[AsyncFile, IoError] {
+    let empty: *mut U8 = none
+    let no_units: *mut U16 = none
+    let path_copy = w_string(path)
+    if path_copy == no_units {
+        return Result.Err(IoError.Open)
+    }
+    let handle: *mut U8 = qlrt_io_open(path_copy, async_mode_code(mode))
+    free(path_copy as *mut U8)
+    if handle == empty {
+        return Result.Err(IoError.Open)
+    }
+    let record = record_new(handle)
+    if record == empty {
+        let closed: Int = qlrt_io_close(handle)
+        return Result.Err(IoError.Open)
+    }
+    return Result.Ok(AsyncFile { record: record })
+}
+
+/// `open` + `write` 的异步版：`Ok(字节数)` 或 `Err(<operation>)`。用 `move
+/// self` 之外的析构路径关闭，所以即使写失败也会关闭（`?` 提前返回，`file`
+/// 离开作用域触发 `Drop`）。
+pub fn async_write_file(path: String, contents: String) -> Result[Int, IoError] {
+    let file: AsyncFile = async_open(path, OpenMode.Write)?
+    let written: Int = file.write(contents)?
+    return Result.Ok(written)
+}
+
+/// `open` + `size` + `read` 的异步版：`Ok(contents)`（`String` 长度 = 字节数，
+/// 空文件是 `Ok("")`）或 `Err(<operation>)`。返回的 `String` 归调用方，用
+/// `free_string` 释放。
+pub fn async_read_file(path: String) -> Result[String, IoError] {
+    let file: AsyncFile = async_open(path, OpenMode.Read)?
+    let size: Int = file.size()?
+    let block: *mut U8 = malloc(size + 1)
+    let empty: *mut U8 = none
+    if block == empty {
+        return Result.Err(IoError.Alloc)
+    }
+    let taken: Int = file.read(block, size)?
+    if taken != size {
+        free(block)
+        return Result.Err(IoError.Read)
+    }
+    let stop: *mut U8 = unsafe {
+        block + size
+    }
+    unsafe {
+        *stop = 0;
+    }
+    return Result.Ok(take_string(block, size))
+}
+
+/// 当前构建的 I/O 后端：`1` = IOCP reactor，`0` = 同步兜底。给示例/测试一个
+/// 可断言的证据，而不是靠平台猜测。
+pub fn async_backend() -> Int {
+    return qlrt_io_backend()
+}
+
+/// 打开模式到运行时编码的映射：`0/1/2` 是 `qlrt_io_open` 的模式字，
+/// 与运行时 `MODE_READ` / `MODE_WRITE` / `MODE_APPEND` 一一对应。
+fn async_mode_code(mode: OpenMode) -> Int {
+    return match mode {
+        OpenMode.Read => 0,
+        OpenMode.Write => 1,
+        OpenMode.Append => 2,
+    }
+}
+
+/// 把运行时的负返回码翻成公开的 `Result`：`-2` 是取消，其它负数按调用方
+/// 给的操作名报错，非负数是成功值。
+fn async_status(status: Int, operation: IoError) -> Result[Int, IoError] {
+    if status == 0 - 2 {
+        return Result.Err(IoError.Cancelled)
+    }
+    if status < 0 {
+        return Result.Err(operation)
+    }
+    return Result.Ok(status)
+}
+
+/// `AsyncFile` 的析构体：`record_claim` 保证"先来的关闭"唯一，handle 交给
+/// `qlrt_io_close` 释放。`0` = 已关闭/本来就没开。
+fn async_release_record(record: *mut U8) -> Int {
+    let empty: *mut U8 = none
+    if record == empty {
+        return 0
+    }
+    let handle: *mut U8 = record_claim(record)
+    if handle == empty {
+        return 0
+    }
+    let status: Int = qlrt_io_close(handle)
+    if status != 0 {
+        return 0 - 1
+    }
+    return 0
+}
+
+/// `async_release_record` 的 `Result` 版本，供公开的 `close` 使用。
+fn async_release_result(record: *mut U8) -> Result[Int, IoError] {
+    let status: Int = async_release_record(record)
+    if status != 0 {
+        return Result.Err(IoError.Close)
+    }
+    return Result.Ok(0)
 }

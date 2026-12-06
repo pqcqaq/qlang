@@ -20,6 +20,7 @@ pub enum IoError {
     CreateDir,
     RemoveDir,
     Alloc,
+    Cancelled,
 }
 
 impl IoError {
@@ -81,3 +82,39 @@ pub fn remove_dir(path: String) -> Result[Void, IoError]
 pub fn join_path(parent: String, child: String) -> String
 
 pub fn free_string(text: String) -> Int
+
+pub struct AsyncFile {
+    record: *U8,
+}
+
+impl Drop for AsyncFile {
+    fn drop(move self) -> Void
+}
+
+impl AsyncFile {
+    pub fn is_open(&self) -> Bool
+
+    pub fn read(&self, buffer: *U8, capacity: Int) -> Result[Int, IoError]
+
+    pub fn write(&self, contents: String) -> Result[Int, IoError]
+
+    pub fn seek(&self, offset: Int, from: SeekFrom) -> Result[Int, IoError]
+
+    pub fn size(&self) -> Result[Int, IoError]
+
+    pub fn flush(&self) -> Result[Void, IoError]
+
+    pub fn pending(&self) -> Int
+
+    pub fn cancel(&self) -> Result[Void, IoError]
+
+    pub fn close(move self) -> Result[Int, IoError]
+}
+
+pub fn async_open(path: String, mode: OpenMode) -> Result[AsyncFile, IoError]
+
+pub fn async_write_file(path: String, contents: String) -> Result[Int, IoError]
+
+pub fn async_read_file(path: String) -> Result[String, IoError]
+
+pub fn async_backend() -> Int
