@@ -12,7 +12,7 @@ use crate::build_outputs::{
 use crate::build_plan::{
     resolve_project_build_plan_members, resolve_project_build_plan_members_quiet,
 };
-use crate::build_project_execution::execute_project_build_plan;
+use crate::build_project_execution::{BuildEmitFlags, execute_project_build_plan};
 use crate::build_reporting::{
     build_json_build_plan_failure, build_json_dependency_interface_prep_failure,
     build_json_emit_interface_failure, build_json_preflight_failure,
@@ -49,9 +49,11 @@ pub(crate) fn build_path(
                 path,
                 options,
                 &selector,
-                emit_interface,
-                emit_overridden,
-                profile_overridden,
+                BuildEmitFlags {
+                    emit_interface,
+                    emit_overridden,
+                    profile_overridden,
+                },
                 json,
                 request_root_manifest_path.as_deref(),
             );
@@ -144,9 +146,7 @@ fn build_project_path(
     path: &Path,
     options: &BuildOptions,
     selector: &ProjectTargetSelector,
-    emit_interface: bool,
-    emit_overridden: bool,
-    profile_overridden: bool,
+    flags: BuildEmitFlags,
     json: bool,
     project_request_root: Option<&Path>,
 ) -> Result<(), u8> {
@@ -155,8 +155,8 @@ fn build_project_path(
             path,
             project_request_root,
             options,
-            profile_overridden,
-            emit_interface,
+            flags.profile_overridden,
+            flags.emit_interface,
         )
     });
     let request_root = project_request_root.unwrap_or(path);
@@ -276,8 +276,8 @@ fn build_project_path(
     if let Some(output_path) = first_colliding_project_build_output_path(
         &selected_members,
         options,
-        emit_overridden,
-        profile_overridden,
+        flags.emit_overridden,
+        flags.profile_overridden,
     ) {
         if json {
             return emit_build_json_failure(
@@ -311,8 +311,8 @@ fn build_project_path(
     if let Some(output_path) = first_colliding_project_build_header_output_path(
         &selected_members,
         options,
-        emit_overridden,
-        profile_overridden,
+        flags.emit_overridden,
+        flags.profile_overridden,
     ) {
         if json {
             return emit_build_json_failure(
@@ -380,9 +380,7 @@ fn build_project_path(
         &members,
         &build_plan,
         options,
-        emit_interface,
-        emit_overridden,
-        profile_overridden,
+        flags,
         &mut json_report,
     )?;
 

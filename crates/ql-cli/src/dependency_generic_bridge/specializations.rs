@@ -125,16 +125,19 @@ pub(crate) fn render_public_function_specialization_status_with_context(
             .iter()
             .map(|instantiation| &instantiation.substitutions),
     );
-    match render_function_specializations(
+    let site = SpecializationRenderSite {
         module_import_path,
         function,
         contents,
-        dependency_module,
-        &dependency_function_bindings,
-        &dependency_enum_bindings,
-        &dependency_struct_bindings,
+        specialization_module: dependency_module,
+        function_bindings: &dependency_function_bindings,
+        enum_bindings: &dependency_enum_bindings,
+        struct_bindings: &dependency_struct_bindings,
         specialization_modules,
         imported_name_modules,
+    };
+    match render_function_specializations(
+        &site,
         call_instantiations.instantiations,
         rendered_specializations,
     ) {
@@ -168,31 +171,43 @@ pub(crate) fn render_local_function_specializations(
         &collect_local_enum_type_bindings(root_module),
         &collect_local_struct_type_bindings(root_module),
     );
-    render_function_specializations(
+    let function_bindings = collect_local_function_type_bindings(root_module);
+    let enum_bindings = collect_local_enum_type_bindings(root_module);
+    let struct_bindings = collect_local_struct_type_bindings(root_module);
+    let site = SpecializationRenderSite {
         module_import_path,
         function,
         contents,
-        root_module,
-        &collect_local_function_type_bindings(root_module),
-        &collect_local_enum_type_bindings(root_module),
-        &collect_local_struct_type_bindings(root_module),
-        &[],
-        &[],
-        call_instantiations,
-        rendered_specializations,
-    )
+        specialization_module: root_module,
+        function_bindings: &function_bindings,
+        enum_bindings: &enum_bindings,
+        struct_bindings: &struct_bindings,
+        specialization_modules: &[],
+        imported_name_modules: &[],
+    };
+    render_function_specializations(&site, call_instantiations, rendered_specializations)
+}
+
+/// The module, function and type-binding environment a public function
+/// specialization renders in.
+///
+/// Every render step below needs the same environment; assembling it once keeps
+/// the steps from growing another positional argument each time a binding table
+/// is added.
+struct SpecializationRenderSite<'a> {
+    module_import_path: &'a [String],
+    function: &'a FunctionDecl,
+    contents: &'a str,
+    specialization_module: &'a Module,
+    function_bindings: &'a FunctionTypeBindings,
+    enum_bindings: &'a EnumTypeBindings,
+    struct_bindings: &'a StructTypeBindings,
+    specialization_modules: &'a [SpecializationModule<'a>],
+    imported_name_modules: &'a [SpecializationModule<'a>],
 }
 
 fn render_function_specializations(
-    module_import_path: &[String],
-    function: &FunctionDecl,
-    contents: &str,
-    specialization_module: &Module,
-    function_bindings: &FunctionTypeBindings,
-    enum_bindings: &EnumTypeBindings,
-    struct_bindings: &StructTypeBindings,
-    specialization_modules: &[SpecializationModule<'_>],
-    imported_name_modules: &[SpecializationModule<'_>],
+    site: &SpecializationRenderSite<'_>,
     call_instantiations: Vec<instantiations::PublicFunctionCallInstantiation>,
     rendered_specializations: &mut BTreeSet<String>,
 ) -> Option<RenderedPublicFunctionSpecializations> {
@@ -200,23 +215,16 @@ fn render_function_specializations(
         return None;
     }
     let concrete_instantiations =
-        collect_complete_concrete_instantiations(function, &call_instantiations)?;
+        collect_complete_concrete_instantiations(site.function, &call_instantiations)?;
     let mut helper_forwarders = BTreeMap::new();
     let declarations = render_concrete_forwarder_declarations(
-        module_import_path,
-        function,
-        contents,
-        specialization_module,
-        function_bindings,
-        enum_bindings,
-        struct_bindings,
-        specialization_modules,
-        imported_name_modules,
+        site,
         &concrete_instantiations,
         rendered_specializations,
         &mut helper_forwarders,
     )?;
-    let call_rewrites = render_call_rewrites(module_import_path, function, call_instantiations);
+    let call_rewrites =
+        render_call_rewrites(site.module_import_path, site.function, call_instantiations);
 
     Some(RenderedPublicFunctionSpecializations {
         declarations: declarations.join("\n\n"),
@@ -240,36 +248,28 @@ fn collect_complete_concrete_instantiations(
 }
 
 fn render_concrete_forwarder_declarations(
-    module_import_path: &[String],
-    function: &FunctionDecl,
-    contents: &str,
-    specialization_module: &Module,
-    function_bindings: &FunctionTypeBindings,
-    enum_bindings: &EnumTypeBindings,
-    struct_bindings: &StructTypeBindings,
-    specialization_modules: &[SpecializationModule<'_>],
-    imported_name_modules: &[SpecializationModule<'_>],
+    site: &SpecializationRenderSite<'_>,
     concrete_instantiations: &BTreeSet<TypeSubstitutions>,
     rendered_specializations: &mut BTreeSet<String>,
     helper_forwarders: &mut BTreeMap<String, HelperForwarder>,
 ) -> Option<Vec<String>> {
     let mut declarations = Vec::new();
     let mut forwarder_context = SpecializedForwarderRenderContext::new(
-        function_bindings,
-        enum_bindings,
-        struct_bindings,
-        specialization_modules,
-        imported_name_modules,
+        site.function_bindings,
+        site.enum_bindings,
+        site.struct_bindings,
+        site.specialization_modules,
+        site.imported_name_modules,
         rendered_specializations,
         helper_forwarders,
         &mut declarations,
     );
     for substitutions in concrete_instantiations {
         forwarder_context.render_public_function_specialized_forwarder(
-            module_import_path,
-            function,
-            contents,
-            specialization_module,
+            site.module_import_path,
+            site.function,
+            site.contents,
+            site.specialization_module,
             substitutions,
         )?;
     }

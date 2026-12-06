@@ -17,14 +17,22 @@ use crate::project_target_build::{
     build_project_source_target, build_project_source_target_result,
 };
 
+/// The interface and profile emission choices a build invocation was started
+/// with. Every target in a plan is built under the same choices, so they travel
+/// through preparation as one value instead of three positional booleans.
+#[derive(Clone, Copy)]
+pub(crate) struct BuildEmitFlags {
+    pub(crate) emit_interface: bool,
+    pub(crate) emit_overridden: bool,
+    pub(crate) profile_overridden: bool,
+}
+
 pub(crate) fn execute_project_build_plan(
     path: &Path,
     members: &[WorkspaceBuildTargets],
     build_plan: &[ProjectBuildPlanMember],
     options: &BuildOptions,
-    emit_interface: bool,
-    emit_overridden: bool,
-    profile_overridden: bool,
+    flags: BuildEmitFlags,
     json_report: &mut Option<BuildJsonReport>,
 ) -> Result<(), u8> {
     for plan_member in build_plan {
@@ -42,9 +50,7 @@ pub(crate) fn execute_project_build_plan(
                 plan_member,
                 target,
                 options,
-                emit_interface,
-                emit_overridden,
-                profile_overridden,
+                flags,
                 json_report,
             )?;
             if let Some(report) = json_report.as_mut() {
@@ -128,17 +134,15 @@ fn build_plan_target(
     plan_member: &ProjectBuildPlanMember,
     target: &BuildTarget,
     options: &BuildOptions,
-    emit_interface: bool,
-    emit_overridden: bool,
-    profile_overridden: bool,
+    flags: BuildEmitFlags,
     json_report: &mut Option<BuildJsonReport>,
 ) -> Result<BuildArtifact, u8> {
     let target_options = build_options_for_plan_target(
         plan_member,
         target,
         options,
-        emit_overridden,
-        profile_overridden,
+        flags.emit_overridden,
+        flags.profile_overridden,
     );
     let library_dependency =
         !plan_member.require_targets && target.kind == BuildTargetKind::Library;
@@ -150,7 +154,7 @@ fn build_plan_target(
             &target.path,
             &target_options,
             options,
-            profile_overridden,
+            flags.profile_overridden,
             library_dependency,
         ) {
             Ok(artifact) => Ok(artifact),
@@ -189,8 +193,8 @@ fn build_plan_target(
         &target.path,
         &target_options,
         options,
-        profile_overridden,
-        emit_interface,
+        flags.profile_overridden,
+        flags.emit_interface,
         library_dependency,
     )
 }
