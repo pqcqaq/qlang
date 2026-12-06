@@ -40,6 +40,7 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 - 还剩：前端已支持、backend 仍保守拒绝的路径；cleanup、control-flow、projection、task-handle reinit 收口到同一份 lowering。
 - 已绿：`crates/ql-cli/tests/executable_examples.rs` 的 sync 110 例与并发 222 例（原 async 语料已迁移，实测于 2026-12-06）。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例的 Windows + MinGW dylib 导出问题已修（`crates/ql-driver/src/toolchain.rs:192`）。
+- 已落地 S5.0 平台切片：`--platform thumbv7m` 的文本 IR 平台化（triple + datalayout）、`PlatformSpec`/`Platform` 模型、Linux 式 ELF 链接（`rust-lld`）与裸机启动垫片，详见 [`platforms.md`](/design/platforms)；QEMU 未安装，执行验证未完成。
 
 ### Phase 8
 

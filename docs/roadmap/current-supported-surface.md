@@ -13,7 +13,7 @@
 | 实现 | `crates/*`（18 个 crate）、`stdlib/packages/*` |
 | CLI 与 project 回归 | `crates/ql-cli/tests/*`（179 个 .rs；2026-12-06 实测，S2 删除了旧 async 表面测试） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
-| 代码生成 golden | `fixtures/codegen/pass/`（216 个 .ql）、`tests/codegen/pass/`（99 个 .ll + 6 个 .h + 7 个 .txt；2026-12-06 实测，旧 async 金样已替换为 `concurrency_*`） |
+| 代码生成 golden | `fixtures/codegen/pass/`（220 个 .ql）、`tests/codegen/pass/`（103 个 .ll + 6 个 .h + 7 个 .txt；2026-12-06 实测，旧 async 金样已替换为 `concurrency_*`）；裸机平台金样 `fixtures/codegen/bare/pass/`（1 个 .ql）+ `tests/codegen/bare/pass/`（1 个 .ll） |
 | 失败快照 | `tests/codegen/fail/`（28 个 .ql + 29 个 .stderr；含 10 个 `task_handle_*` 句柄仿射负例，其中 5 个是 2026-12-06 新增的投影/跨函数返回/重绑定/聚合缺口，2026-12-06 实测）、`tests/ui/`（32 组 .ql + .stderr，含 4 条旧语法迁移负例） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
 | 可执行 smoke | `ramdon_tests/`（334 个跟踪文件：`executable_examples` 110 个 .ql、`async_program_surface_examples` 222 个已迁移到 `go`/`Task[T]` 的 .ql、2 个 README；2026-12-06 实测） |
@@ -67,6 +67,18 @@ MinGW 的 GNU ld 不认这个参数（报 `cannot find /EXPORT:q_add`），所�
 入口还可以是 `fn main(argc: Int, argv: *mut *mut U8) -> Int`：宿主包装是 `define i32 @main(i32 %argc, ptr %argv)`，先把 C 的 `i32` 计数 `sext` 成 `Int` 的 `i64`，再把 `argv` 原样交给 Qlang 入口，退出码仍从返回值 `trunc i64 … to i32`。实测于 2026-12-05：`return argc` 的包 `ql run app -- a b c` 退出 4（`argc` 含程序名），不带程序参数退出 1；`unsafe` 里读 `argv[1]` 首字节，`-- A` 退出 65、`-- "hello world"` 退出 104（实参真的能读出来）。回归：`fixtures/codegen/pass/main_with_arguments.ql` + `tests/codegen/pass/main_with_arguments.ll`、`crates/ql-cli/tests/project_run_basic.rs` 的 `run_package_path_hands_argc_and_argv_to_a_parameterized_main`。
 
 别的入口形状是诊断而不是崩溃：两个参数但不是 `argc`/`argv` 这一对（`Int` + `*mut *mut U8`）报 ``entry function `main` must take no parameters or exactly `argc: Int, argv: *mut *mut U8` in the P4 backend foundation``；`async fn main` 带参数报 ``entry function `main` cannot take `argc`/`argv` parameters when it is `async` in the P4 backend foundation``（2026-12-05 实测，都是 `Span` 指在 `main` 上的 `error:`）。
+
+## 平台与裸机（S5.0）
+
+代码生成与驱动已平台参数化：`PlatformSpec`（`crates/ql-codegen-llvm/src/platform.rs`）描述 triple、datalayout、指针宽度与 ABI 字宽，`Platform`（`crates/ql-driver/src/platform.rs`）在其上加 clang 目标参数、启动源码、链接脚本与产物扩展名。
+
+CLI：`--platform <host|thumbv7m>`、`--linker-script`、`--link-arg`（可重复）、`--ld-path`。未知平台报 `unknown platform \`…\`; known platforms: host, thumbv7m`。`ql run` / `ql test` 接受 `--platform`，但非 `host` 时报 `cannot run a cross-target executable on the host`（runner 留后续切片）。
+
+`--platform thumbv7m` 的 IR 只多出 `target triple = "thumbv7m-none-unknown-eabi"` 与 `target datalayout = "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"` 两行；ABI v1.3 把运行期 `usize` 固定为 64 位（`i64`），`Int`/`ISize`/enum tag/`String` 长度保持 64 位，`String` 布局按指针宽度推导（两种平台都是 `16/8`）。宿主 IR 逐字节不变：103/103 宿主金样一致，220 个 `fixtures/codegen/pass/*.ql` 中 215 个可单文件重建的与基线 `983cf53a` 逐字节相同（其余 5 个库模式 fixture 在基线与 S5.0 上同样报缺少 `main`，行为未变）。证据：`crates/ql-cli/tests/codegen_bare_platform_ir.rs`。
+
+`--emit exe` + `--platform thumbv7m` 会产出 ELF32 ARM 可执行文件（默认扩展名 `.elf`），启动链路由 `platform/bare/*.c` 与 `platform/bare/link.ld` 提供（向量表、`.data`/`.bss` 初始化、freestanding `mem*`、semihosting `SYS_EXIT`）。`fn main() -> Int` 的返回值直接成为 semihosting 退出码。**执行未验证**：本机没有 `qemu-system-arm`，当前证据是链接产物（`tests/codegen/bare/pass/…` 金样 + `crates/ql-cli/tests/bare_executable_link.rs` 的 `#[ignore]` 测试，用 ELF 头与向量表断言）；QEMU 命令与退出码约定见 [`platforms.md`](/design/platforms)。
+
+已知残留：裸机 `main(argc, argv)` 没有受支持语义（未加诊断）；`__aeabi_ldivmod`/`__aeabi_uldivmod` 未提供，运行期 i64 除法在链接期报未定义符号；无堆、单核 M:1、ISR 里不允许 `go`。
 
 `struct` 按值传参可生成可执行文件。实测 `Point` 参数 + `--emit exe` 构建成功。
 
