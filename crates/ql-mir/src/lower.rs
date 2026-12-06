@@ -72,70 +72,62 @@ pub fn lower_module_with_typeck(
     for &item_id in &hir.items {
         match &hir.item(item_id).kind {
             ItemKind::Function(function) => {
-                if function.body.is_some() {
+                lower_function_body(
+                    &mut mir,
+                    hir,
+                    resolution,
+                    typeck,
+                    &static_globals,
+                    BodyOwner::Item(item_id),
+                    function,
+                );
+            }
+            ItemKind::Trait(trait_item) => {
+                for (index, method) in trait_item.methods.iter().enumerate() {
                     lower_function_body(
                         &mut mir,
                         hir,
                         resolution,
                         typeck,
                         &static_globals,
-                        BodyOwner::Item(item_id),
-                        function,
+                        BodyOwner::TraitMethod {
+                            item: item_id,
+                            index,
+                        },
+                        method,
                     );
-                }
-            }
-            ItemKind::Trait(trait_item) => {
-                for (index, method) in trait_item.methods.iter().enumerate() {
-                    if method.body.is_some() {
-                        lower_function_body(
-                            &mut mir,
-                            hir,
-                            resolution,
-                            typeck,
-                            &static_globals,
-                            BodyOwner::TraitMethod {
-                                item: item_id,
-                                index,
-                            },
-                            method,
-                        );
-                    }
                 }
             }
             ItemKind::Impl(impl_item) => {
                 for (index, method) in impl_item.methods.iter().enumerate() {
-                    if method.body.is_some() {
-                        lower_function_body(
-                            &mut mir,
-                            hir,
-                            resolution,
-                            typeck,
-                            &static_globals,
-                            BodyOwner::ImplMethod {
-                                item: item_id,
-                                index,
-                            },
-                            method,
-                        );
-                    }
+                    lower_function_body(
+                        &mut mir,
+                        hir,
+                        resolution,
+                        typeck,
+                        &static_globals,
+                        BodyOwner::ImplMethod {
+                            item: item_id,
+                            index,
+                        },
+                        method,
+                    );
                 }
             }
             ItemKind::Extend(extend_item) => {
                 for (index, method) in extend_item.methods.iter().enumerate() {
-                    if method.body.is_some() {
-                        lower_function_body(
-                            &mut mir,
-                            hir,
-                            resolution,
-                            typeck,
-                            &static_globals,
-                            BodyOwner::ExtendMethod {
-                                item: item_id,
-                                index,
-                            },
-                            method,
-                        );
-                    }
+                    lower_function_body(
+                        &mut mir,
+                        hir,
+                        resolution,
+                        typeck,
+                        &static_globals,
+                        BodyOwner::ExtendMethod {
+                            item: item_id,
+                            index,
+                        },
+                        method,
+                    );
                 }
             }
             _ => {}
@@ -299,7 +291,21 @@ fn lower_function_body(
     owner: BodyOwner,
     function: &Function,
 ) {
-    let body = BodyBuilder::new(hir, resolution, typeck, static_globals, owner, function).lower();
+    // 唯一的「必须有体」检查放在这里：调用点不必各自重复 `body.is_some()`，
+    // 而 builder 内部又拿不到无体函数。
+    let Some(function_body) = function.body else {
+        return;
+    };
+    let body = BodyBuilder::new(
+        hir,
+        resolution,
+        typeck,
+        static_globals,
+        owner,
+        function,
+        function_body,
+    )
+    .lower();
     mir.alloc_body(owner, body);
 }
 
@@ -852,7 +858,10 @@ fn method_function_ref(module: &hir::Module, target: MethodTarget) -> hir::Funct
             item: target.item_id,
             index: target.method_index,
         },
-        other => panic!("expected method-bearing item, got {other:?}"),
+        // typeck 只对 Trait/Impl/Extend 条目产出 `MethodTarget`，所以这里其余
+        // 分支不可达。仍然保留 panic 而不是返回 `Option`：新增条目种类时应当
+        // 在此处直接暴露，而不是被静默当成「没有方法」继续 lowering。
+        other => panic!("MethodTarget must name a method-bearing item, got {other:?}"),
     }
 }
 
@@ -883,6 +892,24 @@ struct LoopFrame {
     exit_scope_parent: Option<ScopeId>,
 }
 
+///
+/// 这个 builder 正在 lowering 什么：一个「确信有函数体」的条目函数，或者
+/// 一个闭包体表达式。
+///
+/// 函数体由枚举分支携带，而不是在 lowering 过程中再从 `Function::body` 里
+/// 读出来：这样「进到 MIR lowering 的函数一定有体」由类型本身保证，不需要
+/// 在使用点反复断言一个已经被调用方检查过的不变量。
+#[derive(Clone, Copy)]
+enum LoweredCallable<'a> {
+    Function {
+        function: &'a Function,
+        body: BlockId,
+    },
+    Closure {
+        body: ExprId,
+    },
+}
+
 struct BodyBuilder<'a> {
     hir: &'a hir::Module,
     resolution: &'a ResolutionMap,
@@ -893,12 +920,11 @@ struct BodyBuilder<'a> {
     /// Two references to the same static share one place, so a store through
     /// one is visible through the other.
     static_locals: HashMap<ItemId, LocalId>,
-    function: Option<&'a Function>,
+    callable: LoweredCallable<'a>,
     callable_name: String,
     callable_span: ql_span::Span,
     closure_capture_bindings: Vec<hir::LocalId>,
     closure_params: Vec<hir::LocalId>,
-    closure_body: Option<ExprId>,
     body: MirBody,
     local_map: HashMap<hir::LocalId, LocalId>,
     immutable_local_values: HashMap<hir::LocalId, ExprId>,
@@ -917,6 +943,7 @@ impl<'a> BodyBuilder<'a> {
         static_globals: &'a HashMap<ItemId, StaticGlobalInit>,
         owner: BodyOwner,
         function: &'a Function,
+        function_body: BlockId,
     ) -> Self {
         let placeholder_block = BasicBlockId::from_index(0);
         let placeholder_scope = ScopeId::from_index(0);
@@ -928,12 +955,14 @@ impl<'a> BodyBuilder<'a> {
             typeck,
             static_globals,
             static_locals: HashMap::new(),
-            function: Some(function),
+            callable: LoweredCallable::Function {
+                function,
+                body: function_body,
+            },
             callable_name: function.name.clone(),
             callable_span: function.span,
             closure_capture_bindings: Vec::new(),
             closure_params: Vec::new(),
-            closure_body: None,
             body: MirBody {
                 owner,
                 name: function.name.clone(),
@@ -987,12 +1016,11 @@ impl<'a> BodyBuilder<'a> {
             typeck,
             static_globals,
             static_locals: HashMap::new(),
-            function: None,
+            callable: LoweredCallable::Closure { body: body_expr },
             callable_name: name.clone(),
             callable_span: span,
             closure_capture_bindings: capture_bindings,
             closure_params: params.clone(),
-            closure_body: Some(body_expr),
             body: MirBody {
                 owner,
                 name,
@@ -1026,12 +1054,9 @@ impl<'a> BodyBuilder<'a> {
         // 只有体内出现 `go` 或显式 `scope` 时才把函数体根作用域升级成隐式
         // nursery（C-06）；普通函数因此不会多出 enter/exit 调用，既有 IR
         // 黄金快照保持逐字节不变。
-        let root_nursery = match (self.function, self.closure_body) {
-            (Some(function), _) => function
-                .body
-                .is_some_and(|body| self.block_contains_concurrency(body)),
-            (None, Some(body)) => self.expr_contains_concurrency(body),
-            _ => false,
+        let root_nursery = match &self.callable {
+            LoweredCallable::Function { body, .. } => self.block_contains_concurrency(*body),
+            LoweredCallable::Closure { body } => self.expr_contains_concurrency(*body),
         };
         if root_nursery {
             self.body.scope_mut(root_scope).nursery = true;
@@ -1064,35 +1089,28 @@ impl<'a> BodyBuilder<'a> {
             );
         }
 
-        if let Some(function) = self.function {
-            let body_block = function
-                .body
-                .expect("only body-bearing functions should reach MIR lowering");
-            self.lower_scoped_block(
-                body_block,
+        match self.callable {
+            LoweredCallable::Function { body, .. } => self.lower_scoped_block(
+                body,
                 entry,
                 root_scope,
                 Some(Place::local(return_local)),
                 return_block,
-            );
-        } else {
-            let body_expr = self
-                .closure_body
-                .expect("closure MIR lowering should provide a body expression");
-            self.lower_expr_into_target(
-                body_expr,
+            ),
+            LoweredCallable::Closure { body } => self.lower_expr_into_target(
+                body,
                 entry,
                 root_scope,
                 Place::local(return_local),
                 return_block,
-            );
+            ),
         }
 
         self.body
     }
 
     fn lower_params(&mut self, entry: BasicBlockId, root_scope: ScopeId) {
-        if let Some(function) = self.function {
+        if let LoweredCallable::Function { function, .. } = self.callable {
             for (index, param) in function.params.iter().enumerate() {
                 match param {
                     Param::Regular(param) => {
@@ -1789,7 +1807,6 @@ impl<'a> BodyBuilder<'a> {
         Some((method, *object, (**result_ty).clone()))
     }
 
-
     /// 降低一次任务句柄内建方法调用。
     ///
     /// 返回 `(current, Option<Operand>)`：`cancel` 与「结果为 `()`/`Void`」的
@@ -1868,12 +1885,14 @@ impl<'a> BodyBuilder<'a> {
                 } else {
                     Some(self.alloc_temp(scope, span))
                 };
-                let option_ty = self.typeck.expr_ty(call.expr_id).cloned().unwrap_or_else(|| {
-                    ql_typeck::Ty::Import {
+                let option_ty = self
+                    .typeck
+                    .expr_ty(call.expr_id)
+                    .cloned()
+                    .unwrap_or_else(|| ql_typeck::Ty::Import {
                         path: "std.option.Option".to_owned(),
                         args: vec![call.result_ty.clone()],
-                    }
-                });
+                    });
                 self.push_statement(current, span, StatementKind::StorageLive { local: ready });
                 self.push_statement(
                     current,
@@ -1909,6 +1928,10 @@ impl<'a> BodyBuilder<'a> {
                     return (cont, None);
                 }
 
+                // `option` 只在 discard 分支是 `None`，而 discard 已在上面提前
+                // 返回；走到这里还是 `None`，说明「丢弃判定」与「结果材料化」脱节，
+                // 是 lowering 自己的不变量被打破，而不是用户程序错误，所以用
+                // panic 立即定位而非静默继续。
                 let option = option.expect("materialized try_join must have an option place");
                 if result_ty_is_unit(call.result_ty) {
                     self.push_statement(
@@ -2731,10 +2754,13 @@ impl<'a> BodyBuilder<'a> {
                 let rhs_entry = self.new_block(self.hir.expr(*right).span);
                 let short_entry = self.new_block(expr.span);
 
-                let (then_target, else_target, short_value) = match op {
-                    BinaryOp::AndAnd => (rhs_entry, short_entry, false),
-                    BinaryOp::OrOr => (short_entry, rhs_entry, true),
-                    _ => unreachable!("short-circuit lowering should only handle &&/||"),
+                // 这个分支的守卫已经保证 `op` 只能是 `&&` 或 `||`；用二选一而不是
+                // 再 match 一次，让「除短路外别无他值」由守卫承担，避免留一个永远
+                // 走不到、也无法被测试触发的 unreachable。
+                let (then_target, else_target, short_value) = if matches!(op, BinaryOp::AndAnd) {
+                    (rhs_entry, short_entry, false)
+                } else {
+                    (short_entry, rhs_entry, true)
                 };
 
                 self.set_terminator(
@@ -2920,6 +2946,9 @@ impl<'a> BodyBuilder<'a> {
             if let Some((member_expr, target)) = self.resolve_method_value_expr(callee) {
                 let hir::ExprKind::Member { object, field, .. } = &self.hir.expr(member_expr).kind
                 else {
+                    // `resolve_method_value_expr` 只在成员表达式上返回 `Some`；
+                    // 这里复核同一个事实。脱节时说明解析与 lowering 对「什么算方法值」
+                    // 的判断不一致，继续 lower 只会产生错误的调用序列。
                     unreachable!("method value targets should lower from member expressions");
                 };
                 let function = method_function_ref(self.hir, target);
@@ -3511,12 +3540,17 @@ impl<'a> BodyBuilder<'a> {
     fn local_ty(&self, local: LocalId) -> Option<ql_typeck::Ty> {
         match &self.body.local(local).origin {
             LocalOrigin::Binding(hir_local) => self.typeck.local_ty(*hir_local).cloned(),
-            LocalOrigin::Param { index } => match &self.function?.params[*index] {
-                Param::Regular(param) => {
-                    Some(ql_typeck::lower_type(self.hir, self.resolution, param.ty))
+            LocalOrigin::Param { index } => {
+                let LoweredCallable::Function { function, .. } = self.callable else {
+                    return None;
+                };
+                match &function.params[*index] {
+                    Param::Regular(param) => {
+                        Some(ql_typeck::lower_type(self.hir, self.resolution, param.ty))
+                    }
+                    Param::Receiver(_) => self.receiver_ty(),
                 }
-                Param::Receiver(_) => self.receiver_ty(),
-            },
+            }
             LocalOrigin::Receiver => self.receiver_ty(),
             LocalOrigin::ReturnSlot | LocalOrigin::Temp { .. } => None,
         }
@@ -3585,7 +3619,7 @@ impl<'a> BodyBuilder<'a> {
         if receiver_index != 0 {
             return false;
         }
-        let Some(function) = self.function else {
+        let LoweredCallable::Function { function, .. } = self.callable else {
             return false;
         };
         if function.name != "drop" {
