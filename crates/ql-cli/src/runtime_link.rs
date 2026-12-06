@@ -14,17 +14,30 @@
 //! - 显式 `--link-input` 已给出 `libql_runtime.a` 时不重复注入（驱动按文件名去重），
 //!   避免同一批 `qlrt_*` 符号被链接两次；
 //! - 解析顺序固定且可预期：`QLANG_RUNTIME_STATICLIB` 覆盖 > 已有构建产物 > 现场构建；
-//!   失败信息必须可操作（缺哪个 target、该跑哪条命令），而不是把 clang 的
-//!   undefined reference 直接丢给用户。
+//! - “已有构建产物”必须先过新鲜度判定：产物 mtime 不早于 `crates/ql-runtime` 源码
+//!   （`src/` 递归 + `Cargo.toml` + `build.rs`）的最新 mtime。源码更新过（例如新增
+//!   ABI 符号 `qlrt_thread_spawn_blocking_borrowed`）而产物没重建时，静默复用会把
+//!   链接期的 `undefined reference to qlrt_*` 伪装成用户代码错误（2026-12-07 已两次
+//!   误判）。过期产物在它自己的 target 目录里自动重建一次并打印一行提示；新鲜产物
+//!   直接复用。源码树缺失（发行版/已安装 CLI）时无法判定，按旧行为当作可用；
+//! - 显式 `QLANG_RUNTIME_STATICLIB` 覆盖不做新鲜度判定、也不自动重建（用户点名了
+//!   产物，就按用户的来），`--link-input` 更早生效、优先级和去重语义不变；
+//! - 失败信息必须可操作（缺哪个 target、该跑哪条命令），而不是把 clang 的
+//!   undefined reference 直接丢给用户；
+//! - 所有构建写入都收在某个 target 目录内：过期产物重建写回它所在的那个 target
+//!   目录（否则下一次查找还会先命中旧产物，陷入“每次重建、却一直用旧的”），首次
+//!   构建写工程自己的 `CARGO_TARGET_DIR`，未设置时写 `<checkout>/target`。
 //!
 //! 静态库产物名与 Rust target 绑定：Windows 宿主上的 QL 平台是
 //! `x86_64-pc-windows-gnu`（MinGW 链接器），所以对应
 //! `target/x86_64-pc-windows-gnu/release/libql_runtime.a`；其它宿主使用默认 target。
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use ql_driver::RuntimeLinkStage;
 use ql_runtime::RuntimeCapability;
@@ -34,6 +47,12 @@ const RUNTIME_STATICLIB_FILE_NAME: &str = "libql_runtime.a";
 /// Windows 宿主上 ql-runtime 必须按 MinGW target 构建，才能被同样用 MinGW 链接的
 /// QL 产物链接。
 const WINDOWS_RUNTIME_TARGET: &str = "x86_64-pc-windows-gnu";
+
+/// ql-runtime crate 在源码树里的相对路径（新鲜度判定据此找源码与构建输入）。
+const RUNTIME_CRATE_RELATIVE_DIR: &str = "crates/ql-runtime";
+/// 除 `src/` 之外仍会改变静态库内容的构建输入（相对 crate 目录）。
+/// `build.rs` 会按环境变量生成 `bare_config.rs`，同样决定库里的代码路径。
+const RUNTIME_EXTRA_BUILD_INPUTS: &[&str] = &["Cargo.toml", "build.rs"];
 
 /// 允许用户直接指定静态库路径（绝对路径或相对当前目录）。
 pub(crate) const RUNTIME_STATICLIB_ENV: &str = "QLANG_RUNTIME_STATICLIB";
@@ -93,7 +112,15 @@ pub(crate) fn resolve_runtime_link_inputs(
     let ability = describe_capabilities(capabilities);
 
     match locate_runtime_staticlib(&target)? {
-        Some(staticlib) => Ok(vec![staticlib]),
+        Some(LocatedRuntimeStaticlib::Configured(staticlib)) => Ok(vec![staticlib]),
+        Some(LocatedRuntimeStaticlib::Existing {
+            staticlib,
+            target_dir,
+        }) => match stale_runtime_staticlib(&staticlib, &target_dir) {
+            Some(stale) => rebuild_stale_runtime_staticlib(&stale, &target_dir, &target, &ability)
+                .map(|staticlib| vec![staticlib]),
+            None => Ok(vec![staticlib]),
+        },
         None => {
             let root = locate_checkout_root().ok_or_else(|| {
                 format!(
@@ -102,7 +129,9 @@ pub(crate) fn resolve_runtime_link_inputs(
                      （当前程序需要 {ability}）"
                 )
             })?;
-            build_runtime_staticlib(&root, &target, &ability).map(|staticlib| vec![staticlib])
+            let target_dir = build_target_dir(&root);
+            build_runtime_staticlib(&root, &target_dir, &target, &ability)
+                .map(|staticlib| vec![staticlib])
         }
     }
 }
@@ -135,14 +164,30 @@ impl RuntimeTarget {
     }
 }
 
+/// 定位到的运行时静态库来源。
+enum LocatedRuntimeStaticlib {
+    /// 用户显式指定的覆盖（`QLANG_RUNTIME_STATICLIB`）：既然用户点名了产物，
+    /// 就不再对它做新鲜度判定，也不自动重建。
+    Configured(PathBuf),
+    /// 从某个 target 目录里找到的已有构建产物：可能过期，需要按源码判断。
+    Existing {
+        staticlib: PathBuf,
+        /// 产物所在的 target 目录：过期时在同一个目录里重建，保证下一次查找
+        /// 先看到的就是新产物。
+        target_dir: PathBuf,
+    },
+}
+
 /// 先看显式覆盖，再在常见 target 目录里找已构建产物。
-fn locate_runtime_staticlib(target: &RuntimeTarget) -> Result<Option<PathBuf>, String> {
+fn locate_runtime_staticlib(
+    target: &RuntimeTarget,
+) -> Result<Option<LocatedRuntimeStaticlib>, String> {
     if let Some(configured) =
         env::var_os(RUNTIME_STATICLIB_ENV).filter(|configured| !configured.is_empty())
     {
         let path = PathBuf::from(configured);
         if path.is_file() {
-            return Ok(Some(path));
+            return Ok(Some(LocatedRuntimeStaticlib::Configured(path)));
         }
         return Err(format!(
             "{RUNTIME_STATICLIB_ENV} 指向的运行时静态库不存在：{}；\
@@ -154,7 +199,10 @@ fn locate_runtime_staticlib(target: &RuntimeTarget) -> Result<Option<PathBuf>, S
     for target_dir in candidate_target_dirs() {
         for candidate in runtime_staticlib_candidates(&target_dir, target) {
             if candidate.is_file() {
-                return Ok(Some(candidate));
+                return Ok(Some(LocatedRuntimeStaticlib::Existing {
+                    staticlib: candidate,
+                    target_dir,
+                }));
             }
         }
     }
@@ -177,14 +225,14 @@ fn runtime_staticlib_candidates(target_dir: &Path, target: &RuntimeTarget) -> Ve
 }
 
 /// 按优先级返回候选 target 目录：`CARGO_TARGET_DIR` > 可执行文件所在的 target 目录 >
-/// 各 checkout 的 `target/`。只用于查找，不用于构建（构建固定写
-/// `<checkout>/target`，避免环境变量把产物带偏）。
+/// 各 checkout 的 `target/`。这里只负责查找；真正构建时写回产物所在的 target
+/// 目录（或首次构建写工程自己的 `CARGO_TARGET_DIR`），见 `build_target_dir`。
 ///
 /// 为什么“可执行文件所在的 target 目录”要排在 checkout 根之前：`ql` 可执行文件
 /// 是用哪份源码树、哪个 target 目录构建的，那个 target 目录里的
 /// `libql_runtime.a` 才和当前进程是同一次构建；而 `checkout_roots()` 从**当前
-/// 工作目录**向上找源码树，在“worktree 嵌套在另一个 checkout 的 target/ 下”
-/// 的场景（例如 `F:\qlang\target\s4io\wt`）会先命中外层 checkout 的 `target/`，
+/// 工作目录**向上找源码树，在“worktree 嵌套在另一个 checkout 的 target/ 下”的
+/// 场景（例如 `F:\qlang\target\s4io\wt`）会先命中外层 checkout 的 `target/`，
 /// 那里可能是另一个提交构建的旧静态库，缺新符号时链接会报一屏 `undefined
 /// reference to qlrt_*`。先查 exe target 目录即可让嵌套 worktree 复用自己那份
 /// 产物，同时普通 `target/debug/ql.exe` 场景下两者是同一路径（去重后无变化）。
@@ -262,16 +310,163 @@ fn is_checkout_root(path: &Path) -> bool {
         .is_file()
 }
 
-/// 现场构建运行时静态库。只有“源码树存在但还没有匹配产物”时才走到这里；
-/// 构建失败时把 cargo 的关键输出拼进错误，保证诊断可操作。
-fn build_runtime_staticlib(
-    root: &Path,
+/// 找出 `<root>/target` 形态的 target 目录属于哪个源码树；不是这种形态（例如
+/// `CARGO_TARGET_DIR` 指到别处）时返回 `None`，由调用方退回“当前 checkout”。
+fn checkout_root_for_target_dir(target_dir: &Path) -> Option<PathBuf> {
+    checkout_roots()
+        .into_iter()
+        .find(|root| root.join("target") == target_dir)
+}
+
+/// “已有构建产物”相对 ql-runtime 源码的过期信息。
+struct StaleRuntimeStaticlib {
+    /// 过期产物路径（提示与重建都用它）。
+    staticlib: PathBuf,
+    /// 比产物新的最新源码/构建输入（提示里让用户看到差异来源）。
+    newest_source: PathBuf,
+}
+
+/// 判断已有构建产物是否旧于 ql-runtime 源码。
+///
+/// 只比较修改时间，不记源哈希：源码树缺失（发行版、已安装 CLI）时无从判断，按旧的
+/// 行为当作“可用”，避免把“没源码”升级成构建失败。比较用 `<`：mtime 相等按新鲜处理，
+/// 否则文件系统时间戳精度会让每次运行都重建一次。
+fn stale_runtime_staticlib(staticlib: &Path, target_dir: &Path) -> Option<StaleRuntimeStaticlib> {
+    // 产物属于哪个 checkout，就拿哪个 checkout 的源码比较；target 目录不在任何
+    // checkout 下（例如全局 CARGO_TARGET_DIR）时，用当前 checkout 的源码。
+    let source_root = checkout_root_for_target_dir(target_dir).or_else(locate_checkout_root)?;
+    stale_runtime_staticlib_in(&source_root, staticlib)
+}
+
+/// `stale_runtime_staticlib` 的纯判定部分：显式给源码树，便于单测。
+fn stale_runtime_staticlib_in(
+    source_root: &Path,
+    staticlib: &Path,
+) -> Option<StaleRuntimeStaticlib> {
+    let (newest_modified, newest_source) = newest_runtime_source(source_root)?;
+    let artifact_modified = fs::metadata(staticlib)
+        .and_then(|metadata| metadata.modified())
+        .ok()?;
+    if artifact_modified < newest_modified {
+        Some(StaleRuntimeStaticlib {
+            staticlib: staticlib.to_path_buf(),
+            newest_source,
+        })
+    } else {
+        None
+    }
+}
+
+/// ql-runtime 源码树里最新的构建输入：`src/` 递归 + `Cargo.toml`/`build.rs`
+/// （后者会改出 `out/bare_config.rs`，同样改变静态库内容）。
+fn newest_runtime_source(source_root: &Path) -> Option<(SystemTime, PathBuf)> {
+    let crate_dir = source_root.join(RUNTIME_CRATE_RELATIVE_DIR);
+    if !crate_dir.is_dir() {
+        return None;
+    }
+    let mut newest = None;
+    for relative in RUNTIME_EXTRA_BUILD_INPUTS {
+        record_newest_file(&crate_dir.join(relative), &mut newest);
+    }
+    record_newest_file_tree(&crate_dir.join("src"), &mut newest);
+    newest
+}
+
+/// 单文件参与“最新 mtime”比较；不存在或读不到就跳过。
+fn record_newest_file(path: &Path, newest: &mut Option<(SystemTime, PathBuf)>) {
+    let Ok(modified) = fs::metadata(path).and_then(|metadata| metadata.modified()) else {
+        return;
+    };
+    if newest
+        .as_ref()
+        .is_none_or(|(current, _)| modified > *current)
+    {
+        *newest = Some((modified, path.to_path_buf()));
+    }
+}
+
+/// 目录递归参与“最新 mtime”比较；只跟普通文件，读错误一律跳过（新鲜度判定不能
+/// 因为一棵奇怪的源码树而失败）。
+fn record_newest_file_tree(directory: &Path, newest: &mut Option<(SystemTime, PathBuf)>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            record_newest_file_tree(&path, newest);
+        } else if file_type.is_file() {
+            record_newest_file(&path, newest);
+        }
+    }
+}
+
+/// 过期产物的自动重建：必须写回产物所在的那个 target 目录，而不是另找目录构建
+/// ——否则下一次查找仍会先命中旧产物，陷入“每次都重建、却一直用旧的”。
+fn rebuild_stale_runtime_staticlib(
+    stale: &StaleRuntimeStaticlib,
+    target_dir: &Path,
     target: &RuntimeTarget,
     ability: &str,
 ) -> Result<PathBuf, String> {
-    let target_dir = root.join("target");
+    let Some(root) = checkout_root_for_target_dir(target_dir).or_else(locate_checkout_root) else {
+        // 产物在、源码树不在：无法重建，按“源码未知 = 复用”的旧行为继续。
+        return Ok(stale.staticlib.clone());
+    };
+    eprintln!(
+        "note: 已有 {RUNTIME_STATICLIB_FILE_NAME} 比 ql-runtime 源码旧，自动重新构建：{}（最新源码 {}）",
+        stale.staticlib.display(),
+        stale.newest_source.display()
+    );
+    let rebuilt = build_runtime_staticlib(&root, target_dir, target, ability)?;
+    if let Some(still_stale) = stale_runtime_staticlib(&rebuilt, target_dir) {
+        return Err(format!(
+            "自动重建后 {RUNTIME_STATICLIB_FILE_NAME} 仍然比源码旧：{}（最新源码 {}）。\
+             请删除该产物后重试，或用 `{RUNTIME_STATICLIB_ENV}=<libql_runtime.a 路径>` \
+             指定一个已构建的静态库",
+            still_stale.staticlib.display(),
+            still_stale.newest_source.display()
+        ));
+    }
+    Ok(rebuilt)
+}
 
-    let mut command = Command::new("cargo");
+/// 首次现场构建写进哪里：优先工程自己的 `CARGO_TARGET_DIR`（与查找顺序一致，
+/// 避免“找到的是 A 目录、构建却写进 B 目录”）；未设置时写 `<checkout>/target`。
+fn build_target_dir(root: &Path) -> PathBuf {
+    let Some(configured) =
+        env::var_os("CARGO_TARGET_DIR").filter(|configured| !configured.is_empty())
+    else {
+        return root.join("target");
+    };
+    absolute_dir(&PathBuf::from(configured))
+}
+
+/// cargo 以 `--target-dir` 的相对路径按 `current_dir` 解析，而查找按 ql 进程目录
+/// 解析；先统一成绝对路径，保证“找到的”和“写进的”是同一个目录。
+fn absolute_dir(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    env::current_dir()
+        .map(|cwd| cwd.join(path))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// 构建运行时静态库。产物过期时在产物所在的 target 目录里重建；源码树存在但没有
+/// 产物时做首次构建。构建失败时把 cargo 的关键输出拼进错误，保证诊断可操作。
+fn build_runtime_staticlib(
+    root: &Path,
+    target_dir: &Path,
+    target: &RuntimeTarget,
+    ability: &str,
+) -> Result<PathBuf, String> {
+    let target_dir = absolute_dir(target_dir);
+
+    let mut command = Command::new(cargo_program());
     command
         .arg("build")
         .arg("-p")
@@ -331,6 +526,14 @@ fn build_runtime_staticlib(
     Ok(staticlib)
 }
 
+/// 现场构建用的 cargo 可执行文件：尊重 `CARGO`（cargo 自己会给子进程设置），
+/// 未设置时退回 `cargo`。测试把它指向不存在的程序，用来断言“没有发生多余构建”。
+fn cargo_program() -> std::ffi::OsString {
+    env::var_os("CARGO")
+        .filter(|cargo| !cargo.is_empty())
+        .unwrap_or_else(|| "cargo".into())
+}
+
 /// 定位用于现场构建的源码树：与查找顺序一致，优先当前目录所在的 checkout。
 fn locate_checkout_root() -> Option<PathBuf> {
     checkout_roots().into_iter().next()
@@ -362,3 +565,7 @@ fn tail_lines(text: &str, limit: usize) -> String {
     let start = lines.len().saturating_sub(limit);
     lines[start..].join("\n")
 }
+
+#[cfg(test)]
+#[path = "runtime_link_tests.rs"]
+mod tests;

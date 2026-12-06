@@ -6,7 +6,7 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 语言目标是自举：用 Qlang 写 Qlang 编译器。当前编译器自身仍是 Rust 实现，自举尚未完成，前置能力见 [自举路线图](docs/plans/2026-11-29-self-hosting-roadmap.md)。
 
-> 最后同步：2026-12-06
+> 最后同步：2026-12-07
 
 ## 当前状态
 
@@ -26,7 +26,7 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 其余检查实测于 2026-12-06 全绿：
 
 - `cargo test -p ql-cli --test ffi` 5 passed / 0 failed。此前 Windows + MinGW 上 `--emit dylib` 的导出符号已改走模块定义文件。
-- `ql test stdlib --link-input <libql_runtime.a>` 23 passed / 0 failed（实测于 2026-12-06）。纯 `ql test stdlib` 是 20 passed / 3 failed：`std.chan` / `std.atomic` / `std.thread` 三个 smoke 调用 ABI v1.3 符号，需要 runtime 链接。
+- `ql test stdlib` 28 passed / 0 failed（实测于 2026-12-07）：`std.chan` / `std.atomic` / `std.thread` 等包的 smoke 调用 ABI v1.3 符号，CLI 会自动解析并链接 runtime 静态库；已有静态库比 `crates/ql-runtime` 源码旧时先自动重建（stderr 一行提示），不会静默沿用过期产物。显式 `--link-input <libql_runtime.a>` 仍然可用且优先。
 - `cargo test -p ql-cli --test executable_examples` 通过：sync 118 例、并发（原 async 语料迁移后）222 例逐个构建并运行（实测于 2026-12-06）。旧 `async`/`await`/`spawn`/`for await` 语法已删除，解析即报迁移诊断，存量代码用 `ql fix --async` 迁移。
 - `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 报 1 passed / 0 failed。这个纯 Qlang 的 2803 行程序（`src/lib.ql`，`tests/smoke.ql` 另 360 行）是自举阶段 A 的出口门。
 - `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/qlvm` 上全部退出 0（**实测于 2026-12-06**）：一份 2169 行物理行的纯 Qlang 栈式字节码 VM、两遍汇编器与反汇编器，`ql run` 打印 28 条 PASS 检查且 `checks failed: 0`，`ql test` 报 1 passed / 0 failed；回归门是 `crates/ql-cli/tests/project_run_examples_qlvm.rs`。
@@ -72,10 +72,10 @@ cargo build -p ql-cli -p ql-lsp
 ```powershell
 .\target\debug\ql.exe check --sync-interfaces stdlib
 .\target\debug\ql.exe project targets stdlib
-.\target\debug\ql.exe test stdlib --link-input .\target\x86_64-pc-windows-gnu\release\libql_runtime.a
+.\target\debug\ql.exe test stdlib
 ```
 
-前两条退出 0；`ql test stdlib` 需带 `--link-input <libql_runtime.a>` 才退出 0（否则 S4.0 的三个新包 smoke 在链接期失败）。`ql check .` 在仓库根退出 1 是预期的，见上面的“已知不绿”。
+三条都退出 0；`ql test stdlib` 会自动构建/解析 runtime 静态库（`target/x86_64-pc-windows-gnu/release/libql_runtime.a`），不需要再带 `--link-input`。解析顺序是“显式覆盖 > 已有构建产物 > 现场构建”：已有产物只有在不旧于 `crates/ql-runtime` 源码时才复用；过期会先在它自己所在的 target 目录里自动重建并打一行提示。显式 `QLANG_RUNTIME_STATICLIB` / `--link-input` 不做新鲜度判定（用户说了算）。`ql check .` 在仓库根退出 1 是预期的，见上面的“已知不绿”。
 
 文档站：
 
