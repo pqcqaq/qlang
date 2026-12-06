@@ -661,6 +661,13 @@ fn fiber_concurrency_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/113_sync_go_scope_value_early_exit.ql",
             expected_exit: 11,
         },
+        // S4.2：QL 函数值作为 C 函数指针派发到受控阻塞 worker（ABI v1.3
+        // `qlrt_thread_spawn_blocking_borrowed`），owner 在 join 时等 OS 完成事件。
+        ExecutableExampleCase {
+            name: "sync_spawn_blocking",
+            source_relative: "ramdon_tests/executable_examples/118_sync_spawn_blocking.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_fiber_example_cases_run(
