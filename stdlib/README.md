@@ -4,7 +4,7 @@
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
 
-它由 `stdlib/qlang.toml` 描述，成员是 **16 个包和 1 个示例**（S4.0 于 2026-12-06 加入 `std.chan` / `std.atomic` / `std.thread` 三个包；`std.task` 于 S3 加入）。`ql` 通过本地路径依赖消费它。三个 S4.0 包调用 `ql-runtime` 的 ABI v1.3 符号，`ql test stdlib` 需带 `--link-input <libql_runtime.a>`（见“验证”）。
+它由 `stdlib/qlang.toml` 描述，成员是 **17 个包和 1 个示例**（S4.0 于 2026-12-06 加入 `std.chan` / `std.atomic` / `std.thread` 三个包与 `std.sync`；`std.task` 于 S3 加入）。`ql` 通过本地路径依赖消费它。三个 S4.0 包调用 `ql-runtime` 的 ABI v1.3 符号，`ql test stdlib` 需带 `--link-input <libql_runtime.a>`（见“验证”）。
 
 ## 包
 
@@ -27,9 +27,9 @@
 | `std.atomic` | 39（**17 个自由函数 + 22 个方法**） | S4.0 堆单元原子类型：`AtomicInt` / `AtomicBool` / `AtomicPtr[T]` 的 load/store/fetch_add/compare_exchange + `fence`；内存序用五个 `order_*()` 函数（0..4，默认 seq_cst） |
 | `std.thread` | 2 | S4.0 受控阻塞 worker：`sleep(ms)`（根上下文 park 等完成包，不算死锁）与 `workers()` |
 
-导出函数每个包按 `pub fn` 计数（**2026-12-06 实测**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 21**、io **11 + 7**、memory 17、strconv **6 + 1**、hashmap **15 + 2**、out **12 + 10**、in 4、task 3、chan **9 + 9**、atomic **17 + 22**、thread 2，**合计 236 个 `pub fn` = 154 个自由函数 + 82 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 23 就是 2 + 21）。方法数里各含 1 个 `code`：四个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` 于 2026-12-06 各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`），所以 173 = 126 + 47 的旧账已过期；写作时的 149 = 140 + 9 既少了 `std.out`/`std.input` 两个包，也把 `std.string` 记成了方法化之前的 21。
+导出函数每个包按 `pub fn` 计数（**2026-12-06 实测**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 21**、io **11 + 7**、memory 17、strconv **6 + 1**、hashmap **15 + 2**、out **12 + 10**、in 4、task 3、chan **9 + 9**、atomic **17 + 22**、thread 2、sync 19，**合计 255 个 `pub fn` = 154 个自由函数 + 101 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 23 就是 2 + 21）。方法数里各含 1 个 `code`：四个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` 于 2026-12-06 各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`），所以 173 = 126 + 47 的旧账已过期；写作时的 149 = 140 + 9 既少了 `std.out`/`std.input` 两个包，也把 `std.string` 记成了方法化之前的 21。
 
-S4.0 后全 workspace 实测（**2026-12-06**，同样的两条 `Select-String` 口径）：16 个包合计 **236 个 `pub fn` = 154 个自由函数 + 82 个类型上的方法**（错误契约给 4 个错误枚举各加 1 个 `code` 方法后复测）；其中 `std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 31 行 / 3。
+S4.0 后全 workspace 实测（**2026-12-06**，同样的两条 `Select-String` 口径）：17 个包合计 **255 个 `pub fn` = 154 个自由函数 + 101 个类型上的方法**（错误契约给 4 个错误枚举各加 1 个 `code` 方法后复测）；其中 `std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 31 行 / 3、`std.sync` 369 行 / 19。
 
 ## 示例
 
@@ -157,7 +157,7 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 
 ## 已删除的历史 API
 
-迁移前的 `stdlib` 是「按类型后缀拆函数族」：当时的**五包**（core / array / option / result / test，今天已是 **16 个包**）共 171 个导出（`core` 55、`array` 17、`option` 6、`result` 10、`test` 83），名字全部带 `_int` / `_ints` / `_bool` / `_bools` / `_array`。现在净删 115 个（计入 `array` 后来新增的 `Vec` 方法后 184 → 69）。
+迁移前的 `stdlib` 是「按类型后缀拆函数族」：当时的**五包**（core / array / option / result / test，今天已是 **17 个包**）共 171 个导出（`core` 55、`array` 17、`option` 6、`result` 10、`test` 83），名字全部带 `_int` / `_ints` / `_bool` / `_bools` / `_array`。现在净删 115 个（计入 `array` 后来新增的 `Vec` 方法后 184 → 69）。
 
 - `std.core` 删 39 个：`*_bounds_*` 5 个、`lower_bound_int` / `upper_bound_int` / `range_span_int` / `abs_diff_int` 4 个（等价物是 `min` / `max` / `diff`）、`is_*` 16 个、`in_*` / `is_outside_*` 6 个、`is_ascending_ints` / `is_strictly_ascending_ints` / `is_descending_ints` / `is_strictly_descending_ints` 4 个、9 个布尔 wrapper（`not_bool` / `and_bool` / `or_bool` / `xor_bool` / `implies_bool` / `all_bools` / `any_bools` / `none_bools` / `bool_to_int`）。谓词现在由调用方一行写出（`value % 2 == 0`），数组布尔谓词用 `array.any` / `array.all` 加一个 `(Bool) -> Bool`。
 - `std.array` 删 14 个结构 helper 与纯转发：`first_array` / `last_array`（并入 `first_or` / `last_or`）、`count_mismatches_array`、`repeat_array`（语言级 `[value; N]`）、`sum_int_array` / `product_int_array` / `average_int_array` / `max_int_array` / `min_int_array`（数值归 `core`）、`all_bool_array` / `any_bool_array` / `none_bool_array`（用 `any` / `all`）。`at_array_or` 由三参改名 `at` 并改为返回 `Option[T]`。
@@ -224,7 +224,7 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib --link-input <repo>/target/x86_64-pc-windows-gnu/release/libql_runtime.a
 ```
 
-四条都应退出 0。**2026-12-06 实测（S4.0）**：`check --sync-interfaces` **18 行 `ok:`**（16 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **17 个 `ok interface`**；`test --link-input` 是 **23 passed、0 failed**（原 20 + `std.chan`/`std.atomic`/`std.thread` 各 1 个 smoke）。`ql check stdlib` 退出 0。
+四条都应退出 0。**2026-12-06 实测（S4.0）**：`check --sync-interfaces` **19 行 `ok:`**（17 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **18 个 `ok interface`**；`test --link-input` 是 **24 passed、0 failed**（原 20 + `std.chan`/`std.atomic`/`std.thread`/`std.sync` 各 1 个 smoke）。`ql check stdlib` 退出 0。
 
 单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
 
@@ -232,13 +232,13 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib/packages/core --package std.core
 ```
 
-不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（20 passed；加 `--link-input <libql_runtime.a>` 后 23 passed）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
+不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（20 passed；加 `--link-input <libql_runtime.a>` 后 24 passed）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
 
 `unwrap` / `expect` / `unwrap_ok` / `expect_ok` 在失败分支调 `extern "c" fn exit`。`std.option` 把它声明为 `pub extern "c" fn exit(code: Int)`，所以消费方不必自己声明；`std.result` 保持私有（两个直接依赖不能导出同名符号），只调 `std.result` 取值族的程序要在自己的源码里写一份 `extern "c" fn exit(code: Int)`。
 
 ## `.qi` 接口产物
 
-- **16 个包**的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 **17 个**（2026-12-06 实测：`git ls-files "stdlib/*.qi"`）。
+- **17 个包**的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 **18 个**（2026-12-06 实测：`git ls-files "stdlib/*.qi"`）。
 - `.gitignore` 用 `*.qi` 加白名单管理：`!stdlib/packages/*/*.qi`、`!stdlib/examples/*/*.qi`。
 - `stdlib/qlang.lock` 也在版本控制里。
 - `check --sync-interfaces` **只校验、不重写**已存在的 `.qi`（2026-12-06 实测：源文件更新后它仍报 stale）；要重建这些产物请用 `ql project emit-interface stdlib/packages/<pkg>/qlang.toml`（写盘，且会顺带写整个 workspace 的接口）或顶层的 `ql project emit-interface stdlib`。`project emit-interface --check` 只校验，不写盘。

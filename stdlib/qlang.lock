@@ -251,6 +251,24 @@
     {
       "default_profile": null,
       "dependencies": [
+        "packages/atomic/qlang.toml",
+        "packages/chan/qlang.toml",
+        "packages/option/qlang.toml",
+        "packages/task/qlang.toml"
+      ],
+      "manifest_path": "packages/sync/qlang.toml",
+      "package_name": "std.sync",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/sync/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [
         "packages/array/qlang.toml",
         "packages/core/qlang.toml",
         "packages/option/qlang.toml",
@@ -294,6 +312,7 @@
     "packages/chan/qlang.toml",
     "packages/atomic/qlang.toml",
     "packages/thread/qlang.toml",
+    "packages/sync/qlang.toml",
     "examples/starter/qlang.toml"
   ]
 }

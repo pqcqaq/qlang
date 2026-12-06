@@ -1,0 +1,84 @@
+// qlang interface v1
+// package: std.sync
+
+// source: src/lib.ql
+package std.sync
+
+use std.atomic.atomic_alloc_raw as atomic_alloc_raw
+use std.atomic.atomic_fetch_add_i64_raw as atomic_fetch_add_i64_raw
+use std.atomic.atomic_free_raw as atomic_free_raw
+use std.atomic.atomic_load_i64_raw as atomic_load_i64_raw
+use std.atomic.atomic_store_i64_raw as atomic_store_i64_raw
+use std.atomic.order_seq_cst as order_seq_cst
+use std.chan.chan_close_raw as chan_close_raw
+use std.chan.chan_free_raw as chan_free_raw
+use std.chan.chan_new_raw as chan_new_raw
+use std.chan.chan_recv_raw as chan_recv_raw
+use std.chan.chan_send_raw as chan_send_raw
+
+pub struct WaitGroup {
+    count: *U8,
+    waiters: *U8,
+    signal: *U8,
+}
+
+impl WaitGroup {
+    pub fn new() -> WaitGroup
+
+    pub fn add(&self, delta: Int) -> Void
+
+    pub fn done(&self) -> Void
+
+    pub fn wait(&self) -> Void
+
+    pub fn free(move self) -> Void
+}
+
+pub struct Semaphore {
+    permits: *U8,
+    wake: *U8,
+}
+
+impl Semaphore {
+    pub fn new(initial: Int) -> Semaphore
+
+    pub fn acquire(&self) -> Void
+
+    pub fn try_acquire(&self) -> Bool
+
+    pub fn release(&self) -> Void
+
+    pub fn available(&self) -> Int
+
+    pub fn free(move self) -> Void
+}
+
+pub struct Mutex {
+    permits: *U8,
+    wake: *U8,
+}
+
+impl Mutex {
+    pub fn new() -> Mutex
+
+    pub fn lock(&self) -> Void
+
+    pub fn unlock(&self) -> Void
+
+    pub fn free(move self) -> Void
+}
+
+pub struct Once {
+    state: *U8,
+    gate: *U8,
+}
+
+impl Once {
+    pub fn new() -> Once
+
+    pub fn do(&self, action: () -> Void) -> Bool
+
+    pub fn status(&self) -> Bool
+
+    pub fn free(move self) -> Void
+}

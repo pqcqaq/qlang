@@ -1,0 +1,8 @@
+[package]
+name = "std.sync"
+
+[dependencies]
+"std.atomic" = "../atomic"
+"std.chan" = "../chan"
+"std.option" = "../option"
+"std.task" = "../task"
