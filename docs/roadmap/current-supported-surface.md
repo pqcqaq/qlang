@@ -1,6 +1,6 @@
 # 当前支持基线
 
-> 最后同步：2026-12-06
+> 最后同步：2026-12-07
 
 这页是其它文档的唯一事实来源。每条能力写清生效范围和证据入口。没有证据的说法不写。
 
@@ -107,6 +107,8 @@ S3（实测于 2026-12-06）补齐：`try_join()` 返回 `std.option.Option[T]`�
 S4.0（实测于 2026-12-06）落地运行时并发原语与三个 stdlib 包：ABI 升到 **v1.3**（新增 24 个符号：9 个 `qlrt_chan_*`、11 个 `qlrt_atomic_*`、4 个 `qlrt_thread_*`，共 39 个）。`std.chan` 提供有界泛型通道 `chan[T]`（`new`/`send`/`recv`/`try_send`/`try_recv`/`close`/`free`/`capacity`/`len`；容量 0 为会合通道；根上下文与 fiber 都可合法阻塞，`main` 里收发不会触发 park trap）；`std.atomic` 提供堆单元原子类型 `AtomicInt`/`AtomicBool`/`AtomicPtr[T]`（load/store/fetch_add/compare_exchange，五档内存序，默认 seq_cst，顺序用 `order_*()` 函数传，因为 `pub const` 跨包值 lowering 尚不支持）；`std.thread` 提供 `sleep(ms)`（受控阻塞 worker 执行、owner park 等完成包，规范 S-10，不算死锁）与 `workers()`。任务句柄仍严格线程亲和：跨线程 `join`/`free`/`wake` 现在**检测并 trap**（owner epoch），不再是未定义行为。能力采集识别 `qlrt_chan_*`/`qlrt_atomic_*`/`qlrt_thread_*`，`ql runtime` 输出 `fiber-chan`/`fiber-atomic`/`fiber-thread`。回归：`cargo test -p ql-runtime`（6 + 17 + 19 例，含 6 个 trap 子进程探针）、`crates/ql-cli/tests/project_run_s4_abi.rs`（3 例：项目态 `ql run` 退出 42、IR fixture declare 7 个 ABI 符号、`ql runtime` 报三条能力）。自 2026-12-06 起链接阶段按所需能力自动定位/构建并链入 `libql_runtime.a`（依赖库单独编成 staticlib 时其能力同样上报，见 `crates/ql-cli/tests/runtime_auto_link.rs`）；`--link-input` 仍可显式覆盖。规范：[并发模型](/design/concurrency) v1.3 §7.1–§7.3、§8.3 S-10。
 
 三个新 stdlib 包加入 `stdlib/qlang.toml`/`stdlib/qlang.lock` 并签入 `.qi`；`ql test stdlib` 的链接阶段会自动补齐 `libql_runtime.a`（无需 `--link-input`；依赖库里的 ABI v1.3 调用通过能力上报参与补齐）。
+
+S4.3（Windows IOCP，实测于 2026-12-07）落地 **fiber 感知的异步文件 I/O**，加法式、不改旧表面：ABI 升到 **v1.4**（新增 10 个 `qlrt_io_*` 符号，并发 ABI 累计 50 个；`docs/design/concurrency.md` §7.4）。`std.io` 新增 `AsyncFile`（`async_open` / `async_write_file` / `async_read_file` / `async_backend` + `is_open`/`read`/`write`/`seek`/`size`/`flush`/`pending`/`cancel`/`close` 方法，`OpenMode`/`SeekFrom` 枚举；`IoError` 追加 `Cancelled`，`code()` = 11），把读/写投递到 `CreateIoCompletionPort` 完成端口；**没有新增 reactor 线程**——owner 线程在“没有可运行上下文、且有 I/O 在途”时亲自收完成包，完成回调只 `deliver_wake`、不切栈（`docs/design/concurrency.md` §11.5；C 运行时 `crates/ql-runtime/src/fiber/io.rs`，调度面在 `sched.rs` 追加 I/O 等待分支）。取消走 `CancelIoEx`，被取消操作在 QL 侧是 `IoError.Cancelled`；全部上下文阻塞在 I/O 上时用 `QL_RT_IO_TIMEOUT_MS`（默认 30000 ms）耐心窗口报可读 trap 而不是无声挂起；`close` 不代为 cancel——仍有在途 I/O 时是可读 trap。旧 `File`/`read_file` 等 18 个既有导出完全不变。**平台边界**：只有 Windows + `feature = "reactor"`（默认）是 IOCP 真异步；其它平台编译同签名同步实现（`async_backend()` 返回 0，语义一致但无并发收益），**Linux 的 epoll/io_uring 后端与 `bare` 留 Plan P4**，因此今天在 Linux 上 `AsyncFile` 按顺序执行。能力采集识别 `qlrt_io_*` 前缀（capability `fiber-io`），`ql runtime` 输出对应 `runtime requirement`。回归：`cargo test -p ql-runtime`（`tests/io_reactor.rs` 7 例）、`crates/ql-cli/tests/project_run_s4_io.rs`（`examples/io-async` 并发 writer + 2 reader 项目态 `ql run` 退出 42）、`ql test stdlib` 的 `std.io` smoke 新增两个 async case（**28 passed / 0 failed**）。
 
 ## CLI 与项目
 
@@ -289,7 +291,7 @@ VSCode 插件是 thin client，不自带 `qlsp`。证据：`editors/vscode/qlang
 - dependency-aware backend：跨包值 lowering 已接通泛型函数值（按期望签名特化）与泛型 `struct`/`enum` 的关联函数（限定名与裸名导入），仍缺裸变体构造器、无类型注解的裸值绑定、部分实例化的泛型 `impl`。已做到 public 常量、函数、`extern "c"`、类型与方法桥接。
 - stdlib 测试：17 个包的 smoke 全部通过（**2026-12-06 实测**：`ql test stdlib --link-input <libql_runtime.a>` → 24 passed / 0 failed；纯 `ql test stdlib` 是 20 passed / 4 failed：`std.chan`/`std.atomic`/`std.thread`/`std.sync` 需 runtime 链接）。此前失败的真因是静态库链接顺序，不是符号缺失。历史：2026-12-03 时点 13 passed（13 个 smoke）；2026-12-06 W2 phase2 时点 20 passed。
 - generic backend：已做到泛型函数按调用点实例化（含泛型体内延迟实例化与泛型 `impl`/`extend` 方法体），长度泛型实例化与长度参数折叠（W2，2026-12-06）；单包内 `[T; N]` 的函数、`impl`/`extend` 方法、`return N`/`[v; N]`/`N - 1` 都已按长度单体化，跨包 `.qi` 的长度泛型函数也可用。仍缺：跨包数组 `extend` 方法（C ABI 桥无法为未知长度生成 wrapper，现为明确 `unknown member` 诊断）、**无期望签名/单文件入口的**泛型函数值、长度表达式语法（`[Int; 3 + 1]`）；跨包泛型函数值（有期望签名时）与泛型 `struct`/`enum` 关联函数已于 2026-12-07 接通。
-- runtime：缺并行调度（M:N）与阻塞 I/O/reactor。已做到 `ql-runtime` 独立 staticlib（链接阶段按能力自动补齐，`--link-input` 可显式覆盖）、ABI v1.3 的 fiber/通道/原子/受控阻塞 worker（S4.0，2026-12-06），`ql runtime` 报告能力需求（含 `fiber-chan`/`fiber-atomic`/`fiber-thread`）。
+- runtime：缺并行调度（M:N）与 Linux/bare 的 I/O reactor。已做到 `ql-runtime` 独立 staticlib（链接阶段按能力自动补齐，`--link-input` 可显式覆盖）、ABI v1.3 的 fiber/通道/原子/受控阻塞 worker（S4.0，2026-12-06）与 ABI v1.4 的 Windows IOCP 异步文件 I/O（S4.3，2026-12-07；其它平台同步退化，capability `fiber-io`），`ql runtime` 报告能力需求（含 `fiber-chan`/`fiber-atomic`/`fiber-thread`/`fiber-io`）。
 - 测试基线：一条未绿。仓库根 `ql check .` 的负例扫描；此前 `-p ql-cli --test ffi` 的 2 个 dylib 用例已修。
 - 负例扫描：缺分级扫描开关。已做到跳过 `fixtures/`、`ramdon_tests`、`target` 等目录，`tests/` 负例仍会报错。
 - CI：缺流水线。目前只有本地 `cargo test` 与手工 CLI 验证。
