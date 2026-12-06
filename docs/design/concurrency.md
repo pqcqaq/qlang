@@ -127,6 +127,7 @@ fn main() -> Int {
 - **T-06 无跨任务借用。** 任务参数 MUST 完全拥有；语言没有用户级引用，跨任务共享只能走裸指针 + `unsafe`（C-12）；`&self` 接收者 MUST NOT 逃逸进任务（基线规则）。— `[UI]`
 - **T-07 nursery 归属。** 每个运行中任务 MUST 恰好属于一个 nursery：语句式任务属于最近的 `scope`/函数体 nursery；句柄式任务属于句柄持有者（不挂 nursery）；`detach` 后归运行时全局。`scope` 退出后其挂载任务 MUST 全部结束。— `[EXE]` `[IR]`
 - **T-08 跨函数传递。** 句柄 MAY 作为返回值/参数跨函数转移所有权（`.qi` 里就是普通类型 `Task[T]`）；接收方 MUST 消费它。— `[UI]` `[EXE]`
+- **T-09 消费检测面（实现现状，2026-12-06 实测）。** borrowck 把 `join`/`cancel` 的接收者当作一次移动消费，沿既有的移动路径状态判定，因此 T-01/T-03 的"消费后再用"覆盖到字段/静态下标投影（`holder.task.join()`、`tasks[0].join()`）、跨函数返回值/归还（`let u = pass(t); u.join()`）、重新绑定（`let alias = t`）与聚合构造（`TaskPair { left: t }`）上的二次消费，报 `local ... was used after move` + `consumed here by join`，与 typeck 的 `task handle ... is used after it was already consumed or moved` 互补。动态下标（`tasks[index]`）不在此精确子集内，仍只走保守的"may have been moved on another control-flow path"路径。证据：`tests/codegen/fail/task_handle_projection_join_twice_build.ql`、`task_handle_array_projection_join_twice_build.ql`、`task_handle_returned_join_twice_build.ql`、`task_handle_rebind_after_join_build.ql`、`task_handle_consumed_into_aggregate_build.ql`。
 
 ```ql
 fn start(n: Int) -> Task[Int] {

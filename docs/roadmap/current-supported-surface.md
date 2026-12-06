@@ -14,7 +14,7 @@
 | CLI 与 project 回归 | `crates/ql-cli/tests/*`（179 个 .rs；2026-12-06 实测，S2 删除了旧 async 表面测试） |
 | analysis 与 LSP 回归 | `crates/ql-analysis/tests/*`、`crates/ql-lsp/tests/*`（425 个 .rs、1981 个 `#[test]`） |
 | 代码生成 golden | `fixtures/codegen/pass/`（216 个 .ql）、`tests/codegen/pass/`（99 个 .ll + 6 个 .h + 7 个 .txt；2026-12-06 实测，旧 async 金样已替换为 `concurrency_*`） |
-| 失败快照 | `tests/codegen/fail/`（22 个 .ql + 23 个 .stderr；含 8 个已迁到 `go`/`Task[T]` 的任务句柄负例，2026-12-06 实测）、`tests/ui/`（32 组 .ql + .stderr，含 4 条旧语法迁移负例） |
+| 失败快照 | `tests/codegen/fail/`（28 个 .ql + 29 个 .stderr；含 10 个 `task_handle_*` 句柄仿射负例，其中 5 个是 2026-12-06 新增的投影/跨函数返回/重绑定/聚合缺口，2026-12-06 实测）、`tests/ui/`（32 组 .ql + .stderr，含 4 条旧语法迁移负例） |
 | C FFI | `tests/ffi/pass/`（12 个文件）、`tests/ffi/header/extern_c_surface.ql` |
 | 可执行 smoke | `ramdon_tests/`（334 个跟踪文件：`executable_examples` 110 个 .ql、`async_program_surface_examples` 222 个已迁移到 `go`/`Task[T]` 的 .ql、2 个 README；2026-12-06 实测） |
 
@@ -24,7 +24,7 @@
 
 仓库没有 `.github/`、`spec/`、`rfcs/`、`benchmarks/`。因此没有 CI，也没有基准测试。
 
-当前已知不绿只剩一条：仓库根 `ql check .` 退出 1，报 **72 条 error、46 个文件、52 个文件 ok**（**2026-12-06 实测**，基线 `fe6b2aa0` + S2 清理：`cargo run -p ql-cli -- check .` → `error:` 72 行、`ok:` 52 行，涉及的源文件 46 个），扫到的是有意保留的负例。46 = `tests/codegen/fail/` 14 个文件 + `tests/ui/` 32 个文件。旧 `async`/`await` 的 8 个任务句柄负例已迁成 `go`/`Task[T]`/`join()` 形态。
+当前已知不绿只剩一条：仓库根 `ql check .` 退出 1，报 **82 条 error、52 个文件、52 个文件 ok**（**2026-12-06 实测**，基线 `aa1d255c` + 仿射句柄 borrowck 诊断：`error:` 82 行、`ok:` 52 行，涉及的源文件 52 个），扫到的是有意保留的负例。52 = `tests/codegen/fail/` 20 个文件 + `tests/ui/` 32 个文件。旧 `async`/`await` 的 8 个任务句柄负例已迁成 `go`/`Task[T]`/`join()` 形态；本次只新增负例、不移除任何已有诊断（`Compare-Object` 对比基线仅见新增）。
 
 `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前失败的是 `ffi_exports_load_from_c_dynamic_harnesses` 与 `ffi_committed_examples_run`，根因是 MinGW 链路不认 `-Xlinker /EXPORT:`；现在 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 按工具链分流，MinGW 改写 `<stem>.export.def`（`:701`）。
 
