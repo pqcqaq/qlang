@@ -1,7 +1,7 @@
 use ql_ast::{Block, Path, Pattern, PatternField, PatternKind, Stmt, StmtKind};
 
 use crate::exprs::{format_expr, format_ident, format_path};
-use crate::text::write_indent;
+use crate::text::{write_indent, write_string_literal_body};
 use crate::trivia::Trivia;
 use crate::types::format_type;
 
@@ -138,7 +138,7 @@ pub(crate) fn format_pattern(pattern: &Pattern, out: &mut String) {
         PatternKind::Integer(value) => out.push_str(value),
         PatternKind::String(value) => {
             out.push('"');
-            out.push_str(value);
+            write_string_literal_body(value, out);
             out.push('"');
         }
         PatternKind::Bool(value) => out.push_str(if *value { "true" } else { "false" }),

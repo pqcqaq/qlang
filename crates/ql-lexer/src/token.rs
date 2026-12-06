@@ -2,7 +2,12 @@ use ql_span::Span;
 
 use crate::lexer::{is_ident_continue, is_ident_start, keyword_kind};
 
-/// A lexed token with its original text and source span.
+/// A lexed token with its text and source span.
+///
+/// For `String` / `FormatString` tokens `text` is the decoded literal body:
+/// escapes are resolved, so the bytes a program sees are the bytes written
+/// (a literal without escapes keeps its exact source slice). Every other token
+/// keeps its original spelling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
     pub kind: TokenKind,

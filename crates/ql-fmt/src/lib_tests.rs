@@ -196,3 +196,42 @@ return a+b+c
         "expected `sizeof([U8; 4])` to format the array type, got {formatted}"
     );
 }
+
+#[test]
+fn formatter_round_trips_string_escapes_to_the_same_bytes() {
+    let source = r#"
+fn pick(value: String) -> Int {
+    return match value {
+        "tab\there" => 1,
+        _ => 0,
+    }
+}
+
+fn main() -> Int {
+    let text = "a\nb\tc\\d\"e\0\x41"
+    return pick(text)
+}
+"#;
+    let formatted = format_source(source).expect("format escaped literals");
+    let reformatted = format_source(&formatted).expect("format escaped literals again");
+    assert_eq!(formatted, reformatted, "formatting should be a fixed point");
+
+    let (tokens, errors) = ql_lexer::lex(&formatted);
+    assert!(errors.is_empty(), "formatted source should lex: {errors:?}");
+    let literals: Vec<&str> = tokens
+        .iter()
+        .filter(|token| {
+            matches!(
+                token.kind,
+                ql_lexer::TokenKind::String | ql_lexer::TokenKind::FormatString
+            )
+        })
+        .map(|token| token.text.as_str())
+        .collect();
+
+    assert_eq!(literals, vec!["tab\there", "a\nb\tc\\d\"e\0A"]);
+    assert!(
+        formatted.contains(r#""a\nb\tc\\d\"e\0A""#),
+        "formatted output should spell the escapes, got {formatted}"
+    );
+}

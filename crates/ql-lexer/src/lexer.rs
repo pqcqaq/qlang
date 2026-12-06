@@ -91,7 +91,13 @@ impl<'a> Lexer<'a> {
             if ch == 'f' && self.peek_next_char() == Some('"') {
                 match self.lex_string(true) {
                     Ok(token) => tokens.push(token),
-                    Err(error) => errors.push(error),
+                    Err(error) => {
+                        // One malformed literal is one diagnostic: consume the
+                        // rest of it so its characters are not lexed again as a
+                        // second, cascading error.
+                        self.skip_malformed_string();
+                        errors.push(error);
+                    }
                 }
                 continue;
             }
@@ -99,7 +105,10 @@ impl<'a> Lexer<'a> {
             if ch == '"' {
                 match self.lex_string(false) {
                     Ok(token) => tokens.push(token),
-                    Err(error) => errors.push(error),
+                    Err(error) => {
+                        self.skip_malformed_string();
+                        errors.push(error);
+                    }
                 }
                 continue;
             }
@@ -349,11 +358,18 @@ impl<'a> Lexer<'a> {
         self.bump();
 
         let content_start = self.current_offset();
-        while let Some((_, ch)) = self.peek() {
+        // `None` until the first escape: an escape-free literal then keeps the
+        // exact source slice as its text, so existing literals stay byte-for-byte
+        // identical. Once an escape is decoded, every following character has to
+        // be appended to the decoded text as well.
+        let mut decoded: Option<String> = None;
+        while let Some((offset, ch)) = self.peek() {
             if ch == '"' {
-                let end = self.current_offset();
-                let text = self.source[content_start..end].to_string();
                 self.bump();
+                let text = match decoded {
+                    Some(text) => text,
+                    None => self.source[content_start..offset].to_string(),
+                };
                 return Ok(Token {
                     kind: if is_format {
                         TokenKind::FormatString
@@ -366,13 +382,56 @@ impl<'a> Lexer<'a> {
             }
 
             if ch == '\\' {
+                let escape_start = offset;
                 self.bump();
-                if self.peek().is_some() {
+                let Some((_, escaped)) = self.peek() else {
+                    return Err(LexError {
+                        message: "unterminated string literal".into(),
+                        span: Span::new(start, self.current_offset()),
+                    });
+                };
+                let decoded_char = if escaped == 'x' {
                     self.bump();
+                    self.decode_hex_escape(escape_start)?
+                } else {
+                    self.bump();
+                    match escaped {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        '\\' => '\\',
+                        '"' => '"',
+                        '0' => '\0',
+                        '\n' | '\r' => {
+                            return Err(LexError {
+                                message: "unknown escape sequence: a backslash cannot continue a \
+                                          string literal across a line break"
+                                    .into(),
+                                span: Span::new(escape_start, self.current_offset()),
+                            });
+                        }
+                        other => {
+                            return Err(LexError {
+                                message: format!("unknown escape sequence `\\{other}`"),
+                                span: Span::new(escape_start, self.current_offset()),
+                            });
+                        }
+                    }
+                };
+
+                if decoded.is_none() {
+                    decoded = Some(self.source[content_start..escape_start].to_string());
                 }
+                decoded
+                    .as_mut()
+                    .expect("decoded text was just initialized")
+                    .push(decoded_char);
                 continue;
             }
 
+            if let Some(text) = decoded.as_mut() {
+                text.push(ch);
+            }
             self.bump();
         }
 
@@ -380,6 +439,70 @@ impl<'a> Lexer<'a> {
             message: "unterminated string literal".into(),
             span: Span::new(start, self.current_offset()),
         })
+    }
+
+    /// Consumes the remainder of a malformed string literal, up to and
+    /// including its closing quote.
+    ///
+    /// Without this, the characters after a rejected escape would be lexed
+    /// again as ordinary tokens and could start a second, unrelated string
+    /// literal, so the same source character would produce more than one
+    /// diagnostic.
+    fn skip_malformed_string(&mut self) {
+        while let Some((_, ch)) = self.peek() {
+            self.bump();
+            if ch == '\\' {
+                self.bump();
+            } else if ch == '"' {
+                break;
+            }
+        }
+    }
+    /// Decodes the `NN` of a `\xNN` escape; the `\x` itself is already consumed.
+
+    ///
+    /// String literals are stored in a UTF-8 `String`, so a raw byte above
+    /// `0x7F` cannot be represented without changing the byte model (a `\xFF`
+    /// would have to become the two-byte UTF-8 encoding of U+00FF, and the
+    /// language's byte-oriented string operations would then disagree with the
+    /// escape). `\xNN` is therefore limited to `0x00..=0x7F`, one byte written
+    /// as one byte; wider values are rejected rather than silently re-encoded.
+    fn decode_hex_escape(&mut self, escape_start: usize) -> Result<char, LexError> {
+        let mut value = 0u32;
+        let mut digits = 0;
+        while digits < 2 {
+            let Some((_, ch)) = self.peek() else {
+                break;
+            };
+            if !ch.is_ascii() {
+                break;
+            }
+            let Some(nibble) = ch.to_digit(16) else {
+                break;
+            };
+            value = value * 16 + nibble;
+            digits += 1;
+            self.bump();
+        }
+
+        if digits != 2 {
+            return Err(LexError {
+                message: "incomplete `\\x` escape: expected two hexadecimal digits".into(),
+                span: Span::new(escape_start, self.current_offset()),
+            });
+        }
+
+        if value > 0x7F {
+            return Err(LexError {
+                message: format!(
+                    "`\\x{value:02X}` is out of range: string literals are UTF-8 text, so \
+                     `\\xNN` must be in `0x00..=0x7F`"
+                ),
+                span: Span::new(escape_start, self.current_offset()),
+            });
+        }
+
+        Ok(char::from_u32(value).expect("an ASCII byte is always a valid char"))
     }
 
     fn lex_escaped_ident(&mut self) -> Result<Token, LexError> {

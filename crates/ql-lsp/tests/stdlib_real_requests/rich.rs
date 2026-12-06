@@ -377,10 +377,7 @@ fn add(left: Int, right: Int) -> Int {
 pub fn main() -> Int {
     let total = add(1, 2)
     let next = clamp(total, 0, 100)
-    let marker: String = "not a comment
-// not a line comment
-/* not a block comment */
-// still not a line comment"
+    let marker: String = "not a comment\n// not a line comment\n/* not a block comment */\n// still not a line comment"
     if total > 0 {
         return next
     }

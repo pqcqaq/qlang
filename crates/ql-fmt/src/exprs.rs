@@ -1,7 +1,7 @@
 use ql_ast::{BinaryOp, CallArg, Expr, ExprKind, MatchArm, Path, StructLiteralField};
 
 use crate::stmts::{format_block, format_pattern};
-use crate::text::{needs_identifier_escape, write_indent};
+use crate::text::{needs_identifier_escape, write_indent, write_string_literal_body};
 use crate::trivia::Trivia;
 use crate::types::format_type;
 
@@ -20,7 +20,7 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: 
                 out.push('f');
             }
             out.push('"');
-            out.push_str(value);
+            write_string_literal_body(value, out);
             out.push('"');
         }
         ExprKind::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
