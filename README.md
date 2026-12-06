@@ -29,6 +29,7 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 - `ql test stdlib` 13 passed / 0 failed。
 - `cargo test -p ql-cli --test executable_examples` 通过：sync 110 例、并发（原 async 语料迁移后）222 例逐个构建并运行（实测于 2026-12-06）。旧 `async`/`await`/`spawn`/`for await` 语法已删除，解析即报迁移诊断，存量代码用 `ql fix --async` 迁移。
 - `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 报 1 passed / 0 failed。这个纯 Qlang 的 3196 行程序是自举阶段 A 的出口门。
+- `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/qlvm` 上全部退出 0（**实测于 2026-12-06**）：一份 2169 行物理行的纯 Qlang 栈式字节码 VM、两遍汇编器与反汇编器，`ql run` 打印 28 条 PASS 检查且 `checks failed: 0`，`ql test` 报 1 passed / 0 failed；回归门是 `crates/ql-cli/tests/project_run_examples_qlvm.rs`。
 
 事实以代码和回归测试为准。文档只记录入口、边界和开发顺序。
 
@@ -90,7 +91,7 @@ npm run build
 crates/                 18 个 Rust crate：编译器、project、runtime、CLI、LSP
 stdlib/                 仓库内标准库 workspace，含 12 个包和 examples/starter
 editors/vscode/qlang/  VSCode thin client，启动 qlsp
-examples/               已提交的宿主互操作示例，含纯 Qlang 的 record-report
+examples/               已提交示例，含纯 Qlang 的 record-report 与 qlvm
 fixtures/               parser / codegen 夹具
 tests/                  跨 crate 黑盒测试：ui、codegen、ffi
 ramdon_tests/           已提交的 executable smoke 语料（322 个跟踪文件）

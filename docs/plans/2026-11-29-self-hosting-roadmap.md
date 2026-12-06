@@ -160,7 +160,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 目标：一段几千行的 Qlang 代码能编译、运行、不靠 Rust 侧桥接。
 
-**出口标准已达成（实测于 2026-12-02）。** `examples/record-report` 是一份 2837 行的纯 Qlang 程序（`src/lib.ql`，加 359 行的 `tests/smoke.ql`），只依赖 `stdlib` 的 7 个包，没有任何 Rust 侧桥接。`ql check`、`ql build`、`ql run`、`ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 输出 `1 passed; 0 failed`。门在 `crates/ql-cli/tests/project_run_examples_record_report.rs`。
+**出口标准已达成（实测于 2026-12-02）。** `examples/record-report` 是一份 2837 行的纯 Qlang 程序（`src/lib.ql`，加 359 行的 `tests/smoke.ql`），只依赖 `stdlib` 的 7 个包，没有任何 Rust 侧桥接。`ql check`、`ql build`、`ql run`、`ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 输出 `1 passed; 0 failed`。门在 `crates/ql-cli/tests/project_run_examples_record_report.rs`。 另一个同类证据是 `examples/qlvm`（**实测于 2026-12-06**）：2169 行物理行的纯 Qlang 栈式字节码 VM、两遍汇编器与反汇编器，`ql check`/`build`/`run`/`test` 全部退出 0，`ql run` 自报 28 条 PASS 且 `checks failed: 0`，门在 `crates/ql-cli/tests/project_run_examples_qlvm.rs`。
 
 阶段 A 已完成的条目：
 
