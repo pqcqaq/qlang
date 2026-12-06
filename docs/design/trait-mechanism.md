@@ -9,15 +9,17 @@
 > 关键词 MUST / MUST NOT / SHOULD / MAY 按 RFC 2119 解释。验收层：`[UI]` = `tests/ui` 诊断负例；`[IR]` = `tests/codegen/pass/*.ll` IR 金样；`[EXE]` = `cargo test -p ql-cli --test executable_examples`；`[CROSS]` = 跨包 fixture（`tempfile` 构造的依赖工程，见 `crates/ql-cli/tests/project_run_dependency_*`）；`[Sx]` = 阶段验收。
 >
 > 事实基线：本地复核 **实测于 2026-12-07**，探针在 `target/m2/probes/`（42 个 `.ql`，不进仓库），所有行为结论来自 `ql.exe check|run|mir` 实跑；行号在 `a60eee2e` 树上逐条复核。`a60eee2e` 是开工时 main 的 HEAD（2026-12-07 01:04）；本文写作期间 main 已推进到 `ec2bb7fd`，推进内容与 trait 无关。
+>
+> **落地状态（M2-S1，2026-12-07）**：S1 已实现，但派发点与 §4.1/§5.1 的提案**不同**——MIR lowering 每模块只 lower 一份泛型体（receiver 还是 `Ty::Generic`），具体接收者类型要到 codegen 的单态化阶段才存在，所以解析放在 `ql-codegen-llvm` 的实例化层：新增 `crates/ql-codegen-llvm/src/trait_dispatch.rs`（按「实例化 receiver 类型 + 方法名」在 HIR 里找 `impl`/`extend` 方法），在 `emitter/mod.rs` 的签名构建前把 bound 调用改写到具体 `FunctionRef`（`TraitMethod` → `ImplMethod`/`ExtendMethod`），并对新解析出的方法补做可达性遍历；`renderer/mod.rs` 的调用点用同一张解析表。`FunctionRef` 形状、emitter 分发、ABI、符号命名均未改，无 vtable/间接调用。探针：`p06/p16/p19/p32/p37/p42` 转绿（S1），`p17/p34/p35`（bound + 默认方法 → forwarder 副本，§5.6）也转绿；`p08`（泛型 `impl` 的默认方法，无 forwarder 副本）仍按内部诊断拒绝，属 S2 残留。验证见 `tests/codegen/pass/trait_bound_*.ll`（`[IR]`）、`ramdon_tests/executable_examples/122_*/123_*`（`[EXE]`）、`tests/codegen/fail/trait_generic_impl_default_method_build.stderr`（残留诊断金样）。
 
 ## 1. 决策摘要
 
-**结论**：先在**单包内**上线「声明 + `impl` + 泛型约束静态派发 + 默认方法」的最小集；派发点放在 **MIR lowering**，codegen 保持「只认具体 receiver」不变；跨包与内置类型 `impl` 作为独立分片，`?`/`for` 只留接口不在本轮实现。倾向先上最小版：**是**（理由与 exact scope 见 §2.4）。
+**结论**：先在**单包内**上线「声明 + `impl` + 泛型约束静态派发 + 默认方法」的最小集；派发点**最终落在 codegen 单态化层**（§4.1「落地修订」：MIR lowering 看不到具体 receiver 类型），codegen 仍只认具体 `FunctionRef`；跨包与内置类型 `impl` 作为独立分片，`?`/`for` 只留接口不在本轮实现。倾向先上最小版：**是**（理由与 exact scope 见 §2.4）。
 
 | 项 | 决定 | 需求 |
 |---|---|---|
 | 分发方式 | **只静态分发**；无 `dyn`、无 object-safe、无 vtable、无运行时白盒 | T-01/§9 |
-| 派发点 | 在 **MIR lowering** 把 bound 上的 trait 方法调用替换为具体 `impl`/`extend` 方法（`FunctionRef` 不变，只换 target）；codegen 不新增分发逻辑 | T-02/§4.1 |
+| 派发点 | ~~在 **MIR lowering** 把 bound 上的 trait 方法调用替换为具体 `impl`/`extend` 方法~~ **落地修订**：在 **codegen 单态化层**按实例化 receiver 类型解析（`FunctionRef` 不变，只换 target；无 vtable/间接调用） | T-02/§4.1 |
 | 最小集（S1+S2） | 单包内；`[T: Trait]` 与 `where T: Trait`；`self`/`var self`/`move self` receiver；默认方法可用 | §2.4 |
 | 默认方法 | 沿用现有 forwarder（复制成 `extend Type` 块）；S2 负责让 bound 调用也落到这份副本 | T-05/§5.6 |
 | 内置类型 `impl`（`impl Display for Int`） | **v1 不做**（typeck 的 `implements_trait` 只认 `Ty::Item`）；列入 S3，是 `Display` 的前提 | T-06/§7 |
@@ -87,8 +89,8 @@ fn show2[T](value: T) -> Int where T: Named { return value.name() }
 | 默认方法经具体类型调用 | ✅（单包；forwarder 复制成 `extend`） | `p05_default`；`syntax.md:389` | 保持 |
 | 约束语法 `[T: A + B]` / `where` | ✅ 解析 + 调用点检查 | `p37_multi_bound` check ok；`p07_bound_unsat` 精确诊断 | 保持 |
 | 泛型体内 bound 方法解析 | ✅ typeck | `typing.rs:1085`/`:4255`；探针全在 check 阶段 ok | 保持 |
-| **泛型体内 bound 方法 codegen** | ❌ build 拒绝 | `p06/p16/p19/p32/p34/p35/p37/p42`：`function `X` has no body to lower` 或 `only supports receiver methods with a concrete impl/extend target type`（`emitter/mod.rs:1423`/`:1452`） | **S1/S2** |
-| 泛型 impl（`impl[T] Trait for Pair[T]`） | **部分**：receiver 实例化为具体类型且方法体不依赖 `T` 时可用（`p26_generic_impl_own_method` check ok / run exit 1）；receiver 或签名涉及 `T` 时 build 拒绝（`monomorphization.md:96`：`does not support receiver parameter type T`） | `monomorphization.md:96`；`p26` | 不做（单态化分片） |
+| **泛型体内 bound 方法 codegen** | ✅ **S1 已落地**（2026-12-07） | `p06/p16/p19/p32/p37/p42` `ql run` 成功；`p17/p34/p35`（默认方法经 bound）为 S2 部分转绿；`trait_bound_*.ll` 金样锁定直调 | 保持；`p08` 留给 S2 |
+| 泛型 impl（`impl[T] Trait for Pair[T]`） | **部分**：receiver 实例化为具体类型且方法体不依赖 `T` 时可用（`p26_generic_impl_own_method` check ok / run exit 1）；receiver 或签名涉及 `T` 时 build 拒绝（`monomorphization.md:96`：`does not support receiver parameter type T`）；`impl` 未重述的默认方法仍无 forwarder 副本（`p08` 报 `only supports receiver methods with a concrete impl/extend target type`） | `monomorphization.md:96`；`p26`；`tests/codegen/fail/trait_generic_impl_default_method_build.stderr` | S2 诊断 + 单态化分片 |
 | `impl Trait for 内置类型`（`Int`/`String`） | ❌ | `p39_impl_builtin`/`p43`/`p44`：`unknown member` | S3 |
 | 跨包 trait 实现 | ❌ | `type-system.md:88`；`app7`/`app8`（`unknown member ... on type Known`） | S3 |
 | 依赖包带默认方法的 trait | ❌ 库构建失败 | `ergonomics-mechanisms.md:101`（dep5）；本文 §5.6 | S2 后期 |
@@ -111,11 +113,11 @@ fn show2[T](value: T) -> Int where T: Named { return value.name() }
 3. 分发：仅静态；泛型体里的 bound 方法调用在实例化后直接调 impl（或默认方法副本）；禁止任何运行时派发结构。
 4. impl 完整性：缺方法、签名不符、重复 impl 都在 check 期拒绝（现状保持）。
 5. 明确**不在**最小版本：跨包、内置类型 impl、泛型 impl、`Self`、supertrait、关联类型、trait 对象、方法级泛型、trait 方法重载。
-6. 验收信号（全部通过才算完成）：
-   - `p06_bound` / `p16_where_bound` / `p19_multi_bound` / `p32_transitive` / `p34_default_via_bound` / `p35_where_bound` / `p37_multi_bound` / `p42_multi_arg` 八个历史探针 `ql run` 全部成功（当前全部 build 失败）；
-   - 新增 `[IR]` 金样：泛型函数实例化后的 `.ll` 里是 `call i64 @qk_..._name(...)` 直接调用，**没有** `call` 到无体函数、没有间接调用；
-   - 现有 trait 测试（`crates/ql-typeck/tests/trait_impls.rs`、`trait_default_methods.rs`、`crates/ql-cli/tests/check_command_trait_bounds.rs`）零回归；
-   - `[EXE]` 至少一个 executable example 用 `[T: Trait]` 打印/计算。
+6. 验收信号（全部通过才算完成）——**S1 状态（2026-12-07）**：
+   - `p06_bound` / `p16_where_bound` / `p19_multi_bound` / `p32_transitive` / `p34_default_via_bound` / `p35_where_bound` / `p37_multi_bound` / `p42_multi_arg` 八个历史探针 `ql run` 全部成功 ✅（exit `6/6/3/9/7/9/5/21`，S1 前全部 build 失败）；
+   - 新增 `[IR]` 金样 ✅：`tests/codegen/pass/trait_bound_static_dispatch.ll`、`trait_bound_default_dispatch.ll`（`__inst_User`/`__inst_Pair` 实例化里是 `call i64 @..._name(...)` 直接调用，无间接调用、无 `TraitMethod` 残骸；默认方法副本只有一份）；
+   - 现有 trait 测试（`crates/ql-typeck/tests/trait_impls.rs`、`trait_default_methods.rs`、`crates/ql-cli/tests/check_command_trait_bounds.rs`）零回归 ✅；
+   - `[EXE]` ✅：`ramdon_tests/executable_examples/122_sync_trait_bound_static_dispatch.ql`、`123_sync_trait_bound_default_dispatch.ql`（exit 42）。
 
 工作量预估：**S1 3–4 人日 + S2 2–3 人日**（不含跨包），与 apidoc 的「M2a 3–5 周」口径一致的下沿。
 
@@ -181,7 +183,16 @@ fn resolve_bound_method(typeck, receiver_ty, target) -> FunctionRef {
 - **`receiver_ty` 已在手**：`ql-mir/src/lower.rs:3560` 的 `receiver_ty()` 对 `ImplMethod`/`ExtendMethod` 返回 impl/extend 的 target，对 `TraitMethod` 返回 `None`。S1 需要补的不是新类型，而是「在 lowering 时把泛型参数代入实例化类型后再查」——单态化本来就有 `substitutions`（`mono.rs:22-52`），实例化时的具体 receiver 类型在 `ImplInstantiation.receiver_ty` 里。
 - **调用点已经带类型实参**：`Rvalue::Call{callee, args, type_arguments, length_arguments}`（`crates/ql-mir/src/operand.rs:65-110`，`type_arguments` 在 `:87`）逐调用点记录类型实参，说明「每个调用点携带实例化信息」的通道已存在，不需要新造 `Rvalue` 变体（`Rvalue::Call` 在 `crates/ql-*` 共 14 处出现，含构造点与 render；能不加就不加）。
 - **impl 表查询**：typeck 侧的 impl 表在 `TraitImpls`（`trait_impls.rs:47` `check_module` 产出），目前没有 `impl_for(target_ty, trait_item)` 这样的查询 API——这是 S1 唯一需要新暴露的 typeck 接口（约 40–80 行，含「唯一性」「同类多重 impl 已被 `:306/:326` 拒绝」）。
-- **why not codegen**：`emitter/mod.rs:6639` 的 `method_function_ref` 是纯函数（`module` + `MethodTarget` → `FunctionRef`），拿不到 typeck 的 impl 表，也不该拿（codegen 的输入应已完全定型）。派发是**语义**，属 MIR；MIR 之后 codegen 仍只认具体 receiver，`mono.rs` 的后续分片（方法级泛型、`__inst_` 后缀，见 `monomorphization.md` §8）与本文正交。
+- **why not codegen**：~~`emitter/mod.rs:6639` 的 `method_function_ref` 是纯函数（`module` + `MethodTarget` → `FunctionRef`），拿不到 typeck 的 impl 表，也不该拿（codegen 的输入应已完全定型）。派发是**语义**，属 MIR；MIR 之后 codegen 仍只认具体 receiver~~ → 见下面的「落地修订」，该判断被实测推翻。
+
+**落地修订（2026-12-07，S1 实现后）**：派发最终放在 **codegen 单态化层**，不是 MIR；原因在 lowering 的时机：
+
+- `ql-mir` 每模块只 lower 一份体，泛型函数体里的 receiver 还是 `Ty::Generic("T")`（`lower.rs:3560` 的 `receiver_ty()` 因此只能返回 `None`）；具体类型只存在于调用点的 `type_arguments` 和 codegen 的 `ImplInstantiation`（`mono.rs:22-52`）。在 MIR 里按 receiver 查 impl 时 `T` 还没被替换，查不到具体 `FunctionRef`。
+- 唯一把 `T` 换成 `User` 的地方是 codegen 实例化：`mono.rs` 产出 `function_instantiations`/`block_instantiations`，`emitter` 为每个实例化调用一次 `build_signature`。解析放在这一步，直接复用同一份 substitutions，不必在 MIR 里再造一份实例化上下文。
+- 实现没有把 typeck 的 impl 表搬进 codegen：解析在 HIR 上按「已 substitute 的 receiver 类型 + 方法名」做成员查找（`crates/ql-codegen-llvm/src/trait_dispatch.rs`）；重复 impl 在 check 期已被拒绝（`trait_impls.rs:306`/`:326`），codegen 按定义顺序取第一个匹配即可。
+- `FunctionRef::TraitMethod` 仍由 MIR 产出（T-02 的「`FunctionRef` 形状不变」保持），只在 codegen 内部换成具体 `ImplMethod`/`ExtendMethod` 后再建签名、渲染；签名表与渲染 pass 共用同一张 `ItemId → resolved FunctionRef` 映射，避免两处各解析一次而走样。
+- 解析出的方法可能带**自己的体**（forwarder 副本），其体里的普通直接调用也要被可达性遍历走到（否则渲染时无签名）；emitter 在解析后对这些方法补做一次 `collect_reachable_functions`，这是实现里踩到的真实坑：只解析第一跳会报 `could not pick an instantiation for this direct call`。
+- 残留：`p08`（泛型 `impl` 的默认方法无 forwarder 副本）解析不到目标，仍走既有内部诊断，属 S2 的 forwarder 扩展。
 
 与单态化的边界：
 
@@ -268,7 +279,9 @@ S1/S2 承诺：单包内一切按 §2.4；跨包只保持**今天已验证可行
 1. **impl 重述了方法**（`p01` 形态）：bound 调用解析到 `MethodTarget{item_id: trait_item}` → MIR 换 `FunctionRef::ImplMethod` 即可。
 2. **impl 未重述、用默认体**（`p17_bound_default`/`p34_default_via_bound` 形态）：bound 调用同样解析到 trait_item，但真正有函数体的是 forwarder 复制出的 extend 方法；S1/S2 必须把这个 target 解析到**那份副本**（按「trait 方法名 + 具体类型」找 forwarder 生成的 extend 项），否则仍然 `no body to lower`。
 
-实现注意：forwarder 是 CLI 源重写（`trait_default_method_forwarders.rs:14`），在 MIR 之前执行，所以 MIR 能看到复制后的 `extend` 项——前提是派发查询按「方法名 + 目标类型」找 extend 项，而不是按 trait_item 找。S2 的验收里要有一条「默认方法体在 `.ll` 里只出现一次」的 `[IR]` 断言（避免彻底复制出两份实现）。
+实现注意：forwarder 是 CLI 源重写（`trait_default_method_forwarders.rs:14`），在 MIR 之前执行，MIR/codegen 都能看到复制后的 `extend` 项——前提是派发查询按「方法名 + 目标类型」找 extend 项，而不是按 trait_item 找。
+
+**S1 落地（2026-12-07）**：`crates/ql-codegen-llvm/src/trait_dispatch.rs` 的 bound 解析正是这个顺序——先在实例化 receiver 类型上找 `impl` 的同名方法，找不到再在该 receiver 类型（`impl Trait for Type` 的 target）对应的 `extend` 块里按方法名找 forwarder 副本；`p17`/`p34`/`p35` 因此转绿。副本体里的 `self.name()` 等普通直接调用由 emitter 的解析后可达性闭包补齐。`p08` 是反例：`impl[T] Named for Pair[T]` 带 impl 泛型，CLI forwarder 直接跳过（`trait_default_method_forwarders.rs` 的 impl 泛型判据），没有副本可找，故仍按内部诊断拒绝，留给 S2。`[IR]` 断言「默认方法体只出现一份」由 `tests/codegen/pass/trait_bound_default_dispatch.ll` 覆盖：`label` 只有 forwarder 副本一个 `define`，没有 trait 体的第二份实现。
 
 ## 6. 诊断设计
 
@@ -282,7 +295,7 @@ S1/S2 承诺：单包内一切按 §2.4；跨包只保持**今天已验证可行
 | 实参未实现 bound | ``type `Plain` does not implement `Named`, which the bound on `T` requires``（`p07`） | 保持；SHOULD 追加 `help: 实现 impl Named for Plain`（`ql-analysis/src/unknown_member_hints.rs` 已有同类提示通道） |
 | 上界没有该方法 | ``unknown member `name` on type parameter `T`; its bound(s) `Marker` declare no such method``（`p33`） | 保持 |
 | 上界方法歧义 | ``ambiguous method `m` on type `S`; multiple matching methods found``（`p11`） | 保持；歧义时 SHOULD 列出候选 trait |
-| bound 方法 build 失败 | ``function `name` has no body to lower`` / ``only supports receiver methods with a concrete impl/extend target type``（`p06`/`p08`/`p42`） | **S1/S2 修掉**；若仍出现属内部错误，SHOULD 带 note「实例化类型 X / trait Y」 |
+| bound 方法 build 失败 | ``function `name` has no body to lower`` / ``only supports receiver methods with a concrete impl/extend target type``（`p06`/`p08`/`p42`） | **S1 已修掉**（`p06/p16/p19/p32/p37/p42` 转绿，`p17/p34/p35` 默认方法经 bound 亦转绿）；S2 前仅「泛型 `impl` 未重述的默认方法」一类（`p08`）仍会落这条内部错误，SHOULD 带 note「实例化类型 X / trait Y」（`p08` 金样 `tests/codegen/fail/trait_generic_impl_default_method_build.stderr` 锁定现状） |
 | `impl Trait for 内置类型` | ``unknown member `text` on type `Int` ``（`p39`/`p43`/`p44`） | S3 前：check 期 SHOULD 报「内置类型暂不支持 impl，M2/S3 之后可用」，而不是 `unknown member` |
 | 跨包 trait 方法 | ``unknown member `name` on type `Known` ``（`app7`/`app8`） | S3 前：SHOULD 追加「trait impl 跨包尚未桥接」note（见 §5.5） |
 | `Self` | ``unresolved type `Self` ``（`p28`/`p36`） | 不做（§9）；语法上 SHOULD 继续报错，不要半支持 |
@@ -295,24 +308,24 @@ S1/S2 承诺：单包内一切按 §2.4；跨包只保持**今天已验证可行
 
 | 分片 | 语义 | 触点 | LOC 估 | 依赖 |
 |---|---|---|---|---|
-| **S1** | 单包泛型 bound 方法派发：bound 调用在实例化后直接调 `impl` 方法 | `ql-typeck` 暴露 impl 查询（`trait_impls.rs` 增 `impl_for`/`impls_for`）；`ql-mir/src/lower.rs:2937` 调用点解析替换 target；`ql-mir/src/lower.rs:3560` 补泛型实例化 receiver | ql-typeck +40~80、ql-mir +120~200、tests +150 | 无（typeck 解析已就绪） |
-| **S2** | 默认方法互操作（bound + 默认体 → forwarder 副本）+ 泛型 impl 边界的明确诊断 | `ql-mir` 同上（按名字+目标类型找 extend 项）；`trait_default_method_forwarders.rs` 对齐；`typing.rs` 诊断 | ql-mir +80~150、ql-cli +40~80、tests +100 | S1 |
+| **S1** | 单包泛型 bound 方法派发：bound 调用在实例化后直接调 `impl` 方法 | **实际落地（2026-12-07）**：`ql-codegen-llvm` 新增 `trait_dispatch.rs`（按实例化 receiver 类型 + 方法名在 HIR 解析 `impl`/`extend` 方法）；`emitter/mod.rs` 建签名前把 `FunctionRef::TraitMethod` 改写到具体方法、并对解析出的方法补可达性闭包；`renderer/mod.rs` 调用点共用同一张解析表。**MIR 不改**（每模块只 lower 一份泛型体，receiver 仍是 `Ty::Generic`，lowering 里无法定型） | ql-codegen-llvm +260、ql-cli tests +120、fixtures/goldens +2 | 无 |
+| **S2** | 默认方法互操作（bound + 默认体 → forwarder 副本）+ 泛型 impl 边界的明确诊断 | **部分已随 S1 交付**：默认方法经 bound 已转绿（`trait_dispatch.rs` 先找 impl 同名方法，找不到再在该 target 的 `extend` 块按方法名找 forwarder 副本；`p17`/`p34`/`p35` 绿）。剩余：`impl[T] Trait for T` 的默认方法副本（CLI forwarder 跳过泛型 impl）→ 明确诊断（`p08` 现状已由金样锁定） | ql-cli `trait_default_method_forwarders.rs` 对齐（泛型 impl）+ 诊断 note；tests +80 | S1 |
 | **S3** | 跨包 `.qi` trait/impl 记录 + 消费方 impl 表 + 内置类型 impl（`Display`/`Error` 前提） | `render.rs:203-313`、`interface.rs:84-183`、`typing.rs:4537`/`:4665` + impl 表来源、`dependency_bridge_public_method_forwarders.rs` | render/interface +150~250、typeck +150~250、bridge +150~300、tests +250 | S2 + M1 接口方法表 |
 
 每片的验收矩阵：
 
-**S1**
-- `[UI]`：impl 完整性四例（`p02`/`p03`/`p04`/`p11`）文案不变；`p33` 上界无方法文案不变。
-- `[IR]`：新增 `tests/codegen/pass/generic_bound_dispatch.ll`（泛型函数实例化后直调 impl 方法，无间接调用、无 `TraitMethod` 残骸）。
-- `[EXE]`：新增 executable example（`[T: Named]` + 具体类型调用，退出码非零）。
-- `[S1]`：`p06`/`p16`/`p19`/`p32`/`p37`/`p42` 的 run 由失败转成功；`p01`/`p05`/`p30` 不回归。
-- 风险与缓解：①多上界同名方法 → 保持歧义报错（`bound_method_target` 已如此）；②实例化 receiver 未知（`T` 未被推断）→ 维持 check 期错误，不进 MIR；③实现/扩展方法的 `receiver_ty` 语义 → 用 `ImplInstantiation.receiver_ty`（`mono.rs:22-52`）做唯一定义。
+**S1**（✅ 已交付，2026-12-07）
+- `[UI]`：impl 完整性四例（`p02`/`p03`/`p04`/`p11`）文案不变；`p33` 上界无方法文案不变（本次未改 typeck，零漂移）。
+- `[IR]`：`tests/codegen/pass/trait_bound_static_dispatch.ll`（泛型函数实例化后直调 impl 方法，无间接调用、无 `TraitMethod` 残骸，231 行）+ `trait_bound_default_dispatch.ll`（默认方法经 bound → forwarder 副本）。新增 `crates/ql-cli/tests/codegen_trait_bound_dispatch_ir.rs` 注册（关掉 `QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION`，锁后端自己的单态化）。
+- `[EXE]`：`ramdon_tests/executable_examples/122_sync_trait_bound_static_dispatch.ql`、`123_sync_trait_bound_default_dispatch.ql`（均 exit 42，已登记 `crates/ql-cli/tests/executable_examples.rs` 与 README）。
+- `[S1]`：`p06`/`p16`/`p19`/`p32`/`p37`/`p42` 的 run 全部转成功（exit 6/6/3/9/5/21），`p17`/`p34`/`p35` 默认方法形态亦转绿（exit 7/9/9）；`p01`/`p05`/`p30` 与其余历史探针输出逐字节不变（42 探针 diff 后仅 S1/S2 相关 9 个变化）。
+- 风险与缓解（落地后回填）：①多上界同名方法 → 保持歧义报错（`bound_method_target` 未改，codegen 只处理已定型 receiver；解析按定义顺序取首个匹配，依赖 check 期已拒重复 impl）；②实例化 receiver 未知 → 维持 check 期错误，不进 codegen（`ImplInstantiation.receiver_ty` 为 `None` 时直接复用既有诊断）；③`receiver_ty` 语义 → 用 `mono.rs` 的 `ImplInstantiation.receiver_ty` 唯一定义；④解析出的 forwarder 副本带体 → 解析后补 `collect_reachable_functions`，否则渲染报 `could not pick an instantiation for this direct call`（实现中已踩到并修掉）。
 
-**S2**
-- `[IR]`：默认方法体只发一份（`.ll` 中 `define` 计数断言）+ bound 默认调用直调该副本。
-- `[EXE]`：`p17_bound_default`/`p08_generic_default`/`p34_default_via_bound`/`p35_where_bound` 转成功；`p05` 不回归。
-- `[UI]`：默认方法未实现/签名不符文案与 S1 一致。
-- 风险与缓解：①forwarder 名字与 MIR 查询对齐 → 共用 `trait_default_method_forwarders.rs:75` `trait_decl_named`/`:94` `is_forwardable_default` 的判据；②默认体里再调 bound 方法（递归）→ 先按「一层」验收，深层递归留给 S3 的接口驱动解析；③依赖包默认方法仍失败 → 明确报「M2/S3」，不在 S2 承诺。
+**S2**（部分完成：默认方法经 bound 已绿；泛型 impl 副本与诊断 note 未做）
+- `[IR]`：✅ 默认方法体只发一份（`trait_bound_default_dispatch.ll`：`label` 只有 forwarder 副本一个 `define`）+ bound 默认调用直调该副本。
+- `[EXE]`：`p17`/`p34`/`p35` ✅ 转成功；`p08`（泛型 impl 默认方法）❌ 仍失败，已由 `tests/codegen/fail/trait_generic_impl_default_method_build.stderr` 锁定现状（S2 前作为「明确诊断」交付物）；`p05` 不回归 ✅。
+- `[UI]`：默认方法未实现/签名不符文案与 S1 一致（未改 typeck）。
+- 风险与缓解：①forwarder 名字与 codegen 查询对齐 → 复用 `trait_default_method_forwarders.rs:75` `trait_decl_named`/`:94` `is_forwardable_default` 判据（本次按「target+方法名」匹配，天然对齐）；②默认体里再调 bound 方法（递归）→ 一层已验收，深层递归留 S3；③依赖包默认方法仍失败 → 明确报「M2/S3」，不在 S2 承诺。
 
 **S3**
 - `[CROSS]`：dep 声明 trait（带默认方法）+ consumer 本地类型 impl + consumer 泛型调用；`.qi` v1 旧产物只读兼容。

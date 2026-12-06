@@ -46,8 +46,8 @@ use crate::layout::{
 use crate::literals::{check_integer_literals, static_global_init_text};
 use crate::naming::{
     backend_value_compatible, backend_value_is_bool, both_raw_pointers, dedupe_diagnostics,
-    for_iterable_slot_name, function_body_owner, function_sort_key,
-    is_comparable_ty, is_integer_ty, is_numeric_ty, is_pointer_equality, is_pointer_ty, is_void_ty,
+    for_iterable_slot_name, function_body_owner, function_sort_key, is_comparable_ty,
+    is_integer_ty, is_numeric_ty, is_pointer_equality, is_pointer_ty, is_void_ty,
     library_function_refs, llvm_slot_name, llvm_symbol_name, lowered_param_index,
     receiver_param_type, sanitize_symbol, transparent_backend_value_ty, unsupported, void_ty,
 };
@@ -159,7 +159,9 @@ fn sanitize_llvm_identifier(name: &str) -> String {
 pub(crate) fn qlrt_declaration(symbol: &'static str, platform: &PlatformSpec) -> String {
     let word = platform.abi_word_ty();
     match symbol {
-        "qlrt_task_spawn" => format!("declare ptr @qlrt_task_spawn(ptr, ptr, {word}, {word}, {word})"),
+        "qlrt_task_spawn" => {
+            format!("declare ptr @qlrt_task_spawn(ptr, ptr, {word}, {word}, {word})")
+        }
         "qlrt_scope_spawn" => {
             format!("declare ptr @qlrt_scope_spawn(ptr, ptr, {word}, {word}, {word})")
         }
@@ -298,8 +300,25 @@ impl<'a> ModuleEmitter<'a> {
         self.function_instantiations =
             crate::mono::function_instantiations(&self.input, &self.impl_instantiations);
 
-        for function_ref in &reachable {
-            let instantiations = match function_ref {
+        // 单包 trait 的 bound 调用在 MIR 里是 `TraitMethod`；泛型体只 lower
+        // 一次，所以可达集里先出现的是符号化模板。在逐实例化构建签名时顺带
+        // 把该 body 里的 bound 调用解析成具体方法（RFC §5），把解析出的方法
+        // 追加进可达集，让它和普通方法一样被签名、prepared、渲染。这里用
+        // 下标循环：解析出的方法在循环中途才进入可达集。
+        let mut reachable = reachable;
+        let mut reachable_set: HashSet<FunctionRef> = reachable.iter().copied().collect();
+        let mut resolved_trait_methods: HashSet<FunctionRef> = HashSet::new();
+        let mut unresolved_trait_methods: Vec<FunctionRef> = Vec::new();
+        let mut processed = 0;
+        while processed < reachable.len() {
+            let function_ref = reachable[processed];
+            processed += 1;
+            // trait 方法自身没有 body：它是否可达完全由调用点解析决定，解析
+            // 成功时可达集里只保留具体方法，trait 引用本身不进签名表。
+            if matches!(function_ref, FunctionRef::TraitMethod { .. }) {
+                continue;
+            }
+            let instantiations = match &function_ref {
                 FunctionRef::Item(item) => self
                     .function_instantiations
                     .get(item)
@@ -323,7 +342,7 @@ impl<'a> ModuleEmitter<'a> {
             // the body is emitted.
             if instantiations.is_empty()
                 && matches!(
-                    function_ref,
+                    &function_ref,
                     FunctionRef::ImplMethod { item, .. } | FunctionRef::ExtendMethod { item, .. }
                         if self.block_is_generic(*item)
                 )
@@ -335,14 +354,54 @@ impl<'a> ModuleEmitter<'a> {
             } else {
                 instantiations.into_iter().map(Some).collect()
             };
-            let is_entry = entry == Some(*function_ref);
+            let is_entry = entry == Some(function_ref);
             for instantiation in instantiations {
-                match self.build_signature(*function_ref, is_entry, instantiation.as_ref()) {
+                match self.build_signature(function_ref, is_entry, instantiation.as_ref()) {
                     Ok(signature) => {
+                        if signature.body_style == FunctionBodyStyle::Definition
+                            && let Some(body) = self
+                                .input
+                                .mir
+                                .body_for_owner(function_body_owner(function_ref))
+                        {
+                            let mut resolved = Vec::new();
+                            self.resolve_bound_calls_in_body(
+                                body,
+                                &signature,
+                                &mut resolved_trait_methods,
+                                &mut resolved,
+                                &mut unresolved_trait_methods,
+                            );
+                            for function in resolved {
+                                for reached in self.collect_reachable_functions(vec![function]) {
+                                    if reachable_set.insert(reached) {
+                                        reachable.push(reached);
+                                    }
+                                }
+                            }
+                        }
                         self.signatures.insert(signature);
                     }
                     Err(mut errors) => diagnostics.append(&mut errors),
                 }
+            }
+        }
+
+        // 没能解析成具体方法的 bound 调用仍按既有诊断报错（例如泛型 impl
+        // 块没有实例化、receiver 类型推断不出具体类型），保持负例诊断稳定。
+        let mut unresolved_trait_methods: Vec<FunctionRef> = unresolved_trait_methods
+            .into_iter()
+            .chain(reachable.iter().copied().filter(|function_ref| {
+                matches!(function_ref, FunctionRef::TraitMethod { .. })
+                    && !resolved_trait_methods.contains(function_ref)
+            }))
+            .collect();
+        unresolved_trait_methods.sort_by_key(|function_ref| function_sort_key(*function_ref));
+        unresolved_trait_methods.dedup();
+        for function_ref in unresolved_trait_methods {
+            match self.build_signature(function_ref, entry == Some(function_ref), None) {
+                Ok(_) => {}
+                Err(mut errors) => diagnostics.append(&mut errors),
             }
         }
 
@@ -1327,19 +1386,92 @@ impl<'a> ModuleEmitter<'a> {
     /// Whether `item` is an `impl`/`extend` block declared generic, and so has no
     /// single body to emit for its methods.
     fn block_is_generic(&self, item: hir::ItemId) -> bool {
-        match &self.input.hir.item(item).kind {
-            ItemKind::Impl(impl_block) => !impl_block.generics.is_empty(),
-            ItemKind::Extend(extend_block) => {
-                if !extend_block.generics.is_empty() {
-                    return true;
-                }
-                // 隐式泛型（`extend [T; N]`）没有写在泛型列表里，只能从目标
-                // 类型本身读：只要目标里出现泛型名，这个块就按实例化发射。
-                let target = lower_type(self.input.hir, self.input.resolution, extend_block.target);
-                let (type_names, length_names) = ql_typeck::target_generic_names(&target);
-                !type_names.is_empty() || !length_names.is_empty()
+        // 判据与 trait 派发解析共用一份：两者必须对“这个块是否需要实例化”
+        // 给出相同答案，否则解析出的方法会被当成模板发射。
+        crate::trait_dispatch::block_is_generic(self.input.hir, self.input.resolution, item)
+    }
+
+    /// 把渲染/类型推断遇到的 callee 换成静态派发的具体方法。
+    ///
+    /// 只对 `TraitMethod` 生效：泛型体里的 bound 调用在 MIR 里保持 trait
+    /// 方法引用，调用点还原出 receiver 的具体类型后换成 impl/extend 方法
+    /// （RFC §5）。解析不到时原样返回，让既有诊断报告不支持。
+    pub(crate) fn resolve_bound_callee(
+        &self,
+        function: FunctionRef,
+        receiver_ty: Option<&Ty>,
+    ) -> FunctionRef {
+        let Some(receiver_ty) = receiver_ty else {
+            return function;
+        };
+        crate::trait_dispatch::resolve_bound_method(
+            self.input.hir,
+            self.input.resolution,
+            &self.impl_instantiations,
+            function,
+            receiver_ty,
+        )
+        .unwrap_or(function)
+    }
+
+    /// 解析一个已实例化 body 里的 bound 方法调用。
+    ///
+    /// 局部类型来自 `seed_local_types(signature)`，所以推导出的 receiver
+    /// 类型已经是该实例化下的具体类型，可以直接做静态派发；解析出的方法
+    /// 由调用方加入可达集，跟普通方法一样构建签名与函数体。
+    fn resolve_bound_calls_in_body(
+        &self,
+        body: &mir::MirBody,
+        signature: &FunctionSignature,
+        resolved_trait_methods: &mut HashSet<FunctionRef>,
+        resolved: &mut Vec<FunctionRef>,
+        unresolved: &mut Vec<FunctionRef>,
+    ) {
+        let local_types = self.seed_local_types(body, signature);
+        let async_task_handles: HashMap<mir::LocalId, AsyncTaskHandleInfo> = HashMap::new();
+        for statement in body.statements() {
+            let value = match &statement.kind {
+                StatementKind::Assign { value, .. } | StatementKind::Eval { value } => value,
+                _ => continue,
+            };
+            let Rvalue::Call { callee, args, .. } = value else {
+                continue;
+            };
+            let Some(function) = self.resolve_direct_callee_function(callee) else {
+                continue;
+            };
+            if !matches!(function, FunctionRef::TraitMethod { .. }) {
+                continue;
             }
-            _ => false,
+            let receiver_ty = args.first().and_then(|receiver| match &receiver.value {
+                Operand::Place(place) => self.infer_place_type(
+                    body,
+                    place,
+                    &local_types,
+                    &async_task_handles,
+                    &mut Vec::new(),
+                    statement.span,
+                ),
+                _ => None,
+            });
+            // 推断告警不在这里报：能渲染的调用点必须无歧义，否则按未解析
+            // 处理，交给既有诊断。
+            let resolved_function = receiver_ty.as_ref().and_then(|receiver_ty| {
+                crate::trait_dispatch::resolve_bound_method(
+                    self.input.hir,
+                    self.input.resolution,
+                    &self.impl_instantiations,
+                    function,
+                    receiver_ty,
+                )
+            });
+            match resolved_function {
+                Some(inner) if inner != function => {
+                    resolved_trait_methods.insert(function);
+                    resolved.push(inner);
+                }
+                _ => unresolved.push(function),
+            }
         }
     }
 
@@ -3693,6 +3825,24 @@ impl<'a> ModuleEmitter<'a> {
                 length_arguments,
             } => {
                 if let Some(function) = self.resolve_direct_callee_function(callee) {
+                    // 泛型体里的 bound 方法调用在 MIR 里是 `TraitMethod`。
+                    // 这个上下文已按实例化代入泛型，先按 receiver 的具体类型
+                    // 解析成具体方法（RFC §5），再照常查签名。
+                    let function = if matches!(function, FunctionRef::TraitMethod { .. }) {
+                        let receiver_ty = args.first().and_then(|receiver| {
+                            self.infer_operand_type(
+                                ctx.body,
+                                &receiver.value,
+                                ctx.local_types,
+                                ctx.async_task_handles,
+                                &mut Vec::new(),
+                                span,
+                            )
+                        });
+                        self.resolve_bound_callee(function, receiver_ty.as_ref())
+                    } else {
+                        function
+                    };
                     // The call is written in the generic body's terms: its type
                     // arguments may still name this body's parameters, and only
                     // the instantiation substitutes them out.
@@ -5173,7 +5323,11 @@ impl<'a> ModuleEmitter<'a> {
             "source_filename = \"{}.ql\"",
             self.input.source_file
         );
-        let _ = writeln!(output, "target triple = \"{}\"", self.input.platform.llvm_triple);
+        let _ = writeln!(
+            output,
+            "target triple = \"{}\"",
+            self.input.platform.llvm_triple
+        );
         // datalayout 只对裸机显式写出：宿主 IR 从不含这一行，写出来会改动既有 golden 的字节。
         if let Some(data_layout) = self.input.platform.data_layout {
             let _ = writeln!(output, "target datalayout = \"{data_layout}\"");
@@ -5243,8 +5397,10 @@ impl<'a> ModuleEmitter<'a> {
 
         if body.contains("call i32 @memcmp(") {
             output.push('\n');
-            let memcmp_declaration =
-            format!("declare i32 @memcmp(ptr, ptr, {})\n", self.input.platform.memcmp_length_ty());
+            let memcmp_declaration = format!(
+                "declare i32 @memcmp(ptr, ptr, {})\n",
+                self.input.platform.memcmp_length_ty()
+            );
             output.push_str(&memcmp_declaration);
         }
 
@@ -5985,7 +6141,9 @@ impl<'a> ModuleEmitter<'a> {
                     align: element.align,
                 })
             }
-            Ty::Builtin(BuiltinType::String) => Ok(string_loadable_abi_layout(&self.input.platform)),
+            Ty::Builtin(BuiltinType::String) => {
+                Ok(string_loadable_abi_layout(&self.input.platform))
+            }
             Ty::Tuple(items) => {
                 if items.iter().any(is_void_ty) {
                     return Err(Diagnostic::error(format!(

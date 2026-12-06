@@ -615,6 +615,20 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql",
             expected_exit: 42,
         },
+        // 泛型 bound 方法调用的静态派发（M2-S1）：内联 bound、`where` bound、
+        // 多上界和跨泛型函数转发都在 build 期落到具体类型的 impl 方法上。
+        ExecutableExampleCase {
+            name: "sync_trait_bound_static_dispatch",
+            source_relative: "ramdon_tests/executable_examples/122_sync_trait_bound_static_dispatch.ql",
+            expected_exit: 42,
+        },
+        // bound 调用命中 trait 默认方法时按「方法名 + 实例化接收者类型」落到
+        // CLI forwarder 生成的 `extend Type` 副本（RFC §5.6）。
+        ExecutableExampleCase {
+            name: "sync_trait_bound_default_dispatch",
+            source_relative: "ramdon_tests/executable_examples/123_sync_trait_bound_default_dispatch.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

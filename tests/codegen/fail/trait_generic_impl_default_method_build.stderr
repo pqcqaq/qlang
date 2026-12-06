@@ -1,0 +1,3 @@
+error: tests/codegen/fail/trait_generic_impl_default_method_build.ql:7:14: LLVM IR backend foundation only supports receiver methods with a concrete impl/extend target type
+      fn label(self) -> Int { return self.name() + 1 }
+               ^^^^

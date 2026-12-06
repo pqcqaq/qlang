@@ -317,6 +317,18 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 ));
             return None;
         };
+        // `go` 里的 bound 方法调用同样按 receiver 的具体类型静态派发，
+        // 与普通调用保持一致（RFC §5）。
+        let function = if matches!(function, FunctionRef::TraitMethod { .. }) {
+            let receiver_ty = args.first().and_then(|receiver| match &receiver.value {
+                mir::Operand::Place(place) => self.prepared_place_type(place, span),
+                _ => None,
+            });
+            self.emitter
+                .resolve_bound_callee(function, receiver_ty.as_ref())
+        } else {
+            function
+        };
         let type_arguments = type_arguments
             .iter()
             .map(|argument| {
@@ -5306,6 +5318,20 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         output, &lowering, args, span,
                     )
                 } else if let Some(function) = self.emitter.resolve_direct_callee_function(callee) {
+                    // 泛型体里的 bound 方法调用在 MIR 里是 `TraitMethod`。
+                    // 这个 body 已经按当前实例化 prepared，receiver 的具体类型
+                    // 可以从局部类型读出来；解析成功就换成具体方法，调用点
+                    // 保持直接调用（RFC §5），不需要 vtable 或间接调用。
+                    let function = if matches!(function, FunctionRef::TraitMethod { .. }) {
+                        let receiver_ty = args.first().and_then(|receiver| match &receiver.value {
+                            mir::Operand::Place(place) => self.prepared_place_type(place, span),
+                            _ => None,
+                        });
+                        self.emitter
+                            .resolve_bound_callee(function, receiver_ty.as_ref())
+                    } else {
+                        function
+                    };
                     // The body is rendered once per instantiation, so the call's
                     // type arguments are read through this body's substitutions.
                     let type_arguments = type_arguments

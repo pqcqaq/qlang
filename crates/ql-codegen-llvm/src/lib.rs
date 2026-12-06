@@ -12,10 +12,11 @@ mod layout;
 mod legacy_hooks;
 mod literals;
 mod mono;
-mod platform;
 mod naming;
+mod platform;
 mod renderer;
 mod shapes;
+mod trait_dispatch;
 
 pub use api::{CodegenInput, CodegenMode, emit_module};
 pub use error::CodegenError;

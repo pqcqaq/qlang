@@ -240,5 +240,15 @@ fn codegen_fail_cases() -> &'static [FailCase] {
             expected_stderr_relative: "tests/codegen/fail/task_handle_never_consumed_build.stderr",
             extra_args: &[],
         },
+        // S1 之后 bound 调用本身已按实例化类型静态派发；这条残留限界属于
+        // S2：泛型 `impl` 块里的默认方法没有被 CLI forwarder 复制成
+        // `extend Type` 副本，具体接收者上的调用只能报清晰诊断，不能崩。
+        FailCase {
+            name: "trait_generic_impl_default_method_build",
+            source_relative: "tests/codegen/fail/trait_generic_impl_default_method_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/trait_generic_impl_default_method_build.stderr",
+            extra_args: &[],
+        },
     ]
 }
