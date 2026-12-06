@@ -1,0 +1,3 @@
+error: tests/ui/drop_move_out_of_self.ql:21:13: cannot move out of field `inner` of `self` because type `Owner` owns a value of type `Inner`, which has a destructor
+          let taken: Inner = self.inner
+              ^^^^^ this move leaves a hole in a value its destructor still expects to be whole

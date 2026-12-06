@@ -1,0 +1,3 @@
+error: tests/ui/drop_move_enum_payload.ql:22:9: cannot move a payload out of an enum value because the payload is a value of type `Buffer`, which has a destructor
+          Slot.Full(buffer) => buffer.tag,
+          ^^^^^^^^ the binding would own a second copy of a value the enum value still owns, so it would be destroyed twice
