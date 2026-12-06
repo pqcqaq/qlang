@@ -1,21 +1,21 @@
 //! 裸机 fiber 后端（`--platform thumbv7m`，Cortex-M3）。
 //!
-//! # S5.1 范围
-//!
-//! 这里冻结的是**执行环境**，不是上下文切换本身：
+//! # 范围（S5.1 执行环境 + S5.2 上下文切换）
 //!
 //! - 静态任务表（[`crate::foundation::task_table`]）与静态栈池
-//!   （[`crate::foundation::stack_pool`]）：零堆、容量构建期固定；
+//!   （[`crate::foundation::stack_pool`]）：零堆、容量构建期固定；栈内存来自
+//!   [`ql_stacks`] 里 `#[link_section = ".ql_stacks"]` 的静态 arena；
 //! - 与宿主同源的调度状态机（[`crate::foundation::sched::SchedCore`]），
 //!   保证 join / detach / scope 语义与 S0 完全一致；
 //! - 稳定的 15 个 `qlrt_task_*` / `qlrt_scope_*` C-ABI 符号（见 [`abi`]），
 //!   签名与 codegen 在 `thumbv7m` 上生成的声明逐字节对齐（宽度参数用 `u64`）；
-//! - 初始栈帧布局（[`switch`]）：S5.2 的 PendSV 直接消费，不需要再改 ABI。
+//! - 初始栈帧布局与保存区（[`crate::foundation::switch_frame`]）与 Cortex-M3
+//!   切换体（[`switch`]）：SVC 显式切换、PendSV 延迟切换、`bx lr` 异常返回换栈；
+//! - 可重入 `PRIMASK` 临界区与 ISR 上下文诊断（[`crate::foundation::critical`]）。
 //!
-//! S5.1 **不实现** PendSV 上下文切换：任何需要真正切走当前上下文的 ABI 调用
-//! 都会打印一行可读诊断并停住（见 [`switch::trap_switch`]），而不是返回错误
-//! 结果或静默降级。`qlrt_task_spawn`、`qlrt_scope_enter`、`qlrt_task_cancel`、
-//! `qlrt_task_wake` 等"不切换"的入口已经完整可用。
+//! 退出码语义不变：任务体结束由切换体切走，根上下文 join 到结果后正常返回；
+//! 契约违例（栈溢出、死锁、ISR 里跑 fiber、失效句柄）一律打印一行可读诊断后
+//! 停住，不返回伪造结果、也不静默降级。
 //!
 //! # 静态分配
 //!
@@ -27,13 +27,22 @@
 //!
 //! # 中断与重入
 //!
-//! 调度器状态只在 `PRIMASK` 临界区内读写（[`sched::with_bare`]）。S5.1 没有
-//! 可重入的中断入口，因此临界区不可嵌套；S5.2 引入 PendSV/SysTick 后必须把
-//! [`sched::with_bare`] 改成可重入实现（保存/恢复 PRIMASK 位即可，已是当前做法）。
+//! 调度器状态只在可重入的 `PRIMASK` 临界区里读写（[`sched::with_bare`]）；
+//! 中断入口只允许 `qlrt_task_wake`，且唤醒不直接切栈——挂 PendSV，由异常返回
+//! 时切换（B-03）。其余 ABI 入口在 ISR 里会给出 "must run in task context"
+//! 诊断（B-04）。
+//!
+//! # 平台集成缺口
+//!
+//! [`switch::SVC_Handler`] / [`switch::PendSV_Handler`] 是强符号，但向量表由
+//! 平台切片 `platform/bare/vectors.c` 提供（目前槽 11/14 仍指向
+//! `Default_Handler`）。S5.2 的运行时侧已就位，端到端接线需要在平台切片把这两个
+//! 槽改成 `SVC_Handler` / `PendSV_Handler`（本次改动范围只允许 `crates/ql-runtime`）。
 
 #![allow(dead_code)]
 
 pub(crate) mod abi;
+mod ql_stacks;
 mod sched;
 mod switch;
 mod trap;

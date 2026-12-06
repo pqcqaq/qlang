@@ -1,105 +1,249 @@
-//! Cortex-M3 上下文切换：S5.1 只固化**栈帧布局**与陷阱出口，PendSV 在 S5.2 实现。
+//! Cortex-M3 真上下文切换（S5.2 / concurrency.md §9 B-03）。
 //!
-//! # 已冻结的布局（S5.2 直接消费，不再改 ABI）
+//! S5.1 只把"新任务初始栈帧"写好并把一切需要真正切换的分支打成诊断陷阱
+//! （`trap_switch`）。S5.2 在这里补上真正的切换：**进入异常时硬件已经把
+//! r0–r3/r12/lr/pc/xPSR 压在当前线程栈上**（fiber 用 PSP、根上下文用 MSP），
+//! 切换体只需要保存 AAPCS 非易失寄存器 r4–r11（外加 PRIMASK），再恢复目标
+//! 上下文的保存区并 `bx lr` 交给异常返回完成"换栈"。
 //!
-//! Cortex-M 异常入口由硬件压帧 8 个字（R0-R3、R12、LR、PC、xPSR），PendSV
-//! 再软件压 R4-R11 8 个字；因此每个新 fiber 的静态栈顶预留
-//! [`STACK_HEAD_RESERVED`] 字节。S5.2 的 PendSV 保存区（`r4..r11`）正好落在
-//! 硬件帧下方，恢复时先弹软件保存区、再 `bx LR`（`0xFFFF_FFFD` = 线程模式 PSP）
-//! 让硬件弹帧进入 [`super::sched::qlrt_task_body`]。
+//! # 协议（谁在什么时候做什么）
 //!
-//! S5.1 没有 PendSV：任何需要真正切换的操作都走 [`trap_switch`]，打印诊断后
-//! 停在原地（semihosting 可用时先退出）。这样做是为了让"尚未实现"在裸机上
-//! 表现为**可读的确定性失败**，而不是错乱的就绪队列状态。
+//! 1. Rust 侧（任务上下文、临界区里）把目标槽位装进 [`SWITCH_SLOTS`]：
+//!    - `out_sp`：**当前** fiber 的保存区地址槽；当前是根上下文时为 null
+//!      （根上下文的保存区固定是 [`ROOT_SAVE`]）；
+//!    - `in_sp`：**目标**保存区基址（fiber 的保存区地址，或 [`ROOT_SAVE`]）；
+//!    - `target_is_root`：目标是根上下文（恢复时不动 PSP）。
+//! 2. Rust 侧退出临界区后触发切换：
+//!    - 显式切换（spawn/join/yield/park 导致）：执行 `svc 0`；
+//!    - 中断里 `qlrt_task_wake` 造成的延迟切换：置位 `ICSR.PENDSVSET`，由
+//!      PendSV 在中断返回时执行（B-03 "唤醒 MUST 延迟到 PendSV 执行"）。
+//! 3. 切换体（异常上下文）先保存当前上下文（见上），再恢复目标上下文，
+//!    `bx lr` 用目标自己的 EXC_RETURN 返回线程模式。
+//!
+//! # 保存区布局
+//!
+//! 布局由 [`crate::foundation::switch_frame`] 固定：`[r4–r11][PRIMASK][pad]`，
+//! 其下紧跟硬件异常帧。fiber 的保存区在它自己的栈上（PSP - 40），根的保存区是
+//! 静态 [`ROOT_SAVE`]（10 个字：r4–r11、EXC_RETURN、PRIMASK）。
+//!
+//! # 为什么可以一个切换体同时服务 SVC 与 PendSV
+//!
+//! 两者都以异常身份进入、`lr` 都是 EXC_RETURN；线程模式的栈选择（MSP/PSP）由
+//! `lr` 的 bit2 给出，所以保存路径不需要区分"是谁触发的切换"。恢复路径只依赖
+//! [`SWITCH_SLOTS`] 里装好的目标，因此中断里可以先"装槽位 + 挂 PendSV"，真正
+//! 换栈留到 PendSV。
+//!
+//! # 对齐
+//!
+//! 线程栈顶 16 对齐，保存区 40 字节，硬件帧 32 字节：保存区基址与异常帧起始都
+//! 是 8 的倍数，异常返回的 SP 对齐检查（bit2）恒通过。
 
-use core::fmt::Write as _;
+use crate::foundation::switch_frame::{EXC_RETURN_THREAD_MSP, SOFTWARE_SAVE_AREA_BYTES};
 
-use crate::foundation::message::{TRAP_LINE_BYTES, TrapLine};
-use crate::foundation::sched::SwitchPlan;
-
+#[cfg(not(target_arch = "arm"))]
 use super::trap;
 
-/// 硬件异常帧：R0-R3、R12、LR、PC、xPSR，共 8 字。
-const HARDWARE_FRAME_WORDS: usize = 8;
-/// 软件保存区：R4-R11，共 8 字。
-const SOFTWARE_SAVE_WORDS: usize = 8;
-/// 硬件异常帧字节数（32 字节）。
-pub(crate) const HARDWARE_FRAME_BYTES: usize = HARDWARE_FRAME_WORDS * 4;
-/// 软件保存区字节数（32 字节）。
-pub(crate) const SOFTWARE_SAVE_BYTES: usize = SOFTWARE_SAVE_WORDS * 4;
-/// 每个静态栈顶部为切换帧预留的字节数（软件保存区 + 硬件异常帧 = 64 字节）。
-pub(crate) const STACK_HEAD_RESERVED: usize = SOFTWARE_SAVE_BYTES + HARDWARE_FRAME_BYTES;
+/// 根上下文保存区字数：r4–r11（8）+ PRIMASK（1）+ EXC_RETURN（1）。
+pub(crate) const ROOT_SAVE_WORDS: usize = 10;
+/// 根上下文保存区字节数。
+pub(crate) const ROOT_SAVE_BYTES: usize = ROOT_SAVE_WORDS * 4;
+/// 根保存区里 PRIMASK 的字节偏移（与 fiber 保存区的前 9 个字保持一致）。
+pub(crate) const ROOT_SAVE_PRIMASK_OFFSET: usize = 32;
+/// 根保存区里 EXC_RETURN 的字节偏移（仅根有；fiber 的 EXC_RETURN 恒为
+/// [`super::switch_frame::EXC_RETURN_THREAD_PSP`]）。
+pub(crate) const ROOT_SAVE_EXC_RETURN_OFFSET: usize = 36;
 
-/// Thumb 模式在 xPSR 里的标志位（T 位）；异常返回时 PC 的 bit0 必须为 1。
-const XPSR_THUMB: u32 = 0x0100_0000;
-/// EXC_RETURN：异常返回后使用线程模式 + PSP（新 fiber 的栈）。
-const EXC_RETURN_THREAD_PSP: u32 = 0xFFFF_FFFD;
-
-/// S5.1 尚未实现上下文切换时唯一的出口文案。
-pub(crate) const SWITCH_UNAVAILABLE: &str = "bare-metal fiber context switching is not implemented in S5.1; the S5.2 PendSV backend completes the switch";
-
-/// 把调度决策翻译成"当前后端能做什么"。
+/// 一次切换要交给异常上下文的目标槽位。
 ///
-/// `Stay` 不需要切换（例如 park 前已经收到唤醒许可），可以正常返回；任何真实
-/// 切换在 S5.1 都是未实现，直接 trap。
-pub(crate) fn trap_switch(plan: SwitchPlan) -> ! {
-    match plan {
-        SwitchPlan::Stay => trap::trap_text(
-            "internal bare scheduler error: context switch requested with Stay plan",
-        ),
-        SwitchPlan::ToRoot | SwitchPlan::ToTask(_) => trap::trap_text(SWITCH_UNAVAILABLE),
-    }
+/// 布局被汇编按固定偏移读取：`out_sp` 在 0、`in_sp` 在 4、`target_is_root` 在 8。
+#[repr(C)]
+pub(crate) struct SwitchSlots {
+    /// 当前 fiber 的保存区地址槽；根上下文为 null。
+    pub(crate) out_sp: *mut *mut u8,
+    /// 目标保存区基址（fiber 保存区或 [`ROOT_SAVE`]）。
+    pub(crate) in_sp: usize,
+    /// 目标是否根上下文（非 0 = 根）。
+    pub(crate) target_is_root: u32,
 }
 
-/// `qlrt_scope_exit` 发现还有未完成的挂靠任务：S5.1 无法阻塞 join 它们。
-pub(crate) fn trap_pending_scope(pending: usize) -> ! {
-    let mut line = TrapLine::<TRAP_LINE_BYTES>::new();
-    let _ = write!(
-        line,
-        "qlrt_scope_exit: {pending} task(s) still pending; bare-metal join requires \
-         context switching (S5.2)"
-    );
-    trap::trap(line.as_str())
+/// 切换槽位的单例。
+///
+/// 只在临界区里写、在异常上下文里读；单核裸机上不存在并发写。
+static mut SWITCH_SLOTS: SwitchSlots = SwitchSlots {
+    out_sp: core::ptr::null_mut(),
+    in_sp: 0,
+    target_is_root: 0,
+};
+
+/// 根上下文的保存区：`[r4–r11][EXC_RETURN][PRIMASK]`。
+static mut ROOT_SAVE: [u32; ROOT_SAVE_WORDS] = [0; ROOT_SAVE_WORDS];
+
+// 汇编按这几个固定偏移访问，编译期锁死布局；改布局必须同时改 switch_frame。
+const _: () = assert!(core::mem::size_of::<SwitchSlots>() == 12);
+const _: () = assert!(core::mem::offset_of!(SwitchSlots, out_sp) == 0);
+const _: () = assert!(core::mem::offset_of!(SwitchSlots, in_sp) == 4);
+const _: () = assert!(core::mem::offset_of!(SwitchSlots, target_is_root) == 8);
+const _: () = assert!(ROOT_SAVE_BYTES == SOFTWARE_SAVE_AREA_BYTES);
+
+/// 触发一次切换的方式。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Trigger {
+    /// 显式切换：立即 `svc`（任务上下文里，临界区之外调用）。
+    Service,
+    /// 延迟切换：置 PendSV 挂起位，中断返回时执行（中断里 `wake` 用）。
+    Pended,
 }
 
-/// 在静态栈顶写入 Cortex-M 初始栈帧，返回新 fiber 的初始 SP。
-///
-/// 布局（低地址 → 高地址，`top` 16 字节对齐，`STACK_HEAD_RESERVED` 是 16 的倍数）：
-///
-/// ```text
-/// [r4 r5 r6 r7 r8 r9 r10 r11][r0 r1 r2 r3 r12 lr pc xpsr]
-///  <------ 软件保存区 ------><------ 硬件异常帧 ------>
-/// ```
-///
-/// 不变量：
-/// - `pc = entry | 1`（Thumb 位），`xpsr = 0x0100_0000`（T 位），否则 Cortex-M3
-///   取指即 HardFault；
-/// - `lr = EXC_RETURN_THREAD_PSP`，让 PendSV 异常返回回到线程模式并继续用 PSP；
-/// - 所有寄存器初值为 0（R0/R1 是 thunk 的 env/out 参数，由 `qlrt_task_body`
-///   自己按当前任务填充，不依赖栈帧传参）。
+/// 根上下文保存区地址，供调度器把"目标是根"装进槽位。
+pub(crate) fn root_save_address() -> usize {
+    core::ptr::addr_of_mut!(ROOT_SAVE) as usize
+}
+
+/// 在临界区里安装一次切换的目标（不自触发）。
 ///
 /// # Safety
 ///
-/// `top` 必须指向一块可写、足够放下 [`STACK_HEAD_RESERVED`] 字节且 16 字节对齐的
-/// 静态栈区顶部（`StackPool::end` 的返回值满足该条件）。
-pub(crate) unsafe fn init_task_stack(top: *mut u8, entry: usize) -> *mut u8 {
-    let frame = top.wrapping_sub(STACK_HEAD_RESERVED);
-    let sp = frame as *mut u32;
-    unsafe {
-        // 软件保存区：R4-R11。
-        for word in 0..SOFTWARE_SAVE_WORDS {
-            sp.add(word).write_volatile(0);
-        }
-        let hardware = sp.add(SOFTWARE_SAVE_WORDS);
-        // 硬件异常帧：R0-R3、R12、LR、PC、xPSR。
-        hardware.add(0).write_volatile(0); // r0
-        hardware.add(1).write_volatile(0); // r1
-        hardware.add(2).write_volatile(0); // r2
-        hardware.add(3).write_volatile(0); // r3
-        hardware.add(4).write_volatile(0); // r12
-        hardware.add(5).write_volatile(EXC_RETURN_THREAD_PSP); // lr
-        hardware.add(6).write_volatile((entry | 1) as u32); // pc（Thumb 位）
-        hardware.add(7).write_volatile(XPSR_THUMB); // xpsr
-    }
-    frame
+/// `out_sp` 在"当前是 fiber"时必须指向该 fiber 记录里的 `sp` 槽且保持有效；
+/// `in_sp` 必须是有效的保存区基址。两者都由调度器在临界区里构造，调用方不得
+/// 自己拼地址。
+pub(crate) unsafe fn install(out_sp: *mut *mut u8, in_sp: usize, target_is_root: bool) {
+    // SAFETY: 调用方按上述不变量构造；单核裸机、临界区内无并发写。
+    let slots = unsafe { &mut *core::ptr::addr_of_mut!(SWITCH_SLOTS) };
+    slots.out_sp = out_sp;
+    slots.in_sp = in_sp;
+    slots.target_is_root = u32::from(target_is_root);
 }
+
+/// 触发一次切换；返回时说明"本上下文被重新调回来了"。
+///
+/// 调用方必须已经退出临界区（SVC 前不能让 PRIMASK 关着，否则目标上下文第一
+/// 条指令前的中断会被一起关掉；PRIMASK 的恢复由切换体按上下文保存/恢复）。
+pub(crate) fn raise(trigger: Trigger) {
+    #[cfg(target_arch = "arm")]
+    match trigger {
+        Trigger::Service => {
+            // SAFETY: `svc` 只把控制流交给 SVC_Handler，不读写内存；异常返回后
+            // 从下一条指令继续（那时已经是"被切回来的上下文"）。
+            unsafe { core::arch::asm!("svc 0", options(nostack)) };
+        }
+        Trigger::Pended => {
+            // SAFETY: ICSR 是 NVIC 的系统寄存器；写 1 到 PENDSVSET 位只挂起
+            // PendSV，不改其他位（写 0 的位无副作用）。
+            unsafe {
+                core::ptr::write_volatile(0xE000_ED04 as *mut u32, 1 << 28);
+                core::arch::asm!("dsb", "isb", options(nostack));
+            }
+        }
+    }
+    #[cfg(not(target_arch = "arm"))]
+    {
+        let _ = trigger;
+        // 非 ARM 目标只是让 `--features bare` 在宿主上可类型检查；真切换只有
+        // Cortex-M 实现，这里必须显式失败而不是返回伪造结果。
+        trap::trap(
+            "bare-metal runtime: context switching is only implemented for Cortex-M \
+             (thumbv7m-none-eabi); build this program for the host platform instead",
+        )
+    }
+}
+
+/// 切换体：保存当前上下文、恢复目标上下文、`bx lr`。
+///
+/// 它是 naked 函数：不生成 prologue/epilogue，寄存器状态完全由下面的汇编决定。
+/// SVC_Handler/PendSV_Handler 用 `b` 跳进来（不是 `bl`），因此 `lr` 保持异常
+/// 进入时的 EXC_RETURN。
+#[cfg(target_arch = "arm")]
+#[unsafe(naked)]
+unsafe extern "C" fn switch_body() {
+    // 说明：
+    // - `tst lr,#4`：bit2 = 1 表示被打断的线程用 PSP（fiber），0 表示用 MSP（根）；
+    // - 保存 fiber：psp - 40 起写 r4–r11 + PRIMASK，把保存区地址写进 *out_sp；
+    // - 保存根：固定写 ROOT_SAVE（r4–r11 @0、PRIMASK @32、EXC_RETURN @36）；
+    // - 恢复：先 ldmia r4–r11，再按目标类型恢复 PSP/EXC_RETURN 与 PRIMASK，
+    //   `dsb/isb` 后 `bx lr` 交给异常返回。
+    core::arch::naked_asm!(
+        r#"
+        .syntax unified
+        .thumb
+        tst     lr, #4
+        bne     1f
+        // ---- 当前是根上下文（线程模式 MSP）----
+        movw    r0, #:lower16:{root}
+        movt    r0, #:upper16:{root}
+        mrs     r3, primask
+        stmia   r0, {{r4-r11}}
+        str     r3, [r0, #32]
+        str     lr, [r0, #36]
+        b       2f
+    1:
+        // ---- 当前是 fiber（线程模式 PSP）----
+        mrs     r0, psp
+        mrs     r3, primask
+        subs    r0, r0, #40
+        stmia   r0, {{r4-r11}}
+        str     r3, [r0, #32]
+        movw    r1, #:lower16:{slots}
+        movt    r1, #:upper16:{slots}
+        ldr     r2, [r1]
+        str     r0, [r2]
+    2:
+        // ---- 恢复目标上下文 ----
+        movw    r1, #:lower16:{slots}
+        movt    r1, #:upper16:{slots}
+        ldr     r0, [r1, #4]
+        ldr     r2, [r1, #8]
+        ldmia   r0, {{r4-r11}}
+        ldr     r3, [r0, #32]
+        cbnz    r2, 3f
+        // fiber：PSP = 硬件帧起始（保存区 + 40），EXC_RETURN 恒为 THREAD_PSP。
+        adds    r2, r0, #40
+        msr     psp, r2
+        msr     primask, r3
+        movw    lr, #0xFFFD
+        movt    lr, #0xFFFF
+        b       4f
+    3:
+        // 根：不动 PSP，EXC_RETURN 从 ROOT_SAVE 的 EXC_RETURN 槽取（THREAD_MSP）。
+        msr     primask, r3
+        ldr     lr, [r0, #36]
+    4:
+        dsb
+        isb
+        bx      lr
+        "#,
+        root = sym ROOT_SAVE,
+        slots = sym SWITCH_SLOTS,
+    )
+}
+
+/// SVC 处理入口：显式切换（spawn/join/yield/park 路径）。
+///
+/// 符号名是 Cortex-M 的架构约定（向量表槽 11），由平台的启动代码/向量表引用；
+/// 运行时只提供强符号，不安装向量表。
+#[cfg(target_arch = "arm")]
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+unsafe extern "C" fn SVC_Handler() {
+    // 必须是**裸函数 + 尾跳转**：硬件进入异常时 lr = EXC_RETURN，切换体末尾的
+    // `bx lr` 靠它完成异常返回。普通 Rust 函数会先 `push {r7, lr}` 再 `bl`，
+    // lr 被覆盖成返回地址，`bx lr` 就跳不回硬件展开路径了。
+    core::arch::naked_asm!("b {body}", body = sym switch_body);
+}
+
+/// PendSV 处理入口：延迟切换（中断里 `qlrt_task_wake` 之后）。
+///
+/// 符号名是 Cortex-M 的架构约定（向量表槽 14）。向量表目前仍指向
+/// `Default_Handler`（platform/bare/vectors.c 属 S5.0 平台切片），S5.2 的接线
+/// 需要平台切片把槽 11/14 改成 `SVC_Handler`/`PendSV_Handler`；本 crate 只保证
+/// 两个强符号就位，链接时不重复定义。
+#[cfg(target_arch = "arm")]
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+unsafe extern "C" fn PendSV_Handler() {
+    // 同 `SVC_Handler`：裸函数 + 尾跳转，保持 lr = EXC_RETURN 交给 `bx lr`。
+    core::arch::naked_asm!("b {body}", body = sym switch_body);
+}
+
+// 编译期提醒：ROOT_SAVE 的 EXC_RETURN 槽一定写的是 THREAD_MSP。这里只是让
+// 常量在非汇编路径也可被引用（诊断/单测说明用）。
+const _: () = assert!(EXC_RETURN_THREAD_MSP == 0xFFFF_FFF9);

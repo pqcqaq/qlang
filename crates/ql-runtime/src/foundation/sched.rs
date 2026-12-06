@@ -605,6 +605,38 @@ impl<const TASKS: usize, const ENV_BYTES: usize, const OUT_BYTES: usize, const S
         self.resolve_next()
     }
 
+    /// 中断里 `wake` 之后请求的延迟抢占（S5.2 / B-03）。
+    ///
+    /// ISR 不允许直接切栈（B-04），但被唤醒的任务应当尽快运行：把被打断的 fiber
+    /// 放回就绪队尾、挑选下一个可运行上下文，真正的换栈由平台后端挂 PendSV 完成。
+    ///
+    /// 不变量：
+    /// - **根上下文不被抢占**：根没有"被挂起"的登记，只能自己通过 join/yield
+    ///   让出 CPU；否则唤醒后的 fiber 跑完也回不到一个可被调度的根上下文。
+    /// - 队列里没有别的可运行任务时返回 `Stay`（避免把当前 fiber 推回队列却
+    ///   又选中它自己，造成"Running 的任务还在就绪环里"的重复调度）。
+    pub(crate) fn preempt_from_isr(&mut self) -> Result<SwitchPlan, SchedError> {
+        if self.current == NO_TASK {
+            return Ok(SwitchPlan::Stay);
+        }
+        let current = self.current;
+        if self.ready.is_empty() {
+            return Ok(SwitchPlan::Stay);
+        }
+        {
+            let record = self.tasks.get_mut(current);
+            if record.state != TaskState::Running {
+                return Ok(SwitchPlan::Stay);
+            }
+            record.state = TaskState::Ready;
+        }
+        if !self.ready.push_back(current) {
+            // 容量 = 任务表容量，且当前任务刚从 Running 摘出，理论上不可达。
+            return Err(SchedError::InvalidIndex);
+        }
+        self.resolve_next()
+    }
+
     /// park 当前 fiber：直到有人 [`Self::wake`] 才继续；根上下文 park 是 trap。
     pub(crate) fn park(&mut self) -> Result<SwitchPlan, SchedError> {
         if self.current == NO_TASK {
