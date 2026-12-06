@@ -8,7 +8,7 @@ fn render(source: &str) -> String {
         Ok(module) => module,
         Err(errors) => panic!("source should parse: {errors:?}"),
     };
-    render_module_interface(&module).expect("module should render an interface")
+    render_module_interface(&module, source).expect("module should render an interface")
 }
 
 #[test]
@@ -121,7 +121,7 @@ pub fn connect(host: Int, port: Int = 8080) -> Int {
     // readable and a new one round-trips.
     let reparsed = parse_interface_source(&rendered).expect("rendered interface should parse");
     let rerendered =
-        render_module_interface(&reparsed).expect("reparsed interface should render again");
+        render_module_interface(&reparsed, &rendered).expect("reparsed interface should render again");
     assert!(
         rerendered.contains("    retries: Int = 2,"),
         "reparsed interface was:\n{rerendered}"
@@ -131,3 +131,4 @@ pub fn connect(host: Int, port: Int = 8080) -> Int {
         "reparsed interface was:\n{rerendered}"
     );
 }
+
