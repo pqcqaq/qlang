@@ -49,6 +49,10 @@ pub enum MoveReason {
     SpawnTaskHandle,
     CallTaskHandleArgument,
     ReturnTaskHandle,
+    // `Task[T]` 是仿射句柄：join / cancel 与「恰好消费一次」语义一致，
+    // 消费接收者占位（T-01/T-03）。消费后同一路径的再读就是 use-after-move。
+    TaskHandleJoin,
+    TaskHandleCancel,
     // A type with a Drop implementation is not copyable, so reading one of
     // its values by value moves it out of the local that held it.
     MoveDroppableValue,

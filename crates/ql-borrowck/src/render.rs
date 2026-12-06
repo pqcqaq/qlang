@@ -119,6 +119,8 @@ fn render_state(state: &LocalState) -> String {
                     MoveReason::SpawnTaskHandle => "spawn-task".to_owned(),
                     MoveReason::CallTaskHandleArgument => "call-task".to_owned(),
                     MoveReason::ReturnTaskHandle => "return-task".to_owned(),
+                    MoveReason::TaskHandleJoin => "join-task".to_owned(),
+                    MoveReason::TaskHandleCancel => "cancel-task".to_owned(),
                     MoveReason::MoveDroppableValue => "move-drop".to_owned(),
                 })
                 .collect::<Vec<_>>()
@@ -141,6 +143,8 @@ fn render_event(kind: &LocalEventKind) -> String {
             MoveReason::SpawnTaskHandle => "consume(spawn task handle)".to_owned(),
             MoveReason::CallTaskHandleArgument => "consume(call task handle argument)".to_owned(),
             MoveReason::ReturnTaskHandle => "consume(return task handle)".to_owned(),
+            MoveReason::TaskHandleJoin => "consume(join task handle)".to_owned(),
+            MoveReason::TaskHandleCancel => "consume(cancel task handle)".to_owned(),
             MoveReason::MoveDroppableValue => "consume(move drop value)".to_owned(),
         },
     }

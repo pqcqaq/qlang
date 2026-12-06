@@ -651,7 +651,16 @@ impl<'a> BodyAnalyzer<'a> {
             }
             StatementKind::TaskJoin { task, result } => {
                 let mut reporter = reporter;
-                self.read_operand(states, refinements, task, span, reporter.as_deref_mut());
+                // join 消费句柄：第二次 join（含经由字段/静态下标投影与跨函数
+                // 别名的第二次 join）会在这里报 use-after-move。
+                self.consume_task_handle_operand(
+                    states,
+                    refinements,
+                    task,
+                    span,
+                    MoveReason::TaskHandleJoin,
+                    reporter.as_deref_mut(),
+                );
                 if let Some(place) = result
                     && place.projections.is_empty()
                 {
@@ -659,7 +668,14 @@ impl<'a> BodyAnalyzer<'a> {
                 }
             }
             StatementKind::TaskCancel { task } => {
-                self.read_operand(states, refinements, task, span, reporter);
+                self.consume_task_handle_operand(
+                    states,
+                    refinements,
+                    task,
+                    span,
+                    MoveReason::TaskHandleCancel,
+                    reporter,
+                );
             }
             StatementKind::TaskCheckCancelled { task, result } => {
                 let mut reporter = reporter;
@@ -1135,6 +1151,94 @@ impl<'a> BodyAnalyzer<'a> {
                 self.read_operand(states, refinements, operand, span, reporter.as_deref_mut());
             }
         }
+    }
+
+    /// 判断归一化后的移动路径能否被精确跟踪。
+    ///
+    /// 动态下标（`tasks[index]`）在没有索引细化的上下文里只能退化成
+    /// 「动态下标」段，消费这类路径会误伤合法的「先读后原地重建」写法，
+    /// 因此只做读取，并把该子集作为已知缺口记录在报告里。
+    fn is_precise_task_handle_move_path(path: &[MovePathSegment]) -> bool {
+        !path.iter().any(|segment| {
+            matches!(
+                segment,
+                MovePathSegment::DynamicArrayIndexLocal(_)
+                    | MovePathSegment::DynamicArrayIndexPath { .. }
+                    | MovePathSegment::DynamicArrayIndex
+            )
+        })
+    }
+
+    /// 归一化任务语句（`TaskJoin` / `TaskCancel`）的接收者。
+    ///
+    /// MIR 会把 join/cancel 的接收者先物化到临时量（保证接收者先求值），
+    /// 临时量本身没有类型信息，所以这里沿 `immutable_temp_places` 回到被
+    /// 物化的源 place，再走既有的 `task_handle_target_for_operand` 归一化。
+    fn task_statement_operand_target(
+        &self,
+        operand: &Operand,
+        refinements: &[IndexRefinement],
+    ) -> Option<MoveTarget> {
+        if let Some(target) =
+            self.task_handle_target_for_operand_with_refinements(operand, refinements)
+        {
+            return Some(target);
+        }
+        let Operand::Place(place) = operand else {
+            return None;
+        };
+        if !place.projections.is_empty() {
+            return None;
+        }
+        let source = self.immutable_temp_places.get(&place.base)?;
+        self.task_handle_target_for_operand_with_refinements(
+            &Operand::Place(source.clone()),
+            refinements,
+        )
+    }
+
+    ///
+    /// 消费 `join` / `cancel` 的接收者（T-01/T-03：句柄恰好消费一次）。
+    ///
+    /// 复用既有的 moved/consumed 路径判定：`task_handle_target_for_operand`
+    /// 会把字段投影、元组/数组静态下标与跨调用别名归一化到「根局部 + 路径」，
+    /// 第一次消费记录路径移动，第二次消费经 `check_moved_use` 报
+    /// use-after-move；赋值/重新绑定由既有的 `write_move_target` 清除对应
+    /// 路径，不需要另造并行检查器。
+    fn consume_task_handle_operand(
+        &self,
+        states: &mut [LocalState],
+        refinements: &[IndexRefinement],
+        operand: &Operand,
+        span: ql_span::Span,
+        reason: MoveReason,
+        reporter: Option<&mut Reporter>,
+    ) {
+        let mut reporter = reporter;
+        let target = self
+            .task_statement_operand_target(operand, refinements)
+            .filter(|target| Self::is_precise_task_handle_move_path(&target.path));
+        let Some(target) = target else {
+            // 非 Task 操作数（typeck 已报错后的恢复路径）或无法精确归一化
+            // 的动态下标：退化为只读，保持改动前的行为。
+            self.read_operand(states, refinements, operand, span, reporter);
+            return;
+        };
+        self.check_moved_use(
+            states,
+            target.local,
+            &target.path,
+            UseSite::normal(span),
+            reporter.as_deref_mut(),
+        );
+        self.apply_consume(
+            states,
+            target.local,
+            &target.path,
+            span,
+            reason,
+            reporter.as_deref_mut(),
+        );
     }
 
     fn classify_move_receiver_operand(
@@ -4762,6 +4866,8 @@ fn render_move_origin(origin: &MoveOrigin) -> String {
             "consumed here by a `Task[...]` call argument".to_owned()
         }
         MoveReason::ReturnTaskHandle => "consumed here by `return`".to_owned(),
+        MoveReason::TaskHandleJoin => "consumed here by `join`".to_owned(),
+        MoveReason::TaskHandleCancel => "consumed here by `cancel`".to_owned(),
         MoveReason::MoveDroppableValue => {
             "consumed here because the type has a `Drop` implementation and is not copyable"
                 .to_owned()
