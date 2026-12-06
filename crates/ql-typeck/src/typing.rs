@@ -2661,9 +2661,14 @@ impl<'a> Checker<'a> {
             ql_hir::ArrayLen::Known(len) => TyArrayLen::Known(*len),
             ql_hir::ArrayLen::Generic(name) => {
                 if !self.is_array_length_generic_in_scope(name, len_span) {
+                    let note = if self.is_non_literal_const(name) {
+                        "；这个 `const` 的初值不是整数字面量，长度位置只能直接使用整数字面量或整数字面量 `const`"
+                    } else {
+                        ""
+                    };
                     self.diagnostics.push(
                         Diagnostic::error(format!(
-                            "array repeat length `{name}` must be an array length generic"
+                            "array repeat length `{name}` must be an array length generic{note}"
                         ))
                         .with_label(Label::new(len_span).with_message("repeat length here")),
                     );
@@ -2698,6 +2703,24 @@ impl<'a> Checker<'a> {
 
     fn is_array_length_generic_in_scope(&self, name: &str, _span: Span) -> bool {
         self.current_array_length_generics.contains(name)
+    }
+
+    /// 这个名字是不是「存在同名 `const`、但初值不是整数字面量」。
+    ///
+    /// HIR lowering 只把整数字面量初值的模块级 `const` 折成具体长度，其余保留
+    /// 名字；这种情况下报「必须是长度泛型」会误导（名字确实是个常量），所以
+    /// 额外说清楚长度位置接受哪两种写法。
+    fn is_non_literal_const(&self, name: &str) -> bool {
+        self.module
+            .items
+            .iter()
+            .any(|&item_id| match &self.module.item(item_id).kind {
+                ItemKind::Const(global) => {
+                    global.name == name
+                        && !matches!(self.module.expr(global.value).kind, ExprKind::Integer(_))
+                }
+                _ => false,
+            })
     }
 
     fn check_bracket(&mut self, expr_id: ExprId, target: ExprId, items: &[ExprId]) -> Ty {

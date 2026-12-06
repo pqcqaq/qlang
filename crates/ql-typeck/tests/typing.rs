@@ -105,6 +105,45 @@ fn repeat_bad[T, N](value: T) -> [T; 3] {
 }
 
 #[test]
+fn accepts_const_backed_repeat_array_lengths() {
+    let diagnostics = diagnostic_messages(
+        r#"
+const CAP: Int = 3
+
+fn repeated() -> Int {
+    let values: [Int; CAP] = [7; CAP]
+    return values[0] + CAP
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected integer-literal `const` to resolve as a repeat array length, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_non_literal_const_repeat_array_length() {
+    let diagnostics = diagnostic_messages(
+        r#"
+const CAP: Int = 1 + 2
+
+fn repeated() -> Int {
+    let values: [Int; 3] = [7; CAP]
+    return values[0]
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| message
+            == "array repeat length `CAP` must be an array length generic；这个 `const` 的初值不是整数字面量，长度位置只能直接使用整数字面量或整数字面量 `const`"),
+        "expected the non-literal `const` length diagnostic to explain the limit, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn accepts_discarded_if_statement_branch_values_without_unifying_types() {
     let diagnostics = diagnostic_messages(
         r#"

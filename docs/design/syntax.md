@@ -453,6 +453,7 @@ fn main() -> Int {
 - 长度实参来自调用点的具体数组类型，或上下文里已知的数组类型；推不出来时按“需要具体数组长度”报诊断，不会落到后端。
 - `extend` 块的泛型参数可以从目标类型隐式读出：`extend [Int; N] { fn head(self) -> Int { ... } }` 的 `N`、`extend [T, N] [T; N] { fn first(self) -> T { ... } }` 的 `T`/`N` 都不必在 `extend` 头里重写；方法按接收者的具体长度各实例化一份。
 - 跨包导出的长度泛型函数（`.qi` 里带 `[N]`）可用；跨包数组 `extend` 方法不桥接，消费者会得到 ``unknown member `m` on type `[Int; N]` ``。
+- 数组长度位置可以写整数字面量、长度泛型参数，或**初值是整数字面量的模块级 `const`**（实测于 2026-12-06）：`const CAP: Int = 5` 之后 `[Int; CAP]`、`[1; CAP]` 都按 5 折叠；零长度 `[Int; 0]`、`[0; 0]`、`[]` 合法。初值不是整数字面量的 `const`（如 `const N: Int = 2 + 2`）在长度位置不被折叠：重复数组字面量报 ``array repeat length `N` must be an array length generic``（note 说明长度位置只能用整数字面量或整数字面量 `const`），数组类型位置则保留未解析长度名。
 - 仍不支持长度表达式：`[Int; 3 + 1]`、`[Int; N + 1]` 在语法层就报 `expected ] after array type`（R10 显式 out of scope）。
 - `fn f[N]() -> Int` 这种没有长度位置的泛型参数无法在调用点给出值实参（`f[3]()` 不是合法语法）。
 

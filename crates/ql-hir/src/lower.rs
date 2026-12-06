@@ -157,10 +157,14 @@ impl Lowerer {
             .truncate(self.active_generics.len() - count);
     }
 
-    /// 解析 `[T; NAME]` 的长度。字面量最优先；然后是当前声明作用域里的泛型
-    /// 参数（实例化前没有具体值，必须留给 mono 折叠）；最后才看模块级整数
-    /// 字面量 `const`。泛型优先于 `const` 是为了让同名 `const N` 不劫持
-    /// `struct S[N] { xs: [Int; N] }` 的字段类型。
+    /// 解析 `[T; NAME]` 与 `[value; NAME]` 的长度。字面量最优先；然后是当前
+    /// 声明作用域里的泛型参数（实例化前没有具体值，必须留给 mono 折叠）；
+    /// 最后才看模块级整数字面量 `const`。泛型优先于 `const` 是为了让同名
+    /// `const N` 不劫持 `struct S[N] { xs: [Int; N] }` 的字段类型。
+    ///
+    /// 长度位置永远不可能引用局部变量（重复数组的长度不是运行期表达式），
+    /// 所以这里只按模块级名字折叠，不考虑函数内同名局部绑定遮蔽 `const`；
+    /// 真要用运行期值当长度本来就会被 typeck 拒绝。
     fn array_length(&self, len: &str) -> ArrayLen {
         if let Some(len) = ast::parse_usize_literal(len) {
             return ArrayLen::Known(len);
@@ -569,9 +573,7 @@ impl Lowerer {
                 len_span,
             } => ExprKind::RepeatArray {
                 value: self.lower_expr(value),
-                len: ast::parse_usize_literal(len)
-                    .map(ArrayLen::Known)
-                    .unwrap_or_else(|| ArrayLen::Generic(len.clone())),
+                len: self.array_length(len),
                 len_span: *len_span,
             },
             ast::ExprKind::Block(block) => ExprKind::Block(self.lower_block(block)),

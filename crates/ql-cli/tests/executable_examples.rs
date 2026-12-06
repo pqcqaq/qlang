@@ -574,6 +574,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/114_const_array_length_field.ql",
             expected_exit: 41,
         },
+        ExecutableExampleCase {
+            name: "const_array_repeat_length",
+            source_relative: "ramdon_tests/executable_examples/115_const_array_repeat_length.ql",
+            expected_exit: 41,
+        },
     ];
 
     assert_example_cases_run(
