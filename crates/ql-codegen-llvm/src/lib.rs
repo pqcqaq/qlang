@@ -9,6 +9,7 @@ mod api;
 mod emitter;
 mod error;
 mod layout;
+mod legacy_hooks;
 mod literals;
 mod mono;
 mod naming;

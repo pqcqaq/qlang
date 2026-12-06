@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ql_analysis::analyze_source;
 use ql_codegen_llvm::{CodegenInput, CodegenMode, emit_module};
 use ql_diagnostics::{Diagnostic, Label};
-use ql_runtime::{RuntimeCapability, collect_runtime_hook_signatures};
+use ql_runtime::RuntimeCapability;
 
 use crate::ffi::{
     CHeaderArtifact, CHeaderError, CHeaderOptions, CHeaderSurface, emit_c_header_from_analysis,
@@ -394,7 +394,6 @@ fn prepare_build_codegen(
 
     let exported_symbols = exported_symbols_for_emit(&analysis, emit)?;
     let runtime_diagnostics = runtime_requirement_diagnostics(&analysis, emit);
-    let runtime_hooks = collect_runtime_hooks_for_codegen(&analysis, emit);
     let module_name = module_symbol_identity(path, module_identity);
     let source_file = default_module_name(path);
     let ir = match catch_unwind(AssertUnwindSafe(|| {
@@ -407,7 +406,6 @@ fn prepare_build_codegen(
             mir: analysis.mir(),
             resolution: analysis.resolution(),
             typeck: analysis.typeck(),
-            runtime_hooks: &runtime_hooks,
         })
     })) {
         Ok(Ok(ir)) => {
@@ -491,44 +489,6 @@ fn exported_symbols_for_emit(
         ));
     }
     Ok(symbols)
-}
-
-fn collect_runtime_hooks_for_codegen(
-    analysis: &ql_analysis::Analysis,
-    emit: BuildEmit,
-) -> Vec<ql_runtime::RuntimeHookSignature> {
-    let mut runtime_capabilities = analysis
-        .runtime_requirements()
-        .iter()
-        .map(|requirement| requirement.capability)
-        .collect::<Vec<_>>();
-    if emit_requires_async_main_runtime_hooks(analysis, emit) {
-        if !runtime_capabilities.contains(&RuntimeCapability::TaskSpawn) {
-            runtime_capabilities.push(RuntimeCapability::TaskSpawn);
-        }
-        if !runtime_capabilities.contains(&RuntimeCapability::TaskAwait) {
-            runtime_capabilities.push(RuntimeCapability::TaskAwait);
-        }
-    }
-    collect_runtime_hook_signatures(runtime_capabilities)
-}
-
-fn emit_requires_async_main_runtime_hooks(
-    analysis: &ql_analysis::Analysis,
-    emit: BuildEmit,
-) -> bool {
-    matches!(
-        emit,
-        BuildEmit::Executable | BuildEmit::LlvmIr | BuildEmit::Object
-    ) && analysis
-        .hir()
-        .items
-        .iter()
-        .filter_map(|&item_id| match &analysis.hir().item(item_id).kind {
-            ql_hir::ItemKind::Function(function) => Some(function),
-            _ => None,
-        })
-        .any(|function| function.name == "main" && function.is_async)
 }
 
 fn resolve_build_outputs(
@@ -744,63 +704,25 @@ fn runtime_requirement_diagnostic(
         .map(|message| Diagnostic::error(message).with_label(Label::new(requirement.span)))
 }
 
-fn runtime_requirement_message(
-    capability: RuntimeCapability,
-    emit: BuildEmit,
-) -> Option<&'static str> {
+fn runtime_requirement_message(capability: RuntimeCapability, emit: BuildEmit) -> Option<&'static str> {
+    // fiber 任务 ABI 只对会产出机器码/IR 的构建生效；接口、头文件等纯描述
+    // 产物不需要链接 ql-runtime。
+    let produces_code = matches!(
+        emit,
+        BuildEmit::StaticLibrary
+            | BuildEmit::DynamicLibrary
+            | BuildEmit::Executable
+            | BuildEmit::LlvmIr
+            | BuildEmit::Assembly
+            | BuildEmit::Object
+    );
     match capability {
-        // The current async subset is open for staticlib, dylib, llvm-ir, assembly, object,
-        // and executable builds.
-        RuntimeCapability::AsyncFunctionBodies
-        | RuntimeCapability::TaskAwait
-        | RuntimeCapability::TaskSpawn
-        | RuntimeCapability::FiberTaskSpawn
-        | RuntimeCapability::FiberTaskScope
-            if matches!(
-                emit,
-                BuildEmit::StaticLibrary
-                    | BuildEmit::DynamicLibrary
-                    | BuildEmit::Executable
-                    | BuildEmit::LlvmIr
-                    | BuildEmit::Assembly
-                    | BuildEmit::Object
-            ) =>
-        {
-            None
-        }
-        RuntimeCapability::AsyncIteration
-            if matches!(
-                emit,
-                BuildEmit::StaticLibrary
-                    | BuildEmit::DynamicLibrary
-                    | BuildEmit::Executable
-                    | BuildEmit::LlvmIr
-                    | BuildEmit::Assembly
-                    | BuildEmit::Object
-            ) =>
-        {
-            None
-        }
-        RuntimeCapability::AsyncFunctionBodies => {
-            Some("LLVM IR backend foundation does not support `async fn` yet")
-        }
-        RuntimeCapability::TaskSpawn => {
-            Some("LLVM IR backend foundation does not support `spawn` yet")
-        }
-        RuntimeCapability::TaskAwait => {
-            Some("LLVM IR backend foundation does not support `await` yet")
-        }
-        RuntimeCapability::AsyncIteration => {
-            Some("LLVM IR backend foundation does not support `for await` lowering yet")
-        }
-        // fiber task ABI 只对会产出机器码/IR 的构建生效；接口、头文件等纯描述
-        // 产物不需要它。
+        RuntimeCapability::FiberTaskSpawn | RuntimeCapability::FiberTaskScope if produces_code => None,
         RuntimeCapability::FiberTaskSpawn | RuntimeCapability::FiberTaskScope => {
             Some("fiber tasks require a build that can link the ql-runtime task ABI")
         }
     }
 }
-
 fn merge_unique_diagnostics(
     mut diagnostics: Vec<Diagnostic>,
     additions: &[Diagnostic],

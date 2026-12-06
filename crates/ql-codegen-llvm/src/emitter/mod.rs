@@ -10,7 +10,7 @@ use ql_hir::{FunctionRef, ItemId, ItemKind, Param, PatternKind};
 use ql_mir::{self as mir};
 use ql_mir::{Constant, LocalOrigin, Operand, Place, Rvalue, StatementKind, TerminatorKind};
 use ql_resolve::{BuiltinType, TypeResolution};
-use ql_runtime::{RuntimeHook, RuntimeHookSignature};
+use crate::legacy_hooks::{RuntimeHook, RuntimeHookSignature};
 use ql_span::Span;
 use ql_typeck::{MethodTarget, Ty, TyArrayLen, lower_type, structurally_comparable};
 use std::cell::RefCell;
@@ -5234,12 +5234,6 @@ impl<'a> ModuleEmitter<'a> {
             output.push_str("declare i32 @memcmp(ptr, ptr, i64)\n");
         }
 
-        if !self.input.runtime_hooks.is_empty() {
-            output.push('\n');
-            self.render_runtime_hook_declarations(&mut output);
-            self.render_runtime_heap_declarations(&mut output);
-            self.render_program_runtime_support(&mut output);
-        }
 
         if !self.string_literal_llvm_names.is_empty() {
             output.push('\n');
@@ -5416,153 +5410,20 @@ impl<'a> ModuleEmitter<'a> {
         output.push_str("}\n");
     }
 
-    fn render_runtime_hook_declarations(&self, output: &mut String) {
-        for signature in self.input.runtime_hooks {
-            if self.should_inline_runtime_hook(signature.hook) {
-                continue;
-            }
-            let _ = writeln!(output, "{}", signature.render_llvm_declaration());
-        }
+    /// 旧 async hook 已退休（语言面移除、符号不再声明/定义）：恒为 false，
+    /// 让不可达的遗留 lowering 分支走"不支持"诊断而不是发射调用。
+    fn has_runtime_hook(&self, _hook: RuntimeHook) -> bool {
+        false
     }
 
-    fn render_runtime_heap_declarations(&self, output: &mut String) {
-        if self.input.runtime_hooks.is_empty() {
-            return;
-        }
-        output.push_str("declare ptr @malloc(i64)\n");
-        output.push_str("declare void @free(ptr)\n");
-    }
 
-    fn render_program_runtime_support(&self, output: &mut String) {
-        if !self.should_inline_runtime_support() {
-            return;
-        }
-        let needs_task_runtime = self.has_runtime_hook(RuntimeHook::AsyncTaskCreate)
-            || self.has_runtime_hook(RuntimeHook::ExecutorSpawn)
-            || self.has_runtime_hook(RuntimeHook::TaskAwait)
-            || self.has_runtime_hook(RuntimeHook::TaskResultRelease);
-        let needs_async_iter_stub = self.has_runtime_hook(RuntimeHook::AsyncIterNext);
 
-        if !needs_task_runtime && !needs_async_iter_stub {
-            return;
-        }
-
-        output.push('\n');
-
-        if needs_task_runtime {
-            output.push_str("define ptr @qlrt_async_frame_alloc(i64 %size, i64 %align) {\n");
-            output.push_str("entry:\n");
-            output.push_str("  %frame_is_zero = icmp eq i64 %size, 0\n");
-            output.push_str("  %frame_alloc_size = select i1 %frame_is_zero, i64 1, i64 %size\n");
-            output.push_str("  %frame = call ptr @malloc(i64 %frame_alloc_size)\n");
-            output.push_str("  ret ptr %frame\n");
-            output.push_str("}\n\n");
-
-            output.push_str("define ptr @qlrt_async_task_create(ptr %entry_fn, ptr %frame) {\n");
-            output.push_str("entry:\n");
-            output.push_str("  %task_end = getelementptr { ptr, ptr, ptr }, ptr null, i32 1\n");
-            output.push_str("  %task_size = ptrtoint ptr %task_end to i64\n");
-            output.push_str("  %task = call ptr @malloc(i64 %task_size)\n");
-            output.push_str(
-                "  %task_entry_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 0\n",
-            );
-            output.push_str("  store ptr %entry_fn, ptr %task_entry_ptr\n");
-            output.push_str(
-                "  %task_frame_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 1\n",
-            );
-            output.push_str("  store ptr %frame, ptr %task_frame_ptr\n");
-            output.push_str(
-                "  %task_result_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 2\n",
-            );
-            output.push_str("  store ptr null, ptr %task_result_ptr\n");
-            output.push_str("  ret ptr %task\n");
-            output.push_str("}\n\n");
-
-            output.push_str("define ptr @qlrt_executor_spawn(ptr %executor, ptr %task) {\n");
-            output.push_str("entry:\n");
-            output.push_str(
-                "  %task_entry_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 0\n",
-            );
-            output.push_str("  %task_entry = load ptr, ptr %task_entry_ptr\n");
-            output.push_str("  %task_started = icmp eq ptr %task_entry, null\n");
-            output.push_str("  br i1 %task_started, label %done, label %start\n\n");
-            output.push_str("start:\n");
-            output.push_str(
-                "  %task_frame_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 1\n",
-            );
-            output.push_str("  %task_frame = load ptr, ptr %task_frame_ptr\n");
-            output.push_str("  %task_result = call ptr %task_entry(ptr %task_frame)\n");
-            output.push_str("  call void @free(ptr %task_frame)\n");
-            output.push_str("  store ptr null, ptr %task_entry_ptr\n");
-            output.push_str("  store ptr null, ptr %task_frame_ptr\n");
-            output.push_str(
-                "  %task_result_ptr = getelementptr inbounds { ptr, ptr, ptr }, ptr %task, i32 0, i32 2\n",
-            );
-            output.push_str("  store ptr %task_result, ptr %task_result_ptr\n");
-            output.push_str("  br label %done\n\n");
-            output.push_str("done:\n");
-            output.push_str("  ret ptr %task\n");
-            output.push_str("}\n\n");
-
-            output.push_str("define ptr @qlrt_task_await(ptr %handle) {\n");
-            output.push_str("entry:\n");
-            output.push_str("  %started = call ptr @qlrt_executor_spawn(ptr null, ptr %handle)\n");
-            output.push_str(
-                "  %result_ptr_slot = getelementptr inbounds { ptr, ptr, ptr }, ptr %started, i32 0, i32 2\n",
-            );
-            output.push_str("  %result_ptr = load ptr, ptr %result_ptr_slot\n");
-            output.push_str("  call void @free(ptr %started)\n");
-            output.push_str("  ret ptr %result_ptr\n");
-            output.push_str("}\n\n");
-
-            output.push_str("define void @qlrt_task_result_release(ptr %result) {\n");
-            output.push_str("entry:\n");
-            output.push_str("  call void @free(ptr %result)\n");
-            output.push_str("  ret void\n");
-            output.push_str("}\n");
-        }
-
-        if needs_async_iter_stub {
-            if needs_task_runtime {
-                output.push('\n');
-            }
-            output.push_str("define ptr @qlrt_async_iter_next(ptr %iterator) {\n");
-            output.push_str("entry:\n");
-            output.push_str("  ret ptr null\n");
-            output.push_str("}\n");
-        }
-    }
-
-    fn has_runtime_hook(&self, hook: RuntimeHook) -> bool {
-        self.input
-            .runtime_hooks
-            .iter()
-            .any(|signature| signature.hook == hook)
-    }
-
-    fn should_inline_runtime_support(&self) -> bool {
-        self.input.mode == CodegenMode::Program || self.input.inline_runtime_support
-    }
-
-    fn should_inline_runtime_hook(&self, hook: RuntimeHook) -> bool {
-        self.should_inline_runtime_support()
-            && matches!(
-                hook,
-                RuntimeHook::AsyncFrameAlloc
-                    | RuntimeHook::AsyncTaskCreate
-                    | RuntimeHook::ExecutorSpawn
-                    | RuntimeHook::TaskAwait
-                    | RuntimeHook::TaskResultRelease
-                    | RuntimeHook::AsyncIterNext
-            )
-    }
-
-    pub(crate) fn runtime_hook_signature(&self, hook: RuntimeHook) -> Option<RuntimeHookSignature> {
-        self.input
-            .runtime_hooks
-            .iter()
-            .copied()
-            .find(|signature| signature.hook == hook)
+    /// 退休 hook 没有签名：遗留 lowering 只会在不可达分支里查它。
+    pub(crate) fn runtime_hook_signature(
+        &self,
+        _hook: RuntimeHook,
+    ) -> Option<RuntimeHookSignature> {
+        None
     }
 
     fn render_declaration(&self, output: &mut String, function: &FunctionSignature) {

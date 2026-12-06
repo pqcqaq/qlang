@@ -2,7 +2,6 @@ use std::fs;
 use std::path::Path;
 
 use ql_analysis::analyze_source as analyze_semantics;
-use ql_runtime::{collect_runtime_hook_signatures, collect_runtime_hooks};
 
 use crate::cli_diagnostics::print_diagnostics;
 
@@ -117,26 +116,6 @@ pub(crate) fn render_runtime_requirements(analysis: &ql_analysis::Analysis) -> S
             requirement.capability.stable_name(),
             requirement.span,
             requirement.capability.description(),
-        ));
-    }
-    let capabilities = analysis
-        .runtime_requirements()
-        .iter()
-        .map(|requirement| requirement.capability)
-        .collect::<Vec<_>>();
-    for hook in collect_runtime_hooks(capabilities.iter().copied()) {
-        rendered.push_str(&format!(
-            "runtime hook: {} -> {} ({})\n",
-            hook.stable_name(),
-            hook.symbol_name(),
-            hook.description(),
-        ));
-    }
-    for signature in collect_runtime_hook_signatures(capabilities.iter().copied()) {
-        rendered.push_str(&format!(
-            "runtime hook abi: {} {}\n",
-            signature.hook.stable_name(),
-            signature.render_contract(),
         ));
     }
     rendered

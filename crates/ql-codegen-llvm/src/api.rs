@@ -4,7 +4,6 @@ use crate::error::CodegenError;
 use ql_hir::{self as hir};
 use ql_mir::{self as mir};
 use ql_resolve::ResolutionMap;
-use ql_runtime::RuntimeHookSignature;
 use ql_typeck::TypeckResult;
 
 use crate::emitter::ModuleEmitter;
@@ -30,7 +29,6 @@ pub struct CodegenInput<'a> {
     pub mir: &'a mir::MirModule,
     pub resolution: &'a ResolutionMap,
     pub typeck: &'a TypeckResult,
-    pub runtime_hooks: &'a [RuntimeHookSignature],
 }
 
 pub fn emit_module(input: CodegenInput<'_>) -> Result<String, CodegenError> {

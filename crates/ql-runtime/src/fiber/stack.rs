@@ -111,7 +111,7 @@ impl Stack {
         // 保护页分配要走一次 VirtualAlloc/mmap，单次约 4 μs；不缓存会让
         // 每次 `go` 都付这笔钱。缓存只存本线程、只在默认大小时命中。
         if size == DEFAULT_STACK_SIZE
-            && let Some(mut cached) = take_cached_stack()
+            && let Some(cached) = take_cached_stack()
         {
             cached.write_canary();
             return cached;

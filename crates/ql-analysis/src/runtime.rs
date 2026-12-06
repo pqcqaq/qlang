@@ -85,9 +85,6 @@ impl<'a> RuntimeRequirementCollector<'a> {
     }
 
     fn visit_function(&mut self, function: &Function) {
-        if function.is_async && function.body.is_some() {
-            self.push(RuntimeCapability::AsyncFunctionBodies, function.span);
-        }
         if let Some(body) = function.body {
             self.visit_block(body);
         }
@@ -108,16 +105,8 @@ impl<'a> RuntimeRequirementCollector<'a> {
                 }
                 StmtKind::Loop { body } => self.visit_block(*body),
                 StmtKind::For {
-                    is_await,
-                    iterable,
-                    body,
-                    ..
+                    iterable, body, ..
                 } => {
-                    if *is_await {
-                        let operator_span = self.for_await_operator_span(stmt.span);
-                        self.push(RuntimeCapability::AsyncIteration, operator_span);
-                        self.push(RuntimeCapability::TaskAwait, operator_span);
-                    }
                     self.visit_expr(*iterable);
                     self.visit_block(*body);
                 }
@@ -213,20 +202,8 @@ impl<'a> RuntimeRequirementCollector<'a> {
                 self.visit_expr(*left);
                 self.visit_expr(*right);
             }
-            ExprKind::Unary { op, expr: inner } => {
-                match op {
-                    ql_ast::UnaryOp::Not => {}
-                    ql_ast::UnaryOp::Await => {
-                        self.push(RuntimeCapability::TaskAwait, self.root_span(expr.span));
-                    }
-                    ql_ast::UnaryOp::Spawn => {
-                        self.push(RuntimeCapability::TaskSpawn, self.root_span(expr.span));
-                    }
-                    ql_ast::UnaryOp::Neg => {}
-                    ql_ast::UnaryOp::BitNot => {}
-                    ql_ast::UnaryOp::Deref => {}
-                    ql_ast::UnaryOp::AddressOf => {}
-                }
+            ExprKind::Unary { expr: inner, .. } => {
+                // 旧 await/spawn 一元运算符已从语言面移除，不再产生运行时能力。
                 self.visit_expr(*inner);
             }
             ExprKind::Question(inner) => self.visit_expr(*inner),
@@ -256,6 +233,7 @@ impl<'a> RuntimeRequirementCollector<'a> {
         span
     }
 
+    #[allow(dead_code)]
     fn for_await_operator_span(&self, stmt_span: Span) -> Span {
         let fallback = self.root_span(stmt_span);
         let Some(stmt_text) = self.source.get(stmt_span.start..stmt_span.end) else {
@@ -284,6 +262,7 @@ impl<'a> RuntimeRequirementCollector<'a> {
     }
 }
 
+#[allow(dead_code)]
 fn skip_whitespace_prefix(text: &str, mut offset: usize) -> usize {
     while let Some(ch) = text.get(offset..).and_then(|rest| rest.chars().next()) {
         if !ch.is_whitespace() {

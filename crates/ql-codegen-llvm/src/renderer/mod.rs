@@ -6,7 +6,7 @@ use ql_hir::{FunctionRef, ItemId, ItemKind, PatternKind};
 use ql_mir::{self as mir};
 use ql_mir::{Constant, LocalOrigin, Operand, Place, Rvalue, StatementKind, TerminatorKind};
 use ql_resolve::{BuiltinType, ValueResolution};
-use ql_runtime::RuntimeHook;
+use crate::legacy_hooks::RuntimeHook;
 use ql_span::Span;
 use ql_typeck::{Ty, TyArrayLen, lower_type};
 use std::collections::{HashMap, HashSet};
