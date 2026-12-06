@@ -613,6 +613,11 @@ pub(crate) unsafe fn cancel(task: *mut QlTask) {
 ///
 /// `task` 必须是存活句柄。
 pub(crate) unsafe fn cancelled(task: *mut QlTask) -> bool {
+    // 根 fiber 没有 QlTask 记录（`qlrt_task_self` 返回 null），根上下文永远不会
+    // 被置取消位；因此对 null 查询返回 false 而不是触发校验 trap（S-09）。
+    if task.is_null() {
+        return false;
+    }
     unsafe {
         validate(task);
         (*task).cancelled

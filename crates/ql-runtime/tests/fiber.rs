@@ -472,3 +472,25 @@ fn run_child_probe(extra_env: &[(&str, &str)], expect: &str) {
         "child probe diagnostic must contain {expect:?}, stderr = {stderr}"
     );
 }
+
+#[test]
+fn try_join_false_then_detach_composes_the_abi() {
+    let counter = AtomicUsize::new(0);
+    let baseline = live_task_count();
+    let task = unsafe { spawn_with(increment_counter, &counter, 0, 0) };
+    // try_join 只是非阻塞查询：任务未结束时返回 false，句柄并未被消费。
+    assert!(!unsafe { qlrt_task_try_join(task) });
+    // A-03：未完成 → 转后台（detach），结果丢弃、运行时负责收尾。
+    unsafe { qlrt_task_detach(task) };
+    flush_graveyard();
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    assert_eq!(live_task_count(), baseline);
+}
+
+#[test]
+fn cancelled_query_of_the_root_fiber_is_false_instead_of_trapping() {
+    // 根 fiber 没有任务记录（`qlrt_task_self` 返回 null）：根上下文永远不会被
+    // 置取消位，因此 std.task.cancelled() 在根上下文里必须得到 false（S-09）。
+    assert!(unsafe { qlrt_task_self() }.is_null());
+    assert!(!unsafe { qlrt_task_cancelled(ptr::null_mut()) });
+}

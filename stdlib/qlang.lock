@@ -196,6 +196,19 @@
     },
     {
       "default_profile": null,
+      "dependencies": [],
+      "manifest_path": "packages/task/qlang.toml",
+      "package_name": "std.task",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/task/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
       "dependencies": [
         "packages/array/qlang.toml",
         "packages/core/qlang.toml",
@@ -236,6 +249,7 @@
     "packages/hashmap/qlang.toml",
     "packages/out/qlang.toml",
     "packages/in/qlang.toml",
+    "packages/task/qlang.toml",
     "examples/starter/qlang.toml"
   ]
 }

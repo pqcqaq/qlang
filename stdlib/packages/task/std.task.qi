@@ -1,0 +1,11 @@
+// qlang interface v1
+// package: std.task
+
+// source: src/lib.ql
+package std.task
+
+pub fn yield() -> Void
+
+pub fn cancelled() -> Bool
+
+pub fn detach[T](task: Task[T]) -> Void
