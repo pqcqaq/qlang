@@ -145,7 +145,6 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 | G14 | 从“外层没有 `Drop`、但字段（或数组元素、元组槽位）有”的容器里把那个字段搬出（`take(boxed.inner)`、`return boxed.inner`、`[boxed.inner, ..]`、`take(arr[0])`） | **今天直接报错**：`cannot move out of field `inner` of `boxed` because type `Holder` owns a value of type `Inner`, which has a destructor`（2026-12-05 实测，`target/gendrop-audit/probe/p5e_field_move_double_drop` 从 run 207 变 check exit 1） | `reject_field_move_out_of_a_drop_type`（`crates/ql-borrowck/src/analyze.rs:842`）已将守卫从“外层类型 Drop”改成“`needs_drop(移动的字段类型)` 且 `contains_ty(外层类型)`”的对，此前只在 `BindPattern` 一处调用、所以呼叫参数/返回/聚合文字量都漏过；现在改在 `read_or_consume_operand`（所有按值操作数的入口）里判定 | 已修 |
 | G16 | 只给某个实例化写了 `impl Drop for Holder[Int]`，却把它当成 `Holder[U8]`/`Holder[Bool]` 的析构函数 | **已修**：只对被声明的那个类型生效，别的实例化没有析构函数（`p19_partial_inst_scope` 从 run 200（LIVE=2）变 run 0（LIVE=0）、`p7b_inst_size_mismatch` 从 run 101 变 run 1） | `DropImpls` 的 `targets` 键从 `ItemId` 改成 `(ItemId, Vec<Ty>)`，`method(ty)` 逐字匹配类型实参（`crates/ql-typeck/src/drop_impl.rs`）；重复实现的判定同样按（item, 实参）而不是按 item，所以两个实例化可以各写一个析构函数。codegen 侧由 `SignatureTable::destructor_for` 严格按"接收者类型 == 被销毁类型"选，找不到就不发调用（`b6c04226`）。注意 `owning_items`（"靠字段拥有东西"）仍是声明级属性、对每个实例化成立，只有 `impl Drop` 是"某个类型"的属性 | 已修 |
 | G15 | 有析构（含只靠字段析构）的类型上声明按值 `self` 接收者的方法（`pub fn wrap(self)`、`pub fn peek(self)`） | **今天直接报错**：``Owner` owns a value with a destructor, so the value is not copyable, and `wrap` takes it by value: a `self` receiver copies the owner, so the copy is destroyed while the caller still destroys the original`（2026-12-05 实测，`F:\qlang\target\lead13\p40\main.ql` 从 run 42 变 check exit 1） | 按值 `self` 是位拷贝：被调方拿到一份拷贝，转发给 `move self` 方法或返回时那份拷贝被析构，调用方自己的原值在作用域出口再析构一次。`check_owning_receivers`（`crates/ql-typeck/src/drop_impl.rs`）在声明点按 `needs_drop(self 类型)` 判定，只有裸 `self` 被拒；`move self`（移动）、`var self`/`&mut self`（原地写借用）、`&self`（只读借用，调用点不要求可写 place）都放行。`std.out` 的 `Line::len` 由此改成 `&self`（它只读 `record`，写成 `var self` 会让 `let line: Line = ...` 调不了，等于把只读方法错标成可变）；其余 stdlib 方法本来就是 `move self`/`var self`/`&self`。`var self` 再转发给 `move self` 方法仍会二次析构（`probe-self/var_self.ql` run 43 = 2 次），那是 `var self` 借用语义的独立缺口 | 已修 |
-eeds_drop(self 类型) 判定，self 一律拒绝，move self/ar self 放行；std.out 的 Line::len 由此改成 ar self，其余 stdlib 方法本来就是 move self/ar self。ar self 再转发给 move self 方法仍会二次析构（probe-self/var_self.ql run 43 = 2 次），那是 ar self 借用语义的独立缺口 | 已修 |
 
 三条结构性观察比单条 gap 更重要：
 
@@ -302,7 +301,7 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
 
 2. **返回堆值就是转移所有权，没有 opt-in 语法**。`fn open(path, mode) -> File` 返回的是一个新值，调用方成为它的所有者；没有 `unique_ptr`、没有 `#[must_consume]`、没有 `Result<File, _>` 上的所有权标注。今天这条已经按目标成立：G3（返回 droppable 局部）已修（`crates/ql-mir/src/lower.rs:1139` 在 `return` 之后清 `$drop_flag`），而 `open` 返回的 `File` 带 `impl Drop`、不可复制，`Result[File, IoError]` 里也只是一个 `File`。
 
-3. **`free` / `close` 在所有权结束时消失**。`close_file` 是过渡替身（`stdlib-api.md` 规则 9），`free_string` 是 `String` 豁免的出口（`destructors.md` 第七节）。**`String` 的豁免是本节唯一一处"所有权不覆盖"**：`let a = "x"; let b = a` 之后两个 `String` 共用一块缓冲、没有 `Drop`、谁都可以忘掉 `free_string`（`target/own-doc/p9_string_copy.ql` 与 `p36_droppable_holds_string.ql` 共同证明：一个 droppable struct **可以**持有一个它不拥有的 `String`，check ok）。这条豁免的成本是"`String` 不是资源"，收益是"不用改 ABI、不用给 `String` 加引用计数"。本文接受它，因为替代方案（`String` 有 `Drop`）会立刻撞上 G1（每一个 `String` 复制都是双 free）。
+3. **`free` / `close` 在所有权结束时消失**。`close_file` 是过渡替身（`stdlib-api.md` 规则 9），`free_string` 是 `String` 豁免的显式出口（`destructors.md` 第七节），2026-12-05 起 fail-closed：误释放返回非零、不崩进程（见 [standard-library.md](standard-library.md) 第七节）。**`String` 的豁免是本节唯一一处"所有权不覆盖"**：`let a = "x"; let b = a` 之后两个 `String` 共用一块缓冲、没有 `Drop`、谁都可以忘掉 `free_string`（`target/own-doc/p9_string_copy.ql` 与 `p36_droppable_holds_string.ql` 共同证明：一个 droppable struct **可以**持有一个它不拥有的 `String`，check ok）。这条豁免的成本是"`String` 不是资源"，收益是"不用改布局、不用给 `String` 加引用计数"。误释放已由 P0 闸门变成返回非零，但"忘了释放"仍是泄漏。本文接受它作为**过渡形态**：替代方案（`String` 有 `Drop`）会立刻撞上 G1（每一个 `String` 复制都是双 free），且要等六个前置条件——逐条见 [String 所有权计划](../plans/2026-12-05-string-ownership-plan.md) 与本文第八节。
 
 ## 七、未决问题与建议
 
@@ -316,7 +315,7 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
    今天没有 `Clone`，`p63`/`p64` 证明连名字都解析不到。**建议：不要，且把这个"不要"写进 `destructors.md` 第八节的契约旁边。** 理由：`Clone` 是"我有办法复制一份资源"，它不是所有权的替代品 —— 一个 `File` 的 `clone` 只能是 `dup(fd)` 或 `open` 一次，两者都该由库显式写成 `dup(move self)` / `try_clone(move self) -> Result[File, Int]` 这样的**方法**，而不是一个隐藏的 trait 分派。方法的好处是它在调用点可见、可失败、可以在签名里表达所有权。
 
 3. **`String` 在 droppable struct 里长期可接受吗？**
-   **建议：可接受，但要写成一个**规则**而不是一个遗漏**：*"`String` 不是资源，它是可复制的堆缓冲区；它的生命周期由 `free_string` 手动结束。"* 这条规则已经实测为真（`p9`、`p36`），代价是"结构体析构时不释放自己的 `String` 字段"—— 所以 §3.4 的 G8（结构性析构缺失）里**必须把 `String` 字段排除在"需要递归析构"之外**，否则会出现"字段 `String` 被结构体析构释放、但另一份副本还活着"的新 G1。建议的实现口径：一个类型的"需要析构"= `impl Drop` 存在 **或**有需要析构的非 `String` 字段。
+   **建议：可接受，但必须写成**规则**并标明过渡期**：*"`String` 不是资源，它是可复制的堆缓冲区；它的生命周期由 `free_string` 手动结束。"* 这条规则已经实测为真（`p9`、`p36`），但它不是永久的：把 `String` 放进 Drop 类型会复制出两个所有者——2026-12-05 实测 R2（`let s = a.text; free_string(s)`）与字段析构各 free 一次，运行期双 free 崩溃；且 `String` 字段不会被结构体析构（§3.4 G8 的口径是"需要递归析构的字段"排除 `String`）。所以 P2 之前，Drop 类型**不应**持有 `String` 字段，除非在 `drop` 体里就释放它且从不把字段交出去。实现口径不变：一个类型的"需要析构"= `impl Drop` 存在 **或**有需要析构的非 `String` 字段；P2 把 `String` 变成非复制 + `Drop` 后，这条豁免自然消失（见 [计划](../plans/2026-12-05-string-ownership-plan.md) 与本文第八节）。
 
 4. **闭包捕获需要"按移动推断"吗？**
    今天只有显式 `move`，且**闭包本身不可 codegen**：`p15`/`p16`/`p17`/`p20`/`p32` 全部在运行期被拒（``LLVM IR backend foundation currently only supports a narrow non-`move` capturing-closure subset: immutable same-function scalar, `String`, and task-handle captures``）。捕获语义本身是清楚的（`move` 捕获 = 消费，`p18` 已报 used-after-move；非 `move` 捕获 = 读，`p19` 的 `String` 捕获 exit=3 且之后仍可用）。
@@ -324,8 +323,40 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
 
 5. **本文与其它设计文档的已知冲突（列出、不改）**
    - `docs/design/builtin-methods.md` A.3 记"`var self` 写回仍静默丢失（task-33）"：**已过期**，`target/own-doc/p42_var_self_writeback.ql` exit=82 证明同包写回可用
-   - `docs/design/principles.md:13` 记"`*p = v` 指针赋值与指针算术未实现"：**两句都已过期** —— `*p = v` 已实现（`target/own-doc/p70_write_through.ql`：`unsafe { *p = 9 }` check ok、exit=9），指针算术也已实现（`target/own-doc/p71_ptr_arith.ql`：`unsafe { p + 1 }` check ok、exit=0）
-   - `docs/design/runtime-memory.md:19` 的"移动或借用或复制由编译器决定"是**设计规则三条**之一（同一份文档 `:24` 已写"没有借用语法"、`:32` 写"自动借用 未实现"、`:88` 写"语言层面没有生命周期与借用语法"），三处不矛盾；但 `:19` 这句单读会被当成"借用已由编译器决定"，建议改成"移动由编译器决定；借用与生命周期不在当前路线图（见 `docs/design/ownership.md` 第四节）"
+   - `docs/design/principles.md:13` 记"`*p = v` 指针赋值与指针算术未实现"：**已过期**——该句已在 `f6bdbf7f`（2026-12-03）改为"已落地（2026-12-02 实测）"；`*p = v` 与指针算术今天都能用（`target/own-doc/p70_write_through.ql` exit=9、`p71_ptr_arith.ql` exit=0）。本条冲突消解，保留仅作历史。
+   - `docs/design/runtime-memory.md:19` 的"移动或借用或复制由编译器决定"是**设计规则三条**之一（同一份文档 `:24` 已写"没有借用语法"、`:32` 写"自动借用 未实现"、`:88` 写"语言层面没有生命周期与借用语法"），三处不矛盾；但 `:19` 这句单读会被当成"借用已由编译器决定"。**2026-12-06 已按建议修正**为"移动由编译器决定；借用与生命周期不在当前路线图（见 `docs/design/ownership.md` 第四节）"，本条冲突消解。
    - `docs/design/destructors.md:36` 记"具体实例化 `impl Drop for Holder[Int]` 已实测可用，`p19_generic_drop_concrete.ql` exit=0"：**这条今天成立**（2026-12-02 复核）——旧版这里写"今天这个二进制上不再成立：`p69` `ql run` panic 在 `renderer.rs:162` 的 `unimplemented!`"，而 `renderer.rs:162` 的 `RegisterCleanup` 今天走 `render_drop_glue`，全文件 0 个 `unimplemented!`，带 `impl Drop` 的程序能跑到运行期。
    - `docs/design/destructors.md:44` 记"`CleanupKind` 只有 `Defer` 一个变体"：**2026-12-02 已在原文档修掉**（该行现在写 `Defer { expr }` + `Drop { local }` 两个变体、`scope.rs:34-45`），本条冲突消解，保留仅作历史。
    - `docs/design/destructors.md:17-48` 的现状表里"结构体默认可复制 / 句柄结构体可复制"两条，在 §3.3 的九条探针下已经不只"可复制"，而是"可用被复制多次且双析构无诊断"——两份文档的口径不冲突，但 `destructors.md` 的表述弱化了严重程度
+
+## 八、三种字符串形态与所有权
+
+结论：`String` 的所有权不是一种形态，而是三种形态、三个阶段：**今天只有第一种落地**；`StringView` 是 P1（计划中）；拥有型 `String` 是 P2（计划中）。所以本节把"今天已经强制的规则"与"今天没有强制的规则"分开写，避免把路线图读成现状。
+
+### 8.1 三种形态
+
+| 形态 | 状态 | 表示 | 所有权 / 释放 | 编译期强制 |
+| --- | --- | --- | --- | --- |
+| ① `String`（今天） | **已落地** | `{ ptr, i64 }` 16 字节（`crates/ql-codegen-llvm/src/abi.rs:19-24`） | 可复制；堆缓冲由调用方拥有，唯一释放出口是 `free_string`（`stdlib/packages/io/src/lib.ql:520`，P0 fail-closed 闸门：误释放返回非零、不崩进程） | 无。`needs_drop(String) = false`：`String` 不是 `Ty::Item`（`crates/ql-typeck/src/drop_impl.rs:120-130` 的 `needs_drop` 对其走 `_ => false`）；`collect_owning_items` 只遍历 `ItemKind::Struct` 的字段（`:80-82`），所以字符串不进 owning 集合 |
+| ② `StringView`（P1） | **计划中** | `struct StringView { cell: *const U8, length: Int }` + `extend String { fn view(&self) -> StringView }` | 不拥有、永不释放；只读消费按值传 | 无所有权义务（值语义视图） |
+| ③ 拥有型 `String`（P2） | **计划中，不近期做** | 布局同 ①，但类型不可复制 + `impl Drop` | 所有权随移动转移；删除 `free_string` | 移动检查 + 析构；依赖六个前置条件，逐条见 [String 所有权计划](../plans/2026-12-05-string-ownership-plan.md) |
+
+形态 ② 的可行性已经在 `target/ownstring/probes/pview`、`pview2` 上实测（纯 stdlib 结构，`ql run .` exit 0，2026-12-05）；但 `git grep StringView -- stdlib docs` 今天零命中，所以它仍是**计划中**，不是现状。形态 ③ 今天连 `impl Drop for String` 都不允许（本文与 `destructors.md` 第七节）。
+
+### 8.2 今天已经强制的规则（2026-12-05/06 实测）
+
+1. `let b = a` 不移动、两侧继续可用（`ph_string_copy.ql` exit=0；`target/own-doc/p9_string_copy.ql`）。复制是 16 字节位拷贝，堆缓冲共用。
+2. 传参、返回、放进聚合都是位拷贝，不转移所有权：`fn f(s: String)` 之后调用方仍可用 `s`；`p36_droppable_holds_string.ql` 证明一个 droppable struct 可以持有一个它不拥有的 `String`（check ok）。
+3. 释放只能走 `free_string` 家族；2026-12-05 起入口先经 `std.memory.block_is_owned`（Win32 `HeapValidate`）确认是本进程堆上的存活块，不是就返回非零且不动内存（P0 闸门，`stdlib/packages/io/src/lib.ql:520`；同一守卫覆盖 `release_bytes` / `release` / `box_release` / `block_release` / `vec_release`）。`free_string("字面量")` 今天返回非零、进程存活，不再是 `0xC0000374` 崩溃（`ramdon_tests/executable_examples/105_sync_free_of_non_owned_string_is_refused.ql`）。
+4. 把 `String` 放进可析构类型不会让 `String` 获得析构：`needs_drop` 的递归（`crates/ql-typeck/src/drop_impl.rs:120-130`）会跳过 `String` 字段，所以结构体析构不释放它的 `String` 字段——这是规则，不是漏洞。`impl Drop for String` 今天被拒，诊断是"`String` 的所有权在调用方，用 `free_string`"。
+
+### 8.3 今天没有强制的规则（写清楚，别当成已实现）
+
+1. **整值移动的检查面不完整**：`move self` 方法交还字段（`fn into_string(move self) -> String { return self.text }` 后再 free）与从 Drop 类型取字段（`let s = a.text; free_string(s)`）今天**都没有编译期诊断**，运行期是双 free 崩溃（探针 R1/R2，exit `-1073740940`，2026-12-05 实测）。task-126 正在实现"移动即消费"的整值检查；本文写的是基线 `e9e4e68f` 的现状，合并后应复核这两条探针。
+2. **枚举 payload 不受管理**：`collect_owning_items` 只遍历 struct 字段，枚举永远不进 owning 集合；`crates/ql-mir/src/lower.rs:3063-3072` 的注释写明"enum drop glue 存在之前"payload 不被析构。实测：`Box.Full(a)` 只有源 local 析构、枚举里的副本永不析构（E1）；内联构造进枚举零次析构（E2）；match 取出 payload 再释放是双 free（E3）。`String` 今天不受影响（它本来就不析构），但 P2 的拥有型 `String` 一旦进 `Result[String, E]` 就依赖这条先修。
+3. **重赋值泄漏**：`var a = Owned{..}; a = Owned{..}` 旧值不析构（G7；`crates/ql-mir/src/lower.rs:3675-3679` 的 `emit_reassignment_drop_flag` 只置标志）。实测 R9 只 drop 一次 = 旧值泄漏。
+4. **对 `String` 的编译期检查不存在**：编译器不跟踪"这块缓冲是否已释放 / 是否忘了释放"。`let b = a; free_string(a); free_string(b)` 在编译期合法——P0 闸门让第二次释放返回非零而不是崩溃，但它不是所有权检查。忘掉 `free_string` 仍是泄漏，P0 与 P1 都不解决。
+
+### 8.4 计划
+
+三阶段的边界、每阶段验收与"明确不做"见 [String 所有权计划](../plans/2026-12-05-string-ownership-plan.md)。迁移方向：只读消费先迁到 `StringView`（P1 只新增类型与方法，不改任何现有 `pub` 签名），拥有型 `String` 等六个前置条件；在那之前本文 §六 规则 3 与 [destructors.md 第七节](destructors.md) 的过渡契约生效。

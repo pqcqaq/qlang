@@ -15,6 +15,7 @@
 这几份还在指导当前工作，都对应侧栏里的条目：
 
 - [自举路线图](/plans/2026-11-29-self-hosting-roadmap)
+- [String 所有权计划](/plans/2026-12-05-string-ownership-plan)
 - [LSP TypeScript parity](/plans/2026-05-01-lsp-typescript-parity-roadmap)
 - [Stdlib generics and collections](/plans/2026-05-02-stdlib-generics-and-collections-roadmap)
 - [Phase 7 并发、异步与 Rust 互操作](/plans/phase-7-concurrency-and-rust-interop)

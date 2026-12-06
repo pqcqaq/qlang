@@ -280,18 +280,28 @@ fn main() -> Int {
 
 ## 七、保持手动的部分（含 `String` 的明确取舍）
 
-结论：不做 GC、不做引用计数、不加借用语法；`String` **保持可复制、永不析构**。
+结论：不做 GC、不做引用计数、不加借用语法。`String` 的所有权分两段：**现在**保持可复制 + 手动 `free_string` + 运行期 fail-closed 闸门；**等 P2 的六个前置条件完成**后转为非复制 + `Drop`。两段的边界与验收见 [String 所有权计划](../plans/2026-12-05-string-ownership-plan.md)。
 
 `String` 是这套设计里唯一的真矛盾：它携带堆指针，可复制（已实测 `ph_string_copy.ql`：`let a = "hello"; let b = a; let c = a` exit=0），"可复制 + 有析构"在语义上不可同时成立——复制之后有两个所有者，析构哪一个都会漏，析构两个都会 double free。
 
-两条路，选后者：
+当时的取舍（保留作历史，判断按今天更新）：
 
 | 方案 | 后果 | 判断 |
 | --- | --- | --- |
-| `String` 变不可复制 + 可析构 | `let b = a` 变移动（复用现有 borrowck 移动检查，无新语法）；`fn f(s: String)` 传参即消费，今天"传两次"的代码全挂 | 诱人但影响面太大：`String` 的 ABI 是 `{i64 length, *U8 bytes}`，`stdlib/packages/io/src/lib.ql` 的 `c_string`/`text_base` 直接在它上面做指针算术，C 边界也按它传；先做这个等于同时改 ABI |
-| `String` 保持可复制、永不析构 | `std.string` 全部函数签名不变；`read_all` 这类返回堆字符串的 API 由调用方 `free_string` | **选这条**。代价写明：这是"**有堆内存但没有 RAII**"的例外，与第 2 节的要求 1 冲突，冲突点就在 `String` |
+| `String` 变不可复制 + 可析构 | `let b = a` 变移动（复用现有 borrowck 移动检查，无新语法）；`fn f(s: String)` 传参即消费，今天"传两次"的代码全挂 | **P2 目标，今天不做**。当年记的理由是"影响面太大 + 等于同时改 ABI"——影响面部分成立，ABI 部分已撤回（见下）；真实成本是六种缺失机制，逐条见计划 §3.2 |
+| `String` 保持可复制、不析构（当年写作"永不析构"） | `std.string` 全部函数签名不变；`read_all` 这类返回堆字符串的 API 由调用方 `free_string` | **当前阶段选这条**（过渡）。2026-12-05 起释放入口 fail-closed：误释放返回非零、不崩进程；代价写明：这是"**有堆内存但没有 RAII**"的例外，与第 2 节的要求 1 冲突，冲突点就在 `String`。**注意口径**：它今天不析构只因为 `needs_drop(String) = false`，不是设计上永不改变——P2 会翻转它 |
 
-所以 `impl Drop for String`（或任何内建 `String`）**不被允许**，诊断写"`String` 的所有权在调用方，用 `free_string`"。将来若要改，前置条件是"不可复制标记 + ABI 变更"，列为非目标。
+### 订正：当年拒绝理由里的 ABI 论据撤回
+
+2026-11 的版本给"不做非复制 + Drop"记的理由是"`String` 的 ABI 是 `{i64 length, *U8 bytes}`，`c_string`/`text_base` 直接在它上面做指针算术，C 边界也按它传；先做这个等于同时改 ABI"。**这条理由不成立，本文撤回。** 证据：
+
+1. **布局不变**：`String` 的 LLVM 聚合类型是 `{ ptr, i64 }` 16 字节（`crates/ql-codegen-llvm/src/abi.rs:19-24` 的 `llvm_string_aggregate_ty`）。给 `String` 加 `impl Drop` 只改作用域退出的析构 glue，不改布局；原句里 `{i64 length, *U8 bytes}` 的字段顺序也与实现相反（实现是 ptr 在前）。
+2. **接口是文本 `.qi`**：跨包接口是 `stdlib/packages/string/std.string.qi`（首行 `// qlang interface v1`，内容就是源码签名）。改的是接口版本与源级兼容性，不是二进制 ABI。
+3. **真实成本是六种缺失机制**：枚举 drop glue（`crates/ql-typeck/src/drop_impl.rs:80-82` 只收 `ItemKind::Struct` 字段；`crates/ql-mir/src/lower.rs:3063-3072` 注释"until enum drop glue exists"）、临时值析构（本文件第三节：一期不析构）、`move self` 交还字段 / 字段搬出（实测双 free）、重赋值不析构旧值（G7）、字面量纪律（字面量在只读数据段）、`&T` 参数类型（`&` 只在接收者位置）。逐条证据与报价见 [计划 §3.2](../plans/2026-12-05-string-ownership-plan.md)。
+
+### `impl Drop for String` 的禁令（P2 前仍成立）
+
+所以 `impl Drop for String`（或任何内建 `String`）**今天仍不被允许**，诊断写"`String` 的所有权在调用方，用 `free_string`"。P2 完成六个前置后改为允许 `impl Drop for String` 并删除 `free_string`；在那之前，`String` 的误释放由运行时闸门兜底（见 [标准库的字符串层](standard-library.md)）。
 
 其余留在手动侧：
 
@@ -452,7 +462,7 @@ File.close(move self) ───┘                         （清 open flag）
 5. trap/进程终止路径的析构
 6. 移动语义扩展到参数修饰（`fn f(move x: X)` 是解析错误，本期不引入）
 7. 复制/克隆 trait
-8. `String` 的析构
+8. `String` 的析构——**降级为延后的目标**（P2）：P2 前 `String` 仍由调用方用 `free_string` 释放，释放入口 fail-closed（见[标准库](standard-library.md)与 [String 所有权计划](../plans/2026-12-05-string-ownership-plan.md)）；P2 的前置条件与验收在计划里逐条列出，不是"这一版不做"的清单项
 
 风险清单：
 
@@ -470,4 +480,4 @@ File.close(move self) ───┘                         （清 open flag）
 
 ## 十二、一句话契约
 
-实现方按第 9 节四步走，语义以第 2-8 节为准；有歧义时按这个顺序拍板：**调用点不写字** > **错误在编译期** > **实现成本低**。
+实现方按第 9 节四步走，语义以第 2-8 节为准；有歧义时按这个顺序拍板：**调用点不写字** > **错误在编译期** > **实现成本低**。`String` 的 P0 闸门是过渡契约：释放入口 fail-closed、返回非零，但返回码只是诊断信号（调用方可以忽略），不构成"必须处理句柄"的契约；P2 见 [String 所有权计划](../plans/2026-12-05-string-ownership-plan.md)。
