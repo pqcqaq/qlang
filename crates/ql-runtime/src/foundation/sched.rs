@@ -88,30 +88,67 @@ pub(crate) struct SchedStats {
 /// 契约违例 / 资源耗尽。全部不可恢复：调用方把 `Display` 文案交给陷阱层。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SchedError {
-    TaskPoolExhausted { capacity: usize },
-    StackPoolExhausted { capacity: usize },
-    EnvTooLarge { requested: usize, capacity: usize },
-    OutTooLarge { requested: usize, capacity: usize },
-    NullEnv { env_size: usize },
+    TaskPoolExhausted {
+        capacity: usize,
+    },
+    StackPoolExhausted {
+        capacity: usize,
+    },
+    EnvTooLarge {
+        requested: usize,
+        capacity: usize,
+    },
+    OutTooLarge {
+        requested: usize,
+        capacity: usize,
+    },
+    NullEnv {
+        env_size: usize,
+    },
     NullTaskHandle,
     InvalidTaskHandle,
     InvalidIndex,
-    DoubleJoin { id: u64 },
-    JoinDetached { id: u64 },
-    JoinSelf { id: u64 },
-    MultipleWaiters { id: u64 },
-    DetachTwice { id: u64 },
-    DetachJoined { id: u64 },
-    CancelDetached { id: u64 },
-    FreeDetached { id: u64 },
-    FreeUnfinished { id: u64 },
-    FreeScopeAttached { id: u64 },
+    DoubleJoin {
+        id: u64,
+    },
+    JoinDetached {
+        id: u64,
+    },
+    JoinSelf {
+        id: u64,
+    },
+    MultipleWaiters {
+        id: u64,
+    },
+    DetachTwice {
+        id: u64,
+    },
+    DetachJoined {
+        id: u64,
+    },
+    CancelDetached {
+        id: u64,
+    },
+    FreeDetached {
+        id: u64,
+    },
+    FreeUnfinished {
+        id: u64,
+    },
+    FreeScopeAttached {
+        id: u64,
+    },
     ParkRoot,
     NullScopeHandle,
     ScopeOrderViolation,
-    ScopeStackOverflow { capacity: usize },
+    ScopeStackOverflow {
+        capacity: usize,
+    },
     NoActiveScope,
-    FinishWithOpenScopes { id: u64, count: u16 },
+    FinishWithOpenScopes {
+        id: u64,
+        count: u16,
+    },
     Deadlock {
         current_id: Option<u64>,
         current_reason: &'static str,
@@ -151,10 +188,7 @@ impl fmt::Display for SchedError {
                 "qlrt_task_spawn: out_size {requested} exceeds the bare static result buffer \
                  ({capacity} bytes, QL_BARE_OUT_BYTES)"
             ),
-            Self::NullEnv { .. } => write!(
-                f,
-                "qlrt_task_spawn: env is null but env_size > 0"
-            ),
+            Self::NullEnv { .. } => write!(f, "qlrt_task_spawn: env is null but env_size > 0"),
             Self::NullTaskHandle => write!(f, "null task handle"),
             Self::InvalidTaskHandle => {
                 write!(f, "invalid task handle (not a live bare task slot)")
@@ -167,10 +201,7 @@ impl fmt::Display for SchedError {
                 f,
                 "join of detached fiber #{id}: detach transferred ownership to the runtime"
             ),
-            Self::JoinSelf { id } => write!(
-                f,
-                "join on self (fiber #{id}): this would deadlock"
-            ),
+            Self::JoinSelf { id } => write!(f, "join on self (fiber #{id}): this would deadlock"),
             Self::MultipleWaiters { id } => write!(
                 f,
                 "fiber #{id} already has a joiner; S0 allows a single waiter"
@@ -180,10 +211,9 @@ impl fmt::Display for SchedError {
                 f,
                 "detach of already-joined fiber #{id}: the handle was consumed"
             ),
-            Self::CancelDetached { id } => write!(
-                f,
-                "cancel of detached fiber #{id}: the handle was consumed"
-            ),
+            Self::CancelDetached { id } => {
+                write!(f, "cancel of detached fiber #{id}: the handle was consumed")
+            }
             Self::FreeDetached { id } => write!(
                 f,
                 "free of detached fiber #{id}: the runtime owns it and frees it on completion"
@@ -463,7 +493,9 @@ impl<const TASKS: usize, const ENV_BYTES: usize, const OUT_BYTES: usize, const S
         if task.is_null() {
             return Err(SchedError::NullTaskHandle);
         }
-        self.tasks.index_of(task).ok_or(SchedError::InvalidTaskHandle)
+        self.tasks
+            .index_of(task)
+            .ok_or(SchedError::InvalidTaskHandle)
     }
 
     /// 任务记录只读视图（调用方保证下标来自 [`Self::require`] 或内部结构）。
@@ -481,6 +513,9 @@ impl<const TASKS: usize, const ENV_BYTES: usize, const OUT_BYTES: usize, const S
     /// # Safety
     ///
     /// `env_size > 0` 时 `env` 必须可读 `env_size` 字节。
+    // ABI 参数与宿主 `qlrt_task_spawn` 一一对应；拆成结构体会让 ABI 适配层多一层包装，
+    // 而这里只是一次内部调用，保持参数平铺更贴近冻结的符号表面。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn spawn(
         &mut self,
         thunk: extern "C" fn(*mut u8, *mut u8),
@@ -608,7 +643,11 @@ impl<const TASKS: usize, const ENV_BYTES: usize, const OUT_BYTES: usize, const S
     /// 阻塞当前上下文并挑选下一个可运行上下文。
     ///
     /// `target` 是等待目标（join 用），仅用于诊断文案与 `wait_target`。
-    fn suspend(&mut self, reason: &'static str, target: Option<u16>) -> Result<SwitchPlan, SchedError> {
+    fn suspend(
+        &mut self,
+        reason: &'static str,
+        target: Option<u16>,
+    ) -> Result<SwitchPlan, SchedError> {
         if self.current == NO_TASK {
             // 根上下文：唤醒许可可能已经到（根 yield 让自己可运行），先消费。
             if self.root_runnable {
@@ -771,7 +810,9 @@ impl<const TASKS: usize, const ENV_BYTES: usize, const OUT_BYTES: usize, const S
         }
         if record.is_done() {
             self.tasks.get_mut(task).joined = true;
-            return Ok(JoinOutcome::Ready(self.tasks.get_mut(task).out.as_mut_ptr()));
+            return Ok(JoinOutcome::Ready(
+                self.tasks.get_mut(task).out.as_mut_ptr(),
+            ));
         }
         if self.current == task {
             return Err(SchedError::JoinSelf { id });
@@ -790,10 +831,7 @@ impl<const TASKS: usize, const ENV_BYTES: usize, const OUT_BYTES: usize, const S
     }
 
     /// join 被唤醒后收尾：标记句柄已消费并返回结果缓冲。
-    pub(crate) fn complete_join(
-        &mut self,
-        task: u16,
-    ) -> Result<*mut u8, SchedError> {
+    pub(crate) fn complete_join(&mut self, task: u16) -> Result<*mut u8, SchedError> {
         let record = self.tasks.get_mut(task);
         record.joined = true;
         Ok(record.out.as_mut_ptr())

@@ -14,7 +14,7 @@
 
 use core::fmt::Write as _;
 
-use crate::foundation::message::{TrapLine, TRAP_LINE_BYTES};
+use crate::foundation::message::{TRAP_LINE_BYTES, TrapLine};
 use crate::foundation::sched::SwitchPlan;
 
 use super::trap;

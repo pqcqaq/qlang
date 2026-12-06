@@ -13,7 +13,7 @@
 
 use core::fmt::{self, Write as _};
 
-use crate::foundation::message::{TrapLine, TRAP_LINE_BYTES};
+use crate::foundation::message::{TRAP_LINE_BYTES, TrapLine};
 
 /// 写一行诊断并停住。`line` 不应包含换行符（本函数补一个）。
 pub(crate) fn trap(line: &str) -> ! {

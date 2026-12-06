@@ -35,7 +35,6 @@ mod capability;
 /// 只在 `bare` 下参与产品构建；宿主构建里也编译它，以便直接跑纯逻辑单测
 /// （`cargo test -p ql-runtime` 不需要裸机目标即可验证状态机）。
 #[cfg(any(feature = "bare", test))]
-#[cfg_attr(all(test, not(feature = "bare")), allow(dead_code))]
 mod foundation;
 
 pub mod fiber;

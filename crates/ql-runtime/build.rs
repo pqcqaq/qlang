@@ -26,7 +26,7 @@ fn main() {
     // fiber 栈槽必须 16 字节对齐：Cortex-M 的 AAPCS 要求 8 字节对齐，取 16 是为了
     // 让 S5.2 的启动帧与保存区可以按固定偏移布局而无需再补对齐。
     assert!(
-        stack_bytes % 16 == 0,
+        stack_bytes.is_multiple_of(16),
         "QL_BARE_STACK_BYTES={stack_bytes} 必须是 16 的倍数（Cortex-M 栈对齐要求）"
     );
     // 固定池总量（栈 + 任务表）超过 256 KiB 在 Cortex-M3 级别 MCU 上几乎必然放不下，

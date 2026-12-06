@@ -46,15 +46,7 @@ fn spawn(sched: &mut TestSched, env: &[u8]) -> u16 {
 fn spawn_in_scope(sched: &mut TestSched, stack_slot: u16) -> u16 {
     unsafe {
         sched
-            .spawn(
-                noop,
-                ptr::null(),
-                0,
-                0,
-                stack_slot,
-                ptr::null_mut(),
-                true,
-            )
+            .spawn(noop, ptr::null(), 0, 0, stack_slot, ptr::null_mut(), true)
             .expect("作用域内 spawn 应当成功")
     }
 }
@@ -211,7 +203,10 @@ fn join_blocks_then_target_finish_wakes_joiner() {
     }
     assert_eq!(sched.record(0).state, TaskState::Blocked);
     assert_eq!(sched.record(0).wait_reason, "join");
-    assert_eq!(sched.record(1).joiner, super::super::task_table::Waiter::Task(0));
+    assert_eq!(
+        sched.record(1).joiner,
+        super::super::task_table::Waiter::Task(0)
+    );
     sched.resume_context();
     // 任务 1 结束：唤醒任务 0 并切回去。
     assert_eq!(sched.finish_current().unwrap(), SwitchPlan::ToTask(0));
@@ -281,7 +276,10 @@ fn detach_finished_reclaims_record_and_reports_stack() {
     // 未完成任务（此刻在跑的任务 1）detach 只是转后台；再次 detach 是违约。
     assert_eq!(sched.detach(1).unwrap(), None);
     assert!(sched.is_detached(1));
-    assert_eq!(sched.detach(1).unwrap_err(), SchedError::DetachTwice { id: 2 });
+    assert_eq!(
+        sched.detach(1).unwrap_err(),
+        SchedError::DetachTwice { id: 2 }
+    );
 }
 
 #[test]
@@ -330,7 +328,13 @@ fn deadlock_diagnostic_names_the_blocked_context() {
     );
     assert!(text.contains("ready queue = 0"), "{text}");
     assert!(text.contains("root waiting on = none"), "{text}");
-    assert!(matches!(error, SchedError::Deadlock { current_id: Some(2), .. }));
+    assert!(matches!(
+        error,
+        SchedError::Deadlock {
+            current_id: Some(2),
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -341,7 +345,9 @@ fn root_deadlock_diagnostic_mentions_root_context() {
     let error = sched.resolve_next().unwrap_err();
     let text = format!("{error}");
     assert!(
-        text.starts_with("deadlock: no runnable task; current = root context (root is blocked (join))"),
+        text.starts_with(
+            "deadlock: no runnable task; current = root context (root is blocked (join))"
+        ),
         "{text}"
     );
 }
@@ -373,7 +379,10 @@ fn scope_exit_joins_in_spawn_order_and_checks_nesting() {
     assert_eq!(sched.live_tasks(), 0);
     let empty = sched.scope_exit(outer).unwrap();
     assert!(empty.pending.is_empty() && empty.released.is_empty());
-    assert_eq!(sched.scope_exit(outer).unwrap_err(), SchedError::ScopeOrderViolation);
+    assert_eq!(
+        sched.scope_exit(outer).unwrap_err(),
+        SchedError::ScopeOrderViolation
+    );
 }
 
 #[test]

@@ -195,7 +195,7 @@ impl<const TASKS: usize, const ENV_BYTES: usize, const OUT_BYTES: usize>
             return None;
         }
         let offset = address - base;
-        if offset % Self::RECORD_SIZE != 0 {
+        if !offset.is_multiple_of(Self::RECORD_SIZE) {
             return None;
         }
         let index = offset / Self::RECORD_SIZE;

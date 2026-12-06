@@ -9,8 +9,8 @@
 //! [`super::sched`]；任何契约违例都由调度器给出与宿主一致的 `Display` 文案，
 //! 再由陷阱层打印。所有函数都要求单核、同栈；跨核/跨线程调用是未定义行为。
 
-use super::sched;
 use super::QlScope;
+use super::sched;
 
 /// 裸机任务句柄（指向静态任务表记录，宿主里是堆上的 `QlTask`）。
 pub use super::QlTask;

@@ -360,7 +360,11 @@ pub(crate) unsafe extern "C" fn qlrt_task_body() -> ! {
         };
         // `as_ptr() as *mut u8`：out 缓冲在任务结束前不会被别人访问；这里只是把
         // 临时借用的 `&record` 转回 raw pointer，真正写入发生在用户 thunk 里。
-        (thunk, record.env.as_ptr() as *mut u8, record.out.as_ptr() as *mut u8)
+        (
+            thunk,
+            record.env.as_ptr() as *mut u8,
+            record.out.as_ptr() as *mut u8,
+        )
     });
     // 用户代码在临界区之外运行（thunk 自己可以调用 qlrt_* ABI）。
     thunk(env, out);

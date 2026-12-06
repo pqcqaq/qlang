@@ -63,7 +63,10 @@ pub(crate) struct StackPool<const SLOT_BYTES: usize, const SLOTS: usize> {
 impl<const SLOT_BYTES: usize, const SLOTS: usize> StackPool<SLOT_BYTES, SLOTS> {
     /// 建一个全空闲的栈池。容量约束在编译期检查。
     pub(crate) const fn new() -> Self {
-        assert!(SLOT_BYTES % STACK_ALIGN == 0, "栈槽大小必须是 16 的倍数");
+        assert!(
+            SLOT_BYTES.is_multiple_of(STACK_ALIGN),
+            "栈槽大小必须是 16 的倍数"
+        );
         assert!(SLOT_BYTES >= MIN_SLOT_BYTES, "栈槽至少要有 512 字节");
         assert!(SLOTS >= 1, "栈池至少要有 1 个槽");
         Self {
@@ -247,6 +250,9 @@ mod tests {
         let mut pool = StackPool::<512, 1>::new();
         let bogus = StackHandle { index: 7 };
         assert_eq!(pool.release(bogus), Err(StackPoolError::IndexOutOfRange));
-        assert_eq!(pool.canary_intact(bogus), Err(StackPoolError::IndexOutOfRange));
+        assert_eq!(
+            pool.canary_intact(bogus),
+            Err(StackPoolError::IndexOutOfRange)
+        );
     }
 }
