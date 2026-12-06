@@ -127,7 +127,7 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 
 ### 3.4 已经接受但错的程序（soundness gaps）
 
-每个 gap 给两件事：它今天在 MIR 里是什么形状，以及**它今天到底还错不错**。（2026-12-02 复核后，本表大多数行已从"接上 drop glue 就 P0"变成"已修"或"直接报错"；仍开着的是 G7 的重新赋值泄漏（`emit_reassignment_drop_flag` 只重置标志、不析构旧值，属于 MIR lowering 的独立工作项）；G6、G10–G13 已在 2026-12-02 前后收口，G14–G17 见下文各段。）分级口径：P0 = 运行期一块内存被释放两次或读到已释放内存；P1 = 泄漏（不毁内存，但"确定性释放"这条契约不成立）；P2 = 语义意外但今天无害。
+每个 gap 给两件事：它今天在 MIR 里是什么形状，以及**它今天到底还错不错**。（2026-12-02 复核后，本表大多数行已从"接上 drop glue 就 P0"变成"已修"或"直接报错"；2026-12-07 复核后 G7 的重新赋值泄漏也已修，仍开着的是 `var self` 的借用语义缺口（见 G15 末段）；G6、G10–G13 已在 2026-12-02 前后收口，G14–G17 见下文各段。）分级口径：P0 = 运行期一块内存被释放两次或读到已释放内存；P1 = 泄漏（不毁内存，但"确定性释放"这条契约不成立）；P2 = 语义意外但今天无害。
 
 | # | 程序 | 今天 check | 今天会发生什么 | 级别 |
 | --- | --- | --- | --- | --- |
@@ -137,7 +137,7 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 | G4 | `move self` 方法（`p33`） | ok | **已修**：接收者按参数路径登记析构（被调函数 MIR 有 `$drop_flag(self)` 与 `c0 drop l1 @ s0`，`crates/ql-mir/src/lower.rs:2732`），调用方在接收者降成实参后清标志（`assign $drop_flag(r) = false`，探针 `g4`） | 已修 |
 | G5 | `Session { file: f, .. }`（`p53`） | **今天报错**：字段初始化后再用 `f` 报 ``local `r` was used after move``（探针 `g5`） | 字段初始化已是移动点，不再"`Session` 一份、`f` 又一份" | 已修 |
 | G6 | 条件分支里 `move self`（`p66`：`if n == 1 { r = f.close() } else { r = 2 }`） | ok | **已修**：`close(f)` 之后调用方会清标志——探针 `g6` 的 MIR 里 then 分支（`bb3`）有 `assign $drop_flag(f) = false`，汇合点 `bb2` 再 `branch $drop_flag(f)`，所以走过 then 分支的路径不会在出口二次析构 | 已修 |
-| G7 | 重新赋值 `var f = ...; f = ...`（`p27`） | ok | 旧值被覆盖、无析构 → 泄漏；且 `$drop_flag` 只是再次置 `true`，不区分新旧。**2026-12-02 复核仍成立**（探针 `g7` 的 MIR 是 `assign r = _t1` + `assign $drop_flag(r) = true`，没有 `drop`）。**2026-12-07 分工**：修复点只在 MIR lowering 的 `emit_reassignment_drop_flag`（`crates/ql-mir/src/lower.rs`），借用检查不介入重新赋值的旧值析构；借用检查侧也不存在「栈聚合值部分读/借用后再整值搬移」这个缺口——先读聚合的 Copy 字段、再把整个聚合搬走是合法形状（整值只析构一次），不拒绝 | **P1** |
+| G7 | 重新赋值 `var f = ...; f = ...`（`p27`） | ok | **已修（2026-12-07）**：赋值点在 store 之前先按 `$drop_flag` 补一次条件 `run_cleanup` 析构旧值，store 新值之后再置标志 `true`，所以旧值与新值各析构一次、不再泄漏。实现：`emit_reassignment_old_value_drop`（`crates/ql-mir/src/lower.rs:3696`；两处 Assign 降级调用点 `:2122` 与 `:2281`）先跑 RHS 的移动清标志（`emit_move_clears`，`:3506`），再由 `drop_cleanup`（`:3714`）找到该 place 已登记的析构 cleanup、交给 `emit_drop_flag_check`（`:3753`）。自赋值 `f = f` 与 `f = pass(f)` 在检查前标志已是 `false`，检查成为空操作，不会二次析构。**分工**：修复点只在 MIR lowering，借用检查不介入重新赋值的旧值析构；借用检查侧也不存在「栈聚合值部分读/借用后再整值搬移」这个缺口——先读聚合的 Copy 字段、再把整个聚合搬走是合法形状（整值只析构一次），不拒绝。证据：`crates/ql-mir/tests/drop_lowering.rs` 的六个重赋值用例、`fixtures/codegen/pass/reassign_drop_old_value.ql` + `tests/codegen/pass/reassign_drop_old_value.ll`、`ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql`（运行期析构计数全部对上才返回 42） | 已修 |
 | G8 | struct 含 droppable 字段（`p43`） | ok | **已修**：父类型递归析构字段——`needs_drop` 按字段递归（`crates/ql-typeck/src/drop_impl.rs:55-57`、`:90`），codegen 逐字段 `render_field_drops`（`crates/ql-codegen-llvm/src/renderer.rs:203`）；2026-12-02 探针 `g8` 的 MIR 里 `Holder` 局部有 `drops=[c0]` | 已修 |
 | G9 | `[File; 2]` 局部（`p45`） | ok | **已修**：数组元素按下标逐个析构（`tests/codegen/pass/drop_glue_array.ll:8` 的 `@ql_drop_glue_array_2_drop`，每个元素一次 `getelementptr`；探针 `g9` 的 MIR 里 `[Res; 2]` 局部有 `drops=[c0]`） | 已修 |
 | G10 | `&f` 取一个 droppable 局部的地址，指针逃出作用域（`p60`） | **今天直接报错**：`cannot take the address of a value of type `Res` because it has a destructor`（note："this pointer can outlive the value, which is destroyed when its scope exits"，探针 `g10`，2026-12-02） | 取不到地址就不存在悬垂 | 已修（用拒绝的方式） |
@@ -150,7 +150,7 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 
 三条结构性观察比单条 gap 更重要：
 
-1. **G1–G6 的六个面已按 2026-12-02 的实现修掉**：`crates/ql-mir/src/lower.rs` 的 `emit_move_clears`（定义 `:2589`）有七处调用——`:1139`（return）、`:1458`（RepeatArray）、`:1726`（`?` 的 error_local）、`:1757`（`return` 里 `$return` 赋值之后）、`:2128`（调用实参）、`:2315`（聚合字面量）、`:2585`（BindPattern），实测于 2026-12-02。`emit_reassignment_drop_flag`（定义 `:2755`，调用点 `:1372` 与 `:1511`）仍只为重新赋值重置标志、**不析构旧值**——这是 G7 与 §5.3 的剩余缺口。
+1. **G1–G6 的六个面已按 2026-12-02 的实现修掉**：`crates/ql-mir/src/lower.rs` 的 `emit_move_clears`（定义 `:3506`）有七处调用——`:1362`（return）、`:2236`（RepeatArray）、`:2552`（`?` 的 error_local）、`:2583`（`return` 里 `$return` 赋值之后）、`:3022`（调用实参）、`:3219`（聚合字面量）、`:3502`（BindPattern），实测于 2026-12-02。G7 的缺口已在 2026-12-07 用同一个赋值点的 `emit_reassignment_old_value_drop`（定义 `:3696`）补上：它先按已有的析构 cleanup 条件析构旧值，`emit_reassignment_drop_flag`（定义 `:3677`）只在 store 之后重置标志。
 2. **G8/G9 的根因那一行已修**：`crates/ql-typeck/src/drop_impl.rs:90` 的 `needs_drop` 现在**按字段递归**（`:55-57` 逐字段调用），不再是 `contains_ty` 的 `ItemId` 精确匹配；所以"是否有析构"重新是类型的结构性质，"拥有资源的类型"可以组合（§6 规则 2 依赖它）。2026-12-02 探针 `g8`/`g9` 的 MIR 里 struct 局部与数组局部都有 `drops=[c0]`。
 3. **G10 是第四节的结论**：没有借用模型时，`&x` 是一个可以随便逃走的裸地址，而移动检查只跟踪"绑定的移动状态"，完全不介入裸指针的可见性。
 
@@ -262,22 +262,22 @@ bb2: run_cleanup c0                 // 调用方又析构一次
 
 `var self` 是"按 place 传 + 写回"，语义上**不复制接收者**（`builtin-methods.md` A.3）。它和 `Drop` 的关系只有一条：**写回一次 = 给这个 place 赋一次值**，所以下面三条赋值规则同样适用于它。
 
-重新赋值的规则今天没有：
+重新赋值的规则**已按这三条落地**（2026-12-07）：
 
 ```ql
 var f = make()      // 旧值在这里出生
-f = make()           // 旧值应当析构，然后置新值
+f = make()           // 旧值先析构，然后写新值
 ```
 
-`target/own-doc/p27_drop_reassign.ql` 的 MIR 是 `assign l2(f) = l4(_t1)` + 再一次 `assign l3($drop_flag(f)) = true` —— **旧值直接丢失，没有 `drop`**。`emit_reassignment_drop_flag`（**定义**在 `crates/ql-mir/src/lower.rs:2755`，从 `:1372` 与 `:1511` 调用）只重置标志。**2026-12-02 复核仍成立**（探针 `g7`）。
+`target/own-doc/p27_drop_reassign.ql` 今天的 MIR 是：`branch l3($drop_flag(f)) ? bb_drop : bb_store`，`bb_drop: run_cleanup c0`（`c0 drop l2(f) @ s0` 本是作用域出口那条 cleanup，这里被提前执行一次），`bb_store: assign l2(f) = l4(_t1)` + `assign l3($drop_flag(f)) = true`。实现：`emit_reassignment_old_value_drop`（`crates/ql-mir/src/lower.rs:3696`）在两处 Assign 降级点（`:2122` 普通赋值语句、`:2281` 复合赋值/循环体那条）被调用，顺序是「先 `emit_move_clears`（`:3506`，RHS 移动清源标志）→ `assigned_droppable_local`（`:3664`）判 place → `drop_cleanup`（`:3714`，沿 scope 父链找该 local 已登记的 `CleanupKind::Drop`）→ `emit_drop_flag_check`（`:3753`）」，之后才是 store 与 `emit_reassignment_drop_flag`（`:3677`）。两个赋值路径共用同一函数，不再分叉。
 
-所以"重新赋值"的完整规则要写成三条：
+所以"重新赋值"的完整规则是这三条：
 
-1. `x = new` 且 `x` 是 droppable → **先跑一次 `drop x`，再写新值，再把标志置 `true`**
-2. 旧值被移动过（标志是 `false`）→ 不跑 `drop`，只写新值、置 `true`
-3. 新值来自 `x` 自己（`x = x`）→ 与第 1 条同（搬走再析构一个已搬走的，标志是 `false`，安全）
+1. `x = new` 且 `x` 是 droppable、标志为 `true` → **先跑一次 `drop x`，再写新值，再把标志置 `true`**；
+2. 旧值被移动过（标志是 `false`）→ 检查跳过、不跑 `drop`，只写新值、置 `true`；
+3. 新值来自 `x` 自己（`x = x`）→ 与第 2 条同：RHS 的移动规则先把标志清成 `false`，第 1 条的检查因此是空操作，等于"搬走再存回来"，不会二次析构。
 
-第 1 条要改的地方就是 `emit_reassignment_drop_flag` 的调用点：`crates/ql-mir/src/lower.rs:1372`（普通赋值语句）与 `:1511`（复合赋值/循环体那条），在重置标志之前插入一次条件 `run_cleanup`；定义在 `:2755`。这必须在同一处加，否则两个赋值路径会分叉。
+覆盖范围：普通重赋值、条件分支/循环体内重赋值、含析构字段的聚合重赋值（聚合按 `drop_type` 整值析构，字段由 `render_drop_glue` 递归）。`var self` 的写回走同一个 Assign 降级点，所以"旧值先析构"对它同样成立（`var self` 自身的借用语义缺口另见 G15 末段）。证据：`crates/ql-mir/tests/drop_lowering.rs` 的 `a_reassignment_*` 六个用例、`fixtures/codegen/pass/reassign_drop_old_value.ql` + `tests/codegen/pass/reassign_drop_old_value.ll`、`ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql`（运行期析构计数逐段断言，全对才返回 42）。
 
 ### 5.4 `defer` 与 `drop` 的顺序：已按设计落地
 
@@ -370,8 +370,9 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
 
 1. **整值移动的检查面不完整**：`move self` 方法交还字段（`fn into_string(move self) -> String { return self.text }` 后再 free）与从 Drop 类型取字段（`let s = a.text; free_string(s)`）今天**都没有编译期诊断**，运行期是双 free 崩溃（探针 R1/R2，exit `-1073740940`，2026-12-05 实测）。task-126 正在实现"移动即消费"的整值检查；本文写的是基线 `e9e4e68f` 的现状，合并后应复核这两条探针。
 2. **枚举 payload 不受管理**：`collect_owning_items` 只遍历 struct 字段，枚举永远不进 owning 集合；`crates/ql-mir/src/lower.rs:3063-3072` 的注释写明"enum drop glue 存在之前"payload 不被析构。实测：`Box.Full(a)` 只有源 local 析构、枚举里的副本永不析构（E1）；内联构造进枚举零次析构（E2）；match 取出 payload 再释放是双 free（E3）。`String` 今天不受影响（它本来就不析构），但 P2 的拥有型 `String` 一旦进 `Result[String, E]` 就依赖这条先修。
-3. **重赋值泄漏**：`var a = Owned{..}; a = Owned{..}` 旧值不析构（G7；`crates/ql-mir/src/lower.rs:3675-3679` 的 `emit_reassignment_drop_flag` 只置标志）。实测 R9 只 drop 一次 = 旧值泄漏。
-4. **对 `String` 的编译期检查不存在**：编译器不跟踪"这块缓冲是否已释放 / 是否忘了释放"。`let b = a; free_string(a); free_string(b)` 在编译期合法——P0 闸门让第二次释放返回非零而不是崩溃，但它不是所有权检查。忘掉 `free_string` 仍是泄漏，P0 与 P1 都不解决。
+3. **对 `String` 的编译期检查不存在**：编译器不跟踪"这块缓冲是否已释放 / 是否忘了释放"。`let b = a; free_string(a); free_string(b)` 在编译期合法——P0 闸门让第二次释放返回非零而不是崩溃，但它不是所有权检查。忘掉 `free_string` 仍是泄漏，P0 与 P1 都不解决。
+
+（原先列在这里的"重赋值泄漏（G7）"已于 2026-12-07 修掉：赋值点先按 `$drop_flag` 条件析构旧值再覆盖，见 §五 5.3 与第三节 G7 行。）
 
 ### 8.4 计划
 

@@ -77,14 +77,14 @@ extend String {
 
 `String` 不可复制（`let b = a` 即移动）、带 `impl Drop`（作用域退出释放）、删除 `free_string`；`StringView` 保留给 FFI / C 与只读视图。前提是**布局不变**：布局仍是 `{ ptr, i64 }` 16 字节（`crates/ql-codegen-llvm/src/abi.rs:19-24` 的 `llvm_string_aggregate_ty`），`Drop` 只增加作用域退出 glue。
 
-### 3.2 六个前置条件（缺一项就双 free 或泄漏）
+### 3.2 六个前置条件（缺一项就双 free 或泄漏；其中 d 已于 2026-12-07 完成）
 
 顺序即实施顺序；逐条证据与探针编号见 `destructors.md` 第七节与研究报告 §2：
 
 a. **枚举 drop glue**：`crates/ql-typeck/src/drop_impl.rs:80-82` 只遍历 `ItemKind::Struct` 的字段，枚举永远不进 owning 集合；`crates/ql-mir/src/lower.rs:3063-3072` 的注释写明"enum drop glue 存在之前"payload 不被析构。报价 ~400–700 LOC；这是硬前置——stdlib 到处返回 `Result[String, IoError]` 并用 `?` 传播。
 b. **`move self` 交还字段 / 字段搬出**：`fn into_string(move self) -> String { return self.text }` 与 `let s = a.text; free_string(s)` 今天都无编译期诊断（2026-12-05 探针 R1/R2，运行期双 free 崩溃）；`emit_move_clears`（`crates/ql-mir/src/lower.rs:3504`）只清源绑定 flag，不清被搬容器。报价 ~100–200 LOC + 语义决策。
 c. **临时值析构**：`destructors.md` 第三节"临时值一期不析构"；`foo(join_path(..))` 会泄漏。报价 ~300–600 LOC。
-d. **重赋值析构旧值（G7）**：`emit_reassignment_drop_flag`（`crates/ql-mir/src/lower.rs:3675-3679`）只置 flag、不析构旧值；2026-12-05 探针 R9 实测旧值泄漏。报价 ~50–150 LOC。
+d. **重赋值析构旧值（G7）**：**已修（2026-12-07）**——赋值点新增 `emit_reassignment_old_value_drop`（`crates/ql-mir/src/lower.rs:3696`），覆盖已初始化 place 之前先按 `$drop_flag` 条件析构旧值，再 store 新值、置 flag；旧值被搬走过时检查为空操作，不会二次析构。证据：`crates/ql-mir/tests/drop_lowering.rs` 六个用例、`fixtures/codegen/pass/reassign_drop_old_value.ql`、`ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql`，见 `ownership.md` §5.3。原报价 ~50–150 LOC（实际约 90 行实现 + 测试）。
 e. **字面量纪律**：字面量内存位于只读数据段（P0 闸门对字面量返回非零即证据）；拥有型 `String` 一旦 `Drop` 就会 free 静态指针。二选一：字面量类型改 `StringView` + 显式 `from_view`（源级破坏），或指针/长度里加"静态"标记位（hack，`adopt` 可伪造）。报价 ~300–800 LOC + 源级破坏。
 f. **`&T` 参数类型**：`fn f(x: &String)` 今天解析失败（`expected identifier path segment`；`&` 只在接收者位置）。新增引用参数类型报价 ~1500–2500 LOC，或把只读参数全迁到 `StringView`（无编译器工作，但签名破坏面大）。
 

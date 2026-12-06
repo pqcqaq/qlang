@@ -9,8 +9,8 @@ use ql_resolve::{BuiltinType, ImportBinding, ResolutionMap, ValueResolution};
 use ql_typeck::{MemberTarget, MethodTarget, TypeckResult, analyze_module as analyze_types};
 
 use crate::{
-    AggregateField, BasicBlock, BasicBlockId, BodyOwner, CallArgument, CleanupAction, CleanupKind,
-    ClosureCapture, ClosureDecl, Constant, LocalDecl, LocalId, LocalKind, LocalOrigin,
+    AggregateField, BasicBlock, BasicBlockId, BodyOwner, CallArgument, CleanupAction, CleanupId,
+    CleanupKind, ClosureCapture, ClosureDecl, Constant, LocalDecl, LocalId, LocalKind, LocalOrigin,
     MatchArmTarget, MirBody, MirModule, MirScope, Operand, Place, ProjectionElem, Rvalue, ScopeId,
     ScopeKind, Statement, StatementKind, StaticGlobalInit, Terminator, TerminatorKind,
 };
@@ -2119,6 +2119,7 @@ impl<'a> BodyBuilder<'a> {
                 let (current, place) = self.lower_expr_to_place(*left, current, scope);
                 let (current, value) = self.lower_expr_to_operand(*right, current, scope);
                 let assigned_local = self.assigned_droppable_local(&place);
+                let current = self.emit_reassignment_old_value_drop(current, scope, &place, &value);
                 self.push_statement(
                     current,
                     expr.span,
@@ -2277,6 +2278,7 @@ impl<'a> BodyBuilder<'a> {
                 let (current, place) = self.lower_expr_to_place(*left, current, scope);
                 let (current, value) = self.lower_expr_to_operand(*right, current, scope);
                 let assigned_local = self.assigned_droppable_local(&place);
+                let current = self.emit_reassignment_old_value_drop(current, scope, &place, &value);
                 self.push_statement(
                     current,
                     expr.span,
@@ -3676,6 +3678,54 @@ impl<'a> BodyBuilder<'a> {
         if let Some(local) = local {
             self.emit_drop_flag_init(current, local);
         }
+    }
+
+    /// Drop the value an assignment is about to overwrite.
+    ///
+    /// Assigning a fresh value to an initialised binding replaces the value the
+    /// binding owns, so the old value's destructor has to run before the store
+    /// or the resource it holds leaks. The destructor is reached through the
+    /// cleanup the binding already registered, so the assignment adds no second
+    /// cleanup to the scope: it runs the existing one early.
+    ///
+    /// The flag test keeps this mutually exclusive with a move out of the same
+    /// place. A moved-from binding has its flag cleared, so the store revives it
+    /// without a second destructor call; the right-hand side is lowered first,
+    /// so `a = f(a)` has already cleared the flag by the time this runs, and
+    /// `a = a` clears it here through the same move rule.
+    fn emit_reassignment_old_value_drop(
+        &mut self,
+        current: BasicBlockId,
+        scope: ScopeId,
+        place: &Place,
+        value: &Operand,
+    ) -> BasicBlockId {
+        self.emit_move_clears(current, value);
+        let Some(local) = self.assigned_droppable_local(place) else {
+            return current;
+        };
+        let Some(cleanup) = self.drop_cleanup(scope, local) else {
+            return current;
+        };
+        self.emit_drop_flag_check(current, local, cleanup)
+    }
+
+    /// The destructor cleanup `local` registered, looked up from `scope` outwards.
+    fn drop_cleanup(&self, scope: ScopeId, local: LocalId) -> Option<CleanupId> {
+        let mut scope = Some(scope);
+        while let Some(id) = scope {
+            let scope_data = self.body.scope(id);
+            if let Some(cleanup) = scope_data.drops.iter().copied().find(|cleanup| {
+                matches!(
+                    self.body.cleanup(*cleanup).kind,
+                    CleanupKind::Drop { local: dropped } if dropped == local
+                )
+            }) {
+                return Some(cleanup);
+            }
+            scope = scope_data.parent;
+        }
+        None
     }
 
     /// Set `local`'s drop flag, marking that it currently owns its value.

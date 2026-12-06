@@ -1,6 +1,6 @@
 use ql_hir::lower_module as lower_hir;
 use ql_mir::{
-    CleanupKind, Constant, MirBody, MirModule, Operand, Place, Rvalue, StatementKind,
+    CleanupKind, Constant, LocalId, MirBody, MirModule, Operand, Place, Rvalue, StatementKind,
     TerminatorKind, lower_module as lower_mir, render_module,
 };
 use ql_parser::parse_source;
@@ -240,6 +240,43 @@ fn cleanup_number(rendered: &str, kind: &str) -> usize {
         .unwrap_or_else(|| panic!("expected a cleanup index on `{line}`"))
 }
 
+/// The index of the drop cleanup that destroys `local`.
+fn cleanup_for_local(rendered: &str, local: LocalId) -> usize {
+    let needle = format!("drop l{} @", local.index());
+    let line = rendered
+        .lines()
+        .find(|line| line.trim_start().starts_with('c') && line.contains(&needle))
+        .unwrap_or_else(|| panic!("expected a `{needle}` cleanup:\n{rendered}"));
+    line.trim()
+        .trim_start_matches('c')
+        .split_whitespace()
+        .next()
+        .and_then(|index| index.parse().ok())
+        .unwrap_or_else(|| panic!("expected a cleanup index on `{line}`"))
+}
+
+/// The rendered text of the body named `name`, so drop counts are not polluted
+/// by the destructor bodies that this module also renders.
+fn rendered_body(rendered: &str, name: &str) -> String {
+    let mut inside = false;
+    let mut body = Vec::new();
+    for line in rendered.lines() {
+        if let Some(rest) = line.strip_prefix("body ") {
+            if inside {
+                break;
+            }
+            let mut parts = rest.split_whitespace();
+            let _id = parts.next();
+            inside = parts.next() == Some(name);
+        }
+        if inside {
+            body.push(line);
+        }
+    }
+    assert!(inside, "expected a `{name}` body:\n{rendered}");
+    body.join("\n")
+}
+
 #[test]
 fn the_destructor_is_guarded_by_the_drop_flag() {
     let source = with_main("    let file = File { handle: 1 }\n    return 0");
@@ -303,12 +340,186 @@ fn destructors_run_in_reverse_declaration_order() {
 fn a_reassignment_re_sets_the_drop_flag() {
     let source =
         with_main("    var file = File { handle: 1 }\n    file = File { handle: 2 }\n    return 0");
-    let rendered = rendered(&source);
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let file = local_named(main, "file");
+    let main_text = rendered_body(&rendered, "main");
 
     assert_eq!(
-        rendered.matches("($drop_flag(file)) = true").count(),
+        main_text.matches("($drop_flag(file)) = true").count(),
         2,
         "both the binding and the reassignment should mark the value as owned:\n{rendered}"
+    );
+
+    // 旧值在覆盖它的 store 之前析构，新值在作用域出口析构：同一条 cleanup 恰好
+    // 跑两次，不多不少。
+    let cleanup = cleanup_number(&main_text, "drop");
+    assert_eq!(
+        main_text
+            .matches(&format!("run_cleanup c{cleanup}"))
+            .count(),
+        2,
+        "the overwritten value and the fresh value should each be destroyed once:\n{rendered}"
+    );
+    let first_drop = main_text
+        .find(&format!("run_cleanup c{cleanup}"))
+        .expect("the old value should be destroyed");
+    let store = main_text
+        .find(&format!("assign l{}(file) =", file.index()))
+        .expect("the reassignment should store the fresh value");
+    assert!(
+        first_drop < store,
+        "the old value must be destroyed before the store overwrites it:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_self_reassignment_does_not_drop_the_value_it_moves_back() {
+    let source = with_main("    var file = File { handle: 1 }\n    file = file\n    return 0");
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let file = local_named(main, "file");
+    let flag = main
+        .drop_flag(file)
+        .expect("`file` should have a drop flag");
+    let main_text = rendered_body(&rendered, "main");
+
+    assert_clear_precedes_its_check(&main_text, file, flag, "file", &rendered);
+    assert_eq!(
+        main_text.matches("($drop_flag(file)) = true").count(),
+        2,
+        "the value is owned again after the self move-back:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_reassignment_from_a_moved_local_leaves_only_the_overwritten_value_to_destroy() {
+    let source = with_main(
+        "    var file = File { handle: 1 }\n    var other = File { handle: 2 }\n    file = other\n    return 0",
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let main_text = rendered_body(&rendered, "main");
+    let other = local_named(main, "other");
+    let other_flag = main
+        .drop_flag(other)
+        .expect("`other` should have a drop flag");
+    assert_clear_precedes_its_check(&main_text, other, other_flag, "other", &rendered);
+
+    let file_cleanup = cleanup_for_local(&main_text, local_named(main, "file"));
+    assert_eq!(
+        main_text
+            .matches(&format!("run_cleanup c{file_cleanup}"))
+            .count(),
+        2,
+        "the overwritten value and the moved-in value are each destroyed once:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_reassignment_that_moves_the_old_value_into_a_call_drops_only_the_new_one() {
+    let source = format!(
+        "{FILE}fn pass(value: File) -> File {{\n    return value\n}}\n\nfn main() -> Int {{\n    var file = File {{ handle: 1 }}\n    file = pass(file)\n    return 0\n}}\n"
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let file = local_named(main, "file");
+    let flag = main
+        .drop_flag(file)
+        .expect("`file` should have a drop flag");
+    let main_text = rendered_body(&rendered, "main");
+
+    assert_clear_precedes_its_check(&main_text, file, flag, "file", &rendered);
+}
+
+#[test]
+fn a_reassignment_inside_a_loop_drops_the_previous_iteration_value() {
+    let source = with_main(
+        "    var file = File { handle: 1 }\n    var i = 0\n    while i < 3 {\n        file = File { handle: i }\n        i = i + 1\n    }\n    return 0",
+    );
+    let rendered = rendered(&source);
+    let main_text = rendered_body(&rendered, "main");
+    let cleanup = cleanup_number(&main_text, "drop");
+
+    assert_eq!(
+        main_text
+            .matches(&format!("run_cleanup c{cleanup}"))
+            .count(),
+        2,
+        "each iteration overwrites the previous value, and the scope exit destroys the last one:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_reassignment_of_an_aggregate_drops_the_fields_it_held() {
+    let source = r#"
+struct Inner { tag: Int }
+struct Outer { inner: Inner }
+
+impl Drop for Inner {
+    fn drop(move self) -> Void {
+        let touched = self.tag + 1
+        return
+    }
+}
+
+fn main() -> Int {
+    var outer = Outer { inner: Inner { tag: 1 } }
+    outer = Outer { inner: Inner { tag: 2 } }
+    return 0
+}
+"#;
+    let (mir, rendered) = mir(source);
+    let main = body_named(&mir, "main");
+    let main_text = rendered_body(&rendered, "main");
+    let outer = local_named(main, "outer");
+    assert!(
+        main.drop_type(outer).is_some(),
+        "the aggregate owns a droppable field, so it is destroyed as a whole:\n{rendered}"
+    );
+
+    let cleanup = cleanup_for_local(&main_text, outer);
+    assert_eq!(
+        main_text
+            .matches(&format!("run_cleanup c{cleanup}"))
+            .count(),
+        2,
+        "the overwritten aggregate and the fresh aggregate both run their field drops:\n{rendered}"
+    );
+}
+
+/// 断言：`local` 的 drop flag 在生成的 drop 检查之前已被清掉，因此那次检查在
+/// 运行期是空操作（值已经移出，不能再析构一次）。
+fn assert_clear_precedes_its_check(
+    rendered_body: &str,
+    local: LocalId,
+    flag: LocalId,
+    name: &str,
+    rendered: &str,
+) {
+    let flag_place = format!("l{}($drop_flag({name}))", flag.index());
+    let cleared = format!("assign {flag_place} = false");
+    let clear = rendered_body
+        .find(&cleared)
+        .unwrap_or_else(|| panic!("`{}` should be cleared here:\n{rendered}", name));
+    let checked = format!("branch {flag_place} ?");
+    let check = rendered_body[clear..]
+        .find(&checked)
+        .map(|offset| clear + offset)
+        .unwrap_or_else(|| {
+            panic!(
+                "`{}` should be checked before it is dropped:\n{rendered}",
+                name
+            )
+        });
+    assert!(
+        !rendered_body[clear..check].contains(&format!("assign {flag_place} = true")),
+        "`{}` must not be re-owned between the move and its drop check:\n{rendered}",
+        name
+    );
+    assert!(
+        rendered_body.contains(&format!("drop l{} @", local.index())),
+        "the local still needs a destruction site:\n{rendered}"
     );
 }
 

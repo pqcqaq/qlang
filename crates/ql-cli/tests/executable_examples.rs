@@ -608,6 +608,13 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/119_sync_borrow_receiver_whole_value_move.ql",
             expected_exit: 42,
         },
+        // 重新赋值覆盖含析构的值：旧值在赋值点恰好析构一次，移走/自赋值不能
+        // 多析构一次（循环体与 if 分支内的重赋值同样成立，见例内注释）。
+        ExecutableExampleCase {
+            name: "sync_reassign_drops_old_value",
+            source_relative: "ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

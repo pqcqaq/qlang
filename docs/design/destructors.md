@@ -153,7 +153,7 @@ bb_skip: storage_dead f
 | flag 的插入点 | 在 `ql-mir` 的 `lower.rs`，紧跟 `BindPattern`/`Assign`（初始化）与每个 `MoveReason` 消费点之后 |
 | flag 的判定 | `TerminatorKind::Branch` 已存在，不需要新终结符 |
 | flag 不清零的后果 | 二次释放；所以"移动"与"清 flag"必须是同一个位置、同一份 `MoveInfo` 数据源，不允许两处各算一遍 |
-| borrowck 还要额外拒什么 | 今天"移动后使用"已拒（已实测）。**新增**：`Drop` 类型被移动后**不能再重新赋值**（`f = open_file(p2)` 若前一次已消费，则必须视为"对已析构值赋值"，报错或按"旧值不析构、新值重新置 flag"的规则明确选一条）。本期建议：允许重新赋值并**重新置 flag**，因为这与 `reassign 后恢复可用` 的现有行为一致（`docs/design/runtime-memory.md:40`） |
+| borrowck 还要额外拒什么 | 今天"移动后使用"已拒（已实测）。`Drop` 类型被移动后**可以重新赋值**：赋值点在覆盖已初始化的 place 之前先按 flag 条件析构旧值，再把新值 store 进去、把 flag 置 `true`（2026-12-07 实现，见 `docs/design/ownership.md` G7 与 §5.3）。旧值被搬走过（flag 为 `false`）时那次检查是空操作，所以不会二次析构；`reassign 后恢复可用` 的既有行为保留（`docs/design/runtime-memory.md:40`） |
 
 部分移动的代价必须现在写清。已实测：`o.inner.take()`（`move self` 方法作用在字段路径上）之后整个 `o` 仍可用（`pl_partial_then_whole.ql` check ok、run exit=3），因为字段是复制而不是移出。但一旦 `o` 有了 `Drop`，"字段被消费过"就必须影响"父值析构时跳不跳这个字段"，单一 flag 表达不了。
 
@@ -297,11 +297,11 @@ fn main() -> Int {
 
 1. **布局不变**：`String` 的 LLVM 聚合类型是 `{ ptr, i64 }` 16 字节（`crates/ql-codegen-llvm/src/abi.rs:19-24` 的 `llvm_string_aggregate_ty`）。给 `String` 加 `impl Drop` 只改作用域退出的析构 glue，不改布局；原句里 `{i64 length, *U8 bytes}` 的字段顺序也与实现相反（实现是 ptr 在前）。
 2. **接口是文本 `.qi`**：跨包接口是 `stdlib/packages/string/std.string.qi`（首行 `// qlang interface v1`，内容就是源码签名）。改的是接口版本与源级兼容性，不是二进制 ABI。
-3. **真实成本是六种缺失机制**：枚举 drop glue（`crates/ql-typeck/src/drop_impl.rs:80-82` 只收 `ItemKind::Struct` 字段；`crates/ql-mir/src/lower.rs:3063-3072` 注释"until enum drop glue exists"）、临时值析构（本文件第三节：一期不析构）、`move self` 交还字段 / 字段搬出（实测双 free）、重赋值不析构旧值（G7）、字面量纪律（字面量在只读数据段）、`&T` 参数类型（`&` 只在接收者位置）。逐条证据与报价见 [计划 §3.2](../plans/2026-12-05-string-ownership-plan.md)。
+3. **真实成本是六种缺失机制（其中"重赋值析构旧值"已于 2026-12-07 修掉，余五种）**：枚举 drop glue（`crates/ql-typeck/src/drop_impl.rs:80-82` 只收 `ItemKind::Struct` 字段；`crates/ql-mir/src/lower.rs:3063-3072` 注释"until enum drop glue exists"）、临时值析构（本文件第三节：一期不析构）、`move self` 交还字段 / 字段搬出（实测双 free）、重赋值不析构旧值（G7，**已修**）、字面量纪律（字面量在只读数据段）、`&T` 参数类型（`&` 只在接收者位置）。逐条证据与报价见 [计划 §3.2](../plans/2026-12-05-string-ownership-plan.md)。
 
 ### `impl Drop for String` 的禁令（P2 前仍成立）
 
-所以 `impl Drop for String`（或任何内建 `String`）**今天仍不被允许**，诊断写"`String` 的所有权在调用方，用 `free_string`"。P2 完成六个前置后改为允许 `impl Drop for String` 并删除 `free_string`；在那之前，`String` 的误释放由运行时闸门兜底（见 [标准库的字符串层](standard-library.md)）。
+所以 `impl Drop for String`（或任何内建 `String`）**今天仍不被允许**，诊断写"`String` 的所有权在调用方，用 `free_string`"。P2 完成这六个前置后改为允许 `impl Drop for String` 并删除 `free_string`；在那之前，`String` 的误释放由运行时闸门兜底（见 [标准库的字符串层](standard-library.md)）。
 
 其余留在手动侧：
 
@@ -358,13 +358,13 @@ consume(f)      // 报错：local `f` was used after move
 - `reject_field_move_out_of_a_drop_type`：字段/元组槽位/数组元素的按值读。守卫 =「被搬走的部分不可复制（`is_copyable_part`：`String`/`Bytes` 与带析构类型都不可复制）」+「外层类型带析构（自有 `Drop`，或只靠字段拥有）」。措辞对齐诊断 C0：`cannot move out of field `inner` of `value` because type `Holder` owns a value of type `Inner`, which has a destructor`；外层有自有 `Drop` 时写 `because type `Frame` implements `Drop``；元组槽位单独写 `tuple slot N`。
 - `reject_enum_payload_move`：`match` 里按值绑定的 payload。措辞 `cannot move a payload out of an enum value because the payload is a value of type `X`, which has a destructor`。
 
-证据：`tests/ui/drop_move_out_of_self.{ql,stderr}` 与 `tests/ui/drop_move_enum_payload.{ql,stderr}`（负例快照）；`fixtures/codegen/pass/drop_whole_value_move.ql` + `tests/codegen/pass/drop_whole_value_move.ll`（合法整值移动的 IR 黄金）；`ramdon_tests/executable_examples/117_sync_drop_whole_value_move.ql`（整值移动按预期恰好析构两次）；`crates/ql-borrowck/tests/drop_semantics.rs` 的四个用例。
+证据：`tests/ui/drop_move_out_of_self.{ql,stderr}` 与 `tests/ui/drop_move_enum_payload.{ql,stderr}`（负例快照）；`fixtures/codegen/pass/drop_whole_value_move.ql` + `tests/codegen/pass/drop_whole_value_move.ll`（合法整值移动的 IR 黄金）；`ramdon_tests/executable_examples/117_sync_drop_whole_value_move.ql`（整值移动按预期恰好析构两次）；`fixtures/codegen/pass/reassign_drop_old_value.ql` + `tests/codegen/pass/reassign_drop_old_value.ll` 与 `ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql`（重新赋值先析构旧值：旧值、新值各一次；搬走过的旧值不重复析构）；`crates/ql-borrowck/tests/drop_semantics.rs` 的四个用例。
 
 同一个坑的 codegen 那一半：销毁一个值时，哪一种实例化的析构函数被调用，由**被销毁值的类型**决定。`impl[T] Drop for Vec[T]` 每个实例化一个符号（`Vec[Int].drop` 与 `Vec[U8].drop` 是两个函数），所以`SignatureTable::destructor_for`（`crates/ql-codegen-llvm/src/layout.rs`）按"接收者类型**完全等于**被销毁的类型"选；具体实现（`impl Drop for Cell`，永不实例化）只有一个签名，它的接收者参数类型就是被销毁的类型，也算匹配。**不按返回类型猜、不"只有一个就用它"**：把 `Holder[Bool]` 交给 `Holder[Int]` 的析构函数传的是比形参更窄的值，LLVM 校验器**不报错**，被调方随后按错的布局读写。今天这种形状从静默错调变成诊断（`tests/codegen/fail/unsupported_destructor_of_another_instantiation_build.stderr`），根因已修（`DropImpls` 的键改成 `(ItemId, Vec<Ty>)`，见 `ownership.md` G16）：`impl Drop for Holder[Int]` 只对 `Holder[Int]` 生效，`Holder[Bool]` 没有析构函数、按字段销毁。这样 codegen 侧的严格匹配才总有那个签名可调，而不是把它变回"静默不析构"。
 
 判定在**声明点**做，因为"这个类型不可复制"是类型级的事实，与调用点无关：`check_owning_receivers`（`crates/ql-typeck/src/drop_impl.rs`）在 `drop_impl` 的 `Checker` 里按 `needs_drop(方法所属类型)` 把所有 `impl`/`extend` 块的接收者判一遍。它只能在 typing 之后跑——`Drop` 的知识（`DropImpls`）是 `typing::analyze_module` 的产物，`typing.rs` 里拿不到。
 
-本节规则的来处、边界与它今天**不覆盖**的十七类程序在 `docs/design/ownership.md`（第三节 G1–G17）：那份文档把"复制点变移动"定义为所有权模型的推论，并逐条列出这条例则今天还会放过的程序（droppable 值传参两次、返回 droppable 局部、`move self` 接收者标志不清、重新赋值不析构旧值、struct 不递归析构字段）与各自的级别。实现第 3/4 步之前先读那份的 §3.4。
+本节规则的来处、边界与 G1–G17 十七个缺口各自的现状在 `docs/design/ownership.md`（第三节）：那份文档把"复制点变移动"定义为所有权模型的推论，并逐条列出每条例则今天还会放过的程序（droppable 值传参两次、返回 droppable 局部、`move self` 接收者标志不清、struct 不递归析构字段等）与各自的级别。其中"重新赋值不析构旧值"（G7）已于 2026-12-07 修掉，该行的证据写在 `ownership.md` §5.3；实现第 3/4 步之前先读那份的 §3.4。
 
 ## 九、分期落地（每步的可观察验收信号）
 
