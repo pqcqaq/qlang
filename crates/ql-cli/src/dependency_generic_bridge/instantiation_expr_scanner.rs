@@ -1,11 +1,13 @@
 use ql_ast::{self, CallArg, Expr, ExprKind, MatchArm, StructLiteralField, TypeExpr, TypeExprKind};
 
 use super::call_args::call_arg_expr;
+use super::call_inference::infer_dependency_generic_function_value_substitutions;
 use super::expr_inference::infer_dependency_generic_expr_type;
 use super::inferred_types::InferredType;
 use super::instantiation_block_scanner::collect_dependency_generic_function_instantiations_from_block;
 use super::instantiation_call_scanner::scan_call_instantiation;
 use super::instantiation_scan_context::InstantiationScanContext;
+use super::specialized_forwarders::has_complete_generic_substitutions;
 use super::struct_bindings::struct_literal_field_expected_types;
 use super::value_bindings::{ValueTypeBindings, record_pattern_inferred_type_bindings};
 
@@ -96,13 +98,50 @@ impl ExprInstantiationScanner<'_, '_> {
             ExprKind::Closure { body, .. } => {
                 self.scan_expr(body, None, None, bindings);
             }
+            ExprKind::Name(name) => {
+                self.scan_imported_function_value(name, expr, expected_ty);
+            }
             ExprKind::Integer(_)
             | ExprKind::String { .. }
             | ExprKind::Bool(_)
             | ExprKind::NoneLiteral
-            | ExprKind::SizeOf { .. }
-            | ExprKind::Name(_) => {}
+            | ExprKind::SizeOf { .. } => {}
         }
+    }
+
+    /// 处理「普通导入的泛型函数被当值使用」：`check(is_none, x)`、`let f = is_none`。
+    ///
+    /// 调用点的类型实参来自实参表达式，而值使用没有实参，只能用上下文给出的期望
+    /// 函数签名反推。推出来的替换表与调用点共用同一套特化渲染——`specialized_call_rewrite`
+    /// 只是做标识符跨度替换，所以值位置天然会指向本地特化转发器。推不全时什么都不做，
+    /// 保持旧行为，让类型检查器的诊断先报出来，而不是把普通类型错误伪装成桥接错误。
+    fn scan_imported_function_value(
+        &mut self,
+        name: &str,
+        expr: &Expr,
+        expected_ty: Option<&TypeExpr>,
+    ) {
+        if !self.context.local_names.contains(name) {
+            return;
+        }
+        let function = self.context.target_function;
+        if function.generics.is_empty() {
+            return;
+        }
+        let Some(expected_ty) = expected_ty else {
+            return;
+        };
+        let Some(substitutions) =
+            infer_dependency_generic_function_value_substitutions(function, expected_ty)
+        else {
+            return;
+        };
+        // 只有类型参数全部落定才值得渲染特化；否则留给正常诊断报错。
+        if !has_complete_generic_substitutions(function, &substitutions) {
+            return;
+        }
+        self.context.mark_call_seen();
+        self.context.push_instantiation(expr.span, substitutions);
     }
 
     fn scan_struct_literal_fields(
