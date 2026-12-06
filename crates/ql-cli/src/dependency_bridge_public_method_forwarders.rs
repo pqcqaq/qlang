@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use ql_ast::Module;
+use ql_ast::{ItemKind, Module};
 
-use crate::dependency_bridge_generic_method_forwarders::render_dependency_generic_method_mirror_with_helpers;
+use crate::dependency_bridge_generic_method_forwarders::{
+    RenderedGenericMethodMirror, render_dependency_generic_associated_function_forwarder,
+    render_dependency_generic_method_mirror_with_helpers,
+};
 use crate::dependency_bridge_imports::{
     collect_imported_dependency_externs, dependency_extern_is_imported,
     dependency_import_local_names,
@@ -102,25 +105,55 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
     let mut processed_types = BTreeSet::new();
     let mut emitted_methods = BTreeSet::<(String, String)>::new();
 
-    while let Some(struct_name) = pending_types.iter().next().cloned() {
-        pending_types.remove(&struct_name);
-        if !processed_types.insert(struct_name.clone())
-            || !type_candidates.contains_key(&struct_name)
-        {
+    while let Some(type_name) = pending_types.iter().next().cloned() {
+        pending_types.remove(&type_name);
+        if !processed_types.insert(type_name.clone()) || !type_candidates.contains_key(&type_name) {
             continue;
         }
         if let Some(candidate) = type_candidates
-            .get(&struct_name)
+            .get(&type_name)
             .filter(|candidate| candidate.decl.is_generic())
         {
-            if let DependencyPublicTypeDecl::Struct(struct_decl) = candidate.decl
-                && let Some(mirror) = render_dependency_generic_method_mirror_with_helpers(
-                    consumer,
-                    module,
-                    contents,
-                    &struct_name,
-                    struct_decl,
-                )
+            // A generic `struct` and a generic `enum` mirror the same way: the
+            // dependency's inherent `impl[T] Type[T]` block is copied into the
+            // consumer, whose own monomorphization specializes it per
+            // instantiation. Structs used to be the only shape the mirror
+            // accepted, which left a generic enum's associated functions and
+            // members unresolvable: `Res.ok(..)` reported "unknown variant".
+            let mirror_target = match candidate.decl {
+                DependencyPublicTypeDecl::Struct(decl) => Some((
+                    decl.name.clone(),
+                    decl.generics
+                        .iter()
+                        .map(|generic| generic.name.clone())
+                        .collect::<Vec<_>>(),
+                )),
+                DependencyPublicTypeDecl::Enum(decl) => Some((
+                    decl.name.clone(),
+                    decl.generics
+                        .iter()
+                        .map(|generic| generic.name.clone())
+                        .collect::<Vec<_>>(),
+                )),
+                // An alias carries no `impl` block of its own, so there is
+                // nothing to mirror; the underlying type's own pass handles its
+                // members.
+                DependencyPublicTypeDecl::TypeAlias(_) => None,
+            };
+            let rendered_mirror =
+                mirror_target
+                    .as_ref()
+                    .and_then(|(declared_name, generic_names)| {
+                        render_dependency_generic_method_mirror_with_helpers(
+                            consumer,
+                            module,
+                            contents,
+                            declared_name,
+                            generic_names,
+                        )
+                    });
+            if let Some(mirror) = &rendered_mirror
+                && let Some((declared_name, generic_names)) = &mirror_target
             {
                 // The helper bindings are module items, so two types of one
                 // module that call the same helper would declare it twice.
@@ -131,17 +164,28 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
                     }
                 }
                 forwarders.push(type_renames.apply(&module_import_path, &mirror.block));
+                collect_bare_associated_function_forwarders(
+                    consumer,
+                    module,
+                    contents,
+                    &module_import_path,
+                    &type_name,
+                    declared_name,
+                    generic_names,
+                    mirror,
+                    forwarders,
+                    type_renames,
+                );
             }
             // A mirrored signature can return or take another generic type of the
-            // same module (`pair_value(self) -> Pair[T]`), and the consumer only
+            // same module (a pair value returning Pair[T]), and the consumer only
             // ever names the outer one. The block that other type needs has to be
-            // rendered too, or `pair.first_value()` has no member even though the
+            // rendered too, or its member access has no member even though the
             // outer call resolved. Walking the methods here is what makes the
             // mirror pass reach it; the non-generic branch below does the same for
             // the methods it forwards one by one.
             let mut dependencies = BTreeSet::new();
-            for (_, method) in
-                dependency_public_struct_method_bridge_candidates(module, &struct_name)
+            for (_, method) in dependency_public_struct_method_bridge_candidates(module, &type_name)
             {
                 dependencies.extend(collect_dependency_public_function_type_dependencies(
                     method,
@@ -165,7 +209,7 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
         }
 
         for (method_name, method) in
-            dependency_public_struct_method_bridge_candidates(module, &struct_name)
+            dependency_public_struct_method_bridge_candidates(module, &type_name)
         {
             let type_dependencies =
                 collect_dependency_public_function_type_dependencies(method, &type_candidates);
@@ -185,13 +229,13 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
                 }
             }
 
-            if !emitted_methods.insert((struct_name.clone(), method_name.clone())) {
+            if !emitted_methods.insert((type_name.clone(), method_name.clone())) {
                 continue;
             }
 
             if let Some(forwarder) = render_imported_dependency_public_method_forwarder(
                 &module_import_path,
-                &struct_name,
+                &type_name,
                 method,
                 contents,
             ) {
@@ -210,13 +254,13 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
             if dependency_bridge_method_takes_receiver(method) {
                 continue;
             }
-            let type_import_path = struct_method_import_path(&module_import_path, &struct_name);
+            let type_import_path = struct_method_import_path(&module_import_path, &type_name);
             for local_name in
                 dependency_import_local_names(consumer, &type_import_path, &method_name, false)
             {
                 let Some(local_alias) = render_imported_dependency_associated_function_local_alias(
                     &module_import_path,
-                    &struct_name,
+                    &type_name,
                     method,
                     contents,
                     &local_name,
@@ -229,6 +273,75 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
     }
 }
 
+/// Renders the module-level forwarders a bare-name import of a generic
+/// dependency type's associated function needs.
+///
+/// `use dep.Box2.make as make` binds the local name `make` to a dependency
+/// symbol. For a non-generic member the non-generic branch below binds that
+/// name as a `const` alias of the exported symbol; a generic member has no
+/// single instantiation to alias, so the bridge declares a generic free
+/// function instead, whose body forwards to the mirrored associated function.
+///
+/// Only methods the mirror actually rendered are forwarded: a method it skipped
+/// has no member in the consumer to call, so a forwarder would not resolve.
+fn collect_bare_associated_function_forwarders(
+    consumer: &Module,
+    module: &Module,
+    contents: &str,
+    module_import_path: &[String],
+    type_name: &str,
+    declared_name: &str,
+    generic_names: &[String],
+    mirror: &RenderedGenericMethodMirror,
+    forwarders: &mut Vec<String>,
+    type_renames: &DependencyTypeRenames,
+) {
+    let type_import_path = struct_method_import_path(module_import_path, type_name);
+    for (method_name, method) in
+        dependency_public_struct_method_bridge_candidates(module, type_name)
+    {
+        if !mirror.mirrored_methods.contains(&method_name) {
+            continue;
+        }
+        for local_name in
+            dependency_import_local_names(consumer, &type_import_path, &method_name, false)
+        {
+            if consumer_declares_root_name(consumer, &local_name) {
+                continue;
+            }
+            let Some(forwarder) = render_dependency_generic_associated_function_forwarder(
+                contents,
+                declared_name,
+                generic_names,
+                method,
+                &local_name,
+            ) else {
+                continue;
+            };
+            let forwarder = type_renames.apply(module_import_path, &forwarder);
+            if !forwarders.contains(&forwarder) {
+                forwarders.push(forwarder);
+            }
+        }
+    }
+}
+
+/// Whether the consumer's own module already declares `name` as a top-level item.
+///
+/// A bridged bare-name forwarder is a module item, so a name the consumer spells
+/// itself keeps the consumer's declaration; declaring it again would be a
+/// duplicate item.
+fn consumer_declares_root_name(consumer: &Module, name: &str) -> bool {
+    consumer.items.iter().any(|item| match &item.kind {
+        ItemKind::Function(function) => function.name == name,
+        ItemKind::Const(global) | ItemKind::Static(global) => global.name == name,
+        ItemKind::Struct(decl) => decl.name == name,
+        ItemKind::Enum(decl) => decl.name == name,
+        ItemKind::Trait(decl) => decl.name == name,
+        ItemKind::TypeAlias(alias) => alias.name == name,
+        ItemKind::Impl(_) | ItemKind::Extend(_) | ItemKind::ExternBlock(_) => false,
+    })
+}
 /// The import path a consumer spells one struct member with: the module path,
 /// then the struct name, then the member name.
 fn struct_method_import_path(module_import_path: &[String], struct_name: &str) -> Vec<String> {

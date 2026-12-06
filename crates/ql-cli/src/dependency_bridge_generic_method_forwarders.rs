@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use ql_ast::{
     Block, Expr, ExprKind, FunctionDecl, ItemKind, Module, Param, Pattern, PatternKind, Stmt,
-    StmtKind, StructDecl, TypeExpr, TypeExprKind, Visibility,
+    StmtKind, TypeExpr, TypeExprKind, Visibility,
 };
 
 /// Renders the `impl` block a consumer needs to call a generic dependency type's
@@ -44,6 +44,10 @@ pub(crate) struct RenderedGenericMethodMirror {
     /// One `extern "c"` declaration plus `const` alias per dependency
     /// function a mirrored body calls, in the order the methods named them.
     pub(crate) helper_forwarders: Vec<String>,
+    /// The names of the methods the block actually contains. A bare-name import
+    /// of one of them needs an extra module-level forwarder, and a method the
+    /// mirror skipped has none to forward to.
+    pub(crate) mirrored_methods: BTreeSet<String>,
     /// The `impl[T] T[T] { .. }` block.
     pub(crate) block: String,
 }
@@ -57,14 +61,9 @@ pub(crate) fn render_dependency_generic_method_mirror_with_helpers(
     consumer: &Module,
     module: &Module,
     contents: &str,
-    struct_name: &str,
-    struct_decl: &StructDecl,
+    type_name: &str,
+    generic_names: &[String],
 ) -> Option<RenderedGenericMethodMirror> {
-    let generic_names = struct_decl
-        .generics
-        .iter()
-        .map(|generic| generic.name.clone())
-        .collect::<Vec<_>>();
     if generic_names.is_empty() {
         return None;
     }
@@ -73,8 +72,8 @@ pub(crate) fn render_dependency_generic_method_mirror_with_helpers(
     // consumer, so a body may construct it (`return Holder { value: v }`) the
     // same way the dependency wrote it. A consumer that already declares the name
     // is a bridge conflict, reported before this runs.
-    unavailable_names.remove(struct_name);
-    let declared_by_consumer = consumer_declared_method_names(consumer, struct_name);
+    unavailable_names.remove(type_name);
+    let declared_by_consumer = consumer_declared_method_names(consumer, type_name);
 
     let mut mirrored_methods = BTreeSet::new();
     let mut rendered_methods = Vec::new();
@@ -85,11 +84,7 @@ pub(crate) fn render_dependency_generic_method_mirror_with_helpers(
             continue;
         };
         if impl_block.trait_ty.is_some()
-            || !dependency_impl_block_targets_generic_struct(
-                impl_block,
-                struct_name,
-                &generic_names,
-            )
+            || !dependency_impl_block_targets_generic_type(impl_block, type_name, generic_names)
         {
             continue;
         }
@@ -122,7 +117,7 @@ pub(crate) fn render_dependency_generic_method_mirror_with_helpers(
     }
 
     let generics = format!("[{}]", generic_names.join(", "));
-    let receiver = format!("{struct_name}{generics}");
+    let receiver = format!("{type_name}{generics}");
     let mut rendered = format!("impl{generics} {receiver} {{\n");
     for method in rendered_methods {
         rendered.push_str(&method);
@@ -131,6 +126,7 @@ pub(crate) fn render_dependency_generic_method_mirror_with_helpers(
     rendered.push('}');
     Some(RenderedGenericMethodMirror {
         helper_forwarders,
+        mirrored_methods,
         block: rendered,
     })
 }
@@ -209,9 +205,9 @@ fn helper_bindings(
 /// `impl[T] Vec[T]` qualifies; `impl Vec[Int]` and `impl[U] Vec[U]` do not,
 /// because their method bodies name generic parameters this module never
 /// introduces into the consumer.
-fn dependency_impl_block_targets_generic_struct(
+fn dependency_impl_block_targets_generic_type(
     impl_block: &ql_ast::ImplBlock,
-    struct_name: &str,
+    type_name: &str,
     generic_names: &[String],
 ) -> bool {
     let impl_generic_names = impl_block
@@ -225,7 +221,7 @@ fn dependency_impl_block_targets_generic_struct(
     let TypeExprKind::Named { path, args } = &impl_block.target.kind else {
         return false;
     };
-    if path.segments.last().map(String::as_str) != Some(struct_name)
+    if path.segments.last().map(String::as_str) != Some(type_name)
         || args.len() != generic_names.len()
     {
         return false;
@@ -592,17 +588,17 @@ impl NameAvailability<'_> {
 /// A consumer may write its own `impl[T] Vec[T]` for a bridged generic type.
 /// Duplicating one of its methods would redeclare the member, so a method the
 /// consumer spelled itself keeps the consumer's definition.
-fn consumer_declared_method_names(consumer: &Module, struct_name: &str) -> BTreeSet<String> {
+fn consumer_declared_method_names(consumer: &Module, type_name: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for item in &consumer.items {
         let methods = match &item.kind {
             ItemKind::Impl(impl_block)
-                if dependency_type_expr_targets_struct(&impl_block.target, struct_name) =>
+                if dependency_type_expr_targets_struct(&impl_block.target, type_name) =>
             {
                 &impl_block.methods
             }
             ItemKind::Extend(extend_block)
-                if dependency_type_expr_targets_struct(&extend_block.target, struct_name) =>
+                if dependency_type_expr_targets_struct(&extend_block.target, type_name) =>
             {
                 &extend_block.methods
             }
@@ -615,10 +611,10 @@ fn consumer_declared_method_names(consumer: &Module, struct_name: &str) -> BTree
     names
 }
 
-fn dependency_type_expr_targets_struct(ty: &TypeExpr, struct_name: &str) -> bool {
+fn dependency_type_expr_targets_struct(ty: &TypeExpr, type_name: &str) -> bool {
     match &ty.kind {
         TypeExprKind::Named { path, .. } => {
-            path.segments.last().map(String::as_str) == Some(struct_name)
+            path.segments.last().map(String::as_str) == Some(type_name)
         }
         _ => false,
     }
@@ -739,6 +735,69 @@ fn method_source_indent_column(contents: &str, method: &FunctionDecl) -> usize {
         .map_or(0, |indent| indent.chars().take_while(|c| *c == ' ').count())
 }
 
+/// Renders the module-level forwarder a bare-name import of a generic
+/// dependency type's associated function needs.
+///
+/// `use dep.Box2.make as make` binds the local name `make` to a dependency
+/// symbol. For a non-generic associated function the plain method pass binds
+/// that name to the exported symbol as a `const` alias, but a generic one has no
+/// single instantiation to alias: `make` is generic over the type's parameters,
+/// and every call site picks its own. The consumer can declare its own generic
+/// free function -- its monomorphization lowers the body once per instantiation
+/// it calls -- so the bridge renders a thin wrapper that forwards to the
+/// mirrored associated function. That is what turns `make(41)` and
+/// `ok(42, "e")` into resolvable local calls.
+///
+/// `None` for a receiver-bearing member (never a local callable), for a method
+/// with its own generic parameters (the mirror does not copy those, so there is
+/// nothing to forward to), and for a signature whose parameters are not plain
+/// value parameters.
+pub(crate) fn render_dependency_generic_associated_function_forwarder(
+    contents: &str,
+    type_name: &str,
+    generic_names: &[String],
+    method: &FunctionDecl,
+    local_name: &str,
+) -> Option<String> {
+    if crate::dependency_bridge_names::dependency_bridge_method_takes_receiver(method)
+        || !method.generics.is_empty()
+    {
+        return None;
+    }
+    let mut params = Vec::new();
+    let mut args = Vec::new();
+    for param in &method.params {
+        let Param::Regular { name, ty, .. } = param else {
+            return None;
+        };
+        params.push(format!(
+            "{name}: {}",
+            crate::dependency_bridge_names::span_text(contents, ty.span).trim()
+        ));
+        args.push(name.clone());
+    }
+    let return_suffix = match &method.return_type {
+        Some(ty) => format!(
+            " -> {}",
+            crate::dependency_bridge_names::span_text(contents, ty.span).trim()
+        ),
+        None => format!(
+            " -> {}",
+            crate::dependency_bridge_names::IMPLICIT_RETURN_TYPE
+        ),
+    };
+    let generics = if generic_names.is_empty() {
+        String::new()
+    } else {
+        format!("[{}]", generic_names.join(", "))
+    };
+    Some(format!(
+        "fn {local_name}{generics}({}){return_suffix} {{\n    return {type_name}.{}({});\n}}",
+        params.join(", "),
+        method.name,
+        args.join(", ")
+    ))
+}
 #[cfg(test)]
 #[path = "dependency_bridge_generic_method_forwarders_tests.rs"]
 mod tests;

@@ -5,24 +5,37 @@ use super::*;
 fn mirror_with_consumer(
     consumer_source: &str,
     dependency_source: &str,
-    struct_name: &str,
+    type_name: &str,
 ) -> Option<String> {
     let consumer_module = parse_source(consumer_source).unwrap();
     let dependency_module = parse_source(dependency_source).unwrap();
-    let struct_decl = dependency_module
+    // 泛型 `struct` 与泛型 `enum` 的镜像共用同一个入口，只差类型名与泛型参数名；
+    // 参数列表在形态统一前先抽出来，避免两处各记一份。
+    let generic_names = dependency_module
         .items
         .iter()
         .find_map(|item| match &item.kind {
-            ItemKind::Struct(struct_decl) if struct_decl.name == struct_name => Some(struct_decl),
+            ItemKind::Struct(decl) if decl.name == type_name => Some(
+                decl.generics
+                    .iter()
+                    .map(|generic| generic.name.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            ItemKind::Enum(decl) if decl.name == type_name => Some(
+                decl.generics
+                    .iter()
+                    .map(|generic| generic.name.clone())
+                    .collect::<Vec<_>>(),
+            ),
             _ => None,
         })
-        .expect("dependency declares the struct");
+        .expect("dependency declares the type");
     render_dependency_generic_method_mirror_with_helpers(
         &consumer_module,
         &dependency_module,
         dependency_source,
-        struct_name,
-        struct_decl,
+        type_name,
+        &generic_names,
     )
     .map(|mirror| mirror.block)
 }
@@ -56,6 +69,31 @@ impl[T] Vec[T] {
         rendered,
         "impl[T] Vec[T] {\n    pub fn len(self) -> Int {\n        return self.length\n    }\n}"
     );
+}
+
+#[test]
+fn generic_enum_associated_functions_are_mirrored_too() {
+    // 泛型 `enum` 的 `impl[T]` 块与泛型 `struct` 走同一条镜像路径：关联函数
+    // `Res.ok` 此前因为只镜像 struct 而完全找不到（消费者报 unknown variant）。
+    let dependency_source = r#"
+pub enum Res[T, E] {
+    Ok(T),
+    Err(E),
+}
+
+impl[T, E] Res[T, E] {
+    pub fn ok(value: T, error: E) -> Res[T, E] {
+        let _ = error
+        return Res.Ok(value)
+    }
+}
+"#;
+
+    let rendered =
+        mirror(dependency_source, "Res").expect("generic enum methods should be mirrored");
+
+    assert!(rendered.contains("impl[T, E] Res[T, E]"));
+    assert!(rendered.contains("pub fn ok(value: T, error: E) -> Res[T, E]"));
 }
 
 #[test]
