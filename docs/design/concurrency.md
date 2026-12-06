@@ -69,6 +69,8 @@ fn main() -> Int {
 | 抢占式公平性保证 | 需要安全点/信号/线程中断注入，平台差异大；M:1 协作式已覆盖大多数场景 | 有明确公平性需求与可移植 tick 实现 |
 | M:N 多线程调度（v1 不做） | 需要线程本地运行队列、跨线程唤醒、`Send`/`Sync` 检查；Qlang 今天没有 Send/Sync | S4 评估；另立规范版本 v2 |
 
+> S4.4 的 M:N 评估（实测数据、安全边界与触发条件）见 [`concurrency-mn.md`](./concurrency-mn.md)。
+
 ## 3. 语法规则
 
 **结论**：新增 3 个构造（`go`、`scope`、`Task[T]`），删除 4 个旧构造（`async`、`await`、`spawn`、`for await`）。
