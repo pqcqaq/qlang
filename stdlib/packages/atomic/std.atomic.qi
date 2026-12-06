@@ -1,0 +1,101 @@
+// qlang interface v1
+// package: std.atomic
+
+// source: src/lib.ql
+package std.atomic
+
+pub fn order_relaxed() -> Int
+
+pub fn order_acquire() -> Int
+
+pub fn order_release() -> Int
+
+pub fn order_acq_rel() -> Int
+
+pub fn order_seq_cst() -> Int
+
+pub fn atomic_alloc_raw(bytes: Int) -> *U8
+
+pub fn atomic_free_raw(cell: *U8) -> Void
+
+pub fn atomic_load_i64_raw(cell: *U8, order: Int) -> Int
+
+pub fn atomic_store_i64_raw(cell: *U8, value: Int, order: Int) -> Void
+
+pub fn atomic_fetch_add_i64_raw(cell: *U8, delta: Int, order: Int) -> Int
+
+pub fn atomic_compare_exchange_i64_raw(cell: *U8, expected: Int, desired: Int, success: Int, failure: Int) -> Int
+
+pub fn atomic_load_u8_raw(cell: *U8, order: Int) -> U8
+
+pub fn atomic_store_u8_raw(cell: *U8, value: U8, order: Int) -> Void
+
+pub fn atomic_load_ptr_raw(cell: *U8, order: Int) -> *U8
+
+pub fn atomic_store_ptr_raw(cell: *U8, value: *U8, order: Int) -> Void
+
+pub fn atomic_fence_raw(order: Int) -> Void
+
+pub struct AtomicInt {
+    cell: *U8,
+}
+
+impl AtomicInt {
+    pub fn new(initial: Int) -> AtomicInt
+
+    pub fn load(&self) -> Int
+
+    pub fn load_with(&self, order: Int) -> Int
+
+    pub fn store(&self, value: Int) -> Void
+
+    pub fn store_with(&self, value: Int, order: Int) -> Void
+
+    pub fn fetch_add(&self, delta: Int) -> Int
+
+    pub fn fetch_add_with(&self, delta: Int, order: Int) -> Int
+
+    pub fn compare_exchange(&self, expected: Int, desired: Int) -> Int
+
+    pub fn compare_exchange_with(&self, expected: Int, desired: Int, success: Int, failure: Int) -> Int
+
+    pub fn free(move self) -> Void
+}
+
+pub struct AtomicBool {
+    cell: *U8,
+}
+
+impl AtomicBool {
+    pub fn new(initial: Bool) -> AtomicBool
+
+    pub fn load(&self) -> Bool
+
+    pub fn load_with(&self, order: Int) -> Bool
+
+    pub fn store(&self, value: Bool) -> Void
+
+    pub fn store_with(&self, value: Bool, order: Int) -> Void
+
+    pub fn free(move self) -> Void
+}
+
+pub struct AtomicPtr[T] {
+    cell: *U8,
+}
+
+impl[T] AtomicPtr[T] {
+    pub fn new(initial: *T) -> AtomicPtr[T]
+
+    pub fn load(&self) -> *T
+
+    pub fn load_with(&self, order: Int) -> *T
+
+    pub fn store(&self, value: *T) -> Void
+
+    pub fn store_with(&self, value: *T, order: Int) -> Void
+
+    pub fn free(move self) -> Void
+}
+
+pub fn fence(order: Int) -> Void

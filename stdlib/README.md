@@ -1,10 +1,10 @@
 # Qlang Stdlib
 
-> 最后同步：2026-12-06（复核成员数、逐包 `pub fn` 计数、验证命令输出与错误码约定；2026-12-02 的成员/命令复核记录保留在下方“历史值”里）
+> 最后同步：2026-12-06（S4.0：新增 `std.chan` / `std.atomic` / `std.thread` 三个包与 ABI v1.3 运行时链接说明；同日错误契约 `code()`、文档纠偏与 S5.0 平台说明也已合入）
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
 
-它由 `stdlib/qlang.toml` 描述，成员是 **13 个包和 1 个示例**（`std.task` 于 2026-12-06 计入；此前是 12 个包，`std.out` / `std.input` 于 2026-12-02 落地）。`ql` 通过本地路径依赖消费它。
+它由 `stdlib/qlang.toml` 描述，成员是 **16 个包和 1 个示例**（S4.0 于 2026-12-06 加入 `std.chan` / `std.atomic` / `std.thread` 三个包；`std.task` 于 S3 加入）。`ql` 通过本地路径依赖消费它。三个 S4.0 包调用 `ql-runtime` 的 ABI v1.3 符号，`ql test stdlib` 需带 `--link-input <libql_runtime.a>`（见“验证”）。
 
 ## 包
 
@@ -22,9 +22,14 @@
 | `std.hashmap` | 17（**15 个自由函数 + 2 个方法**） | `MapIntInt` 的 `map_*` 系列插入、查询、删除与按槽遍历（泛型 `HashMap[K, V]` 尚未落地）；`MapError.code` / `MapIntInt.free` |
 | `std.out` | 22（**12 个自由函数 + 10 个 `Line` 方法**） | 写 stdout：`write*` / `print_*` 一族与 `Line` 行构造器，全部回 `Option[Int]`（没有 stderr 入口） |
 | `std.input` | 4 | 读 stdin：`read_line` / `read_all` / `read_byte` / `read_int`，全部回 `Option`；目录名是 `packages/in`（`in` 是词法关键字），包名是 `std.input` |
-| `std.task` | 3 | 任务句柄协作：`yield` / `cancelled` / `detach` |
+| `std.task` | 3 | S3 任务辅助：`yield()` / `cancelled()` / `detach[T](t: Task[T])` |
+| `std.chan` | 18（**9 个自由 helper + 9 个 `chan[T]` 方法**） | S4.0 有界泛型通道：`new` / `send` / `recv` / `try_send` / `try_recv` / `close` / `free` / `capacity` / `len`；容量 0 是会合通道 |
+| `std.atomic` | 39（**17 个自由函数 + 22 个方法**） | S4.0 堆单元原子类型：`AtomicInt` / `AtomicBool` / `AtomicPtr[T]` 的 load/store/fetch_add/compare_exchange + `fence`；内存序用五个 `order_*()` 函数（0..4，默认 seq_cst） |
+| `std.thread` | 2 | S4.0 受控阻塞 worker：`sleep(ms)`（根上下文 park 等完成包，不算死锁）与 `workers()` |
 
 导出函数每个包按 `pub fn` 计数（**2026-12-06 实测，基 `0d08fb8a` + 错误契约改动**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 21**、io **11 + 7**、memory 17、strconv **6 + 1**、hashmap **15 + 2**、out **12 + 10**、in 4、task 3，**合计 177 个 `pub fn` = 126 个自由函数 + 51 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 23 就是 2 + 21）。方法数里各含 1 个 `code`：四个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` 于 2026-12-06 各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`），所以 173 = 126 + 47 的旧账已过期；写作时的 149 = 140 + 9 既少了 `std.out`/`std.input` 两个包，也把 `std.string` 记成了方法化之前的 21。
+
+S4.0 后全 workspace 实测（**2026-12-06**，同样的两条 `Select-String` 口径）：16 个包合计 **232 个 `pub fn` = 154 个自由函数 + 78 个类型上的方法**；其中 `std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 32 行 / 3。
 
 ## 示例
 
@@ -107,6 +112,35 @@
 
 两个包都可直接 `ql run` 验证：一个依赖 `std.out` 的程序打印 `hello` / `42` / `true` / `ff` / `count=7` 后 `exit 42`，退出码即 42（探针是本地 scratch 工程，不入库；2026-12-06 复核）。
 
+### `std.chan` / `std.atomic` / `std.thread`（S4.0，2026-12-06）
+
+三个包是 ABI v1.3 运行时原语的 Qlang 表面。它们**不是**语言内建类型，也没有泛型 `Drop`，
+所以释放是显式的；使用前必须给可执行产物链入 `ql-runtime` 静态库（`--link-input`）。
+
+- `std.chan`：`chan[T]` 是有界 FIFO，`chan.new(capacity)` 建通道；`send(v) -> Bool`（false = 已关闭）、
+  `recv() -> Option[T]`（`None` = 已关闭且空）、`try_send(v) -> Option[Bool]`（`None` = 当前不可发送）、
+  `try_recv() -> Option[T]`（`None` = 当前无值）、`close()`（幂等）、`free(move self)`（内部先 close；
+  必须先关再释放，否则运行时 trap）、`capacity()` / `len()`。容量 0 是会合通道：发送方阻塞到接收方接手。
+  **`chan[T]` 不可复制**是文档约定（结构体本身可复制，复制句柄会 double free）。根上下文（`main`）与
+  fiber 都可以合法阻塞收发；所有上下文都堵在同线程通道上时，运行时在 1 s 后带提示 abort。
+- `std.atomic`：`AtomicInt.new(initial)` / `AtomicBool.new(initial)` / `AtomicPtr[T].new(initial)` 返回
+  堆单元句柄；`load()` / `store(v)` / `fetch_add(d)` / `compare_exchange(expected, desired)`（返回旧值）
+  各有默认 seq_cst 形式与 `*_with(order)` 形式；五个内存序函数 `order_relaxed()` / `order_acquire()` /
+  `order_release()` / `order_acq_rel()` / `order_seq_cst()` 返回 0..4（不能用 `pub const`：跨包值
+  lowering 尚不支持）；`free(move self)` 释放。原子单元可跨线程原子访问，但 `free` 必须由分配线程完成。
+- `std.thread`：`sleep(millis: Int)` 把睡眠交给受控阻塞 worker，调用上下文 park 等完成包（规范 S-10，
+  不算死锁；`main` 里也能调）；`workers()` 返回池大小（2–4）。S4.0 没有通用 `spawn_blocking` 的
+  Qlang 表面（语言没有函数指针类型），通用 thunk 的 C ABI 已就绪，留给以后。
+
+```ql
+let channel: chan[Int] = chan.new(0)
+let handle = go receive_one(channel)
+channel.send(42)
+let value = handle.join()
+channel.close()
+channel.free()
+```
+
 ### `std.test`
 
 6 个断言全部返回 `0` 通过、`1` 失败：`assert_eq`、`assert_ne`、`assert_some`、`assert_none`、`assert_ok`、`assert_err`。
@@ -151,7 +185,12 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 "std.result" = "../stdlib/packages/result"
 "std.array" = "../stdlib/packages/array"
 "std.test" = "../stdlib/packages/test"
+"std.chan" = "../stdlib/packages/chan"
+"std.atomic" = "../stdlib/packages/atomic"
+"std.thread" = "../stdlib/packages/thread"
 ```
+
+S4.0 的三个包依赖 `ql-runtime` 的 ABI v1.3：`ql run/build/test` 要带 `--link-input <libql_runtime.a>`，否则链接期报 `undefined symbol: qlrt_chan_new` 等（不会退化成同步调用）。
 
 源码按 package path 平铺导入。模块限定调用今天分两种写法（2026-12-02 实测，探针在 `target/docs-fix/probe/mq`）：`use std.core` 之后直接写 `core.max(2, 1)` **可用**（exit 41）；`use std.core as c` 之后写 `c.max(2, 1)` **也可用**（exit 41）；但把包路径整体写成调用前缀的 `std.core.max(2, 1)` 仍报 `LLVM IR backend foundation cannot lower unresolved names`。回归见 `crates/ql-cli/tests/project_run_dependency_module_qualified_calls.rs:85-95`。
 
@@ -175,16 +214,17 @@ use std.test.assert_eq as assert_eq
 
 ## 验证
 
-日常签入只需要这四条：
+日常签入用这几条（S4.0 起 `test` 需要 `--link-input`，因为三个新包调用 ABI v1.3 符号；旧 20 个 smoke 不依赖 runtime，但新包会让纯 `ql test stdlib` 在链接期失败）：
 
 ```powershell
 .\target\debug\ql.exe project targets stdlib
 .\target\debug\ql.exe check --sync-interfaces stdlib
 .\target\debug\ql.exe project emit-interface --check stdlib
-.\target\debug\ql.exe test stdlib
+# 先构建运行时静态库（Windows gnu ABI）：cargo build -p ql-runtime --release --target x86_64-pc-windows-gnu
+.\target\debug\ql.exe test stdlib --link-input <repo>/target/x86_64-pc-windows-gnu/release/libql_runtime.a
 ```
 
-四条都应退出 0。四条现在实测（2026-12-06，基 `0d08fb8a` + 错误契约改动）：`check --sync-interfaces` **15 行 `ok:`**（**13 个包**的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **14 个 `ok interface`**；`test` 是 **20 passed、0 failed**。（2026-12-02 的旧记录是 14 行 `ok:` / 13 个 `ok interface` / 13 passed，当时 `std.task` 还没计入；`std.out`/`std.input`、`std.task` 各带一个 smoke。）
+四条都应退出 0。**2026-12-06 实测（S4.0）**：`check --sync-interfaces` **18 行 `ok:`**（16 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **17 个 `ok interface`**；`test --link-input` 是 **23 passed、0 failed**（原 20 + `std.chan`/`std.atomic`/`std.thread` 各 1 个 smoke）。`ql check stdlib` 退出 0。
 
 单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
 
@@ -198,7 +238,7 @@ use std.test.assert_eq as assert_eq
 
 ## `.qi` 接口产物
 
-- **13 个包**的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 **14 个**（2026-12-06 实测）。
+- **16 个包**的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 **17 个**（2026-12-06 实测：`git ls-files "stdlib/*.qi"`）。
 - `.gitignore` 用 `*.qi` 加白名单管理：`!stdlib/packages/*/*.qi`、`!stdlib/examples/*/*.qi`。
 - `stdlib/qlang.lock` 也在版本控制里。
 - `check --sync-interfaces` **只校验、不重写**已存在的 `.qi`（2026-12-06 实测：源文件更新后它仍报 stale）；要重建这些产物请用 `ql project emit-interface stdlib/packages/<pkg>/qlang.toml`（写盘，且会顺带写整个 workspace 的接口）或顶层的 `ql project emit-interface stdlib`。`project emit-interface --check` 只校验，不写盘。

@@ -1,0 +1,5 @@
+[package]
+name = "std.chan"
+
+[dependencies]
+"std.option" = "../option"

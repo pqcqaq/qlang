@@ -1,0 +1,9 @@
+// qlang interface v1
+// package: std.thread
+
+// source: src/lib.ql
+package std.thread
+
+pub fn sleep(millis: Int) -> Void
+
+pub fn workers() -> Int

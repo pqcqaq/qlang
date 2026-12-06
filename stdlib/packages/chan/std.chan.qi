@@ -1,0 +1,49 @@
+// qlang interface v1
+// package: std.chan
+
+// source: src/lib.ql
+package std.chan
+
+use std.option.Option as Option
+
+pub fn chan_new_raw(element_size: Int, capacity: Int) -> *U8
+
+pub fn chan_send_raw(channel: *U8, value: *const U8) -> Int
+
+pub fn chan_recv_raw(channel: *U8) -> *U8
+
+pub fn chan_try_send_raw(channel: *U8, value: *const U8) -> Int
+
+pub fn chan_try_recv_raw(channel: *U8) -> *U8
+
+pub fn chan_close_raw(channel: *U8) -> Void
+
+pub fn chan_free_raw(channel: *U8) -> Void
+
+pub fn chan_capacity_raw(channel: *U8) -> Int
+
+pub fn chan_len_raw(channel: *U8) -> Int
+
+pub struct chan[T] {
+    handle: *U8,
+}
+
+impl[T] chan[T] {
+    pub fn new(capacity: Int) -> chan[T]
+
+    pub fn send(&self, value: T) -> Bool
+
+    pub fn recv(&self) -> Option[T]
+
+    pub fn try_send(&self, value: T) -> Option[Bool]
+
+    pub fn try_recv(&self) -> Option[T]
+
+    pub fn close(&self) -> Void
+
+    pub fn free(move self) -> Void
+
+    pub fn capacity(&self) -> Int
+
+    pub fn len(&self) -> Int
+}

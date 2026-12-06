@@ -210,6 +210,47 @@
     {
       "default_profile": null,
       "dependencies": [
+        "packages/option/qlang.toml"
+      ],
+      "manifest_path": "packages/chan/qlang.toml",
+      "package_name": "std.chan",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/chan/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [],
+      "manifest_path": "packages/atomic/qlang.toml",
+      "package_name": "std.atomic",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/atomic/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [],
+      "manifest_path": "packages/thread/qlang.toml",
+      "package_name": "std.thread",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/thread/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [
         "packages/array/qlang.toml",
         "packages/core/qlang.toml",
         "packages/option/qlang.toml",
@@ -250,6 +291,9 @@
     "packages/out/qlang.toml",
     "packages/in/qlang.toml",
     "packages/task/qlang.toml",
+    "packages/chan/qlang.toml",
+    "packages/atomic/qlang.toml",
+    "packages/thread/qlang.toml",
     "examples/starter/qlang.toml"
   ]
 }
