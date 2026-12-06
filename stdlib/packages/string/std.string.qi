@@ -11,6 +11,10 @@ pub enum CapacityError {
     TooSmall,
 }
 
+impl CapacityError {
+    pub fn code(&self) -> Int
+}
+
 pub fn adopt(block: *U8, bytes: Int) -> String
 
 pub fn join[N](values: [String; N], separator: String) -> String

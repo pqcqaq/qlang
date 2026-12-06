@@ -26,20 +26,37 @@ fn base_dir() -> String {
 
 /// The number a failing operation reports. The public face reports a `Result`
 /// whose `Err` names the operation; the cases below compare numbers so that a
-/// failure says *which* step broke, which `-1` could not.
+/// failure says *which* step broke, which `-1` could not. Since 2026-12-06 the
+/// enum itself owns that number (`IoError.code()`), so the oracle here delegates
+/// and `code_status` below pins the public table instead of duplicating it.
 fn reason_code(reason: IoError) -> Int {
-    return match reason {
-        IoError.Open => 1,
-        IoError.Read => 2,
-        IoError.Write => 3,
-        IoError.Seek => 4,
-        IoError.Close => 5,
-        IoError.Remove => 6,
-        IoError.Rename => 7,
-        IoError.CreateDir => 8,
-        IoError.RemoveDir => 9,
-        IoError.Alloc => 10,
-    }
+    return reason.code()
+}
+
+/// 公共码表断言：`code()` 的数值是对外承诺的一部分（退出码/日志/跨语言），
+/// 所以每个变体都钉在字面值上——改数值必须同时改这里和错误契约文档。
+fn code_status() -> Int {
+    // 变体构造表达式不能直接当方法接收者（LLVM 后端限制），先绑到局部变量。
+    let open = IoError.Open
+    let read = IoError.Read
+    let write = IoError.Write
+    let seek = IoError.Seek
+    let close = IoError.Close
+    let remove = IoError.Remove
+    let rename = IoError.Rename
+    let create_dir = IoError.CreateDir
+    let remove_dir = IoError.RemoveDir
+    let alloc = IoError.Alloc
+    return check_int(open.code(), 1)
+        + check_int(read.code(), 2)
+        + check_int(write.code(), 3)
+        + check_int(seek.code(), 4)
+        + check_int(close.code(), 5)
+        + check_int(remove.code(), 6)
+        + check_int(rename.code(), 7)
+        + check_int(create_dir.code(), 8)
+        + check_int(remove_dir.code(), 9)
+        + check_int(alloc.code(), 10)
 }
 
 /// The status a caller sees: the completed operation's value, or the failing
@@ -832,6 +849,7 @@ fn main() -> Int {
         int_status(scope_close_status()),
         int_status(early_close_status()),
         gate_status(),
+        code_status(),
     ])
 }
 

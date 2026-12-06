@@ -37,6 +37,17 @@ pub enum CapacityError {
     TooSmall,
 }
 
+impl CapacityError {
+    /// 与其余 stdlib 错误枚举同一约定：0 是成功，每个变体一个稳定正整数。
+    /// 保留这个入口是为了四个错误枚举的调用方式一致，而不是因为这个包
+    /// 需要退出码。
+    pub fn code(&self) -> Int {
+        return match self {
+            CapacityError.TooSmall => 1,
+        }
+    }
+}
+
 extern "c" {
     fn malloc(bytes: Int) -> *mut U8
     fn memcpy(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8

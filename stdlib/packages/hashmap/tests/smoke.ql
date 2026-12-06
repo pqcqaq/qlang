@@ -41,6 +41,14 @@ fn check_insert(actual: Int, expected: Int) -> Int {
     return 1
 }
 
+/// 公共码表断言：`MapError.code()` 的数值是对外承诺的一部分（退出码/日志），
+/// 钉在字面值上，改数值必须同时改这里和错误契约文档。
+fn code_status() -> Int {
+    // 变体构造表达式不能直接当方法接收者（LLVM 后端限制），先绑到局部变量。
+    let grow = MapError.Grow
+    return check_int(grow.code(), 1)
+}
+
 /// `map_insert` answers `Result[Bool, MapError]`: `Ok(true)` a new key,
 /// `Ok(false)` an overwritten one, `Err(MapError.Grow)` a map that could not
 /// grow. This keeps the old three numbers so a case reads the same.
@@ -403,6 +411,6 @@ fn allocation_failure_status() -> Int {
 }
 
 fn main() -> Int {
-    let total = hash_status() + new_status() + insert_status() + capacity_status() + collision_status() + growth_status() + removal_status() + iteration_status() + clear_status() + clustering_status() + hostile_capacity_status() + allocation_failure_status() + free_once_status()
+    let total = hash_status() + new_status() + insert_status() + capacity_status() + collision_status() + growth_status() + removal_status() + iteration_status() + clear_status() + clustering_status() + hostile_capacity_status() + allocation_failure_status() + free_once_status() + code_status()
     return total
 }

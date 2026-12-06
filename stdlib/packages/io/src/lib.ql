@@ -98,6 +98,26 @@ pub enum IoError {
     Alloc,
 }
 
+impl IoError {
+    /// 退出码/日志必须落成整数，而枚举分支才是调用方该用的判断方式：
+    /// 这里给出每个变体一个稳定的正整数（0 是成功），数值一经发布只增不改，
+    /// 并且刻意不与 `reason_code` 之外的任何编号共享，避免两套码表漂移。
+    pub fn code(&self) -> Int {
+        return match self {
+            IoError.Open => 1,
+            IoError.Read => 2,
+            IoError.Write => 3,
+            IoError.Seek => 4,
+            IoError.Close => 5,
+            IoError.Remove => 6,
+            IoError.Rename => 7,
+            IoError.CreateDir => 8,
+            IoError.RemoveDir => 9,
+            IoError.Alloc => 10,
+        }
+    }
+}
+
 extern "c" {
     fn _wfopen(path: *const U16, mode: *const U16) -> *mut U8
     fn fwrite(bytes: *const U8, size: Int, count: Int, handle: *mut U8) -> Int

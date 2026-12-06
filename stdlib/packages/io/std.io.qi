@@ -22,6 +22,10 @@ pub enum IoError {
     Alloc,
 }
 
+impl IoError {
+    pub fn code(&self) -> Int
+}
+
 pub enum OpenMode {
     Read,
     Write,

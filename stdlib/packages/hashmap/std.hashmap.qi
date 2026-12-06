@@ -15,6 +15,10 @@ pub enum MapError {
     Grow,
 }
 
+impl MapError {
+    pub fn code(&self) -> Int
+}
+
 pub struct MapState {
     capacity: Int,
     len: Int,

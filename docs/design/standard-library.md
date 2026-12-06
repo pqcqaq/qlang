@@ -455,6 +455,29 @@ hint: rename one import (`use dep.describe as other_name`) so each package gets 
 
 判定：`ql 0.1.0`，`target/debug/ql.exe`，HEAD `61fbcbf4`，测量时间 2026-12-01。**再测（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`，`F:\qlang\target\lead9\debug\ql.exe`）**：本节的行数、`pub fn` 数与 `std.io` 的失败形态都已按今天重测，逐处写在下面的订正里。**订正记录**：本节初稿写“HEAD `de441c76`、sha256 `936F2232…F317`”——HEAD 已前进到 `61fbcbf4`，那个 sha256 属于当时那个 `ql.exe`，今天不可复算（同一 commit 也可能因构建环境不同而不同），所以已删；本节下面的行数/函数数按 `target/api-audit/stdlib-head/`（`git archive HEAD stdlib` 的快照）重测，命令见下表后的订正段。
 
+**2026-12-06 复测总表（当前面；本节下面的逐节表格与“订正”段是历史层，冲突时以本表为准）**：`ql 0.1.0`，二进制是 `0d08fb8a`（工作树）在隔离目录 `F:\qlang\target\stable\cargo` 上的构建产物；`stdlib/qlang.toml` 是 **13 个包 + `examples/starter`**（`std.task` 于 2026-12-06 计入，此前记 12 包）。
+
+| 包 | `src/lib.ql` | `pub fn` | `tests/smoke.ql` |
+| --- | --- | --- | --- |
+| `std.core` | 154 | 16（0 方法） | 78 |
+| `std.option` | 83 | 10（0 方法） | 156 |
+| `std.result` | 103 | 12（0 方法） | 130 |
+| `std.array` | 299 | 22 = 12 自由 + 10 `Vec` 方法 | 199 |
+| `std.test` | 53 | 6（0 方法） | 59 |
+| `std.string` | 835 | **23 = 2 自由 + 21 方法** | 382 |
+| `std.io` | 705 | **18 = 11 自由 + 7 方法** | 871 |
+| `std.memory` | 254 | 17（0 方法） | 338 |
+| `std.strconv` | 266 | **7 = 6 自由 + 1 方法** | 235 |
+| `std.hashmap` | 625 | **17 = 15 自由 + 2 方法** | 416 |
+| `std.out` | 741 | 22 = 12 自由 + 10 `Line` 方法 | 179 |
+| `std.input` | 359 | 4（0 方法） | 109 |
+| `std.task` | 32 | 3（0 方法） | 无 smoke |
+| **合计（13 包）** | **4509** | **177 = 126 自由 + 51 方法** | **19 个测试文件**（连 starter 共 20 个用例） |
+
+方法数里有 4 个是 2026-12-06 的错误契约改动（`IoError.code` / `ParseError.code` / `MapError.code` / `CapacityError.code`，见 [stdlib-error-contract.md](stdlib-error-contract.md)），所以旧账 173 = 126 + 47 在加码前成立、加码后是 177；2026-12-02 的 178 = 140 + 38 与 2026-12-04 的 179 = 139 + 40 是更早快照上的测法，逐包相加今天无法复算，只作历史。
+
+绿度（同一次构建）：`ql test stdlib` **20 passed / 0 failed**；`ql project emit-interface --check stdlib` **14 个 `ok interface`**；`ql check --sync-interfaces stdlib` **15 行 `ok:`**（13 个包 + starter 的 `lib.ql` 与 `main.ql`）、0 error；`ql check stdlib` 退出 0；版本控制里的 `.qi` 共 **14 个**（13 包 + `stdlib.starter`）。测量命令：`(Get-Content <pkg>\src\lib.ql).Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^pub fn ').Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^    pub fn ').Count`、`(Get-Content <pkg>\tests\smoke.ql).Count`。
+
 | 包 | `src/lib.ql` | `pub fn` | `extern "c"` 声明 | `tests/smoke.ql` |
 | --- | --- | --- | --- | --- |
 | `std.string`（2026-12-02 实测） | **739** 行 | **1 自由函数 + 18 个 `extend String` 方法 = 19** | 2（`malloc`、`memcpy`） | **381** 行 |
@@ -463,7 +486,7 @@ hint: rename one import (`use dep.describe as other_name`) so each package gets 
 
 **这一行表的订正（2026-12-02，按 HEAD `4c350b21` 重测；括号里是 2026-12-01 的旧值）**：`std.string` 623→**739** 行（`pub fn` 22 自由 → **1 自由 + 18 个 `extend String` 方法**，因为字符串动作已方法化，只剩 `join` 还是自由函数，`stdlib/packages/string/src/lib.ql:416`）、冒烟 360→**381**；`std.memory` 288→**219** 行（29→**20** 个 `pub fn`，`zero_bytes`/`copy_bytes`/`move_bytes`/`at`/`get`/`set`/`fill`/`swap`/`realloc_typed` 已删）、冒烟 264→**324**；`std.io` 635→**741** 行（11 自由 + 6 方法 → **12 自由 + 8 方法**：`close_handle`/`close_file` 与 `File.close`/`File.view` 是新增的那几个；`FileHandle` 6 个方法与 `File` 2 个方法）、冒烟 635→**823**。**再订正（2026-12-05 实测，HEAD `3691928e` 之后）**：`std.io` 现在是 **11 自由 + 6 方法 = 17 个 `pub fn`**——`FileHandle`、`File.view`、`close_handle` 已随 `&self` 落地删除（`FileHandle` 那 6 个方法就是 `File` 自己今天的 6 个方法，接收者从 `self` 换成了 `&self`），所以上面 12+8=20 那一格是 2026-12-02 的历史值。**这一行表的订正（2026-12-01，按当时 HEAD 快照逐条实测）**：旧值 `std.string` 565 行 / smoke 352 行、`std.memory` 236/249、`std.io` 478 行 / 13 个 `pub fn` / 13 个 extern / smoke 332 行**全部对不上 HEAD**。实测命令：`(Get-Content <pkg>\src\lib.ql).Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^pub fn ').Count`、`(Select-String -Path <pkg>\src\lib.ql -Pattern '^\s+fn [a-z_0-9]+\(').Count`、`(Get-Content <pkg>\tests\smoke.ql).Count`。`std.io` 的 13→11 与“6 个方法”是两件事：函数数变了（`append_file`/`create_file`/`file_size`/`read_all` 这一代已不在，见下 §`std.io` 节），而且面已按 [stdlib-api.md §3.1](stdlib-api.md) 迁到 `File` 方法。
 
-规模命令：`(Get-Content stdlib/packages/<pkg>/src/lib.ql).Count`、`(Select-String -Path ... -Pattern '^pub fn ').Count`、`(Select-String -Path ... -Pattern '^\s{4}fn [a-z_0-9]+\(').Count`。HEAD 快照现况（`stdlib/qlang.toml` 十个 std 包加 `examples/starter`）：`ql test stdlib` **11 passed / 0 failed**、`ql project emit-interface --check stdlib` **11 个 `ok interface`**、`ql check stdlib` 退出 0；十包合计 **159** 个 `pub fn`（**152 个自由函数 + 7 个类型上的方法**，`^pub fn ` 与 `^    pub fn ` 分别计数相加）。**再测（2026-12-02，实测于 2026-12-02，`stdlib/qlang.toml` 是 12 个 std 包加 `examples/starter`）**：`ql test stdlib` **13 passed / 0 failed**、`ql project emit-interface --check stdlib` **13 个 `ok interface`**、`ql check --sync-interfaces stdlib` 是 **14 行 `ok:`**、`ql check stdlib` 退出 0；**全库 178 个 `pub fn` = 140 个自由函数 + 38 个类型上的方法**（**2026-12-04 复测是 179 = 139 + 40**）。**旧值 155 无法从表里复算**：逐包自由函数相加是 152，155 与 13 是同一处旧口径的残留。**订正（2026-12-01）**：这些绿度是在 HEAD 快照（`target/api-audit/stdlib-head/`）上测的；当时工作树另有会话在改 `stdlib/packages/io`，工作树上 `ql test stdlib` 为 exit 1（`io/src/lib.ql:784:12: the destructor drop cannot be called; it runs automatically when the value leaves scope`），与本节的数字无关。
+规模命令：`(Get-Content stdlib/packages/<pkg>/src/lib.ql).Count`、`(Select-String -Path ... -Pattern '^pub fn ').Count`、`(Select-String -Path ... -Pattern '^\s{4}fn [a-z_0-9]+\(').Count`。HEAD 快照现况（`stdlib/qlang.toml` 十个 std 包加 `examples/starter`）：`ql test stdlib` **11 passed / 0 failed**、`ql project emit-interface --check stdlib` **11 个 `ok interface`**、`ql check stdlib` 退出 0；十包合计 **159** 个 `pub fn`（**152 个自由函数 + 7 个类型上的方法**，`^pub fn ` 与 `^    pub fn ` 分别计数相加）。**再测（2026-12-02，实测于 2026-12-02，`stdlib/qlang.toml` 是 12 个 std 包加 `examples/starter`）**：`ql test stdlib` **13 passed / 0 failed**、`ql project emit-interface --check stdlib` **13 个 `ok interface`**、`ql check --sync-interfaces stdlib` 是 **14 行 `ok:`**、`ql check stdlib` 退出 0；**全库 178 个 `pub fn` = 140 个自由函数 + 38 个类型上的方法**（**2026-12-04 复测是 179 = 139 + 40**）。**旧值 155 无法从表里复算**：逐包自由函数相加是 152，155 与 13 是同一处旧口径的残留。**订正（2026-12-01）**：这些绿度是在 HEAD 快照（`target/api-audit/stdlib-head/`）上测的；当时工作树另有会话在改 `stdlib/packages/io`，工作树上 `ql test stdlib` 为 exit 1（`io/src/lib.ql:784:12: the destructor drop cannot be called; it runs automatically when the value leaves scope`），与本节的数字无关。（2026-12-06 订正：规模与绿度以本节开头的「2026-12-06 复测总表」为准——13 包、`lib.ql` 合计 4509 行、177 = 126 自由 + 51 方法、`ql test stdlib` 20 passed、`emit-interface --check` 14 个 `ok interface`、`check --sync-interfaces` 15 行 `ok:`；本段及以下的 159 / 178 / 179 与 11 / 13 passed 都是更早快照的历史值。）
 
 ### `std.string`：按字节，不按字符
 
@@ -546,7 +569,7 @@ hint: rename one import (`use dep.describe as other_name`) so each package gets 
 | `join_path` | `(parent: String, child: String) -> String`（`:473`） | `/` 拼接，父串已尾随分隔符就不重复插；**要 `free_string`** |
 | `free_string` | `(text: String) -> Int`（`:538`） | 释放 `read_file`/`join_path`/`concat` 这类本包分配的 `String` |
 
-**2026-12-02 实测**：`std.io` 今天 **12 个自由函数 + 8 个方法 = 20 个 `pub fn`**，`src/lib.ql` 741 行、`tests/smoke.ql` 823 行。上表每一行都可以在 `stdlib/packages/io/std.io.qi` 里逐字对上。
+**2026-12-02 实测**：`std.io` 今天 **12 个自由函数 + 8 个方法 = 20 个 `pub fn`**，`src/lib.ql` 741 行、`tests/smoke.ql` 823 行。上表每一行都可以在 `stdlib/packages/io/std.io.qi` 里逐字对上。（2026-12-06 订正：`std.io` 今天是 **18 = 11 自由 + 7 方法**（多出 `IoError.code`）、`lib.ql` 705 行、smoke 871 行；表中的 12 + 8 = 20 与 823 行是 2026-12-02 的历史值。）
 
 **上表的订正（2026-12-01，按 HEAD `61fbcbf4` 快照逐条实测）**：旧表列了 `append_file`、`create_file`、`file_size`、`read_all` 四个函数——**它们在 HEAD 里一个都不存在**（`Select-String 'append_file|create_file|file_size|read_all'` 在 `stdlib/packages/io/src/lib.ql` 0 命中）；`read_file` 的签名也被写反了：它不是“读进调用方缓冲”的 `(String, *mut U8, Int) -> Int`，而是**返回新分配 `String` 的**；`(String) -> (String, Int)` 是 2026-12-01 的形态，**2026-12-02 实测已经是 `(path: String) -> Result[String, IoError]`**（`io/src/lib.ql:345`；旧引 `:266` 已失效，那一行今天是 `pub fn close(move self) -> Result[Int, IoError]`）。`read_all` 这个名字从来没有过。同理 `File.size()` 有、`file_size(path)` 没有——要区分文件与目录只能靠 `exists` + `open`/`read` 的返回值。
 
@@ -556,7 +579,7 @@ hint: rename one import (`use dep.describe as other_name`) so each package gets 
 
 三个包拿到的能力全部来自 `extern "c"` 加裸指针，**没有任何一条进了编译器**：没有新增语法，没有新增内建类型，没有改类型检查，也没有改 codegen。代价是要碰裸指针的地方都得进 `unsafe {}`（不是调用这些函数时进：`extern` 调用本身不要求 `unsafe`）——`ql check` 实测：`*p` 报 `dereferencing a raw pointer requires an `unsafe` block`，`p + 1` 报 `raw pointer arithmetic requires an `unsafe` block`。所以这层给的是**库能力**，不是**语言能力**：它没有给语言加析构函数、没有加所有权转移、没有加 prelude（`Result`/`Option` 仍要 `use`）——**注（2026-12-01，2026-12-02 订正）**：`impl Drop for X` 后来由编译器侧单独实现了（包内可用；跨包 glue 已于 2026-12-01 晚由 `60824e8c` 补上，见 [stdlib-api.md §2 规则 8](stdlib-api.md)），不是这三个包带来的，本节其余结论不受影响；**2026-12-02：`std.io` 已经用上它**（`File` 带 `impl Drop`，详见 [destructors.md 第十节](destructors.md)）；也**没有**让 `String` 在库层变得可索引——那一层是编译器侧在 2026-12-05 补的（`s[i]` 读第 `i` 个字节、`for byte in s` 按字节迭代，见 [当前支持基线](/roadmap/current-supported-surface)）；本节写作时 `s[0]` 报 `indexing is not supported on type `String``、`a + b` 报 `binary operator + expects numeric operands`，后者 2026-12-05 复测仍成立，见 [当前支持基线](/roadmap/current-supported-surface)。**订正（2026-12-02，实测于 2026-12-02）**：旧句里的第三条「`s.len()` 仍报 `unknown member `len` on type `String`」**今天不成立**——`std.string` 已有 `extend String { len }`（`stdlib/packages/string/src/lib.ql:617`，18 个方法）。消费方 `use std.string.String.{byte_at, len}` 之后 `text.len()`、`text.byte_at(0)` 都能编译并运行（探针 `target/docs-result/probes/m1`，exit 234 = 6 + 228）；**但** `use std.string.String.len as len` 再写 `len(text)` 会报 `does not support imported value lowering yet`（同目录实测），所以 `len` 这种名字要走**方法语法**，不要当自由函数调。
 
-这层带来的新约束只有一条，但它会咬人：**导出名仍必须全库唯一**。十个包写作时合计 **159** 个 `pub fn`（152 自由 + 7 方法，订正：旧值为 155）。**再订正（2026-12-02，实测于 2026-12-02，12 个包）**：**178 个 `pub fn` = 140 个自由函数 + 38 个方法**（**2026-12-04 复测 179 = 139 + 40**）；自由函数里只有一个名字跨包撞：`write`（`std.memory` 的 `write[T](pointer: *T, value: T) -> Int` 对 `std.out` 的 `write(text: String) -> Option[Int]`）。旧句列的「5 组重名——`at`（`std.array` 对 `std.memory`）、`contains`/`index_of`/`is_empty`/`len`（`std.array` 对 `std.string`）」**今天一条都不成立**：`std.memory` 的 `at`/`get`/`set`/`fill`/`swap` 已删，`std.string` 的 `contains`/`index_of`/`is_empty`/`len` 已变成 `extend String` 的方法——方法不占自由符号表，`ql run` 不会为它们报下面这条。两个包同时在直接依赖图里、且这些同名函数真被调用到时，`ql run` 报：
+这层带来的新约束只有一条，但它会咬人：**导出名仍必须全库唯一**。（2026-12-06 订正：13 包合计 **177 = 126 自由 + 51 方法**，见本节开头总表；下面这句“十个包 159 / 12 包 178 / 179”是历史层，且旧口径的逐包相加今天复算不出同一组数。）十个包写作时合计 **159** 个 `pub fn`（152 自由 + 7 方法，订正：旧值为 155）。**再订正（2026-12-02，实测于 2026-12-02，12 个包）**：**178 个 `pub fn` = 140 个自由函数 + 38 个方法**（**2026-12-04 复测 179 = 139 + 40**）；自由函数里只有一个名字跨包撞：`write`（`std.memory` 的 `write[T](pointer: *T, value: T) -> Int` 对 `std.out` 的 `write(text: String) -> Option[Int]`）。旧句列的「5 组重名——`at`（`std.array` 对 `std.memory`）、`contains`/`index_of`/`is_empty`/`len`（`std.array` 对 `std.string`）」**今天一条都不成立**：`std.memory` 的 `at`/`get`/`set`/`fill`/`swap` 已删，`std.string` 的 `contains`/`index_of`/`is_empty`/`len` 已变成 `extend String` 的方法——方法不占自由符号表，`ql run` 不会为它们报下面这条。两个包同时在直接依赖图里、且这些同名函数真被调用到时，`ql run` 报：
 
 ```
 error: `ql run` found conflicting direct dependency public function imports for `len`
@@ -569,8 +592,8 @@ hint: rename one import (`use dep.describe as other_name`) so each package gets 
 
 ### 还在的东西
 
-- 三个包的 `.qi` 已提交，`ql project emit-interface --check stdlib` 对十一个成员各回 `ok interface`。**再测（2026-12-02，实测于 2026-12-02）**：`stdlib` 是 12 个包 + 1 个示例，`emit-interface --check` 回 **13 个 `ok interface`**，`ql check --sync-interfaces stdlib` 是 **14 行 `ok:`**；仓库里 13 个 `.qi`（12 个包各一个 + `stdlib.starter` 一个）。
-- 本节所有行为由 `stdlib/packages/{string,memory,io}/tests/smoke.ql` 覆盖（**381 / 324 / 823** 行；2026-12-02 实测，`(Get-Content …).Count`。旧值依次是 360 / 264 / 635，更早是 352 / 249 / 332），`ql test stdlib` 全绿（**2026-12-02 实测 13 passed / 0 failed**；HEAD 快照上是 11 passed）。
+- 三个包的 `.qi` 已提交，`ql project emit-interface --check stdlib` 对十一个成员各回 `ok interface`。**再测（2026-12-02，实测于 2026-12-02）**：`stdlib` 是 12 个包 + 1 个示例，`emit-interface --check` 回 **13 个 `ok interface`**，`ql check --sync-interfaces stdlib` 是 **14 行 `ok:`**；仓库里 13 个 `.qi`（12 个包各一个 + `stdlib.starter` 一个）。**2026-12-06 订正**：13 个包 + 1 个示例，`emit-interface --check` 回 **14 个 `ok interface`**、`check --sync-interfaces` **15 行 `ok:`**、仓库里 **14 个 `.qi`**。
+- 本节所有行为由 `stdlib/packages/{string,memory,io}/tests/smoke.ql` 覆盖（**382 / 338 / 871** 行；2026-12-06 实测，`(Get-Content …).Count`。2026-12-02 的旧值依次是 381 / 324 / 823，更早是 360 / 264 / 635、352 / 249 / 332），`ql test stdlib` 全绿（**2026-12-06 实测 20 passed / 0 failed**；2026-12-02 是 13 passed，HEAD 快照上是 11 passed）。
 - 下面这段是一个**今天能跑**的消费包（`[dependencies]` 写 `"std.io"` / `"std.memory"` / `"std.option"` / `"std.result"` / `"std.string"` 的本地路径），`ql run` 退出 **42**：
 
 ```ql
@@ -717,7 +740,7 @@ fn main() -> Int {
 }
 ```
 
-**2026-12-02 实测**：探针 `target/docs-result/probes/out`（`[dependencies]` 里 `"std.out"` / `"std.input"` 写本地路径）`ql run` 退出 **42**，屏幕上依次是 `hello`、`42`、`true`、`ff`、`count=7`。这段也把两件今天做不到的事写在注释之外：`read_line()` 的返回值**不能**再调 `std.string` 的 `len`（跨包导入值 lowering 会报 `does not support imported value lowering yet`），所以示例用 `match` 只取「有没有读到」；`Line` 的 `var self` 方法要 `var builder`。
+**2026-12-02 实测**：探针是一个本地 scratch 工程（`[dependencies]` 里 `"std.out"` / `"std.input"` 写本地路径；不入库，故没有可复算的仓库内路径）`ql run` 退出 **42**，屏幕上依次是 `hello`、`42`、`true`、`ff`、`count=7`。这段也把两件今天做不到的事写在注释之外：`read_line()` 的返回值**不能**再调 `std.string` 的 `len`（跨包导入值 lowering 会报 `does not support imported value lowering yet`），所以示例用 `match` 只取「有没有读到」；`Line` 的 `var self` 方法要 `var builder`。
 
 ## 并发任务类型 `Task[T]`
 

@@ -60,6 +60,14 @@ fn expect_reason(reason: CapacityError) -> Int {
     }
 }
 
+/// 公共码表断言：`CapacityError.code()` 的数值是对外承诺的一部分
+/// （退出码/日志），钉在字面值上，改数值必须同时改这里和错误契约文档。
+fn code_status() -> Int {
+    // 变体构造表达式不能直接当方法接收者（LLVM 后端限制），先绑到局部变量。
+    let too_small = CapacityError.TooSmall
+    return check_int(too_small.code(), 1)
+}
+
 fn shape_status() -> Int {
     let word = "hello"
     let empty = ""
@@ -370,5 +378,5 @@ fn split_status() -> Int {
 }
 
 fn main() -> Int {
-    return shape_status() + equality_status() + affix_status() + search_status() + concat_status() + slice_status() + composition_status() + last_index_status() + repeat_status() + trim_status() + case_status() + join_status() + replace_status() + split_status()
+    return shape_status() + equality_status() + affix_status() + search_status() + concat_status() + slice_status() + composition_status() + last_index_status() + repeat_status() + trim_status() + case_status() + join_status() + replace_status() + split_status() + code_status()
 }

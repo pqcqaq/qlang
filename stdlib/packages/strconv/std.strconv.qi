@@ -18,6 +18,10 @@ pub enum ParseError {
     BadRadix,
 }
 
+impl ParseError {
+    pub fn code(&self) -> Int
+}
+
 pub fn format_int_radix(value: Int, radix: Int) -> String
 
 pub fn format_int(value: Int) -> String

@@ -41,6 +41,21 @@ pub enum ParseError {
     BadRadix,
 }
 
+impl ParseError {
+    /// `Digit` 携带的具体字节不进数值：`code()` 只回答“哪一类原因”，
+    /// 因此每个变体一个稳定正整数，和 `std.io`/`std.hashmap`/`std.string`
+    /// 的错误码约定一致（0 是成功，数值一经发布只增不改）。
+    pub fn code(&self) -> Int {
+        return match self {
+            ParseError.Empty => 1,
+            ParseError.Sign => 2,
+            ParseError.Digit(byte) => 3,
+            ParseError.Overflow => 4,
+            ParseError.BadRadix => 5,
+        }
+    }
+}
+
 extern "c" {
     fn malloc(bytes: Int) -> *mut U8
 }

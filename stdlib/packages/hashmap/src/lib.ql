@@ -17,6 +17,17 @@ pub enum MapError {
     Grow,
 }
 
+impl MapError {
+    /// 与其余 stdlib 错误枚举同一约定：0 是成功，每个变体一个稳定正整数。
+    /// 目前只有 `Grow`，留着这个入口是为了让四个错误枚举可以用同一段
+    /// 调用方代码处理，而不是让 `std.hashmap` 成为唯一的例外。
+    pub fn code(&self) -> Int {
+        return match self {
+            MapError.Grow => 1,
+        }
+    }
+}
+
 // An associative container over raw heap blocks: open addressing (linear probing)
 // with `Int` keys and `Int` values.
 //

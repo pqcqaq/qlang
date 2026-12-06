@@ -1,10 +1,10 @@
 # Qlang Stdlib
 
-> 最后同步：2026-12-02（复核成员数、验证命令与包限定调用；同日晚按 `4c350b21` 复测 `std.out` / `std.input` 两个控制台包）
+> 最后同步：2026-12-06（复核成员数、逐包 `pub fn` 计数、验证命令输出与错误码约定；2026-12-02 的成员/命令复核记录保留在下方“历史值”里）
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
 
-它由 `stdlib/qlang.toml` 描述，成员是 **12 个包和 1 个示例**（写作时 10 个包；`std.out` 与 `std.input` 于 2026-12-02 落地）。`ql` 通过本地路径依赖消费它。
+它由 `stdlib/qlang.toml` 描述，成员是 **13 个包和 1 个示例**（`std.task` 于 2026-12-06 计入；此前是 12 个包，`std.out` / `std.input` 于 2026-12-02 落地）。`ql` 通过本地路径依赖消费它。
 
 ## 包
 
@@ -13,17 +13,18 @@
 | `std.core` | 16 | 标量算术与比较、Int 数组聚合（`sum` / `product` / `average` / `min_of` / `max_of` / `median`） |
 | `std.option` | 10 | `Option[T]` 及取值、映射、链式、压平 |
 | `std.result` | 12 | `Result[T, E]` 及取值、成功侧/失败侧映射、与 `Option` 互转 |
-| `std.array` | 22 | 10 个数组结构 helper（`len` / `at` / `sort` …）+ `Vec[T]` 与 12 个 `vec_*` |
+| `std.array` | 22 | 10 个数组结构 helper（`len` / `at` / `sort` …）+ `Vec[T]`：`vec_alloc` / `vec_release` 两个自由函数 + 10 个方法 |
 | `std.test` | 6 | 泛型断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err` |
-| `std.string` | 19（**1 个自由函数 + 18 个 `extend String` 方法**） | `String` 的查找、切分、大小写转换、拼接与替换 |
-| `std.io` | 17 | `File` 上的 `&self` 读写方法，加 `read_file` / `write_file` 等文件级入口 |
-| `std.memory` | 20 | `Box` / `Block` 与 `*_bytes` 系列裸内存操作 |
-| `std.strconv` | 6 | `format_int` / `format_hex` / `parse_int` 一族整数与字符串互转 |
-| `std.hashmap` | 16 | `HashMap[K, V]` 的 `map_*` 系列插入、查询、删除与按槽遍历 |
-| `std.out` | 27（**16 个自由函数 + 11 个 `Line` 方法**） | 写 stdout/stderr：`write*` / `print_*` 一族与 `Line` 行构造器，全部回 `Option[Int]` |
+| `std.string` | 23（**2 个自由函数 + 20 个 `extend String` 方法 + 1 个 `CapacityError.code`**） | `String` 的查找、切分、大小写转换、拼接与替换 |
+| `std.io` | 18（**11 个自由函数 + 7 个 `File` 方法，含 `IoError.code`**） | `File` 上的 `&self` 读写方法，加 `read_file` / `write_file` 等文件级入口 |
+| `std.memory` | 17 | `Box` / `Block` 与 `*_bytes` 系列裸内存操作 |
+| `std.strconv` | 7 | `format_int` / `format_hex` / `parse_int` 一族整数与字符串互转；`ParseError.code` |
+| `std.hashmap` | 17（**15 个自由函数 + 2 个方法**） | `MapIntInt` 的 `map_*` 系列插入、查询、删除与按槽遍历（泛型 `HashMap[K, V]` 尚未落地）；`MapError.code` / `MapIntInt.free` |
+| `std.out` | 22（**12 个自由函数 + 10 个 `Line` 方法**） | 写 stdout：`write*` / `print_*` 一族与 `Line` 行构造器，全部回 `Option[Int]`（没有 stderr 入口） |
 | `std.input` | 4 | 读 stdin：`read_line` / `read_all` / `read_byte` / `read_int`，全部回 `Option`；目录名是 `packages/in`（`in` 是词法关键字），包名是 `std.input` |
+| `std.task` | 3 | 任务句柄协作：`yield` / `cancelled` / `detach` |
 
-导出函数每个包按 `pub fn` 计数（**2026-12-02 实测，HEAD `4c350b21`**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array 22、test 6、string **1 + 18**、io **12 + 8**、memory 20、strconv 6、hashmap **15 + 1**、out **16 + 11**、in 4，**合计 178 个 `pub fn` = 140 个自由函数 + 38 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 19 就是 1 + 18；写作时的 149 = 140 + 9 既少了 `std.out`/`std.input` 两个包，也把 `std.string` 记成了方法化之前的 21）。
+导出函数每个包按 `pub fn` 计数（**2026-12-06 实测，基 `0d08fb8a` + 错误契约改动**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 21**、io **11 + 7**、memory 17、strconv **6 + 1**、hashmap **15 + 2**、out **12 + 10**、in 4、task 3，**合计 177 个 `pub fn` = 126 个自由函数 + 51 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 23 就是 2 + 21）。方法数里各含 1 个 `code`：四个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` 于 2026-12-06 各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`），所以 173 = 126 + 47 的旧账已过期；写作时的 149 = 140 + 9 既少了 `std.out`/`std.input` 两个包，也把 `std.string` 记成了方法化之前的 21。
 
 ## 示例
 
@@ -61,8 +62,8 @@
 
 `Vec[T]` 是堆上的可增长容器，比数组多出运行期长度：
 
-- 分配：`vec_alloc` / `vec_release` / `vec_element_size`（后两者与 `realloc` / `free` 直接对应，**非泛型**）
-- 容器（`Vec[T]` 的方法，2026-12-05 起）：`Vec.new(capacity)`、`&self` 的 `len`/`capacity`/`is_empty`/`at`、`var self` 的 `set`/`push`（容量从 4 起步翻倍）/`pop`/`clear`、`move self` 的 `free
+- 分配：`vec_alloc` / `vec_release`（与 `realloc` / `free` 直接对应，**非泛型**；`vec_element_size` 已删除，元素大小由容器方法自己算）
+- 容器（`Vec[T]` 的方法，2026-12-05 起）：`Vec.new(capacity)`、`&self` 的 `len`/`capacity`/`is_empty`/`at`、`var self` 的 `set`/`push`（容量从 4 起步翻倍）/`pop`/`clear`、`move self` 的 `free`
 
 `var self` 的四个方法 `set` / `push` / `pop` / `clear` 就地改调用者**自己的绑定**——接收者按 place 传，所以不需要 `values = vec_push(values, x)` 这种交回，也因此只能对 `var` 绑定调用（对 `let` 绑定调 `push` 报 ``cannot call a `var self` method through immutable binding``）；`push` 容量从 4 起步翻倍，`set` 只回 `Bool`（`false` 表示下标越过当前长度）。`at`（定长数组与 `Vec[T]` 各一个）一律回 `Option[T]`，读不到就是 `Option.None`，不再有 `-1` 或回退值。`var` 参数目前不存在，所以改一个**参数**里的 `Vec` 仍只能由调用者自己持有绑定。
 
@@ -90,7 +91,7 @@
 
 ### `std.io` / `std.strconv` / `std.hashmap`
 
-失败一律走 `Result[T, <Domain>Error]`，不用 `-1` 哨兵、不用 `(T, Bool)`、不用 `Int` 状态码；每个包只有**一个**自己的错误枚举（`IoError` / `ParseError` / `MapError`），错误里不塞 errno，需要区分就自己拿 `match` 分支，取退出码用枚举上的 `code` 方法。
+失败一律走 `Result[T, <Domain>Error]`，不用 `-1` 哨兵、不用 `(T, Bool)`、不用 `Int` 状态码；每个包只有**一个**自己的错误枚举（`IoError` / `ParseError` / `MapError`），错误里不塞 errno，需要区分就自己拿 `match` 分支，取退出码用枚举上的 `code` 方法。四个错误枚举的 `code` 取值表与“为什么是枚举而不是整数”的裁决见 `docs/design/stdlib-error-contract.md`（2026-12-06 落地：`io` / `strconv` / `hashmap` / `string` 各一个 `code(&self) -> Int`，0 留给成功，数值一经发布只增不改）。
 
 - `std.io`：`open(path, mode) -> Result[File, IoError]`；`File` 是唯一的所有者，`is_open` / `read` / `write` / `seek` / `size` 都是 `&self` 方法（`let` 绑定就能连续调用）、`close(move self) -> Result[Int, IoError]` 是唯一的消耗动作，自由函数 `close_file(file) -> Result[Int, IoError]` 保留（体内就是 `file.close()`），析构也会关同一个文件；`read_file -> Result[String, IoError]`（字节数就是 `String` 的长度，失败分支交回的是字面量 `""`，**不能**再交给 `free_string`）、`write_file -> Result[Int, IoError]`（写出的字节数）；`remove_file` / `rename_file` / `create_dir` / `remove_dir` 只在失败时有话说，成功臂是 `Result.Ok(())`，所以回 `Result[Void, IoError]`。`exists(path) -> Bool` 仍是「有没有」的查询，`is_open` 只作诊断。
 - `std.strconv`：`parse_int` / `parse_int_radix -> Result[Int, ParseError]`，`ParseError` 区分 `Empty` / `Sign` / `Digit(byte)` / `Overflow` / `BadRadix`。
@@ -98,13 +99,13 @@
 
 ### `std.out` / `std.input`
 
-两个控制台包，失败同样走 `Result`/`Option`，**不用 `-1` 哨兵**：`std.out` 的 **16 个**写入入口全部回 `Option[Int]`（`None` = 写被拒；`print_u64` 收 `U64`，其余收 `Int`/`Bool`/`String`/`*const U8`），`std.input` 的四个读取入口回 `Option`（`None` = 没有更多输入）。这两个包**没有错误枚举**——“写不出去”与“读不到”都不需要分类原因。
+两个控制台包，失败同样走 `Result`/`Option`，**不用 `-1` 哨兵**：`std.out` 的 **12 个**自由写入入口全部回 `Option[Int]`（`None` = 写被拒；写入口覆盖 `Int` / `Bool` / `String` / `*const U8`，没有 `print_u64`——64 位值先 `format` 成字符串或用 `Line.number`），`std.input` 的四个读取入口回 `Option`（`None` = 没有更多输入）。这两个包**没有错误枚举**——“写不出去”与“读不到”都不需要分类原因，所以也没有 `code()`。
 
-- `std.out`：`write(text)` / `write_line(text)` / `write_bytes(buffer, count)` / `write_newline()` 写 stdout，`write_error` / `write_error_line` / `write_error_bytes` 写 stderr；`print_int` / `print_line_int` / `print_u64` / `print_bool` / `print_line_bool` / `print_hex` / `print_line_hex` / `print_line` 是“按类型分名字”的打印族。**每个打印都带类型名，不是重载**：跨包桥按符号生成 forwarder，同名不同参的两个 `pub fn` 会在链接期撞成 `invalid redefinition of function`。
-- `std.out.Line`：`line_new() -> Line`，然后 `text` / `number` / `hex` / `radix` / `boolean` / `byte` / `repeat_byte` / `pad_to` 逐段追加（都是 `var self`，绑定必须 `var`），`len` 看已攒多少字节，`finish(move self) -> String` 交回缓冲（**由调用方 `std.io.free_string` 释放**，`String` 不实现 `Drop`），`write_out_line(move self) -> Option[Int]` 直接写一行。
+- `std.out`：`write(text)` / `write_line(text)` / `write_bytes(buffer, count)` / `write_newline()` 写 stdout；`print_int` / `print_line_int` / `print_bool` / `print_line_bool` / `print_hex` / `print_line_hex` / `print_line` 是“按类型分名字”的打印族。**stdout 是唯一目标，包内没有 stderr 入口**（`write_error` / `write_error_line` / `write_error_bytes` 从未导出，需要 stderr 请直接用 `std.io` 打开文件路径或调用方自己声明）。**每个打印都带类型名，不是重载**：跨包桥按符号生成 forwarder，同名不同参的两个 `pub fn` 会在链接期撞成 `invalid redefinition of function`。
+- `std.out.Line`：`line_new() -> Line`，然后 `text` / `number` / `hex` / `radix` / `boolean` / `byte` / `pad_to` 逐段追加（都是 `var self`，绑定必须 `var`），`len` 看已攒多少字节，`finish(move self) -> String` 交回缓冲（**由调用方 `std.io.free_string` 释放**，`String` 不实现 `Drop`），`write_out_line(move self) -> Option[Int]` 直接写一行。没有 `repeat_byte`：重复字节用 `text` 或循环 `byte`。
 - `std.input`：`read_line() -> Option[String]`（一行，不含终止符）、`read_all() -> Option[String]`（剩下全部）、`read_byte() -> Option[Int]`、`read_int() -> Option[Int]`。`read_line`/`read_all` 返回的 `String` 由本包分配，**要 `free_string`**；`read_int` 的“不是整数”与“没有输入”都是 `None`。
 
-两个包都可直接 `ql run` 验证：`target/docs-result/probes/out` 打印 `hello` / `42` / `true` / `ff` / `count=7`，exit 42。
+两个包都可直接 `ql run` 验证：一个依赖 `std.out` 的程序打印 `hello` / `42` / `true` / `ff` / `count=7` 后 `exit 42`，退出码即 42（探针是本地 scratch 工程，不入库；2026-12-06 复核）。
 
 ### `std.test`
 
@@ -122,7 +123,7 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 
 ## 已删除的历史 API
 
-迁移前的 `stdlib` 是「按类型后缀拆函数族」：当时的**五包**（core / array / option / result / test，今天已是 **12 个包**）共 171 个导出（`core` 55、`array` 17、`option` 6、`result` 10、`test` 83），名字全部带 `_int` / `_ints` / `_bool` / `_bools` / `_array`。现在净删 115 个（计入 `array` 后来新增的 13 个 `vec_*` 后 184 → 69）。
+迁移前的 `stdlib` 是「按类型后缀拆函数族」：当时的**五包**（core / array / option / result / test，今天已是 **13 个包**）共 171 个导出（`core` 55、`array` 17、`option` 6、`result` 10、`test` 83），名字全部带 `_int` / `_ints` / `_bool` / `_bools` / `_array`。现在净删 115 个（计入 `array` 后来新增的 `Vec` 方法后 184 → 69）。
 
 - `std.core` 删 39 个：`*_bounds_*` 5 个、`lower_bound_int` / `upper_bound_int` / `range_span_int` / `abs_diff_int` 4 个（等价物是 `min` / `max` / `diff`）、`is_*` 16 个、`in_*` / `is_outside_*` 6 个、`is_ascending_ints` / `is_strictly_ascending_ints` / `is_descending_ints` / `is_strictly_descending_ints` 4 个、9 个布尔 wrapper（`not_bool` / `and_bool` / `or_bool` / `xor_bool` / `implies_bool` / `all_bools` / `any_bools` / `none_bools` / `bool_to_int`）。谓词现在由调用方一行写出（`value % 2 == 0`），数组布尔谓词用 `array.any` / `array.all` 加一个 `(Bool) -> Bool`。
 - `std.array` 删 14 个结构 helper 与纯转发：`first_array` / `last_array`（并入 `first_or` / `last_or`）、`count_mismatches_array`、`repeat_array`（语言级 `[value; N]`）、`sum_int_array` / `product_int_array` / `average_int_array` / `max_int_array` / `min_int_array`（数值归 `core`）、`all_bool_array` / `any_bool_array` / `none_bool_array`（用 `any` / `all`）。`at_array_or` 由三参改名 `at` 并改为返回 `Option[T]`。
@@ -183,7 +184,7 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib
 ```
 
-四条都应退出 0。四条现在实测（2026-12-02）：`check --sync-interfaces` **14 行 `ok:`**（**12 个包**的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **13 个 `ok interface`**；`test` 是 **13 passed、0 failed**。（此处 2026-12-02 已按 `4c350b21` 复测；`std.out`/`std.input` 各带一个 smoke。）
+四条都应退出 0。四条现在实测（2026-12-06，基 `0d08fb8a` + 错误契约改动）：`check --sync-interfaces` **15 行 `ok:`**（**13 个包**的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **14 个 `ok interface`**；`test` 是 **20 passed、0 failed**。（2026-12-02 的旧记录是 14 行 `ok:` / 13 个 `ok interface` / 13 passed，当时 `std.task` 还没计入；`std.out`/`std.input`、`std.task` 各带一个 smoke。）
 
 单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
 
@@ -191,16 +192,16 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib/packages/core --package std.core
 ```
 
-不带 `--package` 的 `ql test stdlib/packages/core` 会按整个 workspace 跑（**2026-12-02 实测**：13 个成员，`1 passed; 0 failed`——每个包都按自己的 smoke 建起来了。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现）。
+不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（20 passed）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
 
 `unwrap` / `expect` / `unwrap_ok` / `expect_ok` 在失败分支调 `extern "c" fn exit`。`std.option` 把它声明为 `pub extern "c" fn exit(code: Int)`，所以消费方不必自己声明；`std.result` 保持私有（两个直接依赖不能导出同名符号），只调 `std.result` 取值族的程序要在自己的源码里写一份 `extern "c" fn exit(code: Int)`。
 
 ## `.qi` 接口产物
 
-- **12 个包**的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 **13 个**（2026-12-02 实测）。
+- **13 个包**的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 **14 个**（2026-12-06 实测）。
 - `.gitignore` 用 `*.qi` 加白名单管理：`!stdlib/packages/*/*.qi`、`!stdlib/examples/*/*.qi`。
 - `stdlib/qlang.lock` 也在版本控制里。
-- `check --sync-interfaces` 重建这些 `.qi`。`project emit-interface --check` 只校验，不写盘。
+- `check --sync-interfaces` **只校验、不重写**已存在的 `.qi`（2026-12-06 实测：源文件更新后它仍报 stale）；要重建这些产物请用 `ql project emit-interface stdlib/packages/<pkg>/qlang.toml`（写盘，且会顺带写整个 workspace 的接口）或顶层的 `ql project emit-interface stdlib`。`project emit-interface --check` 只校验，不写盘。
 
 ## 更多命令
 
@@ -216,3 +217,5 @@ use std.test.assert_eq as assert_eq
 ```
 
 事实源：`stdlib/packages/*/src/lib.ql`、`stdlib/examples/starter`、smoke tests 和生成的 `.qi`。
+
+相关文档：[逐包 API 与机制](../docs/design/standard-library.md)、[错误契约（`Result`/`Option`/`Int` 与 `code()` 码表）](../docs/design/stdlib-error-contract.md)、[参考指针页](../docs/reference/standard-library.md)、[已支持/未支持面](../docs/roadmap/current-supported-surface.md)、[API 设计原则](../docs/design/stdlib-api.md)。

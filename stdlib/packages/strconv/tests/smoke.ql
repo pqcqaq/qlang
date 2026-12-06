@@ -30,15 +30,27 @@ fn check_text(actual: String, expected: String) -> Int {
 }
 
 /// The parsed number, or the negated reason number. The parse cases below only
-/// care *which* reason came back, so the mapping is one function.
+/// care *which* reason came back, so the mapping is one function. Since
+/// 2026-12-06 the enum owns the number (`ParseError.code()`); `code_status`
+/// below pins the public table.
 fn reason_code(reason: ParseError) -> Int {
-    return match reason {
-        ParseError.Empty => 1,
-        ParseError.Sign => 2,
-        ParseError.Digit(byte) => 3,
-        ParseError.Overflow => 4,
-        ParseError.BadRadix => 5,
-    }
+    return reason.code()
+}
+
+/// 公共码表断言：`Digit` 携带的字节不进数值，只回答“哪一类原因”。
+/// 数值是对外承诺，改它必须同时改这里和错误契约文档。
+fn code_status() -> Int {
+    // 变体构造表达式不能直接当方法接收者（LLVM 后端限制），先绑到局部变量。
+    let empty = ParseError.Empty
+    let sign = ParseError.Sign
+    let digit = ParseError.Digit(65)
+    let overflow = ParseError.Overflow
+    let bad_radix = ParseError.BadRadix
+    return check_int(empty.code(), 1)
+        + check_int(sign.code(), 2)
+        + check_int(digit.code(), 3)
+        + check_int(overflow.code(), 4)
+        + check_int(bad_radix.code(), 5)
 }
 
 fn parsed_int(result: Result[Int, ParseError]) -> Int {
@@ -219,5 +231,5 @@ fn radix_roundtrip_status() -> Int {
 }
 
 fn main() -> Int {
-    return format_status() + radix_status() + bool_status() + bool_ownership_status() + parse_status() + parse_radix_status() + roundtrip_status() + radix_roundtrip_status()
+    return format_status() + radix_status() + bool_status() + bool_ownership_status() + parse_status() + parse_radix_status() + roundtrip_status() + radix_roundtrip_status() + code_status()
 }
