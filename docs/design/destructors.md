@@ -366,6 +366,8 @@ consume(f)      // 报错：local `f` was used after move
 
 本节规则的来处、边界与 G1–G17 十七个缺口各自的现状在 `docs/design/ownership.md`（第三节）：那份文档把"复制点变移动"定义为所有权模型的推论，并逐条列出每条例则今天还会放过的程序（droppable 值传参两次、返回 droppable 局部、`move self` 接收者标志不清、struct 不递归析构字段等）与各自的级别。其中"重新赋值不析构旧值"（G7）已于 2026-12-07 修掉，该行的证据写在 `ownership.md` §5.3；实现第 3/4 步之前先读那份的 §3.4。
 
+M6（泛型 Drop、枚举 drop glue、跨包析构链）的缺口清单、语义增量、分阶段矩阵与工作量在 `docs/design/destructor-mechanism.md`（2026-12-07 以 `f6ad76b6` 为基线，62 个探针实测）。本文 §八 的 G17「析构体可搬字段」例外会在 M6a 收回：探针 `38_destructor_takes_field` 在基线上 `run=101`（同一 payload 被析构两次），M6a 将其改为编译期诊断。
+
 ## 九、分期落地（每步的可观察验收信号）
 
 结论：四步，按现有流水线顺序切，每步都能用今天已有的命令验收。

@@ -384,6 +384,8 @@ stdlib 里 **0 个 `trait` 声明**，所有抽象靠具体类型 + 自由函数
 
 **XL（5–8 周，含 ownership 联动）**：泛型 Drop 单态化 2 周；枚举 drop glue 1–2 周；容器/锁 Drop 与 stdlib 迁移 2 周；ownership P2（String 非复制 + 移动）本身是另一条大线（`ownership.md`），M6 的"去 free"必须在它之后完成。
 
+> 本节是 M6 的原始计划；**细化设计与实测缺口见 `docs/design/destructor-mechanism.md`**（2026-12-07 基线 `f6ad76b6`，62 个探针）。其中两处与本节的描述不同：① `module.rs:111/245` 并不存在独立的「drop glue 表」，实际是 per-local `CleanupKind::Drop` + codegen 按类型渲染；② 工作量拆细为 M6a 11–15 人日 + M6b 8–11 人日 + M6c 10–15 人日，排期约束（M6a 后于 M2、M6b 后于 M1、M6c 后于 ownership P2）也写在那份文档 §七。
+
 ### 6.5 风险
 
 - 析构顺序/临时值析构/重赋值旧值释放（`destructors.md` 的 G7 未决项）会随泛型 Drop 一起暴露。
