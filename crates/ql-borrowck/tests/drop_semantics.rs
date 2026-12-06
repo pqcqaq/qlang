@@ -495,3 +495,145 @@ fn main() -> Int {
         "a path through a raw pointer is not a value any frame owns, got {messages:?}"
     );
 }
+
+// 下面三个负例锁住同一条规则：**带析构的类型只能整值移动**，不许把其中一部分
+// 搬到新的绑定上。搬走的部分会被登记成“自己拥有一份”，容器的析构器又照旧对整值
+// 跑，同一块资源于是释放两次（R1/R2/E3 双 free）；反过来，只搬值不归位还会让源值
+// 里那个洞永远不被析构（R9 泄漏）。两种结局都说明“部分搬出”在这套所有权模型里
+// 没有正确的落点——要么禁止，要么给部分移动补一套洞跟踪，本题选禁止。
+
+#[test]
+fn moving_a_drop_field_out_of_a_move_self_receiver_is_rejected() {
+    let messages = diagnostic_messages(
+        r#"
+struct Inner { tag: Int }
+
+impl Drop for Inner {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+struct Owner { inner: Inner }
+
+impl Owner {
+    fn unwrap_inner(move self) -> Inner {
+        let taken = self.inner
+        return taken
+    }
+}
+
+fn main() -> Int {
+    let owner = Owner { inner: Inner { tag: 1 } }
+    let inner = owner.unwrap_inner()
+    return inner.tag
+}
+"#,
+    );
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move out of field `inner` of `self` because type `Owner` owns a value of \
+             type `Inner`, which has a destructor"
+        )),
+        "expected the `move self` field move to be rejected, got {messages:?}"
+    );
+}
+
+#[test]
+fn moving_a_drop_payload_out_of_an_enum_value_is_rejected() {
+    let messages = diagnostic_messages(
+        r#"
+struct Payload { tag: Int }
+
+impl Drop for Payload {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+enum Slot {
+    Full(Payload),
+    Empty,
+}
+
+fn take_full(slot: Slot) -> Int {
+    return match slot {
+        Slot.Full(payload) => payload.tag,
+        Slot.Empty => 0,
+    }
+}
+
+fn main() -> Int {
+    return take_full(Slot.Full(Payload { tag: 1 }))
+}
+"#,
+    );
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move a payload out of an enum value because the payload is a value of type \
+             `Payload`, which has a destructor"
+        )),
+        "expected the enum payload move to be rejected, got {messages:?}"
+    );
+}
+
+#[test]
+fn moving_a_drop_tuple_slot_out_of_a_value_is_rejected() {
+    let messages = diagnostic_messages(
+        r#"
+struct Inner { tag: Int }
+
+impl Drop for Inner {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+fn main() -> Int {
+    let pair = (Inner { tag: 1 }, 0)
+    let inner = pair[0]
+    return inner.tag
+}
+"#,
+    );
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move out of tuple slot 0 of `pair` because type `(Inner, Int)` owns a value \
+             of type `Inner`, which has a destructor"
+        )),
+        "expected the tuple slot move to be rejected, got {messages:?}"
+    );
+}
+
+#[test]
+fn whole_value_moves_of_a_drop_type_stay_legal() {
+    let source = format!(
+        "{FILE}impl File {{
+    fn close(move self) -> Int {{
+        return self.handle
+    }}
+}}
+
+fn consume(file: File) -> Int {{
+    return file.handle
+}}
+
+fn main() -> Int {{
+    let file = File {{ handle: 1 }}
+    let moved = file
+    let first = consume(moved)
+    let second = File {{ handle: 2 }}
+    let last = second.close()
+    return first + last
+}}"
+    );
+    let messages = diagnostic_messages(&source);
+
+    assert!(
+        !messages.iter().any(|message| message.contains("cannot move")),
+        "整值移动（绑定、传参、`move self` 接收者）不该被拒绝，got {messages:?}"
+    );
+}
