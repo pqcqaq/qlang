@@ -211,3 +211,70 @@ fn run[T: Named](value: T) -> Int {
     );
     assert!(rendered.contains("declare no such method"), "{rendered}");
 }
+#[test]
+fn resolves_a_generic_impl_default_method_on_its_instantiated_receiver() {
+    let source = r#"
+trait Named {
+    fn name(self) -> Int;
+    fn label(self) -> Int {
+        return self.name() + 1
+    }
+}
+
+struct Pair[T] {
+    value: T,
+}
+
+impl[T] Named for Pair[T] {
+    fn name(self) -> Int {
+        return 20
+    }
+}
+
+fn shout[T: Named](value: T) -> Int {
+    return value.label()
+}
+
+fn main() -> Int {
+    let numbers: Pair[Int] = Pair { value: 1 }
+    let flags: Pair[Bool] = Pair { value: true }
+    return numbers.label() + shout(flags)
+}
+"#;
+
+    let messages = diagnostic_messages(source);
+    assert!(messages.is_empty(), "{messages:#?}");
+}
+
+#[test]
+fn a_generic_impl_that_restates_the_default_method_still_resolves() {
+    let source = r#"
+trait Named {
+    fn name(self) -> Int;
+    fn label(self) -> Int {
+        return self.name() + 1
+    }
+}
+
+struct Pair[T] {
+    value: T,
+}
+
+impl[T] Named for Pair[T] {
+    fn name(self) -> Int {
+        return 20
+    }
+    fn label(self) -> Int {
+        return self.name() + 2
+    }
+}
+
+fn main() -> Int {
+    let numbers: Pair[Int] = Pair { value: 1 }
+    return numbers.label()
+}
+"#;
+
+    let messages = diagnostic_messages(source);
+    assert!(messages.is_empty(), "{messages:#?}");
+}

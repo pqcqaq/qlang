@@ -629,6 +629,15 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/123_sync_trait_bound_default_dispatch.ql",
             expected_exit: 42,
         },
+        // 泛型 `impl` 块（`impl[T] Named for Pair[T]`）的默认方法由 forwarder
+        // 复制成泛型 `extend [T] Pair[T]` 块，具体接收者直调与 bound 调用都按
+        // 「方法名 + 实例化接收者类型」落到 `Pair[Int]`/`Pair[Bool]` 各自的副本，
+        // 默认方法链（`twice → label → name`）逐层直调（M2-S2）。
+        ExecutableExampleCase {
+            name: "sync_trait_generic_impl_default_dispatch",
+            source_relative: "ramdon_tests/executable_examples/124_sync_trait_generic_impl_default_dispatch.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

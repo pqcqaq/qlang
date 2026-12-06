@@ -1,4 +1,4 @@
-use ql_ast::{FunctionDecl, ItemKind, Module, Param};
+use ql_ast::{FunctionDecl, GenericParam, ItemKind, Module, Param, Path, TypeExpr, TypeExprKind};
 use ql_parser::parse_source;
 
 /// Render the methods a trait provides for an implementation that omits them, as
@@ -11,6 +11,12 @@ use ql_parser::parse_source;
 /// concrete `impl`/`extend` target, so the call has no function to lower.
 /// Materialising the trait's body as an `extend` method gives it one, and the
 /// body is copied verbatim so the two stages see the same code.
+///
+/// A generic implementation gets its parameters back on the `extend` copy:
+/// `impl[T] Named for Pair[T]` forwards to `extend [T] Pair[T]`. The block then
+/// monomorphises once per instantiation of its target type, exactly like the
+/// `impl` it copies, so a bound call lands on the copy for the instantiated
+/// receiver type instead of falling back to the trait declaration.
 pub(crate) fn render_trait_default_method_forwarders(source: &str) -> String {
     let Ok(module) = parse_source(source) else {
         return String::new();
@@ -24,11 +30,14 @@ pub(crate) fn render_trait_default_method_forwarders(source: &str) -> String {
         let Some(trait_ty) = &impl_block.trait_ty else {
             continue;
         };
-        // A generic implementation needs the trait's type arguments substituted
-        // into the copied body, which this forwarder does not render.
-        if !impl_block.generics.is_empty() {
+        // A generic implementation is forwarded with its own type parameters:
+        // `impl[T] Named for Pair[T]` becomes `extend [T] Pair[T]`, so the copy
+        // is a generic `extend` block that monomorphises per receiver type.
+        let Some(generics) =
+            extend_generic_params(source, &impl_block.generics, &impl_block.target)
+        else {
             continue;
-        }
+        };
         let Some(trait_decl) = trait_decl_named(&module, source, trait_ty.span) else {
             continue;
         };
@@ -62,12 +71,75 @@ pub(crate) fn render_trait_default_method_forwarders(source: &str) -> String {
             continue;
         }
 
-        let rendered = format!("extend {} {{\n{}\n}}", target.trim(), indent(&methods));
+        let rendered = format!(
+            "extend {generics}{} {{\n{}\n}}",
+            target.trim(),
+            indent(&methods)
+        );
         if !forwarders.contains(&rendered) {
             forwarders.push(rendered);
         }
     }
     forwarders.join("\n\n")
+}
+
+/// The generic parameter list a generic `impl` header contributes to its
+/// `extend` copy, or `None` when the copy cannot be spelled.
+///
+/// `impl[T] Named for Pair[T]` forwards to `extend [T] Pair[T]`, so every block
+/// parameter has to reappear as a target type argument in declaration order:
+/// that is what lets the `extend` block instantiate exactly like the original
+/// block. A parameter the target leaves unconstrained has no argument to bind
+/// on the copy, so such a block is not forwarded (and keeps its diagnostic).
+fn extend_generic_params(
+    source: &str,
+    generics: &[GenericParam],
+    target: &TypeExpr,
+) -> Option<String> {
+    if generics.is_empty() {
+        return Some(String::new());
+    }
+    let TypeExprKind::Named { args, .. } = &target.kind else {
+        return None;
+    };
+    if args.len() != generics.len() {
+        return None;
+    }
+    for (argument, generic) in args.iter().zip(generics) {
+        let TypeExprKind::Named { path, args } = &argument.kind else {
+            return None;
+        };
+        if !args.is_empty() || path.segments.len() != 1 || path.segments[0] != generic.name {
+            return None;
+        }
+    }
+
+    let rendered = generics
+        .iter()
+        .map(|generic| {
+            if generic.bounds.is_empty() {
+                return generic.name.clone();
+            }
+            let bounds = generic
+                .bounds
+                .iter()
+                .map(|bound| path_text(source, bound))
+                .collect::<Vec<_>>()
+                .join(" + ");
+            format!("{}: {bounds}", generic.name)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("[{rendered}] "))
+}
+
+/// The source text of a type/trait path, falling back to its segments when the
+/// parser did not record spans.
+fn path_text(source: &str, path: &Path) -> String {
+    match (path.first_segment_span(), path.last_segment_span()) {
+        (Some(first), Some(last)) => span_text(source, ql_span::Span::new(first.start, last.end)),
+        _ => path.segments.join("::"),
+    }
 }
 
 /// The trait declaration a `impl Trait for Type` header names. The trait is
