@@ -118,6 +118,19 @@ pub unsafe extern "C" fn qlrt_task_cancel(task: *mut QlTask) {
 pub unsafe extern "C" fn qlrt_task_cancelled(task: *mut QlTask) -> bool {
     unsafe { sched::cancelled(task) }
 }
+/// 转后台：把任务所有权交给运行时，结果丢弃，结束后由运行时释放。
+///
+/// 这是 A-03 里 `try_join` 未完成分支、`cancel` 与 `std.task.detach` 共用的
+/// 落点。已结束的任务在这里立即释放；未结束的任务从 nursery 摘除并标记
+/// detached，之后**不得**再 join / free / cancel。
+///
+/// # Safety
+///
+/// `task` 必须是存活句柄；调用后句柄即失效。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qlrt_task_detach(task: *mut QlTask) {
+    unsafe { sched::detach(task) }
+}
 
 /// 协作式让出 CPU：当前 fiber 排到就绪队列尾部。
 ///

@@ -61,6 +61,9 @@ pub struct QlTask {
     pub(crate) done: bool,
     pub(crate) joined: bool,
     pub(crate) cancelled: bool,
+    /// 已脱管：所有权交给运行时，任务结束后由回收路径释放记录、栈与结果
+    /// 缓冲（A-03 / T-05）。脱管任务不再被 join 或 nursery 等待。
+    pub(crate) detached: bool,
     /// park 前的 wake 许可：避免"唤醒早于 park"导致丢失唤醒。
     pub(crate) wake_pending: bool,
     pub(crate) joiner: Waiter,
@@ -134,6 +137,7 @@ impl QlTask {
                 done: false,
                 joined: false,
                 cancelled: false,
+                detached: false,
                 wake_pending: false,
                 joiner: Waiter::None,
                 wait_reason: "",
@@ -150,7 +154,7 @@ impl QlTask {
     /// 提前释放栈内存（任务完成时由调度器调用；重复调用安全）。
     pub(crate) fn reclaim_stack(&mut self) {
         if !self.stack_reclaimed {
-            self.stack.release();
+            self.stack.reclaim();
             self.stack_reclaimed = true;
         }
     }

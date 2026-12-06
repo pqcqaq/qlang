@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ql_runtime::fiber::{
     live_task_count, qlrt_scope_enter, qlrt_scope_exit, qlrt_scope_spawn, qlrt_task_cancel,
-    qlrt_task_cancelled, qlrt_task_free, qlrt_task_join, qlrt_task_park, qlrt_task_result,
-    qlrt_task_self, qlrt_task_spawn, qlrt_task_try_join, qlrt_task_wake, qlrt_task_yield, stats,
+    qlrt_task_cancelled, qlrt_task_detach, qlrt_task_free, qlrt_task_join, qlrt_task_park,
+    qlrt_task_result, qlrt_task_self, qlrt_task_spawn, qlrt_task_try_join, qlrt_task_wake,
+    qlrt_task_yield, stats,
 };
 
 type Thunk = extern "C" fn(*mut u8, *mut u8);
@@ -256,4 +257,218 @@ fn child_deadlock_probe() {
     let task = unsafe { qlrt_task_spawn(park_forever, ptr::null(), 0, 0, 0) };
     unsafe { qlrt_task_join(task) };
     panic!("deadlock trap did not fire");
+}
+
+
+// ---------------------------------------------------------------------------
+// S3：detach / cancel / nursery 所有权（A-03、T-04、S-09）
+// ---------------------------------------------------------------------------
+
+/// 运行一个空任务，触发一次"切出再切回"的回收路径
+/// （`reap_finished_stacks` 只在 `switch_to` 恢复上下文后执行）。
+fn flush_graveyard() {
+    let counter = AtomicUsize::new(0);
+    let task = unsafe { spawn_with(increment_counter, &counter, 0, 0) };
+    unsafe { qlrt_task_join(task) };
+    unsafe { qlrt_task_free(task) };
+}
+
+#[test]
+fn detach_unfinished_task_is_freed_when_it_finishes() {
+    let counter = AtomicUsize::new(0);
+    let baseline = live_task_count();
+    let detached_before = stats().tasks_detached;
+    let task = unsafe { spawn_with(increment_counter, &counter, 0, 0) };
+    unsafe { qlrt_task_detach(task) };
+    assert_eq!(stats().tasks_detached, detached_before + 1);
+    // 任务还没跑：它在就绪队列里，记录仍然存活。
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+    assert_eq!(live_task_count(), baseline + 1);
+    flush_graveyard();
+    // 脱管任务跑完即由运行时释放：不需要 join/free，计数回到基线。
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    assert_eq!(live_task_count(), baseline);
+}
+
+#[test]
+fn detach_of_finished_task_releases_immediately() {
+    let counter = AtomicUsize::new(0);
+    let baseline = live_task_count();
+    let task = unsafe { spawn_with(increment_counter, &counter, 0, 0) };
+    // 让出根上下文，让任务跑完；此时任务在 graveyard 里等回收。
+    unsafe { qlrt_task_yield() };
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    unsafe { qlrt_task_detach(task) };
+    assert_eq!(live_task_count(), baseline);
+}
+
+#[test]
+fn scope_exit_joins_its_own_tasks_but_not_detached_ones() {
+    let counter = AtomicUsize::new(0);
+    let baseline = live_task_count();
+    let scope = unsafe { qlrt_scope_enter() };
+    unsafe { scope_spawn_with(increment_counter, &counter, 0) };
+    let detached = unsafe { spawn_with(increment_counter, &counter, 0, 0) };
+    unsafe { qlrt_task_detach(detached) };
+    unsafe { qlrt_scope_exit(scope) };
+    // scope 里的任务被 join；FIFO 同步把就绪队列里的脱管任务也跑完了，
+    // 但它不是被 nursery 等待的——它的释放走 detach 的运行时所有权。
+    assert_eq!(counter.load(Ordering::SeqCst), 2);
+    flush_graveyard();
+    assert_eq!(live_task_count(), baseline);
+}
+
+#[test]
+fn cancelled_task_can_be_detached_and_is_reclaimed() {
+    let counter = AtomicUsize::new(0);
+    let baseline = live_task_count();
+    let task = unsafe { spawn_with(increment_counter, &counter, 0, 0) };
+    // A-03：cancel 的运行时语义 = 置位 + 转后台（codegen 会紧接 detach）。
+    unsafe { qlrt_task_cancel(task) };
+    unsafe { qlrt_task_detach(task) };
+    flush_graveyard();
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    assert_eq!(live_task_count(), baseline);
+}
+
+/// 递归到栈底，用来验证溢出检测（S-02）。
+#[inline(never)]
+#[allow(unconditional_recursion)]
+fn recurse_until_guard(depth: usize) -> usize {
+    let buffer = [0u8; 256];
+    // 黑盒防止编译器把递归优化成循环。
+    let seed = std::hint::black_box(depth) + std::hint::black_box(buffer[0]) as usize;
+    recurse_until_guard(seed + 1)
+}
+
+extern "C" fn overflow_the_stack(_env: *mut u8, out: *mut u8) {
+    let depth = recurse_until_guard(0);
+    unsafe { (out as *mut usize).write(depth) };
+}
+
+// 子进程探针：父测试通过环境变量唤起，只跑 `child_contract_probe_entry`。
+// 这样 trap / 溢出终止不会杀掉测试进程本身。
+
+#[test]
+fn join_free_double_detach_of_detached_task_trap_with_readable_diagnostics() {
+    if std::env::var_os("QL_RT_PROBE_CHILD").is_some() {
+        return;
+    }
+    for (scenario, expect) in [
+        ("join", "join of detached fiber"),
+        ("free", "free of detached fiber"),
+        ("double-detach", "detach of already-detached fiber"),
+    ] {
+        run_child_probe(
+            &[
+                ("QL_RT_DETACH_CHILD", scenario),
+                ("QL_RT_EXPECT", expect),
+            ],
+            expect,
+        );
+    }
+}
+
+#[test]
+fn stack_overflow_terminates_the_process_fail_closed() {
+    if std::env::var_os("QL_RT_PROBE_CHILD").is_some() {
+        return;
+    }
+    let exe = std::env::current_exe().expect("test executable path");
+    let output = std::process::Command::new(exe)
+        .arg("--exact")
+        .arg("child_contract_probe_entry")
+        .arg("--nocapture")
+        .env("QL_RT_PROBE_CHILD", "1")
+        .env("QL_RT_OVERFLOW_CHILD", "1")
+        .output()
+        .expect("spawn overflow child probe");
+    assert!(
+        !output.status.success(),
+        "a fiber stack overflow MUST terminate the process (S-02), status = {:?}",
+        output.status
+    );
+}
+
+#[test]
+fn red_zone_fallback_path_still_runs_normal_programs() {
+    if std::env::var_os("QL_RT_PROBE_CHILD").is_some() {
+        return;
+    }
+    let exe = std::env::current_exe().expect("test executable path");
+    let output = std::process::Command::new(exe)
+        .arg("--exact")
+        .arg("child_contract_probe_entry")
+        .arg("--nocapture")
+        .env("QL_RT_PROBE_CHILD", "1")
+        .env("QL_RT_FALLBACK_CHILD", "1")
+        .env("QL_RT_STACK_GUARD", "off")
+        .output()
+        .expect("spawn fallback child probe");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "red-zone fallback must keep normal programs working, stderr = {stderr}"
+    );
+}
+
+#[test]
+fn child_contract_probe_entry() {
+    if std::env::var_os("QL_RT_PROBE_CHILD").is_none() {
+        return;
+    }
+    if std::env::var_os("QL_RT_OVERFLOW_CHILD").is_some() {
+        // 最小栈（4 KiB）：几十层递归就会越过保护页/红区。
+        let task = unsafe { qlrt_task_spawn(overflow_the_stack, ptr::null(), 0, 0, 4096) };
+        unsafe { qlrt_task_join(task) };
+        panic!("stack overflow was not detected");
+    }
+    if std::env::var_os("QL_RT_FALLBACK_CHILD").is_some() {
+        // QL_RT_STACK_GUARD=off：红区兜底路径下的正常 spawn/join/yield 必须照常工作。
+        let counter = AtomicUsize::new(0);
+        let task = unsafe { spawn_with(increment_counter, &counter, 0, 0) };
+        unsafe { qlrt_task_yield() };
+        unsafe { qlrt_task_join(task) };
+        unsafe { qlrt_task_free(task) };
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        return;
+    }
+    let scenario = std::env::var("QL_RT_DETACH_CHILD").expect("detach probe scenario");
+    let counter = AtomicUsize::new(0);
+    let task = unsafe { spawn_with(increment_counter, &counter, 0, 0) };
+    unsafe { qlrt_task_detach(task) };
+    match scenario.as_str() {
+        "join" => {
+            unsafe { qlrt_task_join(task) };
+        }
+        "free" => unsafe { qlrt_task_free(task) },
+        "double-detach" => unsafe { qlrt_task_detach(task) },
+        other => panic!("unknown detach probe scenario {other}"),
+    }
+    panic!("detach contract trap did not fire");
+}
+
+/// 父测试：驱动子进程探针，断言"非 0 退出 + 可读诊断"。
+fn run_child_probe(extra_env: &[(&str, &str)], expect: &str) {
+    let exe = std::env::current_exe().expect("test executable path");
+    let mut command = std::process::Command::new(exe);
+    command
+        .arg("--exact")
+        .arg("child_contract_probe_entry")
+        .arg("--nocapture")
+        .env("QL_RT_PROBE_CHILD", "1");
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let output = command.output().expect("spawn child probe");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "child probe must terminate the process, status = {:?}, stderr = {stderr}",
+        output.status
+    );
+    assert!(
+        stderr.contains(expect),
+        "child probe diagnostic must contain {expect:?}, stderr = {stderr}"
+    );
 }

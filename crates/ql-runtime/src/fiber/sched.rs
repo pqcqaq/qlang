@@ -30,6 +30,8 @@ thread_local! {
 pub struct RuntimeStats {
     pub tasks_spawned: u64,
     pub tasks_freed: u64,
+    /// 转后台（`try_join` 未完成 / `cancel` / `detach`）的次数（A-03）。
+    pub tasks_detached: u64,
     pub context_switches: u64,
     pub parks: u64,
     pub wakes: u64,
@@ -207,7 +209,49 @@ unsafe fn switch_to(next: Next) {
     };
     // SAFETY: 两个栈指针都来自仍然存活的上下文；汇编按固定布局保存/恢复。
     unsafe { switch::switch(from_sp, to_sp) };
+    // 回到 `previous` 之后立刻检查它自己的栈边界：绕过保护页的溢出
+    // （红区兜底路径）在这里变成确定的 trap，而不是继续静默写坏内存。
+    if !previous.is_null() {
+        // SAFETY: previous 正运行在当前上下文中，指针有效。
+        unsafe { check_stack_guard(previous, "resume") };
+    }
     reap_finished_stacks();
+}
+
+/// 栈边界检查（S-02 的可移植兜底）。
+///
+/// 保护页路径下越界写会先被 OS 拦下；这里是红区/金丝雀路径的确定性检查：
+/// 已保存的栈指针必须落在可用栈内，且栈底金丝雀未被写坏。
+///
+/// # Safety
+///
+/// `task` 必须是当前仍然存活的 fiber。
+unsafe fn check_stack_guard(task: *mut QlTask, site: &str) {
+    unsafe {
+        let task_ref = &*task;
+        // 保护页路径下越界写由 OS 直接终止，软件检查是纯开销；只有红区兜底
+        // 路径才需要在每次恢复/入口做这两项检查（S-02）。
+        if !task_ref.stack.uses_red_zone() {
+            return;
+        }
+        if !task_ref.stack.sp_within_bounds(task_ref.sp) {
+            trap::trap(&format!(
+                "stack overflow in fiber #{} ({site}): saved stack pointer is outside the \
+                 {}-byte stack (guard {} bytes); the fiber recursed past its fixed stack",
+                task_ref.id,
+                task_ref.stack.size(),
+                task_ref.stack.guard_len()
+            ));
+        }
+        if !task_ref.stack.canary_intact() {
+            trap::trap(&format!(
+                "stack overflow in fiber #{} ({site}): the guard canary at the stack base was \
+                 overwritten (stack size {} bytes)",
+                task_ref.id,
+                task_ref.stack.size()
+            ));
+        }
+    }
 }
 
 /// 已结束 fiber 的收尾路径：切走之后永不再回来。
@@ -231,7 +275,17 @@ pub(crate) fn reap_finished_stacks() {
     let finished = with_state(|state| std::mem::take(&mut state.graveyard));
     for task in finished {
         // SAFETY: 这些任务已标记 Done 且不会再被调度；结构本身在 free 前保持存活。
-        unsafe { (*task).reclaim_stack() };
+        unsafe {
+            (*task).reclaim_stack();
+            // A-03：转后台（detach / try_join 未完成 / cancel）的任务归运行时
+            // 所有，结束即在此彻底释放记录、栈与结果缓冲，不需要也不允许
+            // 调用方再 join/free。
+            if (*task).detached {
+                (*task).magic = 0;
+                drop(Box::from_raw(task));
+                with_state(|state| state.stats.tasks_freed += 1);
+            }
+        }
     }
 }
 
@@ -381,6 +435,11 @@ pub(crate) unsafe fn join(task: *mut QlTask) -> *mut u8 {
                 "double join: fiber #{target_id} has already been joined"
             ));
         }
+        if (*task).detached {
+            trap::trap(&format!(
+                "join of detached fiber #{target_id}: detach transferred ownership to the runtime"
+            ));
+        }
         if (*task).done {
             (*task).joined = true;
             return (*task).out;
@@ -445,6 +504,11 @@ pub(crate) unsafe fn free(task: *mut QlTask) {
     unsafe {
         validate(task);
         let id = (*task).id;
+        if (*task).detached {
+            trap::trap(&format!(
+                "free of detached fiber #{id}: the runtime owns it and frees it on completion"
+            ));
+        }
         if !(*task).done {
             trap::trap(&format!(
                 "free of unfinished fiber #{id}: join (or cancel then join) it first"
@@ -455,15 +519,77 @@ pub(crate) unsafe fn free(task: *mut QlTask) {
                 "free of scope-attached fiber #{id}: qlrt_scope_exit owns it"
             ));
         }
+        free_record(task);
+    }
+}
+
+/// 无条件释放一个已结束任务的记录、栈与结果缓冲（不检查所有权）。
+///
+/// 调用方必须先确认任务已完成且已经从 scope/graveyard 里摘除。
+unsafe fn free_record(task: *mut QlTask) {
+    unsafe {
         with_state(|state| state.graveyard.retain(|candidate| *candidate != task));
         (*task).reclaim_stack();
-        // SAFETY: 句柄由 spawn 的 Box::into_raw 产生，free 只接收已完成任务且调用方不再使用。
+        (*task).magic = 0;
+        // SAFETY: 句柄由 spawn 的 Box::into_raw 产生，调用方保证不再使用。
         drop(Box::from_raw(task));
         with_state(|state| state.stats.tasks_freed += 1);
     }
 }
 
+/// 把任务摘出所在 nursery：脱管后由运行时负责收尾，nursery 不再 join 它。
+///
+/// # Safety
+///
+/// `task` 必须是存活句柄。
+unsafe fn unlink_from_scope(task: *mut QlTask) {
+    unsafe {
+        let scope = (*task).scope;
+        if scope.is_null() {
+            return;
+        }
+        (*scope).tasks.retain(|candidate| *candidate != task);
+        (*task).scope = ptr::null_mut();
+    }
+}
+
+/// 转后台：把任务的所有权交给运行时，调用方不再 join / free / 读取结果。
+///
+/// 语义（T-04 / A-03）：
+/// - 已完成：结果丢弃，立即释放记录、栈与结果缓冲；
+/// - 未完成：从 nursery 摘除并标记 detached，任务在结束后由回收路径释放；
+/// - 已 detach 或已 join 的任务再次 detach 是契约违例，trap。
+///
+/// # Safety
+///
+/// `task` 必须是存活句柄，且调用后不得再使用它。
+pub(crate) unsafe fn detach(task: *mut QlTask) {
+    unsafe {
+        validate(task);
+        let id = (*task).id;
+        if (*task).detached {
+            trap::trap(&format!("detach of already-detached fiber #{id}"));
+        }
+        if (*task).joined {
+            trap::trap(&format!(
+                "detach of already-joined fiber #{id}: the handle was consumed"
+            ));
+        }
+        unlink_from_scope(task);
+        if (*task).done {
+            free_record(task);
+            return;
+        }
+        (*task).detached = true;
+        with_state(|state| state.stats.tasks_detached += 1);
+    }
+}
+
 /// 设置协作式取消标志。
+///
+/// 这只是 ABI 原语"置位"的一半；A-03 的完整 `cancel` 语义是
+/// `qlrt_task_cancel` + 转后台，剩下的一半由 codegen 在调用后紧接
+/// `qlrt_task_detach` 完成（结果丢弃、不再被 nursery 等待，S-09）。
 ///
 /// # Safety
 ///
@@ -471,6 +597,12 @@ pub(crate) unsafe fn free(task: *mut QlTask) {
 pub(crate) unsafe fn cancel(task: *mut QlTask) {
     unsafe {
         validate(task);
+        if (*task).detached {
+            trap::trap(&format!(
+                "cancel of detached fiber #{}: the handle was consumed",
+                (*task).id
+            ));
+        }
         (*task).cancelled = true;
     }
 }
@@ -516,6 +648,11 @@ pub(crate) unsafe fn scope_exit(scope: *mut QlScope) {
         });
         let tasks = std::mem::take(&mut (*scope).tasks);
         for task in tasks {
+            // 已脱管的任务在 detach 时就已经摘出去了；这里再防一手，
+            // 避免将来重构把 detach 任务重新留在 scope 里被 join。
+            if (*task).detached {
+                continue;
+            }
             join(task);
             (*task).scope = ptr::null_mut();
             free(task);
@@ -536,6 +673,9 @@ pub(crate) unsafe extern "C" fn qlrt_task_body(task: *mut QlTask) -> ! {
         let current_task = &mut *task;
         debug_assert_eq!(CURRENT.with(Cell::get), task);
         current_task.state = TaskState::Running;
+        // 入口处先确认伪造的启动帧还在栈内：这条检查让"启动帧被写坏/栈指针
+        // 非法"在任务真正跑起来之前就以确定诊断失败。
+        check_stack_guard(task, "entry");
         (current_task.thunk)(current_task.env, current_task.out);
         finish_current_task()
     }
