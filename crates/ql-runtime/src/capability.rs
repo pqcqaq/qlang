@@ -15,6 +15,8 @@ pub enum RuntimeCapability {
     FiberAtomic,
     /// `std.thread` 的受控阻塞 worker：需要 `qlrt_thread_*` 家族（S-10）。
     FiberThread,
+    /// `std.io` 的 `AsyncFile`：需要 `qlrt_io_*` 家族（S4.3，IOCP reactor）。
+    FiberIo,
 }
 
 impl RuntimeCapability {
@@ -25,6 +27,7 @@ impl RuntimeCapability {
             Self::FiberChan => "fiber-chan",
             Self::FiberAtomic => "fiber-atomic",
             Self::FiberThread => "fiber-thread",
+            Self::FiberIo => "fiber-io",
         }
     }
 
@@ -44,6 +47,9 @@ impl RuntimeCapability {
             }
             Self::FiberThread => {
                 "controlled blocking workers through the `qlrt_thread_*` ABI (ABI v1.3); the calling context parks until the worker posts a completion wake (S-10)"
+            }
+            Self::FiberIo => {
+                "asynchronous file I/O through the `qlrt_io_*` ABI (ABI v1.4); on Windows the owner thread parks on an IOCP completion port, other platforms fall back to synchronous operations (S4.3)"
             }
         }
     }

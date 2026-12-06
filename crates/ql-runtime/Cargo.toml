@@ -18,8 +18,11 @@ crate-type = ["rlib", "staticlib"]
 # - `bare`：裸机 thumbv7m 上的静态池调度器，`#![no_std]`、零堆分配。
 # 两者互斥：符号集合相同，但同时链接两份调度器会让 ABI 重复定义。
 [features]
-default = ["hosted"]
+default = ["hosted", "reactor"]
 hosted = []
+# Windows IOCP 文件 I/O reactor（S4.3）。它建立在 hosted 调度器之上；未启用时
+# qlrt_io_* 退回同步实现（plan §6.1：同一份 std.io 源码，两种构建语义一致）。
+reactor = ["hosted"]
 bare = []
 
 [dependencies]

@@ -9,6 +9,8 @@
 //! - [`chan`]：有界通道的 `qlrt_chan_*` ABI（S4.0）。
 //! - [`atomic`]：堆原子单元的 `qlrt_atomic_*` ABI（S4.0）。
 //! - [`thread`]：受控阻塞 worker 的 `qlrt_thread_*` ABI（S4.0，S-10）。
+//! - [`io`]：文件 I/O 的 `qlrt_io_*` ABI；Windows 上是 IOCP reactor，其它平台
+//!   退化为同步实现（S4.3）。
 //! - [`stack`]：固定大小 fiber 栈的分配、守卫 canary 与释放。
 //! - [`switch`]：x86_64 Windows ABI 的上下文切换汇编。
 //! - [`trap`]：可读的运行时陷阱（栈耗尽、死锁、双重 join 等）。
@@ -28,6 +30,8 @@ pub(crate) mod abi;
 pub(crate) mod atomic;
 #[cfg(feature = "hosted")]
 pub(crate) mod chan;
+#[cfg(feature = "hosted")]
+pub(crate) mod io;
 #[cfg(feature = "hosted")]
 pub(crate) mod owner;
 #[cfg(feature = "hosted")]

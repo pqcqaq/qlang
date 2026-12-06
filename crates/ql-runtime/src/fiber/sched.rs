@@ -16,6 +16,11 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+#[cfg(all(windows, feature = "reactor"))]
+use std::time::Instant;
+
+#[cfg(all(windows, feature = "reactor"))]
+use super::io;
 use super::owner;
 use super::switch;
 use super::task::{QlScope, QlTask, TaskState, Waiter};
@@ -69,6 +74,14 @@ struct Scheduler {
     chan_waiters: usize,
     /// 有多少上下文在等受控阻塞 worker（S-10：外部等待，不算死锁）。
     pending_external: usize,
+    /// 有多少上下文正阻塞在文件 I/O 上（S4.3）：这时 owner 线程亲自收 IOCP
+    /// 完成包，而不是把"I/O 等待"当成死锁（S-10）。
+    #[cfg(all(windows, feature = "reactor"))]
+    io_waiters: usize,
+    /// 连续等待 I/O 完成包的起点；收到完成包或 I/O 等待清空时复位，用于
+    /// `QL_RT_IO_TIMEOUT_MS` 超时诊断。
+    #[cfg(all(windows, feature = "reactor"))]
+    io_patience_start: Option<Instant>,
     stats: RuntimeStats,
 }
 
@@ -84,6 +97,10 @@ impl Scheduler {
             root_scopes: Vec::new(),
             chan_waiters: 0,
             pending_external: 0,
+            #[cfg(all(windows, feature = "reactor"))]
+            io_waiters: 0,
+            #[cfg(all(windows, feature = "reactor"))]
+            io_patience_start: None,
             stats: RuntimeStats::default(),
         }
     }
@@ -163,9 +180,48 @@ unsafe fn take_next() -> Next {
         if let Some(next) = candidate {
             return next;
         }
+        // S4.3：有 fiber 的 I/O 在途时，owner 线程亲自收完成包。这里没有 reactor
+        // 线程，所以"有可运行上下文"时完成包会留在端口里（上面的 early return），
+        // 只有全部阻塞才来收——这正是 plan §6.1 的接入点（在死锁陷阱之前）。
+        #[cfg(all(windows, feature = "reactor"))]
+        {
+            let io_waiters = with_state(|state| state.io_waiters);
+            if io_waiters > 0 {
+                if io::pump(io::PUMP_SLICE) {
+                    // 收到完成包：等待方已入就绪队列，清掉本轮计时重新调度。
+                    with_state(|state| state.io_patience_start = None);
+                } else {
+                    let waited = with_state(|state| {
+                        state
+                            .io_patience_start
+                            .get_or_insert_with(Instant::now)
+                            .elapsed()
+                    });
+                    if waited >= io::io_patience() {
+                        with_state(|state| state.io_patience_start = None);
+                        deadlock_trap_with(&format!(
+                            "all {io_waiters} blocked context(s) are waiting on file I/O and \
+                             no completion packet arrived within {}ms (QL_RT_IO_TIMEOUT_MS); \
+                             the device, pipe or file system may never complete",
+                            io::io_patience().as_millis()
+                        ));
+                    }
+                }
+            }
+            if io_waiters > 0 && pending_external == 0 && chan_waiters == 0 {
+                // 只有 I/O 等待：回到循环顶部再收一轮（每轮最多 PUMP_SLICE）。
+                continue;
+            }
+        }
         if pending_external > 0 {
             // 有受控 worker 在跑：外部等待，休眠到它投递完成事件（S-10）。
-            owner::wait_for_wake(None);
+            // 若同时有 I/O 在途，就不能无限期睡：完成包没有别的线程代收，
+            // 睡死了再没人唤醒，因此按 PUMP_SLICE 轮询。
+            #[cfg(all(windows, feature = "reactor"))]
+            let timeout = (with_state(|state| state.io_waiters) > 0).then_some(io::PUMP_SLICE);
+            #[cfg(not(all(windows, feature = "reactor")))]
+            let timeout = None;
+            owner::wait_for_wake(timeout);
             continue;
         }
         if chan_waiters > 0 {
@@ -429,6 +485,35 @@ pub(crate) unsafe fn block_on_worker(reason: &'static str) {
         with_state(|state| state.pending_external += 1);
         block_external(reason);
         with_state(|state| state.pending_external -= 1);
+    }
+}
+
+/// 在文件 I/O 上阻塞（S4.3）；计入 `io_waiters`，让 `take_next` 在全部阻塞时
+/// 亲自进完成端口收完成包，而不是把 I/O 等待当成死锁（S-10）。
+///
+/// 同步兜底后端（非 Windows / 未启用 `reactor`）不会走到这里：同步读写在
+/// 提交时就已经返回，`io_waiters` 恒为 0。
+///
+/// # Safety
+///
+/// 同 [`block_external`]。
+#[cfg(all(windows, feature = "reactor"))]
+pub(crate) unsafe fn block_on_io(reason: &'static str) {
+    unsafe {
+        with_state(|state| {
+            if state.io_waiters == 0 {
+                // 新的一段等待重新计时：patience 量的是"连续多久没收到完成包"。
+                state.io_patience_start = None;
+            }
+            state.io_waiters += 1;
+        });
+        block_external(reason);
+        with_state(|state| {
+            state.io_waiters -= 1;
+            if state.io_waiters == 0 {
+                state.io_patience_start = None;
+            }
+        });
     }
 }
 
