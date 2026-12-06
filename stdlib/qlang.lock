@@ -269,6 +269,36 @@
     {
       "default_profile": null,
       "dependencies": [
+        "packages/memory/qlang.toml",
+        "packages/result/qlang.toml",
+        "packages/string/qlang.toml"
+      ],
+      "manifest_path": "packages/fs/qlang.toml",
+      "package_name": "std.fs",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/fs/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [],
+      "manifest_path": "packages/time/qlang.toml",
+      "package_name": "std.time",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/time/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [
         "packages/array/qlang.toml",
         "packages/core/qlang.toml",
         "packages/option/qlang.toml",
@@ -313,6 +343,8 @@
     "packages/atomic/qlang.toml",
     "packages/thread/qlang.toml",
     "packages/sync/qlang.toml",
+    "packages/fs/qlang.toml",
+    "packages/time/qlang.toml",
     "examples/starter/qlang.toml"
   ]
 }
