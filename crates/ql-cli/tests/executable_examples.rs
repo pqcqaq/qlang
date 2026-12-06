@@ -743,6 +743,14 @@ fn fiber_concurrency_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/118_sync_spawn_blocking.ql",
             expected_exit: 42,
         },
+        // S4.1：`std.sync` 的计数信号量 / WaitGroup 机制（ABI v1.3 的
+        // `qlrt_atomic_*` + `qlrt_chan_*`，无新增符号）；单文件 build 不能 import
+        // stdlib，所以示例内联 std.sync 的算法并直接声明这些 ABI 符号。
+        ExecutableExampleCase {
+            name: "sync_semaphore",
+            source_relative: "ramdon_tests/executable_examples/135_sync_semaphore.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_fiber_example_cases_run(

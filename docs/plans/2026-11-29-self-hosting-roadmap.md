@@ -1,6 +1,6 @@
 # 自举路线图
 
-> 最后同步：2026-12-06。能力清单以 [当前支持基线](/roadmap/current-supported-surface) 为准；本页只保留自举的判断、阻塞项与推进切片。
+> 最后同步：2026-12-07。能力清单以 [当前支持基线](/roadmap/current-supported-surface) 为准；本页只保留自举的判断、阻塞项与推进切片。
 
 自举是 Qlang 的语言目标：用 Qlang 写 Qlang 编译器。本页把这条目标拆成判定标准、当前阻塞项和四个阶段。当前事实面以 [开发计划](/roadmap/development-plan) 与 [当前支持基线](/roadmap/current-supported-surface) 为准。
 
@@ -141,6 +141,8 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 ## 已经能用的
 
 这些是自举的地基，不需要重做：
+
+- `std.sync` 的四个同步类型（**实测于 2026-12-07**，S4.1）：`WaitGroup`（`new`/`add`/`done`/`wait`/`free`，计数归零时按等待者数逐一唤醒）、`Semaphore`（`new`/`acquire`/`try_acquire`/`release`/`available`/`free`，许可数 = 可用许可 - 等待欠账，`initial = 0` 合法）、`Mutex`（`new`/`lock`/`unlock`/`free`，显式配对、无 RAII guard）与 `Once`（`new`/`do`/`status`/`free`，`do` 返回 `Bool`）。共 4 类型、19 方法、0 自由函数（`stdlib/packages/sync/src/lib.ql` 369 行），建在 ABI v1.4 既有的 `qlrt_atomic_*` + `qlrt_chan_*` 上、**不新增符号**（`docs/design/concurrency.md` §11.6）。证据：`ql test stdlib` **28 passed / 0 failed**、`ramdon_tests/executable_examples/135_sync_semaphore.ql`（退出 42）、项目态 `crates/ql-cli/tests/project_run_s4_sync.rs` 跑 `examples/sync-sema`（退出 42）。仍未做：`Condvar`、RAII guard（`Mutex` 需手工 `unlock`）。
 
 - 递归与互递归函数。
 - `while` 循环；`defer` 按作用域 LIFO 执行。

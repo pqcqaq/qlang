@@ -10,8 +10,11 @@
 >
 > v1.4（2026-12-07）：S4.3 落地。ABI v1.3 → v1.4：新增 10 个文件 I/O 符号（`qlrt_io_*`：`open`/`read`/`write`/`seek`/`size`/`flush`/`pending`/`cancel`/`close`/`backend`；v1.3 的 39 个在 S4.2 追加 1 个 borrowed worker 入口后为 40，本次 40 → **50**，§7.4），既有 40 个符号签名与语义不变。IOCP 异步文件 I/O 经 `std.io.AsyncFile` 加法式暴露（旧 `File` 零改动），没有 reactor 线程、完成回调不切栈；M:1 模型不变。这是澄清 + 纯新增，不是模型变更。
 >
+> v1.4（2026-12-07）：S4.1 收尾（文档回填，无 ABI 变更）。补 §11.6 落地说明（`std.sync`：`WaitGroup` / `Semaphore` / `Mutex` / `Once`，4 个类型 19 个方法，建在既有 ABI 上、**没有新增符号**，v1.4 的 50 个不变）；并把 §11 阶段表、§11.3、§11.5 与 §12 里「S4.1（`std.sync` 四类型，ABI 不变仍 v1.4）完成，实测于 2026-12-07，见 §11.6；S4.4（M:N 评估）完成，结论为**不实施**（见 `docs/design/concurrency-mn.md`）」与「`Mutex` 属 S4.0 不做」等过时表述订正为与实现一致（S4.4 的 M:N 评估结论是**不实施**，见 `docs/design/concurrency-mn.md`）。这是澄清 + 文档回填，不是模型变更。
+
 > v1.5（2026-12-07）：S5.3a-MMIO 落地。ABI v1.4 → v1.5：新增 6 个 volatile 内存映射 I/O 符号（`qlrt_mmio_read8/16/32`、`qlrt_mmio_write8/16/32`，地址统一 `Int`/i64；50 → **56**，§7.5），既有 50 个符号签名与语义不变。这 6 个符号不依赖调度器，hosted 与 `bare` 构建共用同一实现，经 `std.mmio` 暴露；`volatile` 语义的宿主面由此落地，Cortex-M3 上的真实设备/ISR 验收属 S5.3b。这是澄清 + 纯新增，不是模型变更。
 
+>
 > 本文件是 Qlang 并发模型的**唯一事实源**。实现、`.qi` 产物、其他文档与本文件冲突时以本文件为准；要改模型 MUST 先改本文件（§14）。关键词 MUST / MUST NOT / SHOULD / MAY 按 RFC 2119 解释。
 >
 > 本文描述已接受的目标模型；基线 `872ae726` 里仍是旧的 `async` / `await` / `spawn` / `for await` 实现，S2 删除后本文件全部生效。文中代码示例一律是最终语义。
@@ -431,8 +434,9 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 | **S1** | 编译器表面：`go`/`scope`/`Task[T]` 全链路、仿射诊断、`.qi` 去前缀、thunk、`concurrency_*` 金样 | S0 已冻结 ABI v1.1（§7） | `cargo test -p ql-cli --test codegen_concurrency_ir` + `[UI]` 负例 + `[EXE]` 新并发例 | 完成（S1.5 接线，实测于 2026-12-06；`codegen_concurrency_ir` 2 passed、fiber 可执行例 106–109 退出码 42/7/0/5、`ql-runtime` staticlib 经 `--link-input` 链入） |
 | **S2** | 旧语法从语言表面移除（`async` / `await` / `spawn` / `for await` 解析即报迁移诊断）；222 个示例迁到 `go`/`Task[T]`；`[IR]` 金样换成 `concurrency_*`；`ql fix --async` codemod；文档更新 | S1 完成 | `cargo test --workspace --no-fail-fast` 全绿；`ql test stdlib` 通过；222 例逐个运行退出码不变；`tests/ui` 含 4 条旧语法负例 | **完成**（实测于 2026-12-06；内部旧 async 表示暂留，见 §11.1） |
 | **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | **完成**（实测于 2026-12-06：`try_join`/`detach`/`cancelled` 全链路；`[RT]` 19 例含保护页/红区溢出与 detach 所有权；`[IR]` 新增 `go_try_join_handle`/`go_handle_detach` 与 S-06 切换点断言；`[EXE]` 112/113；旧 async hook/executor 表面删除，见 §11.2） |
-| **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | **进行中**：S4.0（通道/原子/受控 worker，ABI v1.3）完成，实测于 2026-12-06，见 §11.3；S4.2（`spawn_blocking` 的 QL 面 + worker panic 隔离 + 借用式 ABI 入口）完成，实测于 2026-12-07，见 §11.4；S4.3（fiber 感知的异步文件 I/O，ABI v1.4，Windows IOCP）完成，实测于 2026-12-07，见 §11.5；S4.1、S4.4 未开始 |
-| **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | **进行中**：S5.0 平台切片完成（`--platform thumbv7m` 的文本 IR 平台化、`rust-lld` ELF 链接与启动垫片，实测于 2026-12-06，见 [`platforms.md`](/design/platforms)）；S5.3 端到端切片完成（2026-12-07）：`vectors.c` 接线 SVCall/PendSV 槽、驱动对裸机自动链接 ql-runtime bare 静态库、`semihost.c` 改用 `SYS_EXIT_EXTENDED`；QEMU 6.2 `mps2-an385` 实跑 `go`/`join`/`scope`（退出码 0，连续 3 次）与 `return 42`→42、`return 1`→1，负控拆向量槽→1；仍未做 MPU/哨兵、SysTick 抢占与真实中断唤醒 demo；S5.3a-MMIO 宿主面完成（2026-12-07，ABI v1.5 的 6 个 `qlrt_mmio_*` + `std.mmio`，见 §11.6），裸机 MMIO/ISR 设备 demo 属 S5.3b |
+| **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | **完成**：S4.0（通道/原子/受控 worker，ABI v1.3）完成，实测于 2026-12-06，见 §11.3；S4.2（`spawn_blocking` 的 QL 面 + worker panic 隔离 + 借用式 ABI 入口）完成，实测于 2026-12-07，见 §11.4；S4.3（fiber 感知的异步文件 I/O，ABI v1.4，Windows IOCP）完成，实测于 2026-12-07，见 §11.5；S4.1（`std.sync` 四类型，ABI 不变仍 v1.4）完成，实测于 2026-12-07，见 §11.6；S4.4（M:N 评估）完成，结论为**不实施**（见 `docs/design/concurrency-mn.md`） |
+| **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | **进行中**：S5.0 平台切片完成（`--platform thumbv7m` 的文本 IR 平台化、`rust-lld` ELF 链接与启动垫片，实测于 2026-12-06，见 [`platforms.md`](/design/platforms)）；S5.3 端到端切片完成（2026-12-07）：`vectors.c` 接线 SVCall/PendSV 槽、驱动对裸机自动链接 ql-runtime bare 静态库、`semihost.c` 改用 `SYS_EXIT_EXTENDED`；QEMU 6.2 `mps2-an385` 实跑 `go`/`join`/`scope`（退出码 0，连续 3 次）与 `return 42`→42、`return 1`→1，负控拆向量槽→1；仍未做 MPU/哨兵、SysTick 抢占与真实中断唤醒 demo；S5.3a-MMIO 宿主面完成（2026-12-07，ABI v1.5 的 6 个 `qlrt_mmio_*` + `std.mmio`，见 §11.7），裸机 MMIO/ISR 设备 demo 属 S5.3b |
+
 
 阶段规则：任一分片 MUST 先补 `[UI]`/`[RT]` 验收再合并；S0 ABI 变更 MUST 同步改 §7 与 task-131。
 
@@ -485,7 +489,8 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 - **已知限制 / deferred。** `chan[T]` 的副本不可复制仅是文档约定（结构体可复制）；会合通道的
   `len` 恒为 0；通道死锁提示是启发式（1 s 耐心窗口）；worker 池固定 2–4 且无 work stealing、
   无 task 指针跨线程释放；owner epoch 的 REGISTRY 只增不删（每线程常量级泄漏）；`std.sync`
-  （Semaphore/WaitGroup）与 M:N 评估属 S4.1/S4.4；阻塞 I/O/reactor 已由 S4.3 的加法式
+  （Semaphore/WaitGroup/Mutex/Once）已由 S4.1 落地（§11.6）；M:N 评估已由 S4.4 完成、
+  结论为**不实施**（§11.6、`docs/design/concurrency-mn.md`）；阻塞 I/O/reactor 已由 S4.3 的加法式
   `AsyncFile` 落地（§11.5，Windows IOCP），旧 `File` 的 fiber-aware 透明改造仍未做。
 
 ### 11.4 S4.2 落地说明（实测于 2026-12-07）
@@ -556,9 +561,83 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 - **已知限制。** `AsyncFile` 一次只允许一个在途操作（不共享句柄）；`close` 不代为 cancel——
   仍有在途 I/O 时直接 trap，调用方须先 `cancel` 并等挂起 fiber 返回；没有真正的“超时取消”
   （耐心窗口只报诊断）；`flush` 是同步等待；Linux 上语义正确但不异步；同步后端里
-  `pending` 恒 0、`cancel` 恒成功空操作；M:N 评估（S4.4）与 S4.1 的收尾仍未完成。
+  `pending` 恒 0、`cancel` 恒成功空操作；M:N 评估（S4.4）已完成、结论为不实施，S4.1 已收尾（§11.6）。
 
-### 11.6 S5.3a-MMIO 落地说明（宿主面，实测于 2026-12-07）
+### 11.6 S4.1 落地说明（`std.sync`，实测于 2026-12-07）
+
+- **ABI 不变（仍是 v1.4 的 50 个符号）。** `std.sync` 的四个类型全部建在已冻结的
+  ABI 表面之上：8 字节的 `qlrt_atomic_*` 原子单元 + 容量 1 的 `qlrt_chan_*`
+  「令牌通道」。S4.1 没有新增符号、没有改任何既有签名——这也是它只做「收尾」
+  的原因：运行时原语在 S4.0 已经冻结（§11.3），本片只是把它们组合成语义完整的
+  同步类型，并把文档与验收补齐。
+- **stdlib。** 新包 `stdlib/packages/sync`（`src/lib.ql` 369 行）导出 **4 个类型、
+  19 个方法、0 个自由函数**：
+  - `WaitGroup`（`new` / `add` / `done` / `wait` / `free`）：`count` 是未完成
+    `add` 数、`waiters` 是已注册等待者数；`done` 把计数减到 0 时按 `waiters`
+    逐一发令牌，因此 `wait` 可被多个 fiber 同时调用（比 Go 更保守的额外保证）。
+  - `Semaphore`（`new` / `acquire` / `try_acquire` / `release` / `available` /
+    `free`）：`permits` = 可用许可数 - 已阻塞等待者数；`acquire` 先原子减 1，
+    旧值 > 0 直接拿到、否则 park 等令牌；`release` 旧值 < 0 时发一个令牌。
+    `initial = 0` 合法（所有 `acquire` 阻塞到 `release`）。
+  - `Mutex`（`new` / `lock` / `unlock` / `free`）：内部就是 `Semaphore(1)` 的
+    两块状态，**显式 `lock`/`unlock`、没有 RAII guard**（语言没有泛型 `Drop`，
+    也无法用借用生命周期约束 guard 存活期）。
+  - `Once`（`new` / `do` / `status` / `free`）：`state` 0/1/2 + 容量 1 的预置
+    令牌门；`do` 返回 `Bool`（本次是否由本调用执行），并发到达者阻塞在门上，
+    拿到令牌后复查状态。
+  包已加入 `stdlib/qlang.toml` / `stdlib/qlang.lock` 并签入 `std.sync.qi`；
+  `ql project emit-interface --check stdlib` 全 `ok interface`（退出 0）、
+  `ql check stdlib` 退出 0（实测于 2026-12-07）。
+- **验收（实测于 2026-12-07）。** `ql test stdlib` → **28 passed / 0 failed**
+  （含新增的 `packages/sync/tests/smoke.ql`：四个类型的正反例、`try_acquire`
+  不阻塞、多等待者 `wait`、`Mutex` 手工配对与 `Once` 重入约束都在里面）。
+  `[EXE]` 新增 `ramdon_tests/executable_examples/135_sync_semaphore.ql`，注册在
+  `crates/ql-cli/tests/executable_examples.rs` 的 fiber/并发段（`--link-input
+  libql_runtime.a`，期望退出码 42）：单文件 `ql build` 仍不能 import stdlib，
+  所以它直接声明 `qlrt_atomic_*` / `qlrt_chan_*` 并内联与本文相同的
+  Semaphore/WaitGroup 算法——4 个 fiber 抢 2 个许可且**观测峰值必须恰为 2**、
+  read-yield-write 临界区 4 × 50 次不丢更新、容量 0 的 `acquire` 必须 park 而
+  调度器继续推进（等待期间 ticker 跑满 20,000 预算）、`try_acquire` /
+  `available` 记账。项目态新增 `crates/ql-cli/tests/project_run_s4_sync.rs`：
+  `ql run examples/sync-sema --link-input <libql_runtime.a>` 走真实
+  `std.sync` 公开 API（4 个 producer + `Semaphore(2)` 限流 + `Mutex` 临界区 +
+  `WaitGroup` 等待 + 零许可门），退出 42、stdout/stderr 皆空。
+- **已知限制（设计内，不是回归/不是 bug）。**
+  1. **`Mutex` 没有 RAII guard。** 语言没有泛型 `Drop`，`lock`/`unlock` 必须手工
+     配对；忘 `unlock` 会让下一个 `lock` 永久阻塞，重复 `unlock` 会抬高许可数
+     （Go 对应 panic）。需要「作用域内自动释放」时在同一函数体内成对书写，或改用
+     `std.chan` 传值。
+  2. **`Once.do` 返回 `Bool` 而不是 `Void`。** 语言没有能表达「本次是否执行」的
+     无值返回形态；action 内不要重入同一个 `Once`（会自己等自己）。
+  3. **所有权是文档约定。** 四个类型的句柄（`*mut U8`）可被复制，「句柄只属于一个
+     所有权者」「`free` 前必须没有 fiber 阻塞在该对象上」都不做运行时检查；跨线程
+     `free` 属调用方违约（UAF 是未定义行为），与 §7 的句柄约定、§11.3 记录的
+     `chan[T]` 句柄约束同源。
+  4. **计数下溢不 trap。** `Semaphore.release` 多于 `acquire` 会抬高许可总数；
+     `WaitGroup.done` 多于 `add` 会让计数变负、永不广播——两者都是 Go 的同类语义，
+     文档写明为调用方违约而不是运行时诊断。
+- **投递与实测字节数字（S4.1 收尾时本机实测，2026-12-07；Windows x64，
+  `target/s41design/probe` 只读探针，取 3 次中位；ql/runtime 均由 `790cfaa3` 构建）。** 探针在 fiber 里制造阻塞/
+  并发，同时用另一个 fiber 数 tick 来量调度器是否被卡住：
+
+  | 场景 | 读数 |
+  |---|---|
+  | 旧 `File.read`（fread）32 MB 在 fiber 内 | **1 tick / 92 ms**（25 轮共 800 MiB），ticker 完全停摆 |
+  | 300 ms 睡眠在 `spawn_blocking` 上（fiber 内） | 8,595,332 ticks / 311 ms，等待期间 ticker 持续获得调度 |
+  | `AsyncFile.async_read_file` 32 MB（单独跑） | 33,554,432 B / 8 ms |
+  | 同上 + 一个 spinner fiber 并发 | 200,000 ticks / 14 ms ≈ spinner 单独 6 ms + 读 8 ms（**没有重叠**） |
+  | `Semaphore.acquire` 阻塞（容量 0） | 20,000 ticks / 1 ms，等待期间调度器继续推进；`release` 后唤醒（flag 0 → 1） |
+  | 根 fiber 在可运行 fiber 存在时 `yield` | **63 ms** 后才回到根（S-05：不抢占、无 FIFO 公平性） |
+
+  第 1 行与第 2 行是**已知限制而不是回归**：`File` 是冻结的 `fopen` 面（§11.5
+  「旧 `File` 零改动」），fiber 内调用它会在 M:1 调度器上硬卡整条线程；需要重叠
+  时必须用 `AsyncFile` 或 `spawn_blocking`。第 4 行的「不重叠」同样是已知限制：
+  `sched.rs` 的 pump 只在没有可运行上下文时才收完成包，纯计算 fiber 会饿死
+  reactor，S4.3 的加法式设计不承诺 compute/IO overlap（M:N 评估 S4.4 的结论也是
+  不实施）。第 6 行的 63 ms 来自 S-05（`yield` 只把自己放回队尾、不保证公平）。
+  这些数字是本机（debug 构建的 ql-runtime 静态库）的观测值，不是可移植承诺。
+
+### 11.7 S5.3a-MMIO 落地说明（宿主面，实测于 2026-12-07）
 
 - **ABI v1.5。** 新增 6 个 C ABI 符号（§7.5，`qlrt_mmio_read8/16/32`、`qlrt_mmio_write8/16/32`），
   并发 ABI 总数 50 → **56**；地址统一 `Int`（i64），一次调用恰好一次 volatile 访问。
@@ -588,7 +667,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 ## 12. 非目标
 - 可增长栈、分段栈、栈复制；"百万任务"类承诺（内存是硬上限，默认 16 KiB/任务）。 - 函数染色、`async` 语法、`Future`/`poll` 生态。
 - 强制取消/栈展开、跨 fiber 异常。 - M:N 多线程调度与 `Send`/`Sync`（S4 评估，属 v2）；跨任务借用/共享可变状态（只能裸指针 + `unsafe`）。
-- S4.0 不做：`select!`/无界通道/`for` over 通道、`Mutex`/`Condvar`（需要泛型 `Drop` 或 RAII 保护）、`volatile` 语义（S5 再议）、work stealing 与任务在 worker 上运行（worker 只执行宿主阻塞操作，不跑 fiber，S-05 不变）。
+- S4.0 不做：`select!`/无界通道/`for` over 通道、`Condvar`（需要泛型 `Drop` 或 RAII 保护；S4.4 评估后仍不做）、`volatile` 语义（S5 再议）、work stealing 与任务在 worker 上运行（worker 只执行宿主阻塞操作，不跑 fiber，S-05 不变）。`Mutex` 已在 S4.1 以显式 `lock`/`unlock`（不依赖 `Drop`/RAII）落地，见 §11.6；`WaitGroup`/`Semaphore`/`Once` 同片交付。
 
 ## 13. 风险
 

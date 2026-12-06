@@ -1,0 +1,9 @@
+[package]
+name = "examples.sync-sema"
+
+[dependencies]
+"std.atomic" = "../../stdlib/packages/atomic"
+"std.option" = "../../stdlib/packages/option"
+"std.result" = "../../stdlib/packages/result"
+"std.sync" = "../../stdlib/packages/sync"
+"std.task" = "../../stdlib/packages/task"
