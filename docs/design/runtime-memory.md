@@ -23,7 +23,7 @@
 - 聚合值与 `String` 按值传递并隐式复制：`let b = a` 后两侧都可继续使用
 - 没有借用语法：词法器只有 `&&`，用户写不出引用
 - 移动发生在 `move self` 接收者与 `move` 闭包捕获，`ql-borrowck` 检查移动后使用
-- 共享容器、引用计数与跨任务共享类型都不存在
+- 共享容器与引用计数不存在；跨任务数据传递只有 `std.chan` 的消息通道（S4.0）
 
 ### 编译器负责的复杂工作
 
@@ -35,7 +35,7 @@
 | 移动后使用检查 | 已实现 |
 | 析构顺序推导 | 已实现：`MirScope.drops` + `CleanupKind::Drop`，作用域退出先 `defer`（逆序）再析构（逆序）再 `StorageDead` |
 
-`crates/ql-mir/src/scope.rs:34-45` 的 `CleanupKind` 有 `Defer { expr }` 与 `Drop { local }` 两个变体，`MirScope.drops` 在 `:12-15`；作用域退出的顺序在 `crates/ql-mir/src/lower.rs:2809-2835`（逆序 `RunCleanup` → `emit_scope_drops` → 逆序 `StorageDead`）。堆分配只出现在 async 帧与任务对象，见 `crates/ql-codegen-llvm/src/lib.rs` 的 `render_program_runtime_support`。运行期没有 GC。
+`crates/ql-mir/src/scope.rs:34-45` 的 `CleanupKind` 有 `Defer { expr }` 与 `Drop { local }` 两个变体，`MirScope.drops` 在 `:12-15`；作用域退出的顺序在 `crates/ql-mir/src/lower.rs:2809-2835`（逆序 `RunCleanup` → `emit_scope_drops` → 逆序 `StorageDead`）。堆分配只出现在 fiber 栈池、通道/原子 cell 与任务对象，见 `crates/ql-codegen-llvm/src/lib.rs` 的 `render_program_runtime_support`。运行期没有 GC。
 
 移动检查的实际效果：`move self` 或 `move` 捕获后再用原值，报 ``local `x` was used after move``。分支上可能已移动时报 ``may have been moved on another control-flow path``。重新赋值后恢复可用。`ql ownership` 可打印可用性与事件轨迹。
 
@@ -51,7 +51,7 @@
 - 并发共享可变用 `Mutex[T]`、`RwLock[T]`、`Atom[T]`
 - 更高层隔离用 `actor`
 
-现状：`var` 已落地，其余类型在语言与 `stdlib/packages/*` 里都不存在。
+现状：`var` 已落地；`std.atomic` 提供 `AtomicInt`/`AtomicBool`/`AtomicPtr[T]` 与五个内存序函数（S4.0），`std.chan` 提供跨任务消息通道；`Shared[T]`、`Weak[T]`、`Mutex[T]`、`RwLock[T]`、`Atom[T]`、`actor` 仍不存在。
 
 ### 为什么这样设计
 

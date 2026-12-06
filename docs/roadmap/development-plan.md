@@ -17,7 +17,7 @@
 | 顺序 | 主题 | 目标 |
 | --- | --- | --- |
 | 1 | 项目可用性 | `ql project/check/build/run/test` 在真实本地 workspace 中稳定工作 |
-| 2 | stdlib | 收口 12 个包的 public API，扩 downstream smoke |
+| 2 | stdlib | 收口 16 个包的 public API，扩 downstream smoke |
 | 3 | generics/backend | 补齐 generic monomorphization 和 dependency-aware backend |
 | 4 | LSP/VSCode | 补齐真实 workspace 下的导航、补全、格式化、code action |
 | 5 | 分发准备 | release、VSIX、CI、JSON 输出、安装文档 |
@@ -30,8 +30,8 @@
 ### CLI 模块化
 
 - `ql-cli` 主入口已收口到命令分发。check、build、run、test、project 的 pipeline 已各自成模块。
-- 内联测试已外置 92 个 `*_tests.rs`（实测于 2026-12-02）：`ql-cli` 87 个，`ql-lsp` 1 个，`ql-diagnostics` / `ql-fmt` / `ql-lexer` / `ql-parser` 各 1 个。
-- `crates/ql-cli/tests/` 有 163 个集成测试文件，`crates/ql-lsp/tests/` 有 418 个（实测于 2026-12-02）。
+- 内联测试已外置 98 个 `*_tests.rs`（实测于 2026-12-06）：`ql-cli` 92 个，`ql-diagnostics` 1 个、`ql-fmt` 2 个、`ql-lexer` 1 个、`ql-lsp` 1 个、`ql-parser` 1 个。
+- `crates/ql-cli/tests/` 有 194 个集成测试文件，`crates/ql-lsp/tests/` 有 418 个（实测于 2026-12-06）。
 - 还剩：继续拆 CLI 大边界，外置剩余内联测试。每次移动都必须行为不变，并跑真实 workspace smoke。
 
 ### build
@@ -52,7 +52,7 @@
 - test 已分成 command、discovery、execution、pipeline、reporting。
 - 已覆盖 package-under-test、direct dependency 和 local generic 三类桥接路径。
 - 还剩：与 build/run 对齐 selector、profile 和 JSON failure 合同。
-- `cargo test -p ql-cli --test executable_examples` 已绿：sync 110 例、并发 222 例逐个构建并运行（原 async 语料已迁移为 `go`/`Task[T]`，实测于 2026-12-06）；旧 async 表面已删除。
+- `cargo test -p ql-cli --test executable_examples` 已绿：sync 118 例、并发 222 例逐个构建并运行（原 async 语料已迁移为 `go`/`Task[T]`，实测于 2026-12-06）；旧 async 表面已删除。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例是 Windows + MinGW 上 `--emit dylib` 导出符号用 MSVC 语法、GNU ld 不认，现在导出改走 `<stem>.export.def` 模块定义文件（`crates/ql-driver/src/toolchain.rs:192`）。
 
 ### project
@@ -64,20 +64,20 @@
 ### LSP
 
 - 常驻请求已共享 workspace request context。diagnostics、semantic tokens、codeLens、documentLink、formatting、workspace/symbol 已拆成独立模块。
-- `crates/ql-lsp/tests/` 有 418 个请求级测试文件。
+- `crates/ql-lsp/tests/` 有 418 个请求级测试文件（实测于 2026-12-06）。
 - 还剩：统一 workspace index/cache 生命周期，避免重复扫描；把 `crates/ql-lsp/src/backend/tests.rs` 的内联用例外置（23853 行）。
 
 ### stdlib
 
-- 12 个包（`std.core`、`std.option`、`std.result`、`std.array`、`std.test`、`std.string`、`std.io`、`std.memory`、`std.strconv`、`std.hashmap`、`std.out`、`std.input`）和 `examples/starter` 都在（实测于 2026-12-03：`stdlib/qlang.toml` 的 members 共 13 项）。
+- 16 个包（`std.core`、`std.option`、`std.result`、`std.array`、`std.test`、`std.string`、`std.io`、`std.memory`、`std.strconv`、`std.hashmap`、`std.out`、`std.input`、`std.task`、`std.chan`、`std.atomic`、`std.thread`）和 `examples/starter` 都在（实测于 2026-12-06：`stdlib/qlang.toml` 的 members 共 17 项）。
 - 新 API 必须用泛型和数组长度泛型表达，不新增固定 arity 包装。
-- `ql test stdlib` 已绿：13 passed / 0 failed（实测于 2026-12-03），覆盖 12 个包加 `examples/starter` 各自的 `tests/smoke.ql`。`std.test` smoke 的链接期缺符号问题已不再是阻塞项。
+- `ql test stdlib --link-input <libql_runtime.a>` 23 passed / 0 failed（实测于 2026-12-06），覆盖 16 个包加 `examples/starter` 的测试文件。纯 `ql test stdlib` 是 20 passed / 3 failed：`std.chan` / `std.atomic` / `std.thread` 三个 smoke 调用 ABI v1.3 符号，需要 runtime 链接。`std.test` smoke 的链接期缺符号问题已不再是阻塞项。
 - 自举档位 B0 要求 stdlib 不再依赖 Rust 侧桥接。这条决定 stdlib 的下一个边界：[自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 
 ### 自举前置能力
 
 - 前四项已修（2026-11-29）：常量归一化、位运算、窄整数与 `as`、指针与 `none`，见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap) 的「已修的阻塞项」。
-- 堆与文件 I/O 也已落地（2026-11-30 / 2026-12-02 实测）：堆是 `std.array` 的 `vec_*` 加 `std.memory` 的库级容器；文件 I/O 是 `std.io` 的 `File`（一个类型兼任拥有者与调用面，六个方法直接挂在它上面）加 RAII 关闭（实测于 2026-12-05；2026-12-02 那版是 `File` / `FileHandle` 两个类型）。`examples/record-report` 已经只用标准库写出 2837 行的真实程序。剩下的是字符串读写：`s[0]`、`s.len()`、`a + b` 仍不被语言接受，只能用 `std.string` 的 1 个自由函数与 18 个 `extend String` 方法显式调用。
+- 堆与文件 I/O 也已落地（2026-11-30 / 2026-12-02 实测）：堆是 `std.array` 的 `vec_*` 加 `std.memory` 的库级容器；文件 I/O 是 `std.io` 的 `File`（一个类型兼任拥有者与调用面，六个方法直接挂在它上面）加 RAII 关闭（实测于 2026-12-05；2026-12-02 那版是 `File` / `FileHandle` 两个类型）。`examples/record-report` 已经只用标准库写出 2803 行的真实程序（`src/lib.ql`，`tests/smoke.ql` 另 360 行，实测于 2026-12-06）。字符串读写：`s[0]` 已可读（2026-12-05）、`s.len()` 需先 `use std.string.String.len` 导入方法、`a + b` 仍不被语言接受；库面是 `std.string` 的 2 个自由函数与 21 个 `extend String` 方法。
 - 每条都先在 `crates/ql-typeck` 与 `crates/ql-codegen-llvm` 落地，再进 stdlib。
 - 完整判断、阻塞项清单与四阶段拆分见 [自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 

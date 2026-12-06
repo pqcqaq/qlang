@@ -15,7 +15,7 @@
 ```text
 .
 ├─ crates/             # Rust workspace：18 个 crate，编译器和工具链全部实现
-├─ stdlib/             # 仓库内标准库 workspace，含 12 个包
+├─ stdlib/             # 仓库内标准库 workspace，含 16 个包
 ├─ editors/vscode/     # VSCode 扩展 qlang（thin client）
 ├─ docs/               # VitePress 文档站
 ├─ examples/           # C / Rust 宿主互操作示例
@@ -58,7 +58,7 @@ crates/
 
 每个 crate 的 `src/lib.rs` 是门面：`//!` crate 文档加 `mod` 声明，加一组显式 `pub use` 白名单。实现放在按职责命名的子模块里，子模块默认私有。`ql-cli` 没有 `src/lib.rs`，它是纯 bin crate，入口在 `src/main.rs`。`ql-lsp` 同时有 lib 与 bin：`src/lib.rs` 只声明模块并导出 `Backend`，`src/main.rs` 是 `qlsp` 入口。
 
-门面拆分进度（`src/lib.rs` 行数，17 个 lib crate 合计 **382** 行；2026-12-02 复核，逐 crate 数行数相加）：
+门面拆分进度（`src/lib.rs` 行数，17 个 lib crate 合计 **392** 行；2026-12-06 复核，逐 crate 数行数相加）：
 
 | crate | `src/lib.rs` 行数 | 子模块 |
 | --- | --- | --- |
@@ -68,17 +68,17 @@ crates/
 | `ql-mir` | 30 | `closure.rs`、`decl.rs`、`ids.rs`、`lower.rs`、`module.rs`、`operand.rs`、`render.rs`、`scope.rs` |
 | `ql-resolve` | 22 | `binding.rs`、`graph.rs`、`ids.rs`、`map.rs`、`resolution.rs`、`resolver.rs` |
 | `ql-borrowck` | 18 | `analyze.rs`、`closure.rs`、`moves.rs`、`render.rs`、`result.rs` |
-| `ql-lexer` | 15 | `lexer.rs`、`token.rs` |
-| `ql-diagnostics` | 16 | `codes.rs`、`diagnostic.rs`、`render.rs` |
-| `ql-fmt` | 17 | `entry.rs`、`exprs.rs`、`items.rs`、`stmts.rs`、`text.rs`、`types.rs` |
-| `ql-runtime` | 17 | `capability.rs`、`executor.rs`、`hook.rs`、`signature.rs` |
+| `ql-lexer` | 17 | `lexer.rs`、`token.rs` |
+| `ql-diagnostics` | 15 | `codes.rs`、`diagnostic.rs`、`render.rs` |
+| `ql-fmt` | 23 | `entry.rs`、`exprs.rs`、`items.rs`、`stmts.rs`、`text.rs`、`types.rs` |
+| `ql-runtime` | 13 | `capability.rs`、`fiber/`（`sched.rs`、`stack.rs`、`switch.rs`、`task.rs`、`chan.rs`、`atomic.rs`、`thread.rs`、`owner.rs`、`trap.rs`、`abi.rs`） |
 | `ql-project` | 44 | `error.rs`、`manifest.rs`、`paths.rs`、`render.rs`、`interface.rs`、`status.rs`、`lock.rs`、`graph.rs`、`targets.rs`、`edit.rs` |
-| `ql-analysis` | 52 | `analysis_queries.rs`、`package.rs`、`package_analysis.rs`、`binding.rs`、`completion_*.rs`、`*_occurrences.rs`、`query.rs`、`rename.rs`、`types.rs` 等 22 个模块文件，加 `runtime.rs` 与 `src/tests.rs`（`src/` 共 24 个 `.rs`） |
-| `ql-typeck` | 19 | `checker.rs`、`drop_impl.rs`、`duplicates.rs`、`trait_impls.rs`、`type_size.rs`、`types.rs`、`typing.rs`（8 个 `.rs`，含 `lib.rs`） |
-| `ql-driver` | 25 | `build/`、`ffi/`、`toolchain.rs`、`atomic_write.rs` |
+| `ql-analysis` | 54 | `analysis_queries.rs`、`package.rs`、`package_analysis.rs`、`binding.rs`、`completion_*.rs`、`*_occurrences.rs`、`query.rs`、`rename.rs`、`types.rs` 等 23 个模块文件，加 `runtime.rs` 与 `src/tests.rs`（`src/` 共 26 个 `.rs`） |
+| `ql-typeck` | 23 | `checker.rs`、`drop_impl.rs`、`duplicates.rs`、`trait_impls.rs`、`type_size.rs`、`types.rs`、`typing.rs`（8 个 `.rs`，含 `lib.rs`） |
+| `ql-driver` | 28 | `build/`、`ffi/`、`toolchain.rs`、`atomic_write.rs` |
 | `ql-parser` | 14 | `error.rs`、`parser/` |
 | `ql-lsp` | 11 | `backend.rs`、`bridge.rs`、`editor_features.rs`、`store.rs` |
-| `ql-codegen-llvm` | 27 | `api.rs`、`layout.rs`、`literals.rs`、`shapes.rs`、`abi.rs`、`analysis.rs`、`mono.rs`、`naming.rs`、`emitter.rs`、`renderer.rs`、`error.rs` |
+| `ql-codegen-llvm` | 25 | `api.rs`、`layout.rs`、`literals.rs`、`shapes.rs`、`abi.rs`、`analysis.rs`、`mono.rs`、`naming.rs`、`emitter.rs`、`renderer.rs`、`error.rs` |
 
 依赖方向自下而上：
 
@@ -266,7 +266,7 @@ skip 规则在 `crates/ql-cli/src/cli_scan.rs`。扫描目录时跳过：
 
 未跳过的负例目录有两个：`tests/ui/` 与 `tests/codegen/fail/`。它们不在 skip 名单里，所以会被当普通源码检查。
 
-实跑 `ql check .` 的结果（2026-12-06 实测）：退出码 1，72 条 error，覆盖 46 个文件，另有 52 个文件报 `ok`。出错文件里 32 个来自 `tests/ui/`，14 个来自 `tests/codegen/fail/`。
+实跑 `ql check .` 的结果（2026-12-06 实测）：退出码 1，85 条 error，覆盖 54 个文件，另有 61 个文件报 `ok`。出错文件里 34 个来自 `tests/ui/`，20 个来自 `tests/codegen/fail/`。
 
 需要全绿检查时，对具体文件或排除负例后的目录执行，不要对仓库根执行。
 

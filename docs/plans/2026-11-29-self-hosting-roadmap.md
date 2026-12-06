@@ -10,7 +10,7 @@
 
 | 档位 | 内容 | 验收 |
 | --- | --- | --- |
-| B0 标准库自举 | `stdlib` 全部用 Qlang 写成，不再依赖 Rust 侧桥接 | `ql test stdlib` 全绿，且 12 个包的 `src/lib.ql` 覆盖现有 public API |
+| B0 标准库自举 | `stdlib` 全部用 Qlang 写成，不再依赖 Rust 侧桥接 | `ql test stdlib --link-input <libql_runtime.a>` 全绿，且 16 个包的 `src/lib.ql` 覆盖现有 public API |
 | B1 前端自举 | `ql-lexer`、`ql-parser`、`ql-hir` 三步用 Qlang 重写 | 用 Qlang 版前端解析 `fixtures/parser/` 与 `crates/` 下全部回归语料，结果与 Rust 版逐字节一致 |
 | B2 完全自举 | 前端加 typeck、MIR、codegen 全部用 Qlang 写 | stage1 由 Rust 版编译；stage2 由 stage1 编译；stage2 再编译自己能复现同一份产物 |
 
@@ -34,7 +34,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - LLVM 表示是 `{ ptr, i64 }`。证据：`crates/ql-codegen-llvm/src/abi.rs:22`。
 - 布局固定 16 字节。证据：`crates/ql-codegen-llvm/src/abi.rs:26`。
 - `s[0]` **已可读**（2026-12-05）：取第 0 个**字节**、类型 `Int`；下标必须是 `Int`，负字面量编译期报错，写穿仍报 `assignment through indexing is not supported yet`。旧的 `indexing is not supported on type `String`; only arrays and tuples are indexable` 已不再出现。
-- `s.len()` 报 `unknown member `len` on type `String`。`String` 上没有方法，读它要靠库：`std.string` 的 2 个自由函数（`len` / `adopt`）与 20 个 `extend String` 方法（`len` / `byte_at` / `slice` / `concat` / `index_of` / `replace` / `split_into` / `cell` / `set_byte` 等）。方法必须先 `use std.string.String.{len}` 声明才挂到 `String` 上，只 `use std.string` 仍报 `unknown member`；挂上之后两种写法都可用：方法式 `text.len()` 与 `std.string` 的自由函数式。**`std.string` 自己的方法不能写成 `str.len(text)`**——`use std.string as str` 后 `str.len(text)` 报 `imported value lowering yet: `std.string` has no declaration in this module`，因为 `len` 是 `extend String` 的成员而不是包级函数；`std.array` 的 `len` 是包级自由函数，所以 `arr.len(values)` 可用。跨包 `extend String { pub fn len }` 也能给 `String` 加方法，但消费者必须写 `use dep.String.len` 才会挂上。实证（2026-12-04）：`text.len()` + `text.byte_at(1)` + `text.cell()` + `adopt(block, 3)` + `built.set_byte(0, 97)` 一起跑通，退出码 228。
+- `s.len()` 报 `unknown member `len` on type `String`。`String` 上没有方法，读它要靠库：`std.string` 的 2 个自由函数（`adopt` / `join`）与 21 个 `extend String` 方法（`len` / `byte_at` / `slice` / `concat` / `index_of` / `replace` / `split_into` / `cell` / `set_byte` 等）。方法必须先 `use std.string.String.{len}` 声明才挂到 `String` 上，只 `use std.string` 仍报 `unknown member`；挂上之后两种写法都可用：方法式 `text.len()` 与 `std.string` 的自由函数式。**`std.string` 自己的方法不能写成 `str.len(text)`**——`use std.string as str` 后 `str.len(text)` 报 `imported value lowering yet: `std.string` has no declaration in this module`，因为 `len` 是 `extend String` 的成员而不是包级函数；`std.array` 的 `len` 是包级自由函数，所以 `arr.len(values)` 可用。跨包 `extend String { pub fn len }` 也能给 `String` 加方法，但消费者必须写 `use dep.String.len` 才会挂上。实证（2026-12-04）：`text.len()` + `text.byte_at(1)` + `text.cell()` + `adopt(block, 3)` + `built.set_byte(0, 97)` 一起跑通，退出码 228。
 - `a + b` 报 `binary operator + expects numeric operands, found String and String`；拼接用 `std.string` 的 `concat`。
 - 能做的：当参数、当返回、`==`、字典序比较、放进 struct 字段，以及在库层做长度、切片、拼接、查找与替换。
 - `for c in s` **已可用**（2026-12-05）：按字节迭代、每轮一个 `Int`，与 `s[i]` 同一个字节序列；不可迭代的值改在类型检查报 `cannot iterate over a value of type `{ty}``。
@@ -70,7 +70,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 ### 文件 I/O 已有，进程 I/O 仍没有
 
 - 文件 I/O 已经不是阻塞项。`std.io` 是纯 Qlang 包：`open` 返回一个持有 `FILE*` 的 `File`，`impl Drop for File` 在作用域结束时关闭它，`File` 自己就是调用面（实测于 2026-12-05：`is_open` / `read` / `write` / `seek` / `size` 是 `&self` 方法，`close(move self)` 是唯一的提前归还；`FileHandle` 那个可复制视图已随 `&self` 落地删掉，`file.handle.X(..)` 现在写作 `file.X(..)`）。另有一次性的 `write_file` / `read_file` / `exists` / `remove_file` / `rename_file` / `create_dir` / `remove_dir` / `join_path`。路径走 `_w` 系列入口，非 ASCII 路径可用；位置是 64 位。回归：`stdlib/packages/io/tests/smoke.ql` 的 17 个 case。已经在用它的真实程序：`examples/record-report`。
-- `ql-runtime` 只有能力枚举、hook 契约与 `InlineExecutor`。它没有 native 实现。证据：`crates/ql-runtime/src/capability.rs`、`crates/ql-runtime/src/hook.rs`。
+- `ql-runtime` 现在有 native 实现：fiber 调度（栈池、switch、park/wake）与 ABI v1.3 的 39 个符号（15 个 task/scope + 9 个 chan + 11 个 atomic + 4 个 thread）。证据：`crates/ql-runtime/src/fiber/` 与 `crates/ql-runtime/src/capability.rs`。
 - 进程 I/O 仍没有：既没有语言级的 `exec`，也没有 `ql-runtime` 的受控封装。要起子进程只能自己 `extern "c"` 声明 `system` 之类。
 
 ### 命令行参数进得了 `main`，进程参数面仍窄
@@ -119,7 +119,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 接收者拼写 `&self` / `&mut self`（2026-12-05）。`&mut self` 是 `var self` 的另一种拼写——两者生成的 LLVM IR 只差函数名与 `source_filename`（`tests/codegen/pass/ref_mut_self_receiver_write_back.ll`）。`&self` 是唯一的新语义：接收者按 place 传入、方法体只读，**调用点不要求可写 place**，所以 `let` 绑定、参数与临时值都能调（此前每个方法都按值收一份接收者，大聚合上是一次拷贝）。`self` 的类型仍是 `impl`/`extend` 的目标类型，语言里没有 `&T`，接收者重载仍不做。回归：`tests/codegen/pass/ref_self_receiver_call.ll`、`ramdon_tests/executable_examples/100_sync_ref_self_receiver.ql`（退出码 42）、`crates/ql-cli/tests/project_run_dependency_ref_self_receiver.rs`。标准库采纳：`std.string` 十个只读方法改 `&self`，`std.memory` / `std.hashmap` 的字段访问器删掉。
 - 析构、`match` 的 struct 模式与泛型 impl 方法（2026-12-01）。作用域出口与 `?` 的错误边上都会发 drop glue；drop flag 让移动出去的值跳过析构，聚合先跑自己的析构再跑可析构字段，数组按索引顺序逐个析构。struct 模式分支用 `extractvalue` 加 `icmp eq` 比较每个字面量字段，简写字段在分支块里绑定。泛型 impl 方法按实际用到的 (impl, substitution) 各生成一个 `__inst_` 实例，`Pair[Int]` 与 `Pair[Bool]` 不再共享同一份方法体。实现在 `crates/ql-codegen-llvm/src/mono.rs`。回归：`ramdon_tests/executable_examples/77_sync_destructors_run_at_scope_exit.ql`（退出码 42）、`78_sync_generic_impl_method_instantiations.ql`（42）、`79_sync_match_struct_destructuring.ql`（42）、`80_sync_moves_and_field_drops_run_once.ql`（42）、`81_sync_array_elements_drop_in_index_order.ql`（42）。
 - `?` 的真实传播与类型检查（2026-12-01）。`expr?` 在 MIR 里降成成功边与失败边两条路径，失败边按 `return` 把错误值交回调用方，并在返回前跑完本帧的 `defer` 与析构。类型检查同时收紧：操作数不是 `Result` 或 `Option` 时报 `` the `?` operator expects a `Result` or `Option` value, found `Step` ``，证据 `crates/ql-typeck/src/typing.rs:1527`。实测于 2026-12-02：`use std.result.Result as Result` 的项目里 `let inner: Int = take(value)?` 走成功路径退出 43，走错误路径退出 39。回归：`ramdon_tests/executable_examples/82_sync_question_mark_early_return_cleanup.ql`（退出码 42）、`crates/ql-cli/tests/codegen_cleanup_question_marks.rs`。
-- 符号按模块身份限定（2026-12-02）。`llvm_symbol_name(module_identity, item_id, name)` 把模块身份写进符号名，identity 是包名加源文件名 stem（例如 `std.io__lib`），两个包各有一个 `lib` 不再撞符号；`extern "c"` 导出的符号不限定。实现在 `crates/ql-codegen-llvm/src/naming.rs:541`。回归：`crates/ql-cli/tests/project_run_dependency_symbol_mangling.rs`；当时 140 份 golden IR 已按新符号名重基线，现在 `tests/codegen/pass/` 有 153 份 `.ll`（实测于 2026-12-04）。
+- 符号按模块身份限定（2026-12-02）。`llvm_symbol_name(module_identity, item_id, name)` 把模块身份写进符号名，identity 是包名加源文件名 stem（例如 `std.io__lib`），两个包各有一个 `lib` 不再撞符号；`extern "c"` 导出的符号不限定。实现在 `crates/ql-codegen-llvm/src/naming.rs:541`。回归：`crates/ql-cli/tests/project_run_dependency_symbol_mangling.rs`；当时 140 份 golden IR 已按新符号名重基线，现在 `tests/codegen/pass/` 有 106 份 `.ll`（实测于 2026-12-06）。
 - `ql test` 转发被测包自己的析构（2026-12-02）。`ql test <pkg>` 生成的测试外壳现在会渲染被测包的 `impl Drop` 转发器，包内带析构的类型在测试进程里也能在作用域出口析构。回归：`crates/ql-cli/src/dependency_bridge_package_under_test_collection_tests.rs` 的 `package_under_test_collection_includes_drop_forwarders`。
 - 跨包 `impl Drop` 与 `std.io` 的 RAII（2026-12-01，`std.io` 侧 2026-12-02）。接口文件现在记录 `impl Drop`，消费侧生成本地 `impl Drop` 并转发到依赖导出的 `extern "c"` 入口；在此之前，带析构的值跨包要么静默泄漏要么析构两次。`std.io` 的 `File` 直接用这条通道在作用域结束时关闭 `FILE*`，重复关闭幂等（写作时 `FileHandle` 是可复制的视图，实测于 2026-12-05：那个视图已随 `&self` 落地删掉，`File` 一个类型兼任拥有者与调用面）。实测于 2026-12-02：依赖包声明 `pub struct Handle` 加 `impl Drop` 写标记文件，消费侧 `ql run` 退出 42 且标记文件存在。回归：`crates/ql-cli/tests/project_run_dependency_destructor.rs`、`stdlib/packages/io/tests/smoke.ql`。
 - 关联调用（2026-12-01）。`Type.method(...)` 与 `impl[T] X[T]` 的方法现在有跨包转发器，消费侧可以调 `User.from_id(1)`。实测于 2026-12-02：`impl User { pub fn from_id(id: Int) -> User }` 之后 `User.from_id(1)` 的 `ql run` 退出 42。回归：`crates/ql-cli/tests/codegen_associated_calls_ir.rs`、`ramdon_tests/executable_examples/75_sync_associated_function_calls.ql`（退出码 42）。
@@ -164,7 +164,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 目标：一段几千行的 Qlang 代码能编译、运行、不靠 Rust 侧桥接。
 
-**出口标准已达成（实测于 2026-12-02）。** `examples/record-report` 是一份 2837 行的纯 Qlang 程序（`src/lib.ql`，加 359 行的 `tests/smoke.ql`），只依赖 `stdlib` 的 7 个包，没有任何 Rust 侧桥接。`ql check`、`ql build`、`ql run`、`ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 输出 `1 passed; 0 failed`。门在 `crates/ql-cli/tests/project_run_examples_record_report.rs`。 另一个同类证据是 `examples/qlvm`（**实测于 2026-12-06**）：2169 行物理行的纯 Qlang 栈式字节码 VM、两遍汇编器与反汇编器，`ql check`/`build`/`run`/`test` 全部退出 0，`ql run` 自报 28 条 PASS 且 `checks failed: 0`，门在 `crates/ql-cli/tests/project_run_examples_qlvm.rs`。
+**出口标准已达成（实测于 2026-12-02）。** `examples/record-report` 是一份 2803 行的纯 Qlang 程序（`src/lib.ql`，加 360 行的 `tests/smoke.ql`，实测于 2026-12-06），只依赖 `stdlib` 的 7 个包，没有任何 Rust 侧桥接。`ql check`、`ql build`、`ql run`、`ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 输出 `1 passed; 0 failed`。门在 `crates/ql-cli/tests/project_run_examples_record_report.rs`。 另一个同类证据是 `examples/qlvm`（**实测于 2026-12-06**）：2169 行物理行的纯 Qlang 栈式字节码 VM、两遍汇编器与反汇编器，`ql check`/`build`/`run`/`test` 全部退出 0，`ql run` 自报 28 条 PASS 且 `checks failed: 0`，门在 `crates/ql-cli/tests/project_run_examples_qlvm.rs`。
 
 阶段 A 已完成的条目：
 

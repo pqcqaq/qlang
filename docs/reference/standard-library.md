@@ -12,11 +12,11 @@
 | 已支持/未支持面（含各包规模） | [docs/roadmap/current-supported-surface.md](../roadmap/current-supported-surface.md) |
 | 包清单、`.qi` 与测试约定 | [stdlib/README.md](../../stdlib/README.md) |
 
-## 当前规模（2026-12-06 实测，`0d08fb8a` + 错误契约改动）
+## 当前规模（2026-12-06 实测，`7ccd12af`）
 
-- 13 个包 + 1 个示例（`std.array`、`std.core`、`std.hashmap`、`std.input`、`std.io`、`std.memory`、`std.option`、`std.out`、`std.result`、`std.strconv`、`std.string`、`std.task`、`std.test`；示例 `examples/starter`）。
-- `lib.ql` 合计 **4509** 行；**177 个 `pub fn` = 126 自由 + 51 方法**。
-- 绿度：`ql test stdlib` **20 passed / 0 failed**、`ql check stdlib` 0、`ql check --sync-interfaces stdlib` 15 行 `ok:`、`ql project emit-interface --check stdlib` 14 个 `ok interface`。
+- 16 个包 + 1 个示例（`std.array`、`std.atomic`、`std.chan`、`std.core`、`std.hashmap`、`std.input`、`std.io`、`std.memory`、`std.option`、`std.out`、`std.result`、`std.strconv`、`std.string`、`std.task`、`std.test`、`std.thread`；示例 `examples/starter`）。
+- `lib.ql` 合计 **4990** 行；**236 个 `pub fn` = 154 自由 + 82 方法**。
+- 绿度：`ql test stdlib --link-input <libql_runtime.a>` **23 passed / 0 failed**、`ql check stdlib` 0、`ql check --sync-interfaces stdlib` 18 行 `ok:`、`ql project emit-interface --check stdlib` 17 个 `ok interface`。
 - 错误枚举 4 个，均带 `code(&self) -> Int`（码表见错误契约文档）。
 
 ## 曾经漂移过的地方（避免再犯）

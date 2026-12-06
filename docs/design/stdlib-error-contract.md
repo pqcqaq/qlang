@@ -1,6 +1,6 @@
 # 标准库错误契约：失败怎么表达
 
-> 2026-12-06，基于 `0d08fb8a` 的干净工作树实测（构建 `F:\qlang\target\stable\cargo`）。同一批计数：`stdlib` 13 个包、`lib.ql` 合计 4509 行、177 个 `pub fn`（126 自由 + 51 方法）。本文只裁决“错误怎么表达”，不改调用点。
+> 2026-12-06，基于 `0d08fb8a` 的干净工作树实测（构建 `F:\qlang\target\stable\cargo`）。同一批计数：`stdlib` 16 个包、`lib.ql` 合计 4990 行、236 个 `pub fn`（154 自由 + 82 方法）。本文只裁决“错误怎么表达”，不改调用点。
 
 ## 0. 今天的三套表达
 
@@ -39,9 +39,9 @@
 
 ## 4. `.qi` 与验收
 
-- 改了 `src/lib.ql` 之后，`ql check --sync-interfaces stdlib` **不会重写**已提交的 `.qi`（实测：源文件改动后它照旧报 stale，且只输出 `ok:` 行）。要写盘用 `ql project emit-interface stdlib/packages/<pkg>/qlang.toml`（或 `ql project emit-interface stdlib`），再用 `ql project emit-interface --check` 验证（2026-12-06：14 个 `ok interface`、0 error）。
-- 验收基线：`ql test stdlib` **20 passed / 0 failed**、`ql check stdlib` 退出 0、`ql check --sync-interfaces stdlib` 15 行 `ok:`、`ql project targets stdlib` 14 个成员。
-- 本轮 `code_status()` 让 4 个 smoke 各多走一次字面值断言；`ql test stdlib` 仍是 20 个用例（每包一个用例文件，断言数变多、用例数不变）。
+- 改了 `src/lib.ql` 之后，`ql check --sync-interfaces stdlib` **不会重写**已提交的 `.qi`（实测：源文件改动后它照旧报 stale，且只输出 `ok:` 行）。要写盘用 `ql project emit-interface stdlib/packages/<pkg>/qlang.toml`（或 `ql project emit-interface stdlib`），再用 `ql project emit-interface --check` 验证（2026-12-06：17 个 `ok interface`、0 error）。
+- 验收基线：`ql test stdlib --link-input <libql_runtime.a>` **23 passed / 0 failed**、`ql check stdlib` 退出 0、`ql check --sync-interfaces stdlib` 18 行 `ok:`、`ql project targets stdlib` 17 个成员。
+- 本轮 `code_status()` 让 4 个 smoke 各多走一次字面值断言；`ql test stdlib --link-input` 是 23 个用例（16 包 + starter 各一个用例文件）。
 
 ## 5. 明确不做（residual）
 

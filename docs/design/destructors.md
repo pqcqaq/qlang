@@ -425,12 +425,12 @@ File.close(move self) ───┘                         （清 open flag）
 
 ### 实测清单
 
-本节的探针在仓库的 `target/docsio/probe/` 下，用从 `7ec2ed0f` 构建的 `ql` 运行（`cargo build -p ql-cli --target-dir target/docsio/cargo`）。仓库自带的 `target/debug/ql.exe` 是 2026-12-05 05:57 的旧构建，还不认识 `&self`（读当前 `stdlib/packages/io/src/lib.ql` 直接报 parse 错），所以本节没有一条用它跑。
+本节的探针在仓库的 `target/docsio/probe/` 下，用从 `7ec2ed0f` 构建的 `ql` 运行（`cargo build -p ql-cli --target-dir target/docsio/cargo`）。仓库自带的 `target/debug/ql.exe` 在 2026-12-06 22:12 重新构建后已能读当前 `stdlib/packages/io/src/lib.ql`（`ql check stdlib` 退出 0），但本节数字没有用它重跑。
 
 | 事实 | 证据 |
 | --- | --- |
 | 忘 `close` 也真的落盘 | 2026-12-05 探针 `target/docsio/probe/drop-flush`：只写不关、靠析构关闭，随后 `read_file` 读回 `"drop-flush"`，`ql run` exit 0；2026-12-02 `target/lead/probe/io-close` 写 10000 字节同结论 |
-| `std.io` 的 smoke 全绿 | `ql test stdlib` → `13 passed; 0 failed`，exit 0（2026-12-05 在收成一个类型之后的 HEAD 上复核，`packages/io/tests/smoke.ql ... ok`；2026-12-03 同样 13 passed） |
+| `std.io` 的 smoke 全绿 | `ql test stdlib --link-input <libql_runtime.a>` → `23 passed; 0 failed`，exit 0（**2026-12-06** 复核；2026-12-05 时点 13 passed，2026-12-03 同样 13 passed） |
 | 包内 `Drop` 在 `ql test` 下被正确转发 | `cargo test -p ql-cli --test project_test_current_package_destructor` → `2 passed`（含 `?` 提前返回那条） |
 | 依赖包的 `Drop` 跨包可运行 | `cargo test -p ql-cli --test project_run_dependency_destructor` → `1 passed` |
 | 一个 `let` 绑定连调五个 `&self` 方法 | 2026-12-05 探针 `target/docsio/probe/single`：`is_open`/`write`/`write`/`size`/`seek`/`close` 全在同一个 `let file` 上，退出码 0 |

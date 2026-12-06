@@ -43,7 +43,7 @@
 
 没有自动 prelude：使用前要显式 `use std.option`。`none` 是关键字，但它只是裸指针的空值（出现在 `Ty::Pointer` 上下文里），不是 `Option` 的缺失值字面量：把 `none` 拿去当 `Option[Int]` 用报 ``none` is only supported as a raw pointer value, found `std.option.Option[Int]``。`Option` 的空值写 `Option.None` 或 `none_option()`。
 
-stdlib 是普通 workspace：`stdlib/qlang.toml` 列出 13 个成员 = 12 个包（`core`、`option`、`result`、`array`、`test`、`string`、`io`、`memory`、`strconv`、`hashmap`、`out`、`in`）+ `examples/starter`（实测于 2026-12-02），用本地路径依赖。没有 registry，也没有自动注入。
+stdlib 是普通 workspace：`stdlib/qlang.toml` 列出 17 个成员 = 16 个包（`core`、`option`、`result`、`array`、`test`、`string`、`io`、`memory`、`strconv`、`hashmap`、`out`、`input`、`task`、`chan`、`atomic`、`thread`）+ `examples/starter`（实测于 2026-12-06），用本地路径依赖。没有 registry，也没有自动注入。
 
 ## 可调用值
 

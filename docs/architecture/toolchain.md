@@ -151,11 +151,11 @@ stdlib/
 ├─ qlang.toml            # [workspace].members
 ├─ qlang.lock
 ├─ README.md
-├─ packages/{core,option,result,array,test,string,io,memory,strconv,hashmap}
+├─ packages/{core,option,result,array,test,string,io,memory,strconv,hashmap,out,in,task,chan,atomic,thread}
 └─ examples/starter       # ql project init --stdlib 的模板
 ```
 
-这个 workspace 今天有 10 个包（2026-12-02 复核）。manifest 的最小形态只写 `[package].name`：`std.core`、`std.option`、`std.string`、`std.io`、`std.hashmap` 就是这样。其余包额外写 `[dependencies]`，指向上游包：`std.result` → `../option`；`std.array` → `../core` + `../option`；`std.test` → `../array` + `../core` + `../option` + `../result`；`std.memory` → `../core`；`std.strconv` → `../core` + `../string`。
+这个 workspace 今天有 16 个包（2026-12-06 复核）。manifest 的最小形态只写 `[package].name`：`std.core`、`std.option`、`std.string`、`std.io`、`std.hashmap` 就是这样。其余包额外写 `[dependencies]`，指向上游包：`std.result` → `../option`；`std.array` → `../core` + `../option`；`std.test` → `../array` + `../core` + `../option` + `../result`；`std.memory` → `../core`；`std.strconv` → `../core` + `../string`。
 
 `[lib]` 表可以省略。没写时 `discover_package_build_targets` 回退到 `src/lib.ql`，条件是文件存在。`ql project targets` 因此仍列出 `lib: src/lib.ql`。
 
@@ -173,6 +173,12 @@ stdlib/
 | `std.memory` | `alloc_bytes` / `realloc_bytes` / `*[T]` 与 `Box` / `Block` 一族裸内存操作 | `std.core` |
 | `std.strconv` | 整数与字符串互转 | `std.core`、`std.string` |
 | `std.hashmap` | `HashMap[K, V]` 的 `map_*` 一族 | 无 |
+| `std.out` | 控制台输出：`write*` / `print_*` 自由函数与 `Line` 构造器 | `std.option`、`std.string` |
+| `std.input` | 控制台输入 | `std.option`、`std.string` |
+| `std.task` | `Task[T]` 的运行时辅助：`yield()`、`cancelled()`、`detach(task)`（`Task[T]` 本身是编译器内建） | 无 |
+| `std.chan` | `Chan[T]` 消息通道（`send`/`recv`/`try_recv`/`close`） | `std.option` |
+| `std.atomic` | `AtomicInt`/`AtomicBool`/`AtomicPtr[T]` 与内存序函数 | 无 |
+| `std.thread` | 受控阻塞 worker（`sleep(ms)`、`workers()`） | 无 |
 
 `stdlib/examples/starter` 是 package `stdlib.starter`，含 `lib` 与 `bin` 两个 target。
 

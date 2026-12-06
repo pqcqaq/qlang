@@ -6,7 +6,7 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 语言目标是自举：用 Qlang 写 Qlang 编译器。当前编译器自身仍是 Rust 实现，自举尚未完成，前置能力见 [自举路线图](docs/plans/2026-11-29-self-hosting-roadmap.md)。
 
-> 最后同步：2026-12-04
+> 最后同步：2026-12-06
 
 ## 当前状态
 
@@ -21,14 +21,14 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 只剩一条，且是预期行为：
 
-- `ql check .` 在仓库根退出 1。它报 72 条 error、46 个文件出错、52 个文件 ok（实测于 2026-12-06）。出错的是 `tests/ui` 的 32 个负例和 `tests/codegen/fail` 的 14 个负例，都是有意留的。其中 8 个任务句柄负例已随 S2 从 `async`/`await` 迁到 `go`/`Task[T]`/`join()`，另有 5 个新语法下的仿射句柄负例。
+- `ql check .` 在仓库根退出 1。它报 85 条 error、54 个文件出错、61 个文件 ok（实测于 2026-12-06：`ql check .` 输出 85 行 `error:`、61 行 `ok:`）。出错的是 `tests/ui` 的 34 组负例（34 个 `.ql` + 34 个 `.stderr`）和 `tests/codegen/fail` 的 20 个负例文件（该目录共 28 个 `.ql` + 29 个 `.stderr`），都是有意留的。其中 17 个任务句柄仿射负例已随 S2 从 `async`/`await` 迁到 `go`/`Task[T]`/`join()`（`tests/codegen/fail/` 下 `task_handle_*` 共 34 个文件 = 17 个 `.ql` + 17 个 `.stderr`，实测于 2026-12-06）。
 
-其余检查实测于 2026-12-04 全绿：
+其余检查实测于 2026-12-06 全绿：
 
 - `cargo test -p ql-cli --test ffi` 5 passed / 0 failed。此前 Windows + MinGW 上 `--emit dylib` 的导出符号已改走模块定义文件。
-- `ql test stdlib` 13 passed / 0 failed。
-- `cargo test -p ql-cli --test executable_examples` 通过：sync 110 例、并发（原 async 语料迁移后）222 例逐个构建并运行（实测于 2026-12-06）。旧 `async`/`await`/`spawn`/`for await` 语法已删除，解析即报迁移诊断，存量代码用 `ql fix --async` 迁移。
-- `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 报 1 passed / 0 failed。这个纯 Qlang 的 3196 行程序是自举阶段 A 的出口门。
+- `ql test stdlib --link-input <libql_runtime.a>` 23 passed / 0 failed（实测于 2026-12-06）。纯 `ql test stdlib` 是 20 passed / 3 failed：`std.chan` / `std.atomic` / `std.thread` 三个 smoke 调用 ABI v1.3 符号，需要 runtime 链接。
+- `cargo test -p ql-cli --test executable_examples` 通过：sync 118 例、并发（原 async 语料迁移后）222 例逐个构建并运行（实测于 2026-12-06）。旧 `async`/`await`/`spawn`/`for await` 语法已删除，解析即报迁移诊断，存量代码用 `ql fix --async` 迁移。
+- `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 报 1 passed / 0 failed。这个纯 Qlang 的 2803 行程序（`src/lib.ql`，`tests/smoke.ql` 另 360 行）是自举阶段 A 的出口门。
 - `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/qlvm` 上全部退出 0（**实测于 2026-12-06**）：一份 2169 行物理行的纯 Qlang 栈式字节码 VM、两遍汇编器与反汇编器，`ql run` 打印 28 条 PASS 检查且 `checks failed: 0`，`ql test` 报 1 passed / 0 failed；回归门是 `crates/ql-cli/tests/project_run_examples_qlvm.rs`。
 
 事实以代码和回归测试为准。文档只记录入口、边界和开发顺序。
@@ -72,10 +72,10 @@ cargo build -p ql-cli -p ql-lsp
 ```powershell
 .\target\debug\ql.exe check --sync-interfaces stdlib
 .\target\debug\ql.exe project targets stdlib
-.\target\debug\ql.exe test stdlib
+.\target\debug\ql.exe test stdlib --link-input .\target\x86_64-pc-windows-gnu\release\libql_runtime.a
 ```
 
-三条都应退出 0。`ql check .` 在仓库根退出 1 是预期的，见上面的“已知不绿”。
+前两条退出 0；`ql test stdlib` 需带 `--link-input <libql_runtime.a>` 才退出 0（否则 S4.0 的三个新包 smoke 在链接期失败）。`ql check .` 在仓库根退出 1 是预期的，见上面的“已知不绿”。
 
 文档站：
 
@@ -89,18 +89,18 @@ npm run build
 
 ```text
 crates/                 18 个 Rust crate：编译器、project、runtime、CLI、LSP
-stdlib/                 仓库内标准库 workspace，含 12 个包和 examples/starter
+stdlib/                 仓库内标准库 workspace，含 16 个包和 examples/starter
 editors/vscode/qlang/  VSCode thin client，启动 qlsp
 examples/               已提交示例，含纯 Qlang 的 record-report 与 qlvm
 fixtures/               parser / codegen 夹具
 tests/                  跨 crate 黑盒测试：ui、codegen、ffi
-ramdon_tests/           已提交的 executable smoke 语料（322 个跟踪文件）
+ramdon_tests/           已提交的 executable smoke 语料（342 个跟踪文件）
 docs/                   VitePress 文档站、路线图、设计稿
 ```
 
-`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 322 个跟踪文件都受版本控制（实测于 2026-12-04：98 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 目录里已迁移到 `go`/`Task[T]` 的 `.ql`、2 个 `README`）。
+`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 342 个跟踪文件都受版本控制（实测于 2026-12-06：118 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 目录里已迁移到 `go`/`Task[T]` 的 `.ql`、2 个 `README`）。
 
-规模参考（实测于 2026-12-04）：`crates/` 下 497145 行 Rust（约 49.7 万，含测试）与 1094 个 `.rs` 文件，`ql-cli` 465 个 `.rs`，`ql-lsp` 437 个 `.rs`。
+规模参考（实测于 2026-12-06）：`crates/` 下 472122 行 Rust（约 47.2 万，含测试）与 1118 个 `.rs` 文件，`ql-cli` 476 个 `.rs`，`ql-lsp` 437 个 `.rs`。
 
 ## 后端
 
@@ -111,7 +111,7 @@ docs/                   VitePress 文档站、路线图、设计稿
 
 ## CLI 命令
 
-- 单文件与项目：`version`、`check`、`fmt`、`mir`、`ownership`、`runtime`、`build`、`run`、`test`
+- 单文件与项目：`version`、`check`、`fmt`、`fix`、`mir`、`ownership`、`runtime`、`build`、`run`、`test`
 - C 互操作：`ffi header`
 - 项目：`project status/targets/target add/graph/dependents/dependencies/lock/emit-interface/init/add/remove/add-dependency/remove-dependency`
 

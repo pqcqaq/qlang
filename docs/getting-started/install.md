@@ -101,9 +101,9 @@ cargo build -p ql-cli -p ql-lsp
 ## 回归状态与已知不绿
 
 - `cargo test -p ql-cli --test ffi`：5 passed / 0 failed（已修；此前 2 个失败来自 Windows + MinGW 的 dylib 导出，现在 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments` 按工具链分流：MSVC 走 `-Xlinker /EXPORT:`（`:202-225`），MinGW 改写 `<stem>.export.def` 模块定义文件（`:701`））。
-- `ql test stdlib`：13 passed / 0 failed（2026-12-03 实测；12 个 std 包加 `examples/starter` 共 13 个 target，逐个包 `tests/smoke.ql` 都过）。
+- `ql test stdlib --link-input <libql_runtime.a>`：23 passed / 0 failed（2026-12-06 实测；16 个 std 包加 `examples/starter` 共 17 个 target，逐个包测试文件都过）。纯 `ql test stdlib` 是 20 passed / 3 failed：`std.chan` / `std.atomic` / `std.thread` 三个 smoke 需要 runtime 链接。
 - `cargo test`：此前 6 个 async spawn 用例因临时目录路径超过 235 字符而失败，已修。
-- `ql test stdlib/packages/core`：单包入口会按整个 workspace 跑（今天 13 个成员：12 个 std 包的 `tests/smoke.ql` + `examples/starter`），过去的“1 passed / 10 failed”是依赖包 smoke 一起跑且泛型参数、导入值还不支持时的现象，已不成立。以 workspace 根入口为准。
+- `ql test stdlib/packages/core`：单包入口会按整个 workspace 跑（今天 17 个成员：16 个 std 包 + `examples/starter`），过去的“1 passed / 10 failed”是依赖包 smoke 一起跑且泛型参数、导入值还不支持时的现象，已不成立。以 workspace 根入口为准。
 
 ## 常见问题
 

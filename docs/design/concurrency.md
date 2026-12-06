@@ -323,7 +323,7 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 ### 10.2 语义上必须重录的部分
 
 - **执行时序**：旧 `spawn` 立即同步执行、旧惰性句柄在首次 `await` 才执行（探针 `spawn` 打印 A1BC / 惰性打印 AB2C，audit 2026-12-05）；新模型统一 eager。断言"body 在 X 时刻才跑"的测试 MUST 重写。旧 `qlrt_task_result_release` 在每次 `await` 后释放，新模型由 `join`/运行时所有权决定，相关断言 MUST 重录。
-- **IR 金样**：73 个含旧钩子的 `.ll`（2026-12-06 本地统计：73/166 个金样、共 1447 处 `@qlrt_*` 引用，其中 `qlrt_task_await` 与 `qlrt_task_result_release` 各 339 次调用、`qlrt_async_iter_next` 0 次调用）MUST 删除或重录为 `concurrency_*` 新金样。
+- **IR 金样**：S2 已删除全部含旧钩子的 `.ll` 金样（2026-12-06 实测：`tests/codegen/**/*.ll` 共 107 份，含 `@qlrt_task_await` 的 0 份；8 份含 `@qlrt_*` 引用、共 96 处，均为 `concurrency_*` 新表面）。
 - **死代码**：241 个 async fixture 中 133 个已无测试引用（audit），迁移时可删。
 
 ### 10.3 codemod
@@ -343,7 +343,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 | **S2** | 旧语法从语言表面移除（`async` / `await` / `spawn` / `for await` 解析即报迁移诊断）；222 个示例迁到 `go`/`Task[T]`；`[IR]` 金样换成 `concurrency_*`；`ql fix --async` codemod；文档更新 | S1 完成 | `cargo test --workspace --no-fail-fast` 全绿；`ql test stdlib` 通过；222 例逐个运行退出码不变；`tests/ui` 含 4 条旧语法负例 | **完成**（实测于 2026-12-06；内部旧 async 表示暂留，见 §11.1） |
 | **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | **完成**（实测于 2026-12-06：`try_join`/`detach`/`cancelled` 全链路；`[RT]` 19 例含保护页/红区溢出与 detach 所有权；`[IR]` 新增 `go_try_join_handle`/`go_handle_detach` 与 S-06 切换点断言；`[EXE]` 112/113；旧 async hook/executor 表面删除，见 §11.2） |
 | **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | **进行中**：S4.0（通道/原子/受控 worker，ABI v1.3）完成，实测于 2026-12-06，见 §11.3；S4.1–S4.4 未开始 |
-| **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | 未开始 |
+| **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | **进行中**：S5.0 平台切片完成（`--platform thumbv7m` 的文本 IR 平台化、`rust-lld` ELF 链接与启动垫片，实测于 2026-12-06，见 [`platforms.md`](/design/platforms)）；运行时静态栈池、PendSV/SysTick、MPU/哨兵与 QEMU 验收未开始（本机未装 QEMU） |
 
 阶段规则：任一分片 MUST 先补 `[UI]`/`[RT]` 验收再合并；S0 ABI 变更 MUST 同步改 §7 与 task-131。
 
@@ -408,7 +408,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 ## 13. 风险
 
 - **固定栈爆栈。** 默认 16 KiB 下深递归很快触顶；溢出是 abort 不是异常，S1 后 MUST 在教程/诊断里写明，并给出 `--task-stack-size` 的调大路径。
-- **ABI 进链接面。** `switch.S` 与 15 个符号要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
+- **ABI 进链接面。** `switch.S` 与 39 个符号（ABI v1.3）要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
 - **迁移与死锁。** 120 个语义文件 + 73 个金样 + 546 个 async 测试要重录；语句式 `go` 的 join 会把旧 fire-and-forget 变成等待，误用会死锁（S3 的死锁诊断是兜底，不是解决）。
 - **取消与两套语义并存。** 协作式取消对不设检查点的任务无效；`std.task` 包到 S1/S4 才建，迁移期新旧语义并存，文档 MUST 明确切换点（S2）。
 
@@ -419,5 +419,5 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 
 ## 附录：实测数据来源
 
-- 收录口径：`ramdon_tests/async_program_surface_examples/*.ql` 共 222 个文件，222 个含 `async`、222 个含 `await`、97 个含 `spawn`、38 个含 `for await`（本地复核，**2026-12-06**）。 全量规模（532 / 992 / 162 / 65、102/120 文件分类、108/162 句柄、73 金样、546 测试）引自 `asyncaudit` 只读盘点（**实测于 2026-12-05**），命令与脚本见该报告 §6。
-- IR 钩子计数：`tests/codegen/**/*.ll` 166 个，73 个含 `@qlrt_*`，共 1447 处引用（**2026-12-06** 本地统计）。`.qi`：stdlib 内 13 个签入 `.qi`，0 个含 `async`；渲染器在 `crates/ql-project/src/render.rs:362` 输出前缀（**2026-12-06**）。 旧运行时：`crates/ql-runtime` 只有 `capability.rs` / `hook.rs` / `executor.rs` / `lib.rs` / `signature.rs`，6 个钩子、`InlineExecutor`，新符号 `qlrt_task_spawn` 等在基线 0 命中（**2026-12-06**）。
+- 收录口径：`ramdon_tests/async_program_surface_examples/*.ql` 共 222 个文件；S2 迁移前 222 个含 `async`、222 个含 `await`、97 个含 `spawn`、38 个含 `for await`，迁移后四种形态均为 0（**2026-12-06** 本地复核）。 全量规模（532 / 992 / 162 / 65、102/120 文件分类、108/162 句柄、73 金样、546 测试）引自 `asyncaudit` 只读盘点（**实测于 2026-12-05**），命令与脚本见该报告 §6。
+- IR 钩子计数：`tests/codegen/**/*.ll` 107 个，含 `@qlrt_task_await` 的 0 个；8 个含 `@qlrt_*`、共 96 处引用（**2026-12-06** 本地统计）。`.qi`：stdlib 内 17 个签入 `.qi`，0 个含 `async`；渲染器仍保留 `if function.is_async` 的 `"async "` 前缀分支（`crates/ql-project/src/render.rs:362`），但语法面已移除，该分支不可达（**2026-12-06**）。 旧运行时：S2/S3 已删除 `hook.rs`/`executor.rs`/`signature.rs` 与 6 个旧钩子；当前 `crates/ql-runtime` 是 `capability.rs` + `fiber/`（`sched.rs`/`stack.rs`/`chan.rs`/`atomic.rs`/`thread.rs`/`owner.rs` 等），ABI v1.3 共 39 个符号（**2026-12-06**）。
