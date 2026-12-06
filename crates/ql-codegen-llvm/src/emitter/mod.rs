@@ -283,6 +283,12 @@ impl<'a> ModuleEmitter<'a> {
     }
 
     pub(crate) fn emit(mut self) -> Result<String, CodegenError> {
+        // Reachability asks which destructor a droppable local resolves to, and
+        // for a generic body that answer depends on the instantiation mono
+        // discovered, so the instantiations have to exist before the walk.
+        self.impl_instantiations = crate::mono::block_instantiations(&self.input);
+        self.function_instantiations =
+            crate::mono::function_instantiations(&self.input, &self.impl_instantiations);
         let (entry, reachable) = match self.input.mode {
             CodegenMode::Program => {
                 let entry = self.find_entry_function()?;
@@ -295,10 +301,6 @@ impl<'a> ModuleEmitter<'a> {
         // A literal no integer type can hold would otherwise be written into IR as its
         // source text and reinterpreted by the assembler.
         diagnostics.append(&mut check_integer_literals(self.input.hir));
-
-        self.impl_instantiations = crate::mono::block_instantiations(&self.input);
-        self.function_instantiations =
-            crate::mono::function_instantiations(&self.input, &self.impl_instantiations);
 
         // 单包 trait 的 bound 调用在 MIR 里是 `TraitMethod`；泛型体只 lower
         // 一次，所以可达集里先出现的是符号化模板。在逐实例化构建签名时顺带
@@ -880,19 +882,109 @@ impl<'a> ModuleEmitter<'a> {
             else {
                 continue;
             };
-            for local in body.drop_flags().map(|(local, _)| local) {
-                let Some(ty) = body.drop_type(local) else {
-                    continue;
-                };
-                self.check_drop_type_signatures(ty, body.span, &mut diagnostics);
+            // A generic body is lowered once but rendered once per instantiation,
+            // so its drop glue has to be checked once per signature: whether a
+            // place owns anything, and which destructor answers for it, depends on
+            // the instantiation.
+            for signature in self.signatures.of(*function_ref) {
+                for local in body.drop_flags().map(|(local, _)| local) {
+                    let Some(ty) = body.drop_type(local) else {
+                        continue;
+                    };
+                    let ty = signature.specialize_ty(ty);
+                    self.check_drop_type_signatures(&ty, signature, body.span, &mut diagnostics);
+                }
+                self.check_partial_field_moves(body, signature, &mut diagnostics);
+                // A value an assignment overwrites is destroyed through an inline
+                // cleanup that carries no drop flag and no local type: the cleanup
+                // names the place's type instead.
+                for cleanup in body.cleanups() {
+                    if let mir::CleanupKind::DropPlace { ty, .. } = &cleanup.kind {
+                        let ty = signature.specialize_ty(ty);
+                        self.check_drop_type_signatures(
+                            &ty,
+                            signature,
+                            body.span,
+                            &mut diagnostics,
+                        );
+                    }
+                }
             }
         }
         diagnostics
     }
 
+    /// A move out of a field of an aggregate is only sound when the aggregate
+    /// does not own the moved field: the container's own drop glue would
+    /// otherwise destroy the same value a second time at scope exit. `borrowck`
+    /// rejects that for concrete types, but a generic body is lowered once and
+    /// whether the container owns the field depends on the instantiation, so it
+    /// has to be checked once per signature.
+    fn check_partial_field_moves(
+        &self,
+        body: &mir::MirBody,
+        signature: &FunctionSignature,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let local_types = self.seed_local_types(body, signature);
+        let async_task_handles: HashMap<mir::LocalId, AsyncTaskHandleInfo> = HashMap::new();
+
+        for statement in body.statements() {
+            let (place, span) = match &statement.kind {
+                mir::StatementKind::Assign {
+                    value: mir::Rvalue::Use(mir::Operand::Place(place)),
+                    ..
+                }
+                | mir::StatementKind::BindPattern {
+                    source: mir::Operand::Place(place),
+                    ..
+                } => (place, statement.span),
+                _ => continue,
+            };
+            if place.projections.is_empty()
+                || place
+                    .projections
+                    .iter()
+                    .any(|projection| matches!(projection, mir::ProjectionElem::Deref))
+            {
+                continue;
+            }
+            let Some(local_ty) = local_types.get(&place.base).cloned() else {
+                continue;
+            };
+            let local_ty = signature.specialize_ty(&local_ty);
+            if !self.input.typeck.drop_impls().needs_drop(&local_ty)
+                || self.input.typeck.drop_impls().method(&local_ty).is_some()
+            {
+                continue;
+            }
+            let Some(place_ty) = self.infer_place_type(
+                body,
+                place,
+                &local_types,
+                &async_task_handles,
+                &mut Vec::new(),
+                span,
+            ) else {
+                continue;
+            };
+            let place_ty = signature.specialize_ty(&place_ty);
+            if !self.input.typeck.drop_impls().needs_drop(&place_ty) {
+                continue;
+            }
+            diagnostics.push(unsupported(
+                span,
+                format!(
+                    "cannot move out of a field of `{local_ty}` at this instantiation: `{local_ty}` owns a value of type `{place_ty}`, so dropping it after the field was moved out would destroy that value a second time"
+                ),
+            ));
+        }
+    }
+
     fn check_drop_type_signatures(
         &self,
         ty: &Ty,
+        signature: &FunctionSignature,
         span: ql_span::Span,
         diagnostics: &mut Vec<Diagnostic>,
     ) {
@@ -901,20 +993,46 @@ impl<'a> ModuleEmitter<'a> {
         }
         match ty {
             Ty::Array { element, .. } => {
-                self.check_drop_type_signatures(element, span, diagnostics);
+                let element = signature.specialize_ty(element);
+                self.check_drop_type_signatures(&element, signature, span, diagnostics);
             }
             Ty::Tuple(items) => {
-                for item in items {
-                    self.check_drop_type_signatures(item, span, diagnostics);
+                let items = items
+                    .iter()
+                    .map(|item| signature.specialize_ty(item))
+                    .collect::<Vec<_>>();
+                for item in &items {
+                    self.check_drop_type_signatures(item, signature, span, diagnostics);
                 }
             }
-            Ty::Item { item_id, .. } => {
+            Ty::Item { .. } => {
+                if let Ok(lowering) = self.enum_lowering(ty, span, "destructor field") {
+                    for variant in &lowering.variants {
+                        for field in &variant.fields {
+                            self.check_drop_type_signatures(
+                                &field.ty,
+                                signature,
+                                span,
+                                diagnostics,
+                            );
+                        }
+                    }
+                    return;
+                }
+                let Ty::Item { item_id, .. } = &ty else {
+                    return;
+                };
                 let ItemKind::Struct(struct_decl) = &self.input.hir.item(*item_id).kind else {
                     return;
                 };
-                for field in &struct_decl.fields {
-                    let field_ty = lower_type(self.input.hir, self.input.resolution, field.ty);
-                    self.check_drop_type_signatures(&field_ty, span, diagnostics);
+                let fields = struct_decl
+                    .fields
+                    .iter()
+                    .map(|field| lower_type(self.input.hir, self.input.resolution, field.ty))
+                    .collect::<Vec<_>>();
+                for field_ty in &fields {
+                    let field_ty = signature.specialize_ty(field_ty);
+                    self.check_drop_type_signatures(&field_ty, signature, span, diagnostics);
                 }
             }
             _ => {}
@@ -992,6 +1110,7 @@ impl<'a> ModuleEmitter<'a> {
                                 mir::CleanupKind::Defer { expr } => {
                                     self.collect_guard_expr_callees(*expr, &mut queue);
                                 }
+                                mir::CleanupKind::DropPlace { .. } => {}
                                 mir::CleanupKind::Drop { .. } => {
                                     // Destructors are registered on the scope rather
                                     // than by a `RegisterCleanup` statement, so they
@@ -1048,23 +1167,33 @@ impl<'a> ModuleEmitter<'a> {
                 }
             }
 
-            // A destructor is reached through the droppable local's `MethodTarget`
-            // rather than through an expression, so its body is reached from the
-            // scope's drop list instead of from a statement. A local whose type
-            // declares no destructor of its own reaches its fields' destructors
-            // instead, which drop glue calls one by one.
+            // A destructor is reached through the droppable local's type rather
+            // than through an expression, so its body is reached from the scope's
+            // drop list instead of from a statement. A local whose type declares
+            // no destructor of its own reaches its fields' destructors instead,
+            // which drop glue calls one by one. A place an assignment overwrites
+            // is destroyed inline, not at scope exit, so its destructor is not
+            // reachable from `scope.drops` either.
+            let specializations = self.body_specializations(function_ref);
+            for cleanup in body.cleanups() {
+                if let mir::CleanupKind::DropPlace { ty, .. } = &cleanup.kind {
+                    for (names, lengths) in &specializations {
+                        let ty = specialize_body_ty(ty, names, lengths);
+                        self.collect_value_destructors_of_ty(&ty, names, lengths, &mut queue);
+                    }
+                }
+            }
             for scope in body.scopes() {
                 for cleanup in &scope.drops {
                     if let mir::CleanupKind::Drop { local } = &body.cleanup(*cleanup).kind {
-                        match (body.drop_target(*local), body.drop_type(*local)) {
-                            (Some(target), _) => {
-                                queue.push_back(method_function_ref(self.input.hir, target));
-                                self.collect_field_destructors(target, &mut queue);
-                            }
-                            (None, Some(drop_ty)) => {
-                                self.collect_field_destructors_of_ty(drop_ty, &mut queue);
-                            }
-                            (None, None) => {}
+                        let Some(drop_ty) = body.drop_type(*local) else {
+                            continue;
+                        };
+                        // Which destructor answers for the local, if any, is a
+                        // per-instantiation question for a generic body.
+                        for (names, lengths) in &specializations {
+                            let ty = specialize_body_ty(drop_ty, names, lengths);
+                            self.collect_value_destructors_of_ty(&ty, names, lengths, &mut queue);
                         }
                     }
                 }
@@ -1953,6 +2082,9 @@ impl<'a> ModuleEmitter<'a> {
             // nothing from the `defer` expression whitelist. Its own lowering checks
             // that the method's signature is supported.
             mir::CleanupKind::Drop { .. } => true,
+            // Inline drop of an overwritten value: the renderer emits the same
+            // destructor call and field glue a scope-exit drop does.
+            mir::CleanupKind::DropPlace { .. } => true,
         }
     }
 
@@ -6893,39 +7025,104 @@ impl<'a> ModuleEmitter<'a> {
     /// inside an `impl Drop` struct is released by the field's destructor and not
     /// by the wrapper's body. Reaching that glue needs the field's destructor in
     /// the function list even though no expression names it.
-    fn collect_field_destructors(&self, target: MethodTarget, queue: &mut VecDeque<FunctionRef>) {
-        let item = self.input.hir.item(target.item_id);
-        let target_ty = match &item.kind {
-            ItemKind::Impl(impl_block) => {
-                lower_type(self.input.hir, self.input.resolution, impl_block.target)
-            }
-            ItemKind::Extend(extend_block) => {
-                lower_type(self.input.hir, self.input.resolution, extend_block.target)
-            }
-            _ => return,
+    /// The substitutions each body of `function_ref` is lowered under.
+    ///
+    /// Reachability is computed before the signature table exists, so it cannot
+    /// read a body's instantiation back from `SignatureTable`; it reads the
+    /// instantiations mono discovered instead. A body of a generic block that the
+    /// module never instantiates contributes no body at all, exactly like the
+    /// signature build skips it.
+    fn body_specializations(
+        &self,
+        function_ref: FunctionRef,
+    ) -> Vec<(BTreeMap<String, Ty>, BTreeMap<String, usize>)> {
+        let instantiations = match &function_ref {
+            FunctionRef::Item(item) => self
+                .function_instantiations
+                .get(item)
+                .cloned()
+                .unwrap_or_default(),
+            FunctionRef::ImplMethod { item, .. } | FunctionRef::ExtendMethod { item, .. } => self
+                .impl_instantiations
+                .get(item)
+                .cloned()
+                .unwrap_or_default(),
+            _ => Vec::new(),
         };
-        self.collect_field_destructors_of_ty(&target_ty, queue);
+        if instantiations.is_empty() {
+            if matches!(
+                &function_ref,
+                FunctionRef::ImplMethod { item, .. } | FunctionRef::ExtendMethod { item, .. }
+                    if self.block_is_generic(*item)
+            ) {
+                return Vec::new();
+            }
+            return vec![(BTreeMap::new(), BTreeMap::new())];
+        }
+        instantiations
+            .into_iter()
+            .map(|instantiation| (instantiation.substitutions, instantiation.lengths))
+            .collect()
     }
 
-    fn collect_field_destructors_of_ty(&self, ty: &Ty, queue: &mut VecDeque<FunctionRef>) {
+    fn collect_field_destructors_of_ty(
+        &self,
+        ty: &Ty,
+        names: &BTreeMap<String, Ty>,
+        lengths: &BTreeMap<String, usize>,
+        queue: &mut VecDeque<FunctionRef>,
+    ) {
         match ty {
             Ty::Array { element, .. } => {
-                self.collect_value_destructors_of_ty(element, queue);
+                let element = specialize_body_ty(element, names, lengths);
+                self.collect_value_destructors_of_ty(&element, names, lengths, queue);
             }
             Ty::Tuple(items) => {
-                for item in items {
-                    self.collect_value_destructors_of_ty(item, queue);
+                let items = items
+                    .iter()
+                    .map(|item| specialize_body_ty(item, names, lengths))
+                    .collect::<Vec<_>>();
+                for item in &items {
+                    self.collect_value_destructors_of_ty(item, names, lengths, queue);
                 }
             }
-            Ty::Item { item_id, .. } => {
-                let ItemKind::Struct(struct_decl) = &self.input.hir.item(*item_id).kind else {
-                    return;
-                };
-                for field in &struct_decl.fields {
-                    let field_ty = lower_type(self.input.hir, self.input.resolution, field.ty);
-                    self.collect_value_destructors_of_ty(&field_ty, queue);
+            Ty::Item { item_id, .. } => match &self.input.hir.item(*item_id).kind {
+                ItemKind::Struct(struct_decl) => {
+                    let fields = struct_decl
+                        .fields
+                        .iter()
+                        .map(|field| lower_type(self.input.hir, self.input.resolution, field.ty))
+                        .collect::<Vec<_>>();
+                    for field_ty in &fields {
+                        let field_ty = specialize_body_ty(field_ty, names, lengths);
+                        self.collect_value_destructors_of_ty(&field_ty, names, lengths, queue);
+                    }
                 }
-            }
+                ItemKind::Enum(enum_decl) => {
+                    for variant in &enum_decl.variants {
+                        let fields = match &variant.fields {
+                            hir::VariantFields::Unit => Vec::new(),
+                            hir::VariantFields::Tuple(items) => items
+                                .iter()
+                                .map(|&item| {
+                                    lower_type(self.input.hir, self.input.resolution, item)
+                                })
+                                .collect::<Vec<_>>(),
+                            hir::VariantFields::Struct(fields) => fields
+                                .iter()
+                                .map(|field| {
+                                    lower_type(self.input.hir, self.input.resolution, field.ty)
+                                })
+                                .collect::<Vec<_>>(),
+                        };
+                        for field_ty in &fields {
+                            let field_ty = specialize_body_ty(field_ty, names, lengths);
+                            self.collect_value_destructors_of_ty(&field_ty, names, lengths, queue);
+                        }
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -6936,17 +7133,39 @@ impl<'a> ModuleEmitter<'a> {
     /// The renderer destroys a value in exactly that order, so every destructor it
     /// may name has to be reachable: an array element or a tuple item whose type
     /// declares `Drop` is named by no expression, only by the drop glue.
-    fn collect_value_destructors_of_ty(&self, ty: &Ty, queue: &mut VecDeque<FunctionRef>) {
+    fn collect_value_destructors_of_ty(
+        &self,
+        ty: &Ty,
+        names: &BTreeMap<String, Ty>,
+        lengths: &BTreeMap<String, usize>,
+        queue: &mut VecDeque<FunctionRef>,
+    ) {
         if let Some(target) = self.input.typeck.drop_impls().method(ty) {
             queue.push_back(method_function_ref(self.input.hir, target));
         }
-        self.collect_field_destructors_of_ty(ty, queue);
+        self.collect_field_destructors_of_ty(ty, names, lengths, queue);
     }
 }
 
 /// Whether these parameters are the one entry shape the host wrapper can serve:
 /// `fn main(argc: Int, argv: *mut *mut U8)`. `argc` widens from the C
 /// `i32` and `argv` is the C `char **` as an opaque pointer.
+fn specialize_body_ty(
+    ty: &Ty,
+    names: &BTreeMap<String, Ty>,
+    lengths: &BTreeMap<String, usize>,
+) -> Ty {
+    if names.is_empty() && lengths.is_empty() {
+        return ty.clone();
+    }
+    let ty = if names.is_empty() {
+        ty.clone()
+    } else {
+        crate::layout::substitute_generic_names(ty, names)
+    };
+    crate::layout::substitute_generic_lengths(ty, lengths)
+}
+
 fn entry_takes_host_argc_argv(params: &[ParamSignature]) -> bool {
     let [argc, argv] = params else {
         return false;

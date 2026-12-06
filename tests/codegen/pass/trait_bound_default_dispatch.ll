@@ -7,66 +7,88 @@ define i64 @ql_trait_bound_default_dispatch_5_shout__inst_Tag({ i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca { i64 }
-  %l2__t0 = alloca i64
+  %l2__drop_flag_value_ = alloca i1
+  %l3__t0 = alloca i64
   store { i64 } %arg0, ptr %l1_value
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_value_
   %t0 = load { i64 }, ptr %l1_value
   %t1 = call i64 @ql_trait_bound_default_dispatch_9_label({ i64 } %t0)
-  store i64 %t1, ptr %l2__t0
-  %t2 = load i64, ptr %l2__t0
+  store i64 %t1, ptr %l3__t0
+  %t2 = load i64, ptr %l3__t0
   store i64 %t2, ptr %l0__return
-  br label %bb1
+  %t3 = load i1, ptr %l2__drop_flag_value_
+  br i1 %t3, label %bb2, label %bb3
 bb1:
-  %t3 = load i64, ptr %l0__return
-  ret i64 %t3
+  %t4 = load i64, ptr %l0__return
+  ret i64 %t4
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_trait_bound_default_dispatch_5_shout__inst_User({ i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca { i64 }
-  %l2__t0 = alloca i64
+  %l2__drop_flag_value_ = alloca i1
+  %l3__t0 = alloca i64
   store { i64 } %arg0, ptr %l1_value
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_value_
   %t0 = load { i64 }, ptr %l1_value
   %t1 = call i64 @ql_trait_bound_default_dispatch_8_label({ i64 } %t0)
-  store i64 %t1, ptr %l2__t0
-  %t2 = load i64, ptr %l2__t0
+  store i64 %t1, ptr %l3__t0
+  %t2 = load i64, ptr %l3__t0
   store i64 %t2, ptr %l0__return
-  br label %bb1
+  %t3 = load i1, ptr %l2__drop_flag_value_
+  br i1 %t3, label %bb2, label %bb3
 bb1:
-  %t3 = load i64, ptr %l0__return
-  ret i64 %t3
+  %t4 = load i64, ptr %l0__return
+  ret i64 %t4
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_trait_bound_default_dispatch_6_chain__inst_Tag({ i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca { i64 }
-  %l2__t0 = alloca i64
-  %l3__t1 = alloca i64
-  %l4__t2 = alloca i64
+  %l2__drop_flag_value_ = alloca i1
+  %l3__t0 = alloca i64
+  %l4__t1 = alloca i64
+  %l5__t2 = alloca i64
   store { i64 } %arg0, ptr %l1_value
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_value_
+  store i1 false, ptr %l2__drop_flag_value_
   %t0 = load { i64 }, ptr %l1_value
   %t1 = call i64 @ql_trait_bound_default_dispatch_5_shout__inst_Tag({ i64 } %t0)
-  store i64 %t1, ptr %l2__t0
+  store i64 %t1, ptr %l3__t0
   %t2 = load { i64 }, ptr %l1_value
   %t3 = call i64 @ql_trait_bound_default_dispatch_4_name({ i64 } %t2)
-  store i64 %t3, ptr %l3__t1
-  %t4 = load i64, ptr %l2__t0
-  %t5 = load i64, ptr %l3__t1
+  store i64 %t3, ptr %l4__t1
+  %t4 = load i64, ptr %l3__t0
+  %t5 = load i64, ptr %l4__t1
   %t6 = add i64 %t4, %t5
-  store i64 %t6, ptr %l4__t2
-  %t7 = load i64, ptr %l4__t2
+  store i64 %t6, ptr %l5__t2
+  %t7 = load i64, ptr %l5__t2
   store i64 %t7, ptr %l0__return
-  br label %bb1
+  %t8 = load i1, ptr %l2__drop_flag_value_
+  br i1 %t8, label %bb2, label %bb3
 bb1:
-  %t8 = load i64, ptr %l0__return
-  ret i64 %t8
+  %t9 = load i64, ptr %l0__return
+  ret i64 %t9
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_trait_bound_default_dispatch_7_main() {

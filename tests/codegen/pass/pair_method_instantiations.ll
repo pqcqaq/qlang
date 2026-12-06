@@ -67,7 +67,8 @@ define void @ql_pair_method_instantiations_1_flip__inst_Bool(ptr %arg0) {
 entry:
   %l1_self = alloca ptr
   %l2_held = alloca i1
-  %l3__t0 = alloca i1
+  %l3__drop_flag_held_ = alloca i1
+  %l4__t0 = alloca i1
   store ptr %arg0, ptr %l1_self
   br label %bb0
 bb0:
@@ -75,29 +76,39 @@ bb0:
   %t1 = getelementptr inbounds { i1, i1 }, ptr %t0, i32 0, i32 0
   %t2 = load i1, ptr %t1
   store i1 %t2, ptr %l2_held
+  store i1 true, ptr %l3__drop_flag_held_
   %t3 = load ptr, ptr %l1_self
   %t4 = getelementptr inbounds { i1, i1 }, ptr %t3, i32 0, i32 1
   %t5 = load i1, ptr %t4
   %t6 = load ptr, ptr %l1_self
   %t7 = getelementptr inbounds { i1, i1 }, ptr %t6, i32 0, i32 0
   store i1 %t5, ptr %t7
+  store i1 false, ptr %l3__drop_flag_held_
   %t8 = load i1, ptr %l2_held
   %t9 = load ptr, ptr %l1_self
   %t10 = getelementptr inbounds { i1, i1 }, ptr %t9, i32 0, i32 1
   store i1 %t8, ptr %t10
   %t11 = load i1, ptr %l2_held
-  store i1 %t11, ptr %l3__t0
-  %t12 = load i1, ptr %l3__t0
-  br label %bb1
+  store i1 %t11, ptr %l4__t0
+  %t12 = load i1, ptr %l4__t0
+  br label %bb2
 bb1:
   ret void
+bb2:
+  %t13 = load i1, ptr %l3__drop_flag_held_
+  br i1 %t13, label %bb3, label %bb4
+bb3:
+  br label %bb4
+bb4:
+  br label %bb1
 }
 
 define void @ql_pair_method_instantiations_1_flip__inst_Int(ptr %arg0) {
 entry:
   %l1_self = alloca ptr
   %l2_held = alloca i64
-  %l3__t0 = alloca i64
+  %l3__drop_flag_held_ = alloca i1
+  %l4__t0 = alloca i64
   store ptr %arg0, ptr %l1_self
   br label %bb0
 bb0:
@@ -105,22 +116,31 @@ bb0:
   %t1 = getelementptr inbounds { i64, i64 }, ptr %t0, i32 0, i32 0
   %t2 = load i64, ptr %t1
   store i64 %t2, ptr %l2_held
+  store i1 true, ptr %l3__drop_flag_held_
   %t3 = load ptr, ptr %l1_self
   %t4 = getelementptr inbounds { i64, i64 }, ptr %t3, i32 0, i32 1
   %t5 = load i64, ptr %t4
   %t6 = load ptr, ptr %l1_self
   %t7 = getelementptr inbounds { i64, i64 }, ptr %t6, i32 0, i32 0
   store i64 %t5, ptr %t7
+  store i1 false, ptr %l3__drop_flag_held_
   %t8 = load i64, ptr %l2_held
   %t9 = load ptr, ptr %l1_self
   %t10 = getelementptr inbounds { i64, i64 }, ptr %t9, i32 0, i32 1
   store i64 %t8, ptr %t10
   %t11 = load i64, ptr %l2_held
-  store i64 %t11, ptr %l3__t0
-  %t12 = load i64, ptr %l3__t0
-  br label %bb1
+  store i64 %t11, ptr %l4__t0
+  %t12 = load i64, ptr %l4__t0
+  br label %bb2
 bb1:
   ret void
+bb2:
+  %t13 = load i1, ptr %l3__drop_flag_held_
+  br i1 %t13, label %bb3, label %bb4
+bb3:
+  br label %bb4
+bb4:
+  br label %bb1
 }
 
 define i64 @ql_pair_method_instantiations_2_main() {

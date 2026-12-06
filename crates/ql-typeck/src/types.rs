@@ -137,6 +137,30 @@ impl Ty {
         }
     }
 
+    /// Whether the type mentions a type parameter anywhere in it.
+    ///
+    /// A generic body may hold a value whose concrete type only the enclosing
+    /// instantiation pins down. Such a value can still own something
+    /// (`struct Holder[T] { value: T }`), so the drop glue walk has to treat it
+    /// as droppable and let code generation decide per instantiation.
+    pub fn contains_generic(&self) -> bool {
+        match self {
+            Self::Generic(_) => true,
+            Self::Array { element, len } => {
+                element.contains_generic() || matches!(len, TyArrayLen::Generic(_))
+            }
+            Self::Pointer { inner, .. } | Self::TaskHandle(inner) => inner.contains_generic(),
+            Self::Tuple(items) => items.iter().any(Self::contains_generic),
+            Self::Item { args, .. } | Self::Import { args, .. } | Self::Named { args, .. } => {
+                args.iter().any(Self::contains_generic)
+            }
+            Self::Callable { params, ret } => {
+                params.iter().any(Self::contains_generic) || ret.contains_generic()
+            }
+            Self::Unknown | Self::Builtin(_) => false,
+        }
+    }
+
     pub fn is_never(&self) -> bool {
         matches!(self, Self::Builtin(BuiltinType::Never))
     }

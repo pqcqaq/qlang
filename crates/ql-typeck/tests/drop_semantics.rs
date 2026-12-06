@@ -239,7 +239,7 @@ fn main() -> Int {
 }
 
 #[test]
-fn rejects_a_drop_implementation_for_a_generic_impl_block() {
+fn accepts_a_drop_implementation_for_a_generic_impl_block() {
     let diagnostics = diagnostic_messages(
         r#"
 struct Wrapper[T] {
@@ -258,9 +258,9 @@ fn main() -> Int {
 "#,
     );
 
-    assert_eq!(
-        diagnostics,
-        vec!["generic `Drop` implementations are not supported yet: `impl[T] Drop for ...` has no monomorphized destructor".to_string()]
+    assert!(
+        diagnostics.is_empty(),
+        "generic `Drop` implementations are instantiated per known type, got: {diagnostics:?}"
     );
 }
 

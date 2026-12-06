@@ -579,6 +579,7 @@ impl<'a> ModuleEmitter<'a> {
                         // A destructor call names no expression, so it cannot mention a
                         // capturing closure local the way a `defer` body can.
                         mir::CleanupKind::Drop { .. } => {}
+                        mir::CleanupKind::DropPlace { .. } => {}
                     }
                 }
                 StatementKind::StorageLive { .. } | StatementKind::StorageDead { .. } => {}
@@ -1663,6 +1664,7 @@ impl<'a> ModuleEmitter<'a> {
                                 );
                             }
                             mir::CleanupKind::Drop { .. } => {}
+                            mir::CleanupKind::DropPlace { .. } => {}
                         }
                     }
                     StatementKind::StorageLive { .. }

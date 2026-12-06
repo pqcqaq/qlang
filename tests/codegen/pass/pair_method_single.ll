@@ -37,21 +37,31 @@ define void @ql_pair_method_single_1_replace_first__inst_Int(ptr %arg0, i64 %arg
 entry:
   %l1_self = alloca ptr
   %l2_value = alloca i64
-  %l3__t0 = alloca i64
+  %l3__drop_flag_value_ = alloca i1
+  %l4__t0 = alloca i64
   store ptr %arg0, ptr %l1_self
   store i64 %arg1, ptr %l2_value
   br label %bb0
 bb0:
+  store i1 true, ptr %l3__drop_flag_value_
+  store i1 false, ptr %l3__drop_flag_value_
   %t0 = load i64, ptr %l2_value
   %t1 = load ptr, ptr %l1_self
   %t2 = getelementptr inbounds { i64, i64 }, ptr %t1, i32 0, i32 0
   store i64 %t0, ptr %t2
   %t3 = load i64, ptr %l2_value
-  store i64 %t3, ptr %l3__t0
-  %t4 = load i64, ptr %l3__t0
-  br label %bb1
+  store i64 %t3, ptr %l4__t0
+  %t4 = load i64, ptr %l4__t0
+  br label %bb2
 bb1:
   ret void
+bb2:
+  %t5 = load i1, ptr %l3__drop_flag_value_
+  br i1 %t5, label %bb3, label %bb4
+bb3:
+  br label %bb4
+bb4:
+  br label %bb1
 }
 
 define i64 @ql_pair_method_single_2_main() {

@@ -257,6 +257,23 @@
 | 12/13/14/15/16/17/20/32/33/34/37/39/47 | 见 §1.1 | 不变 |
 | 01/02/03/04/05/06/07/09 | 见 §1.1 | 不变 |
 
+### 4.7 M6a 实施记录（2026-12-07，分支 `m6-drop-glue`）
+
+落地顺序与提交：`877131f0`（§4.5 的 30c + 38 方案 a）、`d045551f`（§4.5 的 G7b，新增 MIR `CleanupKind::DropPlace`）、`75cfc09c`（§4.2/§4.3 的泛型 Drop 按实例登记 + 18 的整值搬入修复 + 部分搬出拒绝）、`0e046431`（§4.4 的枚举 drop glue），最后一条补枚举变体构造的所有权转移（`lower.rs` 的 tuple-variant 构造从「payload 留在来源局部」改为 `emit_move_clears`，否则 payload 会被「来源局部 + 枚举」析构两次）。
+
+**typeck（`drop_impl.rs`）**：删掉 generic Drop 拒绝；`check_module` 增加 `known_types: &[Ty]`，泛型 target 的每个参数用 `generic_type_substitutions` 解出实例后逐 `(item, args)` 登记并做重复检查；`impl Drop for T` 仍拒绝（`Ty::Generic` target）；`collect_owning_items` 增加 `ItemKind::Enum`（任一 variant payload 字段 `needs_drop` → owning）。`needs_drop(enum)` 因此对「payload 拥有值」的枚举为真——这正是枚举 glue 的入口条件。
+
+**borrowck（`analyze.rs`）**：30c 误报修复 = `reject_enum_payload_move` 不再把「绑定整个枚举值」当成 payload 搬出（`payload_ty == pattern_ty` 放行）；38 收回 G17 例外；G7b 在 MIR 层新增 `CleanupKind::DropPlace { place, ty }`，重赋值带投影的 place 时先对旧值跑一次 drop（`102`/`10302`）。
+
+**codegen（`renderer/mod.rs`、`emitter/mod.rs`）**：`render_field_drops` 的 `Ty::Item` 分支先问 `enum_lowering` 区分 struct/enum；新增 `render_enum_drops`（读 tag、`switch` 到活跃 variant、按字段顺序析构 payload，`switch` 之后继续在同一块里执行块尾终结指令，所以 cleanup 块仍是直线代码）与 `ValueSlot`（payload 字段没有 MIR place，只能按指针走析构）；`render_destructor_call` 拆出按已加载值的版本；reachability 与 `check_drop_type_signatures` 递归枚举 payload 字段。
+
+**验收（§4.6）实际结果**：10 行不变；30c `check=0 run=1`；38 `run=101 → check=1`；21/24/25/26/27 = 1/102/1/1/1；30b 带 payload 版本 `run=1`；g7b field/array = 102/10302；12/13/14/15/16/17/20/32/33/34/37/39/47 不变；01–09 不变。偏离两处，均为有意：
+1. **18**：RFC 目标 `run=1`（per-field drop flag），实际是**按实例拒绝**——`impl` 方法体只 lower 一份泛型 MIR，渲染器无法知道某个字段在当前实例化下是否已被搬走，因此对「`needs_drop` 的泛型聚合」的部分字段搬出在实例化时给编译错误（`pkg18b` 从双 free 的 `101` 变成诊断）。真正的 `run=1` 需要字段级 drop flag，归 M6c。
+2. **10/51 实例登记**：只登记 `known_types` 里出现过的 `Ty::Item`（§4.2 的限制，lead 决策 ② 接受）——泛型 Drop 只在「本包出现过该实例类型」时有析构函数；只写不用的实例不生成析构，`Box[Int]` 无析构、`Box[Leaf]` 有。
+3. 枚举 payload 搬出（22/23）仍拒绝；枚举自己的 `Drop` 先于 payload 析构（`enum_own_drop_then_payload.ll`）。
+
+**残留风险**：临时值仍不析构（§3.7，M6a 之外）；跨包（M6b）；`known_types` 实例集合依赖类型注解/用法（`let v: Box[Leaf] = ...` 才能登记，纯字面量推导可能漏）；带析构值的 move 语义仍按整值走，`Box[Leaf]` 里的 `T` 字段类型在泛型体内是 `T`，字段级 drop flag 未做。
+
 ## 五、M6b：跨包析构链
 
 ### 5.1 `.qi` 要补的所有权事实

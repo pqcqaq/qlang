@@ -1,6 +1,8 @@
 use crate::ids::{CleanupId, LocalId, ScopeId};
+use crate::Place;
 use ql_hir::ExprId;
 use ql_span::Span;
+use ql_typeck::Ty;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MirScope {
@@ -48,5 +50,18 @@ pub enum CleanupKind {
     /// through name lookup.
     Drop {
         local: LocalId,
+    },
+    /// The destructor of the value at a projected place, run inline by the
+    /// assignment that overwrites it.
+    ///
+    /// Unlike [`CleanupKind::Drop`], the place may carry field or element
+    /// projections: `slot.leaf = ...` overwrites one field, not a whole local.
+    /// The cleanup is not registered on any scope; the assignment emits one
+    /// `RunCleanup` right before the store, so it runs exactly once on every
+    /// path that reaches the store. The type travels with the cleanup because a
+    /// projected place has no drop flag or drop-type entry of its own.
+    DropPlace {
+        place: Place,
+        ty: Ty,
     },
 }

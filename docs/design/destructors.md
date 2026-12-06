@@ -297,7 +297,7 @@ fn main() -> Int {
 
 1. **布局不变**：`String` 的 LLVM 聚合类型是 `{ ptr, i64 }` 16 字节（`crates/ql-codegen-llvm/src/abi.rs:19-24` 的 `llvm_string_aggregate_ty`）。给 `String` 加 `impl Drop` 只改作用域退出的析构 glue，不改布局；原句里 `{i64 length, *U8 bytes}` 的字段顺序也与实现相反（实现是 ptr 在前）。
 2. **接口是文本 `.qi`**：跨包接口是 `stdlib/packages/string/std.string.qi`（首行 `// qlang interface v1`，内容就是源码签名）。改的是接口版本与源级兼容性，不是二进制 ABI。
-3. **真实成本是六种缺失机制（其中"重赋值析构旧值"已于 2026-12-07 修掉，余五种）**：枚举 drop glue（`crates/ql-typeck/src/drop_impl.rs:80-82` 只收 `ItemKind::Struct` 字段；`crates/ql-mir/src/lower.rs:3063-3072` 注释"until enum drop glue exists"）、临时值析构（本文件第三节：一期不析构）、`move self` 交还字段 / 字段搬出（实测双 free）、重赋值不析构旧值（G7，**已修**）、字面量纪律（字面量在只读数据段）、`&T` 参数类型（`&` 只在接收者位置）。逐条证据与报价见 [计划 §3.2](../plans/2026-12-05-string-ownership-plan.md)。
+3. **真实成本是六种缺失机制（其中"重赋值析构旧值"与"枚举 drop glue"已于 2026-12-07 修掉，余四种）**：枚举 drop glue（`crates/ql-typeck/src/drop_impl.rs:80-82` 只收 `ItemKind::Struct` 字段；`crates/ql-mir/src/lower.rs:3063-3072` 注释"until enum drop glue exists"；M6a 已补 variant payload 的 owning 判定、按 tag 的 drop glue 与构造搬入的所有权转移）、临时值析构（本文件第三节：一期不析构）、`move self` 交还字段 / 字段搬出（实测双 free）、重赋值不析构旧值（G7，**已修**）、字面量纪律（字面量在只读数据段）、`&T` 参数类型（`&` 只在接收者位置）。逐条证据与报价见 [计划 §3.2](../plans/2026-12-05-string-ownership-plan.md)。
 
 ### `impl Drop for String` 的禁令（P2 前仍成立）
 
@@ -352,7 +352,7 @@ consume(f)      // 报错：local `f` was used after move
 
 为什么只能整值移动：析构函数是按**整个值**写的。`impl Drop for Frame` 的 body 拿到 `move self` 后，假定每个字段都还完整——`free_string(self.text)` 会释放 `text` 背后的缓冲区。若允许把 `self.text` 搬走，`self` 就变成一个「部分初始化」的值：它的析构函数仍会按 `needs_drop` 递归析构该字段（struct 逐字段、数组逐元素），于是同一块内存被释放两次；反过来，如果 MIR 干脆没给这个路径登记析构（今天的枚举 payload 绑定正是如此），那就是泄漏。两条路都不可接受，所以规则只有一条：**要拿走它的东西，就把整个值拿走**。整值移动不产生「一半所有权」：接收方在作用域结束时析构一次，调用方的 drop flag 在移动点被清零（`emit_move_clears`）。
 
-唯一的例外是析构函数自己：`fn drop(move self)` 的 body 正当与否，恰恰取决于它能不能把字段交给 `free_string`/`free_bytes` 这类外部函数，所以检查器显式放行「在 `fn drop` 体里搬出 `self` 的字段」。这条例外不是漏洞——`self` 在这个 body 里不会再被第二个析构函数析构。
+**这条例则没有例外（2026-12-07，M6a）。** 曾经的 G17 例外放行了「在 `fn drop` 体里搬出 `self` 的字段」，理由是析构体要能把字段交给 `free_string`/`free_bytes` 这类外部函数。但字段搬出后 `self` 变成部分初始化的值：同一个 `move self` 析构体随后仍会按 `needs_drop` 递归析构该字段，于是同一块 payload 被析构两次（探针 `38_destructor_takes_field` 基线 `run=101`）。M6a 收回该例外：析构体里搬出 `self` 的字段改为编译期诊断 ``cannot move out of field `leaf` of `self` because type `Bundle` implements `Drop` ``；要在析构体里转移所有权，等后续的 `mem::take`。
 
 今天的两处实现（`crates/ql-borrowck/src/analyze.rs`，2026-12-06）：
 - `reject_field_move_out_of_a_drop_type`：字段/元组槽位/数组元素的按值读。守卫 =「被搬走的部分不可复制（`is_copyable_part`：`String`/`Bytes` 与带析构类型都不可复制）」+「外层类型带析构（自有 `Drop`，或只靠字段拥有）」。措辞对齐诊断 C0：`cannot move out of field `inner` of `value` because type `Holder` owns a value of type `Inner`, which has a destructor`；外层有自有 `Drop` 时写 `because type `Frame` implements `Drop``；元组槽位单独写 `tuple slot N`。
@@ -366,7 +366,7 @@ consume(f)      // 报错：local `f` was used after move
 
 本节规则的来处、边界与 G1–G17 十七个缺口各自的现状在 `docs/design/ownership.md`（第三节）：那份文档把"复制点变移动"定义为所有权模型的推论，并逐条列出每条例则今天还会放过的程序（droppable 值传参两次、返回 droppable 局部、`move self` 接收者标志不清、struct 不递归析构字段等）与各自的级别。其中"重新赋值不析构旧值"（G7）已于 2026-12-07 修掉，该行的证据写在 `ownership.md` §5.3；实现第 3/4 步之前先读那份的 §3.4。
 
-M6（泛型 Drop、枚举 drop glue、跨包析构链）的缺口清单、语义增量、分阶段矩阵与工作量在 `docs/design/destructor-mechanism.md`（2026-12-07 以 `f6ad76b6` 为基线，62 个探针实测）。本文 §八 的 G17「析构体可搬字段」例外会在 M6a 收回：探针 `38_destructor_takes_field` 在基线上 `run=101`（同一 payload 被析构两次），M6a 将其改为编译期诊断。
+M6（泛型 Drop、枚举 drop glue、跨包析构链）的缺口清单、语义增量、分阶段矩阵与工作量在 `docs/design/destructor-mechanism.md`（2026-12-07 以 `f6ad76b6` 为基线，62 个探针实测）。本文 §八 的 G17「析构体可搬字段」例外**已由 M6a 收回**（`877131f0`）：探针 `38_destructor_takes_field` 在基线上 `run=101`（同一 payload 被析构两次），现在是编译期诊断。M6a 的落地记录见该文档 §4.7。
 
 ## 九、分期落地（每步的可观察验收信号）
 

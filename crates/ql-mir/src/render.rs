@@ -318,6 +318,12 @@ fn render_cleanup_kind(hir: &hir::Module, cleanup: &crate::CleanupKind) -> Strin
     match cleanup {
         crate::CleanupKind::Defer { expr } => format!("defer {}", render_expr(hir, *expr)),
         crate::CleanupKind::Drop { local } => format!("drop l{}", local.index()),
+        crate::CleanupKind::DropPlace { place, ty } => format!(
+            "drop_place l{}[{}] {:?}",
+            place.base.index(),
+            place.projections.len(),
+            ty
+        ),
     }
 }
 

@@ -39,38 +39,52 @@ define i1 @ql_generic_function_calls_impl_method_2_first_of__inst_Bool({ i1, i1 
 entry:
   %l0__return = alloca i1
   %l1_pair = alloca { i1, i1 }
-  %l2__t0 = alloca i1
+  %l2__drop_flag_pair_ = alloca i1
+  %l3__t0 = alloca i1
   store { i1, i1 } %arg0, ptr %l1_pair
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_pair_
   %t0 = load { i1, i1 }, ptr %l1_pair
   %t1 = call i1 @ql_generic_function_calls_impl_method_1_first__inst_Bool({ i1, i1 } %t0)
-  store i1 %t1, ptr %l2__t0
-  %t2 = load i1, ptr %l2__t0
+  store i1 %t1, ptr %l3__t0
+  %t2 = load i1, ptr %l3__t0
   store i1 %t2, ptr %l0__return
-  br label %bb1
+  %t3 = load i1, ptr %l2__drop_flag_pair_
+  br i1 %t3, label %bb2, label %bb3
 bb1:
-  %t3 = load i1, ptr %l0__return
-  ret i1 %t3
+  %t4 = load i1, ptr %l0__return
+  ret i1 %t4
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_generic_function_calls_impl_method_2_first_of__inst_Int({ i64, i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_pair = alloca { i64, i64 }
-  %l2__t0 = alloca i64
+  %l2__drop_flag_pair_ = alloca i1
+  %l3__t0 = alloca i64
   store { i64, i64 } %arg0, ptr %l1_pair
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_pair_
   %t0 = load { i64, i64 }, ptr %l1_pair
   %t1 = call i64 @ql_generic_function_calls_impl_method_1_first__inst_Int({ i64, i64 } %t0)
-  store i64 %t1, ptr %l2__t0
-  %t2 = load i64, ptr %l2__t0
+  store i64 %t1, ptr %l3__t0
+  %t2 = load i64, ptr %l3__t0
   store i64 %t2, ptr %l0__return
-  br label %bb1
+  %t3 = load i1, ptr %l2__drop_flag_pair_
+  br i1 %t3, label %bb2, label %bb3
 bb1:
-  %t3 = load i64, ptr %l0__return
-  ret i64 %t3
+  %t4 = load i64, ptr %l0__return
+  ret i64 %t4
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_generic_function_calls_impl_method_3_main() {

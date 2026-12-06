@@ -30,13 +30,15 @@ define i64 @ql_length_generics_values_1_last__inst_len4([4 x i64] %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_values = alloca [4 x i64]
-  %l2__t0 = alloca i64
+  %l2__drop_flag_values_ = alloca i1
+  %l3__t0 = alloca i64
   store [4 x i64] %arg0, ptr %l1_values
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_values_
   %t0 = sub i64 4, 1
-  store i64 %t0, ptr %l2__t0
-  %t1 = load i64, ptr %l2__t0
+  store i64 %t0, ptr %l3__t0
+  %t1 = load i64, ptr %l3__t0
   %t2 = icmp ult i64 %t1, 4
   br i1 %t2, label %bounds_cont_4, label %bounds_trap_3
 bounds_trap_3:
@@ -46,24 +48,36 @@ bounds_cont_4:
   %t5 = getelementptr [4 x i64], ptr %l1_values, i64 0, i64 %t1
   %t6 = load i64, ptr %t5
   store i64 %t6, ptr %l0__return
-  br label %bb1
+  %t7 = load i1, ptr %l2__drop_flag_values_
+  br i1 %t7, label %bb2, label %bb3
 bb1:
-  %t7 = load i64, ptr %l0__return
-  ret i64 %t7
+  %t8 = load i64, ptr %l0__return
+  ret i64 %t8
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_length_generics_values_2_count__inst_len3([3 x i64] %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_values = alloca [3 x i64]
+  %l2__drop_flag_values_ = alloca i1
   store [3 x i64] %arg0, ptr %l1_values
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_values_
   store i64 3, ptr %l0__return
-  br label %bb1
+  %t0 = load i1, ptr %l2__drop_flag_values_
+  br i1 %t0, label %bb2, label %bb3
 bb1:
-  %t0 = load i64, ptr %l0__return
-  ret i64 %t0
+  %t1 = load i64, ptr %l0__return
+  ret i64 %t1
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_length_generics_values_3_main() {

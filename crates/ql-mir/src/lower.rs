@@ -1588,7 +1588,8 @@ impl<'a> BodyBuilder<'a> {
         let expr = self.hir.expr(expr_id);
         let current = match &expr.kind {
             ExprKind::Call { callee, args } => {
-                let (current, value) = self.lower_call_rvalue(*callee, args, current, scope);
+                let (current, value) =
+                    self.lower_call_rvalue(expr_id, *callee, args, current, scope);
                 self.push_statement(current, expr.span, StatementKind::Eval { value });
                 current
             }
@@ -2141,7 +2142,8 @@ impl<'a> BodyBuilder<'a> {
                     );
                     return current;
                 }
-                let (current, value) = self.lower_call_rvalue(*callee, args, current, scope);
+                let (current, value) =
+                    self.lower_call_rvalue(expr_id, *callee, args, current, scope);
                 self.push_statement(current, expr.span, StatementKind::Eval { value });
                 current
             }
@@ -2153,7 +2155,14 @@ impl<'a> BodyBuilder<'a> {
                 let (current, place) = self.lower_expr_to_place(*left, current, scope);
                 let (current, value) = self.lower_expr_to_operand(*right, current, scope);
                 let assigned_local = self.assigned_droppable_local(&place);
-                let current = self.emit_reassignment_old_value_drop(current, scope, &place, &value);
+                let place_ty = self.typeck.expr_ty(*left).cloned();
+                let current = self.emit_reassignment_old_value_drop(
+                    current,
+                    scope,
+                    &place,
+                    place_ty.as_ref(),
+                    &value,
+                );
                 self.push_statement(
                     current,
                     expr.span,
@@ -2279,7 +2288,8 @@ impl<'a> BodyBuilder<'a> {
                 )
             }
             ExprKind::Call { callee, args } => {
-                let (current, value) = self.lower_call_rvalue(*callee, args, current, scope);
+                let (current, value) =
+                    self.lower_call_rvalue(expr_id, *callee, args, current, scope);
                 self.materialize_rvalue(current, scope, expr.span, value)
             }
             ExprKind::StructLiteral { path, fields } => {
@@ -2312,7 +2322,14 @@ impl<'a> BodyBuilder<'a> {
                 let (current, place) = self.lower_expr_to_place(*left, current, scope);
                 let (current, value) = self.lower_expr_to_operand(*right, current, scope);
                 let assigned_local = self.assigned_droppable_local(&place);
-                let current = self.emit_reassignment_old_value_drop(current, scope, &place, &value);
+                let place_ty = self.typeck.expr_ty(*left).cloned();
+                let current = self.emit_reassignment_old_value_drop(
+                    current,
+                    scope,
+                    &place,
+                    place_ty.as_ref(),
+                    &value,
+                );
                 self.push_statement(
                     current,
                     expr.span,
@@ -2976,13 +2993,33 @@ impl<'a> BodyBuilder<'a> {
 
     fn lower_call_rvalue(
         &mut self,
+        call_expr: ExprId,
         callee: ExprId,
         args: &[CallArg],
         current: BasicBlockId,
         scope: ScopeId,
     ) -> (BasicBlockId, Rvalue) {
         if let Some(path) = self.tuple_enum_variant_call_path(callee) {
-            let (current, items) = self.lower_call_arg_operands(args, current, scope);
+            let aggregate_ty = self.typeck.expr_ty(call_expr).cloned();
+            let mut current = current;
+            let mut items = Vec::with_capacity(args.len());
+            for arg in args {
+                let (next, value) = match arg {
+                    CallArg::Positional(expr_id) => {
+                        self.lower_expr_to_operand(*expr_id, current, scope)
+                    }
+                    CallArg::Named { value, .. } => {
+                        self.lower_expr_to_operand(*value, current, scope)
+                    }
+                };
+                current = next;
+                if aggregate_ty.as_ref().is_some_and(|ty| {
+                    self.typeck.drop_impls().needs_drop(ty)
+                }) {
+                    self.emit_move_clears(current, &value);
+                }
+                items.push(value);
+            }
             return (current, Rvalue::AggregateTupleStruct { path, items });
         }
 
@@ -3127,36 +3164,6 @@ impl<'a> BodyBuilder<'a> {
             function: selected,
             name,
         })
-    }
-
-    /// Lower the payload of an enum variant into the operands the variant is built
-    /// from.
-    ///
-    /// The payload is deliberately *not* taken out of its source local. An enum
-    /// is not destroyed at scope exit — which variant is live is only known at
-    /// run time, so drop glue cannot walk the payload — so a droppable value
-    /// inside a variant would never be destroyed. Leaving it owned by the local it
-    /// was built from keeps exactly one destructor call on it; the variant then
-    /// holds a second, never-destroyed copy. That is the memory-safe side of the
-    /// trade-off until enum drop glue exists.
-    fn lower_call_arg_operands(
-        &mut self,
-        args: &[CallArg],
-        mut current: BasicBlockId,
-        scope: ScopeId,
-    ) -> (BasicBlockId, Vec<Operand>) {
-        let mut lowered = Vec::with_capacity(args.len());
-        for arg in args {
-            let (next, value) = match arg {
-                CallArg::Positional(expr_id) => {
-                    self.lower_expr_to_operand(*expr_id, current, scope)
-                }
-                CallArg::Named { value, .. } => self.lower_expr_to_operand(*value, current, scope),
-            };
-            current = next;
-            lowered.push(value);
-        }
-        (current, lowered)
     }
 
     fn resolve_method_value_expr(&self, expr_id: ExprId) -> Option<(ExprId, MethodTarget)> {
@@ -3612,7 +3619,12 @@ impl<'a> BodyBuilder<'a> {
         let Some(ty) = self.local_ty(local) else {
             return false;
         };
-        self.typeck.drop_impls().contains_ty(&ty)
+        // A generic body holds values whose concrete type only the enclosing
+        // instantiation pins down, so `struct Holder[T] { value: T }` can own
+        // something even though `T` owns nothing here. Code generation decides
+        // per instantiation and skips the destructor where the pinned type owns
+        // nothing.
+        self.typeck.drop_impls().contains_ty(&ty) || ty.contains_generic()
     }
 
     /// The type of one local, from the declaration that introduced it.
@@ -3776,9 +3788,13 @@ impl<'a> BodyBuilder<'a> {
         current: BasicBlockId,
         scope: ScopeId,
         place: &Place,
+        place_ty: Option<&ql_typeck::Ty>,
         value: &Operand,
     ) -> BasicBlockId {
         self.emit_move_clears(current, value);
+        if !place.projections.is_empty() {
+            return self.emit_projected_place_old_value_drop(current, scope, place, place_ty);
+        }
         let Some(local) = self.assigned_droppable_local(place) else {
             return current;
         };
@@ -3786,6 +3802,56 @@ impl<'a> BodyBuilder<'a> {
             return current;
         };
         self.emit_drop_flag_check(current, local, cleanup)
+    }
+
+    /// Drop the old value of a field or element place an assignment overwrites.
+    ///
+    /// A projected place has no drop flag of its own: a field or element of a
+    /// droppable type is always initialised when it is assigned, because a type
+    /// that needs drop glue refuses to move its parts out, so the hole a moved
+    /// value leaves cannot exist here. The old value's destructor therefore runs
+    /// unconditionally, before the store, and exactly once.
+    ///
+    /// The cleanup names the place and its type and is not registered on the
+    /// scope: the assignment runs it itself with the `RunCleanup` statement it
+    /// pushes right before the store. Modelling it as a cleanup instead of an
+    /// assignment keeps the old value in place; reading it as an operand would
+    /// look like a move out of the container and be rejected by borrowck, which
+    /// runs on MIR.
+    fn emit_projected_place_old_value_drop(
+        &mut self,
+        current: BasicBlockId,
+        scope: ScopeId,
+        place: &Place,
+        place_ty: Option<&ql_typeck::Ty>,
+    ) -> BasicBlockId {
+        // Writing through a pointer (`*p = v`) overwrites storage this body does
+        // not own: whether the pointee is initialised, and who destroys the old
+        // value, is the pointer owner's business.
+        if place
+            .projections
+            .iter()
+            .any(|projection| matches!(projection, ProjectionElem::Deref))
+        {
+            return current;
+        }
+        let Some(place_ty) = place_ty else {
+            return current;
+        };
+        if !self.typeck.drop_impls().needs_drop(place_ty) {
+            return current;
+        }
+        let span = self.body.local(place.base).span;
+        let cleanup = self.body.alloc_cleanup(CleanupAction {
+            span,
+            scope,
+            kind: CleanupKind::DropPlace {
+                place: place.clone(),
+                ty: place_ty.clone(),
+            },
+        });
+        self.push_statement(current, span, StatementKind::RunCleanup { cleanup });
+        current
     }
 
     /// The destructor cleanup `local` registered, looked up from `scope` outwards.

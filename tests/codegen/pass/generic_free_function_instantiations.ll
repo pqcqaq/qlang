@@ -7,46 +7,69 @@ define i1 @ql_generic_free_function_instantiations_1_identity__inst_Bool(i1 %arg
 entry:
   %l0__return = alloca i1
   %l1_value = alloca i1
+  %l2__drop_flag_value_ = alloca i1
   store i1 %arg0, ptr %l1_value
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_value_
   %t0 = load i1, ptr %l1_value
   store i1 %t0, ptr %l0__return
-  br label %bb1
+  store i1 false, ptr %l2__drop_flag_value_
+  %t1 = load i1, ptr %l2__drop_flag_value_
+  br i1 %t1, label %bb2, label %bb3
 bb1:
-  %t1 = load i1, ptr %l0__return
-  ret i1 %t1
+  %t2 = load i1, ptr %l0__return
+  ret i1 %t2
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_generic_free_function_instantiations_1_identity__inst_Int(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
+  %l2__drop_flag_value_ = alloca i1
   store i64 %arg0, ptr %l1_value
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_value_
   %t0 = load i64, ptr %l1_value
   store i64 %t0, ptr %l0__return
-  br label %bb1
+  store i1 false, ptr %l2__drop_flag_value_
+  %t1 = load i1, ptr %l2__drop_flag_value_
+  br i1 %t1, label %bb2, label %bb3
 bb1:
-  %t1 = load i64, ptr %l0__return
-  ret i64 %t1
+  %t2 = load i64, ptr %l0__return
+  ret i64 %t2
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_generic_free_function_instantiations_2_unwrap__inst_Int({ i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_wrapped = alloca { i64 }
+  %l2__drop_flag_wrapped_ = alloca i1
   store { i64 } %arg0, ptr %l1_wrapped
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_wrapped_
   %t0 = getelementptr inbounds { i64 }, ptr %l1_wrapped, i32 0, i32 0
   %t1 = load i64, ptr %t0
   store i64 %t1, ptr %l0__return
-  br label %bb1
+  %t2 = load i1, ptr %l2__drop_flag_wrapped_
+  br i1 %t2, label %bb2, label %bb3
 bb1:
-  %t2 = load i64, ptr %l0__return
-  ret i64 %t2
+  %t3 = load i64, ptr %l0__return
+  ret i64 %t3
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_generic_free_function_instantiations_3_main() {

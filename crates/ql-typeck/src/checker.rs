@@ -263,8 +263,15 @@ pub fn analyze_module_with_imported_methods(
         trait_impls.ignored_impls(),
         imported_methods,
     );
+    let known_types = typing
+        .expr_types
+        .values()
+        .chain(typing.pattern_types.values())
+        .chain(typing.local_types.values())
+        .cloned()
+        .collect::<Vec<_>>();
     let (drop_diagnostics, drop_impls) =
-        drop_impl::check_module(module, resolution, &typing.member_targets);
+        drop_impl::check_module(module, resolution, &typing.member_targets, &known_types);
     let mut diagnostics = duplicates::check_module(module);
     diagnostics.extend(type_size::check_module(module, resolution));
     diagnostics.extend(trait_impls.diagnostics);

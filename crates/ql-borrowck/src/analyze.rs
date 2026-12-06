@@ -958,9 +958,11 @@ impl<'a> BodyAnalyzer<'a> {
     /// - 容器自己没有 `Drop`，但字段析构链上挂着可析构类型：搬走那个字段
     ///   同样穿洞。
     ///
-    /// 读可复制字段（`guard.tag` 是 `Int`）不是搬，放行。析构函数体是唯一
-    /// 例外：`fn drop(move self)` 的本职工作就是把 `self` 手里的字段交出去
-    /// （`free_string(self.text)`），而它不再登记 `self` 的析构，所以合法。
+    /// 读可复制字段（`guard.tag` 是 `Int`）不是搬，放行。析构函数体**不是**
+    /// 例外（M6a 收回了 G17 的放行）：`fn drop(move self)` 只把整值所有权
+    /// 交进来一次，字段 glue 在析构体之后仍按「整值」无条件跑一遍，从 `self`
+    /// 搬走一个带析构的字段会让同一块资源被释放两次（探针 38：`run=101`）。
+    /// 析构体只读字段；要转移字段所有权需要后续的 `mem::take` 类 API。
     fn reject_field_move_out_of_a_drop_type(
         &self,
         source: &Operand,
@@ -983,10 +985,6 @@ impl<'a> BodyAnalyzer<'a> {
             .iter()
             .any(|projection| matches!(projection, ProjectionElem::Deref))
         {
-            return;
-        }
-        // 析构函数体是唯一允许拆 `self` 的地方：它搬字段正是析构的职责。
-        if self.is_destructor_receiver_place(place) {
             return;
         }
         // 枚举 payload 的搬出走 `BindPattern`，不走投影，由
@@ -1044,34 +1042,6 @@ impl<'a> BodyAnalyzer<'a> {
                 "this move leaves a hole in a value its destructor still expects to be whole",
             )),
         );
-    }
-
-    /// 判断 `place` 是否就是析构函数体的接收者（`fn drop(move self)` 里的
-    /// `self`）。
-    ///
-    /// 只有「当前 body 是某个 trait 实现里的 `drop` 方法」且「place 的基局部
-    /// 是接收者」时成立。析构函数体不再登记接收者的析构（见 `ql-mir` 的
-    /// `is_destructor_body`），因此它把 `self` 的字段交出去不会二次释放；
-    /// 反过来，普通 `move self` 方法里的 `self` 仍会登记析构，搬字段必须报错。
-    fn is_destructor_receiver_place(&self, place: &Place) -> bool {
-        let LocalOrigin::Receiver = self.body.local(place.base).origin else {
-            return false;
-        };
-        self.is_in_destructor_body()
-    }
-
-    /// 当前 body 是否是某个 trait 实现里的 `drop` 方法。
-    fn is_in_destructor_body(&self) -> bool {
-        let BodyOwner::ImplMethod { item, .. } = self.body.owner else {
-            return false;
-        };
-        if self.function.name != "drop" {
-            return false;
-        }
-        matches!(
-            &self.hir.item(item).kind,
-            ItemKind::Impl(impl_block) if impl_block.trait_ty.is_some()
-        )
     }
 
     /// 当前 body 的接收者是不是「借来的」——`&self` / `&mut self` / `var self`
@@ -1195,11 +1165,9 @@ impl<'a> BodyAnalyzer<'a> {
         let Some(reporter) = reporter else {
             return;
         };
-        // 析构函数体里 match 自己的 payload 正是把字段交出去的地方：
-        // 它不再登记 `self` 的析构，抠出来恰好释放一次。
-        if self.is_in_destructor_body() {
-            return;
-        }
+        // 枚举 payload 的搬出同样是「搬零件」：析构函数体不是例外（M6a 收回
+        // G17），因为析构体之后 payload glue 仍按整值无条件跑一遍。要取出整值
+        // 就把枚举作为整体传进/传出。
         // 这个语句是不是在拆枚举？MIR 的 payload 绑定语句只带模式与来源，而
         // 来源通常是 match 的临时局部（没有类型记录），所以按模式的匹配类型
         // 判断：类型检查器为每个模式记下它匹配的那个值的类型，变体模式的匹配
@@ -1216,6 +1184,13 @@ impl<'a> BodyAnalyzer<'a> {
         let Some(payload_ty) = self.droppable_pattern_binding_ty(pattern) else {
             return;
         };
+        // 整值绑定不是搬 payload：模式本身就是 `let whole = maybe` 这种纯绑定
+        // 时，绑定拿到的所有权来自整值移动，与「从变体里抠出一个字段」无关
+        // （探针 30c 曾是误报）。只有出现在变体模式（TupleStruct/Struct）里的
+        // 绑定才是真正的 payload 搬出。
+        if matches!(self.hir.pattern(pattern).kind, hir::PatternKind::Binding(_)) {
+            return;
+        }
         reporter.diagnostics.push(
             Diagnostic::error(format!(
                 "cannot move a payload out of an enum value because the payload is a value of \
@@ -3649,6 +3624,10 @@ impl<'a> BodyAnalyzer<'a> {
             CleanupKind::Drop { local } => {
                 let _ = local;
             }
+            // An assignment never moves the overwritten value out: the place
+            // keeps its storage and the destructor only reads it, so the store
+            // that follows is not observed as a use of a moved value.
+            CleanupKind::DropPlace { .. } => {}
         }
     }
 

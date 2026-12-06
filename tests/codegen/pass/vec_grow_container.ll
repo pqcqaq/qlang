@@ -20,7 +20,8 @@ entry:
   %l6__t3 = alloca ptr
   %l7__t4 = alloca ptr
   %l8_store = alloca ptr
-  %l9__t5 = alloca { ptr, i64, i64 }
+  %l9__drop_flag_store_ = alloca i1
+  %l10__t5 = alloca { ptr, i64, i64 }
   store i64 %arg0, ptr %l1_capacity
   br label %bb0
 bb0:
@@ -45,14 +46,20 @@ bb1:
 bb2:
   %t9 = load ptr, ptr %l5__t2
   store ptr %t9, ptr %l8_store
+  store i1 true, ptr %l9__drop_flag_store_
   %t10 = load ptr, ptr %l8_store
   %t11 = load i64, ptr %l1_capacity
   %t12 = insertvalue { ptr, i64, i64 } undef, ptr %t10, 0
   %t13 = insertvalue { ptr, i64, i64 } %t12, i64 0, 1
   %t14 = insertvalue { ptr, i64, i64 } %t13, i64 %t11, 2
-  store { ptr, i64, i64 } %t14, ptr %l9__t5
-  %t15 = load { ptr, i64, i64 }, ptr %l9__t5
+  store { ptr, i64, i64 } %t14, ptr %l10__t5
+  %t15 = load { ptr, i64, i64 }, ptr %l10__t5
   store { ptr, i64, i64 } %t15, ptr %l0__return
+  %t16 = load i1, ptr %l9__drop_flag_store_
+  br i1 %t16, label %bb3, label %bb4
+bb3:
+  br label %bb4
+bb4:
   br label %bb1
 }
 
@@ -60,34 +67,39 @@ define void @ql_vec_grow_container_2_push__inst_Int(ptr %arg0, i64 %arg1) {
 entry:
   %l1_self = alloca ptr
   %l2_value = alloca i64
-  %l4__t1 = alloca i1
-  %l5__t2 = alloca i64
-  %l6_size = alloca i64
-  %l7__t3 = alloca i64
-  %l8_grown = alloca i64
-  %l9__t4 = alloca i1
-  %l10__t5 = alloca ptr
-  %l11__t6 = alloca ptr
-  %l12__t7 = alloca i64
-  %l13__t8 = alloca ptr
-  %l14__t9 = alloca ptr
-  %l15_next = alloca ptr
-  %l16__t10 = alloca i64
-  %l17__t11 = alloca ptr
-  %l18__t12 = alloca ptr
-  %l19__t13 = alloca i64
-  %l20__t14 = alloca ptr
-  %l21__t15 = alloca ptr
-  %l22_next = alloca ptr
-  %l23__t16 = alloca i64
-  %l24__t17 = alloca ptr
-  %l25__t18 = alloca ptr
-  %l26_slot = alloca ptr
-  %l28__t20 = alloca i64
+  %l3__drop_flag_value_ = alloca i1
+  %l5__t1 = alloca i1
+  %l6__t2 = alloca i64
+  %l7_size = alloca i64
+  %l8__t3 = alloca i64
+  %l9_grown = alloca i64
+  %l10__t4 = alloca i1
+  %l11__t5 = alloca ptr
+  %l12__t6 = alloca ptr
+  %l13__t7 = alloca i64
+  %l14__t8 = alloca ptr
+  %l15__t9 = alloca ptr
+  %l16_next = alloca ptr
+  %l17__drop_flag_next_ = alloca i1
+  %l18__t10 = alloca i64
+  %l19__t11 = alloca ptr
+  %l20__t12 = alloca ptr
+  %l21__t13 = alloca i64
+  %l22__t14 = alloca ptr
+  %l23__t15 = alloca ptr
+  %l24_next = alloca ptr
+  %l25__drop_flag_next_ = alloca i1
+  %l26__t16 = alloca i64
+  %l27__t17 = alloca ptr
+  %l28__t18 = alloca ptr
+  %l29_slot = alloca ptr
+  %l30__drop_flag_slot_ = alloca i1
+  %l32__t20 = alloca i64
   store ptr %arg0, ptr %l1_self
   store i64 %arg1, ptr %l2_value
   br label %bb0
 bb0:
+  store i1 true, ptr %l3__drop_flag_value_
   %t0 = load ptr, ptr %l1_self
   %t1 = getelementptr inbounds { ptr, i64, i64 }, ptr %t0, i32 0, i32 1
   %t2 = load i64, ptr %t1
@@ -95,8 +107,8 @@ bb0:
   %t4 = getelementptr inbounds { ptr, i64, i64 }, ptr %t3, i32 0, i32 2
   %t5 = load i64, ptr %t4
   %t6 = icmp sge i64 %t2, %t5
-  store i1 %t6, ptr %l4__t1
-  %t7 = load i1, ptr %l4__t1
+  store i1 %t6, ptr %l5__t1
+  %t7 = load i1, ptr %l5__t1
   br i1 %t7, label %bb3, label %bb2
 bb1:
   ret void
@@ -108,106 +120,136 @@ bb2:
   %t12 = getelementptr inbounds { ptr, i64, i64 }, ptr %t11, i32 0, i32 1
   %t13 = load i64, ptr %t12
   %t14 = getelementptr inbounds i64, ptr %t10, i64 %t13
-  store ptr %t14, ptr %l25__t18
-  %t15 = load ptr, ptr %l25__t18
-  store ptr %t15, ptr %l24__t17
-  br label %bb8
+  store ptr %t14, ptr %l28__t18
+  %t15 = load ptr, ptr %l28__t18
+  store ptr %t15, ptr %l27__t17
+  br label %bb14
 bb3:
-  store i64 8, ptr %l5__t2
-  %t16 = load i64, ptr %l5__t2
-  store i64 %t16, ptr %l6_size
+  store i64 8, ptr %l6__t2
+  %t16 = load i64, ptr %l6__t2
+  store i64 %t16, ptr %l7_size
   %t17 = load ptr, ptr %l1_self
   %t18 = getelementptr inbounds { ptr, i64, i64 }, ptr %t17, i32 0, i32 2
   %t19 = load i64, ptr %t18
   %t20 = mul i64 %t19, 2
-  store i64 %t20, ptr %l7__t3
-  %t21 = load i64, ptr %l7__t3
-  store i64 %t21, ptr %l8_grown
-  %t22 = load i64, ptr %l8_grown
+  store i64 %t20, ptr %l8__t3
+  %t21 = load i64, ptr %l8__t3
+  store i64 %t21, ptr %l9_grown
+  %t22 = load i64, ptr %l9_grown
   %t23 = icmp slt i64 %t22, 4
-  store i1 %t23, ptr %l9__t4
-  %t24 = load i1, ptr %l9__t4
+  store i1 %t23, ptr %l10__t4
+  %t24 = load i1, ptr %l10__t4
   br i1 %t24, label %bb4, label %bb5
 bb4:
   %t25 = load ptr, ptr %l1_self
   %t26 = getelementptr inbounds { ptr, i64, i64 }, ptr %t25, i32 0, i32 0
   %t27 = load ptr, ptr %t26
-  store ptr %t27, ptr %l11__t6
-  %t28 = load i64, ptr %l6_size
+  store ptr %t27, ptr %l12__t6
+  %t28 = load i64, ptr %l7_size
   %t29 = mul i64 %t28, 4
-  store i64 %t29, ptr %l12__t7
-  %t30 = load ptr, ptr %l11__t6
-  %t31 = load i64, ptr %l12__t7
+  store i64 %t29, ptr %l13__t7
+  %t30 = load ptr, ptr %l12__t6
+  %t31 = load i64, ptr %l13__t7
   %t32 = call ptr @realloc(ptr %t30, i64 %t31)
-  store ptr %t32, ptr %l13__t8
-  %t33 = load ptr, ptr %l13__t8
-  store ptr %t33, ptr %l14__t9
-  %t34 = load ptr, ptr %l14__t9
-  store ptr %t34, ptr %l10__t5
+  store ptr %t32, ptr %l14__t8
+  %t33 = load ptr, ptr %l14__t8
+  store ptr %t33, ptr %l15__t9
+  %t34 = load ptr, ptr %l15__t9
+  store ptr %t34, ptr %l11__t5
   br label %bb6
 bb5:
   %t35 = load ptr, ptr %l1_self
   %t36 = getelementptr inbounds { ptr, i64, i64 }, ptr %t35, i32 0, i32 0
   %t37 = load ptr, ptr %t36
-  store ptr %t37, ptr %l18__t12
-  %t38 = load i64, ptr %l6_size
-  %t39 = load i64, ptr %l8_grown
+  store ptr %t37, ptr %l20__t12
+  %t38 = load i64, ptr %l7_size
+  %t39 = load i64, ptr %l9_grown
   %t40 = mul i64 %t38, %t39
-  store i64 %t40, ptr %l19__t13
-  %t41 = load ptr, ptr %l18__t12
-  %t42 = load i64, ptr %l19__t13
+  store i64 %t40, ptr %l21__t13
+  %t41 = load ptr, ptr %l20__t12
+  %t42 = load i64, ptr %l21__t13
   %t43 = call ptr @realloc(ptr %t41, i64 %t42)
-  store ptr %t43, ptr %l20__t14
-  %t44 = load ptr, ptr %l20__t14
-  store ptr %t44, ptr %l21__t15
-  %t45 = load ptr, ptr %l21__t15
-  store ptr %t45, ptr %l17__t11
-  br label %bb7
+  store ptr %t43, ptr %l22__t14
+  %t44 = load ptr, ptr %l22__t14
+  store ptr %t44, ptr %l23__t15
+  %t45 = load ptr, ptr %l23__t15
+  store ptr %t45, ptr %l19__t11
+  br label %bb10
 bb6:
-  %t46 = load ptr, ptr %l10__t5
-  store ptr %t46, ptr %l15_next
-  %t47 = load ptr, ptr %l15_next
+  %t46 = load ptr, ptr %l11__t5
+  store ptr %t46, ptr %l16_next
+  store i1 true, ptr %l17__drop_flag_next_
+  store i1 false, ptr %l17__drop_flag_next_
+  %t47 = load ptr, ptr %l16_next
   %t48 = load ptr, ptr %l1_self
   %t49 = getelementptr inbounds { ptr, i64, i64 }, ptr %t48, i32 0, i32 0
   store ptr %t47, ptr %t49
   %t50 = load ptr, ptr %l1_self
   %t51 = getelementptr inbounds { ptr, i64, i64 }, ptr %t50, i32 0, i32 2
   store i64 4, ptr %t51
-  store i64 4, ptr %l16__t10
-  %t52 = load i64, ptr %l16__t10
-  br label %bb2
+  store i64 4, ptr %l18__t10
+  %t52 = load i64, ptr %l18__t10
+  br label %bb7
 bb7:
-  %t53 = load ptr, ptr %l17__t11
-  store ptr %t53, ptr %l22_next
-  %t54 = load ptr, ptr %l22_next
-  %t55 = load ptr, ptr %l1_self
-  %t56 = getelementptr inbounds { ptr, i64, i64 }, ptr %t55, i32 0, i32 0
-  store ptr %t54, ptr %t56
-  %t57 = load i64, ptr %l8_grown
-  %t58 = load ptr, ptr %l1_self
-  %t59 = getelementptr inbounds { ptr, i64, i64 }, ptr %t58, i32 0, i32 2
-  store i64 %t57, ptr %t59
-  %t60 = load i64, ptr %l8_grown
-  store i64 %t60, ptr %l23__t16
-  %t61 = load i64, ptr %l23__t16
-  br label %bb2
+  %t53 = load i1, ptr %l17__drop_flag_next_
+  br i1 %t53, label %bb8, label %bb9
 bb8:
-  %t62 = load ptr, ptr %l24__t17
-  store ptr %t62, ptr %l26_slot
-  %t63 = load i64, ptr %l2_value
-  %t64 = load ptr, ptr %l26_slot
-  store i64 %t63, ptr %t64
   br label %bb9
 bb9:
-  %t65 = load ptr, ptr %l1_self
-  %t66 = getelementptr inbounds { ptr, i64, i64 }, ptr %t65, i32 0, i32 1
-  %t67 = load i64, ptr %t66
-  %t68 = add i64 %t67, 1
-  store i64 %t68, ptr %l28__t20
-  %t69 = load i64, ptr %l28__t20
-  %t70 = load ptr, ptr %l1_self
-  %t71 = getelementptr inbounds { ptr, i64, i64 }, ptr %t70, i32 0, i32 1
-  store i64 %t69, ptr %t71
+  br label %bb2
+bb10:
+  %t54 = load ptr, ptr %l19__t11
+  store ptr %t54, ptr %l24_next
+  store i1 true, ptr %l25__drop_flag_next_
+  store i1 false, ptr %l25__drop_flag_next_
+  %t55 = load ptr, ptr %l24_next
+  %t56 = load ptr, ptr %l1_self
+  %t57 = getelementptr inbounds { ptr, i64, i64 }, ptr %t56, i32 0, i32 0
+  store ptr %t55, ptr %t57
+  %t58 = load i64, ptr %l9_grown
+  %t59 = load ptr, ptr %l1_self
+  %t60 = getelementptr inbounds { ptr, i64, i64 }, ptr %t59, i32 0, i32 2
+  store i64 %t58, ptr %t60
+  %t61 = load i64, ptr %l9_grown
+  store i64 %t61, ptr %l26__t16
+  %t62 = load i64, ptr %l26__t16
+  br label %bb11
+bb11:
+  %t63 = load i1, ptr %l25__drop_flag_next_
+  br i1 %t63, label %bb12, label %bb13
+bb12:
+  br label %bb13
+bb13:
+  br label %bb2
+bb14:
+  %t64 = load ptr, ptr %l27__t17
+  store ptr %t64, ptr %l29_slot
+  store i1 true, ptr %l30__drop_flag_slot_
+  store i1 false, ptr %l3__drop_flag_value_
+  %t65 = load i64, ptr %l2_value
+  %t66 = load ptr, ptr %l29_slot
+  store i64 %t65, ptr %t66
+  br label %bb15
+bb15:
+  %t67 = load ptr, ptr %l1_self
+  %t68 = getelementptr inbounds { ptr, i64, i64 }, ptr %t67, i32 0, i32 1
+  %t69 = load i64, ptr %t68
+  %t70 = add i64 %t69, 1
+  store i64 %t70, ptr %l32__t20
+  %t71 = load i64, ptr %l32__t20
+  %t72 = load ptr, ptr %l1_self
+  %t73 = getelementptr inbounds { ptr, i64, i64 }, ptr %t72, i32 0, i32 1
+  store i64 %t71, ptr %t73
+  %t74 = load i1, ptr %l30__drop_flag_slot_
+  br i1 %t74, label %bb16, label %bb17
+bb16:
+  br label %bb17
+bb17:
+  %t75 = load i1, ptr %l3__drop_flag_value_
+  br i1 %t75, label %bb18, label %bb19
+bb18:
+  br label %bb19
+bb19:
   br label %bb1
 }
 
@@ -231,22 +273,29 @@ bb1:
 define void @ql_vec_grow_container_2_free__inst_Int({ ptr, i64, i64 } %arg0) {
 entry:
   %l1_self = alloca { ptr, i64, i64 }
-  %l2__t0 = alloca ptr
-  %l3_raw = alloca ptr
+  %l2__drop_flag_self_ = alloca i1
+  %l3__t0 = alloca ptr
+  %l4_raw = alloca ptr
   store { ptr, i64, i64 } %arg0, ptr %l1_self
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_self_
   %t0 = getelementptr inbounds { ptr, i64, i64 }, ptr %l1_self, i32 0, i32 0
   %t1 = load ptr, ptr %t0
-  store ptr %t1, ptr %l2__t0
-  %t2 = load ptr, ptr %l2__t0
-  store ptr %t2, ptr %l3_raw
-  %t3 = load ptr, ptr %l3_raw
+  store ptr %t1, ptr %l3__t0
+  %t2 = load ptr, ptr %l3__t0
+  store ptr %t2, ptr %l4_raw
+  %t3 = load ptr, ptr %l4_raw
   call void @free(ptr %t3)
   br label %bb2
 bb1:
   ret void
 bb2:
+  %t4 = load i1, ptr %l2__drop_flag_self_
+  br i1 %t4, label %bb3, label %bb4
+bb3:
+  br label %bb4
+bb4:
   br label %bb1
 }
 

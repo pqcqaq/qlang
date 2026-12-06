@@ -7,102 +7,178 @@ define i1 @ql_nested_deferred_instantiation_1_inner__inst_Bool({ i1 } %arg0) {
 entry:
   %l0__return = alloca i1
   %l1_wrapped = alloca { i1 }
+  %l2__drop_flag_wrapped_ = alloca i1
   store { i1 } %arg0, ptr %l1_wrapped
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_wrapped_
   %t0 = getelementptr inbounds { i1 }, ptr %l1_wrapped, i32 0, i32 0
   %t1 = load i1, ptr %t0
   store i1 %t1, ptr %l0__return
-  br label %bb1
+  %t2 = load i1, ptr %l2__drop_flag_wrapped_
+  br i1 %t2, label %bb2, label %bb3
 bb1:
-  %t2 = load i1, ptr %l0__return
-  ret i1 %t2
+  %t3 = load i1, ptr %l0__return
+  ret i1 %t3
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_nested_deferred_instantiation_1_inner__inst_Int({ i64 } %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_wrapped = alloca { i64 }
+  %l2__drop_flag_wrapped_ = alloca i1
   store { i64 } %arg0, ptr %l1_wrapped
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_wrapped_
   %t0 = getelementptr inbounds { i64 }, ptr %l1_wrapped, i32 0, i32 0
   %t1 = load i64, ptr %t0
   store i64 %t1, ptr %l0__return
-  br label %bb1
+  %t2 = load i1, ptr %l2__drop_flag_wrapped_
+  br i1 %t2, label %bb2, label %bb3
 bb1:
-  %t2 = load i64, ptr %l0__return
-  ret i64 %t2
+  %t3 = load i64, ptr %l0__return
+  ret i64 %t3
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_nested_deferred_instantiation_2_outer__inst_Bool(i1 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i1
-  %l2__t0 = alloca { i1 }
-  %l3_wrapped = alloca { i1 }
-  %l4__t1 = alloca i1
-  %l5_back = alloca i1
-  %l6__t2 = alloca i1
-  %l7_again = alloca i1
+  %l2__drop_flag_value_ = alloca i1
+  %l3__t0 = alloca { i1 }
+  %l4_wrapped = alloca { i1 }
+  %l5__drop_flag_wrapped_ = alloca i1
+  %l6__t1 = alloca i1
+  %l7_back = alloca i1
+  %l8__drop_flag_back_ = alloca i1
+  %l9__t2 = alloca i1
+  %l10_again = alloca i1
+  %l11__drop_flag_again_ = alloca i1
   store i1 %arg0, ptr %l1_value
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_value_
   %t0 = load i1, ptr %l1_value
   %t1 = insertvalue { i1 } undef, i1 %t0, 0
-  store { i1 } %t1, ptr %l2__t0
-  %t2 = load { i1 }, ptr %l2__t0
-  store { i1 } %t2, ptr %l3_wrapped
-  %t3 = load { i1 }, ptr %l3_wrapped
+  store { i1 } %t1, ptr %l3__t0
+  %t2 = load { i1 }, ptr %l3__t0
+  store { i1 } %t2, ptr %l4_wrapped
+  store i1 true, ptr %l5__drop_flag_wrapped_
+  store i1 false, ptr %l5__drop_flag_wrapped_
+  %t3 = load { i1 }, ptr %l4_wrapped
   %t4 = call i1 @ql_nested_deferred_instantiation_1_inner__inst_Bool({ i1 } %t3)
-  store i1 %t4, ptr %l4__t1
-  %t5 = load i1, ptr %l4__t1
-  store i1 %t5, ptr %l5_back
-  %t6 = load { i1 }, ptr %l3_wrapped
+  store i1 %t4, ptr %l6__t1
+  %t5 = load i1, ptr %l6__t1
+  store i1 %t5, ptr %l7_back
+  store i1 true, ptr %l8__drop_flag_back_
+  store i1 false, ptr %l5__drop_flag_wrapped_
+  %t6 = load { i1 }, ptr %l4_wrapped
   %t7 = call i1 @ql_nested_deferred_instantiation_1_inner__inst_Bool({ i1 } %t6)
-  store i1 %t7, ptr %l6__t2
-  %t8 = load i1, ptr %l6__t2
-  store i1 %t8, ptr %l7_again
+  store i1 %t7, ptr %l9__t2
+  %t8 = load i1, ptr %l9__t2
+  store i1 %t8, ptr %l10_again
+  store i1 true, ptr %l11__drop_flag_again_
+  store i1 false, ptr %l11__drop_flag_again_
   store i64 1, ptr %l0__return
-  br label %bb1
+  %t9 = load i1, ptr %l11__drop_flag_again_
+  br i1 %t9, label %bb2, label %bb3
 bb1:
-  %t9 = load i64, ptr %l0__return
-  ret i64 %t9
+  %t10 = load i64, ptr %l0__return
+  ret i64 %t10
+bb2:
+  br label %bb3
+bb3:
+  %t11 = load i1, ptr %l8__drop_flag_back_
+  br i1 %t11, label %bb4, label %bb5
+bb4:
+  br label %bb5
+bb5:
+  %t12 = load i1, ptr %l5__drop_flag_wrapped_
+  br i1 %t12, label %bb6, label %bb7
+bb6:
+  br label %bb7
+bb7:
+  %t13 = load i1, ptr %l2__drop_flag_value_
+  br i1 %t13, label %bb8, label %bb9
+bb8:
+  br label %bb9
+bb9:
+  br label %bb1
 }
 
 define i64 @ql_nested_deferred_instantiation_2_outer__inst_Int(i64 %arg0) {
 entry:
   %l0__return = alloca i64
   %l1_value = alloca i64
-  %l2__t0 = alloca { i64 }
-  %l3_wrapped = alloca { i64 }
-  %l4__t1 = alloca i64
-  %l5_back = alloca i64
-  %l6__t2 = alloca i64
-  %l7_again = alloca i64
+  %l2__drop_flag_value_ = alloca i1
+  %l3__t0 = alloca { i64 }
+  %l4_wrapped = alloca { i64 }
+  %l5__drop_flag_wrapped_ = alloca i1
+  %l6__t1 = alloca i64
+  %l7_back = alloca i64
+  %l8__drop_flag_back_ = alloca i1
+  %l9__t2 = alloca i64
+  %l10_again = alloca i64
+  %l11__drop_flag_again_ = alloca i1
   store i64 %arg0, ptr %l1_value
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_value_
   %t0 = load i64, ptr %l1_value
   %t1 = insertvalue { i64 } undef, i64 %t0, 0
-  store { i64 } %t1, ptr %l2__t0
-  %t2 = load { i64 }, ptr %l2__t0
-  store { i64 } %t2, ptr %l3_wrapped
-  %t3 = load { i64 }, ptr %l3_wrapped
+  store { i64 } %t1, ptr %l3__t0
+  %t2 = load { i64 }, ptr %l3__t0
+  store { i64 } %t2, ptr %l4_wrapped
+  store i1 true, ptr %l5__drop_flag_wrapped_
+  store i1 false, ptr %l5__drop_flag_wrapped_
+  %t3 = load { i64 }, ptr %l4_wrapped
   %t4 = call i64 @ql_nested_deferred_instantiation_1_inner__inst_Int({ i64 } %t3)
-  store i64 %t4, ptr %l4__t1
-  %t5 = load i64, ptr %l4__t1
-  store i64 %t5, ptr %l5_back
-  %t6 = load { i64 }, ptr %l3_wrapped
+  store i64 %t4, ptr %l6__t1
+  %t5 = load i64, ptr %l6__t1
+  store i64 %t5, ptr %l7_back
+  store i1 true, ptr %l8__drop_flag_back_
+  store i1 false, ptr %l5__drop_flag_wrapped_
+  %t6 = load { i64 }, ptr %l4_wrapped
   %t7 = call i64 @ql_nested_deferred_instantiation_1_inner__inst_Int({ i64 } %t6)
-  store i64 %t7, ptr %l6__t2
-  %t8 = load i64, ptr %l6__t2
-  store i64 %t8, ptr %l7_again
+  store i64 %t7, ptr %l9__t2
+  %t8 = load i64, ptr %l9__t2
+  store i64 %t8, ptr %l10_again
+  store i1 true, ptr %l11__drop_flag_again_
+  store i1 false, ptr %l11__drop_flag_again_
   store i64 1, ptr %l0__return
-  br label %bb1
+  %t9 = load i1, ptr %l11__drop_flag_again_
+  br i1 %t9, label %bb2, label %bb3
 bb1:
-  %t9 = load i64, ptr %l0__return
-  ret i64 %t9
+  %t10 = load i64, ptr %l0__return
+  ret i64 %t10
+bb2:
+  br label %bb3
+bb3:
+  %t11 = load i1, ptr %l8__drop_flag_back_
+  br i1 %t11, label %bb4, label %bb5
+bb4:
+  br label %bb5
+bb5:
+  %t12 = load i1, ptr %l5__drop_flag_wrapped_
+  br i1 %t12, label %bb6, label %bb7
+bb6:
+  br label %bb7
+bb7:
+  %t13 = load i1, ptr %l2__drop_flag_value_
+  br i1 %t13, label %bb8, label %bb9
+bb8:
+  br label %bb9
+bb9:
+  br label %bb1
 }
 
 define i64 @ql_nested_deferred_instantiation_3_main() {

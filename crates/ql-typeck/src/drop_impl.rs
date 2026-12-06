@@ -6,7 +6,7 @@
 //! its `drop` method, so later stages can call the destructor by id instead of by
 //! name (`Drop::drop` deliberately does not participate in method lookup).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ql_ast::{Path, ReceiverKind};
 use ql_diagnostics::{Diagnostic, Label};
@@ -15,7 +15,9 @@ use ql_resolve::{BuiltinType, ResolutionMap};
 use ql_span::Span;
 
 use crate::checker::{MemberTarget, MethodTarget};
-use crate::types::{Ty, item_display_name, lower_type};
+use crate::types::{
+    Ty, TyArrayLen, item_display_name, lower_type, substitute_generic_ty,
+};
 
 /// Name of the compiler-known trait that marks a type as having a destructor.
 pub(crate) const DROP_TRAIT_NAME: &str = "Drop";
@@ -43,19 +45,42 @@ fn destructor_args(target_ty: &Ty) -> Vec<Ty> {
 /// The arguments are part of the key because a destructor destroys the type it
 /// is declared for: `impl Drop for Holder[Int]` describes how to destroy a
 /// `Holder[Int]`, and hands a `Holder[Bool]`'s bytes to a body that writes
-/// them as an `i64` if it is allowed to answer for one.
+/// them as an `i64` if it is allowed to answer for one. A generic
+/// `impl[T] Drop for Holder[T]` is only a template, so its concrete targets are
+/// resolved from the types the program actually names and stored in `targets`
+/// like any other destructor.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DropImpls {
     targets: HashMap<(ItemId, Vec<Ty>), MethodTarget>,
-    /// Every item whose values own something at all: one that holds a field
-    /// which does. A value of such a type is destroyed on scope exit even when
-    /// the type declares no destructor of its own, because its fields are.
-    ///
-    /// This is a property of the declaration, so it holds for every
-    /// instantiation: `struct Holder[T] { file: File, tag: T }` owns a file
-    /// whatever `T` is. An `impl Drop` is not a property of the declaration
-    /// but of one type, so it is kept in `targets` instead.
-    owning_items: HashSet<ItemId>,
+    /// The fields of every aggregate declaration, with its type parameters still
+    /// named. A declaration owns something through its fields, so this is what
+    /// makes `struct Wrapper { file: File }` droppable and, once substituted,
+    /// what makes `struct Holder[T] { value: T }` droppable at `Holder[File]`.
+    declarations: HashMap<ItemId, DeclarationGlue>,
+    /// The generic `impl Drop`s before their type arguments are pinned, in
+    /// declaration order. They provide a destructor for the concrete types
+    /// resolved into `targets`, not for a type parameter.
+    generic_targets: Vec<GenericDropTarget>,
+}
+
+/// The field types of one declaration, for the transitive `needs_drop` question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DeclarationGlue {
+    /// The declaration's type parameters, in order, so arguments can be pinned.
+    generics: Vec<String>,
+    /// Struct fields, or every enum variant's payload fields.
+    fields: Vec<Ty>,
+}
+
+/// One generic `impl Drop for Item[T]`, waiting for a concrete instantiation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GenericDropTarget {
+    item_id: ItemId,
+    /// The implementation's type parameters, all of which the target must name.
+    generics: Vec<String>,
+    /// The target's type arguments as written, e.g. `[T]`.
+    pattern_args: Vec<Ty>,
+    target: MethodTarget,
 }
 
 impl DropImpls {
@@ -63,36 +88,76 @@ impl DropImpls {
         self.targets.insert((item_id, args), target);
     }
 
-    /// Record every type that owns something, so `needs_drop` can answer for an
-    /// aggregate that declares no destructor of its own.
-    fn collect_owning_items(&mut self, module: &Module, resolution: &ResolutionMap) {
-        // Seeded empty on purpose: "this declaration owns something" comes only
-        // from its fields. An `impl Drop` on one type is not a property of the
-        // declaration, so it must not mark the other instantiations; `needs_drop`
-        // asks `targets` about the exact type as well.
-        self.owning_items.clear();
-        loop {
-            let mut changed = false;
-            for &item_id in &module.items {
-                if self.owning_items.contains(&item_id) {
-                    continue;
+    /// Record the field types of every declaration, so `needs_drop` can answer
+    /// for an aggregate that declares no destructor of its own.
+    ///
+    /// This is a property of the declaration, so it holds for every
+    /// instantiation: `struct Holder[T] { file: File, tag: T }` owns a file
+    /// whatever `T` is. An `impl Drop` is not a property of the declaration but
+    /// of one type, so it is kept in `targets` instead.
+    fn collect_declarations(&mut self, module: &Module, resolution: &ResolutionMap) {
+        self.declarations.clear();
+        for &item_id in &module.items {
+            let (generics, fields) = match &module.item(item_id).kind {
+                ItemKind::Struct(struct_decl) => (
+                    struct_decl
+                        .generics
+                        .iter()
+                        .map(|generic| generic.name.clone())
+                        .collect::<Vec<_>>(),
+                    struct_decl
+                        .fields
+                        .iter()
+                        .map(|field| lower_type(module, resolution, field.ty))
+                        .collect::<Vec<_>>(),
+                ),
+                ItemKind::Enum(enum_decl) => {
+                    let mut fields = Vec::new();
+                    for variant in &enum_decl.variants {
+                        match &variant.fields {
+                            VariantFields::Struct(variant_fields) => fields.extend(
+                                variant_fields
+                                    .iter()
+                                    .map(|field| lower_type(module, resolution, field.ty)),
+                            ),
+                            VariantFields::Tuple(items) => fields.extend(
+                                items
+                                    .iter()
+                                    .map(|&item| lower_type(module, resolution, item)),
+                            ),
+                            VariantFields::Unit => {}
+                        }
+                    }
+                    (
+                        enum_decl
+                            .generics
+                            .iter()
+                            .map(|generic| generic.name.clone())
+                            .collect::<Vec<_>>(),
+                        fields,
+                    )
                 }
-                let ItemKind::Struct(struct_decl) = &module.item(item_id).kind else {
-                    continue;
-                };
-                let owns = struct_decl.fields.iter().any(|field| {
-                    let field_ty = lower_type(module, resolution, field.ty);
-                    self.needs_drop(&field_ty)
-                });
-                if owns {
-                    self.owning_items.insert(item_id);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
+                _ => continue,
+            };
+            self.declarations
+                .insert(item_id, DeclarationGlue { generics, fields });
         }
+    }
+
+    /// The substitution pinning `item_id`'s type parameters to `args`.
+    fn substitutions(&self, item_id: ItemId, args: &[Ty]) -> Option<BTreeMap<String, Ty>> {
+        let declaration = self.declarations.get(&item_id)?;
+        if declaration.generics.len() != args.len() {
+            return None;
+        }
+        Some(
+            declaration
+                .generics
+                .iter()
+                .cloned()
+                .zip(args.iter().cloned())
+                .collect(),
+        )
     }
 
     /// Whether `item_id` declares an `impl Drop` for any type arguments.
@@ -100,6 +165,10 @@ impl DropImpls {
         self.targets
             .keys()
             .any(|(candidate, _)| *candidate == item_id)
+            || self
+                .generic_targets
+                .iter()
+                .any(|generic| generic.item_id == item_id)
     }
 
     /// Whether `ty` owns something, so leaving a scope must destroy it.
@@ -118,13 +187,44 @@ impl DropImpls {
     /// destroyed element by element. An array of unknown length has no layout to
     /// walk, so it claims nothing.
     pub fn needs_drop(&self, ty: &Ty) -> bool {
+        self.needs_drop_inner(ty, &mut HashSet::new())
+    }
+
+    fn needs_drop_inner(&self, ty: &Ty, visiting: &mut HashSet<ItemId>) -> bool {
         match ty {
             Ty::Item { item_id, args, .. } => {
-                self.owning_items.contains(item_id)
-                    || self.targets.contains_key(&(*item_id, args.clone()))
+                if self.targets.contains_key(&(*item_id, args.clone())) {
+                    return true;
+                }
+                if self.generic_target(*item_id, args).is_some() {
+                    return true;
+                }
+                if !visiting.insert(*item_id) {
+                    // Declarations cannot contain themselves by value, so a cycle
+                    // here means a poisoned table; claiming "no drop" is safe
+                    // because a real owner was already found on the way down.
+                    return false;
+                }
+                let owns = self
+                    .substitutions(*item_id, args)
+                    .map(|substitutions| {
+                        self.declarations[item_id].fields.iter().any(|field| {
+                            self.needs_drop_inner(
+                                &substitute_generic_ty(field.clone(), &substitutions),
+                                visiting,
+                            )
+                        })
+                    })
+                    .unwrap_or(false);
+                visiting.remove(item_id);
+                owns
             }
-            Ty::Array { element, len } => len.as_known().is_some() && self.needs_drop(element),
-            Ty::Tuple(items) => items.iter().any(|item| self.needs_drop(item)),
+            Ty::Array { element, len } => {
+                len.as_known().is_some() && self.needs_drop_inner(element, visiting)
+            }
+            Ty::Tuple(items) => items
+                .iter()
+                .any(|item| self.needs_drop_inner(item, visiting)),
             _ => false,
         }
     }
@@ -134,14 +234,36 @@ impl DropImpls {
     ///
     /// The match is exact on the type arguments: `impl Drop for Holder[Int]` is
     /// the destructor of `Holder[Int]` and of nothing else, so a `Holder[Bool]`
-    /// has no destructor and is destroyed field by field instead. An aggregate
-    /// without an implementation of its own has no destructor to call at all: its
-    /// fields are destroyed one by one.
+    /// has no destructor and is destroyed field by field instead. A generic
+    /// `impl[T] Drop for Holder[T]` answers only for the instantiations resolved
+    /// into `targets`, which is where the program's concrete types are known.
     pub fn method(&self, ty: &Ty) -> Option<MethodTarget> {
         let Ty::Item { item_id, args, .. } = ty else {
             return None;
         };
-        self.targets.get(&(*item_id, args.clone())).copied()
+        if let Some(target) = self.targets.get(&(*item_id, args.clone())) {
+            return Some(*target);
+        }
+        self.generic_target(*item_id, args)
+    }
+
+    /// The destructor a generic `impl Drop` provides for this exact type.
+    fn generic_target(&self, item_id: ItemId, args: &[Ty]) -> Option<MethodTarget> {
+        for generic in &self.generic_targets {
+            if generic.item_id != item_id || generic.pattern_args.len() != args.len() {
+                continue;
+            }
+            let mut bindings = BTreeMap::new();
+            let matches = generic
+                .pattern_args
+                .iter()
+                .zip(args.iter())
+                .all(|(pattern, arg)| unify_generic(pattern, arg, &mut bindings));
+            if matches && bindings.len() == generic.generics.len() {
+                return Some(generic.target);
+            }
+        }
+        None
     }
 
     /// Every target type together with the `drop` method implementing it.
@@ -152,7 +274,147 @@ impl DropImpls {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.targets.is_empty()
+        self.targets.is_empty() && self.generic_targets.is_empty()
+    }
+
+    /// Resolve every generic `impl Drop` at the concrete types the program
+    /// actually names, plus the types reachable through their fields.
+    ///
+    /// A generic implementation is not a destructor of any type: it becomes one
+    /// at an instantiation. Instantiations are only visible where a value of the
+    /// instantiated type appears, so this is the set of types the type checker
+    /// assigned to expressions, patterns, and locals, closed over field, array,
+    /// and tuple element types. That is exactly the set code generation can
+    /// monomorphize a destructor body for, so a type outside it stays
+    /// destructor-less field by field instead of referring to a missing symbol.
+    fn register_generic_targets(&mut self, known_types: &[Ty]) {
+        if self.generic_targets.is_empty() {
+            return;
+        }
+        let generic_targets = self.generic_targets.clone();
+        let mut work = known_types.to_vec();
+        let mut seen = HashSet::new();
+        while let Some(ty) = work.pop() {
+            if !seen.insert(ty.clone()) {
+                continue;
+            }
+            match &ty {
+                Ty::Item { item_id, args, .. } => {
+                    for generic in &generic_targets {
+                        if generic.item_id != *item_id || generic.pattern_args.len() != args.len()
+                        {
+                            continue;
+                        }
+                        let mut bindings = BTreeMap::new();
+                        let matches = generic
+                            .pattern_args
+                            .iter()
+                            .zip(args.iter())
+                            .all(|(pattern, arg)| unify_generic(pattern, arg, &mut bindings));
+                        if matches && bindings.len() == generic.generics.len() {
+                            self.targets
+                                .entry((*item_id, args.clone()))
+                                .or_insert(generic.target);
+                        }
+                    }
+                    if let Some(substitutions) = self.substitutions(*item_id, args) {
+                        let fields = self.declarations[item_id].fields.clone();
+                        for field in fields {
+                            work.push(substitute_generic_ty(field, &substitutions));
+                        }
+                    }
+                }
+                Ty::Array { element, .. } => work.push((**element).clone()),
+                Ty::Tuple(items) => work.extend(items.iter().cloned()),
+                Ty::Pointer { inner, .. } => work.push((**inner).clone()),
+                Ty::TaskHandle(inner) => work.push((**inner).clone()),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Bind `pattern`'s type parameters against one concrete instantiation.
+///
+/// Returns false as soon as the shapes differ or one parameter would have to be
+/// two different types at once, so `Pair[T, T]` does not answer for
+/// `Pair[Int, Bool]`.
+fn unify_generic(pattern: &Ty, concrete: &Ty, bindings: &mut BTreeMap<String, Ty>) -> bool {
+    match pattern {
+        Ty::Generic(name) => match bindings.get(name) {
+            Some(bound) => bound == concrete,
+            None => {
+                bindings.insert(name.clone(), concrete.clone());
+                true
+            }
+        },
+        Ty::Array { element, len } => match concrete {
+            Ty::Array {
+                element: concrete_element,
+                len: concrete_len,
+            } => {
+                let length_matches =
+                    matches!(len, TyArrayLen::Generic(_)) || len == concrete_len;
+                length_matches && unify_generic(element, concrete_element, bindings)
+            }
+            _ => false,
+        },
+        Ty::Item { item_id, args, .. } => match concrete {
+            Ty::Item {
+                item_id: concrete_item,
+                args: concrete_args,
+                ..
+            } => {
+                *item_id == *concrete_item
+                    && args.len() == concrete_args.len()
+                    && args
+                        .iter()
+                        .zip(concrete_args.iter())
+                        .all(|(pattern, arg)| unify_generic(pattern, arg, bindings))
+            }
+            _ => false,
+        },
+        Ty::Pointer { inner, .. } => match concrete {
+            Ty::Pointer {
+                inner: concrete_inner,
+                ..
+            } => unify_generic(inner, concrete_inner, bindings),
+            _ => false,
+        },
+        Ty::Tuple(items) => match concrete {
+            Ty::Tuple(concrete_items) => {
+                items.len() == concrete_items.len()
+                    && items
+                        .iter()
+                        .zip(concrete_items.iter())
+                        .all(|(pattern, arg)| unify_generic(pattern, arg, bindings))
+            }
+            _ => false,
+        },
+        other => other == concrete,
+    }
+}
+
+/// Whether `ty` mentions the type parameter `name` anywhere.
+fn ty_mentions_generic(ty: &Ty, name: &str) -> bool {
+    match ty {
+        Ty::Generic(candidate) => candidate == name,
+        Ty::Array { element, len } => {
+            ty_mentions_generic(element, name)
+                || matches!(len, TyArrayLen::Generic(candidate) if candidate == name)
+        }
+        Ty::Item { args, .. } | Ty::Import { args, .. } | Ty::Named { args, .. } => {
+            args.iter().any(|arg| ty_mentions_generic(arg, name))
+        }
+        Ty::Pointer { inner, .. } | Ty::TaskHandle(inner) => ty_mentions_generic(inner, name),
+        Ty::Tuple(items) => items.iter().any(|item| ty_mentions_generic(item, name)),
+        Ty::Callable { params, ret } => {
+            params
+                .iter()
+                .any(|param| ty_mentions_generic(param, name))
+                || ty_mentions_generic(ret, name)
+        }
+        Ty::Unknown | Ty::Builtin(_) => false,
     }
 }
 
@@ -166,11 +428,13 @@ pub fn check_module(
     module: &Module,
     resolution: &ResolutionMap,
     member_targets: &HashMap<ExprId, MemberTarget>,
+    known_types: &[Ty],
 ) -> (Vec<Diagnostic>, DropImpls) {
     let mut checker = Checker {
         module,
         resolution,
         member_targets,
+        known_types,
         diagnostics: Vec::new(),
         drop_impls: DropImpls::default(),
         drop_target_spans: HashMap::new(),
@@ -192,6 +456,9 @@ struct Checker<'a> {
     module: &'a Module,
     resolution: &'a ResolutionMap,
     member_targets: &'a HashMap<ExprId, MemberTarget>,
+    /// Every type the typing pass assigned to an expression, pattern, or local:
+    /// the concrete instantiations a generic `impl Drop` can become.
+    known_types: &'a [Ty],
     diagnostics: Vec<Diagnostic>,
     drop_impls: DropImpls,
     drop_target_spans: HashMap<DropKey, Span>,
@@ -202,7 +469,8 @@ impl<'a> Checker<'a> {
         self.check_trait_declarations();
         self.check_drop_impls();
         self.drop_impls
-            .collect_owning_items(self.module, self.resolution);
+            .collect_declarations(self.module, self.resolution);
+        self.drop_impls.register_generic_targets(self.known_types);
         self.check_owning_receivers();
         self.check_inherent_drop_methods();
         self.check_drop_used_as_a_type();
@@ -216,7 +484,7 @@ impl<'a> Checker<'a> {
     /// A `self` receiver is a bit-copy; `move self` transfers ownership and
     /// `var self` borrows in place. Neither copies, so both stay allowed.
     fn check_owning_receivers(&mut self) {
-        if self.drop_impls.is_empty() && self.drop_impls.owning_items.is_empty() {
+        if self.drop_impls.is_empty() && self.drop_impls.declarations.is_empty() {
             return;
         }
 
@@ -227,7 +495,7 @@ impl<'a> Checker<'a> {
                 _ => continue,
             };
             let target_ty = lower_type(self.module, self.resolution, target);
-            if !self.drop_impls.needs_drop(&target_ty) {
+            if !self.owns_any_instantiation(&target_ty) {
                 continue;
             }
             let Some(target_item) = target_item_id(&target_ty) else {
@@ -265,6 +533,31 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+    }
+
+    /// Whether values of `target_ty` own something in an instantiation the
+    /// program names.
+    ///
+    /// The receiver rule is checked on a declaration, but `impl[T] Holder[T] {
+    /// fn peek(self) }` copies a `Holder[T]`, and whether that copy is unsound
+    /// depends on what `T` becomes. So the concrete types the program uses decide
+    /// it: a declaration no instantiation makes owning keeps its read-only
+    /// receivers.
+    fn owns_any_instantiation(&self, target_ty: &Ty) -> bool {
+        if !target_ty.contains_generic() {
+            return self.drop_impls.needs_drop(target_ty);
+        }
+        let Ty::Item { item_id, .. } = target_ty else {
+            return false;
+        };
+        self.known_types.iter().any(|known| {
+            matches!(known, Ty::Item { item_id: known_item, .. } if known_item == item_id)
+                && {
+                    let mut bindings = BTreeMap::new();
+                    unify_generic(target_ty, known, &mut bindings)
+                }
+                && self.drop_impls.needs_drop(known)
+        })
     }
 
     /// The destructor has no callable name: a `Drop` implementation's `drop`
@@ -357,19 +650,23 @@ impl<'a> Checker<'a> {
         let ItemKind::Impl(impl_block) = &self.module.item(item_id).kind else {
             return;
         };
-        if !impl_block.generics.is_empty() {
-            let generics = impl_block
-                .generics
-                .iter()
-                .map(|generic| generic.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
+        let generics = impl_block
+            .generics
+            .iter()
+            .map(|generic| generic.name.clone())
+            .collect::<Vec<_>>();
+        let unused_generic = impl_block
+            .generics
+            .iter()
+            .find(|generic| !ty_mentions_generic(&target_ty, &generic.name))
+            .map(|generic| (generic.name.clone(), generic.name_span));
+        if let Some((name, span)) = unused_generic {
             self.diagnostics.push(
                 Diagnostic::error(format!(
-                    "generic `{DROP_TRAIT_NAME}` implementations are not supported yet: \
-                     `impl[{generics}] {DROP_TRAIT_NAME} for ...` has no monomorphized destructor"
+                    "the generic parameter `{name}` does not appear in the `{DROP_TRAIT_NAME}` \
+                     target type, so it does not identify a destructor"
                 ))
-                .with_label(Label::new(impl_span).with_message("this implementation")),
+                .with_label(Label::new(span).with_message("this parameter")),
             );
             return;
         }
@@ -382,19 +679,7 @@ impl<'a> Checker<'a> {
         };
 
         let drop_key = (target_item, destructor_args(&target_ty));
-        if let Some(first_span) = self.drop_target_spans.get(&drop_key) {
-            let display = item_display_name(self.module, target_item);
-            self.diagnostics.push(
-                Diagnostic::error(format!(
-                    "`{display}` already has a `{DROP_TRAIT_NAME}` implementation"
-                ))
-                .with_label(Label::new(impl_span).with_message("duplicate implementation"))
-                .with_label(
-                    Label::new(*first_span)
-                        .secondary()
-                        .with_message("first implementation here"),
-                ),
-            );
+        if self.report_duplicate_target(target_item, &drop_key, impl_span) {
             return;
         }
 
@@ -403,16 +688,50 @@ impl<'a> Checker<'a> {
             return;
         };
 
-        let (_, args) = drop_key.clone();
-        self.drop_target_spans.insert(drop_key, impl_span);
-        self.drop_impls.insert(
-            target_item,
-            args,
-            MethodTarget {
+        let method_target = MethodTarget {
+            item_id,
+            method_index,
+        };
+        self.drop_target_spans.insert(drop_key.clone(), impl_span);
+        if generics.is_empty() {
+            let (item_id, args) = drop_key;
+            self.drop_impls.insert(item_id, args, method_target);
+        } else {
+            // A generic implementation is a template: it only becomes the
+            // destructor of the concretely instantiated types the program uses.
+            let (item_id, pattern_args) = drop_key;
+            self.drop_impls.generic_targets.push(GenericDropTarget {
                 item_id,
-                method_index,
-            },
+                generics,
+                pattern_args,
+                target: method_target,
+            });
+        }
+    }
+
+    /// Report `drop_key` already having a `Drop` implementation, if it does.
+    fn report_duplicate_target(
+        &mut self,
+        target_item: ItemId,
+        drop_key: &DropKey,
+        impl_span: Span,
+    ) -> bool {
+        let Some(first_span) = self.drop_target_spans.get(drop_key) else {
+            return false;
+        };
+        let display = item_display_name(self.module, target_item);
+        self.diagnostics.push(
+            Diagnostic::error(format!(
+                "`{display}` already has a `{DROP_TRAIT_NAME}` implementation"
+            ))
+            .with_label(Label::new(impl_span).with_message("duplicate implementation"))
+            .with_label(
+                Label::new(*first_span)
+                    .secondary()
+                    .with_message("first implementation here"),
+            ),
         );
+        true
     }
 
     /// Reject a `Drop` implementation whose target type cannot own a destructor.
@@ -431,8 +750,9 @@ impl<'a> Checker<'a> {
                  not for the dependency type `{path}`"
             )),
             Ty::Generic(name) => Diagnostic::error(format!(
-                "generic `{DROP_TRAIT_NAME}` implementations are not supported yet: \
-                 `{name}` is a generic parameter"
+                "`{DROP_TRAIT_NAME}` cannot be implemented for the generic parameter \
+                 `{name}` itself; implement it for the type that holds the parameter, \
+                 for example `impl[T] {DROP_TRAIT_NAME} for Holder[T]`"
             )),
             Ty::Named { path, .. } if path == DROP_TRAIT_NAME => Diagnostic::error(format!(
                 "`{DROP_TRAIT_NAME}` cannot implement `{DROP_TRAIT_NAME}`: it is a trait, not a type"

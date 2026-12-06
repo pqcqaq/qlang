@@ -7,49 +7,73 @@ define [3 x i64] @ql_generic_array_length_0_identity__inst_Int_len3([3 x i64] %a
 entry:
   %l0__return = alloca [3 x i64]
   %l1_values = alloca [3 x i64]
+  %l2__drop_flag_values_ = alloca i1
   store [3 x i64] %arg0, ptr %l1_values
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_values_
   %t0 = load [3 x i64], ptr %l1_values
   store [3 x i64] %t0, ptr %l0__return
-  br label %bb1
+  store i1 false, ptr %l2__drop_flag_values_
+  %t1 = load i1, ptr %l2__drop_flag_values_
+  br i1 %t1, label %bb2, label %bb3
 bb1:
-  %t1 = load [3 x i64], ptr %l0__return
-  ret [3 x i64] %t1
+  %t2 = load [3 x i64], ptr %l0__return
+  ret [3 x i64] %t2
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define [4 x i64] @ql_generic_array_length_0_identity__inst_Int_len4([4 x i64] %arg0) {
 entry:
   %l0__return = alloca [4 x i64]
   %l1_values = alloca [4 x i64]
+  %l2__drop_flag_values_ = alloca i1
   store [4 x i64] %arg0, ptr %l1_values
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_values_
   %t0 = load [4 x i64], ptr %l1_values
   store [4 x i64] %t0, ptr %l0__return
-  br label %bb1
+  store i1 false, ptr %l2__drop_flag_values_
+  %t1 = load i1, ptr %l2__drop_flag_values_
+  br i1 %t1, label %bb2, label %bb3
 bb1:
-  %t1 = load [4 x i64], ptr %l0__return
-  ret [4 x i64] %t1
+  %t2 = load [4 x i64], ptr %l0__return
+  ret [4 x i64] %t2
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define [4 x i64] @ql_generic_array_length_1_forward__inst_Int_len4([4 x i64] %arg0) {
 entry:
   %l0__return = alloca [4 x i64]
   %l1_values = alloca [4 x i64]
-  %l2__t0 = alloca [4 x i64]
+  %l2__drop_flag_values_ = alloca i1
+  %l3__t0 = alloca [4 x i64]
   store [4 x i64] %arg0, ptr %l1_values
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_values_
+  store i1 false, ptr %l2__drop_flag_values_
   %t0 = load [4 x i64], ptr %l1_values
   %t1 = call [4 x i64] @ql_generic_array_length_0_identity__inst_Int_len4([4 x i64] %t0)
-  store [4 x i64] %t1, ptr %l2__t0
-  %t2 = load [4 x i64], ptr %l2__t0
+  store [4 x i64] %t1, ptr %l3__t0
+  %t2 = load [4 x i64], ptr %l3__t0
   store [4 x i64] %t2, ptr %l0__return
-  br label %bb1
+  %t3 = load i1, ptr %l2__drop_flag_values_
+  br i1 %t3, label %bb2, label %bb3
 bb1:
-  %t3 = load [4 x i64], ptr %l0__return
-  ret [4 x i64] %t3
+  %t4 = load [4 x i64], ptr %l0__return
+  ret [4 x i64] %t4
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_generic_array_length_2_main() {

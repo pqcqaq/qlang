@@ -187,6 +187,7 @@ impl MirBody {
             .iter()
             .filter_map(|cleanup| match &self.cleanup(*cleanup).kind {
                 crate::CleanupKind::Drop { local } => Some(*local),
+                crate::CleanupKind::DropPlace { .. } => None,
                 crate::CleanupKind::Defer { .. } => None,
             })
     }

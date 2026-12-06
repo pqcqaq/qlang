@@ -684,7 +684,7 @@ fn main() -> Int {
 }
 
 #[test]
-fn a_value_inside_an_enum_variant_stays_owned_by_its_local() {
+fn a_value_inside_an_enum_variant_moves_ownership_to_the_local() {
     let source = r#"
 struct Guard { tag: Int }
 enum Slot { Empty, Full { value: Guard } }
@@ -710,16 +710,16 @@ fn main() -> Int {
         .expect("`guard` should have a drop flag");
 
     assert!(
-        !rendered.contains(&format!(
+        rendered.contains(&format!(
             "assign l{}($drop_flag(guard)) = false",
             flag.index()
         )),
-        "an enum is not destroyed, so its local keeps the only destructor call:\n{rendered}"
+        "constructing an owning enum moves the payload out of its local:\n{rendered}"
     );
     let slot = local_named(main, "slot");
     assert!(
-        main.drop_flag(slot).is_none(),
-        "an enum is not destroyed at scope exit:\n{rendered}"
+        main.drop_flag(slot).is_some(),
+        "an owning enum is destroyed at scope exit:\n{rendered}"
     );
 }
 

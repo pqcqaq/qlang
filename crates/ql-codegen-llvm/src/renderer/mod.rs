@@ -109,6 +109,17 @@ struct TaskSpawnLowering<'a> {
     span: Span,
 }
 
+/// Address of a value the MIR does not name as a place.
+///
+/// Enum payload fields are reached through the variant tag and a pointer into
+/// the payload storage, never through a MIR projection, so their drop glue
+/// walks pointers instead of places.
+struct ValueSlot {
+    ptr: String,
+    llvm_ty: String,
+    ty: Ty,
+}
+
 impl<'a, 'b> FunctionRenderer<'a, 'b> {
     fn cleanup_binding(&self, local: hir::LocalId) -> Option<&LoweredValue> {
         self.cleanup_bindings
@@ -579,6 +590,10 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         match &self.body.cleanup(cleanup).kind {
             mir::CleanupKind::Defer { expr } => self.render_cleanup_expr(output, *expr, span),
             mir::CleanupKind::Drop { local } => self.render_drop_glue(output, *local, span),
+            mir::CleanupKind::DropPlace { place, ty } => {
+                let ty = self.prepared.signature.specialize_ty(ty);
+                self.render_value_drops(output, place, &ty, span);
+            }
         }
     }
 
@@ -589,6 +604,10 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
     /// value exactly like the `move self` receiver the method declares. The
     /// per-local drop flag guarded the call, so a value that moved away does not
     /// reach here and never gets destroyed twice.
+    ///
+    /// The type is read through the instantiation this body is being rendered
+    /// for: a generic body can only decide per instantiation whether the type
+    /// owns anything and which destructor answers for it.
     fn render_drop_glue(&mut self, output: &mut String, local: mir::LocalId, span: Span) {
         let place = mir::Place::local(local);
         let drop_ty = self
@@ -596,24 +615,29 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             .drop_type(local)
             .cloned()
             .expect("a drop cleanup should name the type of its local");
+        let drop_ty = self.prepared.signature.specialize_ty(&drop_ty);
         // An aggregate that owns a droppable field but declares no destructor of
         // its own has no `drop` method to call: destroying it means destroying
         // its fields, which is what makes `struct Wrapper { file: File }` sound
         // without an `impl Drop` on the wrapper.
-        if let Some(target) = self.body.drop_target(local) {
+        if let Some(target) = self.emitter.input.typeck.drop_impls().method(&drop_ty) {
             self.render_destructor_call(output, &place, target, &drop_ty, span);
         }
-        self.render_field_drops(output, &place, drop_ty, span);
+        self.render_field_drops(output, &place, &drop_ty, span);
     }
 
     /// Drop the droppable parts of the value at `place`, recursively.
-    fn render_field_drops(&mut self, output: &mut String, place: &mir::Place, ty: Ty, span: Span) {
+    fn render_field_drops(&mut self, output: &mut String, place: &mir::Place, ty: &Ty, span: Span) {
+        // The type is spelled in the generic body's names; turn it into the type
+        // of this instantiation before asking whether it owns anything.
+        let ty = self.prepared.signature.specialize_ty(ty);
         match &ty {
             Ty::Array { element, len } => {
                 let Some(len) = len.as_known() else {
                     return;
                 };
-                if !self.emitter.input.typeck.drop_impls().needs_drop(element) {
+                let element = self.prepared.signature.specialize_ty(element);
+                if !self.emitter.input.typeck.drop_impls().needs_drop(&element) {
                     return;
                 }
                 for index in 0..len {
@@ -628,11 +652,15 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                                 ty: BuiltinType::Int,
                             }),
                         )));
-                    self.render_value_drops(output, &element_place, element, span);
+                    self.render_value_drops(output, &element_place, &element, span);
                 }
                 return;
             }
             Ty::Tuple(items) => {
+                let items = items
+                    .iter()
+                    .map(|item| self.prepared.signature.specialize_ty(item))
+                    .collect::<Vec<_>>();
                 for (index, item) in items.iter().enumerate() {
                     if !self.emitter.input.typeck.drop_impls().needs_drop(item) {
                         continue;
@@ -645,7 +673,22 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 }
                 return;
             }
-            Ty::Item { .. } => {}
+            Ty::Item { .. } => {
+                if self.emitter.enum_lowering(&ty, span, "drop glue").is_ok() {
+                    let (ptr, _) = self.render_place_pointer(output, place, span);
+                    let llvm_ty = self
+                        .emitter
+                        .lower_llvm_type(&ty, span, "drop glue")
+                        .unwrap_or_else(|_| "ptr".to_owned());
+                    let slot = ValueSlot {
+                        ptr,
+                        llvm_ty,
+                        ty: ty.clone(),
+                    };
+                    self.render_enum_drops(output, &slot, span);
+                    return;
+                }
+            }
             _ => return,
         }
         let Ok(fields) = self
@@ -655,14 +698,15 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             return;
         };
         for field in fields {
-            if !self.emitter.input.typeck.drop_impls().needs_drop(&field.ty) {
+            let field_ty = self.prepared.signature.specialize_ty(&field.ty);
+            if !self.emitter.input.typeck.drop_impls().needs_drop(&field_ty) {
                 continue;
             }
             let mut field_place = place.clone();
             field_place
                 .projections
                 .push(mir::ProjectionElem::Field(field.name.clone()));
-            self.render_value_drops(output, &field_place, &field.ty, span);
+            self.render_value_drops(output, &field_place, &field_ty, span);
         }
     }
 
@@ -672,7 +716,208 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         if let Some(target) = self.emitter.input.typeck.drop_impls().method(ty) {
             self.render_destructor_call(output, place, target, ty, span);
         }
-        self.render_field_drops(output, place, ty.clone(), span);
+        self.render_field_drops(output, place, ty, span);
+    }
+
+    /// Destroy the live payload of the enum value addressed by `slot`.
+    ///
+    /// An enum owns only the payload of the variant its tag names, so the drop
+    /// glue switches on the tag and destroys just that variant's droppable
+    /// fields. Both the enum's own destructor path and its field-by-field path
+    /// go through here, so the two never disagree about which fields are live.
+    fn render_enum_drops(&mut self, output: &mut String, slot: &ValueSlot, span: Span) {
+        let ty = self.prepared.signature.specialize_ty(&slot.ty);
+        let Ok(lowering) = self.emitter.enum_lowering(&ty, span, "drop glue") else {
+            return;
+        };
+        let mut cases = Vec::new();
+        for (index, variant) in lowering.variants.iter().enumerate() {
+            let keeps = variant.fields.iter().any(|field| {
+                let field_ty = self.prepared.signature.specialize_ty(&field.ty);
+                self.emitter.input.typeck.drop_impls().needs_drop(&field_ty)
+            });
+            if keeps {
+                cases.push((index, variant));
+            }
+        }
+        if cases.is_empty() {
+            return;
+        }
+        let aggregate = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {aggregate} = load {}, ptr {}",
+            slot.llvm_ty, slot.ptr
+        );
+        let tag = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {tag} = extractvalue {} {aggregate}, 0",
+            slot.llvm_ty
+        );
+        let continue_label = self.fresh_label("enum_drop_continue");
+        let mut labels = Vec::with_capacity(cases.len());
+        let mut switch = format!("  switch i64 {tag}, label %{continue_label} [");
+        for (index, _) in &cases {
+            let label = self.fresh_label("enum_drop_variant");
+            switch.push_str(&format!(" i64 {index}, label %{label}"));
+            labels.push(label);
+        }
+        switch.push_str(" ]\n");
+        output.push_str(&switch);
+        for ((_, variant), label) in cases.iter().zip(labels.iter()) {
+            let _ = writeln!(output, "  {label}:");
+            let Some(payload_llvm_ty) = variant.payload_llvm_ty.clone() else {
+                let _ = writeln!(output, "  br label %{continue_label}");
+                continue;
+            };
+            let payload_ptr = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {payload_ptr} = getelementptr inbounds {}, ptr {}, i32 0, i32 1",
+                slot.llvm_ty, slot.ptr
+            );
+            for (field_index, field) in variant.fields.iter().enumerate() {
+                let field_ty = self.prepared.signature.specialize_ty(&field.ty);
+                if !self.emitter.input.typeck.drop_impls().needs_drop(&field_ty) {
+                    continue;
+                }
+                let field_ptr = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {field_ptr} = getelementptr inbounds {payload_llvm_ty}, ptr {payload_ptr}, i32 0, i32 {field_index}"
+                );
+                let loaded = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {loaded} = load {}, ptr {field_ptr}",
+                    field.llvm_ty
+                );
+                let field_slot = self.fresh_temp();
+                let _ = writeln!(output, "  {field_slot} = alloca {}", field.llvm_ty);
+                let _ = writeln!(
+                    output,
+                    "  store {} {loaded}, ptr {field_slot}",
+                    field.llvm_ty
+                );
+                let field_slot = ValueSlot {
+                    ptr: field_slot,
+                    llvm_ty: field.llvm_ty.clone(),
+                    ty: field_ty,
+                };
+                self.render_value_drops_at_slot(output, &field_slot, span);
+            }
+            let _ = writeln!(output, "  br label %{continue_label}");
+        }
+        let _ = writeln!(output, "  {continue_label}:");
+    }
+
+    /// Destroy the value pointed at by `slot`, whose type is `slot.ty`.
+    fn render_value_drops_at_slot(&mut self, output: &mut String, slot: &ValueSlot, span: Span) {
+        let ty = self.prepared.signature.specialize_ty(&slot.ty);
+        if let Some(target) = self.emitter.input.typeck.drop_impls().method(&ty) {
+            let function = crate::emitter::method_function_ref(self.emitter.input.hir, target);
+            if let Some(signature) = self.emitter.signatures.destructor_for(function, &ty) {
+                let temp = self.fresh_temp();
+                let _ = writeln!(output, "  {temp} = load {}, ptr {}", slot.llvm_ty, slot.ptr);
+                let value = LoweredValue {
+                    ty: ty.clone(),
+                    llvm_ty: slot.llvm_ty.clone(),
+                    repr: temp,
+                };
+                self.render_destructor_call_on_value(output, value, signature);
+            }
+        }
+        self.render_field_drops_at_slot(output, slot, span);
+    }
+
+    /// Drop the droppable parts of the value pointed at by `slot`.
+    fn render_field_drops_at_slot(&mut self, output: &mut String, slot: &ValueSlot, span: Span) {
+        let ty = self.prepared.signature.specialize_ty(&slot.ty);
+        match &ty {
+            Ty::Array { element, len } => {
+                let Some(len) = len.as_known() else {
+                    return;
+                };
+                let element = self.prepared.signature.specialize_ty(element);
+                if !self.emitter.input.typeck.drop_impls().needs_drop(&element) {
+                    return;
+                }
+                let Ok(element_llvm_ty) = self.emitter.lower_llvm_type(&element, span, "drop glue")
+                else {
+                    return;
+                };
+                for index in 0..len {
+                    let element_ptr = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {element_ptr} = getelementptr inbounds {}, ptr {}, i64 0, i64 {index}",
+                        slot.llvm_ty, slot.ptr
+                    );
+                    let element_slot = ValueSlot {
+                        ptr: element_ptr,
+                        llvm_ty: element_llvm_ty.clone(),
+                        ty: element.clone(),
+                    };
+                    self.render_value_drops_at_slot(output, &element_slot, span);
+                }
+            }
+            Ty::Tuple(items) => {
+                let items = items
+                    .iter()
+                    .map(|item| self.prepared.signature.specialize_ty(item))
+                    .collect::<Vec<_>>();
+                for (index, item) in items.iter().enumerate() {
+                    if !self.emitter.input.typeck.drop_impls().needs_drop(item) {
+                        continue;
+                    }
+                    let Ok(item_llvm_ty) = self.emitter.lower_llvm_type(item, span, "drop glue")
+                    else {
+                        continue;
+                    };
+                    let item_ptr = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {item_ptr} = getelementptr inbounds {}, ptr {}, i32 0, i32 {index}",
+                        slot.llvm_ty, slot.ptr
+                    );
+                    let item_slot = ValueSlot {
+                        ptr: item_ptr,
+                        llvm_ty: item_llvm_ty,
+                        ty: item.clone(),
+                    };
+                    self.render_value_drops_at_slot(output, &item_slot, span);
+                }
+            }
+            Ty::Item { .. } => {
+                if self.emitter.enum_lowering(&ty, span, "drop glue").is_ok() {
+                    self.render_enum_drops(output, slot, span);
+                    return;
+                }
+                let Ok(fields) = self.emitter.struct_field_lowerings(&ty, span, "drop glue") else {
+                    return;
+                };
+                for (index, field) in fields.iter().enumerate() {
+                    let field_ty = self.prepared.signature.specialize_ty(&field.ty);
+                    if !self.emitter.input.typeck.drop_impls().needs_drop(&field_ty) {
+                        continue;
+                    }
+                    let field_ptr = self.fresh_temp();
+                    let _ = writeln!(
+                        output,
+                        "  {field_ptr} = getelementptr inbounds {}, ptr {}, i32 0, i32 {index}",
+                        slot.llvm_ty, slot.ptr
+                    );
+                    let field_slot = ValueSlot {
+                        ptr: field_ptr,
+                        llvm_ty: field.llvm_ty.clone(),
+                        ty: field_ty,
+                    };
+                    self.render_value_drops_at_slot(output, &field_slot, span);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Call the destructor `target` on the value at `place`, whose type is
@@ -703,10 +948,24 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             // panic from inside an infallible renderer.
             return;
         };
+        let value = self.render_operand(output, &mir::Operand::Place(place.clone()), span);
+        self.render_destructor_call_on_value(output, value, signature);
+    }
+
+    /// Call the destructor on an already lowered receiver value.
+    ///
+    /// Drop glue reached through an enum payload has no MIR place for the
+    /// payload field, so the receiver is loaded from a pointer instead of being
+    /// projected out of a place.
+    fn render_destructor_call_on_value(
+        &mut self,
+        output: &mut String,
+        value: LoweredValue,
+        signature: &crate::layout::FunctionSignature,
+    ) {
         let llvm_name = signature.llvm_name.clone();
         let return_llvm_ty = signature.return_llvm_ty.clone();
         let return_is_void = is_void_ty(&signature.return_ty);
-        let value = self.render_operand(output, &mir::Operand::Place(place.clone()), span);
         let rendered_args = format!("{} {}", value.llvm_ty, value.repr);
         if return_is_void {
             let _ = writeln!(
