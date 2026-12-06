@@ -68,7 +68,7 @@ struct Scheduler {
     /// 与普通死锁，并给出带通道提示的诊断。
     chan_waiters: usize,
     /// 有多少上下文在等受控阻塞 worker（S-10：外部等待，不算死锁）。
-    worker_waiters: usize,
+    pending_external: usize,
     stats: RuntimeStats,
 }
 
@@ -83,7 +83,7 @@ impl Scheduler {
             root_wait_reason: "",
             root_scopes: Vec::new(),
             chan_waiters: 0,
-            worker_waiters: 0,
+            pending_external: 0,
             stats: RuntimeStats::default(),
         }
     }
@@ -153,17 +153,17 @@ unsafe fn take_next() -> Next {
     loop {
         // 先把跨线程唤醒落地：它们只改任务/根上下文状态，不切换上下文。
         owner::take_pending_wakes();
-        let (candidate, chan_waiters, worker_waiters) = with_state(|state| {
+        let (candidate, chan_waiters, pending_external) = with_state(|state| {
             let candidate =
                 state.ready.pop_front().map(Next::Fiber).or_else(|| {
                     (state.root_suspended && state.root_runnable).then_some(Next::Root)
                 });
-            (candidate, state.chan_waiters, state.worker_waiters)
+            (candidate, state.chan_waiters, state.pending_external)
         });
         if let Some(next) = candidate {
             return next;
         }
-        if worker_waiters > 0 {
+        if pending_external > 0 {
             // 有受控 worker 在跑：外部等待，休眠到它投递完成事件（S-10）。
             owner::wait_for_wake(None);
             continue;
@@ -419,16 +419,16 @@ pub(crate) unsafe fn block_on_chan(reason: &'static str) {
     }
 }
 
-/// 在受控 worker 上阻塞；计入 `worker_waiters`，让调度器无限期等待（S-10）。
+/// 在受控 worker 上阻塞；计入 `pending_external`，让调度器无限期等待（S-10）。
 ///
 /// # Safety
 ///
 /// 同 [`block_external`]。
 pub(crate) unsafe fn block_on_worker(reason: &'static str) {
     unsafe {
-        with_state(|state| state.worker_waiters += 1);
+        with_state(|state| state.pending_external += 1);
         block_external(reason);
-        with_state(|state| state.worker_waiters -= 1);
+        with_state(|state| state.pending_external -= 1);
     }
 }
 

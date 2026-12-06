@@ -43,6 +43,10 @@ pub(crate) mod thread;
 #[cfg(feature = "hosted")]
 pub(crate) mod trap;
 
+/// S4.2 受控阻塞 worker 的单元测试（`cargo test -p ql-runtime` 跑）。
+#[cfg(all(test, feature = "hosted"))]
+mod tests;
+
 /// 裸机静态池调度器后端（S5.1 局面，S5.2 切换）。
 #[cfg(feature = "bare")]
 pub mod bare;
