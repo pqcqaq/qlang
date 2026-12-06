@@ -12,7 +12,7 @@ fn type_bridge_target_prep_error_preserves_local_conflict_context() {
         Path::new("workspace/dep/qlang.toml"),
     );
 
-    match error.failure_kind {
+    match *error.failure_kind {
         PrepareProjectTargetBuildFailureKind::DependencyTypeLocalConflict {
             symbol,
             dependency_package,
@@ -43,7 +43,7 @@ fn type_bridge_target_prep_error_preserves_dependency_conflict_context() {
         Path::new("workspace/second/qlang.toml"),
     );
 
-    match error.failure_kind {
+    match *error.failure_kind {
         PrepareProjectTargetBuildFailureKind::DependencyTypeConflict {
             symbol,
             first_package,

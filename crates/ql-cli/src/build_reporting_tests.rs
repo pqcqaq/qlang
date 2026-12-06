@@ -119,7 +119,7 @@ fn build_json_dependency_interface_prep_failure_preserves_dependency_context() {
         &ReferenceInterfacePrepError {
             failure_count: 2,
             first_failure_manifest: Some(PathBuf::from("workspace/lib/qlang.toml")),
-            first_failure: ReferenceInterfacePrepFailure {
+            first_failure: Box::new(ReferenceInterfacePrepFailure {
                 owner_manifest_path: Some(PathBuf::from("workspace/app/qlang.toml")),
                 reference: Some("lib".to_owned()),
                 reference_manifest_path: PathBuf::from("workspace/lib/qlang.toml"),
@@ -130,7 +130,7 @@ fn build_json_dependency_interface_prep_failure_preserves_dependency_context() {
                         source_root: PathBuf::from("workspace/lib/src"),
                     },
                 ),
-            },
+            }),
         },
     );
 
@@ -166,13 +166,13 @@ fn build_json_build_plan_failure_preserves_cycle_context() {
             manifest_path: Some(PathBuf::from("workspace/app/qlang.toml")),
             owner_manifest_path: None,
             dependency_manifest_path: Some(PathBuf::from("workspace/app/qlang.toml")),
-            failure_kind: BuildPlanResolveFailureKind::Cycle {
+            failure_kind: Box::new(BuildPlanResolveFailureKind::Cycle {
                 cycle_manifests: vec![
                     "workspace/app/qlang.toml".to_owned(),
                     "workspace/lib/qlang.toml".to_owned(),
                     "workspace/app/qlang.toml".to_owned(),
                 ],
-            },
+            }),
         },
     );
 
@@ -216,12 +216,12 @@ fn build_json_target_prep_failure_preserves_target_context_and_detail_fields() {
         &target,
         false,
         &PrepareProjectTargetBuildError {
-            failure_kind: PrepareProjectTargetBuildFailureKind::DependencyInterface {
+            failure_kind: Box::new(PrepareProjectTargetBuildFailureKind::DependencyInterface {
                 dependency_manifest_path: PathBuf::from("workspace/lib/qlang.toml"),
                 dependency_package: "lib".to_owned(),
                 interface_path: PathBuf::from("workspace/lib/lib.qi"),
                 message: "missing dependency interface".to_owned(),
-            },
+            }),
         },
     );
 
@@ -261,13 +261,15 @@ fn build_json_target_prep_failure_preserves_conflict_detail_fields() {
         &target,
         true,
         &PrepareProjectTargetBuildError {
-            failure_kind: PrepareProjectTargetBuildFailureKind::DependencyTypeConflict {
-                symbol: "SharedType".to_owned(),
-                first_package: "dep_a".to_owned(),
-                first_manifest_path: PathBuf::from("workspace/dep_a/qlang.toml"),
-                conflicting_package: "dep_b".to_owned(),
-                conflicting_manifest_path: PathBuf::from("workspace/dep_b/qlang.toml"),
-            },
+            failure_kind: Box::new(
+                PrepareProjectTargetBuildFailureKind::DependencyTypeConflict {
+                    symbol: "SharedType".to_owned(),
+                    first_package: "dep_a".to_owned(),
+                    first_manifest_path: PathBuf::from("workspace/dep_a/qlang.toml"),
+                    conflicting_package: "dep_b".to_owned(),
+                    conflicting_manifest_path: PathBuf::from("workspace/dep_b/qlang.toml"),
+                },
+            ),
         },
     );
 
@@ -308,10 +310,10 @@ fn build_json_target_prep_failure_preserves_source_read_io_path() {
         &target,
         true,
         &PrepareProjectTargetBuildError {
-            failure_kind: PrepareProjectTargetBuildFailureKind::SourceRead {
+            failure_kind: Box::new(PrepareProjectTargetBuildFailureKind::SourceRead {
                 path: PathBuf::from("workspace/app/src/main.ql"),
                 message: "failed to read source".to_owned(),
-            },
+            }),
         },
     );
 

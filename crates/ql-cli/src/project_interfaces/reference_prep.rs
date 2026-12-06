@@ -18,7 +18,7 @@ use super::{EmitPackageInterfaceError, emit_package_interface_path_quiet};
 pub(crate) struct ReferenceInterfacePrepError {
     pub(crate) failure_count: usize,
     pub(crate) first_failure_manifest: Option<PathBuf>,
-    pub(crate) first_failure: ReferenceInterfacePrepFailure,
+    pub(crate) first_failure: Box<ReferenceInterfacePrepFailure>,
 }
 
 #[derive(Debug)]
@@ -63,7 +63,7 @@ pub(crate) fn prepare_reference_interfaces_for_manifests_quiet(
             ReferenceInterfacePrepError {
                 failure_count: 1,
                 first_failure_manifest: failure.manifest_path.clone(),
-                first_failure: failure,
+                first_failure: Box::new(failure),
             }
         })?;
         sync_reference_interfaces_recursive_quiet(&manifest, &mut visited, &mut result);
@@ -73,9 +73,11 @@ pub(crate) fn prepare_reference_interfaces_for_manifests_quiet(
         return Err(ReferenceInterfacePrepError {
             failure_count: result.failure_count,
             first_failure_manifest: result.first_failure_manifest,
-            first_failure: result
-                .first_failure
-                .expect("quiet dependency interface prep failure should record the first failure"),
+            first_failure: Box::new(
+                result.first_failure.expect(
+                    "quiet dependency interface prep failure should record the first failure",
+                ),
+            ),
         });
     }
 

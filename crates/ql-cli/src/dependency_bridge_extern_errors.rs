@@ -47,7 +47,9 @@ pub(crate) fn dependency_extern_bridge_target_prep_error(
             }
         }
     };
-    PrepareProjectTargetBuildError { failure_kind }
+    PrepareProjectTargetBuildError {
+        failure_kind: Box::new(failure_kind),
+    }
 }
 
 #[cfg(test)]

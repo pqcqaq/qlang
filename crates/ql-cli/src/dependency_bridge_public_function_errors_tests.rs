@@ -12,7 +12,7 @@ fn function_forwarder_target_prep_error_preserves_local_conflict_context() {
         Path::new("workspace/dep/qlang.toml"),
     );
 
-    match error.failure_kind {
+    match *error.failure_kind {
         PrepareProjectTargetBuildFailureKind::DependencyFunctionLocalConflict {
             symbol,
             dependency_package,
@@ -43,7 +43,7 @@ fn function_forwarder_target_prep_error_preserves_dependency_conflict_context() 
         Path::new("workspace/second/qlang.toml"),
     );
 
-    match error.failure_kind {
+    match *error.failure_kind {
         PrepareProjectTargetBuildFailureKind::DependencyFunctionConflict {
             symbol,
             first_package,

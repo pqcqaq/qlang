@@ -22,7 +22,7 @@ pub(crate) struct BuildPlanResolveError {
     pub(crate) manifest_path: Option<PathBuf>,
     pub(crate) owner_manifest_path: Option<PathBuf>,
     pub(crate) dependency_manifest_path: Option<PathBuf>,
-    pub(crate) failure_kind: BuildPlanResolveFailureKind,
+    pub(crate) failure_kind: Box<BuildPlanResolveFailureKind>,
 }
 
 pub(crate) enum BuildPlanResolveFailureKind {
@@ -365,9 +365,9 @@ fn build_plan_dependency_failure(
         manifest_path,
         owner_manifest_path: owner_manifest_path.map(Path::to_path_buf),
         dependency_manifest_path: dependency_manifest_path.map(Path::to_path_buf),
-        failure_kind: BuildPlanResolveFailureKind::Dependency {
+        failure_kind: Box::new(BuildPlanResolveFailureKind::Dependency {
             message: error.to_string(),
-        },
+        }),
     }
 }
 
@@ -385,7 +385,7 @@ fn build_plan_cycle_failure(
         manifest_path: Some(PathBuf::from(repeated_manifest_path)),
         owner_manifest_path: None,
         dependency_manifest_path: Some(PathBuf::from(repeated_manifest_path)),
-        failure_kind: BuildPlanResolveFailureKind::Cycle { cycle_manifests },
+        failure_kind: Box::new(BuildPlanResolveFailureKind::Cycle { cycle_manifests }),
     }
 }
 

@@ -14,7 +14,7 @@ fn target_prep_dependency_interface_failure_preserves_dependency_context() {
         dependency_package,
         interface_path,
         message,
-    } = error.failure_kind
+    } = *error.failure_kind
     else {
         panic!("expected dependency interface target-prep failure");
     };
@@ -51,7 +51,7 @@ fn target_prep_dependency_source_failures_preserve_message_contracts() {
         dependency_package,
         source_path,
         message,
-    } = read_error.failure_kind
+    } = *read_error.failure_kind
     else {
         panic!("expected dependency source read target-prep failure");
     };
@@ -67,7 +67,7 @@ fn target_prep_dependency_source_failures_preserve_message_contracts() {
     );
 
     let PrepareProjectTargetBuildFailureKind::DependencySource { message, .. } =
-        parse_error.failure_kind
+        *parse_error.failure_kind
     else {
         panic!("expected dependency source parse target-prep failure");
     };

@@ -29,7 +29,7 @@ pub(crate) enum BuildTargetJsonError {
 }
 
 pub(crate) struct PrepareProjectTargetBuildError {
-    pub(crate) failure_kind: PrepareProjectTargetBuildFailureKind,
+    pub(crate) failure_kind: Box<PrepareProjectTargetBuildFailureKind>,
 }
 
 pub(crate) enum PrepareProjectTargetBuildFailureKind {
@@ -257,11 +257,11 @@ pub(crate) fn target_prep_dependency_manifest_failure(
     };
 
     PrepareProjectTargetBuildError {
-        failure_kind: PrepareProjectTargetBuildFailureKind::DependencyManifest {
+        failure_kind: Box::new(PrepareProjectTargetBuildFailureKind::DependencyManifest {
             dependency_manifest_path,
             error_kind,
             message: error.to_string(),
-        },
+        }),
     }
 }
 
@@ -272,12 +272,12 @@ pub(crate) fn target_prep_dependency_interface_failure(
     error: impl std::fmt::Display,
 ) -> PrepareProjectTargetBuildError {
     PrepareProjectTargetBuildError {
-        failure_kind: PrepareProjectTargetBuildFailureKind::DependencyInterface {
+        failure_kind: Box::new(PrepareProjectTargetBuildFailureKind::DependencyInterface {
             dependency_manifest_path: dependency_manifest_path.to_path_buf(),
             dependency_package: dependency_package.to_owned(),
             interface_path: interface_path.to_path_buf(),
             message: dependency_interface_load_message(interface_path, error),
-        },
+        }),
     }
 }
 
@@ -288,12 +288,12 @@ pub(crate) fn target_prep_dependency_source_read_failure(
     error: impl std::fmt::Display,
 ) -> PrepareProjectTargetBuildError {
     PrepareProjectTargetBuildError {
-        failure_kind: PrepareProjectTargetBuildFailureKind::DependencySource {
+        failure_kind: Box::new(PrepareProjectTargetBuildFailureKind::DependencySource {
             dependency_manifest_path: dependency_manifest_path.to_path_buf(),
             dependency_package: dependency_package.to_owned(),
             source_path: source_path.to_path_buf(),
             message: dependency_source_read_message(source_path, error),
-        },
+        }),
     }
 }
 
@@ -304,12 +304,12 @@ pub(crate) fn target_prep_dependency_source_parse_failure(
     bridge_context: &str,
 ) -> PrepareProjectTargetBuildError {
     PrepareProjectTargetBuildError {
-        failure_kind: PrepareProjectTargetBuildFailureKind::DependencySource {
+        failure_kind: Box::new(PrepareProjectTargetBuildFailureKind::DependencySource {
             dependency_manifest_path: dependency_manifest_path.to_path_buf(),
             dependency_package: dependency_package.to_owned(),
             source_path: source_path.to_path_buf(),
             message: dependency_source_parse_message(source_path, bridge_context),
-        },
+        }),
     }
 }
 

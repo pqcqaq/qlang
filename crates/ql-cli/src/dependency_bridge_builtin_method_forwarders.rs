@@ -102,7 +102,9 @@ pub(crate) fn dependency_extend_method_bridge_target_prep_error(
             }
         }
     };
-    PrepareProjectTargetBuildError { failure_kind }
+    PrepareProjectTargetBuildError {
+        failure_kind: Box::new(failure_kind),
+    }
 }
 
 /// Renders the builtin `extend` forwarders one dependency module needs.

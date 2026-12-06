@@ -291,7 +291,7 @@ pub(crate) fn build_json_build_plan_failure(
     request_path: &Path,
     failure: &BuildPlanResolveError,
 ) -> JsonValue {
-    match &failure.failure_kind {
+    match failure.failure_kind.as_ref() {
         BuildPlanResolveFailureKind::Dependency { message } => {
             let envelope = BuildJsonFailureEnvelope::build_plan(
                 request_path,
@@ -343,7 +343,7 @@ pub(crate) fn build_json_target_prep_failure(
     selected: bool,
     failure: &PrepareProjectTargetBuildError,
 ) -> JsonValue {
-    let details = match &failure.failure_kind {
+    let details = match failure.failure_kind.as_ref() {
         PrepareProjectTargetBuildFailureKind::DependencyManifest {
             dependency_manifest_path,
             error_kind,

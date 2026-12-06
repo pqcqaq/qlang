@@ -31,7 +31,7 @@ fn generic_specialization_quiet_mapping_reuses_target_prep_helpers() {
             },
         );
 
-    match interface_failure.failure_kind {
+    match *interface_failure.failure_kind {
         crate::build_plan::PrepareProjectTargetBuildFailureKind::DependencyInterface {
             message,
             ..
@@ -41,7 +41,7 @@ fn generic_specialization_quiet_mapping_reuses_target_prep_helpers() {
         ),
         _ => panic!("expected dependency interface failure"),
     }
-    match source_read_failure.failure_kind {
+    match *source_read_failure.failure_kind {
         crate::build_plan::PrepareProjectTargetBuildFailureKind::DependencySource {
             message,
             ..
@@ -51,7 +51,7 @@ fn generic_specialization_quiet_mapping_reuses_target_prep_helpers() {
         ),
         _ => panic!("expected dependency source read failure"),
     }
-    match source_parse_failure.failure_kind {
+    match *source_parse_failure.failure_kind {
         crate::build_plan::PrepareProjectTargetBuildFailureKind::DependencySource {
             message,
             ..

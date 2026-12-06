@@ -12,7 +12,7 @@ use crate::project_workspace::{
 
 pub(super) enum ProjectDependencyQueryContextError {
     Json {
-        workspace_manifest: ProjectManifest,
+        workspace_manifest: Box<ProjectManifest>,
         package_name: String,
         failure: ProjectDependencySelectionFailure,
     },
@@ -53,7 +53,7 @@ pub(super) fn resolve_project_dependency_query_context(
             if let Err(message) = validate_project_package_name(package_name) {
                 if json {
                     return Err(ProjectDependencyQueryContextError::Json {
-                        workspace_manifest,
+                        workspace_manifest: Box::new(workspace_manifest),
                         package_name: package_name.to_owned(),
                         failure: ProjectDependencySelectionFailure {
                             message: format!("{command_label} {message}"),
@@ -77,7 +77,7 @@ pub(super) fn resolve_project_dependency_query_context(
             command_label,
         )
         .map_err(|failure| ProjectDependencyQueryContextError::Json {
-            workspace_manifest: workspace_manifest.clone(),
+            workspace_manifest: Box::new(workspace_manifest.clone()),
             package_name: package_name.clone(),
             failure: failure.into(),
         })?
@@ -119,7 +119,7 @@ fn resolve_standalone_package_query_context(
         if let Err(message) = validate_project_package_name(selected_package_name) {
             if json {
                 return Err(ProjectDependencyQueryContextError::Json {
-                    workspace_manifest: package_manifest,
+                    workspace_manifest: Box::new(package_manifest),
                     package_name: selected_package_name.to_owned(),
                     failure: ProjectDependencySelectionFailure {
                         message: format!("{command_label} {message}"),
@@ -134,7 +134,7 @@ fn resolve_standalone_package_query_context(
         if selected_package_name != actual_package_name {
             if json {
                 return Err(ProjectDependencyQueryContextError::Json {
-                    workspace_manifest: package_manifest,
+                    workspace_manifest: Box::new(package_manifest),
                     package_name: selected_package_name.to_owned(),
                     failure: ProjectDependencySelectionFailure {
                         message: format!(

@@ -16,7 +16,7 @@ fn extern_bridge_target_prep_error_preserves_dependency_conflict_context() {
         Path::new("workspace/second/qlang.toml"),
     );
 
-    match error.failure_kind {
+    match *error.failure_kind {
         PrepareProjectTargetBuildFailureKind::DependencyExternConflict {
             symbol,
             first_package,

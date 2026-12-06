@@ -120,7 +120,9 @@ pub(crate) fn dependency_function_forwarder_target_prep_error(
             }
         }
     };
-    PrepareProjectTargetBuildError { failure_kind }
+    PrepareProjectTargetBuildError {
+        failure_kind: Box::new(failure_kind),
+    }
 }
 
 #[cfg(test)]

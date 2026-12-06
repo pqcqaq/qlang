@@ -39,10 +39,10 @@ pub(crate) fn prepare_project_target_build_quiet(
     let additional_link_inputs =
         project_dependency_link_inputs(build_plan, dependency_options, profile_overridden);
     let source = fs::read_to_string(path).map_err(|error| PrepareProjectTargetBuildError {
-        failure_kind: PrepareProjectTargetBuildFailureKind::SourceRead {
+        failure_kind: Box::new(PrepareProjectTargetBuildFailureKind::SourceRead {
             path: path.to_path_buf(),
             message: format!("failed to access `{}`: {error}", normalize_path(path)),
-        },
+        }),
     })?;
     let source = merge_package_sibling_source_quiet(manifest_path, path, source)?;
     let source_override = render_project_source_override_quiet(
@@ -188,10 +188,10 @@ fn merge_package_sibling_source_quiet(
         Ok(Some(merged)) => Ok(MergedProjectSource::Merged(merged)),
         Ok(None) => Ok(MergedProjectSource::Unchanged(source)),
         Err(error) => Err(PrepareProjectTargetBuildError {
-            failure_kind: PrepareProjectTargetBuildFailureKind::SourceRead {
+            failure_kind: Box::new(PrepareProjectTargetBuildFailureKind::SourceRead {
                 path: error.path().to_path_buf(),
                 message: error.message(),
-            },
+            }),
         }),
     }
 }
