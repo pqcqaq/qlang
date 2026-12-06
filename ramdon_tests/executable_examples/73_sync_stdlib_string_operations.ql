@@ -57,10 +57,6 @@ fn width_of(text: String) -> Int {
     return unsafe { *second }
 }
 
-fn is_empty_text(text: String) -> Bool {
-    return width_of(text) == 0
-}
-
 fn byte_at_index(text: String, index: Int) -> Int {
     if index < 0 {
         return 0 - 1

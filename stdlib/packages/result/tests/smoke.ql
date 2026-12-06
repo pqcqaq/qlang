@@ -58,18 +58,6 @@ fn relabel(error: Int) -> Int {
     return error + 100
 }
 
-fn generic_result_status(ok_value: Result[Int, Int], err_value: Result[Int, Int]) -> Int {
-    let ok_status = match ok_value {
-        Result.Ok(inner) => inner,
-        Result.Err(_) => 0,
-    }
-    let err_status = match err_value {
-        Result.Ok(_) => 1,
-        Result.Err(error) => error,
-    }
-    return ok_status + err_status
-}
-
 fn main() -> Int {
     let int_ok: Result[Int, Int] = Result.Ok(7)
     let int_err: Result[Int, Int] = Result.Err(3)
