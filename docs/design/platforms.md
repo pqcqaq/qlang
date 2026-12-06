@@ -146,8 +146,15 @@ ql build app.ql --emit exe --platform thumbv7m -o app.elf
 
 # 覆盖链接脚本或链接参数、指定 ELF lld
 ql build app.ql --emit exe --platform thumbv7m `
-    --linker-script custom.ld --link-arg=-Wl,--defsym=foo=1 --ld-path C:\path\to\ld.lld.exe
+    --linker-script custom.ld --link-arg=-Wl,--defsym=foo=1 --ld-path C:\path\to\ld.lld
 ```
+
+`--platform`、`--linker-script`、`--link-arg`、`--ld-path` 都同时接受 `--opt value` 与 `--opt=value`
+两种写法。`--link-arg` 可重复，原样透传给 clang（一般写成 `-Wl,…`）。
+
+`--ld-path` 指向的文件**名字必须是 `ld.lld`**（Windows 上可以写不带 `.exe` 的路径，clang 会自己补
+`.exe`）：`rust-lld` 是通用 lld 驱动，按 argv[0] 分发 flavor，直接传 `rust-lld.exe` 会得到
+`lld is a generic driver` 错误。驱动内部发现 rust-lld 时就是复制成 `ld.lld.exe` 再用的。
 
 `--platform` 也出现在 `ql run` / `ql test` 上，但目前只接受 `host`；交叉目标产物会报
 `error: \`ql run\` cannot run a cross-target executable on the host`，runner 支持留给后续切片。
