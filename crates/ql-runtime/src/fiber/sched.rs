@@ -187,7 +187,7 @@ unsafe fn take_next() -> Next {
         {
             let io_waiters = with_state(|state| state.io_waiters);
             if io_waiters > 0 {
-                if io::pump(io::PUMP_SLICE) {
+                if try_wait_io() {
                     // 收到完成包：等待方已入就绪队列，清掉本轮计时重新调度。
                     with_state(|state| state.io_patience_start = None);
                 } else {
@@ -486,6 +486,14 @@ pub(crate) unsafe fn block_on_worker(reason: &'static str) {
         block_external(reason);
         with_state(|state| state.pending_external -= 1);
     }
+}
+
+/// 非阻塞地收一轮 IOCP 完成包（S4.3）：真收到完成包返回 `true`，否则
+/// `false`。只由 `take_next` 在“所有上下文都阻塞在 I/O 上”时调用；接在
+/// 可运行队列之后、死锁陷阱之前，保证完成包优先于死锁判定。
+#[cfg(all(windows, feature = "reactor"))]
+fn try_wait_io() -> bool {
+    io::pump(io::PUMP_SLICE)
 }
 
 /// 在文件 I/O 上阻塞（S4.3）；计入 `io_waiters`，让 `take_next` 在全部阻塞时
