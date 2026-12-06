@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::platform::Platform;
 use crate::toolchain::{
     ArchiverFlavor, ArchiverInvocation, ProgramInvocation, ToolchainError, ToolchainOptions,
 };
@@ -229,7 +230,13 @@ fn main() -> Int {
 }
 "#;
 
-    let prepared = prepare_build_codegen(Path::new("sample.ql"), source, BuildEmit::LlvmIr, None)
+    let prepared = prepare_build_codegen(
+        Path::new("sample.ql"),
+        source,
+        BuildEmit::LlvmIr,
+        None,
+        Platform::host(),
+    )
         .expect("codegen preparation should succeed for a valid program");
 
     assert_eq!(prepared.source, source);
@@ -256,6 +263,7 @@ fn helper() -> Int {
         source,
         BuildEmit::DynamicLibrary,
         None,
+        Platform::host(),
     )
     .expect_err("dylib codegen preparation should require a public extern export");
 
@@ -734,6 +742,7 @@ fn add_two(value: Int) -> Int {
         toolchain: ToolchainOptions {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
+            ..ToolchainOptions::default()
         },
         module_identity: None,
     };
@@ -792,6 +801,7 @@ fn answer() -> Int {
         toolchain: ToolchainOptions {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_append_archiver_invocation(&dir)),
+            ..ToolchainOptions::default()
         },
         module_identity: None,
     };
@@ -832,6 +842,7 @@ fn add_two(value: Int) -> Int {
         toolchain: ToolchainOptions {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
+            ..ToolchainOptions::default()
         },
         module_identity: None,
     };
@@ -890,6 +901,7 @@ fn add_two(value: Int) -> Int {
         toolchain: ToolchainOptions {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
+            ..ToolchainOptions::default()
         },
         module_identity: None,
     };
@@ -935,6 +947,7 @@ fn add_two(value: Int) -> Int {
         toolchain: ToolchainOptions {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
+            ..ToolchainOptions::default()
         },
         module_identity: None,
     };
@@ -986,6 +999,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
         toolchain: ToolchainOptions {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
+            ..ToolchainOptions::default()
         },
         module_identity: None,
     };
@@ -1208,6 +1222,7 @@ fn add_one(value: Int) -> Int {
         toolchain: ToolchainOptions {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_archive_failure_invocation(&dir)),
+            ..ToolchainOptions::default()
         },
         module_identity: None,
     };
@@ -1259,6 +1274,7 @@ fn add_one(value: Int) -> Int {
         toolchain: ToolchainOptions {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_archive_failure_invocation(&dir)),
+            ..ToolchainOptions::default()
         },
         module_identity: None,
     };
@@ -1809,6 +1825,7 @@ fn total() -> Int {
             toolchain: ToolchainOptions {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
+                ..ToolchainOptions::default()
             },
             module_identity: None,
         },
@@ -1850,6 +1867,7 @@ fn write_at(index: Int) -> Int {
             toolchain: ToolchainOptions {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
+                ..ToolchainOptions::default()
             },
             module_identity: None,
         },
@@ -1889,6 +1907,7 @@ fn write_cell(row: Int, col: Int) -> Int {
             toolchain: ToolchainOptions {
                 clang: Some(mock_success_invocation(&dir)),
                 archiver: Some(mock_success_archiver_invocation(&dir)),
+                ..ToolchainOptions::default()
             },
             module_identity: None,
         },
@@ -10067,6 +10086,7 @@ extern "c" pub fn q_print(value: Int) -> Void {
         toolchain: ToolchainOptions {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
+            ..ToolchainOptions::default()
         },
         module_identity: None,
     };

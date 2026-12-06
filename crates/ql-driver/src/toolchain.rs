@@ -60,6 +60,14 @@ pub struct ArchiverInvocation {
 pub struct ToolchainOptions {
     pub clang: Option<ProgramInvocation>,
     pub archiver: Option<ArchiverInvocation>,
+    /// 目标平台；`None` 等价于宿主（保持引入平台前的行为与命令字面量不变）。
+    pub platform: Option<crate::platform::Platform>,
+    /// 裸机链接器（ELF flavor 的 lld）；`None` 时自动发现。
+    pub linker: Option<ProgramInvocation>,
+    /// 自定义链接脚本；裸机默认用驱动内嵌的模板。
+    pub linker_script: Option<std::path::PathBuf>,
+    /// 追加给链接器的参数（对应 CLI 的 `--link-arg`）。
+    pub link_args: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,14 +98,30 @@ impl DiscoveredToolchain {
         input_ir: &Path,
         output_object: &Path,
     ) -> Result<(), ToolchainError> {
-        self.run_clang([
+        self.compile_llvm_ir_to_object_for_platform(
+            input_ir,
+            output_object,
+            &crate::platform::Platform::host(),
+        )
+    }
+
+    /// 按目标平台编译 IR。宿主不追加任何参数，因此产出的命令与 S5 之前逐字一致。
+    pub fn compile_llvm_ir_to_object_for_platform(
+        &self,
+        input_ir: &Path,
+        output_object: &Path,
+        platform: &crate::platform::Platform,
+    ) -> Result<(), ToolchainError> {
+        let mut args = platform.clang_target_arguments();
+        args.extend([
             "-c".to_owned(),
             "-x".to_owned(),
             "ir".to_owned(),
             input_ir.display().to_string(),
             "-o".to_owned(),
             output_object.display().to_string(),
-        ])
+        ]);
+        self.run_clang(args)
     }
 
     pub fn compile_llvm_ir_to_assembly(
@@ -105,14 +129,85 @@ impl DiscoveredToolchain {
         input_ir: &Path,
         output_assembly: &Path,
     ) -> Result<(), ToolchainError> {
-        self.run_clang([
+        self.compile_llvm_ir_to_assembly_for_platform(
+            input_ir,
+            output_assembly,
+            &crate::platform::Platform::host(),
+        )
+    }
+
+    /// 按目标平台把 IR 汇编成 `.s`。
+    pub fn compile_llvm_ir_to_assembly_for_platform(
+        &self,
+        input_ir: &Path,
+        output_assembly: &Path,
+        platform: &crate::platform::Platform,
+    ) -> Result<(), ToolchainError> {
+        let mut args = platform.clang_target_arguments();
+        args.extend([
             "-S".to_owned(),
             "-x".to_owned(),
             "ir".to_owned(),
             input_ir.display().to_string(),
             "-o".to_owned(),
             output_assembly.display().to_string(),
-        ])
+        ]);
+        self.run_clang(args)
+    }
+
+    /// 编译启动垫片的 C 源码。垫片永远按目标平台编译（裸机不链接宿主 libc）。
+    pub fn compile_c_to_object(
+        &self,
+        source: &Path,
+        output_object: &Path,
+        platform: &crate::platform::Platform,
+    ) -> Result<(), ToolchainError> {
+        let mut args = platform.clang_target_arguments();
+        args.extend([
+            "-c".to_owned(),
+            source.display().to_string(),
+            "-o".to_owned(),
+            output_object.display().to_string(),
+        ]);
+        self.run_clang(args)
+    }
+
+    /// 裸机可执行文件：obj + 启动垫片对象，经 clang 驱动按给定 lld 与链接脚本链接。
+    ///
+    /// 不追加宿主平台库（Windows 的 ws2_32 等在裸机上没有意义）；`-nostdlib` 已在
+    /// [`Platform::clang_target_arguments`] 里给出。
+    pub fn link_bare_executable(
+        &self,
+        input_object: &Path,
+        output_executable: &Path,
+        additional_inputs: &[PathBuf],
+        platform: &crate::platform::Platform,
+        linker: &ProgramInvocation,
+        linker_script: &Path,
+        link_args: &[String],
+    ) -> Result<(), ToolchainError> {
+        if !linker.args_prefix.is_empty() {
+            return Err(ToolchainError::InvocationFailed {
+                program: linker.display_name(),
+                status: None,
+                stderr: crate::platform::LINKER_PREFIX_UNSUPPORTED.to_owned(),
+            });
+        }
+        let mut args = platform.clang_target_arguments();
+        args.push(format!("--ld-path={}", linker.program.display()));
+        args.push(format!("-Wl,--script={}", linker_script.display()));
+        args.push("-Wl,--entry=Reset_Handler".to_owned());
+        args.push("-Wl,--gc-sections".to_owned());
+        args.push(input_object.display().to_string());
+        args.extend(
+            additional_inputs
+                .iter()
+                .map(|path| path.display().to_string()),
+        );
+        args.extend(link_args.iter().cloned());
+        args.push("-o".to_owned());
+        args.push(output_executable.display().to_string());
+        self.run_clang(args)
     }
 
     pub fn link_object_to_executable(
@@ -401,6 +496,73 @@ pub fn discover_toolchain(
     let archiver = discover_archiver(options);
 
     Ok(DiscoveredToolchain { clang, archiver })
+}
+
+/// 发现裸机链接器（ELF flavor 的 lld）。
+///
+/// 顺序：`ToolchainOptions::linker` → `QLANG_LLD` → rustup 自带的 `rust-lld`
+/// （clang 用 `--ld-path` 时按文件名判断 flavor，必须复制成 `ld.lld`）→ PATH 上的
+/// `ld.lld`。mingw 发行版的 `ld.lld` 可能不是 ELF flavor（S5 design plan P-13），
+/// 所以 rustup 产物优先于 PATH。
+pub fn discover_bare_linker(
+    options: &ToolchainOptions,
+    scratch_dir: &Path,
+) -> Result<ProgramInvocation, ToolchainError> {
+    if let Some(linker) = &options.linker {
+        return Ok(linker.clone());
+    }
+
+    if let Ok(override_path) = env::var("QLANG_LLD") {
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            return Ok(ProgramInvocation::new(trimmed));
+        }
+    }
+
+    if let Some(rust_lld) = find_rust_lld() {
+        let copied = scratch_dir.join(if cfg!(windows) { "ld.lld.exe" } else { "ld.lld" });
+        fs::copy(&rust_lld, &copied).map_err(|error| ToolchainError::InvocationFailed {
+            program: rust_lld.display().to_string(),
+            status: None,
+            stderr: format!("failed to stage rust-lld for the bare-metal link: {error}"),
+        })?;
+        return Ok(ProgramInvocation::new(copied));
+    }
+
+    find_program_on_path(&["ld.lld"]).map(ProgramInvocation::new).ok_or_else(|| {
+        ToolchainError::NotFound {
+            tool: "ld.lld",
+            hint: "install an ELF lld (`rustup component add llvm-tools` provides rust-lld) \
+                or point QLANG_LLD at one"
+                .to_owned(),
+        }
+    })
+}
+
+/// 在 rustup 工具链里找 `rust-lld`（随 llvm-tools 组件安装）。
+fn find_rust_lld() -> Option<PathBuf> {
+    let rustup_home = env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".rustup")))
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")))?;
+    let toolchains = rustup_home.join("toolchains");
+    let executable = if cfg!(windows) { "rust-lld.exe" } else { "rust-lld" };
+
+    let mut candidates = Vec::new();
+    for toolchain in fs::read_dir(&toolchains).ok()?.flatten() {
+        let rustlib = toolchain.path().join("lib").join("rustlib");
+        let Ok(targets) = fs::read_dir(&rustlib) else {
+            continue;
+        };
+        for target in targets.flatten() {
+            let candidate = target.path().join("bin").join(executable);
+            if candidate.is_file() {
+                candidates.push(candidate);
+            }
+        }
+    }
+    candidates.sort();
+    candidates.pop()
 }
 
 fn discover_clang(options: &ToolchainOptions) -> Result<ProgramInvocation, ToolchainError> {

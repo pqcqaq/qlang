@@ -17,7 +17,11 @@ use crate::ffi::{
     CHeaderArtifact, CHeaderError, CHeaderOptions, CHeaderSurface, emit_c_header_from_analysis,
     exported_c_symbol_names,
 };
-use crate::toolchain::{DiscoveredToolchain, ToolchainError, ToolchainOptions, discover_toolchain};
+use crate::platform::{Platform, write_boot_sources};
+use crate::toolchain::{
+    DiscoveredToolchain, ToolchainError, ToolchainOptions, discover_bare_linker,
+    discover_toolchain,
+};
 use crate::{replace_file_atomically, write_file_atomically};
 
 const BUILD_OUTPUT_LOCK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -303,11 +307,13 @@ pub fn build_source_with_link_inputs(
         )));
     }
 
+    let platform = options.toolchain.platform.unwrap_or_default();
     let codegen = prepare_build_codegen(
         path,
         source,
         options.emit,
         options.module_identity.as_deref(),
+        platform,
     )?;
     let outputs = resolve_build_outputs(path, options, additional_link_inputs)?;
 
@@ -364,6 +370,7 @@ fn prepare_build_codegen(
     source: &str,
     emit: BuildEmit,
     module_identity: Option<&str>,
+    platform: Platform,
 ) -> Result<BuildCodegenPreparation, BuildError> {
     let source = source.to_owned();
     let analysis = match catch_unwind(AssertUnwindSafe(|| analyze_source(&source))) {
@@ -409,6 +416,7 @@ fn prepare_build_codegen(
             mir: analysis.mir(),
             resolution: analysis.resolution(),
             typeck: analysis.typeck(),
+            platform: platform.spec(),
         })
     })) {
         Ok(Ok(ir)) => {
@@ -499,6 +507,7 @@ fn resolve_build_outputs(
     options: &BuildOptions,
     additional_link_inputs: &[PathBuf],
 ) -> Result<BuildOutputResolution, BuildError> {
+    let platform = options.toolchain.platform.unwrap_or_default();
     let output_path = match &options.output {
         Some(path) => path.clone(),
         None => {
@@ -506,7 +515,12 @@ fn resolve_build_outputs(
                 path: PathBuf::from("."),
                 error,
             })?;
-            default_output_path(&build_root, input_path, options.profile, options.emit)
+            let mut path = default_output_path(&build_root, input_path, options.profile, options.emit);
+            // 裸机可执行产物是 ELF，不是宿主平台的 .exe/无后缀。
+            if let Some(extension) = platform.executable_extension() {
+                path.set_extension(extension);
+            }
+            path
         }
     };
     let c_header_options =
@@ -563,7 +577,11 @@ fn emit_build_artifact(
                 error,
             })
         }
-        BuildEmit::Assembly => build_assembly_file(output_path, ir, toolchain_options),
+        BuildEmit::Assembly => build_assembly_file(
+            output_path,
+            ir,
+            toolchain_options,
+        ),
         BuildEmit::Object => build_object_file(output_path, ir, toolchain_options),
         BuildEmit::Executable => {
             build_executable_file(output_path, ir, additional_link_inputs, toolchain_options)
@@ -845,9 +863,10 @@ fn build_assembly_file(
         ir,
         toolchain_options,
         |toolchain, workspace| {
-            toolchain.compile_llvm_ir_to_assembly(
+            toolchain.compile_llvm_ir_to_assembly_for_platform(
                 &workspace.intermediate_ir,
                 &workspace.temp_output_path,
+                &toolchain_options.platform.unwrap_or_default(),
             )
         },
     )
@@ -863,8 +882,11 @@ fn build_object_file(
         ir,
         toolchain_options,
         |toolchain, workspace| {
-            toolchain
-                .compile_llvm_ir_to_object(&workspace.intermediate_ir, &workspace.temp_output_path)
+            toolchain.compile_llvm_ir_to_object_for_platform(
+                &workspace.intermediate_ir,
+                &workspace.temp_output_path,
+                &toolchain_options.platform.unwrap_or_default(),
+            )
         },
     )
 }
@@ -898,6 +920,17 @@ fn build_executable_file(
     additional_link_inputs: &[PathBuf],
     toolchain_options: &ToolchainOptions,
 ) -> Result<(), BuildError> {
+    let platform = toolchain_options.platform.unwrap_or_default();
+    if platform.is_bare_metal() {
+        return build_bare_executable_file(
+            output_path,
+            ir,
+            additional_link_inputs,
+            toolchain_options,
+            &platform,
+        );
+    }
+
     run_object_backed_final_artifact(
         output_path,
         ir,
@@ -911,6 +944,115 @@ fn build_executable_file(
             )
         },
     )
+}
+
+/// 裸机可执行文件：在用户 IR 之外还要链接启动垫片、指定链接脚本，并显式选择
+/// ELF flavor 的 lld（宿主的默认链接器在 Windows 上是 MSVC link.exe，无法产出 ELF）。
+///
+/// 与宿主路径的另一个区别是不追加任何宿主平台库——裸机没有 libc、没有 WS2_32。
+fn build_bare_executable_file(
+    output_path: &Path,
+    ir: &str,
+    additional_link_inputs: &[PathBuf],
+    toolchain_options: &ToolchainOptions,
+    platform: &Platform,
+) -> Result<(), BuildError> {
+    let workspace = ToolchainEmissionWorkspace::with_object(output_path);
+    fs::write(&workspace.intermediate_ir, ir).map_err(|error| BuildError::Io {
+        path: workspace.intermediate_ir.clone(),
+        error,
+    })?;
+
+    // 启动垫片与链接脚本都是驱动内嵌的源码，链接前落到临时目录编译成对象文件；
+    // 链接完成后整个临时目录删除（产物里不应留下中间文件）。
+    let scratch_dir = workspace.temp_output_path.with_extension("bare");
+    if let Err(error) = fs::create_dir_all(&scratch_dir) {
+        workspace.remove_intermediate_object();
+        workspace.remove_temp_output();
+        return Err(BuildError::Io {
+            path: scratch_dir,
+            error,
+        });
+    }
+
+    let result = (|| -> Result<(), BuildError> {
+        let toolchain = discover_toolchain(toolchain_options)
+            .map_err(|error| workspace.toolchain_failure_with_ir(error))?;
+
+        toolchain
+            .compile_llvm_ir_to_object_for_platform(
+                &workspace.intermediate_ir,
+                workspace.intermediate_object(),
+                platform,
+            )
+            .map_err(|error| workspace.toolchain_failure_with_ir(error))?;
+
+        let boot_sources = write_boot_sources(platform, &scratch_dir).map_err(|error| {
+            BuildError::Io {
+                path: scratch_dir.clone(),
+                error,
+            }
+        })?;
+        let mut boot_objects = Vec::with_capacity(boot_sources.len());
+        for (index, source) in boot_sources.iter().enumerate() {
+            let object = scratch_dir.join(format!("boot{index}.o"));
+            toolchain
+                .compile_c_to_object(source, &object, platform)
+                .map_err(|error| workspace.toolchain_failure_with_ir_and_object(error))?;
+            boot_objects.push(object);
+        }
+
+        let linker_script = match &toolchain_options.linker_script {
+            Some(path) => path.clone(),
+            None => {
+                let path = scratch_dir.join(platform.linker_script_file_name());
+                let contents = platform.default_linker_script().ok_or_else(|| {
+                    BuildError::Toolchain {
+                        error: ToolchainError::InvocationFailed {
+                            program: platform.name().to_owned(),
+                            status: None,
+                            stderr: "no embedded linker script for this platform".to_owned(),
+                        },
+                        preserved_artifacts: workspace.preserved_ir_and_object(),
+                    }
+                })?;
+                fs::write(&path, contents).map_err(|error| BuildError::Io {
+                    path: path.clone(),
+                    error,
+                })?;
+                path
+            }
+        };
+
+        let linker = discover_bare_linker(toolchain_options, &scratch_dir)
+            .map_err(|error| workspace.toolchain_failure_with_ir_and_object(error))?;
+
+        let mut link_inputs = boot_objects;
+        link_inputs.extend(additional_link_inputs.iter().cloned());
+        toolchain
+            .link_bare_executable(
+                workspace.intermediate_object(),
+                &workspace.temp_output_path,
+                &link_inputs,
+                platform,
+                &linker,
+                &linker_script,
+                &toolchain_options.link_args,
+            )
+            .map_err(|error| workspace.toolchain_failure_with_ir_and_object(error))?;
+
+        Ok(())
+    })();
+
+    let _ = fs::remove_dir_all(&scratch_dir);
+    match result {
+        Ok(()) => workspace.promote_to_output(output_path),
+        Err(error) => {
+            workspace.remove_temp_output();
+            workspace.remove_intermediate_object();
+            Err(error)
+        }
+    }
 }
 
 fn build_static_library_file(

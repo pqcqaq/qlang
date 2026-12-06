@@ -6,7 +6,10 @@
 mod atomic_write;
 mod build;
 mod ffi;
+mod platform;
 mod toolchain;
+
+pub use platform::Platform;
 
 pub(crate) use atomic_write::replace_file_atomically;
 pub use atomic_write::write_file_atomically;
