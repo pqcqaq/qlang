@@ -162,6 +162,8 @@ struct Tagged {
 
 `package` `use` `pub` `const` `static` `let` `var` `fn` `async` `await` `spawn` `defer` `return` `break` `continue` `if` `else` `match` `for` `while` `loop` `in` `where` `struct` `data` `enum` `trait` `impl` `extend` `type` `opaque` `extern` `unsafe` `is` `as` `satisfies` `none` `true` `false` `self` `move`
 
+`data` 是保留字，只用于 `data struct` 声明（可复制 struct）。把它当普通标识符用（例如字段名 `data: Int`）会在解析期报 ``expected field name, found reserved keyword `data`: `data` starts a `data struct` declaration, so it cannot be used as a name here; rename it or write it as an escaped identifier``，而不是含糊的语法错误；确实需要同名时用转义标识符 `` `data` ``（**实测于 2026-12-06**）。
+
 注意：`is`、`satisfies` 只是占位保留字，没有对应语法（见第 8 节）。`as` 已是表达式级的整型转换，也仍用于导入别名。`async`、`await`、`spawn` 是旧并发语法的保留字（S2 起仅用于迁移诊断，见[并发模型](/design/concurrency)）。
 
 判定依据：`crates/ql-lexer/src/lexer.rs:524`、`crates/ql-lexer/src/token.rs:102`。

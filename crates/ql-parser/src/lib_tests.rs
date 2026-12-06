@@ -3,6 +3,37 @@
 use super::parse_source;
 use ql_ast::{BinaryOp, Expr, ExprKind, ItemKind, StmtKind, UnaryOp};
 
+#[test]
+fn reserves_data_and_names_the_keyword_when_a_field_tries_to_use_it() {
+    let source = "struct Holder {\n    data: Int,\n}\n";
+    let errors = parse_source(source).expect_err("`data` is reserved and cannot name a field");
+    let start = source.find("data").expect("source contains `data`");
+
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0].message,
+        "expected field name, found reserved keyword `data`: `data` starts a `data struct` \
+         declaration, so it cannot be used as a name here; rename it or write it as an escaped \
+         identifier"
+    );
+    assert_eq!(errors[0].span.start, start);
+    assert_eq!(errors[0].span.end, start + 4);
+    assert_eq!(&source[errors[0].span.start..errors[0].span.end], "data");
+}
+
+#[test]
+fn data_struct_declarations_still_parse() {
+    let module =
+        parse_source("data struct Holder {\n    value: Int,\n}\n").expect("`data struct` parses");
+    let item = module.items.first().expect("one item");
+
+    assert!(matches!(item.kind, ItemKind::Struct(_)));
+    let ItemKind::Struct(decl) = &item.kind else {
+        unreachable!()
+    };
+    assert!(decl.is_data);
+}
+
 fn return_expr(source: &str) -> Expr {
     let module = parse_source(source).expect("source should parse");
     let body = module

@@ -214,11 +214,27 @@ impl Parser {
 
     fn expect_ident_token(&mut self, message: &str) -> Result<Token, ()> {
         if self.at(TokenKind::Ident) {
-            Ok(self.bump())
-        } else {
-            self.error_here(message);
-            Err(())
+            return Ok(self.bump());
         }
+        if self.at(TokenKind::Data) {
+            // `data` is reserved for `data struct`, so it reaches this error
+            // position whenever someone tries to use it as a name. Say what
+            // the keyword is for instead of the generic "expected ... name".
+            //
+            // The token is consumed before returning so item-level recovery
+            // does not read the same keyword as the start of a `data struct`
+            // item and report a second, misleading error.
+            let message = format!(
+                "{message}, found reserved keyword `data`: `data` starts a `data struct` \
+                 declaration, so it cannot be used as a name here; rename it or write it as \
+                 an escaped identifier"
+            );
+            self.error_here(&message);
+            self.bump();
+            return Err(());
+        }
+        self.error_here(message);
+        Err(())
     }
 
     fn error_here(&mut self, message: &str) {

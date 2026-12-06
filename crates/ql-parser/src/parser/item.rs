@@ -71,8 +71,12 @@ impl Parser {
             }
             TokenKind::Data => {
                 self.bump();
-                self.expect(TokenKind::Struct, "expected `struct` after `data`")
-                    .ok()?;
+                self.expect(
+                    TokenKind::Struct,
+                    "expected `struct` after `data` (`data` is a reserved keyword: `data struct` \
+                     declares a copyable struct)",
+                )
+                .ok()?;
                 self.parse_struct(visibility, true)
                     .ok()
                     .map(ItemKind::Struct)
