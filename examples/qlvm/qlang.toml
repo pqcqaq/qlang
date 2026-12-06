@@ -1,0 +1,18 @@
+[package]
+name = "examples.qlvm"
+
+[dependencies]
+"std.io" = "../../stdlib/packages/io"
+"std.memory" = "../../stdlib/packages/memory"
+"std.option" = "../../stdlib/packages/option"
+"std.out" = "../../stdlib/packages/out"
+"std.string" = "../../stdlib/packages/string"
+
+# The whole example is one file, `src/lib.ql`, declared as both the library and
+# the binary, for the same reason `examples/record-report` does it: `ql test`
+# imports `pub` items from the package's library unit, while `ql run`/`ql build`
+# need a `[[bin]]` with a `main`. Splitting into `src/main.ql` + `src/lib.ql`
+# is refused by the LLVM backend ("does not support imported value lowering
+# yet" for a package importing its own library), so one file serves both.
+[[bin]]
+path = "src/lib.ql"
