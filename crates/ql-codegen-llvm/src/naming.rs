@@ -699,16 +699,13 @@ pub(crate) fn library_function_refs(module: &hir::Module, item_id: ItemId) -> Ve
         ItemKind::Function(function) if function.body.is_some() && function.generics.is_empty() => {
             vec![FunctionRef::Item(item_id)]
         }
-        ItemKind::Trait(trait_decl) => trait_decl
-            .methods
-            .iter()
-            .enumerate()
-            .filter(|(_, method)| method.body.is_some() && method.generics.is_empty())
-            .map(|(index, _)| FunctionRef::TraitMethod {
-                item: item_id,
-                index,
-            })
-            .collect(),
+        // A trait default method has no symbol of its own: the CLI copies its
+        // body into `extend` forwarders per concrete receiver (RFC
+        // trait-mechanism.md §5.6), and a bound call is rewritten to that copy
+        // before the emitter builds signatures. Rooting the trait method here
+        // would ask the backend to lower a body whose receiver type is the
+        // unsized `Self`, which it must reject. The copies are roots instead.
+        ItemKind::Trait(_) => Vec::new(),
         ItemKind::Impl(impl_block) => impl_block
             .methods
             .iter()

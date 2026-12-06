@@ -32,6 +32,10 @@ use crate::dependency_bridge_public_values::{
     render_direct_dependency_public_value_declarations,
     render_direct_dependency_public_value_declarations_quiet,
 };
+use crate::dependency_bridge_trait_default_methods::{
+    render_direct_dependency_trait_default_methods,
+    render_direct_dependency_trait_default_methods_quiet,
+};
 
 pub(crate) fn render_direct_dependency_bridge_items(
     command_label: &str,
@@ -67,6 +71,17 @@ pub(crate) fn render_direct_dependency_bridge_items(
     extend_dependency_bridge_name_requirements(
         &mut required_types_by_module_path,
         &method_forwarders.required_types_by_module_path,
+    );
+    let trait_default_methods = render_direct_dependency_trait_default_methods(
+        command_label,
+        manifest_path,
+        source,
+        &required_types_by_module_path,
+        report_failure,
+    )?;
+    extend_dependency_bridge_name_requirements(
+        &mut required_types_by_module_path,
+        &trait_default_methods.required_types_by_module_path,
     );
     let type_renames =
         crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
@@ -112,6 +127,8 @@ pub(crate) fn render_direct_dependency_bridge_items(
     let declarations =
         join_dependency_bridge_sections(&declarations, &method_forwarders.forwarders);
     let declarations =
+        join_dependency_bridge_sections(&declarations, &trait_default_methods.declarations);
+    let declarations =
         join_dependency_bridge_sections(&declarations, &extend_method_forwarders.forwarders);
     let mut source_rewrites = function_forwarders.source_rewrites;
     source_rewrites.extend(type_renames.consumer_rewrites(source));
@@ -146,6 +163,15 @@ pub(crate) fn render_direct_dependency_bridge_items_quiet(
         &mut required_types_by_module_path,
         &method_forwarders.required_types_by_module_path,
     );
+    let trait_default_methods = render_direct_dependency_trait_default_methods_quiet(
+        manifest_path,
+        source,
+        &required_types_by_module_path,
+    )?;
+    extend_dependency_bridge_name_requirements(
+        &mut required_types_by_module_path,
+        &trait_default_methods.required_types_by_module_path,
+    );
     let type_renames =
         crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
             manifest_path,
@@ -176,6 +202,8 @@ pub(crate) fn render_direct_dependency_bridge_items_quiet(
         join_dependency_bridge_sections(&declarations, &function_forwarders.forwarders);
     let declarations =
         join_dependency_bridge_sections(&declarations, &method_forwarders.forwarders);
+    let declarations =
+        join_dependency_bridge_sections(&declarations, &trait_default_methods.declarations);
     let declarations =
         join_dependency_bridge_sections(&declarations, &extend_method_forwarders.forwarders);
     let mut source_rewrites = function_forwarders.source_rewrites;

@@ -26,7 +26,7 @@
 | 默认方法 | forwarder 复制成 `extend Type` 块；bound 调用（S1）与泛型 impl 的默认方法（S2）都落到这份副本 | T-05/§5.6 |
 | 内置类型 `impl`（`impl Display for Int`） | **v1 不做**（typeck 的 `implements_trait` 只认 `Ty::Item`）；列入 S3，是 `Display` 的前提 | T-06/§7 |
 | 泛型 `impl on 泛型类型`（`impl Trait for Pair[T]`） | 不在 v1；交给单态化后续分片，现状 check 通过、build 拒绝 | §4.1 |
-| 跨包 trait | **本 RFC 不实现**；只给 `.qi` 过渡方案并保持 v1 格式兼容（零格式变更即最小集） | T-08/§5 |
+| 跨包 trait | **M2-S3 已落地（2026-12-07）**：`.qi` v1 增 trait 默认体与 `impl Trait for Type` 记录（可选段，头不变），消费方 bridge 复制默认体成 `extend` 块或写 `impl` 标记；旧 v1 产物继续可读 | T-08/§5 |
 | 标准 trait | 机制落地后 stdlib 加 `Display`/`Error`；`Iterator` 与 `for` 解糖等 M2b | T-10/§8 |
 | 不做 | `dyn`、关联类型、supertrait、`Self`、`impl for 内置类型`（v1）、方法重载、orphan rule、自动派生 | §9 |
 
@@ -94,8 +94,8 @@ fn show2[T](value: T) -> Int where T: Named { return value.name() }
 | **泛型体内 bound 方法 codegen** | ✅ **S1+S2 已落地**（2026-12-07） | `p06/p16/p19/p32/p37/p42` `ql run` 成功；`p17/p34/p35`（默认方法经 bound）S1 转绿；`p08`（泛型 impl 的默认方法）S2 转绿（run exit 2）；`trait_bound_*.ll` / `trait_generic_impl_default_method.ll` 金样锁定直调 | 保持 |
 | 泛型 impl（`impl[T] Trait for Pair[T]`） | **部分**：receiver 实例化为具体类型且方法体不依赖 `T` 时可用（`p26_generic_impl_own_method` check ok / run exit 1）；receiver 或签名涉及 `T` 时 build 拒绝（`monomorphization.md:96`：`does not support receiver parameter type T`）；**S2 起** `impl` 未重述的默认方法由 forwarder 复制成泛型 `extend [T] Pair[T]` 块并逐实例单态化（`p08` run exit 2）；自身方法仍受上述单态化限制 | `monomorphization.md:96`；`p26`；`p08`；`tests/codegen/pass/trait_generic_impl_default_method.ll` | 单态化分片（M3） |
 | `impl Trait for 内置类型`（`Int`/`String`） | ❌ | `p39_impl_builtin`/`p43`/`p44`：`unknown member` | S3 |
-| 跨包 trait 实现 | ❌ | `type-system.md:88`；`app7`/`app8`（`unknown member ... on type Known`） | S3 |
-| 依赖包带默认方法的 trait | ❌ 库构建失败 | `ergonomics-mechanisms.md:101`（dep5）；本文 §5.6 | S2 后期 |
+| 跨包 trait 实现（`impl Trait for DepType`，含默认方法） | ✅ **M2-S3 落地**：直接调用 / `fn f[T: Named]` bound 调用 / 消费方本地类型 impl 依赖 trait / `impl[T] Named for Pair[T]` 均 `ql run` 成功 | project 级探针（dep+consumer，6 形状）；`crates/ql-cli/tests/project_run_dependency_trait_default_methods.rs`（6 passed）；`ramdon_tests/executable_examples/132_cross_package_trait_default_method`（exit 42） | 保持 |
+| 依赖包带默认方法的 trait | ✅ **M2-S3 落地**：库构建通过，`.qi` 记录默认体；消费方按 `.qi` 复制定制 | 同上；`dep.qi` 内含 `pub trait Named { fn name(self) -> Int { return 7 } }` | 保持 |
 | 跨包声明 trait + 本地 impl + 本地泛型调用 | ✅ 直接调用 | `ergonomics-mechanisms.md:103`（appCrossTrait exit 5） | 保持 |
 | `Self` 返回 / supertrait / 关联类型 / `dyn` | ❌ 语法或检查层拒绝 | `p28_self`/`p36_self_return`、`p31_super`、`p21_enum_impl` | 不做（§9） |
 | 枚举 `impl Trait for Enum` + 直接调用 | ✅ 直接调用 | `p30_enum_impl` exit 1 无诊断 | 保持 |
@@ -228,14 +228,15 @@ trait 不引入变体、不遮蔽 enum 的 tag，`impl Trait for Enum` 只是在
 
 | 层 | 行为 | 证据 |
 |---|---|---|
-| `.qi` 渲染 | public trait 只写声明与**方法签名**，不写默认体 | `crates/ql-project/src/render.rs:80-82` 分派到 `:203-217` `render_trait_signature` |
-| `.qi` 渲染 | `impl` 只记录方法**是 `pub` 的 impl 方法**（Drop 例外） | `render.rs:218-288`（`:222` 过滤 `is_public`；`:228-246` Drop 特例） |
+| `.qi` 渲染 | public trait 写声明、**方法签名与默认体**（S3 前只写签名） | `crates/ql-project/src/render.rs` `render_trait_signature`；`spanned_text(contents, body.span)` |
+| `.qi` 渲染 | 固有 `impl` 只记录 `pub` 方法；**trait impl 恒记录**（S3 前不记录）且带重述方法体 | `render.rs` `render_impl_signature`（`is_trait_impl` 分支；Drop 例外保留） |
+| 消费方 bridge | 从 `.qi` 复制 trait 默认体成 `extend Type`/`impl Trait for Type {}`（S3 新增，不再读依赖源码） | `crates/ql-cli/src/dependency_bridge_trait_default_methods.rs` |
 | `.qi` 读取 | 解析为 AST Module；`// source:` 分段；头 `// qlang interface v1` | `crates/ql-project/src/interface.rs:84` `parse_interface_artifact`、`:183` `parse_interface_module` |
 | 消费方 typeck | 方法查找**只扫本模块** `impl`/`extend`，`.qi` 里的 impl 不参与 | `typing.rs:4537`/`:4665` |
-| bridge | 48 个 `crates/ql-cli/src/dependency_bridge*.rs`（6894 行）+ `dependency_generic_bridge/` 37 文件（6563 行），方法靠**文本镜像** | `monomorphization.md:211` 成本侧；`dependency_bridge_public_method_forwarders.rs:26`/`:65` |
+| bridge | 50 个 `crates/ql-cli/src/dependency_bridge*.rs` + `dependency_generic_bridge/` 37 文件，方法靠**文本镜像**；trait 默认方法面由 `dependency_bridge_trait_default_methods.rs` 负责，且**排除**实现依赖 trait 的成员以避免与 M1 导入方法表双记 | `monomorphization.md:211` 成本侧；`dependency_bridge_public_types.rs` 的 `..._excluding_traits` 候选 |
 | 默认方法 | `trait_default_method_forwarders.rs:20` 把默认体复制成 `extend Type { ... }`，让「check 与 build 看同一份代码」 | `syntax.md:389`；实测 `p05_default` exit 42 |
 
-由此得到与 `type-system.md:88` 一致的两个跨包缺口：①`impl Trait for DepType` 里非 `pub` 的方法（trait 方法通常不写 `pub`）不进 `.qi`，消费方看不到；②消费方按 `[T: DepTrait]` 调依赖包类型上的 trait 方法时，既没有 impl 记录、也没有「我用到的方法需要哪些具体类型」的推导，报 `unknown member`（`app7`/`app8` 实测；且 `app7` 的报错位置 `:17` 落在 bridge 镜像出的源码里，进一步说明是文本镜像而非接口驱动）。
+由此（S3 前）得到与 `type-system.md:88` 一致的两个跨包缺口（S3 已按方案 B 落地，见 §5.3）：①`impl Trait for DepType` 里非 `pub` 的方法（trait 方法通常不写 `pub`）不进 `.qi`，消费方看不到；②消费方按 `[T: DepTrait]` 调依赖包类型上的 trait 方法时，既没有 impl 记录、也没有「我用到的方法需要哪些具体类型」的推导，报 `unknown member`（`app7`/`app8` 实测；且 `app7` 的报错位置 `:17` 落在 bridge 镜像出的源码里，进一步说明是文本镜像而非接口驱动）。
 
 ### 5.2 三种方案与取舍
 
@@ -245,21 +246,33 @@ trait 不引入变体、不遮蔽 enum 的 tag，`impl Trait for Enum` 只是在
 | B. 中期（S3，与 M1 合并） | `.qi` 增 trait 段（含「有默认体」标记与可选默认体）+ `impl Trait for Type` 记录（不限 `pub`）；消费方 typeck 把 `.qi` impl 进 impl 表；默认体从 `.qi`/依赖源码取 | M–L，牵动 `render.rs`/`interface.rs`/`typing.rs`/bridge | **推荐**（S3 一次做） |
 | C. 长期 | 接口驱动解析：typeck 按 import graph 查接口方法表，bridge 降级为老 `.qi` 兼容层并删除 | XL | M1 的终局，M2 跟随 |
 
-### 5.3 S3 的 `.qi` 草图（草案，未经实现验证）
+### 5.3 S3 的 `.qi` 实际形态（2026-12-07 落地，头仍为 v1）
 
 ```text
-// qlang interface v2
+// qlang interface v1
 // package: dep
+
+// source: src/lib.ql
 pub trait Named {
-    fn name(self) -> Int
-    // 默认体可选：记录「有默认体」+ 源码（或标记让消费方从依赖源码取）
+    fn name(self) -> Int {
+        return 7
+    }
 }
-impl Named for Known {          // 新增：记录 impl，即使方法非 pub
-    fn name(self) -> Int        // 默认方法在这里不重复；由 trait 段说明
+
+pub struct Known {
+    pub value: Int,
+}
+
+impl Named for Known {}
+
+impl Named for Special {
+    fn name(self) -> Int {
+        return 9
+    }
 }
 ```
 
-约束（写进 S3 验收）：①旧 `.qi`（v1）MUST 继续可读，缺失 trait/impl 段时回落到当前 bridge 行为；②`.qi` 版本号只在**必须**时 bump（新增可选段可能不需要 bump，取决于 `interface.rs` 的严格度）；③默认体二选一（内嵌 vs 标记 + 依赖源码）需先 spike，`ergonomics-mechanisms.md:139` 已把「记录方式定错后续改格式代价大」列为风险。
+落地结论（对应原草图的三个约束）：①**默认体内嵌**，不再是「标记 + 依赖源码」，故消费方 bridge **不再读依赖源码**，全部从 `.qi` 取；②头**不 bump**，仍是 `// qlang interface v1`——新增的是 trait 方法体与 impl 记录两类可选段，`render.rs` 只在有默认体/有 trait impl 时才写，`interface.rs` 的严格解析对旧产物零变化（只加可选段不 bump 版本，避免 ql-lsp/ql-analysis 数百条金样字符串改动）；③旧 v1 产物 MUST 继续可读：缺失默认体/impl 记录时 bridge 不产出任何结论、行为回落到 M2-S1/S2（不报新错，兼容测试 `trait_default_method_bridge_ignores_a_legacy_interface_without_bodies` 锁定）。
 
 ### 5.4 bridge 触点清单
 
@@ -282,6 +295,8 @@ S1/S2 承诺：单包内一切按 §2.4；跨包只保持**今天已验证可行
 2. **impl 未重述、用默认体**（`p17_bound_default`/`p34_default_via_bound` 形态）：bound 调用同样解析到 trait_item，但真正有函数体的是 forwarder 复制出的 extend 方法；S1/S2 必须把这个 target 解析到**那份副本**（按「trait 方法名 + 具体类型」找 forwarder 生成的 extend 项），否则仍然 `no body to lower`。
 
 实现注意：forwarder 是 CLI 源重写（`trait_default_method_forwarders.rs:20`），在 MIR 之前执行，MIR/codegen 都能看到复制后的 `extend` 项——前提是派发查询按「方法名 + 目标类型」找 extend 项，而不是按 trait_item 找。
+
+**S3 落地（2026-12-07，跨包）**：`.qi` 记录 trait 默认体后，消费方 `crates/ql-cli/src/dependency_bridge_trait_default_methods.rs` 在源重写阶段把依赖 trait 的默认体复制成 **`extend <具体类型>` 块**（与单包 forwarder 同一机制、同一优先级），并写 `impl <Trait> for <消费方类型> {}` 标记让 typeck 的 impl 完整性检查通过；impl 重述的方法体也从 `.qi` 原样复制，恒为直接调用、无 vtable/间接调用。`impl[T] Named for Pair[T]` 复制为泛型 `extend [T] Pair[T]`（bound 保留），后续与单包 S2 一样逐实例单态化。与 M1 导入方法表去重：桥在收集「依赖公开类型方法」时排除实现依赖 trait 的方法（`dependency_public_struct_method_bridge_candidates_excluding_traits`），避免同一 receiver 方法被 M1 表与 trait 副本各记一份；用户自己的 `extend`/impl 优先（桥只在消费方未定义同名方法时复制）。
 
 **S1 落地（2026-12-07）**：`crates/ql-codegen-llvm/src/trait_dispatch.rs` 的 bound 解析正是这个顺序——先在实例化 receiver 类型上找 `impl` 的同名方法，找不到再在该 receiver 类型（`impl Trait for Type` 的 target）对应的 `extend` 块里按方法名找 forwarder 副本；`p17`/`p34`/`p35` 因此转绿。副本体里的 `self.name()` 等普通直接调用由 emitter 的解析后可达性闭包补齐。`p08` 当时是反例：`impl[T] Named for Pair[T]` 带 impl 泛型，CLI forwarder 直接跳过，没有副本可找，故按内部诊断拒绝；**S2 已把 forwarder 泛型化**（复制成 `extend [T] Pair[T]`，带 bound 时保留 bound），`p08` 转绿、残留金样删除，IR 断言扩展到 `tests/codegen/pass/trait_generic_impl_default_method.ll`（每个实例化接收者一份 `label` 定义，`label` 体内直调同名 `name` 副本）。`[IR]` 断言「默认方法体只出现一份」由 `tests/codegen/pass/trait_bound_default_dispatch.ll` 覆盖：`label` 只有 forwarder 副本一个 `define`，没有 trait 体的第二份实现。
 
@@ -312,7 +327,7 @@ S1/S2 承诺：单包内一切按 §2.4；跨包只保持**今天已验证可行
 |---|---|---|---|---|
 | **S1** | 单包泛型 bound 方法派发：bound 调用在实例化后直接调 `impl` 方法 | **实际落地（2026-12-07）**：`ql-codegen-llvm` 新增 `trait_dispatch.rs`（按实例化 receiver 类型 + 方法名在 HIR 解析 `impl`/`extend` 方法）；`emitter/mod.rs` 建签名前把 `FunctionRef::TraitMethod` 改写到具体方法、并对解析出的方法补可达性闭包；`renderer/mod.rs` 调用点共用同一张解析表。**MIR 不改**（每模块只 lower 一份泛型体，receiver 仍是 `Ty::Generic`，lowering 里无法定型） | ql-codegen-llvm +260、ql-cli tests +120、fixtures/goldens +2 | 无 |
 | **S2** | 默认方法互操作（bound + 默认体 → forwarder 副本）+ 泛型 impl 的默认方法副本 | **实际落地（2026-12-07）**：默认方法经 bound 已随 S1 转绿（`trait_dispatch.rs` 先找 impl 同名方法，找不到再在 target 的 `extend` 块按方法名找 forwarder 副本；`p17`/`p34`/`p35` 绿）；S2 把 CLI forwarder 泛型化——`impl[T] Trait for Pair[T]` 未重述的默认方法复制成 `extend [T] Pair[T]`（保留 bound），逐实例单态化成副本，`p08` 转绿、残留诊断金样删除 | ql-cli `trait_default_method_forwarders.rs` +90、tests +150 | S1 |
-| **S3** | 跨包 `.qi` trait/impl 记录 + 消费方 impl 表 + 内置类型 impl（`Display`/`Error` 前提） | `render.rs:203-313`、`interface.rs:84-183`、`typing.rs:4537`/`:4665` + impl 表来源、`dependency_bridge_public_method_forwarders.rs` | render/interface +150~250、typeck +150~250、bridge +150~300、tests +250 | S2 + M1 接口方法表 |
+| **S3** | 跨包 `.qi` trait/impl 记录 + 消费方 bridge 复制定制 | **实际落地（2026-12-07，trait 部分；内置类型 impl 仍在后续分片）**：`ql-project/src/render.rs` 把 trait 默认体与 trait impl（`{}` 或重述体）写进 `.qi`（v1 头不变）；`ql-cli` 新增 `dependency_bridge_trait_default_methods.rs`，从 `.qi` 复制默认体成 `extend`/`impl` 标记并加入源重写；`dependency_public_types.rs` 增加排除 trait 方法的候选收集，避免与 M1 方法表重复 | `render.rs` +60、新 bridge 模块 ~700、`dependency_public_types.rs` +40、tests +330 | S2 + M1 接口方法表 |
 
 每片的验收矩阵：
 
@@ -329,11 +344,12 @@ S1/S2 承诺：单包内一切按 §2.4；跨包只保持**今天已验证可行
 - `[UI]`：默认方法未实现/签名不符文案与 S1 一致（未改 typeck）。
 - 风险与缓解（落地后回填）：①forwarder 只复制「target 泛型实参恰好等于 impl 泛型参数、顺序一致」的形态，`impl[T] Trait for Box[Pair[T]]` 等组合不复制、保留既有清晰诊断（单测 `a_generic_impl_over_a_non_type_parameter_target_gets_no_forwarder` 锁定）；②bound 保留在 `extend` 头上（`extend [T: Named] Pair[T]`），extend 侧 bound 检查保持原语义；③默认方法体里的 `self.other_default()` 链在副本内直调（124 例覆盖两层），深层递归与跨包组合仍留 S3；④依赖包默认方法仍失败 → 明确报「M2/S3」，不在 S2 承诺。
 
-**S3**
-- `[CROSS]`：dep 声明 trait（带默认方法）+ consumer 本地类型 impl + consumer 泛型调用；`.qi` v1 旧产物只读兼容。
-- `[EXE]`：`impl Display for Int/String/Bool` + `print[T: Display]`（stdlib 侧在 M2 之后、与 API 重塑一起做）。
-- `[UI]`：跨包 trait 缺 impl/签名不符在 check 期拒绝，与单包同文案。
-- 风险与缓解：①`.qi` 兼容 → 先做「只加可选段」的 spike，版本号规则写进 `docs/design/`；②与 M1 的触点重叠（同一 `select_method_target`）→ M2 只加 impl 表查询、不改 M1 的 import graph 解析；③bridge 双跑 → 先把现有跨包 golden（`crates/ql-cli/tests/project_interface.rs` 等）跑成基线。
+**S3**（trait 部分 ✅ 已交付，2026-12-07；内置类型 impl 未做）
+- `[CROSS]`：✅ dep 声明 trait（带默认方法与默认方法互调）+ consumer 直接调用 / 泛型 bound 调用 / consumer 本地类型 impl / `impl[T] Trait for Pair[T]` 泛型 impl 默认方法；`.qi` v1 旧产物只读兼容（`trait_default_method_bridge_ignores_a_legacy_interface_without_bodies`）。6 条 project 级探针见 `crates/ql-cli/tests/project_run_dependency_trait_default_methods.rs`（dep+consumer 真编译运行，exit 7/7/7/9/7/42）。
+- `[EXE]`：`ramdon_tests/executable_examples/132_cross_package_trait_default_method`（exit 42，已登记 `crates/ql-cli/tests/executable_examples.rs`）。`impl Display for Int/String/Bool` + `print[T: Display]` 仍待后续分片。
+- `[UI]`：未改 typeck，跨包 trait 缺 impl/签名不符沿用单包同文案（零漂移）。
+- `[IR]`：跨包走的是源重写后的人手源，副本体内全是直接调用（单测断言渲染结果不含 `dyn `/`vtable`）；单文件 IR 金样由 S2 的 `trait_generic_impl_default_method.ll` 继续锁定。
+- 风险与缓解（落地回填）：①`.qi` 兼容 → 采用「只加可选段、头不 bump」，旧产物回落到 M2-S1/S2 行为且不报新错（单测锁定）；②与 M1 重叠 → 桥排除实现依赖 trait 的方法、复制的 `extend` 只在消费方无同名方法时写入，故 M1 方法表与 trait 副本不双记；③bridge 双跑 → 现有跨包 golden 未出现条数变化（`ql check --sync-interfaces` 回归）。
 
 ## 8. 机制落地后 stdlib 怎么用（2–3 个示例）
 

@@ -213,9 +213,34 @@ fn collect_type_expr_names(ty: &ql_ast::TypeExpr, names: &mut BTreeSet<String>) 
     }
 }
 
+fn type_expr_base_name(ty: &ql_ast::TypeExpr) -> Option<String> {
+    match &ty.kind {
+        ql_ast::TypeExprKind::Named { path, .. } => path.segments.last().cloned(),
+        _ => None,
+    }
+}
+
 pub(crate) fn dependency_public_struct_method_bridge_candidates<'a>(
     module: &'a Module,
     struct_name: &str,
+) -> BTreeMap<String, &'a FunctionDecl> {
+    dependency_public_struct_method_bridge_candidates_excluding_traits(
+        module,
+        struct_name,
+        &BTreeSet::new(),
+    )
+}
+
+/// The same member set, leaving out implementations of the named traits.
+///
+/// A dependency trait's default bodies are bridged as `impl`/`extend` copies of
+/// their own, so a member forwarder for the same method would declare it twice
+/// and type checking would call the call ambiguous. The export wrappers still
+/// need the full set: the dependency library has to export those symbols.
+pub(crate) fn dependency_public_struct_method_bridge_candidates_excluding_traits<'a>(
+    module: &'a Module,
+    struct_name: &str,
+    excluded_traits: &BTreeSet<String>,
 ) -> BTreeMap<String, &'a FunctionDecl> {
     let mut impl_candidates = BTreeMap::<String, Vec<&'a FunctionDecl>>::new();
     let mut extend_candidates = BTreeMap::<String, Vec<&'a FunctionDecl>>::new();
@@ -240,7 +265,12 @@ pub(crate) fn dependency_public_struct_method_bridge_candidates<'a>(
             }
             ItemKind::Impl(impl_block)
                 if impl_block.trait_ty.is_some()
-                    && dependency_type_expr_targets_struct(&impl_block.target, struct_name) =>
+                    && dependency_type_expr_targets_struct(&impl_block.target, struct_name)
+                    && impl_block
+                        .trait_ty
+                        .as_ref()
+                        .and_then(type_expr_base_name)
+                        .is_none_or(|name| !excluded_traits.contains(&name)) =>
             {
                 for method in impl_block
                     .methods
@@ -587,3 +617,18 @@ fn collect_dependency_public_type_bridge_order<'a>(
 #[cfg(test)]
 #[path = "dependency_bridge_public_types_tests.rs"]
 mod tests;
+
+/// The public traits the dependency's interface modules declare.
+pub(crate) fn owned_public_trait_names(modules: &[Module]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for module in modules {
+        for item in &module.items {
+            if let ItemKind::Trait(trait_decl) = &item.kind
+                && trait_decl.visibility == ql_ast::Visibility::Public
+            {
+                names.insert(trait_decl.name.clone());
+            }
+        }
+    }
+    names
+}

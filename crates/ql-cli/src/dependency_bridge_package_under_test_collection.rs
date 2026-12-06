@@ -83,6 +83,12 @@ pub(crate) fn collect_package_under_test_bridge_items(
     );
 
     let mut method_forwarders = Vec::new();
+    let excluded_traits = crate::dependency_bridge_public_types::owned_public_trait_names(
+        &bridge_modules
+            .iter()
+            .map(|module| module.module.clone())
+            .collect::<Vec<_>>(),
+    );
     for module in bridge_modules {
         let mut discovered_required_types = BTreeMap::<Vec<String>, BTreeSet<String>>::new();
         collect_dependency_module_public_method_forwarders(
@@ -94,6 +100,7 @@ pub(crate) fn collect_package_under_test_bridge_items(
             &mut discovered_required_types,
             &mut method_forwarders,
             &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
+            &excluded_traits,
         );
         extend_dependency_bridge_name_requirements(
             &mut required_types_by_module_path,

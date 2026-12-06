@@ -21,8 +21,9 @@ use crate::dependency_bridge_public_function_forwarders::extend_imported_type_re
 use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
 use crate::dependency_bridge_public_types::{
     DependencyPublicTypeDecl, collect_dependency_public_function_type_dependencies,
-    dependency_module_imported_type_owners, dependency_public_struct_method_bridge_candidates,
-    dependency_public_type_bridge_candidates,
+    dependency_module_imported_type_owners,
+    dependency_public_struct_method_bridge_candidates_excluding_traits,
+    dependency_public_type_bridge_candidates, owned_public_trait_names,
 };
 use crate::dependency_bridge_source_modules::collect_dependency_source_modules;
 
@@ -38,6 +39,12 @@ pub(crate) fn collect_dependency_public_method_forwarders_from_modules<E>(
     parse_source_module: impl FnMut(&Path, &str) -> Result<Module, E>,
     type_renames: &DependencyTypeRenames,
 ) -> Result<(), E> {
+    let excluded_traits = owned_public_trait_names(
+        &modules
+            .iter()
+            .map(|module| module.syntax.clone())
+            .collect::<Vec<_>>(),
+    );
     collect_dependency_source_modules(
         dependency_manifest_path,
         modules,
@@ -53,6 +60,7 @@ pub(crate) fn collect_dependency_public_method_forwarders_from_modules<E>(
                 discovered_required_types,
                 forwarders,
                 type_renames,
+                &excluded_traits,
             );
             Ok(())
         },
@@ -65,6 +73,7 @@ pub(crate) fn collect_dependency_public_method_forwarders_from_modules<E>(
 /// module's parsed source and the map of types the consumer requires per module
 /// import path, and both need the same `impl` block the consumer's
 /// `value.method()` resolves against.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn collect_dependency_module_public_method_forwarders(
     dependency_package: &str,
     module: &Module,
@@ -74,6 +83,7 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
     discovered_required_types: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
     forwarders: &mut Vec<String>,
     type_renames: &DependencyTypeRenames,
+    excluded_traits: &BTreeSet<String>,
 ) {
     let module_import_path = dependency_interface_module_import_path(dependency_package, module);
     let type_candidates = dependency_public_type_bridge_candidates(module);
@@ -175,6 +185,7 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
                     mirror,
                     forwarders,
                     type_renames,
+                    excluded_traits,
                 );
             }
             // A mirrored signature can return or take another generic type of the
@@ -185,8 +196,11 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
             // mirror pass reach it; the non-generic branch below does the same for
             // the methods it forwards one by one.
             let mut dependencies = BTreeSet::new();
-            for (_, method) in dependency_public_struct_method_bridge_candidates(module, &type_name)
-            {
+            for (_, method) in dependency_public_struct_method_bridge_candidates_excluding_traits(
+                module,
+                &type_name,
+                excluded_traits,
+            ) {
                 dependencies.extend(collect_dependency_public_function_type_dependencies(
                     method,
                     &type_candidates,
@@ -209,7 +223,11 @@ pub(crate) fn collect_dependency_module_public_method_forwarders(
         }
 
         for (method_name, method) in
-            dependency_public_struct_method_bridge_candidates(module, &type_name)
+            dependency_public_struct_method_bridge_candidates_excluding_traits(
+                module,
+                &type_name,
+                excluded_traits,
+            )
         {
             let type_dependencies =
                 collect_dependency_public_function_type_dependencies(method, &type_candidates);
@@ -295,11 +313,14 @@ fn collect_bare_associated_function_forwarders(
     mirror: &RenderedGenericMethodMirror,
     forwarders: &mut Vec<String>,
     type_renames: &DependencyTypeRenames,
+    excluded_traits: &BTreeSet<String>,
 ) {
     let type_import_path = struct_method_import_path(module_import_path, type_name);
-    for (method_name, method) in
-        dependency_public_struct_method_bridge_candidates(module, type_name)
-    {
+    for (method_name, method) in dependency_public_struct_method_bridge_candidates_excluding_traits(
+        module,
+        type_name,
+        excluded_traits,
+    ) {
         if !mirror.mirrored_methods.contains(&method_name) {
             continue;
         }

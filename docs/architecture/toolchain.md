@@ -203,6 +203,9 @@ stdlib/
 
 `.qi` 当前只投影跨包的 public 面，不是完整模块 ABI。
 
+- `pub trait` 的方法签名**连同默认体**一起记录；`impl Trait for Type` 记一段 impl 记录（重述了的方法带体，未重述的记成 `{}` 标记）。消费者靠这些记录把依赖 trait 的默认方法复制成 `extend`/`impl` 标记（M2-S3，2026-12-07）。
+- 文件头仍是 `// qlang interface v1`：上述两类记录是可选段（无默认体、无 trait impl 时一个字不多写），旧 v1 产物照常可读、只是不桥接跨包 trait 默认方法。
+
 ## 编辑器体验
 
 LSP 服务端是 `qlsp`，与 `ql` 同版本。

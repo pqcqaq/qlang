@@ -1,6 +1,7 @@
 //! Rendering a parsed module back out as an interface artifact.
 
 use ql_lexer::is_keyword as lexer_is_keyword;
+use ql_span::Span;
 
 use ql_ast::{
     EnumDecl, ExtendBlock, ExternBlock, FunctionDecl, GenericParam, GlobalDecl, ImplBlock, Item,
@@ -8,11 +9,11 @@ use ql_ast::{
     TypeExpr, TypeExprKind, UseDecl, VariantFields, Visibility, WherePredicate,
 };
 
-pub fn render_module_interface(module: &Module) -> Option<String> {
+pub fn render_module_interface(module: &Module, contents: &str) -> Option<String> {
     let rendered_items = module
         .items
         .iter()
-        .filter_map(render_item_interface)
+        .filter_map(|item| render_item_interface(item, contents))
         .collect::<Vec<_>>();
     if rendered_items.is_empty() {
         return None;
@@ -54,7 +55,13 @@ pub fn render_module_interface(module: &Module) -> Option<String> {
     Some(out)
 }
 
-fn render_item_interface(item: &Item) -> Option<String> {
+/// The source text the item was parsed from, or the empty string when the span
+/// does not fit the contents (a caller-supplied module from another source).
+fn spanned_text(contents: &str, span: Span) -> &str {
+    contents.get(span.start..span.end).unwrap_or("")
+}
+
+fn render_item_interface(item: &Item, contents: &str) -> Option<String> {
     let mut out = String::new();
     let rendered = match &item.kind {
         ItemKind::Function(function) if is_public(&function.visibility) => {
@@ -78,10 +85,10 @@ fn render_item_interface(item: &Item) -> Option<String> {
             true
         }
         ItemKind::Trait(trait_decl) if is_public(&trait_decl.visibility) => {
-            render_trait_signature(trait_decl, 0, &mut out);
+            render_trait_signature(trait_decl, 0, contents, &mut out);
             true
         }
-        ItemKind::Impl(impl_block) => render_impl_signature(impl_block, 0, &mut out),
+        ItemKind::Impl(impl_block) => render_impl_signature(impl_block, 0, contents, &mut out),
         ItemKind::Extend(extend_block) => render_extend_signature(extend_block, 0, &mut out),
         ItemKind::TypeAlias(type_alias) if is_public(&type_alias.visibility) => {
             render_type_alias_signature(type_alias, 0, &mut out);
@@ -200,7 +207,15 @@ fn render_enum_signature(enum_decl: &EnumDecl, indent: usize, out: &mut String) 
     out.push('}');
 }
 
-fn render_trait_signature(trait_decl: &TraitDecl, indent: usize, out: &mut String) {
+/// Render a public trait declaration.
+///
+/// A default method body is copied verbatim from the declaration source: the
+/// interface artifact is the only thing a consumer package compiles against, so
+/// a trait default method it may dispatch on has to travel with the artifact
+/// (RFC `docs/design/trait-mechanism.md` §5.3 plan B). Signature-only methods
+/// are written as signatures, which keeps the historical v1 shape for traits
+/// without defaults.
+fn render_trait_signature(trait_decl: &TraitDecl, indent: usize, contents: &str, out: &mut String) {
     write_indent(indent, out);
     format_visibility(&trait_decl.visibility, out);
     out.push_str("trait ");
@@ -209,13 +224,22 @@ fn render_trait_signature(trait_decl: &TraitDecl, indent: usize, out: &mut Strin
     out.push_str(" {\n");
     for method in &trait_decl.methods {
         render_function_signature(method, indent + 1, false, out);
+        if let Some(body) = &method.body {
+            out.push(' ');
+            out.push_str(spanned_text(contents, body.span));
+        }
         out.push('\n');
     }
     write_indent(indent, out);
     out.push('}');
 }
 
-fn render_impl_signature(impl_block: &ImplBlock, indent: usize, out: &mut String) -> bool {
+fn render_impl_signature(
+    impl_block: &ImplBlock,
+    indent: usize,
+    contents: &str,
+    out: &mut String,
+) -> bool {
     let public_methods = impl_block
         .methods
         .iter()
@@ -230,7 +254,14 @@ fn render_impl_signature(impl_block: &ImplBlock, indent: usize, out: &mut String
         .trait_ty
         .as_ref()
         .is_some_and(|trait_ty| trait_ty_names_drop(trait_ty));
-    if public_methods.is_empty() && !is_destructor_impl {
+    // `impl Trait for Type` is recorded even when every method is a default
+    // inherited from the trait and none of them is `pub`: a consumer package
+    // cannot dispatch a bound call on the dependency type without knowing the
+    // implementation exists (RFC `docs/design/trait-mechanism.md` §5.3 plan B).
+    // A default method is not repeated here; the trait segment carries the body
+    // that came with the declaration.
+    let is_trait_impl = impl_block.trait_ty.is_some() && !is_destructor_impl;
+    if public_methods.is_empty() && !is_destructor_impl && !is_trait_impl {
         return false;
     }
 
@@ -244,6 +275,15 @@ fn render_impl_signature(impl_block: &ImplBlock, indent: usize, out: &mut String
     }
     format_type(&impl_block.target, out);
     format_where_clause(&impl_block.where_clause, indent, out);
+    let recorded_methods = if is_destructor_impl || is_trait_impl {
+        impl_block.methods.iter().collect::<Vec<_>>()
+    } else {
+        public_methods
+    };
+    if recorded_methods.is_empty() && impl_block.where_clause.is_empty() {
+        out.push_str(" {}");
+        return true;
+    }
     if impl_block.where_clause.is_empty() {
         out.push_str(" {\n");
     } else {
@@ -251,16 +291,15 @@ fn render_impl_signature(impl_block: &ImplBlock, indent: usize, out: &mut String
         out.push_str("{\n");
     }
 
-    let recorded_methods = if is_destructor_impl {
-        impl_block.methods.iter().collect::<Vec<_>>()
-    } else {
-        public_methods
-    };
     for (index, method) in recorded_methods.iter().enumerate() {
         if index > 0 {
             out.push('\n');
         }
         render_function_signature(method, indent + 1, false, out);
+        if is_trait_impl && let Some(body) = &method.body {
+            out.push(' ');
+            out.push_str(spanned_text(contents, body.span));
+        }
         out.push('\n');
     }
 

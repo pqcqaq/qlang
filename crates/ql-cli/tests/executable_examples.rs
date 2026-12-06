@@ -1886,11 +1886,18 @@ fn project_executable_examples_build_and_run() {
         return;
     }
 
-    let cases = [ProjectExecutableExampleCase {
-        name: "sync_method_autodiscovery",
-        project_relative: "ramdon_tests/executable_examples/119_sync_method_autodiscovery",
-        expected_exit: 16,
-    }];
+    let cases = [
+        ProjectExecutableExampleCase {
+            name: "sync_method_autodiscovery",
+            project_relative: "ramdon_tests/executable_examples/119_sync_method_autodiscovery",
+            expected_exit: 16,
+        },
+        ProjectExecutableExampleCase {
+            name: "cross_package_trait_default_method",
+            project_relative: "ramdon_tests/executable_examples/132_cross_package_trait_default_method",
+            expected_exit: 42,
+        },
+    ];
 
     let mut failures = Vec::new();
     for case in &cases {

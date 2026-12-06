@@ -39,6 +39,7 @@ impl Box {
         &mut discovered_required_types,
         &mut forwarders,
         &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
+        &std::collections::BTreeSet::new(),
     );
 
     let rendered = forwarders.join("\n\n");
@@ -93,6 +94,7 @@ impl Label {
         &mut discovered_required_types,
         &mut forwarders,
         &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
+        &std::collections::BTreeSet::new(),
     );
 
     assert_eq!(
@@ -154,6 +156,7 @@ impl[T] Pair[T] {
         &mut discovered_required_types,
         &mut forwarders,
         &crate::dependency_bridge_public_type_renames::DependencyTypeRenames::empty(),
+        &std::collections::BTreeSet::new(),
     );
 
     assert_eq!(

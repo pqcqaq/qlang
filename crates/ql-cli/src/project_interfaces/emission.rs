@@ -202,7 +202,7 @@ fn emit_package_interface_path_impl(
             record_first_failing_path(&mut first_failing_source, &file);
             continue;
         }
-        if let Some(rendered) = render_module_interface(analysis.ast()) {
+        if let Some(rendered) = render_module_interface(analysis.ast(), &source) {
             let relative = file.strip_prefix(manifest_dir).unwrap_or(&file);
             rendered_modules.push((normalize_path(relative), rendered));
         }
