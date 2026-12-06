@@ -538,7 +538,10 @@ unsafe fn block_root(reason: &'static str, target: *mut QlTask) {
         });
         let already_runnable = with_state(|state| state.root_runnable);
         if already_runnable {
+            // 根因：唤醒许可只允许回一轮根上下文，必须在这里消费掉；否则根会永久可运行，
+            // 之后任何 block_root 都直接返回（join 提前返回未完成任务 / wait 忙轮询）。
             with_state(|state| {
+                state.root_runnable = false;
                 state.root_suspended = false;
                 state.root_waiting_on = ptr::null_mut();
                 state.root_wait_reason = "";
@@ -715,7 +718,14 @@ pub(crate) unsafe fn join(task: *mut QlTask) -> *mut u8 {
         } else {
             Waiter::Fiber(current_task)
         };
-        block_current("join", task);
+        // 唤醒可能来自与该 join 无关的陈旧许可，被唤醒后必须复检目标状态；
+        // 修复前这里只调一次 block_current 就假定目标已完成，会提前返回未写完的 out。
+        loop {
+            if (*task).done {
+                break;
+            }
+            block_current("join", task);
+        }
         // 走到这里说明目标已结束（结束方负责清空 joiner 并唤醒我们）。
         (*task).joined = true;
         (*task).out

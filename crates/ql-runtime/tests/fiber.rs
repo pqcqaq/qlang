@@ -6,13 +6,13 @@
 
 use std::ptr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use ql_runtime::fiber::{
     live_task_count, qlrt_scope_enter, qlrt_scope_exit, qlrt_scope_spawn, qlrt_task_cancel,
     qlrt_task_cancelled, qlrt_task_detach, qlrt_task_free, qlrt_task_join, qlrt_task_park,
     qlrt_task_result, qlrt_task_self, qlrt_task_spawn, qlrt_task_try_join, qlrt_task_wake,
-    qlrt_task_yield, stats,
+    qlrt_task_yield, qlrt_thread_spawn_blocking_borrowed, qlrt_thread_wait, stats,
 };
 
 type Thunk = extern "C" fn(*mut u8, *mut u8);
@@ -489,4 +489,85 @@ fn cancelled_query_of_the_root_fiber_is_false_instead_of_trapping() {
     // 置取消位，因此 std.task.cancelled() 在根上下文里必须得到 false（S-09）。
     assert!(unsafe { qlrt_task_self() }.is_null());
     assert!(!unsafe { qlrt_task_cancelled(ptr::null_mut()) });
+}
+
+// ---------------------------------------------------------------------------
+// task-179 回归：陈旧 root 唤醒不得让 join 提前返回未完成的 fiber
+// （flakyprobe 确诊的真 race：`ql test stdlib` 的 spawn_blocking.ql 偶发
+//   `free of unfinished fiber` trap）
+// ---------------------------------------------------------------------------
+
+/// worker 侧 thunk：把 42 写进 env（指向测试栈帧里的 `AtomicI64`）。
+extern "C-unwind" fn write_42_on_worker(env: *mut u8) {
+    // SAFETY: env 由调用方传入，指向活到 `qlrt_thread_wait` 返回的 AtomicI64。
+    let cell = unsafe { &*(env as *const AtomicI64) };
+    cell.store(42, Ordering::SeqCst);
+}
+
+/// 复现 QL 侧的 `spin`：忙等到 worker 完成写值，再让一小段时间，保证 worker
+/// 投递给根的完成唤醒已经入队（且 `qlrt_thread_wait` 会走 done 快路径、不消费它）。
+fn spin_until_worker_done(cell: &AtomicI64) {
+    for _ in 0..10_000_000 {
+        if cell.load(Ordering::SeqCst) == 42 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            return;
+        }
+        std::hint::spin_loop();
+    }
+    panic!("blocking worker did not finish within the bounded spin");
+}
+
+/// fiber 侧：内部再起一个 blocking job 并等待，最后把结果写进 out。
+extern "C" fn fiber_spawn_blocking_and_wait(_env: *mut u8, out: *mut u8) {
+    let cell = AtomicI64::new(0);
+    let job = unsafe {
+        qlrt_thread_spawn_blocking_borrowed(write_42_on_worker, ptr::addr_of!(cell) as *mut u8)
+    };
+    assert_ne!(job, 0, "blocking worker pool must be available");
+    assert_eq!(
+        unsafe { qlrt_thread_wait(job) },
+        0,
+        "qlrt_thread_wait must report success"
+    );
+    let value = cell.load(Ordering::SeqCst);
+    assert_eq!(
+        value, 42,
+        "blocking job inside the fiber must have completed"
+    );
+    unsafe { (out as *mut i64).write(value) };
+}
+
+#[test]
+fn stale_root_wake_never_lets_join_return_unfinished_fiber() {
+    // 修复前（sched.rs 的 block_root 不消费 root_runnable、join 只调一次
+    // block_current）：本测试第 1 轮就会在 `qlrt_task_free` 处触发
+    // `free of unfinished fiber #1: join (or cancel then join) it first` 并 abort；
+    // 修复后坚持 200 轮全部拿到 42 且任务记账平衡。
+    let baseline = live_task_count();
+    for round in 0..200 {
+        // 1) 根上下文起 blocking job 并等它完成：worker 向根投递唤醒，
+        //    随后 `qlrt_thread_wait` 走 done 快路径返回，留下一条未消费的陈旧许可。
+        let root_cell = AtomicI64::new(0);
+        let job = unsafe {
+            qlrt_thread_spawn_blocking_borrowed(
+                write_42_on_worker,
+                ptr::addr_of!(root_cell) as *mut u8,
+            )
+        };
+        assert_ne!(job, 0, "blocking worker pool must be available");
+        spin_until_worker_done(&root_cell);
+        assert_eq!(unsafe { qlrt_thread_wait(job) }, 0);
+        assert_eq!(root_cell.load(Ordering::SeqCst), 42);
+
+        // 2) 对齐 QL 的 `go` + `handle.join()`：fiber 内部再 spawn_blocking+wait。
+        let task = unsafe { qlrt_task_spawn(fiber_spawn_blocking_and_wait, ptr::null(), 0, 8, 0) };
+        let out = unsafe { qlrt_task_join(task) };
+        let value = unsafe { (out as *const i64).read() };
+        assert_eq!(
+            value, 42,
+            "round {round}: join returned before the fiber finished its out write"
+        );
+        unsafe { qlrt_task_free(task) };
+    }
+    assert_eq!(live_task_count(), baseline, "task accounting must balance");
 }
