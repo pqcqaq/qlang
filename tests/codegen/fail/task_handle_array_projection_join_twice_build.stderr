@@ -1,0 +1,5 @@
+error: tests/codegen/fail/task_handle_array_projection_join_twice_build.ql:16:12: local `tasks` was used after move
+      return tasks[0].join();
+             ^^^^^^^^ use here
+      let first = tasks[0].join();
+                  ^^^^^^^^ consumed here by `join`

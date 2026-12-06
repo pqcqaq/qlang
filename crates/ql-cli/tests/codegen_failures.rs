@@ -192,6 +192,47 @@ fn codegen_fail_cases() -> &'static [FailCase] {
             expected_stderr_relative: "tests/codegen/fail/task_handle_array_element_consumed_twice_build.stderr",
             extra_args: &[],
         },
+        // 以下 5 条覆盖 W2 之后仍然静默的四类仿射缺口（T-01/T-03）：字段/静态
+        // 下标投影上的重复 join、跨函数转发返回后的重复 join、join 之后重新
+        // 绑定再消费、以及已消费句柄装进聚合字段。诊断由 borrowck 的
+        //「join/cancel 消费接收者路径」给出，与 typeck 的仿射句柄表互补：
+        // typeck 只看直接局部，投影/返回值/聚合里的所有权由 borrowck 的移动
+        // 状态负责。
+        FailCase {
+            name: "task_handle_projection_join_twice_build",
+            source_relative: "tests/codegen/fail/task_handle_projection_join_twice_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/task_handle_projection_join_twice_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "task_handle_array_projection_join_twice_build",
+            source_relative: "tests/codegen/fail/task_handle_array_projection_join_twice_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/task_handle_array_projection_join_twice_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "task_handle_returned_join_twice_build",
+            source_relative: "tests/codegen/fail/task_handle_returned_join_twice_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/task_handle_returned_join_twice_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "task_handle_rebind_after_join_build",
+            source_relative: "tests/codegen/fail/task_handle_rebind_after_join_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/task_handle_rebind_after_join_build.stderr",
+            extra_args: &[],
+        },
+        FailCase {
+            name: "task_handle_consumed_into_aggregate_build",
+            source_relative: "tests/codegen/fail/task_handle_consumed_into_aggregate_build.ql",
+            emit: "llvm-ir",
+            expected_stderr_relative: "tests/codegen/fail/task_handle_consumed_into_aggregate_build.stderr",
+            extra_args: &[],
+        },
         FailCase {
             name: "task_handle_never_consumed_build",
             source_relative: "tests/codegen/fail/task_handle_never_consumed_build.ql",

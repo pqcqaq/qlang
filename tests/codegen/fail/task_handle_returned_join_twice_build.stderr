@@ -1,0 +1,5 @@
+error: tests/codegen/fail/task_handle_returned_join_twice_build.ql:22:12: local `returned` was used after move
+      return returned.join();
+             ^^^^^^^^ use here
+      let first = returned.join();
+                  ^^^^^^^^ consumed here by `join`

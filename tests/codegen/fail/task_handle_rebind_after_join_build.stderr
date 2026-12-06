@@ -1,0 +1,10 @@
+error: tests/codegen/fail/task_handle_rebind_after_join_build.ql:17:9: local `task` was used after move
+      let alias = task;
+          ^^^^^ use here
+      let first = task.join();
+                  ^^^^^^^^ consumed here by `join`
+error: tests/codegen/fail/task_handle_rebind_after_join_build.ql:18:12: local `task` was used after move
+      return alias.join();
+             ^^^^^^^^ use here
+      let first = task.join();
+                  ^^^^^^^^ consumed here by `join`

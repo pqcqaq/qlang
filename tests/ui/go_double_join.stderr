@@ -1,3 +1,8 @@
 error: tests/ui/go_double_join.ql:8:12: task handle `handle` is used after it was already consumed or moved
       return handle.join()
              ^^^^^^ handle used here
+error: tests/ui/go_double_join.ql:8:12: local `handle` was used after move
+      return handle.join()
+             ^^^^^^^^ use here
+      let first = handle.join()
+                  ^^^^^^^^ consumed here by `join`

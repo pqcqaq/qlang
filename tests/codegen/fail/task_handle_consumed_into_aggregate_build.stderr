@@ -1,0 +1,5 @@
+error: tests/codegen/fail/task_handle_consumed_into_aggregate_build.ql:21:16: local `task` was used after move
+      let pair = TaskPair { left: task };
+                 ^^^^^^^^ use here
+      let first = task.join();
+                  ^^^^^^^^ consumed here by `join`

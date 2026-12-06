@@ -1,0 +1,5 @@
+error: tests/codegen/fail/task_handle_projection_join_twice_build.ql:21:12: local `holder` was used after move
+      return holder.task.join();
+             ^^^^^^^^ use here
+      let first = holder.task.join();
+                  ^^^^^^^^ consumed here by `join`
