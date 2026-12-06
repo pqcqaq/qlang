@@ -1,6 +1,6 @@
 # String 所有权计划：P0 闸门、P1 `StringView`、P2 拥有型 `String`
 
-状态：P0 已落地（2026-12-05）；P1、P2 计划中。事实依据是设计研究 `target/ownstring/design.md`（revision `2560ce83…`，基线 `7ec2ed0f`；探针与复现方法见其 §7）。本计划的数字在 `main e9e4e68f`（2026-12-06）上复核过；与研究报告不同处已注明。
+状态：P0 已落地（2026-12-05）；P1、P2 计划中。事实依据是设计研究 `target/ownstring/design.md`（revision `2560ce83…`，旧基线 `7ec2ed0f`，探针与复现方法见其 §7）。**基线口径**：本文件 §3.3 的迁移面计数是 2026-12-06 在 `main a7c96d7c` 上用 `target/ownstring/probes/scan_strings.py` 重跑的；同一脚本在更早快照 `e9e4e68f` 上的重跑结果里 String 各项与它相同（文件/函数数与差出的 std.sync 包见 §3.3 末注），而 `7ec2ed0f` 是 ownstring 报告的更早基线，两者不是矛盾。
 
 结论：**P0（fail-closed 释放闸门）已落地并验收；P1（`StringView` 只读视图）是下一批；P2（`String` 非复制 + `Drop`）明确为"延后的目标"，依赖六个前置条件，现在不做。** 编译器 provenance 方案不采纳。明确不做 GC、引用计数与生命周期/借用语法。
 
@@ -66,7 +66,7 @@ extend String {
 
 约定：
 
-- **只新增**：新的 struct、`view` 方法与只读方法（`len` / `is_empty` / `byte_at` / `starts_with` / `equals`）。不改任何现有 `pub` 签名——按值 `String` 参数面不动（`e9e4e68f` 复测为 254 个，见 §3.3）。
+- **只新增**：新的 struct、`view` 方法与只读方法（`len` / `is_empty` / `byte_at` / `starts_with` / `equals`）。不改任何现有 `pub` 签名——按值 `String` 参数面不动（`a7c96d7c` 复测为 254 个，见 §3.3）。
 - `StringView` 不拥有内存、永不释放；`cell()` 返回 `*const U8`，`*(base + i)` 需要 `unsafe {}`。
 - 必须在 P0 之后或同批上线才有意义：P1 本身不减少 `free_string`。
 - 验收一律用 `ql run` / `ql test`，不用 `ql check`（`ql check` 对依赖包的 `String` 成员会误报 `unknown member cell`，接口解析不一致）。
@@ -90,16 +90,16 @@ f. **`&T` 参数类型**：`fn f(x: &String)` 今天解析失败（`expected ide
 
 总量：编译器 ~2500–4500 LOC、6–10 周；其中 a、c 是"新机制"，不是补丁。
 
-### 3.3 迁移面（2026-12-06 在 `e9e4e68f` 复测）
+### 3.3 迁移面（2026-12-06 在 `a7c96d7c` 复测）
 
 | 量 | 数字 | 说明 |
 | --- | --- | --- |
 | 按值收 `String` 的函数 | **254**（pub 88） | 每个都是 P2 的移动点 |
 | 返回 `String` 的函数 | **78**（pub 36） | 生产者面 |
 | `free_string(` 调用点 | **144** | 迁移后删除 |
-| `\bString\b` 出现 | **599** | 49 个 `.ql`（stdlib + examples） |
+| `\bString\b` 出现 | **599** | 51 个 `.ql`（stdlib + examples） |
 
-（研究报告在 `7ec2ed0f` 上的快照是 213 / 56 / 81 / 450；stdlib 在增长，方向不变，P2 的规模只会更大。）
+两个基线并列，口径相同、不是矛盾：**本轮（2026-12-06，HEAD=`a7c96d7c`，`scan_strings.py` 重跑）** 是上表数字（254 / 78 / 144 / 599，51 个 `.ql`、918 个 `fn`）；**ownstring 旧基线（`7ec2ed0f`，2026-12-05）** 是 213 / 56 / 81 / 450（出处：`target/ownstring/design.md` 及其 §7 探针脚本）。两次快照之间 stdlib 与 examples 在增长，P2 的规模只会更大。补充：`a7c96d7c` 相对 `e9e4e68f` 只多合入 std.sync 包（2 个文件、37 个 `fn`、零 `String` 使用），所以 String 各项计数与 `e9e4e68f` 重跑完全一致（49 个 `.ql`、881 个 `fn`）。
 
 ### 3.4 验收 / 退出条件
 
@@ -132,7 +132,7 @@ P2 开工前必须依次满足：
 ## 6. 复现与参考
 
 - 设计与全部实测：`target/ownstring/design.md`（§1 强制面、§2 分期、§4 闸门缺口、§7 附录）。
-- 计数：`target/ownstring/probes/scan_strings.py`（python 3.11，扫 `stdlib/` + `examples/` 的 `.ql`）。本文件的数字是 2026-12-06 在 `e9e4e68f` 上重跑的结果：49 个文件 / 881 个 `fn` / 599 次 `String` / 254 个按值参数 / 78 个返回 / 144 个 `free_string(` 调用。
+- 计数：`target/ownstring/probes/scan_strings.py`（python 3.11，扫 `stdlib/` + `examples/` 的 `.ql`）。本文件的数字是 2026-12-06 在 `main a7c96d7c` 上重跑的结果：51 个文件 / 918 个 `fn` / 599 次 `String` / 254 个按值参数 / 78 个返回 / 144 个 `free_string(` 调用。同一脚本在 `e9e4e68f` 上重跑得到 49 / 881 / 599 / 254 / 78 / 144——差出的 2 个文件与 37 个 `fn` 来自期间合入的 std.sync 包（零 `String` 使用），String 各项计数不变。
 - 运行期证据二进制：`target/freebug/cargo/debug/ql.exe`（与 `7ec2ed0f` 同 commit）；`target/debug/ql.exe` 太旧，不认 `&self`，不可用。
 - 闸门补丁与矩阵：`target/freebug/patched-stdlib`、`patched-matrix.txt`、`repro/target/matrix_raw.txt`；基准在 `probes/pbench_orig` 与 `probes/pbench_gate`。
 - 决议的落点：`docs/design/ownership.md` 第八节、`docs/design/destructors.md` 第七节、`docs/design/standard-library.md` 第七节。
