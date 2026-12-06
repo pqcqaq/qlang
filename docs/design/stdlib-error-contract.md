@@ -24,7 +24,7 @@
 
 | 包 | 枚举 | 变体 → 码 |
 | --- | --- | --- |
-| `std.io` | `IoError` | `Open` 1、`Read` 2、`Write` 3、`Seek` 4、`Close` 5、`Remove` 6、`Rename` 7、`CreateDir` 8、`RemoveDir` 9、`Alloc` 10 |
+| `std.io` | `IoError` | `Open` 1、`Read` 2、`Write` 3、`Seek` 4、`Close` 5、`Remove` 6、`Rename` 7、`CreateDir` 8、`RemoveDir` 9、`Alloc` 10、`Cancelled` 11（S4.3：`AsyncFile` 的在途操作被 `cancel` 取消） |
 | `std.strconv` | `ParseError` | `Empty` 1、`Sign` 2、`Digit(byte)` 3、`Overflow` 4、`BadRadix` 5 |
 | `std.hashmap` | `MapError` | `Grow` 1 |
 | `std.string` | `CapacityError` | `TooSmall` 1 |
