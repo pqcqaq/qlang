@@ -584,6 +584,14 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/116_loop_body_tail_if_statement.ql",
             expected_exit: 31,
         },
+        // 带析构类型的整值移动链（绑定 → 绑定 → 参数 → `move self` 接收者）：
+        // 析构器只跑两次，退出码 42 是唯一能同时满足 seen/closed/runs 三个断言的
+        // 通道（见例内注释）。
+        ExecutableExampleCase {
+            name: "sync_drop_whole_value_move",
+            source_relative: "ramdon_tests/executable_examples/117_sync_drop_whole_value_move.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
