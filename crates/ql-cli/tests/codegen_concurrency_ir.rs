@@ -137,3 +137,23 @@ fn concurrency_ir_declares_fiber_runtime_instead_of_inlining_async() {
         );
     }
 }
+
+/// S-06 / S-07：`go` 与 `scope` 的 lowering 不是切换点——不允许在 spawn 与
+/// join 之间插入抢占 tick（`qlrt_task_yield`）或主动 park。M:1 协作调度只在
+/// join / yield / park / scope-exit join 处切换。
+#[test]
+fn go_spawn_is_not_a_switch_point() {
+    let workspace_root = workspace_root();
+    for stem in concurrency_ir_stems() {
+        let relative = format!("tests/codegen/pass/{stem}.ll");
+        let path = workspace_root.join(&relative);
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read golden `{}`: {error}", path.display()));
+        for forbidden in ["@qlrt_task_yield", "@qlrt_task_park"] {
+            assert!(
+                !text.contains(forbidden),
+                "`{relative}` must not lower `go` to a switch point (`{forbidden}`)"
+            );
+        }
+    }
+}
