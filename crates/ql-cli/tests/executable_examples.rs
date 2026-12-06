@@ -599,6 +599,15 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/118_sync_stdlib_string_view.ql",
             expected_exit: 42,
         },
+        // 借用接收者（`&self` / `&mut self` / `var self`）只读、原地写、转发借用方法，
+        // 以及整值移动（绑定 → 参数 → `move self`）都保持合法：析构器只跑两次，
+        // 退出码 42 是唯一能同时满足 seen/via/bumped/bumped_via/absorbed/taken/runs
+        // 全部断言的通道（见例内注释）。
+        ExecutableExampleCase {
+            name: "sync_borrow_receiver_whole_value_move",
+            source_relative: "ramdon_tests/executable_examples/119_sync_borrow_receiver_whole_value_move.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
