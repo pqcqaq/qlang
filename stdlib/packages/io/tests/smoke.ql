@@ -91,7 +91,7 @@ fn text_error_code(result: Result[String, IoError]) -> Int {
 /// The failing operation's number, `0` when the `open` succeeded.
 fn file_error_code(result: Result[File, IoError]) -> Int {
     return match result {
-        Result.Ok(inner) => 0,
+        Result.Ok(_) => 0,
         Result.Err(reason) => reason_code(reason),
     }
 }
