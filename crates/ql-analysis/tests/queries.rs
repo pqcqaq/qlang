@@ -7919,6 +7919,52 @@ fn main() -> Int {
 }
 
 #[test]
+fn runtime_requirements_capture_stdlib_abi_calls() {
+    // ABI v1.3 的通道/原子/线程由 stdlib 通过 extern 直接调用运行时符号，
+    // 没有专门语法；能力采集按符号前缀识别，顺序 = 源码中出现顺序。
+    let source = r#"
+extern "c" {
+    fn qlrt_chan_new(element_size: Int, capacity: Int) -> *mut U8
+    fn qlrt_chan_close(channel: *mut U8) -> Void
+}
+
+extern "c" fn qlrt_thread_sleep(millis: Int) -> Void
+
+fn main() -> Int {
+    let channel = qlrt_chan_new(8, 2)
+    qlrt_chan_close(channel)
+    qlrt_thread_sleep(1)
+    return 0
+}
+"#;
+
+    let analysis = analyzed(source);
+    let requirements = analysis.runtime_requirements();
+
+    assert_eq!(
+        requirements
+            .iter()
+            .map(|requirement| requirement.capability)
+            .collect::<Vec<_>>(),
+        vec![
+            RuntimeCapability::FiberChan,
+            RuntimeCapability::FiberChan,
+            RuntimeCapability::FiberThread,
+        ]
+    );
+    // span 指向调用点（而不是 extern 声明），用源码切片核对符号名。
+    let slice = |span: Span| &source[span.start..span.end];
+    assert_eq!(slice(requirements[0].span), "qlrt_chan_new");
+    assert_eq!(slice(requirements[1].span), "qlrt_chan_close");
+    assert_eq!(slice(requirements[2].span), "qlrt_thread_sleep");
+    assert!(
+        requirements
+            .iter()
+            .all(|requirement| requirement.span.start > source.find("fn main").unwrap())
+    );
+}
+
+#[test]
 fn runtime_requirements_return_empty_when_runtime_surface_is_absent() {
     let source = r#"
 fn main() -> Int {

@@ -176,6 +176,9 @@ impl<'a> RuntimeRequirementCollector<'a> {
             }
             ExprKind::Closure { body, .. } => self.visit_expr(*body),
             ExprKind::Call { callee, args } => {
+                if let Some(capability) = self.runtime_callee_capability(*callee) {
+                    self.push(capability, self.root_span(expr.span));
+                }
                 self.visit_expr(*callee);
                 for arg in args {
                     match arg {
@@ -210,7 +213,24 @@ impl<'a> RuntimeRequirementCollector<'a> {
             | ExprKind::String { .. }
             | ExprKind::Bool(_)
             | ExprKind::NoneLiteral => {}
-            ExprKind::SizeOf { .. } => {},
+            ExprKind::SizeOf { .. } => {}
+        }
+    }
+
+    /// ABI v1.3 起 stdlib 通过 `extern` 声明直接调用运行时符号（语言里没有专门语法），
+    /// 因此能力采集除了 `go`/`scope` 语法糖外，还要按 ABI 前缀识别通道、原子与线程。
+    fn runtime_callee_capability(&self, callee: ExprId) -> Option<RuntimeCapability> {
+        let ExprKind::Name(name) = &self.module.expr(callee).kind else {
+            return None;
+        };
+        if name.starts_with("qlrt_chan_") {
+            Some(RuntimeCapability::FiberChan)
+        } else if name.starts_with("qlrt_atomic_") {
+            Some(RuntimeCapability::FiberAtomic)
+        } else if name.starts_with("qlrt_thread_") {
+            Some(RuntimeCapability::FiberThread)
+        } else {
+            None
         }
     }
 

@@ -741,12 +741,23 @@ fn runtime_requirement_message(
             | BuildEmit::Object
     );
     match capability {
-        RuntimeCapability::FiberTaskSpawn | RuntimeCapability::FiberTaskScope if produces_code => {
+        RuntimeCapability::FiberTaskSpawn
+        | RuntimeCapability::FiberTaskScope
+        | RuntimeCapability::FiberChan
+        | RuntimeCapability::FiberAtomic
+        | RuntimeCapability::FiberThread
+            if produces_code =>
+        {
             None
         }
         RuntimeCapability::FiberTaskSpawn | RuntimeCapability::FiberTaskScope => {
             Some("fiber tasks require a build that can link the ql-runtime task ABI")
         }
+        RuntimeCapability::FiberChan
+        | RuntimeCapability::FiberAtomic
+        | RuntimeCapability::FiberThread => Some(
+            "channels, atomics and blocking workers require a build that can link the ql-runtime ABI v1.3",
+        ),
     }
 }
 fn merge_unique_diagnostics(
