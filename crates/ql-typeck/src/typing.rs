@@ -1589,10 +1589,7 @@ impl<'a> Checker<'a> {
         None
     }
 
-    /// `Task` 是编译器内建句柄类型（T-02），不是普通结构体；它的
-    /// join/try_join/cancel/`__detach`/check_cancelled 在类型检查里直接处理，
-    /// 不走成员查找。返回 `Some` 表示这次调用已被识别。
-    /// 	ry_join 的结果类型：Option[T]（T-04）。
+    /// `try_join` 的结果类型：`Option[T]`（T-04）。
     ///
     /// 当前模块用 `use std.option.Option as Option` 导入了这个枚举时，按导入
     /// 绑定解析成真实的枚举项 `Ty::Item`：match 模式匹配需要枚举项 id 才能
@@ -1621,6 +1618,9 @@ impl<'a> Checker<'a> {
             args: vec![output],
         }
     }
+    /// `Task` 是编译器内建句柄类型（T-02），不是普通结构体；它的
+    /// join/try_join/cancel/`__detach`/check_cancelled 在类型检查里直接处理，
+    /// 不走成员查找。返回 `Some` 表示这次调用已被识别。
     fn check_task_handle_method_call(&mut self, callee: ExprId, args: &[CallArg]) -> Option<Ty> {
         let ExprKind::Member {
             object,

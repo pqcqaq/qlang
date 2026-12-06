@@ -38,6 +38,18 @@ enum TaskHandleMethod {
     CheckCancelled,
 }
 
+/// 一次任务句柄内建方法调用的调用点信息。
+///
+/// 参数打包成结构体，避免 `lower_task_handle_method` 的形参个数超过 clippy
+/// 阈值；`result_ty` 是句柄里 `Task[T]` 的 `T`。
+struct TaskHandleCall<'a> {
+    expr_id: ExprId,
+    method: TaskHandleMethod,
+    object: ExprId,
+    result_ty: &'a ql_typeck::Ty,
+    discard: bool,
+}
+
 /// `Void` 与 `()` 都表示「没有值」；任务 join 的结果是它们时不需要结果落点。
 fn result_ty_is_unit(ty: &ql_typeck::Ty) -> bool {
     matches!(ty, ql_typeck::Ty::Builtin(BuiltinType::Void))
@@ -1777,6 +1789,7 @@ impl<'a> BodyBuilder<'a> {
         Some((method, *object, (**result_ty).clone()))
     }
 
+
     /// 降低一次任务句柄内建方法调用。
     ///
     /// 返回 `(current, Option<Operand>)`：`cancel` 与「结果为 `()`/`Void`」的
@@ -1784,23 +1797,19 @@ impl<'a> BodyBuilder<'a> {
     /// join/try_join/cancel 之后接收者不再出现在 MIR 里。
     fn lower_task_handle_method(
         &mut self,
-        expr_id: ExprId,
-        method: TaskHandleMethod,
-        object: ExprId,
-        result_ty: ql_typeck::Ty,
+        call: TaskHandleCall<'_>,
         current: BasicBlockId,
         scope: ScopeId,
-        discard: bool,
     ) -> (BasicBlockId, Option<Operand>) {
-        let span = self.hir.expr(expr_id).span;
-        let (current, task) = self.lower_expr_to_operand(object, current, scope);
+        let span = self.hir.expr(call.expr_id).span;
+        let (current, task) = self.lower_expr_to_operand(call.object, current, scope);
         // 句柄在任务语句里只被读一次：先物化到临时量，保证求值顺序与
         // 普通调用一致（接收者先求值），再按方法种类发射任务语句。
         let (current, task_local) = self.materialize_operand(current, scope, span, task);
         let task = Operand::Place(Place::local(task_local));
-        match method {
+        match call.method {
             TaskHandleMethod::Join => {
-                if result_ty_is_unit(&result_ty) {
+                if result_ty_is_unit(call.result_ty) {
                     self.push_statement(
                         current,
                         span,
@@ -1854,15 +1863,15 @@ impl<'a> BodyBuilder<'a> {
                 let join_block = self.new_block(span);
                 let detach_block = self.new_block(span);
                 let ready = self.alloc_temp(scope, span);
-                let option = if discard {
+                let option = if call.discard {
                     None
                 } else {
                     Some(self.alloc_temp(scope, span))
                 };
-                let option_ty = self.typeck.expr_ty(expr_id).cloned().unwrap_or_else(|| {
+                let option_ty = self.typeck.expr_ty(call.expr_id).cloned().unwrap_or_else(|| {
                     ql_typeck::Ty::Import {
                         path: "std.option.Option".to_owned(),
-                        args: vec![result_ty.clone()],
+                        args: vec![call.result_ty.clone()],
                     }
                 });
                 self.push_statement(current, span, StatementKind::StorageLive { local: ready });
@@ -1872,7 +1881,7 @@ impl<'a> BodyBuilder<'a> {
                     StatementKind::TaskTryJoin {
                         task: task.clone(),
                         ready: Place::local(ready),
-                        result: option.clone().map(Place::local),
+                        result: option.map(Place::local),
                         result_ty: option_ty,
                     },
                 );
@@ -1885,7 +1894,7 @@ impl<'a> BodyBuilder<'a> {
                         else_target: detach_block,
                     },
                 );
-                if discard {
+                if call.discard {
                     self.push_statement(
                         join_block,
                         span,
@@ -1901,7 +1910,7 @@ impl<'a> BodyBuilder<'a> {
                 }
 
                 let option = option.expect("materialized try_join must have an option place");
-                if result_ty_is_unit(&result_ty) {
+                if result_ty_is_unit(call.result_ty) {
                     self.push_statement(
                         join_block,
                         span,
@@ -2063,7 +2072,15 @@ impl<'a> BodyBuilder<'a> {
                 // `t.join();` / `t.cancel();` 等内建任务方法先于普通调用拦截。
                 if let Some((method, object, result_ty)) = self.task_handle_method(*callee) {
                     let (current, _) = self.lower_task_handle_method(
-                        expr_id, method, object, result_ty, current, scope, true,
+                        TaskHandleCall {
+                            expr_id,
+                            method,
+                            object,
+                            result_ty: &result_ty,
+                            discard: true,
+                        },
+                        current,
+                        scope,
                     );
                     return current;
                 }
@@ -2111,7 +2128,15 @@ impl<'a> BodyBuilder<'a> {
             && let Some((method, object, result_ty)) = self.task_handle_method(*callee)
         {
             let (current, value) = self.lower_task_handle_method(
-                expr_id, method, object, result_ty, current, scope, false,
+                TaskHandleCall {
+                    expr_id,
+                    method,
+                    object,
+                    result_ty: &result_ty,
+                    discard: false,
+                },
+                current,
+                scope,
             );
             return (current, value.unwrap_or(Operand::Constant(Constant::Void)));
         }
@@ -2555,8 +2580,17 @@ impl<'a> BodyBuilder<'a> {
         if let ExprKind::Call { callee, .. } = &expr.kind
             && let Some((method, object, result_ty)) = self.task_handle_method(*callee)
         {
-            let (current, value) = self
-                .lower_task_handle_method(expr_id, method, object, result_ty, entry, scope, false);
+            let (current, value) = self.lower_task_handle_method(
+                TaskHandleCall {
+                    expr_id,
+                    method,
+                    object,
+                    result_ty: &result_ty,
+                    discard: false,
+                },
+                entry,
+                scope,
+            );
             if let Some(value) = value {
                 self.push_statement(
                     current,
