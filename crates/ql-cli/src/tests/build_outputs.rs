@@ -251,6 +251,7 @@ fn add_one(value: Int) -> Int {
         toolchain: ToolchainOptions {
             clang: Some(mock_success_invocation(&dir)),
             archiver: Some(mock_success_archiver_invocation(&dir)),
+            ..ToolchainOptions::default()
         },
         module_identity: None,
     };

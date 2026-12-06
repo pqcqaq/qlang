@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use ql_driver::{BuildCHeaderOptions, BuildEmit, BuildOptions, BuildProfile, CHeaderSurface};
+use ql_driver::{
+    BuildCHeaderOptions, BuildEmit, BuildOptions, BuildProfile, CHeaderSurface, Platform,
+    ProgramInvocation,
+};
 
 use crate::build_pipeline::build_path;
 use crate::cli_build_profile::{parse_cli_build_profile, set_cli_build_profile};
@@ -119,6 +122,45 @@ fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliO
             }
             "--list" => {
                 list = true;
+            }
+            "--platform" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql build --platform` expects a platform name");
+                    return Err(1);
+                };
+                let Some(platform) = Platform::from_name(value) else {
+                    eprintln!(
+                        "error: unknown platform `{value}`; known platforms: {}",
+                        Platform::known_names().join(", ")
+                    );
+                    return Err(1);
+                };
+                build_options.toolchain.platform = Some(platform);
+            }
+            "--linker-script" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql build --linker-script` expects a file path");
+                    return Err(1);
+                };
+                build_options.toolchain.linker_script = Some(PathBuf::from(value));
+            }
+            "--link-arg" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql build --link-arg` expects one linker argument");
+                    return Err(1);
+                };
+                build_options.toolchain.link_args.push(value.clone());
+            }
+            "--ld-path" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql build --ld-path` expects a linker executable path");
+                    return Err(1);
+                };
+                build_options.toolchain.linker = Some(ProgramInvocation::new(value));
             }
             "--link-input" => {
                 crate::cli_link_inputs::parse_link_input_option(

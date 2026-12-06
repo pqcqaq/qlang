@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use ql_driver::BuildProfile;
+use ql_driver::{BuildProfile, Platform};
 
 use crate::cli_build_profile::{parse_cli_build_profile, set_cli_build_profile};
 use crate::project_targets::{
@@ -75,6 +75,27 @@ fn parse_run_args(args: &mut impl Iterator<Item = String>) -> Result<RunCliOptio
             }
             "--list" => {
                 list = true;
+            }
+            "--platform" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql run --platform` expects a platform name");
+                    return Err(1);
+                };
+                let Some(platform) = Platform::from_name(value) else {
+                    eprintln!(
+                        "error: unknown platform `{value}`; known platforms: {}",
+                        Platform::known_names().join(", ")
+                    );
+                    return Err(1);
+                };
+                if platform != Platform::host() {
+                    // 交叉目标产物无法在宿主机上直接执行；runner 留给后续切片。
+                    eprintln!(
+                        "error: `ql run` cannot run a cross-target executable on the host: platform `{value}`"
+                    );
+                    return Err(1);
+                }
             }
             "--link-input" => {
                 crate::cli_link_inputs::parse_link_input_option(
