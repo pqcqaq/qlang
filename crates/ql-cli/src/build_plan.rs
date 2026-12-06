@@ -93,6 +93,11 @@ pub(crate) enum PrepareProjectTargetBuildFailureKind {
         dependency_package: String,
         dependency_manifest_path: PathBuf,
     },
+    DependencyTypeUnsupportedSymbol {
+        symbol: String,
+        dependency_package: String,
+        dependency_manifest_path: PathBuf,
+    },
     DependencyValueConflict {
         symbol: String,
         first_package: String,
@@ -101,6 +106,11 @@ pub(crate) enum PrepareProjectTargetBuildFailureKind {
         conflicting_manifest_path: PathBuf,
     },
     DependencyValueLocalConflict {
+        symbol: String,
+        dependency_package: String,
+        dependency_manifest_path: PathBuf,
+    },
+    DependencyValueUnsupportedSymbol {
         symbol: String,
         dependency_package: String,
         dependency_manifest_path: PathBuf,

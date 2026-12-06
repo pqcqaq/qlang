@@ -325,3 +325,79 @@ fn build_json_target_prep_failure_preserves_source_read_io_path() {
     assert!(failure["dependency_package"].is_null());
     assert!(failure["symbol"].is_null());
 }
+
+#[test]
+fn build_json_target_prep_failure_reports_unsupported_type_bridge_symbol() {
+    let member = WorkspaceBuildTargets {
+        member_manifest_path: PathBuf::from("workspace/app/qlang.toml"),
+        package_name: "app".to_owned(),
+        default_profile: Some(ManifestBuildProfile::Debug),
+        targets: Vec::new(),
+    };
+    let target = BuildTarget {
+        kind: BuildTargetKind::Library,
+        path: PathBuf::from("workspace/app/src/lib.ql"),
+    };
+    let failure = build_json_target_prep_failure(
+        &member,
+        &target,
+        true,
+        &PrepareProjectTargetBuildError {
+            failure_kind: Box::new(
+                PrepareProjectTargetBuildFailureKind::DependencyTypeUnsupportedSymbol {
+                    symbol: "MissingType".to_owned(),
+                    dependency_package: "dep".to_owned(),
+                    dependency_manifest_path: PathBuf::from("workspace/dep/qlang.toml"),
+                },
+            ),
+        },
+    );
+
+    assert_eq!(failure["error_kind"], "dependency-type-unsupported");
+    assert_eq!(
+        failure["message"],
+        "cannot synthesize direct dependency public type bridge for `MissingType` because no bridgeable declaration was found"
+    );
+    assert_eq!(failure["symbol"], "MissingType");
+    assert_eq!(failure["dependency_package"], "dep");
+    assert_eq!(
+        failure["dependency_manifest_path"],
+        "workspace/dep/qlang.toml"
+    );
+}
+
+#[test]
+fn build_json_target_prep_failure_reports_unsupported_value_bridge_symbol() {
+    let member = WorkspaceBuildTargets {
+        member_manifest_path: PathBuf::from("workspace/app/qlang.toml"),
+        package_name: "app".to_owned(),
+        default_profile: Some(ManifestBuildProfile::Debug),
+        targets: Vec::new(),
+    };
+    let target = BuildTarget {
+        kind: BuildTargetKind::Library,
+        path: PathBuf::from("workspace/app/src/lib.ql"),
+    };
+    let failure = build_json_target_prep_failure(
+        &member,
+        &target,
+        true,
+        &PrepareProjectTargetBuildError {
+            failure_kind: Box::new(
+                PrepareProjectTargetBuildFailureKind::DependencyValueUnsupportedSymbol {
+                    symbol: "MISSING".to_owned(),
+                    dependency_package: "dep".to_owned(),
+                    dependency_manifest_path: PathBuf::from("workspace/dep/qlang.toml"),
+                },
+            ),
+        },
+    );
+
+    assert_eq!(failure["error_kind"], "dependency-value-unsupported");
+    assert_eq!(
+        failure["message"],
+        "cannot synthesize direct dependency public value bridge for `MISSING` because no bridgeable declaration was found"
+    );
+    assert_eq!(failure["symbol"], "MISSING");
+    assert_eq!(failure["dependency_package"], "dep");
+}

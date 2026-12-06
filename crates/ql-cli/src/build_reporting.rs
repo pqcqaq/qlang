@@ -483,6 +483,19 @@ pub(crate) fn build_json_target_prep_failure(
         .dependency_manifest_path(dependency_manifest_path)
         .dependency_package(dependency_package)
         .symbol(symbol),
+        PrepareProjectTargetBuildFailureKind::DependencyTypeUnsupportedSymbol {
+            symbol,
+            dependency_package,
+            dependency_manifest_path,
+        } => BuildJsonTargetPrepDetails::new(
+            "dependency-type-unsupported",
+            format!(
+                "cannot synthesize direct dependency public type bridge for `{symbol}` because no bridgeable declaration was found"
+            ),
+        )
+        .dependency_manifest_path(dependency_manifest_path)
+        .dependency_package(dependency_package)
+        .symbol(symbol),
         PrepareProjectTargetBuildFailureKind::DependencyValueConflict {
             symbol,
             first_package,
@@ -508,6 +521,19 @@ pub(crate) fn build_json_target_prep_failure(
             "dependency-value-local-conflict",
             format!(
                 "cannot synthesize direct dependency public value bridge for `{symbol}` because the root source already defines the same top-level name"
+            ),
+        )
+        .dependency_manifest_path(dependency_manifest_path)
+        .dependency_package(dependency_package)
+        .symbol(symbol),
+        PrepareProjectTargetBuildFailureKind::DependencyValueUnsupportedSymbol {
+            symbol,
+            dependency_package,
+            dependency_manifest_path,
+        } => BuildJsonTargetPrepDetails::new(
+            "dependency-value-unsupported",
+            format!(
+                "cannot synthesize direct dependency public value bridge for `{symbol}` because no bridgeable declaration was found"
             ),
         )
         .dependency_manifest_path(dependency_manifest_path)

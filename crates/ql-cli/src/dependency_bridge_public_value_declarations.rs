@@ -69,15 +69,19 @@ pub(crate) fn collect_dependency_module_public_value_declarations(
                     symbol: ordered_symbol,
                 });
             }
-            let candidate = global_candidates
-                .get(&ordered_symbol)
-                .expect("ordered dependency public globals should resolve to candidates");
+            let candidate = global_candidates.get(&ordered_symbol).ok_or_else(|| {
+                DependencyPublicValueBridgeError::UnsupportedSymbol {
+                    symbol: ordered_symbol.clone(),
+                }
+            })?;
             let dependencies = dependency_public_global_dependencies(
                 &ordered_symbol,
                 &global_candidates,
                 &function_candidates,
             )
-            .expect("emitted dependency public globals should remain bridgeable");
+            .ok_or_else(|| DependencyPublicValueBridgeError::UnsupportedSymbol {
+                symbol: ordered_symbol.clone(),
+            })?;
             record_dependency_extern_declaration(
                 dependency_package,
                 dependency_manifest_path,

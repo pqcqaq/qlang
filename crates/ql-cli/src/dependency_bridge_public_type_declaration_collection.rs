@@ -78,9 +78,11 @@ pub(crate) fn collect_dependency_module_public_type_declarations(
                     symbol: local_symbol,
                 });
             }
-            let candidate = type_candidates
-                .get(&ordered_symbol)
-                .expect("ordered dependency public types should resolve to candidates");
+            let candidate = type_candidates.get(&ordered_symbol).ok_or_else(|| {
+                DependencyPublicTypeBridgeError::UnsupportedSymbol {
+                    symbol: ordered_symbol.clone(),
+                }
+            })?;
             let declaration = type_renames.apply(
                 &module_import_path,
                 &span_text(contents, candidate.item.span),

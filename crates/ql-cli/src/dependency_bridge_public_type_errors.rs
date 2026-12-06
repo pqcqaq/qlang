@@ -4,7 +4,8 @@ use crate::build_plan::{PrepareProjectTargetBuildError, PrepareProjectTargetBuil
 use crate::dependency_bridge_names::DependencyExternOwner;
 use crate::dependency_bridge_reporting::{
     report_direct_dependency_local_conflict, report_direct_dependency_symbol_conflict,
-    report_package_under_test_local_conflict, report_package_under_test_symbol_conflict,
+    report_direct_dependency_unsupported_bridge_symbol, report_package_under_test_local_conflict,
+    report_package_under_test_symbol_conflict,
 };
 
 pub(crate) enum DependencyPublicTypeBridgeError {
@@ -13,6 +14,13 @@ pub(crate) enum DependencyPublicTypeBridgeError {
         owner: DependencyExternOwner,
     },
     LocalConflict {
+        symbol: String,
+    },
+    /// The ordered bridge symbol had no matching public type candidate.
+    /// `dependency_public_type_bridge_order` only emits symbols it saw in the
+    /// candidate map, so this is an internal invariant breach; it is reported
+    /// instead of panicking so a future bridge rewrite cannot abort the CLI.
+    UnsupportedSymbol {
         symbol: String,
     },
 }
@@ -31,6 +39,15 @@ pub(crate) fn report_direct_dependency_type_bridge_error(
                 &owner.package_name,
                 dependency_package,
                 "keep direct dependency public type names unique until package-qualified dependency type lowering lands",
+            );
+        }
+        DependencyPublicTypeBridgeError::UnsupportedSymbol { symbol } => {
+            report_direct_dependency_unsupported_bridge_symbol(
+                command_label,
+                "public type",
+                &symbol,
+                dependency_package,
+                "direct dependency public type bridge",
             );
         }
         DependencyPublicTypeBridgeError::LocalConflict { symbol } => {
@@ -60,6 +77,15 @@ pub(crate) fn report_package_under_test_type_bridge_error(
                 package_name,
             );
         }
+        DependencyPublicTypeBridgeError::UnsupportedSymbol { symbol } => {
+            report_direct_dependency_unsupported_bridge_symbol(
+                command_label,
+                "public type",
+                &symbol,
+                package_name,
+                "package-under-test public type bridge",
+            );
+        }
         DependencyPublicTypeBridgeError::LocalConflict { symbol } => {
             report_package_under_test_local_conflict(
                 command_label,
@@ -84,6 +110,13 @@ pub(crate) fn dependency_type_bridge_target_prep_error(
                 first_manifest_path: owner.manifest_path,
                 conflicting_package: dependency_package.to_owned(),
                 conflicting_manifest_path: dependency_manifest_path.to_path_buf(),
+            }
+        }
+        DependencyPublicTypeBridgeError::UnsupportedSymbol { symbol } => {
+            PrepareProjectTargetBuildFailureKind::DependencyTypeUnsupportedSymbol {
+                symbol,
+                dependency_package: dependency_package.to_owned(),
+                dependency_manifest_path: dependency_manifest_path.to_path_buf(),
             }
         }
         DependencyPublicTypeBridgeError::LocalConflict { symbol } => {

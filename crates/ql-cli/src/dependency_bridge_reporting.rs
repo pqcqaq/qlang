@@ -156,6 +156,22 @@ fn render_direct_dependency_local_conflict(
     ]
 }
 
+fn render_direct_dependency_unsupported_bridge_symbol(
+    command_label: &str,
+    symbol_kind: &str,
+    symbol: &str,
+    dependency_package: &str,
+    bridge_context: &str,
+) -> [String; 3] {
+    [
+        format!(
+            "error: {command_label} cannot synthesize direct dependency {symbol_kind} bridge for `{symbol}` because no bridgeable declaration was found"
+        ),
+        direct_dependency_package_note(dependency_package),
+        format!("note: while preparing {bridge_context}"),
+    ]
+}
+
 fn render_direct_dependency_unsupported_generic_function(
     command_label: &str,
     symbol: &str,
@@ -342,6 +358,24 @@ pub(crate) fn report_direct_dependency_unsupported_generic_function(
         symbol,
         dependency_package,
         reason,
+    ) {
+        eprintln!("{line}");
+    }
+}
+
+pub(crate) fn report_direct_dependency_unsupported_bridge_symbol(
+    command_label: &str,
+    symbol_kind: &str,
+    symbol: &str,
+    dependency_package: &str,
+    bridge_context: &str,
+) {
+    for line in render_direct_dependency_unsupported_bridge_symbol(
+        command_label,
+        symbol_kind,
+        symbol,
+        dependency_package,
+        bridge_context,
     ) {
         eprintln!("{line}");
     }

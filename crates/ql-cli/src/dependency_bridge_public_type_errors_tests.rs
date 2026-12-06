@@ -66,3 +66,30 @@ fn type_bridge_target_prep_error_preserves_dependency_conflict_context() {
         _ => panic!("expected dependency type conflict"),
     }
 }
+
+#[test]
+fn type_bridge_target_prep_error_reports_unsupported_symbol_instead_of_panicking() {
+    let error = dependency_type_bridge_target_prep_error(
+        DependencyPublicTypeBridgeError::UnsupportedSymbol {
+            symbol: "Missing".to_owned(),
+        },
+        "dep",
+        Path::new("workspace/dep/qlang.toml"),
+    );
+
+    match *error.failure_kind {
+        PrepareProjectTargetBuildFailureKind::DependencyTypeUnsupportedSymbol {
+            symbol,
+            dependency_package,
+            dependency_manifest_path,
+        } => {
+            assert_eq!(symbol, "Missing");
+            assert_eq!(dependency_package, "dep");
+            assert_eq!(
+                dependency_manifest_path,
+                PathBuf::from("workspace/dep/qlang.toml")
+            );
+        }
+        _ => panic!("expected dependency type unsupported symbol"),
+    }
+}

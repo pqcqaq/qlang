@@ -4,6 +4,7 @@ use crate::build_plan::{PrepareProjectTargetBuildError, PrepareProjectTargetBuil
 use crate::dependency_bridge_names::DependencyExternOwner;
 use crate::dependency_bridge_reporting::{
     report_direct_dependency_local_conflict, report_direct_dependency_symbol_conflict,
+    report_direct_dependency_unsupported_bridge_symbol,
 };
 
 pub(crate) enum DependencyPublicValueBridgeError {
@@ -12,6 +13,13 @@ pub(crate) enum DependencyPublicValueBridgeError {
         owner: DependencyExternOwner,
     },
     LocalConflict {
+        symbol: String,
+    },
+    /// The ordered bridge symbol had no matching public global candidate, or a
+    /// symbol the bridge already ordered was no longer bridgeable. Both are
+    /// internal invariant breaches; they are surfaced as errors instead of
+    /// panicking so a future bridge rewrite cannot abort the CLI.
+    UnsupportedSymbol {
         symbol: String,
     },
 }
@@ -30,6 +38,15 @@ pub(crate) fn report_direct_dependency_value_bridge_error(
                 &owner.package_name,
                 dependency_package,
                 "keep direct dependency public value names unique until package-qualified dependency value lowering lands",
+            );
+        }
+        DependencyPublicValueBridgeError::UnsupportedSymbol { symbol } => {
+            report_direct_dependency_unsupported_bridge_symbol(
+                command_label,
+                "public value",
+                &symbol,
+                dependency_package,
+                "direct dependency public value bridge",
             );
         }
         DependencyPublicValueBridgeError::LocalConflict { symbol } => {
@@ -57,6 +74,13 @@ pub(crate) fn dependency_value_bridge_target_prep_error(
                 first_manifest_path: owner.manifest_path,
                 conflicting_package: dependency_package.to_owned(),
                 conflicting_manifest_path: dependency_manifest_path.to_path_buf(),
+            }
+        }
+        DependencyPublicValueBridgeError::UnsupportedSymbol { symbol } => {
+            PrepareProjectTargetBuildFailureKind::DependencyValueUnsupportedSymbol {
+                symbol,
+                dependency_package: dependency_package.to_owned(),
+                dependency_manifest_path: dependency_manifest_path.to_path_buf(),
             }
         }
         DependencyPublicValueBridgeError::LocalConflict { symbol } => {
