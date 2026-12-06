@@ -1,12 +1,12 @@
 # Qlang Stdlib
 
-> 最后同步：2026-12-07（S4.3：`std.io` 加法式新增 `AsyncFile` 与 ABI v1.4 的 10 个 `qlrt_io_*` 符号，Windows IOCP、其它平台同步退化；`ql test stdlib` 26→28 passed、全 workspace 计数复测为 19 个包 / **309 个 `pub fn` = 179 个自由函数 + 130 个方法**、`.qi` 仍为 20 个。同日早些时候 `std.fs` / `std.time` 两个纯 `extern "c"` CRT 直映射包让包数 17→19、`.qi` 18→20 个、`emit-interface --check` 18→20 个 `ok interface`）。
+> 最后同步：2026-12-07（S5.3a-MMIO：新增 `std.mmio` 包与 ABI v1.5 的 6 个 `qlrt_mmio_*` 符号（`read8/16/32` + `write8/16/32`，地址 `Int`/i64、volatile 恰好一次访问）；`ql test stdlib` 28→29 passed、包数 19→20、全 workspace 计数复测为 **315 个 `pub fn` = 185 个自由函数 + 130 个方法**、`.qi` 20→21 个、`check --sync-interfaces` 22 行 `ok:`、`project emit-interface --check` 21 个 `ok interface`。同日 S4.3：`std.io` 加法式新增 `AsyncFile` 与 ABI v1.4 的 10 个 `qlrt_io_*` 符号，Windows IOCP、其它平台同步退化；同日早些时候 `std.fs` / `std.time` 两个纯 `extern "c"` CRT 直映射包让包数 17→19、`.qi` 18→20 个、`emit-interface --check` 18→20 个 `ok interface`）。
 
 > 历史：2026-12-06（S4.0：新增 `std.chan` / `std.atomic` / `std.thread` 三个包与 ABI v1.3 运行时链接说明；同日错误契约 `code()`、文档纠偏与 S5.0 平台说明也已合入）
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
 
-它由 `stdlib/qlang.toml` 描述，成员是 **19 个包和 1 个示例**（2026-12-07 追加 `std.fs` 与 `std.time`）（S4.0 于 2026-12-06 加入 `std.chan` / `std.atomic` / `std.thread` 三个包与 `std.sync`；`std.task` 于 S3 加入）。`ql` 通过本地路径依赖消费它。三个 S4.0 包调用 `ql-runtime` 的 ABI v1.3 符号，自 2026-12-06 起链接阶段自动定位/构建并链入 `libql_runtime.a`，`ql test stdlib` 不再需要 `--link-input`（该参数仍用于额外用户库；见“验证”）。S4.3 起 `std.io.AsyncFile` 调用 ABI v1.4 的 `qlrt_io_*`，同一套自动链接机制按需定位/构建并链入 `libql_runtime.a`。
+它由 `stdlib/qlang.toml` 描述，成员是 **20 个包和 1 个示例**（2026-12-07 追加 `std.mmio`、`std.fs` 与 `std.time`）（S4.0 于 2026-12-06 加入 `std.chan` / `std.atomic` / `std.thread` 三个包与 `std.sync`；`std.task` 于 S3 加入）。`ql` 通过本地路径依赖消费它。三个 S4.0 包调用 `ql-runtime` 的 ABI v1.3 符号，自 2026-12-06 起链接阶段自动定位/构建并链入 `libql_runtime.a`，`ql test stdlib` 不再需要 `--link-input`（该参数仍用于额外用户库；见“验证”）。S4.3 起 `std.io.AsyncFile` 调用 ABI v1.4 的 `qlrt_io_*`，同一套自动链接机制按需定位/构建并链入 `libql_runtime.a`。S5.3a 起 `std.mmio` 调用 ABI v1.5 的 6 个 `qlrt_mmio_*`（hosted 与 bare 共用同一实现），同样自动链接。
 
 ## 包
 
@@ -30,10 +30,11 @@
 | `std.thread` | 2 | S4.0 受控阻塞 worker：`sleep(ms)`（根上下文 park 等完成包，不算死锁）与 `workers()` |
 | `std.fs` | 13（**12 个自由函数 + 1 个 `FsError.code` 方法**） | 2026-12-07 新增，CRT 直映射：`read_file` / `write_file` / `append_file`、`exists` / `is_file` / `is_dir` / `size`、`remove_file` / `remove_dir` / `rename` / `create_dir`、`free_string`；`FsError` 与 `IoError` 同码表（1..10） |
 | `std.time` | 3 | 2026-12-07 新增：`wall_seconds`（CRT `time`）、`monotonic_ms`（QPC，实测 10 MHz）、`sleep_ms`（`_sleep`，实测粒度约 15.6 ms） |
+| `std.mmio` | 6 | 2026-12-07 新增，ABI v1.5：`read8` / `read16` / `read32`、`write8` / `write16` / `write32`，地址为 `Int`（i64）；每次调用恰好一次 volatile 访问，**运行时不校验地址**（B-01，越界/非 MMIO 地址是调用方的责任） |
 
-导出函数每个包按 `pub fn` 计数（**2026-12-07 实测**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 40**、io **15 + 16**、memory 17、strconv **8 + 1**、hashmap **15 + 2**、out **14 + 10**、in 4、task 5、chan **9 + 9**、atomic **17 + 22**、thread 2、sync **0 + 19**、fs **12 + 1**、time 3，**合计 309 个 `pub fn` = 179 个自由函数 + 130 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 42 就是 2 + 40）。方法数里各含 1 个 `code`：五个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError` 于 2026-12-06（前四个）与 2026-12-07（`FsError`）各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`）。S4.3 给 `std.io` 加了 4 个自由函数与 9 个 `AsyncFile` 方法（`IoError.Cancelled` 复用已有的 `code`）；其余增量来自此前未回填的批次（`std.task` 的 `spawn_blocking`/`join_blocking`、`std.string` 的 `StringView` 方法、`std.out`/`std.strconv` 的 `*_view` 入口）。
+导出函数每个包按 `pub fn` 计数（**2026-12-07 实测**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 40**、io **15 + 16**、memory 17、strconv **8 + 1**、hashmap **15 + 2**、out **14 + 10**、in 4、task 5、chan **9 + 9**、atomic **17 + 22**、thread 2、sync **0 + 19**、fs **12 + 1**、time 3、mmio 6，**合计 315 个 `pub fn` = 185 个自由函数 + 130 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 42 就是 2 + 40）。方法数里各含 1 个 `code`：五个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError` 于 2026-12-06（前四个）与 2026-12-07（`FsError`）各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`）。S4.3 给 `std.io` 加了 4 个自由函数与 9 个 `AsyncFile` 方法（`IoError.Cancelled` 复用已有的 `code`）；其余增量来自此前未回填的批次（`std.task` 的 `spawn_blocking`/`join_blocking`、`std.string` 的 `StringView` 方法、`std.out`/`std.strconv` 的 `*_view` 入口）。
 
-全 workspace 实测（**2026-12-07**，同样的两条 `Select-String` 口径）：19 个包合计 **309 个 `pub fn` = 179 个自由函数 + 130 个类型上的方法**；其中 `std.io` 985 行 / 15 + 16、`std.string` 1047 行 / 2 + 40、`std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 59 行 / 5、`std.sync` 369 行 / 0 + 19、`std.fs` 377 行 / 12 + 1、`std.time` 83 行 / 3。
+全 workspace 实测（**2026-12-07**，同样的两条 `Select-String` 口径）：20 个包合计 **315 个 `pub fn` = 185 个自由函数 + 130 个类型上的方法**；其中 `std.io` 985 行 / 15 + 16、`std.string` 1047 行 / 2 + 40、`std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 59 行 / 5、`std.sync` 369 行 / 0 + 19、`std.fs` 377 行 / 12 + 1、`std.time` 83 行 / 3、`std.mmio` 50 行 / 6。
 
 ## 示例
 
@@ -198,7 +199,7 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 
 ## 已删除的历史 API
 
-迁移前的 `stdlib` 是「按类型后缀拆函数族」：当时的**五包**（core / array / option / result / test，今天已是 **17 个包**）共 171 个导出（`core` 55、`array` 17、`option` 6、`result` 10、`test` 83），名字全部带 `_int` / `_ints` / `_bool` / `_bools` / `_array`。现在净删 115 个（计入 `array` 后来新增的 `Vec` 方法后 184 → 69）。
+迁移前的 `stdlib` 是「按类型后缀拆函数族」：当时的**五包**（core / array / option / result / test，今天已是 **20 个包**）共 171 个导出（`core` 55、`array` 17、`option` 6、`result` 10、`test` 83），名字全部带 `_int` / `_ints` / `_bool` / `_bools` / `_array`。现在净删 115 个（计入 `array` 后来新增的 `Vec` 方法后 184 → 69）。
 
 - `std.core` 删 39 个：`*_bounds_*` 5 个、`lower_bound_int` / `upper_bound_int` / `range_span_int` / `abs_diff_int` 4 个（等价物是 `min` / `max` / `diff`）、`is_*` 16 个、`in_*` / `is_outside_*` 6 个、`is_ascending_ints` / `is_strictly_ascending_ints` / `is_descending_ints` / `is_strictly_descending_ints` 4 个、9 个布尔 wrapper（`not_bool` / `and_bool` / `or_bool` / `xor_bool` / `implies_bool` / `all_bools` / `any_bools` / `none_bools` / `bool_to_int`）。谓词现在由调用方一行写出（`value % 2 == 0`），数组布尔谓词用 `array.any` / `array.all` 加一个 `(Bool) -> Bool`。
 - `std.array` 删 14 个结构 helper 与纯转发：`first_array` / `last_array`（并入 `first_or` / `last_or`）、`count_mismatches_array`、`repeat_array`（语言级 `[value; N]`）、`sum_int_array` / `product_int_array` / `average_int_array` / `max_int_array` / `min_int_array`（数值归 `core`）、`all_bool_array` / `any_bool_array` / `none_bool_array`（用 `any` / `all`）。`at_array_or` 由三参改名 `at` 并改为返回 `Option[T]`。
@@ -229,6 +230,7 @@ error: LLVM IR backend foundation only supports integer, float, bool, or string 
 "std.chan" = "../stdlib/packages/chan"
 "std.atomic" = "../stdlib/packages/atomic"
 "std.thread" = "../stdlib/packages/thread"
+"std.mmio" = "../stdlib/packages/mmio"
 ```
 
 S4.0 的三个包依赖 `ql-runtime` 的 ABI v1.3：`ql run/build/test` 在链接阶段会自动定位已有构建产物（或从 checkout 现场 `cargo build -p ql-runtime`）并链入 `libql_runtime.a`，所以默认无需 `--link-input`；该参数仍可用，用于显式指定静态库（`QLANG_RUNTIME_STATICLIB` 环境变量同样可用）。
@@ -265,20 +267,20 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib
 ```
 
-四条都应退出 0。**2026-12-07 实测**：`check --sync-interfaces` **21 行 `ok:`**（19 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **20 个 `ok interface`**；不带 `--link-input` 的 `test stdlib` 是 **28 passed、0 failed**（26 + S4.3 给 `std.io` 加的 2 个 async smoke；运行时静态库自动链接）。`ql check stdlib` 退出 0。
+四条都应退出 0。**2026-12-07 实测**：`check --sync-interfaces` **22 行 `ok:`**（20 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **21 个 `ok interface`**；不带 `--link-input` 的 `test stdlib` 是 **29 passed、0 failed**（28 + S5.3a 给 `std.mmio` 加的 1 个 smoke；运行时静态库自动链接）。`ql check stdlib` 退出 0。
 单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
 
 ```powershell
 .\target\debug\ql.exe test stdlib/packages/core --package std.core
 ```
 
-不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（28 passed；运行时静态库自动链接）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
+不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（29 passed；运行时静态库自动链接）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
 
 `unwrap` / `expect` / `unwrap_ok` / `expect_ok` 在失败分支调 `extern "c" fn exit`。`std.option` 把它声明为 `pub extern "c" fn exit(code: Int)`，所以消费方不必自己声明；`std.result` 保持私有（两个直接依赖不能导出同名符号），只调 `std.result` 取值族的程序要在自己的源码里写一份 `extern "c" fn exit(code: Int)`。
 
 ## `.qi` 接口产物
 
-- **19 个包**的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 **20 个**（2026-12-07 实测；17 包时是 18 个）。
+- **20 个包**的 `.qi` 和 `stdlib.starter` 的 `.qi` 都在版本控制里，共 **21 个**（2026-12-07 实测；17 包时是 18 个）。
 - `.gitignore` 用 `*.qi` 加白名单管理：`!stdlib/packages/*/*.qi`、`!stdlib/examples/*/*.qi`。
 - `stdlib/qlang.lock` 也在版本控制里。
 - `check --sync-interfaces` **只校验、不重写**已存在的 `.qi`（2026-12-06 实测：源文件更新后它仍报 stale）；要重建这些产物请用 `ql project emit-interface stdlib/packages/<pkg>/qlang.toml`（写盘，且会顺带写整个 workspace 的接口）或顶层的 `ql project emit-interface stdlib`。`project emit-interface --check` 只校验，不写盘。

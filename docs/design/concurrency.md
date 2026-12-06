@@ -1,6 +1,6 @@
 # 并发模型（规范）
 
-> **Status**: Accepted　**Version**: v1.4　**Date**: 2026-12-07　**Baseline**: `181d37c5`
+> **Status**: Accepted　**Version**: v1.5　**Date**: 2026-12-07　**Baseline**: `7f248219`
 >
 > v1.1（2026-12-06）：S0 落地时补上 `qlrt_scope_spawn`——语句式 `go` 挂到 nursery，句柄式 `qlrt_task_spawn` 保持 detached；ABI 符号 13 → 14（§7）。这是澄清而不是模型变更。
 >
@@ -9,6 +9,8 @@
 > v1.3（2026-12-06）：S4.0 落地。ABI v1.2 → v1.3：新增 24 个符号——有界通道 9 个 `qlrt_chan_*`、堆原子单元 11 个 `qlrt_atomic_*`、受控阻塞工作线程 4 个 `qlrt_thread_*`（15 → 39，§7.1–§7.3），既有 15 个符号语义不变。通道/原子经 stdlib （`std.chan`/`std.atomic`/`std.thread`）暴露，M:1 模型不变；根上下文或 fiber 等待本线程之外推进的完成事件时不再被误判为死锁（新 S-10，channel 死锁在耐心窗口后带提示 abort）。这是澄清 + 纯新增，不是模型变更。
 >
 > v1.4（2026-12-07）：S4.3 落地。ABI v1.3 → v1.4：新增 10 个文件 I/O 符号（`qlrt_io_*`：`open`/`read`/`write`/`seek`/`size`/`flush`/`pending`/`cancel`/`close`/`backend`；v1.3 的 39 个在 S4.2 追加 1 个 borrowed worker 入口后为 40，本次 40 → **50**，§7.4），既有 40 个符号签名与语义不变。IOCP 异步文件 I/O 经 `std.io.AsyncFile` 加法式暴露（旧 `File` 零改动），没有 reactor 线程、完成回调不切栈；M:1 模型不变。这是澄清 + 纯新增，不是模型变更。
+>
+> v1.5（2026-12-07）：S5.3a-MMIO 落地。ABI v1.4 → v1.5：新增 6 个 volatile 内存映射 I/O 符号（`qlrt_mmio_read8/16/32`、`qlrt_mmio_write8/16/32`，地址统一 `Int`/i64；50 → **56**，§7.5），既有 50 个符号签名与语义不变。这 6 个符号不依赖调度器，hosted 与 `bare` 构建共用同一实现，经 `std.mmio` 暴露；`volatile` 语义的宿主面由此落地，Cortex-M3 上的真实设备/ISR 验收属 S5.3b。这是澄清 + 纯新增，不是模型变更。
 
 > 本文件是 Qlang 并发模型的**唯一事实源**。实现、`.qi` 产物、其他文档与本文件冲突时以本文件为准；要改模型 MUST 先改本文件（§14）。关键词 MUST / MUST NOT / SHOULD / MAY 按 RFC 2119 解释。
 >
@@ -26,7 +28,7 @@
 | 并发入口 | 调用点前缀 `go f(args)`，求值为 `Task[T]` | C-02/C-05 |
 | 执行体 | 每任务一条独立**固定大小栈**的 fiber；函数体原样运行 | §8.1 |
 | 任务值 | `Task[T]` 仿射句柄，MUST 恰好消费一次 | T-01/T-03 |
-| ABI | 50 个 C ABI 导出符号（§7，v1.4）：15 个任务/作用域 + 9 个通道 + 11 个原子 + 5 个受控 worker + 10 个文件 I/O；S1 起冻结，v1.4 仅追加 | A-01 |
+| ABI | 56 个 C ABI 导出符号（§7，v1.5）：15 个任务/作用域 + 9 个通道 + 11 个原子 + 5 个受控 worker + 10 个文件 I/O + 6 个 MMIO；S1 起冻结，v1.4/v1.5 仅追加 | A-01 |
 
 最小的并发程序（最终语义）：
 
@@ -168,9 +170,9 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 
 ## 7. 运行时 ABI
 
-**结论**：并发原语共 **50** 个 C ABI 符号，由 `ql-runtime` 导出、codegen 只声明：15 个 fiber 任务/作用域符号（12 个 `qlrt_task_*` + 3 个 `qlrt_scope_*`，v1.2，见下表）、9 个通道符号（`qlrt_chan_*`，v1.3）、11 个原子符号（`qlrt_atomic_*`，v1.3）、5 个受控阻塞 worker 符号（`qlrt_thread_*`，v1.3；S4.2 追加 `qlrt_thread_spawn_blocking_borrowed`）与 10 个文件 I/O 符号（`qlrt_io_*`，v1.4，见 §7.4）。通道、原子与文件句柄**不是语言内建类型**：语言层没有 `Ty::Chan`/`Ty::Atomic`/`Ty::AsyncFile`，也没有泛型 `Drop`，因此以 stdlib 泛型包 + 不透明 heap 句柄的形式落在 `std.chan`/`std.atomic`/`std.io.AsyncFile`；M:1 调度模型（S-05）与 §8 的语义不变。
+**结论**：并发原语共 **56** 个 C ABI 符号，由 `ql-runtime` 导出、codegen 只声明：15 个 fiber 任务/作用域符号（12 个 `qlrt_task_*` + 3 个 `qlrt_scope_*`，v1.2，见下表）、9 个通道符号（`qlrt_chan_*`，v1.3）、11 个原子符号（`qlrt_atomic_*`，v1.3）、5 个受控阻塞 worker 符号（`qlrt_thread_*`，v1.3；S4.2 追加 `qlrt_thread_spawn_blocking_borrowed`）、10 个文件 I/O 符号（`qlrt_io_*`，v1.4，见 §7.4）与 6 个 MMIO 符号（`qlrt_mmio_*`，v1.5，见 §7.5）。通道、原子与文件句柄**不是语言内建类型**：语言层没有 `Ty::Chan`/`Ty::Atomic`/`Ty::AsyncFile`，也没有泛型 `Drop`，因此以 stdlib 泛型包 + 不透明 heap 句柄的形式落在 `std.chan`/`std.atomic`/`std.io.AsyncFile`；M:1 调度模型（S-05）与 §8 的语义不变。
 
-- **A-01 稳定性。** 下表是 ABI v1.2 的 15 个 fiber 符号（v1.1 + S3 新增的 `qlrt_task_detach`）；v1.3 新增的通道/原子/worker 符号在 §7.1–§7.3，命名空间分别是 `qlrt_chan_*`/`qlrt_atomic_*`/`qlrt_thread_*`；v1.4 新增的 10 个文件 I/O 符号在 §7.4，既有 40 个符号签名与语义不变（append-only）。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
+- **A-01 稳定性。** 下表是 ABI v1.2 的 15 个 fiber 符号（v1.1 + S3 新增的 `qlrt_task_detach`）；v1.3 新增的通道/原子/worker 符号在 §7.1–§7.3，命名空间分别是 `qlrt_chan_*`/`qlrt_atomic_*`/`qlrt_thread_*`；v1.4 新增的 10 个文件 I/O 符号在 §7.4、v1.5 新增的 6 个 MMIO 符号在 §7.5，既有 50 个符号签名与语义不变（append-only）。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
 - **A-02 约定。** 所有符号 `extern "C"`、`#[no_mangle]`；panic MUST NOT 跨 fiber 边界展开（跨边界即 abort）；指针参数 MUST 非空。
 
 | 符号 | C 签名 | 语义 |
@@ -245,7 +247,7 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 - **AT-01 内存序编码。** `0 = relaxed`、`1 = acquire`、`2 = release`、`3 = acq_rel`、
   `4 = seq_cst`；stdlib 的默认顺序是 `4`（顺序一致），弱序只有显式 `*_with(order)` 才拿到。
   load 只接受 0/1/4，store 只接受 0/2/4，compare-exchange 的失败序不得强于成功序；越界或
-  非法组合在 ABI 边界 trap（不静默降级）。没有 `volatile` 语义（S5 再议）。
+  非法组合在 ABI 边界 trap（不静默降级）。没有 通用 `volatile` 语义（S5.3a 只以 `std.mmio` 的 6 个符号落地了 MMIO 读写，语言级 `volatile` 仍不做）。
 - **AT-02 happens-before。** 所有操作遵守 §8.2 的运行时内存规则：原子操作本身不 park、
   不经过调度器，可在根上下文与 fiber 里无条件使用；跨线程对同一单元的原子访问是安全的，
   但 `free` 必须由分配者在线程退出前完成。
@@ -331,6 +333,30 @@ ABI 侧因此补了借用式入口 `qlrt_thread_spawn_blocking_borrowed`，并�
   映射成调用方给的操作名（`IoError.Read` 等）、`-2` 映射成 `IoError.Cancelled`；需要
   errno 的话由 `std.io` 以后自己扩展（当前不塞）。
 
+### 7.5 MMIO ABI（v1.5，hosted 与 `bare` 共用；实测于 2026-12-07）
+
+**结论**：S5.3a-MMIO 为 `std.mmio` 增加 6 个 volatile 访问符号。地址统一用 `Int`（i64），
+每次调用**恰好一次** volatile 访问（不合并、不缓存、不跨界重排）；运行时**不校验**地址——
+B-01 只要求目标平台有 volatile MMIO，越界或非设备地址是调用方的责任。这 6 个符号不依赖
+调度器，hosted 与 `bare` 构建导出同一份实现（`crates/ql-runtime/src/mmio.rs`，只依赖
+`core::ptr` 的 `read_volatile`/`write_volatile`），因此也不参与 feature 分支。
+
+| 符号 | C 签名 | 语义 |
+|---|---|---|
+| `qlrt_mmio_read8` | `u8 (addr: i64)` | `read_volatile(addr as *const u8)` |
+| `qlrt_mmio_read16` | `u16 (addr: i64)` | `read_volatile(addr as *const u16)`；地址须 2 字节对齐，否则是未定义行为 |
+| `qlrt_mmio_read32` | `u32 (addr: i64)` | `read_volatile(addr as *const u32)`；地址须 4 字节对齐，否则是未定义行为 |
+| `qlrt_mmio_write8` | `void (addr: i64, value: u8)` | `write_volatile(addr as *mut u8, value)` |
+| `qlrt_mmio_write16` | `void (addr: i64, value: u16)` | `write_volatile(addr as *mut u16, value)`；地址须 2 字节对齐 |
+| `qlrt_mmio_write32` | `void (addr: i64, value: u32)` | `write_volatile(addr as *mut u32, value)`；地址须 4 字节对齐 |
+
+- **A-06 边界。** `std.mmio` 不改变 `unsafe` 边界：包里只有 `extern "c"` 声明与薄转发，
+  取地址仍必须 `(unsafe { &cell }) as Int`；这 6 个符号由既有的自动链接机制按需构建/链入
+  `libql_runtime.a`，`--link-input` 仍可显式指定。codegen 零改动（`declare` 由 `.qi`/extern
+  声明照常生成，volatile 语义在运行时一侧）。
+- **裸机侧。** `ql-driver` 的 bare 能力白名单包含 `Mmio`（6 个符号 hosted/bare 共用），
+  但 Cortex-M3 上的真实设备访问、ISR 唤醒与 QEMU 验收属 S5.3b，不在本切片内。
+
 ## 8. 栈、内存、调度与取消
 
 ### 8.1 栈
@@ -406,7 +432,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 | **S2** | 旧语法从语言表面移除（`async` / `await` / `spawn` / `for await` 解析即报迁移诊断）；222 个示例迁到 `go`/`Task[T]`；`[IR]` 金样换成 `concurrency_*`；`ql fix --async` codemod；文档更新 | S1 完成 | `cargo test --workspace --no-fail-fast` 全绿；`ql test stdlib` 通过；222 例逐个运行退出码不变；`tests/ui` 含 4 条旧语法负例 | **完成**（实测于 2026-12-06；内部旧 async 表示暂留，见 §11.1） |
 | **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | **完成**（实测于 2026-12-06：`try_join`/`detach`/`cancelled` 全链路；`[RT]` 19 例含保护页/红区溢出与 detach 所有权；`[IR]` 新增 `go_try_join_handle`/`go_handle_detach` 与 S-06 切换点断言；`[EXE]` 112/113；旧 async hook/executor 表面删除，见 §11.2） |
 | **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | **进行中**：S4.0（通道/原子/受控 worker，ABI v1.3）完成，实测于 2026-12-06，见 §11.3；S4.2（`spawn_blocking` 的 QL 面 + worker panic 隔离 + 借用式 ABI 入口）完成，实测于 2026-12-07，见 §11.4；S4.3（fiber 感知的异步文件 I/O，ABI v1.4，Windows IOCP）完成，实测于 2026-12-07，见 §11.5；S4.1、S4.4 未开始 |
-| **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | **进行中**：S5.0 平台切片完成（`--platform thumbv7m` 的文本 IR 平台化、`rust-lld` ELF 链接与启动垫片，实测于 2026-12-06，见 [`platforms.md`](/design/platforms)）；S5.3 端到端切片完成（2026-12-07）：`vectors.c` 接线 SVCall/PendSV 槽、驱动对裸机自动链接 ql-runtime bare 静态库、`semihost.c` 改用 `SYS_EXIT_EXTENDED`；QEMU 6.2 `mps2-an385` 实跑 `go`/`join`/`scope`（退出码 0，连续 3 次）与 `return 42`→42、`return 1`→1，负控拆向量槽→1；仍未做 MPU/哨兵、SysTick 抢占与真实中断唤醒 demo |
+| **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | **进行中**：S5.0 平台切片完成（`--platform thumbv7m` 的文本 IR 平台化、`rust-lld` ELF 链接与启动垫片，实测于 2026-12-06，见 [`platforms.md`](/design/platforms)）；S5.3 端到端切片完成（2026-12-07）：`vectors.c` 接线 SVCall/PendSV 槽、驱动对裸机自动链接 ql-runtime bare 静态库、`semihost.c` 改用 `SYS_EXIT_EXTENDED`；QEMU 6.2 `mps2-an385` 实跑 `go`/`join`/`scope`（退出码 0，连续 3 次）与 `return 42`→42、`return 1`→1，负控拆向量槽→1；仍未做 MPU/哨兵、SysTick 抢占与真实中断唤醒 demo；S5.3a-MMIO 宿主面完成（2026-12-07，ABI v1.5 的 6 个 `qlrt_mmio_*` + `std.mmio`，见 §11.6），裸机 MMIO/ISR 设备 demo 属 S5.3b |
 
 阶段规则：任一分片 MUST 先补 `[UI]`/`[RT]` 验收再合并；S0 ABI 变更 MUST 同步改 §7 与 task-131。
 
@@ -532,6 +558,33 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
   （耐心窗口只报诊断）；`flush` 是同步等待；Linux 上语义正确但不异步；同步后端里
   `pending` 恒 0、`cancel` 恒成功空操作；M:N 评估（S4.4）与 S4.1 的收尾仍未完成。
 
+### 11.6 S5.3a-MMIO 落地说明（宿主面，实测于 2026-12-07）
+
+- **ABI v1.5。** 新增 6 个 C ABI 符号（§7.5，`qlrt_mmio_read8/16/32`、`qlrt_mmio_write8/16/32`），
+  并发 ABI 总数 50 → **56**；地址统一 `Int`（i64），一次调用恰好一次 volatile 访问。
+  hosted 与 `bare` 共用同一份实现，不依赖调度器、不参与 feature 分支。
+- **运行时。** 新建 `crates/ql-runtime/src/mmio.rs`（6 个 `#[unsafe(no_mangle)] extern "C"`
+  函数 + `read_volatile`/`write_volatile` + 4 个不依赖硬件的单测：宽度签名/字节/半字/字往返 +
+  “连续访问不缓存”）；`capability.rs` 追加 capability `Mmio`（stable name `"mmio"`，
+  描述 ABI v1.5、hosted/bare 共用）。
+- **stdlib。** 新增 `std.mmio` 包（4 文件：`qlang.toml`、`std.mmio.qi`、`src/lib.ql` 50 行 /
+  6 个自由函数、`tests/smoke.ql`），`stdlib/qlang.toml` 注册成员、`stdlib/qlang.lock` 重生成
+  仅增 14 行。包内只有 `extern "c"` 声明与薄转发，**不改变 `unsafe` 边界**（取地址仍需
+  `(unsafe { &cell }) as Int`），运行时不校验地址（B-01）。
+- **能力采集与链接。** `ql-analysis` 识别 `qlrt_mmio_` 前缀（`crates/ql-analysis/src/runtime.rs`，
+  有查询表单测 `runtime_requirements_capture_mmio_abi_calls`）；`ql-cli` 的 runtime 链接
+  allowlist 与 `ql-driver` 的 `runtime_requirement_message` 同提交补齐；`bare` 能力白名单
+  收纳 `Mmio`（6 个符号 hosted/bare 共用），裸机其它能力仍只限 fiber-task-spawn/scope。
+- **验收（实测于 2026-12-07）。** `[RT]`：`cargo test -p ql-runtime` 0 failed（含 mmio 4 例）；
+  `[IR]`：新金样 `tests/codegen/pass/mmio_abi.ll` 锁 6 条 `declare`（地址 `i64`、宽度
+  i8/i16/i32，`crates/ql-cli/tests/codegen_mmio_ir.rs` 2 例）；`[EXE]/项目态`：
+  `crates/ql-cli/tests/project_run_s5_mmio.rs` 跑堆内存 read→write→read 退出 42，
+  并断言去掉 `unsafe` 的裸指针解引用仍报 ``dereferencing a raw pointer requires an `unsafe` block``；
+  `ql test stdlib` **29 passed / 0 failed**；`check --sync-interfaces stdlib` 22 行 `ok:`、
+  `project emit-interface --check stdlib` 21 个 `ok interface`、`ql check stdlib` 0。
+- **未做项。** 裸机 MMIO/ISR 设备 demo、QEMU 验收、MPU/哨兵、SysTick 抢占属 S5.3b；
+  语言级通用 `volatile` 不做。
+
 ## 12. 非目标
 - 可增长栈、分段栈、栈复制；"百万任务"类承诺（内存是硬上限，默认 16 KiB/任务）。 - 函数染色、`async` 语法、`Future`/`poll` 生态。
 - 强制取消/栈展开、跨 fiber 异常。 - M:N 多线程调度与 `Send`/`Sync`（S4 评估，属 v2）；跨任务借用/共享可变状态（只能裸指针 + `unsafe`）。
@@ -540,7 +593,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 ## 13. 风险
 
 - **固定栈爆栈。** 默认 16 KiB 下深递归很快触顶；溢出是 abort 不是异常，S1 后 MUST 在教程/诊断里写明，并给出 `--task-stack-size` 的调大路径。
-- **ABI 进链接面。** `switch.S` 与 50 个符号（ABI v1.4；S4.3 追加 10 个 `qlrt_io_*`）要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
+- **ABI 进链接面。** `switch.S` 与 56 个符号（ABI v1.5；S5.3a 追加 6 个 `qlrt_mmio_*`）要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
 - **迁移与死锁。** 120 个语义文件 + 73 个金样 + 546 个 async 测试要重录；语句式 `go` 的 join 会把旧 fire-and-forget 变成等待，误用会死锁（S3 的死锁诊断是兜底，不是解决）。
 - **取消与两套语义并存。** 协作式取消对不设检查点的任务无效；`std.task` 包到 S1/S4 才建，迁移期新旧语义并存，文档 MUST 明确切换点（S2）。
 
@@ -552,4 +605,4 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 ## 附录：实测数据来源
 
 - 收录口径：`ramdon_tests/async_program_surface_examples/*.ql` 共 222 个文件；S2 迁移前 222 个含 `async`、222 个含 `await`、97 个含 `spawn`、38 个含 `for await`，迁移后四种形态均为 0（**2026-12-06** 本地复核）。 全量规模（532 / 992 / 162 / 65、102/120 文件分类、108/162 句柄、73 金样、546 测试）引自 `asyncaudit` 只读盘点（**实测于 2026-12-05**），命令与脚本见该报告 §6。
-- IR 钩子计数：`tests/codegen/**/*.ll` 108 个，含 `@qlrt_task_await` 的 0 个；8 个含 `@qlrt_*`、共 96 处引用（**2026-12-07** 本地统计）。`.qi`：stdlib 内 20 个签入 `.qi`（19 个包 + starter 1 个），0 个含 `async`；渲染器仍保留 `if function.is_async` 的 `"async "` 前缀分支（`crates/ql-project/src/render.rs:362`），但语法面已移除，该分支不可达（**2026-12-06**）。 旧运行时：S2/S3 已删除 `hook.rs`/`executor.rs`/`signature.rs` 与 6 个旧钩子；当前 `crates/ql-runtime` 是 `capability.rs` + `fiber/`（`sched.rs`/`stack.rs`/`chan.rs`/`atomic.rs`/`thread.rs`/`owner.rs`/`io.rs` 等），ABI v1.4 共 50 个符号（**2026-12-06** 的 v1.3 为 39 个；S4.2 追加 borrowed worker 入口后 40 个，**2026-12-07**；S4.3 追加 10 个 `qlrt_io_*` 后 50 个，**2026-12-07**）。
+- IR 钩子计数：`tests/codegen/**/*.ll` 117 个，含 `@qlrt_task_await` 的 0 个；9 个含 `@qlrt_*`、共 108 处引用（**2026-12-07** 本地统计；S5.3a 新增 `mmio_abi.ll`）。`.qi`：stdlib 内 21 个签入 `.qi`（20 个包 + starter 1 个），0 个含 `async`；渲染器仍保留 `if function.is_async` 的 `"async "` 前缀分支（`crates/ql-project/src/render.rs:362`），但语法面已移除，该分支不可达（**2026-12-06**）。 旧运行时：S2/S3 已删除 `hook.rs`/`executor.rs`/`signature.rs` 与 6 个旧钩子；当前 `crates/ql-runtime` 是 `capability.rs` + `fiber/`（`sched.rs`/`stack.rs`/`chan.rs`/`atomic.rs`/`thread.rs`/`owner.rs`/`io.rs` 等），ABI v1.5 共 56 个符号（**2026-12-06** 的 v1.3 为 39 个；S4.2 追加 borrowed worker 入口后 40 个，**2026-12-07**；S4.3 追加 10 个 `qlrt_io_*` 后 50 个，**2026-12-07**；S5.3a 追加 6 个 `qlrt_mmio_*` 后 56 个，**2026-12-07**）。

@@ -231,6 +231,8 @@ impl<'a> RuntimeRequirementCollector<'a> {
             Some(RuntimeCapability::FiberThread)
         } else if name.starts_with("qlrt_io_") {
             Some(RuntimeCapability::FiberIo)
+        } else if name.starts_with("qlrt_mmio_") {
+            Some(RuntimeCapability::Mmio)
         } else {
             None
         }

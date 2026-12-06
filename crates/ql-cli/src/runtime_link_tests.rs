@@ -249,7 +249,7 @@ fn host_target_keeps_default_triple_layout() {
     assert!(target.cargo_args().is_empty());
 }
 #[test]
-fn bare_runtime_capabilities_are_limited_to_fiber_tasks() {
+fn bare_runtime_capabilities_are_limited_to_fiber_tasks_and_mmio() {
     use super::is_bare_runtime_capability;
 
     assert!(is_bare_runtime_capability(
@@ -258,6 +258,8 @@ fn bare_runtime_capabilities_are_limited_to_fiber_tasks() {
     assert!(is_bare_runtime_capability(
         RuntimeCapability::FiberTaskScope
     ));
+    // MMIO 的 volatile 访问只用 core::ptr，bare 后端也导出这 6 个符号（S5.3-MMIO）。
+    assert!(is_bare_runtime_capability(RuntimeCapability::Mmio));
     for capability in [
         RuntimeCapability::FiberChan,
         RuntimeCapability::FiberAtomic,

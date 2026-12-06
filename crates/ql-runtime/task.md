@@ -1,4 +1,4 @@
-# ql-runtime 有栈 fiber ABI（S0–S4.0，ABI v1.3）
+# ql-runtime 有栈 fiber ABI（S0–S5.3a，ABI v1.5）
 
 本文档是 `crates/ql-runtime/src/fiber/` 的稳定契约：codegen（S1）之后只依赖这里列出的
 C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由演进。改动签名必须有意识地进行，
@@ -13,6 +13,15 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 > （`block_root`，不是 `qlrt_task_park`），跨线程等待按规范 §8.3 S-10 不算死锁；
 > 任务句柄仍严格线程亲和，跨线程使用由 owner epoch 校验后 trap（S0 的"未定义行为、
 > 不检测"从 v1.3 起改为"检测并 trap"）。规范见 `docs/design/concurrency.md` §7.1–§7.3、§8.3。
+>
+> v1.4（2026-12-07，S4.3）：新增 10 个文件 I/O 符号 `qlrt_io_*`（39 → 40 → 50，含 S4.2 的
+> borrowed worker 入口）；Windows + `feature = "reactor"` 走 IOCP 完成端口，其它平台编译同
+> 签名同步实现。既有 40 个符号签名与语义不变。规范见 `docs/design/concurrency.md` §7.4、§11.5。
+>
+> v1.5（2026-12-07，S5.3a-MMIO）：新增 6 个 volatile 访问符号 `qlrt_mmio_read8/16/32`、
+> `qlrt_mmio_write8/16/32`（50 → 56，见 §2.4）。地址是 QL `Int`（i64），每次调用恰好一次
+> volatile 访问，不依赖调度器；hosted 与 `bare` 构建导出同一份实现，因此也没有 feature 门控。
+> 既有 50 个符号签名与语义不变。规范见 `docs/design/concurrency.md` §7.5、§11.6。
 
 ## 1. 执行模型
 
@@ -128,6 +137,30 @@ S4.2 的实现约定（`thread.rs`）：
 | --- | --- | --- |
 | `qlrt_task_switch` | `void (*mut *mut u8, *mut u8)` | 保存当前上下文到 `from_sp` 指向的槽，恢复 `to_sp` 指向的上下文（`global_asm!`） |
 | `qlrt_task_bootstrap` | `void ()` | 新 fiber 的第一条指令：对齐栈、取 `rbx` 里的任务指针、调 `qlrt_task_body` |
+
+### 2.4 MMIO（ABI v1.5，`mmio.rs`；hosted 与 `bare` 共用）
+
+`std.mmio` 的底座：6 个符号，地址统一 `Int`（i64），函数体只有一次 `read_volatile` /
+`write_volatile`。它们不触碰调度器、不加锁、不分配，也不参与 `#[cfg]` 分支——32 位裸机目标上
+地址仍是 i64（与 S5.0 的 ABI 字宽规则一致），所以同一份 `mmio.rs` 进两种静态库。
+
+| 符号 | 签名 | 语义 |
+| --- | --- | --- |
+| `qlrt_mmio_read8` | `u8 (addr: i64)` | 一次 `read_volatile(addr as *const u8)` |
+| `qlrt_mmio_read16` | `u16 (addr: i64)` | 一次 `read_volatile(addr as *const u16)`；地址须 2 字节对齐 |
+| `qlrt_mmio_read32` | `u32 (addr: i64)` | 一次 `read_volatile(addr as *const u32)`；地址须 4 字节对齐 |
+| `qlrt_mmio_write8` | `void (addr: i64, value: u8)` | 一次 `write_volatile(addr as *mut u8, value)` |
+| `qlrt_mmio_write16` | `void (addr: i64, value: u16)` | 一次 `write_volatile(addr as *mut u16, value)`；地址须 2 字节对齐 |
+| `qlrt_mmio_write32` | `void (addr: i64, value: u32)` | 一次 `write_volatile(addr as *mut u32, value)`；地址须 4 字节对齐 |
+
+- **不校验地址。** 规范 B-01 只要求目标平台有 volatile MMIO；越界或非设备地址是调用方责任，
+  运行时不会 panic/trap（也不读语义，只做一次 volatile 访存）。
+- **不改变 `unsafe` 边界。** QL 侧取地址仍要 `(unsafe { &cell }) as Int`；符号本身是
+  `extern "C"`，与 `std.mmio` 的 6 条声明一一对应。
+- **能力。** `capability.rs` 的 `mmio`（stable name `"mmio"`）描述这 6 个符号；
+  hosted 与 `bare` 都提供，因此裸机白名单里它不算“宿主独有”。
+- **验收。** `cargo test -p ql-runtime` 的 mmio 4 例（宽度签名、字节/半字/字往返、连续访问
+  不缓存）不依赖硬件；宿主行为另由 `crates/ql-cli/tests/project_run_s5_mmio.rs` 覆盖。
 
 ## 3. 上下文切换契约（x86_64 Windows ABI）
 

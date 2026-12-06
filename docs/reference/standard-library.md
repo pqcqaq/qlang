@@ -12,12 +12,12 @@
 | 已支持/未支持面（含各包规模） | [docs/roadmap/current-supported-surface.md](../roadmap/current-supported-surface.md) |
 | 包清单、`.qi` 与测试约定 | [stdlib/README.md](../../stdlib/README.md) |
 
-## 当前规模（2026-12-06 实测，`7ccd12af`）
+## 当前规模（2026-12-07 实测）
 
-- 16 个包 + 1 个示例（`std.array`、`std.atomic`、`std.chan`、`std.core`、`std.hashmap`、`std.input`、`std.io`、`std.memory`、`std.option`、`std.out`、`std.result`、`std.strconv`、`std.string`、`std.task`、`std.test`、`std.thread`；示例 `examples/starter`）。
-- `lib.ql` 合计 **4990** 行；**236 个 `pub fn` = 154 自由 + 82 方法**。
-- 绿度：`ql test stdlib --link-input <libql_runtime.a>` **23 passed / 0 failed**、`ql check stdlib` 0、`ql check --sync-interfaces stdlib` 18 行 `ok:`、`ql project emit-interface --check stdlib` 17 个 `ok interface`。
-- 错误枚举 4 个，均带 `code(&self) -> Int`（码表见错误契约文档）。
+- 20 个包 + 1 个示例（`std.array`、`std.atomic`、`std.chan`、`std.core`、`std.fs`、`std.hashmap`、`std.input`、`std.io`、`std.memory`、`std.mmio`、`std.option`、`std.out`、`std.result`、`std.strconv`、`std.string`、`std.sync`、`std.task`、`std.test`、`std.thread`、`std.time`；示例 `examples/starter`）。逐包 API 与计数以 [stdlib/README.md](../../stdlib/README.md) 为准，本页不重复维护第二份数字。
+- `packages/*/src/lib.ql` 合计 **5850** 行；**315 个 `pub fn` = 185 自由 + 130 方法**（2026-12-07 实测，含 S5.3a 新增的 `std.mmio` 6 个自由函数）。
+- 绿度：`ql test stdlib` **29 passed / 0 failed**（运行时静态库自动链接）、`ql check stdlib` 0、`ql check --sync-interfaces stdlib` 22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`。
+- 错误枚举 5 个（`IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError`），均带 `code(&self) -> Int`（码表见错误契约文档）。
 
 ## 曾经漂移过的地方（避免再犯）
 

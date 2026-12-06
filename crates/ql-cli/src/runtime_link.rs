@@ -131,7 +131,7 @@ pub(crate) fn resolve_runtime_link_inputs(
         if !unsupported.is_empty() {
             return Err(format!(
                 "裸机 ql-runtime（{BARE_RUNTIME_TARGET}, bare 后端）只实现 fiber-task-spawn / \
-                 fiber-task-scope；当前程序还需要 {unsupported}。`std.chan`/`std.atomic`/\
+                 fiber-task-scope / mmio；当前程序还需要 {unsupported}。`std.chan`/`std.atomic`/\
                  `std.thread`/`std.io` 依赖宿主运行时，请把这些代码移出裸机目标，或改用宿主构建",
                 unsupported = unsupported.join(", ")
             ));
@@ -170,10 +170,15 @@ pub(crate) fn resolve_runtime_link_inputs(
 
 /// 裸机 `ql-runtime` 后端实现的 ABI 家族；其余能力（chan/atomic/thread/io）只有宿主
 /// 后端提供，裸机链接期只会得到一串 `undefined symbol`，所以在解析阶段先给可读诊断。
+///
+/// MMIO 是例外：`qlrt_mmio_*` 只用 `core::ptr` 的 volatile 访问，`bare` 后端
+/// 与 `hosted` 共用同一份实现（S5.3-MMIO）。
 fn is_bare_runtime_capability(capability: RuntimeCapability) -> bool {
     matches!(
         capability,
-        RuntimeCapability::FiberTaskSpawn | RuntimeCapability::FiberTaskScope
+        RuntimeCapability::FiberTaskSpawn
+            | RuntimeCapability::FiberTaskScope
+            | RuntimeCapability::Mmio
     )
 }
 

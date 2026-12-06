@@ -936,6 +936,7 @@ fn runtime_requirement_message(
         | RuntimeCapability::FiberAtomic
         | RuntimeCapability::FiberThread
         | RuntimeCapability::FiberIo
+        | RuntimeCapability::Mmio
             if produces_code =>
         {
             None
@@ -949,6 +950,9 @@ fn runtime_requirement_message(
         | RuntimeCapability::FiberIo => Some(
             "channels, atomics, blocking workers and async file I/O require a build that can link the ql-runtime ABI v1.3+",
         ),
+        RuntimeCapability::Mmio => {
+            Some("memory-mapped I/O access requires a build that can link the ql-runtime ABI v1.5+")
+        }
     }
 }
 fn merge_unique_diagnostics(

@@ -298,6 +298,19 @@
     },
     {
       "default_profile": null,
+      "dependencies": [],
+      "manifest_path": "packages/mmio/qlang.toml",
+      "package_name": "std.mmio",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/mmio/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
       "dependencies": [
         "packages/array/qlang.toml",
         "packages/core/qlang.toml",
@@ -345,6 +358,7 @@
     "packages/sync/qlang.toml",
     "packages/fs/qlang.toml",
     "packages/time/qlang.toml",
+    "packages/mmio/qlang.toml",
     "examples/starter/qlang.toml"
   ]
 }

@@ -2,7 +2,8 @@
 ///
 /// 旧 `async fn` 面向的能力（frame/task/await/executor/for-await）已经随语言面
 /// 一起移除：parser 直接拒绝 `async fn`，codegen 也不再声明或定义
-/// `qlrt_async_*` 符号。这里只留下 ABI v1.1 的 fiber 能力。
+/// `qlrt_async_*` 符号。这里只留下 ABI v1.1 的 fiber 能力，以及 ABI v1.5 的
+/// MMIO 能力（S5.3-MMIO）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub enum RuntimeCapability {
     /// 句柄式 `go f(args)`：需要 ABI v1.1 的 `qlrt_task_*` 家族。
@@ -17,6 +18,11 @@ pub enum RuntimeCapability {
     FiberThread,
     /// `std.io` 的 `AsyncFile`：需要 `qlrt_io_*` 家族（S4.3，IOCP reactor）。
     FiberIo,
+    /// `std.mmio` 的 `read*`/`write*`：需要 `qlrt_mmio_*` 家族（S5.3-MMIO，ABI v1.5）。
+    ///
+    /// 与其它 fiber 能力不同，这一族不依赖调度器，hosted 与 bare 共用同一份
+    /// volatile 实现（见 `mmio` 模块）。
+    Mmio,
 }
 
 impl RuntimeCapability {
@@ -28,6 +34,7 @@ impl RuntimeCapability {
             Self::FiberAtomic => "fiber-atomic",
             Self::FiberThread => "fiber-thread",
             Self::FiberIo => "fiber-io",
+            Self::Mmio => "mmio",
         }
     }
 
@@ -50,6 +57,9 @@ impl RuntimeCapability {
             }
             Self::FiberIo => {
                 "asynchronous file I/O through the `qlrt_io_*` ABI (ABI v1.4); on Windows the owner thread parks on an IOCP completion port, other platforms fall back to synchronous operations (S4.3)"
+            }
+            Self::Mmio => {
+                "volatile memory-mapped I/O through the six `qlrt_mmio_read*`/`write*` symbols (ABI v1.5); every access happens exactly once and needs no scheduler (S5.3-MMIO)"
             }
         }
     }

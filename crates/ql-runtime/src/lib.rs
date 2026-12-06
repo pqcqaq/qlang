@@ -19,6 +19,9 @@
 //!
 //! 两个 feature 互斥：符号集合相同，同时启用会让同名 `qlrt_*` 符号重复定义。
 //! `bare` 下整个 crate 是 `#![no_std]`，`hosted` 下保持既有的 std 实现不变。
+//!
+//! 与执行环境无关的 ABI 家族（S5.3-MMIO 的 `qlrt_mmio_*`）不参与 feature 分支：
+//! [`mmio`] 只依赖 `core::ptr` 的 volatile 访问，两个 feature 共用同一份实现。
 
 #[cfg(all(feature = "hosted", feature = "bare"))]
 compile_error!(
@@ -29,6 +32,9 @@ compile_error!(
 compile_error!("enable exactly one platform feature: `hosted` (default) or `bare`");
 
 mod capability;
+
+/// 内存映射 I/O 的 `qlrt_mmio_*` C-ABI（S5.3-MMIO，ABI v1.5）：hosted/bare 共用。
+mod mmio;
 
 /// 平台无关的裸机执行环境地基（静态池、就绪队列、任务表、调度状态机）。
 ///

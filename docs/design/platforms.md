@@ -1,6 +1,6 @@
 # 平台与裸机目标
 
-> 最后同步：2026-12-07（S5.0 + S5.3 切片）
+> 最后同步：2026-12-07（S5.0 + S5.3 切片 + S5.3a-MMIO 宿主面：ABI v1.5 的 6 个 `qlrt_mmio_*` 与 `std.mmio`，hosted/bare 共用同一实现）
 
 S5.0 只做「平台参数化 + 第一条裸机链路」：让代码生成、驱动与 CLI 知道自己在为哪个平台产出，并打通
 `thumbv7m-none-eabi` 的链接产物。它不引入 runtime 的 `no_std` 拆分、不实现纤程调度，也不改变宿主
@@ -40,6 +40,7 @@ S5.0 只做「平台参数化 + 第一条裸机链路」：让代码生成、驱
   （`abi_word_ty()` 返回 `"i64"`）。这样 32 位目标不需要在调用点插入 `trunc`/`zext`，也不会改变
   宿主 IR。
 - `Int` / `ISize` 在 32 位目标上**保持 64 位**：S5.0 不做 32 位 `Int`，语言语义不变。
+  S5.3a 的 MMIO 符号（ABI v1.5）沿用这条规则：地址参数是 `Int`，在两个平台上都按 `i64` 传。
 - enum tag、`String` 载荷的长度字段保持 64 位。
 
 `String` 的 ABI 布局按指针宽度推导而不是硬编码：
@@ -98,7 +99,8 @@ python F:\qlang\target\s5\check_host_ir_base.py
    `<CARGO_TARGET_DIR>/thumbv7m-none-eabi/{profile}/libql_runtime.a`）：启动向量表槽 11/14 直接引用
    `SVC_Handler`/`PendSV_Handler` 强符号，不链接就会在链接期报未定义符号。宿主目标的行为不变，
    显式 `--link-input` / `QLANG_RUNTIME_STATICLIB` 仍可覆盖。裸机静态库只实现
-   `fiber-task-spawn` / `fiber-task-scope`；程序（含依赖库）需要 `fiber-chan` / `fiber-atomic` /
+   `fiber-task-spawn` / `fiber-task-scope` / `mmio`（S5.3a 的 6 个 `qlrt_mmio_*` 与 hosted 共用
+   同一份实现，不带调度器依赖）；程序（含依赖库）需要 `fiber-chan` / `fiber-atomic` /
    `fiber-thread` / `fiber-io` 时，链接前会给出点名缺失能力和目标三元组的可读诊断，而不是一屏
    `undefined symbol: qlrt_chan_*`；
 4. 用 ELF flavor 的 lld 链接，脚本是 `platform/bare/link.ld`（或 `--linker-script` 覆盖）：
@@ -130,7 +132,7 @@ clang -target thumbv7m-none-unknown-eabi -mcpu=cortex-m3 -mthumb \
 | `reset.c` | `.data` 从 LMA 搬到 VMA、`.bss` 清零、调 `main()`，返回值交给 `__semihost_exit` |
 | `builtins.c` | freestanding `memcpy`/`memmove`/`memset`/`memcmp`（`count` 用 `unsigned long long`，对应 ABI v1.3）、`__aeabi_unwind_cpp_pr0/pr1` 空桩（ARM 目标所有对象都会引用） |
 | `semihost.c` | `bkpt 0xAB`：`SYS_WRITEC`(0x03)、`SYS_WRITE0`(0x04)、`SYS_EXIT_EXTENDED`(0x20) 与基 ABI `SYS_EXIT`(0x18)。退出用扩展形式传块 `[ADP 0x20026 (Stopped_ApplicationExit), code]`，QEMU 把 `block[1]` 当进程退出码（2026-12-07 QEMU 6.2 实测）；不支持扩展形式的监视器退回基 ABI 的 `0x20026`/`0x20023`（只能区分正常/异常），再不行死循环 |
-| `mmio.c` | 8/16/32 位 volatile 读写、`qlx_irq_save/restore`（`mrs/msr primask` + `cpsid i`） |
+| `mmio.c` | 启动垫片自己的 8/16/32 位 volatile 读写（`qlx_mmio_*`，与 S5.3a 的 `qlrt_mmio_*` 是两个面：前者给启动代码用，后者是语言 ABI）、`qlx_irq_save/restore`（`mrs/msr primask` + `cpsid i`） |
 
 `main() -> Int` 的 IR 仍是 `define i32 @main()`：`Reset_Handler` 把 `i32` 返回值直接当作
 semihosting 退出码，不需要改 codegen。
@@ -177,6 +179,9 @@ ql build app.ql --emit exe --platform thumbv7m `
 cargo test -p ql-cli --test codegen_bare_platform_ir
 cargo test -p ql-cli --test bare_executable_link -- --ignored
 cargo test -p ql-cli --test bare_fiber_executable -- --ignored   # go/join/scope 链接 + 向量表接线
+cargo test -p ql-cli --test codegen_mmio_ir            # S5.3a：6 条 declare（地址 i64）金样
+cargo test -p ql-cli --test project_run_s5_mmio       # S5.3a：堆内存 read→write→read + unsafe 诊断
+cargo test -p ql-runtime                              # S5.3a：mmio 4 例，不依赖硬件
 llvm-readelf -h -S app.elf        # ELF32、Machine: ARM、Entry 落在 .text、.text 在 0x0
 llvm-objdump -d app.elf           # Reset_Handler 调 main 和 __semihost_exit
 llvm-objdump -s -j .text app.elf  # 首字 0x20004000（_estack），第二字 Reset_Handler 地址
@@ -207,7 +212,7 @@ qemu-system-arm -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial no
 stdlib 子集验证（2026-12-07）：包模式 `ql build <pkg> --platform thumbv7m --emit exe` 对只依赖
 `std.option` 的程序可直接产出裸机 ELF 并在 QEMU 上按退出码断言；需要宿主才有的能力时构建在链接前
 失败并给出可读诊断，例如依赖 `std.chan` 的程序报
-`裸机 ql-runtime（thumbv7m-none-eabi, bare 后端）只实现 fiber-task-spawn / fiber-task-scope；
+`裸机 ql-runtime（thumbv7m-none-eabi, bare 后端）只实现 fiber-task-spawn / fiber-task-scope / mmio；
 当前程序还需要 fiber-chan …`（error，退出码 1）。
 
 一键 smoke：`platform/bare/qemu-smoke.sh`（用 PATH 上的 `qemu-system-arm`，或 `QLANG_QEMU`
@@ -224,6 +229,30 @@ QEMU 退出码立即变成 1（只拆 SVCall 或只拆 PendSV 同样退 1）—�
 执行断言只能靠退出码；MPU 未配置；中断上下文里 wake 任务的路径（ISR → PendSV）只有 S5.2 的
 程序化测试，QEMU 里没有真实中断源。WSL 用户态 QEMU 需要自己拼 `LD_LIBRARY_PATH`，不属于
 仓库可移植性范围。
+
+### 6.2 MMIO 宿主面（S5.3a，2026-12-07 实测）
+
+ABI v1.5 的 6 个 `qlrt_mmio_read8/16/32`、`qlrt_mmio_write8/16/32` 由 `crates/ql-runtime/src/mmio.rs`
+实现：参数是 `addr: i64`，函数体只有一次 `read_volatile` / `write_volatile`。它们**不依赖调度器、
+不参与 feature 分支**，所以 hosted 与 `bare` 静态库导出同一份实现；语言面由 `std.mmio` 的四文件包
+提供（`qlang.toml` / `std.mmio.qi` / `src/lib.ql` / `tests/smoke.ql`），包内只有 `extern "c"` 声明与
+薄转发，**不改变 `unsafe` 边界**（取地址仍需 `(unsafe { &cell }) as Int`）。运行时不校验地址——
+B-01 只要求目标平台有 volatile MMIO，越界/非设备地址由调用方负责。
+
+实测（2026-12-07）：
+
+- `cargo test -p ql-runtime` 0 failed（mmio 4 例：宽度签名锁定、字节/半字/字往返、连续访问不缓存）；
+- `cargo test -p ql-cli --test codegen_mmio_ir` 2 passed——`tests/codegen/pass/mmio_abi.ll` 锁住 6 条
+  `declare`（`i8 @qlrt_mmio_read8(i64)` …），并断言产物里没有 `define` 运行时符号；
+- `cargo test -p ql-cli --test project_run_s5_mmio` 2 passed——项目态 `std.mmio` + `std.memory` 在
+  16 字节堆块上 write32 两次→read32 两次、+8 write16/read16、+12 write8/read8，退出 42；
+  同一文件断言去掉 `unsafe` 的裸指针解引用仍报
+  ``dereferencing a raw pointer requires an `unsafe` block``；
+- `ql test stdlib` 29 passed / 0 failed（新增 `std.mmio` smoke）、`ql check --sync-interfaces stdlib`
+  22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`、`ql check stdlib` 0。
+
+**未做（S5.3b）**：Cortex-M3 上的真实设备/寄存器访问、ISR 里 `wake` + PendSV 的 MMIO 例子、
+MPU/哨兵与 QEMU 断言；本切片只验宿主面与“ABI 在两种构造下都存在”。
 
 ## 7. 相关文档
 

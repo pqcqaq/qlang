@@ -1,2 +1,2 @@
 [workspace]
-members = ["packages/option", "packages/core", "packages/result", "packages/array", "packages/test", "packages/string", "packages/io", "packages/memory", "packages/strconv", "packages/hashmap", "packages/out", "packages/in", "packages/task", "packages/chan", "packages/atomic", "packages/thread", "packages/sync", "packages/fs", "packages/time", "examples/starter"]
+members = ["packages/option", "packages/core", "packages/result", "packages/array", "packages/test", "packages/string", "packages/io", "packages/memory", "packages/strconv", "packages/hashmap", "packages/out", "packages/in", "packages/task", "packages/chan", "packages/atomic", "packages/thread", "packages/sync", "packages/fs", "packages/time", "packages/mmio", "examples/starter"]

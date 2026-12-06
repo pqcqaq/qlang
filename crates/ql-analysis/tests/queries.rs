@@ -7965,6 +7965,51 @@ fn main() -> Int {
 }
 
 #[test]
+fn runtime_requirements_capture_mmio_abi_calls() {
+    // ABI v1.5 的 MMIO 家族同样由 stdlib 通过 extern 直接调用运行时符号；
+    // 能力采集按 `qlrt_mmio_` 前缀识别，顺序 = 源码中出现顺序。
+    let source = r#"
+extern "c" {
+    fn qlrt_mmio_read32(address: Int) -> U32
+    fn qlrt_mmio_write32(address: Int, value: U32) -> Void
+}
+
+extern "c" fn qlrt_mmio_write8(address: Int, value: U8) -> Void
+
+fn main() -> Int {
+    qlrt_mmio_write32(4096, 1 as U32)
+    let value: Int = qlrt_mmio_read32(4096) as Int
+    qlrt_mmio_write8(4096, 2 as U8)
+    return value
+}
+"#;
+
+    let analysis = analyzed(source);
+    let requirements = analysis.runtime_requirements();
+
+    assert_eq!(
+        requirements
+            .iter()
+            .map(|requirement| requirement.capability)
+            .collect::<Vec<_>>(),
+        vec![
+            RuntimeCapability::Mmio,
+            RuntimeCapability::Mmio,
+            RuntimeCapability::Mmio,
+        ]
+    );
+    let slice = |span: Span| &source[span.start..span.end];
+    assert_eq!(slice(requirements[0].span), "qlrt_mmio_write32");
+    assert_eq!(slice(requirements[1].span), "qlrt_mmio_read32");
+    assert_eq!(slice(requirements[2].span), "qlrt_mmio_write8");
+    assert!(
+        requirements
+            .iter()
+            .all(|requirement| requirement.span.start > source.find("fn main").unwrap())
+    );
+}
+
+#[test]
 fn runtime_requirements_return_empty_when_runtime_surface_is_absent() {
     let source = r#"
 fn main() -> Int {
