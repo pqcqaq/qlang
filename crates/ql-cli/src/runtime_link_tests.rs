@@ -9,8 +9,12 @@ use std::fs::{self, FileTimes};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ql_driver::{Platform, RuntimeLinkStage};
+
+use ql_runtime::RuntimeCapability;
+
 use super::{
-    RUNTIME_STATICLIB_FILE_NAME, RuntimeTarget, newest_runtime_source,
+    RUNTIME_STATICLIB_FILE_NAME, RuntimeTarget, newest_runtime_source, resolve_runtime_link_inputs,
     runtime_staticlib_candidates, stale_runtime_staticlib_in,
 };
 
@@ -187,6 +191,7 @@ fn runtime_staticlib_candidates_prefer_target_specific_release_layout() {
     let target_dir = Path::new("C:/qlang/target");
     let target = RuntimeTarget {
         triple: Some("x86_64-pc-windows-gnu"),
+        bare: false,
     };
 
     let candidates = runtime_staticlib_candidates(target_dir, &target);
@@ -203,4 +208,81 @@ fn runtime_staticlib_candidates_prefer_target_specific_release_layout() {
         candidates[3],
         target_dir.join("debug").join(RUNTIME_STATICLIB_FILE_NAME)
     );
+}
+
+#[test]
+fn bare_target_uses_cross_triple_without_host_fallbacks() {
+    let target_dir = Path::new("C:/qlang/target");
+    let target = RuntimeTarget::for_platform(Platform::thumbv7m());
+    assert!(target.bare);
+    assert_eq!(target.triple, Some("thumbv7m-none-eabi"));
+    assert_eq!(
+        target.cargo_args(),
+        &["--no-default-features", "--features", "bare"]
+    );
+
+    let candidates = runtime_staticlib_candidates(target_dir, &target);
+
+    // 裸机只认交叉 target 的两个 profile 目录；宿主 target/release 里的静态库是
+    // x86_64 对象，绝不能被当成候选。
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(
+        candidates[0],
+        target_dir
+            .join("thumbv7m-none-eabi")
+            .join("release")
+            .join(RUNTIME_STATICLIB_FILE_NAME)
+    );
+    assert_eq!(
+        candidates[1],
+        target_dir
+            .join("thumbv7m-none-eabi")
+            .join("debug")
+            .join(RUNTIME_STATICLIB_FILE_NAME)
+    );
+}
+
+#[test]
+fn host_target_keeps_default_triple_layout() {
+    let target = RuntimeTarget::for_platform(Platform::host());
+    assert!(!target.bare);
+    assert!(target.cargo_args().is_empty());
+}
+#[test]
+fn bare_runtime_capabilities_are_limited_to_fiber_tasks() {
+    use super::is_bare_runtime_capability;
+
+    assert!(is_bare_runtime_capability(
+        RuntimeCapability::FiberTaskSpawn
+    ));
+    assert!(is_bare_runtime_capability(
+        RuntimeCapability::FiberTaskScope
+    ));
+    for capability in [
+        RuntimeCapability::FiberChan,
+        RuntimeCapability::FiberAtomic,
+        RuntimeCapability::FiberThread,
+        RuntimeCapability::FiberIo,
+    ] {
+        assert!(
+            !is_bare_runtime_capability(capability),
+            "{capability:?} only exists in the hosted runtime"
+        );
+    }
+}
+
+#[test]
+fn bare_link_rejects_host_only_capabilities_before_linking() {
+    let error = resolve_runtime_link_inputs(
+        Platform::thumbv7m(),
+        &[RuntimeCapability::FiberChan],
+        RuntimeLinkStage::Link,
+    )
+    .expect_err("the bare runtime has no chan ABI");
+
+    // 诊断必须可操作：点名缺的能力、目标三元组与支持的 ABI 子集，而不是把用户丢给
+    // 一屏 `undefined symbol: qlrt_chan_*`。
+    assert!(error.contains("fiber-chan"), "{error}");
+    assert!(error.contains("thumbv7m-none-eabi"), "{error}");
+    assert!(error.contains("fiber-task-scope"), "{error}");
 }

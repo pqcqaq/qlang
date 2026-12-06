@@ -3,8 +3,9 @@
  *
  * bkpt 0xAB 是 ARM 半主机陷入指令；操作码在 r0，参数块指针在 r1。
  * SYS_WRITEC(0x03) 写一个字符，SYS_WRITE0(0x04) 写以 NUL 结尾的字符串，
- * SYS_EXIT(0x18) 带 ADP 原因码：0x20026 表示正常退出（QEMU 退出码 0），
- * 其他原因码/直接 udf 会让 QEMU 以非 0 退出，测试用它断言失败路径。
+ * SYS_EXIT_EXTENDED(0x20) 带 [ADP 原因码, 退出码] 参数块：QEMU 以退出码退出；
+ * 基 ABI 的 SYS_EXIT(0x18) 只把 r1 当原因码（0x20026 = 正常退出）——两者语义不同，
+ * 传错形式会让 QEMU 以 1 退出，测试用它断言失败路径。
  */
 
 static int __semihost_call(int operation, void *parameter) {
@@ -15,11 +16,18 @@ static int __semihost_call(int operation, void *parameter) {
 }
 
 void __semihost_exit(unsigned long code) {
-    /* ADP_Stopped_ApplicationExit 表示 main 正常返回；返回值即 Qlang 的退出码。 */
+    /*
+     * 用 SYS_EXIT_EXTENDED(0x20)：参数块是 [ADP 原因码, 退出码]，QEMU 把块里
+     * 的退出码当作进程状态（实测 Cortex-M3/mps2 上 code=7 时 QEMU 退出 7）。
+     * 不能用 SYS_EXIT(0x18) 传块指针：旧基 ABI 的 0x18 只把 r1 当原因码本身，
+     * QEMU 收到块指针会判成未知原因并以 1 退出（S5.2 证据里的 exit=0 因此不成立）。
+     */
     int block[2];
-    block[0] = 0x20026;
+    block[0] = 0x20026; /* ADP_Stopped_ApplicationExit：main 正常返回。 */
     block[1] = (int)code;
-    __semihost_call(0x18, block);
+    __semihost_call(0x20, block);
+    /* 半主机实现不认 SYS_EXIT_EXTENDED 时退回基 ABI，只能区分正常/异常。 */
+    __semihost_call(0x18, (void *)(code == 0 ? 0x20026 : 0x20023));
     for (;;) {
     }
 }

@@ -4,7 +4,7 @@
  * 链接脚本把 .data 的加载地址（LMA，flash）与运行地址（VMA，RAM）分开，所以这里
  * 要先搬 .data、清零 .bss，再调用 Qlang 生成的 main()。Qlang 的 `main() -> Int`
  * 被 codegen 包成 i32 返回的 C main，返回值就是进程退出码：交给 semihosting 的
- * SYS_EXIT 后 QEMU 以同一码退出，测试因此可以断言退出码。
+ * SYS_EXIT_EXTENDED（semihost.c）后 QEMU 以同一码退出，测试因此可以断言退出码。
  */
 
 extern unsigned long __data_load__, __data_start__, __data_end__;

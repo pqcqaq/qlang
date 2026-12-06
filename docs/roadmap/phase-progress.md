@@ -40,7 +40,8 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 - 还剩：前端已支持、backend 仍保守拒绝的路径；cleanup、control-flow、projection、task-handle reinit 收口到同一份 lowering。
 - 已绿：`crates/ql-cli/tests/executable_examples.rs` 的 sync 118 例与并发 222 例（原 async 语料已迁移，实测于 2026-12-06）。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例的 Windows + MinGW dylib 导出问题已修（`crates/ql-driver/src/toolchain.rs:192`）。
-- 已落地 S5.0 平台切片：`--platform thumbv7m` 的文本 IR 平台化（triple + datalayout）、`PlatformSpec`/`Platform` 模型、Linux 式 ELF 链接（`rust-lld`）与裸机启动垫片，详见 [`platforms.md`](/design/platforms)；QEMU 未安装，执行验证未完成。
+- 已落地 S5.0 平台切片：`--platform thumbv7m` 的文本 IR 平台化（triple + datalayout）、`PlatformSpec`/`Platform` 模型、Linux 式 ELF 链接（`rust-lld`）与裸机启动垫片，详见 [`platforms.md`](/design/platforms)。
+- 已落地 S5.3 端到端切片（2026-12-07）：`platform/bare/vectors.c` 把 SVCall/PendSV 槽接到 ql-runtime 的 `SVC_Handler`/`PendSV_Handler`，驱动对 `thumbv7m-none-eabi` 自动链接 ql-runtime 的 bare 静态库（`--no-default-features --features bare`，宿主行为不变）；`semihost.c` 改用 `SYS_EXIT_EXTENDED` 使 `main` 返回值成为 QEMU 进程退出码。QEMU 6.2 `mps2-an385` 实测：`return 42`→42、`go`/`join`/`scope`→0、`return 1`→1，各 3 次；负控拆切换向量槽→1。可重复验证：`crates/ql-cli/tests/bare_fiber_executable.rs`（`#[ignore]`，设 `QLANG_QEMU` 时真跑）与 `platform/bare/qemu-smoke.sh`（缺 QEMU 时 SKIP）。
 
 ### Phase 8
 

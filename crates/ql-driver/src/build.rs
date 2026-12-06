@@ -365,7 +365,6 @@ pub fn build_source_with_link_inputs_and_runtime(
         options,
         additional_link_inputs,
         resolve_runtime_link_inputs,
-        platform,
     )?;
     let outputs = resolve_build_outputs(path, options, &link_inputs)?;
 
@@ -425,14 +424,14 @@ pub fn build_source_with_link_inputs_and_runtime(
 ///   不变；不链接的构建仍会上报能力（供调用方记住依赖库的运行时需求）；
 /// - 调用方已经通过 `--link-input` 给了 ql-runtime（文件名识别）时不重复添加，
 ///   避免同一批 `qlrt_*` 符号被链接两次；
-/// - 裸机目标没有 ql-runtime 实现，给可操作诊断而不是把宿主静态库塞进裸机链接。
+/// - 目标平台的选择（宿主还是交叉目标、该用哪份静态库）属于调用方知识：驱动只
+///   按能力索取链接输入，裸机目标同样走这条路径（S5.3 起裸机也有 ql-runtime 实现）。
 fn link_inputs_with_runtime_staticlib(
     path: &Path,
     codegen: &BuildCodegenPreparation,
     options: &BuildOptions,
     additional_link_inputs: &[PathBuf],
     resolve_runtime_link_inputs: &RuntimeLinkInputResolver<'_>,
-    platform: Platform,
 ) -> Result<Vec<PathBuf>, BuildError> {
     let mut link_inputs = additional_link_inputs.to_vec();
     let capabilities = required_runtime_capabilities(&codegen.analysis);
@@ -468,16 +467,6 @@ fn link_inputs_with_runtime_staticlib(
             }
         }
         return Ok(link_inputs);
-    }
-    if platform.is_bare_metal() {
-        return Err(runtime_link_failure(
-            path,
-            codegen,
-            &capabilities,
-            "the ql-runtime concurrency ABI is host-only today: build this program for the host \
-             platform, or keep fiber/channel/atomic/thread code out of bare-metal targets"
-                .to_owned(),
-        ));
     }
     let runtime_inputs = match resolve_runtime_link_inputs(&capabilities, stage) {
         Ok(inputs) => inputs,

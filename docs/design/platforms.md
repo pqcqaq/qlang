@@ -1,6 +1,6 @@
 # 平台与裸机目标
 
-> 最后同步：2026-12-06（S5.0 切片）
+> 最后同步：2026-12-07（S5.0 + S5.3 切片）
 
 S5.0 只做「平台参数化 + 第一条裸机链路」：让代码生成、驱动与 CLI 知道自己在为哪个平台产出，并打通
 `thumbv7m-none-eabi` 的链接产物。它不引入 runtime 的 `no_std` 拆分、不实现纤程调度，也不改变宿主
@@ -93,7 +93,15 @@ python F:\qlang\target\s5\check_host_ir_base.py
 1. 生成文本 IR → `clang -target thumbv7m-none-unknown-eabi -mcpu=cortex-m3 -mthumb -ffreestanding
    -fno-builtin -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -nostdlib -c`；
 2. 把 `platform/bare/*.c` 编成启动对象（同样的 target 参数）；
-3. 用 ELF flavor 的 lld 链接，脚本是 `platform/bare/link.ld`（或 `--linker-script` 覆盖）：
+3. 裸机可执行文件**总是**链接 `ql-runtime` 的 `thumbv7m-none-eabi` 静态库并通过
+   `--no-default-features --features bare` 构建（产物在
+   `<CARGO_TARGET_DIR>/thumbv7m-none-eabi/{profile}/libql_runtime.a`）：启动向量表槽 11/14 直接引用
+   `SVC_Handler`/`PendSV_Handler` 强符号，不链接就会在链接期报未定义符号。宿主目标的行为不变，
+   显式 `--link-input` / `QLANG_RUNTIME_STATICLIB` 仍可覆盖。裸机静态库只实现
+   `fiber-task-spawn` / `fiber-task-scope`；程序（含依赖库）需要 `fiber-chan` / `fiber-atomic` /
+   `fiber-thread` / `fiber-io` 时，链接前会给出点名缺失能力和目标三元组的可读诊断，而不是一屏
+   `undefined symbol: qlrt_chan_*`；
+4. 用 ELF flavor 的 lld 链接，脚本是 `platform/bare/link.ld`（或 `--linker-script` 覆盖）：
 
 ```text
 clang -target thumbv7m-none-unknown-eabi -mcpu=cortex-m3 -mthumb \
@@ -118,10 +126,10 @@ clang -target thumbv7m-none-unknown-eabi -mcpu=cortex-m3 -mthumb \
 
 | 文件 | 职责 |
 | --- | --- |
-| `vectors.c` | 16 项向量表：`_estack`、`Reset_Handler`、12 个 `Default_Handler`；带 `KEEP` 防 `--gc-sections` 丢掉 |
+| `vectors.c` | 16 项向量表：`_estack`、`Reset_Handler`、槽 11 `SVC_Handler`、槽 14 `PendSV_Handler`（均引用 ql-runtime 的强符号；没有链接运行时的旧产物在这两个槽仍是 `Default_Handler`，第一次换栈就会停住）、其余槽 `Default_Handler`；带 `KEEP` 防 `--gc-sections` 丢掉 |
 | `reset.c` | `.data` 从 LMA 搬到 VMA、`.bss` 清零、调 `main()`，返回值交给 `__semihost_exit` |
 | `builtins.c` | freestanding `memcpy`/`memmove`/`memset`/`memcmp`（`count` 用 `unsigned long long`，对应 ABI v1.3）、`__aeabi_unwind_cpp_pr0/pr1` 空桩（ARM 目标所有对象都会引用） |
-| `semihost.c` | `bkpt 0xAB`：`SYS_WRITEC`(0x03)、`SYS_WRITE0`(0x04)、`SYS_EXIT`(0x18)；退出用 ADP `0x20026`（`Stopped_ApplicationExit`），于是 QEMU 进程退出码就是 `main` 的返回值 |
+| `semihost.c` | `bkpt 0xAB`：`SYS_WRITEC`(0x03)、`SYS_WRITE0`(0x04)、`SYS_EXIT_EXTENDED`(0x20) 与基 ABI `SYS_EXIT`(0x18)。退出用扩展形式传块 `[ADP 0x20026 (Stopped_ApplicationExit), code]`，QEMU 把 `block[1]` 当进程退出码（2026-12-07 QEMU 6.2 实测）；不支持扩展形式的监视器退回基 ABI 的 `0x20026`/`0x20023`（只能区分正常/异常），再不行死循环 |
 | `mmio.c` | 8/16/32 位 volatile 读写、`qlx_irq_save/restore`（`mrs/msr primask` + `cpsid i`） |
 
 `main() -> Int` 的 IR 仍是 `define i32 @main()`：`Reset_Handler` 把 `i32` 返回值直接当作
@@ -133,7 +141,9 @@ semihosting 退出码，不需要改 codegen。
   `main` 上调用，若未来语言层允许带参入口需要在驱动里加显式诊断，而不是静默传 0。
 - `__aeabi_ldivmod` / `__aeabi_uldivmod` 未实现：只有运行期 i64 除法才会引用它们；需要时链接期报
   未定义符号比在启动文件里塞一个错误实现更安全。S5.1 随 runtime 拆分一起补。
-- 没有堆、没有调度器、单核 M:1；ISR 里不允许 `go`（见 `docs/design/concurrency.md` §B）。
+- 没有堆；单核 M:1 纤程调度（S5.2 runtime + S5.3 向量表接线后 `go`/`scope`/`join` 可在裸机换栈），
+  ISR 里不允许 `go`（见 `docs/design/concurrency.md` §B）。裸机 runtime 不提供 `malloc`/`_write`，
+  `std.out` 不可用。
 
 ## 5. 使用方式
 
@@ -166,24 +176,54 @@ ql build app.ql --emit exe --platform thumbv7m `
 ```powershell
 cargo test -p ql-cli --test codegen_bare_platform_ir
 cargo test -p ql-cli --test bare_executable_link -- --ignored
+cargo test -p ql-cli --test bare_fiber_executable -- --ignored   # go/join/scope 链接 + 向量表接线
 llvm-readelf -h -S app.elf        # ELF32、Machine: ARM、Entry 落在 .text、.text 在 0x0
 llvm-objdump -d app.elf           # Reset_Handler 调 main 和 __semihost_exit
 llvm-objdump -s -j .text app.elf  # 首字 0x20004000（_estack），第二字 Reset_Handler 地址
 ```
 
-2026-12-06 实测（本机无 QEMU，见下）：ELF 67932 字节，`Machine: ARM`，`Entry point address: 0x71`，
-`.text` 起始 0x0、大小 0x2c6，`.data`/`.bss` 均为空段。
+2026-12-07 实测 `bare_fiber_executable` 的链接用例：含 `go`/`join`/`scope` 的程序链接成功，
+向量表槽 11/14 指向 ql-runtime 的 `SVC_Handler`/`PendSV_Handler` 强符号（thumb 位为 1），
+不再是 `Default_Handler`。
 
-运行（**需要** `qemu-system-arm`，本机未安装，因此 S5.0 的执行验证是未验证状态）：
+### 6.1 QEMU 执行（2026-12-07 实测，S5.3）
 
-```powershell
-qemu-system-arm -M lm3s6965evb -cpu cortex-m3 -nographic -semihosting -kernel app.elf
-# main 返回 42 时进程退出码为 42；main 正常返回 0 时为 0。
+QEMU 6.2.0（验证环境是 WSL2 Ubuntu 的用户态 QEMU；`mps2-an385` / `lm3s6965evb` 都是 Cortex-M3
+且支持 semihosting，本仓库链接脚本内存映射按 `lm3s6965evb`（FLASH 256K / RAM 16K）取保守值）：
+
+```bash
+qemu-system-arm -M mps2-an385 -cpu cortex-m3 -nographic -monitor none -serial none \
+    -semihosting-config enable=on,target=native -kernel app.elf
+# 进程退出码 = main 的返回值
 ```
 
-若要在 CI 中断言：检查 `qemu-system-arm` 是否存在，缺失时跳过并明确标记 unverified；存在时断言
-stdout 与退出码。`mps2-an385` 与 `lm3s6965evb` 都是 Cortex-M3 且支持 semihosting；本仓库的链接脚本
-内存映射按 `lm3s6965evb`（FLASH 256K / RAM 16K）取保守值。
+| 程序 | 期望退出码 | 实测 |
+| --- | --- | --- |
+| `fn main() -> Int { return 42 }` | 42 | 42、42、42 |
+| `go`/`join`/`scope` 并发程序 | 0 | 0、0、0 |
+| `fn main() -> Int { return 1 }` | 1 | 1、1、1 |
+| 依赖 `std.option` 子集（`Option.Some` + `match` + `unwrap_or`） | 42 | 42、42、42 |
+
+stdlib 子集验证（2026-12-07）：包模式 `ql build <pkg> --platform thumbv7m --emit exe` 对只依赖
+`std.option` 的程序可直接产出裸机 ELF 并在 QEMU 上按退出码断言；需要宿主才有的能力时构建在链接前
+失败并给出可读诊断，例如依赖 `std.chan` 的程序报
+`裸机 ql-runtime（thumbv7m-none-eabi, bare 后端）只实现 fiber-task-spawn / fiber-task-scope；
+当前程序还需要 fiber-chan …`（error，退出码 1）。
+
+一键 smoke：`platform/bare/qemu-smoke.sh`（用 PATH 上的 `qemu-system-arm`，或 `QLANG_QEMU`
+指定；缺失时打印 SKIP 并以 0 退出，不伪装成通过）。Rust 侧等价用例是
+`cargo test -p ql-cli --test bare_fiber_executable -- --ignored <qemu 用例>`：只有设置
+`QLANG_QEMU` 时才真跑 QEMU（可指向任意转发参数的 wrapper，例如 Windows 侧接到 WSL 用户态
+QEMU 的脚本），未设置打印跳过说明；QEMU 用例连续跑 3 次并断言退出码。
+
+负控（证明上面的 0 不是默认值）：把槽 11/14 改回 `Default_Handler` 再链接同一份目标文件，
+QEMU 退出码立即变成 1（只拆 SVCall 或只拆 PendSV 同样退 1）——`Default_Handler` 没有任何恢复
+路径，直接 `__semihost_exit(1)`，所以并发程序能跑通就说明真的走了运行时换栈路径。
+
+**执行侧已知残留**：裸机 runtime 没有 `malloc`/`_write` 实现，`std.out` 在裸机上不可用，因此
+执行断言只能靠退出码；MPU 未配置；中断上下文里 wake 任务的路径（ISR → PendSV）只有 S5.2 的
+程序化测试，QEMU 里没有真实中断源。WSL 用户态 QEMU 需要自己拼 `LD_LIBRARY_PATH`，不属于
+仓库可移植性范围。
 
 ## 7. 相关文档
 

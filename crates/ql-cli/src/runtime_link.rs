@@ -31,6 +31,14 @@
 //! 静态库产物名与 Rust target 绑定：Windows 宿主上的 QL 平台是
 //! `x86_64-pc-windows-gnu`（MinGW 链接器），所以对应
 //! `target/x86_64-pc-windows-gnu/release/libql_runtime.a`；其它宿主使用默认 target。
+//!
+//! 裸机（`--platform thumbv7m`）走同一条解析路径，只是目标换成 Rust 的
+//! `thumbv7m-none-eabi` 交叉 target、构建参数加上 `--no-default-features
+//! --features bare`（`no_std` + 静态池后端）。裸机产物只从交叉 target 目录里找，
+//! 绝不回退到宿主目录的 x86_64 静态库；并且裸机可执行文件即使当前编译单元没有
+//! `qlrt_*` 调用也要链接它——`platform/bare/vectors.c` 的槽 11/14 直接引用
+//! `SVC_Handler`/`PendSV_Handler`，缺库时链接失败，而这两个入口是 `go`/`scope`/
+//! `join` 在裸机上换栈的唯一通道。
 
 use std::env;
 use std::fs;
@@ -39,7 +47,7 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
-use ql_driver::RuntimeLinkStage;
+use ql_driver::{Platform, RuntimeLinkStage};
 use ql_runtime::RuntimeCapability;
 
 /// 静态库文件名（Windows gnu target）；非 Windows 的 Rust 默认产物名相同。
@@ -47,6 +55,9 @@ const RUNTIME_STATICLIB_FILE_NAME: &str = "libql_runtime.a";
 /// Windows 宿主上 ql-runtime 必须按 MinGW target 构建，才能被同样用 MinGW 链接的
 /// QL 产物链接。
 const WINDOWS_RUNTIME_TARGET: &str = "x86_64-pc-windows-gnu";
+/// 裸机目标的 Rust 交叉 target（cc/llvm 侧归一化成 `thumbv7m-none-unknown-eabi`，
+/// 但 cargo/rustup 认 `thumbv7m-none-eabi`）。
+const BARE_RUNTIME_TARGET: &str = "thumbv7m-none-eabi";
 
 /// ql-runtime crate 在源码树里的相对路径（新鲜度判定据此找源码与构建输入）。
 const RUNTIME_CRATE_RELATIVE_DIR: &str = "crates/ql-runtime";
@@ -86,11 +97,17 @@ fn observe_runtime_capabilities(capabilities: &[RuntimeCapability]) {
     }
 }
 
-/// 驱动回调实现：按分析出的能力返回要追加到链接命令末尾的静态库路径。
+/// 驱动回调实现：按目标平台与分析出的能力返回要追加到链接命令末尾的静态库路径。
 ///
 /// `NoLink` 阶段只记录能力并返回空列表（驱动会忽略返回值）；`Link` 阶段把记录到的
-/// 依赖库能力与当前编译单元的能力合并后解析静态库。
+/// 依赖库能力与当前编译单元的能力合并后解析静态库。宿主沿用既有选择规则（Windows
+/// 用 MinGW 产物，其它宿主用默认 target）；裸机 `thumbv7m` 用
+/// `thumbv7m-none-eabi` 的 bare 后端产物。裸机可执行文件即使没有分析出 `qlrt_*`
+/// 能力也返回静态库：向量表的 SVC/PendSV 槽由运行时提供强符号，不链接就会在链接期
+/// 报 `undefined symbol: SVC_Handler`；这些入口本身也是裸机上 `go`/`scope`/`join`
+/// 换栈的唯一通道。
 pub(crate) fn resolve_runtime_link_inputs(
+    platform: Platform,
     capabilities: &[RuntimeCapability],
     stage: RuntimeLinkStage,
 ) -> Result<Vec<PathBuf>, String> {
@@ -104,11 +121,26 @@ pub(crate) fn resolve_runtime_link_inputs(
             required.push(*capability);
         }
     }
-    if required.is_empty() {
+    let target = RuntimeTarget::for_platform(platform);
+    if target.bare {
+        let unsupported: Vec<&'static str> = required
+            .iter()
+            .filter(|capability| !is_bare_runtime_capability(**capability))
+            .map(|capability| capability.stable_name())
+            .collect();
+        if !unsupported.is_empty() {
+            return Err(format!(
+                "裸机 ql-runtime（{BARE_RUNTIME_TARGET}, bare 后端）只实现 fiber-task-spawn / \
+                 fiber-task-scope；当前程序还需要 {unsupported}。`std.chan`/`std.atomic`/\
+                 `std.thread`/`std.io` 依赖宿主运行时，请把这些代码移出裸机目标，或改用宿主构建",
+                unsupported = unsupported.join(", ")
+            ));
+        }
+    }
+    if required.is_empty() && !target.bare {
         return Ok(Vec::new());
     }
     let capabilities = required.as_slice();
-    let target = RuntimeTarget::current();
     let ability = describe_capabilities(capabilities);
 
     match locate_runtime_staticlib(&target)? {
@@ -136,10 +168,22 @@ pub(crate) fn resolve_runtime_link_inputs(
     }
 }
 
-/// 当前宿主上的运行时静态库 target 与产物名。
+/// 裸机 `ql-runtime` 后端实现的 ABI 家族；其余能力（chan/atomic/thread/io）只有宿主
+/// 后端提供，裸机链接期只会得到一串 `undefined symbol`，所以在解析阶段先给可读诊断。
+fn is_bare_runtime_capability(capability: RuntimeCapability) -> bool {
+    matches!(
+        capability,
+        RuntimeCapability::FiberTaskSpawn | RuntimeCapability::FiberTaskScope
+    )
+}
+
+/// 运行时静态库的构建目标与产物名。
 struct RuntimeTarget {
-    /// `Some` 表示需要显式传 `--target`（Windows 宿主必须用 MinGW target）。
+    /// `Some` 表示需要显式传 `--target`（Windows 宿主必须用 MinGW target；裸机用
+    /// `thumbv7m-none-eabi`）。
     triple: Option<&'static str>,
+    /// 用裸机后端构建 ql-runtime（`--no-default-features --features bare`）。
+    bare: bool,
 }
 
 impl RuntimeTarget {
@@ -148,18 +192,45 @@ impl RuntimeTarget {
         {
             Self {
                 triple: Some(WINDOWS_RUNTIME_TARGET),
+                bare: false,
             }
         }
         #[cfg(not(windows))]
         {
-            Self { triple: None }
+            Self {
+                triple: None,
+                bare: false,
+            }
+        }
+    }
+
+    /// 按构建目标选运行时静态库：裸机用交叉 target 的 bare 后端产物，宿主沿用既有
+    /// 选择逻辑。
+    fn for_platform(platform: Platform) -> Self {
+        if platform.is_bare_metal() {
+            Self {
+                triple: Some(BARE_RUNTIME_TARGET),
+                bare: true,
+            }
+        } else {
+            Self::current()
         }
     }
 
     fn label(&self) -> String {
         match self.triple {
+            Some(triple) if self.bare => format!("{triple} (bare)"),
             Some(triple) => triple.to_owned(),
             None => "host".to_owned(),
+        }
+    }
+
+    /// 构建 ql-runtime 时追加的 cargo 参数；裸机必须关掉宿主后端（`no_std`）。
+    fn cargo_args(&self) -> &'static [&'static str] {
+        if self.bare {
+            &["--no-default-features", "--features", "bare"]
+        } else {
+            &[]
         }
     }
 }
@@ -216,8 +287,12 @@ fn runtime_staticlib_candidates(target_dir: &Path, target: &RuntimeTarget) -> Ve
         directories.push(target_dir.join(triple).join("release"));
         directories.push(target_dir.join(triple).join("debug"));
     }
-    directories.push(target_dir.join("release"));
-    directories.push(target_dir.join("debug"));
+    // 裸机产物只可能来自交叉 target 目录：宿主 target/release 里的是 x86_64 对象，
+    // 塞进 cortex-m 链接只会得到一屏架构不匹配的报错，比“没找到、去构建”更难诊断。
+    if !target.bare {
+        directories.push(target_dir.join("release"));
+        directories.push(target_dir.join("debug"));
+    }
     directories
         .into_iter()
         .map(|directory| directory.join(RUNTIME_STATICLIB_FILE_NAME))
@@ -457,7 +532,8 @@ fn absolute_dir(path: &Path) -> PathBuf {
 }
 
 /// 构建运行时静态库。产物过期时在产物所在的 target 目录里重建；源码树存在但没有
-/// 产物时做首次构建。构建失败时把 cargo 的关键输出拼进错误，保证诊断可操作。
+/// 产物时做首次构建。裸机目标在同一 target 目录下按 `thumbv7m-none-eabi` + bare
+/// 后端构建。构建失败时把 cargo 的关键输出拼进错误，保证诊断可操作。
 fn build_runtime_staticlib(
     root: &Path,
     target_dir: &Path,
@@ -475,6 +551,7 @@ fn build_runtime_staticlib(
     if let Some(triple) = target.triple {
         command.arg("--target").arg(triple);
     }
+    command.args(target.cargo_args());
     command
         .arg("--target-dir")
         .arg(&target_dir)
@@ -500,10 +577,17 @@ fn build_runtime_staticlib(
             },
             status = output.status.code().unwrap_or(-1),
         );
-        if target.triple.is_some() {
-            detail.push_str(&format!(
-                "（Windows 上还需要 `rustup target add {WINDOWS_RUNTIME_TARGET}`）"
-            ));
+        if let Some(triple) = target.triple {
+            if target.bare {
+                detail.push_str(&format!(
+                    "（裸机目标还需要 `rustup target add {triple}`，\
+                     并用 `--no-default-features --features bare` 构建 ql-runtime）"
+                ));
+            } else {
+                detail.push_str(&format!(
+                    "（Windows 上还需要 `rustup target add {WINDOWS_RUNTIME_TARGET}`）"
+                ));
+            }
         }
         if !tail.is_empty() {
             detail.push_str("\ncargo 输出：\n");
