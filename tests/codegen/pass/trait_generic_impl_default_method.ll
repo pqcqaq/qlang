@@ -35,19 +35,26 @@ define i64 @ql_trait_generic_impl_default_method_3_shout__inst_Pair_Bool({ i1 } 
 entry:
   %l0__return = alloca i64
   %l1_value = alloca { i1 }
-  %l2__t0 = alloca i64
+  %l2__drop_flag_value_ = alloca i1
+  %l3__t0 = alloca i64
   store { i1 } %arg0, ptr %l1_value
   br label %bb0
 bb0:
+  store i1 true, ptr %l2__drop_flag_value_
   %t0 = load { i1 }, ptr %l1_value
   %t1 = call i64 @ql_trait_generic_impl_default_method_5_label__inst_Bool({ i1 } %t0)
-  store i64 %t1, ptr %l2__t0
-  %t2 = load i64, ptr %l2__t0
+  store i64 %t1, ptr %l3__t0
+  %t2 = load i64, ptr %l3__t0
   store i64 %t2, ptr %l0__return
-  br label %bb1
+  %t3 = load i1, ptr %l2__drop_flag_value_
+  br i1 %t3, label %bb2, label %bb3
 bb1:
-  %t3 = load i64, ptr %l0__return
-  ret i64 %t3
+  %t4 = load i64, ptr %l0__return
+  ret i64 %t4
+bb2:
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i64 @ql_trait_generic_impl_default_method_4_main() {

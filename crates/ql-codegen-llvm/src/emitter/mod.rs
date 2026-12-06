@@ -892,7 +892,7 @@ impl<'a> ModuleEmitter<'a> {
                         continue;
                     };
                     let ty = signature.specialize_ty(ty);
-                    self.check_drop_type_signatures(&ty, signature, body.span, &mut diagnostics);
+                    self.check_drop_type_signatures(&ty, signature, body.span, &mut diagnostics, 0);
                 }
                 self.check_partial_field_moves(body, signature, &mut diagnostics);
                 // A value an assignment overwrites is destroyed through an inline
@@ -906,6 +906,7 @@ impl<'a> ModuleEmitter<'a> {
                             signature,
                             body.span,
                             &mut diagnostics,
+                            0,
                         );
                     }
                 }
@@ -987,14 +988,18 @@ impl<'a> ModuleEmitter<'a> {
         signature: &FunctionSignature,
         span: ql_span::Span,
         diagnostics: &mut Vec<Diagnostic>,
+        depth: usize,
     ) {
+        if depth > MAX_FIELD_DESTRUCTOR_DEPTH {
+            return;
+        }
         if let Some(target) = self.input.typeck.drop_impls().method(ty) {
             self.check_destructor_signature(target, ty, span, diagnostics);
         }
         match ty {
             Ty::Array { element, .. } => {
                 let element = signature.specialize_ty(element);
-                self.check_drop_type_signatures(&element, signature, span, diagnostics);
+                self.check_drop_type_signatures(&element, signature, span, diagnostics, depth + 1);
             }
             Ty::Tuple(items) => {
                 let items = items
@@ -1002,7 +1007,7 @@ impl<'a> ModuleEmitter<'a> {
                     .map(|item| signature.specialize_ty(item))
                     .collect::<Vec<_>>();
                 for item in &items {
-                    self.check_drop_type_signatures(item, signature, span, diagnostics);
+                    self.check_drop_type_signatures(item, signature, span, diagnostics, depth + 1);
                 }
             }
             Ty::Item { .. } => {
@@ -1014,25 +1019,46 @@ impl<'a> ModuleEmitter<'a> {
                                 signature,
                                 span,
                                 diagnostics,
+                                depth + 1,
                             );
                         }
                     }
                     return;
                 }
-                let Ty::Item { item_id, .. } = &ty else {
+                let Ty::Item { item_id, args, .. } = &ty else {
                     return;
                 };
                 let ItemKind::Struct(struct_decl) = &self.input.hir.item(*item_id).kind else {
                     return;
                 };
+                // 字段类型写在 struct 自己的泛型作用域里，必须按该 struct 的实例化
+                // 特化，不能沿用外层函数体的替换表（原因见
+                // `item_field_substitutions`）。
+                let (item_names, item_lengths) = item_field_substitutions(
+                    &struct_decl.generics,
+                    args,
+                    &signature.substitutions,
+                    &signature.lengths,
+                );
                 let fields = struct_decl
                     .fields
                     .iter()
-                    .map(|field| lower_type(self.input.hir, self.input.resolution, field.ty))
+                    .map(|field| {
+                        specialize_body_ty(
+                            &lower_type(self.input.hir, self.input.resolution, field.ty),
+                            &item_names,
+                            &item_lengths,
+                        )
+                    })
                     .collect::<Vec<_>>();
                 for field_ty in &fields {
-                    let field_ty = signature.specialize_ty(field_ty);
-                    self.check_drop_type_signatures(&field_ty, signature, span, diagnostics);
+                    self.check_drop_type_signatures(
+                        field_ty,
+                        signature,
+                        span,
+                        diagnostics,
+                        depth + 1,
+                    );
                 }
             }
             _ => {}
@@ -7071,11 +7097,23 @@ impl<'a> ModuleEmitter<'a> {
         names: &BTreeMap<String, Ty>,
         lengths: &BTreeMap<String, usize>,
         queue: &mut VecDeque<FunctionRef>,
+        depth: usize,
+        visited: &mut HashSet<Ty>,
     ) {
+        if depth > MAX_FIELD_DESTRUCTOR_DEPTH {
+            return;
+        }
         match ty {
             Ty::Array { element, .. } => {
                 let element = specialize_body_ty(element, names, lengths);
-                self.collect_value_destructors_of_ty(&element, names, lengths, queue);
+                self.collect_value_destructors_visited(
+                    &element,
+                    names,
+                    lengths,
+                    queue,
+                    depth + 1,
+                    visited,
+                );
             }
             Ty::Tuple(items) => {
                 let items = items
@@ -7083,24 +7121,40 @@ impl<'a> ModuleEmitter<'a> {
                     .map(|item| specialize_body_ty(item, names, lengths))
                     .collect::<Vec<_>>();
                 for item in &items {
-                    self.collect_value_destructors_of_ty(item, names, lengths, queue);
+                    self.collect_value_destructors_visited(
+                        item,
+                        names,
+                        lengths,
+                        queue,
+                        depth + 1,
+                        visited,
+                    );
                 }
             }
-            Ty::Item { item_id, .. } => match &self.input.hir.item(*item_id).kind {
-                ItemKind::Struct(struct_decl) => {
-                    let fields = struct_decl
+            Ty::Item { item_id, args, .. } => {
+                let item = self.input.hir.item(*item_id);
+                // 字段类型写在 item 自己的泛型作用域里，遍历时必须用该 item 的
+                // 实例化表，不能用外层函数体的 `names`/`lengths`（原因见
+                // `item_field_substitutions`）。
+                let (item_names, item_lengths) = match &item.kind {
+                    ItemKind::Struct(struct_decl) => {
+                        item_field_substitutions(&struct_decl.generics, args, names, lengths)
+                    }
+                    ItemKind::Enum(enum_decl) => {
+                        item_field_substitutions(&enum_decl.generics, args, names, lengths)
+                    }
+                    _ => return,
+                };
+                let fields = match &item.kind {
+                    ItemKind::Struct(struct_decl) => struct_decl
                         .fields
                         .iter()
                         .map(|field| lower_type(self.input.hir, self.input.resolution, field.ty))
-                        .collect::<Vec<_>>();
-                    for field_ty in &fields {
-                        let field_ty = specialize_body_ty(field_ty, names, lengths);
-                        self.collect_value_destructors_of_ty(&field_ty, names, lengths, queue);
-                    }
-                }
-                ItemKind::Enum(enum_decl) => {
-                    for variant in &enum_decl.variants {
-                        let fields = match &variant.fields {
+                        .collect::<Vec<_>>(),
+                    ItemKind::Enum(enum_decl) => enum_decl
+                        .variants
+                        .iter()
+                        .flat_map(|variant| match &variant.fields {
                             hir::VariantFields::Unit => Vec::new(),
                             hir::VariantFields::Tuple(items) => items
                                 .iter()
@@ -7114,15 +7168,22 @@ impl<'a> ModuleEmitter<'a> {
                                     lower_type(self.input.hir, self.input.resolution, field.ty)
                                 })
                                 .collect::<Vec<_>>(),
-                        };
-                        for field_ty in &fields {
-                            let field_ty = specialize_body_ty(field_ty, names, lengths);
-                            self.collect_value_destructors_of_ty(&field_ty, names, lengths, queue);
-                        }
-                    }
+                        })
+                        .collect::<Vec<_>>(),
+                    _ => return,
+                };
+                for field_ty in &fields {
+                    let field_ty = specialize_body_ty(field_ty, &item_names, &item_lengths);
+                    self.collect_value_destructors_visited(
+                        &field_ty,
+                        &item_names,
+                        &item_lengths,
+                        queue,
+                        depth + 1,
+                        visited,
+                    );
                 }
-                _ => {}
-            },
+            }
             _ => {}
         }
     }
@@ -7140,11 +7201,73 @@ impl<'a> ModuleEmitter<'a> {
         lengths: &BTreeMap<String, usize>,
         queue: &mut VecDeque<FunctionRef>,
     ) {
+        let mut visited = HashSet::new();
+        self.collect_value_destructors_visited(ty, names, lengths, queue, 0, &mut visited);
+    }
+
+    fn collect_value_destructors_visited(
+        &self,
+        ty: &Ty,
+        names: &BTreeMap<String, Ty>,
+        lengths: &BTreeMap<String, usize>,
+        queue: &mut VecDeque<FunctionRef>,
+        depth: usize,
+        visited: &mut HashSet<Ty>,
+    ) {
+        if depth > MAX_FIELD_DESTRUCTOR_DEPTH {
+            return;
+        }
+        // 每个类型只走一次：析构函数本来就会在队列里按函数去重，正常 IR 不变；
+        // 而未来出现间接自引用（`Box[Node]`）时，同一个类型不会被反复展开。
+        if !visited.insert(ty.clone()) {
+            return;
+        }
         if let Some(target) = self.input.typeck.drop_impls().method(ty) {
             queue.push_back(method_function_ref(self.input.hir, target));
         }
-        self.collect_field_destructors_of_ty(ty, names, lengths, queue);
+        self.collect_field_destructors_of_ty(ty, names, lengths, queue, depth, visited);
     }
+}
+
+/// 析构遍历跟随嵌套字段类型的最大深度。
+///
+/// `visited` 只能挡住结构不变的自引用；若自引用每次参数都在变，就会不断产生新类型，
+/// 所以再设一个深度上限。当前语言没有类型会嵌套到这个深度；上限只是防止未来出现
+/// 间接类型（堆分配指针属于后续里程碑）时把编译器递归到死。
+const MAX_FIELD_DESTRUCTOR_DEPTH: usize = 256;
+
+/// 读取泛型 item 字段类型时，该 item 在一个具体实例下的替换表。
+///
+/// 字段类型写在 item 自己的泛型作用域里：`Pair[T]` 的 `value: T` 中的 `T` 是 `Pair`
+/// 的参数，所以在 `Pair[Bool]` 这个实例下读这些字段，必须把 `Pair` 的 `generics`
+/// 与实例的 `args` 绑定。
+///
+/// 调用方传来的 `names`/`lengths` 属于*外层*实例化：`shout[T]` 以 `Pair[Bool]`
+/// 实例化时，它的 `T` 是整个 `Pair[Bool]`。把这张外层表套到 `Pair` 自己的 `T` 上，
+/// 字段会被代换回 `Pair[Bool]` 本身，遍历永远到不了叶子，于是无限递归
+/// （`trait_generic_impl_default_method` fixture 就是这样把编译器栈撑爆的）。外层表
+/// 只作兜底：item 还没有匹配的实例化（泛型模板）时才用它；非泛型 item 不可能引用
+/// 外层泛型。
+fn item_field_substitutions(
+    generics: &[hir::GenericParam],
+    args: &[Ty],
+    outer_names: &BTreeMap<String, Ty>,
+    outer_lengths: &BTreeMap<String, usize>,
+) -> (BTreeMap<String, Ty>, BTreeMap<String, usize>) {
+    if generics.is_empty() && args.is_empty() {
+        return (BTreeMap::new(), BTreeMap::new());
+    }
+    if generics.len() == args.len() {
+        let names = generics
+            .iter()
+            .zip(args)
+            .map(|(generic, arg)| (generic.name.clone(), arg.clone()))
+            .collect();
+        // item 的泛型只有类型参数（长度泛型只出现在函数和 extend 块上），
+        // 所以长度绑定沿用外层的即可。
+        return (names, outer_lengths.clone());
+    }
+    (outer_names.clone(), outer_lengths.clone())
 }
 
 /// Whether these parameters are the one entry shape the host wrapper can serve:
