@@ -65,6 +65,10 @@ pub(crate) struct ScopeHandle {
 }
 
 impl ScopeHandle {
+    /// 从裸机 ABI 的伪指针编码恢复句柄（depth 来自 *mut QlScope 的整数值）。
+    pub(crate) const fn from_depth(depth: u16) -> Self {
+        Self { depth }
+    }
     pub(crate) const fn depth(self) -> u16 {
         self.depth
     }
@@ -147,9 +151,9 @@ impl fmt::Display for SchedError {
                 "qlrt_task_spawn: out_size {requested} exceeds the bare static result buffer \
                  ({capacity} bytes, QL_BARE_OUT_BYTES)"
             ),
-            Self::NullEnv { env_size } => write!(
+            Self::NullEnv { .. } => write!(
                 f,
-                "qlrt_task_spawn: env is null but env_size = {env_size}"
+                "qlrt_task_spawn: env is null but env_size > 0"
             ),
             Self::NullTaskHandle => write!(f, "null task handle"),
             Self::InvalidTaskHandle => {

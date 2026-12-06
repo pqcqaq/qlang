@@ -21,6 +21,7 @@ pub(crate) struct TrapLine<const N: usize> {
     truncated: bool,
 }
 
+#[allow(dead_code)]
 impl<const N: usize> TrapLine<N> {
     /// 建一个空缓冲区。``N`` 为 0 的实例没有意义，但也不需要在这层禁止。
     pub(crate) const fn new() -> Self {

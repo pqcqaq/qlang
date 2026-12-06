@@ -50,7 +50,7 @@ pub(crate) enum Waiter {
 /// 裸机任务记录。所有容量都来自编译期常量，记录本身可平凡复制（静态表用）。
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct QlTask<const ENV_BYTES: usize, const OUT_BYTES: usize> {
+pub struct QlTask<const ENV_BYTES: usize, const OUT_BYTES: usize> {
     /// 已占用时为 [`TASK_MAGIC`]，释放后清零。
     pub(crate) magic: u64,
     /// 稳定递增的任务编号（诊断用，只增不减）。
