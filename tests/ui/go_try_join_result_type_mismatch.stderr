@@ -1,0 +1,3 @@
+error: tests/ui/go_try_join_result_type_mismatch.ql:9:5: local binding value has type mismatch: expected `Int`, found `std.option.Option[Int]`
+      let wrong: Int = handle.try_join()
+      ^^^^^^^^ statement here

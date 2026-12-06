@@ -1590,8 +1590,37 @@ impl<'a> Checker<'a> {
     }
 
     /// `Task` 是编译器内建句柄类型（T-02），不是普通结构体；它的
-    /// join/try_join/cancel/check_cancelled 在类型检查里直接处理，
+    /// join/try_join/cancel/`__detach`/check_cancelled 在类型检查里直接处理，
     /// 不走成员查找。返回 `Some` 表示这次调用已被识别。
+    /// 	ry_join 的结果类型：Option[T]（T-04）。
+    ///
+    /// 当前模块用 `use std.option.Option as Option` 导入了这个枚举时，按导入
+    /// 绑定解析成真实的枚举项 `Ty::Item`：match 模式匹配需要枚举项 id 才能
+    /// 判断模式覆盖了哪个变体。没有导入时保留 `Ty::Import` 拼写——结果仍然
+    /// 可以丢弃（`t.try_join();`），只有需要把值材料化成 Option 时才要求导入。
+    fn option_result_ty(&self, output: Ty) -> Ty {
+        for scope in self.resolution.scopes.scopes() {
+            for binding in &scope.type_bindings {
+                let TypeResolution::Import(import_binding) = &binding.resolution else {
+                    continue;
+                };
+                if import_binding.path.segments.join(".") != "std.option.Option" {
+                    continue;
+                }
+                if let Some(item_id) = local_item_for_import_binding(self.module, import_binding) {
+                    return Ty::Item {
+                        item_id,
+                        name: item_display_name(self.module, item_id),
+                        args: vec![output],
+                    };
+                }
+            }
+        }
+        Ty::Import {
+            path: "std.option.Option".to_owned(),
+            args: vec![output],
+        }
+    }
     fn check_task_handle_method_call(
         &mut self,
         callee: ExprId,
@@ -1607,7 +1636,7 @@ impl<'a> Checker<'a> {
         };
         if !matches!(
             field.as_str(),
-            "join" | "try_join" | "cancel" | "check_cancelled"
+            "join" | "try_join" | "cancel" | "__detach" | "check_cancelled"
         ) {
             return None;
         }
@@ -1634,7 +1663,7 @@ impl<'a> Checker<'a> {
 
         let consumes = matches!(
             method_name.as_str(),
-            "join" | "try_join" | "cancel"
+            "join" | "try_join" | "cancel" | "__detach"
         );
         if consumes && let Some(local_id) = self.task_handle_binding_local(object) {
             self.consume_task_handle(local_id, self.module.expr(object).span);
@@ -1647,16 +1676,11 @@ impl<'a> Checker<'a> {
 
         let result_ty = match method_name.as_str() {
             "join" => *output,
-            "cancel" => void_ty(),
+            "cancel" | "__detach" => void_ty(),
             "check_cancelled" => Ty::Builtin(BuiltinType::Bool),
             "try_join" => {
-                // `Option[T]` 的稳定表示要等句柄结果类型进 .qi（S2）之后才有；
-                // 这里显式报未实现，绝不静默推断成 Unknown 让后端生成坏代码。
-                self.diagnostics.push(
-                    Diagnostic::error("`try_join` is not implemented yet; use `join` or `cancel`")
-                        .with_label(Label::new(field_span).with_message("`try_join` here")),
-                );
-                Ty::Unknown
+                // 规范 T-04：`try_join(move self) -> Option[T]`。
+                self.option_result_ty((*output).clone())
             }
             _ => Ty::Unknown,
         };

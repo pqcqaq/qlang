@@ -53,6 +53,8 @@ pub enum MoveReason {
     // 消费接收者占位（T-01/T-03）。消费后同一路径的再读就是 use-after-move。
     TaskHandleJoin,
     TaskHandleCancel,
+    /// `try_join` 未完成时走脱管分支，句柄的所有权交给运行时（T-04/A-03）。
+    TaskHandleDetach,
     // A type with a Drop implementation is not copyable, so reading one of
     // its values by value moves it out of the local that held it.
     MoveDroppableValue,

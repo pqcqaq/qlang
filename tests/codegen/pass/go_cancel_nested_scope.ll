@@ -11,6 +11,8 @@ declare ptr @qlrt_scope_spawn(ptr, ptr, i64, i64, i64)
 
 declare void @qlrt_task_cancel(ptr)
 
+declare void @qlrt_task_detach(ptr)
+
 declare ptr @qlrt_task_spawn(ptr, ptr, i64, i64, i64)
 
 define i64 @ql_go_cancel_nested_scope_0_work() {
@@ -67,6 +69,7 @@ bb2:
   store ptr %t10, ptr %l7__t3
   %t11 = load ptr, ptr %l7__t3
   call void @qlrt_task_cancel(ptr %t11)
+  call void @qlrt_task_detach(ptr %t11)
   %t12 = load i64, ptr %l4_outer
   store i64 %t12, ptr %l0__return
   %t13 = load ptr, ptr %ql_go_scope_s0

@@ -616,6 +616,17 @@ fn fiber_concurrency_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/109_sync_go_nested_scope.ql",
             expected_exit: 5,
         },
+        ExecutableExampleCase {
+            name: "sync_go_try_join",
+            source_relative: "ramdon_tests/executable_examples/112_sync_go_try_join.ql",
+            expected_exit: 12,
+        },
+        ExecutableExampleCase {
+            name: "sync_go_scope_value_early_exit",
+            source_relative:
+                "ramdon_tests/executable_examples/113_sync_go_scope_value_early_exit.ql",
+            expected_exit: 11,
+        },
     ];
 
     assert_fiber_example_cases_run(

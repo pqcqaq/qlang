@@ -102,8 +102,25 @@ pub enum StatementKind {
         /// 结果落点；任务返回 `void` 时为 `None`（只 join + free）。
         result: Option<Place>,
     },
-    /// `t.cancel()`：只置取消标志，不等待、不释放（T-05）。
+    /// `t.cancel()`：置取消标志，并把任务转后台（T-04/A-03）。
     TaskCancel {
+        task: Operand,
+    },
+    /// `t.try_join()` 的非阻塞查询：只读任务是否已结束，不消费句柄
+    /// （`qlrt_task_try_join`，T-04）。真正的消费由后续 join/detach 分支完成。
+    TaskTryJoin {
+        task: Operand,
+        /// 查询结果（`Bool`）：任务是否已结束。
+        ready: Place,
+        /// `Option[T]` 的落点；结果被丢弃时是 `None`，此时不材料化枚举值
+        /// （单文件程序里没有 `Option` 的枚举声明，无法构造它的值）。
+        result: Option<Place>,
+        /// 结果类型 `Option[T]`；codegen 据此解析枚举布局并材料化值。
+        result_ty: ql_typeck::Ty,
+    },
+    /// 把已完成或未完成的任务转后台：所有权交给运行时，结果丢弃，
+    /// 任务结束后由运行时释放记录、栈与结果缓冲（T-04/A-03/detach）。
+    TaskDetach {
         task: Operand,
     },
     /// `t.check_cancelled()`：读取任务的取消标志（T-05）。

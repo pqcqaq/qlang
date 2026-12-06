@@ -1,0 +1,10 @@
+error: tests/ui/go_try_join_twice.ql:8:18: task handle `handle` is used after it was already consumed or moved
+      let second = handle.try_join()
+                   ^^^^^^ handle used here
+error: tests/ui/go_try_join_twice.ql:8:18: local `handle` was used after move
+      let second = handle.try_join()
+                   ^^^^^^^^ use here
+      let first = handle.try_join()
+                  ^^^^^^^^ consumed here by `join`
+      let first = handle.try_join()
+                  ^^^^^^^^ consumed here by `detach`

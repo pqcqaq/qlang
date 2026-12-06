@@ -2207,6 +2207,8 @@ fn supported_direct_local_capturing_closure_locals_for_guard(
             | StatementKind::TaskSpawnScope { .. }
             | StatementKind::TaskJoin { .. }
             | StatementKind::TaskCancel { .. }
+            | StatementKind::TaskTryJoin { .. }
+            | StatementKind::TaskDetach { .. }
             | StatementKind::TaskCheckCancelled { .. }
             | StatementKind::ScopeEnter { .. }
             | StatementKind::ScopeExit { .. } => {}
@@ -2496,6 +2498,8 @@ pub(crate) fn control_flow_capturing_closure_block_assignment(
             | StatementKind::TaskSpawnScope { .. }
             | StatementKind::TaskJoin { .. }
             | StatementKind::TaskCancel { .. }
+            | StatementKind::TaskTryJoin { .. }
+            | StatementKind::TaskDetach { .. }
             | StatementKind::TaskCheckCancelled { .. }
             | StatementKind::ScopeEnter { .. }
             | StatementKind::ScopeExit { .. } => return None,
@@ -2570,6 +2574,12 @@ pub(crate) fn ordinary_control_flow_capturing_closure_block_reassigns_local(
             StatementKind::BindPattern { pattern, .. } => emitter
                 .binding_local_for_pattern(body, *pattern)
                 .is_some_and(|binding_local| binding_local == local),
+            StatementKind::TaskTryJoin { ready, result, .. } => {
+                (ready.projections.is_empty() && ready.base == local)
+                    || result
+                        .as_ref()
+                        .is_some_and(|place| place.projections.is_empty() && place.base == local)
+            }
             StatementKind::TaskJoin { result, .. } => result
                 .as_ref()
                 .is_some_and(|place| place.projections.is_empty() && place.base == local),
@@ -2583,6 +2593,7 @@ pub(crate) fn ordinary_control_flow_capturing_closure_block_reassigns_local(
             | StatementKind::StorageDead { .. }
             | StatementKind::TaskSpawnScope { .. }
             | StatementKind::TaskCancel { .. }
+            | StatementKind::TaskDetach { .. }
             | StatementKind::ScopeEnter { .. }
             | StatementKind::ScopeExit { .. } => false,
         }

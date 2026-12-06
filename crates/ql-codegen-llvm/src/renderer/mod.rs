@@ -239,6 +239,26 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 let task = self.render_operand(output, task, statement.span);
                 let _ = writeln!(output, "  call void @qlrt_task_cancel(ptr {})", task.repr);
                 self.emitter.mark_qlrt_symbol("qlrt_task_cancel");
+                // 规范 A-03：cancel 只置标志，随后把任务交给运行时收尾。
+                let _ = writeln!(output, "  call void @qlrt_task_detach(ptr {})", task.repr);
+                self.emitter.mark_qlrt_symbol("qlrt_task_detach");
+            }
+            StatementKind::TaskTryJoin { task, ready, .. } => {
+                let task = self.render_operand(output, task, statement.span);
+                let ready_value = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {ready_value} = call i1 @qlrt_task_try_join(ptr {})",
+                    task.repr
+                );
+                self.emitter.mark_qlrt_symbol("qlrt_task_try_join");
+                let target = self.store_target_pointer(output, ready, statement.span);
+                let _ = writeln!(output, "  store i1 {ready_value}, ptr {target}");
+            }
+            StatementKind::TaskDetach { task } => {
+                let task = self.render_operand(output, task, statement.span);
+                let _ = writeln!(output, "  call void @qlrt_task_detach(ptr {})", task.repr);
+                self.emitter.mark_qlrt_symbol("qlrt_task_detach");
             }
             StatementKind::TaskCheckCancelled { task, result } => {
                 let task = self.render_operand(output, task, statement.span);
@@ -6035,11 +6055,17 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         .as_ref()
                         .expect("checked enum payload type")
                 );
-                let _ = writeln!(
-                    output,
-                    "  store {} {}, ptr {field_ptr}",
-                    rendered.llvm_ty, rendered.repr
-                );
+                // `void` 不能作为 LLVM 存储类型：`Option[Void]` 的 `Some(Void)`
+                // 字段在布局里是空结构 `{}`，这里按空结构写零值即可。
+                if rendered.llvm_ty == "void" {
+                    let _ = writeln!(output, "  store {{}} zeroinitializer, ptr {field_ptr}");
+                } else {
+                    let _ = writeln!(
+                        output,
+                        "  store {} {}, ptr {field_ptr}",
+                        rendered.llvm_ty, rendered.repr
+                    );
+                }
             }
         }
 
@@ -6114,11 +6140,17 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         .as_ref()
                         .expect("checked enum payload type")
                 );
-                let _ = writeln!(
-                    output,
-                    "  store {} {}, ptr {field_ptr}",
-                    rendered.llvm_ty, rendered.repr
-                );
+                // `void` 不能作为 LLVM 存储类型：`Option[Void]` 的 `Some(Void)`
+                // 字段在布局里是空结构 `{}`，这里按空结构写零值即可。
+                if rendered.llvm_ty == "void" {
+                    let _ = writeln!(output, "  store {{}} zeroinitializer, ptr {field_ptr}");
+                } else {
+                    let _ = writeln!(
+                        output,
+                        "  store {} {}, ptr {field_ptr}",
+                        rendered.llvm_ty, rendered.repr
+                    );
+                }
             }
         }
 

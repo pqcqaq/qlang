@@ -193,6 +193,27 @@ fn render_statement(hir: &hir::Module, body: &crate::MirBody, statement: &Statem
         StatementKind::TaskCancel { task } => {
             format!("task_cancel {}", render_operand(body, task))
         }
+        StatementKind::TaskTryJoin {
+            task,
+            ready,
+            result,
+            ..
+        } => match result {
+            Some(result) => format!(
+                "task_try_join {} -> {} ({})",
+                render_operand(body, task),
+                render_place(body, ready),
+                render_place(body, result)
+            ),
+            None => format!(
+                "task_try_join {} -> {} (discarded)",
+                render_operand(body, task),
+                render_place(body, ready)
+            ),
+        },
+        StatementKind::TaskDetach { task } => {
+            format!("task_detach {}", render_operand(body, task))
+        }
         StatementKind::TaskCheckCancelled { task, result } => format!(
             "task_check_cancelled {} -> {}",
             render_operand(body, task),

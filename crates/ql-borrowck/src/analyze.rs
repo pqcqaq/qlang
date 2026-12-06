@@ -677,6 +677,35 @@ impl<'a> BodyAnalyzer<'a> {
                     reporter,
                 );
             }
+            StatementKind::TaskTryJoin {
+                task,
+                ready,
+                result,
+                ..
+            } => {
+                // 非阻塞查询本身不消费句柄；真正的消费由随后的 join 或
+                // detach 分支完成（两条分支各消费一次，互斥）。
+                let mut reporter = reporter;
+                self.read_operand(states, refinements, task, span, reporter.as_deref_mut());
+                if ready.projections.is_empty() {
+                    self.write_local(states, ready.base, span, reporter.as_deref_mut());
+                }
+                if let Some(result) = result
+                    && result.projections.is_empty()
+                {
+                    self.write_local(states, result.base, span, reporter);
+                }
+            }
+            StatementKind::TaskDetach { task } => {
+                self.consume_task_handle_operand(
+                    states,
+                    refinements,
+                    task,
+                    span,
+                    MoveReason::TaskHandleDetach,
+                    reporter,
+                );
+            }
             StatementKind::TaskCheckCancelled { task, result } => {
                 let mut reporter = reporter;
                 self.read_operand(states, refinements, task, span, reporter.as_deref_mut());
@@ -3110,6 +3139,25 @@ impl<'a> BodyAnalyzer<'a> {
             StatementKind::TaskCancel { task } => {
                 let _ = self.closure_ids_in_operand(states, task);
             }
+            StatementKind::TaskTryJoin {
+                task,
+                ready,
+                result,
+                ..
+            } => {
+                let _ = self.closure_ids_in_operand(states, task);
+                if ready.projections.is_empty() {
+                    states[ready.base.index()] = BTreeSet::new();
+                }
+                if let Some(result) = result
+                    && result.projections.is_empty()
+                {
+                    states[result.base.index()] = BTreeSet::new();
+                }
+            }
+            StatementKind::TaskDetach { task } => {
+                let _ = self.closure_ids_in_operand(states, task);
+            }
             StatementKind::TaskCheckCancelled { task, result } => {
                 let _ = self.closure_ids_in_operand(states, task);
                 if result.projections.is_empty() {
@@ -4868,6 +4916,7 @@ fn render_move_origin(origin: &MoveOrigin) -> String {
         MoveReason::ReturnTaskHandle => "consumed here by `return`".to_owned(),
         MoveReason::TaskHandleJoin => "consumed here by `join`".to_owned(),
         MoveReason::TaskHandleCancel => "consumed here by `cancel`".to_owned(),
+        MoveReason::TaskHandleDetach => "consumed here by `detach`".to_owned(),
         MoveReason::MoveDroppableValue => {
             "consumed here because the type has a `Drop` implementation and is not copyable"
                 .to_owned()

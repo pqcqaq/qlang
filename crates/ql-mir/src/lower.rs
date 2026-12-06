@@ -34,6 +34,7 @@ enum TaskHandleMethod {
     Join,
     TryJoin,
     Cancel,
+    Detach,
     CheckCancelled,
 }
 
@@ -1769,6 +1770,7 @@ impl<'a> BodyBuilder<'a> {
             "join" => TaskHandleMethod::Join,
             "try_join" => TaskHandleMethod::TryJoin,
             "cancel" => TaskHandleMethod::Cancel,
+            "__detach" => TaskHandleMethod::Detach,
             "check_cancelled" => TaskHandleMethod::CheckCancelled,
             _ => return None,
         };
@@ -1788,6 +1790,7 @@ impl<'a> BodyBuilder<'a> {
         result_ty: ql_typeck::Ty,
         current: BasicBlockId,
         scope: ScopeId,
+        discard: bool,
     ) -> (BasicBlockId, Option<Operand>) {
         let span = self.hir.expr(expr_id).span;
         let (current, task) = self.lower_expr_to_operand(object, current, scope);
@@ -1822,6 +1825,12 @@ impl<'a> BodyBuilder<'a> {
                 self.push_statement(current, span, StatementKind::TaskCancel { task });
                 (current, Some(Operand::Constant(Constant::Void)))
             }
+            TaskHandleMethod::Detach => {
+                // 规范 T-04：`std.task.detach` 的库函数实现走这个内建方法，
+                // 与 `cancel` 一样只发一条任务语句并返回 `Void`。
+                self.push_statement(current, span, StatementKind::TaskDetach { task });
+                (current, Some(Operand::Constant(Constant::Void)))
+            }
             TaskHandleMethod::CheckCancelled => {
                 let local = self.alloc_temp(scope, span);
                 self.push_statement(current, span, StatementKind::StorageLive { local });
@@ -1836,9 +1845,138 @@ impl<'a> BodyBuilder<'a> {
                 (current, Some(Operand::Place(Place::local(local))))
             }
             TaskHandleMethod::TryJoin => {
-                // `try_join` 需要 `Option[T]`，S1.5 由 typeck 给出显式
-                // not-implemented 诊断；这里不生成任何猜测性 IR。
-                (current, Some(Operand::Constant(Constant::Void)))
+                // 规范 T-04：非阻塞 join。先用 `qlrt_task_try_join` 查询，
+                // 已结束走 join 分支读回结果并释放句柄；未结束走 detach 分支
+                // 把任务交给运行时收尾（A-03），两条分支在 cont 汇合。
+                // 丢弃形态（`t.try_join();`）不材料化 `Option[T]`：单文件程序
+                // 里没有 `Option` 的枚举声明，codegen 无从构造它的值。
+                let cont = self.new_block(span);
+                let join_block = self.new_block(span);
+                let detach_block = self.new_block(span);
+                let ready = self.alloc_temp(scope, span);
+                let option = if discard {
+                    None
+                } else {
+                    Some(self.alloc_temp(scope, span))
+                };
+                let option_ty = self
+                    .typeck
+                    .expr_ty(expr_id)
+                    .cloned()
+                    .unwrap_or_else(|| ql_typeck::Ty::Import {
+                        path: "std.option.Option".to_owned(),
+                        args: vec![result_ty.clone()],
+                    });
+                self.push_statement(current, span, StatementKind::StorageLive { local: ready });
+                self.push_statement(
+                    current,
+                    span,
+                    StatementKind::TaskTryJoin {
+                        task: task.clone(),
+                        ready: Place::local(ready),
+                        result: option.clone().map(Place::local),
+                        result_ty: option_ty,
+                    },
+                );
+                self.set_terminator(
+                    current,
+                    span,
+                    TerminatorKind::Branch {
+                        condition: Operand::Place(Place::local(ready)),
+                        then_target: join_block,
+                        else_target: detach_block,
+                    },
+                );
+                if discard {
+                    self.push_statement(
+                        join_block,
+                        span,
+                        StatementKind::TaskJoin {
+                            task: task.clone(),
+                            result: None,
+                        },
+                    );
+                    self.set_terminator(
+                        join_block,
+                        span,
+                        TerminatorKind::Goto { target: cont },
+                    );
+                    self.push_statement(
+                        detach_block,
+                        span,
+                        StatementKind::TaskDetach { task },
+                    );
+                    self.set_terminator(
+                        detach_block,
+                        span,
+                        TerminatorKind::Goto { target: cont },
+                    );
+                    return (cont, None);
+                }
+
+                let option = option.expect("materialized try_join must have an option place");
+                if result_ty_is_unit(&result_ty) {
+                    self.push_statement(
+                        join_block,
+                        span,
+                        StatementKind::TaskJoin {
+                            task: task.clone(),
+                            result: None,
+                        },
+                    );
+                    self.push_statement(
+                        join_block,
+                        span,
+                        StatementKind::Assign {
+                            place: Place::local(option),
+                            value: Rvalue::AggregateTupleStruct {
+                                path: ql_ast::Path::new(vec!["Some".to_owned()]),
+                                items: vec![Operand::Constant(Constant::Void)],
+                            },
+                        },
+                    );
+                } else {
+                    let payload = self.alloc_temp(scope, span);
+                    self.push_statement(
+                        join_block,
+                        span,
+                        StatementKind::StorageLive { local: payload },
+                    );
+                    self.push_statement(
+                        join_block,
+                        span,
+                        StatementKind::TaskJoin {
+                            task: task.clone(),
+                            result: Some(Place::local(payload)),
+                        },
+                    );
+                    self.push_statement(
+                        join_block,
+                        span,
+                        StatementKind::Assign {
+                            place: Place::local(option),
+                            value: Rvalue::AggregateTupleStruct {
+                                path: ql_ast::Path::new(vec!["Some".to_owned()]),
+                                items: vec![Operand::Place(Place::local(payload))],
+                            },
+                        },
+                    );
+                }
+                self.set_terminator(join_block, span, TerminatorKind::Goto { target: cont });
+                self.push_statement(detach_block, span, StatementKind::TaskDetach { task });
+                self.push_statement(
+                    detach_block,
+                    span,
+                    StatementKind::Assign {
+                        place: Place::local(option),
+                        value: Rvalue::AggregateTupleStruct {
+                            path: ql_ast::Path::new(vec!["None".to_owned()]),
+                            items: Vec::new(),
+                        },
+                    },
+                );
+                self.set_terminator(detach_block, span, TerminatorKind::Goto { target: cont });
+                (cont, Some(Operand::Place(Place::local(option))))
             }
         }
     }
@@ -1939,7 +2077,7 @@ impl<'a> BodyBuilder<'a> {
                 // `t.join();` / `t.cancel();` 等内建任务方法先于普通调用拦截。
                 if let Some((method, object, result_ty)) = self.task_handle_method(*callee) {
                     let (current, _) = self.lower_task_handle_method(
-                        expr_id, method, object, result_ty, current, scope,
+                        expr_id, method, object, result_ty, current, scope, true,
                     );
                     return current;
                 }
@@ -1987,7 +2125,7 @@ impl<'a> BodyBuilder<'a> {
             && let Some((method, object, result_ty)) = self.task_handle_method(*callee)
         {
             let (current, value) =
-                self.lower_task_handle_method(expr_id, method, object, result_ty, current, scope);
+                self.lower_task_handle_method(expr_id, method, object, result_ty, current, scope, false);
             return (current, value.unwrap_or(Operand::Constant(Constant::Void)));
         }
 
@@ -2431,7 +2569,7 @@ impl<'a> BodyBuilder<'a> {
             && let Some((method, object, result_ty)) = self.task_handle_method(*callee)
         {
             let (current, value) =
-                self.lower_task_handle_method(expr_id, method, object, result_ty, entry, scope);
+                self.lower_task_handle_method(expr_id, method, object, result_ty, entry, scope, false);
             if let Some(value) = value {
                 self.push_statement(
                     current,

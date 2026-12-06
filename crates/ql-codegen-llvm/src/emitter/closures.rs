@@ -396,6 +396,8 @@ impl<'a> ModuleEmitter<'a> {
                 StatementKind::TaskSpawnScope { .. }
                 | StatementKind::TaskJoin { .. }
                 | StatementKind::TaskCancel { .. }
+                | StatementKind::TaskTryJoin { .. }
+                | StatementKind::TaskDetach { .. }
                 | StatementKind::TaskCheckCancelled { .. }
                 | StatementKind::ScopeEnter { .. }
                 | StatementKind::ScopeExit { .. } => {}
@@ -1144,6 +1146,8 @@ impl<'a> ModuleEmitter<'a> {
                     StatementKind::TaskSpawnScope { .. }
                     | StatementKind::TaskJoin { .. }
                     | StatementKind::TaskCancel { .. }
+                    | StatementKind::TaskTryJoin { .. }
+                    | StatementKind::TaskDetach { .. }
                     | StatementKind::TaskCheckCancelled { .. }
                     | StatementKind::ScopeEnter { .. }
                     | StatementKind::ScopeExit { .. } => {}
@@ -1590,6 +1594,8 @@ impl<'a> ModuleEmitter<'a> {
                     }
                     StatementKind::TaskJoin { task, .. }
                     | StatementKind::TaskCancel { task }
+                    | StatementKind::TaskTryJoin { task, .. }
+                    | StatementKind::TaskDetach { task }
                     | StatementKind::TaskCheckCancelled { task, .. } => {
                         self.collect_const_closure_targets_in_operand(task, queue, seen);
                     }
@@ -2059,6 +2065,50 @@ impl<'a> ModuleEmitter<'a> {
                         }
                     }
                     StatementKind::TaskCancel { task } => {
+                        let _ = self.infer_operand_type(
+                            body,
+                            task,
+                            &local_types,
+                            &async_task_handles,
+                            &mut diagnostics,
+                            statement.span,
+                        );
+                    }
+                    StatementKind::TaskTryJoin {
+                        task,
+                        ready,
+                        result,
+                        result_ty,
+                    } => {
+                        // 规范 T-04：`try_join()` 的结果类型是 `Option[T]`。查询
+                        // 结果 temp 是 `Bool`（分支条件需要它），结果 temp 按
+                        // `std.option.Option[T]` 播种，codegen 据此解析枚举布局；
+                        // 材料化时需要调用点用 `use std.option.Option as Option`
+                        // 提供枚举声明。
+                        let task_ty = self.infer_operand_type(
+                            body,
+                            task,
+                            &local_types,
+                            &async_task_handles,
+                            &mut diagnostics,
+                            statement.span,
+                        );
+                        if let Some(Ty::TaskHandle(_)) = task_ty {
+                            if ready.projections.is_empty() {
+                                local_types.entry(ready.base).or_insert(Ty::Builtin(
+                                    ql_resolve::BuiltinType::Bool,
+                                ));
+                            }
+                            if let Some(result) = result
+                                && result.projections.is_empty()
+                            {
+                                local_types
+                                    .entry(result.base)
+                                    .or_insert(result_ty.clone());
+                            }
+                        }
+                    }
+                    StatementKind::TaskDetach { task } => {
                         let _ = self.infer_operand_type(
                             body,
                             task,
@@ -3088,6 +3138,8 @@ impl<'a> ModuleEmitter<'a> {
             // 任务结果 local 的类型已在 `prepare_body` 里按句柄类型播种。
             StatementKind::TaskJoin { .. }
             | StatementKind::TaskCancel { .. }
+            | StatementKind::TaskTryJoin { .. }
+            | StatementKind::TaskDetach { .. }
             | StatementKind::TaskCheckCancelled { .. }
             | StatementKind::ScopeEnter { .. }
             | StatementKind::ScopeExit { .. } => {}
@@ -3151,6 +3203,8 @@ impl<'a> ModuleEmitter<'a> {
             StatementKind::TaskSpawnScope { .. }
             | StatementKind::TaskJoin { .. }
             | StatementKind::TaskCancel { .. }
+            | StatementKind::TaskTryJoin { .. }
+            | StatementKind::TaskDetach { .. }
             | StatementKind::TaskCheckCancelled { .. }
             | StatementKind::ScopeEnter { .. }
             | StatementKind::ScopeExit { .. } => {}

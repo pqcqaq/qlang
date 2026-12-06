@@ -277,3 +277,79 @@ fn main() -> Int {
         "concurrency syntax should type-check cleanly, got {diagnostics:?}"
     );
 }
+
+#[test]
+fn try_join_consumes_the_handle_without_lowering_diagnostics() {
+    // S3：`try_join` 已由 MIR 降到 ABI，typeck 不再给“未实现”占位诊断；
+    // 结果类型是 `Option[T]`，丢弃结果也合法（任务转后台）。
+    let type_messages = type_messages(
+        r#"
+fn work() -> Int {
+    return 1
+}
+
+fn main() -> Int {
+    let handle = go work()
+    handle.try_join()
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        type_messages.is_empty(),
+        "try_join should consume the handle without diagnostics, got {type_messages:?}"
+    );
+}
+
+#[test]
+fn try_join_result_is_an_option_of_the_task_output() {
+    let type_messages = type_messages(
+        r#"
+fn work() -> Int {
+    return 1
+}
+
+fn main() -> Int {
+    let handle = go work()
+    let result = handle.try_join()
+    let wrong: Int = result
+    return wrong
+}
+"#,
+    );
+
+    assert!(
+        type_messages
+            .iter()
+            .any(|message| message.contains("found `std.option.Option[Int]`")),
+        "expected the try_join value to be `Option[Int]`, got {type_messages:?}"
+    );
+}
+
+#[test]
+fn detaching_a_task_handle_consumes_it() {
+    // `std.task.detach` 的库函数体只调用内建 `__detach` 方法；这里直接验证
+    // 内建的仿射语义：脱管消费句柄。
+    let type_messages = type_messages(
+        r#"
+fn work() -> Int {
+    return 1
+}
+
+fn main() -> Int {
+    let handle = go work()
+    handle.__detach()
+    handle.join()
+    return 0
+}
+"#,
+    );
+
+    assert!(
+        type_messages
+            .iter()
+            .any(|message| message.contains("used after it was already consumed or moved")),
+        "expected detach to consume the handle, got {type_messages:?}"
+    );
+}

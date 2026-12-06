@@ -157,6 +157,8 @@ pub(crate) fn qlrt_declaration(symbol: &'static str) -> &'static str {
         "qlrt_scope_spawn" => "declare ptr @qlrt_scope_spawn(ptr, ptr, i64, i64, i64)",
         "qlrt_task_join" => "declare ptr @qlrt_task_join(ptr)",
         "qlrt_task_free" => "declare void @qlrt_task_free(ptr)",
+        "qlrt_task_try_join" => "declare i1 @qlrt_task_try_join(ptr)",
+        "qlrt_task_detach" => "declare void @qlrt_task_detach(ptr)",
         "qlrt_task_cancel" => "declare void @qlrt_task_cancel(ptr)",
         "qlrt_task_cancelled" => "declare i1 @qlrt_task_cancelled(ptr)",
         "qlrt_scope_enter" => "declare ptr @qlrt_scope_enter()",
@@ -941,6 +943,8 @@ impl<'a> ModuleEmitter<'a> {
                         }
                         StatementKind::TaskJoin { task, .. }
                         | StatementKind::TaskCancel { task }
+                        | StatementKind::TaskTryJoin { task, .. }
+                        | StatementKind::TaskDetach { task }
                         | StatementKind::TaskCheckCancelled { task, .. } => {
                             self.collect_operand_function_values(task, &mut queue);
                         }
@@ -4230,6 +4234,9 @@ impl<'a> ModuleEmitter<'a> {
         let enum_ty = expected_ty
             .filter(|ty| matches!(ty, Ty::Item { .. }))
             .map(|ty| transparent_backend_value_ty(self.input.hir, self.input.resolution, ty))
+            // `try_join` 的结果类型是 `std.option.Option[T]` 的导入拼写；调用点
+            // 写了 `use std.option.Option as Option` 时按导入模块解析出枚举项。
+            .or_else(|| self.resolve_declared_enum_ty(expected_ty))
             .or_else(|| self.resolve_local_struct_path(path));
         let Some(enum_ty) = enum_ty else {
             ctx.diagnostics.push(unsupported(
@@ -6591,6 +6598,35 @@ impl<'a> ModuleEmitter<'a> {
         let mut candidates = self.input.hir.items.iter().copied().filter(|item_id| {
             match &self.input.hir.item(*item_id).kind {
                 ItemKind::Struct(struct_decl) => struct_decl.name == *name,
+                _ => false,
+            }
+        });
+        let item_id = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        Some(Ty::Item {
+            item_id,
+            name: name.to_owned(),
+            args: args.clone(),
+        })
+    }
+
+    /// The enum name a package-qualified type path ends in.
+    ///
+    /// 与 [`Self::resolve_declared_struct_ty`] 同一套规则，只是筛枚举：`try_join`
+    /// 的结果类型在 typeck 里是 `std.option.Option[T]` 的导入拼写，需要在这里
+    /// 解析成真正声明了 `Some`/`None` 的枚举项，才能构造结果值。
+    fn resolve_declared_enum_ty(&self, expected_ty: Option<&Ty>) -> Option<Ty> {
+        let (path, args) = match expected_ty? {
+            Ty::Import { path, args } | Ty::Named { path, args } => (path, args),
+            _ => return None,
+        };
+        let segments: Vec<&str> = path.split('.').collect();
+        let name = self.imported_qualified_type_name(&segments)?;
+        let mut candidates = self.input.hir.items.iter().copied().filter(|item_id| {
+            match &self.input.hir.item(*item_id).kind {
+                ItemKind::Enum(enum_decl) => enum_decl.name == *name,
                 _ => false,
             }
         });

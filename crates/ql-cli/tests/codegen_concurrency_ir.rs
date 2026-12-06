@@ -16,6 +16,8 @@ fn concurrency_ir_stems() -> &'static [&'static str] {
         "go_handle_join",
         "go_statement_scope",
         "go_cancel_nested_scope",
+        "go_try_join_handle",
+        "go_handle_detach",
         "migrated_program_main_join",
         "migrated_for_task_join",
     ]
@@ -91,9 +93,24 @@ fn concurrency_ir_declares_fiber_runtime_instead_of_inlining_async() {
             &[
                 "qlrt_task_spawn",
                 "qlrt_task_cancel",
+                "qlrt_task_detach",
                 "qlrt_scope_spawn",
                 "qlrt_scope_enter",
                 "qlrt_scope_exit",
+            ],
+        ),
+        (
+            "go_handle_detach",
+            &["qlrt_task_spawn", "qlrt_task_detach"],
+        ),
+        (
+            "go_try_join_handle",
+            &[
+                "qlrt_task_spawn",
+                "qlrt_task_join",
+                "qlrt_task_free",
+                "qlrt_task_try_join",
+                "qlrt_task_detach",
             ],
         ),
     ];
