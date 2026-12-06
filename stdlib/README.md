@@ -29,7 +29,7 @@
 
 导出函数每个包按 `pub fn` 计数（**2026-12-06 实测，基 `0d08fb8a` + 错误契约改动**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 21**、io **11 + 7**、memory 17、strconv **6 + 1**、hashmap **15 + 2**、out **12 + 10**、in 4、task 3，**合计 177 个 `pub fn` = 126 个自由函数 + 51 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 23 就是 2 + 21）。方法数里各含 1 个 `code`：四个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` 于 2026-12-06 各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`），所以 173 = 126 + 47 的旧账已过期；写作时的 149 = 140 + 9 既少了 `std.out`/`std.input` 两个包，也把 `std.string` 记成了方法化之前的 21。
 
-S4.0 后全 workspace 实测（**2026-12-06**，同样的两条 `Select-String` 口径）：16 个包合计 **232 个 `pub fn` = 154 个自由函数 + 78 个类型上的方法**；其中 `std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 32 行 / 3。
+S4.0 后全 workspace 实测（**2026-12-06**，同样的两条 `Select-String` 口径）：16 个包合计 **236 个 `pub fn` = 154 个自由函数 + 82 个类型上的方法**（错误契约给 4 个错误枚举各加 1 个 `code` 方法后复测）；其中 `std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 31 行 / 3。
 
 ## 示例
 
