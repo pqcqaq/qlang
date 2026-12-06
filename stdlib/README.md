@@ -1,12 +1,13 @@
 # Qlang Stdlib
 
-> 最后同步：2026-12-07（追加 `std.fs` / `std.time` 两个纯 `extern "c"` CRT 直映射包；包数 17→19、`ql test stdlib` 24→26 passed、版本控制里的 `.qi` 18→20 个、`emit-interface --check` 18→20 个 `ok interface`）。
+> 最后同步：2026-12-07（S4.3：`std.io` 加法式新增 `AsyncFile` 与 ABI v1.4 的 10 个 `qlrt_io_*` 符号，Windows IOCP、其它平台同步退化；`ql test stdlib` 26→28 passed、全 workspace 计数复测为 19 个包 / **309 个 `pub fn` = 179 个自由函数 + 130 个方法**、`.qi` 仍为 20 个。同日早些时候 `std.fs` / `std.time` 两个纯 `extern "c"` CRT 直映射包让包数 17→19、`.qi` 18→20 个、`emit-interface --check` 18→20 个 `ok interface`）。
 
 > 历史：2026-12-06（S4.0：新增 `std.chan` / `std.atomic` / `std.thread` 三个包与 ABI v1.3 运行时链接说明；同日错误契约 `code()`、文档纠偏与 S5.0 平台说明也已合入）
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
 
-它由 `stdlib/qlang.toml` 描述，成员是 **19 个包和 1 个示例**（2026-12-07 追加 `std.fs` 与 `std.time`）（S4.0 于 2026-12-06 加入 `std.chan` / `std.atomic` / `std.thread` 三个包与 `std.sync`；`std.task` 于 S3 加入）。`ql` 通过本地路径依赖消费它。三个 S4.0 包调用 `ql-runtime` 的 ABI v1.3 符号，自 2026-12-06 起链接阶段自动定位/构建并链入 `libql_runtime.a`，`ql test stdlib` 不再需要 `--link-input`（该参数仍用于额外用户库；见“验证”）。
+它由 `stdlib/qlang.toml` 描述，成员是 **19 个包和 1 个示例**（2026-12-07 追加 `std.fs` 与 `std.time`）（S4.0 于 2026-12-06 加入 `std.chan` / `std.atomic` / `std.thread` 三个包与 `std.sync`；`std.task` 于 S3 加入）。`ql` 通过本地路径依赖消费它。三个 S4.0 包调用 `ql-runtime` 的 ABI v1.3 符号，自 2026-12-06 起链接阶段自动定位/构建并链入 `libql_runtime.a`，`ql test stdlib` 不再需要 `--link-input`（该参数仍用于额外用户库；见“验证”）。S4.3 起 `std.io.AsyncFile` 调用 ABI v1.4 的 `qlrt_io_*`，同一套自动链接机制按需定位/构建并链入 `libql_runtime.a`。
+
 ## 包
 
 | 包 | 导出函数 | 内容 |
@@ -16,23 +17,23 @@
 | `std.result` | 12 | `Result[T, E]` 及取值、成功侧/失败侧映射、与 `Option` 互转 |
 | `std.array` | 22 | 10 个数组结构 helper（`len` / `at` / `sort` …）+ `Vec[T]`：`vec_alloc` / `vec_release` 两个自由函数 + 10 个方法 |
 | `std.test` | 6 | 泛型断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err` |
-| `std.string` | 23（**2 个自由函数 + 20 个 `extend String` 方法 + 1 个 `CapacityError.code`**） | `String` 的查找、切分、大小写转换、拼接与替换 |
-| `std.io` | 18（**11 个自由函数 + 7 个 `File` 方法，含 `IoError.code`**） | `File` 上的 `&self` 读写方法，加 `read_file` / `write_file` 等文件级入口 |
+| `std.string` | 42（**2 个自由函数 + 40 个方法，含 `StringView` 的 12 个只读方法与 1 个 `CapacityError.code`**） | `String` / `StringView` 的查找、切分、大小写转换、拼接与替换；`view()` 给出零拷贝只读视图 |
+| `std.io` | 31（**15 个自由函数 + 16 个方法，含 `File`/`AsyncFile` 方法与 `IoError.code`**） | 同步 `File`（`&self` 读写 + `read_file` / `write_file` 等文件级入口）与 S4.3 加法式 `AsyncFile`（IOCP 异步读/写、seek/size/flush/pending/cancel/close；旧 `File` 零改动） |
 | `std.memory` | 17 | `Box` / `Block` 与 `*_bytes` 系列裸内存操作 |
-| `std.strconv` | 7 | `format_int` / `format_hex` / `parse_int` 一族整数与字符串互转；`ParseError.code` |
+| `std.strconv` | 9（**8 个自由函数 + 1 个 `ParseError.code` 方法**） | `format_int` / `format_hex` / `parse_int` 一族（含 `*_view` 的 `StringView` 入口）整数与字符串互转；`ParseError.code` |
 | `std.hashmap` | 17（**15 个自由函数 + 2 个方法**） | `MapIntInt` 的 `map_*` 系列插入、查询、删除与按槽遍历（泛型 `HashMap[K, V]` 尚未落地）；`MapError.code` / `MapIntInt.free` |
-| `std.out` | 22（**12 个自由函数 + 10 个 `Line` 方法**） | 写 stdout：`write*` / `print_*` 一族与 `Line` 行构造器，全部回 `Option[Int]`（没有 stderr 入口） |
+| `std.out` | 24（**14 个自由函数 + 10 个 `Line` 方法**） | 写 stdout：`write*`（含 `write_view` / `write_line_view`）/ `print_*` 一族与 `Line` 行构造器，全部回 `Option[Int]`（没有 stderr 入口） |
 | `std.input` | 4 | 读 stdin：`read_line` / `read_all` / `read_byte` / `read_int`，全部回 `Option`；目录名是 `packages/in`（`in` 是词法关键字），包名是 `std.input` |
-| `std.task` | 3 | S3 任务辅助：`yield()` / `cancelled()` / `detach[T](t: Task[T])` |
+| `std.task` | 5 | S3/S4.2 任务辅助：`yield()` / `cancelled()` / `detach[T](t: Task[T])`，S4.2 追加 `spawn_blocking(function, env)` / `join_blocking(job)` |
 | `std.chan` | 18（**9 个自由 helper + 9 个 `chan[T]` 方法**） | S4.0 有界泛型通道：`new` / `send` / `recv` / `try_send` / `try_recv` / `close` / `free` / `capacity` / `len`；容量 0 是会合通道 |
 | `std.atomic` | 39（**17 个自由函数 + 22 个方法**） | S4.0 堆单元原子类型：`AtomicInt` / `AtomicBool` / `AtomicPtr[T]` 的 load/store/fetch_add/compare_exchange + `fence`；内存序用五个 `order_*()` 函数（0..4，默认 seq_cst） |
 | `std.thread` | 2 | S4.0 受控阻塞 worker：`sleep(ms)`（根上下文 park 等完成包，不算死锁）与 `workers()` |
 | `std.fs` | 13（**12 个自由函数 + 1 个 `FsError.code` 方法**） | 2026-12-07 新增，CRT 直映射：`read_file` / `write_file` / `append_file`、`exists` / `is_file` / `is_dir` / `size`、`remove_file` / `remove_dir` / `rename` / `create_dir`、`free_string`；`FsError` 与 `IoError` 同码表（1..10） |
 | `std.time` | 3 | 2026-12-07 新增：`wall_seconds`（CRT `time`）、`monotonic_ms`（QPC，实测 10 MHz）、`sleep_ms`（`_sleep`，实测粒度约 15.6 ms） |
 
-导出函数每个包按 `pub fn` 计数（**2026-12-06 实测**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 21**、io **11 + 7**、memory 17、strconv **6 + 1**、hashmap **15 + 2**、out **12 + 10**、in 4、task 3、chan **9 + 9**、atomic **17 + 22**、thread 2、sync 19、fs **12 + 1**、time 3，**合计 271 个 `pub fn` = 169 个自由函数 + 102 个类型上的方法**（2026-12-07 复测）。表里“导出函数”一列是 `pub fn` 总数（string 的 23 就是 2 + 21）。方法数里各含 1 个 `code`：五个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError` 于 2026-12-06（前四个）与 2026-12-07（`FsError`）各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`），所以 173 = 126 + 47 的旧账已过期；写作时的 149 = 140 + 9 既少了 `std.out`/`std.input` 两个包，也把 `std.string` 记成了方法化之前的 21。
+导出函数每个包按 `pub fn` 计数（**2026-12-07 实测**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 40**、io **15 + 16**、memory 17、strconv **8 + 1**、hashmap **15 + 2**、out **14 + 10**、in 4、task 5、chan **9 + 9**、atomic **17 + 22**、thread 2、sync **0 + 19**、fs **12 + 1**、time 3，**合计 309 个 `pub fn` = 179 个自由函数 + 130 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 42 就是 2 + 40）。方法数里各含 1 个 `code`：五个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError` 于 2026-12-06（前四个）与 2026-12-07（`FsError`）各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`）。S4.3 给 `std.io` 加了 4 个自由函数与 9 个 `AsyncFile` 方法（`IoError.Cancelled` 复用已有的 `code`）；其余增量来自此前未回填的批次（`std.task` 的 `spawn_blocking`/`join_blocking`、`std.string` 的 `StringView` 方法、`std.out`/`std.strconv` 的 `*_view` 入口）。
 
-全 workspace 实测（**2026-12-07**，同样的两条 `Select-String` 口径）：19 个包合计 **271 个 `pub fn` = 169 个自由函数 + 102 个类型上的方法**（错误契约给 5 个错误枚举各加 1 个 `code` 方法后复测）；其中 `std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 31 行 / 3、`std.sync` 369 行 / 0 + 19、`std.fs` 377 行 / 12 + 1、`std.time` 83 行 / 3。
+全 workspace 实测（**2026-12-07**，同样的两条 `Select-String` 口径）：19 个包合计 **309 个 `pub fn` = 179 个自由函数 + 130 个类型上的方法**；其中 `std.io` 985 行 / 15 + 16、`std.string` 1047 行 / 2 + 40、`std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 59 行 / 5、`std.sync` 369 行 / 0 + 19、`std.fs` 377 行 / 12 + 1、`std.time` 83 行 / 3。
 
 ## 示例
 
@@ -147,6 +148,40 @@ channel.close()
 channel.free()
 ```
 
+### `std.io.AsyncFile`（S4.3，2026-12-07）
+
+加法式新类型：**旧 `File` 与 `read_file` / `write_file` 等 18 个既有导出完全不变**。
+`AsyncFile` 把读/写投递到运行时完成端口（ABI v1.4 的 10 个 `qlrt_io_*`），调用上下文 park、
+由调度器在“无就绪上下文”时收完成包后唤醒，所以 `go` 出来的多个文件读写可以真正重叠，
+而不是一个线程被同步 `ReadFile` 堵住。
+
+- 打开与整文件入口：`async_open(path, mode) -> Result[AsyncFile, IoError]`（`mode` 用 `OpenMode.Read/Write/Append`）、
+  `async_write_file(path, contents) -> Result[Int, IoError]`（写入字节数）、`async_read_file(path) -> Result[String, IoError]`
+  （读出的 `String` 要 `free_string`）、`async_backend() -> Int`（1 = IOCP 真异步、0 = 同步退化实现，仅诊断用）。
+- 方法（`AsyncFile` 是 move-only 所有者，句柄按整值移动）：`is_open(&self)`、`read(&self, buffer, capacity) -> Result[Int, IoError]`、
+  `write(&self, contents) -> Result[Int, IoError]`（短写报错）、`seek(&self, offset, from: SeekFrom) -> Result[Int, IoError]`
+  （只改运行时位置，不发 `SetFilePointer`）、`size`（失败报 `Err(IoError.Seek)`）、`flush`（同步 `FlushFileBuffers`）、
+  `pending`（在途操作数，诊断用；同步后端恒 0）、`cancel`（取消在途操作，受影响的 `read`/`write` 返回
+  `IoError.Cancelled`，`code()` = 11）、`close(move self)`。
+- 语义与边界：同一 `AsyncFile` 一次只允许一个在途操作（QL 侧 move-only 保证不会有两个上下文同时用）；
+  `close` **不会**代为取消——仍有在途 I/O 时是可读 trap，必须先 `cancel` 并等挂起 fiber 返回；
+  `AsyncFile` 有析构体，`close` 之后析构不再重复关闭。所有上下文都阻塞在文件 I/O 上时，
+  `QL_RT_IO_TIMEOUT_MS`（默认 30000 ms）到期会报可读 trap，而不是静默挂起。文件句柄带 owner epoch，
+  跨线程使用会 trap（与任务句柄同一套规则）。
+- **平台**：只有 Windows + `feature = "reactor"`（默认）是真 IOCP；其它平台（含 Linux）编译**同签名同步实现**，
+  `async_backend()` 返回 0，语义正确但没有并发收益，Linux 的 epoll/io_uring 后端留 Plan P4。
+- 链接：`AsyncFile` 调 ABI v1.4 的 `qlrt_io_*`；与 S4.0 相同的自动链接机制会按需构建/链入 `libql_runtime.a`，
+  `--link-input` 仍可显式指定。
+- 证据（**2026-12-07 实测**）：`cargo test -p ql-runtime --test io_reactor` → **7 passed / 0 failed**（同步完成快路径
+  round-trip、`ERROR_IO_PENDING` 完成包唤醒、两个 fiber 同时被完成包唤醒、取消以 `-2` 完成、全阻塞耐心窗口 trap、坏句柄/重复 close trap），
+  `examples/io-async` 并发 writer + 2 reader 项目态 `ql run` 退出 42（回归 `crates/ql-cli/tests/project_run_s4_io.rs`），
+  `std.io` smoke 新增两个 async case（`ql test stdlib` 28 passed / 0 failed）。
+
+```ql
+let handle = go async_read_file("data.txt")
+let text: Result[String, IoError] = handle.join()
+```
+
 ### `std.test`
 
 6 个断言全部返回 `0` 通过、`1` 失败：`assert_eq`、`assert_ne`、`assert_some`、`assert_none`、`assert_ok`、`assert_err`。
@@ -230,14 +265,14 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib
 ```
 
-四条都应退出 0。**2026-12-07 实测**：`check --sync-interfaces` **21 行 `ok:`**（19 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **20 个 `ok interface`**；不带 `--link-input` 的 `test stdlib` 是 **26 passed、0 failed**（24 + 本次 `std.fs` / `std.time` 各 1 个 smoke；运行时静态库自动链接）。`ql check stdlib` 退出 0。
+四条都应退出 0。**2026-12-07 实测**：`check --sync-interfaces` **21 行 `ok:`**（19 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **20 个 `ok interface`**；不带 `--link-input` 的 `test stdlib` 是 **28 passed、0 failed**（26 + S4.3 给 `std.io` 加的 2 个 async smoke；运行时静态库自动链接）。`ql check stdlib` 退出 0。
 单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
 
 ```powershell
 .\target\debug\ql.exe test stdlib/packages/core --package std.core
 ```
 
-不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（26 passed；运行时静态库自动链接）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
+不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（28 passed；运行时静态库自动链接）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
 
 `unwrap` / `expect` / `unwrap_ok` / `expect_ok` 在失败分支调 `extern "c" fn exit`。`std.option` 把它声明为 `pub extern "c" fn exit(code: Int)`，所以消费方不必自己声明；`std.result` 保持私有（两个直接依赖不能导出同名符号），只调 `std.result` 取值族的程序要在自己的源码里写一份 `extern "c" fn exit(code: Int)`。
 
