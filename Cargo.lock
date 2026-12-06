@@ -581,6 +581,7 @@ version = "0.1.0"
 dependencies = [
  "ql-ast",
  "ql-diagnostics",
+ "ql-fmt",
  "ql-lexer",
  "ql-parser",
  "ql-span",

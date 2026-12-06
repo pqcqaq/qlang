@@ -10,7 +10,7 @@
 | --- | --- | --- | --- | --- |
 | M1 | 方法自动发现（`use 类型` 即带其方法） | **部分落地**：内置类型（`String`）、包内 `impl`、跨包非泛型 struct 方法已可用；包别名/限定方法值、数组方法、泛型方法完整桥接仍缺 | `values.len()`、`option.unwrap_or(..)`、依赖包泛型容器方法、`std.string` 当模块用 | P2 |
 | M2 | trait/接口（`Display`/`Error`/`Iterator`） | **声明+具体静态分发可用**；泛型约束分发（`[T: Trait]`）、依赖包 trait 默认方法、trait impl 给内置类型**不可用**；stdlib 无任何 trait | `println(任意值)`、错误统一、`for v in vec`、`map` 迭代 | P3（M2a）/P4（M2b） |
-| M3 | 默认参/命名参 | **命名参已落地**；默认参完全缺（parser 无分支、`.qi` 不记录） | `io.open(path, mode = Read)`、`atomic.load(order = SeqCst)`、去掉 `_with`/`_radix` 变体 | **P1（最便宜）** |
+| M3 | 默认参/命名参 | **已落地（2026-12-07）**：命名参 + 默认参（函数/方法/关联函数/struct 字段）、调用点内联、`.qi` 记录、跨包桥接、泛型函数/泛型方法默认值、struct 缺省字段 ICE 已修；仍限制：默认值只能是调用方作用域可解析的表达式、函数值调用不带默认值、同一调用里位置实参与命名实参不可混用（既定规则） | `io.open(path, mode = Read)`、`atomic.load(order = SeqCst)`、去掉 `_with`/`_radix` 变体 | **P1（已完成机制；stdlib 归并为独立变更）** |
 | M4 | 操作符与索引协议 | **全缺**：`+` 只接数值、比较只接数值/字符串、索引只接数组/元组、不能索引赋值、`for` 只接数组/元组/字符串 | `String + String`、`a < b`、`vec[i]`、`map[k] = v` | P6（依赖 M2a） |
 | M5 | 捕获闭包 | **极窄**：无捕获=可用；捕获值仅限本函数内立即使用；逃逸捕获/`move` 闭包不支持，立即调用的捕获闭包**直接崩溃**（0xC0000005） | `array.any(\|x\| x > limit)`、`spawn(\|\| ..)`、`Once.do` | P4（可与 M2a 并行） |
 | M6 | 泛型 Drop/容器析构 | **非泛型跨包 Drop 已落地**（`io.File`）；泛型 `Drop` 拒绝、枚举 drop glue 未做、容器/Box/锁全靠手写 `free` | `Vec`/`Map`/`Box`/`Mutex` 不泄漏、去掉 12 处 `free` 入口 | P5/P6（依赖 ownership） |
@@ -162,13 +162,13 @@ stdlib 里 **0 个 `trait` 声明**，所有抽象靠具体类型 + 自由函数
 ### 3.1 动机（证据）
 
 - **命名参已落地**：`fn shift(value: Int, delta: Int)` 调 `shift(delta: 2, value: 40)` → 42；方法命名参 `c.bumped(by: 2)` → 42（探针 `pNamed`）。解析在 `crates/ql-parser/src/parser/expr.rs:476-486`（`CallArg::Named`）。
-- **默认参完全缺**：`fn open_port(port: Int = 8080)` → `expected ')' after parameter list`（`crates/ql-parser/src/parser/item.rs:557` `parse_params` 没有 `=` 分支；只有 struct 字段列表 `parse_field_list(allow_default)` 支持默认值，`:606-631`）。方法参数同样不支持（探针 `pDefault`）。
+- ~~**默认参完全缺**~~：2026-12-07 已补——parser 的 `parse_params` 有 `=` 分支，函数/方法/关联函数参数都能带默认值（见 §3.8 实施记录）。
 - **stdlib 到处是"默认值缺失"的手工变体**：
   - `std.atomic`：`load_with(order)`（`:149`）、`store_with`（`:159`）、`fetch_add_with`（`:169`）、`compare_exchange_with`（`:185`）——`_with` 就是默认参的替身。
   - `std.strconv`：`format_int_radix(value, radix)`（`:119`）vs `format_int`（`:153`）；`parse_int_radix`（`:263`）vs `parse_int`（`:272`）——radix=10 的默认值缺失逼出两套入口。
   - `std.io`：`open(path, mode)`（`:282`）必须显式传 `OpenMode`；`seek(offset, from)`（`:224`）必须显式传 `SeekFrom`。
   - `std.hashmap`：`map_new(capacity)`（`:197`）没有默认容量。
-- **struct 字段默认值已有半套实现**：typeck 接受（`crates/ql-typeck/tests/typing.rs:1458` `accepts_struct_literals_that_use_default_fields`），但 codegen 直接 **ICE**：`crates/ql-codegen-llvm/src/renderer/mod.rs:5954` panic `"prepared struct aggregate ... should provide every declared field"`（探针 `structDefault`，exit 1 + internal compiler error）。说明 AST/typeck 层的"默认值"概念已存在，只是链路没打通——M3 应该顺手把这条也修完。
+- **struct 字段默认值**：typeck 接受（`crates/ql-typeck/tests/typing.rs:1458` `accepts_struct_literals_that_use_default_fields`）；此前 codegen 直接 **ICE**（`crates/ql-codegen-llvm/src/renderer/mod.rs:5954` panic `"prepared struct aggregate ... should provide every declared field"`），2026-12-07 已修复，struct 字面量缺省字段正常补值。
 
 ### 3.2 语义/语法草图
 
@@ -206,15 +206,35 @@ stdlib 里 **0 个 `trait` 声明**，所有抽象靠具体类型 + 自由函数
 | 能力 | 现状 | 目标 |
 | --- | --- | --- |
 | 命名实参（函数/方法） | ✅ | 保持 |
-| 默认参（函数/方法） | ❌ parse error | ✅ |
-| 默认参跨包 `.qi` | ❌ | ✅ |
-| struct 字面量缺省字段 | ❌ ICE | ✅ |
+| 默认参（函数/方法/关联函数） | ✅ | 保持 |
+| 默认参跨包 `.qi` | ✅（含泛型函数/泛型方法） | 保持 |
+| struct 字面量缺省字段 | ✅（ICE 已修） | 保持 |
 | `ql-fmt` 输出 | — | 保持/同步 |
 | 现有 `_with`/`_radix` API | ✅ | 可保留，标 deprecated（阶段0 不删） |
 
 ### 3.7 验收信号
 
-`io.open("x", )` 省略 mode 可编译；`atomic.load(order = 1)` 与 `atomic.load()` 同一入口；`parse_int(text, radix = 16)`；struct `Config { port: 9 }` 不再 ICE；跨包调用带默认参经 `.qi` 正确补值。
+`io.open("x")` 省略 mode 可编译（stdlib 签名未改，机制本身已可表达 `mode: OpenMode = OpenMode.Read`）；`atomic.load(order: 1)` 与 `atomic.load()` 同一入口；`parse_int(text, radix: 16)` 形态可写；struct `Config { port: 9 }` 不再 ICE；跨包调用带默认参经 `.qi` 正确补值。
+
+### 3.8 实施记录（2026-12-07）
+
+机制分片提交在分支 `m3-default-params`（worktree `target/m3/wt`，基于 main `3bd2125f`）：
+
+- parser/AST（`20114b17`）：`Param::Regular` 增加 `default: Option<Expr>` 与 `name_span`；`parse_params` 支持 `name: Ty = expr`；struct 字段默认值沿用 `parse_field_list(allow_default)`；enum struct 变体同理（`7bfae0f6`）。
+- typeck（`8ca14b61`）：省略的实参按声明序/名字落位并校验默认值类型；默认值表达式在**调用方**作用域解析（与 §3.2 选择一致）。
+- MIR（`ed81fcb0`）：调用点把省略的默认值内联成**命名实参**（`CallArgument { name: Some(..) }`），codegen 按名字落位；方法接收者不在 `args` 里，单独排在实参首位，不参与计数；struct 字面量缺省字段同样在调用点内联。
+- `.qi`（`2f69118e`）：函数参数与 struct/enum 字段默认值以源码表达式写入接口；旧 `.qi` 没有默认值段时视为"无默认值"（向后兼容，先写降级读取再写新格式）。
+- 跨包桥接（`98a15dee`）：带默认值的依赖函数在消费方渲染成保留默认值的真函数（`const` 可调用值没有默认值概念）；ABI/extern 声明与依赖侧 export wrapper 一律不带默认值；泛型函数/泛型方法经 specialization 保留默认值（调用点实参排序允许省略带默认值的尾部/中间形参）。
+- codegen：修复 struct 缺省字段的 `renderer/mod.rs:5954` ICE。
+- `ql-fmt`：参数/字段默认值输出已有；补了 enum struct 变体字段默认值。
+
+证据：`ramdon_tests/executable_examples/121_sync_default_params.ql`（exit 121）、`crates/ql-mir/tests/default_arguments.rs`、`crates/ql-cli/tests/project_run_dependency_default_arguments.rs`、`crates/ql-project/tests/render_defaults.rs`、`crates/ql-fmt/src/lib_tests.rs`。
+
+已知边界（有意暂缓，不是半成品）：
+- 默认值必须是调用方作用域可解析的表达式（字面量/枚举变体/可解析常量）；跨包默认值不能引用依赖包的私有名字。
+- 函数值调用（`let f: fn(Int) -> Int = plus; f()`）不携带默认值，仍按 arity 拒绝。
+- 同一调用内位置实参与命名实参不可混用（`f(1, c: 3)` 报错，`f(a: 1, c: 3)` 可以）——这是 M3 之前的既定规则，本次未放开。
+- stdlib 未改（`_with`/`_radix` 归并留给 stdlib 重塑的独立变更）。
 
 ---
 

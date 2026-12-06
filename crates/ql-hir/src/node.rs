@@ -200,6 +200,8 @@ pub struct RegularParam {
     pub name: String,
     pub name_span: Span,
     pub ty: TypeId,
+    /// Constant expression inlined at call sites that omit this argument.
+    pub default: Option<ExprId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

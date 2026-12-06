@@ -347,9 +347,7 @@ pub(crate) fn bind_dependency_value_param(
 ) {
     match param {
         ql_ast::Param::Regular {
-            name,
-            name_span,
-            ty,
+            name, name_span, ty, ..
         } => {
             let Some(binding) = dependency_struct_binding_for_type_expr(package, module, ty) else {
                 return;

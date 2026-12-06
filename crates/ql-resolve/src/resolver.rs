@@ -290,6 +290,9 @@ impl<'module> Resolver<'module> {
         for param in &function.params {
             if let Param::Regular(param) = param {
                 self.resolve_type(param.ty, scope);
+                if let Some(default) = param.default {
+                    self.resolve_expr(default, scope);
+                }
             }
         }
 

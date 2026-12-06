@@ -250,7 +250,7 @@ impl Parser {
                 self.expect(TokenKind::RParen, "expected `)` after enum tuple fields")?;
                 VariantFields::Tuple(types)
             } else if self.eat(TokenKind::LBrace) {
-                let fields = self.parse_field_list(false)?;
+                let fields = self.parse_field_list(true)?;
                 self.expect(TokenKind::RBrace, "expected `}` after enum named fields")?;
                 VariantFields::Struct(fields)
             } else {
@@ -589,10 +589,16 @@ impl Parser {
                 let name = self.expect_ident_token("expected parameter name")?;
                 self.expect(TokenKind::Colon, "expected `:` after parameter name")?;
                 let ty = self.parse_type()?;
+                let default = if self.eat(TokenKind::Eq) {
+                    Some(Box::new(self.parse_expr()?))
+                } else {
+                    None
+                };
                 params.push(Param::Regular {
                     name: name.text,
                     name_span: name.span,
                     ty,
+                    default,
                 });
             }
 

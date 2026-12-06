@@ -33,9 +33,15 @@ pub(super) fn render_dependency_bridge_param_list_with_substitutions(
         .params
         .iter()
         .filter_map(|param| match param {
-            Param::Regular { name, ty, .. } => Some(format!(
-                "{name}: {}",
-                render_dependency_bridge_type_with_substitutions(ty, contents, substitutions)
+            Param::Regular {
+                name, ty, default, ..
+            } => Some(format!(
+                "{name}: {}{}",
+                render_dependency_bridge_type_with_substitutions(ty, contents, substitutions),
+                default
+                    .as_ref()
+                    .map(|default| format!(" = {}", span_text(contents, default.span).trim()))
+                    .unwrap_or_default()
             )),
             Param::Receiver { .. } => None,
         })

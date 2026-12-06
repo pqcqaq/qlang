@@ -69,12 +69,47 @@ pub(crate) fn render_imported_dependency_public_function_local_alias(
     if !supports_dependency_public_function_import_bridge(function) {
         return None;
     }
-    let callable_type = render_dependency_bridge_callable_type(function, contents);
     let export_name =
         dependency_public_function_export_name(module_import_path, function.name.as_str());
+    if function_has_parameter_defaults(function) {
+        return Some(render_defaulted_callable_forwarder(
+            local_name,
+            &export_name,
+            function,
+            contents,
+        ));
+    }
+    let callable_type = render_dependency_bridge_callable_type(function, contents);
     Some(format!(
         "const {local_name}: {callable_type} = {export_name}"
     ))
+}
+
+/// Renders a real function standing in for one defaulted imported callable.
+///
+/// A `const` binding types as a plain callable value, and a callable type has no
+/// parameter defaults at all: the consumer's arity check would reject every call
+/// that omits a defaulted argument before the exporting package is reached.
+/// Declaring the forwarder as a function keeps the defaults on the callable the
+/// consumer actually calls, and its body forwards every argument to the
+/// `extern "c"` symbol the defaultless bridge already emits.
+fn render_defaulted_callable_forwarder(
+    local_name: &str,
+    export_name: &str,
+    function: &FunctionDecl,
+    contents: &str,
+) -> String {
+    let params = render_dependency_bridge_param_list_with_defaults(function, contents);
+    let return_suffix = render_dependency_bridge_return_suffix(function, contents);
+    let forwarded_args = render_dependency_bridge_arg_list(function);
+    let mut rendered = format!("fn {local_name}({params}){return_suffix} {{\n");
+    if function.return_type.is_some() {
+        rendered.push_str(&format!("    return {export_name}({forwarded_args})\n"));
+    } else {
+        rendered.push_str(&format!("    {export_name}({forwarded_args})\n"));
+    }
+    rendered.push('}');
+    rendered
 }
 
 /// Aliases one imported bridge forwarder under a module-qualified name.
@@ -92,11 +127,19 @@ pub(crate) fn render_imported_dependency_public_function_value_alias(
     if !supports_dependency_public_function_import_bridge(function) {
         return None;
     }
-    let callable_type = render_dependency_bridge_callable_type(function, contents);
     let export_name =
         dependency_public_function_export_name(module_import_path, function.name.as_str());
     let value_alias_name =
         dependency_public_function_value_alias_name(module_import_path, function.name.as_str());
+    if function_has_parameter_defaults(function) {
+        return Some(render_defaulted_callable_forwarder(
+            &value_alias_name,
+            &export_name,
+            function,
+            contents,
+        ));
+    }
+    let callable_type = render_dependency_bridge_callable_type(function, contents);
     Some(format!(
         "const {value_alias_name}: {callable_type} = {export_name}"
     ))
@@ -227,7 +270,7 @@ pub(crate) fn render_imported_dependency_builtin_method_value_forwarder(
         );
     };
     let receiver_param = free_forwarder_param_name(function, "bridge_receiver");
-    let regular_params = render_dependency_bridge_param_list(function, contents);
+    let regular_params = render_dependency_bridge_param_list_with_defaults(function, contents);
     let params = if regular_params.is_empty() {
         format!("{receiver_param}: {builtin_name}")
     } else {
@@ -336,7 +379,7 @@ fn render_imported_dependency_associated_function_forwarder(
         return None;
     }
     let ffi_params = render_dependency_bridge_param_list(function, contents);
-    let method_params = ffi_params.clone();
+    let method_params = render_dependency_bridge_param_list_with_defaults(function, contents);
     let forwarded_args = render_dependency_bridge_arg_list(function);
     let return_suffix = render_dependency_bridge_return_suffix(function, contents);
     let export_name = dependency_public_method_export_name(
@@ -378,9 +421,17 @@ pub(crate) fn render_imported_dependency_associated_function_local_alias(
     if !supports_dependency_public_method_import_bridge(function) {
         return None;
     }
-    let callable_type = render_dependency_bridge_callable_type(function, contents);
     let export_name =
         dependency_public_method_export_name(module_import_path, type_name, function.name.as_str());
+    if function_has_parameter_defaults(function) {
+        return Some(render_defaulted_callable_forwarder(
+            local_name,
+            &export_name,
+            function,
+            contents,
+        ));
+    }
+    let callable_type = render_dependency_bridge_callable_type(function, contents);
     Some(format!(
         "const {local_name}: {callable_type} = {export_name}"
     ))
@@ -412,7 +463,8 @@ fn render_imported_dependency_method_forwarder(
     };
     let ffi_params =
         render_dependency_bridge_method_ffi_param_list(receiver_type, function, contents);
-    let method_params = render_dependency_bridge_method_param_list(function, contents)?;
+    let method_params =
+        render_dependency_bridge_method_param_list_with_defaults(function, contents)?;
     let return_suffix = render_dependency_bridge_return_suffix(function, contents);
     let export_name = dependency_public_method_export_name(
         module_import_path,
@@ -552,6 +604,57 @@ fn render_dependency_bridge_param_list(function: &FunctionDecl, contents: &str) 
         .join(", ")
 }
 
+/// Whether any parameter of a declared function carries a default value.
+///
+/// A defaulted parameter lets the caller omit the argument, so a consumer-side
+/// callable that is a `const` (a plain callable value) cannot carry it: the
+/// value's type has no defaults, and the call is rejected for arity before the
+/// exporting package is ever reached. Any shape that must keep defaults on the
+/// consumer side is therefore rendered as a real function instead.
+pub(crate) fn function_has_parameter_defaults(function: &FunctionDecl) -> bool {
+    function.params.iter().any(|param| {
+        matches!(
+            param,
+            Param::Regular {
+                default: Some(_),
+                ..
+            }
+        )
+    })
+}
+
+/// Renders the parameter list a consumer-side forwarder declares, keeping each
+/// parameter's default value.
+///
+/// The `extern "c"` declaration and the exported wrapper keep the defaultless
+/// list from [`render_dependency_bridge_param_list`]: the default is an argument
+/// the caller may omit, not part of the ABI. The forwarder that is the callable
+/// the consumer writes against is the one place the default must survive, so it
+/// is rendered separately here.
+fn render_dependency_bridge_param_list_with_defaults(
+    function: &FunctionDecl,
+    contents: &str,
+) -> String {
+    function
+        .params
+        .iter()
+        .filter_map(|param| match param {
+            Param::Regular {
+                name, ty, default, ..
+            } => {
+                let mut rendered = format!("{name}: {}", span_text(contents, ty.span).trim());
+                if let Some(default) = default {
+                    rendered.push_str(" = ");
+                    rendered.push_str(span_text(contents, default.span).trim());
+                }
+                Some(rendered)
+            }
+            Param::Receiver { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The type the consumer binds one bridged function to.
 ///
 /// The return type is rendered with the same spelling the return suffix uses, so
@@ -584,13 +687,18 @@ fn dependency_bridge_receiver_kind(function: &FunctionDecl) -> Option<ReceiverKi
     }
 }
 
-fn render_dependency_bridge_method_param_list(
+/// The block-method parameter list, keeping regular parameters' defaults.
+///
+/// A method's defaults live on the block method the consumer's method lookup
+/// resolves against (`impl Thing { pub fn open(self, port: Int = 80) }`), while
+/// the `extern "c"` symbol it forwards to stays defaultless.
+fn render_dependency_bridge_method_param_list_with_defaults(
     function: &FunctionDecl,
     contents: &str,
 ) -> Option<String> {
     let receiver =
         render_dependency_bridge_receiver_text(dependency_bridge_receiver_kind(function)?);
-    let regular_params = render_dependency_bridge_param_list(function, contents);
+    let regular_params = render_dependency_bridge_param_list_with_defaults(function, contents);
     if regular_params.is_empty() {
         Some(receiver.to_owned())
     } else {

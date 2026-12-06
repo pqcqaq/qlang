@@ -615,6 +615,13 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql",
             expected_exit: 42,
         },
+        // 参数默认值与命名参数：自由函数/方法/关联函数/字段的默认值在调用点
+        // 内联，命名参数可以跳过中间的默认值形参并按名乱序传入（见例内注释）。
+        ExecutableExampleCase {
+            name: "sync_default_arguments",
+            source_relative: "ramdon_tests/executable_examples/121_sync_default_params.ql",
+            expected_exit: 121,
+        },
         // 泛型 bound 方法调用的静态派发（M2-S1）：内联 bound、`where` bound、
         // 多上界和跨泛型函数转发都在 build 期落到具体类型的 impl 方法上。
         ExecutableExampleCase {

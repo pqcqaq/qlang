@@ -1,5 +1,6 @@
 //! Rendering a parsed module back out as an interface artifact.
 
+use ql_fmt::format_expr_text;
 use ql_lexer::is_keyword as lexer_is_keyword;
 use ql_span::Span;
 
@@ -156,6 +157,10 @@ fn render_struct_signature(struct_decl: &StructDecl, indent: usize, out: &mut St
         format_ident(&field.name, out);
         out.push_str(": ");
         format_type(&field.ty, out);
+        if let Some(default) = &field.default {
+            out.push_str(" = ");
+            out.push_str(&format_expr_text(default));
+        }
         out.push_str(",\n");
     }
     write_indent(indent, out);
@@ -195,6 +200,10 @@ fn render_enum_signature(enum_decl: &EnumDecl, indent: usize, out: &mut String) 
                     format_ident(&field.name, out);
                     out.push_str(": ");
                     format_type(&field.ty, out);
+                    if let Some(default) = &field.default {
+                        out.push_str(" = ");
+                        out.push_str(&format_expr_text(default));
+                    }
                     out.push_str(",\n");
                 }
                 write_indent(indent + 1, out);
@@ -410,10 +419,14 @@ fn render_function_signature(
             out.push_str(", ");
         }
         match param {
-            Param::Regular { name, ty, .. } => {
+            Param::Regular { name, ty, default, .. } => {
                 format_ident(name, out);
                 out.push_str(": ");
                 format_type(ty, out);
+                if let Some(default) = default {
+                    out.push_str(" = ");
+                    out.push_str(&format_expr_text(default));
+                }
             }
             Param::Receiver { kind, .. } => match kind {
                 ReceiverKind::ReadOnly => out.push_str("self"),

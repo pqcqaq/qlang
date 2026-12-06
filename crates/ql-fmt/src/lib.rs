@@ -15,6 +15,19 @@ mod types;
 
 pub use entry::{format_module, format_source};
 
+/// Canonical source text for a single expression.
+///
+/// The formatter normally walks a whole file and replays the source's comments
+/// as it goes. An interface artifact instead embeds one expression at a time (a
+/// parameter or field default value), so it needs that expression alone: no
+/// surrounding program and no trivia.
+pub fn format_expr_text(expr: &ql_ast::Expr) -> String {
+    let mut trivia = trivia::Trivia::new(&[], "");
+    let mut out = String::new();
+    exprs::format_expr(expr, 0, &mut trivia, &mut out);
+    out
+}
+
 #[cfg(test)]
 #[path = "comments_tests.rs"]
 mod comments_tests;

@@ -90,6 +90,9 @@ pub enum Param {
         name: String,
         name_span: Span,
         ty: TypeExpr,
+        /// Constant expression evaluated at each call site that omits the
+        /// argument. `None` means the argument is required.
+        default: Option<Box<Expr>>,
     },
     Receiver {
         kind: ReceiverKind,

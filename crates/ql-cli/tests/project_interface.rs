@@ -370,7 +370,7 @@ pub const DEFAULT_PORT: Int
 
 pub struct Buffer[T] {
     value: T,
-    count: Int,
+    count: Int = 0,
 }
 
 pub enum ApiResult[T] {

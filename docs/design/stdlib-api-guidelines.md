@@ -10,7 +10,7 @@ stdlib 今天的问题可以归成五类，且**都能追到机制缺口**：
 
 1. **函数暴露**：容器/可选值没有方法，`std.array.len(values)`、`std.option.unwrap_or(v, 0)`、`std.hashmap.map_get(m, k)` 全自由函数（`array/src/lib.ql:6`、`option/src/lib.ql:24`、`hashmap/src/lib.ql:503`）→ 缺 M1（数组/元组方法、泛型方法可见性）。
 2. **没有统一抽象**：打印 8 个分类型入口（`out:358-403`）、错误 5 套枚举 + 手写 `code()`、无 `Iterator` → 缺 M2。
-3. **默认值靠 API 变体**：`_with`/`_radix`/必填 `OpenMode`（`atomic:149`、`strconv:263`、`io:282`）→ 缺 M3。
+3. **默认值靠 API 变体**：`_with`/`_radix`/必填 `OpenMode`（`atomic:149`、`strconv:263`、`io:282`）→ 缺 M3（**M3 编译链已于 2026-12-07 落地**，见 `docs/design/ergonomics-mechanisms.md` §3.8；stdlib 签名归并待独立变更）。
 4. **所有权手工**：12 个 `free`/`release` 入口、`String` 靠 `free_string`（`io:520`、`fs:263`）→ 缺 M6（+ ownership P2）。
 5. **重叠与命名**：`fs` 与 `io` 双份文件 API（`fs:80-263` vs `io:282-520`）、`chan[T]` 全小写类型、`Option/Result` 只有自由函数 → 部分是不依赖机制就能修（阶段 0），部分是 M1/M2 的自然结果。
 
@@ -28,7 +28,7 @@ stdlib 今天的问题可以归成五类，且**都能追到机制缺口**：
 判断法：调用方第一参数是"主角类型"时写成方法。反例：`array.len/is_empty/at/contains/index_of/count/any/all/reverse/sort` 全是自由函数（`array:6-93`），而 `Vec` 有方法（`array:170-290`）——同一包两套风格。
 
 **P4 默认值进签名，不造 `_with`/`_radix`/`open_*` 变体。**
-反例：`atomic` 的 4 组 `_with`（`atomic:149/159/169/185`）；`strconv` 的 `parse_int` vs `parse_int_radix`（`:272` vs `:263`）、`format_int` vs `format_int_radix`（`:153` vs `:119`）。M3 之后统一为 `radix: Int = 10`、`order: Int = seq_cst`。
+反例：`atomic` 的 4 组 `_with`（`atomic:149/159/169/185`）；`strconv` 的 `parse_int` vs `parse_int_radix`（`:272` vs `:263`）、`format_int` vs `format_int_radix`（`:153` vs `:119`）。M3 之后统一为 `radix: Int = 10`、`order: Int = seq_cst`——**M3 编译器机制已落地（2026-12-07）**，这些 stdlib 合并可独立排期执行。
 
 **P5 错误是类型，不是裸 Int 码。**
 所有公共失败路径返回 `Result[T, E]`，`E: Error`（M2a），`code()` 作为 `Error` 的方法保留兼容；禁止新 API 用裸 `Int` 表示错误（`hashmap.map_insert` 返回 `Result[Bool, MapError]` 是对的，`string.split_into` 返回 `Result[Int, CapacityError]` 也对）。反例：`result.map_ok` 把错误类型写死成 `Int`（`result:55`）。
@@ -240,9 +240,12 @@ stdlib 今天的问题可以归成五类，且**都能追到机制缺口**：
 - [ ] `fs`/`io` 方向收敛：文档标 `io` 为唯一文件实现，`fs` 内部委托（不改导出，不删 API）。gate：无。
 - [ ] 命名：`chan[T]` → `Chan[T]`（保留 `chan` 别名一版）；统一 `thread.sleep` 与 `time.sleep_ms` 的归属。gate：无。
 - [ ] 文档/示例只用 canonical 入口；`std.test` 断言文档补"当前无 Display 的限制"；starter/`examples/` 中补"临时写法"标注。gate：无。
-- [ ] 修 `struct` 字段默认值 ICE（`renderer/mod.rs:5954`）——这其实是编译器小修，但可独立于 M3 全量落地。gate：M3 的一部分（可与 P1 同批）。
+- [x] 修 `struct` 字段默认值 ICE（`renderer/mod.rs:5954`）——2026-12-07 已随 M3 落地（`M3` 实施记录见 `docs/design/ergonomics-mechanisms.md` §3.8）。
 
 **阶段 1（gate M3：默认参/命名参）**
+
+> 机制状态：M3 编译链已落地（parser/typeck/MIR/`.qi`/跨包桥接/struct 缺省字段，见 `docs/design/ergonomics-mechanisms.md` §3.8）。下面这些 stdlib 签名合并是**独立于编译器的 stdlib 变更**，不在 M3 机制切片里做；默认值表达式必须能由**调用方**解析（跨包时消费方需能解析该表达式里的名字），未用到的调用点不会因新增默认值而改变语义。
+
 - [ ] `io.open(path, mode = OpenMode.Read)`；`io.seek(offset, from = SeekFrom.Start)`。
 - [ ] `atomic.load()/store()/fetch_add()/compare_exchange()` 合并 `_with`（保留老名 deprecated）。
 - [ ] `strconv.parse_int(text, radix = 10)`、`format_int(value, radix = 10)` 合并 `_radix` 变体。

@@ -27,18 +27,32 @@ pub(super) fn ordered_dependency_generic_call_args<'f, 'a>(
         .params
         .iter()
         .filter_map(|param| match param {
-            Param::Regular { name, ty, .. } => Some((name.as_str(), ty)),
+            Param::Regular {
+                name, ty, default, ..
+            } => Some((name.as_str(), ty, default.is_some())),
             Param::Receiver { .. } => None,
         })
         .collect::<Vec<_>>();
     if args.iter().all(|arg| matches!(arg, CallArg::Positional(_))) {
-        return (regular_params.len() == args.len()).then(|| {
+        if args.len() > regular_params.len() {
+            return None;
+        }
+        // A parameter the call leaves out binds nothing, so it contributes no
+        // substitution; the arity check elsewhere in the consumer rejects the
+        // call unless every left-out parameter declares a default.
+        if regular_params[args.len()..]
+            .iter()
+            .any(|(_, _, has_default)| !has_default)
+        {
+            return None;
+        }
+        return Some(
             regular_params
                 .into_iter()
                 .zip(args)
-                .map(|((_, param_ty), arg)| (param_ty, arg))
-                .collect()
-        });
+                .map(|((_, param_ty, _), arg)| (param_ty, arg))
+                .collect(),
+        );
     }
 
     let mut ordered = vec![None; regular_params.len()];
@@ -50,7 +64,7 @@ pub(super) fn ordered_dependency_generic_call_args<'f, 'a>(
                 named_started = true;
                 regular_params
                     .iter()
-                    .position(|(param_name, _)| *param_name == name.as_str())?
+                    .position(|(param_name, _, _)| *param_name == name.as_str())?
             }
             CallArg::Positional(_) => {
                 if named_started {
@@ -71,11 +85,15 @@ pub(super) fn ordered_dependency_generic_call_args<'f, 'a>(
         ordered[index] = Some(arg);
     }
 
-    regular_params
-        .into_iter()
-        .zip(ordered)
-        .map(|((_, param_ty), arg)| arg.map(|arg| (param_ty, arg)))
-        .collect()
+    let mut pairs = Vec::with_capacity(args.len());
+    for ((_, param_ty, has_default), arg) in regular_params.into_iter().zip(ordered) {
+        match arg {
+            Some(arg) => pairs.push((param_ty, arg)),
+            None if has_default => {}
+            None => return None,
+        }
+    }
+    Some(pairs)
 }
 
 pub(super) fn ordered_call_arg_expected_types(

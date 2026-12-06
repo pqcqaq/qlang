@@ -235,3 +235,47 @@ fn main() -> Int {
         "formatted output should spell the escapes, got {formatted}"
     );
 }
+
+#[test]
+fn formatter_keeps_parameter_default_values_stable() {
+    let source = r#"
+fn open_port(port: Int = 8080, host: String = "localhost", secure: Bool = false) -> Int {
+    return port
+}
+
+struct Server {
+    pub port: Int,
+}
+
+impl Server {
+    fn with_port(self, port: Int = 8080) -> Int {
+        return port
+    }
+}
+
+extend Server {
+    fn port_or(self, fallback: Int = 9) -> Int {
+        return fallback
+    }
+}
+"#;
+    let formatted = format_source(source).expect("format parameter defaults");
+    let reformatted = format_source(&formatted).expect("format parameter defaults again");
+    assert_eq!(formatted, reformatted, "formatting should be a fixed point");
+    assert!(formatted.contains("fn open_port(port: Int = 8080, host: String = \"localhost\", secure: Bool = false) -> Int"));
+    assert!(formatted.contains("fn with_port(self, port: Int = 8080) -> Int"));
+    assert!(formatted.contains("fn port_or(self, fallback: Int = 9) -> Int"));
+}
+#[test]
+fn formatting_keeps_enum_named_field_defaults() {
+    let source = r#"
+enum Command {
+    Retry { times: Int, delay: Int = 5, label: String = "wait" },
+}
+"#;
+    let formatted = format_source(source).expect("format enum field defaults");
+    let reformatted = format_source(&formatted).expect("format enum field defaults again");
+    assert_eq!(formatted, reformatted, "formatting should be a fixed point");
+    assert!(formatted.contains("delay: Int = 5,"));
+    assert!(formatted.contains("label: String = \"wait\","));
+}

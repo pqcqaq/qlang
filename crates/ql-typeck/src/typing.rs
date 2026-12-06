@@ -4,8 +4,8 @@ use ql_ast::{BinaryOp, Path};
 use ql_diagnostics::{Diagnostic, Label};
 use ql_hir::{
     BlockId, CallArg, EnumVariant, ExprId, ExprKind, Function, FunctionRef, ItemId, ItemKind,
-    LocalId, MatchArm, Module, Param, PatternId, PatternKind, StmtId, StmtKind, TypeId, TypeKind,
-    VariantFields,
+    LocalId, MatchArm, Module, Param, PatternId, PatternKind, RegularParam, StmtId, StmtKind,
+    TypeId, TypeKind, VariantFields,
 };
 use ql_resolve::{BuiltinType, ParamBinding, ResolutionMap, TypeResolution, ValueResolution};
 use ql_span::Span;
@@ -756,7 +756,10 @@ impl<'a> Checker<'a> {
         self.report_never_in_non_return_positions();
         for &item_id in &self.module.items {
             match &self.module.item(item_id).kind {
-                ItemKind::Function(function) => self.check_function(function, None),
+                ItemKind::Function(function) => {
+                    self.check_parameter_defaults(function, DefaultParameterSite::Function);
+                    self.check_function(function, None);
+                }
                 ItemKind::Const(global) | ItemKind::Static(global) => {
                     let expected = lower_type(self.module, self.resolution, global.ty);
                     let actual = self.check_expr(global.value, Some(&expected));
@@ -797,24 +800,148 @@ impl<'a> Checker<'a> {
                 }
                 ItemKind::Trait(trait_decl) => {
                     for method in &trait_decl.methods {
+                        self.check_parameter_defaults(method, DefaultParameterSite::TraitMethod);
                         self.check_function(method, None);
                     }
                 }
                 ItemKind::Impl(impl_block) => {
+                    let site = if impl_block.trait_ty.is_some() {
+                        DefaultParameterSite::TraitImplMethod
+                    } else {
+                        DefaultParameterSite::InherentMethod
+                    };
                     let self_ty = lower_type(self.module, self.resolution, impl_block.target);
                     for method in &impl_block.methods {
+                        self.check_parameter_defaults(method, site);
                         self.check_function(method, Some(self_ty.clone()));
                     }
                 }
                 ItemKind::Extend(extend_block) => {
                     let self_ty = lower_type(self.module, self.resolution, extend_block.target);
                     for method in &extend_block.methods {
+                        self.check_parameter_defaults(method, DefaultParameterSite::ExtendMethod);
                         self.check_function(method, Some(self_ty.clone()));
                     }
                 }
-                ItemKind::TypeAlias(_) | ItemKind::ExternBlock(_) => {}
+                ItemKind::TypeAlias(_) => {}
+                ItemKind::ExternBlock(block) => {
+                    for function in &block.functions {
+                        self.check_parameter_defaults(function, DefaultParameterSite::ExternFunction);
+                    }
+                }
             }
         }
+    }
+
+    /// Reject default parameter values on declarations whose calls cannot inline
+    /// them, and type-check the ones that can. Defaults are constant expressions
+    /// evaluated in the callee's module, so their type may not mention a generic
+    /// parameter: the value has to be known before the call is instantiated.
+    fn check_parameter_defaults(&mut self, function: &Function, site: DefaultParameterSite) {
+        let defaults: Vec<&RegularParam> = function
+            .params
+            .iter()
+            .filter_map(|param| match param {
+                Param::Regular(param) if param.default.is_some() => Some(param),
+                Param::Receiver(_) | Param::Regular(_) => None,
+            })
+            .collect();
+        if defaults.is_empty() {
+            return;
+        }
+        if !site.allows_default_parameters() || function.is_async || function.abi.is_some() {
+            let description = if function.is_async {
+                "async functions"
+            } else if function.abi.is_some() {
+                "extern functions"
+            } else {
+                site.description()
+            };
+            for param in defaults {
+                let default = param.default.expect("filtered to parameters with defaults");
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "default parameter values are not supported on {description}"
+                    ))
+                    .with_label(Label::new(self.module.expr(default).span).with_message(
+                        "default value here",
+                    ))
+                    .with_note(
+                        "the value is inlined at each call site, which this declaration form cannot express",
+                    ),
+                );
+            }
+            return;
+        }
+
+        let length_generics = function_array_length_generics(self.module, self.resolution, function);
+        let mut generic_names: HashSet<&str> = function
+            .generics
+            .iter()
+            .map(|generic| generic.name.as_str())
+            .collect();
+        for name in &length_generics {
+            generic_names.insert(name.as_str());
+        }
+        for param in defaults {
+            let default = param.default.expect("filtered to parameters with defaults");
+            if !self.is_constant_default_expr(default) {
+                self.diagnostics.push(
+                    Diagnostic::error("default parameter value must be a constant expression")
+                        .with_label(
+                            Label::new(self.module.expr(default).span)
+                                .with_message("not a constant expression"),
+                        )
+                        .with_note(
+                            "allowed: integer, string, boolean and `none` literals, negative integer literals, module-level constants and unit enum variants",
+                        ),
+                );
+                continue;
+            }
+            if !generic_names.is_empty() && self.type_mentions_generic(param.ty, &generic_names) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "a default parameter value cannot be used with a generic parameter type",
+                    )
+                    .with_label(
+                        Label::new(self.module.expr(default).span)
+                            .with_message("this parameter type mentions a generic parameter"),
+                    ),
+                );
+                continue;
+            }
+            let expected = lower_type(self.module, self.resolution, param.ty);
+            let actual = self.check_expr(default, Some(&expected));
+            self.report_type_mismatch(default, &expected, &actual, "default parameter value");
+        }
+    }
+
+    fn is_constant_default_expr(&self, expr_id: ExprId) -> bool {
+        match &self.module.expr(expr_id).kind {
+            ExprKind::Integer(_) | ExprKind::Bool(_) | ExprKind::NoneLiteral => true,
+            ExprKind::String { is_format, .. } => !is_format,
+            ExprKind::Unary {
+                op: ql_ast::UnaryOp::Neg,
+                expr,
+            } => matches!(self.module.expr(*expr).kind, ExprKind::Integer(_)),
+            ExprKind::Name(_) => self.default_name_resolves_to_const(expr_id),
+            ExprKind::Member { .. } => self
+                .enum_unit_variant_expr_ty(expr_id, None)
+                .ok()
+                .flatten()
+                .is_some(),
+            _ => false,
+        }
+    }
+
+    fn default_name_resolves_to_const(&self, expr_id: ExprId) -> bool {
+        let Some(resolution) = self.resolution.expr_resolution(expr_id) else {
+            return false;
+        };
+        let Some(item_id) = self.item_id_for_value_resolution(resolution) else {
+            return false;
+        };
+        matches!(self.module.item(item_id).kind, ItemKind::Const(_))
     }
 
     /// `Never` is a bottom type, so it can only describe what a call never produces: a
@@ -4992,7 +5119,11 @@ impl<'a> Checker<'a> {
                 params: params
                     .iter()
                     .cloned()
-                    .map(|ty| SignatureParam { name: None, ty })
+                    .map(|ty| SignatureParam {
+                        name: None,
+                        ty,
+                        has_default: false,
+                    })
                     .collect(),
                 ret: ret.as_ref().clone(),
             }),
@@ -5039,20 +5170,41 @@ impl<'a> Checker<'a> {
     ) -> Option<Vec<Ty>> {
         let named = args.iter().any(|arg| matches!(arg, CallArg::Named { .. }));
         if !named {
-            if args.len() != signature.params.len() {
+            let positional = args.len();
+            let has_defaults = signature.params.iter().any(|param| param.has_default);
+            let mut missing_required = false;
+            if positional > signature.params.len()
+                || (!has_defaults && positional != signature.params.len())
+            {
                 self.diagnostics.push(
                     Diagnostic::error(format!(
                         "expected {} argument(s), found {}",
                         signature.params.len(),
-                        args.len()
+                        positional
                     ))
                     .with_label(
                         Label::new(self.module.expr(expr_id).span).with_message("call here"),
                     ),
                 );
+                missing_required = !has_defaults;
+            } else if positional < signature.params.len() && has_defaults {
+                for param in &signature.params[positional..] {
+                    if param.has_default {
+                        continue;
+                    }
+                    let Some(name) = &param.name else {
+                        continue;
+                    };
+                    missing_required = true;
+                    self.diagnostics.push(
+                        Diagnostic::error(format!("missing argument `{name}`")).with_label(
+                            Label::new(self.module.expr(expr_id).span).with_message("call here"),
+                        ),
+                    );
+                }
             }
 
-            let mut actual_types = Vec::with_capacity(args.len());
+            let mut actual_types = Vec::with_capacity(signature.params.len());
             for (arg, param) in args.iter().zip(&signature.params) {
                 let CallArg::Positional(arg_expr) = arg else {
                     return None;
@@ -5067,7 +5219,10 @@ impl<'a> Checker<'a> {
                 );
                 actual_types.push(actual);
             }
-            if actual_types.len() != signature.params.len() {
+            while actual_types.len() < signature.params.len() {
+                actual_types.push(Ty::Unknown);
+            }
+            if missing_required {
                 return None;
             }
             return Some(actual_types);
@@ -5121,6 +5276,9 @@ impl<'a> Checker<'a> {
 
         let mut missing = false;
         for param in &signature.params {
+            if param.has_default {
+                continue;
+            }
             if let Some(name) = &param.name
                 && !seen.contains(name)
             {
@@ -5524,16 +5682,20 @@ impl<'a> Checker<'a> {
     ) -> bool {
         let named = args.iter().any(|arg| matches!(arg, CallArg::Named { .. }));
         if !named {
-            if args.len() != signature.params.len() {
+            if args.len() > signature.params.len() {
                 return false;
             }
-            return signature
+            let arguments_match = signature
                 .params
                 .iter()
                 .zip(argument_types)
                 .all(|(param, (expr, actual))| {
                     self.overload_argument_compatible(&param.ty, *expr, actual)
                 });
+            return arguments_match
+                && signature.params[args.len()..]
+                    .iter()
+                    .all(|param| param.has_default);
         }
 
         let mut matched = vec![false; signature.params.len()];
@@ -5556,7 +5718,11 @@ impl<'a> Checker<'a> {
                 return false;
             }
         }
-        matched.iter().all(|matched| *matched)
+        signature
+            .params
+            .iter()
+            .zip(&matched)
+            .all(|(param, matched)| *matched || param.has_default)
     }
 
     fn overload_argument_compatible(&self, expected: &Ty, expr: ExprId, actual: &Ty) -> bool {
@@ -5730,6 +5896,7 @@ impl<'a> Checker<'a> {
                 .iter()
                 .map(|&type_id| SignatureParam {
                     name: None,
+                    has_default: false,
                     ty: substitute_generic_ty(
                         lower_type(self.module, self.resolution, type_id),
                         &substitutions,
@@ -7972,6 +8139,7 @@ impl Signature {
                     Param::Regular(param) => Some(SignatureParam {
                         name: Some(param.name.clone()),
                         ty: lower_type(module, resolution, param.ty),
+                        has_default: param.default.is_some(),
                     }),
                     Param::Receiver(_) => None,
                 })
@@ -7987,6 +8155,37 @@ impl Signature {
 struct SignatureParam {
     name: Option<String>,
     ty: Ty,
+    has_default: bool,
+}
+
+/// Where a function declaration can be called from, which decides whether its
+/// parameters may carry default values.
+#[derive(Clone, Copy)]
+enum DefaultParameterSite {
+    Function,
+    InherentMethod,
+    ExtendMethod,
+    TraitMethod,
+    TraitImplMethod,
+    ExternFunction,
+}
+
+impl DefaultParameterSite {
+    fn allows_default_parameters(self) -> bool {
+        matches!(
+            self,
+            Self::Function | Self::InherentMethod | Self::ExtendMethod
+        )
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Function | Self::InherentMethod | Self::ExtendMethod => "functions",
+            Self::TraitMethod => "trait declarations",
+            Self::TraitImplMethod => "trait implementation methods",
+            Self::ExternFunction => "extern function declarations",
+        }
+    }
 }
 
 fn array_length_generic_name(len: &ql_hir::ArrayLen) -> Option<&str> {

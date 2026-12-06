@@ -6,7 +6,7 @@ use ql_hir::{
     PatternKind, StmtId, StmtKind,
 };
 use ql_resolve::{BuiltinType, ImportBinding, ResolutionMap, ValueResolution};
-use ql_typeck::{MemberTarget, MethodTarget, TypeckResult, analyze_module as analyze_types};
+use ql_typeck::{MemberTarget, MethodTarget, Ty, TypeckResult, analyze_module as analyze_types};
 
 use crate::{
     AggregateField, BasicBlock, BasicBlockId, BodyOwner, CallArgument, CaptureBinding,
@@ -2304,6 +2304,14 @@ impl<'a> BodyBuilder<'a> {
                         value,
                     });
                 }
+                // 省略的字段由声明里的默认值补齐：默认值同样在字面量所在处求值，
+                // 于是 codegen 总能按声明布局组装出完整的聚合体。
+                for (name, default) in self.struct_literal_default_fields(expr_id) {
+                    let (next, value) = self.lower_expr_to_operand(default, current, scope);
+                    current = next;
+                    self.emit_aggregate_takes_ownership(current, expr_id, &value);
+                    lowered.push(AggregateField { name, value });
+                }
                 self.materialize_rvalue(
                     current,
                     scope,
@@ -3106,6 +3114,26 @@ impl<'a> BodyBuilder<'a> {
             }
         }
 
+        // 省略的默认实参在调用点内联：按形参名补成命名实参，codegen 再按名字
+        // 落位。命名形式让被省略的中间形参也能补到正确槽位，实参个数与形参
+        // 一致；方法调用的接收者已经排在 `lowered` 首位，不参与这里的计数。
+        let defaulted = match &callee {
+            Operand::Constant(Constant::Function { function, .. }) => {
+                self.omitted_default_arguments(*function, args)
+            }
+            _ => None,
+        };
+        if let Some(defaults) = defaulted {
+            for (name, default) in defaults {
+                let (next, value) = self.lower_expr_to_operand(default, current, scope);
+                current = next;
+                lowered.push(CallArgument {
+                    name: Some(name),
+                    value,
+                });
+            }
+        }
+
         // A type with a destructor is not copyable, so every argument that passes
         // one of its values by value moves it out of the caller's local. The
         // callee now owns it and drops it there; the caller must not also drop it.
@@ -3145,6 +3173,94 @@ impl<'a> BodyBuilder<'a> {
             type_arguments,
             length_arguments,
         }
+    }
+
+    /// 收集调用点省略、但声明里带默认值的形参，供调用点内联求值。
+    ///
+    /// 实参绑定规则与 codegen 的落位规则一致：位置实参按顺序占用普通形参，
+    /// 命名实参按名字占用；剩下的形参若都有默认值，就按声明顺序返回它们的
+    /// 名字与默认值表达式。方法调用的接收者不在 `args` 里（它由接收者求值
+    /// 单独插到实参列表首位），所以这里不按接收者做偏移。存在省略的必填
+    /// 形参时返回 `None`（该调用已被类型检查拒绝，这里不补任何实参，保持原有
+    /// 的降级行为）。
+    fn omitted_default_arguments(
+        &self,
+        function: hir::FunctionRef,
+        args: &[CallArg],
+    ) -> Option<Vec<(String, ExprId)>> {
+        let params = &self.hir.function(function).params;
+        let mut named = HashSet::new();
+        let mut positional = 0usize;
+        for arg in args {
+            match arg {
+                CallArg::Positional(_) => positional += 1,
+                CallArg::Named { name, .. } => {
+                    named.insert(name.as_str());
+                }
+            }
+        }
+        let mut defaults = Vec::new();
+        let mut regular_index = 0usize;
+        for param in params {
+            let Param::Regular(param) = param else {
+                continue;
+            };
+            let bound_by_position = regular_index < positional;
+            regular_index += 1;
+            if bound_by_position || named.contains(param.name.as_str()) {
+                continue;
+            }
+            defaults.push((param.name.clone(), param.default?));
+        }
+        Some(defaults)
+    }
+
+    /// 结构体字面量省略、但声明里带默认值的字段，按声明顺序返回。
+    ///
+    /// 枚举 struct 变体的字面量同样走这里：字面量的路径最后一段就是变体名。
+    /// 声明里没有默认值的缺失字段已被类型检查拒绝，因此这里不返回任何东西。
+    fn struct_literal_default_fields(&self, expr_id: ExprId) -> Vec<(String, ExprId)> {
+        let ExprKind::StructLiteral { path, fields } = &self.hir.expr(expr_id).kind else {
+            return Vec::new();
+        };
+        let Some(Ty::Item { item_id, .. }) = self.typeck.expr_ty(expr_id) else {
+            return Vec::new();
+        };
+        let declared: Vec<(&str, Option<ExprId>)> = match &self.hir.item(*item_id).kind {
+            ItemKind::Struct(struct_decl) => struct_decl
+                .fields
+                .iter()
+                .map(|field| (field.name.as_str(), field.default))
+                .collect(),
+            ItemKind::Enum(enum_decl) => {
+                let Some(variant_name) = path.segments.last() else {
+                    return Vec::new();
+                };
+                let Some(variant) = enum_decl
+                    .variants
+                    .iter()
+                    .find(|variant| variant.name == *variant_name)
+                else {
+                    return Vec::new();
+                };
+                let hir::VariantFields::Struct(variant_fields) = &variant.fields else {
+                    return Vec::new();
+                };
+                variant_fields
+                    .iter()
+                    .map(|field| (field.name.as_str(), field.default))
+                    .collect()
+            }
+            _ => return Vec::new(),
+        };
+        let present: HashSet<&str> = fields.iter().map(|field| field.name.as_str()).collect();
+        declared
+            .into_iter()
+            .filter_map(|(name, default)| match default {
+                Some(default) if !present.contains(name) => Some((name.to_owned(), default)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Replace the callee of an overloaded call with the declaration the type

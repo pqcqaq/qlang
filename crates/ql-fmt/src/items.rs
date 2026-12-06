@@ -106,6 +106,10 @@ pub(crate) fn format_enum(
                     format_ident(&field.name, out);
                     out.push_str(": ");
                     format_type(&field.ty, out);
+                    if let Some(default) = &field.default {
+                        out.push_str(" = ");
+                        format_expr(default, indent + 2, trivia, out);
+                    }
                     out.push_str(",\n");
                 }
                 write_indent(indent + 1, out);
@@ -274,10 +278,19 @@ pub(crate) fn format_function(
             out.push_str(", ");
         }
         match param {
-            Param::Regular { name, ty, .. } => {
+            Param::Regular {
+                name,
+                ty,
+                default,
+                ..
+            } => {
                 format_ident(name, out);
                 out.push_str(": ");
                 format_type(ty, out);
+                if let Some(default) = default {
+                    out.push_str(" = ");
+                    format_expr(default, indent, trivia, out);
+                }
             }
             Param::Receiver { kind, .. } => match kind {
                 ReceiverKind::ReadOnly => out.push_str("self"),

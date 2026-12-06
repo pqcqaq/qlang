@@ -118,10 +118,12 @@ impl Lowerer {
                 name,
                 name_span,
                 ty,
+                default,
             } => Param::Regular(RegularParam {
                 name: name.clone(),
                 name_span: *name_span,
                 ty: self.lower_type_expr(ty),
+                default: default.as_deref().map(|expr| self.lower_expr(expr)),
             }),
             ast::Param::Receiver { kind, span } => Param::Receiver(ReceiverParam {
                 kind: *kind,
