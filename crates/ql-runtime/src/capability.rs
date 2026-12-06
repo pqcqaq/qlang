@@ -48,3 +48,56 @@ impl RuntimeCapability {
         }
     }
 }
+
+/// 执行环境能力：同一个 `RuntimeCapability` 集合可以跑在两种完全不同的调度器上。
+///
+/// 与 [`RuntimeCapability`] 正交：后者描述"编译产物要链接哪一族 qlrt_* ABI"，
+/// 这里描述"这一族 ABI 由谁实现"。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+pub enum PlatformCapability {
+    /// 宿主进程内的单线程 M:1 调度器（S0/S4.0）：依赖 std 的堆、线程局部与 OS 保护页。
+    HostedFiber,
+    /// 裸机（thumbv7m）上的静态池调度器（S5.1/S5.2）：`no_std`、零堆、固定容量。
+    BareMetalFiber,
+}
+
+impl PlatformCapability {
+    /// 稳定名称，供驱动/诊断/文档引用。
+    pub const fn stable_name(self) -> &'static str {
+        match self {
+            Self::HostedFiber => "hosted-fiber",
+            Self::BareMetalFiber => "bare-metal-fiber",
+        }
+    }
+
+    /// 人类可读描述。
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::HostedFiber => {
+                "the default in-process M:1 scheduler with std allocations, thread-locals and OS guard pages (S0/S4.0)"
+            }
+            Self::BareMetalFiber => {
+                "the no_std static-pool scheduler for thumbv7m Cortex-M, with fixed stacks/tasks and no heap (S5.1, context switching lands in S5.2)"
+            }
+        }
+    }
+
+    /// 是否裸机执行环境。
+    pub const fn is_bare_metal(self) -> bool {
+        matches!(self, Self::BareMetalFiber)
+    }
+}
+
+/// 当前编译产物链接的是哪一种执行环境。
+///
+/// `hosted` 是默认 feature；`bare` 必须显式 `--no-default-features --features bare`。
+#[cfg(feature = "hosted")]
+pub const fn platform_capability() -> PlatformCapability {
+    PlatformCapability::HostedFiber
+}
+
+/// 当前编译产物链接的是哪一种执行环境（裸机构建）。
+#[cfg(feature = "bare")]
+pub const fn platform_capability() -> PlatformCapability {
+    PlatformCapability::BareMetalFiber
+}

@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
+build = "build.rs"
 
 # 同时产出 rlib 与 staticlib：
 # - rlib 供 Rust 侧（编译器自身的运行时测试/宿主）按普通库依赖；
@@ -11,5 +12,14 @@ license.workspace = true
 #   从而把 fiber 调度器与 ABI v1.1 的 qlrt_* 符号带进可执行文件。
 [lib]
 crate-type = ["rlib", "staticlib"]
+
+# S5.1：同一份 ABI 表面，两种执行环境实现。
+# - `hosted`（默认）：宿主进程内的 M:1 调度器，允许 std/堆/线程局部；
+# - `bare`：裸机 thumbv7m 上的静态池调度器，`#![no_std]`、零堆分配。
+# 两者互斥：符号集合相同，但同时链接两份调度器会让 ABI 重复定义。
+[features]
+default = ["hosted"]
+hosted = []
+bare = []
 
 [dependencies]
