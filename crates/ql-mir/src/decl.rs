@@ -35,9 +35,23 @@ pub enum LocalKind {
 pub enum LocalOrigin {
     ReturnSlot,
     Receiver,
-    Param { index: usize },
+    Param {
+        index: usize,
+    },
+    /// A parameter of the enclosing function, bound inside a closure body.
+    ///
+    /// `index` is the parameter index in the enclosing function, so a nested
+    /// closure that captures the binding again forwards the same index.
+    /// `position` is this capture's position in the closure's lowered
+    /// signature, which is where its type comes from.
+    CapturedParam {
+        index: usize,
+        position: usize,
+    },
     Binding(ql_hir::LocalId),
-    Temp { ordinal: usize },
+    Temp {
+        ordinal: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

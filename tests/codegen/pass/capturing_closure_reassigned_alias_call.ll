@@ -18,10 +18,8 @@ entry:
 bb0:
   store i64 1, ptr %l1_first
   store i64 2, ptr %l2_second
-  store ptr null, ptr %l3__t0
   %t0 = load ptr, ptr %l3__t0
   store ptr %t0, ptr %l4_capture_first
-  store ptr null, ptr %l5__t1
   %t1 = load ptr, ptr %l5__t1
   store ptr %t1, ptr %l6_capture_second
   %t2 = load ptr, ptr %l4_capture_first

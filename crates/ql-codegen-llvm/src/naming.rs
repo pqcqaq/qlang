@@ -767,7 +767,10 @@ pub(crate) fn lowered_param_index(local: &mir::LocalDecl) -> Option<usize> {
     match local.origin {
         LocalOrigin::Param { index } => Some(index),
         LocalOrigin::Receiver => Some(0),
-        LocalOrigin::ReturnSlot | LocalOrigin::Binding(_) | LocalOrigin::Temp { .. } => None,
+        LocalOrigin::CapturedParam { .. }
+        | LocalOrigin::ReturnSlot
+        | LocalOrigin::Binding(_)
+        | LocalOrigin::Temp { .. } => None,
     }
 }
 

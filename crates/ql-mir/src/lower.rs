@@ -9,10 +9,11 @@ use ql_resolve::{BuiltinType, ImportBinding, ResolutionMap, ValueResolution};
 use ql_typeck::{MemberTarget, MethodTarget, TypeckResult, analyze_module as analyze_types};
 
 use crate::{
-    AggregateField, BasicBlock, BasicBlockId, BodyOwner, CallArgument, CleanupAction, CleanupId,
-    CleanupKind, ClosureCapture, ClosureDecl, Constant, LocalDecl, LocalId, LocalKind, LocalOrigin,
-    MatchArmTarget, MirBody, MirModule, MirScope, Operand, Place, ProjectionElem, Rvalue, ScopeId,
-    ScopeKind, Statement, StatementKind, StaticGlobalInit, Terminator, TerminatorKind,
+    AggregateField, BasicBlock, BasicBlockId, BodyOwner, CallArgument, CaptureBinding,
+    CleanupAction, CleanupId, CleanupKind, ClosureCapture, ClosureDecl, Constant, LocalDecl,
+    LocalId, LocalKind, LocalOrigin, MatchArmTarget, MirBody, MirModule, MirScope, Operand, Place,
+    ProjectionElem, Rvalue, ScopeId, ScopeKind, Statement, StatementKind, StaticGlobalInit,
+    Terminator, TerminatorKind,
 };
 
 /// 一次调用被拆开的成分：callee、实参、以及调用点钉死的泛型/长度实参。
@@ -277,7 +278,7 @@ struct ClosureBodySpec {
     owner: BodyOwner,
     name: String,
     span: ql_span::Span,
-    capture_bindings: Vec<hir::LocalId>,
+    capture_bindings: Vec<CaptureBinding>,
     params: Vec<hir::LocalId>,
     body_expr: ExprId,
 }
@@ -923,8 +924,14 @@ struct BodyBuilder<'a> {
     callable: LoweredCallable<'a>,
     callable_name: String,
     callable_span: ql_span::Span,
-    closure_capture_bindings: Vec<hir::LocalId>,
+    closure_capture_bindings: Vec<CaptureBinding>,
     closure_params: Vec<hir::LocalId>,
+    /// Captured enclosing-function parameters, keyed by their parameter index.
+    ///
+    /// Type checking resolves references to those parameters as
+    /// `ValueResolution::Param`, so the closure body maps them back to the local
+    /// that receives the capture instead of the closure's own parameter list.
+    param_capture_locals: HashMap<usize, LocalId>,
     body: MirBody,
     local_map: HashMap<hir::LocalId, LocalId>,
     immutable_local_values: HashMap<hir::LocalId, ExprId>,
@@ -963,6 +970,7 @@ impl<'a> BodyBuilder<'a> {
             callable_span: function.span,
             closure_capture_bindings: Vec::new(),
             closure_params: Vec::new(),
+            param_capture_locals: HashMap::new(),
             body: MirBody {
                 owner,
                 name: function.name.clone(),
@@ -1021,6 +1029,7 @@ impl<'a> BodyBuilder<'a> {
             callable_span: span,
             closure_capture_bindings: capture_bindings,
             closure_params: params.clone(),
+            param_capture_locals: HashMap::new(),
             body: MirBody {
                 owner,
                 name,
@@ -1161,18 +1170,43 @@ impl<'a> BodyBuilder<'a> {
                 }
             }
         } else {
-            for capture_local in self.closure_capture_bindings.clone() {
-                let local_decl = self.hir.local(capture_local);
-                let local = self.alloc_local_in_scope(
-                    root_scope,
-                    local_decl.name.clone(),
-                    local_decl.span,
-                    false,
-                    LocalKind::Binding,
-                    LocalOrigin::Binding(capture_local),
-                );
-                self.local_map.insert(capture_local, local);
-                self.push_statement(entry, local_decl.span, StatementKind::StorageLive { local });
+            for (position, capture_binding) in self
+                .closure_capture_bindings
+                .clone()
+                .into_iter()
+                .enumerate()
+            {
+                let (local, span) = match capture_binding {
+                    CaptureBinding::Local(capture_local) => {
+                        let local_decl = self.hir.local(capture_local);
+                        let local = self.alloc_local_in_scope(
+                            root_scope,
+                            local_decl.name.clone(),
+                            local_decl.span,
+                            false,
+                            LocalKind::Binding,
+                            LocalOrigin::Binding(capture_local),
+                        );
+                        self.local_map.insert(capture_local, local);
+                        (local, local_decl.span)
+                    }
+                    // A captured parameter has no HIR local, so the body binds
+                    // the incoming capture value directly under the parameter
+                    // index and source name.
+                    CaptureBinding::Param { index, name, span } => {
+                        let local = self.alloc_local_in_scope(
+                            root_scope,
+                            name,
+                            span,
+                            false,
+                            LocalKind::Binding,
+                            LocalOrigin::CapturedParam { index, position },
+                        );
+                        self.param_capture_locals.insert(index, local);
+                        (local, span)
+                    }
+                };
+                self.push_statement(entry, span, StatementKind::StorageLive { local });
             }
             for (index, local_id) in self.closure_params.clone().into_iter().enumerate() {
                 let local_decl = self.hir.local(local_id);
@@ -1194,7 +1228,7 @@ impl<'a> BodyBuilder<'a> {
     fn lower_closure_body(
         &self,
         span: ql_span::Span,
-        capture_bindings: Vec<hir::LocalId>,
+        capture_bindings: Vec<CaptureBinding>,
         params: Vec<hir::LocalId>,
         body_expr: ExprId,
     ) -> MirBody {
@@ -2387,17 +2421,29 @@ impl<'a> BodyBuilder<'a> {
                 body,
             } => {
                 let captures = self.collect_closure_captures(*body);
-                let capture_binding_locals = (!*is_move)
+                let capture_bindings = (!*is_move)
                     .then(|| {
                         captures
                             .iter()
-                            .map(|capture| match self.body.local(capture.local).origin {
-                                LocalOrigin::Binding(hir_local)
-                                    if !self.body.local(capture.local).mutable =>
-                                {
-                                    Some(hir_local)
+                            .map(|capture| {
+                                let local = self.body.local(capture.local);
+                                if local.mutable {
+                                    return None;
                                 }
-                                _ => None,
+                                match &local.origin {
+                                    LocalOrigin::Binding(hir_local) => {
+                                        Some(CaptureBinding::Local(*hir_local))
+                                    }
+                                    LocalOrigin::Param { index }
+                                    | LocalOrigin::CapturedParam { index, .. } => {
+                                        Some(CaptureBinding::Param {
+                                            index: *index,
+                                            name: local.name.clone(),
+                                            span: local.span,
+                                        })
+                                    }
+                                    _ => None,
+                                }
                             })
                             .collect::<Option<Vec<_>>>()
                     })
@@ -2408,11 +2454,11 @@ impl<'a> BodyBuilder<'a> {
                     .iter()
                     .map(|local_id| self.hir.local(*local_id).name.clone())
                     .collect();
-                let lowered_body = (!*is_move && capture_binding_locals.len() == captures.len())
-                    .then(|| {
+                let lowered_body =
+                    (!*is_move && capture_bindings.len() == captures.len()).then(|| {
                         Box::new(self.lower_closure_body(
                             expr.span,
-                            capture_binding_locals.clone(),
+                            capture_bindings.clone(),
                             param_locals.clone(),
                             *body,
                         ))
@@ -2423,7 +2469,7 @@ impl<'a> BodyBuilder<'a> {
                     is_move: *is_move,
                     params,
                     param_locals,
-                    capture_binding_locals,
+                    capture_bindings,
                     captures,
                     body: *body,
                     lowered_body,
@@ -3271,9 +3317,14 @@ impl<'a> BodyBuilder<'a> {
                 Operand::Place(Place::local(local))
             }
             Some(ValueResolution::Param(binding)) => self
-                .param_locals
-                .get(binding.index)
-                .and_then(|local| *local)
+                .param_capture_locals
+                .get(&binding.index)
+                .copied()
+                .or_else(|| {
+                    self.param_locals
+                        .get(binding.index)
+                        .and_then(|local| *local)
+                })
                 .map(|local| Operand::Place(Place::local(local)))
                 .unwrap_or_else(|| Operand::Constant(Constant::UnresolvedName(name.to_owned()))),
             Some(ValueResolution::SelfValue) => self
@@ -3312,9 +3363,14 @@ impl<'a> BodyBuilder<'a> {
         match resolution {
             ValueResolution::Local(local_id) => self.local_map.get(local_id).copied(),
             ValueResolution::Param(binding) => self
-                .param_locals
-                .get(binding.index)
-                .and_then(|local| *local),
+                .param_capture_locals
+                .get(&binding.index)
+                .copied()
+                .or_else(|| {
+                    self.param_locals
+                        .get(binding.index)
+                        .and_then(|local| *local)
+                }),
             ValueResolution::SelfValue => self.self_local,
             ValueResolution::ArrayLengthGeneric(_) => None,
             ValueResolution::Function(_) => None,
@@ -3575,6 +3631,7 @@ impl<'a> BodyBuilder<'a> {
                 }
             }
             LocalOrigin::Receiver => self.receiver_ty(),
+            LocalOrigin::CapturedParam { .. } => None,
             LocalOrigin::ReturnSlot | LocalOrigin::Temp { .. } => None,
         }
     }

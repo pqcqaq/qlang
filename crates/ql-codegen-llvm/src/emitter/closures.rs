@@ -80,12 +80,10 @@ impl<'a> ModuleEmitter<'a> {
         closure_id: mir::ClosureId,
         closure: &mir::ClosureDecl,
     ) -> Result<PreparedFunction, Vec<Diagnostic>> {
-        let body = closure.lowered_body.as_deref().ok_or_else(|| {
-            vec![unsupported(
-                closure.span,
-                "LLVM IR backend foundation currently only supports a narrow non-`move` capturing-closure subset with immutable same-function scalar, `String`, and task-handle captures",
-            )]
-        })?;
+        let body = closure
+            .lowered_body
+            .as_deref()
+            .ok_or_else(|| vec![self.cannot_lower_capturing_closure_diagnostic(closure.span)])?;
         let closure_ty = self
             .input
             .typeck
@@ -117,11 +115,9 @@ impl<'a> ModuleEmitter<'a> {
                 Err(error) => return Err(vec![error]),
             };
         let mut param_signatures =
-            Vec::with_capacity(closure.capture_binding_locals.len() + params.len());
-        for (capture_local, hir_local) in closure
-            .captures
-            .iter()
-            .zip(closure.capture_binding_locals.iter())
+            Vec::with_capacity(closure.capture_bindings.len() + params.len());
+        for (capture_local, capture_binding) in
+            closure.captures.iter().zip(closure.capture_bindings.iter())
         {
             let Some(ty) = parent.local_types.get(&capture_local.local) else {
                 return Err(vec![unsupported(
@@ -129,13 +125,19 @@ impl<'a> ModuleEmitter<'a> {
                     "LLVM IR backend foundation could not resolve a captured local type for this closure value",
                 )]);
             };
-            let local = self.input.hir.local(*hir_local);
-            let llvm_ty = match self.lower_llvm_type(ty, local.span, "closure capture type") {
+            let (name, span) = match capture_binding {
+                mir::CaptureBinding::Local(hir_local) => {
+                    let local = self.input.hir.local(*hir_local);
+                    (local.name.clone(), local.span)
+                }
+                mir::CaptureBinding::Param { name, span, .. } => (name.clone(), *span),
+            };
+            let llvm_ty = match self.lower_llvm_type(ty, span, "closure capture type") {
                 Ok(llvm_ty) => llvm_ty,
                 Err(error) => return Err(vec![error]),
             };
             param_signatures.push(ParamSignature {
-                name: format!("capture_{}", local.name),
+                name: format!("capture_{name}"),
                 ty: ty.clone(),
                 llvm_ty,
                 by_reference: false,
@@ -180,11 +182,34 @@ impl<'a> ModuleEmitter<'a> {
             body,
         )?;
         prepared.param_binding_locals = closure
-            .capture_binding_locals
+            .capture_bindings
             .iter()
-            .chain(closure.param_locals.iter())
-            .filter_map(|local_id| mir_local_for_hir_local(&prepared.body, *local_id))
-            .collect();
+            .enumerate()
+            .map(|(signature_position, binding)| match binding {
+                mir::CaptureBinding::Local(hir_local) => {
+                    mir_local_for_hir_local(&prepared.body, *hir_local)
+                }
+                mir::CaptureBinding::Param { .. } => prepared.body.local_ids().find(|local_id| {
+                    matches!(
+                        prepared.body.local(*local_id).origin,
+                        LocalOrigin::CapturedParam { position, .. }
+                            if position == signature_position
+                    )
+                }),
+            })
+            .chain(
+                closure
+                    .param_locals
+                    .iter()
+                    .map(|local_id| mir_local_for_hir_local(&prepared.body, *local_id)),
+            )
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| {
+                vec![unsupported(
+                    closure.span,
+                    "LLVM IR backend foundation could not bind a captured value to a closure body local",
+                )]
+            })?;
         Ok(prepared)
     }
 
@@ -336,10 +361,25 @@ impl<'a> ModuleEmitter<'a> {
         }
     }
 
+    /// Diagnostic for a capturing closure whose body the MIR could not lower.
+    ///
+    /// This is not an escape report: the value may be called directly, but the
+    /// backend has no way to represent the capture yet.
+    pub(super) fn cannot_lower_capturing_closure_diagnostic(&self, span: Span) -> Diagnostic {
+        unsupported(
+            span,
+            "cannot lower this capturing closure yet: the LLVM IR backend supports immutable captures of same-function bindings, function parameters, `String`s, and task handles; `move` closures and closures that capture mutable or pattern-bound locals are not supported yet",
+        )
+        .with_note("capture immutable bindings or pass the captured values as explicit parameters instead")
+    }
+
     pub(super) fn capturing_closure_diagnostic(&self, span: Span) -> Diagnostic {
         unsupported(
             span,
-            "LLVM IR backend foundation currently only supports a narrow non-`move` capturing-closure subset: immutable same-function scalar, `String`, and task-handle captures through the currently shipped ordinary/control-flow and cleanup/guard-call roots",
+            "capturing closures can only be called directly inside the function that defines them: storing one in a variable, array, tuple, or struct field, returning it, passing it to another function, reassigning it, or using it as a `go` task is not supported yet",
+        )
+        .with_note(
+            "for now, call the closure directly at its definition or pass the captured values as explicit parameters instead",
         )
     }
 
@@ -369,7 +409,7 @@ impl<'a> ModuleEmitter<'a> {
                 continue;
             };
             let closure_decl = body.closure(*closure);
-            if closure_decl.capture_binding_locals.is_empty() {
+            if closure_decl.capture_bindings.is_empty() {
                 continue;
             }
 
@@ -388,6 +428,11 @@ impl<'a> ModuleEmitter<'a> {
                 continue;
             }
             closure_spans.insert(place.base, closure_decl.span);
+            // The closure literal itself is a proven direct-call value at its
+            // defining site: an immediate `((x) => x + n)(41)` call is lowered
+            // as a direct call with the capture as the leading argument, and any
+            // other use of the value is rejected below as an escape.
+            supported.insert(place.base, *closure);
         }
 
         for statement in body.statements() {

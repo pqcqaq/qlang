@@ -237,7 +237,7 @@ fn main() -> Int {
         None,
         Platform::host(),
     )
-        .expect("codegen preparation should succeed for a valid program");
+    .expect("codegen preparation should succeed for a valid program");
 
     assert_eq!(prepared.source, source);
     assert!(!prepared.analysis.has_errors());
@@ -1419,7 +1419,7 @@ fn main() -> Int {
 
     assert!(diagnostics.iter().any(|diagnostic| {
             diagnostic.message
-                == "LLVM IR backend foundation currently only supports a narrow non-`move` capturing-closure subset: immutable same-function scalar, `String`, and task-handle captures through the currently shipped ordinary/control-flow and cleanup/guard-call roots"
+                == "cannot lower this capturing closure yet: the LLVM IR backend supports immutable captures of same-function bindings, function parameters, `String`s, and task handles; `move` closures and closures that capture mutable or pattern-bound locals are not supported yet"
         }));
     assert!(diagnostics.iter().all(|diagnostic| {
         !diagnostic
@@ -7023,7 +7023,7 @@ fn main() -> Int {
                 .iter()
                 .filter(|diagnostic| {
                     diagnostic.message
-                        == "LLVM IR backend foundation currently only supports a narrow non-`move` capturing-closure subset: immutable same-function scalar, `String`, and task-handle captures through the currently shipped ordinary/control-flow and cleanup/guard-call roots"
+                        == "cannot lower this capturing closure yet: the LLVM IR backend supports immutable captures of same-function bindings, function parameters, `String`s, and task handles; `move` closures and closures that capture mutable or pattern-bound locals are not supported yet"
                 })
                 .count(),
             1

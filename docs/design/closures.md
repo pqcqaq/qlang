@@ -1,6 +1,6 @@
 # 捕获闭包机制（RFC）
 
-> **Status**: Proposed（待 lead 决策）　**Version**: v0.1　**Date**: 2026-12-07　**Baseline**: `35c493ea`（main，开工时 HEAD）
+> **Status**: Implemented P0 + P1① + D3（2026-12-07，分支 `m5-closure-p0`）　**Version**: v0.2　**Date**: 2026-12-07　**Baseline**: `9737fb1a`（M5 RFC 合入后的 main）
 >
 > 本文是 M5 的机制提案：解释「闭包字面量调用直接 0xC0000005」的根因，给出**可落地的分期最小集**（P0 止血 → P1 立即调用 → P2 栈环境 → P3 堆环境 + M6），并说明它与 `go`/fiber、函数指针 ABI（S5.4）、M6 泛型 `Drop`、M2 trait、M1 方法发现的接口。不是「设计一个完整闭包系统」——`dyn`/`Box<dyn Fn>`、`Fn` 约束、跨线程 `Send`/`Sync`、捕获 `&mut` 全部明确不做（§9）。
 >
@@ -206,6 +206,8 @@ stdlib 的全部 HOF 都是「函数指针」形状：`std.array.any/all/sort`�
 | D7 | 跨包闭包值（`.qi`）在 P2 是否必须支持？ | P2 只支持**同包**，跨包排 P3（`.qi` 扩展与 drop glue 一起做） |
 | D8 | 文档订正（`syntax.md` `move` "已实现"、`ergonomics:294` 的"传参报错"）由谁改？ | 随本文一起提 MR 或在 M5 正式开工时改；本文已记录事实（§2.5） |
 
+**决策结果（2026-12-07 实施）**：D1 采纳并实施——P0 与 P1 的一部分已落地（分支 `m5-closure-p0`，基线 `9737fb1a`）：P0 崩溃止血（未证明可特化的捕获闭包值一律编译期报错，IR 不再出现 `call null`）、P1① 立即调用特化、D3 放宽（捕获不可变函数参数已可用，`p05` = 42）。P1②（同函数 `g(closure)` 特化，允许零工作量）未做；D2/D4/D5/D6/D7 按推荐保留，P2/P3 未动。详见 §12。
+
 ## 11. 开放问题
 
 1. **P2 双字表示的传染面**：`Ty::Callable` 出现在 `struct` 字段、数组元素、`.qi`、FFI 签名里；需要确认"闭包值类型"与"裸函数指针类型"是否要在 typeck 层就分开（最干净但改动大），还是只在 codegen 区分（快但易漏）。
@@ -215,16 +217,18 @@ stdlib 的全部 HOF 都是「函数指针」形状：`std.array.any/all/sort`�
 
 ## 附录 A 探针矩阵（2026-12-07 实测，`target/m5design/probes/`，落盘 `target/m5design/probe-matrix.txt`）
 
+> **2026-12-07 实施后复测**（`m5-closure-p0`，44 探针）：`p04`=42、`p05`=42；`p08`/`p18`/`p23`/`p26`/`s04` 由 0xC0000005 变为 exit 1 的明确诊断；其余行与基线逐字一致。下表 7 行已按复测更新，其余保留基线记录。
+
 | 探针 | 形态 | exit | 诊断/结论 |
 |---|---|---|---|
 | `p01_noncap_var` | 非捕获闭包绑定后调用 | 2 | ✅ |
 | `p02_noncap_direct` | 非捕获闭包立即调用 | 2 | ✅ |
 | `p03_cap_local_var` | 捕获不可变 local + 直接调用 | 42 | ✅ 特化直接调用 |
-| `p04_cap_direct` | 捕获闭包立即调用 | **0xC0000005** | 💥 null |
-| `p05_cap_param` | 捕获函数参数 | 1 | :86 |
+| `p04_cap_direct` | 捕获闭包立即调用 | 42 | ✅ 立即调用特化（2026-12-07 实施后） |
+| `p05_cap_param` | 捕获函数参数 | 42 | ✅ D3 落地（2026-12-07 实施后） |
 | `p06_nested` | 嵌套闭包 | 42 | ✅ |
 | `p07_pass_noncap` | 非捕获闭包作实参 | 42 | ✅ |
-| `p08_pass_cap` | 捕获闭包作实参 | **0xC0000005** | 💥 null |
+| `p08_pass_cap` | 捕获闭包作实参 | 1 | 明确诊断（原 0xC0000005，2026-12-07 实施后） |
 | `p09_ret_noncap` | 返回非捕获闭包 | 42 | ✅ |
 | `p10_ret_cap` | 返回捕获闭包 | 1 | :86 |
 | `p11_typed_fnptr_cap` | 捕获闭包显式标注后调用 | 42 | ✅ |
@@ -234,15 +238,15 @@ stdlib 的全部 HOF 都是「函数指针」形状：`std.array.any/all/sort`�
 | `p15_if_branch_cap` | if 分支内捕获闭包 | 42 | ✅ |
 | `p16_two_closures` | 两个捕获闭包 | 82 | ✅ |
 | `p17_paren_var` | 括号化变量调用 | 42 | ✅ |
-| `p18_aggregate` | 捕获闭包进数组再调用 | **0xC0000005** | 💥 null |
+| `p18_aggregate` | 捕获闭包进数组再调用 | 1 | 明确诊断（原 0xC0000005，2026-12-07 实施后） |
 | `p19_alias2` | 别名链 | 42 | ✅ |
 | `p20_array_any` | 单文件 `use std.array.any` + 捕获闭包 | 1 | imported value（非闭包） |
 | `p21_array_any_nc` | 同上 + 非捕获闭包 | 1 | imported value |
 | `p22_block_escape` | 语法错探针 | 1 | `expected expression`（check 也 1） |
-| `p23_ret_from_if` | if 内 return 捕获闭包 | 1 | :342 文案 |
+| `p23_ret_from_if` | if 内 return 捕获闭包 | 1 | 明确诊断（原 0xC0000005，2026-12-07 实施后） |
 | `p24_fnptr_binding` | 具名函数赋 fn 指针 | 42 | ✅ |
 | `p25_fnptr_arg` | 具名函数作实参 | 42 | ✅ |
-| `p26_capture_struct` | 捕获闭包进 struct 字段 | **0xC0000005** | 💥 null |
+| `p26_capture_struct` | 捕获闭包进 struct 字段 | 1 | 明确诊断（原 0xC0000005，2026-12-07 实施后） |
 | `p27_capture_ret_fn` | 捕获闭包赋 fn 指针返回 | 1 | :86 |
 | `p28_capture_loop` | 循环内调用捕获闭包 | 41 | ✅ |
 | `q_array_all_named` | 单文件 stdlib `all` + 具名回调 | 1 | imported value |
@@ -251,7 +255,7 @@ stdlib 的全部 HOF 都是「函数指针」形状：`std.array.any/all/sort`�
 | `s01_struct_field_nocap` | struct 字段装非捕获闭包 | 42 | ✅ |
 | `s02_array_nocap` | 数组装非捕获闭包 | 42 | ✅ |
 | `s03_fnptr_from_return` | 返回函数指针后调用 | 42 | ✅ |
-| `s04_fn_value_loop_escape` | 循环内闭包值逃逸 | 1 | :342 文案 |
+| `s04_fn_value_loop_escape` | 循环内闭包值逃逸 | 1 | 明确诊断（原 0xC0000005，2026-12-07 实施后） |
 | `s05_var_nocap` | var 非捕获闭包 | 41 | ✅ |
 | `s06_var_alias_cap` | var 别名捕获闭包 | 42 | ✅ |
 | `s07_var_cap_noassign` | var 捕获闭包不重赋 | 42 | ✅ |
@@ -293,3 +297,11 @@ stdlib 的全部 HOF 都是「函数指针」形状：`std.array.any/all/sort`�
 | `docs/design/ergonomics-mechanisms.md:288-349` | M5 缺口审计（`cLocal*`/`cDirect`、fat pointer 草图、触点表、3–5 周、Send/Sync、回归矩阵） |
 | `docs/design/trait-mechanism.md` | RFC 体例与验收层定义来源 |
 | `docs/roadmap/current-supported-surface.md:206`/`:275`/`:291-293` | S5.4 函数值/跨包值 lowering 现状 |
+
+## 12. 实施记录（2026-12-07，`m5-closure-p0`）
+
+- **P0 止血**：`renderer/mod.rs` 在间接调用目标 `repr == "null"` 时给 unsupported 诊断（不再 `call null`）；捕获闭包值用于非特化用途时同样给诊断。`emitter/closures.rs` 的暂存白名单从「`Assign` 到无投影局部」扩为「任意 `Rvalue::Closure` 起始的直接调用根」（含字面量直接作 callee、作实参、作聚合元素），`analysis.rs` 的 guard 版白名单同步扩展。
+- **P1① 立即调用**：`((x: Int) => x + n)(37)` = 42；`renderer/mod.rs` 的 `Assign` 在构建期完成捕获闭包特化时跳过为闭包值本身写 store。
+- **D3 捕获参数**：`ClosureDecl.capture_binding_locals: Vec<HirLocalId>` 升级为 `capture_bindings: Vec<CaptureBinding>`（`Local(HirLocalId)` / `Param { index, name, span }`）；MIR 为被捕获参数分配 `LocalOrigin::CapturedParam` 并登记 `param_capture_locals`；`p05_cap_param` 由 exit 1 变 42。零 C ABI 变化（`Ty::Callable` 仍是单字 `ptr`，S5.4 函数指针/FFI 行为不变）。
+- **复测**：44 探针矩阵（`target/m5impl/probe-matrix-after.txt`）对基线逐行 diff 仅 7 行变化：`p04` 0xC0000005→42、`p05` 1→42、`p08`/`p18`/`p23`/`p26`/`s04` 0xC0000005→1（明确诊断），其余 37 行不变。`cargo test --workspace --no-fail-fast` 在更新 9 个受影响的测试目标（IR 金样 2 个、`callable_values` 4 条断言、`cleanup` 与 `ql-driver` 各 1 条诊断断言）后 0 failed。
+- **未做**：P1②（同函数 `g(f)` 特化）、P2 栈环境 fat closure、P3 堆环境（排期按 §6）。

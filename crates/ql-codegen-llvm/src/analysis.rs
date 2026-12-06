@@ -2128,7 +2128,7 @@ fn supported_direct_local_capturing_closure_locals_for_guard(
             continue;
         };
         let closure_decl = body.closure(*closure);
-        if closure_decl.capture_binding_locals.is_empty() {
+        if closure_decl.capture_bindings.is_empty() {
             continue;
         }
 
@@ -2142,6 +2142,9 @@ fn supported_direct_local_capturing_closure_locals_for_guard(
         }
         staged.insert(place.base, *closure);
         closure_spans.insert(place.base, closure_decl.span);
+        // Mirror the emitter's whitelist: the literal itself is callable
+        // directly at its defining site.
+        supported.insert(place.base, *closure);
     }
 
     for statement in body.statements() {

@@ -103,7 +103,7 @@ return run()
 "#,
     );
 
-    assert!(rendered.contains("store ptr null"));
+    assert!(!rendered.contains("store ptr null"));
     assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
     assert!(rendered.contains("call i64 @ql_test_module_0_main__closure0("));
     assert!(!rendered.contains("load ptr, ptr %l2_run"));
@@ -125,7 +125,7 @@ return alias()
 "#,
     );
 
-    assert!(rendered.contains("store ptr null"));
+    assert!(!rendered.contains("store ptr null"));
     assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
     assert!(rendered.contains("call i64 @ql_test_module_0_main__closure0("));
     assert!(
@@ -146,7 +146,7 @@ return alias()
 "#,
     );
 
-    assert!(rendered.contains("store ptr null"));
+    assert!(!rendered.contains("store ptr null"));
     assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
     assert!(rendered.contains("call i64 @ql_test_module_0_main__closure0("));
     assert!(
@@ -168,7 +168,7 @@ return alias()
 "#,
     );
 
-    assert!(rendered.contains("store ptr null"));
+    assert!(!rendered.contains("store ptr null"));
     assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
     assert!(rendered.contains("call i64 @ql_test_module_0_main__closure0("));
     assert!(

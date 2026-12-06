@@ -653,7 +653,6 @@ fn executable_examples_build_and_run() {
             name: "sync_string_concat_unicode",
             source_relative: "ramdon_tests/executable_examples/131_sync_string_concat_unicode.ql",
             expected_exit: 42,
-        }
         },
     ];
 

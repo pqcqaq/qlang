@@ -119,7 +119,9 @@ impl<'a> BodyAnalyzer<'a> {
                 LocalOrigin::Receiver => {
                     receiver_local = Some(local_id);
                 }
-                LocalOrigin::ReturnSlot | LocalOrigin::Temp { .. } => {}
+                LocalOrigin::CapturedParam { .. }
+                | LocalOrigin::ReturnSlot
+                | LocalOrigin::Temp { .. } => {}
             }
         }
 
@@ -620,7 +622,9 @@ impl<'a> BodyAnalyzer<'a> {
                     self.read_place(states, refinements, place, span, reporter);
                 }
             }
-            StatementKind::BindPattern { pattern, source, .. } => {
+            StatementKind::BindPattern {
+                pattern, source, ..
+            } => {
                 // Binding through a pattern takes the value by value, so a type with
                 // a `Drop` implementation moves into the binding instead of copying.
                 let mut reporter = reporter;
@@ -1932,6 +1936,7 @@ impl<'a> BodyAnalyzer<'a> {
                 Param::Receiver(_) => self.receiver_ty.clone(),
             },
             LocalOrigin::Receiver => self.receiver_ty.clone(),
+            LocalOrigin::CapturedParam { .. } => None,
             LocalOrigin::ReturnSlot | LocalOrigin::Temp { .. } => None,
         }
     }

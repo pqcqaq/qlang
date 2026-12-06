@@ -3531,6 +3531,10 @@ impl<'a> ModuleEmitter<'a> {
                 LocalOrigin::Param { index } => {
                     signature.params.get(*index).map(|param| param.ty.clone())
                 }
+                LocalOrigin::CapturedParam { position, .. } => signature
+                    .params
+                    .get(*position)
+                    .map(|param| param.ty.clone()),
                 LocalOrigin::Binding(hir_local) => self
                     .input
                     .typeck
@@ -4263,7 +4267,7 @@ impl<'a> ModuleEmitter<'a> {
                 let closure = ctx.body.closure(*closure);
                 if closure.lowered_body.is_none() {
                     ctx.diagnostics
-                        .push(self.capturing_closure_diagnostic(closure.span));
+                        .push(self.cannot_lower_capturing_closure_diagnostic(closure.span));
                     None
                 } else {
                     self.input.typeck.expr_ty(closure.expr).cloned()

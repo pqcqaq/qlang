@@ -20,7 +20,7 @@ mod module;
 mod operand;
 mod scope;
 
-pub use closure::{ClosureCapture, ClosureDecl};
+pub use closure::{CaptureBinding, ClosureCapture, ClosureDecl};
 pub use decl::{
     BasicBlock, LocalDecl, LocalKind, LocalOrigin, MatchArmTarget, Statement, StatementKind,
     Terminator, TerminatorKind,

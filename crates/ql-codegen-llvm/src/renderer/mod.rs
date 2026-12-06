@@ -142,6 +142,28 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
     ) {
         match &statement.kind {
             StatementKind::Assign { place, value } => {
+                // 捕获闭包值没有单指针表示：能直接特化的调用点由
+                // `render_direct_local_capturing_closure_call` 消费捕获，
+                // 其余逃逸位置在准备阶段就被诊断拒绝。这里不再生成
+                // `store ptr null` 来承载闭包值（RFC §5 P0 [IR]）。
+                if let Rvalue::Closure {
+                    closure: closure_id,
+                } = value
+                    && !self.body.closure(*closure_id).capture_bindings.is_empty()
+                {
+                    if !self
+                        .prepared
+                        .direct_local_capturing_closures
+                        .values()
+                        .any(|direct| *direct == *closure_id)
+                    {
+                        self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
+                            statement.span,
+                            "capturing closure value reached the LLVM IR backend without a proven direct call site",
+                        ));
+                    }
+                    return;
+                }
                 let expected_ty = self.prepared_place_type(place, statement.span);
                 let target_is_void = expected_ty.as_ref().is_some_and(is_void_ty);
                 if let Some(rendered) = self.render_rvalue(
@@ -5429,6 +5451,16 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     }
                 } else {
                     let callee = self.render_operand(output, callee, span);
+                    // 捕获闭包值在 LLVM IR 里没有运行时表示（`null` 只是一个
+                    // 哨兵）。正常路径由准备阶段拦截；这里把它当内部错误，
+                    // 绝不 emit `call null`（RFC §5 P0 [IR] / 最后防线）。
+                    if callee.repr == "null" {
+                        self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
+                            span,
+                            "LLVM IR backend reached an indirect call through a capturing closure value, which has no runtime representation",
+                        ));
+                        return None;
+                    }
                     let Ty::Callable { params, ret } = &callee.ty else {
                         panic!(
                             "prepared calls should only contain direct resolved callees or callable operands"
@@ -5725,7 +5757,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 Some(LoweredValue {
                     ty,
                     llvm_ty: "ptr".to_owned(),
-                    repr: if closure.capture_binding_locals.is_empty() {
+                    repr: if closure.capture_bindings.is_empty() {
                         format!(
                             "@{}",
                             closure_llvm_name(&self.prepared.signature.llvm_name, closure_id)

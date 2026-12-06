@@ -291,11 +291,11 @@ stdlib 里 **0 个 `trait` 声明**，所有抽象靠具体类型 + 自由函数
 
 ### 5.1 动机（证据）
 
-- 解析已支持闭包（`crates/ql-parser/src/parser/expr.rs:311-348`；`CallArg::Named` 相邻），但后端只支持极窄子集：
-  - 捕获标量、同函数内赋值后立即调用：`let n = 5; let add = (x: Int) => x + n; add(37)` → 42（探针 `cLocalCall`）。
-  - **逃逸捕获失败**：捕获闭包作为实参传给另一个函数 → `LLVM IR backend foundation currently only supports a narrow non-'move' capturing-closure subset ... through the currently shipped ordinary/control-flow and cleanup/guard-call roots`（`crates/ql-codegen-llvm/src/emitter/closures.rs:342`）。
-  - **`move` 闭包失败**：`move (x: Int) => x + n` 同一条错（`closures.rs:86` 另一处文案）。
-  - **立即调用捕获闭包直接崩溃**：`((x: Int) => x + n)(37)` → exit `-1073741819`（0xC0000005 访问违例），无诊断（探针 `cDirect`）。这是**编译器 bug 级**问题，用户视角是"程序随机崩溃"。
+- 解析已支持闭包（`crates/ql-parser/src/parser/expr.rs:311-348`；`CallArg::Named` 相邻）。后端支持面（**2026-12-07 更新，M5 P0/P1 已落地**）：
+  - 捕获不可变标量局部绑定或**函数参数**，且闭包只在定义函数内被直接调用：`let n = 5; let add = (x: Int) => x + n; add(37)` → 42（探针 `cLocalCall`）；闭包字面量**立即调用** `((x: Int) => x + n)(37)` → 42（探针 `cDirect`，旧版是崩溃）。
+  - **逃逸捕获给明确诊断**：捕获闭包作实参、作返回值、进数组/结构体、循环内逃逸 → `capturing_closure_diagnostic` 的文案（`crates/ql-codegen-llvm/src/emitter/closures.rs`），不再生成 `call null`。
+  - **`move` 闭包 / 捕获可变绑定给明确诊断**：`cannot lower this capturing closure yet: ... `move` closures and closures that capture mutable or pattern-bound locals are not supported yet`。
+  - **立即调用崩溃已修复**：旧版 `((x: Int) => x + n)(37)` → exit `-1073741819`；现在返回 42，未满足白名单的捕获闭包值在 codegen 前被明确拒绝。
 - stdlib 被迫绕开闭包：
   - `array.any/all/sort` 接收函数指针 `(T) -> Bool` / `(T, T) -> Bool`（`array/src/lib.ql:63`、`:72`、`:93`），**不能捕获比较配置**，用户只能写顶层函数 + 全局/参数传值。
   - `task.spawn_blocking(function: (*mut U8) -> Void, env: *mut U8)`（`task/src/lib.ql:48`）——手动把环境和函数拆开，就是"没有捕获闭包"的替身。
@@ -324,7 +324,7 @@ stdlib 里 **0 个 `trait` 声明**，所有抽象靠具体类型 + 自由函数
 
 ### 5.4 工作量
 
-**L（3–5 周）**：parser/AST 1 人日；typeck/捕获检查 5 人日；MIR lifting 6 人日；codegen ABI 8 人日；borrowck 与回归 5 人日；崩溃修复 2 人日。可与 M2a 并行（都动 codegen，需协调同一批 emitter 测试）。
+**L（3–5 周）**：parser/AST 1 人日；typeck/捕获检查 5 人日；MIR lifting 6 人日；codegen ABI 8 人日；borrowck 与回归 5 人日；崩溃修复 2 人日。可与 M2a 并行（都动 codegen，需协调同一批 emitter 测试）。**2026-12-07 进展**：P0（崩溃止血 + 诊断）与 P1①（立即调用特化）+ D3（放宽捕获参数）已落地，44 探针矩阵 7 行改善、0 回归；P1②（同函数 `g(f)` 特化）与 P2/P3 未动。
 
 ### 5.5 风险
 
@@ -339,16 +339,16 @@ stdlib 里 **0 个 `trait` 声明**，所有抽象靠具体类型 + 自由函数
 | --- | --- | --- |
 | 无捕获闭包 → 函数指针 | ✅ | ✅ |
 | 捕获闭包同函数内立即使用 | ✅ | ✅ |
-| 捕获闭包作为实参传出 | ❌ | ✅（同函数/跨函数） |
-| `move` 闭包 | ❌ | ✅ |
-| 立即调用捕获闭包 | 💥 崩溃 | ✅ |
-| `array.any/all/sort` 捕获 | ❌ | ✅（API 不变，闭包可用） |
+| 捕获闭包作为实参传出 | ❌（明确诊断） | ✅（同函数/跨函数） |
+| `move` 闭包 | ❌（明确诊断） | ✅ |
+| 立即调用捕获闭包 | ✅（不再崩溃） | ✅ |
+| `array.any/all/sort` 捕获 | ❌（明确诊断） | ✅（API 不变，闭包可用） |
 | `task.spawn_blocking` 简化 | ❌ | ✅（后续可加 `spawn(move || ..)`） |
 | 现有无捕获 API 用例 | ✅ | ✅ 不回归 |
 
 ### 5.7 验收信号
 
-`((x: Int) => x + n)(37)` 返回正确值而非崩溃；`array.any(values, (v) => v > limit)` 可编译运行；`let f = move || n + 1; f()` 通过；无捕获闭包赋给 `(Int) -> Int` 变量后传参通过。
+`((x: Int) => x + n)(37)` 返回正确值而非崩溃（**2026-12-07 已达成**）；捕获函数参数的闭包（`p05`）返回正确值；`array.any(values, (v) => v > limit)` 仍报明确诊断（P2）；`let f = move || n + 1; f()` 仍报明确诊断（P3）；无捕获闭包赋给 `(Int) -> Int` 变量后传参通过。
 
 ---
 
