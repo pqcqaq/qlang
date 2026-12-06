@@ -1100,6 +1100,7 @@ fn main() -> Int {
 
 - `for` 用于定长数组、同元素类型的元组与 `String`（按字节，每轮一个 `Int`）。`for value in 0` 在类型检查就报 “cannot iterate over a value of type `Int`”
 - `loop` 是语句。`let x = loop { break 1 }` 会解析失败
+- 循环体是语句位置：体尾表达式的值被丢弃，所以体尾 `if/else` **不要求两个分支同型**（`while`、`loop`、`for` 都一样，实测于 2026-12-06）。例如 then 分支尾是 `count = count + 1`（`Int`）、else 分支尾是 `flag = false`（`Bool`）是合法的；在取值位置（如 `let x: Int = if ...`）两个分支仍必须同型，否则报 ``if branches must produce a consistent type``。
 
 ### 控制语句
 

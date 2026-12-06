@@ -1269,12 +1269,12 @@ impl<'a> Checker<'a> {
             StmtKind::While { condition, body } => {
                 self.check_bool_condition(*condition, "while condition");
                 self.loop_depth += 1;
-                self.check_block(*body);
+                self.check_block_statement_scoped(*body);
                 self.loop_depth -= 1;
             }
             StmtKind::Loop { body } => {
                 self.loop_depth += 1;
-                self.check_block(*body);
+                self.check_block_statement_scoped(*body);
                 self.loop_depth -= 1;
             }
             StmtKind::For {
@@ -1300,7 +1300,7 @@ impl<'a> Checker<'a> {
                     self.iterable_item_ty(&iterable_ty, *is_await, self.module.stmt(stmt_id).span);
                 self.bind_pattern(*pattern, &item_ty);
                 self.loop_depth += 1;
-                self.check_block(*body);
+                self.check_block_statement_scoped(*body);
                 self.loop_depth -= 1;
             }
             StmtKind::Expr { expr, .. } => {
@@ -1691,6 +1691,14 @@ impl<'a> Checker<'a> {
         if let Some(tail) = block.tail {
             self.check_expr_statement(tail);
         }
+    }
+
+    /// 语句位置的块不产生值：块尾表达式按语句检查（不与其他分支统一类型），
+    /// 但仍按块压入/弹出任务句柄表——循环体每轮都开一个新的句柄作用域（T-07）。
+    fn check_block_statement_scoped(&mut self, block_id: BlockId) {
+        self.task_handle_scopes.push(Vec::new());
+        self.check_block_statement(block_id);
+        self.finish_task_handle_scope();
     }
 
     fn check_expr(&mut self, expr_id: ExprId, expected: Option<&Ty>) -> Ty {

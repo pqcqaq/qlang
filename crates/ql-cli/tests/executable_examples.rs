@@ -579,6 +579,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/115_const_array_repeat_length.ql",
             expected_exit: 41,
         },
+        ExecutableExampleCase {
+            name: "loop_body_tail_if_statement",
+            source_relative: "ramdon_tests/executable_examples/116_loop_body_tail_if_statement.ql",
+            expected_exit: 31,
+        },
     ];
 
     assert_example_cases_run(

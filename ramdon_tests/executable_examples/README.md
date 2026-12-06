@@ -109,6 +109,7 @@ The regression test `executable_examples_build_and_run` builds each listed file 
 | `111_extend_array_length_methods.ql` | W2 implicit-generic `extend` blocks on arrays: `extend [Int; N]` and `extend [T, N] [T; N]` methods instantiate per receiver length | `79` |
 | `114_const_array_length_field.ql` | module-level `const CAP: Int = 4` used as an array length in a struct field/parameter position: HIR folds it to `[Int; 4]`, so the backend no longer rejects the return type | `41` |
 | `115_const_array_repeat_length.ql` | module-level `const CAP: Int = 5` used as the length of a repeat array literal (`[1; CAP]`) and of the matching `[Int; CAP]` annotation: both fold to 5 instead of failing the "must be an array length generic" check | `41` |
+| `116_loop_body_tail_if_statement.ql` | loop bodies are statement positions: a tail `if/else` with mismatched branch values (`Int` vs `Bool`) no longer poisons the loop with "if branches must produce a consistent type" | `31` |
 
 Async program-surface examples live in `ramdon_tests/async_program_surface_examples/`.
 

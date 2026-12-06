@@ -165,6 +165,56 @@ fn main(flag: Bool) -> String {
 }
 
 #[test]
+fn accepts_discarded_if_statement_branch_values_in_loop_bodies() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn main() -> Int {
+    var total: Int = 0
+    var flag: Bool = true
+    while total < 3 {
+        if total < 3 {
+            total = total + 1
+        } else {
+            flag = false
+        }
+    }
+    for value in [1, 2, 3] {
+        if value > 0 {
+            total = total + value
+        } else {
+            flag = false
+        }
+    }
+    return total
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.is_empty(),
+        "expected loop-body tail `if` statements to type-check like statement-position `if`, got {diagnostics:?}"
+    );
+}
+
+#[test]
+fn reports_value_position_if_branch_type_mismatch() {
+    let diagnostics = diagnostic_messages(
+        r#"
+fn pick(flag: Bool) -> Int {
+    let value: Int = if flag { 1 } else { true }
+    return value
+}
+"#,
+    );
+
+    assert!(
+        diagnostics.iter().any(|message| message
+            .starts_with("if branches must produce a consistent type, found `Int` and `Bool`")),
+        "expected value-position `if` branches to still require one type, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn accepts_const_backed_array_lengths_in_type_positions() {
     let diagnostics = diagnostic_messages(
         r#"
