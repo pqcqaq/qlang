@@ -1580,7 +1580,15 @@ impl<'a> BodyBuilder<'a> {
             } => {
                 let iterable_expr = *iterable;
                 let (current, iterable) = self.lower_expr_to_operand(*iterable, current, scope);
-                let consume = self.for_consume_plan(iterable_expr, &iterable, *pattern, *is_await);
+                let (iterable, consume) = self.prepare_for_consume(
+                    current,
+                    scope,
+                    iterable_expr,
+                    iterable,
+                    *pattern,
+                    *is_await,
+                    stmt.span,
+                );
                 let header = self.new_block(stmt.span);
                 let body_entry = self.new_block(self.hir.block(*body).span);
                 let exit = self.new_block(stmt.span);
@@ -1682,18 +1690,7 @@ impl<'a> BodyBuilder<'a> {
             .expr_ty(iterable_expr)
             .cloned()
             .or_else(|| self.local_ty(place.base))?;
-        let element_ty = match &iterable_ty {
-            Ty::Array { element, len } if len.as_known().is_some() => element.as_ref().clone(),
-            Ty::Tuple(items)
-                if !items.is_empty()
-                    && items.iter().skip(1).all(|item| {
-                        item.compatible_with(&items[0]) && items[0].compatible_with(item)
-                    }) =>
-            {
-                items[0].clone()
-            }
-            _ => return None,
-        };
+        let element_ty = self.iterable_element_ty(&iterable_ty)?;
         // A generic element type only owns something once an instantiation pins
         // it down; the per-instantiation decision is a later milestone, so a
         // generic body keeps the copy path.
@@ -1708,6 +1705,122 @@ impl<'a> BodyBuilder<'a> {
             iterable_ty,
             element_ty,
         })
+    }
+
+    /// The element type a `for` loop yields for `iterable_ty`, when the
+    /// lowering knows how to walk it: fixed-length arrays and homogeneous
+    /// tuples.
+    fn iterable_element_ty(&self, iterable_ty: &Ty) -> Option<Ty> {
+        match iterable_ty {
+            Ty::Array { element, len } if len.as_known().is_some() => Some(element.as_ref().clone()),
+            Ty::Tuple(items)
+                if !items.is_empty()
+                    && items.iter().skip(1).all(|item| {
+                        item.compatible_with(&items[0]) && items[0].compatible_with(item)
+                    }) =>
+            {
+                Some(items[0].clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The consuming plan for a projected iterable (`for item in holder.items`
+    /// or `for item in self.pair`).
+    ///
+    /// The consume path hands a *whole local* to the loop: it clears that
+    /// local's drop flag and lets `DropRemaining` finish the elements the loop
+    /// never reaches from a runtime index. A projection has no flag of its own,
+    /// and clearing the container's per-leaf flags from inside the loop would
+    /// need a runtime index, which the static leaf paths cannot name. So the
+    /// caller first moves the projected value into a fresh temporary local and
+    /// then reuses the whole-local path unchanged (see `prepare_for_consume`).
+    ///
+    /// Only static projection paths are accepted. A dynamic index or a `Deref`
+    /// names storage that a partial move cannot track, so those keep the copy
+    /// path.
+    fn projected_for_consume_plan(
+        &self,
+        iterable_expr: ExprId,
+        iterable: &Operand,
+        pattern: PatternId,
+        is_await: bool,
+    ) -> Option<ForLoopConsume> {
+        if is_await {
+            return None;
+        }
+        let Operand::Place(place) = iterable else {
+            return None;
+        };
+        if place.projections.is_empty() {
+            return None;
+        }
+        self.static_path_of_place(place)?;
+        if matches!(self.body.local(place.base).kind, LocalKind::Static { .. }) {
+            return None;
+        }
+        if self.collect_binding_locals(pattern).is_empty() {
+            return None;
+        }
+        let iterable_ty = self.typeck.expr_ty(iterable_expr).cloned()?;
+        let element_ty = self.iterable_element_ty(&iterable_ty)?;
+        if element_ty.contains_generic() {
+            return None;
+        }
+        if !self.typeck.drop_impls().contains_ty(&element_ty) {
+            return None;
+        }
+        Some(ForLoopConsume {
+            iterable: place.clone(),
+            iterable_ty,
+            element_ty,
+        })
+    }
+
+    /// Plan how a `for` loop takes ownership of its iterable, materializing a
+    /// projected iterable into a temporary local when needed.
+    fn prepare_for_consume(
+        &mut self,
+        current: BasicBlockId,
+        scope: ScopeId,
+        iterable_expr: ExprId,
+        iterable: Operand,
+        pattern: PatternId,
+        is_await: bool,
+        span: ql_span::Span,
+    ) -> (Operand, Option<ForLoopConsume>) {
+        if let Some(plan) = self.for_consume_plan(iterable_expr, &iterable, pattern, is_await) {
+            return (iterable, Some(plan));
+        }
+        let Some(plan) =
+            self.projected_for_consume_plan(iterable_expr, &iterable, pattern, is_await)
+        else {
+            return (iterable, None);
+        };
+        // 投影 iterable 先整体搬进一个临时局部：后续消费路径只认整值局部。
+        // 若这次搬移不合法（借用的接收者、根类型自带 `Drop`、动态下标），
+        // M6b2 的部分移动诊断会在 borrowck 阶段精确拒绝它——这正是本里程碑
+        // 要的结果，而不是运行期双析构。
+        let moved = plan.iterable;
+        let temp = self.alloc_temp(scope, span);
+        self.push_statement(
+            current,
+            span,
+            StatementKind::Assign {
+                place: Place::local(temp),
+                value: Rvalue::Use(Operand::Place(moved.clone())),
+            },
+        );
+        self.emit_move_clears(current, &Operand::Place(moved));
+        let iterable = Place::local(temp);
+        (
+            Operand::Place(iterable.clone()),
+            Some(ForLoopConsume {
+                iterable,
+                iterable_ty: plan.iterable_ty,
+                element_ty: plan.element_ty,
+            }),
+        )
     }
 
     /// Move ownership of a `for` loop's iterable into the loop.
