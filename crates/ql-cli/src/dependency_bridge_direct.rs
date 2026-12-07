@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::build_plan::PrepareProjectTargetBuildError;
@@ -43,6 +44,32 @@ pub(crate) fn render_direct_dependency_bridge_items(
     source: &str,
     report_failure: bool,
 ) -> Result<RenderedDependencyBridgeItems, u8> {
+    render_direct_dependency_bridge_items_with_requirements(
+        command_label,
+        manifest_path,
+        source,
+        &BTreeMap::new(),
+        report_failure,
+    )
+}
+
+/// Renders the direct dependency bridge, seeded with type requirements the
+/// caller derives from sources other than the compiled unit.
+///
+/// The package-under-test bridge copies declarations of the package's own types
+/// into the test unit, and a copied declaration's field may name a type that is
+/// not mentioned in the test source at all (`Vec` used only inside a copied
+/// struct's field). Those declarations still need the dependency's extern type
+/// declaration in the unit, so the caller collects the field-type leaves and
+/// hands them over as `extra_type_requirements`, keyed exactly like the bridge's
+/// own requirement map: owner module path to type names.
+pub(crate) fn render_direct_dependency_bridge_items_with_requirements(
+    command_label: &str,
+    manifest_path: &Path,
+    source: &str,
+    extra_type_requirements: &BTreeMap<Vec<String>, BTreeSet<String>>,
+    report_failure: bool,
+) -> Result<RenderedDependencyBridgeItems, u8> {
     let value_declarations = render_direct_dependency_public_value_declarations(
         command_label,
         manifest_path,
@@ -57,6 +84,10 @@ pub(crate) fn render_direct_dependency_bridge_items(
         report_failure,
     )?;
     let mut required_types_by_module_path = value_declarations.required_types_by_module_path;
+    extend_dependency_bridge_name_requirements(
+        &mut required_types_by_module_path,
+        extra_type_requirements,
+    );
     extend_dependency_bridge_name_requirements(
         &mut required_types_by_module_path,
         &function_forwarders.required_types_by_module_path,

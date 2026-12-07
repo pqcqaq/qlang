@@ -14,7 +14,9 @@ use crate::build_source_rewrites::render_local_generic_function_specializations;
 use crate::cli_utils::normalize_path;
 use crate::dependency_bridge_direct::{
     render_direct_dependency_bridge_items, render_direct_dependency_bridge_items_quiet,
+    render_direct_dependency_bridge_items_with_requirements,
 };
+use crate::dependency_bridge_modules::package_under_test_imported_type_requirements;
 use crate::dependency_bridge_package_under_test::render_package_under_test_bridge_items;
 use crate::dependency_bridge_public_export_wrappers::{
     render_public_dependency_function_export_wrappers,
@@ -112,10 +114,25 @@ pub(crate) fn prepare_project_test_target_build(
     let additional_link_inputs =
         project_test_link_inputs(&build_plan, dependency_options, profile_overridden);
     let source = read_project_source_for_build(path, None, false, report_failure)?;
-    let mut bridge_items = render_direct_dependency_bridge_items(
+    let extra_type_requirements = match workspace_members
+        .iter()
+        .find(|member| normalize_path(&member.member_manifest_path) == normalize_path(manifest_path))
+    {
+        Some(member) => {
+            package_under_test_imported_type_requirements(
+                command_label,
+                member,
+                &source,
+                report_failure,
+            )?
+        }
+        None => std::collections::BTreeMap::new(),
+    };
+    let mut bridge_items = render_direct_dependency_bridge_items_with_requirements(
         command_label,
         manifest_path,
         &source,
+        &extra_type_requirements,
         report_failure,
     )?;
     bridge_items.append_items(render_package_under_test_bridge_items(
