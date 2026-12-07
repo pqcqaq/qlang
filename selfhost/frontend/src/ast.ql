@@ -127,171 +127,11 @@ pub enum AstNodeKind {
 const KIND_COUNT: Int = 79
 
 fn kind_order() -> [AstNodeKind; 79] {
-    return [
-        AstNodeKind.Package,
-        AstNodeKind.Use,
-        AstNodeKind.UseItem,
-        AstNodeKind.Path,
-        AstNodeKind.PathSegment,
-        AstNodeKind.Function,
-        AstNodeKind.ParamRegular,
-        AstNodeKind.ParamReceiver,
-        AstNodeKind.GenericParam,
-        AstNodeKind.WherePredicate,
-        AstNodeKind.Const,
-        AstNodeKind.Static,
-        AstNodeKind.Struct,
-        AstNodeKind.Field,
-        AstNodeKind.Enum,
-        AstNodeKind.EnumVariant,
-        AstNodeKind.Trait,
-        AstNodeKind.Impl,
-        AstNodeKind.Extend,
-        AstNodeKind.TypeAlias,
-        AstNodeKind.ExternBlock,
-        AstNodeKind.TypePointer,
-        AstNodeKind.TypeArray,
-        AstNodeKind.TypeNamed,
-        AstNodeKind.TypeTuple,
-        AstNodeKind.TypeCallable,
-        AstNodeKind.Block,
-        AstNodeKind.StmtLet,
-        AstNodeKind.StmtReturn,
-        AstNodeKind.StmtDefer,
-        AstNodeKind.StmtBreak,
-        AstNodeKind.StmtContinue,
-        AstNodeKind.StmtWhile,
-        AstNodeKind.StmtLoop,
-        AstNodeKind.StmtFor,
-        AstNodeKind.StmtExpr,
-        AstNodeKind.ExprName,
-        AstNodeKind.ExprInteger,
-        AstNodeKind.ExprString,
-        AstNodeKind.ExprBool,
-        AstNodeKind.ExprNone,
-        AstNodeKind.ExprTuple,
-        AstNodeKind.ExprArray,
-        AstNodeKind.ExprRepeatArray,
-        AstNodeKind.ExprBlock,
-        AstNodeKind.ExprUnsafe,
-        AstNodeKind.ExprGo,
-        AstNodeKind.ExprScope,
-        AstNodeKind.ExprIf,
-        AstNodeKind.ExprMatch,
-        AstNodeKind.ExprClosure,
-        AstNodeKind.ExprCall,
-        AstNodeKind.ExprMember,
-        AstNodeKind.ExprBracket,
-        AstNodeKind.ExprStructLiteral,
-        AstNodeKind.ExprBinary,
-        AstNodeKind.ExprUnary,
-        AstNodeKind.ExprQuestion,
-        AstNodeKind.ExprCast,
-        AstNodeKind.ExprSizeOf,
-        AstNodeKind.MatchArm,
-        AstNodeKind.CallArgPositional,
-        AstNodeKind.CallArgNamed,
-        AstNodeKind.StructLiteralField,
-        AstNodeKind.ClosureParam,
-        AstNodeKind.PatternName,
-        AstNodeKind.PatternOr,
-        AstNodeKind.PatternTuple,
-        AstNodeKind.PatternArray,
-        AstNodeKind.PatternPath,
-        AstNodeKind.PatternTupleStruct,
-        AstNodeKind.PatternStruct,
-        AstNodeKind.PatternInteger,
-        AstNodeKind.PatternRange,
-        AstNodeKind.PatternString,
-        AstNodeKind.PatternBool,
-        AstNodeKind.PatternNone,
-        AstNodeKind.PatternWildcard,
-        AstNodeKind.PatternField,
-    ]
+    return [AstNodeKind.Package, AstNodeKind.Use, AstNodeKind.UseItem, AstNodeKind.Path, AstNodeKind.PathSegment, AstNodeKind.Function, AstNodeKind.ParamRegular, AstNodeKind.ParamReceiver, AstNodeKind.GenericParam, AstNodeKind.WherePredicate, AstNodeKind.Const, AstNodeKind.Static, AstNodeKind.Struct, AstNodeKind.Field, AstNodeKind.Enum, AstNodeKind.EnumVariant, AstNodeKind.Trait, AstNodeKind.Impl, AstNodeKind.Extend, AstNodeKind.TypeAlias, AstNodeKind.ExternBlock, AstNodeKind.TypePointer, AstNodeKind.TypeArray, AstNodeKind.TypeNamed, AstNodeKind.TypeTuple, AstNodeKind.TypeCallable, AstNodeKind.Block, AstNodeKind.StmtLet, AstNodeKind.StmtReturn, AstNodeKind.StmtDefer, AstNodeKind.StmtBreak, AstNodeKind.StmtContinue, AstNodeKind.StmtWhile, AstNodeKind.StmtLoop, AstNodeKind.StmtFor, AstNodeKind.StmtExpr, AstNodeKind.ExprName, AstNodeKind.ExprInteger, AstNodeKind.ExprString, AstNodeKind.ExprBool, AstNodeKind.ExprNone, AstNodeKind.ExprTuple, AstNodeKind.ExprArray, AstNodeKind.ExprRepeatArray, AstNodeKind.ExprBlock, AstNodeKind.ExprUnsafe, AstNodeKind.ExprGo, AstNodeKind.ExprScope, AstNodeKind.ExprIf, AstNodeKind.ExprMatch, AstNodeKind.ExprClosure, AstNodeKind.ExprCall, AstNodeKind.ExprMember, AstNodeKind.ExprBracket, AstNodeKind.ExprStructLiteral, AstNodeKind.ExprBinary, AstNodeKind.ExprUnary, AstNodeKind.ExprQuestion, AstNodeKind.ExprCast, AstNodeKind.ExprSizeOf, AstNodeKind.MatchArm, AstNodeKind.CallArgPositional, AstNodeKind.CallArgNamed, AstNodeKind.StructLiteralField, AstNodeKind.ClosureParam, AstNodeKind.PatternName, AstNodeKind.PatternOr, AstNodeKind.PatternTuple, AstNodeKind.PatternArray, AstNodeKind.PatternPath, AstNodeKind.PatternTupleStruct, AstNodeKind.PatternStruct, AstNodeKind.PatternInteger, AstNodeKind.PatternRange, AstNodeKind.PatternString, AstNodeKind.PatternBool, AstNodeKind.PatternNone, AstNodeKind.PatternWildcard, AstNodeKind.PatternField]
 }
 
 /// Dump spelling of every kind, same order as `kind_order`.
-const KIND_NAMES: [String; 79] = [
-    "Package",
-    "Use",
-    "UseItem",
-    "Path",
-    "PathSegment",
-    "Function",
-    "ParamRegular",
-    "ParamReceiver",
-    "GenericParam",
-    "WherePredicate",
-    "Const",
-    "Static",
-    "Struct",
-    "Field",
-    "Enum",
-    "EnumVariant",
-    "Trait",
-    "Impl",
-    "Extend",
-    "TypeAlias",
-    "ExternBlock",
-    "TypePointer",
-    "TypeArray",
-    "TypeNamed",
-    "TypeTuple",
-    "TypeCallable",
-    "Block",
-    "StmtLet",
-    "StmtReturn",
-    "StmtDefer",
-    "StmtBreak",
-    "StmtContinue",
-    "StmtWhile",
-    "StmtLoop",
-    "StmtFor",
-    "StmtExpr",
-    "ExprName",
-    "ExprInteger",
-    "ExprString",
-    "ExprBool",
-    "ExprNone",
-    "ExprTuple",
-    "ExprArray",
-    "ExprRepeatArray",
-    "ExprBlock",
-    "ExprUnsafe",
-    "ExprGo",
-    "ExprScope",
-    "ExprIf",
-    "ExprMatch",
-    "ExprClosure",
-    "ExprCall",
-    "ExprMember",
-    "ExprBracket",
-    "ExprStructLiteral",
-    "ExprBinary",
-    "ExprUnary",
-    "ExprQuestion",
-    "ExprCast",
-    "ExprSizeOf",
-    "MatchArm",
-    "CallArgPositional",
-    "CallArgNamed",
-    "StructLiteralField",
-    "ClosureParam",
-    "PatternName",
-    "PatternOr",
-    "PatternTuple",
-    "PatternArray",
-    "PatternPath",
-    "PatternTupleStruct",
-    "PatternStruct",
-    "PatternInteger",
-    "PatternRange",
-    "PatternString",
-    "PatternBool",
-    "PatternNone",
-    "PatternWildcard",
-    "PatternField",
-]
+const KIND_NAMES: [String; 79] = ["Package", "Use", "UseItem", "Path", "PathSegment", "Function", "ParamRegular", "ParamReceiver", "GenericParam", "WherePredicate", "Const", "Static", "Struct", "Field", "Enum", "EnumVariant", "Trait", "Impl", "Extend", "TypeAlias", "ExternBlock", "TypePointer", "TypeArray", "TypeNamed", "TypeTuple", "TypeCallable", "Block", "StmtLet", "StmtReturn", "StmtDefer", "StmtBreak", "StmtContinue", "StmtWhile", "StmtLoop", "StmtFor", "StmtExpr", "ExprName", "ExprInteger", "ExprString", "ExprBool", "ExprNone", "ExprTuple", "ExprArray", "ExprRepeatArray", "ExprBlock", "ExprUnsafe", "ExprGo", "ExprScope", "ExprIf", "ExprMatch", "ExprClosure", "ExprCall", "ExprMember", "ExprBracket", "ExprStructLiteral", "ExprBinary", "ExprUnary", "ExprQuestion", "ExprCast", "ExprSizeOf", "MatchArm", "CallArgPositional", "CallArgNamed", "StructLiteralField", "ClosureParam", "PatternName", "PatternOr", "PatternTuple", "PatternArray", "PatternPath", "PatternTupleStruct", "PatternStruct", "PatternInteger", "PatternRange", "PatternString", "PatternBool", "PatternNone", "PatternWildcard", "PatternField"]
 
 /// Variant count of `AstNodeKind`; `kind_at(KIND_COUNT)` is `None`.
 pub fn level_kind_count() -> Int {
@@ -422,19 +262,33 @@ fn kind_or_default(index: Int) -> AstNodeKind {
 // ---- frozen flags ----------------------------------------------------------
 
 const FLAG_PUBLIC: Int = 1
+
 const FLAG_ASYNC: Int = 2
+
 const FLAG_UNSAFE: Int = 4
+
 const FLAG_MUTABLE: Int = 8
+
 const FLAG_FORMAT_STRING: Int = 16
+
 const FLAG_MOVE_CLOSURE: Int = 32
+
 const FLAG_TERMINATED: Int = 64
+
 const FLAG_EXTERN: Int = 128
+
 const FLAG_DATA: Int = 256
+
 const FLAG_OPAQUE: Int = 512
+
 const FLAG_REST: Int = 1024
+
 const FLAG_POINTER_CONST: Int = 2048
+
 const FLAG_IS_ALIGN: Int = 4096
+
 const FLAG_FOR_AWAIT: Int = 8192
+
 const FLAG_BOOL_VALUE: Int = 16384
 
 // Flag bits are module constants; the package root re-exports them as
@@ -512,85 +366,25 @@ pub fn level_vis_name(flags: Int) -> String {
 // ---- frozen operator / receiver codes --------------------------------------
 
 const BINARY_OP_COUNT: Int = 19
+
 const UNARY_OP_COUNT: Int = 7
+
 const RECEIVER_COUNT: Int = 5
 
 /// Operator spellings in code order (code 1..19 = index + 1).
-const BINARY_OP_TEXT: [String; 19] = [
-    "=",
-    "||",
-    "&&",
-    "|",
-    "^",
-    "&",
-    "<<",
-    ">>",
-    "+",
-    "-",
-    "*",
-    "/",
-    "%",
-    "==",
-    "!=",
-    ">",
-    ">=",
-    "<",
-    "<=",
-]
+const BINARY_OP_TEXT: [String; 19] = ["=", "||", "&&", "|", "^", "&", "<<", ">>", "+", "-", "*", "/", "%", "==", "!=", ">", ">=", "<", "<="]
 
 /// Dump spellings in code order.
-const BINARY_OP_NAMES: [String; 19] = [
-    "Assign",
-    "OrOr",
-    "AndAnd",
-    "BitOr",
-    "BitXor",
-    "BitAnd",
-    "Shl",
-    "Shr",
-    "Add",
-    "Sub",
-    "Mul",
-    "Div",
-    "Rem",
-    "EqEq",
-    "BangEq",
-    "Gt",
-    "GtEq",
-    "Lt",
-    "LtEq",
-]
+const BINARY_OP_NAMES: [String; 19] = ["Assign", "OrOr", "AndAnd", "BitOr", "BitXor", "BitAnd", "Shl", "Shr", "Add", "Sub", "Mul", "Div", "Rem", "EqEq", "BangEq", "Gt", "GtEq", "Lt", "LtEq"]
 
 /// Unary operator spellings in code order.
-const UNARY_OP_TEXT: [String; 7] = [
-    "!",
-    "~",
-    "-",
-    "await",
-    "spawn",
-    "*",
-    "&",
-]
+const UNARY_OP_TEXT: [String; 7] = ["!", "~", "-", "await", "spawn", "*", "&"]
 
 /// Unary op dump spellings in code order.
-const UNARY_OP_NAMES: [String; 7] = [
-    "Not",
-    "BitNot",
-    "Neg",
-    "Await",
-    "Spawn",
-    "Deref",
-    "AddressOf",
-]
+const UNARY_OP_NAMES: [String; 7] = ["Not", "BitNot", "Neg", "Await", "Spawn", "Deref", "AddressOf"]
 
 /// Receiver dump spellings in code order (1 = readonly .. 5 = shared).
-const RECEIVER_NAMES: [String; 5] = [
-    "readonly",
-    "mutable",
-    "move",
-    "exclusive",
-    "shared",
-]
+const RECEIVER_NAMES: [String; 5] = ["readonly", "mutable", "move", "exclusive", "shared"]
 
 /// Binary operator code for the spelling `text`, `0` when unknown.
 pub fn level_binary_op_code(text: StringView) -> Int {
@@ -697,11 +491,7 @@ impl AstArena {
         let edges: Vec[AstEdge] = Vec.new(8)
         var strings: Vec[String] = Vec.new(4)
         strings.push("")
-        return AstArena {
-            arena_nodes: nodes,
-            arena_edges: edges,
-            arena_strings: strings,
-        }
+        return AstArena { arena_nodes: nodes, arena_edges: edges, arena_strings: strings }
     }
 
     /// Number of live node slots; the id a new node will get is this value.
@@ -740,7 +530,9 @@ impl AstArena {
         if slot == empty {
             return AstNodeKind.Package
         }
-        return unsafe { (*slot).node_kind }
+        return unsafe {
+            (*slot).node_kind
+        }
     }
 
     pub fn node_start(&self, id: Int) -> Int {
@@ -749,7 +541,9 @@ impl AstArena {
         if slot == empty {
             return 0
         }
-        return unsafe { (*slot).node_start }
+        return unsafe {
+            (*slot).node_start
+        }
     }
 
     pub fn node_end(&self, id: Int) -> Int {
@@ -758,7 +552,9 @@ impl AstArena {
         if slot == empty {
             return 0
         }
-        return unsafe { (*slot).node_end }
+        return unsafe {
+            (*slot).node_end
+        }
     }
 
     /// Byte span of `id`; `Span(0, 0)` when the id is out of range.
@@ -774,7 +570,9 @@ impl AstArena {
         if slot == empty {
             return 0
         }
-        return unsafe { (*slot).node_aux_start }
+        return unsafe {
+            (*slot).node_aux_start
+        }
     }
 
     pub fn node_aux_end(&self, id: Int) -> Int {
@@ -783,7 +581,9 @@ impl AstArena {
         if slot == empty {
             return 0
         }
-        return unsafe { (*slot).node_aux_end }
+        return unsafe {
+            (*slot).node_aux_end
+        }
     }
 
     /// Second span of `id`; `Span(0, 0)` means "no second span".
@@ -799,7 +599,9 @@ impl AstArena {
         if slot == empty {
             return 0
         }
-        return unsafe { (*slot).node_flags }
+        return unsafe {
+            (*slot).node_flags
+        }
     }
 
     /// Whether bit `flag` is set on `id`.
@@ -815,7 +617,9 @@ impl AstArena {
         if slot == empty {
             return 0
         }
-        return unsafe { (*slot).node_detail }
+        return unsafe {
+            (*slot).node_detail
+        }
     }
 
     /// Borrowed view of the interned string `string_id`; out-of-range ids view
@@ -834,7 +638,9 @@ impl AstArena {
         if slot == empty {
             return empty_view()
         }
-        let text: String = unsafe { *slot }
+        let text: String = unsafe {
+            *slot
+        }
         return text.view()
     }
 
@@ -851,7 +657,9 @@ impl AstArena {
         if slot == empty {
             return 0 - 1
         }
-        return unsafe { (*slot).node_name }
+        return unsafe {
+            (*slot).node_name
+        }
     }
 
     /// Borrowed view of the node's interned text (`""` when absent).
@@ -867,7 +675,9 @@ impl AstArena {
         if slot == empty {
             return 0 - 1
         }
-        return unsafe { (*slot).node_text }
+        return unsafe {
+            (*slot).node_text
+        }
     }
 
     /// Number of direct children of `id`; `0` when the id is out of range.
@@ -877,7 +687,9 @@ impl AstArena {
         if slot == empty {
             return 0
         }
-        return unsafe { (*slot).node_child_count }
+        return unsafe {
+            (*slot).node_child_count
+        }
     }
 
     fn child_edge_id(&self, id: Int, index: Int) -> Int {
@@ -893,7 +705,9 @@ impl AstArena {
         if slot == empty {
             return 0 - 1
         }
-        var edge: Int = unsafe { (*slot).node_child_first }
+        var edge: Int = unsafe {
+            (*slot).node_child_first
+        }
         var remaining: Int = index
         let edges: Vec[AstEdge] = self.arena_edges
         while remaining > 0 && edge >= 0 {
@@ -902,7 +716,9 @@ impl AstArena {
             if edge_slot == no_edge {
                 return 0 - 1
             }
-            edge = unsafe { (*edge_slot).edge_next }
+            edge = (unsafe {
+                (*edge_slot).edge_next
+            })
             remaining = remaining - 1
         }
         return edge
@@ -920,7 +736,9 @@ impl AstArena {
         if edge_slot == no_edge {
             return 0 - 1
         }
-        return unsafe { (*edge_slot).edge_node }
+        return unsafe {
+            (*edge_slot).edge_node
+        }
     }
 
     /// Borrowed view of the child path label at `index`; `""` out of range.
@@ -935,7 +753,9 @@ impl AstArena {
         if edge_slot == no_edge {
             return empty_view()
         }
-        let label_id: Int = unsafe { (*edge_slot).edge_label }
+        let label_id: Int = unsafe {
+            (*edge_slot).edge_label
+        }
         return self.string_at(label_id)
     }
 
@@ -956,20 +776,7 @@ impl AstArena {
     pub fn node_new(var self, kind: AstNodeKind, start: Int, end: Int) -> Int {
         var nodes: Vec[AstNode] = self.arena_nodes
         let id: Int = nodes.len()
-        nodes.push(AstNode {
-            node_kind: kind,
-            node_start: start,
-            node_end: end,
-            node_aux_start: 0,
-            node_aux_end: 0,
-            node_flags: 0,
-            node_detail: 0,
-            node_name: 0 - 1,
-            node_text: 0 - 1,
-            node_child_first: 0 - 1,
-            node_child_tail: 0 - 1,
-            node_child_count: 0,
-        })
+        nodes.push(AstNode { node_kind: kind, node_start: start, node_end: end, node_aux_start: 0, node_aux_end: 0, node_flags: 0, node_detail: 0, node_name: 0 - 1, node_text: 0 - 1, node_child_first: 0 - 1, node_child_tail: 0 - 1, node_child_count: 0 })
         self.arena_nodes = nodes
         return id
     }
@@ -1067,7 +874,9 @@ impl AstArena {
         if slot == empty {
             return false
         }
-        let previous: Int = unsafe { (*slot).node_flags }
+        let previous: Int = unsafe {
+            (*slot).node_flags
+        }
         unsafe {
             (*slot).node_flags = previous | flag;
         }
@@ -1098,12 +907,10 @@ impl AstArena {
         let label_id: Int = self.intern(label)
         var edges: Vec[AstEdge] = self.arena_edges
         let edge_id: Int = edges.len()
-        edges.push(AstEdge {
-            edge_node: child,
-            edge_next: 0 - 1,
-            edge_label: label_id,
-        })
-        let tail: Int = unsafe { (*slot).node_child_tail }
+        edges.push(AstEdge { edge_node: child, edge_next: 0 - 1, edge_label: label_id })
+        let tail: Int = unsafe {
+            (*slot).node_child_tail
+        }
         if tail < 0 {
             unsafe {
                 (*slot).node_child_first = edge_id;
@@ -1118,7 +925,9 @@ impl AstArena {
                 (*tail_slot).edge_next = edge_id;
             }
         }
-        let count: Int = unsafe { (*slot).node_child_count }
+        let count: Int = unsafe {
+            (*slot).node_child_count
+        }
         unsafe {
             (*slot).node_child_tail = edge_id;
             (*slot).node_child_count = count + 1;
@@ -1138,13 +947,17 @@ impl AstArena {
 // { (*map.state) }` in std.hashmap) and a `var self` call on a local binding.
 
 fn handle_typed(handle: *mut U8) -> *mut AstArena {
-    let typed: *mut AstArena = unsafe { handle as *mut AstArena }
+    let typed: *mut AstArena = unsafe {
+        handle as *mut AstArena
+    }
     return typed
 }
 
 fn arena_read(handle: *mut U8) -> AstArena {
     let typed: *mut AstArena = handle_typed(handle)
-    let value: AstArena = unsafe { *typed }
+    let value: AstArena = unsafe {
+        *typed
+    }
     return value
 }
 
@@ -1181,15 +994,23 @@ pub fn arena_release(handle: *mut U8) -> Int {
         return 0 - 1
     }
     let typed: *mut AstArena = handle_typed(handle)
-    let strings: Vec[String] = unsafe { (*typed).arena_strings }
-    let nodes: Vec[AstNode] = unsafe { (*typed).arena_nodes }
-    let edges: Vec[AstEdge] = unsafe { (*typed).arena_edges }
+    let strings: Vec[String] = unsafe {
+        (*typed).arena_strings
+    }
+    let nodes: Vec[AstNode] = unsafe {
+        (*typed).arena_nodes
+    }
+    let edges: Vec[AstEdge] = unsafe {
+        (*typed).arena_edges
+    }
     var index: Int = 0
     while index < strings.len() {
         let slot: *mut String = strings.get(index)
         let no_slot: *mut String = none
         if slot != no_slot {
-            let owned: String = unsafe { *slot }
+            let owned: String = unsafe {
+                *slot
+            }
             let freed: Int = free_string(owned)
         }
         index = index + 1

@@ -19,7 +19,6 @@ use selfhost.frontend.span_lines_count as span_lines_count
 use selfhost.frontend.span_locate_text as span_locate_text
 use selfhost.frontend.span_slice_line as span_slice_line
 use selfhost.frontend.span_text_between as span_text_between
-
 use std.io.free_string as free_string
 use std.out.Line as Line
 use std.out.line_new as line_new

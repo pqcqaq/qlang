@@ -16,7 +16,6 @@
 
 use selfhost.frontend.LexOutput as LexOutput
 use selfhost.frontend.{lex_error_code, lex_new, token_kind_name}
-
 use std.io.free_string as free_string
 use std.out.Line as Line
 use std.out.line_new as line_new
@@ -38,16 +37,7 @@ fn same(actual: String, expected: String) -> Int {
 }
 
 /// One token row: dump kind name, byte span and `Token::text`.
-fn check_token(
-    kind: String,
-    start: Int,
-    end: Int,
-    text: String,
-    want_kind: String,
-    want_start: Int,
-    want_end: Int,
-    want_text: String,
-) -> Int {
+fn check_token(kind: String, start: Int, end: Int, text: String, want_kind: String, want_start: Int, want_end: Int, want_text: String) -> Int {
     var failures: Int = 0
     failures = failures + same(kind, want_kind)
     failures = failures + same(text, want_text)
@@ -57,16 +47,7 @@ fn check_token(
 }
 
 /// One trivia row: block flag, byte span and the comment's source slice.
-fn check_trivia(
-    block: Bool,
-    start: Int,
-    end: Int,
-    text: String,
-    want_block: Bool,
-    want_start: Int,
-    want_end: Int,
-    want_text: String,
-) -> Int {
+fn check_trivia(block: Bool, start: Int, end: Int, text: String, want_block: Bool, want_start: Int, want_end: Int, want_text: String) -> Int {
     var failures: Int = 0
     failures = failures + same(text, want_text)
     failures = failures + check(block == want_block)
@@ -76,16 +57,7 @@ fn check_trivia(
 }
 
 /// One diagnostic row: `E-LEX-N` code, byte span and the reference message.
-fn check_error(
-    code: String,
-    start: Int,
-    end: Int,
-    message: String,
-    want_code: String,
-    want_start: Int,
-    want_end: Int,
-    want_message: String,
-) -> Int {
+fn check_error(code: String, start: Int, end: Int, message: String, want_code: String, want_start: Int, want_end: Int, want_message: String) -> Int {
     var failures: Int = 0
     failures = failures + same(code, want_code)
     failures = failures + same(message, want_message)
@@ -447,7 +419,6 @@ fn check_hex_escape_errors() -> Int {
     failures = failures + check_token(token_kind_name(output.token_kind(0)), output.token_start(0), output.token_end(0), output.token_text(source.view(), 0), "Eof", 6, 6, "")
     output.free()
     let freed_source: Int = free_string(source)
-
     var short_builder: Line = line_new()
     let wrote_short_open: Int = short_builder.byte(34)
     let wrote_short_bs: Int = short_builder.byte(92)
@@ -561,7 +532,6 @@ fn check_escaped_identifier_errors() -> Int {
     failures = failures + check_error(lex_error_code(1), output.error_start(1), output.error_end(1), output.error_message(1), "E-LEX-2", 3, 4, "escaped identifier must start with a valid identifier character")
     output.free()
     let freed_source: Int = free_string(source)
-
     var unterminated_builder: Line = line_new()
     let wrote_unterminated_open: Int = unterminated_builder.byte(96)
     let wrote_unterminated_body: Int = unterminated_builder.text("ab")
@@ -600,7 +570,6 @@ fn check_format_string() -> Int {
     failures = failures + check_token(token_kind_name(output.token_kind(1)), output.token_start(1), output.token_end(1), output.token_text(source.view(), 1), "Eof", 6, 6, "")
     output.free()
     let freed_source: Int = free_string(source)
-
     let bare: String = "f"
     var bare_output: LexOutput = lex_new()
     let bare_count: Int = bare_output.lex_all(bare.view())
@@ -666,7 +635,6 @@ fn check_non_ascii_bytes() -> Int {
     failures = failures + check_error(lex_error_code(1), output.error_start(1), output.error_end(1), output.error_message(1), "E-LEX-2", 4, 5, unexpected_expected(169))
     output.free()
     let freed_source: Int = free_string(source)
-
     var string_builder: Line = line_new()
     let wrote_string_open: Int = string_builder.byte(34)
     let wrote_string_lead: Int = string_builder.byte(195)
@@ -684,7 +652,6 @@ fn check_non_ascii_bytes() -> Int {
     failures = failures + check_token(token_kind_name(string_output.token_kind(0)), string_output.token_start(0), string_output.token_end(0), string_output.token_text(string_source.view(), 0), "String", 0, 4, expected_text)
     string_output.free()
     let freed_string_source: Int = free_string(string_source)
-
     var comment_builder: Line = line_new()
     let wrote_comment_open: Int = comment_builder.text("/* ")
     let wrote_comment_lead: Int = comment_builder.byte(195)

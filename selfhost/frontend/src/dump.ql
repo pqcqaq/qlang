@@ -250,14 +250,7 @@ pub fn end_record() -> String {
 }
 
 /// A whole dump: `FILE`, `META`, the stage records, then `END`.
-pub fn document(
-    relative: String,
-    sha: String,
-    mode: String,
-    stage: String,
-    counts: String,
-    records: String,
-) -> String {
+pub fn document(relative: String, sha: String, mode: String, stage: String, counts: String, records: String) -> String {
     let head: String = file_record(relative)
     let meta: String = meta_record(sha, mode, stage, counts)
     let tail: String = end_record()

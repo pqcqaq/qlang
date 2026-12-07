@@ -104,14 +104,7 @@ pub fn end_record() -> String {
     return dump_end_record()
 }
 
-pub fn document(
-    relative: String,
-    sha: String,
-    mode: String,
-    stage: String,
-    counts: String,
-    records: String,
-) -> String {
+pub fn document(relative: String, sha: String, mode: String, stage: String, counts: String, records: String) -> String {
     return dump_document(relative, sha, mode, stage, counts, records)
 }
 

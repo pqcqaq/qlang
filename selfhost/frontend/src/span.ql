@@ -189,11 +189,7 @@ impl LineIndex {
 /// `ql_span::locate`: resolves both ends of `span` in `source`.
 pub fn locate(source: String, span: Span) -> SourceLocation {
     var index: LineIndex = LineIndex.new(source)
-    let location: SourceLocation = SourceLocation {
-        location_span: span,
-        location_start: index.line_col(span.start()),
-        location_end: index.line_col(span.end()),
-    }
+    let location: SourceLocation = SourceLocation { location_span: span, location_start: index.line_col(span.start()), location_end: index.line_col(span.end()) }
     index.free()
     return location
 }
@@ -367,7 +363,9 @@ fn start_of(starts: Vec[Int], line: Int) -> Int {
     if slot == empty {
         return 0 - 1
     }
-    let value: Int = unsafe { *slot }
+    let value: Int = unsafe {
+        *slot
+    }
     return value
 }
 

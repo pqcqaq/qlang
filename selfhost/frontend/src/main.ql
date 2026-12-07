@@ -143,14 +143,7 @@ fn written_status(written: Result[Int, IoError]) -> Int {
 }
 
 /// Render one dump and deliver it to stdout or to its `--out` artifact.
-fn deliver(
-    relative: String,
-    stage: String,
-    counts: String,
-    records: String,
-    out_dir: String,
-    has_out: Bool,
-) -> Int {
+fn deliver(relative: String, stage: String, counts: String, records: String, out_dir: String, has_out: Bool) -> Int {
     let digest: String = sha_placeholder()
     let mode: String = mode_source()
     let rendered: String = document(relative, digest, mode, stage, counts, records)

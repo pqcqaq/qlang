@@ -20,7 +20,6 @@ use selfhost.frontend.keyword_kind as keyword_kind
 use selfhost.frontend.punctuation_kind as punctuation_kind
 use selfhost.frontend.token_kind_at as token_kind_at
 use selfhost.frontend.token_kind_name as token_kind_name
-
 use std.io.free_string as free_string
 use std.option.Option as Option
 use std.out.Line as Line
@@ -29,199 +28,24 @@ use std.string.String.{view}
 
 /// Reference order of `TokenKind`: 83 rows, one per variant.
 const KIND_COUNT: Int = 83
-const KIND_NAMES: [String; 83] = [
-    "Eof",
-    "Ident",
-    "Int",
-    "String",
-    "FormatString",
-    "Package",
-    "Use",
-    "Pub",
-    "Const",
-    "Static",
-    "Let",
-    "Var",
-    "Fn",
-    "LegacyAsync",
-    "LegacyAwait",
-    "LegacySpawn",
-    "Defer",
-    "Return",
-    "Break",
-    "Continue",
-    "If",
-    "Else",
-    "Match",
-    "For",
-    "While",
-    "Loop",
-    "In",
-    "Where",
-    "Struct",
-    "Data",
-    "Enum",
-    "Trait",
-    "Impl",
-    "Extend",
-    "Type",
-    "Opaque",
-    "Extern",
-    "Unsafe",
-    "Is",
-    "As",
-    "Satisfies",
-    "NoneKw",
-    "TrueKw",
-    "FalseKw",
-    "SelfKw",
-    "MoveKw",
-    "LParen",
-    "RParen",
-    "LBrace",
-    "RBrace",
-    "LBracket",
-    "RBracket",
-    "Comma",
-    "Dot",
-    "DotDot",
-    "Colon",
-    "Semi",
-    "At",
-    "Arrow",
-    "FatArrow",
-    "Question",
-    "Eq",
-    "EqEq",
-    "Amp",
-    "AmpAmp",
-    "Pipe",
-    "PipePipe",
-    "Caret",
-    "Tilde",
-    "Bang",
-    "BangEq",
-    "Plus",
-    "Minus",
-    "Star",
-    "Slash",
-    "Percent",
-    "Lt",
-    "Gt",
-    "LtEq",
-    "GtEq",
-    "Shl",
-    "Shr",
-    "Underscore",
-]
+
+const KIND_NAMES: [String; 83] = ["Eof", "Ident", "Int", "String", "FormatString", "Package", "Use", "Pub", "Const", "Static", "Let", "Var", "Fn", "LegacyAsync", "LegacyAwait", "LegacySpawn", "Defer", "Return", "Break", "Continue", "If", "Else", "Match", "For", "While", "Loop", "In", "Where", "Struct", "Data", "Enum", "Trait", "Impl", "Extend", "Type", "Opaque", "Extern", "Unsafe", "Is", "As", "Satisfies", "NoneKw", "TrueKw", "FalseKw", "SelfKw", "MoveKw", "LParen", "RParen", "LBrace", "RBrace", "LBracket", "RBracket", "Comma", "Dot", "DotDot", "Colon", "Semi", "At", "Arrow", "FatArrow", "Question", "Eq", "EqEq", "Amp", "AmpAmp", "Pipe", "PipePipe", "Caret", "Tilde", "Bang", "BangEq", "Plus", "Minus", "Star", "Slash", "Percent", "Lt", "Gt", "LtEq", "GtEq", "Shl", "Shr", "Underscore"]
 
 /// Keyword spellings in reference `keyword_kind` arm order and, per row, the
 /// dump name of the kind the spelling must produce.
 const KEYWORD_COUNT: Int = 41
-const KEYWORD_TEXTS: [String; 41] = [
-    "package",
-    "use",
-    "pub",
-    "const",
-    "static",
-    "let",
-    "var",
-    "fn",
-    "async",
-    "await",
-    "spawn",
-    "defer",
-    "return",
-    "break",
-    "continue",
-    "if",
-    "else",
-    "match",
-    "for",
-    "while",
-    "loop",
-    "in",
-    "where",
-    "struct",
-    "data",
-    "enum",
-    "trait",
-    "impl",
-    "extend",
-    "type",
-    "opaque",
-    "extern",
-    "unsafe",
-    "is",
-    "as",
-    "satisfies",
-    "none",
-    "true",
-    "false",
-    "self",
-    "move",
-]
-const KEYWORD_KIND_NAMES: [String; 41] = [
-    "Package",
-    "Use",
-    "Pub",
-    "Const",
-    "Static",
-    "Let",
-    "Var",
-    "Fn",
-    "LegacyAsync",
-    "LegacyAwait",
-    "LegacySpawn",
-    "Defer",
-    "Return",
-    "Break",
-    "Continue",
-    "If",
-    "Else",
-    "Match",
-    "For",
-    "While",
-    "Loop",
-    "In",
-    "Where",
-    "Struct",
-    "Data",
-    "Enum",
-    "Trait",
-    "Impl",
-    "Extend",
-    "Type",
-    "Opaque",
-    "Extern",
-    "Unsafe",
-    "Is",
-    "As",
-    "Satisfies",
-    "NoneKw",
-    "TrueKw",
-    "FalseKw",
-    "SelfKw",
-    "MoveKw",
-]
+
+const KEYWORD_TEXTS: [String; 41] = ["package", "use", "pub", "const", "static", "let", "var", "fn", "async", "await", "spawn", "defer", "return", "break", "continue", "if", "else", "match", "for", "while", "loop", "in", "where", "struct", "data", "enum", "trait", "impl", "extend", "type", "opaque", "extern", "unsafe", "is", "as", "satisfies", "none", "true", "false", "self", "move"]
+
+const KEYWORD_KIND_NAMES: [String; 41] = ["Package", "Use", "Pub", "Const", "Static", "Let", "Var", "Fn", "LegacyAsync", "LegacyAwait", "LegacySpawn", "Defer", "Return", "Break", "Continue", "If", "Else", "Match", "For", "While", "Loop", "In", "Where", "Struct", "Data", "Enum", "Trait", "Impl", "Extend", "Type", "Opaque", "Extern", "Unsafe", "Is", "As", "Satisfies", "NoneKw", "TrueKw", "FalseKw", "SelfKw", "MoveKw"]
 
 /// Punctuation and operator spellings in reference order and, per row, the dump
 /// name of the kind the spelling must produce.
 const PUNCTUATION_COUNT: Int = 37
-const PUNCTUATION_TEXTS: [String; 37] = [
-    "(", ")", "{", "}", "[", "]", ",", ".",
-    "..", ":", ";", "@", "->", "=>", "?", "=",
-    "==", "&", "&&", "|", "||", "^", "~", "!",
-    "!=", "+", "-", "*", "/", "%", "<", ">",
-    "<=", ">=", "<<", ">>", "_",
-]
-const PUNCTUATION_KIND_NAMES: [String; 37] = [
-    "LParen", "RParen", "LBrace", "RBrace", "LBracket", "RBracket", "Comma", "Dot",
-    "DotDot", "Colon", "Semi", "At", "Arrow", "FatArrow", "Question", "Eq",
-    "EqEq", "Amp", "AmpAmp", "Pipe", "PipePipe", "Caret", "Tilde", "Bang",
-    "BangEq", "Plus", "Minus", "Star", "Slash", "Percent", "Lt", "Gt",
-    "LtEq", "GtEq", "Shl", "Shr", "Underscore",
-]
+
+const PUNCTUATION_TEXTS: [String; 37] = ["(", ")", "{", "}", "[", "]", ",", ".", "..", ":", ";", "@", "->", "=>", "?", "=", "==", "&", "&&", "|", "||", "^", "~", "!", "!=", "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "<<", ">>", "_"]
+
+const PUNCTUATION_KIND_NAMES: [String; 37] = ["LParen", "RParen", "LBrace", "RBrace", "LBracket", "RBracket", "Comma", "Dot", "DotDot", "Colon", "Semi", "At", "Arrow", "FatArrow", "Question", "Eq", "EqEq", "Amp", "AmpAmp", "Pipe", "PipePipe", "Caret", "Tilde", "Bang", "BangEq", "Plus", "Minus", "Star", "Slash", "Percent", "Lt", "Gt", "LtEq", "GtEq", "Shl", "Shr", "Underscore"]
 
 fn check(condition: Bool) -> Int {
     if condition {

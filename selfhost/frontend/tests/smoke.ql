@@ -25,7 +25,6 @@ use selfhost.frontend.sha_placeholder as sha_placeholder
 use selfhost.frontend.span_text_between as span_text_between
 use selfhost.frontend.tok_record as tok_record
 use selfhost.frontend.triv_record as triv_record
-
 use std.io.free_string as free_string
 use std.out.Line as Line
 use std.out.line_new as line_new
@@ -46,7 +45,6 @@ fn same(actual: String, expected: String) -> Int {
     return check(equal)
 }
 
-
 fn byte_text(value: Int) -> String {
     var builder: Line = line_new()
     builder.byte(value)
@@ -56,8 +54,6 @@ fn byte_text(value: Int) -> String {
 fn newline_text() -> String {
     return byte_text(10)
 }
-
-
 
 fn two_bytes(first: Int, second: Int) -> String {
     var builder: Line = line_new()

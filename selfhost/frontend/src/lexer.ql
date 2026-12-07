@@ -223,12 +223,7 @@ impl LexOutput {
         let slot: *mut LexError = self.errors.get(index)
         let empty: *mut LexError = none
         if slot == empty {
-            return LexError {
-                error_kind: LexErrorKind.UnexpectedCharacter,
-                error_start: 0,
-                error_end: 0,
-                error_payload: 0,
-            }
+            return LexError { error_kind: LexErrorKind.UnexpectedCharacter, error_start: 0, error_end: 0, error_payload: 0 }
         }
         return unsafe {
             *slot
