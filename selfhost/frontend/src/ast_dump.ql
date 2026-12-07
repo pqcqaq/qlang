@@ -43,8 +43,25 @@ use selfhost.frontend.ast.arena_node_span_end as arena_node_span_end
 use selfhost.frontend.ast.arena_node_span_start as arena_node_span_start
 use selfhost.frontend.ast.arena_node_text as arena_node_text
 use selfhost.frontend.ast.arena_vis_name as arena_vis_name
+use selfhost.frontend.ast.arena_binary_op_name as arena_binary_op_name
+use selfhost.frontend.ast.arena_node_detail as arena_node_detail
+use selfhost.frontend.ast.arena_receiver_name as arena_receiver_name
+use selfhost.frontend.ast.arena_unary_op_name as arena_unary_op_name
+use selfhost.frontend.ast.flag_bool_value as flag_bool_value
+use selfhost.frontend.ast.flag_data as flag_data
+use selfhost.frontend.ast.flag_extern as flag_extern
+use selfhost.frontend.ast.flag_for_await as flag_for_await
+use selfhost.frontend.ast.flag_format_string as flag_format_string
+use selfhost.frontend.ast.flag_is_align as flag_is_align
+use selfhost.frontend.ast.flag_move_closure as flag_move_closure
+use selfhost.frontend.ast.flag_mutable as flag_mutable
+use selfhost.frontend.ast.flag_opaque as flag_opaque
+use selfhost.frontend.ast.flag_pointer_const as flag_pointer_const
+use selfhost.frontend.ast.flag_rest as flag_rest
+use selfhost.frontend.ast.flag_terminated as flag_terminated
 use selfhost.frontend.ast.flag_async as flag_async
 use selfhost.frontend.ast.flag_unsafe as flag_unsafe
+use selfhost.frontend.ast.flag_public as flag_public
 use selfhost.frontend.dump.attr_bool as attr_bool
 use selfhost.frontend.dump.attr_num as attr_num
 use selfhost.frontend.dump.attr_str as attr_str
@@ -447,8 +464,158 @@ fn walk_node(arena: *mut U8, lines: *mut U8, id: Int, path: String) -> String {
     if kind == "Function" {
         return walk_function(arena, lines, id, path, kind)
     }
+    if kind == "ParamRegular" {
+        return walk_param_regular(arena, lines, id, path, kind)
+    }
+    if kind == "ParamReceiver" {
+        return walk_param_receiver(arena, lines, id, path, kind)
+    }
+    if kind == "GenericParam" {
+        return walk_generic_param(arena, lines, id, path, kind)
+    }
+    if kind == "WherePredicate" {
+        return walk_where_predicate(arena, lines, id, path, kind)
+    }
+    if kind == "Const" || kind == "Static" {
+        return walk_global(arena, lines, id, path, kind)
+    }
+    if kind == "Struct" {
+        return walk_struct(arena, lines, id, path, kind)
+    }
+    if kind == "Field" {
+        return walk_field(arena, lines, id, path, kind)
+    }
+    if kind == "Enum" {
+        return walk_enum(arena, lines, id, path, kind)
+    }
+    if kind == "EnumVariant" {
+        return walk_enum_variant(arena, lines, id, path, kind)
+    }
+    if kind == "Trait" {
+        return walk_trait(arena, lines, id, path, kind)
+    }
+    if kind == "Impl" || kind == "Extend" {
+        return walk_impl(arena, lines, id, path, kind)
+    }
+    if kind == "TypeAlias" {
+        return walk_type_alias(arena, lines, id, path, kind)
+    }
+    if kind == "ExternBlock" {
+        return walk_extern_block(arena, lines, id, path, kind)
+    }
+    if kind == "TypePointer" || kind == "TypeArray" || kind == "TypeNamed" || kind == "TypeTuple" || kind == "TypeCallable" {
+        return walk_type(arena, lines, id, path, kind)
+    }
     if kind == "Block" {
         return walk_block(arena, lines, id, path, kind)
+    }
+    if kind == "StmtLet" {
+        return walk_stmt_let(arena, lines, id, path, kind)
+    }
+    if kind == "StmtFor" {
+        return walk_stmt_for(arena, lines, id, path, kind)
+    }
+    if kind == "StmtExpr" {
+        return walk_stmt_expr(arena, lines, id, path, kind)
+    }
+    if kind == "StmtReturn" || kind == "StmtDefer" || kind == "StmtBreak" || kind == "StmtContinue" || kind == "StmtWhile" || kind == "StmtLoop" {
+        return walk_leaf_kind(arena, lines, id, path, kind)
+    }
+    if kind == "MatchArm" {
+        return walk_leaf_kind(arena, lines, id, path, kind)
+    }
+    if kind == "CallArgPositional" {
+        return walk_leaf_kind(arena, lines, id, path, kind)
+    }
+    if kind == "CallArgNamed" {
+        return walk_call_arg_named(arena, lines, id, path, kind)
+    }
+    if kind == "StructLiteralField" {
+        return walk_struct_literal_field(arena, lines, id, path, kind)
+    }
+    if kind == "ClosureParam" {
+        return walk_closure_param(arena, lines, id, path, kind)
+    }
+    if kind == "ExprNone" {
+        return walk_leaf_kind(arena, lines, id, path, kind)
+    }
+    if kind == "ExprBlock" || kind == "ExprUnsafe" || kind == "ExprGo" || kind == "ExprScope" || kind == "ExprIf" || kind == "ExprQuestion" || kind == "ExprCast" {
+        return walk_leaf_kind(arena, lines, id, path, kind)
+    }
+    if kind == "ExprName" {
+        return walk_expr_name(arena, lines, id, path, kind)
+    }
+    if kind == "ExprInteger" {
+        return walk_expr_integer(arena, lines, id, path, kind)
+    }
+    if kind == "ExprString" {
+        return walk_expr_string(arena, lines, id, path, kind)
+    }
+    if kind == "ExprBool" {
+        return walk_expr_bool(arena, lines, id, path, kind)
+    }
+    if kind == "ExprTuple" || kind == "ExprArray" {
+        return walk_expr_items(arena, lines, id, path, kind, "items")
+    }
+    if kind == "ExprRepeatArray" {
+        return walk_expr_repeat_array(arena, lines, id, path, kind)
+    }
+    if kind == "ExprMatch" {
+        return walk_expr_count(arena, lines, id, path, kind, "arms", "arm.")
+    }
+    if kind == "ExprClosure" {
+        return walk_expr_closure(arena, lines, id, path, kind)
+    }
+    if kind == "ExprCall" {
+        return walk_expr_count(arena, lines, id, path, kind, "args", "arg.")
+    }
+    if kind == "ExprMember" {
+        return walk_expr_member(arena, lines, id, path, kind)
+    }
+    if kind == "ExprBracket" {
+        return walk_expr_items(arena, lines, id, path, kind, "items")
+    }
+    if kind == "ExprStructLiteral" {
+        return walk_expr_count(arena, lines, id, path, kind, "fields", "field.")
+    }
+    if kind == "ExprBinary" {
+        return walk_expr_binary(arena, lines, id, path, kind)
+    }
+    if kind == "ExprUnary" {
+        return walk_expr_unary(arena, lines, id, path, kind)
+    }
+    if kind == "ExprSizeOf" {
+        return walk_expr_size_of(arena, lines, id, path, kind)
+    }
+    if kind == "PatternName" {
+        return walk_pattern_name(arena, lines, id, path, kind)
+    }
+    if kind == "PatternOr" || kind == "PatternTuple" || kind == "PatternArray" {
+        return walk_expr_items(arena, lines, id, path, kind, "items")
+    }
+    if kind == "PatternPath" || kind == "PatternNone" || kind == "PatternWildcard" {
+        return walk_leaf_kind(arena, lines, id, path, kind)
+    }
+    if kind == "PatternTupleStruct" {
+        return walk_pattern_tuple_struct(arena, lines, id, path, kind)
+    }
+    if kind == "PatternStruct" {
+        return walk_pattern_struct(arena, lines, id, path, kind)
+    }
+    if kind == "PatternInteger" {
+        return walk_pattern_text(arena, lines, id, path, kind)
+    }
+    if kind == "PatternRange" {
+        return walk_pattern_range(arena, lines, id, path, kind)
+    }
+    if kind == "PatternString" {
+        return walk_pattern_text(arena, lines, id, path, kind)
+    }
+    if kind == "PatternBool" {
+        return walk_pattern_bool(arena, lines, id, path, kind)
+    }
+    if kind == "PatternField" {
+        return walk_pattern_field(arena, lines, id, path, kind)
     }
     return walk_generic(arena, lines, id, path, kind)
 }
@@ -519,7 +686,344 @@ fn walk_function(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: St
     return join_records(record, walk_children(arena, lines, id, path))
 }
 
+fn walk_param_regular(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = take("name", arena_node_name(arena, id))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_span_start(arena, id), arena_node_span_end(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_param_receiver(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = attr_str("receiver", arena_receiver_name(arena_node_detail(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_generic_param(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = take("name", arena_node_name(arena, id))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_span_start(arena, id), arena_node_span_end(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_where_predicate(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    return walk_leaf_kind(arena, lines, id, path, kind)
+}
+
+fn walk_global(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = attr_str("vis", arena_vis_name(arena_node_flags(arena, id)))
+    extras = join_text(extras, take("name", arena_node_name(arena, id)))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_aux_span_start(arena, id), arena_node_aux_span_end(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_struct(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = attr_str("vis", arena_vis_name(arena_node_flags(arena, id)))
+    extras = join_text(extras, attr_bool("is_extern", arena_node_has_flag(arena, id, flag_extern())))
+    extras = join_text(extras, attr_bool("is_data", arena_node_has_flag(arena, id, flag_data())))
+    extras = join_text(extras, take("name", arena_node_name(arena, id)))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_aux_span_start(arena, id), arena_node_aux_span_end(arena, id)))
+    extras = join_text(extras, attr_num("fields", count_children_in(arena, id, "field.")))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_field(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = attr_bool("is_pub", arena_node_has_flag(arena, id, flag_public()))
+    extras = join_text(extras, take("name", arena_node_name(arena, id)))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_span_start(arena, id), arena_node_span_end(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_enum(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = attr_str("vis", arena_vis_name(arena_node_flags(arena, id)))
+    extras = join_text(extras, attr_bool("is_extern", arena_node_has_flag(arena, id, flag_extern())))
+    extras = join_text(extras, take("name", arena_node_name(arena, id)))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_aux_span_start(arena, id), arena_node_aux_span_end(arena, id)))
+    extras = join_text(extras, attr_num("variants", count_children_in(arena, id, "variant.")))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_enum_variant(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = take("name", arena_node_name(arena, id))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_span_start(arena, id), arena_node_span_end(arena, id)))
+    extras = join_text(extras, attr_str("fields", variant_shape_name(arena_node_detail(arena, id))))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn variant_shape_name(detail: Int) -> String {
+    var builder: Line = line_new()
+    if detail == 2 {
+        builder.text("tuple")
+    } else if detail == 3 {
+        builder.text("struct")
+    } else {
+        builder.text("unit")
+    }
+    return builder.finish()
+}
+
+fn walk_trait(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = attr_str("vis", arena_vis_name(arena_node_flags(arena, id)))
+    extras = join_text(extras, take("name", arena_node_name(arena, id)))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_aux_span_start(arena, id), arena_node_aux_span_end(arena, id)))
+    extras = join_text(extras, attr_num("methods", count_children_in(arena, id, "method.")))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_impl(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = attr_num("generics", count_children_in(arena, id, "generic."))
+    extras = join_text(extras, attr_num("methods", count_children_in(arena, id, "method.")))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_type_alias(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = attr_str("vis", arena_vis_name(arena_node_flags(arena, id)))
+    extras = join_text(extras, attr_bool("is_opaque", arena_node_has_flag(arena, id, flag_opaque())))
+    extras = join_text(extras, take("name", arena_node_name(arena, id)))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_aux_span_start(arena, id), arena_node_aux_span_end(arena, id)))
+    extras = join_text(extras, attr_num("generics", count_children_in(arena, id, "generic.")))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_extern_block(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = attr_str("vis", arena_vis_name(arena_node_flags(arena, id)))
+    extras = join_text(extras, take("abi", arena_node_text(arena, id)))
+    extras = join_text(extras, attr_num("functions", count_children_in(arena, id, "function.")))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_type(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let detail: Int = arena_node_detail(arena, id)
+    var extras: String = empty_extras()
+    if kind == "TypePointer" {
+        extras = attr_bool("is_const", arena_node_has_flag(arena, id, flag_pointer_const()))
+    } else if kind == "TypeArray" {
+        extras = take("len", arena_node_text(arena, id))
+    } else if kind == "TypeNamed" {
+        extras = attr_num("args", count_children_in(arena, id, "arg."))
+    } else if kind == "TypeTuple" {
+        extras = attr_num("items", count_children_in(arena, id, "item."))
+    } else if kind == "TypeCallable" {
+        extras = attr_num("params", count_children_in(arena, id, "param."))
+    }
+    let unused_detail: Int = detail
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
 fn walk_block(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    return walk_leaf_kind(arena, lines, id, path, kind)
+}
+
+fn walk_stmt_let(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = attr_bool("mutable", arena_node_has_flag(arena, id, flag_mutable()))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_stmt_for(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = attr_bool("is_await", arena_node_has_flag(arena, id, flag_for_await()))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_stmt_expr(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = attr_bool("terminated", arena_node_has_flag(arena, id, flag_terminated()))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_name(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = take("name", arena_node_name(arena, id))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_integer(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = take("text", arena_node_text(arena, id))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_string(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = take("value", arena_node_text(arena, id))
+    extras = join_text(extras, attr_bool("is_format", arena_node_has_flag(arena, id, flag_format_string())))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_bool(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = attr_bool("value", arena_node_has_flag(arena, id, flag_bool_value()))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_items(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String, key: String) -> String {
+    let extras: String = attr_num(key, count_children_in(arena, id, "item."))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_repeat_array(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = take("len", arena_node_text(arena, id))
+    extras = join_text(extras, take_opt_span(lines, "len_span", arena_node_aux_span_start(arena, id), arena_node_aux_span_end(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_count(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String, key: String, prefix: String) -> String {
+    let extras: String = attr_num(key, count_children_in(arena, id, prefix))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_closure(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = attr_bool("is_move", arena_node_has_flag(arena, id, flag_move_closure()))
+    extras = join_text(extras, attr_num("params", count_children_in(arena, id, "param.")))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_member(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = take("field", arena_node_name(arena, id))
+    extras = join_text(extras, take_span(lines, "field_span", arena_node_aux_span_start(arena, id), arena_node_aux_span_end(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_binary(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = attr_str("op", arena_binary_op_name(arena_node_detail(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_unary(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = attr_str("op", arena_unary_op_name(arena_node_detail(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_expr_size_of(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = attr_bool("is_align", arena_node_has_flag(arena, id, flag_is_align()))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_call_arg_named(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = take("name", arena_node_name(arena, id))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_span_start(arena, id), arena_node_span_end(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_struct_literal_field(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = take("name", arena_node_name(arena, id))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_span_start(arena, id), arena_node_span_end(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_closure_param(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = take("name", arena_node_name(arena, id))
+    extras = join_text(extras, take_span(lines, "decl_span", arena_node_span_start(arena, id), arena_node_span_end(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_pattern_name(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = take("name", arena_node_name(arena, id))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_pattern_tuple_struct(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = attr_num("items", count_children_in(arena, id, "item."))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_pattern_struct(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = attr_num("fields", count_children_in(arena, id, "field."))
+    extras = join_text(extras, attr_bool("has_rest", arena_node_has_flag(arena, id, flag_rest())))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_pattern_text(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = take("text", arena_node_text(arena, id))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_pattern_range(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = take_opt("start", arena_node_name(arena, id))
+    extras = join_text(extras, take_opt("end", arena_node_text(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_pattern_bool(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    let extras: String = attr_bool("value", arena_node_has_flag(arena, id, flag_bool_value()))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+fn walk_pattern_field(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
+    var extras: String = take("name", arena_node_name(arena, id))
+    extras = join_text(extras, take_span(lines, "name_span", arena_node_span_start(arena, id), arena_node_span_end(arena, id)))
+    let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
+    let record: String = close_node(head, extras)
+    return join_records(record, walk_children(arena, lines, id, path))
+}
+
+/// A record with no extras: head, newline, then the full child walk.
+fn walk_leaf_kind(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
     let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
     let record: String = close_leaf(head)
     return join_records(record, walk_children(arena, lines, id, path))
