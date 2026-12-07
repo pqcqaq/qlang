@@ -1,0 +1,7 @@
+[package]
+name = "std.env"
+
+[dependencies]
+"std.option" = "../option"
+"std.string" = "../string"
+"std.memory" = "../memory"

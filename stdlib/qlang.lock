@@ -313,6 +313,23 @@
     {
       "default_profile": null,
       "dependencies": [
+        "packages/memory/qlang.toml",
+        "packages/option/qlang.toml",
+        "packages/string/qlang.toml"
+      ],
+      "manifest_path": "packages/env/qlang.toml",
+      "package_name": "std.env",
+      "selected": true,
+      "targets": [
+        {
+          "kind": "lib",
+          "path": "packages/env/src/lib.ql"
+        }
+      ]
+    },
+    {
+      "default_profile": null,
+      "dependencies": [
         "packages/array/qlang.toml",
         "packages/core/qlang.toml",
         "packages/option/qlang.toml",
@@ -360,6 +377,7 @@
     "packages/fs/qlang.toml",
     "packages/time/qlang.toml",
     "packages/mmio/qlang.toml",
+    "packages/env/qlang.toml",
     "examples/starter/qlang.toml"
   ]
 }
