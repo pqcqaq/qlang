@@ -51,6 +51,7 @@ use std.option.Option as Option
 use std.out.Line as Line
 use std.out.line_new as line_new
 use std.string.String.{len, view}
+use std.string.StringView as StringView
 use std.string.StringView.{copy}
 
 // ---- bounds ---------------------------------------------------------------
@@ -214,7 +215,7 @@ pub fn parser_new(source: String, interface_mode: Bool) -> *mut U8 {
     if raw == empty {
         return empty
     }
-    let owned_source: String = source.view().copy()
+    let owned_source: String = view(source).copy()
     let lex: LexOutput = lex_new()
     let arena: *mut U8 = ast_arena_new()
     let state: ParseState = ParseState { state_started: false, state_interface: interface_mode, state_source: owned_source, state_lex: lex, state_arena: arena, state_pos: 0, state_depth: 0, state_max_depth: 0, state_guard_hits: 0, state_overflow: false, state_lex_failed: false, state_aborted: false, state_budget_exhausted: false, state_cascade_active: false, state_cascade_start: 0, state_cascade_end: 0, state_package: 0 - 1, state_errors: Vec.new(0), state_message_pool: Vec.new(0), state_marks: Vec.new(0), state_uses: Vec.new(0), state_items: Vec.new(0) }
@@ -315,7 +316,7 @@ impl ParseState {
 
     fn token_text_at(&self, index: Int) -> String {
         let source: String = self.state_source
-        let view: StringView = source.view()
+        let view: StringView = view(source)
         let lex: LexOutput = self.state_lex
         return lex.token_text(view, index)
     }
@@ -370,7 +371,7 @@ impl ParseState {
             return
         }
         var pool: Vec[String] = self.state_message_pool
-        let interned: String = message.view().copy()
+        let interned: String = view(message).copy()
         let message_id: Int = pool.len()
         pool.push(interned)
         self.state_message_pool = pool
@@ -433,7 +434,7 @@ impl ParseState {
             let freed: Int = free_string(text)
             return description
         }
-        if text.len() == 0 {
+        if len(text) == 0 {
             let freed: Int = free_string(text)
             return token_kind_name(kind)
         }
@@ -1069,7 +1070,7 @@ impl ParseState {
     // ---- driver -----------------------------------------------------------
 
     fn lex_input(var self) -> Int {
-        let view: StringView = self.state_source.view()
+        let view: StringView = view(self.state_source)
         var lex: LexOutput = self.state_lex
         let count: Int = lex.lex_all(view)
         self.state_lex = lex
@@ -1176,7 +1177,7 @@ impl ParseState {
         let message: String = unsafe {
             *slot
         }
-        return message.view().copy()
+        return view(message).copy()
     }
 
     fn use_count(&self) -> Int {
