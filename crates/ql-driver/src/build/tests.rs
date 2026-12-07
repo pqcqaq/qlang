@@ -17,6 +17,19 @@ use super::{
     resolve_build_outputs, run_object_backed_final_artifact,
 };
 
+fn dump_ir_for_debug(rendered: &str) {
+    let Ok(dir) = std::env::var("QL_IR_DUMP") else {
+        return;
+    };
+    let name = std::thread::current()
+        .name()
+        .unwrap_or("unknown")
+        .replace("::", "_");
+    let _ = std::fs::write(
+        std::path::Path::new(&dir).join(format!("{name}.ll")),
+        rendered,
+    );
+}
 fn compact_test_prefix(prefix: &str) -> String {
     let readable = prefix
         .chars()
@@ -1461,10 +1474,13 @@ fn main() -> Int {
     )
     .expect("function value local calls should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
+    dump_ir_for_debug(&rendered);
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("store ptr @ql_function_values_0_add_one"));
-    assert!(rendered.contains("call i64 %t0(i64 41)"));
+    assert!(
+        rendered.contains("store { ptr, ptr } { ptr @ql_function_values_0_add_one__callable_env")
+    );
+    assert!(rendered.contains("%t3 = call i64 %t1(ptr %t2, i64 41)"));
     assert!(!rendered.contains("does not support first-class function values yet"));
 }
 
@@ -1503,11 +1519,14 @@ fn main() -> Int {
     )
     .expect("method value local calls should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
+    dump_ir_for_debug(&rendered);
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("store ptr @ql_"));
-    assert!(rendered.contains("_add, ptr"));
-    assert!(rendered.contains("call i64 @ql_"));
+    assert!(rendered.contains(
+        "store { ptr, ptr } { ptr @ql_method_values_1_add__callable_env, ptr null }, ptr %l3_add"
+    ));
+    assert!(rendered.contains("call void @free(ptr %t8)"));
+    assert!(rendered.contains("%t3 = call i64 @ql_method_values_1_add({ i64 } %t2, i64 5)"));
     assert!(rendered.contains("_add("));
     assert!(!rendered.contains("does not support first-class function values yet"));
 }
@@ -1538,12 +1557,13 @@ fn main() -> Int {
     )
     .expect("non-capturing closure values should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
+    dump_ir_for_debug(&rendered);
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("store ptr @ql_non_capturing_closure_values_0_main__closure0"));
-    assert!(rendered.contains("load ptr, ptr %l2_run"));
-    assert!(rendered.contains("call i64 %t1()"));
-    assert!(rendered.contains("define i64 @ql_non_capturing_closure_values_0_main__closure0()"));
+    assert!(rendered.contains("%t0 = insertvalue { ptr, ptr } undef, ptr @ql_non_capturing_closure_values_0_main__closure0__callable_env, 0"));
+    assert!(rendered.contains("load { ptr, ptr }, ptr %l2_run"));
+    assert!(rendered.contains("%t6 = call i64 %t4(ptr %t5)"));
+    assert!(rendered.contains("define i64 @ql_non_capturing_closure_values_0_main__closure0() {"));
 }
 
 #[test]
@@ -1575,14 +1595,15 @@ fn main() -> Int {
     )
     .expect("parameterized non-capturing closure values should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
+    dump_ir_for_debug(&rendered);
 
     assert_eq!(artifact.path, output);
     assert!(
         rendered
-            .contains("store ptr @ql_parameterized_non_capturing_closure_values_0_main__closure0")
+            .contains("%t0 = insertvalue { ptr, ptr } undef, ptr @ql_parameterized_non_capturing_closure_values_0_main__closure0__callable_env, 0")
     );
-    assert!(rendered.contains("load ptr, ptr %l3_alias"));
-    assert!(rendered.contains("call i64 %t2(i64 41)"));
+    assert!(rendered.contains("%t4 = load { ptr, ptr }, ptr %l4_alias"));
+    assert!(rendered.contains("%t7 = call i64 %t5(ptr %t6, i64 41)"));
     assert!(rendered.contains(
         "define i64 @ql_parameterized_non_capturing_closure_values_0_main__closure0(i64 %arg0)"
     ));
@@ -1617,11 +1638,12 @@ fn main() -> Int {
     )
     .expect("typed non-capturing closure values should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
+    dump_ir_for_debug(&rendered);
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("store ptr @ql_typed_non_capturing_closure_values_0_main__closure0"));
-    assert!(rendered.contains("load ptr, ptr %l3_alias"));
-    assert!(rendered.contains("call i64 %t2(i64 41)"));
+    assert!(rendered.contains("%t0 = insertvalue { ptr, ptr } undef, ptr @ql_typed_non_capturing_closure_values_0_main__closure0__callable_env, 0"));
+    assert!(rendered.contains("%t4 = load { ptr, ptr }, ptr %l4_alias"));
+    assert!(rendered.contains("%t7 = call i64 %t5(ptr %t6, i64 41)"));
     assert!(
         rendered.contains(
             "define i64 @ql_typed_non_capturing_closure_values_0_main__closure0(i64 %arg0)"
@@ -1707,11 +1729,14 @@ fn main() -> Int {
     )
     .expect("callable const/static values should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
+    dump_ir_for_debug(&rendered);
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("call i64 @ql_callable_const_static_values_0_add_one(i64 10)"));
-    assert!(rendered.contains("call i64 @ql_callable_const_static_values_0_add_one(i64 20)"));
-    assert!(rendered.contains("store ptr @ql_callable_const_static_values_0_add_one"));
+    assert!(rendered.contains("%t2 = call i64 %t0(ptr %t1, i64 10)"));
+    assert!(rendered.contains("%t5 = call i64 %t3(ptr %t4, i64 20)"));
+    assert!(rendered.contains(
+        "store { ptr, ptr } { ptr @ql_callable_const_static_values_0_add_one__callable_env"
+    ));
     assert!(!rendered.contains("does not support callable const/static values yet"));
     assert!(!rendered.contains("does not support imported value lowering yet"));
 }
@@ -1750,12 +1775,17 @@ fn main() -> Int {
     )
     .expect("cleanup callable const alias should emit LLVM IR");
     let rendered = fs::read_to_string(&artifact.path).expect("read generated LLVM IR");
+    dump_ir_for_debug(&rendered);
 
     assert_eq!(artifact.path, output);
-    assert!(rendered.contains("define i64 @ql_cleanup_callable_const_alias_0_add_one(i64 %arg0)"));
-    assert!(rendered.contains("store ptr @ql_cleanup_callable_const_alias_0_add_one"));
-    assert!(rendered.contains("call i64 %t"));
-    assert!(rendered.contains("(i64 41)"));
+    assert!(
+        rendered.contains("define i64 @ql_cleanup_callable_const_alias_0_add_one(i64 %arg0) {")
+    );
+    assert!(rendered.contains(
+        "store { ptr, ptr } { ptr @ql_cleanup_callable_const_alias_0_add_one__callable_env"
+    ));
+    assert!(rendered.contains("%t4 = call i64 %t2(ptr %t3, i64 41)"));
+    assert!(rendered.contains("define linkonce_odr i64 @ql_cleanup_callable_const_alias_0_add_one__callable_env(ptr %env, i64 %arg0)"));
     assert!(!rendered.contains("does not support cleanup lowering yet"));
 }
 
@@ -2173,10 +2203,13 @@ fn main() -> Int {
         _ => fallback,
     }
     let alias = chosen
+    let second_left = (value: Int) => value + offset
+    let second_right = (value: Int) => value + offset + 10
+    let second_fallback = (value: Int) => value + offset + 20
     return (match direct_key {
-        ALPHA => left,
-        BETA => right,
-        _ => fallback,
+        ALPHA => second_left,
+        BETA => second_right,
+        _ => second_fallback,
     })(1) + alias(2)
 }
 "#,
@@ -2234,10 +2267,13 @@ fn main() -> Int {
         _ => fallback,
     }
     let alias = chosen
+    let second_left = (value: Int) => value + offset
+    let second_right = (value: Int) => value + offset + 10
+    let second_fallback = (value: Int) => value + offset + 20
     return (match direct_key {
-        ALPHA if enabled() => left,
-        BETA if branch => right,
-        _ => fallback,
+        ALPHA if enabled() => second_left,
+        BETA if branch => second_right,
+        _ => second_fallback,
     })(1) + alias(2)
 }
 "#,

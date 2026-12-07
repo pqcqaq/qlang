@@ -463,6 +463,18 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/operator_protocol_generic.ll",
             context: "M4.2a generic receiver `extend [T] Pair[T]`: `Pair[Int] + Pair[Int]` calls the single monomorphized `@...op_add__inst_Int`; the block generic is pinned by the receiver's type argument and the return type is the concrete `{ i64, i64 }`, not a generic leftover",
         },
+        CoreIrCase {
+            name: "callable_env_representation_llvm_ir",
+            source_relative: "fixtures/codegen/pass/callable_env_representation.ql",
+            expected_relative: "tests/codegen/pass/callable_env_representation.ll",
+            context: "P2a callable representation: a `Ty::Callable` value is the `{ ptr, ptr }` aggregate of `code` and `env`; a capturing closure allocates its capture block with `@malloc`, stores the capture at its aligned offset (reusing the `free` of a moved-out `String`), and the call site loads both halves and calls `code(env, args...)`; a named function value and a non-capturing closure share the same aggregate with a `null` env through their env-first thunk; leaving scope frees the env exactly once",
+        },
+        CoreIrCase {
+            name: "callable_c_fn_pointer_boundary_llvm_ir",
+            source_relative: "fixtures/codegen/pass/callable_c_fn_pointer_boundary.ql",
+            expected_relative: "tests/codegen/pass/callable_c_fn_pointer_boundary.ll",
+            context: "P2a.1 C function pointer boundary: a non-capturing callable value that is only known at run time (a parameter) is staged into an internal `{ ptr, ptr }` module slot and forwarded to an `extern \"c\"` callable parameter through an `internal` C-convention trampoline that loads `code`/`env` from the slot, branches to `trap` when `env` is not null, and otherwise calls the env-first thunk with the null env; a compile-time-known named function value keeps the direct `@<thunk>__c_abi` adapter path",
+        },
     ]
 }
 

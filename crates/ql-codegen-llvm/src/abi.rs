@@ -23,6 +23,28 @@ pub(crate) fn llvm_string_aggregate_ty() -> &'static str {
     "{ ptr, i64 }"
 }
 
+/// `Ty::Callable` 在 IR 里的结构类型：`code` 段（env-first 的 thunk/适配器）与
+/// `env` 段（堆上的捕获块，无捕获时为 `null`）。
+///
+/// 两段都是指针，与指针宽度无关，所以这里不需要平台参数；体积/对齐由
+/// [`callable_abi_layout`] 按目标指针宽度推导。理由见
+/// `docs/design/callable-representation.md`：两字聚合让参数/返回值/字段/数组的
+/// 布局与 `String = { ptr, i64 }` 走同一套机制，只在这一处改表示。
+pub(crate) fn llvm_callable_aggregate_ty() -> &'static str {
+    "{ ptr, ptr }"
+}
+
+/// `Ty::Callable` 的体积与对齐：两个指针字。
+///
+/// 对齐与 `String` 一致钉在 8，因为 `@malloc` 返回的缓冲要求至少 8 字节对齐，
+/// 而 env 里按序排布捕获值时用同一套 `align_to` 规则。
+pub(crate) fn callable_abi_layout(platform: &PlatformSpec) -> LoadableAbiLayout {
+    LoadableAbiLayout {
+        size: align_to(platform.pointer_bytes() * 2, 8),
+        align: 8,
+    }
+}
+
 pub(crate) fn string_loadable_abi_layout(platform: &PlatformSpec) -> LoadableAbiLayout {
     platform.string_abi_layout()
 }
@@ -64,7 +86,7 @@ pub(crate) fn lower_llvm_type(ty: &Ty, span: Span, context: &str) -> Result<Stri
         Ty::Builtin(BuiltinType::ISize) | Ty::Builtin(BuiltinType::USize) => Ok("i64".to_owned()),
         Ty::Builtin(BuiltinType::F32) => Ok("float".to_owned()),
         Ty::Builtin(BuiltinType::F64) => Ok("double".to_owned()),
-        Ty::Callable { .. } => Ok("ptr".to_owned()),
+        Ty::Callable { .. } => Ok(llvm_callable_aggregate_ty().to_owned()),
         Ty::TaskHandle(_) => Ok("ptr".to_owned()),
         Ty::Pointer { .. } => Ok("ptr".to_owned()),
         Ty::Tuple(items) => {
@@ -115,6 +137,13 @@ pub(crate) fn scalar_abi_layout(
         | Ty::Pointer { .. } => Ok(ScalarAbiLayout { size: 8, align: 8 }),
         Ty::Builtin(BuiltinType::String) => {
             let layout = platform.string_abi_layout();
+            Ok(ScalarAbiLayout {
+                size: layout.size,
+                align: layout.align,
+            })
+        }
+        Ty::Callable { .. } => {
+            let layout = callable_abi_layout(platform);
             Ok(ScalarAbiLayout {
                 size: layout.size,
                 align: layout.align,

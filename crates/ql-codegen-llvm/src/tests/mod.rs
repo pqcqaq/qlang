@@ -60,6 +60,20 @@ fn emit_error_with_mode(source: &str, mode: CodegenMode) -> Vec<String> {
     .collect()
 }
 
+fn analyze_diagnostics(source: &str) -> Vec<String> {
+    let analysis = analyze_source(source).expect("source should analyze");
+    assert!(
+        analysis.has_errors(),
+        "expected the source to be rejected, but analysis reported no errors"
+    );
+
+    analysis
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect()
+}
+
 mod basics;
 mod callable_values;
 mod cleanup;

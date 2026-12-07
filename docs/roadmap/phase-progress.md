@@ -1,6 +1,6 @@
 # 阶段总览
 
-> 最后同步：2026-12-06
+> 最后同步：2026-12-07
 
 Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 
@@ -51,6 +51,14 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 - 已落地：`ql project` 全套子命令、`ql check --sync-interfaces`、dependency-backed build/run/test 的保守切片；跨包 `impl Drop`、依赖里 `extend` 内置类型的方法、组导入与模块限定调用、符号按模块身份限定、被测包析构转发都已打通（2026-12-01 与 2026-12-02）。
 - 已落地：LSP 的 cross-file 导航，覆盖 open-doc 依赖跳转、workspace/symbol、`documentLink` 指向 `.qi`、保守 workspace rename。
 - 还剩：完整 workspace index/cache 生命周期；`crates/ql-lsp/src/backend/tests.rs` 的内联用例外置（23853 行）；`.qi` 与 build cache、文档生成的复用。
+
+### P2a callable 表示（spike，2026-12-07）
+
+- 已落地：`Ty::Callable` 的 LLVM 表示从 8B 裸指针改为 16B `{ ptr code, ptr env }`；捕获 env 由 libc `@malloc`/`@free` 管理，值 affine（`needs_drop(Callable) = true`，move 清 drop flag，作用域出口 `free(env)`，无捕获时 `free(null)`）。调用约定统一 env-first（`code(env, args...)`）：具名函数值与无捕获闭包经编译期 thunk 传 `null` env；捕获闭包生成 env-first 适配 thunk。`extern "c"` 声明的函数类型形参保持 8B 裸函数指针，编译期常量 code 生成 C 约定适配器（`@<thunk>__c_abi`），跨包 bridge 声明（`__ql_bridge_*`）仍是 QL 16B ABI。
+- 已绿（2026-12-07）：`cargo test --workspace --no-fail-fast` 全绿（705 条 test result、0 failed；`ql-codegen-llvm` 197、`ql-driver` 175、ql-cli 6 个 IR/负例 target、`executable_examples` 4/4）；`ql check .` 89 errors 与基线一致。旧语义用例已按 16B + affine 重写：17 个内联源改为 `fixtures/codegen/affine_reject` 负例（新 `codegen_affine_closure_diagnostics`），17 处旧 IR 断言按新布局重写，3 个金样重生成。
+- 探针矩阵（`target/p2a/p2b/matrix.ps1`）：01（非捕获跨包往返）/03（捕获局部）exit 42；02/04/05/06/07/08 仍报既有诊断。P2a.1 新增 IR 金样 `callable_c_fn_pointer_boundary.{ql,ll}`（`codegen_core_ir` 5 passed）与捕获负例（`codegen_affine_closure_diagnostics` 2 passed）。
+- 回归/P2b 边界（P2a.1 已收敛）：动态载入的 callable 值转 C 函数指针（跨包转发到 `extern "c"` 形参，如 stdlib `task.spawn_blocking`）原先无法携带 env；P2a.1 对非捕获值改用模块级 `{ ptr, ptr }` 槽位 + `internal` C 约定 trampoline（trampoline 从槽位取 code/env，env 非 null 走 `llvm.trap()`，否则以 `null` env 调 env-first thunk），`ql test stdlib` 恢复 **29/29**；捕获型 callable 仍保持既有编译期诊断（捕获闭包作为值传给别的函数更早即被拒）。槽位方案是同步回调的 spike 下限，异步/并发回调的 env 存储与生命周期仍留待 P2b `to_raw_fn_ptr`。
+- 遗留：逃逸扩展（返回/实参/字段/数组、跨包捕获闭包值）、`move` 闭包与 owning 捕获的 env 内字段析构、`to_raw_fn_ptr`、`go` + 捕获闭包仍拒绝；表示决策与 why 见 [`callable-representation.md`](/design/callable-representation)。
 
 ## 主线
 

@@ -15,9 +15,7 @@ use ql_resolve::{BuiltinType, ResolutionMap};
 use ql_span::Span;
 
 use crate::checker::{MemberTarget, MethodTarget};
-use crate::types::{
-    Ty, TyArrayLen, item_display_name, lower_type, substitute_generic_ty,
-};
+use crate::types::{Ty, TyArrayLen, item_display_name, lower_type, substitute_generic_ty};
 
 /// Name of the compiler-known trait that marks a type as having a destructor.
 pub(crate) const DROP_TRAIT_NAME: &str = "Drop";
@@ -225,6 +223,10 @@ impl DropImpls {
             Ty::Tuple(items) => items
                 .iter()
                 .any(|item| self.needs_drop_inner(item, visiting)),
+            // P2a：闭包值持有一段堆分配的捕获 env（无捕获时为 null），
+            // 因此它是所有者，作用域出口要 `free(env)`。值本身 affine：move 清
+            // drop flag，所以每个 env 只释放一次。
+            Ty::Callable { .. } => true,
             _ => false,
         }
     }
@@ -301,8 +303,7 @@ impl DropImpls {
             match &ty {
                 Ty::Item { item_id, args, .. } => {
                     for generic in &generic_targets {
-                        if generic.item_id != *item_id || generic.pattern_args.len() != args.len()
-                        {
+                        if generic.item_id != *item_id || generic.pattern_args.len() != args.len() {
                             continue;
                         }
                         let mut bindings = BTreeMap::new();
@@ -353,8 +354,7 @@ fn unify_generic(pattern: &Ty, concrete: &Ty, bindings: &mut BTreeMap<String, Ty
                 element: concrete_element,
                 len: concrete_len,
             } => {
-                let length_matches =
-                    matches!(len, TyArrayLen::Generic(_)) || len == concrete_len;
+                let length_matches = matches!(len, TyArrayLen::Generic(_)) || len == concrete_len;
                 length_matches && unify_generic(element, concrete_element, bindings)
             }
             _ => false,
@@ -409,9 +409,7 @@ fn ty_mentions_generic(ty: &Ty, name: &str) -> bool {
         Ty::Pointer { inner, .. } | Ty::TaskHandle(inner) => ty_mentions_generic(inner, name),
         Ty::Tuple(items) => items.iter().any(|item| ty_mentions_generic(item, name)),
         Ty::Callable { params, ret } => {
-            params
-                .iter()
-                .any(|param| ty_mentions_generic(param, name))
+            params.iter().any(|param| ty_mentions_generic(param, name))
                 || ty_mentions_generic(ret, name)
         }
         Ty::Unknown | Ty::Builtin(_) => false,

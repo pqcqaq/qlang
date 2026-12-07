@@ -47,29 +47,9 @@ fn capturing_closure_root_cases() -> &'static [CapturingClosureRootCase] {
             context: "capturing closure immutable alias call build regression",
         },
         CapturingClosureRootCase {
-            name: "capturing_closure_mutable_alias_reassign_call_build",
-            source_relative: "fixtures/codegen/pass/capturing_closure_mutable_alias_reassign_call_build.ql",
-            context: "capturing closure mutable alias reassign build regression",
-        },
-        CapturingClosureRootCase {
             name: "capturing_closure_mutable_alias_cleanup_guard_build",
             source_relative: "fixtures/codegen/pass/capturing_closure_mutable_alias_cleanup_guard_build.ql",
             context: "capturing closure mutable alias cleanup/guard build regression",
-        },
-        CapturingClosureRootCase {
-            name: "cleanup_block_different_target_mutable_capturing_closure_reassign_build",
-            source_relative: "fixtures/codegen/pass/cleanup_block_different_target_mutable_capturing_closure_reassign_build.ql",
-            context: "different-target mutable capturing-closure reassign build regression",
-        },
-        CapturingClosureRootCase {
-            name: "capturing_closure_same_target_control_flow_build",
-            source_relative: "fixtures/codegen/pass/capturing_closure_same_target_control_flow_build.ql",
-            context: "capturing closure same-target control-flow build regression",
-        },
-        CapturingClosureRootCase {
-            name: "capturing_closure_ordinary_extended_call_roots_build",
-            source_relative: "fixtures/codegen/pass/capturing_closure_ordinary_extended_call_roots_build.ql",
-            context: "capturing closure ordinary extended call-root build regression",
         },
         CapturingClosureRootCase {
             name: "capturing_closure_cleanup_guard_build",
@@ -87,34 +67,9 @@ fn capturing_closure_root_cases() -> &'static [CapturingClosureRootCase] {
             context: "capturing closure cleanup different-closure call-root build regression",
         },
         CapturingClosureRootCase {
-            name: "capturing_closure_ordinary_different_closure_call_roots_build",
-            source_relative: "fixtures/codegen/pass/capturing_closure_ordinary_different_closure_call_roots_build.ql",
-            context: "capturing closure ordinary different-closure call-root build regression",
-        },
-        CapturingClosureRootCase {
-            name: "capturing_closure_ordinary_different_closure_binding_roots_build",
-            source_relative: "fixtures/codegen/pass/capturing_closure_ordinary_different_closure_binding_roots_build.ql",
-            context: "capturing closure ordinary different-closure binding-root build regression",
-        },
-        CapturingClosureRootCase {
-            name: "capturing_closure_ordinary_string_match_call_roots_build",
-            source_relative: "fixtures/codegen/pass/capturing_closure_ordinary_string_match_call_roots_build.ql",
-            context: "capturing closure ordinary string-match call-root build regression",
-        },
-        CapturingClosureRootCase {
-            name: "capturing_closure_ordinary_guarded_string_match_call_roots_build",
-            source_relative: "fixtures/codegen/pass/capturing_closure_ordinary_guarded_string_match_call_roots_build.ql",
-            context: "capturing closure ordinary guarded string-match call-root build regression",
-        },
-        CapturingClosureRootCase {
             name: "capturing_closure_match_guard_control_flow_local_alias_build",
             source_relative: "fixtures/codegen/pass/capturing_closure_match_guard_control_flow_local_alias_build.ql",
             context: "capturing closure match-guard control-flow local-alias build regression",
-        },
-        CapturingClosureRootCase {
-            name: "capturing_closure_match_guard_bound_control_flow_build",
-            source_relative: "fixtures/codegen/pass/capturing_closure_match_guard_bound_control_flow_build.ql",
-            context: "capturing closure match-guard bound control-flow build regression",
         },
         CapturingClosureRootCase {
             name: "capturing_closure_match_guard_block_assignment_bound_build",

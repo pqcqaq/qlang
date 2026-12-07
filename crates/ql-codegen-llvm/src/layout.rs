@@ -122,6 +122,10 @@ pub(crate) struct FunctionSignature {
     pub(crate) return_llvm_ty: String,
     pub(crate) params: Vec<ParamSignature>,
     pub(crate) body_style: FunctionBodyStyle,
+    /// 用户写的 `extern "c"` 声明：C 侧按裸函数指针（8B `ptr`）传参。
+    /// 跨包 bridge 转发函数同样没有 body，但它们按 QL ABI（16B 聚合）传参，
+    /// 因此不能只看 `body_style`。
+    pub(crate) is_foreign_declaration: bool,
     pub(crate) is_async: bool,
     pub(crate) async_body_llvm_name: Option<String>,
     pub(crate) async_frame_layout: Option<AsyncFrameLayout>,
@@ -314,6 +318,27 @@ pub(crate) fn callable_ty_from_signature(signature: &FunctionSignature) -> Ty {
 
 pub(crate) fn closure_llvm_name(parent_llvm_name: &str, closure: mir::ClosureId) -> String {
     format!("{parent_llvm_name}__closure{}", closure.index())
+}
+
+/// env-first callable 代码段（thunk / 适配器）的符号名。
+///
+/// 一个符号对应一个 env-first 签名：具名函数与无捕获闭包的 thunk 直接转发，
+/// 捕获闭包的适配器从 env 载入捕获。名字由目标符号派生，所以同一目标只会生成
+/// 一个 thunk（`ModuleEmitter::register_callable_thunk` 按名字去重）。
+pub(crate) fn callable_thunk_llvm_name(target_llvm_name: &str) -> String {
+    format!("{target_llvm_name}__callable_env")
+}
+
+/// 闭包捕获在 env 缓冲里的一个字段：按声明顺序排布，各字段按自身对齐。
+pub(crate) struct CallableEnvField {
+    /// 相对 env 起始地址的字节偏移。
+    pub(crate) offset: u64,
+    /// 该捕获的 IR 类型（`store` / `load` / 适配器声明都用它）。
+    pub(crate) llvm_ty: String,
+    pub(crate) size: u64,
+    pub(crate) align: u64,
+    /// 捕获值来源的 MIR 局部。
+    pub(crate) local: mir::LocalId,
 }
 
 #[derive(Clone, Debug)]

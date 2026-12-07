@@ -221,6 +221,11 @@ pub(crate) struct ModuleEmitter<'a> {
     renderer_diagnostics: RefCell<Vec<Diagnostic>>,
     /// `go`/`scope` 降级按需登记的 thunk 与运行时声明。
     concurrency: RefCell<ConcurrencySupport>,
+    /// P2a：env-first callable thunk（键 = thunk 符号名，值 = 函数定义文本）。
+    ///
+    /// 闭包体与具名函数作为一等值被调用时都需要一个 env-first 适配器；
+    /// thunk 名由目标符号派生，所以同一个目标只会生成一次。
+    callable_thunks: RefCell<BTreeMap<String, String>>,
 }
 
 impl<'a> ModuleEmitter<'a> {
@@ -234,7 +239,21 @@ impl<'a> ModuleEmitter<'a> {
             string_literal_llvm_names: HashMap::new(),
             renderer_diagnostics: RefCell::new(Vec::new()),
             concurrency: RefCell::new(ConcurrencySupport::default()),
+            callable_thunks: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// 登记一个 env-first callable thunk；同名只保留第一份定义。
+    pub(crate) fn register_callable_thunk(&self, name: &str, definition: String) {
+        self.callable_thunks
+            .borrow_mut()
+            .entry(name.to_owned())
+            .or_insert(definition);
+    }
+
+    /// 这个符号的 env-first callable thunk 是否已经生成。
+    pub(crate) fn has_callable_thunk(&self, name: &str) -> bool {
+        self.callable_thunks.borrow().contains_key(name)
     }
 
     /// Record a diagnostic raised during rendering.
@@ -1662,6 +1681,15 @@ impl<'a> ModuleEmitter<'a> {
         } else {
             FunctionBodyStyle::Declaration
         };
+        // 用户写的 `extern "c"` 声明（含 `extern "c" fn ...` 与 extern 块成员）：
+        // C 侧形参是裸函数指针，callable 形参要在这里降成裸 `ptr` 并在调用点用
+        // C 约定适配器（见 `render_c_fn_pointer_argument`）。
+        // 跨包 bridge 的 `extern "c"` 声明同样没有 body，但依赖包静态库由 QL
+        // 编译，形参按 QL ABI 传 16B 聚合，不能降成裸 `ptr`；bridge 符号由
+        // ql-cli 统一生成、固定以 `__ql_bridge_` 开头。
+        let is_foreign_declaration = body_style == FunctionBodyStyle::Declaration
+            && function.abi.as_deref() == Some("c")
+            && !function.name.starts_with("__ql_bridge_");
 
         // A generic function is not itself a body to lower: it exists as one
         // body per concrete instantiation. Reaching here without one means the
@@ -1719,6 +1747,24 @@ impl<'a> ModuleEmitter<'a> {
                 Param::Regular(param) => {
                     let ty =
                         specialize(&lower_type(self.input.hir, self.input.resolution, param.ty));
+                    // P2a：`extern "c"` 声明的函数类型形参在 C 侧是**裸函数指针**
+                    // （8B `ptr`），而不是 QL 的 16B `{ code, env }` 聚合。声明里
+                    // 必须写 `ptr`，否则 C ABI 的寄存器布局与运行时约定不一致。
+                    // 调用点由 `render_c_fn_pointer_argument` 生成 C 约定适配器。
+                    // 只有用户写的 `extern` 块声明才是 C ABI；跨包 bridge
+                    // 转发函数同样没有 body，但它的形参按 QL ABI 传递（16B
+                    // 聚合），不能降成裸 `ptr`。
+                    let is_c_foreign_callable =
+                        is_foreign_declaration && matches!(ty, Ty::Callable { .. });
+                    if is_c_foreign_callable {
+                        params.push(ParamSignature {
+                            name: param.name.clone(),
+                            llvm_ty: "ptr".to_owned(),
+                            ty,
+                            by_reference: false,
+                        });
+                        continue;
+                    }
                     match self.lower_llvm_type(&ty, param.name_span, "parameter type") {
                         Ok(llvm_ty) => params.push(ParamSignature {
                             name: param.name.clone(),
@@ -1963,6 +2009,7 @@ impl<'a> ModuleEmitter<'a> {
             return_llvm_ty,
             params,
             body_style,
+            is_foreign_declaration,
             is_async: function.is_async,
             async_body_llvm_name,
             async_frame_layout,
@@ -5600,6 +5647,15 @@ impl<'a> ModuleEmitter<'a> {
             }
         }
 
+        // P2a：env-first callable 适配器与闭包体一起进 body。
+        {
+            let callable_thunks = self.callable_thunks.borrow();
+            for (_, definition) in callable_thunks.iter() {
+                body.push('\n');
+                body.push_str(definition);
+            }
+        }
+
         if body.contains("call void @llvm.trap()") {
             output.push('\n');
             output.push_str("declare void @llvm.trap()\n");
@@ -5624,6 +5680,12 @@ impl<'a> ModuleEmitter<'a> {
                 self.input.platform.abi_word_ty()
             );
             output.push_str(&malloc_declaration);
+        }
+
+        // P2a：闭包值的 env 缓冲在最后一个 drop 点 free（free(NULL) 是 no-op）。
+        if body.contains("call void @free(") && !body.contains("declare void @free(") {
+            output.push('\n');
+            output.push_str("declare void @free(ptr)\n");
         }
 
         if body.contains("call ptr @memcpy(") && !body.contains("declare ptr @memcpy(") {

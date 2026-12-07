@@ -3,38 +3,97 @@
 source_filename = "capturing_closure_reassigned_alias_call.ql"
 target triple = "{{TARGET_TRIPLE}}"
 
+declare ptr @malloc(i64)
+
+declare void @free(ptr)
+
 define i64 @ql_capturing_closure_reassigned_alias_call_0_main() {
 entry:
   %l0__return = alloca i64
   %l1_first = alloca i64
   %l2_second = alloca i64
-  %l3__t0 = alloca ptr
-  %l4_capture_first = alloca ptr
-  %l5__t1 = alloca ptr
-  %l6_capture_second = alloca ptr
-  %l7_alias = alloca ptr
-  %l8__t2 = alloca i64
+  %l3__t0 = alloca { ptr, ptr }
+  %l4_capture_first = alloca { ptr, ptr }
+  %l5__drop_flag_capture_first_ = alloca i1
+  %l6__t1 = alloca { ptr, ptr }
+  %l7_capture_second = alloca { ptr, ptr }
+  %l8__drop_flag_capture_second_ = alloca i1
+  %l9_alias = alloca { ptr, ptr }
+  %l10__drop_flag_alias_ = alloca i1
+  %l11__t2 = alloca i64
   br label %bb0
 bb0:
   store i64 1, ptr %l1_first
   store i64 2, ptr %l2_second
-  %t0 = load ptr, ptr %l3__t0
-  store ptr %t0, ptr %l4_capture_first
-  %t1 = load ptr, ptr %l5__t1
-  store ptr %t1, ptr %l6_capture_second
-  %t2 = load ptr, ptr %l4_capture_first
-  store ptr %t2, ptr %l7_alias
-  %t3 = load ptr, ptr %l6_capture_second
-  store ptr %t3, ptr %l7_alias
-  %t4 = load i64, ptr %l2_second
-  %t5 = call i64 @ql_capturing_closure_reassigned_alias_call_0_main__closure1(i64 %t4)
-  store i64 %t5, ptr %l8__t2
-  %t6 = load i64, ptr %l8__t2
-  store i64 %t6, ptr %l0__return
-  br label %bb1
+  %t0 = call ptr @malloc(i64 8)
+  %t1 = load i64, ptr %l1_first
+  %t2 = getelementptr i8, ptr %t0, i64 0
+  store i64 %t1, ptr %t2, align 8
+  %t3 = insertvalue { ptr, ptr } undef, ptr @ql_capturing_closure_reassigned_alias_call_0_main__closure0__callable_env, 0
+  %t4 = insertvalue { ptr, ptr } %t3, ptr %t0, 1
+  store { ptr, ptr } %t4, ptr %l3__t0
+  %t5 = load { ptr, ptr }, ptr %l3__t0
+  store { ptr, ptr } %t5, ptr %l4_capture_first
+  store i1 true, ptr %l5__drop_flag_capture_first_
+  %t6 = call ptr @malloc(i64 8)
+  %t7 = load i64, ptr %l2_second
+  %t8 = getelementptr i8, ptr %t6, i64 0
+  store i64 %t7, ptr %t8, align 8
+  %t9 = insertvalue { ptr, ptr } undef, ptr @ql_capturing_closure_reassigned_alias_call_0_main__closure1__callable_env, 0
+  %t10 = insertvalue { ptr, ptr } %t9, ptr %t6, 1
+  store { ptr, ptr } %t10, ptr %l6__t1
+  %t11 = load { ptr, ptr }, ptr %l6__t1
+  store { ptr, ptr } %t11, ptr %l7_capture_second
+  store i1 true, ptr %l8__drop_flag_capture_second_
+  %t12 = load { ptr, ptr }, ptr %l4_capture_first
+  store { ptr, ptr } %t12, ptr %l9_alias
+  store i1 true, ptr %l10__drop_flag_alias_
+  store i1 false, ptr %l5__drop_flag_capture_first_
+  store i1 false, ptr %l8__drop_flag_capture_second_
+  %t13 = load i1, ptr %l10__drop_flag_alias_
+  br i1 %t13, label %bb2, label %bb3
 bb1:
-  %t7 = load i64, ptr %l0__return
-  ret i64 %t7
+  %t14 = load i64, ptr %l0__return
+  ret i64 %t14
+bb2:
+  %t15 = getelementptr inbounds { ptr, ptr }, ptr %l9_alias, i32 0, i32 1
+  %t16 = load ptr, ptr %t15
+  call void @free(ptr %t16)
+  br label %bb3
+bb3:
+  %t17 = load { ptr, ptr }, ptr %l7_capture_second
+  store { ptr, ptr } %t17, ptr %l9_alias
+  store i1 true, ptr %l10__drop_flag_alias_
+  %t18 = load i64, ptr %l2_second
+  %t19 = call i64 @ql_capturing_closure_reassigned_alias_call_0_main__closure1(i64 %t18)
+  store i64 %t19, ptr %l11__t2
+  %t20 = load i64, ptr %l11__t2
+  store i64 %t20, ptr %l0__return
+  %t21 = load i1, ptr %l10__drop_flag_alias_
+  br i1 %t21, label %bb4, label %bb5
+bb4:
+  %t22 = getelementptr inbounds { ptr, ptr }, ptr %l9_alias, i32 0, i32 1
+  %t23 = load ptr, ptr %t22
+  call void @free(ptr %t23)
+  br label %bb5
+bb5:
+  %t24 = load i1, ptr %l8__drop_flag_capture_second_
+  br i1 %t24, label %bb6, label %bb7
+bb6:
+  %t25 = getelementptr inbounds { ptr, ptr }, ptr %l7_capture_second, i32 0, i32 1
+  %t26 = load ptr, ptr %t25
+  call void @free(ptr %t26)
+  br label %bb7
+bb7:
+  %t27 = load i1, ptr %l5__drop_flag_capture_first_
+  br i1 %t27, label %bb8, label %bb9
+bb8:
+  %t28 = getelementptr inbounds { ptr, ptr }, ptr %l4_capture_first, i32 0, i32 1
+  %t29 = load ptr, ptr %t28
+  call void @free(ptr %t29)
+  br label %bb9
+bb9:
+  br label %bb1
 }
 
 define i32 @main() {
@@ -72,4 +131,20 @@ bb0:
 bb1:
   %t1 = load i64, ptr %l0__return
   ret i64 %t1
+}
+
+define linkonce_odr i64 @ql_capturing_closure_reassigned_alias_call_0_main__closure0__callable_env(ptr %env) {
+entry:
+  %capture0_slot = getelementptr i8, ptr %env, i64 0
+  %capture0 = load i64, ptr %capture0_slot, align 8
+  %result = call i64 @ql_capturing_closure_reassigned_alias_call_0_main__closure0(i64 %capture0)
+  ret i64 %result
+}
+
+define linkonce_odr i64 @ql_capturing_closure_reassigned_alias_call_0_main__closure1__callable_env(ptr %env) {
+entry:
+  %capture0_slot = getelementptr i8, ptr %env, i64 0
+  %capture0 = load i64, ptr %capture0_slot, align 8
+  %result = call i64 @ql_capturing_closure_reassigned_alias_call_0_main__closure1(i64 %capture0)
+  ret i64 %result
 }

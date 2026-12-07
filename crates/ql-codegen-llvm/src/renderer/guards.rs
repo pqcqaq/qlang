@@ -3805,12 +3805,9 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             .emitter
             .lower_llvm_type(&return_ty, span, "guard call result")
             .expect("prepared bool guard lowering should only emit lowered callable guard results");
-        let temp = self.fresh_temp();
-        let _ = writeln!(
-            output,
-            "  {temp} = call {return_llvm_ty} {}({rendered_args})",
-            callee.repr
-        );
+        let temp = self
+            .render_indirect_callable_call(output, &callee, &rendered_args, &return_llvm_ty)
+            .expect("a valued guard call should produce a result temp");
         LoweredValue {
             ty: return_ty,
             llvm_ty: return_llvm_ty,

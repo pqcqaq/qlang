@@ -15,9 +15,11 @@ return f(41)
 "#,
     );
 
-    assert!(rendered.contains("store ptr @ql_test_module_0_add_one"));
-    assert!(rendered.contains("load ptr, ptr %l1_f"));
-    assert!(rendered.contains("call i64 %t0(i64 41)"));
+    assert!(rendered.contains(
+        "store { ptr, ptr } { ptr @ql_test_module_0_add_one__callable_env, ptr null }, ptr %l1_f"
+    ));
+    assert!(rendered.contains("%t0 = load { ptr, ptr }, ptr %l1_f"));
+    assert!(rendered.contains("%t3 = call i64 %t1(ptr %t2, i64 41)"));
 }
 
 #[test]
@@ -31,9 +33,9 @@ return run()
 "#,
     );
 
-    assert!(rendered.contains("store ptr @ql_test_module_0_main__closure0"));
-    assert!(rendered.contains("load ptr, ptr %l2_run"));
-    assert!(rendered.contains("call i64 %t1()"));
+    assert!(rendered.contains("%t0 = insertvalue { ptr, ptr } undef, ptr @ql_test_module_0_main__closure0__callable_env, 0"));
+    assert!(rendered.contains("load { ptr, ptr }, ptr %l2_run"));
+    assert!(rendered.contains("%t6 = call i64 %t4(ptr %t5)"));
     assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0()"));
 }
 
@@ -49,9 +51,9 @@ return alias(41)
 "#,
     );
 
-    assert!(rendered.contains("store ptr @ql_test_module_0_main__closure0"));
-    assert!(rendered.contains("load ptr, ptr %l3_alias"));
-    assert!(rendered.contains("call i64 %t2(i64 41)"));
+    assert!(rendered.contains("%t0 = insertvalue { ptr, ptr } undef, ptr @ql_test_module_0_main__closure0__callable_env, 0"));
+    assert!(rendered.contains("%t2 = load { ptr, ptr }, ptr %l1__t0"));
+    assert!(rendered.contains("%t7 = call i64 %t5(ptr %t6, i64 41)"));
     assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
 }
 
@@ -67,9 +69,9 @@ return alias(41)
 "#,
     );
 
-    assert!(rendered.contains("store ptr @ql_test_module_0_main__closure0"));
-    assert!(rendered.contains("load ptr, ptr %l3_alias"));
-    assert!(rendered.contains("call i64 %t2(i64 41)"));
+    assert!(rendered.contains("%t0 = insertvalue { ptr, ptr } undef, ptr @ql_test_module_0_main__closure0__callable_env, 0"));
+    assert!(rendered.contains("%t2 = load { ptr, ptr }, ptr %l1__t0"));
+    assert!(rendered.contains("%t7 = call i64 %t5(ptr %t6, i64 41)"));
     assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
 }
 
@@ -85,9 +87,9 @@ return alias(41)
 "#,
     );
 
-    assert!(rendered.contains("store ptr @ql_test_module_0_main__closure0"));
-    assert!(rendered.contains("load ptr, ptr %l3_alias"));
-    assert!(rendered.contains("call i64 %t2(i64 41)"));
+    assert!(rendered.contains("%t0 = insertvalue { ptr, ptr } undef, ptr @ql_test_module_0_main__closure0__callable_env, 0"));
+    assert!(rendered.contains("%t2 = load { ptr, ptr }, ptr %l1__t0"));
+    assert!(rendered.contains("%t7 = call i64 %t5(ptr %t6, i64 41)"));
     assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
 }
 
@@ -156,7 +158,9 @@ return alias()
 
 #[test]
 fn emits_same_target_reassigned_mutable_alias_capturing_closure_calls() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 fn main() -> Int {
 let base = 41
@@ -168,17 +172,19 @@ return alias()
 "#,
     );
 
-    assert!(!rendered.contains("store ptr null"));
-    assert!(rendered.contains("define i64 @ql_test_module_0_main__closure0(i64 %arg0)"));
-    assert!(rendered.contains("call i64 @ql_test_module_0_main__closure0("));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `capture` was used after move")),
+        "expected a diagnostic containing \"local `capture` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_different_target_mutable_alias_capturing_closure_calls() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 extern "c" fn choose() -> Bool
 extern "c" fn keep()
@@ -299,19 +305,19 @@ return ordinary + matched
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 4);
-    assert!(rendered.matches("call i64 @").count() >= 6);
-    assert!(rendered.matches("call i1 @").count() >= 6);
-    assert!(rendered.contains("br i1"));
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `left_run` was used after move")),
+        "expected a diagnostic containing \"local `left_run` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_same_target_control_flow_capturing_closure_calls() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 fn main() -> Int {
 let branch = true
@@ -329,19 +335,18 @@ return chosen_if() + chosen_match()
     );
 
     assert!(
-        rendered
-            .matches("@ql_test_module_0_main__closure0(")
-            .count()
-            >= 2
-    );
-    assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `capture` was used after move")),
+        "expected a diagnostic containing \"local `capture` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_extended_ordinary_capturing_closure_call_roots() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 fn main() -> Int {
 let branch = true
@@ -384,11 +389,11 @@ return direct_assignment
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 3);
-    assert!(rendered.contains("call i64 @ql_test_module_0_main__closure0("));
-    assert!(rendered.matches("ordinary_call_if_then").count() >= 2);
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `run` was used after move")),
+        "expected a diagnostic containing \"local `run` was used after move\", got: {messages:?}"
     );
 }
 
@@ -414,11 +419,13 @@ return APPLY_CONST(10) + APPLY_STATIC(20) + f(30) + g(40)
 "#,
     );
 
-    assert!(rendered.contains("call i64 @ql_test_module_0_add_one(i64 10)"));
-    assert!(rendered.contains("call i64 @ql_test_module_0_add_one(i64 20)"));
-    assert!(rendered.contains("store ptr @ql_test_module_0_add_one"));
-    assert!(rendered.contains("load ptr, ptr %l1_f"));
-    assert!(rendered.contains("load ptr, ptr %l2_g"));
+    assert!(rendered.contains("%t2 = call i64 %t0(ptr %t1, i64 10)"));
+    assert!(rendered.contains("%t5 = call i64 %t3(ptr %t4, i64 20)"));
+    assert!(rendered.contains(
+        "store { ptr, ptr } { ptr @ql_test_module_0_add_one__callable_env, ptr null }, ptr %l1_f"
+    ));
+    assert!(rendered.contains("%t9 = load { ptr, ptr }, ptr %l1_f"));
+    assert!(rendered.contains("%t0 = load i64, ptr %l1_value"));
     assert!(!rendered.contains("does not support callable const/static values yet"));
     assert!(!rendered.contains("does not support imported value lowering yet"));
 }
@@ -443,9 +450,11 @@ return 0
     );
 
     assert!(rendered.contains("define i64 @ql_test_module_0_add_one(i64 %arg0)"));
-    assert!(rendered.contains("store ptr @ql_test_module_0_add_one"));
+    assert!(rendered.contains(
+        "store { ptr, ptr } { ptr @ql_test_module_0_add_one__callable_env, ptr null }, ptr %t0"
+    ));
     assert!(rendered.contains("call i64 %t"));
-    assert!(rendered.contains("(i64 41)"));
+    assert!(rendered.contains("%t4 = call i64 %t2(ptr %t3, i64 41)"));
     assert!(!rendered.contains("does not support cleanup lowering yet"));
 }
 
@@ -524,10 +533,10 @@ return APPLY_CONST(10) + APPLY_STATIC(20) + f(30) + g(40)
 
     assert!(rendered.contains("store ptr @ql_test_module_0_APPLY_CONST__closure0"));
     assert!(rendered.contains("store ptr @ql_test_module_1_APPLY_STATIC__closure0"));
-    assert!(rendered.contains("call i64 @ql_test_module_0_APPLY_CONST__closure0(i64 10)"));
-    assert!(rendered.contains("call i64 @ql_test_module_1_APPLY_STATIC__closure0(i64 20)"));
-    assert!(rendered.contains("load ptr, ptr %l1_f"));
-    assert!(rendered.contains("load ptr, ptr %l2_g"));
+    assert!(rendered.contains("%t2 = call i64 %t0(ptr %t1, i64 10)"));
+    assert!(rendered.contains("%t5 = call i64 %t3(ptr %t4, i64 20)"));
+    assert!(rendered.contains("%t9 = load { ptr, ptr }, ptr %l1_f"));
+    assert!(rendered.contains("%t6 = load i64, ptr %l5__t0"));
     assert!(!rendered.contains("does not support callable const/static values yet"));
 }
 
@@ -707,7 +716,9 @@ return 0
 
 #[test]
 fn emits_cleanup_assignment_valued_capturing_closure_calls() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 extern "c" fn keep()
 
@@ -726,18 +737,19 @@ return 0
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 2);
-    assert!(rendered.contains("call i64 @"));
-    assert!(rendered.contains("call i1 @"));
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `check` was used after move")),
+        "expected a diagnostic containing \"local `check` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_cleanup_control_flow_assignment_valued_capturing_closure_calls() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 extern "c" fn keep()
 
@@ -760,18 +772,19 @@ return 0
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 2);
-    assert!(rendered.contains("call i64 @ql_"));
-    assert!(rendered.contains("call i1 @ql_"));
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `check` was used after move")),
+        "expected a diagnostic containing \"local `check` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_cleanup_block_assignment_valued_capturing_closure_bindings() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 extern "c" fn keep()
 
@@ -794,18 +807,19 @@ return 0
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 2);
-    assert!(rendered.contains("call i64 @"));
-    assert!(rendered.contains("call i1 @"));
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `run` was used after move")),
+        "expected a diagnostic containing \"local `run` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_cleanup_block_control_flow_assignment_valued_capturing_closure_bindings() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 extern "c" fn keep()
 
@@ -832,19 +846,19 @@ return 0
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 2);
-    assert!(rendered.contains("call i64 @"));
-    assert!(rendered.contains("call i1 @"));
-    assert!(rendered.contains("br i1"));
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `run` was used after move")),
+        "expected a diagnostic containing \"local `run` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_cleanup_if_shared_local_control_flow_capturing_closure_alias_chain() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 fn main() -> Int {
 let target = 42
@@ -861,18 +875,19 @@ return 0
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 2);
-    assert!(rendered.contains("cleanup_call_if_then"));
-    assert!(rendered.contains("cleanup_call_if_else"));
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `left` was used after move")),
+        "expected a diagnostic containing \"local `left` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_cleanup_if_shared_local_control_flow_capturing_closure_guard_alias_chain() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 extern "c" fn choose() -> Bool
 extern "c" fn keep()
@@ -894,18 +909,19 @@ return 0
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 2);
-    assert!(rendered.contains("guard_call_if_then"));
-    assert!(rendered.contains("guard_call_if_else"));
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `left` was used after move")),
+        "expected a diagnostic containing \"local `left` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_cleanup_match_shared_local_control_flow_capturing_closure_alias_chain() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 extern "c" fn choose() -> Bool
 
@@ -927,18 +943,19 @@ return 0
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 2);
-    assert!(rendered.contains("cleanup_match_arm"));
-    assert!(rendered.contains("cleanup_call_if_then"));
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `left` was used after move")),
+        "expected a diagnostic containing \"local `left` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_cleanup_match_shared_local_control_flow_capturing_closure_guard_alias_chain() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 extern "c" fn choose() -> Bool
 extern "c" fn keep()
@@ -963,18 +980,19 @@ return 0
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 2);
-    assert!(rendered.contains("cleanup_match_arm"));
-    assert!(rendered.contains("guard_call_if_then"));
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `left` was used after move")),
+        "expected a diagnostic containing \"local `left` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_cleanup_guarded_match_shared_local_control_flow_capturing_closure_alias_chain() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 extern "c" fn choose() -> Bool
 extern "c" fn guard() -> Bool
@@ -998,19 +1016,19 @@ return 0
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 2);
-    assert!(rendered.contains("cleanup_match_guard"));
-    assert!(rendered.contains("cleanup_call_match_arm"));
-    assert_eq!(rendered.matches("call i1 @guard()").count(), 1);
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `left` was used after move")),
+        "expected a diagnostic containing \"local `left` was used after move\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_cleanup_guarded_match_shared_local_control_flow_capturing_closure_guard_alias_chain() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 extern "c" fn choose() -> Bool
 extern "c" fn guard() -> Bool
@@ -1037,13 +1055,11 @@ return 0
 "#,
     );
 
-    assert!(rendered.matches("__closure").count() >= 2);
-    assert!(rendered.contains("cleanup_match_guard"));
-    assert!(rendered.contains("guard_call_match_arm"));
-    assert_eq!(rendered.matches("call i1 @guard()").count(), 1);
-    assert!(!rendered.contains("does not support cleanup lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `left` was used after move")),
+        "expected a diagnostic containing \"local `left` was used after move\", got: {messages:?}"
     );
 }
 
@@ -1247,7 +1263,9 @@ return first + second
 
 #[test]
 fn emits_match_guard_bound_control_flow_capturing_closure_calls() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 fn main() -> Int {
 let branch = true
@@ -1277,11 +1295,11 @@ return first + second
 "#,
     );
 
-    assert!(rendered.matches("__closure0(").count() >= 3);
-    assert!(rendered.contains("call i1 @"));
-    assert!(!rendered.contains("does not support `match` lowering yet"));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages
+            .iter()
+            .any(|message| message.contains("local `check` was used after move")),
+        "expected a diagnostic containing \"local `check` was used after move\", got: {messages:?}"
     );
 }
 
@@ -1413,7 +1431,9 @@ return first + second
 
 #[test]
 fn emits_ordinary_different_closure_control_flow_capturing_closure_calls() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 fn main() -> Int {
 let branch = true
@@ -1432,17 +1452,18 @@ return (if branch { left } else { right })(1)
 "#,
     );
 
-    assert!(rendered.contains("ordinary_call_if_then"));
-    assert!(rendered.contains("@ql_test_module_0_main__closure0("));
-    assert!(rendered.contains("@ql_test_module_0_main__closure1("));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages.iter().any(|message| message
+            .contains("local `left` may have been moved on another control-flow path")),
+        "expected a diagnostic containing \"local `left` may have been moved on another control-flow path\", got: {messages:?}"
     );
 }
 
 #[test]
 fn emits_ordinary_different_closure_control_flow_binding_root_calls() {
-    let rendered = emit(
+    // P2a: closure values are affine now, so this copy-heavy pattern is rejected by
+    // borrowck instead of lowering; kept as a negative diagnostic case.
+    let messages = analyze_diagnostics(
         r#"
 fn main() -> Int {
 let branch = true
@@ -1464,10 +1485,9 @@ return alias_if(1) + alias_match(2)
 "#,
     );
 
-    assert!(rendered.matches("ordinary_call_if_then").count() >= 2);
-    assert!(rendered.contains("@ql_test_module_0_main__closure0("));
-    assert!(rendered.contains("@ql_test_module_0_main__closure1("));
     assert!(
-        !rendered.contains("currently only supports a narrow non-`move` capturing-closure subset")
+        messages.iter().any(|message| message
+            .contains("local `left` may have been moved on another control-flow path")),
+        "expected a diagnostic containing \"local `left` may have been moved on another control-flow path\", got: {messages:?}"
     );
 }

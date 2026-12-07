@@ -724,6 +724,24 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/147_sync_comparison_operators_chain.ql",
             expected_exit: 42,
         },
+        // P2a：callable 16B 表示（code/env）+ env 堆分配/释放 + env-first 调用约定。
+        // 148 捕获单个 Int 后经局部变量间接调用；149 两个异尺寸捕获（Int+String）
+        // 拼 env 并整体 move 到别名；150 非捕获闭包作参数走 thunk/env 空指针路径。
+        ExecutableExampleCase {
+            name: "sync_captured_closure_env_call",
+            source_relative: "ramdon_tests/executable_examples/148_sync_captured_closure_env_call.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_captured_closure_multi_capture",
+            source_relative: "ramdon_tests/executable_examples/149_sync_captured_closure_multi_capture.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_noncapturing_closure_param_call",
+            source_relative: "ramdon_tests/executable_examples/150_sync_noncapturing_closure_param_call.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
@@ -2133,3 +2151,4 @@ fn run_executable_example_case_with_inputs(
 
     Ok(())
 }
+

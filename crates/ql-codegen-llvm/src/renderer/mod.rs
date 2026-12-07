@@ -14,7 +14,7 @@ use std::fmt::Write;
 
 use crate::abi::{
     align_to, const_or_static_item_type, for_await_index_slot_name, for_await_len_slot_name,
-    llvm_string_aggregate_ty,
+    llvm_callable_aggregate_ty, llvm_string_aggregate_ty,
 };
 use crate::analysis::{
     callable_elided_block_tail_expr, cleanup_bound_capturing_closure_value_for_expr,
@@ -32,9 +32,10 @@ use crate::analysis::{
 };
 use crate::emitter::{ModuleEmitter, ql_scope_slot_name};
 use crate::layout::{
-    AsyncTaskHandleInfo, AsyncTaskResultLayout, EnumLowering, EnumVariantLowering, LoweredValue,
-    PreparedFunction, ResolvedProjectionStep, StringLiteralKey, callable_ty_from_signature,
-    cleanup_call_result_ty, closure_llvm_name,
+    AsyncTaskHandleInfo, AsyncTaskResultLayout, CallableEnvField, EnumLowering,
+    EnumVariantLowering, FunctionSignature, LoweredValue, PreparedFunction, ResolvedProjectionStep,
+    StringLiteralKey, callable_thunk_llvm_name, callable_ty_from_signature, cleanup_call_result_ty,
+    closure_llvm_name,
 };
 use crate::literals::llvm_integer_literal;
 use crate::naming::{
@@ -153,28 +154,6 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
     ) {
         match &statement.kind {
             StatementKind::Assign { place, value } => {
-                // 捕获闭包值没有单指针表示：能直接特化的调用点由
-                // `render_direct_local_capturing_closure_call` 消费捕获，
-                // 其余逃逸位置在准备阶段就被诊断拒绝。这里不再生成
-                // `store ptr null` 来承载闭包值（RFC §5 P0 [IR]）。
-                if let Rvalue::Closure {
-                    closure: closure_id,
-                } = value
-                    && !self.body.closure(*closure_id).capture_bindings.is_empty()
-                {
-                    if !self
-                        .prepared
-                        .direct_local_capturing_closures
-                        .values()
-                        .any(|direct| *direct == *closure_id)
-                    {
-                        self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
-                            statement.span,
-                            "capturing closure value reached the LLVM IR backend without a proven direct call site",
-                        ));
-                    }
-                    return;
-                }
                 let expected_ty = self.prepared_place_type(place, statement.span);
                 let target_is_void = expected_ty.as_ref().is_some_and(is_void_ty);
                 if let Some(rendered) = self.render_rvalue(
@@ -689,6 +668,12 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     return;
                 }
             }
+            // P2a：闭包值 affine —— 最后一个持有者 free 掉 env 缓冲。
+            Ty::Callable { .. } => {
+                let (ptr, _) = self.render_place_pointer(output, place, span);
+                self.render_callable_env_free(output, &ptr);
+                return;
+            }
             _ => return,
         }
         let Ok(fields) = self
@@ -915,6 +900,10 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                     };
                     self.render_value_drops_at_slot(output, &field_slot, span);
                 }
+            }
+            // P2a：闭包值 affine —— 最后一个持有者 free 掉 env 缓冲。
+            Ty::Callable { .. } => {
+                self.render_callable_env_free(output, &slot.ptr);
             }
             _ => {}
         }
@@ -3415,23 +3404,19 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             .expect("supported cleanup lowering should only emit lowered callable cleanup results");
 
         if is_void_ty(&return_ty) {
-            let _ = writeln!(
-                output,
-                "  call {return_llvm_ty} {}({rendered_args})",
-                callee.repr
-            );
+            self.render_indirect_callable_call(output, &callee, &rendered_args, &return_llvm_ty);
             None
         } else {
-            let temp = self.fresh_temp();
-            let _ = writeln!(
+            let temp = self.render_indirect_callable_call(
                 output,
-                "  {temp} = call {return_llvm_ty} {}({rendered_args})",
-                callee.repr
+                &callee,
+                &rendered_args,
+                &return_llvm_ty,
             );
             Some(LoweredValue {
                 ty: return_ty,
                 llvm_ty: return_llvm_ty,
-                repr: temp,
+                repr: temp.expect("a valued callable cleanup call should produce a result temp"),
             })
         }
     }
@@ -5679,6 +5664,23 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                             continue;
                         }
                         let value = self.render_operand(output, &arg.value, span);
+                        // P2a：`extern "c"` 声明的函数类型形参在 C 侧是裸函数
+                        // 指针；QL callable 值必须在这里降成 C 约定适配器（见
+                        // `render_c_fn_pointer_argument`）。
+                        // 只有用户写的 `extern` 块声明才是 C ABI；跨包 bridge
+                        // 转发函数同样没有 body，但形参按 QL ABI 传 16B 聚合。
+                        let c_foreign_callable = signature.is_foreign_declaration
+                            && signature
+                                .params
+                                .get(index)
+                                .is_some_and(|param| matches!(param.ty, Ty::Callable { .. }));
+                        if c_foreign_callable {
+                            let param_ty = signature.params[index].ty.clone();
+                            let rendered =
+                                self.render_c_fn_pointer_argument(output, value, &param_ty, span);
+                            rendered_args.push(rendered);
+                            continue;
+                        }
                         rendered_args.push(format!("{} {}", value.llvm_ty, value.repr));
                     }
                     let rendered_args = rendered_args.join(", ");
@@ -5756,23 +5758,25 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         );
 
                     if is_void_ty(&return_ty) {
-                        let _ = writeln!(
+                        self.render_indirect_callable_call(
                             output,
-                            "  call {return_llvm_ty} {}({rendered_args})",
-                            callee.repr
+                            &callee,
+                            &rendered_args,
+                            &return_llvm_ty,
                         );
                         None
                     } else {
-                        let temp = self.fresh_temp();
-                        let _ = writeln!(
+                        let temp = self.render_indirect_callable_call(
                             output,
-                            "  {temp} = call {return_llvm_ty} {}({rendered_args})",
-                            callee.repr
+                            &callee,
+                            &rendered_args,
+                            &return_llvm_ty,
                         );
                         Some(LoweredValue {
                             ty: return_ty,
                             llvm_ty: return_llvm_ty,
-                            repr: temp,
+                            repr: temp
+                                .expect("a valued indirect call should produce a result temp"),
                         })
                     }
                 }
@@ -5999,33 +6003,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             Rvalue::AggregateStruct { path, fields } => {
                 self.render_struct_rvalue(output, path, fields, expected_ty, span)
             }
-            Rvalue::Closure { closure } => {
-                let closure_id = *closure;
-                let closure = self.body.closure(closure_id);
-                assert!(
-                    closure.lowered_body.is_some(),
-                    "prepared functions should only contain supported closure values"
-                );
-                let ty = self
-                    .emitter
-                    .input
-                    .typeck
-                    .expr_ty(closure.expr)
-                    .cloned()
-                    .expect("prepared closure values should preserve callable types");
-                Some(LoweredValue {
-                    ty,
-                    llvm_ty: "ptr".to_owned(),
-                    repr: if closure.capture_bindings.is_empty() {
-                        format!(
-                            "@{}",
-                            closure_llvm_name(&self.prepared.signature.llvm_name, closure_id)
-                        )
-                    } else {
-                        "null".to_owned()
-                    },
-                })
-            }
+            Rvalue::Closure { closure } => Some(self.render_closure_value(output, *closure, span)),
             Rvalue::SizeOf { ty, is_align } => {
                 // The ABI layout is the same one the backend stores values with, so
                 // `sizeof` cannot drift from how a struct is actually laid out.
@@ -8492,17 +8470,446 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         }
     }
 
-    fn render_function_constant(&mut self, function: FunctionRef, span: Span) -> LoweredValue {
-        let signature = self.emitter.signatures.get(&function).unwrap_or_else(|| {
-            panic!(
-                "prepared function-value lowering at {span:?} should resolve the function signature"
-            )
-        });
-        LoweredValue {
-            ty: callable_ty_from_signature(signature),
-            llvm_ty: "ptr".to_owned(),
-            repr: format!("@{}", signature.llvm_name),
+    // ---- P2a：`Ty::Callable = { code, env }` 的构造、env 布局与 env-first 调用 ----
+
+    /// 把闭包捕获排进 env 缓冲：按声明顺序、各自按自身对齐。
+    fn callable_env_fields(
+        &mut self,
+        captures: &[mir::ClosureCapture],
+        span: Span,
+    ) -> Vec<CallableEnvField> {
+        let mut fields = Vec::with_capacity(captures.len());
+        let mut offset = 0u64;
+        for capture in captures {
+            let ty = self.callable_local_ty(capture.local);
+            let layout = self
+                .emitter
+                .loadable_abi_layout(&ty, span, "closure capture")
+                .expect("supported closure captures should have a loadable ABI layout");
+            let llvm_ty = self
+                .emitter
+                .lower_llvm_type(&ty, span, "closure capture")
+                .expect("supported closure captures should lower to LLVM types");
+            offset = align_to(offset, layout.align);
+            fields.push(CallableEnvField {
+                offset,
+                llvm_ty,
+                size: layout.size,
+                align: layout.align,
+                local: capture.local,
+            });
+            offset += layout.size;
         }
+        fields
+    }
+
+    /// 捕获局部在**外层函数体**实例化后的类型。
+    fn callable_local_ty(&self, local: mir::LocalId) -> Ty {
+        let ty = self.prepared.local_types.get(&local).unwrap_or_else(|| {
+            panic!("prepared closures should preserve a type for the captured local {local:?}")
+        });
+        self.prepared.signature.specialize_ty(ty)
+    }
+
+    /// 发一个 env-first 适配器：从 env 载入捕获，再按闭包体签名调用。
+    ///
+    /// 闭包体本身仍按「捕获 + 参数」位置调用（既有直接调用点的约定），
+    /// 适配器只负责把 `{ code, env }` 的 env-first 调用翻译成该约定。
+    fn register_closure_callable_thunk(
+        &mut self,
+        closure_name: &str,
+        fields: &[CallableEnvField],
+        param_llvm_tys: &[String],
+        return_llvm_ty: &str,
+    ) -> String {
+        let thunk_name = callable_thunk_llvm_name(closure_name);
+        if self.emitter.has_callable_thunk(&thunk_name) {
+            return thunk_name;
+        }
+        let mut signature = String::from("ptr %env");
+        let mut loads = String::new();
+        let mut call_args = Vec::with_capacity(fields.len() + param_llvm_tys.len());
+        for (index, field) in fields.iter().enumerate() {
+            let _ = writeln!(
+                loads,
+                "  %capture{index}_slot = getelementptr i8, ptr %env, i64 {}",
+                field.offset
+            );
+            let _ = writeln!(
+                loads,
+                "  %capture{index} = load {}, ptr %capture{index}_slot, align {}",
+                field.llvm_ty, field.align
+            );
+            call_args.push(format!("{} %capture{index}", field.llvm_ty));
+        }
+        for (index, llvm_ty) in param_llvm_tys.iter().enumerate() {
+            signature.push_str(", ");
+            signature.push_str(llvm_ty);
+            signature.push_str(" %arg");
+            signature.push_str(&index.to_string());
+            call_args.push(format!("{llvm_ty} %arg{index}"));
+        }
+        let call_args = call_args.join(", ");
+        let adapter_body = if return_llvm_ty == "void" {
+            format!("{loads}  call void @{closure_name}({call_args})\n  ret void\n")
+        } else {
+            format!(
+                "{loads}  %result = call {return_llvm_ty} @{closure_name}({call_args})\n  ret {return_llvm_ty} %result\n"
+            )
+        };
+        let definition = format!(
+            "define linkonce_odr {return_llvm_ty} @{thunk_name}({signature}) {{\nentry:\n{adapter_body}}}\n"
+        );
+        self.emitter
+            .register_callable_thunk(&thunk_name, definition);
+        thunk_name
+    }
+
+    /// 具名函数作为一等值时的 env-first 适配器（env 不使用，直接转发）。
+    fn register_named_callable_thunk(&mut self, signature: &FunctionSignature) -> String {
+        let target = signature.llvm_name.clone();
+        let thunk_name = callable_thunk_llvm_name(&target);
+        if self.emitter.has_callable_thunk(&thunk_name) {
+            return thunk_name;
+        }
+        let mut params = String::from("ptr %env");
+        let mut call_args = Vec::with_capacity(signature.params.len());
+        for (index, param) in signature.params.iter().enumerate() {
+            params.push_str(&format!(", {} %arg{index}", param.llvm_ty));
+            call_args.push(format!("{} %arg{index}", param.llvm_ty));
+        }
+        let call_args = call_args.join(", ");
+        let return_llvm_ty = &signature.return_llvm_ty;
+        let adapter_body = if return_llvm_ty == "void" {
+            format!("  call void @{target}({call_args})\n  ret void\n")
+        } else {
+            format!(
+                "  %result = call {return_llvm_ty} @{target}({call_args})\n  ret {return_llvm_ty} %result\n"
+            )
+        };
+        let definition = format!(
+            "define linkonce_odr {return_llvm_ty} @{thunk_name}({params}) {{\nentry:\n{adapter_body}}}\n"
+        );
+        self.emitter
+            .register_callable_thunk(&thunk_name, definition);
+        thunk_name
+    }
+
+    /// 闭包值：`{ ptr code, ptr env }`。捕获按位复制进堆分配的 env；
+    /// 无捕获时 env 为 `null`。
+    fn render_closure_value(
+        &mut self,
+        output: &mut String,
+        closure_id: mir::ClosureId,
+        span: Span,
+    ) -> LoweredValue {
+        let (expr, captures, lowered) = {
+            let closure = self.body.closure(closure_id);
+            (
+                closure.expr,
+                closure.captures.clone(),
+                closure.lowered_body.is_some(),
+            )
+        };
+        assert!(
+            lowered,
+            "prepared functions should only contain supported closure values"
+        );
+        let ty = self
+            .emitter
+            .input
+            .typeck
+            .expr_ty(expr)
+            .cloned()
+            .expect("prepared closure values should preserve callable types");
+        let Ty::Callable { params, ret } = &ty else {
+            panic!("prepared closure values should have callable types");
+        };
+        let callable_ty = llvm_callable_aggregate_ty();
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(ret, span, "closure result")
+            .expect("supported closure results should lower to LLVM types");
+        let param_llvm_tys = params
+            .iter()
+            .map(|param| {
+                self.emitter
+                    .lower_llvm_type(param, span, "closure parameter")
+                    .expect("supported closure parameters should lower to LLVM types")
+            })
+            .collect::<Vec<_>>();
+        let env_fields = self.callable_env_fields(&captures, span);
+        let closure_name = closure_llvm_name(&self.prepared.signature.llvm_name, closure_id);
+        let thunk_name = self.register_closure_callable_thunk(
+            &closure_name,
+            &env_fields,
+            &param_llvm_tys,
+            &return_llvm_ty,
+        );
+        let env = if env_fields.is_empty() {
+            "null".to_owned()
+        } else {
+            let mut size = 0u64;
+            let mut align = 1u64;
+            for field in &env_fields {
+                size = align_to(size, field.align) + field.size;
+                align = align.max(field.align);
+            }
+            let size = align_to(size, align).max(1);
+            let env = self.fresh_temp();
+            let word = self.emitter.input.platform.abi_word_ty();
+            let _ = writeln!(output, "  {env} = call ptr @malloc({word} {size})");
+            for field in &env_fields {
+                let value =
+                    self.render_operand(output, &Operand::Place(Place::local(field.local)), span);
+                let slot = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {slot} = getelementptr i8, ptr {env}, i64 {}",
+                    field.offset
+                );
+                let _ = writeln!(
+                    output,
+                    "  store {} {}, ptr {slot}, align {}",
+                    value.llvm_ty, value.repr, field.align
+                );
+            }
+            env
+        };
+        let with_code = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {with_code} = insertvalue {callable_ty} undef, ptr @{thunk_name}, 0"
+        );
+        let with_env = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {with_env} = insertvalue {callable_ty} {with_code}, ptr {env}, 1"
+        );
+        LoweredValue {
+            ty,
+            llvm_ty: callable_ty.to_owned(),
+            repr: with_env,
+        }
+    }
+
+    /// 经值发起的调用统一 env-first：`(ptr env, args...)`。
+    ///
+    /// 返回有值调用的结果临时名；void 调用返回 `None`。
+    fn render_indirect_callable_call(
+        &mut self,
+        output: &mut String,
+        callee: &LoweredValue,
+        rendered_args: &str,
+        return_llvm_ty: &str,
+    ) -> Option<String> {
+        let callable_ty = llvm_callable_aggregate_ty();
+        let code = self.fresh_temp();
+        let env = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {code} = extractvalue {callable_ty} {}, 0",
+            callee.repr
+        );
+        let _ = writeln!(
+            output,
+            "  {env} = extractvalue {callable_ty} {}, 1",
+            callee.repr
+        );
+        let call_args = if rendered_args.is_empty() {
+            format!("ptr {env}")
+        } else {
+            format!("ptr {env}, {rendered_args}")
+        };
+        if return_llvm_ty == "void" {
+            let _ = writeln!(output, "  call void {code}({call_args})");
+            None
+        } else {
+            let temp = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {temp} = call {return_llvm_ty} {code}({call_args})"
+            );
+            Some(temp)
+        }
+    }
+
+    /// 释放闭包值的 env 缓冲：`{ ptr code, ptr env }` 的第二个字段。
+    ///
+    /// 无捕获闭包的 env 是 `null`，而 `free(NULL)` 是 no-op，所以这里不需要分支。
+    fn render_callable_env_free(&mut self, output: &mut String, callable_ptr: &str) {
+        let callable_ty = llvm_callable_aggregate_ty();
+        let env_slot = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {env_slot} = getelementptr inbounds {callable_ty}, ptr {callable_ptr}, i32 0, i32 1"
+        );
+        let env = self.fresh_temp();
+        let _ = writeln!(output, "  {env} = load ptr, ptr {env_slot}");
+        let _ = writeln!(output, "  call void @free(ptr {env})");
+    }
+
+    fn render_function_constant(&mut self, function: FunctionRef, span: Span) -> LoweredValue {
+        let signature = self
+            .emitter
+            .signatures
+            .get(&function)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "prepared function-value lowering at {span:?} should resolve the function signature"
+                )
+            });
+        let thunk_name = self.register_named_callable_thunk(&signature);
+        LoweredValue {
+            ty: callable_ty_from_signature(&signature),
+            llvm_ty: llvm_callable_aggregate_ty().to_owned(),
+            repr: format!("{{ ptr @{thunk_name}, ptr null }}"),
+        }
+    }
+
+    /// P2a：把 QL callable 值降成 C 函数指针（`extern "c"` 声明的函数类型形参）。
+    ///
+    /// C 侧只认 8B 裸函数指针，而 QL callable 是 16B `{ code, env }`。对编译期
+    /// 就能确定目标符号的值（具名函数 / 无捕获闭包常量），发一个 C 约定适配器
+    /// `@{code}__c_abi(args...)`：它用 `null` env 调 env-first thunk，正好等价于
+    /// 旧 8B 表示下「QL 具名函数 = C 函数指针」的语义。运行期才确定 code 的值
+    /// （从局部变量载入）无法生成适配器，只能交出 code 字段：这只保证 IR 可
+    /// 链接；真正的「运行期 callable ↔ C 函数指针」互转留给 P2b 的
+    /// `to_raw_fn_ptr` 边界固化，本轮明确不做。
+    fn render_c_fn_pointer_argument(
+        &mut self,
+        output: &mut String,
+        value: LoweredValue,
+        param_ty: &Ty,
+        span: Span,
+    ) -> String {
+        let Ty::Callable { params, ret } = param_ty else {
+            return format!("{} {}", value.llvm_ty, value.repr);
+        };
+        if let Some(symbol) = callable_constant_code_symbol(&value.repr) {
+            let adapter = self.register_c_fn_pointer_adapter(&symbol, params, ret, span);
+            return format!("ptr @{adapter}");
+        }
+        // 捕获型 callable 常量（`{ ptr @sym, ptr %env }`）把闭包环境挂在 env 上，
+        // C 侧没有地方携带它：本轮只支持非捕获可调用值跨 C 函数指针边界，
+        // 捕获路径保留编译期诊断（真正的 env 存储留给 P2b `to_raw_fn_ptr`）。
+        if callable_constant_capturing_repr(&value.repr) {
+            self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
+                span,
+                "LLVM IR backend foundation does not support converting a capturing callable value to a C function pointer yet (requires the P2b `to_raw_fn_ptr` boundary)",
+            ));
+            return "ptr null".to_owned();
+        }
+        // 运行期才确定 code 的值（从局部变量/形参载入）：非捕获 callable 的 env
+        // 恒为 null，把 `{ code, env }` 暂存到模块级槽位，再交一个 C 约定
+        // trampoline 给 C 侧。trampoline 从槽位读 code，并用 `null` env 调
+        // env-first thunk；若 env 非 null（捕获值绕过了常量判定）则 trap，
+        // 避免静默的内存破坏。槽位/适配器按转换点独立分配，同一调用点的多个
+        // 可调用实参互不覆盖；回调必须在该转换点作用域内同步触发（P2b 边界）。
+        let slot = self.register_dynamic_c_fn_pointer_adapter(params, ret, span);
+        let callable_ty = llvm_callable_aggregate_ty();
+        let _ = writeln!(output, "  store {callable_ty} {}, ptr @{slot}", value.repr);
+        format!("ptr @{slot}__c_abi")
+    }
+
+    /// P2a.1：运行期 callable → C 函数指针的槽位 + trampoline。
+    ///
+    /// 槽位 `@__ql_c_fn_slot_N` 存 `{ code, env }`，trampoline 以 C 约定接收
+    /// 形参，读槽位里的 code 并用槽位里的 env 调用 env-first thunk（非捕获值
+    /// env 为 null）；env 非 null 时走 trap，不把错误 ABI 交给 C。
+    fn register_dynamic_c_fn_pointer_adapter(
+        &mut self,
+        params: &[Ty],
+        ret: &Ty,
+        span: Span,
+    ) -> String {
+        let slot = self.fresh_label("__ql_c_fn_slot");
+        let adapter_name = format!("{slot}__c_abi");
+        if self.emitter.has_callable_thunk(&adapter_name) {
+            return slot;
+        }
+        let callable_ty = llvm_callable_aggregate_ty();
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(ret, span, "C function pointer result")
+            .expect("supported C function pointer results should lower to LLVM types");
+        let mut signature = String::new();
+        let mut call_args = Vec::with_capacity(params.len() + 1);
+        call_args.push("ptr %qlc_env".to_owned());
+        for (index, param) in params.iter().enumerate() {
+            let llvm_ty = self
+                .emitter
+                .lower_llvm_type(param, span, "C function pointer parameter")
+                .expect("supported C function pointer parameters should lower to LLVM types");
+            if index > 0 {
+                signature.push_str(", ");
+            }
+            signature.push_str(&format!("{llvm_ty} %arg{index}"));
+            call_args.push(format!("{llvm_ty} %arg{index}"));
+        }
+        let call_args = call_args.join(", ");
+        let invoke = if return_llvm_ty == "void" {
+            format!("invoke:\n  call void %qlc_code({call_args})\n  ret void\n")
+        } else {
+            format!(
+                "invoke:\n  %qlc_result = call {return_llvm_ty} %qlc_code({call_args})\n  ret {return_llvm_ty} %qlc_result\n"
+            )
+        };
+        let definition = format!(
+            "@{slot} = internal global {callable_ty} zeroinitializer
+
+define internal {return_llvm_ty} @{adapter_name}({signature}) {{\nentry:\n  %qlc_pair = load {callable_ty}, ptr @{slot}\n  %qlc_code = extractvalue {callable_ty} %qlc_pair, 0\n  %qlc_env = extractvalue {callable_ty} %qlc_pair, 1\n  %qlc_is_null = icmp eq ptr %qlc_env, null\n  br i1 %qlc_is_null, label %invoke, label %trap\n{invoke}trap:\n  call void @llvm.trap()\n  unreachable\n}}\n"
+        );
+        self.emitter
+            .register_callable_thunk(&adapter_name, definition);
+        slot
+    }
+
+    /// C 约定的 callable 适配器：`C 形参签名 -> env-first thunk(null env, 形参)`。
+    fn register_c_fn_pointer_adapter(
+        &mut self,
+        code_symbol: &str,
+        params: &[Ty],
+        ret: &Ty,
+        span: Span,
+    ) -> String {
+        let adapter_name = format!("{code_symbol}__c_abi");
+        if self.emitter.has_callable_thunk(&adapter_name) {
+            return adapter_name;
+        }
+        let return_llvm_ty = self
+            .emitter
+            .lower_llvm_type(ret, span, "C function pointer result")
+            .expect("supported C function pointer results should lower to LLVM types");
+        let mut signature = String::new();
+        let mut call_args = Vec::with_capacity(params.len() + 1);
+        call_args.push("ptr null".to_owned());
+        for (index, param) in params.iter().enumerate() {
+            let llvm_ty = self
+                .emitter
+                .lower_llvm_type(param, span, "C function pointer parameter")
+                .expect("supported C function pointer parameters should lower to LLVM types");
+            if index > 0 {
+                signature.push_str(", ");
+            }
+            signature.push_str(&format!("{llvm_ty} %arg{index}"));
+            call_args.push(format!("{llvm_ty} %arg{index}"));
+        }
+        let call_args = call_args.join(", ");
+        let adapter_body = if return_llvm_ty == "void" {
+            format!("  call void @{code_symbol}({call_args})\n  ret void\n")
+        } else {
+            format!(
+                "  %result = call {return_llvm_ty} @{code_symbol}({call_args})\n  ret {return_llvm_ty} %result\n"
+            )
+        };
+        let definition = format!(
+            "define linkonce_odr {return_llvm_ty} @{adapter_name}({signature}) {{\nentry:\n{adapter_body}}}\n"
+        );
+        self.emitter
+            .register_callable_thunk(&adapter_name, definition);
+        adapter_name
     }
 
     fn render_loaded_pointer_value(
@@ -9115,5 +9522,24 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             "  br label %bb{}",
             loop_lowering.body_target.index()
         );
+    }
+}
+
+/// P2a：从 callable 常量 repr 里抽出 thunk（code）符号。
+///
+/// callable 常量的固定形态是 `{ ptr @sym, ptr null }`；运行期值不是这个形态，
+/// 返回 `None`，调用点退化成抽 code 字段（见
+/// `FunctionRenderer::render_c_fn_pointer_argument`）。
+fn callable_constant_capturing_repr(repr: &str) -> bool {
+    repr.starts_with("{ ptr @") && !repr.ends_with(", ptr null }")
+}
+
+fn callable_constant_code_symbol(repr: &str) -> Option<String> {
+    let rest = repr.strip_prefix("{ ptr @")?;
+    let (symbol, tail) = rest.split_once(", ptr ")?;
+    if tail == "null }" && !symbol.is_empty() {
+        Some(symbol.to_owned())
+    } else {
+        None
     }
 }

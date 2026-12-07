@@ -3,6 +3,8 @@
 source_filename = "associated_function_calls.ql"
 target triple = "x86_64-pc-windows-msvc"
 
+declare void @free(ptr)
+
 define { i64 } @ql_associated_function_calls_1_from_id(i64 %arg0) {
 entry:
   %l0__return = alloca { i64 }
@@ -76,14 +78,15 @@ entry:
   %l2_user = alloca { i64 }
   %l3__t1 = alloca i64
   %l4_twice = alloca i64
-  %l5_f = alloca ptr
-  %l6__t2 = alloca i64
-  %l7__t3 = alloca i64
-  %l8__t4 = alloca i64
-  %l9__t5 = alloca i64
-  %l10__t6 = alloca i64
-  %l11__t7 = alloca i64
-  %l12__t8 = alloca i64
+  %l5_f = alloca { ptr, ptr }
+  %l6__drop_flag_f_ = alloca i1
+  %l7__t2 = alloca i64
+  %l8__t3 = alloca i64
+  %l9__t4 = alloca i64
+  %l10__t5 = alloca i64
+  %l11__t6 = alloca i64
+  %l12__t7 = alloca i64
+  %l13__t8 = alloca i64
   br label %bb0
 bb0:
   %t0 = call { i64 } @ql_associated_function_calls_1_from_id(i64 1)
@@ -94,35 +97,44 @@ bb0:
   store i64 %t2, ptr %l3__t1
   %t3 = load i64, ptr %l3__t1
   store i64 %t3, ptr %l4_twice
-  store ptr @ql_associated_function_calls_1_double, ptr %l5_f
+  store { ptr, ptr } { ptr @ql_associated_function_calls_1_double__callable_env, ptr null }, ptr %l5_f
+  store i1 true, ptr %l6__drop_flag_f_
   %t4 = load { i64 }, ptr %l2_user
   %t5 = call i64 @ql_associated_function_calls_1_get_id({ i64 } %t4)
-  store i64 %t5, ptr %l6__t2
-  %t6 = load i64, ptr %l6__t2
+  store i64 %t5, ptr %l7__t2
+  %t6 = load i64, ptr %l7__t2
   %t7 = load i64, ptr %l4_twice
   %t8 = add i64 %t6, %t7
-  store i64 %t8, ptr %l7__t3
+  store i64 %t8, ptr %l8__t3
   %t9 = call i64 @ql_associated_function_calls_1_double(i64 0)
-  store i64 %t9, ptr %l8__t4
-  %t10 = load i64, ptr %l7__t3
-  %t11 = load i64, ptr %l8__t4
+  store i64 %t9, ptr %l9__t4
+  %t10 = load i64, ptr %l8__t3
+  %t11 = load i64, ptr %l9__t4
   %t12 = add i64 %t10, %t11
-  store i64 %t12, ptr %l9__t5
+  store i64 %t12, ptr %l10__t5
   %t13 = call i64 @ql_associated_function_calls_2_sentinel()
-  store i64 %t13, ptr %l10__t6
-  %t14 = load i64, ptr %l9__t5
-  %t15 = load i64, ptr %l10__t6
+  store i64 %t13, ptr %l11__t6
+  %t14 = load i64, ptr %l10__t5
+  %t15 = load i64, ptr %l11__t6
   %t16 = add i64 %t14, %t15
-  store i64 %t16, ptr %l11__t7
-  %t17 = load i64, ptr %l11__t7
+  store i64 %t16, ptr %l12__t7
+  %t17 = load i64, ptr %l12__t7
   %t18 = sub i64 %t17, 40
-  store i64 %t18, ptr %l12__t8
-  %t19 = load i64, ptr %l12__t8
+  store i64 %t18, ptr %l13__t8
+  %t19 = load i64, ptr %l13__t8
   store i64 %t19, ptr %l0__return
-  br label %bb1
+  %t20 = load i1, ptr %l6__drop_flag_f_
+  br i1 %t20, label %bb2, label %bb3
 bb1:
-  %t20 = load i64, ptr %l0__return
-  ret i64 %t20
+  %t21 = load i64, ptr %l0__return
+  ret i64 %t21
+bb2:
+  %t22 = getelementptr inbounds { ptr, ptr }, ptr %l5_f, i32 0, i32 1
+  %t23 = load ptr, ptr %t22
+  call void @free(ptr %t23)
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i32 @main() {
@@ -130,4 +142,10 @@ entry:
   %entry_ret = call i64 @ql_associated_function_calls_3_main()
   %entry_exit = trunc i64 %entry_ret to i32
   ret i32 %entry_exit
+}
+
+define linkonce_odr i64 @ql_associated_function_calls_1_double__callable_env(ptr %env, i64 %arg0) {
+entry:
+  %result = call i64 @ql_associated_function_calls_1_double(i64 %arg0)
+  ret i64 %result
 }

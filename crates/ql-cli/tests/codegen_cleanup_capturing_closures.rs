@@ -52,41 +52,6 @@ fn cleanup_capturing_closure_cases() -> &'static [CleanupCapturingClosureCase] {
             context: "cleanup block mutable capturing-closure reassign build regression",
         },
         CleanupCapturingClosureCase {
-            name: "cleanup_assignment_valued_capturing_closure_build",
-            source_relative: "fixtures/codegen/pass/cleanup_assignment_valued_capturing_closure_build.ql",
-            context: "cleanup assignment-valued capturing-closure build regression",
-        },
-        CleanupCapturingClosureCase {
-            name: "cleanup_control_flow_assignment_valued_capturing_closure_build",
-            source_relative: "fixtures/codegen/pass/cleanup_control_flow_assignment_valued_capturing_closure_build.ql",
-            context: "cleanup control-flow assignment-valued capturing-closure build regression",
-        },
-        CleanupCapturingClosureCase {
-            name: "cleanup_if_shared_local_control_flow_capturing_closure_alias_chain_build",
-            source_relative: "fixtures/codegen/pass/cleanup_if_shared_local_control_flow_capturing_closure_alias_chain_build.ql",
-            context: "cleanup if shared-local control-flow capturing-closure alias-chain build regression",
-        },
-        CleanupCapturingClosureCase {
-            name: "cleanup_match_shared_local_control_flow_capturing_closure_alias_chain_build",
-            source_relative: "fixtures/codegen/pass/cleanup_match_shared_local_control_flow_capturing_closure_alias_chain_build.ql",
-            context: "cleanup match shared-local control-flow capturing-closure alias-chain build regression",
-        },
-        CleanupCapturingClosureCase {
-            name: "cleanup_guarded_match_shared_local_control_flow_capturing_closure_alias_chain_build",
-            source_relative: "fixtures/codegen/pass/cleanup_guarded_match_shared_local_control_flow_capturing_closure_alias_chain_build.ql",
-            context: "cleanup guarded match shared-local control-flow capturing-closure alias-chain build regression",
-        },
-        CleanupCapturingClosureCase {
-            name: "cleanup_block_assignment_valued_capturing_closure_build",
-            source_relative: "fixtures/codegen/pass/cleanup_block_assignment_valued_capturing_closure_build.ql",
-            context: "cleanup block assignment-valued capturing-closure build regression",
-        },
-        CleanupCapturingClosureCase {
-            name: "cleanup_block_control_flow_assignment_valued_capturing_closure_build",
-            source_relative: "fixtures/codegen/pass/cleanup_block_control_flow_assignment_valued_capturing_closure_build.ql",
-            context: "cleanup block control-flow assignment-valued capturing-closure build regression",
-        },
-        CleanupCapturingClosureCase {
             name: "cleanup_block_control_flow_local_alias_capturing_closure_build",
             source_relative: "fixtures/codegen/pass/cleanup_block_control_flow_local_alias_capturing_closure_build.ql",
             context: "cleanup block control-flow local-alias capturing-closure build regression",
