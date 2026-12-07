@@ -40,6 +40,13 @@ const BARE_BOOT_SOURCES: &[BootSource] = &[
         file_name: "mmio.c",
         contents: include_str!("../../../platform/bare/mmio.c"),
     },
+    // S5.3b1：CMSDK Timer0 ISR 垫片（向量表槽 24 引用它）。ISR 里 wake parked
+    // fiber 会走运行时的延迟抢占路径；即使程序不用定时器也随启动垫片一起编译，
+    // 保证向量表槽 24 在链接期有定义。
+    BootSource {
+        file_name: "timer0.c",
+        contents: include_str!("../../../platform/bare/timer0.c"),
+    },
 ];
 
 const BARE_LINKER_SCRIPT: &str = include_str!("../../../platform/bare/link.ld");
@@ -164,8 +171,7 @@ impl Platform {
 
 /// clang 的 `--ld-path` 只接受可执行文件路径，无法携带 `args_prefix`（例如
 /// `rust-lld -flavor gnu` 这种包装）。遇到时明确报错而不是拼出错误的命令。
-pub(crate) const LINKER_PREFIX_UNSUPPORTED: &str =
-    "the bare-metal linker must be a plain lld executable; `--ld-path` cannot carry a wrapper's arguments";
+pub(crate) const LINKER_PREFIX_UNSUPPORTED: &str = "the bare-metal linker must be a plain lld executable; `--ld-path` cannot carry a wrapper's arguments";
 
 /// 生成本次链接需要的启动垫片源码文件，返回源码路径。
 pub(crate) fn write_boot_sources(
