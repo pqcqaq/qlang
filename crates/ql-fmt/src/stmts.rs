@@ -1,8 +1,8 @@
 use ql_ast::{Block, Expr, ExprKind, Path, Pattern, PatternField, PatternKind, Stmt, StmtKind};
 
 use crate::exprs::{
-    binary_operand_needs_parens, cast_operand_needs_parens, format_expr, format_ident,
-    format_path, postfix_operand_needs_parens,
+    binary_operand_needs_parens, cast_operand_needs_parens, format_expr, format_head_expr,
+    format_ident, format_path, postfix_operand_needs_parens,
 };
 use crate::text::{write_indent, write_string_literal_body};
 use crate::trivia::Trivia;
@@ -157,7 +157,7 @@ fn format_stmt(
         StmtKind::Continue => out.push_str("continue"),
         StmtKind::While { condition, body } => {
             out.push_str("while ");
-            format_expr(condition, indent, trivia, out);
+            format_head_expr(condition, indent, trivia, out);
             out.push(' ');
             format_block(body, indent, trivia, out);
         }
@@ -177,7 +177,7 @@ fn format_stmt(
             }
             format_pattern(pattern, out);
             out.push_str(" in ");
-            format_expr(iterable, indent, trivia, out);
+            format_head_expr(iterable, indent, trivia, out);
             out.push(' ');
             format_block(body, indent, trivia, out);
         }

@@ -74,7 +74,7 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: 
             else_branch,
         } => {
             out.push_str("if ");
-            format_expr(condition, indent, trivia, out);
+            format_head_expr(condition, indent, trivia, out);
             out.push(' ');
             format_block(then_branch, indent, trivia, out);
             if let Some(else_branch) = else_branch {
@@ -308,6 +308,70 @@ pub(crate) fn unary_operand_needs_parens(op: ql_ast::UnaryOp, kind: &ExprKind) -
     )
 }
 
+/// Prints an expression that sits in a *head position*: the condition of an
+/// `if` or `while`, the iterable of a `for`, and the value of a `match`.
+///
+/// Those operands are parsed in the parser's `HeadProjected` mode, where a
+/// struct literal `Name { ... }` is only kept when a `.` or `[` follows it -
+/// otherwise it is retracted (the braces are read as the following block
+/// instead). Reprinting `if (Pair { left: 1 })` as `if Pair { left: 1 }` would
+/// therefore re-parse as `if Pair` with a block `{ left: 1 }`, so any struct
+/// literal the parser would retract makes the whole operand parenthesized:
+/// inside parentheses the parser is back in ordinary expression mode and keeps
+/// every struct literal.
+pub(crate) fn format_head_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: &mut String) {
+    let parenthesize = head_expr_needs_parens(expr);
+    if parenthesize {
+        out.push('(');
+    }
+    format_expr(expr, indent, trivia, out);
+    if parenthesize {
+        out.push(')');
+    }
+}
+
+fn head_expr_needs_parens(expr: &Expr) -> bool {
+    head_expr_needs_parens_at(expr, false)
+}
+
+/// `rescued` says a `.` or `[` is printed right after this expression, which is
+/// exactly what keeps a struct literal alive in head-projecting parse mode.
+fn head_expr_needs_parens_at(expr: &Expr, rescued: bool) -> bool {
+    match &expr.kind {
+        ExprKind::StructLiteral { .. } => !rescued,
+        ExprKind::Member { object, .. } => {
+            !postfix_operand_needs_parens(&object.kind) && head_expr_needs_parens_at(object, true)
+        }
+        ExprKind::Bracket { target, .. } => {
+            !postfix_operand_needs_parens(&target.kind) && head_expr_needs_parens_at(target, true)
+        }
+        ExprKind::Question(inner) => {
+            !postfix_operand_needs_parens(&inner.kind) && head_expr_needs_parens_at(inner, false)
+        }
+        ExprKind::Call { callee, .. } => {
+            !postfix_operand_needs_parens(&callee.kind) && head_expr_needs_parens_at(callee, false)
+        }
+        ExprKind::Cast { expr, .. } => {
+            !cast_operand_needs_parens(&expr.kind) && head_expr_needs_parens_at(expr, false)
+        }
+        ExprKind::Unary { op, expr } => {
+            !unary_operand_needs_parens(*op, &expr.kind) && head_expr_needs_parens_at(expr, false)
+        }
+        ExprKind::Binary { left, op, right } => {
+            (!binary_operand_needs_parens(left, *op, false)
+                && head_expr_needs_parens_at(left, false))
+                || (!binary_operand_needs_parens(right, *op, true)
+                    && head_expr_needs_parens_at(right, false))
+        }
+        ExprKind::Go(operand) => head_expr_needs_parens_at(operand, false),
+        // Everything else either starts with a token that cannot begin a struct
+        // literal (`(`, `[`, a literal, `sizeof`, `unsafe`, `scope`) or is
+        // parsed by its own rule that already puts struct literals back in
+        // ordinary expression mode (blocks, `if`, `match`, closures).
+        _ => false,
+    }
+}
+
 /// Whether a cast's operand has to be parenthesized when reprinted.
 ///
 /// The AST keeps no parentheses, so the formatter has to put back the ones the
@@ -429,7 +493,7 @@ fn format_match_expr(
     out: &mut String,
 ) {
     out.push_str("match ");
-    format_expr(value, indent, trivia, out);
+    format_head_expr(value, indent, trivia, out);
     out.push_str(" {\n");
     for arm in arms {
         trivia.emit_before(arm.pattern.span.start, indent + 1, out);
