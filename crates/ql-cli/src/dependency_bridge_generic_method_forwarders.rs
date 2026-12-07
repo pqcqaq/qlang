@@ -5,6 +5,9 @@ use ql_ast::{
     StmtKind, TypeExpr, TypeExprKind, Visibility,
 };
 
+/// 编译器内置 `Drop` 的唯一方法名，与 typeck 的 `DROP_METHOD_NAME` 对应。
+const DROP_METHOD_NAME: &str = "drop";
+
 /// Renders the `impl` block a consumer needs to call a generic dependency type's
 /// inherent methods.
 ///
@@ -77,15 +80,46 @@ pub(crate) fn render_dependency_generic_method_mirror_with_helpers(
 
     let mut mirrored_methods = BTreeSet::new();
     let mut rendered_methods = Vec::new();
+    let mut rendered_destructor = None;
     let mut helper_forwarders = Vec::new();
     let helper_names = BTreeSet::new();
     for item in &module.items {
         let ItemKind::Impl(impl_block) = &item.kind else {
             continue;
         };
-        if impl_block.trait_ty.is_some()
-            || !dependency_impl_block_targets_generic_type(impl_block, type_name, generic_names)
-        {
+        if !dependency_impl_block_targets_generic_type(impl_block, type_name, generic_names) {
+            continue;
+        }
+        // S1a：普通 trait 实现的 trait 本身不必在消费方存在，所以照旧跳过；
+        // `Drop` 是编译器内置 trait，两端都认识，它的泛型实现可以和固有 impl
+        // 一样整块镜像——镜像过去的 `drop` 体才是消费方销毁依赖泛型值的依据。
+        if let Some(trait_ty) = &impl_block.trait_ty {
+            if !is_generic_drop_trait_expr(trait_ty) || rendered_destructor.is_some() {
+                continue;
+            }
+            for method in &impl_block.methods {
+                if method.name != DROP_METHOD_NAME {
+                    continue;
+                }
+                // 析构方法在 trait impl 里按语言规则就是无 `pub` 的，
+                // 所以这里放宽可见性检查。
+                let Some(helper_names_used) =
+                    mirror_method_helper_names(method, &unavailable_names, true)
+                else {
+                    continue;
+                };
+                let Some(bindings) = helper_bindings(
+                    consumer,
+                    module,
+                    contents,
+                    &helper_names_used,
+                    &helper_names,
+                ) else {
+                    continue;
+                };
+                helper_forwarders.extend(bindings);
+                rendered_destructor = Some(render_mirrored_method_source(contents, method));
+            }
             continue;
         }
         for method in &impl_block.methods {
@@ -94,7 +128,8 @@ pub(crate) fn render_dependency_generic_method_mirror_with_helpers(
             {
                 continue;
             }
-            let Some(helper_names_used) = mirror_method_helper_names(method, &unavailable_names)
+            let Some(helper_names_used) =
+                mirror_method_helper_names(method, &unavailable_names, false)
             else {
                 continue;
             };
@@ -112,22 +147,36 @@ pub(crate) fn render_dependency_generic_method_mirror_with_helpers(
             rendered_methods.push(rendered);
         }
     }
-    if rendered_methods.is_empty() {
+    if rendered_methods.is_empty() && rendered_destructor.is_none() {
         return None;
     }
 
     let generics = format!("[{}]", generic_names.join(", "));
     let receiver = format!("{type_name}{generics}");
-    let mut rendered = format!("impl{generics} {receiver} {{\n");
-    for method in rendered_methods {
-        rendered.push_str(&method);
-        rendered.push('\n');
+    let mut rendered_blocks = Vec::new();
+    if !rendered_methods.is_empty() {
+        let mut rendered = format!("impl{generics} {receiver} {{\n");
+        for method in rendered_methods {
+            rendered.push_str(&method);
+            rendered.push('\n');
+        }
+        rendered.push('}');
+        rendered_blocks.push(rendered);
     }
-    rendered.push('}');
+    // S1a：析构实现单独成块。镜像过来的是依赖包自己编译过的 `drop` 体，
+    // 消费方的单态化按自己的实例降低它，因此不需要新的运行时符号，
+    // 也不改 `.qi` 版本。
+    if let Some(destructor) = rendered_destructor {
+        let mut rendered = format!("impl{generics} Drop for {receiver} {{\n");
+        rendered.push_str(&destructor);
+        rendered.push('\n');
+        rendered.push('}');
+        rendered_blocks.push(rendered);
+    }
     Some(RenderedGenericMethodMirror {
         helper_forwarders,
         mirrored_methods,
-        block: rendered,
+        block: rendered_blocks.join("\n\n"),
     })
 }
 
@@ -341,8 +390,9 @@ fn collect_pattern_names(pattern: &Pattern, names: &mut BTreeSet<String>) {
 fn mirror_method_helper_names(
     method: &FunctionDecl,
     unavailable_names: &BTreeSet<String>,
+    allow_private: bool,
 ) -> Option<BTreeSet<String>> {
-    if method.visibility != Visibility::Public
+    if (!allow_private && method.visibility != Visibility::Public)
         || method.abi.is_some()
         || method.is_async
         || method.is_unsafe
@@ -615,6 +665,19 @@ fn dependency_type_expr_targets_struct(ty: &TypeExpr, type_name: &str) -> bool {
     match &ty.kind {
         TypeExprKind::Named { path, .. } => {
             path.segments.last().map(String::as_str) == Some(type_name)
+        }
+        _ => false,
+    }
+}
+
+/// S1a：`trait_ty` 是否就是编译器内置的 `Drop`（单段路径、无类型实参）。
+///
+/// 镜像只认这一种 trait 实现；其它 trait 的实现仍然跳过，因为 trait 本身
+/// 不一定在消费方存在，而 `Drop` 由编译器定义，两端天然一致。
+fn is_generic_drop_trait_expr(trait_ty: &TypeExpr) -> bool {
+    match &trait_ty.kind {
+        TypeExprKind::Named { path, args } => {
+            args.is_empty() && path.segments.len() == 1 && path.segments[0] == "Drop"
         }
         _ => false,
     }
