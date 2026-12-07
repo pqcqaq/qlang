@@ -2007,6 +2007,18 @@ fn project_executable_examples_build_and_run() {
             project_relative: "ramdon_tests/executable_examples/132_cross_package_trait_default_method",
             expected_exit: 42,
         },
+        // S4.5：`std.io.File` 的大读写走受控阻塞池（`std.task.spawn_blocking`），
+        // 项目示例才可能 import `std.io`，所以这两条放在项目用例里。
+        ProjectExecutableExampleCase {
+            name: "file_io_fiber_threshold",
+            project_relative: "ramdon_tests/executable_examples/159_file_io_fiber_threshold",
+            expected_exit: 42,
+        },
+        ProjectExecutableExampleCase {
+            name: "file_io_threshold_edges",
+            project_relative: "ramdon_tests/executable_examples/160_file_io_threshold_edges",
+            expected_exit: 42,
+        },
     ];
 
     let mut failures = Vec::new();

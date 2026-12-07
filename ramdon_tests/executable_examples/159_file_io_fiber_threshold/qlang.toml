@@ -1,0 +1,8 @@
+[package]
+name = "examples.file-io-fiber-threshold"
+
+[dependencies]
+"std.io" = "../../../stdlib/packages/io"
+"std.memory" = "../../../stdlib/packages/memory"
+"std.result" = "../../../stdlib/packages/result"
+"std.string" = "../../../stdlib/packages/string"
