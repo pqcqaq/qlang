@@ -1,0 +1,7 @@
+[package]
+name = "examples.string-lexer-scan"
+
+[dependencies]
+"std.io" = "../../../stdlib/packages/io"
+"std.option" = "../../../stdlib/packages/option"
+"std.string" = "../../../stdlib/packages/string"

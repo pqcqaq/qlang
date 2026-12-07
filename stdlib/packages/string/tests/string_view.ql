@@ -15,7 +15,7 @@
 use std.option.Option as Option
 use std.string.String.{view, cell, len, concat, set_byte, starts_with_view, ends_with_view, index_of_view, last_index_of_view, contains_view, order_view}
 use std.string.StringView as StringView
-use std.string.StringView.{len, is_empty, pointer, byte_at, split_count, copy, order, starts_with, ends_with, index_of, last_index_of, contains}
+use std.string.StringView.{len, is_empty, pointer, byte_at, split_count, copy, order, starts_with, ends_with, index_of, last_index_of, contains, find, find_from, rfind, index_of_byte, slice, trim, trim_start, trim_end}
 
 pub struct Holder {
     text: String,
@@ -147,6 +147,58 @@ fn aliasing_status() -> Int {
     ])
 }
 
+// --- 词法面：视图上的偏移查询与只读切片 -------------------------------------
+//
+// 扫描器拿到的就是视图：`find` 系列给 `Int` 偏移（未命中 `-1`），`slice` /
+// `trim*` 给同一块内存上的子视图。下面逐条证明它们与自由函数同值、不改内存、
+// 且链式切词不复制任何字节。
+
+fn lexer_view_status() -> Int {
+    // 字节：0-1 两个空格，2-4 "let"，6-10 "value"，12 "="，14-15 "42"，
+    // 17-18 "//"，20-23 "note"，24-25 两个空格；共 26 字节。
+    let text: StringView = "  let value = 42 // note  ".view()
+    let trimmed = text.trim()
+    let statuses = sum_statuses([
+        check_int(text.find("value".view()), 6),
+        check_int(text.find_from(" ".view(), 3), 5),
+        check_int(text.rfind(" ".view()), 25),
+        check_int(text.index_of_byte(32), 0),
+        check_int(text.index_of_byte(101), 3),
+        check_int(text.find("missing".view()), 0 - 1),
+        check_int(text.find("".view()), 0),
+        check_int(text.rfind("".view()), text.len()),
+        check_int(text.index_of_byte(300), 0 - 1),
+        check_int(text.find("let value = 42 // note  extra".view()), 0 - 1),
+        check_int(trimmed.len(), 22),
+        check_text(trimmed.slice(4, 5).copy(), "value"),
+        check_int(text.trim_start().len(), 24),
+        check_int(text.trim_end().len(), 24),
+        check_int(text.trim_end().trim().len(), 22),
+    ])
+    let empty: StringView = text.slice(0, 0)
+    let empties = sum_statuses([
+        check_bool(empty.is_empty(), true),
+        check_int(empty.find("".view()), 0),
+        check_int(empty.find("a".view()), 0 - 1),
+        check_int(empty.rfind("".view()), 0),
+        check_int(empty.rfind("a".view()), 0 - 1),
+        check_int(empty.index_of_byte(97), 0 - 1),
+        check_int(empty.trim().len(), 0),
+        check_int(text.slice(text.len(), 0).len(), 0),
+    ])
+    // 视图借用源块：写穿原 `String`，切出来的子视图跟着看到新字节。
+    var heap: String = "x y z".concat("")
+    let window: StringView = heap.view()
+    let piece: StringView = window.slice(2, 1)
+    let wrote = heap.set_byte(2, 65)
+    let aliased = sum_statuses([
+        check_bool(wrote, true),
+        expect_some(piece.byte_at(0), 65),
+        check_text(window.trim().copy(), "x A z"),
+    ])
+    return statuses + empties + aliased
+}
+
 fn main() -> Int {
-    return heap_status() + literal_status() + holder_status() + variant_status() + copy_status() + aliasing_status()
+    return heap_status() + literal_status() + holder_status() + variant_status() + copy_status() + aliasing_status() + lexer_view_status()
 }

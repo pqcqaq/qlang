@@ -1,7 +1,17 @@
 use std.result.Result as Result
 use std.option.Option as Option
-use std.string.String.{len, is_empty, byte_at, order, starts_with, ends_with, index_of, last_index_of, contains, concat, slice, repeat, trim, pad_left, pad_right, cell, to_upper, to_lower, replace, split_count, split_into}
+use std.string.String.{len, is_empty, byte_at, order, starts_with, ends_with, index_of, last_index_of, contains, concat, slice, repeat, trim, pad_left, pad_right, cell, to_upper, to_lower, replace, split_count, split_into, view, set_byte}
+use std.string.StringView as StringView
+use std.string.StringView.{len, is_empty, byte_at, slice, trim}
 use std.string.join as join
+use std.string.find as find
+use std.string.find_from as find_from
+use std.string.rfind as rfind
+use std.string.index_of_byte as index_of_byte
+use std.string.slice as slice_view
+use std.string.trim as trim_view
+use std.string.trim_start as trim_start_view
+use std.string.trim_end as trim_end_view
 use std.string.CapacityError as CapacityError
 
 fn check_int(actual: Int, expected: Int) -> Int {
@@ -378,6 +388,113 @@ fn split_status() -> Int {
     return counting + splitting
 }
 
+// --- 词法面：偏移查询（`-1` 是未命中，不落空） ---------------------------
+
+fn find_status() -> Int {
+    let haystack = "abcabc"
+    let hits = sum_statuses([
+        check_int(find("hello world", "world"), 6),
+        check_int(find("hello", "z"), 0 - 1),
+        check_int(find("hello", ""), 0),
+        check_int(find("", ""), 0),
+        check_int(find("", "a"), 0 - 1),
+        check_int(find("aaa", "aa"), 0),
+        check_int(find(haystack, "abc"), 0),
+        check_int(find(haystack, "bc"), 1),
+        check_int(find(haystack, "ca"), 2),
+        check_int(find("hi", "hello"), 0 - 1),
+        check_int(find("a中b", "b"), 4),
+        check_int(find_from(haystack, "bc", 2), 4),
+        check_int(find_from(haystack, "abc", 1), 3),
+        check_int(find_from("abc", "a", 1), 0 - 1),
+        check_int(find_from("abc", "", 3), 3),
+        check_int(find_from("abc", "", 4), 0 - 1),
+        check_int(find_from("abc", "a", 0 - 5), 0),
+        check_int(find_from("hi", "hello", 0), 0 - 1),
+        check_int(rfind(haystack, "abc"), 3),
+        check_int(rfind(haystack, "bc"), 4),
+        check_int(rfind("hello", "z"), 0 - 1),
+        check_int(rfind("abc", ""), 3),
+        check_int(rfind("", ""), 0),
+        check_int(rfind("hi", "hello"), 0 - 1),
+        check_int(index_of_byte("hello", 108), 2),
+        check_int(index_of_byte("hello", 104), 0),
+        check_int(index_of_byte("hello", 122), 0 - 1),
+        check_int(index_of_byte("hello", 300), 0 - 1),
+        check_int(index_of_byte("", 97), 0 - 1),
+    ])
+    // 扫描器的用法：先找命中，再用命中做算术；`-1` 是顺序扫描的终止条件，
+    // 不是失败，所以和 `starts_with`/`ends_with` 的 Bool 面合起来用。
+    let hit = find("let value", "value")
+    let classified = sum_statuses([
+        check_int(hit, 4),
+        check_bool((hit == 0 - 1), false),
+        check_int(hit + "let ".len(), 8),
+        check_bool("let value".starts_with("let"), true),
+        check_bool("let value".ends_with("ue"), true),
+    ])
+    return hits + classified
+}
+
+// --- 词法面：只读切片与去空白（返回视图，不复制、不拥有） ------------------
+
+fn trim_view_status() -> Int {
+    let padded = "  hi  "
+    let trimmed = trim_view(padded)
+    let left = trim_start_view(padded)
+    let right = trim_end_view(padded)
+    let blank = trim_view("   ")
+    let statuses = sum_statuses([
+        check_int(trimmed.len(), 2),
+        expect_option(trimmed.byte_at(0), 104),
+        expect_option(trimmed.byte_at(1), 105),
+        check_int(left.len(), 4),
+        check_int(right.len(), 4),
+        check_int(blank.len(), 0),
+        check_bool(blank.is_empty(), true),
+        check_int(trim_view("").len(), 0),
+        check_int(trim_view("hi").len(), 2),
+        check_int(trim_view("	hi	").len(), 2),
+        check_int(trim_start_view("	hi	").len(), 3),
+        check_int(trim_end_view("	hi	").len(), 3),
+        check_int(trim_view(" a b ").len(), 3),
+        expect_option(trimmed.trim().byte_at(0), 104),
+    ])
+    // 视图借用同一块内存：写穿原 `String`，已经切出来的视图看到新字节。
+    var text: String = "  x  ".concat("")
+    let seen: StringView = text.view().trim()
+    let wrote = text.set_byte(2, 90)
+    let aliased = sum_statuses([
+        check_bool(wrote, true),
+        check_int(seen.len(), 1),
+        expect_option(seen.byte_at(0), 90),
+        check_int(text.view().trim_start().len(), 3),
+    ])
+    return statuses + aliased
+}
+
+fn slice_view_status() -> Int {
+    let text = "hello"
+    let middle = slice_view(text, 1, 3)
+    let empty_at_start = slice_view(text, 0, 0)
+    let empty_at_end = slice_view(text, 5, 0)
+    let whole = slice_view(text, 0, 5)
+    let chained = slice_view(" a b ", 1, 3).trim().slice(0, 2)
+    let statuses = sum_statuses([
+        check_int(middle.len(), 3),
+        expect_option(middle.byte_at(0), 101),
+        expect_option(middle.byte_at(2), 108),
+        check_bool(empty_at_start.is_empty(), true),
+        check_bool(empty_at_end.is_empty(), true),
+        check_int(whole.len(), 5),
+        expect_option(whole.byte_at(4), 111),
+        check_int(chained.len(), 2),
+        check_bool((chained.copy() == "a "), true),
+        check_int(slice_view("abc", 3, 0).len(), 0),
+    ])
+    return statuses
+}
+
 /// `pad_left`/`pad_right` copy into a fresh block and fill the short side:
 /// the byte width is the request, the fill byte is explicit.
 fn pad_status() -> Int {
@@ -421,5 +538,5 @@ fn pad_ownership_status() -> Int {
 }
 
 fn main() -> Int {
-    return shape_status() + equality_status() + affix_status() + search_status() + concat_status() + slice_status() + composition_status() + last_index_status() + repeat_status() + trim_status() + case_status() + join_status() + replace_status() + split_status() + code_status() + pad_status() + pad_ownership_status()
+    return shape_status() + equality_status() + affix_status() + search_status() + concat_status() + slice_status() + composition_status() + last_index_status() + repeat_status() + trim_status() + case_status() + join_status() + replace_status() + split_status() + code_status() + find_status() + trim_view_status() + slice_view_status() + pad_status() + pad_ownership_status()
 }

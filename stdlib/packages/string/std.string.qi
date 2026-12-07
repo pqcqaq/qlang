@@ -44,11 +44,43 @@ impl StringView {
     pub fn split_count(&self, separator: StringView) -> Int
 
     pub fn copy(&self) -> String
+
+    pub fn find(&self, needle: StringView) -> Int
+
+    pub fn find_from(&self, needle: StringView, start: Int) -> Int
+
+    pub fn rfind(&self, needle: StringView) -> Int
+
+    pub fn index_of_byte(&self, byte: Int) -> Int
+
+    pub fn slice(&self, start: Int, length: Int) -> StringView
+
+    pub fn trim(&self) -> StringView
+
+    pub fn trim_start(&self) -> StringView
+
+    pub fn trim_end(&self) -> StringView
 }
 
 pub fn adopt(block: *U8, bytes: Int) -> String
 
 pub fn join[N](values: [String; N], separator: String) -> String
+
+pub fn find(haystack: String, needle: String) -> Int
+
+pub fn find_from(haystack: String, needle: String, start: Int) -> Int
+
+pub fn rfind(haystack: String, needle: String) -> Int
+
+pub fn index_of_byte(haystack: String, byte: Int) -> Int
+
+pub fn slice(text: String, start: Int, length: Int) -> StringView
+
+pub fn trim(text: String) -> StringView
+
+pub fn trim_start(text: String) -> StringView
+
+pub fn trim_end(text: String) -> StringView
 
 extend String {
     pub fn cell(&self) -> *const U8

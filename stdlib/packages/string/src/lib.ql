@@ -51,6 +51,7 @@ impl CapacityError {
 extern "c" {
     fn malloc(bytes: Int) -> *mut U8
     fn memcpy(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8
+    fn abort() -> Never
 }
 
 fn address_of(text: String) -> *const U8 {
@@ -185,6 +186,61 @@ impl StringView {
     /// `std.io.free_string` 释放；这是只读世界把所有权交出去的那一步。
     pub fn copy(&self) -> String {
         return view_copy(self)
+    }
+
+    // --- 词法面：偏移查询与只读切片 ---------------------------------------
+    //
+    // 与 `String` 上的自由函数（`find`/`find_from`/`rfind`/
+    // `index_of_byte`/`slice`/`trim`/`trim_start`/`trim_end`）同名同值：
+    // 自由函数吃两个 `String` 并自己折成视图，这里直接吃视图，所以扫描器
+    // 可以链式切词而不复制任何字节。返回视图的方法只借用同一块内存，生命
+    // 周期与产生它的视图相同（见各方法文档）。
+
+    /// `find` 的视图版本：`needle` 首次出现的位置，未命中 `-1`；空针命中
+    /// `0`。
+    pub fn find(&self, needle: StringView) -> Int {
+        return view_index_of_text(self, needle)
+    }
+
+    /// `find_from` 的视图版本：从 `start` 起找，未命中 `-1`；`start` 为负
+    /// 按 `0`，空针在 `start` 处命中。
+    pub fn find_from(&self, needle: StringView, start: Int) -> Int {
+        return view_find_from_text(self, needle, start)
+    }
+
+    /// `rfind` 的视图版本：最后一次出现的位置，未命中 `-1`；空针返回长度。
+    pub fn rfind(&self, needle: StringView) -> Int {
+        return view_last_index_of_text(self, needle)
+    }
+
+    /// `index_of_byte` 的视图版本：首个等于 `byte` 的位置，未命中 `-1`。
+    pub fn index_of_byte(&self, byte: Int) -> Int {
+        return view_index_of_byte_text(self, byte)
+    }
+
+    /// `slice` 的视图版本：`[start, start + length)` 的子视图；越界（负
+    /// start / 负 length / `start + length > len`）`abort`。
+    ///
+    /// 零拷贝：返回的视图借用 `self` 指向的同一块内存，`self` 的原块必须
+    /// 比视图活得久；视图不拥有内存、没有释放入口。
+    pub fn slice(&self, start: Int, length: Int) -> StringView {
+        return view_slice_checked(self, start, length)
+    }
+
+    /// 去两端 ASCII 空白（空格、`\t`、`\n`、`\r`）后的子视图；全空白得到
+    /// 空视图。零拷贝，生命周期同 `slice`。
+    pub fn trim(&self) -> StringView {
+        return view_trim_text(self)
+    }
+
+    /// 只去左端 ASCII 空白后的子视图，零拷贝。
+    pub fn trim_start(&self) -> StringView {
+        return view_trim_start_text(self)
+    }
+
+    /// 只去右端 ASCII 空白后的子视图，零拷贝。
+    pub fn trim_end(&self) -> StringView {
+        return view_trim_end_text(self)
     }
 }
 
@@ -533,6 +589,124 @@ fn is_space_byte(value: Int) -> Bool {
     return false
 }
 
+// --- 词法面：视图上的偏移查询与只读切片 --------------------------------
+//
+// 这一节是 lexer 级扫描的最小面：按字节找位置、按区间切只读子视图、剥
+// ASCII 空白。全部零拷贝、不分配、不转移所有权。
+//
+// 越界切片在这里是调用方算错了，不是数据缺失：唯一的出口是 `abort`
+// （libc 的进程终止），而不是像 `byte_at` 那样返回 `Option`。返回空视图
+// 会让扫描器静默偏一位继续跑，比当场终止更难查。
+
+/// 视图上 `[start, start + length)` 的子视图；调用方已经保证区间在界内，
+/// 这里不再检查。
+fn view_range(view: StringView, start: Int, length: Int) -> StringView {
+    let base: *const U8 = view.cell
+    let cell: *const U8 = unsafe {
+        base + start
+    }
+    return StringView { cell: cell, length: length }
+}
+
+/// 视图上的 `find_from`：从 `start` 起找第一个命中位置（`start` 为负按
+/// `0`），未命中给 `-1`。空针在 `start` 处命中，`start == len` 也算命中；
+/// 越过长度则不命中。
+fn view_find_from_text(text: StringView, needle: StringView, start: Int) -> Int {
+    let text_width = view_width(text)
+    let needle_width = view_width(needle)
+    var cursor = start
+    if cursor < 0 {
+        cursor = 0
+    }
+    if needle_width > text_width {
+        return 0 - 1
+    }
+    if cursor > text_width {
+        return 0 - 1
+    }
+    if needle_width == 0 {
+        return cursor
+    }
+    while cursor + needle_width <= text_width {
+        if view_matches_at(text, cursor, needle, needle_width) {
+            return cursor
+        }
+        cursor = cursor + 1
+    }
+    return 0 - 1
+}
+
+/// 视图上首个等于 `byte` 的字节位置；未命中给 `-1`。`byte` 不在
+/// `0..=255` 时也按未命中处理：那不是任何字节，调用方传错了值。
+fn view_index_of_byte_text(text: StringView, byte: Int) -> Int {
+    if byte < 0 {
+        return 0 - 1
+    }
+    if byte > 255 {
+        return 0 - 1
+    }
+    let width = view_width(text)
+    var cursor = 0
+    while cursor < width {
+        if view_byte(text, cursor) == byte {
+            return cursor
+        }
+        cursor = cursor + 1
+    }
+    return 0 - 1
+}
+
+/// `view_range` 的带界检查版本：负 start、负 length、`start > len`、
+/// `start + length > len` 都 `abort`。先检查再切片，所以不会发生指针
+/// 算术溢出。
+fn view_slice_checked(text: StringView, start: Int, length: Int) -> StringView {
+    let width = view_width(text)
+    if start < 0 {
+        abort()
+    }
+    if length < 0 {
+        abort()
+    }
+    if start > width {
+        abort()
+    }
+    if length > width - start {
+        abort()
+    }
+    return view_range(text, start, length)
+}
+
+fn view_trim_start_text(text: StringView) -> StringView {
+    let width = view_width(text)
+    var low = 0
+    while low < width && is_space_byte(view_byte(text, low)) {
+        low = low + 1
+    }
+    return view_range(text, low, width - low)
+}
+
+fn view_trim_end_text(text: StringView) -> StringView {
+    let width = view_width(text)
+    var high = width
+    while high > 0 && is_space_byte(view_byte(text, high - 1)) {
+        high = high - 1
+    }
+    return view_range(text, 0, high)
+}
+
+fn view_trim_text(text: StringView) -> StringView {
+    let width = view_width(text)
+    var low = 0
+    while low < width && is_space_byte(view_byte(text, low)) {
+        low = low + 1
+    }
+    var high = width
+    while high > low && is_space_byte(view_byte(text, high - 1)) {
+        high = high - 1
+    }
+    return view_range(text, low, high - low)
+}
+
 /// The last byte offset where `needle` matches, or `-1` for a miss (private;
 /// `String.last_index_of` turns it into `Option`). An empty needle reports the
 /// byte length, the last position the empty substring matches at, mirroring
@@ -724,6 +898,88 @@ pub fn join[N](values: [String; N], separator: String) -> String {
         index = index + 1
     }
     return build(block, total)
+}
+
+// --- 词法面：`String` 上的自由函数门面 -----------------------------------
+//
+// 这一组是词法扫描的 UNIX 形状：`find(haystack, needle)` 直接吃两个
+// `String`，返回 `Int` 偏移（未命中 `-1`），于是扫描器可以在 `Int` 上做
+// 算术（`hit - cursor`）而不用每一步包一层 `match`。它们是 `StringView`
+// 同名方法的门面：参数先折成视图（零拷贝）再委托，两边同值。
+//
+// 为什么允许 `-1`：`docs/design/stdlib-api.md` 规则 5 说公开面「可能落空
+// 的读返回 `Option`」，但扫描器把未命中当顺序扫描的终止条件，不是失败；
+// 这是规则 5 在本包词法面上的显式例外。现有的 `index_of`/
+// `last_index_of` 保持 `Option`，两套并存，调用点按需选。
+//
+// 返回视图的 `slice`/`trim*` 只借用、不复制、不拥有、不需要释放：视图的
+// 生命周期不会超过 `text` 的块，调用方必须让 `text` 活到视图用完为止；
+// `text` 的块被释放或搬走之后视图就悬垂了（编译器不检查）。写 `text` 的
+// 字节（`set_byte`）会从视图里看到新值，因为视图就是同一块内存。
+
+/// ### `find(haystack, needle) -> Int`
+///
+/// `needle` 首次出现的位置；没有返回 `-1`；空 `needle` 命中 `0`。
+/// 零拷贝，只读。
+pub fn find(haystack: String, needle: String) -> Int {
+    return view_index_of_text(view_of(haystack), view_of(needle))
+}
+
+/// ### `find_from(haystack, needle, start) -> Int`
+///
+/// 从 `start` 起找第一个命中；`start` 为负按 `0`，越过 `haystack` 长度
+/// 返回 `-1`；空 `needle` 命中 `max(start, 0)`。
+pub fn find_from(haystack: String, needle: String, start: Int) -> Int {
+    return view_find_from_text(view_of(haystack), view_of(needle), start)
+}
+
+/// ### `rfind(haystack, needle) -> Int`
+///
+/// `needle` 最后一次出现的位置；没有返回 `-1`；空 `needle` 返回长度。
+pub fn rfind(haystack: String, needle: String) -> Int {
+    return view_last_index_of_text(view_of(haystack), view_of(needle))
+}
+
+/// ### `index_of_byte(haystack, byte) -> Int`
+///
+/// 首个等于 `byte` 的字节位置；没有返回 `-1`；`byte` 不在 `0..=255` 时
+/// 也返回 `-1`（那不是任何字节）。
+pub fn index_of_byte(haystack: String, byte: Int) -> Int {
+    return view_index_of_byte_text(view_of(haystack), byte)
+}
+
+/// ### `slice(text, start, length) -> StringView`
+///
+/// 左闭右开区间 `[start, start + length)` 的只读视图；`start < 0`、
+/// `length < 0`、`start > len`、`start + length > len` 都 `abort`（trap），
+/// 不返回空视图。
+///
+/// 零拷贝：视图借用 `text` 的块，`text` 必须比视图活得久；视图不拥有内存、
+/// 不用 `std.io.free_string` 释放，`text` 的块被释放后视图即悬垂。
+pub fn slice(text: String, start: Int, length: Int) -> StringView {
+    return view_slice_checked(view_of(text), start, length)
+}
+
+/// ### `trim(text) -> StringView`
+///
+/// 去掉两端 ASCII 空白（空格、`\t`、`\n`、`\r`）后的只读视图；全空白得到
+/// 空视图。零拷贝，生命周期同 `slice`。
+pub fn trim(text: String) -> StringView {
+    return view_trim_text(view_of(text))
+}
+
+/// ### `trim_start(text) -> StringView`
+///
+/// 只去左端 ASCII 空白后的只读视图。零拷贝，生命周期同 `slice`。
+pub fn trim_start(text: String) -> StringView {
+    return view_trim_start_text(view_of(text))
+}
+
+/// ### `trim_end(text) -> StringView`
+///
+/// 只去右端 ASCII 空白后的只读视图。零拷贝，生命周期同 `slice`。
+pub fn trim_end(text: String) -> StringView {
+    return view_trim_end_text(view_of(text))
 }
 
 /// `count_matches` reports the number of non-overlapping occurrences, scanning

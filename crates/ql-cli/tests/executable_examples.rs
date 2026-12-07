@@ -2041,6 +2041,12 @@ fn project_executable_examples_build_and_run() {
             project_relative: "ramdon_tests/executable_examples/162_hashmap_string_keys",
             expected_exit: 42,
         },
+        // strutil：`std.string` 词法面（find/slice/trim 的字节偏移契约）。
+        ProjectExecutableExampleCase {
+            name: "string_lexer_scan",
+            project_relative: "ramdon_tests/executable_examples/168_string_lexer_scan",
+            expected_exit: 0,
+        },
     ];
 
     let mut failures = Vec::new();
