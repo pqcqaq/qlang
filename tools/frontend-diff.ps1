@@ -217,6 +217,7 @@ function Get-TrackedCorpusFiles {
 
 function Get-TierForPath {
     param([string]$Path)
+    if ($Path -match '^selfhost/frontend/') { return 'T0' }
     if ($Path -match '^fixtures/parser/(pass|fail)/') { return 'T0' }
     if ($Path -match '^tests/ui/') { return 'T1' }
     if ($Path -match '^(fixtures/codegen/(pass|affine_reject|bare)/|tests/codegen/fail/|fixtures/fmt/)') { return 'T2' }

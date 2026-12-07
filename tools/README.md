@@ -12,24 +12,24 @@ S1 只冻结**语料 + 清单 + 差分脚本**；Rust 侧 oracle（S0，dev-only
 
 | 文件 | 作用 |
 |---|---|
-| `frontend-corpus.txt` | 冻结语料清单：831 行 `<tier>\t<repo 相对路径>`（809 `.ql` + 22 `.qi`），**只能**由脚本 `-Update` 从 `git ls-files` 实测重生成 |
-| `frontend-corpus.lock` | 内容锁：831 行 `<sha256>  <path>`（小写 hex、两个空格、按路径 ordinal 升序），防止语料被静默改动 |
+| `frontend-corpus.txt` | 冻结语料清单：839 行 `<tier>\t<repo 相对路径>`（817 `.ql` + 22 `.qi`），**只能**由脚本 `-Update` 从 `git ls-files` 实测重生成 |
+| `frontend-corpus.lock` | 内容锁：839 行 `<sha256>  <path>`（小写 hex、两个空格、按路径 ordinal 升序），防止语料被静默改动 |
 | `frontend-diff.ps1` | 差分 harness（PowerShell 7.2+，`#Requires -Version 7.2`） |
 | `frontend-diff-known.txt` | **唯一**允许的差异豁免通道（plan §4.5），由 lead 批准；B1 收尾时必须为空（当前只有注释头） |
 
 两个清单文件都是 ASCII、LF-only、无 BOM、文件尾恰好一个 LF，由脚本以
 `UTF8Encoding(false)` 写出；`-CheckOnly` 会逐项校验这些性质。
 
-## 2. 语料 tier（实测计数，2026-12-08，基线 main=a25031b6）
+## 2. 语料 tier（实测计数，2026-12-08，基线 main=8e9566c1）
 
 | tier | 规则（repo 相对路径前缀） | 文件数 | 说明 |
 |---|---|---|---|
-| T0 | `fixtures/parser/{pass,fail}/` | 6 | 3 pass + 3 fail |
+| T0 | `fixtures/parser/{pass,fail}/`、`selfhost/frontend/` | 14 | 3 pass + 3 fail + 8（B1 前端骨架 `src/{dump,lib,main,span,token}.ql` + `tests/{smoke,span_test,token_test}.ql`） |
 | T1 | `tests/ui/` | 42 | UI/错误信息快照用例 |
 | T2 | `fixtures/codegen/{pass,affine_reject,bare}/`、`tests/codegen/fail/`、`fixtures/fmt/` | 295 | 236 + 17 + 2 + 28 + 12（`fixtures/fmt/` 为 plan §4.4 未列出、按 codegen 归层） |
 | T3 | `stdlib/packages/`、`stdlib/examples/`、`examples/`、`tests/ffi/`、所有 `.qi` | 94 | 72 `.ql`（50+3+15+4）+ 22 `.qi`；`tests/ffi/` 为 plan 未列出、按 stdlib/接口面归层 |
 | T4 | `ramdon_tests/` | 394 | 随机 UI/代码生成语料 |
-| 合计 | | **831** | 809 `.ql` + 22 `.qi` |
+| 合计 | | **839** | 817 `.ql` + 22 `.qi` |
 
 `.qi` 一律按 interface 模式（`Mode=interface`）归 T3；tier 规则集中在
 `frontend-diff.ps1` 的 `Get-TierForPath`，`-CheckOnly` 会校验清单里每一行的
