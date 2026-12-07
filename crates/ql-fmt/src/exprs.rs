@@ -230,15 +230,7 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: 
             // A prefix operator takes only the postfix expression after it, so an
             // operand that is a whole binary expression, `if`, `match`, closure
             // or block has to be parenthesized: `-(a + b)` is not `-a + b`.
-            let parenthesize = matches!(
-                expr.kind,
-                ExprKind::Binary { .. }
-                    | ExprKind::If { .. }
-                    | ExprKind::Match { .. }
-                    | ExprKind::Closure { .. }
-                    | ExprKind::Block(_)
-                    | ExprKind::Unsafe(_)
-            );
+            let parenthesize = unary_operand_needs_parens(*op, &expr.kind);
             if parenthesize {
                 out.push('(');
             }
@@ -281,6 +273,39 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: 
             out.push(')');
         }
     }
+}
+
+/// Whether a prefix operator's operand has to be parenthesized when reprinted.
+///
+/// A prefix operator is applied to the postfix expression after it, so an
+/// operand that is a whole binary expression, `if`, `match`, closure or block
+/// subtypes the operator (`-(a + b)` is not `-a + b`).
+pub(crate) fn unary_operand_needs_parens(op: ql_ast::UnaryOp, kind: &ExprKind) -> bool {
+    // A prefix operator is printed flush against its operand, so `&` followed
+    // by another `&` would lex as the single `&&` operator and `&&x` would no
+    // longer parse. Parenthesizing the inner address-of keeps the two tokens
+    // apart without changing the tree.
+    if matches!(op, ql_ast::UnaryOp::AddressOf)
+        && matches!(
+            kind,
+            ExprKind::Unary {
+                op: ql_ast::UnaryOp::AddressOf,
+                ..
+            }
+        )
+    {
+        return true;
+    }
+
+    matches!(
+        kind,
+        ExprKind::Binary { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Unsafe(_)
+    )
 }
 
 /// Whether a cast's operand has to be parenthesized when reprinted.
