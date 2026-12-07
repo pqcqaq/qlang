@@ -59,6 +59,15 @@ use selfhost.frontend.ast_dump.records_are_diags as ast_dump_records_are_diags
 use std.option.Option as Option
 use std.string.StringView as StringView
 use selfhost.frontend.parser.{parser_aborted as parser_impl_aborted, parser_arena as parser_impl_arena, parser_at_eof as parser_impl_at_eof, parser_budget_exhausted as parser_impl_budget_exhausted, parser_compile as parser_impl_compile, parser_error_cap as parser_impl_error_cap, parser_error_code as parser_impl_error_code, parser_error_count as parser_impl_error_count, parser_error_end as parser_impl_error_end, parser_error_kind as parser_impl_error_kind, parser_error_message as parser_impl_error_message, parser_error_start as parser_impl_error_start, parser_free as parser_impl_free, parser_guard_count as parser_impl_guard_count, parser_item_at as parser_impl_item_at, parser_item_count as parser_impl_item_count, parser_lex_error_count as parser_impl_lex_error_count, parser_lex_error_end as parser_impl_lex_error_end, parser_lex_error_message as parser_impl_lex_error_message, parser_lex_error_start as parser_impl_lex_error_start, parser_lex_failed as parser_impl_lex_failed, parser_mark as parser_impl_mark, parser_max_depth as parser_impl_max_depth, parser_max_nesting as parser_impl_max_nesting, parser_new as parser_impl_new, parser_ok as parser_impl_ok, parser_overflowed as parser_impl_overflowed, parser_package as parser_impl_package, parser_pos as parser_impl_pos, parser_reset as parser_impl_reset, parser_run as parser_impl_run, parser_use_at as parser_impl_use_at, parser_use_count as parser_impl_use_count}
+use selfhost.frontend.hir.{hir_arena_block as hir_impl_arena_block, hir_arena_expr as hir_impl_arena_expr, hir_arena_item as hir_impl_arena_item, hir_arena_local as hir_impl_arena_local, hir_arena_name as hir_impl_arena_name, hir_arena_none as hir_impl_arena_none, hir_arena_pattern as hir_impl_arena_pattern, hir_arena_stmt as hir_impl_arena_stmt, hir_arena_type as hir_impl_arena_type, hir_arena_width as hir_impl_arena_width}
+use selfhost.frontend.hir.{hir_module_add_diag as hir_impl_module_add_diag, hir_module_add_item as hir_impl_module_add_item, hir_module_add_use as hir_impl_module_add_use, hir_module_diag_count as hir_impl_module_diag_count, hir_module_diag_end as hir_impl_module_diag_end, hir_module_diag_first as hir_impl_module_diag_first, hir_module_diag_kind as hir_impl_module_diag_kind, hir_module_diag_start as hir_impl_module_diag_start, hir_module_free as hir_impl_module_free, hir_module_item_at as hir_impl_module_item_at, hir_module_items_count as hir_impl_module_items_count, hir_module_items_first as hir_impl_module_items_first, hir_module_new as hir_impl_module_new, hir_module_ok as hir_impl_module_ok, hir_module_package as hir_impl_module_package, hir_module_set_diags as hir_impl_module_set_diags, hir_module_set_items as hir_impl_module_set_items, hir_module_set_package as hir_impl_module_set_package, hir_module_set_uses as hir_impl_module_set_uses, hir_module_use_at as hir_impl_module_use_at, hir_module_uses_count as hir_impl_module_uses_count, hir_module_uses_first as hir_impl_module_uses_first}
+use selfhost.frontend.hir.{hir_entry_add as hir_impl_entry_add, hir_entry_add_flag as hir_impl_entry_add_flag, hir_entry_end as hir_impl_entry_end, hir_entry_flags as hir_impl_entry_flags, hir_entry_get as hir_impl_entry_get, hir_entry_has_flag as hir_impl_entry_has_flag, hir_entry_kind as hir_impl_entry_kind, hir_entry_len as hir_impl_entry_len, hir_entry_new as hir_impl_entry_new, hir_entry_payload as hir_impl_entry_payload, hir_entry_set as hir_impl_entry_set, hir_entry_set_flags as hir_impl_entry_set_flags, hir_entry_set_span as hir_impl_entry_set_span, hir_entry_start as hir_impl_entry_start, hir_entry_valid as hir_impl_entry_valid}
+use selfhost.frontend.hir.{hir_pool_append as hir_impl_pool_append, hir_pool_get as hir_impl_pool_get, hir_pool_len as hir_impl_pool_len, hir_pool_set as hir_impl_pool_set}
+use selfhost.frontend.hir.{hir_intern as hir_impl_intern, hir_string_copy as hir_impl_string_copy, hir_string_len as hir_impl_string_len, hir_string_view as hir_impl_string_view}
+use selfhost.frontend.hir.{hir_inline_get as hir_impl_inline_get, hir_inline_new as hir_impl_inline_new, hir_inline_set as hir_impl_inline_set}
+use selfhost.frontend.hir.{hir_call_arg_new as hir_impl_call_arg_new, hir_arm_new as hir_impl_arm_new, hir_field_new as hir_impl_field_new, hir_generic_new as hir_impl_generic_new, hir_litfield_new as hir_impl_litfield_new, hir_param_new as hir_impl_param_new, hir_patfield_new as hir_impl_patfield_new, hir_variant_new as hir_impl_variant_new, hir_where_new as hir_impl_where_new}
+use selfhost.frontend.hir.{hir_diag_or_pattern_binding_mismatch as hir_impl_diag_or_pattern_binding_mismatch, hir_diag_or_pattern_top_level as hir_impl_diag_or_pattern_top_level, hir_diag_range_pattern_top_level as hir_impl_diag_range_pattern_top_level, hir_diag_width as hir_impl_diag_width}
+
 
 // ---- dump primitives -------------------------------------------------------
 
@@ -698,4 +707,364 @@ pub fn ast_record_lines(records: String) -> Int {
 /// True when an AST stage record block holds diagnostics (not NODE lines).
 pub fn ast_records_are_diags(records: String) -> Bool {
     return ast_dump_records_are_diags(records)
+}
+// ---- HIR stage (H1a arena, H1w wiring) --------------------------------------
+//
+// Package-root entry points for the HIR arena module. H1b lowering and the HIR
+// self check call these `hir_*` names; the arena module keeps the state and the
+// post-order contract (children are pushed before their parents).
+
+/// HIR arena tag for function/type/item group records.
+pub fn hir_arena_item() -> Int {
+    return hir_impl_arena_item()
+}
+
+/// HIR arena tag for type records (generics, bounds, aliases, impl headers).
+pub fn hir_arena_type() -> Int {
+    return hir_impl_arena_type()
+}
+
+/// HIR arena tag for block records (function bodies, loop bodies).
+pub fn hir_arena_block() -> Int {
+    return hir_impl_arena_block()
+}
+
+/// HIR arena tag for statement records.
+pub fn hir_arena_stmt() -> Int {
+    return hir_impl_arena_stmt()
+}
+
+/// HIR arena tag for pattern records.
+pub fn hir_arena_pattern() -> Int {
+    return hir_impl_arena_pattern()
+}
+
+/// HIR arena tag for expression records.
+pub fn hir_arena_expr() -> Int {
+    return hir_impl_arena_expr()
+}
+
+/// HIR arena tag for local binding records.
+pub fn hir_arena_local() -> Int {
+    return hir_impl_arena_local()
+}
+
+/// Absent id / unknown arena sentinel.
+pub fn hir_arena_none() -> Int {
+    return hir_impl_arena_none()
+}
+
+/// Number of payload slots in one record of the given arena.
+pub fn hir_arena_width(arena: Int) -> Int {
+    return hir_impl_arena_width(arena)
+}
+
+/// Stable arena name used by dumps and diagnostics.
+pub fn hir_arena_name(arena: Int) -> String {
+    return hir_impl_arena_name(arena)
+}
+
+/// Create a HIR module (7 arenas plus the shared payload and string pools).
+pub fn hir_module_new() -> *mut U8 {
+    return hir_impl_module_new()
+}
+
+/// True when the handle still refers to a live HIR module.
+pub fn hir_module_ok(handle: *mut U8) -> Bool {
+    return hir_impl_module_ok(handle)
+}
+
+/// Release a HIR module and every interned string; returns 0 on success.
+pub fn hir_module_free(handle: *mut U8) -> Int {
+    return hir_impl_module_free(handle)
+}
+
+/// AST package id this module was lowered from.
+pub fn hir_module_package(handle: *mut U8) -> Int {
+    return hir_impl_module_package(handle)
+}
+
+/// Record the AST package id; returns whether the handle was valid.
+pub fn hir_module_set_package(handle: *mut U8, ast_package: Int) -> Bool {
+    return hir_impl_module_set_package(handle, ast_package)
+}
+
+/// First item id of the module's use list.
+pub fn hir_module_uses_first(handle: *mut U8) -> Int {
+    return hir_impl_module_uses_first(handle)
+}
+
+/// Number of `use` entries in the module.
+pub fn hir_module_uses_count(handle: *mut U8) -> Int {
+    return hir_impl_module_uses_count(handle)
+}
+
+/// Set the first id and count of the module's use list.
+pub fn hir_module_set_uses(handle: *mut U8, first: Int, count: Int) -> Bool {
+    return hir_impl_module_set_uses(handle, first, count)
+}
+
+/// AST use id at index in the module's use list.
+pub fn hir_module_use_at(handle: *mut U8, index: Int) -> Int {
+    return hir_impl_module_use_at(handle, index)
+}
+
+/// Append an AST use id to the module's use list; returns its index.
+pub fn hir_module_add_use(handle: *mut U8, ast_use: Int) -> Int {
+    return hir_impl_module_add_use(handle, ast_use)
+}
+
+/// First item id of the module's top-level item list.
+pub fn hir_module_items_first(handle: *mut U8) -> Int {
+    return hir_impl_module_items_first(handle)
+}
+
+/// Number of top-level HIR items in the module.
+pub fn hir_module_items_count(handle: *mut U8) -> Int {
+    return hir_impl_module_items_count(handle)
+}
+
+/// Set the first id and count of the module's top-level item list.
+pub fn hir_module_set_items(handle: *mut U8, first: Int, count: Int) -> Bool {
+    return hir_impl_module_set_items(handle, first, count)
+}
+
+/// HIR item id at index in the module's top-level item list.
+pub fn hir_module_item_at(handle: *mut U8, index: Int) -> Int {
+    return hir_impl_module_item_at(handle, index)
+}
+
+/// Append a HIR item id to the module's top-level item list; returns its index.
+pub fn hir_module_add_item(handle: *mut U8, item: Int) -> Int {
+    return hir_impl_module_add_item(handle, item)
+}
+
+/// First payload slot of the module's diagnostic table.
+pub fn hir_module_diag_first(handle: *mut U8) -> Int {
+    return hir_impl_module_diag_first(handle)
+}
+
+/// Number of diagnostics recorded for the module.
+pub fn hir_module_diag_count(handle: *mut U8) -> Int {
+    return hir_impl_module_diag_count(handle)
+}
+
+/// Set the first slot and count of the module's diagnostic table.
+pub fn hir_module_set_diags(handle: *mut U8, first: Int, count: Int) -> Bool {
+    return hir_impl_module_set_diags(handle, first, count)
+}
+
+/// Append one diagnostic (kind, start, end); returns its index.
+pub fn hir_module_add_diag(handle: *mut U8, kind: Int, start: Int, end: Int) -> Int {
+    return hir_impl_module_add_diag(handle, kind, start, end)
+}
+
+/// Diagnostic kind at index.
+pub fn hir_module_diag_kind(handle: *mut U8, index: Int) -> Int {
+    return hir_impl_module_diag_kind(handle, index)
+}
+
+/// Diagnostic start offset at index.
+pub fn hir_module_diag_start(handle: *mut U8, index: Int) -> Int {
+    return hir_impl_module_diag_start(handle, index)
+}
+
+/// Diagnostic end offset at index.
+pub fn hir_module_diag_end(handle: *mut U8, index: Int) -> Int {
+    return hir_impl_module_diag_end(handle, index)
+}
+
+/// Append one HIR entry (post-order: call after its children exist); returns its id.
+pub fn hir_entry_new(handle: *mut U8, arena: Int, kind: Int, start: Int, end: Int) -> Int {
+    return hir_impl_entry_new(handle, arena, kind, start, end)
+}
+
+/// Number of entries currently in the given arena.
+pub fn hir_entry_len(handle: *mut U8, arena: Int) -> Int {
+    return hir_impl_entry_len(handle, arena)
+}
+
+/// True when id names a live entry in the given arena.
+pub fn hir_entry_valid(handle: *mut U8, arena: Int, id: Int) -> Bool {
+    return hir_impl_entry_valid(handle, arena, id)
+}
+
+/// Record kind of an entry.
+pub fn hir_entry_kind(handle: *mut U8, arena: Int, id: Int) -> Int {
+    return hir_impl_entry_kind(handle, arena, id)
+}
+
+/// Source start offset of an entry's span.
+pub fn hir_entry_start(handle: *mut U8, arena: Int, id: Int) -> Int {
+    return hir_impl_entry_start(handle, arena, id)
+}
+
+/// Source end offset of an entry's span.
+pub fn hir_entry_end(handle: *mut U8, arena: Int, id: Int) -> Int {
+    return hir_impl_entry_end(handle, arena, id)
+}
+
+/// Raw flag bits of an entry.
+pub fn hir_entry_flags(handle: *mut U8, arena: Int, id: Int) -> Int {
+    return hir_impl_entry_flags(handle, arena, id)
+}
+
+/// True when every bit of flag is set on the entry.
+pub fn hir_entry_has_flag(handle: *mut U8, arena: Int, id: Int, flag: Int) -> Bool {
+    return hir_impl_entry_has_flag(handle, arena, id, flag)
+}
+
+/// Replace the span of an entry; rejects negative or reversed offsets.
+pub fn hir_entry_set_span(handle: *mut U8, arena: Int, id: Int, start: Int, end: Int) -> Bool {
+    return hir_impl_entry_set_span(handle, arena, id, start, end)
+}
+
+/// Replace all flag bits of an entry.
+pub fn hir_entry_set_flags(handle: *mut U8, arena: Int, id: Int, flags: Int) -> Bool {
+    return hir_impl_entry_set_flags(handle, arena, id, flags)
+}
+
+/// OR one flag bit into an entry.
+pub fn hir_entry_add_flag(handle: *mut U8, arena: Int, id: Int, flag: Int) -> Bool {
+    return hir_impl_entry_add_flag(handle, arena, id, flag)
+}
+
+/// Raw payload slot value of an entry.
+pub fn hir_entry_get(handle: *mut U8, arena: Int, id: Int, slot: Int) -> Int {
+    return hir_impl_entry_get(handle, arena, id, slot)
+}
+
+/// Payload slot value with an absent-slot default of 0.
+pub fn hir_entry_payload(handle: *mut U8, arena: Int, id: Int, slot: Int) -> Int {
+    return hir_impl_entry_payload(handle, arena, id, slot)
+}
+
+/// Write one payload slot (child id, string id, inline handle, ...).
+pub fn hir_entry_set(handle: *mut U8, arena: Int, id: Int, slot: Int, value: Int) -> Bool {
+    return hir_impl_entry_set(handle, arena, id, slot, value)
+}
+
+/// Add a delta to a numeric payload slot.
+pub fn hir_entry_add(handle: *mut U8, arena: Int, id: Int, slot: Int, delta: Int) -> Bool {
+    return hir_impl_entry_add(handle, arena, id, slot, delta)
+}
+
+/// Number of slots in the shared payload pool.
+pub fn hir_pool_len(handle: *mut U8) -> Int {
+    return hir_impl_pool_len(handle)
+}
+
+/// Raw payload pool value at index.
+pub fn hir_pool_get(handle: *mut U8, index: Int) -> Int {
+    return hir_impl_pool_get(handle, index)
+}
+
+/// Write a payload pool slot; returns whether index was in range.
+pub fn hir_pool_set(handle: *mut U8, index: Int, value: Int) -> Bool {
+    return hir_impl_pool_set(handle, index, value)
+}
+
+/// Append a payload pool value; returns its index (list payload root).
+pub fn hir_pool_append(handle: *mut U8, value: Int) -> Int {
+    return hir_impl_pool_append(handle, value)
+}
+
+/// Intern text and return its string id; equal text returns the same id.
+pub fn hir_string_intern(handle: *mut U8, text: StringView) -> Int {
+    return hir_impl_intern(handle, text)
+}
+
+/// Byte length of an interned string; 0 for unknown ids.
+pub fn hir_string_len(handle: *mut U8, id: Int) -> Int {
+    return hir_impl_string_len(handle, id)
+}
+
+/// Borrowed view of an interned string; empty view for unknown ids.
+pub fn hir_string_view(handle: *mut U8, id: Int) -> StringView {
+    return hir_impl_string_view(handle, id)
+}
+
+/// Owned copy of an interned string; caller frees it.
+pub fn hir_string_copy(handle: *mut U8, id: Int) -> String {
+    return hir_impl_string_copy(handle, id)
+}
+
+/// Reserve a zero-initialised inline record of width slots; returns its base handle.
+pub fn hir_inline_new(handle: *mut U8, width: Int) -> Int {
+    return hir_impl_inline_new(handle, width)
+}
+
+/// Slot value of an inline record.
+pub fn hir_inline_get(handle: *mut U8, base: Int, index: Int) -> Int {
+    return hir_impl_inline_get(handle, base, index)
+}
+
+/// Write one slot of an inline record.
+pub fn hir_inline_set(handle: *mut U8, base: Int, index: Int, value: Int) -> Bool {
+    return hir_impl_inline_set(handle, base, index, value)
+}
+
+/// Build a generic-parameter record (name string id plus name span).
+pub fn hir_generic_new(handle: *mut U8, name: Int, name_start: Int, name_end: Int) -> Int {
+    return hir_impl_generic_new(handle, name, name_start, name_end)
+}
+
+/// Build a where-clause record (target type plus a bound list in the pool).
+pub fn hir_where_new(handle: *mut U8, target: Int, bound_first: Int, bound_count: Int) -> Int {
+    return hir_impl_where_new(handle, target, bound_first, bound_count)
+}
+
+/// Build a parameter record (kind, span, name string id, type id).
+pub fn hir_param_new(handle: *mut U8, kind: Int, start: Int, end: Int, name: Int, ty: Int) -> Int {
+    return hir_impl_param_new(handle, kind, start, end, name, ty)
+}
+
+/// Build a struct field record (flags, name, name span, type id).
+pub fn hir_field_new(handle: *mut U8, flags: Int, name: Int, name_start: Int, name_end: Int, ty: Int) -> Int {
+    return hir_impl_field_new(handle, flags, name, name_start, name_end, ty)
+}
+
+/// Build an enum variant record (name, name span, shape discriminator).
+pub fn hir_variant_new(handle: *mut U8, name: Int, name_start: Int, name_end: Int, shape: Int) -> Int {
+    return hir_impl_variant_new(handle, name, name_start, name_end, shape)
+}
+
+/// Build a match arm record (pattern id, body id).
+pub fn hir_arm_new(handle: *mut U8, pattern: Int, body: Int) -> Int {
+    return hir_impl_arm_new(handle, pattern, body)
+}
+
+/// Build a call argument record (kind, optional name, value id).
+pub fn hir_call_arg_new(handle: *mut U8, kind: Int, name: Int, name_start: Int, name_end: Int, value: Int) -> Int {
+    return hir_impl_call_arg_new(handle, kind, name, name_start, name_end, value)
+}
+
+/// Build a struct-literal field record (name, name span, value, flags).
+pub fn hir_litfield_new(handle: *mut U8, name: Int, name_start: Int, name_end: Int, value: Int, flags: Int) -> Int {
+    return hir_impl_litfield_new(handle, name, name_start, name_end, value, flags)
+}
+
+/// Build a pattern field record (name, name span, pattern id, flags).
+pub fn hir_patfield_new(handle: *mut U8, name: Int, name_start: Int, name_end: Int, pattern: Int, flags: Int) -> Int {
+    return hir_impl_patfield_new(handle, name, name_start, name_end, pattern, flags)
+}
+
+/// Diagnostic kind for an ambiguous `or` pattern at top level.
+pub fn hir_diag_or_pattern_top_level() -> Int {
+    return hir_impl_diag_or_pattern_top_level()
+}
+
+/// Diagnostic kind for an ambiguous `..` range pattern at top level.
+pub fn hir_diag_range_pattern_top_level() -> Int {
+    return hir_impl_diag_range_pattern_top_level()
+}
+
+/// Diagnostic kind for a binding-name mismatch between or-pattern alternatives.
+pub fn hir_diag_or_pattern_binding_mismatch() -> Int {
+    return hir_impl_diag_or_pattern_binding_mismatch()
+}
+
+/// Width of one diagnostic record in the payload pool.
+pub fn hir_diag_width() -> Int {
+    return hir_impl_diag_width()
 }
