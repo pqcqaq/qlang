@@ -2,6 +2,8 @@
 
 > 最后同步：2026-12-07（S5.3a-MMIO：新增 `std.mmio` 包与 ABI v1.5 的 6 个 `qlrt_mmio_*` 符号（`read8/16/32` + `write8/16/32`，地址 `Int`/i64、volatile 恰好一次访问）；`ql test stdlib` 28→29 passed、包数 19→20、全 workspace 计数复测为 **319 个 `pub fn` = 187 个自由函数 + 132 个方法**（task-217 的 std-fmt 增量：`std.strconv` 补 `format_u64` / `format_u64_radix` 2 个自由函数、`std.string` 补 `pad_left` / `pad_right` 2 个方法）、`.qi` 20→21 个、`check --sync-interfaces` 22 行 `ok:`、`project emit-interface --check` 21 个 `ok interface`。同日 S4.3：`std.io` 加法式新增 `AsyncFile` 与 ABI v1.4 的 10 个 `qlrt_io_*` 符号，Windows IOCP、其它平台同步退化；同日早些时候 `std.fs` / `std.time` 两个纯 `extern "c"` CRT 直映射包让包数 17→19、`.qi` 18→20 个、`emit-interface --check` 18→20 个 `ok interface`）。
 
+> 后续：2026-12-07 `std.hashmap` 扩展（Stage B 自举前端缺口）：新增 byte-keyed `MapStrInt`（`new` / `insert` / `get` / `remove` / `len` / `is_empty` / `free` 共 7 个方法，`MapStrState` 只作内部布局），hashmap 行 17→24（**15 个自由函数 + 9 个方法**）、包内 `lib.ql` 625→1177 行；并入 task-217 的格式化增量后全 workspace 复测 **326 个 `pub fn` = 187 个自由函数 + 139 个方法**（`packages/*/src/lib.ql` 合计 7310 行）。包数仍是 20、`.qi` 仍 21 个、`check --sync-interfaces` 22 行 `ok:`、`emit-interface --check` 21 个 `ok interface`、`ql test stdlib` 29 passed（smoke 加在既有 hashmap 测试文件里，不新增测试条目）。
+
 > 历史：2026-12-06（S4.0：新增 `std.chan` / `std.atomic` / `std.thread` 三个包与 ABI v1.3 运行时链接说明；同日错误契约 `code()`、文档纠偏与 S5.0 平台说明也已合入）
 
 `stdlib` 是仓库内的普通 Qlang workspace。它不是内置 prelude，也不是 registry 包。
@@ -21,7 +23,7 @@
 | `std.io` | 31（**15 个自由函数 + 16 个方法，含 `File`/`AsyncFile` 方法与 `IoError.code`**） | 同步 `File`（`&self` 读写 + `read_file` / `write_file` 等文件级入口）与 S4.3 加法式 `AsyncFile`（IOCP 异步读/写、seek/size/flush/pending/cancel/close；旧 `File` 零改动） |
 | `std.memory` | 17 | `Box` / `Block` 与 `*_bytes` 系列裸内存操作 |
 | `std.strconv` | 11（**10 个自由函数 + 1 个 `ParseError.code` 方法**） | `format_int` / `format_hex` / `format_u64` / `format_u64_radix` / `parse_int` 一族（含 `*_view` 的 `StringView` 入口）整数与字符串互转；`ParseError.code` |
-| `std.hashmap` | 17（**15 个自由函数 + 2 个方法**） | `MapIntInt` 的 `map_*` 系列插入、查询、删除与按槽遍历（泛型 `HashMap[K, V]` 尚未落地）；`MapError.code` / `MapIntInt.free` |
+| `std.hashmap` | 24（**15 个自由函数 + 9 个方法**） | `MapIntInt` 的 `map_*` 系列插入、查询、删除与按槽遍历；2026-12-07 加法式新增 byte-keyed `MapStrInt`（`new` / `insert` / `get` / `remove` / `len` / `is_empty` / `free`，开放寻址 + 键字节拷进表自己的 arena，`MapIntInt` 零改动）；泛型 `HashMap[K, V]` 仍未落地；`MapError.code` / `MapIntInt.free` / `MapStrInt.free` |
 | `std.out` | 24（**14 个自由函数 + 10 个 `Line` 方法**） | 写 stdout：`write*`（含 `write_view` / `write_line_view`）/ `print_*` 一族与 `Line` 行构造器，全部回 `Option[Int]`（没有 stderr 入口） |
 | `std.input` | 4 | 读 stdin：`read_line` / `read_all` / `read_byte` / `read_int`，全部回 `Option`；目录名是 `packages/in`（`in` 是词法关键字），包名是 `std.input` |
 | `std.task` | 5 | S3/S4.2 任务辅助：`yield()` / `cancelled()` / `detach[T](t: Task[T])`，S4.2 追加 `spawn_blocking(function, env)` / `join_blocking(job)` |
@@ -109,6 +111,7 @@
 - `std.strconv`：`format_int` / `format_hex` / `format_u64` / `format_u64_radix` 把整数打成十进制/给定进制的**新 `String`**（调用方 `free_string` 释放；有符号入口负责 `-` 与最小负数，无符号入口不带符号，进制只收 `2..=36`、越界按十进制）；`parse_int` / `parse_int_radix -> Result[Int, ParseError]`，`ParseError` 区分 `Empty` / `Sign` / `Digit(byte)` / `Overflow` / `BadRadix`。
 - `std.string`：`join(values, separator)` 把若干 `String` 用分隔符连进一个**新块**（输入保持不变）；`String.pad_left(width, fill)` / `pad_right(width, fill)` 按**字节**补边（空格传 `32`，宽度不足时原样复制、不截断），结果都由调用方释放。
 - `std.hashmap`：`map_insert -> Result[Bool, MapError]`（`Ok(true)` 是新键、`Ok(false)` 是覆盖、`Err(MapError.Grow)` 是长不了）、`map_get -> Option[Int]`、`map_remove -> Bool`、`map_slot_key` / `map_slot_value` 也回 `Option[Int]`。
+- `std.hashmap.MapStrInt`（2026-12-07，byte-keyed 符号表）：`new(capacity)` 建表、`insert(key: String, value: Int) -> Result[Bool, MapError]`（`Ok(true)` 新键 / `Ok(false)` 覆盖 / `Err(MapError.Grow)` 分配失败）、`get -> Option[Int]`、`remove -> Bool`、`len` / `is_empty`、`free(move self) -> Int`。开放寻址 + 墓碑删除，键身份是**字节内容**（长度先比、再逐字节比，不用哈希代替比较）。**所有权契约**：`insert` 把 key 字节拷进表自己的 arena，调用方在 insert 返回后即可 `free_string` 自己的 `String` 或复用它的缓冲，表内键与调用方缓冲之间没有别名；反过来，拿已经 `free_string` 的 `String` 再 `get` 是悬垂读取，调用方必须重新给出一份同字节的 `String`。**谁 free**：表只由显式 `free(move self)` 释放（arena + 四张槽数组 + 状态块一次释放，返回 0）；`remove` 只打墓碑、不回收键字节；`free(move self)` 收走绑定，同一绑定二次释放是编译错误而不是双重 free。**为什么是拷贝**：当前没有生命周期/借用语法，让表存「调用方缓冲的引用」无法在调用方释放后保证 sound；**为什么不能只存哈希**：碰撞时仍要二次比较，字节必须留在表里。
 
 ### `std.out` / `std.input`
 

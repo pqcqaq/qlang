@@ -713,6 +713,18 @@ pub fn map_occupied(map: MapIntInt) -> Int
 impl MapIntInt {
     pub fn free(move self) -> Int          // 今天已有（`hashmap/src/lib.ql:585-590`）；不是自由函数 `map_free`
 }
+
+// 2026-12-07 加法式新增（Stage B）：String 键的开放寻址表。键身份是字节内容，
+// insert 把键字节拷进表自己的 arena；`MapIntInt` 的 15 个自由函数零改动。
+impl MapStrInt {
+    pub fn new(capacity: Int) -> MapStrInt
+    pub fn insert(&self, key: String, value: Int) -> Result[Bool, MapError]   // Bool=是否新键
+    pub fn get(&self, key: String) -> Option[Int]
+    pub fn remove(&self, key: String) -> Bool
+    pub fn len(&self) -> Int
+    pub fn is_empty(&self) -> Bool
+    pub fn free(move self) -> Int          // arena + 槽数组 + 状态块一次释放；`free(move self)` 挡住二次释放
+}
 ```
 
 ```ql
@@ -737,7 +749,7 @@ impl MapIntInt {
 }
 ```
 
-`MapIntInt` 三个内部数组（keys/values/tags）的所有权今天靠 `MapIntInt.free(move self)`（`hashmap/src/lib.ql:585-590`，一个 `impl` 方法而不是自由函数 `map_free`——旧版两处都误写成 `map_free`）手工归还；TARGET 里没有任何 `free`。`String` 为键的映射**不做**（源码头注释 `stdlib/packages/hashmap/src/lib.ql:6-19`：需要“复制键字节的所有权”或“本语言表达不出的生命周期契约”）——这条与规则 8 的目标一致：一旦析构落地，`Map[String, Int]` 才有地方挂“键也归我”。
+`MapIntInt` 三个内部数组（keys/values/tags）的所有权今天靠 `MapIntInt.free(move self)`（`hashmap/src/lib.ql:585-590`，一个 `impl` 方法而不是自由函数 `map_free`——旧版两处都误写成 `map_free`）手工归还；TARGET 里没有任何 `free`。`String` 为键的映射原先**不做**（源码头注释旧版：需要“复制键字节的所有权”或“本语言表达不出的生命周期契约”）。2026-12-07 用**不带所有权桥**的方式落地了 `MapStrInt`：`insert` 把键字节拷进表自己的 arena（调用方随即可以 `free_string` 自己的 `String`），表只由显式 `free` 释放，因此不需要语言级 String 所有权；代价是 `free` 仍必须手写，且「键随类型析构」的 `Map[String, Int]` 仍等 `impl Drop` 落地（这条与规则 8 的目标一致）。
 
 ### 3.7 `std.strconv`、`std.option`、`std.result`、`std.test`
 

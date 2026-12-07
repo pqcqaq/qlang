@@ -15,9 +15,10 @@
 ## 当前规模（2026-12-07 实测）
 
 - 20 个包 + 1 个示例（`std.array`、`std.atomic`、`std.chan`、`std.core`、`std.fs`、`std.hashmap`、`std.input`、`std.io`、`std.memory`、`std.mmio`、`std.option`、`std.out`、`std.result`、`std.strconv`、`std.string`、`std.sync`、`std.task`、`std.test`、`std.thread`、`std.time`；示例 `examples/starter`）。逐包 API 与计数以 [stdlib/README.md](../../stdlib/README.md) 为准，本页不重复维护第二份数字。
-- `packages/*/src/lib.ql` 合计 **6765** 行；**319 个 `pub fn` = 187 自由 + 132 方法**（2026-12-07 复测；task-217 增量是 `std.strconv` 的 `format_u64` / `format_u64_radix` 2 个自由函数与 `std.string` 的 `pad_left` / `pad_right` 2 个方法，共 +45 行；此前 315 = 185 + 130 是同日早先快照，已含 S5.3a 的 `std.mmio` 6 个自由函数与 S4.5 的 `std.io` 增量 187 行：985 → 1172）。
+- `packages/*/src/lib.ql` 合计 **7310** 行；**326 个 `pub fn` = 187 自由 + 139 方法**（2026-12-07 复测：task-217 增 `std.strconv` `format_u64`/`format_u64_radix` 与 `std.string` `pad_left`/`pad_right` 后为 6765 行 / 319 = 187 + 132；再并入 `std.hashmap` 的 `MapStrInt`（`lib.ql` 625 → 1177 行、方法 +7），`MapIntInt` 与 15 个 `map_*` 自由函数零改动）。
+- 2026-12-07 `std.hashmap` 加法式扩展（Stage B 自举前端缺口）：新增 byte-keyed `MapStrInt`（`new` / `insert` / `get` / `remove` / `len` / `is_empty` / `free` 7 个方法；`insert` 把键字节拷进表自己的 arena，显式 `free` 释放），`MapIntInt` 与 15 个 `map_*` 自由函数零改动；所有权契约、别名规则与「为什么不借用 / 为什么不只存哈希」见 [stdlib/README.md](../../stdlib/README.md) 的 `std.hashmap.MapStrInt` 一节与 [stdlib-api.md](../design/stdlib-api.md) §3.6。
 - `std.io` 的 `File.read` / `File.write` 单次请求 ≥ `POOL_MIN_BYTES`（**64 KiB**）时把 CRT 调用借给 `std.task.spawn_blocking` 的 worker，owner fiber 让出；小 IO 保持同步、`close` / `Drop` 保持同步、池不可用回退同步。`File` 类型、record 布局、全部 `pub` 签名与 `AsyncFile` 均不变，契约与实测数据见 [concurrency.md §11.10](../design/concurrency.md)。
-- 绿度：`ql test stdlib` **29 passed / 0 failed**（运行时静态库自动链接；S4.5 未新增 stdlib 测试用例，池化路径由项目态可执行例 159/160 覆盖）、`ql check stdlib` 0、`ql check --sync-interfaces stdlib` 22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`。
+- 绿度：`ql test stdlib` **29 passed / 0 failed**（运行时静态库自动链接；S4.5 未新增 stdlib 测试用例，池化路径由项目态可执行例 159/160 覆盖；`std.hashmap.MapStrInt` 的 smoke 加在既有 hashmap 测试文件里、另有项目态可执行例 162 覆盖契约与边界）、`ql check stdlib` 0、`ql check --sync-interfaces stdlib` 22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`。
 - 错误枚举 5 个（`IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError`），均带 `code(&self) -> Int`（码表见错误契约文档）。
 
 ## 数字格式化 / 补边 / join（2026-12-07，task-217 增量）
