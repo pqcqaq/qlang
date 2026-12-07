@@ -96,7 +96,13 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: 
                 if idx > 0 {
                     out.push_str(", ");
                 }
-                out.push_str(&param.name);
+                format_ident(&param.name, out);
+                // A closure parameter may carry a type annotation; it is part of
+                // the program, so it has to be printed back.
+                if let Some(ty) = &param.ty {
+                    out.push_str(": ");
+                    format_type(ty, out);
+                }
             }
             out.push_str(") => ");
             format_expr(body, indent, trivia, out);
