@@ -106,6 +106,16 @@ pub struct DropImpls {
     /// declaration order. They provide a destructor for the concrete types
     /// resolved into `targets`, not for a type parameter.
     generic_targets: Vec<GenericDropTarget>,
+    /// S1b 归一表：本地聚合名 → 条目。
+    ///
+    /// 桥接把依赖的 `struct`/`enum`（以及字段、枚举 payload 里出现的聚合）
+    /// 复制成消费方的本地声明，但签名和落盘类型里仍可能保留带包前缀的拼写
+    /// （`probe.p1dep.Leaf`）。同一个声明因此在 `Ty` 里出现两种拼写：
+    /// 本地 `Ty::Item` 和 `Ty::Import{path:"probe.p1dep.Leaf"}`。这张表是
+    /// `needs_drop`、析构目标查找与 codegen `destructor_for` 共用的唯一
+    /// 归一依据——三者都先查表，才不会再出现“一处认出、另一处认不出”
+    /// （a18/p22/p23 的根因）。
+    aggregate_names: HashMap<String, ItemId>,
 }
 
 /// The field types of one declaration, for the transitive `needs_drop` question.
@@ -144,9 +154,12 @@ impl DropImpls {
         self.declarations.clear();
         self.struct_fields.clear();
         self.enum_items.clear();
+        self.aggregate_names.clear();
         for &item_id in &module.items {
             let (generics, fields) = match &module.item(item_id).kind {
                 ItemKind::Struct(struct_decl) => {
+                    self.aggregate_names
+                        .insert(struct_decl.name.clone(), item_id);
                     let generics = struct_decl
                         .generics
                         .iter()
@@ -165,6 +178,7 @@ impl DropImpls {
                 }
                 ItemKind::Enum(enum_decl) => {
                     self.enum_items.insert(item_id);
+                    self.aggregate_names.insert(enum_decl.name.clone(), item_id);
                     let mut fields = Vec::new();
                     for variant in &enum_decl.variants {
                         match &variant.fields {
@@ -213,6 +227,84 @@ impl DropImpls {
         )
     }
 
+    /// S1b：把一个带包前缀的类型拼写归一成桥接后的本地聚合类型。
+    ///
+    /// `Ty::Import`（单段裸导入未解析时）与 `Ty::Named`（多段限定名）都可能
+    /// 写成 `probe.p1dep.Leaf`，而桥接复制到消费方的声明是本地 `Leaf`。
+    /// 按最后一段名字查 [`Self::aggregate_names`]：桥接保证同名本地声明就是
+    /// 该依赖声明的副本。类型实参递归归一，`Splat[dep.Leaf]` 与
+    /// `Splat[Leaf]` 才会落到同一个析构键上。查不到的拼写原样保留，交给上层
+    /// 报“没有可达的析构实现”。
+    pub fn canonical_ty(&self, ty: &Ty) -> Ty {
+        match ty {
+            Ty::Item {
+                item_id,
+                name,
+                args,
+            } => Ty::Item {
+                item_id: *item_id,
+                name: name.clone(),
+                args: args.iter().map(|arg| self.canonical_ty(arg)).collect(),
+            },
+            Ty::Import { path, args } => self.canonical_path_ty(path, args, false),
+            Ty::Named { path, args } => self.canonical_path_ty(path, args, true),
+            Ty::Array { element, len } => Ty::Array {
+                element: Box::new(self.canonical_ty(element)),
+                len: len.clone(),
+            },
+            Ty::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.canonical_ty(item)).collect()),
+            Ty::Pointer { is_const, inner } => Ty::Pointer {
+                is_const: *is_const,
+                inner: Box::new(self.canonical_ty(inner)),
+            },
+            Ty::TaskHandle(inner) => Ty::TaskHandle(Box::new(self.canonical_ty(inner))),
+            Ty::Callable { params, ret } => Ty::Callable {
+                params: params.iter().map(|param| self.canonical_ty(param)).collect(),
+                ret: Box::new(self.canonical_ty(ret)),
+            },
+            Ty::Generic(_) | Ty::Builtin(_) | Ty::Unknown => ty.clone(),
+        }
+    }
+
+    fn canonical_path_ty(&self, path: &str, args: &[Ty], named: bool) -> Ty {
+        let args = args
+            .iter()
+            .map(|arg| self.canonical_ty(arg))
+            .collect::<Vec<_>>();
+        let last = path.rsplit('.').next().unwrap_or(path);
+        if let Some(&item_id) = self.aggregate_names.get(last) {
+            return Ty::Item {
+                item_id,
+                name: last.to_owned(),
+                args,
+            };
+        }
+        if named {
+            Ty::Named {
+                path: path.to_owned(),
+                args,
+            }
+        } else {
+            Ty::Import {
+                path: path.to_owned(),
+                args,
+            }
+        }
+    }
+
+    /// The field kinds of one declaration, with `item_id`'s type parameters
+    /// pinned to `args`, for the S1b recursive glue questions.
+    fn pinned_fields(&self, item_id: ItemId, args: &[Ty]) -> Option<Vec<Ty>> {
+        let substitutions = self.substitutions(item_id, args)?;
+        Some(
+            self.declarations[&item_id]
+                .fields
+                .iter()
+                .map(|field| substitute_generic_ty(field.clone(), &substitutions))
+                .collect(),
+        )
+    }
+
     /// Whether `item_id` declares an `impl Drop` for any type arguments.
     pub fn contains_item(&self, item_id: ItemId) -> bool {
         self.targets
@@ -244,6 +336,12 @@ impl DropImpls {
     }
 
     fn needs_drop_inner(&self, ty: &Ty, visiting: &mut HashSet<ItemId>) -> bool {
+        // S1b：先做跨包拼写归一。桥接复制到消费方的声明是本地 `Leaf`，
+        // 而签名/落盘类型里仍可能是 `probe.p1dep.Leaf`；不归一就会在这里
+        // 落到 `_ => false`，让依赖泛型、枚举 payload、数组元素里的所有者
+        // 被静默当成“无需析构”（p22/p23/a18 的根因）。
+        let ty = self.canonical_ty(ty);
+        let ty = &ty;
         match ty {
             Ty::Item { item_id, args, .. } => {
                 if self.targets.contains_key(&(*item_id, args.clone())) {
@@ -299,6 +397,10 @@ impl DropImpls {
     }
 
     fn is_copy_like_capture_ty_inner(&self, ty: &Ty, visiting: &mut HashSet<ItemId>) -> bool {
+        // S1b：与 needs_drop 共用同一张归一表，否则“能否按位复制”会和
+        // “是否需要析构”对同一个值给出矛盾答案。
+        let ty = self.canonical_ty(ty);
+        let ty = &ty;
         match ty {
             Ty::Builtin(BuiltinType::Bool) | Ty::Builtin(BuiltinType::Char) => true,
             Ty::Builtin(_) => ty.is_numeric(),
@@ -367,6 +469,10 @@ impl DropImpls {
         leaves: &mut Vec<(Vec<StaticPath>, Ty)>,
         visiting: &mut HashSet<ItemId>,
     ) -> bool {
+        // S1b：叶子切分和 needs_drop 用同一套归一，跨包拼写的聚合才会被
+        // 拆成字段叶子，而不是当作一个“没有析构”的不透明值跳过。
+        let ty = self.canonical_ty(ty);
+        let ty = &ty;
         // A destructor of its own is never subdivided: the destructor decides
         // what it owns, and the fields are destroyed from inside it.
         if self.method(ty).is_some() {
@@ -465,7 +571,10 @@ impl DropImpls {
     /// `impl[T] Drop for Holder[T]` answers only for the instantiations resolved
     /// into `targets`, which is where the program's concrete types are known.
     pub fn method(&self, ty: &Ty) -> Option<MethodTarget> {
-        let Ty::Item { item_id, args, .. } = ty else {
+        // S1b：析构目标查找与 needs_drop 共用归一表；否则会出现
+        // “needs_drop 说该析构、这里却找不到析构方法”的半识别状态。
+        let ty = self.canonical_ty(ty);
+        let Ty::Item { item_id, args, .. } = &ty else {
             return None;
         };
         if let Some(target) = self.targets.get(&(*item_id, args.clone())) {
@@ -522,6 +631,9 @@ impl DropImpls {
         let mut work = known_types.to_vec();
         let mut seen = HashSet::new();
         while let Some(ty) = work.pop() {
+            // S1b：已知类型的跨包拼写先归一，泛型 Drop 才能在
+            // `Splat[probe.p1dep.Leaf]` 这种实例上登记出实例签名。
+            let ty = self.canonical_ty(&ty);
             if !seen.insert(ty.clone()) {
                 continue;
             }
@@ -690,9 +802,11 @@ struct Checker<'a> {
 impl<'a> Checker<'a> {
     fn check_module(&mut self) {
         self.check_trait_declarations();
-        self.check_drop_impls();
+        // S1b：声明表（含跨包归一表）必须先建好，`impl Drop` 的目标类型
+        // 才能在登记时归一成桥接后的本地条目。
         self.drop_impls
             .collect_declarations(self.module, self.resolution);
+        self.check_drop_impls();
         self.drop_impls.register_generic_targets(self.known_types);
         self.check_owning_receivers();
         self.check_inherent_drop_methods();
@@ -767,6 +881,10 @@ impl<'a> Checker<'a> {
     /// it: a declaration no instantiation makes owning keeps its read-only
     /// receivers.
     fn owns_any_instantiation(&self, target_ty: &Ty) -> bool {
+        // S1b：读写接收者规则与 needs_drop 同源；目标类型里的包前缀拼写
+        // 先归一，否则泛型声明会被误判为“没有任何实例需要析构”。
+        let target_ty = self.drop_impls.canonical_ty(target_ty);
+        let target_ty = &target_ty;
         if !target_ty.contains_generic() {
             return self.drop_impls.needs_drop(target_ty);
         }
@@ -774,12 +892,13 @@ impl<'a> Checker<'a> {
             return false;
         };
         self.known_types.iter().any(|known| {
-            matches!(known, Ty::Item { item_id: known_item, .. } if known_item == item_id)
+            let known = self.drop_impls.canonical_ty(known);
+            matches!(&known, Ty::Item { item_id: known_item, .. } if known_item == item_id)
                 && {
                     let mut bindings = BTreeMap::new();
-                    unify_generic(target_ty, known, &mut bindings)
+                    unify_generic(target_ty, &known, &mut bindings)
                 }
-                && self.drop_impls.needs_drop(known)
+                && self.drop_impls.needs_drop(&known)
         })
     }
 
@@ -866,9 +985,19 @@ impl<'a> Checker<'a> {
     }
 
     fn check_drop_impl(&mut self, item_id: ItemId, target: TypeId, methods_count: usize) {
-        let target_ty = lower_type(self.module, self.resolution, target);
+        let raw_target_ty = lower_type(self.module, self.resolution, target);
         let target_span = self.module.ty(target).span;
         let impl_span = self.module.item(item_id).span;
+        // S1b：`impl Drop` 的目标必须先按原始拼写校验，再统一到归一表；
+        // 反过来会把“给依赖类型实现 Drop”误判成合法（桥接复制在本地表里
+        // 有一个同名条目，但那是编译器注入的副本，不是本包声明）。
+        if !self.check_drop_impl_target(&raw_target_ty, target_span) {
+            return;
+        }
+        // S1b：目标类型按归一表统一跨包拼写，`impl Drop for probe.p1dep.Leaf`
+        // 与 `impl Drop for Leaf` 必须落到同一个本地桥接条目上。
+        let target_ty = self.drop_impls.canonical_ty(&raw_target_ty);
+        let target_ty = &target_ty;
 
         let ItemKind::Impl(impl_block) = &self.module.item(item_id).kind else {
             return;
@@ -881,7 +1010,7 @@ impl<'a> Checker<'a> {
         let unused_generic = impl_block
             .generics
             .iter()
-            .find(|generic| !ty_mentions_generic(&target_ty, &generic.name))
+            .find(|generic| !ty_mentions_generic(target_ty, &generic.name))
             .map(|generic| (generic.name.clone(), generic.name_span));
         if let Some((name, span)) = unused_generic {
             self.diagnostics.push(
@@ -894,14 +1023,15 @@ impl<'a> Checker<'a> {
             return;
         }
 
-        if !self.check_drop_impl_target(&target_ty, target_span) {
-            return;
-        }
-        let Some(target_item) = target_item_id(&target_ty) else {
+        let Some(target_item) = target_item_id(target_ty) else {
             return;
         };
 
-        let drop_key = (target_item, destructor_args(&target_ty));
+        let drop_key = (target_item, destructor_args(target_ty));
+        // S1b：泛型实现是模板，同一目标声明只允许一个 `impl[T] Drop`；否则
+        // 哪个析构体生效会取决于实例，和具体类型的重复实现一样应报错。模板
+        // 的类型参数名可以不同（`impl[T]` vs `impl[U]`），所以这里按“目标
+        // 条目 + 参数个数”判重，而不是按写出的模式参数精确比较。
         if self.report_duplicate_target(target_item, &drop_key, impl_span) {
             return;
         }
