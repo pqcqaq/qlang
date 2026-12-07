@@ -97,3 +97,54 @@ impl MapStrInt {
 
     pub fn free(move self) -> Int
 }
+
+pub fn string_equals(left: String, right: String) -> Bool
+
+pub fn hashmap_alloc_zeroed(count: Int, bytes: Int) -> *U8
+
+pub fn hashmap_release(block: *U8) -> Int
+
+pub struct HashMap[K, V] {
+    tags: *U8,
+    keys: *U8,
+    values: *U8,
+    length: Int,
+    slots: Int,
+    gone: Int,
+    hash_key: (K) -> Int,
+    keys_equal: (K, K) -> Bool,
+    release_key: (K) -> Int,
+    release_value: (V) -> Int,
+}
+
+impl[K, V] HashMap[K, V] {
+    pub fn new(capacity: Int, hash_key: (K) -> Int, keys_equal: (K, K) -> Bool, release_key: (K) -> Int, release_value: (V) -> Int) -> HashMap[K, V]
+
+    pub fn len(&self) -> Int
+
+    pub fn capacity(&self) -> Int
+
+    pub fn is_empty(&self) -> Bool
+
+    pub fn tombstones(&self) -> Int
+
+    pub fn is_valid(&self) -> Bool
+
+    pub fn get(&self, key: K) -> *V
+
+    pub fn contains(&self, key: K) -> Bool
+
+    pub fn insert(var self, key: K, value: V) -> Int
+
+    pub fn remove(var self, key: K) -> Option[V]
+
+    pub fn clear(var self) -> Int
+
+    pub fn slot_tag(&self, index: Int) -> Int
+
+    pub fn slot_key_pointer(&self, index: Int) -> *K
+
+    pub fn slot_value_pointer(&self, index: Int) -> *V
+
+    pub fn free(move self) -> Int
+}

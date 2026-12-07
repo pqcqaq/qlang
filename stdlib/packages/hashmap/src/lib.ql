@@ -1175,3 +1175,675 @@ impl MapStrInt {
         return 0
     }
 }
+
+// --- generic map: HashMap[K, V] -------------------------------------------
+// `HashMap[K, V]` is a flat, generic container with no destructors of its own:
+// like `Vec[T]`, it frees what it owns inside `free(move self)` and inside the
+// operations that replace or hand an element back. Four things make the generic
+// body work at all:
+//
+// 1. It owns its raw blocks as three byte arrays (`tags`, `keys`, `values`),
+//    allocated with `sizeof(K)` / `sizeof(V)`, instead of a typed state struct.
+//    A typed `*mut State[K, V]` field would be a key type the copy cannot
+//    resolve in another package; byte blocks and `sizeof` cross cleanly.
+// 2. Keys are hashed and compared through callable fields the caller supplies,
+//    `hash_key: (K) -> Int` and `keys_equal: (K, K) -> Bool`, so no trait or
+//    generic equality operator has to exist in the language.
+// 3. Disposal is also a caller-supplied hook. The language forbids
+//    `impl Drop for String` and has no generic `impl Drop for Container[T]`, so
+//    a generic body cannot rely on a destructor to release heap elements. The
+//    two release hooks `release_key: (K) -> Int` and `release_value: (V) -> Int`
+//    are called on overwrite / remove / clear / free, which is the only sound
+//    way to own `String` elements in a generic container today.
+// 4. Every helper is inlined: a generic body that calls a private package
+//    function or names a package `const` cannot resolve in a consuming package.
+//    Tags are therefore the plain literals 0/1/2 and every allocation goes
+//    through the package's public, concrete wrappers below.
+//
+// Ownership contract, the same one every stdlib container states:
+// - `insert` takes ownership of `key` and `value` on success (status 0/1). The
+//   caller must not free or use a heap key/value after insert; the map disposes
+//   of them through `release_key` / `release_value`.
+// - `get` / `contains` borrow the key: the caller keeps ownership and must
+//   still free its own heap key (`String`).
+// - `remove` drops the stored key through `release_key` and hands the value's
+//   ownership back as `Option.V`; the caller disposes of that value.
+// - `clear` / `free(move self)` run both release hooks for every live entry,
+//   then `free` releases the blocks.
+// - `hash_key`, `keys_equal` must read their arguments and never drop them: the
+//   map keeps the stored key alive across every call. `release_*` must free
+//   exactly what the corresponding insert handed over, and return a status.
+// - K and V must be copyable types (no `impl Drop`): a type with a destructor
+//   loses copy semantics, so the map cannot move it through raw slots. Callers
+//   that need such a resource free it through the release hooks instead.
+//
+// Tags: 0 empty (probe run ends), 1 used (holds a live entry), 2 gone
+// (tombstone; the slot is reused on the next insert). A probe run survives
+// tombstones up to the next empty slot, so deletion never shifts any entry.
+//
+// Error codes for `insert`: 0 new entry, 1 overwritten entry, -1 invalid
+// handle, -2 growth allocation failed (the map is unchanged and usable).
+
+/// Content equality for `String` keys, the module-provided counterpart to
+/// `hash_string`, so a `HashMap[String, V]` can be built without writing one.
+pub fn string_equals(left: String, right: String) -> Bool {
+    return left == right
+}
+
+/// Concrete allocation wrappers: a generic body may only call a concrete
+/// function of its own package, and the consumer reaches these through the
+/// dependency import bridge.
+pub fn hashmap_alloc_zeroed(count: Int, bytes: Int) -> *mut U8 {
+    return bytes_alloc_zeroed(count, bytes)
+}
+
+pub fn hashmap_release(block: *mut U8) -> Int {
+    let empty: *mut U8 = none
+    if block == empty {
+        return 0
+    }
+    unsafe {
+        free(block);
+    }
+    return 0
+}
+
+/// The caller's handle. Copying it copies the addresses and the hooks, never
+/// the entries.
+pub struct HashMap[K, V] {
+    tags: *mut U8,
+    keys: *mut U8,
+    values: *mut U8,
+    length: Int,
+    slots: Int,
+    gone: Int,
+    hash_key: (K) -> Int,
+    keys_equal: (K, K) -> Bool,
+    release_key: (K) -> Int,
+    release_value: (V) -> Int,
+}
+
+impl[K, V] HashMap[K, V] {
+    /// A map with room for `capacity` entries, rounded up to a power of two
+    /// that is at least `MIN_CAPACITY`. A failed allocation returns an invalid
+    /// handle (`is_valid` false) with the hooks already stored.
+    pub fn new(capacity: Int, hash_key: (K) -> Int, keys_equal: (K, K) -> Bool, release_key: (K) -> Int, release_value: (V) -> Int) -> HashMap[K, V] {
+        let empty_block: *mut U8 = none
+        var wanted: Int = capacity
+        if wanted < 8 {
+            wanted = 8
+        }
+        if wanted > 1152921504606846976 {
+            return HashMap {
+                tags: empty_block,
+                keys: empty_block,
+                values: empty_block,
+                length: 0,
+                slots: 0,
+                gone: 0,
+                hash_key: hash_key,
+                keys_equal: keys_equal,
+                release_key: release_key,
+                release_value: release_value,
+            }
+        }
+        var slots: Int = 8
+        while slots < wanted {
+            slots = slots * 2
+        }
+        let tags: *mut U8 = hashmap_alloc_zeroed(slots, 1)
+        if tags == empty_block {
+            return HashMap {
+                tags: empty_block,
+                keys: empty_block,
+                values: empty_block,
+                length: 0,
+                slots: 0,
+                gone: 0,
+                hash_key: hash_key,
+                keys_equal: keys_equal,
+                release_key: release_key,
+                release_value: release_value,
+            }
+        }
+        let keys: *mut U8 = hashmap_alloc_zeroed(slots, sizeof(K))
+        if keys == empty_block {
+            hashmap_release(tags)
+            return HashMap {
+                tags: empty_block,
+                keys: empty_block,
+                values: empty_block,
+                length: 0,
+                slots: 0,
+                gone: 0,
+                hash_key: hash_key,
+                keys_equal: keys_equal,
+                release_key: release_key,
+                release_value: release_value,
+            }
+        }
+        let values: *mut U8 = hashmap_alloc_zeroed(slots, sizeof(V))
+        if values == empty_block {
+            hashmap_release(keys)
+            hashmap_release(tags)
+            return HashMap {
+                tags: empty_block,
+                keys: empty_block,
+                values: empty_block,
+                length: 0,
+                slots: 0,
+                gone: 0,
+                hash_key: hash_key,
+                keys_equal: keys_equal,
+                release_key: release_key,
+                release_value: release_value,
+            }
+        }
+        return HashMap {
+            tags: tags,
+            keys: keys,
+            values: values,
+            length: 0,
+            slots: slots,
+            gone: 0,
+            hash_key: hash_key,
+            keys_equal: keys_equal,
+            release_key: release_key,
+            release_value: release_value,
+        }
+    }
+
+    pub fn len(&self) -> Int {
+        return self.length
+    }
+
+    pub fn capacity(&self) -> Int {
+        return self.slots
+    }
+
+    pub fn is_empty(&self) -> Bool {
+        return self.length == 0
+    }
+
+    /// Tombstones are deletion marks a later insert may reuse.
+    pub fn tombstones(&self) -> Int {
+        return self.gone
+    }
+
+    /// False when `new` could not allocate its blocks. An invalid handle keeps
+    /// its hooks and answers every operation without touching memory.
+    pub fn is_valid(&self) -> Bool {
+        let empty_block: *mut U8 = none
+        return self.tags != empty_block
+    }
+
+    /// A borrowed pointer to the value stored under `key`, or `none` when the
+    /// key is absent. The pointer is only valid until the next `insert` /
+    /// `remove` / `free`.
+    pub fn get(&self, key: K) -> *mut V {
+        let nothing: *mut V = none
+        let empty_tag: U8 = 0
+        let used_tag: U8 = 1
+        if self.slots == 0 {
+            return nothing
+        }
+        let fingerprint: Int = self.hash_key(key)
+        var slot: Int = fingerprint
+        if slot < 0 {
+            slot = 0 - slot
+        }
+        slot = slot & (self.slots - 1)
+        let tag_base: *mut U8 = self.tags
+        let key_base: *mut K = self.keys as *mut K
+        let value_base: *mut V = self.values as *mut V
+        while true {
+            let tag_slot: *mut U8 = unsafe {
+                tag_base + slot
+            }
+            let tag: U8 = unsafe {
+                *tag_slot
+            }
+            if tag == empty_tag {
+                return nothing
+            }
+            if tag == used_tag {
+                let key_slot: *mut K = unsafe {
+                    key_base + slot
+                }
+                // 存储键按位拷贝进参数位；参数是借用，键与值都不在这里析构。
+                let equal: Bool = self.keys_equal(unsafe { *key_slot }, key)
+                if equal {
+                    let cursor: *mut V = unsafe {
+                        value_base + slot
+                    }
+                    return cursor
+                }
+            }
+            slot = slot + 1 & (self.slots - 1)
+        }
+    }
+
+    pub fn contains(&self, key: K) -> Bool {
+        let empty_tag: U8 = 0
+        let used_tag: U8 = 1
+        if self.slots == 0 {
+            return false
+        }
+        let fingerprint: Int = self.hash_key(key)
+        var slot: Int = fingerprint
+        if slot < 0 {
+            slot = 0 - slot
+        }
+        slot = slot & (self.slots - 1)
+        let tag_base: *mut U8 = self.tags
+        let key_base: *mut K = self.keys as *mut K
+        while true {
+            let tag_slot: *mut U8 = unsafe {
+                tag_base + slot
+            }
+            let tag: U8 = unsafe {
+                *tag_slot
+            }
+            if tag == empty_tag {
+                return false
+            }
+            if tag == used_tag {
+                let key_slot: *mut K = unsafe {
+                    key_base + slot
+                }
+                let equal: Bool = self.keys_equal(unsafe { *key_slot }, key)
+                if equal {
+                    return true
+                }
+            }
+            slot = slot + 1 & (self.slots - 1)
+        }
+    }
+
+    /// Inserts `key -> value`, taking ownership of both. Status: 0 new entry,
+    /// 1 overwritten entry, -1 invalid handle, -2 growth allocation failed (the
+    /// map is unchanged).
+    pub fn insert(var self, key: K, value: V) -> Int {
+        let empty_tag: U8 = 0
+        let used_tag: U8 = 1
+        let gone_tag: U8 = 2
+        if self.slots == 0 {
+            return 0 - 1
+        }
+        let wanted: Int = self.length + self.gone + 1
+        if wanted * 4 > self.slots * 3 {
+            if self.slots > 1152921504606846976 {
+                return 0 - 2
+            }
+            let target: Int = self.slots * 2
+            let empty_block: *mut U8 = none
+            let fresh_tags: *mut U8 = hashmap_alloc_zeroed(target, 1)
+            if fresh_tags == empty_block {
+                return 0 - 2
+            }
+            let fresh_keys: *mut U8 = hashmap_alloc_zeroed(target, sizeof(K))
+            if fresh_keys == empty_block {
+                hashmap_release(fresh_tags)
+                return 0 - 2
+            }
+            let fresh_values: *mut U8 = hashmap_alloc_zeroed(target, sizeof(V))
+            if fresh_values == empty_block {
+                hashmap_release(fresh_keys)
+                hashmap_release(fresh_tags)
+                return 0 - 2
+            }
+            let old_tags: *mut U8 = self.tags
+            let old_keys: *mut U8 = self.keys
+            let old_values: *mut U8 = self.values
+            let old_slots: Int = self.slots
+            let mask: Int = target - 1
+            let fresh_tag_base: *mut U8 = fresh_tags
+            let fresh_key_base: *mut K = fresh_keys as *mut K
+            let fresh_value_base: *mut V = fresh_values as *mut V
+            let old_tag_base: *mut U8 = old_tags
+            let old_key_base: *mut K = old_keys as *mut K
+            let old_value_base: *mut V = old_values as *mut V
+            var moved: Int = 0
+            var index: Int = 0
+            while index < old_slots {
+                let old_tag_slot: *mut U8 = unsafe {
+                    old_tag_base + index
+                }
+                let old_tag: U8 = unsafe {
+                    *old_tag_slot
+                }
+                if old_tag == used_tag {
+                    // 搬迁：旧块里的键值只做位拷贝，析构责任随槽位转给新块，
+                    // 旧块本身随后按原始字节释放，不能在这里再析构一次。
+                    let old_key_slot: *mut K = unsafe {
+                        old_key_base + index
+                    }
+                    let old_value_slot: *mut V = unsafe {
+                        old_value_base + index
+                    }
+                    let moved_key: K = unsafe {
+                        *old_key_slot
+                    }
+                    let moved_value: V = unsafe {
+                        *old_value_slot
+                    }
+                    let fingerprint: Int = self.hash_key(moved_key)
+                    var slot: Int = fingerprint
+                    if slot < 0 {
+                        slot = 0 - slot
+                    }
+                    slot = slot & mask
+                    while true {
+                        let fresh_tag_slot: *mut U8 = unsafe {
+                            fresh_tag_base + slot
+                        }
+                        let fresh_tag: U8 = unsafe {
+                            *fresh_tag_slot
+                        }
+                        if fresh_tag == empty_tag {
+                            let fresh_key_slot: *mut K = unsafe {
+                                fresh_key_base + slot
+                            }
+                            let fresh_value_slot: *mut V = unsafe {
+                                fresh_value_base + slot
+                            }
+                            unsafe {
+                                *fresh_key_slot = moved_key;
+                                *fresh_value_slot = moved_value;
+                                *fresh_tag_slot = used_tag;
+                            }
+                            break
+                        }
+                        slot = slot + 1 & mask
+                    }
+                    moved = moved + 1
+                }
+                index = index + 1
+            }
+            self.tags = fresh_tags
+            self.keys = fresh_keys
+            self.values = fresh_values
+            self.slots = target
+            self.length = moved
+            self.gone = 0
+            hashmap_release(old_keys)
+            hashmap_release(old_values)
+            hashmap_release(old_tags)
+        }
+        let fingerprint: Int = self.hash_key(key)
+        var slot: Int = fingerprint
+        if slot < 0 {
+            slot = 0 - slot
+        }
+        slot = slot & (self.slots - 1)
+        let tag_base: *mut U8 = self.tags
+        let key_base: *mut K = self.keys as *mut K
+        let value_base: *mut V = self.values as *mut V
+        var reusable: Int = 0 - 1
+        while true {
+            let tag_slot: *mut U8 = unsafe {
+                tag_base + slot
+            }
+            let tag: U8 = unsafe {
+                *tag_slot
+            }
+            if tag == empty_tag {
+                var destination: Int = slot
+                if reusable >= 0 {
+                    destination = reusable
+                    self.gone = self.gone - 1
+                }
+                let target_key_slot: *mut K = unsafe {
+                    key_base + destination
+                }
+                let target_value_slot: *mut V = unsafe {
+                    value_base + destination
+                }
+                let target_tag_slot: *mut U8 = unsafe {
+                    tag_base + destination
+                }
+                unsafe {
+                    *target_key_slot = key;
+                    *target_value_slot = value;
+                    *target_tag_slot = used_tag;
+                }
+                self.length = self.length + 1
+                return 0
+            }
+            if tag == gone_tag {
+                if reusable < 0 {
+                    reusable = slot
+                }
+            } else {
+                let key_slot: *mut K = unsafe {
+                    key_base + slot
+                }
+                let equal: Bool = self.keys_equal(unsafe { *key_slot }, key)
+                if equal {
+                    // 覆盖写：旧键旧值交给释放钩子，新键新值接管槽位。
+                    let old_key_slot: *mut K = unsafe {
+                        key_base + slot
+                    }
+                    let old_value_slot: *mut V = unsafe {
+                        value_base + slot
+                    }
+                    let old_key_status: Int = self.release_key(unsafe { *old_key_slot })
+                    let old_value_status: Int = self.release_value(unsafe { *old_value_slot })
+                    unsafe {
+                        *old_key_slot = key;
+                        *old_value_slot = value;
+                    }
+                    return 1
+                }
+            }
+            slot = slot + 1 & (self.slots - 1)
+        }
+    }
+
+    /// Removes `key` when present: the stored key is dropped and the value's
+    /// ownership is returned as `Option.V`.
+    pub fn remove(var self, key: K) -> Option[V] {
+        let empty_tag: U8 = 0
+        let used_tag: U8 = 1
+        let gone_tag: U8 = 2
+        if self.slots == 0 {
+            return Option.None
+        }
+        let fingerprint: Int = self.hash_key(key)
+        var slot: Int = fingerprint
+        if slot < 0 {
+            slot = 0 - slot
+        }
+        slot = slot & (self.slots - 1)
+        let tag_base: *mut U8 = self.tags
+        let key_base: *mut K = self.keys as *mut K
+        let value_base: *mut V = self.values as *mut V
+        while true {
+            let tag_slot: *mut U8 = unsafe {
+                tag_base + slot
+            }
+            let tag: U8 = unsafe {
+                *tag_slot
+            }
+            if tag == empty_tag {
+                return Option.None
+            }
+            if tag == used_tag {
+                let key_slot: *mut K = unsafe {
+                    key_base + slot
+                }
+                let equal: Bool = self.keys_equal(unsafe { *key_slot }, key)
+                if equal {
+                    let value_slot: *mut V = unsafe {
+                        value_base + slot
+                    }
+                    let taken: V = unsafe {
+                        *value_slot
+                    }
+                    // 键的所有权留在表里：删除即交给释放钩子，槽位变成墓碑；
+                    // 值按位搬进返回值，所有权转回调用方。
+                    let released_key: Int = self.release_key(unsafe { *key_slot })
+                    unsafe {
+                        *tag_slot = gone_tag;
+                    }
+                    self.length = self.length - 1
+                    self.gone = self.gone + 1
+                    return Option.Some(taken)
+                }
+            }
+            slot = slot + 1 & (self.slots - 1)
+        }
+    }
+
+    /// Drops every live entry and empties the table without releasing it.
+    pub fn clear(var self) -> Int {
+        let empty_block: *mut U8 = none
+        let empty_tag: U8 = 0
+        let used_tag: U8 = 1
+        if self.tags == empty_block {
+            return 1
+        }
+        let tag_base: *mut U8 = self.tags
+        let key_base: *mut K = self.keys as *mut K
+        let value_base: *mut V = self.values as *mut V
+        var index: Int = 0
+        while index < self.slots {
+            let tag_slot: *mut U8 = unsafe {
+                tag_base + index
+            }
+            let tag: U8 = unsafe {
+                *tag_slot
+            }
+            if tag == used_tag {
+                // 键与值逐槽交给释放钩子；钩子负责释放各自的资源。
+                let key_slot: *mut K = unsafe {
+                    key_base + index
+                }
+                let value_slot: *mut V = unsafe {
+                    value_base + index
+                }
+                let released_key: Int = self.release_key(unsafe { *key_slot })
+                let released_value: Int = self.release_value(unsafe { *value_slot })
+                unsafe {
+                    *tag_slot = empty_tag;
+                }
+            }
+            index = index + 1
+        }
+        self.length = 0
+        self.gone = 0
+        return 0
+    }
+
+    /// Slot tag for iteration: 1 used, 2 gone, 0 empty, -1 out of range.
+    pub fn slot_tag(&self, index: Int) -> Int {
+        let empty_tag: U8 = 0
+        let used_tag: U8 = 1
+        let gone_tag: U8 = 2
+        if self.slots == 0 {
+            return 0 - 1
+        }
+        if index < 0 {
+            return 0 - 1
+        }
+        if index >= self.slots {
+            return 0 - 1
+        }
+        let tag_base: *mut U8 = self.tags
+        let tag_slot: *mut U8 = unsafe {
+            tag_base + index
+        }
+        let tag: U8 = unsafe {
+            *tag_slot
+        }
+        if tag == used_tag {
+            return 1
+        }
+        if tag == gone_tag {
+            return 2
+        }
+        return 0
+    }
+
+    /// Borrowed pointer to the key in slot `index`, or `none` when the index is
+    /// out of range. Read it only when `slot_tag(index)` is 1.
+    pub fn slot_key_pointer(&self, index: Int) -> *mut K {
+        let nothing: *mut K = none
+        if self.slots == 0 {
+            return nothing
+        }
+        if index < 0 {
+            return nothing
+        }
+        if index >= self.slots {
+            return nothing
+        }
+        let key_base: *mut K = self.keys as *mut K
+        let cursor: *mut K = unsafe {
+            key_base + index
+        }
+        return cursor
+    }
+
+    /// Borrowed pointer to the value in slot `index`, or `none` when the index
+    /// is out of range. Read it only when `slot_tag(index)` is 1.
+    pub fn slot_value_pointer(&self, index: Int) -> *mut V {
+        let nothing: *mut V = none
+        if self.slots == 0 {
+            return nothing
+        }
+        if index < 0 {
+            return nothing
+        }
+        if index >= self.slots {
+            return nothing
+        }
+        let value_base: *mut V = self.values as *mut V
+        let cursor: *mut V = unsafe {
+            value_base + index
+        }
+        return cursor
+    }
+
+    /// Drops every live key and value and releases the three blocks. Status:
+    /// 0 released, 1 already invalid.
+    pub fn free(move self) -> Int {
+        let empty_tag: U8 = 0
+        let used_tag: U8 = 1
+        let empty_block: *mut U8 = none
+        if self.tags == empty_block {
+            return 1
+        }
+        let tag_base: *mut U8 = self.tags
+        let key_base: *mut K = self.keys as *mut K
+        let value_base: *mut V = self.values as *mut V
+        var index: Int = 0
+        while index < self.slots {
+            let tag_slot: *mut U8 = unsafe {
+                tag_base + index
+            }
+            let tag: U8 = unsafe {
+                *tag_slot
+            }
+            if tag == used_tag {
+                // 键与值逐槽交给释放钩子，随后整块释放原始内存。
+                let key_slot: *mut K = unsafe {
+                    key_base + index
+                }
+                let value_slot: *mut V = unsafe {
+                    value_base + index
+                }
+                let released_key: Int = self.release_key(unsafe { *key_slot })
+                let released_value: Int = self.release_value(unsafe { *value_slot })
+            }
+            index = index + 1
+        }
+        let tags_block: *mut U8 = self.tags
+        let keys_block: *mut U8 = self.keys
+        let values_block: *mut U8 = self.values
+        hashmap_release(keys_block)
+        hashmap_release(values_block)
+        hashmap_release(tags_block)
+        return 0
+    }
+}
