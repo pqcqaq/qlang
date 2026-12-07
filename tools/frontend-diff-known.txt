@@ -1,0 +1,13 @@
+# frontend-diff-known.txt -- the ONLY allowed diff-exemption channel (plan section 4.5).
+#
+# Format, one entry per line (pipe-separated, fields trimmed):
+#     <repo-relative path> | <tokens|span|ast|hir> | <sha256 of the qlang dump> | <reason> | <approver>
+#
+# Rules:
+#   * only the lead may approve an entry; this file is consumed by
+#     tools/frontend-diff.ps1, never edited by it;
+#   * the exemption only applies when path + stage + qlang dump sha256 all match
+#     -- a stale sha256 is a hard error, so an old entry cannot mask a new diff;
+#   * the table MUST be empty when B1 closes (plan section 4.5).
+#
+# The table is empty today: no exemptions have been requested.
