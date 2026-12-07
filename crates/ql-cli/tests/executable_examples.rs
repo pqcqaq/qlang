@@ -2052,6 +2052,13 @@ fn project_executable_examples_build_and_run() {
             project_relative: "ramdon_tests/executable_examples/168_string_lexer_scan",
             expected_exit: 0,
         },
+        // `std.env`：host `argc/argv` 视图、环境变量与 cwd。同样是项目示例，
+        // 因为要 import `std.env`/`std.option`/`std.string`。
+        ProjectExecutableExampleCase {
+            name: "stdlib_env",
+            project_relative: "ramdon_tests/executable_examples/165_sync_stdlib_env",
+            expected_exit: 42,
+        },
     ];
 
     let mut failures = Vec::new();

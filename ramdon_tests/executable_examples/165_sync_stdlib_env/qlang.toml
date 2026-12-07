@@ -1,0 +1,7 @@
+[package]
+name = "examples.stdlib-env"
+
+[dependencies]
+"std.env" = "../../../stdlib/packages/env"
+"std.option" = "../../../stdlib/packages/option"
+"std.string" = "../../../stdlib/packages/string"
