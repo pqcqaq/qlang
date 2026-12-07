@@ -391,6 +391,24 @@ pub fn lower_type(module: &Module, resolution: &ResolutionMap, type_id: TypeId) 
             {
                 return Ty::TaskHandle(Box::new(args.into_iter().next().unwrap()));
             }
+            // 保守降级（语句级诊断恢复的吸收规则）：解析阶段对单段未知类型名
+            // 已经报过 `unresolved type`，这里把它降级为 `Ty::Unknown`（吸收型
+            // 错误类型），而不是继续当作 `Ty::Named` 参与后续比较。`Ty::Unknown`
+            // 在与任何类型做 `compatible_with` 比较时都返回真，于是只吸收该语句
+            // 下游的检查（值类型比对、cast、sizeof 等），不再把解析错误级联成
+            // 与本处无关的类型不匹配；同一函数体内后续语句的独立错误仍照常报出。
+            //
+            // 只降级单段路径：多段路径（如 `a.Missing`）没有解析结果时解析阶段
+            // 不产生任何诊断，降级会静默掩盖错误，因此保留 `Ty::Named` 让后续
+            // 检查继续报出；`Task`/`Drop` 是编译器内建的“无解析结果”类型，
+            // 必须保留各自语义，也不能降级。
+            if is_single_segment
+                && resolution.type_resolution(type_id).is_none()
+                && path_text != "Task"
+                && path_text != "Drop"
+            {
+                return Ty::Unknown;
+            }
             match resolution.type_resolution(type_id) {
                 Some(TypeResolution::Builtin(builtin)) if is_single_segment => {
                     Ty::Builtin(*builtin)

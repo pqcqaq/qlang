@@ -1307,6 +1307,11 @@ impl<'a> Checker<'a> {
 
     fn check_block_inner(&mut self, block_id: BlockId) -> Ty {
         let block = self.module.block(block_id);
+        // 语句级诊断恢复边界：单条语句检查失败时只影响该语句本身——出错的值
+        // 已由 `lower_type` 的保守降级记为 `Ty::Unknown`（吸收型），诊断写入
+        // 结果后继续遍历后续语句。这样同一个函数体内多条独立语句的错误会全部
+        // 报出，而不是在第一条错误处放弃整个函数体；恢复只在语句边界发生，
+        // 不会跳过整块、不会凭错误恢复出部分 AST/MIR。
         for &stmt_id in &block.statements {
             self.check_stmt(stmt_id);
         }
