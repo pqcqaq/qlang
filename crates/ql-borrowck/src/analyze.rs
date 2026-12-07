@@ -1131,12 +1131,38 @@ impl<'a> BodyAnalyzer<'a> {
                 return;
             }
             format!("type `{ty}` implements `Drop`")
-        } else {
-            if self.typeck.drop_impls().needs_drop(&moved_ty) {
-                format!("type `{ty}` owns a value of type `{moved_ty}`, which has a destructor")
-            } else {
+        } else if self.typeck.drop_impls().needs_drop(&moved_ty) {
+            // 静态字段/枚举槽位/定长元素路径按「每个有析构的叶子」跟踪：
+            // 搬走后 MIR 清掉该叶子的 flag，容器出口只析构仍然在位的叶子，
+            // 因此搬走一部分不再留下会被二次释放的洞。`owning_leaf_paths`
+            // 与 lowering 登记叶子 flag 用的是同一个判据（放行必须对应一个
+            // 确有 flag 可清的局部，否则 checker 与 MIR 就会脱节）。
+            let static_path = place.projections.iter().all(|projection| match projection {
+                ProjectionElem::Field(_) | ProjectionElem::TupleIndex(_) => true,
+                ProjectionElem::Index(index) => {
+                    matches!(index.as_ref(), Operand::Constant(Constant::Integer { .. }))
+                }
+                ProjectionElem::Deref => false,
+            });
+            // move self 接收者仍保守拒绝：析构体的作者可能依赖 self 在
+            // 析构时还是完整的（即使这里只有字段析构链），从接收者身上搬走
+            // 一部分会让「析构器看到的 self」与调用方期望的所有权转移脱节。
+            // 普通局部/参数的子树搬移不受影响。
+            let is_move_receiver = self.receiver_local == Some(place.base)
+                && matches!(
+                    self.function.params.first(),
+                    Some(Param::Receiver(receiver)) if receiver.kind == ReceiverKind::Move
+                );
+            if static_path
+                && !is_move_receiver
+                && self.typeck.drop_impls().owning_leaf_paths(&ty).is_some()
+                && self.body.has_partial_drops(place.base)
+            {
                 return;
             }
+            format!("type `{ty}` owns a value of type `{moved_ty}`, which has a destructor")
+        } else {
+            return;
         };
         reporter.diagnostics.push(
             Diagnostic::error(format!(
@@ -1471,7 +1497,8 @@ impl<'a> BodyAnalyzer<'a> {
         // so this is where the hole appears; whether the operand really does
         // leave a droppable container is decided by the callee.
         self.reject_field_move_out_of_a_drop_type(operand, span, reporter.as_deref_mut());
-        if self.consume_droppable_place(states, operand, span, reporter.as_deref_mut()) {
+        if self.consume_droppable_place(states, refinements, operand, span, reporter.as_deref_mut())
+        {
             return;
         }
         self.read_operand(states, refinements, operand, span, reporter);
@@ -1484,6 +1511,7 @@ impl<'a> BodyAnalyzer<'a> {
     fn consume_droppable_place(
         &self,
         states: &mut [LocalState],
+        refinements: &[IndexRefinement],
         operand: &Operand,
         span: ql_span::Span,
         mut reporter: Option<&mut Reporter>,
@@ -1491,12 +1519,50 @@ impl<'a> BodyAnalyzer<'a> {
         let Operand::Place(place) = operand else {
             return false;
         };
-        // Reading one field of a droppable value is not a move of the value:
-        // the value as a whole is what its destructor owns, and moving a field
-        // out of it is rejected on its own. A destructor that reads two fields
-        // of `self` must not consume `self` at the first one.
-        if !place.projections.is_empty() {
+        let Some(place_ty) = self.place_ty(place) else {
             return false;
+        };
+        // Reading one field of a droppable value is not a move of the value: the
+        // value as a whole is what its destructor owns, and moving a field out
+        // of it is rejected on its own. A destructor that reads two fields of
+        // `self` must not consume `self` at the first one. (M6b2 does allow a
+        // static field out of a *drop-glue-only* container; that branch below.)
+        if !place.projections.is_empty() {
+            let Some(root_ty) = self.local_ty(place.base) else {
+                return false;
+            };
+            // A type with its own `Drop` still owns its fields as a whole and the
+            // move stays rejected; recording it would only add noise to the
+            // rejection the caller already reported.
+            if self.typeck.drop_impls().method(&root_ty).is_some() {
+                return false;
+            }
+            if !self.typeck.drop_impls().contains_ty(&root_ty) {
+                return false;
+            }
+            if !self.typeck.drop_impls().needs_drop(&place_ty) && !place_ty.contains_generic() {
+                return false;
+            }
+            let Some(target) = self.move_target_for_place_with_refinements(place, refinements)
+            else {
+                return false;
+            };
+            self.check_moved_use(
+                states,
+                target.local,
+                &target.path,
+                UseSite::normal(span),
+                reporter.as_deref_mut(),
+            );
+            self.apply_consume(
+                states,
+                target.local,
+                &target.path,
+                span,
+                MoveReason::MoveDroppableValue,
+                reporter,
+            );
+            return true;
         }
         let Some(ty) = self.local_ty(place.base) else {
             return false;
@@ -1956,7 +2022,26 @@ impl<'a> BodyAnalyzer<'a> {
             return;
         };
         let (certainty, origins) = if path.is_empty() {
-            (info.certainty, info.origins.clone())
+            // Using the local as a whole also uses every path inside it, so a
+            // partially moved container is not usable as a whole any more. The
+            // empty path is a prefix of every move path, hence the summarizer
+            // reports all of them.
+            match summarize_overlapping_path_moves(&info.path_moves, path) {
+                Some((path_certainty, path_origins)) => {
+                    let certainty = if info.certainty == MoveCertainty::Definite
+                        || path_certainty == MoveCertainty::Definite
+                    {
+                        MoveCertainty::Definite
+                    } else {
+                        MoveCertainty::Maybe
+                    };
+                    (
+                        certainty,
+                        merge_origins(&info.origins, path_origins.as_slice()),
+                    )
+                }
+                None => (info.certainty, info.origins.clone()),
+            }
         } else {
             summarize_overlapping_path_moves(&info.path_moves, path)
                 .unwrap_or((MoveCertainty::Maybe, Vec::new()))
@@ -3805,6 +3890,10 @@ impl<'a> BodyAnalyzer<'a> {
             // keeps its storage and the destructor only reads it, so the store
             // that follows is not observed as a use of a moved value.
             CleanupKind::DropPlace { .. } => {}
+            // One owning leaf of a local tracked per leaf. It runs at scope exit
+            // behind the leaf's flag, so the move that cleared the flag already
+            // accounted for the ownership transfer; nothing to update here.
+            CleanupKind::DropPart { .. } => {}
             // A loop destroys the elements it never reached: the elements are
             // destroyed by pointer and the iterable itself was moved into the
             // loop, so there is no local state left to update here.

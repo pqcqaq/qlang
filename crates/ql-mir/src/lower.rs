@@ -6,14 +6,16 @@ use ql_hir::{
     PatternKind, StmtId, StmtKind,
 };
 use ql_resolve::{BuiltinType, ImportBinding, ResolutionMap, ValueResolution};
-use ql_typeck::{MemberTarget, MethodTarget, Ty, TypeckResult, analyze_module as analyze_types};
+use ql_typeck::{
+    MemberTarget, MethodTarget, StaticPath, Ty, TypeckResult, analyze_module as analyze_types,
+};
 
 use crate::{
     AggregateField, BasicBlock, BasicBlockId, BodyOwner, CallArgument, CaptureBinding,
     CleanupAction, CleanupId, CleanupKind, ClosureCapture, ClosureDecl, Constant, LocalDecl,
-    LocalId, LocalKind, LocalOrigin, MatchArmTarget, MirBody, MirModule, MirScope, Operand, Place,
-    ProjectionElem, Rvalue, ScopeId, ScopeKind, Statement, StatementKind, StaticGlobalInit,
-    Terminator, TerminatorKind,
+    LocalId, LocalKind, LocalOrigin, MatchArmTarget, MirBody, MirModule, MirScope, Operand,
+    PartialDrop, Place, ProjectionElem, Rvalue, ScopeId, ScopeKind, Statement, StatementId,
+    StatementKind, StaticGlobalInit, Terminator, TerminatorKind,
 };
 
 /// 一次调用被拆开的成分：callee、实参、以及调用点钉死的泛型/长度实参。
@@ -62,6 +64,25 @@ struct TaskHandleCall<'a> {
 fn result_ty_is_unit(ty: &ql_typeck::Ty) -> bool {
     matches!(ty, ql_typeck::Ty::Builtin(BuiltinType::Void))
         || matches!(ty, ql_typeck::Ty::Tuple(items) if items.is_empty())
+}
+
+/// Render a leaf path for a drop-flag local's name, e.g. `.first` or `[2].tag`.
+fn render_static_path(path: &[StaticPath]) -> String {
+    let mut text = String::new();
+    for segment in path {
+        match segment {
+            StaticPath::Field(name) => {
+                text.push('.');
+                text.push_str(name);
+            }
+            StaticPath::ConstIndex(index) => {
+                text.push('[');
+                text.push_str(&index.to_string());
+                text.push(']');
+            }
+        }
+    }
+    text
 }
 
 pub fn lower_module(hir: &hir::Module, resolution: &ResolutionMap) -> MirModule {
@@ -946,6 +967,16 @@ struct BodyBuilder<'a> {
     self_local: Option<LocalId>,
     temp_counter: usize,
     flag_counter: usize,
+    /// Where each whole-value drop flag was initialised.
+    ///
+    /// A local that turns out to be dismantled needs its leaf flags initialised at
+    /// that same point: every exit path between the declaration and the move that
+    /// triggers the upgrade still sees a whole value (see
+    /// [`Self::install_partial_drops`]).
+    /// Where a local's whole-value drop flag is initialised: the block and the
+    /// statement that stores `true` into it. Keyed by statement id, not index,
+    /// because an earlier dismantling in the same block inserts statements.
+    flag_init_anchors: HashMap<LocalId, (BasicBlockId, StatementId)>,
     loop_stack: Vec<LoopFrame>,
 }
 
@@ -995,6 +1026,7 @@ impl<'a> BodyBuilder<'a> {
                 drop_flags: HashMap::new(),
                 drop_targets: HashMap::new(),
                 drop_types: HashMap::new(),
+                partial_drops: HashMap::new(),
             },
             local_map: HashMap::new(),
             immutable_local_values: HashMap::new(),
@@ -1002,6 +1034,7 @@ impl<'a> BodyBuilder<'a> {
             self_local: None,
             temp_counter: 0,
             flag_counter: 0,
+            flag_init_anchors: HashMap::new(),
             loop_stack: Vec::new(),
         }
     }
@@ -1054,6 +1087,7 @@ impl<'a> BodyBuilder<'a> {
                 drop_flags: HashMap::new(),
                 drop_targets: HashMap::new(),
                 drop_types: HashMap::new(),
+                partial_drops: HashMap::new(),
             },
             local_map: HashMap::new(),
             immutable_local_values: HashMap::new(),
@@ -1061,6 +1095,7 @@ impl<'a> BodyBuilder<'a> {
             self_local: None,
             temp_counter: 0,
             flag_counter: 0,
+            flag_init_anchors: HashMap::new(),
             loop_stack: Vec::new(),
         }
     }
@@ -1303,8 +1338,12 @@ impl<'a> BodyBuilder<'a> {
                 {
                     let value_block = self.new_block(self.hir.expr(expr_id).span);
                     self.lower_expr_into_target(expr_id, current, scope, place, value_block);
-                    let final_block =
-                        self.emit_scope_exit(value_block, scope, self.body.scope(scope).parent, false);
+                    let final_block = self.emit_scope_exit(
+                        value_block,
+                        scope,
+                        self.body.scope(scope).parent,
+                        false,
+                    );
                     self.set_terminator(
                         final_block,
                         block.span,
@@ -1695,7 +1734,7 @@ impl<'a> BodyBuilder<'a> {
             Some(plan.iterable_ty),
             span,
         );
-        self.emit_drop_flag_clear(current, plan.iterable.base);
+        self.emit_move_clears(current, &Operand::Place(plan.iterable.clone()));
         let cleanup = self.body.alloc_cleanup(CleanupAction {
             span,
             scope: loop_scope,
@@ -2303,7 +2342,6 @@ impl<'a> BodyBuilder<'a> {
             } => {
                 let (current, place) = self.lower_expr_to_place(*left, current, scope);
                 let (current, value) = self.lower_expr_to_operand(*right, current, scope);
-                let assigned_local = self.assigned_droppable_local(&place);
                 let place_ty = self.typeck.expr_ty(*left).cloned();
                 let current = self.emit_reassignment_old_value_drop(
                     current,
@@ -2316,11 +2354,11 @@ impl<'a> BodyBuilder<'a> {
                     current,
                     expr.span,
                     StatementKind::Assign {
-                        place,
+                        place: place.clone(),
                         value: Rvalue::Use(value),
                     },
                 );
-                self.emit_reassignment_drop_flag(current, assigned_local);
+                self.emit_reassignment_flags(current, &place);
                 current
             }
             _ => {
@@ -2494,7 +2532,6 @@ impl<'a> BodyBuilder<'a> {
             } => {
                 let (current, place) = self.lower_expr_to_place(*left, current, scope);
                 let (current, value) = self.lower_expr_to_operand(*right, current, scope);
-                let assigned_local = self.assigned_droppable_local(&place);
                 let place_ty = self.typeck.expr_ty(*left).cloned();
                 let current = self.emit_reassignment_old_value_drop(
                     current,
@@ -2507,11 +2544,11 @@ impl<'a> BodyBuilder<'a> {
                     current,
                     expr.span,
                     StatementKind::Assign {
-                        place,
+                        place: place.clone(),
                         value: Rvalue::Use(value.clone()),
                     },
                 );
-                self.emit_reassignment_drop_flag(current, assigned_local);
+                self.emit_reassignment_flags(current, &place);
                 let (current, local) = self.materialize_operand(current, scope, expr.span, value);
                 (current, Operand::Place(Place::local(local)))
             }
@@ -3206,9 +3243,10 @@ impl<'a> BodyBuilder<'a> {
                     }
                 };
                 current = next;
-                if aggregate_ty.as_ref().is_some_and(|ty| {
-                    self.typeck.drop_impls().needs_drop(ty)
-                }) {
+                if aggregate_ty
+                    .as_ref()
+                    .is_some_and(|ty| self.typeck.drop_impls().needs_drop(ty))
+                {
                     self.emit_move_clears(current, &value);
                 }
                 items.push(value);
@@ -3943,31 +3981,277 @@ impl<'a> BodyBuilder<'a> {
         self.emit_move_clears(current, &moved_from);
     }
 
-    /// Clear the drop flag of the droppable local `operand` moves its value out of.
+    /// Clear the drop flags of what `operand` moves its value out of.
+    ///
+    /// A whole-local move gives up everything the local owned, so its own flag
+    /// (when it has one) and every owning-leaf flag are cleared. A move of a
+    /// projected place only gives up the sub-value it names, so only the leaves
+    /// underneath it are cleared and the rest of the container keeps being
+    /// destroyed at scope exit.
     fn emit_move_clears(&mut self, current: BasicBlockId, operand: &Operand) {
         let Operand::Place(place) = operand else {
             return;
         };
+        let Some(moved_path) = self.static_path_of_place(place) else {
+            return;
+        };
         let local = place.base;
-        if place.projections.is_empty() && self.body.drop_flag(local).is_some() {
-            self.emit_drop_flag_clear(current, local);
+        let span = self.body.local(local).span;
+        // A move out of a projected place gives up one owning leaf on the first
+        // such move: the local switches to one flag per leaf before the move is
+        // recorded, so the scope exit can skip the leaf without destroying the
+        // hole. A whole-local move keeps the single flag.
+        if !moved_path.is_empty() && self.partial_move_dismantles(local, &moved_path) {
+            self.install_partial_drops(local);
+        }
+        let mut flags = Vec::new();
+        if moved_path.is_empty()
+            && let Some(flag) = self.body.drop_flag(local)
+        {
+            flags.push(flag);
+        }
+        for part in self.body.partial_drops(local) {
+            if part.path.starts_with(&moved_path) {
+                flags.push(part.flag);
+            }
+        }
+        for flag in flags {
+            self.emit_flag_store(current, span, flag, false);
         }
     }
 
-    /// Record that `local` no longer owns its value.
-    fn emit_drop_flag_clear(&mut self, current: BasicBlockId, local: LocalId) {
-        let Some(flag) = self.body.drop_flag(local) else {
-            return;
-        };
-        let span = self.body.local(local).span;
+    fn static_path_of_place(&self, place: &Place) -> Option<Vec<StaticPath>> {
+        let mut path = Vec::with_capacity(place.projections.len());
+        for projection in &place.projections {
+            match projection {
+                ProjectionElem::Field(name) => path.push(StaticPath::Field(name.clone())),
+                // MIR spells tuple and array element access the same way, so a
+                // constant index is all the path keeps; the container type is
+                // not needed to name the leaf.
+                ProjectionElem::TupleIndex(index) => {
+                    path.push(StaticPath::ConstIndex(*index as u64));
+                }
+                ProjectionElem::Index(index) => {
+                    let Operand::Constant(Constant::Integer { value, .. }) = index.as_ref() else {
+                        return None;
+                    };
+                    path.push(StaticPath::ConstIndex(value.parse().ok()?));
+                }
+                ProjectionElem::Deref => return None,
+            }
+        }
+        Some(path)
+    }
+
+    /// The place naming `path` inside `local`.
+    fn place_for_static_path(&self, local: LocalId, path: &[StaticPath]) -> Place {
+        let mut place = Place::local(local);
+        for segment in path {
+            place.projections.push(match segment {
+                StaticPath::Field(name) => ProjectionElem::Field(name.clone()),
+                StaticPath::ConstIndex(index) => {
+                    ProjectionElem::Index(Box::new(Operand::Constant(Constant::Integer {
+                        value: index.to_string(),
+                        ty: BuiltinType::Int,
+                    })))
+                }
+            });
+        }
+        place
+    }
+    /// Write `value` into the drop flag `flag`.
+    fn emit_flag_store(
+        &mut self,
+        current: BasicBlockId,
+        span: ql_span::Span,
+        flag: LocalId,
+        value: bool,
+    ) -> StatementId {
         self.push_statement(
             current,
             span,
             StatementKind::Assign {
                 place: Place::local(flag),
-                value: Rvalue::Use(Operand::Constant(Constant::Bool(false))),
+                value: Rvalue::Use(Operand::Constant(Constant::Bool(value))),
             },
-        );
+        )
+    }
+
+    /// Whether moving `moved_path` out of `local` gives up an owning leaf.
+    ///
+    /// Only then does the local have to switch from one whole-value flag to one
+    /// flag per leaf: any other move (a copyable part, a move out of a value with
+    /// its own `Drop` that the checker rejects, an enum payload) leaves the
+    /// whole-value destructor correct.
+    fn partial_move_dismantles(&self, local: LocalId, moved_path: &[StaticPath]) -> bool {
+        let Some(ty) = self.body.drop_type(local) else {
+            return false;
+        };
+        if self.typeck.drop_impls().method(ty).is_some() {
+            return false;
+        }
+        let Some(leaves) = self.typeck.drop_impls().owning_leaf_paths(ty) else {
+            return false;
+        };
+        leaves.iter().any(|(path, leaf_ty)| {
+            path.starts_with(moved_path)
+                && (self.typeck.drop_impls().needs_drop(leaf_ty) || leaf_ty.contains_generic())
+        })
+    }
+
+    /// The scope-position of `local`'s whole-value destructor cleanup.
+    fn drop_cleanup_position(&self, local: LocalId) -> Option<(ScopeId, usize)> {
+        let mut scope = Some(self.body.local(local).scope);
+        while let Some(id) = scope {
+            let scope_data = self.body.scope(id);
+            if let Some(index) = scope_data.drops.iter().position(|cleanup| {
+                matches!(
+                    self.body.cleanup(*cleanup).kind,
+                    CleanupKind::Drop { local: dropped } if dropped == local
+                )
+            }) {
+                return Some((id, index));
+            }
+            scope = scope_data.parent;
+        }
+        None
+    }
+
+    /// Insert `Assign(flag, true)` into `block` at `index`.
+    fn insert_flag_store(
+        &mut self,
+        block: BasicBlockId,
+        index: usize,
+        span: ql_span::Span,
+        flag: LocalId,
+    ) {
+        let statement = self.body.alloc_statement(Statement {
+            span,
+            kind: StatementKind::Assign {
+                place: Place::local(flag),
+                value: Rvalue::Use(Operand::Constant(Constant::Bool(true))),
+            },
+        });
+        self.body
+            .block_mut(block)
+            .statements
+            .insert(index, statement);
+    }
+
+    /// Switch `local` from one whole-value drop flag to one flag per owning leaf.
+    ///
+    /// This runs at the first move out of a projected place, not at declaration:
+    /// a local that is never dismantled keeps its single flag and single
+    /// destructor call, so its MIR and generated code stay byte-identical to M6a.
+    ///
+    /// The leaf flags are initialised where the whole-value flag was: every exit
+    /// path between the declaration and this move still destroys the value as a
+    /// whole, and only from here on do the leaf flags describe what is present.
+    /// The whole-value cleanup is replaced in place by the leaf cleanups (in
+    /// reverse leaf order, so the scope's reverse walk destroys the leaves in
+    /// declaration order), keeping the destruction order relative to the scope's
+    /// other cleanups unchanged.
+    fn install_partial_drops(&mut self, local: LocalId) -> bool {
+        if self.body.has_partial_drops(local) {
+            return true;
+        }
+        let Some(ty) = self.body.drop_type(local).cloned() else {
+            return false;
+        };
+        if self.typeck.drop_impls().method(&ty).is_some() {
+            return false;
+        }
+        let Some(leaves) = self.typeck.drop_impls().owning_leaf_paths(&ty) else {
+            return false;
+        };
+        if leaves.is_empty() {
+            return false;
+        }
+        let Some((anchor_block, anchor_statement)) = self.flag_init_anchors.get(&local).copied()
+        else {
+            return false;
+        };
+        let Some((scope, cleanup_index)) = self.drop_cleanup_position(local) else {
+            return false;
+        };
+        // The whole-value flag already exists and is already initialised to
+        // `true` at the declaration; the first owning leaf reuses it instead of
+        // leaving a dead flag local behind (a local may not be removed from a
+        // body after it was allocated, and code generation infers every local's
+        // LLVM type).
+        let Some(whole_flag) = self.body.drop_flag(local) else {
+            return false;
+        };
+        // The anchor is looked up by statement id so earlier dismantlings in the
+        // same block (which insert statements and shift indices) do not matter.
+        let Some(anchor_index) = self
+            .body
+            .block(anchor_block)
+            .statements
+            .iter()
+            .position(|statement| *statement == anchor_statement)
+        else {
+            return false;
+        };
+        let span = self.body.local(local).span;
+        let local_name = self.body.local(local).name.clone();
+        let mut parts = Vec::with_capacity(leaves.len());
+        let mut cleanups = Vec::with_capacity(leaves.len());
+        // Reverse leaf order, so the scope's reverse walk destroys the leaves in
+        // declaration order.
+        for (index, (path, leaf_ty)) in leaves.iter().enumerate().rev() {
+            let leaf_place = self.place_for_static_path(local, path);
+            let flag = if index == 0 {
+                whole_flag
+            } else {
+                let ordinal = self.flag_counter;
+                self.flag_counter += 1;
+                self.alloc_local_in_scope(
+                    scope,
+                    format!("$drop_flag({}.{})", local_name, render_static_path(path)),
+                    span,
+                    true,
+                    LocalKind::Temp,
+                    LocalOrigin::Temp { ordinal },
+                )
+            };
+            let cleanup = self.body.alloc_cleanup(CleanupAction {
+                span,
+                scope,
+                kind: CleanupKind::DropPart {
+                    place: leaf_place.clone(),
+                    ty: leaf_ty.clone(),
+                    flag,
+                },
+            });
+            cleanups.push(cleanup);
+            parts.push(PartialDrop {
+                path: path.clone(),
+                place: leaf_place,
+                ty: leaf_ty.clone(),
+                flag,
+                cleanup,
+            });
+        }
+        parts.reverse();
+        {
+            let drops = &mut self.body.scope_mut(scope).drops;
+            drops.remove(cleanup_index);
+            for (offset, cleanup) in cleanups.into_iter().enumerate() {
+                drops.insert(cleanup_index + offset, cleanup);
+            }
+        }
+        // The remaining leaf flags are initialised right after the first one:
+        // the leaves start out present exactly where the whole value did, so
+        // every exit path between the declaration and this move still destroys
+        // everything exactly once.
+        for (offset, part) in parts.iter().enumerate().skip(1) {
+            self.insert_flag_store(anchor_block, anchor_index + offset, span, part.flag);
+        }
+        // The single flag no longer exists; leaf flags take over from here on.
+        self.body.remove_drop_flag(local);
+        self.body.set_partial_drops(local, parts);
+        true
     }
 
     /// Whether `local` holds a value with a `Drop` implementation, so leaving the
@@ -4044,9 +4328,13 @@ impl<'a> BodyBuilder<'a> {
         drop_ty: Option<ql_typeck::Ty>,
         span: ql_span::Span,
     ) {
-        if self.body.drop_flag(local).is_some() {
+        if self.body.drop_flag(local).is_some() || self.body.has_partial_drops(local) {
             return;
         }
+        // The local is registered as one whole value. Only a body that really moves
+        // a part out of it switches it to one flag per leaf (see
+        // [`Self::install_partial_drops`]), so bodies that never move a part keep
+        // byte-identical MIR and generated code.
         let drop_target = drop_ty
             .as_ref()
             .and_then(|ty| self.typeck.drop_impls().method(ty));
@@ -4133,15 +4421,54 @@ impl<'a> BodyBuilder<'a> {
             .filter(|local| self.body.drop_flag(*local).is_some())
     }
 
-    /// Re-arm the drop flag of a local that was just assigned a fresh value.
+    /// Re-arm the drop flags of the place a fresh value was just assigned to.
     ///
-    /// The store happens first: from then on the binding owns a live value again,
-    /// so its destructor must run at scope exit even if an earlier value of the
-    /// same binding was moved out.
-    fn emit_reassignment_drop_flag(&mut self, current: BasicBlockId, local: Option<LocalId>) {
-        if let Some(local) = local {
-            self.emit_drop_flag_init(current, local);
+    /// The store happens first: from then on the place owns a live value again,
+    /// so its destructor sequence must run at scope exit even if an earlier
+    /// value of the same place was moved out. For a whole local that means its
+    /// single flag; for a local tracked per leaf it means every leaf under the
+    /// assigned place.
+    fn emit_reassignment_flags(&mut self, current: BasicBlockId, place: &Place) {
+        let local = place.base;
+        let span = self.body.local(local).span;
+        let path = self.static_path_of_place(place);
+        let mut flags = Vec::new();
+        if path.as_ref().is_some_and(Vec::is_empty)
+            && let Some(flag) = self.body.drop_flag(local)
+        {
+            flags.push(flag);
         }
+        if let Some(path) = path.as_ref() {
+            for part in self.body.partial_drops(local) {
+                if part.path.starts_with(path) {
+                    flags.push(part.flag);
+                }
+            }
+        }
+        for flag in flags {
+            self.emit_flag_store(current, span, flag, true);
+        }
+    }
+
+    /// Drop the owning leaves still present at `local`, or only those under
+    /// `under` when an assignment overwrites a part of it.
+    fn emit_partial_old_value_drop(
+        &mut self,
+        mut current: BasicBlockId,
+        local: LocalId,
+        span: ql_span::Span,
+        under: Option<&[StaticPath]>,
+    ) -> BasicBlockId {
+        let mut targets = Vec::new();
+        for part in self.body.partial_drops(local) {
+            if under.is_none_or(|prefix| part.path.starts_with(prefix)) {
+                targets.push((part.flag, part.cleanup));
+            }
+        }
+        for (flag, cleanup) in targets {
+            current = self.emit_flag_check(current, flag, span, cleanup);
+        }
+        current
     }
 
     /// Drop the value an assignment is about to overwrite.
@@ -4169,13 +4496,16 @@ impl<'a> BodyBuilder<'a> {
         if !place.projections.is_empty() {
             return self.emit_projected_place_old_value_drop(current, scope, place, place_ty);
         }
-        let Some(local) = self.assigned_droppable_local(place) else {
-            return current;
-        };
-        let Some(cleanup) = self.drop_cleanup(scope, local) else {
-            return current;
-        };
-        self.emit_drop_flag_check(current, local, cleanup)
+        if let Some(local) = self.assigned_droppable_local(place)
+            && let Some(cleanup) = self.drop_cleanup(scope, local)
+        {
+            return self.emit_drop_flag_check(current, local, cleanup);
+        }
+        if self.body.has_partial_drops(place.base) {
+            let span = self.body.local(place.base).span;
+            return self.emit_partial_old_value_drop(current, place.base, span, None);
+        }
+        current
     }
 
     /// Drop the old value of a field or element place an assignment overwrites.
@@ -4212,10 +4542,20 @@ impl<'a> BodyBuilder<'a> {
         let Some(place_ty) = place_ty else {
             return current;
         };
+        let span = self.body.local(place.base).span;
+        // A place inside a local tracked per leaf is overwritten leaf by leaf:
+        // each leaf is dropped only when its flag says it is still present, so a
+        // field that was moved out earlier is not destroyed a second time. The
+        // assignment re-arms the leaves afterwards (see
+        // [`Self::emit_reassignment_flags`]).
+        if self.body.has_partial_drops(place.base)
+            && let Some(path) = self.static_path_of_place(place)
+        {
+            return self.emit_partial_old_value_drop(current, place.base, span, Some(&path));
+        }
         if !self.typeck.drop_impls().needs_drop(place_ty) {
             return current;
         }
-        let span = self.body.local(place.base).span;
         let cleanup = self.body.alloc_cleanup(CleanupAction {
             span,
             scope,
@@ -4522,38 +4862,32 @@ impl<'a> BodyBuilder<'a> {
         None
     }
 
-    /// Set `local`'s drop flag, marking that it currently owns its value.
+    /// Set `local`'s drop flags, marking that it currently owns its value.
+    ///
+    /// A local tracked per leaf has one flag per leaf; a local destroyed whole
+    /// has its single flag.
     fn emit_drop_flag_init(&mut self, current: BasicBlockId, local: LocalId) {
+        let span = self.body.local(local).span;
         let Some(flag) = self.body.drop_flag(local) else {
             return;
         };
-        let span = self.body.local(local).span;
-        self.push_statement(
-            current,
-            span,
-            StatementKind::Assign {
-                place: Place::local(flag),
-                value: Rvalue::Use(Operand::Constant(Constant::Bool(true))),
-            },
-        );
+        let anchor = self.emit_flag_store(current, span, flag, true);
+        self.flag_init_anchors.insert(local, (current, anchor));
     }
 
-    /// Run `local`'s destructor when its drop flag is still set.
+    /// Run a destructor when its drop flag is still set.
     ///
     /// The flag is tested at run time because whether the value was moved into
     /// somebody else before scope exit is only known then. The destructor runs in
     /// a block of its own so the value stays alive for the rest of the scope's
     /// exit; the caller continues in the block this returns.
-    fn emit_drop_flag_check(
+    fn emit_flag_check(
         &mut self,
         current: BasicBlockId,
-        local: LocalId,
+        flag: LocalId,
+        span: ql_span::Span,
         cleanup: crate::CleanupId,
     ) -> BasicBlockId {
-        let Some(flag) = self.body.drop_flag(local) else {
-            return current;
-        };
-        let span = self.body.local(local).span;
         let drop_block = self.new_block(span);
         let next = self.new_block(span);
 
@@ -4571,14 +4905,34 @@ impl<'a> BodyBuilder<'a> {
         next
     }
 
+    /// Run `local`'s destructor when its drop flag is still set.
+    fn emit_drop_flag_check(
+        &mut self,
+        current: BasicBlockId,
+        local: LocalId,
+        cleanup: crate::CleanupId,
+    ) -> BasicBlockId {
+        let Some(flag) = self.body.drop_flag(local) else {
+            return current;
+        };
+        let span = self.body.local(local).span;
+        self.emit_flag_check(current, flag, span, cleanup)
+    }
+
     /// Run the destructors of `scope`, in reverse declaration order.
     fn emit_scope_drops(&mut self, current: BasicBlockId, scope: &MirScope) -> BasicBlockId {
         let mut current = current;
         for cleanup in scope.drops.iter().rev() {
-            let CleanupKind::Drop { local } = self.body.cleanup(*cleanup).kind else {
-                continue;
-            };
-            current = self.emit_drop_flag_check(current, local, *cleanup);
+            let span = self.body.cleanup(*cleanup).span;
+            match self.body.cleanup(*cleanup).kind.clone() {
+                CleanupKind::Drop { local } => {
+                    current = self.emit_drop_flag_check(current, local, *cleanup);
+                }
+                CleanupKind::DropPart { flag, .. } => {
+                    current = self.emit_flag_check(current, flag, span, *cleanup);
+                }
+                _ => {}
+            }
         }
         current
     }
@@ -4839,9 +5193,15 @@ impl<'a> BodyBuilder<'a> {
         })
     }
 
-    fn push_statement(&mut self, block: BasicBlockId, span: ql_span::Span, kind: StatementKind) {
+    fn push_statement(
+        &mut self,
+        block: BasicBlockId,
+        span: ql_span::Span,
+        kind: StatementKind,
+    ) -> StatementId {
         let statement = self.body.alloc_statement(Statement { span, kind });
         self.body.block_mut(block).statements.push(statement);
+        statement
     }
 
     fn set_terminator(&mut self, block: BasicBlockId, span: ql_span::Span, kind: TerminatorKind) {

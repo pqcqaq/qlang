@@ -582,6 +582,7 @@ impl<'a> ModuleEmitter<'a> {
                         // capturing closure local the way a `defer` body can.
                         mir::CleanupKind::Drop { .. } => {}
                         mir::CleanupKind::DropPlace { .. } => {}
+                        mir::CleanupKind::DropPart { .. } => {}
                         // Remaining-element drops call the element type's destructor,
                         // never an expression of this body.
                         mir::CleanupKind::DropRemaining { .. } => {}
@@ -1670,6 +1671,7 @@ impl<'a> ModuleEmitter<'a> {
                             }
                             mir::CleanupKind::Drop { .. } => {}
                             mir::CleanupKind::DropPlace { .. } => {}
+                            mir::CleanupKind::DropPart { .. } => {}
                             mir::CleanupKind::DropRemaining { .. } => {}
                         }
                     }

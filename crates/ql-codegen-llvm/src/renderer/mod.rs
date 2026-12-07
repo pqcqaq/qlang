@@ -573,6 +573,14 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 let ty = self.prepared.signature.specialize_ty(ty);
                 self.render_value_drops(output, place, &ty, span);
             }
+            // One owning leaf of a local tracked per leaf. The MIR already
+            // branched on the leaf's flag, so this runs exactly when the leaf is
+            // still present; the ty is the leaf's concrete type at this
+            // instantiation.
+            mir::CleanupKind::DropPart { place, ty, .. } => {
+                let ty = self.prepared.signature.specialize_ty(ty);
+                self.render_value_drops(output, place, &ty, span);
+            }
             mir::CleanupKind::DropRemaining {
                 place,
                 element_ty,

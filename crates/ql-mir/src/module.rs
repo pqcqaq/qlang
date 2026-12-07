@@ -3,9 +3,33 @@ use ql_hir::ItemId;
 use ql_span::Span;
 use std::collections::HashMap;
 
+use crate::Place;
 use crate::closure::ClosureDecl;
 use crate::decl::{BasicBlock, LocalDecl, Statement};
 use crate::scope::{CleanupAction, MirScope};
+use ql_typeck::StaticPath;
+
+/// One tracked owning leaf of a local whose destructor is scheduled per leaf.
+///
+/// A local whose type has no destructor of its own but owns values through its
+/// fields keeps one entry here per owning leaf instead of a single whole-value
+/// destructor: each entry has its own drop flag, so moving one field out of the
+/// local only clears that field's flag and the scope exit destroys exactly the
+/// leaves still present.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartialDrop {
+    /// The static path from the local to this leaf, in declaration order.
+    pub path: Vec<StaticPath>,
+    /// The same path as a MIR projection of the local.
+    pub place: Place,
+    /// The type destroyed at this leaf.
+    pub ty: ql_typeck::Ty,
+    /// The drop flag guarding this leaf; `true` while the leaf is present.
+    pub flag: LocalId,
+    /// The cleanup registered on the owning scope for this leaf, in the scope's
+    /// declaration order.
+    pub cleanup: CleanupId,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MirModule {
@@ -114,6 +138,10 @@ pub struct MirBody {
     /// File }` without an `impl Drop`): then dropping it means dropping its
     /// fields, which the backend walks from this type.
     pub(crate) drop_types: HashMap<LocalId, ql_typeck::Ty>,
+    /// For every local tracked by owning leaves, those leaves in declaration
+    /// order. A local is either tracked whole (an entry in `drop_flags`) or per
+    /// leaf (an entry here), never both.
+    pub(crate) partial_drops: HashMap<LocalId, Vec<PartialDrop>>,
 }
 
 impl MirBody {
@@ -188,6 +216,8 @@ impl MirBody {
             .filter_map(|cleanup| match &self.cleanup(*cleanup).kind {
                 crate::CleanupKind::Drop { local } => Some(*local),
                 crate::CleanupKind::DropPlace { .. } => None,
+                // 逐叶子清理属于该局部自己的析构序列，由叶子表描述。
+                crate::CleanupKind::DropPart { .. } => None,
                 // 剩余元素清理只在提前离开循环时运行，不属于作用域正常出口的
                 // 析构序列。
                 crate::CleanupKind::DropRemaining { .. } => None,
@@ -246,6 +276,32 @@ impl MirBody {
         self.drop_targets.get(&local).copied()
     }
 
+    /// The owning leaves of `local`, when it is tracked per leaf.
+    pub fn partial_drops(&self, local: LocalId) -> &[PartialDrop] {
+        self.partial_drops
+            .get(&local)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Whether `local` is tracked per owning leaf instead of whole.
+    pub fn has_partial_drops(&self, local: LocalId) -> bool {
+        self.partial_drops.contains_key(&local)
+    }
+
+    /// The drop flags of `local`'s owning leaves, in declaration order.
+    pub fn partial_drop_flags(&self, local: LocalId) -> Vec<LocalId> {
+        self.partial_drops(local)
+            .iter()
+            .map(|part| part.flag)
+            .collect()
+    }
+
+    /// Record the owning leaves of `local`.
+    pub(crate) fn set_partial_drops(&mut self, local: LocalId, parts: Vec<PartialDrop>) {
+        self.partial_drops.insert(local, parts);
+    }
+
     /// Record the type whose drop glue destroys `local`.
     pub(crate) fn set_drop_type(&mut self, local: LocalId, ty: ql_typeck::Ty) {
         self.drop_types.insert(local, ty);
@@ -266,6 +322,22 @@ impl MirBody {
         let id = BasicBlockId::from_index(self.block_data.len());
         self.block_data.push(block);
         id
+    }
+
+    /// Forget `local`'s whole-value drop flag.
+    ///
+    /// A local that is tracked per leaf keeps its `drop_type` (that is what
+    /// decides whether a move dismantles it), but no longer has a single flag:
+    /// the leaf flags describe which parts are still present.
+    pub(crate) fn remove_drop_flag(&mut self, local: LocalId) {
+        self.drop_flags.remove(&local);
+    }
+
+    /// Every local tracked per owning leaf, with its leaves in declaration order.
+    pub fn partial_drop_locals(&self) -> impl Iterator<Item = (LocalId, &[PartialDrop])> + '_ {
+        self.partial_drops
+            .iter()
+            .map(|(local, parts)| (*local, parts.as_slice()))
     }
 
     pub(crate) fn block_mut(&mut self, id: BasicBlockId) -> &mut BasicBlock {

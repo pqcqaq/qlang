@@ -37,6 +37,46 @@ fn destructor_args(target_ty: &Ty) -> Vec<Ty> {
     }
 }
 
+/// One statically known step into a value, starting at the value's local.
+///
+/// A path names an owning leaf: the smallest sub-value a destructor call can be
+/// scheduled for. `Pair { first: Leaf, second: Leaf }` has two leaves,
+/// `[Leaf; 2]` has two leaves, and `Leaf` itself (a type with its own `Drop`)
+/// is a leaf at the root. Every part of a path is known at compile time; a
+/// value only gets leaf paths when all of its offsets are static, because a
+/// runtime index cannot name which flag guards which sub-value.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum StaticPath {
+    /// A named field of a struct.
+    Field(String),
+    /// A tuple element or fixed-length array element, by constant position.
+    ///
+    /// MIR spells both as `ProjectionElem::Index` with an integer constant, so
+    /// one variant keeps the leaf path and the lowered projection in sync.
+    ConstIndex(u64),
+}
+
+/// The most owning leaves a single value may expose.
+///
+/// Past this bound a value keeps one whole-value destructor instead of one
+/// flag per leaf: the code size of per-leaf tracking grows with the number of
+/// leaves, and a value with more descendants than this is better destroyed in
+/// one call. The borrow checker and the lowering share this limit, so a move
+/// that the checker allows always has a flag to clear.
+pub const MAX_PARTIAL_LEAVES: usize = 32;
+
+/// Record one owning leaf, unless the value already has the maximum.
+///
+/// Returns `false` when the bound is exceeded, which makes the whole walk fall
+/// back to a single whole-value destructor.
+fn push_owning_leaf(leaves: &mut Vec<(Vec<StaticPath>, Ty)>, path: &[StaticPath], ty: &Ty) -> bool {
+    if leaves.len() >= MAX_PARTIAL_LEAVES {
+        return false;
+    }
+    leaves.push((path.to_vec(), ty.clone()));
+    true
+}
+
 /// Every `impl Drop for X` in the module, keyed by the item the impl targets
 /// together with that item's type arguments.
 ///
@@ -55,6 +95,13 @@ pub struct DropImpls {
     /// makes `struct Wrapper { file: File }` droppable and, once substituted,
     /// what makes `struct Holder[T] { value: T }` droppable at `Holder[File]`.
     declarations: HashMap<ItemId, DeclarationGlue>,
+    /// Struct fields with their names kept, so [`Self::owning_leaf_paths`] can
+    /// name a leaf as `field.subfield` the way the MIR projection does.
+    struct_fields: HashMap<ItemId, Vec<(String, Ty)>>,
+    /// Which declaring items are enums. An enum payload is not dropped at all
+    /// today (a later slice owns that), so an enum value keeps one whole-value
+    /// destructor instead of exposing its payload as leaves.
+    enum_items: HashSet<ItemId>,
     /// The generic `impl Drop`s before their type arguments are pinned, in
     /// declaration order. They provide a destructor for the concrete types
     /// resolved into `targets`, not for a type parameter.
@@ -95,21 +142,29 @@ impl DropImpls {
     /// of one type, so it is kept in `targets` instead.
     fn collect_declarations(&mut self, module: &Module, resolution: &ResolutionMap) {
         self.declarations.clear();
+        self.struct_fields.clear();
+        self.enum_items.clear();
         for &item_id in &module.items {
             let (generics, fields) = match &module.item(item_id).kind {
-                ItemKind::Struct(struct_decl) => (
-                    struct_decl
+                ItemKind::Struct(struct_decl) => {
+                    let generics = struct_decl
                         .generics
                         .iter()
                         .map(|generic| generic.name.clone())
-                        .collect::<Vec<_>>(),
-                    struct_decl
+                        .collect::<Vec<_>>();
+                    let fields = struct_decl
                         .fields
                         .iter()
-                        .map(|field| lower_type(module, resolution, field.ty))
-                        .collect::<Vec<_>>(),
-                ),
+                        .map(|field| (field.name.clone(), lower_type(module, resolution, field.ty)))
+                        .collect::<Vec<_>>();
+                    self.struct_fields.insert(item_id, fields.clone());
+                    (
+                        generics,
+                        fields.into_iter().map(|(_, ty)| ty).collect::<Vec<_>>(),
+                    )
+                }
                 ItemKind::Enum(enum_decl) => {
+                    self.enum_items.insert(item_id);
                     let mut fields = Vec::new();
                     for variant in &enum_decl.variants {
                         match &variant.fields {
@@ -228,6 +283,124 @@ impl DropImpls {
             // drop flag，所以每个 env 只释放一次。
             Ty::Callable { .. } => true,
             _ => false,
+        }
+    }
+
+    /// The owning leaves of `ty`, each with the static path that names it.
+    ///
+    /// A leaf is where a destructor call can be scheduled: a type that declares
+    /// `Drop` itself, a callable (whose captured environment it frees), or a
+    /// type parameter / otherwise opaque owner that must be destroyed whole.
+    /// Aggregates without a destructor of their own are walked through their
+    /// fields, tuple elements and fixed-array elements.
+    ///
+    /// `None` means "this value cannot be tracked by leaves": it is an enum
+    /// (payload dropping is a different slice), an array whose length is not
+    /// known at compile time, or a value with more than [`MAX_PARTIAL_LEAVES`]
+    /// leaves. The caller keeps a single whole-value destructor for it, which is
+    /// exactly the behaviour before per-leaf tracking existed.
+    pub fn owning_leaf_paths(&self, ty: &Ty) -> Option<Vec<(Vec<StaticPath>, Ty)>> {
+        let mut leaves = Vec::new();
+        if self.collect_owning_leaves(ty, &mut Vec::new(), &mut leaves, &mut HashSet::new()) {
+            Some(leaves)
+        } else {
+            None
+        }
+    }
+
+    fn collect_owning_leaves(
+        &self,
+        ty: &Ty,
+        path: &mut Vec<StaticPath>,
+        leaves: &mut Vec<(Vec<StaticPath>, Ty)>,
+        visiting: &mut HashSet<ItemId>,
+    ) -> bool {
+        // A destructor of its own is never subdivided: the destructor decides
+        // what it owns, and the fields are destroyed from inside it.
+        if self.method(ty).is_some() {
+            return push_owning_leaf(leaves, path, ty);
+        }
+        match ty {
+            Ty::Item { item_id, args, .. } => {
+                if self.enum_items.contains(item_id) {
+                    return false;
+                }
+                let Some(fields) = self.struct_fields.get(item_id) else {
+                    return self.push_or_skip_opaque(ty, path, leaves);
+                };
+                if !self.needs_drop_inner(ty, &mut HashSet::new()) && !ty.contains_generic() {
+                    return true;
+                }
+                let Some(substitutions) = self.substitutions(*item_id, args) else {
+                    return self.push_or_skip_opaque(ty, path, leaves);
+                };
+                if !visiting.insert(*item_id) {
+                    // Declarations cannot contain themselves by value; a cycle
+                    // here is a poisoned table, and claiming the whole value is
+                    // one leaf keeps every byte destroyed exactly once.
+                    return push_owning_leaf(leaves, path, ty);
+                }
+                for (name, field_ty) in fields {
+                    let field_ty = substitute_generic_ty(field_ty.clone(), &substitutions);
+                    path.push(StaticPath::Field(name.clone()));
+                    if !self.collect_owning_leaves(&field_ty, path, leaves, visiting) {
+                        visiting.remove(item_id);
+                        return false;
+                    }
+                    path.pop();
+                }
+                visiting.remove(item_id);
+                true
+            }
+            Ty::Array { element, len } => {
+                if !self.needs_drop_inner(element, &mut HashSet::new())
+                    && !element.contains_generic()
+                {
+                    return true;
+                }
+                let Some(length) = len.as_known() else {
+                    return false;
+                };
+                for index in 0..length {
+                    path.push(StaticPath::ConstIndex(index as u64));
+                    if !self.collect_owning_leaves(element, path, leaves, visiting) {
+                        return false;
+                    }
+                    path.pop();
+                }
+                true
+            }
+            Ty::Tuple(items) => {
+                if !items.iter().any(|item| {
+                    self.needs_drop_inner(item, &mut HashSet::new()) || item.contains_generic()
+                }) {
+                    return true;
+                }
+                for (index, item) in items.iter().enumerate() {
+                    path.push(StaticPath::ConstIndex(index as u64));
+                    if !self.collect_owning_leaves(item, path, leaves, visiting) {
+                        return false;
+                    }
+                    path.pop();
+                }
+                true
+            }
+            _ => self.push_or_skip_opaque(ty, path, leaves),
+        }
+    }
+
+    /// Push `ty` as one leaf when it owns something, or report that it owns
+    /// nothing (`true`, no leaf) without failing the walk.
+    fn push_or_skip_opaque(
+        &self,
+        ty: &Ty,
+        path: &[StaticPath],
+        leaves: &mut Vec<(Vec<StaticPath>, Ty)>,
+    ) -> bool {
+        if self.needs_drop_inner(ty, &mut HashSet::new()) || ty.contains_generic() {
+            push_owning_leaf(leaves, path, ty)
+        } else {
+            true
         }
     }
 

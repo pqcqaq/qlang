@@ -913,13 +913,23 @@ impl<'a> ModuleEmitter<'a> {
                     let ty = signature.specialize_ty(ty);
                     self.check_drop_type_signatures(&ty, signature, body.span, &mut diagnostics, 0);
                 }
+                // A local tracked per owning leaf has no single flag left, but its
+                // container type still needs the same per-instantiation check.
+                for (local, _) in body.partial_drop_locals() {
+                    let Some(ty) = body.drop_type(local) else {
+                        continue;
+                    };
+                    let ty = signature.specialize_ty(ty);
+                    self.check_drop_type_signatures(&ty, signature, body.span, &mut diagnostics, 0);
+                }
                 self.check_partial_field_moves(body, signature, &mut diagnostics);
                 // A value an assignment overwrites is destroyed through an inline
                 // cleanup that carries no drop flag and no local type: the cleanup
                 // names the place's type instead.
                 for cleanup in body.cleanups() {
                     match &cleanup.kind {
-                        mir::CleanupKind::DropPlace { ty, .. } => {
+                        mir::CleanupKind::DropPlace { ty, .. }
+                        | mir::CleanupKind::DropPart { ty, .. } => {
                             let ty = signature.specialize_ty(ty);
                             self.check_drop_type_signatures(
                                 &ty,
@@ -1005,6 +1015,29 @@ impl<'a> ModuleEmitter<'a> {
             };
             let place_ty = signature.specialize_ty(&place_ty);
             if !self.input.typeck.drop_impls().needs_drop(&place_ty) {
+                continue;
+            }
+            // A static move is tracked per leaf: the local has one drop flag per
+            // owning leaf (see `DropImpls::owning_leaf_paths`), so the moved
+            // field's flag is cleared and the container's exit destroys exactly
+            // the leaves still present. A runtime index cannot name which leaf it
+            // moved, so it stays rejected.
+            let static_path = place.projections.iter().all(|projection| match projection {
+                mir::ProjectionElem::Field(_) | mir::ProjectionElem::TupleIndex(_) => true,
+                mir::ProjectionElem::Index(index) => matches!(
+                    index.as_ref(),
+                    mir::Operand::Constant(mir::Constant::Integer { .. })
+                ),
+                mir::ProjectionElem::Deref => false,
+            });
+            if static_path
+                && self
+                    .input
+                    .typeck
+                    .drop_impls()
+                    .owning_leaf_paths(&local_ty)
+                    .is_some()
+            {
                 continue;
             }
             diagnostics.push(unsupported(
@@ -1171,6 +1204,7 @@ impl<'a> ModuleEmitter<'a> {
                                     self.collect_guard_expr_callees(*expr, &mut queue);
                                 }
                                 mir::CleanupKind::DropPlace { .. } => {}
+                                mir::CleanupKind::DropPart { .. } => {}
                                 mir::CleanupKind::Drop { .. } => {
                                     // Destructors are registered on the scope rather
                                     // than by a `RegisterCleanup` statement, so they
@@ -1240,7 +1274,8 @@ impl<'a> ModuleEmitter<'a> {
             let specializations = self.body_specializations(function_ref);
             for cleanup in body.cleanups() {
                 let ty = match &cleanup.kind {
-                    mir::CleanupKind::DropPlace { ty, .. } => ty,
+                    mir::CleanupKind::DropPlace { ty, .. }
+                    | mir::CleanupKind::DropPart { ty, .. } => ty,
                     // A loop's remaining-element cleanup destroys values of the
                     // element type named by the cleanup.
                     mir::CleanupKind::DropRemaining { element_ty, .. } => element_ty,
@@ -2181,6 +2216,9 @@ impl<'a> ModuleEmitter<'a> {
             // Inline drop of an overwritten value: the renderer emits the same
             // destructor call and field glue a scope-exit drop does.
             mir::CleanupKind::DropPlace { .. } => true,
+            // One owning leaf of a local tracked per leaf: same destructor call
+            // and field glue as a whole-value drop, run behind the leaf's flag.
+            mir::CleanupKind::DropPart { .. } => true,
             // Remaining-element drops: same destructor + field glue, emitted in a
             // loop over the array or unrolled over a tuple.
             mir::CleanupKind::DropRemaining { .. } => true,

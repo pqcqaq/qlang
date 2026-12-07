@@ -21,7 +21,7 @@ pub use checker::{
     FallibleEnum, FieldTarget, MemberTarget, MethodTarget, QuestionPlan, TypeckResult,
     analyze_module, analyze_module_with_imported_methods, check_module,
 };
-pub use drop_impl::{DropImpls, check_module as check_drop_module};
+pub use drop_impl::{DropImpls, MAX_PARTIAL_LEAVES, StaticPath, check_module as check_drop_module};
 pub use imported_methods::{
     ImportedMemberSelection, ImportedMethod, ImportedMethodOrigin, ImportedMethodTable,
     ImportedType,

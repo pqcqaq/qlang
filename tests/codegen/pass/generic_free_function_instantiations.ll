@@ -61,6 +61,7 @@ bb0:
   %t0 = getelementptr inbounds { i64 }, ptr %l1_wrapped, i32 0, i32 0
   %t1 = load i64, ptr %t0
   store i64 %t1, ptr %l0__return
+  store i1 false, ptr %l2__drop_flag_wrapped_
   %t2 = load i1, ptr %l2__drop_flag_wrapped_
   br i1 %t2, label %bb2, label %bb3
 bb1:

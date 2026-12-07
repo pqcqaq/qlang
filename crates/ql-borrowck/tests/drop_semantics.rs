@@ -340,7 +340,7 @@ fn main() -> Int {
 }
 
 #[test]
-fn moving_a_droppable_field_out_of_a_plain_owner_is_rejected() {
+fn moving_a_droppable_field_out_of_a_plain_owner_is_allowed() {
     let messages = diagnostic_messages(
         r#"
 struct Inner { value: Int }
@@ -364,16 +364,17 @@ fn main() -> Int {
 "#,
     );
 
+    // M6b2: a plain owner tracks each owning field as its own leaf, so moving a
+    // field out is a tracked move (clear that leaf's flag) instead of a hole.
     assert!(
-        messages.iter().any(|message| message.contains(
-            "cannot move out of field `inner` of `boxed` because type `Holder` owns a value of type `Inner`, which has a destructor"
-        )),
-        "a plain owner still drops its droppable field, so the field may not leave, got {messages:?}"
+        messages.is_empty(),
+        "M6b2 tracks one owning leaf per field: `take(boxed.inner)` clears only that \
+         leaf's drop flag and the owner stops destroying it, got {messages:?}"
     );
 }
 
 #[test]
-fn returning_a_droppable_field_out_of_a_plain_owner_is_rejected() {
+fn returning_a_droppable_field_out_of_a_plain_owner_is_allowed() {
     let messages = diagnostic_messages(
         r#"
 struct Inner { value: Int }
@@ -399,15 +400,14 @@ fn main() -> Int {
     );
 
     assert!(
-        messages.iter().any(|message| message.contains(
-            "cannot move out of field `inner` of `boxed` because type `Holder` owns a value of type `Inner`, which has a destructor"
-        )),
-        "returning a droppable field leaves the same hole as passing it, got {messages:?}"
+        messages.is_empty(),
+        "M6b2 returns the field as a moved owning leaf: the callee keeps only the fields it \
+         did not hand back, got {messages:?}"
     );
 }
 
 #[test]
-fn moving_a_droppable_element_out_of_an_array_is_rejected() {
+fn moving_a_droppable_element_out_of_an_array_is_allowed() {
     let messages = diagnostic_messages(
         r#"
 struct Inner { value: Int }
@@ -430,15 +430,14 @@ fn main() -> Int {
     );
 
     assert!(
-        messages.iter().any(|message| message.contains(
-            "cannot move out of an element of `arr` because type `[Inner; 2]` owns a value of type `Inner`, which has a destructor"
-        )),
-        "an array drops every element still in place, got {messages:?}"
+        messages.is_empty(),
+        "M6b2 tracks one owning leaf per fixed-array element: `take(arr[0])` clears index 0 \
+         and the array still destroys index 1, got {messages:?}"
     );
 }
 
 #[test]
-fn moving_a_droppable_field_into_an_aggregate_is_rejected() {
+fn moving_a_droppable_field_into_an_aggregate_is_allowed() {
     let messages = diagnostic_messages(
         r#"
 struct Inner { value: Int }
@@ -460,10 +459,9 @@ fn main() -> Int {
     );
 
     assert!(
-        messages.iter().any(|message| message.contains(
-            "cannot move out of field `inner` of `boxed` because type `Holder` owns a value of type `Inner`, which has a destructor"
-        )),
-        "an aggregate element moves like a call argument, got {messages:?}"
+        messages.is_empty(),
+        "M6b2 moves an aggregate element like a call argument: the source leaf's flag is \
+         cleared and the aggregate owns the value, got {messages:?}"
     );
 }
 
@@ -668,7 +666,7 @@ fn main() -> Int {
 }
 
 #[test]
-fn moving_a_drop_tuple_slot_out_of_a_value_is_rejected() {
+fn moving_a_drop_tuple_slot_out_of_a_value_is_allowed() {
     let messages = diagnostic_messages(
         r#"
 struct Inner { tag: Int }
@@ -688,11 +686,9 @@ fn main() -> Int {
     );
 
     assert!(
-        messages.iter().any(|message| message.contains(
-            "cannot move out of tuple slot 0 of `pair` because type `(Inner, Int)` owns a value \
-             of type `Inner`, which has a destructor"
-        )),
-        "expected the tuple slot move to be rejected, got {messages:?}"
+        messages.is_empty(),
+        "M6b2 tracks one owning leaf per tuple slot: `pair[0]` moves out and `pair[1]` \
+         stays owned, got {messages:?}"
     );
 }
 

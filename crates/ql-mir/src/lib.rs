@@ -25,6 +25,6 @@ pub use decl::{
     BasicBlock, LocalDecl, LocalKind, LocalOrigin, MatchArmTarget, Statement, StatementKind,
     Terminator, TerminatorKind,
 };
-pub use module::{BodyOwner, MirBody, MirModule, StaticGlobal, StaticGlobalInit};
+pub use module::{BodyOwner, MirBody, MirModule, PartialDrop, StaticGlobal, StaticGlobalInit};
 pub use operand::{AggregateField, CallArgument, Constant, Operand, Place, ProjectionElem, Rvalue};
 pub use scope::{CleanupAction, CleanupKind, MirScope, ScopeKind};

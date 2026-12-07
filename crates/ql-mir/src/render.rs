@@ -325,6 +325,13 @@ fn render_cleanup_kind(hir: &hir::Module, cleanup: &crate::CleanupKind) -> Strin
             place.projections.len(),
             ty
         ),
+        crate::CleanupKind::DropPart { place, ty, flag } => format!(
+            "drop_part l{}[{}] {:?} if l{}",
+            place.base.index(),
+            place.projections.len(),
+            ty,
+            flag.index()
+        ),
         crate::CleanupKind::DropRemaining {
             place,
             element_ty,
@@ -424,11 +431,9 @@ fn render_rvalue(hir: &hir::Module, body: &crate::MirBody, value: &Rvalue) -> St
             )
         }
         Rvalue::Question(operand) => format!("{}?", render_operand(body, operand)),
-        Rvalue::SizeOf { ty, is_align } => format!(
-            "{}({})",
-            if *is_align { "alignof" } else { "sizeof" },
-            ty
-        ),
+        Rvalue::SizeOf { ty, is_align } => {
+            format!("{}({})", if *is_align { "alignof" } else { "sizeof" }, ty)
+        }
         Rvalue::OpaqueExpr(expr) => format!("<opaque {}>", render_expr(hir, *expr)),
         Rvalue::TaskSpawn { callee, args, .. } => format!(
             "task_spawn {}({})",

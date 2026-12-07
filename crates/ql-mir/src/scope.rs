@@ -1,5 +1,5 @@
-use crate::ids::{BasicBlockId, CleanupId, LocalId, ScopeId};
 use crate::Place;
+use crate::ids::{BasicBlockId, CleanupId, LocalId, ScopeId};
 use ql_hir::ExprId;
 use ql_span::Span;
 use ql_typeck::Ty;
@@ -73,6 +73,19 @@ pub enum CleanupKind {
     DropPlace {
         place: Place,
         ty: Ty,
+    },
+    /// The destructor of one owning leaf of a local tracked per leaf, run when
+    /// the scope exits and the leaf is still present.
+    ///
+    /// A local like `Pair { first: Leaf, second: Leaf }` is not destroyed by one
+    /// call: each leaf has its own drop flag, and moving one field out clears
+    /// only that leaf's flag. The scope registers one of these per leaf and the
+    /// backend runs it behind `flag`, exactly like [`CleanupKind::Drop`] runs a
+    /// whole-value destructor behind the local's flag.
+    DropPart {
+        place: Place,
+        ty: Ty,
+        flag: LocalId,
     },
     /// The destructors of the elements a `for` loop's iterable still owns when
     /// the loop is abandoned early.
