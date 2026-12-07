@@ -742,6 +742,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/150_sync_noncapturing_closure_param_call.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_match_multi_field_binding",
+            source_relative: "ramdon_tests/executable_examples/158_sync_match_multi_field_binding.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

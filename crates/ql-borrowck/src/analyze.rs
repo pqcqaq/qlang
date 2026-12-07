@@ -6,7 +6,7 @@ use ql_hir::{self as hir, Function, ItemKind, Param};
 use ql_mir::{
     BasicBlockId, BodyOwner, CallArgument, CleanupId, CleanupKind, ClosureId, Constant,
     LocalId as MirLocalId, LocalOrigin, MirBody, MirModule, Operand, Place, ProjectionElem, Rvalue,
-    StatementKind, TerminatorKind,
+    ScopeKind, StatementKind, TerminatorKind,
 };
 use ql_resolve::{BuiltinType, ResolutionMap, ValueResolution};
 use ql_typeck::{MemberTarget, MethodTarget, Ty, TypeckResult, lower_type};
@@ -631,6 +631,9 @@ impl<'a> BodyAnalyzer<'a> {
                 // 枚举 payload 的搬出也发生在这里：绑定会为拿到的 payload 登记
                 // 析构，而来源枚举值不登记，所以那个值会短暂地有两个所有者。
                 self.reject_enum_payload_move(*pattern, source, span, reporter.as_deref_mut());
+                // `match` 的模式 Binding 是从 scrutinee 副本里搬字段，带析构的
+                // 字段会出现两个所有者；与枚举 payload 同理，直接拒绝这种搬出。
+                self.reject_match_arm_field_move(*pattern, span, reporter.as_deref_mut());
                 self.read_or_consume_operand(states, refinements, source, span, reporter);
             }
             StatementKind::Eval { value } => {
@@ -1199,6 +1202,79 @@ impl<'a> BodyAnalyzer<'a> {
             .with_label(Label::new(span).with_message(
                 "the binding would own a second copy of a value the enum value still owns, so \
                  it would be destroyed twice",
+            )),
+        );
+    }
+
+    /// `match` 的模式绑定把带析构的字段从 scrutinee 里搬出来。
+    ///
+    /// MIR 降级会先把 scrutinee materialize 成一个临时局部（复制），再从这个
+    /// **副本**里摘字段：副本是临时局部，不登记析构；来源局部的 drop flag 也没
+    /// 有在搬出时被清掉。arm 的绑定却照常登记析构，于是同一个值有两个所有者
+    /// ——来源局部在作用域出口析构一次，绑定再析构一次。按「带析构的值只能整
+    /// 值移动」的规则（M6a），这种拆字段直接拒绝；要拆就先 `let` 解构（那里
+    /// 来源的所有权会被真正搬走），或者在模式里绑定整个值。
+    ///
+    /// 只针对 match arm 里的模式绑定：`let` 解构的绑定在块作用域里，MIR 的
+    /// `emit_move_clears` 会清掉来源的 drop flag，所有权转移是正确的，不受影
+    /// 响。可复制字段（例如 `Point { x, y }` 里的 `Int`）不登记析构，同样不受
+    /// 影响。
+    fn reject_match_arm_field_move(
+        &self,
+        pattern: hir::PatternId,
+        span: ql_span::Span,
+        reporter: Option<&mut Reporter>,
+    ) {
+        let Some(reporter) = reporter else {
+            return;
+        };
+        // 整值绑定不是拆字段：所有权来自整值的移动。
+        if matches!(self.hir.pattern(pattern).kind, hir::PatternKind::Binding(_)) {
+            return;
+        }
+        // 只有登记在 match arm 作用域里的绑定才会在 arm 出口析构；块作用域里的
+        // `let` 解构是正确转移，不拦。
+        let in_match_arm = self
+            .binding_pattern_mir_locals(pattern)
+            .iter()
+            .any(|local| {
+                matches!(
+                    self.body.scope(self.body.local(*local).scope).kind,
+                    ScopeKind::MatchArm
+                )
+            });
+        if !in_match_arm {
+            return;
+        }
+        let Some(matched_ty) = self.typeck.pattern_ty(pattern) else {
+            return;
+        };
+        // 枚举 payload 的搬出另有 `reject_enum_payload_move`，避免重复报错。
+        if let Ty::Item { item_id, .. } = matched_ty {
+            if matches!(self.hir.item(*item_id).kind, ItemKind::Enum(_)) {
+                return;
+            }
+            let drop_impls = self.typeck.drop_impls();
+            if !drop_impls.contains_ty(matched_ty) && drop_impls.method(matched_ty).is_none() {
+                return;
+            }
+        } else if !self.typeck.drop_impls().contains_ty(matched_ty) {
+            // 元组/数组 scrutinee：只有本身带析构 glue 才可能既拥有字段又让绑定
+            // 再析构一次。
+            return;
+        }
+        let Some(binding_ty) = self.droppable_pattern_binding_ty(pattern) else {
+            return;
+        };
+        reporter.diagnostics.push(
+            Diagnostic::error(format!(
+                "cannot move a field with a destructor out of a `match` scrutinee because the \
+                 bound value has type `{binding_ty}`, which has a destructor"
+            ))
+            .with_label(Label::new(span).with_message(
+                "the match keeps ownership of the scrutinee while the pattern binding would also \
+                 register a destructor for this value, so it would be destroyed twice; bind the \
+                 whole value or destructure it with `let` first",
             )),
         );
     }

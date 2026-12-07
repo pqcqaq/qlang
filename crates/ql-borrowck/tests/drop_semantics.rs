@@ -579,6 +579,94 @@ fn main() -> Int {
     );
 }
 
+// `match` 把 scrutinee 复制进临时局部再摘字段：副本不登记析构、来源的 drop
+// flag 也不清，绑定再登记析构就会双析构。与枚举 payload 一样按「带析构的值
+// 只能整值移动」拒绝。
+#[test]
+fn moving_a_drop_field_out_of_a_match_scrutinee_is_rejected() {
+    let messages = diagnostic_messages(
+        r#"
+struct Token { id: Int }
+
+impl Drop for Token {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+struct Pair { left: Token, right: Token }
+
+fn sum(pair: Pair) -> Int {
+    match pair {
+        Pair { left, right } => {
+            return left.id + right.id
+        }
+    }
+    return 0
+}
+
+fn main() -> Int {
+    return sum(Pair { left: Token { id: 1 }, right: Token { id: 2 } })
+}
+"#,
+    );
+
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "cannot move a field with a destructor out of a `match` scrutinee because the bound \
+             value has type `Token`, which has a destructor"
+        )),
+        "expected the match field move to be rejected, got {messages:?}"
+    );
+}
+
+// `let` 解构会真正把所有权搬走，仍然可用；可复制的多字段模式（工单里的
+// `Point { x, y }`）不登记析构，也不受上面的新规则影响。
+#[test]
+fn destructuring_drop_structs_with_let_and_copyable_match_fields_are_allowed() {
+    let messages = diagnostic_messages(
+        r#"
+struct Token { id: Int }
+
+impl Drop for Token {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+struct Pair { left: Token, right: Token }
+
+struct Point { x: Int, y: Int }
+
+fn destructure_by_let() -> Int {
+    let pair = Pair { left: Token { id: 1 }, right: Token { id: 2 } }
+    let Pair { left, right } = pair
+    return left.id + right.id
+}
+
+fn sum_point(point: Point) -> Int {
+    match point {
+        Point { x, y } => {
+            return x + y
+        }
+    }
+    return 0
+}
+
+fn main() -> Int {
+    return destructure_by_let() + sum_point(Point { x: 2, y: 3 })
+}
+"#,
+    );
+
+    assert!(
+        !messages
+            .iter()
+            .any(|message| message.contains("cannot move a field with a destructor")),
+        "let destructuring and copyable match fields must stay usable, got {messages:?}"
+    );
+}
+
 #[test]
 fn moving_a_drop_tuple_slot_out_of_a_value_is_rejected() {
     let messages = diagnostic_messages(

@@ -3228,25 +3228,22 @@ impl<'a> Checker<'a> {
                 self.expr_flow(*condition).then(branch_flow)
             }
             ExprKind::Match { value, arms } => {
+                let value_ty = self.expr_types.get(value);
                 let match_flow = if let Some(literal) = self.bool_literal(*value) {
                     self.literal_bool_match_flow(literal, arms)
-                } else if self.expr_types.get(value).is_some_and(Ty::is_bool) {
+                } else if value_ty.is_some_and(Ty::is_bool) {
                     self.bool_match_flow(arms)
-                } else if let Some(Ty::Item { item_id, .. }) = self.expr_types.get(value) {
+                } else if let Some(Ty::Item { item_id, .. }) = value_ty {
                     if matches!(self.module.item(*item_id).kind, ItemKind::Enum(_)) {
                         self.enum_match_flow(*item_id, arms)
                     } else {
-                        let arms_flow = arms
-                            .iter()
-                            .fold(ControlFlowSummary::diverges(), |flow, arm| {
-                                flow.union(self.match_arm_flow(arm))
-                            });
-                        if self.match_is_exhaustive(*value, arms) {
-                            arms_flow
-                        } else {
-                            arms_flow.union(ControlFlowSummary::normal())
-                        }
+                        self.single_shape_match_flow(arms)
                     }
+                } else if matches!(value_ty, Some(Ty::Tuple(_) | Ty::Array { .. })) {
+                    // A struct, a tuple, and an array each have a single shape, so their
+                    // arms form one ordered chain just like the arms of an enum's only
+                    // variant — not a set of shape tests that union independently.
+                    self.single_shape_match_flow(arms)
                 } else {
                     let arms_flow = arms
                         .iter()
@@ -3918,6 +3915,57 @@ impl<'a> Checker<'a> {
                     )
                 }))
             })
+    }
+
+    /// Flow of a `match` over a scrutinee type with a single shape — a struct, a
+    /// tuple, or an array.
+    ///
+    /// Such a match cannot discriminate between shapes: an arm whose pattern is
+    /// refutable may run and its body may fall through, and the first unguarded arm
+    /// whose pattern accepts every value ends the chain (no later arm can run). The
+    /// key consequence is that a match whose arms all leave the function does not
+    /// fall through, even though the arms never mention a catch-all: without that,
+    /// the checker wrote a `Void` value at the match and the backend received a
+    /// temporary no path ever assigns.
+    fn single_shape_match_flow(&self, arms: &[MatchArm]) -> ControlFlowSummary {
+        let mut flow = ControlFlowSummary::diverges();
+        for arm in arms {
+            let body_flow = self.expr_flow(arm.body);
+            match arm.guard {
+                None => {
+                    flow = flow.union(body_flow);
+                    if self.pattern_is_total(arm.pattern) {
+                        return flow;
+                    }
+                }
+                Some(guard) => {
+                    let guard_flow = self.expr_flow(guard);
+                    // The guard itself runs on every value that reaches this arm, but
+                    // a false guard moves on to the next arm instead of leaving.
+                    flow = flow.union(ControlFlowSummary {
+                        falls_through: false,
+                        returns: guard_flow.returns,
+                        breaks: guard_flow.breaks,
+                        continues: guard_flow.continues,
+                        diverged: guard_flow.diverged,
+                    });
+                    match self.arm_guard_literal(arm) {
+                        Some(true) => {
+                            flow = flow.union(body_flow);
+                            if self.pattern_is_total(arm.pattern) {
+                                return flow;
+                            }
+                        }
+                        // A literal `false` guard never runs the body; a dynamic guard
+                        // may, so its flow counts while the chain keeps going.
+                        Some(false) => {}
+                        None => flow = flow.union(body_flow),
+                    }
+                }
+            }
+        }
+
+        flow.union(ControlFlowSummary::normal())
     }
 
     fn pattern_matches_bool_literal(&self, pattern_id: PatternId, value: bool) -> bool {

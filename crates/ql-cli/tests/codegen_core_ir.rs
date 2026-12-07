@@ -475,6 +475,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/callable_c_fn_pointer_boundary.ll",
             context: "P2a.1 C function pointer boundary: a non-capturing callable value that is only known at run time (a parameter) is staged into an internal `{ ptr, ptr }` module slot and forwarded to an `extern \"c\"` callable parameter through an `internal` C-convention trampoline that loads `code`/`env` from the slot, branches to `trap` when `env` is not null, and otherwise calls the env-first thunk with the null env; a compile-time-known named function value keeps the direct `@<thunk>__c_abi` adapter path",
         },
+        CoreIrCase {
+            name: "match_multi_field_binding_llvm_ir",
+            source_relative: "fixtures/codegen/pass/match_multi_field_binding.ql",
+            expected_relative: "tests/codegen/pass/match_multi_field_binding.ll",
+            context: "a `match` over a struct, tuple or array scrutinee is a single-shape match: a total pattern ends the arm chain, so a `match` whose only arm binds `Point { x, y }` (or three fields, a nested `Segment { head: Point { .. }, tail: Point { .. } }`, or a two-field enum variant) and returns from its body types as `Never` and lowers with no destination temporary, instead of materializing an untyped `_t` local that made codegen report `could not infer LLVM type for MIR local`; every bound field is still projected out of the materialized scrutinee with `extractvalue` and stored into its own slot",
+        },
     ]
 }
 
