@@ -37,6 +37,9 @@ use selfhost.frontend.token.Token as Token
 use selfhost.frontend.token.TokenKind as TokenKind
 use selfhost.frontend.token.eof_token as token_eof_token
 use selfhost.frontend.token.token_kind_name as token_token_kind_name
+use selfhost.frontend.token.{is_valid_identifier as token_is_valid_identifier, keyword_kind as token_keyword_kind, punctuation_kind as token_punctuation_kind, token_kind_at as token_token_kind_at}
+use std.option.Option as Option
+use std.string.StringView as StringView
 
 // ---- dump primitives -------------------------------------------------------
 
@@ -143,4 +146,22 @@ pub fn token_kind_name(kind: TokenKind) -> String {
 pub fn eof_kind_name(offset: Int) -> String {
     let token: Token = token_eof_token(offset)
     return token_token_kind_name(token.kind())
+}
+
+// ---- L2 token tables -------------------------------------------------------
+
+pub fn token_kind_at(index: Int) -> Option[TokenKind] {
+    return token_token_kind_at(index)
+}
+
+pub fn keyword_kind(text: StringView) -> Option[TokenKind] {
+    return token_keyword_kind(text)
+}
+
+pub fn punctuation_kind(text: StringView) -> Option[TokenKind] {
+    return token_punctuation_kind(text)
+}
+
+pub fn is_valid_identifier(text: StringView) -> Bool {
+    return token_is_valid_identifier(text)
 }
