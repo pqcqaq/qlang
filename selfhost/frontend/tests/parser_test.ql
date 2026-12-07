@@ -11,7 +11,7 @@
 // corpus: a truncated or malformed module must return, must never grow the
 // diagnostic list past `parse_error_cap()`, and must stay releasable.
 
-use selfhost.frontend.{ast_arena_len, ast_flag_opaque, ast_flag_public, ast_node_aux_end, ast_node_aux_start, ast_node_child_at, ast_node_child_count, ast_node_child_label, ast_node_detail, ast_node_end, ast_node_has_flag, ast_node_kind_name, ast_node_name, ast_node_start, ast_node_text, parse_arena, parse_error_cap, parse_error_count, parse_free, parse_item_at, parse_item_count, parse_lex_error_count, parse_lex_failed, parse_mark, parse_module, parse_module_interface, parse_ok, parse_overflowed, parse_pos, parse_reset, parse_run, parse_use_count}
+use selfhost.frontend.{ast_arena_len, ast_flag_data, ast_flag_extern, ast_flag_opaque, ast_flag_public, ast_node_aux_end, ast_node_aux_start, ast_node_child_at, ast_node_child_count, ast_node_child_label, ast_node_detail, ast_node_end, ast_node_has_flag, ast_node_kind_name, ast_node_name, ast_node_start, ast_node_text, parse_arena, parse_error_cap, parse_error_count, parse_free, parse_item_at, parse_item_count, parse_lex_error_count, parse_lex_failed, parse_mark, parse_module, parse_module_interface, parse_ok, parse_overflowed, parse_pos, parse_reset, parse_run, parse_use_count}
 use std.io.free_string as free_string
 use std.out.Line as Line
 use std.out.line_new as line_new
@@ -133,8 +133,8 @@ fn check_minimal_module_shape() -> Int {
     var failures: Int = check(parse_ok(state))
     failures = failures + check(parse_item_count(state) == 1)
     failures = failures + check(ast_arena_len(arena) == 2)
-    // The body is parsed before the item that owns it, so the arena appends
-    // `Block` first and `Function` second.
+    // The `Function` node is created after the name, so it is appended before
+    // its `Block` body.
     let item: Int = parse_item_at(state, 0)
     failures = failures + same(ast_node_kind_name(arena, item), "Function")
     failures = failures + same(ast_node_name(arena, item), "f")
@@ -153,9 +153,32 @@ fn check_minimal_module_shape() -> Int {
 
 fn check_signature_surface() -> Int {
     let state: *mut U8 = parse_text("fn f(a: Int) -> Int where T: Sized { let x = a; }")
+    let arena: *mut U8 = parse_arena(state)
     var failures: Int = check(parse_ok(state))
     failures = failures + check(parse_item_count(state) == 1)
-    failures = failures + check(ast_arena_len(parse_arena(state)) == 2)
+    // Function, the `a` parameter, the where predicate and its bound path, and
+    // the body block. The `ret` / `ty` type children are P3 work.
+    failures = failures + check(ast_arena_len(arena) == 8)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + check(ast_node_child_count(arena, item) == 3)
+    failures = failures + same(ast_node_child_label(arena, item, 0), "param.0")
+    failures = failures + same(ast_node_child_label(arena, item, 1), "where.0")
+    failures = failures + same(ast_node_child_label(arena, item, 2), "body")
+    let param: Int = ast_node_child_at(arena, item, 0)
+    failures = failures + same(ast_node_kind_name(arena, param), "ParamRegular")
+    failures = failures + same(ast_node_name(arena, param), "a")
+    failures = failures + check(ast_node_start(arena, param) == 5)
+    failures = failures + check(ast_node_end(arena, param) == 6)
+    let predicate: Int = ast_node_child_at(arena, item, 1)
+    failures = failures + same(ast_node_kind_name(arena, predicate), "WherePredicate")
+    failures = failures + check(ast_node_start(arena, predicate) == 26)
+    failures = failures + check(ast_node_end(arena, predicate) == 27)
+    failures = failures + check(ast_node_child_count(arena, predicate) == 1)
+    let bound: Int = ast_node_child_at(arena, predicate, 0)
+    failures = failures + same(ast_node_kind_name(arena, bound), "Path")
+    let segment: Int = ast_node_child_at(arena, bound, 0)
+    failures = failures + same(ast_node_kind_name(arena, segment), "PathSegment")
+    failures = failures + same(ast_node_text(arena, segment), "Sized")
     failures = failures + bounded(state)
     failures = failures + release(state)
     return failures
@@ -274,13 +297,22 @@ fn check_repeated_items() -> Int {
     return failures
 }
 
-fn check_skipped_item_kinds() -> Int {
+fn check_item_kinds_built() -> Int {
     // struct / data struct / enum / trait / impl / extend are the P2b kinds:
-    // they are still skipped by token balance, with no node and no diagnostic.
+    // each one now records its item node instead of being skipped.
     let state: *mut U8 = parse_text("struct Foo { a: Int } enum E { A } trait T {} extend Foo {} impl Foo {}")
+    let arena: *mut U8 = parse_arena(state)
     var failures: Int = check(parse_ok(state))
-    failures = failures + check(parse_item_count(state) == 0)
-    failures = failures + check(ast_arena_len(parse_arena(state)) == 0)
+    failures = failures + check(parse_item_count(state) == 5)
+    failures = failures + check(ast_arena_len(arena) == 7)
+    failures = failures + same(ast_node_kind_name(arena, parse_item_at(state, 0)), "Struct")
+    failures = failures + same(ast_node_name(arena, parse_item_at(state, 0)), "Foo")
+    failures = failures + same(ast_node_kind_name(arena, parse_item_at(state, 1)), "Enum")
+    failures = failures + same(ast_node_name(arena, parse_item_at(state, 1)), "E")
+    failures = failures + same(ast_node_kind_name(arena, parse_item_at(state, 2)), "Trait")
+    failures = failures + same(ast_node_name(arena, parse_item_at(state, 2)), "T")
+    failures = failures + same(ast_node_kind_name(arena, parse_item_at(state, 3)), "Extend")
+    failures = failures + same(ast_node_kind_name(arena, parse_item_at(state, 4)), "Impl")
     failures = failures + bounded(state)
     failures = failures + release(state)
     return failures
@@ -380,16 +412,23 @@ fn check_extern_block() -> Int {
     return failures
 }
 
-fn check_extern_function_skips() -> Int {
-    // `extern "C" fn f();` is a `Function` item in the Rust front end, so P2a
-    // skips it without a node and without a diagnostic until P2b builds it.
+fn check_extern_function_item() -> Int {
+    // `extern "C" fn f();` is a `Function` item in the Rust front end: it keeps
+    // the ABI string in `text` and has no body child (a forbidden body).
     let state: *mut U8 = parse_text("extern \"C\" fn f(); fn g() {}")
     let arena: *mut U8 = parse_arena(state)
     var failures: Int = check(parse_ok(state))
-    failures = failures + check(parse_item_count(state) == 1)
-    failures = failures + check(ast_arena_len(arena) == 2)
-    failures = failures + same(ast_node_kind_name(arena, parse_item_at(state, 0)), "Function")
-    failures = failures + same(ast_node_name(arena, parse_item_at(state, 0)), "g")
+    failures = failures + check(parse_item_count(state) == 2)
+    let first: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, first), "Function")
+    failures = failures + same(ast_node_name(arena, first), "f")
+    failures = failures + same(ast_node_text(arena, first), "C")
+    failures = failures + check(ast_node_start(arena, first) == 0)
+    failures = failures + check(ast_node_end(arena, first) == 18)
+    failures = failures + check(ast_node_child_count(arena, first) == 0)
+    let second: Int = parse_item_at(state, 1)
+    failures = failures + same(ast_node_name(arena, second), "g")
+    failures = failures + check(ast_node_child_count(arena, second) == 1)
     failures = failures + bounded(state)
     failures = failures + release(state)
     return failures
@@ -457,13 +496,437 @@ fn check_p2a_error_recovery() -> Int {
     return failures
 }
 
-fn check_impl_skip_resumes() -> Int {
+fn check_impl_resumes() -> Int {
     let state: *mut U8 = parse_text("impl Foo { fn f() {} } fn g() {}")
+    let arena: *mut U8 = parse_arena(state)
     var failures: Int = check(parse_ok(state))
-    failures = failures + check(parse_item_count(state) == 1)
-    failures = failures + check(ast_arena_len(parse_arena(state)) == 2)
+    failures = failures + check(parse_item_count(state) == 2)
+    let impl_node: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, impl_node), "Impl")
+    failures = failures + check(ast_node_child_count(arena, impl_node) == 1)
+    failures = failures + same(ast_node_child_label(arena, impl_node, 0), "method.0")
+    let method: Int = ast_node_child_at(arena, impl_node, 0)
+    failures = failures + same(ast_node_kind_name(arena, method), "Function")
+    failures = failures + same(ast_node_name(arena, method), "f")
+    failures = failures + same(ast_node_name(arena, parse_item_at(state, 1)), "g")
     failures = failures + bounded(state)
     failures = failures + release(state)
+    return failures
+}
+
+fn check_struct_item() -> Int {
+    // Transfer of the Rust struct field list: generics, `pub` / `opaque` fields,
+    // `[T: Copy]` bounds as `Path` children and field spans on the name token.
+    let state: *mut U8 = parse_text("pub struct S[T: Copy] { pub x: Int, opaque y: Int }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 1)
+    failures = failures + check(ast_arena_len(arena) == 6)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, item), "Struct")
+    failures = failures + same(ast_node_name(arena, item), "S")
+    failures = failures + check(ast_node_start(arena, item) == 0)
+    failures = failures + check(ast_node_end(arena, item) == 51)
+    failures = failures + check(ast_node_aux_start(arena, item) == 11)
+    failures = failures + check(ast_node_aux_end(arena, item) == 12)
+    failures = failures + check(ast_node_has_flag(arena, item, ast_flag_public()))
+    failures = failures + check(ast_node_has_flag(arena, item, ast_flag_data()) == false)
+    failures = failures + check(ast_node_has_flag(arena, item, ast_flag_extern()) == false)
+    failures = failures + check(ast_node_child_count(arena, item) == 3)
+    failures = failures + same(ast_node_child_label(arena, item, 0), "generic.0")
+    failures = failures + same(ast_node_child_label(arena, item, 1), "field.0")
+    failures = failures + same(ast_node_child_label(arena, item, 2), "field.1")
+    let generic: Int = ast_node_child_at(arena, item, 0)
+    failures = failures + same(ast_node_kind_name(arena, generic), "GenericParam")
+    failures = failures + same(ast_node_name(arena, generic), "T")
+    failures = failures + check(ast_node_child_count(arena, generic) == 1)
+    failures = failures + same(ast_node_child_label(arena, generic, 0), "bound.0")
+    let bound: Int = ast_node_child_at(arena, generic, 0)
+    failures = failures + same(ast_node_kind_name(arena, bound), "Path")
+    let segment: Int = ast_node_child_at(arena, bound, 0)
+    failures = failures + same(ast_node_text(arena, segment), "Copy")
+    let first: Int = ast_node_child_at(arena, item, 1)
+    failures = failures + same(ast_node_kind_name(arena, first), "Field")
+    failures = failures + same(ast_node_name(arena, first), "x")
+    failures = failures + check(ast_node_start(arena, first) == 28)
+    failures = failures + check(ast_node_end(arena, first) == 29)
+    failures = failures + check(ast_node_has_flag(arena, first, ast_flag_public()))
+    failures = failures + check(ast_node_has_flag(arena, first, ast_flag_opaque()) == false)
+    let second: Int = ast_node_child_at(arena, item, 2)
+    failures = failures + same(ast_node_name(arena, second), "y")
+    failures = failures + check(ast_node_start(arena, second) == 43)
+    failures = failures + check(ast_node_end(arena, second) == 44)
+    failures = failures + check(ast_node_has_flag(arena, second, ast_flag_public()) == false)
+    failures = failures + check(ast_node_has_flag(arena, second, ast_flag_opaque()))
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_struct_modifiers() -> Int {
+    // `data struct` and `extern struct` both stay `Struct` items, with the
+    // `data` / `extern` modifier flags from the Rust `StructDecl`.
+    let state: *mut U8 = parse_text("data struct P { x: Int } extern struct E { y: Int }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 2)
+    failures = failures + check(ast_arena_len(arena) == 4)
+    let data: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, data), "Struct")
+    failures = failures + same(ast_node_name(arena, data), "P")
+    failures = failures + check(ast_node_start(arena, data) == 0)
+    failures = failures + check(ast_node_end(arena, data) == 24)
+    failures = failures + check(ast_node_has_flag(arena, data, ast_flag_data()))
+    failures = failures + check(ast_node_has_flag(arena, data, ast_flag_extern()) == false)
+    let external: Int = parse_item_at(state, 1)
+    failures = failures + same(ast_node_name(arena, external), "E")
+    failures = failures + check(ast_node_start(arena, external) == 25)
+    failures = failures + check(ast_node_end(arena, external) == 51)
+    failures = failures + check(ast_node_has_flag(arena, external, ast_flag_extern()))
+    failures = failures + check(ast_node_has_flag(arena, external, ast_flag_data()) == false)
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_enum_item() -> Int {
+    // The three Rust variant shapes: unit, tuple and struct; struct payload
+    // fields are real `Field` nodes, tuple payload types are P3 type children.
+    let state: *mut U8 = parse_text("pub enum E { A, B(Int, Int), C { x: Int } }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 1)
+    failures = failures + check(ast_arena_len(arena) == 5)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, item), "Enum")
+    failures = failures + same(ast_node_name(arena, item), "E")
+    failures = failures + check(ast_node_start(arena, item) == 0)
+    failures = failures + check(ast_node_end(arena, item) == 43)
+    failures = failures + check(ast_node_aux_start(arena, item) == 9)
+    failures = failures + check(ast_node_aux_end(arena, item) == 10)
+    failures = failures + check(ast_node_has_flag(arena, item, ast_flag_public()))
+    failures = failures + check(ast_node_child_count(arena, item) == 3)
+    failures = failures + same(ast_node_child_label(arena, item, 0), "variant.0")
+    failures = failures + same(ast_node_child_label(arena, item, 2), "variant.2")
+    let first: Int = ast_node_child_at(arena, item, 0)
+    failures = failures + same(ast_node_kind_name(arena, first), "EnumVariant")
+    failures = failures + same(ast_node_name(arena, first), "A")
+    failures = failures + check(ast_node_detail(arena, first) == 1)
+    failures = failures + check(ast_node_child_count(arena, first) == 0)
+    let second: Int = ast_node_child_at(arena, item, 1)
+    failures = failures + same(ast_node_name(arena, second), "B")
+    failures = failures + check(ast_node_detail(arena, second) == 2)
+    failures = failures + check(ast_node_child_count(arena, second) == 0)
+    let third: Int = ast_node_child_at(arena, item, 2)
+    failures = failures + same(ast_node_name(arena, third), "C")
+    failures = failures + check(ast_node_detail(arena, third) == 3)
+    failures = failures + check(ast_node_child_count(arena, third) == 1)
+    failures = failures + same(ast_node_child_label(arena, third, 0), "field.0")
+    let field: Int = ast_node_child_at(arena, third, 0)
+    failures = failures + same(ast_node_kind_name(arena, field), "Field")
+    failures = failures + same(ast_node_name(arena, field), "x")
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_trait_item() -> Int {
+    // `fn f();` interface methods and bodiless `fn g() -> Int;` methods: both
+    // are `Function` children (body is forbidden/optional) with the method span
+    // starting at `fn`.
+    let state: *mut U8 = parse_text("pub trait T { fn f(); pub fn g() -> Int; }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 1)
+    failures = failures + check(ast_arena_len(arena) == 3)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, item), "Trait")
+    failures = failures + same(ast_node_name(arena, item), "T")
+    failures = failures + check(ast_node_end(arena, item) == 42)
+    failures = failures + check(ast_node_has_flag(arena, item, ast_flag_public()))
+    failures = failures + check(ast_node_child_count(arena, item) == 2)
+    failures = failures + same(ast_node_child_label(arena, item, 0), "method.0")
+    failures = failures + same(ast_node_child_label(arena, item, 1), "method.1")
+    let first: Int = ast_node_child_at(arena, item, 0)
+    failures = failures + same(ast_node_kind_name(arena, first), "Function")
+    failures = failures + same(ast_node_name(arena, first), "f")
+    failures = failures + check(ast_node_start(arena, first) == 14)
+    failures = failures + check(ast_node_end(arena, first) == 21)
+    failures = failures + check(ast_node_child_count(arena, first) == 0)
+    failures = failures + check(ast_node_has_flag(arena, first, ast_flag_public()) == false)
+    let second: Int = ast_node_child_at(arena, item, 1)
+    failures = failures + same(ast_node_name(arena, second), "g")
+    failures = failures + check(ast_node_has_flag(arena, second, ast_flag_public()))
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_impl_item() -> Int {
+    // Receiver methods: `ParamReceiver` detail 1 = `self`, span over the
+    // receiver tokens; type children (`target`, `trait_ty`) are P3.
+    let state: *mut U8 = parse_text("impl Foo { fn f(self) {} }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 1)
+    failures = failures + check(ast_arena_len(arena) == 4)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, item), "Impl")
+    failures = failures + check(ast_node_start(arena, item) == 0)
+    failures = failures + check(ast_node_end(arena, item) == 26)
+    failures = failures + check(ast_node_child_count(arena, item) == 1)
+    failures = failures + same(ast_node_child_label(arena, item, 0), "method.0")
+    let method: Int = ast_node_child_at(arena, item, 0)
+    failures = failures + same(ast_node_name(arena, method), "f")
+    failures = failures + check(ast_node_child_count(arena, method) == 2)
+    failures = failures + same(ast_node_child_label(arena, method, 0), "param.0")
+    failures = failures + same(ast_node_child_label(arena, method, 1), "body")
+    let param: Int = ast_node_child_at(arena, method, 0)
+    failures = failures + same(ast_node_kind_name(arena, param), "ParamReceiver")
+    failures = failures + check(ast_node_detail(arena, param) == 1)
+    failures = failures + check(ast_node_start(arena, param) == 16)
+    failures = failures + check(ast_node_end(arena, param) == 20)
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_impl_header() -> Int {
+    // `impl[T: Sized] Show for Foo where T: Copy`: generics, the where
+    // predicate (span on the bounded type) and a `var self` receiver.
+    let state: *mut U8 = parse_text("impl[T: Sized] Show for Foo where T: Copy { pub fn f(var self) -> Int { 1 } }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 1)
+    failures = failures + check(ast_arena_len(arena) == 10)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, item), "Impl")
+    failures = failures + check(ast_node_end(arena, item) == 77)
+    failures = failures + check(ast_node_child_count(arena, item) == 3)
+    failures = failures + same(ast_node_child_label(arena, item, 0), "generic.0")
+    failures = failures + same(ast_node_child_label(arena, item, 1), "where.0")
+    failures = failures + same(ast_node_child_label(arena, item, 2), "method.0")
+    let generic: Int = ast_node_child_at(arena, item, 0)
+    failures = failures + same(ast_node_name(arena, generic), "T")
+    let bound: Int = ast_node_child_at(arena, generic, 0)
+    failures = failures + same(ast_node_text(arena, ast_node_child_at(arena, bound, 0)), "Sized")
+    let predicate: Int = ast_node_child_at(arena, item, 1)
+    failures = failures + same(ast_node_kind_name(arena, predicate), "WherePredicate")
+    failures = failures + check(ast_node_start(arena, predicate) == 34)
+    failures = failures + check(ast_node_end(arena, predicate) == 35)
+    failures = failures + check(ast_node_child_count(arena, predicate) == 1)
+    let predicate_bound: Int = ast_node_child_at(arena, predicate, 0)
+    failures = failures + same(ast_node_text(arena, ast_node_child_at(arena, predicate_bound, 0)), "T")
+    let method: Int = ast_node_child_at(arena, item, 2)
+    failures = failures + same(ast_node_name(arena, method), "f")
+    failures = failures + check(ast_node_has_flag(arena, method, ast_flag_public()))
+    let param: Int = ast_node_child_at(arena, method, 0)
+    failures = failures + check(ast_node_detail(arena, param) == 2)
+    failures = failures + check(ast_node_start(arena, param) == 53)
+    failures = failures + check(ast_node_end(arena, param) == 61)
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_extend_item() -> Int {
+    let state: *mut U8 = parse_text("extend Foo { fn get(&self) -> Int { 1 } }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 1)
+    failures = failures + check(ast_arena_len(arena) == 4)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, item), "Extend")
+    failures = failures + check(ast_node_start(arena, item) == 0)
+    failures = failures + check(ast_node_end(arena, item) == 41)
+    failures = failures + check(ast_node_child_count(arena, item) == 1)
+    let method: Int = ast_node_child_at(arena, item, 0)
+    failures = failures + same(ast_node_name(arena, method), "get")
+    let param: Int = ast_node_child_at(arena, method, 0)
+    failures = failures + same(ast_node_kind_name(arena, param), "ParamReceiver")
+    failures = failures + check(ast_node_detail(arena, param) == 5)
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_receiver_forms() -> Int {
+    // The five Rust receiver kinds: self / var self / move self / &self / &mut self.
+    let state: *mut U8 = parse_text("impl Foo { fn a(self) {} fn b(var self) {} fn c(move self) {} fn d(&self) {} fn e(&mut self) {} }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 1)
+    failures = failures + check(ast_arena_len(arena) == 16)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + check(ast_node_child_count(arena, item) == 5)
+    failures = failures + check(ast_node_detail(arena, ast_node_child_at(arena, ast_node_child_at(arena, item, 0), 0)) == 1)
+    failures = failures + check(ast_node_detail(arena, ast_node_child_at(arena, ast_node_child_at(arena, item, 1), 0)) == 2)
+    failures = failures + check(ast_node_detail(arena, ast_node_child_at(arena, ast_node_child_at(arena, item, 2), 0)) == 3)
+    failures = failures + check(ast_node_detail(arena, ast_node_child_at(arena, ast_node_child_at(arena, item, 3), 0)) == 5)
+    failures = failures + check(ast_node_detail(arena, ast_node_child_at(arena, ast_node_child_at(arena, item, 4), 0)) == 4)
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_extern_forms() -> Int {
+    // Mixed extern shapes: ABI function (no body), `extern struct` and
+    // `extern enum`. The `ExternBlock` shape itself is a P2a test.
+    let state: *mut U8 = parse_text("extern \"C\" fn f(); extern struct E { x: Int } extern enum X { A }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 3)
+    failures = failures + check(ast_arena_len(arena) == 5)
+    let function: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, function), "Function")
+    failures = failures + same(ast_node_name(arena, function), "f")
+    failures = failures + same(ast_node_text(arena, function), "C")
+    failures = failures + check(ast_node_start(arena, function) == 0)
+    failures = failures + check(ast_node_end(arena, function) == 18)
+    failures = failures + check(ast_node_child_count(arena, function) == 0)
+    let structure: Int = parse_item_at(state, 1)
+    failures = failures + same(ast_node_kind_name(arena, structure), "Struct")
+    failures = failures + same(ast_node_name(arena, structure), "E")
+    failures = failures + check(ast_node_start(arena, structure) == 19)
+    failures = failures + check(ast_node_end(arena, structure) == 45)
+    failures = failures + check(ast_node_has_flag(arena, structure, ast_flag_extern()))
+    let enumeration: Int = parse_item_at(state, 2)
+    failures = failures + same(ast_node_kind_name(arena, enumeration), "Enum")
+    failures = failures + same(ast_node_name(arena, enumeration), "X")
+    failures = failures + check(ast_node_end(arena, enumeration) == 65)
+    failures = failures + check(ast_node_has_flag(arena, enumeration, ast_flag_extern()))
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_fn_generics() -> Int {
+    let state: *mut U8 = parse_text("fn f[T: Copy, U]() {}")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 1)
+    failures = failures + check(ast_arena_len(arena) == 6)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + check(ast_node_child_count(arena, item) == 3)
+    failures = failures + same(ast_node_child_label(arena, item, 0), "generic.0")
+    failures = failures + same(ast_node_child_label(arena, item, 1), "generic.1")
+    failures = failures + same(ast_node_child_label(arena, item, 2), "body")
+    let first: Int = ast_node_child_at(arena, item, 0)
+    failures = failures + same(ast_node_name(arena, first), "T")
+    failures = failures + check(ast_node_start(arena, first) == 5)
+    failures = failures + check(ast_node_end(arena, first) == 6)
+    failures = failures + check(ast_node_child_count(arena, first) == 1)
+    let bound: Int = ast_node_child_at(arena, first, 0)
+    failures = failures + same(ast_node_text(arena, ast_node_child_at(arena, bound, 0)), "Copy")
+    let second: Int = ast_node_child_at(arena, item, 1)
+    failures = failures + same(ast_node_name(arena, second), "U")
+    failures = failures + check(ast_node_start(arena, second) == 14)
+    failures = failures + check(ast_node_end(arena, second) == 15)
+    failures = failures + check(ast_node_child_count(arena, second) == 0)
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_field_type_scan() -> Int {
+    // Field/local types are token-scanned in P2b: `(Int, Int)`, `[Int; 2]` and
+    // `*mut U8` all end at the right `,` so the following fields keep their
+    // names and spans. Their type nodes are P3.
+    let state: *mut U8 = parse_text("struct S { a: (Int, Int), b: [Int; 2], c: *mut U8 }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 1)
+    failures = failures + check(ast_arena_len(arena) == 4)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + check(ast_node_child_count(arena, item) == 3)
+    failures = failures + same(ast_node_name(arena, ast_node_child_at(arena, item, 0)), "a")
+    failures = failures + check(ast_node_start(arena, ast_node_child_at(arena, item, 0)) == 11)
+    failures = failures + same(ast_node_name(arena, ast_node_child_at(arena, item, 1)), "b")
+    failures = failures + check(ast_node_start(arena, ast_node_child_at(arena, item, 1)) == 26)
+    failures = failures + same(ast_node_name(arena, ast_node_child_at(arena, item, 2)), "c")
+    failures = failures + check(ast_node_start(arena, ast_node_child_at(arena, item, 2)) == 39)
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_param_type_scan() -> Int {
+    let state: *mut U8 = parse_text("fn f(a: (Int, Int), b: Int) {}")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 1)
+    failures = failures + check(ast_arena_len(arena) == 4)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + check(ast_node_child_count(arena, item) == 3)
+    failures = failures + same(ast_node_child_label(arena, item, 0), "param.0")
+    failures = failures + same(ast_node_child_label(arena, item, 1), "param.1")
+    failures = failures + same(ast_node_name(arena, ast_node_child_at(arena, item, 0)), "a")
+    failures = failures + same(ast_node_name(arena, ast_node_child_at(arena, item, 1)), "b")
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_p2b_interface_mode() -> Int {
+    let state: *mut U8 = parse_interface_text("trait T { fn f(); } fn g();")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 2)
+    failures = failures + check(ast_arena_len(arena) == 3)
+    failures = failures + same(ast_node_kind_name(arena, parse_item_at(state, 0)), "Trait")
+    failures = failures + same(ast_node_kind_name(arena, parse_item_at(state, 1)), "Function")
+    failures = failures + same(ast_node_name(arena, parse_item_at(state, 1)), "g")
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_p2b_error_recovery() -> Int {
+    // Recovery cases: one bounded diagnostic per malformed construct and the
+    // next item still parses (no panic, no silent loss of the rest of the file).
+    var failures: Int = 0
+    let r1: *mut U8 = parse_text("struct S { a: } fn tail() {}")
+    let r1_arena: *mut U8 = parse_arena(r1)
+    failures = failures + check(parse_ok(r1) == false)
+    failures = failures + check(parse_error_count(r1) >= 1)
+    failures = failures + check(parse_item_count(r1) == 1)
+    failures = failures + same(ast_node_kind_name(r1_arena, parse_item_at(r1, 0)), "Function")
+    failures = failures + same(ast_node_name(r1_arena, parse_item_at(r1, 0)), "tail")
+    failures = failures + bounded(r1)
+    failures = failures + release(r1)
+    let r2: *mut U8 = parse_text("impl Foo { bob } fn tail() {}")
+    let r2_arena: *mut U8 = parse_arena(r2)
+    failures = failures + check(parse_ok(r2) == false)
+    failures = failures + check(parse_error_count(r2) >= 1)
+    failures = failures + check(parse_item_count(r2) == 2)
+    failures = failures + same(ast_node_kind_name(r2_arena, parse_item_at(r2, 0)), "Impl")
+    failures = failures + same(ast_node_name(r2_arena, parse_item_at(r2, 1)), "tail")
+    failures = failures + bounded(r2)
+    failures = failures + release(r2)
+    let r3: *mut U8 = parse_text("fn f() where T: { } fn g() {}")
+    let r3_arena: *mut U8 = parse_arena(r3)
+    failures = failures + check(parse_ok(r3) == false)
+    failures = failures + check(parse_error_count(r3) >= 1)
+    failures = failures + check(parse_item_count(r3) == 1)
+    failures = failures + same(ast_node_name(r3_arena, parse_item_at(r3, 0)), "g")
+    failures = failures + bounded(r3)
+    failures = failures + release(r3)
+    let r4: *mut U8 = parse_text("enum E { 1 } fn t() {}")
+    let r4_arena: *mut U8 = parse_arena(r4)
+    failures = failures + check(parse_ok(r4) == false)
+    failures = failures + check(parse_error_count(r4) >= 1)
+    failures = failures + check(parse_item_count(r4) == 1)
+    failures = failures + same(ast_node_name(r4_arena, parse_item_at(r4, 0)), "t")
+    failures = failures + bounded(r4)
+    failures = failures + release(r4)
+    let r5: *mut U8 = parse_text("trait T { fn (); } fn g() {}")
+    let r5_arena: *mut U8 = parse_arena(r5)
+    failures = failures + check(parse_ok(r5) == false)
+    failures = failures + check(parse_error_count(r5) >= 1)
+    failures = failures + check(parse_item_count(r5) == 1)
+    failures = failures + same(ast_node_name(r5_arena, parse_item_at(r5, 0)), "g")
+    failures = failures + bounded(r5)
+    failures = failures + release(r5)
     return failures
 }
 
@@ -517,14 +980,28 @@ fn main() -> Int {
     failures = failures + check_unclosed_lexeme()
     failures = failures + check_bad_token_streams()
     failures = failures + check_repeated_items()
-    failures = failures + check_skipped_item_kinds()
+    failures = failures + check_item_kinds_built()
     failures = failures + check_global_decls()
     failures = failures + check_type_aliases()
     failures = failures + check_extern_block()
-    failures = failures + check_extern_function_skips()
+    failures = failures + check_extern_function_item()
     failures = failures + check_p2a_interface_mode()
     failures = failures + check_p2a_error_recovery()
-    failures = failures + check_impl_skip_resumes()
+    failures = failures + check_impl_resumes()
+    failures = failures + check_struct_item()
+    failures = failures + check_struct_modifiers()
+    failures = failures + check_enum_item()
+    failures = failures + check_trait_item()
+    failures = failures + check_impl_item()
+    failures = failures + check_impl_header()
+    failures = failures + check_extend_item()
+    failures = failures + check_receiver_forms()
+    failures = failures + check_extern_forms()
+    failures = failures + check_fn_generics()
+    failures = failures + check_field_type_scan()
+    failures = failures + check_param_type_scan()
+    failures = failures + check_p2b_interface_mode()
+    failures = failures + check_p2b_error_recovery()
     failures = failures + check_error_cap()
     failures = failures + check_mark_reset()
     failures = failures + check_invalid_handle()

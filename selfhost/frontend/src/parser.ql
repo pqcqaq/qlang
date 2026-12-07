@@ -1,4 +1,4 @@
-// Self-hosted parser skeleton (B1 P1).
+// Self-hosted parser skeleton (B1 P1, item heads P2a / P2b).
 //
 // This file is the parser stage of the self-hosted frontend: it turns the L3
 // `LexOutput` token stream into an A0 arena (`src/ast.ql`) through the arena
@@ -21,18 +21,24 @@
 //   * mark/reset    - a save point over token pos, error count, overflow flag
 //                     and nesting depth, for the P2 backtracking work.
 //
-// Scope of P1 (`parse_module(mode)`):
+// Scope (`parse_module(mode)`), after the P1 / P2a / P2b slices:
 //
-//   * `mode = full`        - package / use / const / static / type / opaque /
-//                            extern block, plus fn with signature and a body
-//                            skipped by token balance (statements are P2b);
-//   * `mode = interface`   - the same, but a function body is optional.
+//   * item heads  - package / use / const / static / type / opaque / extern /
+//                   fn / struct / data struct / extern struct / enum /
+//                   extern enum / trait / impl / extend, each as one arena
+//                   node with its span, name span, flags and item children;
+//   * fn surface  - generic parameters and `where` bounds, parameters (regular
+//                   and receiver forms), the return-type spelling and the
+//                   body; trait / interface functions may omit the body;
+//   * `mode = full` / `mode = interface` - a plain function body is required in
+//                   full mode and optional in interface mode.
 //
-// Item kinds P2a does not model yet (struct, data struct, enum, trait, impl,
-// extend) are still skipped by token balance and produce no arena node. The
-// payload children P2a cannot build either (type expressions, initializers,
-// generic parameters, extern function signatures) are skipped with the item
-// node still recorded; P3 fills those children in. Nothing here ever panics:
+// Children still left to later slices: type expressions (`ty`, `ret`,
+// `target`, `trait_ty`, tuple payloads) are P3, initializers (`value`,
+// `default`) are P5; the token-balanced scans below only find where such a
+// spelling ends. Extern *block members* keep the P2a shape: a bare
+// `extern "abi" fn` is a `Function` item, an ABI block stays a leaf
+// `ExternBlock` with a member count and no children. Nothing here ever panics:
 // every loop that can stall forces progress, and the item driver has an
 // explicit guard counter.
 //
@@ -43,7 +49,7 @@
 package selfhost.frontend.parser
 
 use selfhost.frontend.ast.AstNodeKind as AstNodeKind
-use selfhost.frontend.ast.{arena_new as ast_arena_new, arena_node_add_flag as ast_arena_node_add_flag, arena_node_new as ast_arena_node_new, arena_node_push_child as ast_arena_node_push_child, arena_node_set_aux_span as ast_arena_node_set_aux_span, arena_node_set_detail as ast_arena_node_set_detail, arena_node_set_name as ast_arena_node_set_name, arena_node_set_span as ast_arena_node_set_span, arena_node_set_text as ast_arena_node_set_text, arena_release as ast_arena_release, flag_async as ast_flag_async, flag_opaque as ast_flag_opaque, flag_public as ast_flag_public, flag_unsafe as ast_flag_unsafe, level_kind_index as ast_kind_index}
+use selfhost.frontend.ast.{arena_new as ast_arena_new, arena_node_add_flag as ast_arena_node_add_flag, arena_node_new as ast_arena_node_new, arena_node_push_child as ast_arena_node_push_child, arena_node_set_aux_span as ast_arena_node_set_aux_span, arena_node_set_detail as ast_arena_node_set_detail, arena_node_set_name as ast_arena_node_set_name, arena_node_set_span as ast_arena_node_set_span, arena_node_set_text as ast_arena_node_set_text, arena_release as ast_arena_release, flag_async as ast_flag_async, flag_data as ast_flag_data, flag_extern as ast_flag_extern, flag_opaque as ast_flag_opaque, flag_public as ast_flag_public, flag_unsafe as ast_flag_unsafe, level_kind_index as ast_kind_index}
 use selfhost.frontend.lexer.LexOutput as LexOutput
 use selfhost.frontend.lexer.lex_new as lex_new
 use selfhost.frontend.token.{Token as Token, TokenKind as TokenKind, eof_token as token_eof_token, token_kind_name as token_kind_name}
@@ -104,6 +110,57 @@ const PARSER_ERR_GLOBAL: Int = 16
 const PARSER_ERR_TYPE_ALIAS: Int = 17
 
 const PARSER_ERR_EXTERN: Int = 18
+
+const PARSER_ERR_STRUCT: Int = 19
+
+const PARSER_ERR_ENUM: Int = 20
+
+const PARSER_ERR_TRAIT: Int = 21
+
+const PARSER_ERR_IMPL: Int = 22
+
+const PARSER_ERR_EXTEND: Int = 23
+
+const PARSER_ERR_FIELD: Int = 24
+
+const PARSER_ERR_VARIANT: Int = 25
+
+const PARSER_ERR_RECEIVER: Int = 26
+
+// ---- item body / type scan modes ------------------------------------------
+
+const PARSER_BODY_REQUIRED: Int = 1
+
+const PARSER_BODY_OPTIONAL: Int = 2
+
+/// A function body is forbidden (a bare `extern "abi" fn` declaration).
+const PARSER_BODY_FORBIDDEN: Int = 3
+
+/// Type scan stops at `,` and `=` (a parameter type or default value).
+const PARSER_TYPE_STOP_PARAM: Int = 1
+
+/// Type scan stops at `,` and `=` (a field type or default value).
+const PARSER_TYPE_STOP_FIELD: Int = 2
+
+/// Type scan stops at `where`, `{` and `;` (a return type).
+const PARSER_TYPE_STOP_RETURN: Int = 3
+
+/// Type scan stops at `for`, `where` and `{` (an impl / extend type).
+const PARSER_TYPE_STOP_IMPL: Int = 4
+
+/// Type scan stops at `:` (the target of a where predicate).
+const PARSER_TYPE_STOP_COLON: Int = 5
+
+/// Type scan stops at `,` and `)` (an enum tuple field type).
+const PARSER_TYPE_STOP_TUPLE: Int = 6
+
+// ---- enum variant shapes --------------------------------------------------
+
+const PARSER_VARIANT_UNIT: Int = 1
+
+const PARSER_VARIANT_TUPLE: Int = 2
+
+const PARSER_VARIANT_STRUCT: Int = 3
 
 // ---- records --------------------------------------------------------------
 
@@ -455,6 +512,69 @@ impl ParseState {
         let description: String = builder.finish()
         let freed: Int = free_string(text)
         return description
+    }
+
+    // ---- words ------------------------------------------------------------
+
+    /// True when the token at `index` is the identifier word `word` (`mut` is a
+    /// contextual word, not a keyword token, so it is matched by text).
+    fn word_at(&self, index: Int, word: String) -> Bool {
+        var matched: Bool = false
+        if self.token_at_index(index).kind() == TokenKind.Ident {
+            let text: String = self.token_text_at(index)
+            matched = text == word
+            let freed_text: Int = free_string(text)
+        }
+        let freed_word: Int = free_string(word)
+        return matched
+    }
+
+    /// True when the token after the cursor is the identifier word `word`.
+    fn next_word_is(&self, word: String) -> Bool {
+        return self.word_at(self.state_pos + 1, word)
+    }
+
+    /// True when `next_word_is("mut")` and the token after it is `self`.
+    fn mut_word_ahead(&self) -> Bool {
+        if !self.next_word_is("mut") {
+            return false
+        }
+        return self.nth_kind(2) == TokenKind.SelfKw
+    }
+
+    /// Consume the contextual `mut` word if it is at the cursor.
+    fn eat_mut_word(var self) -> Bool {
+        if self.next_word_is("mut") {
+            let consumed: Token = self.bump()
+            return true
+        }
+        return false
+    }
+
+    /// `&self` / `&mut self` lookahead: the reference parser's
+    /// `reference_receiver_ahead`.
+    fn reference_receiver_ahead(&self) -> Bool {
+        if self.nth_kind(1) == TokenKind.SelfKw {
+            return true
+        }
+        return self.mut_word_ahead()
+    }
+
+    /// True when the cursor starts one of the five receiver forms.
+    fn at_receiver_start(&self) -> Bool {
+        if self.at(TokenKind.SelfKw) {
+            return true
+        }
+        if self.at(TokenKind.Var) && self.nth_kind(1) == TokenKind.SelfKw {
+            return true
+        }
+        if self.at(TokenKind.MoveKw) && self.nth_kind(1) == TokenKind.SelfKw {
+            return true
+        }
+        if self.at(TokenKind.Amp) && self.reference_receiver_ahead() {
+            return true
+        }
+        return false
     }
 
     // ---- expect -----------------------------------------------------------
@@ -889,7 +1009,7 @@ impl ParseState {
         return path_id
     }
 
-    // ---- P2a items: const / static / type / extern ------------------------
+    // ---- globals / aliases / extern blocks (P2a) --------------------------
 
     /// Skip a type spelling by token balance.
     ///
@@ -967,10 +1087,9 @@ impl ParseState {
         return true
     }
 
-    /// Skip the rest of an item P2a does not model yet (an `extern "abi" fn`
-    /// without a block), by token balance, stopping at a depth-zero `;`, the
-    /// next item keyword, or the closing delimiter of an enclosing construct.
-    /// Never reports: the caller decides diagnostics.
+    /// Skip the rest of a malformed declaration by token balance, stopping at a
+    /// depth-zero `;`, the next item keyword, or the closing delimiter of an
+    /// enclosing construct. Never reports: the caller decides diagnostics.
     fn skip_item_tail(var self) -> Void {
         var depth: Int = 0
         var consumed: Int = 0
@@ -1081,10 +1200,10 @@ impl ParseState {
     /// `extern "abi" { [pub] [unsafe] fn ...; ... }`
     ///
     /// The block node carries the ABI text and the function count (`detail`).
-    /// Child `Function` nodes are P2b/P3 work; their signatures are skipped
-    /// for balance here. A bare `extern "abi" fn f();` is a `Function` item in
-    /// the Rust front end, so P2a skips it without a node *and* without a
-    /// diagnostic until P2b builds it.
+    /// Members inside the block are still skipped by token balance here (their
+    /// `Function` nodes are P3 work), so this node keeps its exact P2a shape.
+    /// A bare `extern "abi" [unsafe] fn f();` is a `Function` item in the Rust
+    /// front end and is recorded by `parse_extern_function` below.
     fn parse_extern_item(var self, item_start: Int, visibility: Int, is_async: Bool) -> Int {
         if is_async {
             self.push_error_here(PARSER_ERR_EXTERN, "`extern` items cannot be `async`")
@@ -1098,11 +1217,7 @@ impl ParseState {
         let consumed_abi: Token = self.bump()
         let abi_text: String = self.token_text_at(abi_index)
         if !self.at(TokenKind.LBrace) {
-            self.skip_item_tail()
-            if self.at(TokenKind.Semi) {
-                let consumed_semi: Token = self.bump()
-            }
-            return 0 - 1
+            return self.parse_extern_function(item_start, visibility, abi_text)
         }
         let consumed_open: Token = self.bump()
         var functions: Int = 0
@@ -1140,6 +1255,41 @@ impl ParseState {
         return block_id
     }
 
+    /// A bare `extern "abi" [unsafe] fn f(...);`: a `Function` item with the ABI
+    /// in `text`, no body child and a lenient trailing `;` (the reference ends
+    /// each extern declaration with `FunctionBodyMode::Forbidden` and eats a
+    /// missing `;` without a diagnostic).
+    fn parse_extern_function(var self, item_start: Int, visibility: Int, abi_text: String) -> Int {
+        var is_async: Bool = false
+        var is_unsafe: Bool = false
+        var modifying: Bool = true
+        while modifying {
+            if self.at(TokenKind.LegacyAsync) {
+                let error_start: Int = self.current_start()
+                let error_end: Int = self.current_end()
+                let consumed_async: Token = self.bump()
+                self.push_error_span(error_start, error_end, PARSER_ERR_ASYNC, "`async fn` was removed from the language: write `fn` and start work with `go f(args)`")
+                is_async = true
+            } else if self.at(TokenKind.Unsafe) && !is_unsafe {
+                let consumed_unsafe: Token = self.bump()
+                is_unsafe = true
+            } else {
+                modifying = false
+            }
+        }
+        if !self.at(TokenKind.Fn) {
+            self.fail_expected(PARSER_ERR_EXTERN, "expected `fn` after `extern` ABI string")
+            let freed_abi: Int = free_string(abi_text)
+            self.skip_item_tail()
+            if self.at(TokenKind.Semi) {
+                let consumed_semi: Token = self.bump()
+            }
+            return 0 - 1
+        }
+        let consumed_fn: Token = self.bump()
+        return self.parse_function_decl(item_start, visibility, is_async, is_unsafe, true, abi_text, PARSER_BODY_FORBIDDEN)
+    }
+
     /// Skip one extern function signature up to and including its `;` if present.
     ///
     /// `crates/ql-parser/src/parser/item.rs` ends each extern member with
@@ -1172,37 +1322,690 @@ impl ParseState {
         return
     }
 
-    // ---- items ------------------------------------------------------------
+    // ---- member recovery --------------------------------------------------
 
-    /// Skip an item P2a cannot represent yet, by token balance, and return
-    /// "no node" (struct, data struct, enum, trait, impl, extend).
-    fn skip_unknown_item(var self) -> Int {
-        let consumed_keyword: Token = self.bump()
+    /// Skip a malformed member up to the next `closing`, a `,` or the start of
+    /// a new item at depth zero, then mark the recovery point for the cascade
+    /// guard. Consumes at least one token when it recovers, so callers that
+    /// loop must still force progress; never recurses, so it always terminates.
+    fn skip_to_member_end(var self, closing: TokenKind) -> Void {
         var depth: Int = 0
-        var done: Bool = false
-        while !done && !self.at_eof() {
-            if depth == 0 && self.at_item_start() {
-                done = true
-            } else {
-                let kind: TokenKind = self.peek_kind()
-                if kind == TokenKind.LBrace || kind == TokenKind.LParen || kind == TokenKind.LBracket {
-                    let consumed_open: Token = self.bump()
-                    depth = depth + 1
-                } else if kind == TokenKind.RBrace || kind == TokenKind.RParen || kind == TokenKind.RBracket {
-                    let consumed_close: Token = self.bump()
-                    if depth > 0 {
-                        depth = depth - 1
-                    }
-                } else if depth == 0 && kind == TokenKind.Semi {
-                    let consumed_semi: Token = self.bump()
-                    done = true
+        while !self.at_eof() {
+            let kind: TokenKind = self.peek_kind()
+            if depth == 0 && (kind == closing || kind == TokenKind.Comma || self.at_item_start()) {
+                self.guard_cascade_here()
+                return
+            }
+            let consumed: Token = self.bump()
+            if kind == TokenKind.LBrace || kind == TokenKind.LParen || kind == TokenKind.LBracket {
+                depth = depth + 1
+            } else if kind == TokenKind.RBrace || kind == TokenKind.RParen || kind == TokenKind.RBracket {
+                if depth > 0 {
+                    depth = depth - 1
                 } else {
-                    let consumed: Token = self.bump()
+                    self.guard_cascade_here()
+                    return
                 }
             }
         }
-        return 0 - 1
+        return
     }
+
+    // ---- type spelling scan -----------------------------------------------
+
+    /// Skip one type spelling and report where it ends, without building a
+    /// type node (the type tree is P3 work).
+    ///
+    /// The scan stops at the `mode` terminator, at any unbalanced closing
+    /// delimiter, or at EOF; `[]` / `()` / `{}` groups are consumed whole, so
+    /// `[Int; 2]`, `(Int, Int)` and `fn(Int) -> Int` never stop it early.
+    /// Returns false when the cursor is already on a terminator (an empty type).
+    fn scan_type_tokens(var self, mode: Int) -> Bool {
+        var consumed: Int = 0
+        var done: Bool = false
+        while !done && !self.at_eof() {
+            let kind: TokenKind = self.peek_kind()
+            if kind == TokenKind.RBrace || kind == TokenKind.RParen || kind == TokenKind.RBracket {
+                done = true
+            } else if mode == PARSER_TYPE_STOP_PARAM && (kind == TokenKind.Comma || kind == TokenKind.Eq) {
+                done = true
+            } else if mode == PARSER_TYPE_STOP_FIELD && (kind == TokenKind.Comma || kind == TokenKind.Eq) {
+                done = true
+            } else if mode == PARSER_TYPE_STOP_TUPLE && kind == TokenKind.Comma {
+                done = true
+            } else if mode == PARSER_TYPE_STOP_RETURN && (kind == TokenKind.Where || kind == TokenKind.LBrace || kind == TokenKind.Semi) {
+                done = true
+            } else if mode == PARSER_TYPE_STOP_IMPL && (kind == TokenKind.For || kind == TokenKind.Where || kind == TokenKind.LBrace) {
+                done = true
+            } else if mode == PARSER_TYPE_STOP_COLON && kind == TokenKind.Colon {
+                done = true
+            } else if kind == TokenKind.LParen || kind == TokenKind.LBracket || kind == TokenKind.LBrace {
+                let closed_group: Bool = self.skip_group()
+                consumed = consumed + 1
+            } else {
+                let consumed_token: Token = self.bump()
+                consumed = consumed + 1
+            }
+        }
+        return consumed > 0
+    }
+
+    /// Body mode of a plain function: required in full mode, optional in
+    /// interface mode (trait methods and bare `extern` functions are optional
+    /// in both modes and pass `PARSER_BODY_OPTIONAL` explicitly).
+    fn function_body_mode(&self) -> Int {
+        if self.state_interface {
+            return PARSER_BODY_OPTIONAL
+        }
+        return PARSER_BODY_REQUIRED
+    }
+
+    // ---- generics / bounds / where ---------------------------------------
+
+    /// `[T: A + B, U]`: one `GenericParam` per parameter, `bound.N` children.
+    fn parse_generic_params(var self, parent: Int) -> Bool {
+        if !self.at(TokenKind.LBracket) {
+            return true
+        }
+        let consumed_open: Token = self.bump()
+        var index: Int = 0
+        while !self.at(TokenKind.RBracket) && !self.at_eof() {
+            let before: Int = self.state_pos
+            let name_index: Int = self.state_pos
+            if !self.expect_ident_bare(PARSER_ERR_GENERICS, "expected generic parameter name") {
+                self.skip_to_member_end(TokenKind.RBracket)
+                return false
+            }
+            let name_start: Int = self.token_start_at(name_index)
+            let name_end: Int = self.token_end_at(name_index)
+            let name_text: String = self.token_text_at(name_index)
+            let generic_id: Int = self.make_node(AstNodeKind.GenericParam, name_start, name_end)
+            let set_name: Bool = self.node_set_name(generic_id, name_text)
+            let set_aux: Bool = self.node_set_aux_span(generic_id, name_start, name_end)
+            if self.at(TokenKind.Colon) {
+                let consumed_colon: Token = self.bump()
+                if !self.parse_bound_list(generic_id) {
+                    self.skip_to_member_end(TokenKind.RBracket)
+                    return false
+                }
+            }
+            let label: String = self.index_label("generic.", index)
+            let pushed: Int = self.node_push_child(parent, label, generic_id)
+            index = index + 1
+            if !self.eat(TokenKind.Comma) {
+                break
+            }
+            if self.state_pos == before {
+                let forced: Token = self.bump()
+            }
+        }
+        if !self.expect(TokenKind.RBracket, PARSER_ERR_GENERICS, "expected `]` after generic parameters") {
+            return false
+        }
+        return true
+    }
+
+    /// `A + B + c.d`: one `Path` node per bound, pushed as `bound.N`.
+    fn parse_bound_list(var self, parent: Int) -> Bool {
+        var index: Int = 0
+        let first: Int = self.parse_path()
+        if first < 0 {
+            return false
+        }
+        let first_label: String = self.index_label("bound.", index)
+        let pushed_first: Int = self.node_push_child(parent, first_label, first)
+        index = index + 1
+        while self.at(TokenKind.Plus) {
+            let consumed_plus: Token = self.bump()
+            let next: Int = self.parse_path()
+            if next < 0 {
+                return false
+            }
+            let next_label: String = self.index_label("bound.", index)
+            let pushed_next: Int = self.node_push_child(parent, next_label, next)
+            index = index + 1
+        }
+        return true
+    }
+
+    /// `where T: A + B, U: C`: one `WherePredicate` per entry, pushed as
+    /// `where.N`. The predicate node spans its target type; the `target` type
+    /// child is P3 work and the `bound.N` children are `Path` nodes.
+    fn parse_where_clause(var self, parent: Int) -> Bool {
+        if !self.at(TokenKind.Where) {
+            return true
+        }
+        let consumed_where: Token = self.bump()
+        var index: Int = 0
+        while !self.at(TokenKind.LBrace) && !self.at(TokenKind.Semi) && !self.at(TokenKind.RParen) && !self.at(TokenKind.RBrace) && !self.at_eof() {
+            let before: Int = self.state_pos
+            let target_start: Int = self.current_start()
+            if !self.scan_type_tokens(PARSER_TYPE_STOP_COLON) {
+                self.fail_expected(PARSER_ERR_WHERE, "expected where predicate target type")
+                self.skip_to_member_end(TokenKind.LBrace)
+                return false
+            }
+            let target_end: Int = self.previous_end()
+            if !self.expect(TokenKind.Colon, PARSER_ERR_WHERE, "expected `:` in where predicate") {
+                self.skip_to_member_end(TokenKind.LBrace)
+                return false
+            }
+            let predicate_id: Int = self.make_node(AstNodeKind.WherePredicate, target_start, target_end)
+            if !self.parse_bound_list(predicate_id) {
+                self.skip_to_member_end(TokenKind.LBrace)
+                return false
+            }
+            let label: String = self.index_label("where.", index)
+            let pushed: Int = self.node_push_child(parent, label, predicate_id)
+            index = index + 1
+            if !self.eat(TokenKind.Comma) {
+                break
+            }
+            if self.state_pos == before {
+                let forced: Token = self.bump()
+            }
+        }
+        return true
+    }
+
+    // ---- parameters -------------------------------------------------------
+
+    /// One receiver form as a `ParamReceiver` node; `detail` is the receiver
+    /// code (1 readonly / 2 mutable / 3 move / 4 exclusive / 5 shared).
+    fn parse_receiver_param(var self) -> Int {
+        let start: Int = self.current_start()
+        var code: Int = 1
+        if self.at(TokenKind.Var) {
+            let consumed_var: Token = self.bump()
+            code = 2
+        } else if self.at(TokenKind.MoveKw) {
+            let consumed_move: Token = self.bump()
+            code = 3
+        } else if self.at(TokenKind.Amp) {
+            let consumed_amp: Token = self.bump()
+            if self.eat_mut_word() {
+                code = 4
+            } else {
+                code = 5
+            }
+        }
+        if !self.expect(TokenKind.SelfKw, PARSER_ERR_RECEIVER, "expected `self` in receiver") {
+            return 0 - 1
+        }
+        let end: Int = self.previous_end()
+        let receiver_id: Int = self.make_node(AstNodeKind.ParamReceiver, start, end)
+        let set_detail: Bool = self.node_set_detail(receiver_id, code)
+        return receiver_id
+    }
+
+    /// `( param, ... )`: receiver forms and `name: Type [= default]`, pushed as
+    /// `param.N`. The `ty` / `default` children are P3 / P5 work.
+    fn parse_param_list(var self, parent: Int) -> Bool {
+        let consumed_open: Token = self.bump()
+        var index: Int = 0
+        while !self.at(TokenKind.RParen) && !self.at_eof() {
+            let before: Int = self.state_pos
+            if self.at_receiver_start() {
+                let receiver_id: Int = self.parse_receiver_param()
+                if receiver_id < 0 {
+                    self.skip_to_member_end(TokenKind.RParen)
+                    return false
+                }
+                let receiver_label: String = self.index_label("param.", index)
+                let pushed_receiver: Int = self.node_push_child(parent, receiver_label, receiver_id)
+                index = index + 1
+            } else {
+                let name_index: Int = self.state_pos
+                if !self.expect_ident_bare(PARSER_ERR_PARAMS, "expected parameter name") {
+                    self.skip_to_member_end(TokenKind.RParen)
+                    return false
+                }
+                let name_start: Int = self.token_start_at(name_index)
+                let name_end: Int = self.token_end_at(name_index)
+                let name_text: String = self.token_text_at(name_index)
+                let param_id: Int = self.make_node(AstNodeKind.ParamRegular, name_start, name_end)
+                let set_name: Bool = self.node_set_name(param_id, name_text)
+                let set_aux: Bool = self.node_set_aux_span(param_id, name_start, name_end)
+                let param_label: String = self.index_label("param.", index)
+                let pushed_param: Int = self.node_push_child(parent, param_label, param_id)
+                index = index + 1
+                if !self.expect(TokenKind.Colon, PARSER_ERR_PARAMS, "expected `:` after parameter name") {
+                    self.skip_to_member_end(TokenKind.RParen)
+                    return false
+                }
+                if !self.scan_type_tokens(PARSER_TYPE_STOP_PARAM) {
+                    self.fail_expected(PARSER_ERR_PARAMS, "expected parameter type")
+                    self.skip_to_member_end(TokenKind.RParen)
+                    return false
+                }
+                if self.at(TokenKind.Eq) {
+                    let consumed_eq: Token = self.bump()
+                    if !self.scan_type_tokens(PARSER_TYPE_STOP_PARAM) {
+                        self.fail_expected(PARSER_ERR_PARAMS, "expected default parameter value")
+                        self.skip_to_member_end(TokenKind.RParen)
+                        return false
+                    }
+                }
+            }
+            if !self.eat(TokenKind.Comma) {
+                break
+            }
+            if self.state_pos == before {
+                let forced: Token = self.bump()
+            }
+        }
+        if !self.expect(TokenKind.RParen, PARSER_ERR_PARAMS, "expected `)` after parameter list") {
+            return false
+        }
+        return true
+    }
+
+    // ---- struct / field ---------------------------------------------------
+
+    /// `opaque` or `pub [opaque]` before a field name; true when the field is
+    /// opaque (the reference stores `is_pub = !is_opaque`).
+    fn eat_opaque_field_modifier(var self) -> Bool {
+        if self.eat(TokenKind.Opaque) {
+            return true
+        }
+        let consumed_pub: Bool = self.eat(TokenKind.Pub)
+        return self.eat(TokenKind.Opaque)
+    }
+
+    /// `{ field: Type [= default], ... }` up to (not including) the `}`.
+    ///
+    /// Each field is a `Field` node whose span is its name span (the reference
+    /// dump anchors the field at the name) and carries the public flag.
+    fn parse_field_list(var self, parent: Int) -> Bool {
+        var index: Int = 0
+        while !self.at(TokenKind.RBrace) && !self.at_eof() {
+            let before: Int = self.state_pos
+            let is_opaque: Bool = self.eat_opaque_field_modifier()
+            let name_index: Int = self.state_pos
+            if !self.expect_ident_bare(PARSER_ERR_FIELD, "expected field name") {
+                self.skip_to_member_end(TokenKind.RBrace)
+                return false
+            }
+            let name_start: Int = self.token_start_at(name_index)
+            let name_end: Int = self.token_end_at(name_index)
+            let name_text: String = self.token_text_at(name_index)
+            let field_id: Int = self.make_node(AstNodeKind.Field, name_start, name_end)
+            let set_name: Bool = self.node_set_name(field_id, name_text)
+            let set_aux: Bool = self.node_set_aux_span(field_id, name_start, name_end)
+            if !is_opaque {
+                let added_public: Bool = self.node_add_flag(field_id, ast_flag_public())
+            }
+            let label: String = self.index_label("field.", index)
+            let pushed: Int = self.node_push_child(parent, label, field_id)
+            index = index + 1
+            if !self.expect(TokenKind.Colon, PARSER_ERR_FIELD, "expected `:` after field name") {
+                self.skip_to_member_end(TokenKind.RBrace)
+                return false
+            }
+            if !self.scan_type_tokens(PARSER_TYPE_STOP_FIELD) {
+                self.fail_expected(PARSER_ERR_FIELD, "expected field type")
+                self.skip_to_member_end(TokenKind.RBrace)
+                return false
+            }
+            if self.at(TokenKind.Eq) {
+                let consumed_eq: Token = self.bump()
+                if !self.scan_type_tokens(PARSER_TYPE_STOP_FIELD) {
+                    self.fail_expected(PARSER_ERR_FIELD, "expected field default value")
+                    self.skip_to_member_end(TokenKind.RBrace)
+                    return false
+                }
+            }
+            if !self.eat(TokenKind.Comma) {
+                break
+            }
+            if self.state_pos == before {
+                let forced: Token = self.bump()
+            }
+        }
+        return true
+    }
+
+    // ---- struct item ------------------------------------------------------
+
+    /// `[pub] [extern] [data] struct Name[G] { fields }`.
+    fn parse_struct_item(var self, item_start: Int, visibility: Int, is_extern: Bool, is_data: Bool) -> Int {
+        let name_index: Int = self.state_pos
+        if !self.expect_ident_bare(PARSER_ERR_STRUCT, "expected struct name") {
+            return 0 - 1
+        }
+        let name_start: Int = self.token_start_at(name_index)
+        let name_end: Int = self.token_end_at(name_index)
+        let name_text: String = self.token_text_at(name_index)
+        let struct_id: Int = self.make_node(AstNodeKind.Struct, item_start, name_end)
+        let set_name: Bool = self.node_set_name(struct_id, name_text)
+        let set_aux: Bool = self.node_set_aux_span(struct_id, name_start, name_end)
+        if visibility != 0 {
+            let added_public: Bool = self.node_add_flag(struct_id, ast_flag_public())
+        }
+        if is_extern {
+            let added_extern: Bool = self.node_add_flag(struct_id, ast_flag_extern())
+        }
+        if is_data {
+            let added_data: Bool = self.node_add_flag(struct_id, ast_flag_data())
+        }
+        if !self.parse_generic_params(struct_id) {
+            return 0 - 1
+        }
+        if !self.expect(TokenKind.LBrace, PARSER_ERR_STRUCT, "expected `{` after struct name") {
+            return 0 - 1
+        }
+        if !self.parse_field_list(struct_id) {
+            return 0 - 1
+        }
+        if !self.expect(TokenKind.RBrace, PARSER_ERR_STRUCT, "expected `}` after struct fields") {
+            return 0 - 1
+        }
+        let set_span: Bool = self.node_set_span(struct_id, item_start, self.previous_end())
+        return struct_id
+    }
+
+    // ---- enum item --------------------------------------------------------
+
+    /// One enum variant: `Name`, `Name(Type, ...)` or `Name { fields }`.
+    ///
+    /// `detail` records the shape (`PARSER_VARIANT_UNIT` / `_TUPLE` / `_STRUCT`);
+    /// tuple payload types are P3 work, struct payloads push real `Field` nodes.
+    fn parse_enum_variant(var self, parent: Int, index: Int) -> Bool {
+        let name_index: Int = self.state_pos
+        if !self.expect_ident_bare(PARSER_ERR_VARIANT, "expected enum variant name") {
+            self.skip_to_member_end(TokenKind.RBrace)
+            return false
+        }
+        let name_start: Int = self.token_start_at(name_index)
+        let name_end: Int = self.token_end_at(name_index)
+        let name_text: String = self.token_text_at(name_index)
+        let variant_id: Int = self.make_node(AstNodeKind.EnumVariant, name_start, name_end)
+        let set_name: Bool = self.node_set_name(variant_id, name_text)
+        let set_aux: Bool = self.node_set_aux_span(variant_id, name_start, name_end)
+        var shape: Int = PARSER_VARIANT_UNIT
+        if self.at(TokenKind.LParen) {
+            shape = PARSER_VARIANT_TUPLE
+            let consumed_open: Token = self.bump()
+            while !self.at(TokenKind.RParen) && !self.at_eof() {
+                let before: Int = self.state_pos
+                if !self.scan_type_tokens(PARSER_TYPE_STOP_TUPLE) {
+                    self.fail_expected(PARSER_ERR_VARIANT, "expected tuple field type")
+                    self.skip_to_member_end(TokenKind.RParen)
+                    return false
+                }
+                if !self.eat(TokenKind.Comma) {
+                    break
+                }
+                if self.state_pos == before {
+                    let forced: Token = self.bump()
+                }
+            }
+            if !self.expect(TokenKind.RParen, PARSER_ERR_VARIANT, "expected `)` after enum tuple fields") {
+                return false
+            }
+        } else if self.at(TokenKind.LBrace) {
+            shape = PARSER_VARIANT_STRUCT
+            let consumed_fields_open: Token = self.bump()
+            if !self.parse_field_list(variant_id) {
+                return false
+            }
+            if !self.expect(TokenKind.RBrace, PARSER_ERR_VARIANT, "expected `}` after enum named fields") {
+                return false
+            }
+        }
+        let set_detail: Bool = self.node_set_detail(variant_id, shape)
+        let label: String = self.index_label("variant.", index)
+        let pushed: Int = self.node_push_child(parent, label, variant_id)
+        return true
+    }
+
+    /// `[pub] [extern] enum Name[G] { A, B(Int), C { x: Int } }`.
+    fn parse_enum_item(var self, item_start: Int, visibility: Int, is_extern: Bool) -> Int {
+        let name_index: Int = self.state_pos
+        if !self.expect_ident_bare(PARSER_ERR_ENUM, "expected enum name") {
+            return 0 - 1
+        }
+        let name_start: Int = self.token_start_at(name_index)
+        let name_end: Int = self.token_end_at(name_index)
+        let name_text: String = self.token_text_at(name_index)
+        let enum_id: Int = self.make_node(AstNodeKind.Enum, item_start, name_end)
+        let set_name: Bool = self.node_set_name(enum_id, name_text)
+        let set_aux: Bool = self.node_set_aux_span(enum_id, name_start, name_end)
+        if visibility != 0 {
+            let added_public: Bool = self.node_add_flag(enum_id, ast_flag_public())
+        }
+        if is_extern {
+            let added_extern: Bool = self.node_add_flag(enum_id, ast_flag_extern())
+        }
+        if !self.parse_generic_params(enum_id) {
+            return 0 - 1
+        }
+        if !self.expect(TokenKind.LBrace, PARSER_ERR_ENUM, "expected `{` after enum name") {
+            return 0 - 1
+        }
+        var index: Int = 0
+        while !self.at(TokenKind.RBrace) && !self.at_eof() {
+            let before: Int = self.state_pos
+            if !self.parse_enum_variant(enum_id, index) {
+                return 0 - 1
+            }
+            index = index + 1
+            if !self.eat(TokenKind.Comma) {
+                break
+            }
+            if self.state_pos == before {
+                let forced: Token = self.bump()
+            }
+        }
+        if !self.expect(TokenKind.RBrace, PARSER_ERR_ENUM, "expected `}` after enum body") {
+            return 0 - 1
+        }
+        let set_span: Bool = self.node_set_span(enum_id, item_start, self.previous_end())
+        return enum_id
+    }
+
+    // ---- trait / impl / extend -------------------------------------------
+
+    /// `[pub] trait Name[G] { [pub] fn ...; }`.
+    fn parse_trait_item(var self, item_start: Int, visibility: Int) -> Int {
+        let name_index: Int = self.state_pos
+        if !self.expect_ident_bare(PARSER_ERR_TRAIT, "expected trait name") {
+            return 0 - 1
+        }
+        let name_start: Int = self.token_start_at(name_index)
+        let name_end: Int = self.token_end_at(name_index)
+        let name_text: String = self.token_text_at(name_index)
+        let trait_id: Int = self.make_node(AstNodeKind.Trait, item_start, name_end)
+        let set_name: Bool = self.node_set_name(trait_id, name_text)
+        let set_aux: Bool = self.node_set_aux_span(trait_id, name_start, name_end)
+        if visibility != 0 {
+            let added_public: Bool = self.node_add_flag(trait_id, ast_flag_public())
+        }
+        if !self.parse_generic_params(trait_id) {
+            return 0 - 1
+        }
+        if !self.expect(TokenKind.LBrace, PARSER_ERR_TRAIT, "expected `{` after trait name") {
+            return 0 - 1
+        }
+        if !self.parse_method_list(trait_id, PARSER_ERR_TRAIT, PARSER_BODY_OPTIONAL) {
+            return 0 - 1
+        }
+        let set_span: Bool = self.node_set_span(trait_id, item_start, self.previous_end())
+        return trait_id
+    }
+
+    /// `impl[G] Type` or `impl[G] Trait for Type`, then `where`, then methods.
+    /// The `trait_ty` / `target` type children are P3 work; the impl node has no
+    /// name, so the span is the item span.
+    fn parse_impl_item(var self, item_start: Int) -> Int {
+        let impl_id: Int = self.make_node(AstNodeKind.Impl, item_start, item_start)
+        if !self.parse_generic_params(impl_id) {
+            return 0 - 1
+        }
+        if !self.scan_type_tokens(PARSER_TYPE_STOP_IMPL) {
+            self.fail_expected(PARSER_ERR_IMPL, "expected type after `impl`")
+            return 0 - 1
+        }
+        if self.at(TokenKind.For) {
+            let consumed_for: Token = self.bump()
+            if !self.scan_type_tokens(PARSER_TYPE_STOP_IMPL) {
+                self.fail_expected(PARSER_ERR_IMPL, "expected type after `for` in impl header")
+                return 0 - 1
+            }
+        }
+        if !self.parse_where_clause(impl_id) {
+            return 0 - 1
+        }
+        if !self.expect(TokenKind.LBrace, PARSER_ERR_IMPL, "expected `{` after impl header") {
+            return 0 - 1
+        }
+        if !self.parse_method_list(impl_id, PARSER_ERR_IMPL, self.function_body_mode()) {
+            return 0 - 1
+        }
+        let set_span: Bool = self.node_set_span(impl_id, item_start, self.previous_end())
+        return impl_id
+    }
+
+    /// `extend[G] Type where ... { methods }`. A `[` at the cursor opens a
+    /// generic parameter list only when the brackets hold a parameter list;
+    /// `extend [Int; 2]` must read the bracket as the array type instead
+    /// (`extend_generics_ahead` mirrors the reference parser's backtracking).
+    fn parse_extend_item(var self, item_start: Int) -> Int {
+        let extend_id: Int = self.make_node(AstNodeKind.Extend, item_start, item_start)
+        if self.at(TokenKind.LBracket) && self.extend_generics_ahead() {
+            if !self.parse_generic_params(extend_id) {
+                return 0 - 1
+            }
+        }
+        if !self.scan_type_tokens(PARSER_TYPE_STOP_IMPL) {
+            self.fail_expected(PARSER_ERR_EXTEND, "expected type after `extend`")
+            return 0 - 1
+        }
+        if !self.parse_where_clause(extend_id) {
+            return 0 - 1
+        }
+        if !self.expect(TokenKind.LBrace, PARSER_ERR_EXTEND, "expected `{` after extend type") {
+            return 0 - 1
+        }
+        if !self.parse_method_list(extend_id, PARSER_ERR_EXTEND, self.function_body_mode()) {
+            return 0 - 1
+        }
+        let set_span: Bool = self.node_set_span(extend_id, item_start, self.previous_end())
+        return extend_id
+    }
+
+    /// Lookahead for `extend`: true when the `[` at the cursor starts a generic
+    /// parameter list (`[T]`, `[T: A + B, U]`) and false when it starts an array
+    /// type (`[Int; 2]`). Pure lookahead: consumes nothing and reports nothing.
+    fn extend_generics_ahead(&self) -> Bool {
+        var offset: Int = 1
+        var guard: Int = 0
+        while guard < 256 {
+            let kind: TokenKind = self.nth_kind(offset)
+            if kind == TokenKind.RBracket {
+                return true
+            }
+            if kind != TokenKind.Ident {
+                return false
+            }
+            offset = offset + 1
+            if self.nth_kind(offset) == TokenKind.Colon {
+                offset = offset + 1
+                if self.nth_kind(offset) != TokenKind.Ident {
+                    return false
+                }
+                offset = self.skip_lookahead_path(offset)
+                while self.nth_kind(offset) == TokenKind.Plus {
+                    offset = offset + 1
+                    if self.nth_kind(offset) != TokenKind.Ident {
+                        return false
+                    }
+                    offset = self.skip_lookahead_path(offset)
+                }
+            }
+            if self.nth_kind(offset) == TokenKind.Comma {
+                offset = offset + 1
+            } else if self.nth_kind(offset) == TokenKind.RBracket {
+                return true
+            } else {
+                return false
+            }
+            guard = guard + 1
+        }
+        return false
+    }
+
+    /// Advance a lookahead offset past `ident { . ident }` and return the offset
+    /// of the token after the path.
+    fn skip_lookahead_path(&self, offset: Int) -> Int {
+        var cursor: Int = offset + 1
+        while self.nth_kind(cursor) == TokenKind.Dot {
+            cursor = cursor + 1
+            if self.nth_kind(cursor) != TokenKind.Ident {
+                return cursor
+            }
+            cursor = cursor + 1
+        }
+        return cursor
+    }
+
+    /// `{ [pub] fn ... }` up to (not including) the closing `}`: one method per
+    /// `Function` node, pushed as `method.N`. Trait methods are optional-bodied;
+    /// impl / extend methods required in full mode, optional in interface mode.
+    fn parse_method_list(var self, parent: Int, code: Int, body_mode: Int) -> Bool {
+        var index: Int = 0
+        while !self.at(TokenKind.RBrace) && !self.at_eof() {
+            let before: Int = self.state_pos
+            var visibility: Int = 0
+            if self.eat(TokenKind.Pub) {
+                visibility = 1
+            }
+            var is_async: Bool = false
+            var is_unsafe: Bool = false
+            var modifying: Bool = true
+            while modifying {
+                if self.at(TokenKind.LegacyAsync) {
+                    let error_start: Int = self.current_start()
+                    let error_end: Int = self.current_end()
+                    let consumed_async: Token = self.bump()
+                    self.push_error_span(error_start, error_end, PARSER_ERR_ASYNC, "`async fn` was removed from the language: write `fn` and start work with `go f(args)`")
+                    is_async = true
+                } else if self.at(TokenKind.Unsafe) && !is_unsafe {
+                    let consumed_unsafe: Token = self.bump()
+                    is_unsafe = true
+                } else {
+                    modifying = false
+                }
+            }
+            if self.at(TokenKind.Fn) {
+                let function_start: Int = self.current_start()
+                let consumed_fn: Token = self.bump()
+                let empty_abi: String = empty_string()
+                let method_id: Int = self.parse_function_decl(function_start, visibility, is_async, is_unsafe, false, empty_abi, body_mode)
+                if method_id < 0 {
+                    return false
+                }
+                let label: String = self.index_label("method.", index)
+                let pushed: Int = self.node_push_child(parent, label, method_id)
+                index = index + 1
+                if self.at(TokenKind.Semi) {
+                    let consumed_semi: Token = self.bump()
+                }
+            } else {
+                self.fail_expected(code, "expected `fn` in block body")
+                self.skip_to_member_end(TokenKind.RBrace)
+            }
+            if self.state_pos == before {
+                let forced: Token = self.bump()
+            }
+        }
+        if !self.expect(TokenKind.RBrace, code, "expected `}` after block body") {
+            return false
+        }
+        return true
+    }
+
+    // ---- items ------------------------------------------------------------
 
     fn parse_item(var self) -> Int {
         let start: Int = self.current_start()
@@ -1229,7 +2032,9 @@ impl ParseState {
         }
         if self.at(TokenKind.Fn) {
             let consumed_fn: Token = self.bump()
-            return self.parse_function_decl(start, visibility, is_async, is_unsafe)
+            let empty_abi: String = empty_string()
+            let body_mode: Int = self.function_body_mode()
+            return self.parse_function_decl(start, visibility, is_async, is_unsafe, false, empty_abi, body_mode)
         }
         if self.at(TokenKind.Const) {
             let consumed_const: Token = self.bump()
@@ -1250,16 +2055,49 @@ impl ParseState {
             }
             return self.parse_type_alias(start, visibility, true)
         }
-        if self.at(TokenKind.Extern) {
-            // `extern struct` / `extern data struct` / `extern enum` are P2b.
-            if self.nth_kind(1) == TokenKind.Struct || self.nth_kind(1) == TokenKind.Data || self.nth_kind(1) == TokenKind.Enum {
-                return self.skip_unknown_item()
-            }
-            let consumed_extern: Token = self.bump()
-            return self.parse_extern_item(start, visibility, is_async)
+        if self.at(TokenKind.Struct) {
+            let consumed_struct: Token = self.bump()
+            return self.parse_struct_item(start, visibility, false, false)
         }
-        if self.at(TokenKind.Struct) || self.at(TokenKind.Data) || self.at(TokenKind.Enum) || self.at(TokenKind.Trait) || self.at(TokenKind.Impl) || self.at(TokenKind.Extend) {
-            return self.skip_unknown_item()
+        if self.at(TokenKind.Data) {
+            let consumed_data: Token = self.bump()
+            if !self.expect(TokenKind.Struct, PARSER_ERR_STRUCT, "expected `struct` after `data` (`data` is a reserved keyword: `data struct` declares a copyable struct)") {
+                return 0 - 1
+            }
+            return self.parse_struct_item(start, visibility, false, true)
+        }
+        if self.at(TokenKind.Enum) {
+            let consumed_enum: Token = self.bump()
+            return self.parse_enum_item(start, visibility, false)
+        }
+        if self.at(TokenKind.Trait) {
+            let consumed_trait: Token = self.bump()
+            return self.parse_trait_item(start, visibility)
+        }
+        if self.at(TokenKind.Impl) {
+            let consumed_impl: Token = self.bump()
+            return self.parse_impl_item(start)
+        }
+        if self.at(TokenKind.Extend) {
+            let consumed_extend: Token = self.bump()
+            return self.parse_extend_item(start)
+        }
+        if self.at(TokenKind.Extern) {
+            let consumed_extern: Token = self.bump()
+            // `extern struct` / `extern data struct` / `extern enum`: no ABI
+            // string, a bridge-copied layout type (`is_extern` flag).
+            if self.at(TokenKind.Struct) || self.at(TokenKind.Data) {
+                let is_data: Bool = self.eat(TokenKind.Data)
+                if !self.expect(TokenKind.Struct, PARSER_ERR_STRUCT, "expected `struct` after `extern data`") {
+                    return 0 - 1
+                }
+                return self.parse_struct_item(start, visibility, true, is_data)
+            }
+            if self.at(TokenKind.Enum) {
+                let consumed_enum: Token = self.bump()
+                return self.parse_enum_item(start, visibility, true)
+            }
+            return self.parse_extern_item(start, visibility, is_async)
         }
         if is_async || is_unsafe {
             self.push_error_here(PARSER_ERR_ITEM_MODIFIER, "expected `fn` after item modifier")
@@ -1269,20 +2107,42 @@ impl ParseState {
         return 0 - 1
     }
 
-    fn parse_function_decl(var self, item_start: Int, visibility: Int, is_async: Bool, is_unsafe: Bool) -> Int {
+    /// `[vis] [async] [unsafe] fn NAME[G](params) -> Ret where ...` plus a body.
+    ///
+    /// The declaration node is created right after the name, then the children
+    /// are pushed in the reference dump order: `generic.N`, `param.N`, `where.N`,
+    /// `body`. The return type spelling is scanned but its `ret` type node is
+    /// P3 work. `text` carries the ABI string of an `extern "abi" fn` only.
+    fn parse_function_decl(var self, item_start: Int, visibility: Int, is_async: Bool, is_unsafe: Bool, has_abi: Bool, abi: String, body_mode: Int) -> Int {
         let name_index: Int = self.state_pos
         if !self.expect_ident_bare(PARSER_ERR_FUNCTION_NAME, "expected function name") {
+            let freed_abi: Int = free_string(abi)
             return 0 - 1
         }
         let name_start: Int = self.token_start_at(name_index)
         let name_end: Int = self.token_end_at(name_index)
         let name_text: String = self.token_text_at(name_index)
-        if !self.skip_generic_params() {
+        let function_id: Int = self.make_node(AstNodeKind.Function, item_start, name_end)
+        let set_name: Bool = self.node_set_name(function_id, name_text)
+        let set_aux: Bool = self.node_set_aux_span(function_id, name_start, name_end)
+        if visibility != 0 {
+            let added_public: Bool = self.node_add_flag(function_id, ast_flag_public())
+        }
+        if is_async {
+            let added_async: Bool = self.node_add_flag(function_id, ast_flag_async())
+        }
+        if is_unsafe {
+            let added_unsafe: Bool = self.node_add_flag(function_id, ast_flag_unsafe())
+        }
+        if has_abi {
+            let set_text: Bool = self.node_set_text(function_id, abi)
+        }
+        let freed_abi: Int = free_string(abi)
+        if !self.parse_generic_params(function_id) {
             return 0 - 1
         }
         if self.at(TokenKind.LParen) {
-            if !self.skip_group() {
-                self.fail_expected(PARSER_ERR_PARAMS, "expected `)` after parameter list")
+            if !self.parse_param_list(function_id) {
                 return 0 - 1
             }
         } else {
@@ -1291,15 +2151,20 @@ impl ParseState {
         }
         if self.at(TokenKind.Arrow) {
             let consumed_arrow: Token = self.bump()
-            if !self.skip_return_type() {
+            if !self.scan_type_tokens(PARSER_TYPE_STOP_RETURN) {
+                self.fail_expected(PARSER_ERR_RETURN_TYPE, "expected return type after `->`")
                 return 0 - 1
             }
         }
-        if !self.skip_where_clause() {
+        if !self.parse_where_clause(function_id) {
             return 0 - 1
         }
         var body: Int = 0 - 1
         if self.at(TokenKind.LBrace) {
+            if body_mode == PARSER_BODY_FORBIDDEN {
+                self.fail_expected(PARSER_ERR_BODY, "functions declared with an ABI cannot have a body")
+                return 0 - 1
+            }
             if self.state_interface {
                 let closed_interface: Bool = self.skip_block_tokens(0)
                 if !closed_interface {
@@ -1311,27 +2176,16 @@ impl ParseState {
                     return 0 - 1
                 }
             }
-        } else if !self.state_interface {
+        } else if body_mode == PARSER_BODY_REQUIRED && !self.state_interface {
             self.fail_expected(PARSER_ERR_BODY, "expected `{` to start block")
             return 0 - 1
         } else if self.at(TokenKind.Semi) {
             let consumed_semi_body: Token = self.bump()
         }
-        let end: Int = self.previous_end()
-        let function_id: Int = self.make_node(AstNodeKind.Function, item_start, end)
-        let set_name: Bool = self.node_set_name(function_id, name_text)
-        if visibility != 0 {
-            let added: Bool = self.node_add_flag(function_id, ast_flag_public())
-        }
-        if is_async {
-            let added: Bool = self.node_add_flag(function_id, ast_flag_async())
-        }
-        if is_unsafe {
-            let added: Bool = self.node_add_flag(function_id, ast_flag_unsafe())
-        }
         if body >= 0 {
             let pushed: Int = self.node_push_child(function_id, "body", body)
         }
+        let set_span: Bool = self.node_set_span(function_id, item_start, self.previous_end())
         return function_id
     }
 
@@ -1352,48 +2206,6 @@ impl ParseState {
         if !self.skip_group() {
             self.fail_expected(PARSER_ERR_GENERICS, "expected `]` after generic parameter list")
             return false
-        }
-        return true
-    }
-
-    fn skip_return_type(var self) -> Bool {
-        var consumed: Int = 0
-        while !self.at(TokenKind.Where) && !self.at(TokenKind.LBrace) && !self.at(TokenKind.Semi) && !self.at_eof() {
-            let kind: TokenKind = self.peek_kind()
-            if kind == TokenKind.LParen || kind == TokenKind.LBracket {
-                if !self.skip_group() {
-                    self.fail_expected(PARSER_ERR_RETURN_TYPE, "expected `)` after return type")
-                    return false
-                }
-            } else {
-                let skipped: Token = self.bump()
-            }
-            consumed = consumed + 1
-        }
-        if consumed == 0 {
-            self.fail_expected(PARSER_ERR_RETURN_TYPE, "expected return type after `->`")
-            return false
-        }
-        return true
-    }
-
-    fn skip_where_clause(var self) -> Bool {
-        if !self.at(TokenKind.Where) {
-            return true
-        }
-        let consumed_where: Token = self.bump()
-        var consumed: Int = 0
-        while !self.at(TokenKind.LBrace) && !self.at(TokenKind.Semi) && !self.at_eof() {
-            let kind: TokenKind = self.peek_kind()
-            if kind == TokenKind.LParen || kind == TokenKind.LBracket {
-                if !self.skip_group() {
-                    self.fail_expected(PARSER_ERR_WHERE, "expected `}` to close where clause")
-                    return false
-                }
-            } else {
-                let skipped: Token = self.bump()
-            }
-            consumed = consumed + 1
         }
         return true
     }
