@@ -5,9 +5,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::{
     ArchiverFlavor, WindowsDynamicLibraryExportStyle, WindowsToolchainRoots,
     archiver_flavor_from_override, dynamic_library_export_definition_path,
-    find_program_in_directories, missing_archiver_error, missing_clang_hint,
-    render_module_definition_exports, windows_export_style_from_program_path,
-    windows_export_style_from_target_triple, windows_llvm_bin_dirs_from_roots,
+    executable_link_arguments, find_program_in_directories, missing_archiver_error,
+    missing_clang_hint, render_module_definition_exports,
+    windows_export_style_from_program_path, windows_export_style_from_target_triple,
+    windows_llvm_bin_dirs_from_roots,
 };
 
 struct TempDir {
@@ -185,4 +186,102 @@ fn render_module_definition_exports_lists_every_symbol() {
     let rendered = render_module_definition_exports(&["q_add".to_owned(), "q_scale".to_owned()]);
 
     assert_eq!(rendered, "EXPORTS\nq_add\nq_scale\n");
+}
+
+#[test]
+fn executable_link_arguments_without_link_args_keeps_existing_link_command() {
+    let args = executable_link_arguments(
+        Path::new("build/app.obj"),
+        Path::new("build/app.exe"),
+        &[],
+        &[],
+    );
+
+    assert_eq!(
+        args,
+        vec![
+            "build/app.obj".to_owned(),
+            "-o".to_owned(),
+            "build/app.exe".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn executable_link_arguments_forward_link_args_verbatim_through_xlinker() {
+    let args = executable_link_arguments(
+        Path::new("build/app.obj"),
+        Path::new("build/app.exe"),
+        &[],
+        &["/STACK:8388608".to_owned(), "--stack=4194304".to_owned()],
+    );
+
+    assert_eq!(
+        args,
+        vec![
+            "build/app.obj".to_owned(),
+            "-Xlinker".to_owned(),
+            "/STACK:8388608".to_owned(),
+            "-Xlinker".to_owned(),
+            "--stack=4194304".to_owned(),
+            "-o".to_owned(),
+            "build/app.exe".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn executable_link_arguments_keep_clang_forwarding_form_as_is() {
+    let args = executable_link_arguments(
+        Path::new("build/app.obj"),
+        Path::new("build/app.exe"),
+        &[],
+        &["-Wl,--stack,8388608".to_owned()],
+    );
+
+    assert_eq!(
+        args,
+        vec![
+            "build/app.obj".to_owned(),
+            "-Wl,--stack,8388608".to_owned(),
+            "-o".to_owned(),
+            "build/app.exe".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn executable_link_arguments_place_link_args_after_inputs_and_before_output() {
+    let args = executable_link_arguments(
+        Path::new("build/app.obj"),
+        Path::new("build/app.exe"),
+        &[PathBuf::from("build/ql_runtime.lib")],
+        &["/STACK:8388608".to_owned()],
+    );
+
+    let input_index = args
+        .iter()
+        .position(|arg| arg == "build/ql_runtime.lib")
+        .expect("additional link input should be present");
+    let xlinker_index = args
+        .iter()
+        .position(|arg| arg == "-Xlinker")
+        .expect("link arg should be forwarded through -Xlinker");
+    let output_index = args
+        .iter()
+        .position(|arg| arg == "-o")
+        .expect("output flag should be present");
+
+    assert!(input_index < xlinker_index);
+    assert!(xlinker_index + 1 < output_index);
+    assert_eq!(args[xlinker_index + 1], "/STACK:8388608");
+    assert_eq!(args.last().map(String::as_str), Some("build/app.exe"));
+
+    if cfg!(windows) {
+        let last_platform_library_index = args
+            .iter()
+            .position(|arg| arg == "-lshell32")
+            .expect("windows platform libraries should be present for external inputs");
+        assert!(last_platform_library_index < xlinker_index);
+    }
 }

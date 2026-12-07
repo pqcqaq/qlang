@@ -1597,6 +1597,7 @@ fn build_executable_file(
                 workspace.intermediate_object(),
                 &workspace.temp_output_path,
                 additional_link_inputs,
+                &toolchain_options.link_args,
             )
         },
     )

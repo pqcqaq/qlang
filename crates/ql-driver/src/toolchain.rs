@@ -215,55 +215,28 @@ impl DiscoveredToolchain {
         input_object: &Path,
         output_executable: &Path,
     ) -> Result<(), ToolchainError> {
-        self.link_object_to_executable_with_inputs(input_object, output_executable, &[])
+        self.link_object_to_executable_with_inputs(input_object, output_executable, &[], &[])
     }
 
+    /// 链接宿主可执行文件。
+    ///
+    /// `link_args` 来自 `ql build --link-arg`，逐字转发给底层链接器（经 clang 的
+    /// `-Xlinker`）：例如 MSVC 链接器的 `/STACK:8388608`、GNU ld 的
+    /// `--stack=8388608`。参数为空时命令与 接线前逐字一致。
     pub fn link_object_to_executable_with_inputs(
         &self,
         input_object: &Path,
         output_executable: &Path,
         additional_inputs: &[PathBuf],
+        link_args: &[String],
     ) -> Result<(), ToolchainError> {
-        let mut args = vec![input_object.display().to_string()];
-        args.extend(
-            additional_inputs
-                .iter()
-                .map(|path| path.display().to_string()),
+        let args = executable_link_arguments(
+            input_object,
+            output_executable,
+            additional_inputs,
+            link_args,
         );
-        // 外部链接输入通常是 Rust 产出的 staticlib（例如 ql-runtime 的 fiber 调度器）。
-        // Rust 标准库会引用 Windows 平台库（Winsock、用户环境、加密、NTDLL 等），
-        // 这些依赖不会出现在 QL 自己生成的 COFF 目标文件里，因此需要在最终链接时补齐。
-        // 对只链接 QL 目标的既有用例，不引入额外平台库，保持链接行为不变。
-        if !additional_inputs.is_empty() {
-            self.push_windows_platform_libraries(&mut args);
-        }
-        args.push("-o".to_owned());
-        args.push(output_executable.display().to_string());
         self.run_clang(args)
-    }
-
-    /// 追加 Windows 平台库，供外部 staticlib（Rust 运行时）解析其 std 的导入符号。
-    ///
-    /// 这些库只在实际引用到相应符号时才会被链接器拉入，因此对既有纯 QL
-    /// 程序没有行为影响；非 Windows 目标上完全不追加。
-    fn push_windows_platform_libraries(&self, args: &mut Vec<String>) {
-        if !cfg!(windows) {
-            return;
-        }
-        for library in [
-            "-lws2_32",
-            "-luserenv",
-            "-lbcrypt",
-            "-lntdll",
-            "-ladvapi32",
-            "-lole32",
-            "-loleaut32",
-            "-lpsapi",
-            "-ldbghelp",
-            "-lshell32",
-        ] {
-            args.push(library.to_owned());
-        }
     }
 
     pub fn link_object_to_dynamic_library(
@@ -299,7 +272,7 @@ impl DiscoveredToolchain {
                 .map(|path| path.display().to_string()),
         );
         if !additional_inputs.is_empty() {
-            self.push_windows_platform_libraries(&mut args);
+            push_windows_platform_libraries(&mut args);
         }
         args.push("-o".to_owned());
         args.push(output_dynamic_library.display().to_string());
@@ -449,6 +422,77 @@ impl DiscoveredToolchain {
                 stderr,
             })
         }
+    }
+}
+
+/// 装配宿主可执行文件的 clang 参数。
+///
+/// 顺序与接线前逐字一致：输入目标文件、附加链接输入、Windows 平台库（仅当有
+/// 附加输入）、`--link-arg` 透传参数、`-o`、输出路径。`link_args` 为空时产出的
+/// 参数与接线前完全相同。
+fn executable_link_arguments(
+    input_object: &Path,
+    output_executable: &Path,
+    additional_inputs: &[PathBuf],
+    link_args: &[String],
+) -> Vec<String> {
+    let mut args = vec![input_object.display().to_string()];
+    args.extend(
+        additional_inputs
+            .iter()
+            .map(|path| path.display().to_string()),
+    );
+    // 外部链接输入通常是 Rust 产出的 staticlib（例如 ql-runtime 的 fiber 调度器）。
+    // Rust 标准库会引用 Windows 平台库（Winsock、用户环境、加密、NTDLL 等），
+    // 这些依赖不会出现在 QL 自己生成的 COFF 目标文件里，因此需要在最终链接时补齐。
+    // 对只链接 QL 目标的既有用例，不引入额外平台库，保持链接行为不变。
+    if !additional_inputs.is_empty() {
+        push_windows_platform_libraries(&mut args);
+    }
+    push_link_arguments(&mut args, link_args);
+    args.push("-o".to_owned());
+    args.push(output_executable.display().to_string());
+    args
+}
+
+/// 把 `ql build --link-arg` 的值交给系统链接器。
+///
+/// 宿主可执行文件经 clang 驱动链接，直接追加 `/STACK:8388608` 这样的原始参数会被
+/// clang 当成输入文件（`clang: error: no such file or directory`），所以除已经写成
+/// clang 转发形式（`-Wl,...`）的参数外，其余参数都用 `-Xlinker` 逐字转发，由底层
+/// 链接器（MSVC `link.exe`、GNU `ld`、`lld`）决定生效或报错。
+fn push_link_arguments(args: &mut Vec<String>, link_args: &[String]) {
+    for link_arg in link_args {
+        if link_arg.starts_with("-Wl,") {
+            args.push(link_arg.clone());
+        } else {
+            args.push("-Xlinker".to_owned());
+            args.push(link_arg.clone());
+        }
+    }
+}
+
+/// 追加 Windows 平台库，供外部 staticlib（Rust 运行时）解析其 std 的导入符号。
+///
+/// 这些库只在实际引用到相应符号时才会被链接器拉入，因此对既有纯 QL
+/// 程序没有行为影响；非 Windows 目标上完全不追加。
+fn push_windows_platform_libraries(args: &mut Vec<String>) {
+    if !cfg!(windows) {
+        return;
+    }
+    for library in [
+        "-lws2_32",
+        "-luserenv",
+        "-lbcrypt",
+        "-lntdll",
+        "-ladvapi32",
+        "-lole32",
+        "-loleaut32",
+        "-lpsapi",
+        "-ldbghelp",
+        "-lshell32",
+    ] {
+        args.push(library.to_owned());
     }
 }
 
