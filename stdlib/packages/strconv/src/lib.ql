@@ -158,6 +158,38 @@ pub fn format_hex(value: Int) -> String {
     return format_int_radix(value, 16)
 }
 
+/// `format_u64_radix` spells the unsigned value in `radix` (`2..=36`, otherwise
+/// decimal) with no sign into a caller owned block.
+pub fn format_u64_radix(value: U64, radix: Int) -> String {
+    let base = normalized_radix(radix)
+    let wide_radix: U64 = base as U64
+    let digits = digit_count(value, wide_radix)
+    let block = reserve(digits)
+    if block == none {
+        let nothing: *mut U8 = none
+        return adopt(nothing, 0)
+    }
+    var text: String = adopt(block, digits)
+    var cursor = digits
+    var remaining = value
+    while remaining > 0 as U64 {
+        let digit: U64 = remaining % wide_radix
+        remaining = remaining / wide_radix
+        cursor = cursor - 1
+        text.set_byte(cursor, digit_byte(digit as Int))
+    }
+    if cursor == digits {
+        cursor = digits - 1
+        text.set_byte(cursor, 48)
+    }
+    return text
+}
+
+/// `format_u64` is `format_u64_radix` in decimal into a caller owned block.
+pub fn format_u64(value: U64) -> String {
+    return format_u64_radix(value, 10)
+}
+
 /// `format_bool` spells the two values and, like the rest of the family, hands
 /// the caller a `malloc` owned block: `std.io.free_string` releases it. It used
 /// to return a constant literal, which made this one function in a package whose

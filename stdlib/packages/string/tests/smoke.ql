@@ -1,6 +1,6 @@
 use std.result.Result as Result
 use std.option.Option as Option
-use std.string.String.{len, is_empty, byte_at, order, starts_with, ends_with, index_of, last_index_of, contains, concat, slice, repeat, trim, to_upper, to_lower, replace, split_count, split_into}
+use std.string.String.{len, is_empty, byte_at, order, starts_with, ends_with, index_of, last_index_of, contains, concat, slice, repeat, trim, pad_left, pad_right, cell, to_upper, to_lower, replace, split_count, split_into}
 use std.string.join as join
 use std.string.CapacityError as CapacityError
 
@@ -204,6 +204,7 @@ fn ended_comma(text: String) -> Bool {
 
 extern "c" {
     fn malloc(bytes: Int) -> *mut U8;
+    fn free(block: *mut U8);
 }
 
 fn last_index_status() -> Int {
@@ -377,6 +378,48 @@ fn split_status() -> Int {
     return counting + splitting
 }
 
+/// `pad_left`/`pad_right` copy into a fresh block and fill the short side:
+/// the byte width is the request, the fill byte is explicit.
+fn pad_status() -> Int {
+    let left = "42".pad_left(5, 32)
+    let right = "42".pad_right(5, 32)
+    let zero_fill = "42".pad_left(5, 48)
+    let exact = "abcde".pad_left(5, 46)
+    let narrow = "abcdef".pad_left(3, 46)
+    let dense = "".pad_left(3, 45)
+    let statuses = sum_statuses([
+        check_int(left.len(), 5),
+        check_bool((left == "   42"), true),
+        check_bool((right == "42   "), true),
+        check_bool((zero_fill == "00042"), true),
+        check_bool((exact == "abcde"), true),
+        check_bool((narrow == "abcdef"), true),
+        check_bool((dense == "---"), true),
+        check_int("".pad_right(0, 32).len(), 0),
+        check_int("echo".pad_left(0 - 2, 32).len(), 4),
+        expect_option(left.byte_at(0), 32),
+        expect_option(right.byte_at(4), 32),
+        expect_option(zero_fill.byte_at(0), 48),
+        expect_option(zero_fill.byte_at(4), 50),
+    ])
+    return statuses
+}
+
+/// The padded block must be the caller's own: never the receiver, never null.
+fn pad_ownership_status() -> Int {
+    let source = " 7 "
+    let padded = source.pad_left(6, 46)
+    let padded_address: Int = unsafe { padded.cell() as Int }
+    let source_address: Int = unsafe { source.cell() as Int }
+    let distinct = padded_address != source_address
+    let non_null = padded_address != 0
+    let copied = check_bool((padded == "... 7 "), true)
+    unsafe {
+        free(padded.cell() as *mut U8);
+    }
+    return sum_statuses([check_bool(distinct, true), check_bool(non_null, true), copied, check_int(source.len(), 3)])
+}
+
 fn main() -> Int {
-    return shape_status() + equality_status() + affix_status() + search_status() + concat_status() + slice_status() + composition_status() + last_index_status() + repeat_status() + trim_status() + case_status() + join_status() + replace_status() + split_status() + code_status()
+    return shape_status() + equality_status() + affix_status() + search_status() + concat_status() + slice_status() + composition_status() + last_index_status() + repeat_status() + trim_status() + case_status() + join_status() + replace_status() + split_status() + code_status() + pad_status() + pad_ownership_status()
 }

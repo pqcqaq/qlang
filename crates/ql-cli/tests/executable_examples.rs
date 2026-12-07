@@ -756,6 +756,15 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/158_sync_match_multi_field_binding.ql",
             expected_exit: 42,
         },
+        // M6c2b：数字/补边/join 的输出逐字节钉住——十进制与十六进制覆盖 0、
+        // 普通负数、i64 最小负数与 U64 最大值；补边宽度按字节、填充字节由
+        // 调用者给、宽度不足时原样保留；join 的分隔符只落在相邻视角之间。
+        // 唯一成功通道是退出码 42，任一拼写、宽度或归属不符都会返回独立码。
+        ExecutableExampleCase {
+            name: "sync_stdlib_number_pad_join",
+            source_relative: "ramdon_tests/executable_examples/166_sync_stdlib_number_pad_join.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

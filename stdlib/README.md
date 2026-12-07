@@ -1,6 +1,6 @@
 # Qlang Stdlib
 
-> 最后同步：2026-12-07（S5.3a-MMIO：新增 `std.mmio` 包与 ABI v1.5 的 6 个 `qlrt_mmio_*` 符号（`read8/16/32` + `write8/16/32`，地址 `Int`/i64、volatile 恰好一次访问）；`ql test stdlib` 28→29 passed、包数 19→20、全 workspace 计数复测为 **315 个 `pub fn` = 185 个自由函数 + 130 个方法**、`.qi` 20→21 个、`check --sync-interfaces` 22 行 `ok:`、`project emit-interface --check` 21 个 `ok interface`。同日 S4.3：`std.io` 加法式新增 `AsyncFile` 与 ABI v1.4 的 10 个 `qlrt_io_*` 符号，Windows IOCP、其它平台同步退化；同日早些时候 `std.fs` / `std.time` 两个纯 `extern "c"` CRT 直映射包让包数 17→19、`.qi` 18→20 个、`emit-interface --check` 18→20 个 `ok interface`）。
+> 最后同步：2026-12-07（S5.3a-MMIO：新增 `std.mmio` 包与 ABI v1.5 的 6 个 `qlrt_mmio_*` 符号（`read8/16/32` + `write8/16/32`，地址 `Int`/i64、volatile 恰好一次访问）；`ql test stdlib` 28→29 passed、包数 19→20、全 workspace 计数复测为 **319 个 `pub fn` = 187 个自由函数 + 132 个方法**（task-217 的 std-fmt 增量：`std.strconv` 补 `format_u64` / `format_u64_radix` 2 个自由函数、`std.string` 补 `pad_left` / `pad_right` 2 个方法）、`.qi` 20→21 个、`check --sync-interfaces` 22 行 `ok:`、`project emit-interface --check` 21 个 `ok interface`。同日 S4.3：`std.io` 加法式新增 `AsyncFile` 与 ABI v1.4 的 10 个 `qlrt_io_*` 符号，Windows IOCP、其它平台同步退化；同日早些时候 `std.fs` / `std.time` 两个纯 `extern "c"` CRT 直映射包让包数 17→19、`.qi` 18→20 个、`emit-interface --check` 18→20 个 `ok interface`）。
 
 > 历史：2026-12-06（S4.0：新增 `std.chan` / `std.atomic` / `std.thread` 三个包与 ABI v1.3 运行时链接说明；同日错误契约 `code()`、文档纠偏与 S5.0 平台说明也已合入）
 
@@ -17,10 +17,10 @@
 | `std.result` | 12 | `Result[T, E]` 及取值、成功侧/失败侧映射、与 `Option` 互转 |
 | `std.array` | 22 | 10 个数组结构 helper（`len` / `at` / `sort` …）+ `Vec[T]`：`vec_alloc` / `vec_release` 两个自由函数 + 10 个方法 |
 | `std.test` | 6 | 泛型断言：`assert_eq` / `assert_ne` / `assert_some` / `assert_none` / `assert_ok` / `assert_err` |
-| `std.string` | 42（**2 个自由函数 + 40 个方法，含 `StringView` 的 12 个只读方法与 1 个 `CapacityError.code`**） | `String` / `StringView` 的查找、切分、大小写转换、拼接与替换；`view()` 给出零拷贝只读视图 |
+| `std.string` | 44（**2 个自由函数 + 42 个方法，含 `StringView` 的 12 个只读方法、`pad_left` / `pad_right` 与 1 个 `CapacityError.code`**） | `String` / `StringView` 的查找、切分、大小写转换、拼接与替换；按字节补边（`pad_left` / `pad_right`）与 `join`；`view()` 给出零拷贝只读视图 |
 | `std.io` | 31（**15 个自由函数 + 16 个方法，含 `File`/`AsyncFile` 方法与 `IoError.code`**） | 同步 `File`（`&self` 读写 + `read_file` / `write_file` 等文件级入口）与 S4.3 加法式 `AsyncFile`（IOCP 异步读/写、seek/size/flush/pending/cancel/close；旧 `File` 零改动） |
 | `std.memory` | 17 | `Box` / `Block` 与 `*_bytes` 系列裸内存操作 |
-| `std.strconv` | 9（**8 个自由函数 + 1 个 `ParseError.code` 方法**） | `format_int` / `format_hex` / `parse_int` 一族（含 `*_view` 的 `StringView` 入口）整数与字符串互转；`ParseError.code` |
+| `std.strconv` | 11（**10 个自由函数 + 1 个 `ParseError.code` 方法**） | `format_int` / `format_hex` / `format_u64` / `format_u64_radix` / `parse_int` 一族（含 `*_view` 的 `StringView` 入口）整数与字符串互转；`ParseError.code` |
 | `std.hashmap` | 17（**15 个自由函数 + 2 个方法**） | `MapIntInt` 的 `map_*` 系列插入、查询、删除与按槽遍历（泛型 `HashMap[K, V]` 尚未落地）；`MapError.code` / `MapIntInt.free` |
 | `std.out` | 24（**14 个自由函数 + 10 个 `Line` 方法**） | 写 stdout：`write*`（含 `write_view` / `write_line_view`）/ `print_*` 一族与 `Line` 行构造器，全部回 `Option[Int]`（没有 stderr 入口） |
 | `std.input` | 4 | 读 stdin：`read_line` / `read_all` / `read_byte` / `read_int`，全部回 `Option`；目录名是 `packages/in`（`in` 是词法关键字），包名是 `std.input` |
@@ -32,9 +32,9 @@
 | `std.time` | 3 | 2026-12-07 新增：`wall_seconds`（CRT `time`）、`monotonic_ms`（QPC，实测 10 MHz）、`sleep_ms`（`_sleep`，实测粒度约 15.6 ms） |
 | `std.mmio` | 6 | 2026-12-07 新增，ABI v1.5：`read8` / `read16` / `read32`、`write8` / `write16` / `write32`，地址为 `Int`（i64）；每次调用恰好一次 volatile 访问，**运行时不校验地址**（B-01，越界/非 MMIO 地址是调用方的责任） |
 
-导出函数每个包按 `pub fn` 计数（**2026-12-07 实测**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 40**、io **15 + 16**、memory 17、strconv **8 + 1**、hashmap **15 + 2**、out **14 + 10**、in 4、task 5、chan **9 + 9**、atomic **17 + 22**、thread 2、sync **0 + 19**、fs **12 + 1**、time 3、mmio 6，**合计 315 个 `pub fn` = 185 个自由函数 + 130 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 42 就是 2 + 40）。方法数里各含 1 个 `code`：五个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError` 于 2026-12-06（前四个）与 2026-12-07（`FsError`）各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`）。S4.3 给 `std.io` 加了 4 个自由函数与 9 个 `AsyncFile` 方法（`IoError.Cancelled` 复用已有的 `code`）；其余增量来自此前未回填的批次（`std.task` 的 `spawn_blocking`/`join_blocking`、`std.string` 的 `StringView` 方法、`std.out`/`std.strconv` 的 `*_view` 入口）。
+导出函数每个包按 `pub fn` 计数（**2026-12-07 实测**，自由函数用 `^pub fn `、方法用 `^    pub fn `）：core 16、option 10、result 12、array **12 + 10**、test 6、string **2 + 42**、io **15 + 16**、memory 17、strconv **10 + 1**、hashmap **15 + 2**、out **14 + 10**、in 4、task 5、chan **9 + 9**、atomic **17 + 22**、thread 2、sync **0 + 19**、fs **12 + 1**、time 3、mmio 6，**合计 319 个 `pub fn` = 187 个自由函数 + 132 个类型上的方法**。表里“导出函数”一列是 `pub fn` 总数（string 的 44 就是 2 + 42）。方法数里各含 1 个 `code`：五个错误枚举 `IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError` 于 2026-12-06（前四个）与 2026-12-07（`FsError`）各加一个 `code(&self) -> Int`（见 `docs/design/stdlib-error-contract.md`）。S4.3 给 `std.io` 加了 4 个自由函数与 9 个 `AsyncFile` 方法（`IoError.Cancelled` 复用已有的 `code`）；其余增量来自此前未回填的批次（`std.task` 的 `spawn_blocking`/`join_blocking`、`std.string` 的 `StringView` 方法、`std.out`/`std.strconv` 的 `*_view` 入口）。
 
-全 workspace 实测（**2026-12-07**，同样的两条 `Select-String` 口径）：20 个包合计 **315 个 `pub fn` = 185 个自由函数 + 130 个类型上的方法**；其中 `std.io` 985 行 / 15 + 16、`std.string` 1047 行 / 2 + 40、`std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 59 行 / 5、`std.sync` 369 行 / 0 + 19、`std.fs` 377 行 / 12 + 1、`std.time` 83 行 / 3、`std.mmio` 50 行 / 6。
+全 workspace 实测（**2026-12-07**，同样的两条 `Select-String` 口径）：20 个包合计 **319 个 `pub fn` = 187 个自由函数 + 132 个类型上的方法**；其中 `std.io` 985 行 / 15 + 16、`std.string` 1097 行 / 2 + 42、`std.strconv` 309 行 / 10 + 1、`std.chan` 157 行 / 9 + 9、`std.atomic` 294 行 / 17 + 22、`std.thread` 30 行 / 2、`std.task` 59 行 / 5、`std.sync` 369 行 / 0 + 19、`std.fs` 377 行 / 12 + 1、`std.time` 83 行 / 3、`std.mmio` 50 行 / 6。
 
 ## 示例
 
@@ -106,7 +106,8 @@
 失败一律走 `Result[T, <Domain>Error]`，不用 `-1` 哨兵、不用 `(T, Bool)`、不用 `Int` 状态码；每个包只有**一个**自己的错误枚举（`IoError` / `ParseError` / `MapError`），错误里不塞 errno，需要区分就自己拿 `match` 分支，取退出码用枚举上的 `code` 方法。四个错误枚举的 `code` 取值表与“为什么是枚举而不是整数”的裁决见 `docs/design/stdlib-error-contract.md`（2026-12-06 落地：`io` / `strconv` / `hashmap` / `string` 各一个 `code(&self) -> Int`，0 留给成功，数值一经发布只增不改）。
 
 - `std.io`：`open(path, mode) -> Result[File, IoError]`；`File` 是唯一的所有者，`is_open` / `read` / `write` / `seek` / `size` 都是 `&self` 方法（`let` 绑定就能连续调用）、`close(move self) -> Result[Int, IoError]` 是唯一的消耗动作，自由函数 `close_file(file) -> Result[Int, IoError]` 保留（体内就是 `file.close()`），析构也会关同一个文件；`read_file -> Result[String, IoError]`（字节数就是 `String` 的长度，失败分支交回的是字面量 `""`，**不能**再交给 `free_string`）、`write_file -> Result[Int, IoError]`（写出的字节数）；`remove_file` / `rename_file` / `create_dir` / `remove_dir` 只在失败时有话说，成功臂是 `Result.Ok(())`，所以回 `Result[Void, IoError]`。`exists(path) -> Bool` 仍是「有没有」的查询，`is_open` 只作诊断。
-- `std.strconv`：`parse_int` / `parse_int_radix -> Result[Int, ParseError]`，`ParseError` 区分 `Empty` / `Sign` / `Digit(byte)` / `Overflow` / `BadRadix`。
+- `std.strconv`：`format_int` / `format_hex` / `format_u64` / `format_u64_radix` 把整数打成十进制/给定进制的**新 `String`**（调用方 `free_string` 释放；有符号入口负责 `-` 与最小负数，无符号入口不带符号，进制只收 `2..=36`、越界按十进制）；`parse_int` / `parse_int_radix -> Result[Int, ParseError]`，`ParseError` 区分 `Empty` / `Sign` / `Digit(byte)` / `Overflow` / `BadRadix`。
+- `std.string`：`join(values, separator)` 把若干 `String` 用分隔符连进一个**新块**（输入保持不变）；`String.pad_left(width, fill)` / `pad_right(width, fill)` 按**字节**补边（空格传 `32`，宽度不足时原样复制、不截断），结果都由调用方释放。
 - `std.hashmap`：`map_insert -> Result[Bool, MapError]`（`Ok(true)` 是新键、`Ok(false)` 是覆盖、`Err(MapError.Grow)` 是长不了）、`map_get -> Option[Int]`、`map_remove -> Bool`、`map_slot_key` / `map_slot_value` 也回 `Option[Int]`。
 
 ### `std.out` / `std.input`

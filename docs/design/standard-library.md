@@ -455,31 +455,31 @@ hint: rename one import (`use dep.describe as other_name`) so each package gets 
 
 判定：`ql 0.1.0`，`target/debug/ql.exe`，HEAD `61fbcbf4`，测量时间 2026-12-01。**再测（2026-12-02，实测于 2026-12-02，HEAD `4c350b21`，`F:\qlang\target\lead9\debug\ql.exe`）**：本节的行数、`pub fn` 数与 `std.io` 的失败形态都已按今天重测，逐处写在下面的订正里。**订正记录**：本节初稿写“HEAD `de441c76`、sha256 `936F2232…F317`”——HEAD 已前进到 `61fbcbf4`，那个 sha256 属于当时那个 `ql.exe`，今天不可复算（同一 commit 也可能因构建环境不同而不同），所以已删；本节下面的行数/函数数按 `target/api-audit/stdlib-head/`（`git archive HEAD stdlib` 的快照）重测，命令见下表后的订正段。
 
-**2026-12-07 复测总表（当前面；本节下面的逐节表格与“订正”段是历史层，冲突时以本表为准）**：`ql 0.1.0`，二进制是 `7f248219`（工作树）在隔离目录 `F:\qlang\target\mmio\cargo` 上的构建产物；`stdlib/qlang.toml` 是 **20 个包 + `examples/starter`**（`std.task`、S4.0 的 `std.chan` / `std.atomic` / `std.thread` 与 `std.sync` 于 2026-12-06 计入，此前记 12 包；`std.fs` / `std.time` 于 2026-12-07 计入，此前记 17 包；S5.3a 的 `std.mmio` 于 2026-12-07 计入，此前记 19 包）。
+**2026-12-07 复测总表（当前面；本节下面的逐节表格与“订正”段是历史层，冲突时以本表为准）**：`ql 0.1.0`，二进制是 `92321abd` + task-217 工作树在 `D:\qlang-cargo\fmtstd` 上的构建产物；`stdlib/qlang.toml` 是 **20 个包 + `examples/starter`**（`std.task`、S4.0 的 `std.chan` / `std.atomic` / `std.thread` 与 `std.sync` 于 2026-12-06 计入，此前记 12 包；`std.fs` / `std.time` 于 2026-12-07 计入，此前记 17 包；S5.3a 的 `std.mmio` 于 2026-12-07 计入，此前记 19 包）。**std-fmt 再复测（2026-12-07，task-217）**：下表已全量重测；增量是 `std.strconv` 的 `format_u64` / `format_u64_radix`（+2 自由函数、+35 行）与 `std.string` 的 `pad_left` / `pad_right`（+2 方法、+52 行），上一版 315 = 185 + 130 是同日早先快照。
 
 | 包 | `src/lib.ql` | `pub fn` | `tests/smoke.ql` |
 | --- | --- | --- | --- |
-| `std.array` | 274 | 22 = 12 自由 + 10 `Vec` 方法 | 181 |
-| `std.atomic` | 249 | **39 = 17 自由 + 22 方法** | 48 |
-| `std.chan` | 135 | **18 = 9 自由 + 9 方法** | 73 |
-| `std.core` | 137 | 16（0 方法） | 69 |
-| `std.fs` | 355 | **13 = 12 自由 + 1 方法** | 289 |
-| `std.hashmap` | 573 | **17 = 15 自由 + 2 方法** | 394 |
-| `std.input` | 335 | 4（0 方法） | 100 |
-| `std.io` | 927 | **31 = 15 自由 + 16 方法** | 928 |
-| `std.memory` | 229 | 17（0 方法） | 302 |
-| `std.mmio` | 50 | 6（0 方法） | 38 |
-| `std.option` | 71 | 10（0 方法） | 139 |
-| `std.out` | 686 | **24 = 14 自由 + 10 `Line` 方法** | 164 |
-| `std.result` | 88 | 12（0 方法） | 118 |
-| `std.strconv` | 254 | **9 = 8 自由 + 1 方法** | 217 |
-| `std.string` | 957 | **42 = 2 自由 + 40 方法** | 356 |
-| `std.sync` | 333 | **19 = 0 自由 + 19 方法** | 131 |
-| `std.task` | 47 | 5（0 方法） | 无 smoke |
-| `std.test` | 46 | 6（0 方法） | 50 |
-| `std.thread` | 26 | 2（0 方法） | 31 |
-| `std.time` | 78 | 3（0 方法） | 76 |
-| **合计（20 包）** | **5850** | **315 = 185 自由 + 130 方法** | **3704 行 / 19 个 smoke 文件**（`std.task` 无 smoke；`ql test stdlib` 共 29 passed，含 starter 的 1 个用例） |
+| `std.array` | 345 | 22 = 12 自由 + 10 `Vec` 方法 | 219 |
+| `std.atomic` | 294 | **39 = 17 自由 + 22 方法** | 56 |
+| `std.chan` | 157 | **18 = 9 自由 + 9 方法** | 82 |
+| `std.core` | 154 | 16（0 方法） | 78 |
+| `std.fs` | 377 | **13 = 12 自由 + 1 方法** | 312 |
+| `std.hashmap` | 625 | **17 = 15 自由 + 2 方法** | 416 |
+| `std.input` | 359 | 4（0 方法） | 109 |
+| `std.io` | 1172 | **31 = 15 自由 + 16 方法** | 965 |
+| `std.memory` | 254 | 17（0 方法） | 338 |
+| `std.mmio` | 58 | 6（0 方法） | 44 |
+| `std.option` | 83 | 10（0 方法） | 156 |
+| `std.out` | 764 | **24 = 14 自由 + 10 `Line` 方法** | 179 |
+| `std.result` | 103 | 12（0 方法） | 130 |
+| `std.strconv` | 309 | **11 = 10 自由 + 1 方法** | 273 |
+| `std.string` | 1097 | **44 = 2 自由 + 42 方法** | 426 |
+| `std.sync` | 389 | **19 = 0 自由 + 19 方法** | 147 |
+| `std.task` | 59 | 5（0 方法） | 无 smoke |
+| `std.test` | 53 | 6（0 方法） | 59 |
+| `std.thread` | 30 | 2（0 方法） | 39 |
+| `std.time` | 83 | 3（0 方法） | 84 |
+| **合计（20 包）** | **6765** | **319 = 187 自由 + 132 方法** | **4112 行 / 19 个 smoke 文件**（`std.task` 无 smoke；`ql test stdlib` 共 29 passed，含 starter 的 1 个用例） |
 
 方法数里有 5 个是错误契约改动（`IoError.code` / `ParseError.code` / `MapError.code` / `CapacityError.code` 于 2026-12-06，`FsError.code` 于 2026-12-07，见 [stdlib-error-contract.md](stdlib-error-contract.md)），所以旧账 173 = 126 + 47 在加码前成立、13 包加码后是 177；S4.0 三包与方法化后 16 包合计 **236 = 154 自由 + 82 方法**；2026-12-02 的 178 = 140 + 38 与 2026-12-04 的 179 = 139 + 40 是更早快照上的测法，逐包相加今天无法复算，只作历史。
 

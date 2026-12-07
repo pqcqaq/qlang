@@ -30,6 +30,10 @@ pub fn format_int(value: Int) -> String
 
 pub fn format_hex(value: Int) -> String
 
+pub fn format_u64_radix(value: U64, radix: Int) -> String
+
+pub fn format_u64(value: U64) -> String
+
 pub fn format_bool(value: Bool) -> String
 
 pub fn parse_int_radix_view(text: StringView, radix: Int) -> Result[Int, ParseError]

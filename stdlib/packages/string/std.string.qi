@@ -81,6 +81,10 @@ extend String {
 
     pub fn trim(self) -> String
 
+    pub fn pad_left(self, width: Int, fill: Int) -> String
+
+    pub fn pad_right(self, width: Int, fill: Int) -> String
+
     pub fn to_upper(self) -> String
 
     pub fn to_lower(self) -> String

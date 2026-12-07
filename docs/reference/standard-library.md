@@ -15,10 +15,18 @@
 ## 当前规模（2026-12-07 实测）
 
 - 20 个包 + 1 个示例（`std.array`、`std.atomic`、`std.chan`、`std.core`、`std.fs`、`std.hashmap`、`std.input`、`std.io`、`std.memory`、`std.mmio`、`std.option`、`std.out`、`std.result`、`std.strconv`、`std.string`、`std.sync`、`std.task`、`std.test`、`std.thread`、`std.time`；示例 `examples/starter`）。逐包 API 与计数以 [stdlib/README.md](../../stdlib/README.md) 为准，本页不重复维护第二份数字。
-- `packages/*/src/lib.ql` 合计 **6680** 行；**315 个 `pub fn` = 185 自由 + 130 方法**（2026-12-07 复测，含 S5.3a 新增的 `std.mmio` 6 个自由函数与 S4.5 的 `std.io` 增量 187 行：985 → 1172；旧值 5850 未随此前几批同步，本次按 `ad318e5e` 实测 6427 行 + `std.array` 的 M6c1 增量 46 行订正）。
+- `packages/*/src/lib.ql` 合计 **6765** 行；**319 个 `pub fn` = 187 自由 + 132 方法**（2026-12-07 复测；task-217 增量是 `std.strconv` 的 `format_u64` / `format_u64_radix` 2 个自由函数与 `std.string` 的 `pad_left` / `pad_right` 2 个方法，共 +45 行；此前 315 = 185 + 130 是同日早先快照，已含 S5.3a 的 `std.mmio` 6 个自由函数与 S4.5 的 `std.io` 增量 187 行：985 → 1172）。
 - `std.io` 的 `File.read` / `File.write` 单次请求 ≥ `POOL_MIN_BYTES`（**64 KiB**）时把 CRT 调用借给 `std.task.spawn_blocking` 的 worker，owner fiber 让出；小 IO 保持同步、`close` / `Drop` 保持同步、池不可用回退同步。`File` 类型、record 布局、全部 `pub` 签名与 `AsyncFile` 均不变，契约与实测数据见 [concurrency.md §11.10](../design/concurrency.md)。
 - 绿度：`ql test stdlib` **29 passed / 0 failed**（运行时静态库自动链接；S4.5 未新增 stdlib 测试用例，池化路径由项目态可执行例 159/160 覆盖）、`ql check stdlib` 0、`ql check --sync-interfaces stdlib` 22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`。
 - 错误枚举 5 个（`IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError`），均带 `code(&self) -> Int`（码表见错误契约文档）。
+
+## 数字格式化 / 补边 / join（2026-12-07，task-217 增量）
+
+- `std.strconv.format_u64(value: U64) -> String`：把 `U64` 打成十进制；结果总是一个新块，调用方 `free_string` 释放。
+- `std.strconv.format_u64_radix(value: U64, radix: Int) -> String`：同上，`2..=36` 按给定进制（`a`–`z` 小写），越界（`<2` 或 `>36`）按十进制；无符号，不带 `+`。
+- `std.string.String.pad_left(width: Int, fill: Int) -> String`：按**字节**把字符串补到 `width`，左侧补 `fill` 字节（空格传 `32`）；`width <= 长度` 时原样复制、不截断；结果总是新块。
+- `std.string.String.pad_right(width: Int, fill: Int) -> String`：同上，补在右侧。
+- `std.string.join[N](values: [String; N], separator: String) -> String`：已有入口、契约不变——把 `N` 个 `String` 用 `separator` 连进**一个**新块，输入保持不变，调用方释放结果。
 
 ## `AsyncFile` 大缓冲读的注意点（2026-12-07 补充）
 

@@ -569,6 +569,41 @@ fn repeat_text(text: String, count: Int) -> String {
     return build(block, total)
 }
 
+/// `pad_text` copies `text` into a fresh caller owned block of `max(width, len)`
+/// bytes and fills the shorter side with the byte `fill`.
+fn pad_text(text: String, width: Int, fill: Int, left: Bool) -> String {
+    let length = width_of(text)
+    var total = width
+    if total < length {
+        total = length
+    }
+    let block = reserve(total)
+    if block == none {
+        return no_string()
+    }
+    let padding = total - length
+    var text_offset = 0
+    if left {
+        text_offset = padding
+    }
+    if length > 0 {
+        copy_range(block, text_offset, text, 0, length)
+    }
+    var cursor = 0
+    if left == false {
+        cursor = length
+    }
+    var limit = total
+    if left {
+        limit = padding
+    }
+    while cursor < limit {
+        put_byte(block, cursor, fill)
+        cursor = cursor + 1
+    }
+    return build(block, total)
+}
+
 /// `trim` drops the ASCII whitespace (space, tab, newline, carriage return)
 /// around `text` and returns the remaining bytes as a fresh block; a text that
 /// is all whitespace yields the empty string.
@@ -962,6 +997,17 @@ extend String {
     /// the receiver and returns the rest as a fresh block.
     pub fn trim(self) -> String {
         return trim_text(self)
+    }
+
+    /// `pad_left` pads the receiver on the left with the byte `fill` to `width`
+    /// bytes in a fresh caller owned block; a wider receiver is copied, never cut.
+    pub fn pad_left(self, width: Int, fill: Int) -> String {
+        return pad_text(self, width, fill, true)
+    }
+
+    /// `pad_right` is `pad_left` with the filling on the right; caller owned.
+    pub fn pad_right(self, width: Int, fill: Int) -> String {
+        return pad_text(self, width, fill, false)
     }
 
     /// ASCII only: maps `a..z` to `A..Z` and leaves every other byte alone.

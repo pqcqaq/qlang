@@ -2,6 +2,8 @@ use std.strconv.format_bool as format_bool
 use std.strconv.format_hex as format_hex
 use std.strconv.format_int as format_int
 use std.strconv.format_int_radix as format_int_radix
+use std.strconv.format_u64 as format_u64
+use std.strconv.format_u64_radix as format_u64_radix
 use std.result.Result as Result
 use std.string.String.{cell}
 use std.strconv.ParseError as ParseError
@@ -230,6 +232,41 @@ fn radix_roundtrip_status() -> Int {
     return total
 }
 
+fn u64_status() -> Int {
+    return sum_statuses([
+        check_text(format_u64(0 as U64), "0"),
+        check_text(format_u64(1 as U64), "1"),
+        check_text(format_u64(9223372036854775807 as U64 + 1 as U64), "9223372036854775808"),
+        check_text(format_u64(0 as U64 - 1 as U64), "18446744073709551615"),
+        check_text(format_u64_radix(0 as U64, 2), "0"),
+        check_text(format_u64_radix(255 as U64, 16), "ff"),
+        check_text(format_u64_radix(0 as U64 - 1 as U64, 16), "ffffffffffffffff"),
+        check_text(format_u64_radix(35 as U64, 36), "z"),
+        check_text(format_u64_radix(7 as U64, 1), "7"),
+        check_text(format_u64_radix(0 as U64 - 1 as U64, 8), "1777777777777777777777"),
+    ])
+}
+
+/// Each `format_u64` answer is a fresh caller-owned block, zero included.
+fn u64_ownership_status() -> Int {
+    let maximum = format_u64(0 as U64 - 1 as U64)
+    let zero = format_u64(0 as U64)
+    let maximum_address: Int = unsafe { maximum.cell() as Int }
+    let zero_address: Int = unsafe { zero.cell() as Int }
+    let distinct = maximum_address != zero_address
+    let non_null = maximum_address != 0
+    let zero_non_null = zero_address != 0
+    let maximum_copied = check_text(maximum, "18446744073709551615")
+    let zero_copied = check_text(zero, "0")
+    unsafe {
+        free(maximum.cell() as *mut U8);
+    }
+    unsafe {
+        free(zero.cell() as *mut U8);
+    }
+    return sum_statuses([check_bool(distinct, true), check_bool(non_null, true), check_bool(zero_non_null, true), maximum_copied, zero_copied])
+}
+
 fn main() -> Int {
-    return format_status() + radix_status() + bool_status() + bool_ownership_status() + parse_status() + parse_radix_status() + roundtrip_status() + radix_roundtrip_status() + code_status()
+    return format_status() + radix_status() + bool_status() + bool_ownership_status() + parse_status() + parse_radix_status() + roundtrip_status() + radix_roundtrip_status() + code_status() + u64_status() + u64_ownership_status()
 }
