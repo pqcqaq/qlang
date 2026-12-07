@@ -67,7 +67,7 @@
 | P2 | 50/55/57 跨包 | 依赖返回的 Drop 值/带 payload 的枚举，消费方不析构（`run=0`） | 转发只在「消费方源码 import 了该类型名」时生成（`dependency_bridge_drop_forwarders.rs:305-317`）；推断出的 `Ty::Import` 不满足 needs_drop | M6b |
 | P2 | 52/53/53b 跨包 | 参数化 `impl Drop for Slot[Int]`、字段 owning 不跨包（`run=0`） | `.qi` 只记录具体 Drop impl，不记录「字段有析构」这一所有权事实 | M6b |
 | P2 | 54 跨包泛型函数 | `ql run` 报 `cannot synthesize direct dependency public function bridge for generic function 'new_slot' yet` | 泛型函数的直接依赖桥未实现（不是析构 bug，是 M6b 的前置） | M6b |
-| P3 | 08 temp_leak | 临时值不析构（`run=0`） | 文档已定的非目标 | M6c 或永不做 |
+| P3 | 08 temp_leak | 临时值不析构（`run=0`）：表达式语句、`let _`、语句位置 `if` 的丢弃值全部泄漏 | 丢弃点没有 cleanup 认识这些值（`lower_expr_statement` 只发 `Eval`） | **M6b1 已做（2026-12-07）**：三种丢弃形状在丢弃点就地析构一次，`135/136/137` 实测 exit 10/11/7（基线 0）；`for` 与返回位置不在本切片（见 §3.7、M6b-2/M6c） |
 | P3 | 35 panic | panic → trap（`run=0xC000001D`），无 unwind 析构 | 文档已定的非目标 | M6c 评估 |
 
 ### 1.4 「30b 接受、但不析构」这一格很重要
@@ -171,10 +171,15 @@
 - M6a 的硬约束是：panic 路径**不得**造成双重释放。trap 直接终止进程，天然满足；一旦将来引入 unwind（M6c 再议），必须同时引入「析构期间 panic = abort」并保证 cleanup landing pad 每个值只走一次。
 - 析构函数内 panic：冻结为 abort（不递归、不继续析构）。M6a 只写进文档，不实现。
 
-### 3.7 临时值
+### 3.7 临时值与 `_` 语义（M6b1，2026-12-07 实测）
 
-- 临时值今天不析构（08 `run=0`），文档已列非目标；M6 不改。
-- 但 M6a 必须保证「枚举/聚合构造时的操作数所有权」按 §3.2 转移，避免引入新的双析构：今天 21 的 IR 显示操作数局部根本没有 drop flag（`run=0`），所以加 glue 后只会从「0 次」变「1 次」，不会变「2 次」；仍要求 M6a 显式清操作数 flag，防止将来临时值析构落地时双析构。
+- 2026-12-07 之前：临时值不析构（08 `run=0`），每次写入即泄漏一个所有者。
+- M6b1 落地后：**没有绑定接住、被丢弃的值**在丢弃点就地析构一次。覆盖三种语句形状：表达式语句（`make();`）、`let _ = ...`、语句位置的 `if` / 块表达式（两条分支合流后在汇合点析构）。实现复用 `CleanupKind::DropPlace`（`crates/ql-mir/src/lower.rs` 的 `discard_expression_needs_drop` 一族），codegen 与 runtime 零改动。实测：`ramdon_tests/executable_examples/135/136/137` 三种形状分别 exit 10 / 11 / 7，基线 `ad318e5e` 全部 exit 0（泄漏）。
+- **`_` 的语义**：`_` 不是绑定，不进入作用域，`let _ = expr` 的唯一作用就是「丢掉这个值」——它既不复制值，也不把值留给作用域退出，所以必须当场析构一次（`crates/ql-mir/tests/discarded_value_drop.rs` 的 `let_underscore_moves_the_binding_and_drops_it_once` 钉住：来源绑定清 drop flag、丢弃点 `DropPlace` 恰好一次、作用域上的守卫析构保留给跳过 move 的路径）。`match` / `for` / 元组解构里的 `_` 仍然只是「这个位置不绑定」，值由被匹配值或迭代器负责，**不是**丢弃点：`emit_pattern_binding` 有 `let`、`for`、两个 `match` 臂四个调用点，只有 `let` 是「丢弃」，所以 M6b1 没有把析构统一挂在它里面。`let _ = go f();` 早由 typeck 诊断拒绝（`a task handle cannot be discarded with `_`; write `go f();` ...`），M6b1 不改变。
+- **安全闸（保守判据，写在代码注释里）**：只有能证明「值在本处求值新建、所有权没有旁路」才插析构。排除形状：① `&self` / `self` / `var self` / `move self` 的**方法调用**——接收者怎么传只说明 `self` 怎么进方法，不说明返回什么；方法可以经裸指针交回调用方或别处 owner 仍持有的值（`std.array.Vec.at` 返回元素的按位复制、`Vec.pop` 返回移出元素），跨包方法体在调用方模块不可见，插析构就是双析构；② `extern "c"` 声明（无函数体，跨包非泛型函数走这条）；③ 名字带 `__ql_bridge_` 前缀的函数（bridge 把依赖源码复制进消费者包做泛型特化，跨包一侧可能是按位复制）；④ 成员/索引/解引用投影、`&x`、`match`、`?`、闭包调用等无法证明新鲜的形状；⑤ 语句位置的裸局部名（`a;` 是 place 读，绑定自己的守卫析构负责它）。代价：`v.pop();` 这类「方法交回值又被丢弃」的写法仍然泄漏——取舍与完整清单见 M6b1 报告 §被排除形状。
+- 明确不覆盖（留给后续切片，M6b1 不动）：`for` 的 iterable/item 临时值（`TerminatorKind::ForLoop` + item 绑定有自己登记的析构，重复插就是双析构，见 §3.4）；**返回位置的枚举构造**（`Option.Some(local)`）：依赖泛型体里 `Ty::Import` 的 `needs_drop` 恒为 false，来源 flag 不清，是跨包 52/53 双析构的根因，M6b1 既然不碰返回值就不扩这个面，留给 M6b-2；返回/形参/回调交回的值（没有「丢弃」这件事）。
+- 验收（2026-12-07 实测，基线 `ad318e5e`）：MIR 单测 `crates/ql-mir/tests/discarded_value_drop.rs`（10 passed，含 `&self`/`var self`/`move self`/`extern`/bridge 前缀五种排除形状的负向断言）；IR 金样 3 例（`discarded_value_drop` / `let_underscore_move_drop` / `discard_in_if_else`，`crates/ql-cli/tests/codegen_discarded_value_drop_ir.rs`）；可执行样例 135/136/137；包模式样例 `examples/discard-report` 双跑 `ql check` exit 0、`ql run` exit 10（基线 0）。`target/m6c` 的 P1–P10 探针逐项与基线一致（P4=0、P6=0 不变），即 M6b1 没有给按值实参/返回位置新增析构（M6c 的 G1–G3 闸）。
+- 但 M6a 必须保证「枚举/聚合构造时的操作数所有权」按 §3.2 转移，避免引入新的双析构：今天 21 的 IR 显示操作数局部根本没有 drop flag（`run=0`），所以加 glue 后只会从「0 次」变「1 次」，不会变「2 次」；仍要求 M6a 显式清操作数 flag，防止将来临时值析构落地时双析构。M6b1 实测该前提仍成立：`Box2 { item: leaf };` / `[make(3), make(4)];` / `let _ = Box2 { item: leaf2 };` 三种丢弃聚合体各有且仅有一次析构（exit 1234），说明聚合构造确实清掉了操作数 flag。
 
 ## 四、M6a：最小集（单包泛型 Drop + 枚举 glue）
 
