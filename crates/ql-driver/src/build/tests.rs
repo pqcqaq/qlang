@@ -12,9 +12,10 @@ use crate::toolchain::{
 
 use super::{
     BuildCHeaderOptions, BuildEmit, BuildError, BuildOptions, BuildProfile, CHeaderSurface,
-    ToolchainEmissionWorkspace, build_file, default_build_c_header_output_path,
-    default_output_path, emit_build_artifact, object_extension, prepare_build_codegen,
-    resolve_build_outputs, run_object_backed_final_artifact,
+    CODEGEN_TEMP_DIR_NAME, ToolchainEmissionWorkspace, build_file, create_codegen_staging_dir,
+    default_build_c_header_output_path, default_output_path, emit_build_artifact, object_extension,
+    prepare_build_codegen, resolve_build_outputs, run_object_backed_final_artifact,
+    sweep_stale_codegen_staging_dirs,
 };
 
 fn dump_ir_for_debug(rendered: &str) {
@@ -220,6 +221,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect("build file should succeed");
@@ -307,6 +309,7 @@ fn resolve_build_outputs_tracks_artifact_header_and_link_input_locks() {
             }),
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
         &[link_input.clone()],
     )
@@ -347,6 +350,7 @@ fn resolve_build_outputs_rejects_header_output_path_collisions() {
             }),
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
         &[],
     )
@@ -365,9 +369,27 @@ fn resolve_build_outputs_rejects_header_output_path_collisions() {
 fn toolchain_emission_workspace_tracks_intermediate_and_cleanup_paths() {
     let dir = TestDir::new("ql-driver-emission-workspace");
     let output = dir.path().join("artifacts/module.bin");
+    let output_dir = output.parent().expect("output should have a parent");
 
-    let assembly_workspace = ToolchainEmissionWorkspace::without_object(&output);
-    assert_eq!(assembly_workspace.intermediate_ir.parent(), output.parent());
+    let assembly_workspace =
+        ToolchainEmissionWorkspace::without_object(&output).expect("create assembly workspace");
+    let staging_root = output_dir.join(CODEGEN_TEMP_DIR_NAME);
+    assert!(
+        staging_root.is_dir(),
+        "staging root should be created next to the output"
+    );
+    assert_eq!(
+        assembly_workspace.intermediate_dir().parent(),
+        Some(staging_root.as_path())
+    );
+    assert!(
+        assembly_workspace.intermediate_dir().is_dir(),
+        "per-build staging directory should exist"
+    );
+    assert_eq!(
+        assembly_workspace.intermediate_ir.parent(),
+        Some(assembly_workspace.intermediate_dir())
+    );
     assert!(assembly_workspace.intermediate_object.is_none());
     assert!(
         assembly_workspace
@@ -377,13 +399,21 @@ fn toolchain_emission_workspace_tracks_intermediate_and_cleanup_paths() {
             .is_some_and(|name| name.contains(".codegen.ll"))
     );
     assert_eq!(
-        assembly_workspace.cleanup_ir(),
+        assembly_workspace.preserved_ir(),
         vec![assembly_workspace.intermediate_ir.clone()]
     );
+    assert_eq!(
+        assembly_workspace.cleanup_after_success(),
+        vec![assembly_workspace.temp_output_path.clone()]
+    );
 
-    let link_workspace = ToolchainEmissionWorkspace::with_object(&output);
+    let link_workspace =
+        ToolchainEmissionWorkspace::with_object(&output).expect("create link workspace");
     let intermediate_object = link_workspace.intermediate_object();
-    assert_eq!(intermediate_object.parent(), output.parent());
+    assert_eq!(
+        intermediate_object.parent(),
+        Some(link_workspace.intermediate_dir())
+    );
     assert_eq!(
         intermediate_object
             .extension()
@@ -398,6 +428,13 @@ fn toolchain_emission_workspace_tracks_intermediate_and_cleanup_paths() {
         ]
     );
     assert_eq!(
+        link_workspace.cleanup_after_success(),
+        vec![
+            intermediate_object.clone(),
+            link_workspace.temp_output_path.clone()
+        ]
+    );
+    assert_eq!(
         link_workspace
             .temp_output_path
             .extension()
@@ -407,13 +444,45 @@ fn toolchain_emission_workspace_tracks_intermediate_and_cleanup_paths() {
 }
 
 #[test]
+fn codegen_staging_directories_are_unique_and_nested_under_tmp() {
+    let dir = TestDir::new("ql-driver-codegen-staging-unique");
+    let output = dir.path().join("artifacts/module.bin");
+    let output_dir = output.parent().expect("output should have a parent");
+
+    let first = create_codegen_staging_dir(&output).expect("create first staging directory");
+    let second = create_codegen_staging_dir(&output).expect("create second staging directory");
+
+    assert_ne!(first, second, "every build should get its own staging dir");
+    assert_eq!(
+        first.parent(),
+        Some(output_dir.join(CODEGEN_TEMP_DIR_NAME).as_path())
+    );
+    assert_eq!(
+        second.parent(),
+        Some(output_dir.join(CODEGEN_TEMP_DIR_NAME).as_path())
+    );
+    let pid_prefix = format!("{}.", std::process::id());
+    for staging in [&first, &second] {
+        let name = staging
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("staging directory should have a utf-8 name");
+        assert!(
+            name.starts_with(&pid_prefix),
+            "staging directory should be namespaced by the current pid: {name}"
+        );
+        assert!(staging.is_dir());
+    }
+}
+
+#[test]
 fn emit_build_artifact_writes_llvm_ir_directly() {
     let dir = TestDir::new("ql-driver-emission-llvm-ir");
     let output = dir.path().join("artifacts/direct.ll");
     fs::create_dir_all(output.parent().expect("output should have a parent"))
         .expect("create output directory");
 
-    emit_build_artifact(
+    let retained_intermediate_dir = emit_build_artifact(
         BuildEmit::LlvmIr,
         &output,
         "define i32 @main() { ret i32 0 }\n",
@@ -423,9 +492,14 @@ fn emit_build_artifact_writes_llvm_ir_directly() {
             clang: Some(ProgramInvocation::new("missing-clang-should-not-run")),
             ..ToolchainOptions::default()
         },
+        false,
     )
     .expect("LLVM IR emission should not require toolchain discovery");
 
+    assert!(
+        retained_intermediate_dir.is_none(),
+        "--emit llvm-ir has no intermediate artifacts to retain"
+    );
     assert_eq!(
         fs::read_to_string(&output).expect("read emitted LLVM IR"),
         "define i32 @main() { ret i32 0 }\n"
@@ -438,32 +512,324 @@ fn toolchain_emission_workspace_promotes_output_and_removes_intermediates() {
     let output = dir.path().join("artifacts/module.bin");
     fs::create_dir_all(output.parent().expect("output should have a parent"))
         .expect("create output directory");
-    let workspace = ToolchainEmissionWorkspace::with_object(&output);
+    let workspace =
+        ToolchainEmissionWorkspace::with_object(&output).expect("create emission workspace");
     fs::write(&workspace.intermediate_ir, "preserved-ir").expect("write intermediate IR");
     fs::write(workspace.intermediate_object(), "preserved-object")
         .expect("write intermediate object");
     fs::write(&workspace.temp_output_path, "fresh-output").expect("write temp output");
 
-    workspace
-        .promote_to_output(&output)
+    let retained = workspace
+        .promote_to_output(&output, false)
         .expect("promotion should replace final output");
 
+    assert!(retained.is_none(), "default build should not keep codegen");
     assert_eq!(
         fs::read_to_string(&output).expect("read promoted output"),
         "fresh-output"
     );
     assert!(
-        !workspace.intermediate_ir.exists(),
-        "promotion should remove intermediate IR"
+        !workspace.intermediate_dir().exists(),
+        "default promotion should remove the whole codegen staging directory"
+    );
+}
+
+#[test]
+fn toolchain_emission_workspace_keep_codegen_retains_staging_directory() {
+    let dir = TestDir::new("ql-driver-emission-promote-keep");
+    let output = dir.path().join("artifacts/module.bin");
+    fs::create_dir_all(output.parent().expect("output should have a parent"))
+        .expect("create output directory");
+    let workspace =
+        ToolchainEmissionWorkspace::with_object(&output).expect("create emission workspace");
+    fs::write(&workspace.intermediate_ir, "preserved-ir").expect("write intermediate IR");
+    fs::write(workspace.intermediate_object(), "preserved-object")
+        .expect("write intermediate object");
+    fs::write(&workspace.temp_output_path, "fresh-output").expect("write temp output");
+
+    let retained = workspace
+        .promote_to_output(&output, true)
+        .expect("promotion should replace final output");
+
+    assert_eq!(
+        retained.as_deref(),
+        Some(workspace.intermediate_dir()),
+        "--keep-codegen should report the retained staging directory"
+    );
+    assert_eq!(
+        fs::read_to_string(&output).expect("read promoted output"),
+        "fresh-output"
+    );
+    assert!(workspace.intermediate_dir().is_dir());
+    assert_eq!(
+        fs::read_to_string(&workspace.intermediate_ir).expect("read retained IR"),
+        "preserved-ir"
     );
     assert!(
         !workspace.intermediate_object().exists(),
-        "promotion should remove intermediate object"
+        "object file is still consumed by the linker/archiver even with --keep-codegen"
+    );
+    assert!(!workspace.temp_output_path.exists());
+}
+
+/// 输出目录顶层的 `*.codegen.*` 残留（成功构建里必须为空）。
+fn top_level_codegen_entries(output_dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(output_dir)
+        .expect("read output directory")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(".codegen."))
+        })
+        .collect()
+}
+
+/// `.tmp` 下所有 codegen 产物（失败/保留时应有 `.codegen.*`）。
+fn staging_codegen_entries(output_dir: &Path) -> Vec<PathBuf> {
+    let staging_root = output_dir.join(CODEGEN_TEMP_DIR_NAME);
+    let mut entries = Vec::new();
+    let Ok(staging_dirs) = fs::read_dir(&staging_root) else {
+        return entries;
+    };
+    for staging in staging_dirs.filter_map(Result::ok) {
+        let Ok(files) = fs::read_dir(staging.path()) else {
+            continue;
+        };
+        entries.extend(files.filter_map(Result::ok).map(|file| file.path()));
+    }
+    entries
+}
+
+#[test]
+fn successful_build_leaves_no_codegen_artifacts_behind() {
+    let dir = TestDir::new("ql-driver-codegen-success-cleanup");
+    let source = dir.write(
+        "sample.ql",
+        r#"
+fn main() -> Int {
+    return 42
+}
+"#,
+    );
+    let output = dir.path().join(format!(
+        "artifacts/sample.{}",
+        if cfg!(windows) { "obj" } else { "o" }
+    ));
+    let clang = mock_success_invocation(&dir);
+    let options = BuildOptions {
+        emit: BuildEmit::Object,
+        profile: BuildProfile::Debug,
+        output: Some(output.clone()),
+        c_header: None,
+        toolchain: ToolchainOptions {
+            clang: Some(clang),
+            ..ToolchainOptions::default()
+        },
+        module_identity: None,
+        keep_codegen: false,
+    };
+
+    let artifact = build_file(&source, &options).expect("object build should succeed");
+
+    assert!(artifact.retained_intermediate_dir.is_none());
+    let output_dir = output.parent().expect("object output should have a parent");
+    assert_eq!(
+        top_level_codegen_entries(output_dir),
+        Vec::<PathBuf>::new(),
+        "successful builds must not leave *.codegen.* next to the output"
+    );
+    let staging_root = output_dir.join(CODEGEN_TEMP_DIR_NAME);
+    assert!(
+        !staging_root.exists()
+            || fs::read_dir(&staging_root)
+                .expect("read staging root")
+                .next()
+                .is_none(),
+        "successful builds should remove their staging directory"
+    );
+}
+
+#[test]
+fn failed_build_keeps_intermediates_in_tmp_staging_directory() {
+    let dir = TestDir::new("ql-driver-codegen-failure-preserve");
+    let source = dir.write(
+        "sample.ql",
+        r#"
+fn main() -> Int {
+    return 42
+}
+"#,
+    );
+    let output = dir.path().join(format!(
+        "artifacts/sample.{}",
+        if cfg!(windows) { "obj" } else { "o" }
+    ));
+    let clang = mock_failure_invocation(&dir);
+    let options = BuildOptions {
+        emit: BuildEmit::Object,
+        profile: BuildProfile::Debug,
+        output: Some(output.clone()),
+        c_header: None,
+        toolchain: ToolchainOptions {
+            clang: Some(clang),
+            ..ToolchainOptions::default()
+        },
+        module_identity: None,
+        keep_codegen: false,
+    };
+
+    let error = build_file(&source, &options).expect_err("build should fail");
+    let preserved = error
+        .preserved_artifacts()
+        .expect("toolchain failure should preserve intermediates");
+    assert_eq!(preserved.len(), 1, "expected exactly one preserved IR");
+
+    let intermediate_ir = &preserved[0];
+    assert!(
+        intermediate_ir.is_file(),
+        "preserved IR should exist at {}",
+        intermediate_ir.display()
+    );
+    let staging_dir = intermediate_ir
+        .parent()
+        .expect("preserved IR should live in a staging directory");
+    assert_eq!(
+        staging_dir.parent(),
+        Some(
+            output
+                .parent()
+                .unwrap()
+                .join(CODEGEN_TEMP_DIR_NAME)
+                .as_path()
+        ),
+        "failed build artifacts should live under <output_dir>/.tmp/<pid>.<nanos>/"
+    );
+    assert!(staging_dir.is_dir());
+    let staging_name = staging_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("staging directory should have a utf-8 name");
+    assert!(
+        staging_name.starts_with(&format!("{}.", std::process::id())),
+        "staging directory should be namespaced by the current pid: {staging_name}"
+    );
+    assert_eq!(
+        top_level_codegen_entries(output.parent().unwrap()),
+        Vec::<PathBuf>::new(),
+        "failed builds must not leak *.codegen.* next to the output"
     );
     assert!(
-        !workspace.temp_output_path.exists(),
-        "promotion should consume the temp output"
+        staging_codegen_entries(output.parent().unwrap())
+            .iter()
+            .any(|path| path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(".codegen.ll"))),
+        "failed build should keep the IR inside the .tmp staging directory"
     );
+}
+
+#[test]
+fn keep_codegen_retains_intermediates_after_success() {
+    let dir = TestDir::new("ql-driver-codegen-keep");
+    let source = dir.write(
+        "sample.ql",
+        r#"
+fn main() -> Int {
+    return 42
+}
+"#,
+    );
+    let output = dir.path().join(format!(
+        "artifacts/sample.{}",
+        if cfg!(windows) { "obj" } else { "o" }
+    ));
+    let clang = mock_success_invocation(&dir);
+    let options = BuildOptions {
+        emit: BuildEmit::Object,
+        profile: BuildProfile::Debug,
+        output: Some(output.clone()),
+        c_header: None,
+        toolchain: ToolchainOptions {
+            clang: Some(clang),
+            ..ToolchainOptions::default()
+        },
+        module_identity: None,
+        keep_codegen: true,
+    };
+
+    let artifact = build_file(&source, &options).expect("object build should succeed");
+    let retained = artifact
+        .retained_intermediate_dir
+        .expect("--keep-codegen should report a retained directory");
+
+    assert!(retained.is_dir());
+    assert_eq!(
+        retained.parent(),
+        Some(
+            output
+                .parent()
+                .unwrap()
+                .join(CODEGEN_TEMP_DIR_NAME)
+                .as_path()
+        )
+    );
+    let kept_ir = fs::read_dir(&retained)
+        .expect("read retained staging directory")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(".codegen.ll"))
+        })
+        .expect("retained directory should still contain the codegen IR");
+    assert!(kept_ir.is_file());
+    assert_eq!(
+        fs::read_to_string(&artifact.path).expect("read generated object placeholder"),
+        "mock-object"
+    );
+}
+
+#[test]
+fn sweep_removes_only_stale_codegen_staging_directories() {
+    let dir = TestDir::new("ql-driver-codegen-sweep");
+    let staging_root = dir.path().join(CODEGEN_TEMP_DIR_NAME);
+    fs::create_dir_all(&staging_root).expect("create staging root");
+
+    // 一个已经退出的进程留下的目录。
+    let dead_pid = {
+        let mut command = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" });
+        if cfg!(windows) {
+            command.args(["/C", "exit 0"]);
+        }
+        let mut child = command.spawn().expect("spawn short-lived helper process");
+        let pid = child.id();
+        child.wait().expect("wait for helper process");
+        pid
+    };
+    let dead_staging = staging_root.join(format!("{dead_pid}.100"));
+    fs::create_dir_all(&dead_staging).expect("create dead staging directory");
+    fs::write(dead_staging.join("sample.codegen.ll"), "dead").expect("write dead IR");
+
+    // 一个不能解析成 pid 的目录与一个普通文件：都不应被清扫。
+    let unrelated_dir = staging_root.join("scratch");
+    fs::create_dir_all(&unrelated_dir).expect("create unrelated directory");
+    fs::write(unrelated_dir.join("keep.txt"), "keep").expect("write unrelated file");
+    let stray_file = staging_root.join("notes.txt");
+    fs::write(&stray_file, "notes").expect("write stray file");
+
+    // ZERO 阈值顺带覆盖「本进程的陈旧目录」回收分支（生产代码用 60s）。
+    sweep_stale_codegen_staging_dirs(&staging_root, std::time::Duration::ZERO);
+
+    assert!(
+        !dead_staging.exists(),
+        "staging directory of an exited process should be swept"
+    );
+    assert!(unrelated_dir.is_dir(), "non-pid entries must be kept");
+    assert!(stray_file.is_file(), "files must be kept");
 }
 
 #[test]
@@ -496,6 +862,7 @@ fn main() -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect("object build should succeed");
@@ -546,6 +913,7 @@ fn main() -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect("assembly build should succeed");
@@ -604,6 +972,7 @@ fn main() -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect("executable build should succeed");
@@ -656,6 +1025,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -709,6 +1079,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact =
@@ -758,6 +1129,7 @@ fn add_two(value: Int) -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect("static library build should succeed");
@@ -817,6 +1189,7 @@ fn answer() -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect("static library rebuild should succeed");
@@ -858,6 +1231,7 @@ fn add_two(value: Int) -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact =
@@ -917,6 +1291,7 @@ fn add_two(value: Int) -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect("static library build with import header");
@@ -963,6 +1338,7 @@ fn add_two(value: Int) -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -1015,6 +1391,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -1066,6 +1443,7 @@ fn main() -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let error = build_file(&source, &options).expect_err("object build should fail");
@@ -1111,6 +1489,7 @@ fn main() -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let error = build_file(&source, &options).expect_err("object build should fail");
@@ -1149,6 +1528,7 @@ fn main() -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let error = build_file(&source, &options).expect_err("executable build should fail");
@@ -1200,6 +1580,7 @@ fn main() -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let error = build_file(&source, &options).expect_err("executable build should fail");
@@ -1238,6 +1619,7 @@ fn add_one(value: Int) -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let error = build_file(&source, &options).expect_err("static library build should fail");
@@ -1290,6 +1672,7 @@ fn add_one(value: Int) -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let error = build_file(&source, &options).expect_err("static library build should fail");
@@ -1319,6 +1702,7 @@ fn object_backed_emission_prepare_failure_preserves_ir_and_skips_object_compile(
             clang: Some(mock_success_invocation(&dir)),
             ..ToolchainOptions::default()
         },
+        false,
         |_, workspace| {
             Err(BuildError::Toolchain {
                 error: ToolchainError::NotFound {
@@ -1400,6 +1784,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let error = build_file(&source, &options).expect_err("dynamic library build should fail");
@@ -1431,9 +1816,8 @@ fn main() -> Int {
         .expect("unsupported codegen should return diagnostics");
 
     assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.message
-                == "closures cannot capture the mutable local `base` yet"
-        }));
+        diagnostic.message == "closures cannot capture the mutable local `base` yet"
+    }));
     assert!(diagnostics.iter().all(|diagnostic| {
         !diagnostic
             .message
@@ -1470,6 +1854,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("function value local calls should emit LLVM IR");
@@ -1515,6 +1900,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("method value local calls should emit LLVM IR");
@@ -1553,6 +1939,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("non-capturing closure values should emit LLVM IR");
@@ -1591,6 +1978,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("parameterized non-capturing closure values should emit LLVM IR");
@@ -1634,6 +2022,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("typed non-capturing closure values should emit LLVM IR");
@@ -1678,6 +2067,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("string capturing closure values should emit LLVM IR");
@@ -1725,6 +2115,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("callable const/static values should emit LLVM IR");
@@ -1771,6 +2162,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup callable const alias should emit LLVM IR");
@@ -1812,6 +2204,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact =
@@ -1858,6 +2251,7 @@ fn total() -> Int {
                 ..ToolchainOptions::default()
             },
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("static library build with fixed-array for should succeed");
@@ -1900,6 +2294,7 @@ fn write_at(index: Int) -> Int {
                 ..ToolchainOptions::default()
             },
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("static library build with dynamic non-task array assignment should succeed");
@@ -1940,6 +2335,7 @@ fn write_cell(row: Int, col: Int) -> Int {
                 ..ToolchainOptions::default()
             },
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("static library build with nested dynamic non-task array assignment should succeed");
@@ -2034,6 +2430,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup match lowering should emit LLVM IR");
@@ -2091,6 +2488,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup match callable guard alias should emit LLVM IR");
@@ -2168,6 +2566,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup string match lowering should emit LLVM IR");
@@ -2226,6 +2625,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("capturing closure string match call roots should emit LLVM IR");
@@ -2290,6 +2690,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("guarded capturing closure string match call roots should emit LLVM IR");
@@ -2333,6 +2734,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup block sequence lowering should emit LLVM IR");
@@ -2378,6 +2780,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup block while lowering should emit LLVM IR");
@@ -2429,6 +2832,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup block while break/continue lowering should emit LLVM IR");
@@ -2481,6 +2885,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup block loop break/continue lowering should emit LLVM IR");
@@ -2537,6 +2942,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup block for lowering should emit LLVM IR");
@@ -2585,6 +2991,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("fixed-array match catch-all should emit LLVM IR");
@@ -2647,6 +3054,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("tuple/struct match catch-all should emit LLVM IR");
@@ -2731,6 +3139,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("projected aggregate match catch-all should emit LLVM IR");
@@ -2825,6 +3234,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("import-alias projected aggregate match catch-all should emit LLVM IR");
@@ -2936,6 +3346,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("import-alias control-flow projected aggregate match catch-all should emit LLVM IR");
@@ -3027,6 +3438,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("control-flow projected aggregate match catch-all should emit LLVM IR");
@@ -3158,6 +3570,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("nested projected aggregate match catch-all should emit LLVM IR");
@@ -3322,6 +3735,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("import-alias nested projected aggregate match catch-all should emit LLVM IR");
@@ -3475,6 +3889,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("control-flow nested projected aggregate match catch-all should emit LLVM IR");
@@ -3698,6 +4113,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect(
@@ -3787,6 +4203,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("question-wrapped projected aggregate match catch-all should emit LLVM IR");
@@ -3888,6 +4305,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect(
@@ -3990,6 +4408,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect(
@@ -4114,6 +4533,7 @@ fn main() -> Int {
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
+                keep_codegen: false,
             },
         )
         .expect(
@@ -4248,6 +4668,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("question-wrapped nested projected aggregate match catch-all should emit LLVM IR");
@@ -4416,6 +4837,7 @@ fn main() -> Int {
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
+                keep_codegen: false,
             },
         )
         .expect(
@@ -4575,6 +4997,7 @@ fn main() -> Int {
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
+                keep_codegen: false,
             },
         )
         .expect(
@@ -4801,6 +5224,7 @@ fn main() -> Int {
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
+                keep_codegen: false,
             },
         )
         .expect(
@@ -4889,6 +5313,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("call-root aggregate match catch-all should emit LLVM IR");
@@ -4978,6 +5403,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("import-alias call-root aggregate match catch-all should emit LLVM IR");
@@ -5077,6 +5503,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("control-flow call-root aggregate match catch-all should emit LLVM IR");
@@ -5184,6 +5611,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("import-alias control-flow call-root aggregate match catch-all should emit LLVM IR");
@@ -5269,6 +5697,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("question-wrapped call-root aggregate match catch-all should build");
@@ -5362,6 +5791,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("import-alias question-wrapped call-root aggregate match catch-all should build");
@@ -5465,6 +5895,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("control-flow question-wrapped call-root aggregate match catch-all should build");
@@ -5576,6 +6007,7 @@ fn main() -> Int {
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
+                keep_codegen: false,
             },
         )
         .expect(
@@ -5725,6 +6157,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("question-wrapped nested call-root aggregate match catch-all should build");
@@ -5879,6 +6312,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect(
@@ -6038,6 +6472,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect(
@@ -6204,6 +6639,7 @@ fn main() -> Int {
                 c_header: None,
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
+                keep_codegen: false,
             },
         )
         .expect(
@@ -6352,6 +6788,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("nested call-root aggregate match catch-all should emit LLVM IR");
@@ -6502,6 +6939,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("import-alias nested call-root aggregate match catch-all should emit LLVM IR");
@@ -6655,6 +7093,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("control-flow nested call-root aggregate match catch-all should emit LLVM IR");
@@ -6818,6 +7257,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect(
@@ -6884,6 +7324,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup guard/scrutinee/value block lowering should emit LLVM IR");
@@ -6931,6 +7372,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("match + question-mark lowering should emit LLVM IR");
@@ -6970,6 +7412,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup + question-mark lowering should emit LLVM IR");
@@ -7011,6 +7454,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("cleanup-internal question-mark lowering should emit LLVM IR");
@@ -7055,15 +7499,14 @@ fn main() -> Int {
         0
     );
     assert_eq!(
-            diagnostics
-                .iter()
-                .filter(|diagnostic| {
-                    diagnostic.message
-                        == "closures cannot capture the mutable local `base` yet"
-                })
-                .count(),
-            1
-        );
+        diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.message == "closures cannot capture the mutable local `base` yet"
+            })
+            .count(),
+        1
+    );
     assert!(diagnostics.iter().all(|diagnostic| {
         !diagnostic
             .message
@@ -7097,6 +7540,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact =
@@ -7134,6 +7578,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7171,6 +7616,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7209,6 +7655,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7268,6 +7715,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7334,6 +7782,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -7376,6 +7825,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7434,6 +7884,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -7488,6 +7939,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7545,6 +7997,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7608,6 +8061,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7686,6 +8140,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7752,6 +8207,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7806,6 +8262,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7870,6 +8327,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -7950,6 +8408,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -8024,6 +8483,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -8099,6 +8559,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -8180,6 +8641,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -8268,6 +8730,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -8360,6 +8823,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -8437,6 +8901,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -8526,6 +8991,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -8594,6 +9060,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -8663,6 +9130,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -8756,6 +9224,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -8853,6 +9322,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -8903,6 +9373,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -8962,6 +9433,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9010,6 +9482,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9061,6 +9534,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact =
@@ -9113,6 +9587,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9155,6 +9630,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9197,6 +9673,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9238,6 +9715,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9287,6 +9765,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9323,6 +9802,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact =
@@ -9362,6 +9842,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9403,6 +9884,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9444,6 +9926,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9496,6 +9979,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9553,6 +10037,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9611,6 +10096,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -9672,6 +10158,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9711,6 +10198,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9746,6 +10234,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9786,6 +10275,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9829,6 +10319,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact =
@@ -9866,6 +10357,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -9905,6 +10397,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact =
@@ -9947,6 +10440,7 @@ fn main() -> Int {
         c_header: None,
         toolchain: ToolchainOptions::default(),
         module_identity: None,
+        keep_codegen: false,
     };
 
     let artifact = build_file(&source, &options)
@@ -10016,6 +10510,7 @@ fn main() -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect("direct cleanup lowering should emit LLVM IR");
@@ -10047,6 +10542,7 @@ fn add_one(value: Int) -> Int {
             c_header: None,
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect_err("dynamic library build should require a public extern export");
@@ -10082,6 +10578,7 @@ fn main() -> Int {
             c_header: Some(BuildCHeaderOptions::default()),
             toolchain: ToolchainOptions::default(),
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect_err("header sidecars should be rejected for executables");
@@ -10125,6 +10622,7 @@ extern "c" pub fn q_print(value: Int) -> Void {
             ..ToolchainOptions::default()
         },
         module_identity: None,
+        keep_codegen: false,
     };
 
     let error = build_file(&source, &options)
@@ -10180,6 +10678,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
                 ..ToolchainOptions::default()
             },
             module_identity: None,
+            keep_codegen: false,
         },
     )
     .expect_err("header output path collisions should be rejected");

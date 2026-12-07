@@ -26,6 +26,15 @@ fn parse_run_args_accepts_json_list_profile_and_program_args() {
 }
 
 #[test]
+fn parse_run_args_accepts_keep_codegen() {
+    let default_options = parse(&["app"]).expect("run args should parse");
+    assert!(!default_options.keep_codegen);
+
+    let options = parse(&["app", "--keep-codegen"]).expect("run args should parse");
+    assert!(options.keep_codegen);
+}
+
+#[test]
 fn parse_run_args_accepts_repeated_link_inputs() {
     let options = parse(&[
         "app",

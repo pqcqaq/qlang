@@ -10,6 +10,27 @@ use support::{
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 
+/// 在 `<output_dir>/.tmp/<pid>.<nanos>/` 下找本次构建保留的 codegen 产物。
+fn find_codegen_artifact(output_path: &std::path::Path, marker: &str) -> bool {
+    let Some(output_dir) = output_path.parent() else {
+        return false;
+    };
+    let Ok(staging_dirs) = std::fs::read_dir(output_dir.join(".tmp")) else {
+        return false;
+    };
+    staging_dirs
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| std::fs::read_dir(entry.path()).ok())
+        .flat_map(|entries| entries.filter_map(Result::ok))
+        .map(|entry| entry.path())
+        .any(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(marker))
+        })
+}
+
 fn write_mock_clang_failure_script(temp: &TempDir) -> std::path::PathBuf {
     if cfg!(windows) {
         temp.write(
@@ -7194,19 +7215,7 @@ version = "0.1.0"
         "toolchain output-path failure should not create `{}`",
         interface_path.display()
     );
-    let preserved_ir = std::fs::read_dir(
-        output_path
-            .parent()
-            .expect("object output should have a parent"),
-    )
-    .expect("read preserved intermediate directory after toolchain output-path failure")
-    .filter_map(Result::ok)
-    .map(|entry| entry.path())
-    .any(|path| {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.contains(".codegen.ll"))
-    });
+    let preserved_ir = find_codegen_artifact(&output_path, ".codegen.ll");
     assert!(
         preserved_ir,
         "toolchain output-path failure should preserve an intermediate LLVM IR file near `{}`",
@@ -7368,19 +7377,7 @@ version = "0.1.0"
         "archiver output-path failure should not create `{}`",
         interface_path.display()
     );
-    let preserved_obj = std::fs::read_dir(
-        output_path
-            .parent()
-            .expect("static library output should have a parent"),
-    )
-    .expect("read preserved intermediate directory after archiver output-path failure")
-    .filter_map(Result::ok)
-    .map(|entry| entry.path())
-    .any(|path| {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.contains(".codegen.obj"))
-    });
+    let preserved_obj = find_codegen_artifact(&output_path, ".codegen.obj");
     assert!(
         preserved_obj,
         "archiver output-path failure should preserve an intermediate object near `{}`",

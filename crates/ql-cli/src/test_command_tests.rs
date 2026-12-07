@@ -35,6 +35,17 @@ fn parse_test_args_records_profile_selectors_and_filters() {
 }
 
 #[test]
+fn parse_test_args_accepts_keep_codegen() {
+    let mut args = vec!["pkg".to_owned()].into_iter();
+    let default_options = parse_test_args(&mut args).expect("valid test args");
+    assert!(!default_options.command_options.keep_codegen);
+
+    let mut args = vec!["pkg".to_owned(), "--keep-codegen".to_owned()].into_iter();
+    let options = parse_test_args(&mut args).expect("valid test args");
+    assert!(options.command_options.keep_codegen);
+}
+
+#[test]
 fn parse_test_args_rejects_duplicate_target_selectors() {
     let mut args = vec![
         "pkg".to_owned(),

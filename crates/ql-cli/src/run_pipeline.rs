@@ -22,8 +22,9 @@ pub(crate) fn run_path(
     selector: &ProjectTargetSelector,
     program_args: &[String],
     json: bool,
+    keep_codegen: bool,
 ) -> Result<(), u8> {
-    let options = run_build_options(profile);
+    let options = run_build_options(profile, keep_codegen);
     match resolve_project_command_path(path, selector) {
         Ok(ResolvedProjectCommandPath::Project {
             request_root_manifest_path,
@@ -100,6 +101,9 @@ pub(crate) fn run_path(
     }
 
     let artifact = build_single_source_target_silent(path, &options, false)?;
+    if !json {
+        crate::build_single_source_reporting::report_kept_codegen_intermediates(&artifact);
+    }
     run_built_executable(&artifact.path, program_args)
 }
 
@@ -123,9 +127,10 @@ fn run_path_json(
     }
 }
 
-fn run_build_options(profile: BuildProfile) -> BuildOptions {
+fn run_build_options(profile: BuildProfile, keep_codegen: bool) -> BuildOptions {
     let mut options = BuildOptions {
         emit: BuildEmit::Executable,
+        keep_codegen,
         ..BuildOptions::default()
     };
     options.profile = profile;

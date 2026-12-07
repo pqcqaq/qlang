@@ -26,6 +26,7 @@ pub(crate) fn run_cli_path(args: &mut impl Iterator<Item = String>) -> Result<()
         &options.selector,
         &options.program_args,
         options.json,
+        options.keep_codegen,
     )
 }
 
@@ -37,6 +38,7 @@ struct RunCliOptions {
     program_args: Vec<String>,
     json: bool,
     list: bool,
+    keep_codegen: bool,
     link_inputs: Vec<PathBuf>,
 }
 
@@ -48,6 +50,7 @@ fn parse_run_args(args: &mut impl Iterator<Item = String>) -> Result<RunCliOptio
     let mut program_args = Vec::new();
     let mut json = false;
     let mut list = false;
+    let mut keep_codegen = false;
     let mut link_inputs = Vec::new();
     let mut passthrough = false;
     let mut index = 0;
@@ -105,6 +108,9 @@ fn parse_run_args(args: &mut impl Iterator<Item = String>) -> Result<RunCliOptio
                     &mut link_inputs,
                 )?;
             }
+            "--keep-codegen" => {
+                keep_codegen = true;
+            }
             "--release" => {
                 set_cli_build_profile("`ql run`", &mut profile_override, BuildProfile::Release)?;
             }
@@ -150,6 +156,7 @@ fn parse_run_args(args: &mut impl Iterator<Item = String>) -> Result<RunCliOptio
         program_args,
         json,
         list,
+        keep_codegen,
         link_inputs,
     })
 }

@@ -223,6 +223,9 @@ fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliO
                     .get_or_insert_with(BuildCHeaderOptions::default);
                 header.output = Some(PathBuf::from(value));
             }
+            "--keep-codegen" => {
+                build_options.keep_codegen = true;
+            }
             other => {
                 eprintln!("error: unknown `ql build` option `{other}`");
                 return Err(1);

@@ -28,7 +28,7 @@ pub(crate) fn build_json_target(
     artifact: &BuildArtifact,
     selected: bool,
 ) -> JsonValue {
-    json!({
+    let mut target = json!({
         "manifest_path": manifest_path.map(normalize_path),
         "package_name": package_name,
         "selected": selected,
@@ -39,7 +39,12 @@ pub(crate) fn build_json_target(
         "profile": artifact.profile.dir_name(),
         "artifact_path": normalize_path(&artifact.path),
         "c_header_path": artifact.c_header.as_ref().map(|header| normalize_path(&header.path)),
-    })
+    });
+    // `--keep-codegen` 才带这个字段，默认构建的 JSON 契约保持不变。
+    if let Some(intermediate_dir) = artifact.retained_intermediate_dir.as_ref() {
+        target["intermediate_dir"] = json!(normalize_path(intermediate_dir));
+    }
+    target
 }
 
 pub(crate) fn build_json_failure(

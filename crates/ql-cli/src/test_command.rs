@@ -22,6 +22,7 @@ pub(crate) struct TestCommandOptions {
     pub(crate) filter: Option<String>,
     pub(crate) package_name: Option<String>,
     pub(crate) target_path: Option<String>,
+    pub(crate) keep_codegen: bool,
 }
 
 pub(crate) fn test_cli_path(args: &mut impl Iterator<Item = String>) -> Result<(), u8> {
@@ -31,7 +32,7 @@ pub(crate) fn test_cli_path(args: &mut impl Iterator<Item = String>) -> Result<(
 }
 
 fn test_path(path: &Path, command_options: &TestCommandOptions) -> Result<(), u8> {
-    let build_options = test_build_options(command_options.profile);
+    let build_options = test_build_options(command_options.profile, command_options.keep_codegen);
     let command_scope = resolve_project_command_scope(path);
     let discovered = discover_test_targets(path, &build_options, command_options, &command_scope)?;
     let project_request_root = discovered.project_request_root_manifest_path.clone();
@@ -273,6 +274,9 @@ fn parse_test_args(args: &mut impl Iterator<Item = String>) -> Result<TestCliOpt
                     return Err(1);
                 }
                 command_options.target_path = Some(normalize_path(Path::new(value)));
+            }
+            "--keep-codegen" => {
+                command_options.keep_codegen = true;
             }
             other if other.starts_with('-') => {
                 eprintln!("error: unknown `ql test` option `{other}`");

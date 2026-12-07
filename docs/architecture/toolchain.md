@@ -70,6 +70,20 @@ package / workspace 的 library target 默认 `--emit staticlib`。这个默认�
 
 `QLANG_LEGACY_LOCAL_GENERIC_SPECIALIZATION` 控制 CLI 的本地泛型特化开关：默认开启，把本包泛型函数按调用现场展开成源码副本；设为 `0` / `off` / `false` / `no` 时关闭，改由 `ql-codegen-llvm` 按实例化各生成一份函数体（`ql_<module>_<index>_<name>__inst_<type>`）。延迟实例化（泛型体内的调用实参仍写 `T`，由外层实例化再解析）在开关两侧都能 lower（2026-12-05）：后端把 `Rvalue::Call.type_arguments` 按当前函数实例化的 substitutions 替换，并从调用图做工作队列闭包，泛型 `impl`/`extend` 方法体按块实例化各展开一次。开关关闭后仍被拒绝的形状：数组长度泛型（`[T; N]`）、泛型函数**当值**用（无调用点可定实例化），以及跨包 `.qi` 签名里的泛型实例化。
 
+### codegen 中间产物与 `--keep-codegen`
+
+`ql build` 默认把 codegen 中间产物（`.codegen.ll` / `.codegen.obj`）写进输出目录下的
+`<output_dir>/.tmp/<pid>.<nanos>/` 暂存目录，而不是散落在输出目录顶层：
+
+- 成功构建：整目录删除，输出目录不残留任何 `*.codegen.*` 文件；
+- 构建失败（工具链错误、panic、进程被强杀）：保留该暂存目录便于排查，stderr 用
+  `note: preserved intermediate artifact at ...` 逐条给出路径；`--json` 失败报告的
+  `intermediate_ir` 仍是该 IR 路径；
+- 每次构建开始时会清扫 `.tmp` 下已退出进程留下的陈旧暂存目录；
+- `ql build --keep-codegen`（`ql run` / `ql test` 同样接受）在成功构建后保留本次的
+  暂存目录，并用 `note: kept codegen intermediates at ...` 打印路径；`ql build --json`
+  的 target 对象在保留时额外带 `intermediate_dir` 字段。
+
 ### `ql run`
 
 `ql run` 按 executable build 规则构建并执行程序。

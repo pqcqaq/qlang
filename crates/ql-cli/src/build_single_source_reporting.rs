@@ -27,6 +27,18 @@ pub(crate) fn report_single_source_build_success(artifact: &BuildArtifact) {
     if let Some(header) = artifact.c_header.as_ref() {
         println!("wrote c-header: {}", header.path.display());
     }
+    report_kept_codegen_intermediates(artifact);
+}
+
+/// `--keep-codegen` 保留了 codegen 中间目录时，把路径作为 note 打到 stderr，
+/// 默认构建（成功即删）保持沉默。
+pub(crate) fn report_kept_codegen_intermediates(artifact: &BuildArtifact) {
+    if let Some(intermediate_dir) = artifact.retained_intermediate_dir.as_ref() {
+        eprintln!(
+            "note: kept codegen intermediates at `{}`",
+            intermediate_dir.display()
+        );
+    }
 }
 
 pub(crate) fn report_single_source_build_error(

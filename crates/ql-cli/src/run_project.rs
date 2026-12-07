@@ -170,6 +170,7 @@ pub(crate) fn run_project_path(
         false,
         false,
     )?;
+    crate::build_single_source_reporting::report_kept_codegen_intermediates(&artifact);
     run_built_executable(&artifact.path, program_args)
 }
 

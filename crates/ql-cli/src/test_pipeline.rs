@@ -20,9 +20,10 @@ use crate::test_execution::{
 };
 use crate::test_reporting::{TestExecutionReport, TestFailure, TestTarget, TestTargetKind};
 
-pub(crate) fn test_build_options(profile: BuildProfile) -> BuildOptions {
+pub(crate) fn test_build_options(profile: BuildProfile, keep_codegen: bool) -> BuildOptions {
     let mut options = BuildOptions {
         emit: BuildEmit::Executable,
+        keep_codegen,
         ..BuildOptions::default()
     };
     options.profile = profile;
@@ -110,36 +111,43 @@ pub(crate) fn execute_test_targets(
             } else {
                 build_single_source_target_silent(source_path, build_options, false)
             } {
-                Ok(artifact) => match execute_test_binary(&artifact.path, working_directory) {
-                    Ok((Some(0), _stdout, _stderr)) => {
-                        if !json {
-                            println!("ok");
-                        }
-                        report.passed += 1;
+                Ok(artifact) => {
+                    if !json {
+                        crate::build_single_source_reporting::report_kept_codegen_intermediates(
+                            &artifact,
+                        );
                     }
-                    Ok((exit_code, stdout, stderr)) => {
-                        if !json {
-                            println!("FAILED");
+                    match execute_test_binary(&artifact.path, working_directory) {
+                        Ok((Some(0), _stdout, _stderr)) => {
+                            if !json {
+                                println!("ok");
+                            }
+                            report.passed += 1;
                         }
-                        report.failed += 1;
-                        report.failures.push(TestFailure::Run {
-                            display_path: target.display_path.clone(),
-                            exit_code,
-                            stdout,
-                            stderr,
-                        });
-                    }
-                    Err(error) => {
-                        if !json {
-                            println!("FAILED");
+                        Ok((exit_code, stdout, stderr)) => {
+                            if !json {
+                                println!("FAILED");
+                            }
+                            report.failed += 1;
+                            report.failures.push(TestFailure::Run {
+                                display_path: target.display_path.clone(),
+                                exit_code,
+                                stdout,
+                                stderr,
+                            });
                         }
-                        report.failed += 1;
-                        report.failures.push(TestFailure::Spawn {
-                            display_path: target.display_path.clone(),
-                            error,
-                        });
+                        Err(error) => {
+                            if !json {
+                                println!("FAILED");
+                            }
+                            report.failed += 1;
+                            report.failures.push(TestFailure::Spawn {
+                                display_path: target.display_path.clone(),
+                                error,
+                            });
+                        }
                     }
-                },
+                }
                 Err(_) => {
                     if !json {
                         println!("FAILED");

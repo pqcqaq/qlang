@@ -30,6 +30,15 @@ const BUILD_OUTPUT_LOCK_RETRY: Duration = Duration::from_millis(25);
 const BUILD_OUTPUT_LOCK_UNOWNED_GRACE: Duration = Duration::from_secs(30);
 /// 锁目录内记录持有者 pid / 进程启动指纹 / 产物路径的元数据文件名。
 const BUILD_OUTPUT_LOCK_OWNER_FILE: &str = "owner";
+/// 构建输出目录下承载「每次构建」codegen 中间产物的子目录。
+///
+/// 中间产物不再直接落在输出目录里：`target/ql/<profile>/.tmp/<pid>.<nanos>/`
+/// 由单次构建独占，成功后整目录删除；失败、panic 或被强杀时最多残留这一个
+/// 目录（可由下一次构建清扫），不会把 `*.codegen.*` 文件散落进输出目录。
+const CODEGEN_TEMP_DIR_NAME: &str = ".tmp";
+/// 本进程自己遗留的暂存目录只在明显陈旧时才回收：同一进程可能并行构建不同
+/// 目标，不能仅凭「同一个 pid」就删掉兄弟目录。
+const CODEGEN_STAGING_STALE_AGE: Duration = Duration::from_secs(60);
 /// 跨进程回收遗留锁时使用的旁路抢占文件名后缀。
 const BUILD_OUTPUT_LOCK_RECLAIM_MARKER_SUFFIX: &str = ".reclaim";
 /// 允许测试/CI 覆写锁等待上限，默认 120s。
@@ -57,23 +66,36 @@ struct ToolchainEmissionWorkspace {
     intermediate_ir: PathBuf,
     intermediate_object: Option<PathBuf>,
     temp_output_path: PathBuf,
+    /// 本次构建独占的暂存目录 `<output_dir>/.tmp/<pid>.<nanos>/`。
+    intermediate_dir: PathBuf,
 }
 
 impl ToolchainEmissionWorkspace {
-    fn without_object(output_path: &Path) -> Self {
-        Self {
-            intermediate_ir: intermediate_ir_path(output_path),
-            intermediate_object: None,
-            temp_output_path: final_artifact_temp_path(output_path),
-        }
+    fn without_object(output_path: &Path) -> io::Result<Self> {
+        Self::create(output_path, false)
     }
 
-    fn with_object(output_path: &Path) -> Self {
-        Self {
-            intermediate_ir: intermediate_ir_path(output_path),
-            intermediate_object: Some(intermediate_object_path(output_path)),
-            temp_output_path: final_artifact_temp_path(output_path),
-        }
+    fn with_object(output_path: &Path) -> io::Result<Self> {
+        Self::create(output_path, true)
+    }
+
+    fn create(output_path: &Path, with_object: bool) -> io::Result<Self> {
+        let intermediate_dir = create_codegen_staging_dir(output_path)?;
+        let intermediate_ir = intermediate_artifact_path(&intermediate_dir, output_path, "ll");
+        let intermediate_object = with_object.then(|| {
+            intermediate_artifact_path(&intermediate_dir, output_path, object_extension())
+        });
+        let temp_output_path = final_artifact_temp_path(&intermediate_dir, output_path);
+        Ok(Self {
+            intermediate_ir,
+            intermediate_object,
+            temp_output_path,
+            intermediate_dir,
+        })
+    }
+
+    fn intermediate_dir(&self) -> &Path {
+        &self.intermediate_dir
     }
 
     fn intermediate_object(&self) -> &PathBuf {
@@ -93,20 +115,15 @@ impl ToolchainEmissionWorkspace {
         ]
     }
 
-    fn cleanup_ir(&self) -> Vec<PathBuf> {
-        self.preserved_ir()
-    }
-
-    fn cleanup_ir_and_object(&self) -> Vec<PathBuf> {
-        self.preserved_ir_and_object()
-    }
-
+    /// 成功时仍要清掉的产物：临时输出与被提升走的对象文件；IR 目录由
+    /// [`Self::promote_to_output`] 统一处理（默认整目录删，`--keep-codegen` 保留）。
     fn cleanup_after_success(&self) -> Vec<PathBuf> {
-        if self.intermediate_object.is_some() {
-            self.cleanup_ir_and_object()
-        } else {
-            self.cleanup_ir()
+        let mut paths = Vec::new();
+        if let Some(object) = self.intermediate_object.as_ref() {
+            paths.push(object.clone());
         }
+        paths.push(self.temp_output_path.clone());
+        paths
     }
 
     fn toolchain_failure_with_ir(&self, error: ToolchainError) -> BuildError {
@@ -127,11 +144,29 @@ impl ToolchainEmissionWorkspace {
         }
     }
 
-    fn promote_to_output(&self, output_path: &Path) -> Result<(), BuildError> {
+    /// 把临时输出提升为最终产物，并清理本次构建的暂存目录。
+    ///
+    /// 返回 `--keep-codegen` 保留的中间目录；默认构建返回 `None`，且暂存目录被
+    /// 整个删除（成功构建不留任何 `*.codegen.*`）。
+    fn promote_to_output(
+        &self,
+        output_path: &Path,
+        keep_codegen: bool,
+    ) -> Result<Option<PathBuf>, BuildError> {
         let cleanup = self.cleanup_after_success();
-        promote_final_artifact(output_path, &self.temp_output_path, &cleanup)?;
-        cleanup_artifacts(&cleanup);
-        Ok(())
+        if let Err(error) = promote_final_artifact(output_path, &self.temp_output_path, &cleanup) {
+            if !keep_codegen {
+                let _ = fs::remove_dir_all(&self.intermediate_dir);
+            }
+            return Err(error);
+        }
+        if keep_codegen {
+            cleanup_artifacts(&cleanup);
+            return Ok(Some(self.intermediate_dir.clone()));
+        }
+        // 提升成功后 temp output 已不存在，删掉整个暂存目录即可。
+        let _ = fs::remove_dir_all(&self.intermediate_dir);
+        Ok(None)
     }
 }
 
@@ -192,6 +227,9 @@ pub struct BuildOptions {
     /// belongs to, and the driver qualifies it with the source file stem (see
     /// `module_symbol_identity`); left unset the identity is the file stem.
     pub module_identity: Option<String>,
+    /// 成功构建后保留 codegen 中间目录（`--keep-codegen`），路径写进
+    /// [`BuildArtifact::retained_intermediate_dir`]；默认成功后整目录删除。
+    pub keep_codegen: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -206,6 +244,8 @@ pub struct BuildArtifact {
     pub profile: BuildProfile,
     pub path: PathBuf,
     pub c_header: Option<CHeaderArtifact>,
+    /// `--keep-codegen` 时保留的 codegen 中间目录（默认构建为 `None`）。
+    pub retained_intermediate_dir: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -388,13 +428,14 @@ pub fn build_source_with_link_inputs_and_runtime(
 
     let _output_locks = acquire_build_output_locks(outputs.locked_paths.iter().cloned())?;
 
-    emit_build_artifact(
+    let retained_intermediate_dir = emit_build_artifact(
         options.emit,
         &outputs.output_path,
         &codegen.ir,
         &codegen.exported_symbols,
         &link_inputs,
         &options.toolchain,
+        options.keep_codegen,
     )?;
 
     let c_header = match outputs.c_header_options {
@@ -424,6 +465,7 @@ pub fn build_source_with_link_inputs_and_runtime(
         profile: options.profile,
         path: outputs.output_path,
         c_header,
+        retained_intermediate_dir,
     })
 }
 
@@ -773,27 +815,39 @@ fn emit_build_artifact(
     exported_symbols: &[String],
     additional_link_inputs: &[PathBuf],
     toolchain_options: &ToolchainOptions,
-) -> Result<(), BuildError> {
+    keep_codegen: bool,
+) -> Result<Option<PathBuf>, BuildError> {
     match emit {
         BuildEmit::LlvmIr => {
+            // `--emit llvm-ir` 的最终产物就是 IR 本身，没有中间产物可保留。
             write_file_atomically(output_path, ir).map_err(|error| BuildError::Io {
                 path: output_path.to_path_buf(),
                 error,
-            })
+            })?;
+            Ok(None)
         }
-        BuildEmit::Assembly => build_assembly_file(output_path, ir, toolchain_options),
-        BuildEmit::Object => build_object_file(output_path, ir, toolchain_options),
-        BuildEmit::Executable => {
-            build_executable_file(output_path, ir, additional_link_inputs, toolchain_options)
+        BuildEmit::Assembly => {
+            build_assembly_file(output_path, ir, toolchain_options, keep_codegen)
         }
+        BuildEmit::Object => build_object_file(output_path, ir, toolchain_options, keep_codegen),
+        BuildEmit::Executable => build_executable_file(
+            output_path,
+            ir,
+            additional_link_inputs,
+            toolchain_options,
+            keep_codegen,
+        ),
         BuildEmit::DynamicLibrary => build_dynamic_library_file(
             output_path,
             ir,
             exported_symbols,
             additional_link_inputs,
             toolchain_options,
+            keep_codegen,
         ),
-        BuildEmit::StaticLibrary => build_static_library_file(output_path, ir, toolchain_options),
+        BuildEmit::StaticLibrary => {
+            build_static_library_file(output_path, ir, toolchain_options, keep_codegen)
+        }
     }
 }
 
@@ -930,6 +984,19 @@ mod process_probe {
         creation_token_of(unsafe { GetCurrentProcess() }).unwrap_or_default()
     }
 
+    pub(super) fn process_exists(pid: u32) -> ProcessLiveness {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return match io::Error::last_os_error().raw_os_error() {
+                Some(ERROR_ACCESS_DENIED) => ProcessLiveness::Unknown,
+                _ => ProcessLiveness::Dead,
+            };
+        }
+        unsafe { CloseHandle(handle) };
+        ProcessLiveness::Alive
+    }
+
+    #[allow(dead_code)]
     pub(super) fn probe_process(pid: u32, recorded_start_token: u64) -> ProcessLiveness {
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if handle.is_null() {
@@ -984,6 +1051,19 @@ mod process_probe {
         read_process_start_token("self").unwrap_or_default()
     }
 
+    pub(super) fn process_exists(pid: u32) -> ProcessLiveness {
+        let result = unsafe { kill(pid as i32, 0) };
+        if result == 0 {
+            return ProcessLiveness::Alive;
+        }
+        match io::Error::last_os_error().raw_os_error() {
+            Some(ESRCH) => ProcessLiveness::Dead,
+            Some(EPERM) => ProcessLiveness::Unknown,
+            _ => ProcessLiveness::Unknown,
+        }
+    }
+
+    #[allow(dead_code)]
     pub(super) fn probe_process(pid: u32, recorded_start_token: u64) -> ProcessLiveness {
         let result = unsafe { kill(pid as i32, 0) };
         if result != 0 {
@@ -1023,6 +1103,11 @@ mod process_probe {
         0
     }
 
+    pub(super) fn process_exists(_pid: u32) -> ProcessLiveness {
+        ProcessLiveness::Unknown
+    }
+
+    #[allow(dead_code)]
     pub(super) fn probe_process(_pid: u32, _recorded_start_token: u64) -> ProcessLiveness {
         ProcessLiveness::Unknown
     }
@@ -1513,11 +1598,13 @@ fn build_assembly_file(
     output_path: &Path,
     ir: &str,
     toolchain_options: &ToolchainOptions,
-) -> Result<(), BuildError> {
+    keep_codegen: bool,
+) -> Result<Option<PathBuf>, BuildError> {
     run_ir_to_final_artifact(
         output_path,
         ir,
         toolchain_options,
+        keep_codegen,
         |toolchain, workspace| {
             toolchain.compile_llvm_ir_to_assembly_for_platform(
                 &workspace.intermediate_ir,
@@ -1532,11 +1619,13 @@ fn build_object_file(
     output_path: &Path,
     ir: &str,
     toolchain_options: &ToolchainOptions,
-) -> Result<(), BuildError> {
+    keep_codegen: bool,
+) -> Result<Option<PathBuf>, BuildError> {
     run_ir_to_final_artifact(
         output_path,
         ir,
         toolchain_options,
+        keep_codegen,
         |toolchain, workspace| {
             toolchain.compile_llvm_ir_to_object_for_platform(
                 &workspace.intermediate_ir,
@@ -1551,9 +1640,11 @@ fn run_ir_to_final_artifact(
     output_path: &Path,
     ir: &str,
     toolchain_options: &ToolchainOptions,
+    keep_codegen: bool,
     emit: impl FnOnce(&DiscoveredToolchain, &ToolchainEmissionWorkspace) -> Result<(), ToolchainError>,
-) -> Result<(), BuildError> {
-    let workspace = ToolchainEmissionWorkspace::without_object(output_path);
+) -> Result<Option<PathBuf>, BuildError> {
+    let workspace = ToolchainEmissionWorkspace::without_object(output_path)
+        .map_err(|error| staged_workspace_error(output_path, error))?;
     fs::write(&workspace.intermediate_ir, ir).map_err(|error| BuildError::Io {
         path: workspace.intermediate_ir.clone(),
         error,
@@ -1567,7 +1658,7 @@ fn run_ir_to_final_artifact(
         return Err(workspace.toolchain_failure_with_ir(error));
     }
 
-    workspace.promote_to_output(output_path)
+    workspace.promote_to_output(output_path, keep_codegen)
 }
 
 fn build_executable_file(
@@ -1575,7 +1666,8 @@ fn build_executable_file(
     ir: &str,
     additional_link_inputs: &[PathBuf],
     toolchain_options: &ToolchainOptions,
-) -> Result<(), BuildError> {
+    keep_codegen: bool,
+) -> Result<Option<PathBuf>, BuildError> {
     let platform = toolchain_options.platform.unwrap_or_default();
     if platform.is_bare_metal() {
         return build_bare_executable_file(
@@ -1584,6 +1676,7 @@ fn build_executable_file(
             additional_link_inputs,
             toolchain_options,
             &platform,
+            keep_codegen,
         );
     }
 
@@ -1591,6 +1684,7 @@ fn build_executable_file(
         output_path,
         ir,
         toolchain_options,
+        keep_codegen,
         |_, _| Ok(()),
         |toolchain, workspace| {
             toolchain.link_object_to_executable_with_inputs(
@@ -1613,15 +1707,17 @@ fn build_bare_executable_file(
     additional_link_inputs: &[PathBuf],
     toolchain_options: &ToolchainOptions,
     platform: &Platform,
-) -> Result<(), BuildError> {
-    let workspace = ToolchainEmissionWorkspace::with_object(output_path);
+    keep_codegen: bool,
+) -> Result<Option<PathBuf>, BuildError> {
+    let workspace = ToolchainEmissionWorkspace::with_object(output_path)
+        .map_err(|error| staged_workspace_error(output_path, error))?;
     fs::write(&workspace.intermediate_ir, ir).map_err(|error| BuildError::Io {
         path: workspace.intermediate_ir.clone(),
         error,
     })?;
 
-    // 启动垫片与链接脚本都是驱动内嵌的源码，链接前落到临时目录编译成对象文件；
-    // 链接完成后整个临时目录删除（产物里不应留下中间文件）。
+    // 启动垫片与链接脚本都是驱动内嵌的源码，链接前落到暂存目录编译成对象文件；
+    // 链接完成后整个暂存目录由 promote/失败路径处理（产物里不应留下中间文件）。
     let scratch_dir = workspace.temp_output_path.with_extension("bare");
     if let Err(error) = fs::create_dir_all(&scratch_dir) {
         workspace.remove_intermediate_object();
@@ -1703,7 +1799,7 @@ fn build_bare_executable_file(
 
     let _ = fs::remove_dir_all(&scratch_dir);
     match result {
-        Ok(()) => workspace.promote_to_output(output_path),
+        Ok(()) => workspace.promote_to_output(output_path, keep_codegen),
         Err(error) => {
             workspace.remove_temp_output();
             workspace.remove_intermediate_object();
@@ -1716,11 +1812,13 @@ fn build_static_library_file(
     output_path: &Path,
     ir: &str,
     toolchain_options: &ToolchainOptions,
-) -> Result<(), BuildError> {
+    keep_codegen: bool,
+) -> Result<Option<PathBuf>, BuildError> {
     run_object_backed_final_artifact(
         output_path,
         ir,
         toolchain_options,
+        keep_codegen,
         |toolchain, workspace| {
             toolchain
                 .ensure_archiver_available()
@@ -1741,11 +1839,13 @@ fn build_dynamic_library_file(
     exported_symbols: &[String],
     additional_link_inputs: &[PathBuf],
     toolchain_options: &ToolchainOptions,
-) -> Result<(), BuildError> {
+    keep_codegen: bool,
+) -> Result<Option<PathBuf>, BuildError> {
     run_object_backed_final_artifact(
         output_path,
         ir,
         toolchain_options,
+        keep_codegen,
         |_, _| Ok(()),
         |toolchain, workspace| {
             toolchain.link_object_to_dynamic_library_with_inputs(
@@ -1762,10 +1862,12 @@ fn run_object_backed_final_artifact(
     output_path: &Path,
     ir: &str,
     toolchain_options: &ToolchainOptions,
+    keep_codegen: bool,
     prepare: impl FnOnce(&DiscoveredToolchain, &ToolchainEmissionWorkspace) -> Result<(), BuildError>,
     emit: impl FnOnce(&DiscoveredToolchain, &ToolchainEmissionWorkspace) -> Result<(), ToolchainError>,
-) -> Result<(), BuildError> {
-    let workspace = ToolchainEmissionWorkspace::with_object(output_path);
+) -> Result<Option<PathBuf>, BuildError> {
+    let workspace = ToolchainEmissionWorkspace::with_object(output_path)
+        .map_err(|error| staged_workspace_error(output_path, error))?;
     fs::write(&workspace.intermediate_ir, ir).map_err(|error| BuildError::Io {
         path: workspace.intermediate_ir.clone(),
         error,
@@ -1789,7 +1891,7 @@ fn run_object_backed_final_artifact(
         return Err(workspace.toolchain_failure_with_ir_and_object(error));
     }
 
-    workspace.promote_to_output(output_path)
+    workspace.promote_to_output(output_path, keep_codegen)
 }
 
 fn promote_final_artifact(
@@ -1806,25 +1908,90 @@ fn promote_final_artifact(
     })
 }
 
-fn intermediate_ir_path(output_path: &Path) -> PathBuf {
-    intermediate_artifact_path(output_path, "ll")
+fn create_codegen_staging_dir(output_path: &Path) -> io::Result<PathBuf> {
+    let output_dir = output_path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(output_dir)?;
+    let temp_root = output_dir.join(CODEGEN_TEMP_DIR_NAME);
+    fs::create_dir_all(&temp_root)?;
+    sweep_stale_codegen_staging_dirs(&temp_root, CODEGEN_STAGING_STALE_AGE);
+
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock should be after unix epoch")
+        .as_nanos();
+    for attempt in 0..64_u32 {
+        let name = if attempt == 0 {
+            format!("{pid}.{nanos}")
+        } else {
+            format!("{pid}.{nanos}.{attempt}")
+        };
+        let candidate = temp_root.join(name);
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a unique codegen staging directory",
+    ))
 }
 
-fn intermediate_object_path(output_path: &Path) -> PathBuf {
-    intermediate_artifact_path(output_path, object_extension())
+/// 清扫 `<output_dir>/.tmp` 下遗留的「每构建」暂存目录。
+///
+/// 目录名是 `<pid>.<nanos>[.<n>]`：
+/// - 其它进程的 pid 已退出（或 pid 被复用）即回收；
+/// - 本进程自己的目录只有在明显陈旧（`stale_age`，远大于单次构建）时才回收，避免
+///   同一进程内并行构建不同目标时误删兄弟目录；
+/// - 无法判定存活的（`ProcessLiveness::Unknown`）保守保留。
+fn sweep_stale_codegen_staging_dirs(temp_root: &Path, stale_age: Duration) {
+    let Ok(entries) = fs::read_dir(temp_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(pid) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.split('.').next())
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let stale = if pid == std::process::id() {
+            fs::metadata(&path)
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+                .is_some_and(|age| age >= stale_age)
+        } else {
+            matches!(process_probe::process_exists(pid), ProcessLiveness::Dead)
+        };
+        if stale {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
 }
 
-fn final_artifact_temp_path(output_path: &Path) -> PathBuf {
+fn final_artifact_temp_path(intermediate_dir: &Path, output_path: &Path) -> PathBuf {
     let extension = output_path
         .extension()
         .and_then(|extension| extension.to_str())
         .filter(|extension| !extension.is_empty())
         .unwrap_or("artifact");
-    intermediate_artifact_path(output_path, extension)
+    intermediate_artifact_path(intermediate_dir, output_path, extension)
 }
 
-fn intermediate_artifact_path(output_path: &Path, extension: &str) -> PathBuf {
-    let parent = output_path.parent().unwrap_or_else(|| Path::new("."));
+fn intermediate_artifact_path(
+    intermediate_dir: &Path,
+    output_path: &Path,
+    extension: &str,
+) -> PathBuf {
     let stem = output_path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -1834,7 +2001,17 @@ fn intermediate_artifact_path(output_path: &Path, extension: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system clock should be after unix epoch")
         .as_nanos();
-    parent.join(format!("{stem}.{unique}.codegen.{extension}"))
+    intermediate_dir.join(format!("{stem}.{unique}.codegen.{extension}"))
+}
+
+fn staged_workspace_error(output_path: &Path, error: io::Error) -> BuildError {
+    BuildError::Io {
+        path: output_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| output_path.to_path_buf()),
+        error,
+    }
 }
 
 fn cleanup_artifacts(paths: &[PathBuf]) {

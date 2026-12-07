@@ -29,6 +29,15 @@ fn parse_build_args_accepts_json_list_emit_interface_and_output() {
 }
 
 #[test]
+fn parse_build_args_accepts_keep_codegen() {
+    let default_options = parse(&[]).expect("build args should parse");
+    assert!(!default_options.build_options.keep_codegen);
+
+    let options = parse(&["--keep-codegen"]).expect("build args should parse");
+    assert!(options.build_options.keep_codegen);
+}
+
+#[test]
 fn parse_build_args_accepts_repeated_link_inputs() {
     let options = parse(&[
         "--link-input",
