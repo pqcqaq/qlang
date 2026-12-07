@@ -1,10 +1,15 @@
 use std.fs.FsError as FsError
 use std.fs.append_file as append_file
+use std.fs.basename as basename
 use std.fs.create_dir as create_dir
+use std.fs.dirname as dirname
 use std.fs.exists as exists
+use std.fs.extension as extension
 use std.fs.free_string as free_string
+use std.fs.is_absolute as is_absolute
 use std.fs.is_dir as is_dir
 use std.fs.is_file as is_file
+use std.fs.join as join
 use std.fs.read_file as read_file
 use std.fs.remove_dir as remove_dir
 use std.fs.remove_file as remove_file
@@ -283,6 +288,89 @@ fn open_failure_status() -> Result[Int, FsError] {
     ]))
 }
 
+/// 路径工具的一个用例：实际结果与期望逐字节相等时 0；无论对错都释放实际
+/// 结果（这五个函数的结果一律是调用方拥有的堆块）。
+fn text_case(actual: String, expected: String) -> Int {
+    let same: Bool = actual == expected
+    free_string(actual)
+    if same {
+        return 0
+    }
+    return 1
+}
+
+/// 纯字符串路径工具：Windows 样式（`\` 与 `/` 都算分隔符，结果只用 `\`），
+/// 只做字符串变换、不碰文件系统、不要求路径指向的东西存在。这里覆盖 join
+/// 的归一化、basename/dirname/extension 的边界、is_absolute 的盘符规则，
+/// 以及"结果总是可释放堆块"的所有权约定。
+fn path_status() -> Int {
+    let head = dirname("C:\\a\\b.txt")
+    let tail = basename("C:\\a\\b.txt")
+    let rebuilt = join(head, tail)
+    free_string(head)
+    free_string(tail)
+    return sum_statuses([
+        // join：重复/空段/结尾分隔符归一化，两种分隔符都接受，输出只用 `\`。
+        text_case(join("C:\\a", "b.txt"), "C:\\a\\b.txt"),
+        text_case(join("C:/a/", "b.txt"), "C:\\a\\b.txt"),
+        text_case(join("a//", "b"), "a\\b"),
+        text_case(join("a/", "b/"), "a\\b"),
+        text_case(join("", "b.txt"), "b.txt"),
+        text_case(join("a", ""), "a"),
+        text_case(join("", ""), ""),
+        text_case(join("C:\\a\\", "C:/b/"), "C:\\b"),
+        text_case(join("C:", "x"), "C:\\x"),
+        // 绝对 name 替换掉 dir（与 Python/Go 的 join 不同，源码里写清了）。
+        text_case(join("C:\\a", "\\abs"), "\\abs"),
+        text_case(join("rel", "/abs"), "\\abs"),
+        // UNC 前缀的两个开头分隔符保留成一个根。
+        text_case(join("\\\\server\\share", "dir/"), "\\\\server\\share\\dir"),
+        // basename：去掉结尾分隔符；根/盘符本身没有名字；`C:a` 取 `a`。
+        text_case(basename("C:\\a\\b.txt"), "b.txt"),
+        text_case(basename("C:\\"), ""),
+        text_case(basename("C:"), ""),
+        text_case(basename("C:a"), "a"),
+        text_case(basename("a//"), "a"),
+        text_case(basename("/"), ""),
+        text_case(basename(""), ""),
+        text_case(basename("a"), "a"),
+        // dirname：不发明 `"."`；根保留输入写法；父目录的结尾分隔符去掉。
+        text_case(dirname("C:\\a\\b.txt"), "C:\\a"),
+        text_case(dirname("a/b/"), "a"),
+        text_case(dirname("a"), ""),
+        text_case(dirname(""), ""),
+        text_case(dirname("C:\\"), "C:\\"),
+        text_case(dirname("C:"), ""),
+        text_case(dirname("C:\\a"), "C:\\"),
+        text_case(dirname("C:/a"), "C:/"),
+        text_case(dirname("/a"), "/"),
+        text_case(dirname("/"), "/"),
+        // extension：含点；开头/结尾的点都不算扩展名。
+        text_case(extension("a.tar.gz"), ".gz"),
+        text_case(extension(".bashrc"), ""),
+        text_case(extension("a."), ""),
+        text_case(extension("C:\\d.x\\file"), ""),
+        text_case(extension("a/b.c/"), ".c"),
+        text_case(extension("x"), ""),
+        text_case(extension(""), ""),
+        // is_absolute：盘符加分隔符或前导分隔符（含 UNC）才算绝对。
+        check_bool(is_absolute("C:\\a"), true),
+        check_bool(is_absolute("C:/a"), true),
+        check_bool(is_absolute("/a"), true),
+        check_bool(is_absolute("\\\\server\\share"), true),
+        check_bool(is_absolute("C:a"), false),
+        check_bool(is_absolute("C:"), false),
+        check_bool(is_absolute("a/b"), false),
+        check_bool(is_absolute(""), false),
+        // 所有权：结果（含空串）一定是可释放堆块，字面量则被拒绝。
+        check_int(free_string(basename("C:\\")), 0),
+        check_int(free_string(join("", "")), 0),
+        check_int(free_string("literal"), 1),
+        // join(dirname(p), basename(p)) 能拼回 p（dirname 不返回 `"."`）。
+        text_case(rebuilt, "C:\\a\\b.txt"),
+    ])
+}
+
 /// 用例函数的返回：成功是 0，失败是失败步数或该步的公共码。
 fn status_of(result: Result[Int, FsError]) -> Int {
     return match result {
@@ -294,6 +382,7 @@ fn status_of(result: Result[Int, FsError]) -> Int {
 fn main() -> Int {
     var failed = 0
     failed = failed + code_status()
+    failed = failed + path_status()
     let text: Result[Int, FsError] = text_round_trip_status()
     failed = failed + status_of(text)
     let directories: Result[Int, FsError] = directory_status()

@@ -3,9 +3,10 @@ package std.fs
 // 整文件读写的 CRT 薄封装：fopen / fread / fwrite / fclose / _wremove /
 // _wrename / _wmkdir / _wrmdir，查询走 GetFileAttributesW。handle 级的
 // open / read / write / close / seek 已由 `std.io.File` 提供，本包只做
-// “一次调用读完/写完整个文件”的直映射，不提供 builder、链式或路径拼装
-// 便利层（2026-12-07 方向收缩：语言层机制落地前不长期押注便利组合 API，
-// 已写好的便利层列入“机制后重写候选”）。
+// “一次调用读完/写完整个文件”的直映射。文件系统之外还有一节**纯字符串
+// 路径工具**（join / basename / dirname / extension / is_absolute）：它们
+// 不碰文件系统、不发明 builder 或链式 API，只是纯函数（2026-12-07 方向
+// 收缩的边界：便利层只收这种无句柄、不猜文件系统状态的部分）。
 //
 // 为什么不复用 `std.io.IoError` 而是自带 `FsError`：错误类型会编进
 // `std.fs.qi`，直接复用 `std.io` 的类型会让每个消费者为了在名字层面写
@@ -21,7 +22,7 @@ package std.fs
 use std.memory.block_is_owned as block_is_owned
 use std.result.Result as Result
 use std.string.adopt as adopt
-use std.string.String.{cell, len}
+use std.string.String.{cell, len, slice}
 
 extern "c" {
     fn _wfopen(path: *const U16, mode: *const U16) -> *mut U8
@@ -37,6 +38,7 @@ extern "c" {
     fn GetFileAttributesW(path: *const U16) -> Int
     fn MultiByteToWideChar(codepage: Int, flags: Int, source: *const U8, count: Int, target: *mut U16, capacity: Int) -> Int
     fn malloc(size: Int) -> *mut U8
+    fn memcpy(target: *mut U8, source: *const U8, bytes: Int) -> *mut U8
     fn free(block: *mut U8)
 }
 
@@ -374,4 +376,361 @@ fn w_string(text: String) -> *mut U16 {
         *stop = 0;
     }
     return raw
+}
+
+// ---------------------------------------------------------------------------
+// 路径工具（纯字符串层，2026-12-07）
+//
+// `join` / `basename` / `dirname` / `extension` / `is_absolute` 只做字节层面
+// 的切分与拼接：不访问文件系统、不校验存在性、不解析 `..` / `.` 段（别名与
+// 相对段留给调用方用 `std.fs.exists` 等判断，本包不猜）。
+//
+// host 语义（本构建的目标平台是 Windows）：
+//   - 两种分隔符都接受：`/`（47）与 `\`（92）。只有 `join` 会改写分隔符，
+//     输出统一用 `\`；切分类入口返回输入的原样切片副本。
+//   - 盘符形如 `[A-Za-z]:`。`C:` 单独出现是 drive-relative，**不是**绝对
+//     路径；`C:\x` / `C:/x` 才是绝对路径。`C:a` 也是相对路径。
+//   - 开头的分隔符是“根”：1 个 = 当前盘根（`\x`），2 个及以上 = UNC 前缀
+//     （`\\server\share`，规范化后保留 2 个）。开头的 `\x` 也算绝对路径
+//     （Python `ntpath` 口径；Go 的 `filepath.IsAbs` 要求盘符，本包不采用）。
+//
+// 所有权：`String` 是可复制的 `{ptr, len}`，没有 Drop、没有语言级所有权
+// （docs/design/destructors.md §7）。这 5 个入口**都返回新分配的堆块**
+// （空结果也是堆上的空块），调用方用 `std.fs.free_string` 释放；
+// `free_string` 是 fail-closed 的，对字面量/重复释放返回非 0 且不碰内存。
+
+/// 本包唯一的“分隔符”定义：Windows 的 `\` 与兼容的 `/`。
+fn is_separator(value: Int) -> Bool {
+    if value == 92 {
+        return true
+    }
+    if value == 47 {
+        return true
+    }
+    return false
+}
+
+fn is_ascii_letter(value: Int) -> Bool {
+    if value >= 65 && value <= 90 {
+        return true
+    }
+    if value >= 97 && value <= 122 {
+        return true
+    }
+    return false
+}
+
+/// 私有取字节：越界是调用方已经排除过的前置条件（与 `std.string` 的
+/// `view_byte` 同一个约定，不做检查、不返回 `Option`）。
+fn path_byte(text: String, index: Int) -> Int {
+    let base: *const U8 = text.cell()
+    let slot: *const U8 = unsafe {
+        base + index
+    }
+    let value: U8 = unsafe {
+        *slot
+    }
+    return value as Int
+}
+
+fn path_put_byte(block: *mut U8, index: Int, value: Int) {
+    let slot: *mut U8 = unsafe {
+        block + index
+    }
+    unsafe {
+        *slot = value as U8;
+    }
+}
+
+/// 长度 0 也要一块非空指针：和 `std.string` 的 `reserve` 同一个形状，
+/// 负长度（拼接溢出后的产物）与失败的 `malloc` 一样报 null 块。
+fn path_reserve(bytes: Int) -> *mut U8 {
+    if bytes > 0 {
+        return malloc(bytes)
+    }
+    if bytes < 0 {
+        let empty: *mut U8 = none
+        return empty
+    }
+    return malloc(1)
+}
+
+fn path_empty() -> String {
+    let block = path_reserve(0)
+    return adopt(block, 0)
+}
+
+fn path_one_byte(value: Int) -> String {
+    let block = path_reserve(1)
+    let empty: *mut U8 = none
+    if block == empty {
+        return adopt(empty, 0)
+    }
+    path_put_byte(block, 0, value)
+    return adopt(block, 1)
+}
+
+/// 开头根的长度：0 = 没有根，1 = 当前盘根，2 = UNC 前缀。
+fn root_prefix_len(text: String) -> Int {
+    let width = text.len()
+    if width == 0 {
+        return 0
+    }
+    if !is_separator(path_byte(text, 0)) {
+        return 0
+    }
+    if width >= 2 && is_separator(path_byte(text, 1)) {
+        return 2
+    }
+    return 1
+}
+
+/// 盘符前缀的长度（`[A-Za-z]:`）：0 = 没有盘符。
+fn drive_prefix_len(text: String) -> Int {
+    let width = text.len()
+    if width < 2 {
+        return 0
+    }
+    if path_byte(text, 1) != 58 {
+        return 0
+    }
+    if !is_ascii_letter(path_byte(text, 0)) {
+        return 0
+    }
+    return 2
+}
+
+/// 把分隔符折叠成一个 `\`、丢掉空段与结尾分隔符（根除外），输出不会比
+/// 输入长。盘符与开头的根（1 个分隔符，或 UNC 的 2 个）原样保留。
+fn normalize_path(text: String) -> String {
+    let width = text.len()
+    if width == 0 {
+        return path_empty()
+    }
+    let block = path_reserve(width)
+    let empty: *mut U8 = none
+    if block == empty {
+        return adopt(empty, 0)
+    }
+    var written = 0
+    var last_is_separator = false
+    var pos = 0
+    let lead = root_prefix_len(text)
+    if lead > 0 {
+        path_put_byte(block, written, 92)
+        written = written + 1
+        last_is_separator = true
+        if lead == 2 {
+            path_put_byte(block, written, 92)
+            written = written + 1
+        }
+        pos = lead
+        while pos < width && is_separator(path_byte(text, pos)) {
+            pos = pos + 1
+        }
+    } else if drive_prefix_len(text) > 0 {
+        path_put_byte(block, written, path_byte(text, 0))
+        written = written + 1
+        path_put_byte(block, written, 58)
+        written = written + 1
+        pos = 2
+        if pos < width && is_separator(path_byte(text, pos)) {
+            path_put_byte(block, written, 92)
+            written = written + 1
+            last_is_separator = true
+            pos = pos + 1
+            while pos < width && is_separator(path_byte(text, pos)) {
+                pos = pos + 1
+            }
+        }
+    }
+    var need_separator = false
+    while pos < width {
+        let value = path_byte(text, pos)
+        if is_separator(value) {
+            if written > 0 {
+                need_separator = true
+            }
+            pos = pos + 1
+        } else {
+            if need_separator && !last_is_separator {
+                path_put_byte(block, written, 92)
+                written = written + 1
+                last_is_separator = true
+            }
+            path_put_byte(block, written, value)
+            written = written + 1
+            last_is_separator = false
+            need_separator = false
+            pos = pos + 1
+        }
+    }
+    return adopt(block, written)
+}
+
+/// 拼一个路径：`dir` 与 `name` 之间恰好一个 `\`。重复分隔符折叠、空段
+/// 忽略、结尾分隔符去掉（根除外）；`dir` 为空时等于 `name`，`name` 为空时
+/// 等于 `dir`（两边都不加分隔符）。`name` 自身是绝对路径时**替换** `dir`
+/// （与 Python `ntpath.join` 一致）。结果一定是新的堆块，用 `free_string`
+/// 释放。
+///
+/// 例：`join("C:\\a", "b.txt")` 是 `C:\a\b.txt`；
+/// `join("a//b/", "/c")` 是 `a\b\c`；`join("a", "C:\\b")` 是 `C:\b`。
+pub fn join(dir: String, name: String) -> String {
+    let name_width = name.len()
+    if name_width > 0 && is_absolute(name) {
+        return normalize_path(name)
+    }
+    let dir_width = dir.len()
+    if dir_width == 0 {
+        return normalize_path(name)
+    }
+    if name_width == 0 {
+        return normalize_path(dir)
+    }
+    let combined_width = dir_width + 1 + name_width
+    let block = path_reserve(combined_width)
+    let empty: *mut U8 = none
+    if block == empty {
+        return adopt(empty, 0)
+    }
+    memcpy(block, dir.cell(), dir_width)
+    path_put_byte(block, dir_width, 92)
+    let tail_slot: *mut U8 = unsafe {
+        block + dir_width + 1
+    }
+    memcpy(tail_slot, name.cell(), name_width)
+    let combined: String = adopt(block, combined_width)
+    let normalized: String = normalize_path(combined)
+    free(block)
+    return normalized
+}
+
+/// 最后一个路径分量（目录项名）。分隔符结尾先去掉；空路径、只有根/盘符的
+/// 路径（`\`、`/`、`C:\`、`C:`）返回空串。`C:a` 这种 drive-relative 取
+/// `a`。结果一定是新的堆块，用 `free_string` 释放。
+pub fn basename(path: String) -> String {
+    let width = path.len()
+    var end = width
+    while end > 0 && is_separator(path_byte(path, end - 1)) {
+        end = end - 1
+    }
+    if end == 0 {
+        return path_empty()
+    }
+    let drive = drive_prefix_len(path)
+    if end == drive {
+        return path_empty()
+    }
+    var start = end
+    while start > 0 && !is_separator(path_byte(path, start - 1)) {
+        start = start - 1
+    }
+    if start < drive {
+        start = drive
+    }
+    return path.slice(start, end)
+}
+
+/// 最后一个分隔符之前的部分。结尾分隔符先去掉，父目录自身的结尾分隔符也
+/// 去掉（根除外）；没有目录分量时返回空串（**不发明 `"."`**，这样
+/// `join(dirname(p), basename(p))` 能重新拼回 `p`）。`C:\a` 得 `C:\`，
+/// `C:/a` 得 `C:/`（保留输入的写法），`C:` 与 `a` 得空串。结果一定是新的
+/// 堆块，用 `free_string` 释放。
+pub fn dirname(path: String) -> String {
+    let width = path.len()
+    if width == 0 {
+        return path_empty()
+    }
+    var end = width
+    while end > 0 && is_separator(path_byte(path, end - 1)) {
+        end = end - 1
+    }
+    if end == 0 {
+        return path.slice(0, root_prefix_len(path))
+    }
+    let drive = drive_prefix_len(path)
+    if end == drive {
+        if width > end {
+            return path.slice(0, end + 1)
+        }
+        return path_empty()
+    }
+    var last = end - 1
+    while last >= 0 && !is_separator(path_byte(path, last)) {
+        last = last - 1
+    }
+    if last < 0 {
+        return path_empty()
+    }
+    var parent_end = last
+    while parent_end > 0 && is_separator(path_byte(path, parent_end - 1)) {
+        parent_end = parent_end - 1
+    }
+    if parent_end == 0 {
+        return path.slice(0, root_prefix_len(path))
+    }
+    if parent_end == drive {
+        return path.slice(0, last + 1)
+    }
+    return path.slice(0, parent_end)
+}
+
+/// 最后一个路径分量的扩展名（**含点**）。没有目录分量时看路径本身；以下
+/// 情况返回空串：没有点、点在分量开头（`.bashrc` 是整名，不是扩展名）、
+/// 点在分量结尾（`a.` 的空后缀不算）。`a.tar.gz` 得 `.gz`。结果一定是新
+/// 的堆块，用 `free_string` 释放。
+pub fn extension(path: String) -> String {
+    let width = path.len()
+    var end = width
+    while end > 0 && is_separator(path_byte(path, end - 1)) {
+        end = end - 1
+    }
+    var start = end
+    while start > 0 && !is_separator(path_byte(path, start - 1)) {
+        start = start - 1
+    }
+    let drive = drive_prefix_len(path)
+    if start < drive {
+        start = drive
+    }
+    var dot = 0 - 1
+    var scan = start
+    while scan < end {
+        if path_byte(path, scan) == 46 {
+            dot = scan
+        }
+        scan = scan + 1
+    }
+    if dot < 0 {
+        return path_empty()
+    }
+    if dot == start {
+        return path_empty()
+    }
+    if dot == end - 1 {
+        return path_empty()
+    }
+    return path.slice(dot, end)
+}
+
+/// `path` 是否带根（Windows 口径）：首字节是分隔符（`\x`、`/x`、
+/// `\\server\share`）算绝对；`[A-Za-z]:` 后紧跟分隔符（`C:\x`、
+/// `C:/x`）算绝对。`""`、`a`、`C:`、`C:a` 都不算。
+pub fn is_absolute(path: String) -> Bool {
+    let width = path.len()
+    if width == 0 {
+        return false
+    }
+    if is_separator(path_byte(path, 0)) {
+        return true
+    }
+    let drive = drive_prefix_len(path)
+    if drive == 0 {
+        return false
+    }
+    if width == drive {
+        return false
+    }
+    return is_separator(path_byte(path, drive))
 }

@@ -7,7 +7,7 @@ package std.fs
 use std.memory.block_is_owned as block_is_owned
 use std.result.Result as Result
 use std.string.adopt as adopt
-use std.string.String.{cell, len}
+use std.string.String.{cell, len, slice}
 
 pub enum FsError {
     Open,
@@ -49,3 +49,13 @@ pub fn rename(from: String, to: String) -> Result[Void, FsError]
 pub fn create_dir(path: String) -> Result[Void, FsError]
 
 pub fn free_string(text: String) -> Int
+
+pub fn join(dir: String, name: String) -> String
+
+pub fn basename(path: String) -> String
+
+pub fn dirname(path: String) -> String
+
+pub fn extension(path: String) -> String
+
+pub fn is_absolute(path: String) -> Bool

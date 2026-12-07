@@ -2069,6 +2069,13 @@ fn project_executable_examples_build_and_run() {
             project_relative: "ramdon_tests/executable_examples/165_sync_stdlib_env",
             expected_exit: 42,
         },
+        // std.fs 的纯字符串路径工具（`join`/`basename`/`dirname`/`extension`/
+        // `is_absolute`）：只有项目示例才能 import `std.fs` 并释放结果堆块。
+        ProjectExecutableExampleCase {
+            name: "path_string_tools",
+            project_relative: "ramdon_tests/executable_examples/167_path_string_tools",
+            expected_exit: 42,
+        },
     ];
 
     let mut failures = Vec::new();

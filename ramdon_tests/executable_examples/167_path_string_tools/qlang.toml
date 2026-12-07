@@ -1,0 +1,6 @@
+[package]
+name = "examples.path-string-tools"
+
+[dependencies]
+"std.fs" = "../../../stdlib/packages/fs"
+"std.string" = "../../../stdlib/packages/string"
