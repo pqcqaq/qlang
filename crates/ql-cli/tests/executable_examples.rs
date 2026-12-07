@@ -780,6 +780,19 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/162_sync_for_loop_consumes_projected_iterable.ql",
             expected_exit: 42,
         },
+        // P2b2a：copy-like 捕获（无析构 struct、定长数组、元组）可以进 env 并
+        // 穿过函数边界；174 覆盖 struct 捕获的传参/返回/字段存储，175 覆盖
+        // 数组与元组捕获（含 `move` 闭包）。任一 capture 值错位退出码都不是 42。
+        ExecutableExampleCase {
+            name: "sync_copylike_struct_capture_escape",
+            source_relative: "ramdon_tests/executable_examples/174_sync_copylike_struct_capture_escape.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_copylike_array_tuple_capture",
+            source_relative: "ramdon_tests/executable_examples/175_sync_copylike_array_tuple_capture.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
