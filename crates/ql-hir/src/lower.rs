@@ -498,12 +498,26 @@ impl Lowerer {
     }
 
     fn lower_pattern(&mut self, pattern: &ast::Pattern) -> crate::PatternId {
+        // 嵌套或模式：只有 match 分支顶层才展开成多个分支（见 lower_match_arm）。
+        // 出现在 let/tuple/struct 等嵌套位置时没有独立作用域，直接报诊断并只保留
+        // 第一个分支，让后续阶段还能继续跑完。
+        if let ast::PatternKind::Or(alternatives) = &pattern.kind {
+            let first = alternatives
+                .first()
+                .expect("or pattern has at least one alternative");
+            self.module.record_pattern_diagnostic(
+                pattern.span,
+                "or patterns are only supported at the top level of a match arm",
+            );
+            return self.lower_pattern(first);
+        }
         if let ast::PatternKind::Name(name) = &pattern.kind {
             return self.lower_binding_local(name, pattern.span);
         }
 
         let kind = match &pattern.kind {
             ast::PatternKind::Name(_) => unreachable!("name patterns return early as bindings"),
+            ast::PatternKind::Or(_) => unreachable!("or patterns return early as a diagnostic"),
             ast::PatternKind::Tuple(items) => {
                 PatternKind::Tuple(items.iter().map(|item| self.lower_pattern(item)).collect())
             }
@@ -595,7 +609,10 @@ impl Lowerer {
             },
             ast::ExprKind::Match { value, arms } => ExprKind::Match {
                 value: self.lower_expr(value),
-                arms: arms.iter().map(|arm| self.lower_match_arm(arm)).collect(),
+                arms: arms
+                    .iter()
+                    .flat_map(|arm| self.lower_match_arm(arm))
+                    .collect(),
             },
             ast::ExprKind::Closure {
                 is_move,
@@ -679,11 +696,50 @@ impl Lowerer {
         })
     }
 
-    fn lower_match_arm(&mut self, arm: &ast::MatchArm) -> MatchArm {
+    /// 降低一个 match 分支。
+    ///
+    /// 编译策略：或模式在 HIR 降级阶段就展开成多个 HIR 分支（每个分支有自己的
+    /// 作用域，源码 body 按分支各降级一次，运行时按书写顺序短路）。因此 MIR 及
+    /// 之后的阶段只看到普通模式，不需要认识或模式。展开前先检查各备选绑定的名字
+    /// 集合一致，不一致时记录一条诊断，
+    /// 这样 body 在每个分支的作用域里都能解析出同名绑定。
+    fn lower_match_arm(&mut self, arm: &ast::MatchArm) -> Vec<MatchArm> {
+        if let ast::PatternKind::Or(alternatives) = &arm.pattern.kind {
+            // 或模式的每个备选必须绑定同一组名字：这是 Rust 的规则，也是本实现
+            // 能安全展开的前提。展开后各分支共享同一份 body，只要名字集合一致，
+            // body 在每个分支中的作用域都能解析出同名绑定。
+            if let Some(first) = alternatives.first() {
+                let expected = collect_pattern_binding_names(first);
+                if let Some(inconsistent) = alternatives
+                    .iter()
+                    .skip(1)
+                    .find(|alternative| collect_pattern_binding_names(alternative) != expected)
+                {
+                    self.module.record_pattern_diagnostic(
+                        inconsistent.span,
+                        "or-pattern alternatives must bind the same names".to_owned(),
+                    );
+                }
+            }
+            return alternatives
+                .iter()
+                .map(|alternative| self.lower_single_match_arm(alternative, arm))
+                .collect();
+        }
+        vec![self.lower_single_match_arm(&arm.pattern, arm)]
+    }
+
+    fn lower_single_match_arm(
+        &mut self,
+        pattern: &ast::Pattern,
+        arm: &ast::MatchArm,
+    ) -> MatchArm {
+        let guard = arm.guard.as_ref().map(|expr| self.lower_expr(expr));
+        let body = self.lower_expr(&arm.body);
         MatchArm {
-            pattern: self.lower_pattern(&arm.pattern),
-            guard: arm.guard.as_ref().map(|expr| self.lower_expr(expr)),
-            body: self.lower_expr(&arm.body),
+            pattern: self.lower_pattern(pattern),
+            guard,
+            body,
         }
     }
 
@@ -721,5 +777,54 @@ fn prefer_span(candidate: Span, fallback: Span) -> Span {
         fallback
     } else {
         candidate
+    }
+}
+
+/// 收集模式里出现的绑定名（或模式要求每个备选绑定同一组名字）。
+fn collect_pattern_binding_names(pattern: &ast::Pattern) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    collect_pattern_binding_names_into(pattern, &mut names);
+    names
+}
+
+fn collect_pattern_binding_names_into(
+    pattern: &ast::Pattern,
+    names: &mut std::collections::BTreeSet<String>,
+) {
+    match &pattern.kind {
+        ast::PatternKind::Name(name) => {
+            names.insert(name.clone());
+        }
+        ast::PatternKind::Or(alternatives)
+        | ast::PatternKind::Tuple(alternatives)
+        | ast::PatternKind::Array(alternatives) => {
+            for alternative in alternatives {
+                collect_pattern_binding_names_into(alternative, names);
+            }
+        }
+        ast::PatternKind::TupleStruct { items, .. } => {
+            for item in items {
+                collect_pattern_binding_names_into(item, names);
+            }
+        }
+        ast::PatternKind::Struct { fields, .. } => {
+            for field in fields {
+                match &field.pattern {
+                    Some(field_pattern) => {
+                        collect_pattern_binding_names_into(field_pattern, names);
+                    }
+                    // 简写 `Point { x }` 同时是字段和绑定。
+                    None => {
+                        names.insert(field.name.clone());
+                    }
+                }
+            }
+        }
+        | ast::PatternKind::Path(_)
+        | ast::PatternKind::Integer(_)
+        | ast::PatternKind::String(_)
+        | ast::PatternKind::Bool(_)
+        | ast::PatternKind::NoneLiteral
+        | ast::PatternKind::Wildcard => {}
     }
 }

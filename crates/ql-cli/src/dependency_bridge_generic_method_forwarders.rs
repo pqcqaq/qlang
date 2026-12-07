@@ -373,6 +373,11 @@ fn collect_pattern_names(pattern: &Pattern, names: &mut BTreeSet<String>) {
         | PatternKind::Bool(_)
         | PatternKind::NoneLiteral
         | PatternKind::Wildcard => {}
+        PatternKind::Or(alternatives) => {
+            for alternative in alternatives {
+                collect_pattern_names(alternative, names);
+            }
+        }
     }
 }
 

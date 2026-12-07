@@ -6,9 +6,34 @@ use super::{Parser, is_binding_name};
 impl Parser {
     pub(super) fn parse_pattern(&mut self) -> Result<Pattern, ()> {
         self.enter_nesting("pattern")?;
-        let result = self.parse_pattern_inner();
+        let result = self.parse_or_pattern();
         self.exit_nesting();
         result
+    }
+
+    /// 或模式：`p1 | p2 | ...`。
+    ///
+    /// 顶层模式先解析一个分支，只有看到 `|` 才把结果包装成 [`PatternKind::Or`]，
+    /// 这样不支持 or 的调用点（如闭包参数）也能识别出「这里是或模式」并报出
+    /// 自己的诊断，而不是退化成难以阅读的语法错误。HIR 降级阶段再把 match 分支
+    /// 顶层的每个备选展开成独立的 HIR 分支，MIR 分派时按书写顺序短路。
+    fn parse_or_pattern(&mut self) -> Result<Pattern, ()> {
+        let first = self.parse_pattern_inner()?;
+        if !self.eat(TokenKind::Pipe) {
+            return Ok(first);
+        }
+        let start = first.span.start;
+        let mut alternatives = vec![first];
+        loop {
+            alternatives.push(self.parse_pattern_inner()?);
+            if !self.eat(TokenKind::Pipe) {
+                break;
+            }
+        }
+        Ok(Pattern::new(
+            self.span_from(start),
+            PatternKind::Or(alternatives),
+        ))
     }
 
     /// Parse one pattern; nesting is checked by [`Parser::parse_pattern`].

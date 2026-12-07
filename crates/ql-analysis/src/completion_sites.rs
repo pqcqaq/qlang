@@ -145,6 +145,11 @@ fn local_struct_field_completion_site_in_pattern(
         | ql_ast::PatternKind::Bool(_)
         | ql_ast::PatternKind::NoneLiteral
         | ql_ast::PatternKind::Wildcard => None,
+        ql_ast::PatternKind::Or(alternatives) => alternatives
+            .iter()
+            .find_map(|alternative| {
+                local_struct_field_completion_site_in_pattern(alternative, offset)
+            }),
     }
 }
 
@@ -417,6 +422,11 @@ fn dependency_struct_field_completion_site_in_pattern(
         | ql_ast::PatternKind::Bool(_)
         | ql_ast::PatternKind::NoneLiteral
         | ql_ast::PatternKind::Wildcard => None,
+        ql_ast::PatternKind::Or(alternatives) => alternatives
+            .iter()
+            .find_map(|alternative| {
+                dependency_struct_field_completion_site_in_pattern(alternative, offset)
+            }),
     }
 }
 

@@ -193,6 +193,14 @@ fn format_stmt(
 pub(crate) fn format_pattern(pattern: &Pattern, out: &mut String) {
     match &pattern.kind {
         PatternKind::Name(name) => format_ident(name, out),
+        PatternKind::Or(alternatives) => {
+            for (idx, alternative) in alternatives.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(" | ");
+                }
+                format_pattern(alternative, out);
+            }
+        }
         PatternKind::Tuple(items) => {
             out.push('(');
             for (idx, item) in items.iter().enumerate() {

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use ql_diagnostics::Diagnostic;
+use ql_diagnostics::{Diagnostic, Label};
 use ql_hir::{ExprId, FunctionRef, ItemId, LocalId, Module, PatternId};
 use ql_resolve::ResolutionMap;
 
@@ -274,6 +274,12 @@ pub fn analyze_module_with_imported_methods(
         drop_impl::check_module(module, resolution, &typing.member_targets, &known_types);
     let mut diagnostics = duplicates::check_module(module);
     diagnostics.extend(type_size::check_module(module, resolution));
+    // HIR 降级阶段发现的模式限制（嵌套的或模式 / 区间模式）也归 typeck 输出，
+    // 这样 `ql check` 只有一条诊断通道，错误顺序也稳定（先降级、后类型）。
+    diagnostics.extend(module.pattern_diagnostics.iter().map(|issue| {
+        Diagnostic::error(issue.message.clone())
+            .with_label(Label::new(issue.span).with_message("pattern here"))
+    }));
     diagnostics.extend(trait_impls.diagnostics);
     diagnostics.extend(typing.diagnostics);
     diagnostics.extend(drop_diagnostics);

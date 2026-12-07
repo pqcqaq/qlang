@@ -16,6 +16,6 @@ pub use ids::{BlockId, ExprId, ItemId, LocalId, PatternId, StmtId, TypeId};
 pub use lower::lower_module;
 pub use node::{
     ArrayLen, Enum, EnumVariant, Extend, ExternBlock, Field, Function, FunctionRef, GenericParam,
-    Global, Impl, Item, ItemKind, Module, Param, ReceiverParam, RegularParam, Struct, Trait, Type,
-    TypeAlias, TypeKind, VariantFields, WherePredicate,
+    Global, Impl, Item, ItemKind, Module, Param, PatternLoweringDiagnostic, ReceiverParam,
+    RegularParam, Struct, Trait, Type, TypeAlias, TypeKind, VariantFields, WherePredicate,
 };

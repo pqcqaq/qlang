@@ -164,6 +164,11 @@ fn collect_pattern_references(
         | PatternKind::Bool(_)
         | PatternKind::NoneLiteral
         | PatternKind::Wildcard => {}
+        PatternKind::Or(alternatives) => {
+            for alternative in alternatives {
+                collect_pattern_references(alternative, aliases, symbol, references);
+            }
+        }
     }
 }
 
@@ -384,6 +389,11 @@ fn collect_pattern_bindings(pattern: &Pattern, bound_names: &mut Vec<String>) {
         | PatternKind::Bool(_)
         | PatternKind::NoneLiteral
         | PatternKind::Wildcard => {}
+        PatternKind::Or(alternatives) => {
+            for alternative in alternatives {
+                collect_pattern_bindings(alternative, bound_names);
+            }
+        }
     }
 }
 

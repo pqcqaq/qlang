@@ -14,12 +14,27 @@ pub enum FunctionRef {
     ExternBlockMember { block: ItemId, index: usize },
 }
 
+/// 一条由 HIR 降级阶段发现的模式诊断。
+///
+/// 只带 span 和消息：真正的 [`ql_diagnostics::Diagnostic`] 由 typeck 构造，
+/// 这样 ql-hir 不必依赖诊断库，诊断的严重级别也统一由 typeck 决定。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatternLoweringDiagnostic {
+    pub span: Span,
+    pub message: String,
+}
+
 /// Semantic-ready module lowered out of the surface AST.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Module {
     pub package: Option<PackageDecl>,
     pub uses: Vec<UseDecl>,
     pub items: Vec<ItemId>,
+    /// HIR 降级阶段发现的模式限制（嵌套的或模式、嵌套/非 match 位置的区间模式）。
+    ///
+    /// 降级器本身没有诊断通道，又不能让这些节点原样进入 MIR（否则每个后端都要
+    /// 认识它们），所以在这里留一张小表，由 typeck 统一汇进诊断流。
+    pub pattern_diagnostics: Vec<PatternLoweringDiagnostic>,
     item_data: Vec<Item>,
     type_data: Vec<Type>,
     block_data: Vec<Block>,
@@ -30,6 +45,14 @@ pub struct Module {
 }
 
 impl Module {
+    /// 记录一条降级阶段的模式诊断，交给 typeck 汇总。
+    pub fn record_pattern_diagnostic(&mut self, span: Span, message: impl Into<String>) {
+        self.pattern_diagnostics.push(PatternLoweringDiagnostic {
+            span,
+            message: message.into(),
+        });
+    }
+
     pub fn item(&self, id: ItemId) -> &Item {
         &self.item_data[id.index()]
     }

@@ -19,6 +19,8 @@ impl Pattern {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PatternKind {
     Name(String),
+    /// 或模式 `p1 | p2 | ...`：每个分支是独立模式，match 分派时按顺序短路尝试。
+    Or(Vec<Pattern>),
     Tuple(Vec<Pattern>),
     Array(Vec<Pattern>),
     Path(Path),
