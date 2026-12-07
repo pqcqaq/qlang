@@ -75,9 +75,9 @@
 `Vec[T]` 是堆上的可增长容器，比数组多出运行期长度：
 
 - 分配：`vec_alloc` / `vec_release`（与 `realloc` / `free` 直接对应，**非泛型**；`vec_element_size` 已删除，元素大小由容器方法自己算）
-- 容器（`Vec[T]` 的方法，2026-12-05 起）：`Vec.new(capacity)`、`&self` 的 `len`/`capacity`/`is_empty`/`at`、`var self` 的 `set`/`push`（容量从 4 起步翻倍）/`pop`/`clear`、`move self` 的 `free`
+- 容器（`Vec[T]` 的方法，2026-12-05 起）：`Vec.new(capacity)`、`&self` 的 `len`/`capacity`/`is_empty`/`get`、`var self` 的 `set`/`push`（容量从 4 起步翻倍）/`pop`/`clear`、`move self` 的 `free`
 
-`var self` 的四个方法 `set` / `push` / `pop` / `clear` 就地改调用者**自己的绑定**——接收者按 place 传，所以不需要 `values = vec_push(values, x)` 这种交回，也因此只能对 `var` 绑定调用（对 `let` 绑定调 `push` 报 ``cannot call a `var self` method through immutable binding``）；`push` 容量从 4 起步翻倍，`set` 只回 `Bool`（`false` 表示下标越过当前长度）。`at`（定长数组与 `Vec[T]` 各一个）一律回 `Option[T]`，读不到就是 `Option.None`，不再有 `-1` 或回退值。`var` 参数目前不存在，所以改一个**参数**里的 `Vec` 仍只能由调用者自己持有绑定。
+`var self` 的四个方法 `set` / `push` / `pop` / `clear` 就地改调用者**自己的绑定**——接收者按 place 传，所以不需要 `values = vec_push(values, x)` 这种交回，也因此只能对 `var` 绑定调用（对 `let` 绑定调 `push` 报 ``cannot call a `var self` method through immutable binding``）；`push` 容量从 4 起步翻倍，`set` 只回 `Bool`（`false` 表示下标越过当前长度）。定长数组的 `at` 仍回 `Option[T]`，读不到就是 `Option.None`，不再有 `-1` 或回退值；`Vec[T]` 上对应的是 `get(&self, index) -> *mut T`，越界回空指针而不是 `Option[T]`——元素带析构器时 `Option[T]` 会成为第二个所有者（读它、丢弃它都会多释放一次），所以 `get` 只借地址：读值写 `let slot = values.get(i); let empty: *mut T = none; if slot == empty { ... } else { let value: T = unsafe { *slot } }`，拿走所有权用 `pop`。`set` / `clear` / `free` 在替换、腾空与释放前逐个析构旧元素（M6c1 起），所以容量复用不会漏析构。`var` 参数目前不存在，所以改一个**参数**里的 `Vec` 仍只能由调用者自己持有绑定。
 
 ### `std.option`
 
