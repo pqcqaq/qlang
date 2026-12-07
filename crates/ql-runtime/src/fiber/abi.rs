@@ -5,7 +5,7 @@
 //!
 //! 15 个 `qlrt_task_*` / `qlrt_scope_*` 入口的文档与签名由共享宏
 //! `fiber/abi_macro.rs` 生成（与裸机 `fiber/bare/abi.rs` 逐字同源），本文件只写
-//! 宿主特有的函数体，外加文件 I/O ABI。
+//! 宿主特有的函数体，外加文件 I/O ABI（`qlrt_io_*`，v1.6 起 12 个符号）。
 
 use super::io;
 use super::sched;
@@ -168,4 +168,24 @@ pub unsafe extern "C" fn qlrt_io_close(file: *mut u8) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn qlrt_io_backend() -> i32 {
     io::backend_kind()
+}
+
+/// 大缓冲读的 worker 路由阈值（字节，ABI v1.6）：`qlrt_io_read` 的 capacity
+/// 达到该值时读由受控阻塞 worker 执行、调用上下文 park 到完成；小缓冲仍走
+/// IOCP inline 提交。`0` 表示禁用 worker 路径（全部 inline）。
+///
+/// 默认 1 MiB，可由 `QL_RT_IO_WORKER_THRESHOLD` 覆盖；同步兜底后端不使用该
+/// 阈值（读本来就是同步的），但仍返回配置值，符号语义在两种构建下一致。
+#[unsafe(no_mangle)]
+pub extern "C" fn qlrt_io_worker_threshold() -> i64 {
+    io::worker_read_threshold()
+}
+
+/// 已交给受控 worker 执行的大缓冲读次数（ABI v1.6，诊断/探针用）。
+///
+/// 同步兜底后端恒为 `0`（没有 worker 大读路径）。计数只在读**成功投递**到
+/// worker 时递增，可用于测试与探针确认大缓冲确实走了 worker 路径。
+#[unsafe(no_mangle)]
+pub extern "C" fn qlrt_io_worker_reads() -> u64 {
+    io::worker_reads()
 }
