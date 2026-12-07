@@ -23,14 +23,18 @@
 //
 // Scope of P1 (`parse_module(mode)`):
 //
-//   * `mode = full`        - package / use / fn with signature, body skipped
-//                            by token balance (statements are P2b);
+//   * `mode = full`        - package / use / const / static / type / opaque /
+//                            extern block, plus fn with signature and a body
+//                            skipped by token balance (statements are P2b);
 //   * `mode = interface`   - the same, but a function body is optional.
 //
-// Items P1 cannot represent yet (const, static, type, opaque, struct, enum,
-// trait, impl, extend, extern) are skipped by token balance and produce no
-// arena node; P2a fills them in. Nothing here ever panics: every loop that can
-// stall forces progress, and the item driver has an explicit guard counter.
+// Item kinds P2a does not model yet (struct, data struct, enum, trait, impl,
+// extend) are still skipped by token balance and produce no arena node. The
+// payload children P2a cannot build either (type expressions, initializers,
+// generic parameters, extern function signatures) are skipped with the item
+// node still recorded; P3 fills those children in. Nothing here ever panics:
+// every loop that can stall forces progress, and the item driver has an
+// explicit guard counter.
 //
 // The state lives behind a `*mut U8` handle, exactly like the arena, so the
 // package root (`src/lib.ql`) can re-export the surface and `ql test` can drive
@@ -39,7 +43,7 @@
 package selfhost.frontend.parser
 
 use selfhost.frontend.ast.AstNodeKind as AstNodeKind
-use selfhost.frontend.ast.{arena_new as ast_arena_new, arena_node_add_flag as ast_arena_node_add_flag, arena_node_new as ast_arena_node_new, arena_node_push_child as ast_arena_node_push_child, arena_node_set_name as ast_arena_node_set_name, arena_node_set_span as ast_arena_node_set_span, arena_node_set_text as ast_arena_node_set_text, arena_release as ast_arena_release, flag_async as ast_flag_async, flag_public as ast_flag_public, flag_unsafe as ast_flag_unsafe, level_kind_index as ast_kind_index}
+use selfhost.frontend.ast.{arena_new as ast_arena_new, arena_node_add_flag as ast_arena_node_add_flag, arena_node_new as ast_arena_node_new, arena_node_push_child as ast_arena_node_push_child, arena_node_set_aux_span as ast_arena_node_set_aux_span, arena_node_set_detail as ast_arena_node_set_detail, arena_node_set_name as ast_arena_node_set_name, arena_node_set_span as ast_arena_node_set_span, arena_node_set_text as ast_arena_node_set_text, arena_release as ast_arena_release, flag_async as ast_flag_async, flag_opaque as ast_flag_opaque, flag_public as ast_flag_public, flag_unsafe as ast_flag_unsafe, level_kind_index as ast_kind_index}
 use selfhost.frontend.lexer.LexOutput as LexOutput
 use selfhost.frontend.lexer.lex_new as lex_new
 use selfhost.frontend.token.{Token as Token, TokenKind as TokenKind, eof_token as token_eof_token, token_kind_name as token_kind_name}
@@ -94,6 +98,12 @@ const PARSER_ERR_ITEM: Int = 13
 const PARSER_ERR_NESTING: Int = 14
 
 const PARSER_ERR_BUDGET: Int = 15
+
+const PARSER_ERR_GLOBAL: Int = 16
+
+const PARSER_ERR_TYPE_ALIAS: Int = 17
+
+const PARSER_ERR_EXTERN: Int = 18
 
 // ---- records --------------------------------------------------------------
 
@@ -737,6 +747,16 @@ impl ParseState {
         return ast_arena_node_set_span(self.state_arena, id, start, end)
     }
 
+    /// The second span a node owns: a declaration name span (or alias span).
+    fn node_set_aux_span(&self, id: Int, start: Int, end: Int) -> Bool {
+        return ast_arena_node_set_aux_span(self.state_arena, id, start, end)
+    }
+
+    /// The kind-scoped numeric payload (extern function count, ...).
+    fn node_set_detail(&self, id: Int, detail: Int) -> Bool {
+        return ast_arena_node_set_detail(self.state_arena, id, detail)
+    }
+
     fn node_add_flag(&self, id: Int, flag: Int) -> Bool {
         return ast_arena_node_add_flag(self.state_arena, id, flag)
     }
@@ -869,9 +889,293 @@ impl ParseState {
         return path_id
     }
 
+    // ---- P2a items: const / static / type / extern ------------------------
+
+    /// Skip a type spelling by token balance.
+    ///
+    /// P3 owns the `ty` children, so P2a only has to find where a type ends:
+    /// the `=` or `;` that follows it at depth zero. Bracketed and
+    /// parenthesised groups stay balanced, so `[Int; 2]` and `(Int, Int)`
+    /// never stop the scan early. Reports "expected type" when the type is
+    /// empty (Rust `parse_type` behaviour).
+    fn skip_type_tokens(var self, code: Int) -> Bool {
+        var depth: Int = 0
+        var consumed: Int = 0
+        var done: Bool = false
+        while !done && !self.at_eof() {
+            let kind: TokenKind = self.peek_kind()
+            if depth == 0 && (kind == TokenKind.Eq || kind == TokenKind.Semi || kind == TokenKind.RBrace || kind == TokenKind.RParen || kind == TokenKind.RBracket) {
+                done = true
+            } else if depth == 0 && consumed > 0 && self.at_item_start() {
+                // Interface mode has no trailing `;`: a new item keyword ends
+                // the type. A type that *starts* with `fn` is still consumed.
+                done = true
+            } else if kind == TokenKind.LBrace || kind == TokenKind.LParen || kind == TokenKind.LBracket {
+                let consumed_open: Token = self.bump()
+                depth = depth + 1
+                consumed = consumed + 1
+            } else if kind == TokenKind.RBrace || kind == TokenKind.RParen || kind == TokenKind.RBracket {
+                let consumed_close: Token = self.bump()
+                depth = depth - 1
+                consumed = consumed + 1
+            } else {
+                let consumed_token: Token = self.bump()
+                consumed = consumed + 1
+            }
+        }
+        if consumed == 0 {
+            self.fail_expected(code, "expected type")
+            return false
+        }
+        return true
+    }
+
+    /// Skip an initializer expression by token balance.
+    ///
+    /// P5 owns `value` expressions, so P2a stops at the `;` that ends the
+    /// declaration (or at the next item keyword after a recovered miss).
+    /// Groups keep their own semicolons (`{ a; b }`) out of the scan.
+    fn skip_expr_tokens(var self, code: Int) -> Bool {
+        var depth: Int = 0
+        var consumed: Int = 0
+        var done: Bool = false
+        while !done && !self.at_eof() {
+            let kind: TokenKind = self.peek_kind()
+            if depth == 0 && kind == TokenKind.Semi {
+                done = true
+            } else if depth == 0 && consumed > 0 && self.at_item_start() {
+                done = true
+            } else if depth == 0 && (kind == TokenKind.RBrace || kind == TokenKind.RParen || kind == TokenKind.RBracket) {
+                done = true
+            } else if kind == TokenKind.LBrace || kind == TokenKind.LParen || kind == TokenKind.LBracket {
+                let consumed_open: Token = self.bump()
+                depth = depth + 1
+                consumed = consumed + 1
+            } else if kind == TokenKind.RBrace || kind == TokenKind.RParen || kind == TokenKind.RBracket {
+                let consumed_close: Token = self.bump()
+                depth = depth - 1
+                consumed = consumed + 1
+            } else {
+                let consumed_token: Token = self.bump()
+                consumed = consumed + 1
+            }
+        }
+        if consumed == 0 {
+            self.fail_expected(code, "expected value after `=`")
+            return false
+        }
+        return true
+    }
+
+    /// Skip the rest of an item P2a does not model yet (an `extern "abi" fn`
+    /// without a block), by token balance, stopping at a depth-zero `;`, the
+    /// next item keyword, or the closing delimiter of an enclosing construct.
+    /// Never reports: the caller decides diagnostics.
+    fn skip_item_tail(var self) -> Void {
+        var depth: Int = 0
+        var consumed: Int = 0
+        var done: Bool = false
+        while !done && !self.at_eof() {
+            let kind: TokenKind = self.peek_kind()
+            if depth == 0 && kind == TokenKind.Semi {
+                done = true
+            } else if depth == 0 && consumed > 0 && self.at_item_start() {
+                done = true
+            } else if depth == 0 && (kind == TokenKind.RBrace || kind == TokenKind.RParen || kind == TokenKind.RBracket) {
+                done = true
+            } else if kind == TokenKind.LBrace || kind == TokenKind.LParen || kind == TokenKind.LBracket {
+                let consumed_open: Token = self.bump()
+                depth = depth + 1
+                consumed = consumed + 1
+            } else if kind == TokenKind.RBrace || kind == TokenKind.RParen || kind == TokenKind.RBracket {
+                let consumed_close: Token = self.bump()
+                depth = depth - 1
+                consumed = consumed + 1
+            } else {
+                let consumed_token: Token = self.bump()
+                consumed = consumed + 1
+            }
+        }
+        return
+    }
+
+    /// `const NAME: Type [= value];` and `static NAME: Type [= value];`
+    ///
+    /// Both are an `ItemKind::GlobalDecl` in the Rust front end, so both use
+    /// this one shape: kind, item span (with the leading visibility), name,
+    /// name span and the public flag. `ty` / `value` children are P3 work.
+    fn parse_global_decl(var self, kind: AstNodeKind, item_start: Int, visibility: Int) -> Int {
+        let name_index: Int = self.state_pos
+        if !self.expect_ident_bare(PARSER_ERR_GLOBAL, "expected global name") {
+            return 0 - 1
+        }
+        let name_start: Int = self.token_start_at(name_index)
+        let name_end: Int = self.token_end_at(name_index)
+        let name_text: String = self.token_text_at(name_index)
+        if !self.expect(TokenKind.Colon, PARSER_ERR_GLOBAL, "expected `:` after global name") {
+            return 0 - 1
+        }
+        if !self.skip_type_tokens(PARSER_ERR_GLOBAL) {
+            return 0 - 1
+        }
+        if self.at(TokenKind.Eq) {
+            let consumed_eq: Token = self.bump()
+            if !self.skip_expr_tokens(PARSER_ERR_GLOBAL) {
+                return 0 - 1
+            }
+        } else if !self.state_interface {
+            self.fail_expected(PARSER_ERR_GLOBAL, "expected `=` after global type")
+            return 0 - 1
+        }
+        if self.at(TokenKind.Semi) {
+            let consumed_semi: Token = self.bump()
+        }
+        let end: Int = self.previous_end()
+        let global_id: Int = self.make_node(kind, item_start, end)
+        let set_name: Bool = self.node_set_name(global_id, name_text)
+        let set_aux: Bool = self.node_set_aux_span(global_id, name_start, name_end)
+        if visibility != 0 {
+            let added: Bool = self.node_add_flag(global_id, ast_flag_public())
+        }
+        return global_id
+    }
+
+    /// `type NAME[G] = Type;` and `opaque type NAME[G] = Type;`
+    ///
+    /// Alias span is carried by the node aux slot (no alias node yet); the
+    /// generic parameter list is validated for balance and skipped, `ty` is
+    /// P3 work. `is_opaque` is the leading `opaque` keyword, not a character.
+    fn parse_type_alias(var self, item_start: Int, visibility: Int, is_opaque: Bool) -> Int {
+        let name_index: Int = self.state_pos
+        if !self.expect_ident_bare(PARSER_ERR_TYPE_ALIAS, "expected type alias name") {
+            return 0 - 1
+        }
+        let name_start: Int = self.token_start_at(name_index)
+        let name_end: Int = self.token_end_at(name_index)
+        let name_text: String = self.token_text_at(name_index)
+        if !self.skip_generic_params() {
+            return 0 - 1
+        }
+        if !self.expect(TokenKind.Eq, PARSER_ERR_TYPE_ALIAS, "expected `=` in type alias") {
+            return 0 - 1
+        }
+        if !self.skip_type_tokens(PARSER_ERR_TYPE_ALIAS) {
+            return 0 - 1
+        }
+        if self.at(TokenKind.Semi) {
+            let consumed_semi: Token = self.bump()
+        }
+        let end: Int = self.previous_end()
+        let alias_id: Int = self.make_node(AstNodeKind.TypeAlias, item_start, end)
+        let set_name: Bool = self.node_set_name(alias_id, name_text)
+        let set_aux: Bool = self.node_set_aux_span(alias_id, name_start, name_end)
+        if visibility != 0 {
+            let added_public: Bool = self.node_add_flag(alias_id, ast_flag_public())
+        }
+        if is_opaque {
+            let added_opaque: Bool = self.node_add_flag(alias_id, ast_flag_opaque())
+        }
+        return alias_id
+    }
+
+    /// `extern "abi" { [pub] [unsafe] fn ...; ... }`
+    ///
+    /// The block node carries the ABI text and the function count (`detail`).
+    /// Child `Function` nodes are P2b/P3 work; their signatures are skipped
+    /// for balance here. A bare `extern "abi" fn f();` is a `Function` item in
+    /// the Rust front end, so P2a skips it without a node *and* without a
+    /// diagnostic until P2b builds it.
+    fn parse_extern_item(var self, item_start: Int, visibility: Int, is_async: Bool) -> Int {
+        if is_async {
+            self.push_error_here(PARSER_ERR_EXTERN, "`extern` items cannot be `async`")
+            return 0 - 1
+        }
+        let abi_index: Int = self.state_pos
+        if !self.at(TokenKind.String) {
+            self.fail_expected(PARSER_ERR_EXTERN, "expected ABI string after `extern`")
+            return 0 - 1
+        }
+        let consumed_abi: Token = self.bump()
+        let abi_text: String = self.token_text_at(abi_index)
+        if !self.at(TokenKind.LBrace) {
+            self.skip_item_tail()
+            if self.at(TokenKind.Semi) {
+                let consumed_semi: Token = self.bump()
+            }
+            return 0 - 1
+        }
+        let consumed_open: Token = self.bump()
+        var functions: Int = 0
+        while !self.at(TokenKind.RBrace) && !self.at_eof() {
+            if self.at(TokenKind.Pub) {
+                let consumed_pub: Token = self.bump()
+            }
+            if self.at(TokenKind.LegacyAsync) {
+                let error_start: Int = self.current_start()
+                let error_end: Int = self.current_end()
+                let consumed_async: Token = self.bump()
+                self.push_error_span(error_start, error_end, PARSER_ERR_ASYNC, "`async fn` was removed from the language: write `fn` and start work with `go f(args)`")
+            }
+            if self.at(TokenKind.Unsafe) {
+                let consumed_unsafe: Token = self.bump()
+            }
+            if !self.at(TokenKind.Fn) {
+                self.fail_expected(PARSER_ERR_EXTERN, "expected `fn` in extern block")
+                return 0 - 1
+            }
+            let consumed_fn: Token = self.bump()
+            self.skip_extern_signature()
+            functions = functions + 1
+        }
+        if !self.expect(TokenKind.RBrace, PARSER_ERR_EXTERN, "expected `}` after extern block") {
+            return 0 - 1
+        }
+        let end: Int = self.previous_end()
+        let block_id: Int = self.make_node(AstNodeKind.ExternBlock, item_start, end)
+        let set_text: Bool = self.node_set_text(block_id, abi_text)
+        let set_detail: Bool = self.node_set_detail(block_id, functions)
+        if visibility != 0 {
+            let added: Bool = self.node_add_flag(block_id, ast_flag_public())
+        }
+        return block_id
+    }
+
+    /// Skip one extern function signature up to and including its `;` if present.
+    ///
+    /// `crates/ql-parser/src/parser/item.rs` ends each extern member with
+    /// `parse_function_decl(..., FunctionBodyMode::Forbidden)` and then a
+    /// lenient `eat(Semi)`, so a missing `;` before the block's `}` is not a
+    /// diagnostic there; the tokens stay balanced here either way and P2b
+    /// takes over the real signature.
+    fn skip_extern_signature(var self) -> Void {
+        var depth: Int = 0
+        var done: Bool = false
+        while !done && !self.at_eof() {
+            let kind: TokenKind = self.peek_kind()
+            if depth == 0 && (kind == TokenKind.Semi || kind == TokenKind.RBrace) {
+                done = true
+            } else if kind == TokenKind.LBrace || kind == TokenKind.LParen || kind == TokenKind.LBracket {
+                let consumed_open: Token = self.bump()
+                depth = depth + 1
+            } else if kind == TokenKind.RBrace || kind == TokenKind.RParen || kind == TokenKind.RBracket {
+                let consumed_close: Token = self.bump()
+                if depth > 0 {
+                    depth = depth - 1
+                }
+            } else {
+                let consumed_token: Token = self.bump()
+            }
+        }
+        if self.at(TokenKind.Semi) {
+            let consumed_semi: Token = self.bump()
+        }
+        return
+    }
+
     // ---- items ------------------------------------------------------------
 
-    /// Skip an item P1 cannot represent, by token balance, and return "no node".
+    /// Skip an item P2a cannot represent yet, by token balance, and return
+    /// "no node" (struct, data struct, enum, trait, impl, extend).
     fn skip_unknown_item(var self) -> Int {
         let consumed_keyword: Token = self.bump()
         var depth: Int = 0
@@ -927,7 +1231,34 @@ impl ParseState {
             let consumed_fn: Token = self.bump()
             return self.parse_function_decl(start, visibility, is_async, is_unsafe)
         }
-        if self.at(TokenKind.Const) || self.at(TokenKind.Static) || self.at(TokenKind.Type) || self.at(TokenKind.Opaque) || self.at(TokenKind.Struct) || self.at(TokenKind.Data) || self.at(TokenKind.Enum) || self.at(TokenKind.Trait) || self.at(TokenKind.Impl) || self.at(TokenKind.Extend) || self.at(TokenKind.Extern) {
+        if self.at(TokenKind.Const) {
+            let consumed_const: Token = self.bump()
+            return self.parse_global_decl(AstNodeKind.Const, start, visibility)
+        }
+        if self.at(TokenKind.Static) {
+            let consumed_static: Token = self.bump()
+            return self.parse_global_decl(AstNodeKind.Static, start, visibility)
+        }
+        if self.at(TokenKind.Type) {
+            let consumed_type: Token = self.bump()
+            return self.parse_type_alias(start, visibility, false)
+        }
+        if self.at(TokenKind.Opaque) {
+            let consumed_opaque: Token = self.bump()
+            if !self.expect(TokenKind.Type, PARSER_ERR_TYPE_ALIAS, "expected `type` after `opaque`") {
+                return 0 - 1
+            }
+            return self.parse_type_alias(start, visibility, true)
+        }
+        if self.at(TokenKind.Extern) {
+            // `extern struct` / `extern data struct` / `extern enum` are P2b.
+            if self.nth_kind(1) == TokenKind.Struct || self.nth_kind(1) == TokenKind.Data || self.nth_kind(1) == TokenKind.Enum {
+                return self.skip_unknown_item()
+            }
+            let consumed_extern: Token = self.bump()
+            return self.parse_extern_item(start, visibility, is_async)
+        }
+        if self.at(TokenKind.Struct) || self.at(TokenKind.Data) || self.at(TokenKind.Enum) || self.at(TokenKind.Trait) || self.at(TokenKind.Impl) || self.at(TokenKind.Extend) {
             return self.skip_unknown_item()
         }
         if is_async || is_unsafe {

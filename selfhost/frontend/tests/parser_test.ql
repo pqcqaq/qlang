@@ -11,7 +11,7 @@
 // corpus: a truncated or malformed module must return, must never grow the
 // diagnostic list past `parse_error_cap()`, and must stay releasable.
 
-use selfhost.frontend.{ast_arena_len, ast_node_child_at, ast_node_child_count, ast_node_child_label, ast_node_end, ast_node_kind_name, ast_node_name, ast_node_start, parse_arena, parse_error_cap, parse_error_count, parse_free, parse_item_at, parse_item_count, parse_lex_error_count, parse_lex_failed, parse_mark, parse_module, parse_module_interface, parse_ok, parse_overflowed, parse_pos, parse_reset, parse_run, parse_use_count}
+use selfhost.frontend.{ast_arena_len, ast_flag_opaque, ast_flag_public, ast_node_aux_end, ast_node_aux_start, ast_node_child_at, ast_node_child_count, ast_node_child_label, ast_node_detail, ast_node_end, ast_node_has_flag, ast_node_kind_name, ast_node_name, ast_node_start, ast_node_text, parse_arena, parse_error_cap, parse_error_count, parse_free, parse_item_at, parse_item_count, parse_lex_error_count, parse_lex_failed, parse_mark, parse_module, parse_module_interface, parse_ok, parse_overflowed, parse_pos, parse_reset, parse_run, parse_use_count}
 use std.io.free_string as free_string
 use std.out.Line as Line
 use std.out.line_new as line_new
@@ -275,12 +275,185 @@ fn check_repeated_items() -> Int {
 }
 
 fn check_skipped_item_kinds() -> Int {
-    let state: *mut U8 = parse_text("struct Foo { a: Int } const X: Int = 1; enum E { A } trait T {} extend Foo {} extern f();")
+    // struct / data struct / enum / trait / impl / extend are the P2b kinds:
+    // they are still skipped by token balance, with no node and no diagnostic.
+    let state: *mut U8 = parse_text("struct Foo { a: Int } enum E { A } trait T {} extend Foo {} impl Foo {}")
     var failures: Int = check(parse_ok(state))
     failures = failures + check(parse_item_count(state) == 0)
     failures = failures + check(ast_arena_len(parse_arena(state)) == 0)
     failures = failures + bounded(state)
     failures = failures + release(state)
+    return failures
+}
+
+fn check_global_decls() -> Int {
+    // const and static are both `ItemKind::GlobalDecl` in the Rust front end:
+    // kind, item span (with visibility), name, name span and the public flag.
+    let state: *mut U8 = parse_text("const X: Int = 1; pub static S: Int = 2;")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 2)
+    failures = failures + check(ast_arena_len(arena) == 2)
+    let constant: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, constant), "Const")
+    failures = failures + same(ast_node_name(arena, constant), "X")
+    failures = failures + check(ast_node_start(arena, constant) == 0)
+    failures = failures + check(ast_node_end(arena, constant) == 17)
+    failures = failures + check(ast_node_aux_start(arena, constant) == 6)
+    failures = failures + check(ast_node_aux_end(arena, constant) == 7)
+    failures = failures + check(ast_node_has_flag(arena, constant, ast_flag_public()) == false)
+    // The `ty` / `value` children belong to P3; P2a records only the item.
+    failures = failures + check(ast_node_child_count(arena, constant) == 0)
+    let statik: Int = parse_item_at(state, 1)
+    failures = failures + same(ast_node_kind_name(arena, statik), "Static")
+    failures = failures + same(ast_node_name(arena, statik), "S")
+    failures = failures + check(ast_node_start(arena, statik) == 18)
+    failures = failures + check(ast_node_end(arena, statik) == 40)
+    failures = failures + check(ast_node_aux_start(arena, statik) == 29)
+    failures = failures + check(ast_node_aux_end(arena, statik) == 30)
+    failures = failures + check(ast_node_has_flag(arena, statik, ast_flag_public()))
+    failures = failures + check(ast_node_child_count(arena, statik) == 0)
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_type_aliases() -> Int {
+    let state: *mut U8 = parse_text("type A = Int; opaque type B = Int; pub type C = Int;")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 3)
+    failures = failures + check(ast_arena_len(arena) == 3)
+    let first: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, first), "TypeAlias")
+    failures = failures + same(ast_node_name(arena, first), "A")
+    failures = failures + check(ast_node_start(arena, first) == 0)
+    failures = failures + check(ast_node_end(arena, first) == 13)
+    failures = failures + check(ast_node_aux_start(arena, first) == 5)
+    failures = failures + check(ast_node_aux_end(arena, first) == 6)
+    failures = failures + check(ast_node_has_flag(arena, first, ast_flag_opaque()) == false)
+    failures = failures + check(ast_node_has_flag(arena, first, ast_flag_public()) == false)
+    let second: Int = parse_item_at(state, 1)
+    failures = failures + same(ast_node_kind_name(arena, second), "TypeAlias")
+    failures = failures + same(ast_node_name(arena, second), "B")
+    failures = failures + check(ast_node_start(arena, second) == 14)
+    failures = failures + check(ast_node_end(arena, second) == 34)
+    failures = failures + check(ast_node_aux_start(arena, second) == 26)
+    failures = failures + check(ast_node_has_flag(arena, second, ast_flag_opaque()))
+    failures = failures + check(ast_node_has_flag(arena, second, ast_flag_public()) == false)
+    let third: Int = parse_item_at(state, 2)
+    failures = failures + same(ast_node_name(arena, third), "C")
+    failures = failures + check(ast_node_start(arena, third) == 35)
+    failures = failures + check(ast_node_end(arena, third) == 52)
+    failures = failures + check(ast_node_has_flag(arena, third, ast_flag_opaque()) == false)
+    failures = failures + check(ast_node_has_flag(arena, third, ast_flag_public()))
+    failures = failures + check(ast_node_child_count(arena, first) == 0)
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_extern_block() -> Int {
+    let state: *mut U8 = parse_text("extern \"C\" { fn f(); pub unsafe fn g(); } pub extern \"system\" { }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 2)
+    failures = failures + check(ast_arena_len(arena) == 2)
+    let first: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, first), "ExternBlock")
+    failures = failures + same(ast_node_text(arena, first), "C")
+    failures = failures + check(ast_node_detail(arena, first) == 2)
+    failures = failures + check(ast_node_start(arena, first) == 0)
+    failures = failures + check(ast_node_end(arena, first) == 41)
+    failures = failures + check(ast_node_has_flag(arena, first, ast_flag_public()) == false)
+    // Extern function children are P2b; P2a records the block only.
+    failures = failures + check(ast_node_child_count(arena, first) == 0)
+    let second: Int = parse_item_at(state, 1)
+    failures = failures + same(ast_node_kind_name(arena, second), "ExternBlock")
+    failures = failures + same(ast_node_text(arena, second), "system")
+    failures = failures + check(ast_node_detail(arena, second) == 0)
+    failures = failures + check(ast_node_start(arena, second) == 42)
+    failures = failures + check(ast_node_end(arena, second) == 65)
+    failures = failures + check(ast_node_has_flag(arena, second, ast_flag_public()))
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_extern_function_skips() -> Int {
+    // `extern "C" fn f();` is a `Function` item in the Rust front end, so P2a
+    // skips it without a node and without a diagnostic until P2b builds it.
+    let state: *mut U8 = parse_text("extern \"C\" fn f(); fn g() {}")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 1)
+    failures = failures + check(ast_arena_len(arena) == 2)
+    failures = failures + same(ast_node_kind_name(arena, parse_item_at(state, 0)), "Function")
+    failures = failures + same(ast_node_name(arena, parse_item_at(state, 0)), "g")
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_p2a_interface_mode() -> Int {
+    // Interface mode has no trailing `;` on a global: the next item keyword
+    // ends the type and the declaration still records its name and span.
+    let state: *mut U8 = parse_interface_text("const X: Int static S: Int")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 2)
+    failures = failures + check(ast_arena_len(arena) == 2)
+    let constant: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, constant), "Const")
+    failures = failures + same(ast_node_name(arena, constant), "X")
+    failures = failures + check(ast_node_end(arena, constant) == 12)
+    failures = failures + same(ast_node_kind_name(arena, parse_item_at(state, 1)), "Static")
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_p2a_error_recovery() -> Int {
+    var failures: Int = 0
+    // Malformed const: one diagnostic, then the following `fn` still parses.
+    let constant_state: *mut U8 = parse_text("const : Int = 1; fn good() {}")
+    let constant_arena: *mut U8 = parse_arena(constant_state)
+    failures = failures + check(parse_ok(constant_state) == false)
+    failures = failures + check(parse_error_count(constant_state) >= 1)
+    failures = failures + check(parse_item_count(constant_state) == 1)
+    failures = failures + same(ast_node_kind_name(constant_arena, parse_item_at(constant_state, 0)), "Function")
+    failures = failures + same(ast_node_name(constant_arena, parse_item_at(constant_state, 0)), "good")
+    failures = failures + bounded(constant_state)
+    failures = failures + release(constant_state)
+    // Malformed type alias (missing `=`): recovers at the next item.
+    let alias_state: *mut U8 = parse_text("type A Int; fn g() {}")
+    failures = failures + check(parse_ok(alias_state) == false)
+    failures = failures + check(parse_error_count(alias_state) >= 1)
+    failures = failures + check(parse_item_count(alias_state) == 1)
+    failures = failures + same(ast_node_name(parse_arena(alias_state), parse_item_at(alias_state, 0)), "g")
+    failures = failures + bounded(alias_state)
+    failures = failures + release(alias_state)
+    // `extern` without an ABI string: one diagnostic, then recovery.
+    let abi_state: *mut U8 = parse_text("extern { } fn h() {}")
+    failures = failures + check(parse_ok(abi_state) == false)
+    failures = failures + check(parse_item_count(abi_state) == 1)
+    failures = failures + same(ast_node_name(parse_arena(abi_state), parse_item_at(abi_state, 0)), "h")
+    failures = failures + bounded(abi_state)
+    failures = failures + release(abi_state)
+    // `extern "C" { fn f() }`: the missing `;` before the block's `}` is not
+    // fatal in the Rust front end (`eat(Semi)` is lenient after a Forbidden
+    // body), so the block still parses and nothing is swallowed past it.
+    let semi_state: *mut U8 = parse_text("extern \"C\" { fn f() }")
+    let semi_arena: *mut U8 = parse_arena(semi_state)
+    failures = failures + check(parse_ok(semi_state))
+    failures = failures + check(parse_error_count(semi_state) == 0)
+    failures = failures + check(parse_item_count(semi_state) == 1)
+    failures = failures + check(ast_node_end(semi_arena, parse_item_at(semi_state, 0)) == 20)
+    failures = failures + same(ast_node_kind_name(semi_arena, parse_item_at(semi_state, 0)), "ExternBlock")
+    failures = failures + same(ast_node_text(semi_arena, parse_item_at(semi_state, 0)), "C")
+    failures = failures + check(ast_node_detail(semi_arena, parse_item_at(semi_state, 0)) == 1)
+    failures = failures + bounded(semi_state)
+    failures = failures + release(semi_state)
     return failures
 }
 
@@ -345,6 +518,12 @@ fn main() -> Int {
     failures = failures + check_bad_token_streams()
     failures = failures + check_repeated_items()
     failures = failures + check_skipped_item_kinds()
+    failures = failures + check_global_decls()
+    failures = failures + check_type_aliases()
+    failures = failures + check_extern_block()
+    failures = failures + check_extern_function_skips()
+    failures = failures + check_p2a_interface_mode()
+    failures = failures + check_p2a_error_recovery()
     failures = failures + check_impl_skip_resumes()
     failures = failures + check_error_cap()
     failures = failures + check_mark_reset()
