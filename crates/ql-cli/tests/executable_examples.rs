@@ -2066,7 +2066,7 @@ fn project_executable_examples_build_and_run() {
         // 两层都生效时返回 42（静默泄漏时日志不是 701，返回 80）。
         ProjectExecutableExampleCase {
             name: "cross_package_generic_drop",
-            project_relative: "ramdon_tests/executable_examples/176_cross_package_generic_drop",
+            project_relative: "ramdon_tests/executable_examples/177_cross_package_generic_drop",
             expected_exit: 42,
         },
         // S4.5：`std.io.File` 的大读写走受控阻塞池（`std.task.spawn_blocking`），
