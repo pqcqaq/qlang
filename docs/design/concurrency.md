@@ -661,8 +661,44 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
   并断言去掉 `unsafe` 的裸指针解引用仍报 ``dereferencing a raw pointer requires an `unsafe` block``；
   `ql test stdlib` **29 passed / 0 failed**；`check --sync-interfaces stdlib` 22 行 `ok:`、
   `project emit-interface --check stdlib` 21 个 `ok interface`、`ql check stdlib` 0。
-- **未做项。** 裸机 MMIO/ISR 设备 demo、QEMU 验收、MPU/哨兵、SysTick 抢占属 S5.3b；
-  语言级通用 `volatile` 不做。
+- **未做项。** 语言级通用 `volatile` 不做；裸机 MMIO/ISR 设备 demo 与 QEMU 验收由 S5.3b1
+  补齐（见 §11.8），MPU/哨兵与 SysTick 抢占仍属 S5.3b 其余部分。
+
+### 11.8 S5.3b1 落地说明（裸机 MMIO + Timer0 ISR 唤醒 + R1 修复，实测于 2026-12-07）
+
+- **R1 根因。** `crates/ql-runtime/src/fiber/bare/sched.rs` 的 `prepare_outgoing` 有两个
+  调用点：任务上下文的 `perform_switch` 与 ISR 里的 `install_deferred_preemption`。它原本
+  一律用 `sample_sp()`（`mrs sp`）采样"即将离开的上下文"的栈顶，但 ISR 运行在 handler
+  模式，`sp` 是异常栈（MSP），与被打断 fiber 的栈无关；这个值被拿去 `pool.observe_sp`
+  就落到 fiber 栈槽之外，直接误报
+  `bare-metal stack overflow: sampled stack pointer 0x20003c7c left its own stack slot while
+  switching fibers`。ISR 唤醒场景必经这条路，所以修复前 QEMU 上退出码仍是 0（trap 走
+  `SYS_EXIT(0)`），只有 semihosting stderr 能看到。
+- **R1 修法。** 采样源按上下文选择（`crates/ql-runtime/src/foundation/switch_frame.rs` 新增
+  `interrupted_thread_sp` / `outgoing_sp_sample`）：任务上下文仍用 `sp`；异常上下文用
+  `mrs psp` 再加回 32 字节硬件异常帧（`HARDWARE_FRAME_BYTES`）还原被打断线程的 SP。纯采样
+  修正，**不改 ABI、不改调度语义**；`switch_frame` 加单测锁住"任务上下文不过修正、异常
+  上下文加回帧长、饱和不回绕"。
+- **平台接线。** `platform/bare/vectors.c` 16 → **48 项**（覆盖 0x00..0xBC），槽 24 接
+  `Timer0_IRQHandler`（CMSDK Timer0，`0x4000_0000`，NVIC IRQ8）；新增
+  `platform/bare/timer0.c`（`ql_bare_timer0_prepare/set_wakee/arm/enable_irq/start` 等，
+  handler 里清 W1C、停表、`qlrt_task_wake`，ISR 只装 PendSV，换栈发生在异常返回）；
+  `crates/ql-driver/src/platform.rs` 的 `BARE_BOOT_SOURCES` 登记 `timer0.c`，裸机构建
+  （`--platform thumbv7m --emit exe`，clang + `rust-lld`）跑通。iOS/其它目标不受影响。
+- **验收（2026-12-07，QEMU 6.2.0 `mps2-an385`/Cortex-M3）。** `platform/bare/qemu-matrix.ps1`
+  6 组全过，每组断言"退出码 + semihosting stderr + UART serial"三通道：
+  `mmio-pos` exit 42/serial `QLANG-MMIO-OK`/stderr 空；`mmio-neg` exit 1/serial 空（BusFault→
+  `Default_Handler`→`SYS_EXIT(1)`）；`isr-wake` exit 0/stderr `PROBE-ISR-WAKE PASS`/serial 空、
+  stderr 无 trap；`nc1` exit 2/`PROBE-NC-NO-IRQ PASS (exit 2)`；`nc2` exit 2/
+  `PROBE-NC-NO-WAKE PASS (exit 2)`；`r1-regression`（用 `git worktree` 现场构建修复前
+  ql-runtime `ad318e5e`，链接同一修复后平台/夹具）exit 0 但 stderr 报
+  `bare-metal stack overflow: sampled stack pointer 0x20003e58 left its own stack slot while
+  switching fibers` —— 证明"修复前失败、修复后通过"且只看退出码会误判。
+  Rust 入口 `cargo test -p ql-runtime --test bare_qemu_matrix -- --ignored`（未设 `QLANG_QEMU`
+  时按约定跳过）。status、平台与 QEMU 命令细节见 `docs/design/platforms.md` §6.3。
+- **未做 / 风险。** MPU/栈哨兵未配置；SysTick 抢占未接；ISR 优先级约束靠约定（设备中断
+  优先级数值必须大于 PendSV，`0x80` vs `0xE0`），暂未做运行时校验；WSL 用户态 QEMU 需自备
+  `LD_LIBRARY_PATH` wrapper。
 
 ## 12. 非目标
 - 可增长栈、分段栈、栈复制；"百万任务"类承诺（内存是硬上限，默认 16 KiB/任务）。 - 函数染色、`async` 语法、`Future`/`poll` 生态。

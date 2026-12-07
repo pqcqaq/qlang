@@ -128,11 +128,12 @@ clang -target thumbv7m-none-unknown-eabi -mcpu=cortex-m3 -mthumb \
 
 | 文件 | 职责 |
 | --- | --- |
-| `vectors.c` | 16 项向量表：`_estack`、`Reset_Handler`、槽 11 `SVC_Handler`、槽 14 `PendSV_Handler`（均引用 ql-runtime 的强符号；没有链接运行时的旧产物在这两个槽仍是 `Default_Handler`，第一次换栈就会停住）、其余槽 `Default_Handler`；带 `KEEP` 防 `--gc-sections` 丢掉 |
+| `vectors.c` | 48 项向量表（0x00..0xBC，S5.3b1 从前 16 项扩到 48）：`_estack`、`Reset_Handler`、槽 11 `SVC_Handler`、槽 14 `PendSV_Handler`（均引用 ql-runtime 的强符号；没有链接运行时的旧产物在这两个槽仍是 `Default_Handler`，第一次换栈就会停住）、槽 24 `Timer0_IRQHandler`、其余槽 `Default_Handler`；带 `KEEP` 防 `--gc-sections` 丢掉。为什么要一次覆盖到 48：NVIC 对表外向量号会取表尾之后的内存当入口地址，漏扩表等于随机跳转，而不是干净的 `Default_Handler` |
 | `reset.c` | `.data` 从 LMA 搬到 VMA、`.bss` 清零、调 `main()`，返回值交给 `__semihost_exit` |
 | `builtins.c` | freestanding `memcpy`/`memmove`/`memset`/`memcmp`（`count` 用 `unsigned long long`，对应 ABI v1.3）、`__aeabi_unwind_cpp_pr0/pr1` 空桩（ARM 目标所有对象都会引用） |
 | `semihost.c` | `bkpt 0xAB`：`SYS_WRITEC`(0x03)、`SYS_WRITE0`(0x04)、`SYS_EXIT_EXTENDED`(0x20) 与基 ABI `SYS_EXIT`(0x18)。退出用扩展形式传块 `[ADP 0x20026 (Stopped_ApplicationExit), code]`，QEMU 把 `block[1]` 当进程退出码（2026-12-07 QEMU 6.2 实测）；不支持扩展形式的监视器退回基 ABI 的 `0x20026`/`0x20023`（只能区分正常/异常），再不行死循环 |
 | `mmio.c` | 启动垫片自己的 8/16/32 位 volatile 读写（`qlx_mmio_*`，与 S5.3a 的 `qlrt_mmio_*` 是两个面：前者给启动代码用，后者是语言 ABI）、`qlx_irq_save/restore`（`mrs/msr primask` + `cpsid i`） |
+| `timer0.c` | S5.3b1 新增：CMSDK Timer0（`0x4000_0000`，NVIC IRQ8/槽 24）平台垫片。`ql_bare_timer0_prepare(reload_ticks, irq_priority)` 停表、W1C 清状态、设 RELOAD/IPR8/PendSV 的 SHPR3；`set_wakee(task)` + `arm(task, reload)` 挂一次性唤醒；`enable_irq/start/stop` 与 `interrupt_count/wake_count` 观测。`Timer0_IRQHandler` 清标志、停表、计数后调 `qlrt_task_wake`（ISR 里只装 PendSV，实际换栈在异常返回时）。**优先级约束**：设备中断优先级数值必须大于 PendSV（`0x80` vs `0xE0`），否则 PendSV 嵌套进 handler 会把 handler 的 MSP 当成被中断 fiber 的保存区 |
 
 `main() -> Int` 的 IR 仍是 `define i32 @main()`：`Reset_Handler` 把 `i32` 返回值直接当作
 semihosting 退出码，不需要改 codegen。
@@ -226,9 +227,9 @@ QEMU 退出码立即变成 1（只拆 SVCall 或只拆 PendSV 同样退 1）—�
 路径，直接 `__semihost_exit(1)`，所以并发程序能跑通就说明真的走了运行时换栈路径。
 
 **执行侧已知残留**：裸机 runtime 没有 `malloc`/`_write` 实现，`std.out` 在裸机上不可用，因此
-执行断言只能靠退出码；MPU 未配置；中断上下文里 wake 任务的路径（ISR → PendSV）只有 S5.2 的
-程序化测试，QEMU 里没有真实中断源。WSL 用户态 QEMU 需要自己拼 `LD_LIBRARY_PATH`，不属于
-仓库可移植性范围。
+`std.out` 这类用例的断言只能靠退出码（S5.3b1 起矩阵另外断言 semihosting stderr 与 UART serial）；
+MPU 未配置；中断上下文里 wake 任务的路径（ISR → PendSV）已在 S5.3b1 用 Timer0 真实中断在 QEMU
+上验证（见 §6.3）。WSL 用户态 QEMU 需要自己拼 `LD_LIBRARY_PATH`，不属于仓库可移植性范围。
 
 ### 6.2 MMIO 宿主面（S5.3a，2026-12-07 实测）
 
@@ -251,8 +252,43 @@ B-01 只要求目标平台有 volatile MMIO，越界/非设备地址由调用方
 - `ql test stdlib` 29 passed / 0 failed（新增 `std.mmio` smoke）、`ql check --sync-interfaces stdlib`
   22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`、`ql check stdlib` 0。
 
-**未做（S5.3b）**：Cortex-M3 上的真实设备/寄存器访问、ISR 里 `wake` + PendSV 的 MMIO 例子、
-MPU/哨兵与 QEMU 断言；本切片只验宿主面与“ABI 在两种构造下都存在”。
+**S5.3b1（2026-12-07）已补**：Cortex-M3 上的真实 UART MMIO、Timer0 中断里 `wake` + PendSV
+唤醒已 park 的 fiber、以及 QEMU 下"退出码 + stderr + serial"三通道断言（见 §6.3）；MPU/哨兵
+与真实设备驱动仍未做。
+
+### 6.3 S5.3b1：MMIO + Timer0 ISR 唤醒（2026-12-07 QEMU 实测）
+
+S5.3b1 把裸机执行从"只有退出码的 16 项向量表"推进到可复现的 6 组矩阵：
+
+- 平台：`vectors.c` 扩到 48 项、槽 24 接 `Timer0_IRQHandler`；新增 `platform/bare/timer0.c`
+  （CMSDK Timer0 + NVIC，见 §4）；`platform.rs` 的 `BARE_BOOT_SOURCES` 登记 `timer0.c`（启动
+  源码会一起进 `emit_c`/项目构建）；`ql-driver` 的 `thumbv7m` 裸机构建（clang + `rust-lld`，
+  `--platform thumbv7m --emit exe`）跑通。
+- 验收脚本：`platform/bare/qemu-matrix.ps1`（6 组：`MmioPos`/`MmioNeg`/`IsrWake`/`Nc1`/`Nc2`/
+  `R1Regression`）。每组同时断言**退出码 + semihosting stderr + UART serial**。为什么不能只看
+  退出码：运行时 trap 走 `SYS_EXIT(0)`，进程以 0 退出，修复前的 R1 故障因此"退出码通过"。
+- 夹具：`examples/bare-mmio/`（MMIO 正/负）、`examples/bare-isr-wake/`（NC0/NC1/NC2 三变体）。
+
+实测（QEMU 6.2.0 `mps2-an385`/Cortex-M3；`QLANG_QEMU` 指向 WSL 用户态 QEMU wrapper）：
+
+```powershell
+$env:QLANG_QEMU = 'F:\qlang\target\s53b1\tools\qemu-wsl.sh'
+powershell -NoProfile -ExecutionPolicy Bypass -File platform/bare/qemu-matrix.ps1 -Mode All `
+    -Ql target\debug\ql.exe
+```
+
+| 组 | 构造 | 退出码 | stderr | serial |
+| --- | --- | --- | --- | --- |
+| MmioPos | UART0 使能 TX、写 `QLANG-MMIO-OK`、回读 CTRL/PID0 | 42 | 空 | `QLANG-MMIO-OK` |
+| MmioNeg | 写未映射 `0x5000_0000` → BusFault | 1 | 空 | 空 |
+| IsrWake | spinner 运行时 Timer0 唤醒已 park 的 waiter | 0 | `PROBE-ISR-WAKE PASS` | 空 |
+| Nc1 | 不使能 NVIC（中断到不了） | 2 | `PROBE-NC-NO-IRQ PASS (exit 2)` | 空 |
+| Nc2 | 使能中断但不登记 wakee | 2 | `PROBE-NC-NO-WAKE PASS (exit 2)` | 空 |
+| R1Regression | 修复前 ql-runtime `ad318e5e` + 修复后平台/夹具 | 0 | `bare-metal stack overflow: sampled stack pointer 0x20003e58 left its own stack slot while switching fibers` | 空 |
+
+R1 回归组用 `git worktree` 现场构建修复前运行时、链接同一份平台与夹具，证明"修复前仅 stderr
+报 trap（exit 0）→ 修复后 ISR 唤醒真跑通（exit 0 且 stderr 无 trap）"。Rust 入口：
+`cargo test -p ql-runtime --test bare_qemu_matrix -- --ignored`（未设 `QLANG_QEMU` 时按约定跳过）。
 
 ## 7. 相关文档
 
