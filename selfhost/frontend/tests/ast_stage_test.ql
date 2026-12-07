@@ -89,6 +89,7 @@ fn exp_fn_simple() -> String {
     builder.byte(34)
     builder.text(" name_span=")
     builder.byte(34)
+    builder.text("1:4-1:5")
     builder.byte(34)
     builder.text(" generics=")
     builder.byte(34)
