@@ -55,6 +55,41 @@ pub(crate) const XPSR_THUMB: u32 = 0x0100_0000;
 /// Cortex-M 栈对齐粒度（异常返回会检查 SP 的 bit2）。
 pub(crate) const STACK_ALIGNMENT: usize = 8;
 
+/// 异常进入时硬件压栈后的 `PSP` 还原成被打断线程的真实 `SP`。
+///
+/// 硬件异常入口把 [`HARDWARE_FRAME_BYTES`] 字节的异常帧压到进程栈（`PSP`）之下，
+/// 于是 ISR 里 `mrs psp` 读到的已经是压栈后的值；**加回帧长**才是被打断线程在
+/// 被打断那一刻的栈顶。栈水位采样必须用这个还原值，否则会把"压栈前的 32 字节"
+/// 也算成 fiber 已经用掉（或者更糟：直接用 handler 模式的 MSP，见 R1）。
+#[inline]
+pub(crate) fn interrupted_thread_sp(psp: usize) -> usize {
+    psp.saturating_add(HARDWARE_FRAME_BYTES)
+}
+
+/// 切换前采样"即将离开的上下文"的栈指针：任务上下文用自己的 `SP`，异常上下文
+/// 用被打断线程的 `PSP`（[`interrupted_thread_sp`]）。
+///
+/// # R1（S5.3b1）
+///
+/// `prepare_outgoing` 有两个调用点：任务上下文的 `perform_switch` 和 ISR 里的
+/// `install_deferred_preemption`。后者运行在 handler 模式，此时 `sp` 是异常栈
+/// （MSP），与被打断 fiber 的栈无关；如果照搬任务上下文的采样方式，栈水位会
+/// 落在 fiber 栈槽之外，直接误报 `bare-metal stack overflow`（实测
+/// `sampled stack pointer 0x20003c7c left its own stack slot`），而 ISR 唤醒
+/// 场景恰恰要求走到这里。所以采样源必须按上下文选择。
+#[inline]
+pub(crate) fn outgoing_sp_sample(
+    task_sp: usize,
+    interrupted_psp: usize,
+    in_exception: bool,
+) -> usize {
+    if in_exception {
+        interrupted_thread_sp(interrupted_psp)
+    } else {
+        task_sp
+    }
+}
+
 /// 在任务栈顶写一个"尚未运行过"的初始帧，返回保存区基址（即该任务的初始 SP）。
 ///
 /// `top` 是该栈槽的最高地址（16 字节对齐），`entry` 是 fiber 入口函数的地址
@@ -114,6 +149,27 @@ mod tests {
         assert_eq!(SOFTWARE_SAVE_AREA_BYTES % STACK_ALIGNMENT, 0);
         // 异常帧各字段偏移落在帧内（常量断言，编译期即可判定）。
         const _: () = assert!(HARDWARE_XPSR_OFFSET + 4 <= HARDWARE_FRAME_BYTES);
+    }
+
+    #[test]
+    fn outgoing_sample_picks_the_interrupted_thread_stack_in_isr() {
+        // 任务上下文：采样点就是当前 SP，不做修正。
+        assert_eq!(
+            outgoing_sp_sample(0x2000_3a00, 0xdead_beef, false),
+            0x2000_3a00
+        );
+        // 异常上下文：用 PSP 还原被打断线程的 SP（加回 32 字节硬件帧），
+        // 绝不能返回 handler 模式的 MSP（R1 的假栈溢出就是 MSP 混进来了）。
+        assert_eq!(
+            outgoing_sp_sample(0x2000_3c7c, 0x2000_3900, true),
+            0x2000_3920
+        );
+        assert_eq!(
+            interrupted_thread_sp(0x2000_3900),
+            0x2000_3900 + HARDWARE_FRAME_BYTES
+        );
+        // 极端值只饱和、不回绕。
+        assert_eq!(interrupted_thread_sp(usize::MAX), usize::MAX);
     }
 
     #[test]

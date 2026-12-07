@@ -173,6 +173,25 @@ fn sample_sp() -> usize {
     }
 }
 
+/// 读当前进程栈指针（`PSP`）。
+///
+/// 只有 handler 模式（ISR）里采样被打断 fiber 的栈水位时才用它：任务上下文里
+/// fiber 自己就跑在 `PSP` 上，而 `mrs sp` 读到的本来就是它（见 [`sample_sp`]）。
+#[inline]
+fn sample_psp() -> usize {
+    #[cfg(target_arch = "arm")]
+    {
+        let sp: usize;
+        // SAFETY: 只读栈指针寄存器。
+        unsafe { core::arch::asm!("mrs {0}, psp", out(reg) sp, options(nomem, nostack)) };
+        sp
+    }
+    #[cfg(not(target_arch = "arm"))]
+    {
+        0
+    }
+}
+
 /// `u64` 宽度参数 → `usize`；超出目标指针宽度直接 trap（不截断）。
 fn usize_from_u64(value: u64, what: &'static str) -> usize {
     match usize::try_from(value) {
@@ -223,7 +242,13 @@ fn prepare_outgoing(state: &mut BareState, previous: u16) -> *mut *mut u8 {
     }
     let stack_slot = state.sched.record(previous).stack_slot;
     if stack_slot != NO_STACK {
-        let touched = sample_sp().saturating_sub(STACK_SWITCH_MARGIN);
+        // R1（S5.3b1）：本函数也会被 `install_deferred_preemption` 在 ISR 里调用，
+        // 此时 handler 模式的 `sp` 是异常栈（MSP），不是被打断 fiber 的栈；拿它
+        // 当 fiber 水位会落到栈槽之外并误报 `bare-metal stack overflow`（实测
+        // 0x20003c7c），而 ISR 唤醒场景恰好必经这里。ISR 上下文的正确采样源是
+        // 被打断线程的 `PSP`（异常入口的硬件帧压在其下，由 `switch_frame` 还原）。
+        let sampled = switch_frame::outgoing_sp_sample(sample_sp(), sample_psp(), in_isr());
+        let touched = sampled.saturating_sub(STACK_SWITCH_MARGIN);
         let handle = StackHandle::from_index(stack_slot);
         if let Err(error) = state.pool.observe_sp(handle, touched) {
             trap::trap_error(&error);
