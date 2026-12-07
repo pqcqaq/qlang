@@ -9,6 +9,20 @@ fn fixture(path: &str) -> PathBuf {
         .join(path)
 }
 
+fn fmt_fixture(path: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/fmt")
+        .join(path)
+}
+
+/// Reading a fixture with normalized line endings, like the other `fmt`
+/// fixture tests do, so the sources compare byte for byte across checkouts.
+fn read_fmt_fixture(path: &str) -> String {
+    fs::read_to_string(fmt_fixture(path))
+        .expect("read fmt fixture")
+        .replace("\r\n", "\n")
+}
+
 fn assert_format_stable(path: &str) {
     let source = fs::read_to_string(fixture(path)).expect("read pass fixture");
     let formatted = format_source(&source).expect("format first pass");
@@ -278,4 +292,42 @@ enum Command {
     assert_eq!(formatted, reformatted, "formatting should be a fixed point");
     assert!(formatted.contains("delay: Int = 5,"));
     assert!(formatted.contains("label: String = \"wait\","));
+}
+
+#[test]
+fn formatting_preserves_deref_member_parentheses() {
+    let source = read_fmt_fixture("deref_postfix.ql");
+    let expected = read_fmt_fixture("deref_postfix.expected.ql");
+
+    let formatted = format_source(&source).expect("format deref/postfix fixture");
+    let reformatted = format_source(&formatted).expect("format deref/postfix fixture again");
+
+    assert_eq!(formatted, reformatted, "formatting should be a fixed point");
+    assert_eq!(formatted, expected, "expected canonical deref layout");
+
+    for kept in [
+        "(*work).field",
+        "(*work).field + 1",
+        "(*work).field = value",
+        "(**pp).field",
+        "&*x",
+        "(raw as *mut Work).field",
+        "(*callback)(value)",
+        "(*slot)[0]",
+        "(*slot)?",
+    ] {
+        assert!(
+            formatted.contains(kept),
+            "expected {kept:?} to keep its parentheses, got:\n{formatted}"
+        );
+    }
+
+    // Before the fix the printer dropped these parentheses, which re-parses to
+    // a different tree: `*work.field` is `*(work.field)`.
+    for broken in ["*work.field", "**pp.field", "*callback(value)", "*slot[0]", "*slot?"] {
+        assert!(
+            !formatted.contains(broken),
+            "found the mangled form {broken:?} in:\n{formatted}"
+        );
+    }
 }

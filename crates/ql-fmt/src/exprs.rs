@@ -102,7 +102,14 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: 
             format_expr(body, indent, trivia, out);
         }
         ExprKind::Call { callee, args } => {
+            let callee_parens = postfix_operand_needs_parens(&callee.kind);
+            if callee_parens {
+                out.push('(');
+            }
             format_expr(callee, indent, trivia, out);
+            if callee_parens {
+                out.push(')');
+            }
             out.push('(');
             for (idx, arg) in args.iter().enumerate() {
                 if idx > 0 {
@@ -120,12 +127,26 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: 
             out.push(')');
         }
         ExprKind::Member { object, field, .. } => {
+            let object_parens = postfix_operand_needs_parens(&object.kind);
+            if object_parens {
+                out.push('(');
+            }
             format_expr(object, indent, trivia, out);
+            if object_parens {
+                out.push(')');
+            }
             out.push('.');
             format_ident(field, out);
         }
         ExprKind::Bracket { target, items } => {
+            let target_parens = postfix_operand_needs_parens(&target.kind);
+            if target_parens {
+                out.push('(');
+            }
             format_expr(target, indent, trivia, out);
+            if target_parens {
+                out.push(')');
+            }
             out.push('[');
             for (idx, item) in items.iter().enumerate() {
                 if idx > 0 {
@@ -237,7 +258,14 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: 
             format_type(ty, out);
         }
         ExprKind::Question(expr) => {
+            let operand_parens = postfix_operand_needs_parens(&expr.kind);
+            if operand_parens {
+                out.push('(');
+            }
             format_expr(expr, indent, trivia, out);
+            if operand_parens {
+                out.push(')');
+            }
             out.push('?');
         }
         ExprKind::SizeOf { ty, is_align } => {
@@ -266,6 +294,38 @@ fn cast_operand_needs_parens(kind: &ExprKind) -> bool {
             | ExprKind::Closure { .. }
             | ExprKind::Block(_)
             | ExprKind::Unsafe(_)
+    )
+}
+
+/// Whether a postfix operator's operand (the base of `.field`, `[index]`,
+/// `(args)` or `?`) has to be parenthesized when reprinted.
+///
+/// The AST keeps no parentheses, so the formatter has to put back the ones the
+/// grammar needs. Postfix operators extend the preceding *primary* expression
+/// and therefore bind tighter than every prefix operator: in `*work.field` the
+/// `*` takes the whole member access, so a dereference used as a member base
+/// must keep its parentheses (`(*work).field`), otherwise the printed text
+/// re-parses to a different tree with a different meaning. The same holds for
+/// every other form the grammar does not accept as a postfix base: prefix
+/// operators, casts, `if`, `match`, closures, `unsafe`, `go` and `scope`.
+fn postfix_operand_needs_parens(kind: &ExprKind) -> bool {
+    !matches!(
+        kind,
+        ExprKind::Name(_)
+            | ExprKind::Integer(_)
+            | ExprKind::String { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::NoneLiteral
+            | ExprKind::Tuple(_)
+            | ExprKind::Array(_)
+            | ExprKind::RepeatArray { .. }
+            | ExprKind::Block(_)
+            | ExprKind::StructLiteral { .. }
+            | ExprKind::SizeOf { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::Member { .. }
+            | ExprKind::Bracket { .. }
+            | ExprKind::Question(_)
     )
 }
 

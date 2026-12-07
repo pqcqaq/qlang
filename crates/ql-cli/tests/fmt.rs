@@ -140,3 +140,69 @@ return 0
     )
     .expect("unknown option failure should identify the rejected option");
 }
+
+
+#[test]
+fn fmt_write_keeps_parentheses_around_postfix_operands() {
+    // Regression: `(*work).field` used to be reprinted as `*work.field`, which
+    // re-parses as `*(work.field)`: a different program that no longer
+    // compiles. `fmt --write` has to put the parentheses back.
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-fmt-deref-member");
+    let source = r#"
+struct Work {
+    field: Int,
+}
+
+fn read(work: *mut Work) -> Int {
+    let x: Int = (*work).field
+    return x + (*work).field + 1
+}
+
+fn nested(pp: *mut *mut Work) -> Int {
+    return (**pp).field
+}
+"#;
+    let source_path = temp.write("src/main.ql", source);
+
+    let mut command = ql_command(&workspace_root);
+    command.arg("fmt").arg(&source_path).arg("--write");
+    let output = run_command_capture(&mut command, "`ql fmt --write` on deref member source");
+    expect_success(
+        "fmt-deref-member",
+        "`ql fmt --write` on deref member source",
+        &output,
+    )
+    .expect("formatting deref member source should succeed");
+
+    let formatted =
+        std::fs::read_to_string(&source_path).expect("read back the formatted deref member source");
+    assert!(
+        formatted.contains("(*work).field"),
+        "expected `(*work).field` to keep its parentheses, got:\n{formatted}"
+    );
+    assert!(
+        formatted.contains("(**pp).field"),
+        "expected `(**pp).field` to keep its parentheses, got:\n{formatted}"
+    );
+    assert!(
+        !formatted.contains("*work.field"),
+        "`(*work).field` lost its parentheses:\n{formatted}"
+    );
+
+    let mut command = ql_command(&workspace_root);
+    command.arg("fmt").arg(&source_path).arg("--write");
+    let second = run_command_capture(&mut command, "`ql fmt --write` on deref member source again");
+    expect_success(
+        "fmt-deref-member",
+        "`ql fmt --write` on deref member source again",
+        &second,
+    )
+    .expect("formatting the formatted deref member source should succeed");
+    let reformatted = std::fs::read_to_string(&source_path)
+        .expect("read back the reformatted deref member source");
+    assert_eq!(
+        formatted, reformatted,
+        "`ql fmt --write` should be a fixed point on deref member source"
+    );
+}
