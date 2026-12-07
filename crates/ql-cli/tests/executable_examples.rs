@@ -2061,6 +2061,14 @@ fn project_executable_examples_build_and_run() {
             project_relative: "ramdon_tests/executable_examples/132_cross_package_trait_default_method",
             expected_exit: 42,
         },
+        // S1：跨包泛型 `Drop`。依赖包的 `Splat[T]` 析构体只以签名进入 `.qi`，
+        // 消费方要镜像函数体；同时 `Splat[Leaf]` 的 `Leaf` 字段也要析构，
+        // 两层都生效时返回 42（静默泄漏时日志不是 701，返回 80）。
+        ProjectExecutableExampleCase {
+            name: "cross_package_generic_drop",
+            project_relative: "ramdon_tests/executable_examples/176_cross_package_generic_drop",
+            expected_exit: 42,
+        },
         // S4.5：`std.io.File` 的大读写走受控阻塞池（`std.task.spawn_blocking`），
         // 项目示例才可能 import `std.io`，所以这两条放在项目用例里。
         ProjectExecutableExampleCase {

@@ -71,6 +71,10 @@ impl SignatureTable {
     /// destructor of `Holder[Int]` passes a narrower value than the parameter
     /// type; LLVM's verifier does not reject that, and the callee then writes
     /// through the wrong layout.
+    ///
+    /// S1c：接收者按“同一类型的两种拼写”比较，而不是只做字面相等。
+    /// 依赖侧的 `probe.p1dep.Leaf` 与桥接复制到本包的 `Leaf` 是同一个值，
+    /// 严格相等会让已登记的析构体在这里漏匹配，codegen 于是静默跳过。
     pub(crate) fn destructor_for(
         &self,
         function: FunctionRef,
@@ -82,12 +86,43 @@ impl SignatureTable {
                     signature
                         .params
                         .first()
-                        .is_some_and(|param| &param.ty == ty)
+                        .is_some_and(|param| same_receiver_ty(&param.ty, ty))
                 },
-                |receiver_ty| receiver_ty == ty,
+                |receiver_ty| same_receiver_ty(receiver_ty, ty),
             )
         })
     }
+}
+
+/// S1c：跨包析构接收者的拼写归一比较。
+///
+/// 同一个类型在依赖里写作 `probe.p1dep.Leaf`、桥接到本包后写作 `Leaf`；
+/// 比较时只认路径最后一段（以及递归比较类型实参），忽略包前缀。
+fn same_receiver_ty(left: &Ty, right: &Ty) -> bool {
+    match (left, right) {
+        (Ty::Import { path, args } | Ty::Named { path, args }, other)
+        | (other, Ty::Import { path, args } | Ty::Named { path, args }) => {
+            same_path_ty(path, args, other)
+        }
+        _ => left == right,
+    }
+}
+
+fn same_path_ty(path: &str, args: &[Ty], other: &Ty) -> bool {
+    let last = path.rsplit('.').next().unwrap_or(path);
+    let (other_name, other_args) = match other {
+        Ty::Item { name, args, .. } => (name.as_str(), args.as_slice()),
+        Ty::Import { path, args } | Ty::Named { path, args } => {
+            (path.rsplit('.').next().unwrap_or(path), args.as_slice())
+        }
+        _ => return false,
+    };
+    last == other_name
+        && args.len() == other_args.len()
+        && args
+            .iter()
+            .zip(other_args)
+            .all(|(left, right)| same_receiver_ty(left, right))
 }
 
 #[derive(Clone, Debug)]
