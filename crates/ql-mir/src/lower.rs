@@ -1371,12 +1371,28 @@ impl<'a> BodyBuilder<'a> {
                     return None;
                 }
                 let (current, operand) = self.lower_expr_to_operand(*value, current, scope);
+                // M6b1：`let _ = value;` 的 wildcard 绑定不创建任何绑定，作用域
+                // 退出时没有析构认识这个值。`emit_pattern_binding` 已经把整个值
+                // move 进 `_`（并清掉源绑定的 drop flag），所以这里就地销毁它；
+                // 普通绑定的析构仍由作用域退出负责，不在这一步插。
+                let discarded = matches!(&self.hir.pattern(*pattern).kind, PatternKind::Wildcard)
+                    .then(|| operand.clone());
                 self.emit_pattern_binding(current, *pattern, scope, *mutable, operand);
                 if !*mutable
                     && let PatternKind::Binding(local_id) = &self.hir.pattern(*pattern).kind
                 {
                     self.immutable_local_values.insert(*local_id, *value);
                 }
+                let current = match (discarded, self.discard_needs_drop(*value)) {
+                    (Some(operand), Some(ty)) => self.emit_discarded_operand_drop(
+                        current,
+                        scope,
+                        self.hir.expr(*value).span,
+                        ty,
+                        operand,
+                    ),
+                    _ => current,
+                };
                 Some(current)
             }
             StmtKind::Return(expr) => {
@@ -2144,6 +2160,15 @@ impl<'a> BodyBuilder<'a> {
                 }
                 let (current, value) =
                     self.lower_call_rvalue(expr_id, *callee, args, current, scope);
+                // M6b1：被丢弃的返回值在这里就地析构。语句位置没有绑定接住它，
+                // 作用域退出时也没有 cleanup 认识这个临时值。是否插析构由安全闸
+                // （`discard_needs_drop`）决定。
+                if let Some(ty) = self.discard_needs_drop(expr_id) {
+                    let (current, operand) =
+                        self.materialize_rvalue(current, scope, expr.span, value);
+                    return self
+                        .emit_discarded_operand_drop(current, scope, expr.span, ty, operand);
+                }
                 self.push_statement(current, expr.span, StatementKind::Eval { value });
                 current
             }
@@ -2175,8 +2200,24 @@ impl<'a> BodyBuilder<'a> {
                 current
             }
             _ => {
-                let (current, _) = self.lower_expr_to_operand(expr_id, current, scope);
-                current
+                let (current, operand) = self.lower_expr_to_operand(expr_id, current, scope);
+                // M6b1：`if` / 块表达式作为语句时，它的值同样被丢弃。
+                // 只处置本语句新建的临时值：普通绑定的 place 在这类语句里只是被
+                // 「读」（`a;` 不清 drop flag），就地析构会与作用域退出重复。
+                match (self.discard_expression_needs_drop(expr_id), operand) {
+                    (Some(ty), Operand::Place(place))
+                        if place.projections.is_empty()
+                            && matches!(self.body.local(place.base).kind, LocalKind::Temp) =>
+                    {
+                        self.emit_place_drop(current, scope, expr.span, ty, place)
+                    }
+                    (Some(ty), operand @ Operand::Constant(_)) => {
+                        let (current, local) =
+                            self.materialize_operand(current, scope, expr.span, operand);
+                        self.emit_place_drop(current, scope, expr.span, ty, Place::local(local))
+                    }
+                    _ => current,
+                }
             }
         }
     }
@@ -4044,6 +4085,282 @@ impl<'a> BodyBuilder<'a> {
         });
         self.push_statement(current, span, StatementKind::RunCleanup { cleanup });
         current
+    }
+
+    /// M6b1：为一个被丢弃的值发射「就地析构」。
+    ///
+    /// 丢弃的方式有三种：表达式语句（`make();`）、`let _ = value;`、以及
+    /// `if` / 块表达式作为语句时被丢掉的结果。被丢弃的值没有任何绑定接住，
+    /// 作用域退出时也没有 cleanup 认识它，所以析构必须在这里当场发射，否则
+    /// 每次都泄漏一个所有者。
+    ///
+    /// 复用 [`CleanupKind::DropPlace`]：它表示「就地销毁一个 place 上的值」，
+    /// 与赋值覆盖旧值走同一份发射逻辑（见 [`Self::emit_projected_place_old_value_drop`]），
+    /// 因此不注册 scope cleanup，只在丢弃点运行一次。codegen 对 `DropPlace`
+    /// 的处理是现成的，本能力没有 codegen 改动。
+    ///
+    /// 安全闸在调用方（[`Self::discard_needs_drop`]）；本函数只负责发射。
+    fn emit_place_drop(
+        &mut self,
+        current: BasicBlockId,
+        scope: ScopeId,
+        span: ql_span::Span,
+        ty: ql_typeck::Ty,
+        place: Place,
+    ) -> BasicBlockId {
+        let cleanup = self.body.alloc_cleanup(CleanupAction {
+            span,
+            scope,
+            kind: CleanupKind::DropPlace { place, ty },
+        });
+        self.push_statement(current, span, StatementKind::RunCleanup { cleanup });
+        current
+    }
+
+    /// M6b1：销毁一个被丢弃的操作数。
+    ///
+    /// 操作数已经是无投影的 place 时就地销毁（`let _ = make();` 的临时值、
+    /// wildcard 绑定刚从源里移出来的位置）。带投影的 place 不处置：从字段或
+    /// 元素读出来的值可能仍归原位置所有，安全闸已经排除了那些表达式，这里
+    /// 只是防御。其余操作数（常量）先物化成临时值再造。
+    fn emit_discarded_operand_drop(
+        &mut self,
+        current: BasicBlockId,
+        scope: ScopeId,
+        span: ql_span::Span,
+        ty: ql_typeck::Ty,
+        operand: Operand,
+    ) -> BasicBlockId {
+        match operand {
+            Operand::Place(place) if place.projections.is_empty() => {
+                self.emit_place_drop(current, scope, span, ty, place)
+            }
+            Operand::Place(_) => current,
+            other => {
+                let (current, local) = self.materialize_operand(current, scope, span, other);
+                self.emit_place_drop(current, scope, span, ty, Place::local(local))
+            }
+        }
+    }
+
+    /// M6b1：丢弃 `expr_id` 的值时是否必须运行它的析构，返回值的类型。
+    ///
+    /// 两层判据，缺一不可：
+    ///
+    /// 1. 类型的析构不能是空操作：有 `Drop` 实现、字段里含可析构类型，或者
+    ///    是函数体里的类型参数（实例化后可能是所有者，由后端逐实例决定）。
+    /// 2. 这个值必须是「本处求值新建」的（安全闸，见 [`Self::expr_owns_fresh_value`]）。
+    ///    判不出新建的形状一律不插析构。
+    ///
+    /// 判据偏保守：漏判只会泄漏一个所有者（与 M6b1 之前的行为相同），多判
+    /// 会让同一份堆内存被析构两次，那是内存安全错误。
+    fn discard_needs_drop(&self, expr_id: ExprId) -> Option<ql_typeck::Ty> {
+        let ty = self.typeck.expr_ty(expr_id)?.clone();
+        self.droppable_discard(expr_id, ty)
+    }
+
+    /// 语句位置的 `if` / 块表达式用这条判据。
+    ///
+    /// typeck 把语句化的 `if` 整体记成 `Void`（语句没有值），可 MIR 仍然把
+    /// 分支尾表达式的值降级进一个临时值——按 `Void` 判会漏掉这个所有者。
+    /// 这里沿 HIR 形状找回「被丢掉的那个值」的类型再走同一套判据。
+    fn discard_expression_needs_drop(&self, expr_id: ExprId) -> Option<ql_typeck::Ty> {
+        let ty = self.discarded_expression_ty(expr_id)?;
+        self.droppable_discard(expr_id, ty)
+    }
+
+    /// 一个表达式被丢弃时，它的**值**是什么类型（不是 typeck 给语句记的
+    /// `Void`）。形状判不出来、或两支类型对不上时返回 `None`（按保守路线
+    /// 泄漏，不冒险析构）。
+    fn discarded_expression_ty(&self, expr_id: ExprId) -> Option<ql_typeck::Ty> {
+        match &self.hir.expr(expr_id).kind {
+            ExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                // 缺 `else` 的 `if` 产出 `()`：没有可丢的值。
+                let else_branch = else_branch.as_ref()?;
+                let then_ty = self.block_value_ty(*then_branch);
+                let else_ty = self.discarded_expression_ty(*else_branch);
+                match (then_ty, else_ty) {
+                    (Some(then_ty), Some(else_ty)) if then_ty == else_ty => Some(then_ty),
+                    // 一支发散（`Never`）时，值只可能来自另一支。
+                    (Some(then_ty), None) if self.expr_is_never(*else_branch) => Some(then_ty),
+                    (None, Some(else_ty)) if self.block_tail_is_never(*then_branch) => {
+                        Some(else_ty)
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
+                self.block_value_ty(*block_id)
+            }
+            _ => {
+                let ty = self.typeck.expr_ty(expr_id)?.clone();
+                (!matches!(&ty, ql_typeck::Ty::Builtin(ql_resolve::BuiltinType::Void))
+                    && !ty.is_never())
+                .then_some(ty)
+            }
+        }
+    }
+
+    /// 块表达式的值是尾表达式的值；没有尾表达式（或尾表达式发散）时 `None`。
+    fn block_value_ty(&self, block_id: BlockId) -> Option<ql_typeck::Ty> {
+        self.block_tail(block_id)
+            .and_then(|tail| self.discarded_expression_ty(tail))
+    }
+
+    fn block_tail(&self, block_id: BlockId) -> Option<ExprId> {
+        self.hir.block(block_id).tail
+    }
+
+    fn block_tail_is_never(&self, block_id: BlockId) -> bool {
+        self.block_tail(block_id)
+            .is_some_and(|tail| self.expr_is_never(tail))
+    }
+
+    /// 类型与「本处新建」两道判据的合流点，见 [`Self::discard_needs_drop`]。
+    fn droppable_discard(&self, expr_id: ExprId, ty: ql_typeck::Ty) -> Option<ql_typeck::Ty> {
+        if !(self.typeck.drop_impls().needs_drop(&ty) || ty.contains_generic()) {
+            return None;
+        }
+        self.expr_owns_fresh_value(expr_id, 0).then_some(ty)
+    }
+
+    /// M6b1 安全闸：`expr_id` 的值是否「在本处求值新建、所有权没有旁路」。
+    ///
+    /// 只允许能证明是新建值的形状；任何看起来像「从别处按位复制出一个值」
+    /// 的形状都返回 `false`。判据只使用 MIR 降级能直接看到的事实（表达式形状、
+    /// 函数有没有函数体、接收者怎么传），不依赖跨包源码里可以看到的实现细节。
+    ///
+    /// 允许的形状：字面量与聚合体字面量、直接调用（见
+    /// [`Self::call_result_owns_fresh_value`]）、`if` / 块 / `unsafe` 块（要求
+    /// 尾表达式同样满足）、以及初值可追踪的不可变绑定（`let a = make(); let _ = a;`）。
+    ///
+    /// 排除的形状（报告 §被排除形状 有完整清单与原因）：任何方法调用（接收者
+    /// 方式不说明返回什么）、`extern "c"` 声明、bridge 复制出来的泛型特化、成员与
+    /// 索引投影、解引用、`&x`、`match` / `?` / 闭包调用。
+    fn expr_owns_fresh_value(&self, expr_id: ExprId, depth: usize) -> bool {
+        // 名字追踪的深度上限只为防御（初值链只能引用更早的绑定，正常不会成环）。
+        if depth > 16 {
+            return false;
+        }
+        match &self.hir.expr(expr_id).kind {
+            // 字面量与聚合体都在本处构造：析构它是构造者唯一一次销毁。
+            ExprKind::Tuple(_)
+            | ExprKind::Array(_)
+            | ExprKind::RepeatArray { .. }
+            | ExprKind::StructLiteral { .. }
+            | ExprKind::NoneLiteral => true,
+            ExprKind::Call { callee, .. } => self.call_result_owns_fresh_value(*callee),
+            ExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.block_tail_owns_fresh_value(*then_branch, depth)
+                    && match else_branch {
+                        Some(branch) => self.expr_owns_fresh_value(*branch, depth + 1),
+                        // typeck 只允许缺 else 的 `if` 产出 `()`，`()` 没有析构，
+                        // 走到这里说明形状比预期宽，保守放过。
+                        None => true,
+                    }
+            }
+            ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
+                self.block_tail_owns_fresh_value(*block_id, depth)
+            }
+            ExprKind::Name(_) => self.name_owns_fresh_value(expr_id, depth),
+            _ => false,
+        }
+    }
+
+    /// 块表达式的值由尾表达式产生；没有尾表达式时是 `()`，无析构。
+    fn block_tail_owns_fresh_value(&self, block_id: BlockId, depth: usize) -> bool {
+        match self.hir.block(block_id).tail {
+            Some(tail) => self.expr_owns_fresh_value(tail, depth + 1),
+            None => true,
+        }
+    }
+
+    /// 一个不可变绑定名的值能否追到「本处新建」的初值。
+    ///
+    /// 只追踪不可变绑定的初值：可变绑定、参数、`self`、`move` 捕获的当前
+    /// 持有者从名字本身看不出来，可能在别处被赋值或传入，所以一律不追踪。
+    /// 初值链由降级过程当场记录（`immutable_local_values`），不跨函数。
+    fn name_owns_fresh_value(&self, expr_id: ExprId, depth: usize) -> bool {
+        let Some(ValueResolution::Local(local_id)) = self.resolution.expr_resolution(expr_id)
+        else {
+            return false;
+        };
+        let Some(value) = self.immutable_local_values.get(local_id) else {
+            return false;
+        };
+        self.expr_owns_fresh_value(*value, depth + 1)
+    }
+
+    /// 一次调用的结果是否「由被调方新建并交回」。
+    ///
+    /// 方法调用一律排除：接收者的传递方式（`self` / `&self` / `var self` /
+    /// `move self` / `&mut self`）只说明 `self` 怎么进方法，不说明方法返回什么。
+    /// 方法体可以经裸指针把调用方（或别处 owner）仍持有的值按位复制出来交回，
+    /// 而跨包方法体在本模块不可见：`std.array.Vec.at` 是 `&self` 收 `&Vec`、
+    /// 返回元素的拷贝；`std.array.Vec.pop` 是 `var self` 收 `&mut Vec`、返回
+    /// 移出的元素。两者都「从容器里交回一个 T」，唯一区别是前者容器仍拥有
+    /// 该元素、后者已把长度减一；编译器在丢弃点分辨不出这类语义，插一次析构
+    /// 就会把 `let v` / 调用方仍拥有的值析构第二次（双析构）。保守代价是
+    /// `v.pop();` 这类「方法交回值又被丢弃」的写法会泄漏，属已知取舍，见
+    /// RFC M6b1 的排除形状。
+    ///
+    /// 非接收者的关联函数退回普通函数的判据（函数体可见性）。
+    fn call_result_owns_fresh_value(&self, callee_expr: ExprId) -> bool {
+        if self.resolve_method_value_expr(callee_expr).is_some() {
+            return false;
+        }
+        let Some(function) = self.callee_function_ref(callee_expr) else {
+            return false;
+        };
+        self.function_result_owns_fresh_value(function)
+    }
+
+    /// 被调函数的结果是否由它本处新建。
+    ///
+    /// 两种情况排除：
+    ///
+    /// - 没有函数体：`extern "c" fn` 声明（跨包非泛型函数走这条），函数体不在
+    ///   本模块里，返回值是不是调用方已有值的按位复制不可见。
+    /// - 名字带 bridge 前缀：bridge 把依赖源码复制进消费者包做泛型特化，本地
+    ///   泛型函数与跨包泛型函数走同一套复制、名字以外的形状看不出区别；跨包
+    ///   那一侧可能把 `&self` 复制出来的字段当返回值（`std.array.at` 就是），
+    ///   所以带前缀的函数统一排除。
+    fn function_result_owns_fresh_value(&self, function: hir::FunctionRef) -> bool {
+        let declaration = self.hir.function(function);
+        if declaration.body.is_none() {
+            return false;
+        }
+        !(declaration.name.starts_with("__ql_bridge_local_")
+            || declaration.name.starts_with("__ql_bridge_"))
+    }
+
+    /// callee 表达式直接点名的函数。
+    ///
+    /// 与 [`Self::lower_call_arguments`] 的解析顺序一致：重载调用用类型检查
+    /// 选中的声明，普通名字走求解器给出的值绑定。
+    fn callee_function_ref(&self, callee_expr: ExprId) -> Option<hir::FunctionRef> {
+        if let Some(function) = self.typeck.call_target(callee_expr) {
+            return Some(function);
+        }
+        match self.resolution.expr_resolution(callee_expr)? {
+            ValueResolution::Function(function) => Some(*function),
+            ValueResolution::Item(item) => {
+                matches!(&self.hir.item(*item).kind, ItemKind::Function(_))
+                    .then_some(hir::FunctionRef::Item(*item))
+            }
+            ValueResolution::Import(binding) => local_item_for_import_binding(self.hir, binding)
+                .filter(|item| matches!(&self.hir.item(*item).kind, ItemKind::Function(_)))
+                .map(hir::FunctionRef::Item),
+            _ => None,
+        }
     }
 
     /// The destructor cleanup `local` registered, looked up from `scope` outwards.
