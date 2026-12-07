@@ -15,8 +15,10 @@ use std.hashmap.map_slot_value as map_slot_value
 use std.hashmap.map_tombstones as map_tombstones
 use std.hashmap.MapError as MapError
 use std.hashmap.MapIntInt as MapIntInt
+use std.hashmap.MapStrInt as MapStrInt
 use std.option.Option as Option
 use std.result.Result as Result
+use std.string.String.{concat, set_byte}
 
 // Assertions return 0 on success; `check_*` returns 1 on failure so a test can
 // sum them and report the first failure code.
@@ -410,7 +412,109 @@ fn allocation_failure_status() -> Int {
     return status + check_int(refused, 2) + check_int(absent, 0 - 1) + check_int(freed, 0)
 }
 
+// --- `MapStrInt`: string keys --------------------------------------------
+// A string-keyed map copies each key's bytes into an arena it owns, so these
+// cases also check the ownership contract: mutating the caller's buffer after
+// `insert` must not change what the map stores.
+
+/// A fresh string map answers like an empty one and refuses nothing that an
+/// empty map should refuse.
+fn str_new_status() -> Int {
+    let map: MapStrInt = MapStrInt.new(4)
+    let status = check_int(map.len(), 0) + check_bool(map.is_empty(), true)
+    let absent: Int = get_value(map.get("alpha"), 0 - 1)
+    let removed: Bool = map.remove("alpha")
+    let freed: Int = map.free()
+    return status + check_int(absent, 0 - 1) + check_bool(removed, false) + check_int(freed, 0)
+}
+
+/// Insert, read, overwrite, absent key, and the empty string as a valid key.
+fn str_insert_status() -> Int {
+    let map: MapStrInt = MapStrInt.new(8)
+    let first: Int = insert_code(map.insert("alpha", 1))
+    let read: Int = get_value(map.get("alpha"), 0 - 1)
+    let len: Int = map.len()
+    let again: Int = insert_code(map.insert("alpha", 2))
+    let replaced: Int = get_value(map.get("alpha"), 0 - 1)
+    let other: Int = get_value(map.get("beta"), 0 - 2)
+    let empty_key: Int = insert_code(map.insert("", 9))
+    let empty_read: Int = get_value(map.get(""), 0 - 3)
+    let keys: Int = map.len()
+    let freed: Int = map.free()
+    return check_int(first, 0) + check_int(read, 1) + check_int(len, 1) + check_int(again, 1) + check_int(replaced, 2) + check_int(other, 0 - 2) + check_int(empty_key, 0) + check_int(empty_read, 9) + check_int(keys, 2) + check_int(freed, 0)
+}
+
+/// 64 distinct generated keys: grows the bucket arrays (8 -> 128) and the key
+/// arena (0 -> 256 bytes), then reads every key back. Collisions are covered
+/// here rather than asserted: 64 keys cannot fit in 8 buckets without sharing
+/// probe runs, so every read that finds its key exercised byte comparison.
+fn str_growth_status() -> Int {
+    let map: MapStrInt = MapStrInt.new(8)
+    let prefixes: [String; 8] = ["k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7"]
+    let suffixes: [String; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"]
+    var status: Int = 0
+    var left: Int = 0
+    while left < 8 {
+        var right: Int = 0
+        while right < 8 {
+            let key: String = concat(prefixes[left], suffixes[right])
+            status = status + insert_code(map.insert(key, left * 8 + right))
+            right = right + 1
+        }
+        left = left + 1
+    }
+    status = status + check_int(map.len(), 64)
+    var verify_left: Int = 0
+    while verify_left < 8 {
+        var verify_right: Int = 0
+        while verify_right < 8 {
+            let key: String = concat(prefixes[verify_left], suffixes[verify_right])
+            status = status + check_int(get_value(map.get(key), 0 - 1), verify_left * 8 + verify_right)
+            verify_right = verify_right + 1
+        }
+        verify_left = verify_left + 1
+    }
+    let freed: Int = map.free()
+    return status + check_int(freed, 0)
+}
+
+/// A removed key disappears from the namespace, its tombstone is reused by the
+/// next insert, and a key that probed past the tombstone is still found.
+fn str_removal_status() -> Int {
+    let map: MapStrInt = MapStrInt.new(8)
+    var status: Int = 0
+    status = status + insert_code(map.insert("one", 1))
+    status = status + insert_code(map.insert("two", 2))
+    status = status + insert_code(map.insert("three", 3))
+    status = status + check_bool(map.remove("two"), true)
+    status = status + check_int(map.len(), 2)
+    status = status + check_int(get_value(map.get("two"), 0 - 1), 0 - 1)
+    status = status + check_bool(map.remove("two"), false)
+    status = status + check_int(map.len(), 2)
+    status = status + check_int(insert_code(map.insert("two", 22)), 0)
+    status = status + check_int(map.len(), 3)
+    status = status + check_int(get_value(map.get("two"), 0 - 1), 22)
+    status = status + check_int(get_value(map.get("three"), 0 - 1), 3)
+    let freed: Int = map.free()
+    return status + check_int(freed, 0)
+}
+
+/// The copy contract: mutating the caller's buffer after `insert` leaves the
+/// stored key intact. `changed` shares the caller's heap block (a `String` is a
+/// 16 byte view), so this fails loudly if the map ever aliases the key.
+fn str_key_copy_status() -> Int {
+    let map: MapStrInt = MapStrInt.new(8)
+    let source: String = concat("al", "pha")
+    let status = insert_code(map.insert(source, 5))
+    var changed: String = source
+    let wrote: Bool = changed.set_byte(0, 98)
+    let copied: Int = get_value(map.get("alpha"), 0 - 2)
+    let mutated: Int = get_value(map.get(source), 0 - 3)
+    let freed: Int = map.free()
+    return status + check_bool(wrote, true) + check_int(copied, 5) + check_int(mutated, 0 - 3) + check_int(freed, 0)
+}
+
 fn main() -> Int {
-    let total = hash_status() + new_status() + insert_status() + capacity_status() + collision_status() + growth_status() + removal_status() + iteration_status() + clear_status() + clustering_status() + hostile_capacity_status() + allocation_failure_status() + free_once_status() + code_status()
+    let total = hash_status() + new_status() + insert_status() + capacity_status() + collision_status() + growth_status() + removal_status() + iteration_status() + clear_status() + clustering_status() + hostile_capacity_status() + allocation_failure_status() + free_once_status() + code_status() + str_new_status() + str_insert_status() + str_growth_status() + str_removal_status() + str_key_copy_status()
     return total
 }

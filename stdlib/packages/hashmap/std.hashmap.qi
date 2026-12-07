@@ -7,9 +7,8 @@ package std.hashmap
 use std.option.Option as Option
 use std.option.is_some as is_some
 use std.option.unwrap as unwrap
-use std.option.unwrap_or as unwrap_or
 use std.result.Result as Result
-use std.string.String.{len, byte_at}
+use std.string.String.{len, cell}
 
 pub enum MapError {
     Grow,
@@ -63,5 +62,38 @@ pub fn map_slot_value(map: MapIntInt, slot: Int) -> Option[Int]
 pub fn map_occupied(map: MapIntInt) -> Int
 
 impl MapIntInt {
+    pub fn free(move self) -> Int
+}
+
+pub struct MapStrState {
+    capacity: Int,
+    len: Int,
+    tombstones: Int,
+    offsets: *Int,
+    lengths: *Int,
+    values: *Int,
+    tags: *U8,
+    arena: *U8,
+    arena_len: Int,
+    arena_capacity: Int,
+}
+
+pub struct MapStrInt {
+    state: *MapStrState,
+}
+
+impl MapStrInt {
+    pub fn new(capacity: Int) -> MapStrInt
+
+    pub fn insert(&self, key: String, value: Int) -> Result[Bool, MapError]
+
+    pub fn get(&self, key: String) -> Option[Int]
+
+    pub fn remove(&self, key: String) -> Bool
+
+    pub fn len(&self) -> Int
+
+    pub fn is_empty(&self) -> Bool
+
     pub fn free(move self) -> Int
 }

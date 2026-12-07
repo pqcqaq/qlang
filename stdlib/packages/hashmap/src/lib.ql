@@ -3,9 +3,8 @@ package std.hashmap
 use std.option.Option as Option
 use std.option.is_some as is_some
 use std.option.unwrap as unwrap
-use std.option.unwrap_or as unwrap_or
 use std.result.Result as Result
-use std.string.String.{len, byte_at}
+use std.string.String.{len, cell}
 
 /// Why a map operation could not be carried out. `Grow` is the only
 /// recoverable failure a map has: the bucket arrays could not be reallocated
@@ -62,14 +61,18 @@ impl MapError {
 // reach 3/4 of the slots: the capacity doubles and every live entry is
 // rehashed into the larger block.
 //
-// Not shipped, and why: a `String`-keyed map needs either ownership of copied
-// key bytes or a lifetime contract this language cannot express. The package
-// exports `hash_string` so a caller can hash a `String` today, and a later
-// revision can add `MapStrInt` once key ownership lands.
+// String keys ship as `MapStrInt` below. The reason a `String`-keyed map was
+// once withheld is still the interesting part: copying a key means the map has
+// to own the bytes, and this language has no destructor to free them for it.
+// `MapStrInt` therefore states the ownership contract in its own header comment
+// and keeps the release step explicit (`MapStrInt.free`), the same way every
+// other stdlib container does. Generic `Map[K, V]` waits for `impl Drop`.
 
 extern "c" {
     fn calloc(count: Int, bytes: Int) -> *mut U8
     fn free(block: *mut U8)
+    fn realloc(block: *mut U8, bytes: Int) -> *mut U8
+    fn memcpy(destination: *mut U8, source: *const U8, bytes: Int) -> *mut U8
 }
 
 const TAG_EMPTY: U8 = 0
@@ -154,19 +157,26 @@ pub fn hash_int(value: Int) -> Int {
     return mixed
 }
 
-/// FNV-1a over the string's bytes, folded through the same mix as `hash_int`
-/// so either kind of key lands under one bucket rule.
-pub fn hash_string(text: String) -> Int {
-    let width: Int = text.len()
+/// FNV-1a over a byte range, folded through the same mix as `hash_int` so
+/// either kind of key lands under one bucket rule. `bytes` is the byte count,
+/// not a terminator: a key may contain any byte, including `0`.
+fn hash_bytes(cell: *const U8, bytes: Int) -> Int {
     var accumulator: Int = 0x1b3
     var index: Int = 0
-    while index < width {
-        let byte: Int = unwrap_or(text.byte_at(index), 0 - 1)
+    while index < bytes {
+        let raw_byte: U8 = unsafe { *(cell + index) }
+        let byte: Int = raw_byte as Int
         accumulator = accumulator ^ byte
         accumulator = accumulator * MIX_1
         index = index + 1
     }
     return hash_int(accumulator)
+}
+
+/// FNV-1a over the string's bytes, folded through the same mix as `hash_int`
+/// so either kind of key lands under one bucket rule.
+pub fn hash_string(text: String) -> Int {
+    return hash_bytes(text.cell(), text.len())
 }
 
 fn bucket_of(key: Int, capacity: Int) -> Int {
@@ -620,6 +630,548 @@ impl MapIntInt {
     /// the same four blocks.
     pub fn free(move self) -> Int {
         release_state(self)
+        return 0
+    }
+}
+
+// --- String keys: `MapStrInt` ---------------------------------------------
+//
+// A symbol table / string-keyed container for front ends: `String` keys in,
+// `Int` values out. Same open addressing, tombstone and growth rules as
+// `MapIntInt`; the difference is what a key is and who owns it.
+//
+// Key ownership — the contract this type exists to state:
+//
+// - `insert` COPIES the key's bytes into an arena the map owns. The caller
+//   keeps its own `String`: it may be released, overwritten or reused the
+//   moment `insert` returns. The map never aliases caller memory, so no key
+//   can dangle and there is no lifetime parameter to thread.
+// - The map is the only owner of the copies. A caller never frees a key; one
+//   `MapStrInt.free` releases the arena, the four bucket arrays and the state
+//   block. Forgetting `free` leaks the whole map, like `MapIntInt`.
+// - `remove` tombstones the slot and drops the key from the map's namespace;
+//   its bytes stay in the arena until `free`, because the arena is allocated
+//   in one growing block. A symbol table frees once, so this is the cheap
+//   choice; the retained bytes are visible in capacity growth only, never in
+//   `len`.
+// - Copying the handle copies the address, not the map (same as `MapIntInt`):
+//   `free(move self)` consumes the binding, so a second `free` on the same
+//   binding is a compile error. Two copies freed after each other is the same
+//   unchecked double free `MapIntInt` documents.
+//
+// Why not borrow the caller's buffer? With no lifetime or borrow syntax there
+// is nothing that stops the caller from releasing the key while the map still
+// points at it, so a borrowed key would be an unsound default. Copying costs
+// an arena write per new key and buys a container that is sound today; when
+// `impl Drop` lands the arena becomes droppable and `free` can retire.
+//
+// Why not a hash-only table? Collisions are real at the sizes a front end
+// reaches, so a lookup would eventually answer for a different name. Byte
+// comparison is the table's correctness, not an optimisation.
+//
+// Layout differs from `MapIntInt` by storing a byte offset/length per slot
+// instead of the key value, plus the arena itself:
+//
+//   offsets  `*mut Int`  byte offset of the key in `arena`
+//   lengths  `*mut Int`  byte count of the key
+//   values   `*mut Int`  parallel to `offsets`
+//   tags     `*mut U8`   `0` empty, `1` used, `2` tombstone
+//   arena    `*mut U8`   the copied key bytes, grown by `realloc`
+
+const MIN_ARENA_CAPACITY: Int = 64
+
+/// Mutable string-map state, in one heap block like `MapState`.
+pub struct MapStrState {
+    capacity: Int,
+    len: Int,
+    tombstones: Int,
+    offsets: *mut Int,
+    lengths: *mut Int,
+    values: *mut Int,
+    tags: *mut U8,
+    arena: *mut U8,
+    arena_len: Int,
+    arena_capacity: Int,
+}
+
+/// The caller's handle to a string-keyed map. Copying it copies the address,
+/// not the map.
+pub struct MapStrInt {
+    state: *mut MapStrState,
+}
+
+fn str_tag_at(state: MapStrState, slot: Int) -> U8 {
+    let tags: *mut U8 = state.tags
+    let cursor: *mut U8 = unsafe {
+        tags + slot
+    }
+    return unsafe {
+        *cursor
+    }
+}
+
+fn str_offset_at(state: MapStrState, slot: Int) -> Int {
+    let offsets: *mut Int = state.offsets
+    let cursor: *mut Int = unsafe {
+        offsets + slot
+    }
+    return unsafe {
+        *cursor
+    }
+}
+
+fn str_length_at(state: MapStrState, slot: Int) -> Int {
+    let lengths: *mut Int = state.lengths
+    let cursor: *mut Int = unsafe {
+        lengths + slot
+    }
+    return unsafe {
+        *cursor
+    }
+}
+
+fn str_value_at(state: MapStrState, slot: Int) -> Int {
+    let values: *mut Int = state.values
+    let cursor: *mut Int = unsafe {
+        values + slot
+    }
+    return unsafe {
+        *cursor
+    }
+}
+
+fn str_write_slot(state: MapStrState, slot: Int, offset: Int, length: Int, value: Int, tag: U8) -> Int {
+    let offsets: *mut Int = state.offsets
+    let lengths: *mut Int = state.lengths
+    let values: *mut Int = state.values
+    let tags: *mut U8 = state.tags
+    let offset_slot: *mut Int = unsafe {
+        offsets + slot
+    }
+    let length_slot: *mut Int = unsafe {
+        lengths + slot
+    }
+    let value_slot: *mut Int = unsafe {
+        values + slot
+    }
+    let tag_slot: *mut U8 = unsafe {
+        tags + slot
+    }
+    unsafe {
+        *offset_slot = offset;
+        *length_slot = length;
+        *value_slot = value;
+        *tag_slot = tag;
+    }
+    return 0
+}
+
+fn str_write_value(state: MapStrState, slot: Int, value: Int) -> Int {
+    let values: *mut Int = state.values
+    let value_slot: *mut Int = unsafe {
+        values + slot
+    }
+    unsafe {
+        *value_slot = value;
+    }
+    return 0
+}
+
+/// Address of the byte at `offset` inside the arena. Only meaningful for a
+/// used slot (or for a byte range just appended).
+fn str_address_at(state: MapStrState, offset: Int) -> *const U8 {
+    let arena: *mut U8 = state.arena
+    let cursor: *mut U8 = unsafe {
+        arena + offset
+    }
+    return cursor as *const U8
+}
+
+/// Byte-for-byte key equality. Lengths are compared first, so the byte loop
+/// only runs for keys of the same size. A byte loop rather than `memcmp` keeps
+/// the comparison free of the C `int` return convention (the string package
+/// documents why it does not call `memcmp`).
+fn str_key_equals(state: MapStrState, slot: Int, cell: *const U8, bytes: Int) -> Bool {
+    if str_length_at(state, slot) != bytes {
+        return false
+    }
+    let stored: *const U8 = str_address_at(state, str_offset_at(state, slot))
+    var index: Int = 0
+    while index < bytes {
+        let left: U8 = unsafe {
+            *(stored + index)
+        }
+        let right: U8 = unsafe {
+            *(cell + index)
+        }
+        if left != right {
+            return false
+        }
+        index = index + 1
+    }
+    return true
+}
+
+/// The slot holding the key whose hash and bytes are given, or `Option.None`.
+fn str_find_slot(state: MapStrState, hash: Int, cell: *const U8, bytes: Int) -> Option[Int] {
+    let capacity: Int = state.capacity
+    let mask: Int = capacity - 1
+    var slot: Int = hash & mask
+    var steps: Int = 0
+    while steps < capacity {
+        let tag: U8 = str_tag_at(state, slot)
+        if tag == TAG_EMPTY {
+            return Option.None
+        }
+        if tag == TAG_USED {
+            if str_key_equals(state, slot, cell, bytes) {
+                return Option.Some(slot)
+            }
+        }
+        slot = slot + 1 & mask
+        steps = steps + 1
+    }
+    return Option.None
+}
+
+/// The slot to write for the given key: its own slot when present, else the
+/// first tombstone crossed, else the empty slot that ends the run.
+fn str_probe_for_insert(state: MapStrState, hash: Int, cell: *const U8, bytes: Int) -> Option[Int] {
+    let capacity: Int = state.capacity
+    let mask: Int = capacity - 1
+    var slot: Int = hash & mask
+    var reusable: Int = 0
+    var have_reusable: Bool = false
+    var steps: Int = 0
+    while steps < capacity {
+        let tag: U8 = str_tag_at(state, slot)
+        if tag == TAG_EMPTY {
+            if have_reusable {
+                return Option.Some(reusable)
+            }
+            return Option.Some(slot)
+        }
+        if tag == TAG_USED {
+            if str_key_equals(state, slot, cell, bytes) {
+                return Option.Some(slot)
+            }
+        } else {
+            if !have_reusable {
+                reusable = slot
+                have_reusable = true
+            }
+        }
+        slot = slot + 1 & mask
+        steps = steps + 1
+    }
+    if have_reusable {
+        return Option.Some(reusable)
+    }
+    return Option.None
+}
+
+/// Builds an empty string map with at least eight buckets. A failed allocation
+/// or an unrepresentable capacity yields a null-state map that every operation
+/// treats as empty, releasing the blocks that did succeed.
+fn str_state_new(capacity: Int) -> MapStrInt {
+    let nothing: *mut MapStrState = none
+    let wanted: Int = slot_count(capacity)
+    if wanted < MIN_CAPACITY {
+        return MapStrInt { state: nothing }
+    }
+    let state_raw: *mut U8 = bytes_alloc_zeroed(1, sizeof(MapStrState))
+    if state_raw == none {
+        return MapStrInt { state: nothing }
+    }
+    let offsets_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(Int))
+    if offsets_raw == none {
+        free(state_raw)
+        return MapStrInt { state: nothing }
+    }
+    let lengths_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(Int))
+    if lengths_raw == none {
+        free(offsets_raw)
+        free(state_raw)
+        return MapStrInt { state: nothing }
+    }
+    let values_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(Int))
+    if values_raw == none {
+        free(lengths_raw)
+        free(offsets_raw)
+        free(state_raw)
+        return MapStrInt { state: nothing }
+    }
+    let tags_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(U8))
+    if tags_raw == none {
+        free(values_raw)
+        free(lengths_raw)
+        free(offsets_raw)
+        free(state_raw)
+        return MapStrInt { state: nothing }
+    }
+    let offsets: *mut Int = offsets_raw as *mut Int
+    let lengths: *mut Int = lengths_raw as *mut Int
+    let values: *mut Int = values_raw as *mut Int
+    let arena: *mut U8 = none
+    let state: *mut MapStrState = state_raw as *mut MapStrState
+    unsafe {
+        (*state) = MapStrState { capacity: wanted, len: 0, tombstones: 0, offsets: offsets, lengths: lengths, values: values, tags: tags_raw, arena: arena, arena_len: 0, arena_capacity: 0 };
+    }
+    return MapStrInt { state: state }
+}
+
+/// Copies `bytes` from `cell` onto the end of the arena and returns where the
+/// copy starts. The arena grows by doubling from `MIN_ARENA_CAPACITY`; a failed
+/// `realloc` leaves the map intact and answers `Option.None`.
+fn str_append(map: MapStrInt, cell: *const U8, bytes: Int) -> Option[Int] {
+    let state: MapStrState = unsafe { (*map.state) }
+    let needed: Int = state.arena_len + bytes
+    var arena: *mut U8 = state.arena
+    var arena_capacity: Int = state.arena_capacity
+    if needed > arena_capacity {
+        var wanted: Int = arena_capacity
+        if wanted < MIN_ARENA_CAPACITY {
+            wanted = MIN_ARENA_CAPACITY
+        }
+        while wanted < needed {
+            wanted = wanted * 2
+        }
+        let grown: *mut U8 = unsafe {
+            realloc(arena, wanted)
+        }
+        if grown == none {
+            return Option.None
+        }
+        arena = grown
+        arena_capacity = wanted
+    }
+    let offset: Int = state.arena_len
+    if bytes > 0 {
+        unsafe {
+            memcpy(arena + offset, cell, bytes);
+        }
+    }
+    let next: MapStrState = MapStrState { capacity: state.capacity, len: state.len, tombstones: state.tombstones, offsets: state.offsets, lengths: state.lengths, values: state.values, tags: state.tags, arena: arena, arena_len: offset + bytes, arena_capacity: arena_capacity }
+    unsafe {
+        (*map.state) = next;
+    }
+    return Option.Some(offset)
+}
+
+/// Rehashes every used slot of the old arrays into `target`. The arena does
+/// not move during a growth, so each key's hash is recomputed from its bytes.
+fn str_reinsert(target: MapStrState, old_offsets: *mut Int, old_lengths: *mut Int, old_values: *mut Int, old_tags: *mut U8, old_capacity: Int) -> Int {
+    var slot: Int = 0
+    while slot < old_capacity {
+        let tag_slot: *mut U8 = unsafe {
+            old_tags + slot
+        }
+        let tag: U8 = unsafe {
+            *tag_slot
+        }
+        if tag == TAG_USED {
+            let offset: Int = unsafe {
+                *(old_offsets + slot)
+            }
+            let length: Int = unsafe {
+                *(old_lengths + slot)
+            }
+            let value: Int = unsafe {
+                *(old_values + slot)
+            }
+            let cell: *const U8 = str_address_at(target, offset)
+            let hash: Int = hash_bytes(cell, length)
+            let destination: Option[Int] = str_probe_for_insert(target, hash, cell, length)
+            let written: Int = match destination {
+                Option.Some(target_slot) => str_write_slot(target, target_slot, offset, length, value, TAG_USED),
+                Option.None => 0,
+            }
+        }
+        slot = slot + 1
+    }
+    return 0
+}
+
+/// Doubles the bucket count and rehashes every live key. A failed allocation
+/// leaves the map untouched and reports `1`.
+fn str_grow(map: MapStrInt) -> Int {
+    let state: MapStrState = unsafe { (*map.state) }
+    let old_capacity: Int = state.capacity
+    let old_offsets: *mut Int = state.offsets
+    let old_lengths: *mut Int = state.lengths
+    let old_values: *mut Int = state.values
+    let old_tags: *mut U8 = state.tags
+    let wanted: Int = old_capacity * 2
+    let fresh_offsets_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(Int))
+    if fresh_offsets_raw == none {
+        return 1
+    }
+    let fresh_lengths_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(Int))
+    if fresh_lengths_raw == none {
+        free(fresh_offsets_raw)
+        return 1
+    }
+    let fresh_values_raw: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(Int))
+    if fresh_values_raw == none {
+        free(fresh_lengths_raw)
+        free(fresh_offsets_raw)
+        return 1
+    }
+    let fresh_tags: *mut U8 = bytes_alloc_zeroed(wanted, sizeof(U8))
+    if fresh_tags == none {
+        free(fresh_values_raw)
+        free(fresh_lengths_raw)
+        free(fresh_offsets_raw)
+        return 1
+    }
+    let fresh: MapStrState = MapStrState { capacity: wanted, len: state.len, tombstones: 0, offsets: fresh_offsets_raw as *mut Int, lengths: fresh_lengths_raw as *mut Int, values: fresh_values_raw as *mut Int, tags: fresh_tags, arena: state.arena, arena_len: state.arena_len, arena_capacity: state.arena_capacity }
+    unsafe {
+        (*map.state) = fresh;
+    }
+    str_reinsert(fresh, old_offsets, old_lengths, old_values, old_tags, old_capacity)
+    free(old_offsets as *mut U8)
+    free(old_lengths as *mut U8)
+    free(old_values as *mut U8)
+    free(old_tags)
+    return 0
+}
+
+impl MapStrInt {
+    /// Builds a string-keyed map with room for at least `capacity` keys. Call
+    /// `free` once the map is no longer needed.
+    pub fn new(capacity: Int) -> MapStrInt {
+        return str_state_new(capacity)
+    }
+
+    /// Stores `value` under `key`, copying the key's bytes into the map.
+    /// `Ok(true)` when the key was new, `Ok(false)` when an existing entry was
+    /// overwritten, `Err(MapError.Grow)` when the table or the key arena could
+    /// not grow. The caller's `String` is untouched and may be released as soon
+    /// as this returns.
+    pub fn insert(&self, key: String, value: Int) -> Result[Bool, MapError] {
+        let empty: *mut MapStrState = none
+        let state_raw: *mut MapStrState = self.state
+        if state_raw == empty {
+            return Result.Err(MapError.Grow)
+        }
+        let state: MapStrState = unsafe { (*state_raw) }
+        let occupied: Int = state.len + state.tombstones
+        if (occupied + 1) * 4 >= state.capacity * 3 {
+            let grown: Int = str_grow(self)
+            if grown != 0 {
+                return Result.Err(MapError.Grow)
+            }
+        }
+        let current: MapStrState = unsafe { (*state_raw) }
+        let cell: *const U8 = key.cell()
+        let bytes: Int = key.len()
+        let hash: Int = hash_bytes(cell, bytes)
+        let found: Option[Int] = str_probe_for_insert(current, hash, cell, bytes)
+        if !is_some(found) {
+            return Result.Err(MapError.Grow)
+        }
+        let slot: Int = unwrap(found)
+        let tag: U8 = str_tag_at(current, slot)
+        if tag == TAG_USED {
+            str_write_value(current, slot, value)
+            return Result.Ok(false)
+        }
+        let appended: Option[Int] = str_append(self, cell, bytes)
+        if !is_some(appended) {
+            return Result.Err(MapError.Grow)
+        }
+        let offset: Int = unwrap(appended)
+        let after: MapStrState = unsafe { (*state_raw) }
+        str_write_slot(after, slot, offset, bytes, value, TAG_USED)
+        var tombstones: Int = after.tombstones
+        if tag == TAG_GONE {
+            tombstones = tombstones - 1
+        }
+        let next: MapStrState = MapStrState { capacity: after.capacity, len: after.len + 1, tombstones: tombstones, offsets: after.offsets, lengths: after.lengths, values: after.values, tags: after.tags, arena: after.arena, arena_len: after.arena_len, arena_capacity: after.arena_capacity }
+        unsafe {
+            (*state_raw) = next;
+        }
+        return Result.Ok(true)
+    }
+
+    /// The value stored under `key`, or `Option.None` when the key is absent.
+    /// Comparison is byte-for-byte, so keys that collide under the hash still
+    /// answer correctly.
+    pub fn get(&self, key: String) -> Option[Int] {
+        let empty: *mut MapStrState = none
+        if self.state == empty {
+            return Option.None
+        }
+        let state: MapStrState = unsafe { (*self.state) }
+        let cell: *const U8 = key.cell()
+        let bytes: Int = key.len()
+        let found: Option[Int] = str_find_slot(state, hash_bytes(cell, bytes), cell, bytes)
+        return match found {
+            Option.Some(slot) => Option.Some(str_value_at(state, slot)),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Removes `key`, answering `true` when it was present. The slot becomes a
+    /// tombstone; the key's bytes stay in the arena until `free`.
+    pub fn remove(&self, key: String) -> Bool {
+        let empty: *mut MapStrState = none
+        if self.state == empty {
+            return false
+        }
+        let state: MapStrState = unsafe { (*self.state) }
+        let cell: *const U8 = key.cell()
+        let bytes: Int = key.len()
+        let found: Option[Int] = str_find_slot(state, hash_bytes(cell, bytes), cell, bytes)
+        if !is_some(found) {
+            return false
+        }
+        let slot: Int = unwrap(found)
+        str_write_slot(state, slot, 0, 0, 0, TAG_GONE)
+        let next: MapStrState = MapStrState { capacity: state.capacity, len: state.len - 1, tombstones: state.tombstones + 1, offsets: state.offsets, lengths: state.lengths, values: state.values, tags: state.tags, arena: state.arena, arena_len: state.arena_len, arena_capacity: state.arena_capacity }
+        unsafe {
+            (*self.state) = next;
+        }
+        return true
+    }
+
+    /// Number of keys currently in the map.
+    pub fn len(&self) -> Int {
+        let empty: *mut MapStrState = none
+        if self.state == empty {
+            return 0
+        }
+        return unsafe { (*self.state).len }
+    }
+
+    /// Whether the map holds no keys.
+    pub fn is_empty(&self) -> Bool {
+        return self.len() == 0
+    }
+
+    /// Releases the bucket arrays, the key arena and the state block. `move
+    /// self` makes this safe to call exactly once: a second `free` on the same
+    /// binding is a compile error rather than a double `free`.
+    pub fn free(move self) -> Int {
+        let empty: *mut MapStrState = none
+        if self.state == empty {
+            return 0
+        }
+        let state: MapStrState = unsafe { (*self.state) }
+        let offsets: *mut Int = state.offsets
+        let lengths: *mut Int = state.lengths
+        let values: *mut Int = state.values
+        let tags: *mut U8 = state.tags
+        let arena: *mut U8 = state.arena
+        let raw: *mut MapStrState = self.state
+        free(offsets as *mut U8)
+        free(lengths as *mut U8)
+        free(values as *mut U8)
+        free(tags)
+        if arena != none {
+            free(arena)
+        }
+        free(raw as *mut U8)
         return 0
     }
 }
