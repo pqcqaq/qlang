@@ -2036,6 +2036,11 @@ fn project_executable_examples_build_and_run() {
             project_relative: "ramdon_tests/executable_examples/160_file_io_threshold_edges",
             expected_exit: 42,
         },
+        ProjectExecutableExampleCase {
+            name: "hashmap_string_keys",
+            project_relative: "ramdon_tests/executable_examples/162_hashmap_string_keys",
+            expected_exit: 42,
+        },
     ];
 
     let mut failures = Vec::new();
