@@ -1,0 +1,5 @@
+error: tests/ui/drop_duplicate_generic_impl.ql:13:1: `Splat` already has a `Drop` implementation
+  impl[T] Drop for Splat[T] {
+  ^^^^^^^^ duplicate implementation
+  impl[T] Drop for Splat[T] {
+  ^^^^^^^^ first implementation here

@@ -136,6 +136,9 @@ struct GenericDropTarget {
     /// The target's type arguments as written, e.g. `[T]`.
     pattern_args: Vec<Ty>,
     target: MethodTarget,
+    /// The `impl` block's span, so a second template for the same declaration can
+    /// point at the first one.
+    span: Span,
 }
 
 impl DropImpls {
@@ -293,7 +296,7 @@ impl DropImpls {
     }
 
     /// The field kinds of one declaration, with `item_id`'s type parameters
-    /// pinned to `args`, for the S1b recursive glue questions.
+    /// pinned to `args`, for the S1b/S1d recursive glue questions.
     fn pinned_fields(&self, item_id: ItemId, args: &[Ty]) -> Option<Vec<Ty>> {
         let substitutions = self.substitutions(item_id, args)?;
         Some(
@@ -808,10 +811,97 @@ impl<'a> Checker<'a> {
             .collect_declarations(self.module, self.resolution);
         self.check_drop_impls();
         self.drop_impls.register_generic_targets(self.known_types);
+        self.check_drop_glue_signatures();
         self.check_owning_receivers();
         self.check_inherent_drop_methods();
         self.check_drop_used_as_a_type();
         self.check_destructor_not_called();
+    }
+
+    /// S1d：把“缺实例签名就静默跳过”升级成编译错误。
+    ///
+    /// 已知的两个静默点：
+    /// 1. 泛型 `impl Drop for X[T]` 的模板存在、程序也确实用到了某个
+    ///    `X[..]` 实例，但归一表没登记出该实例的签名 —— 旧行为是析构体
+    ///    不跑，程序表面通过；
+    /// 2. 声明实例的字段本身需要析构（字段类型有 Drop 模板/签名），但字段
+    ///    的实例签名查不到 —— 旧行为是字段被 codegen 静默跳过、资源泄漏。
+    /// 两处都必须报错，而不是继续往 codegen 传一个查不到析构体的值。
+    fn check_drop_glue_signatures(&mut self) {
+        // 先拷出已知类型：下面要往 `diagnostics` 里写，不能同时持有
+        // `self.known_types` 的借用。
+        let known_types = self.known_types.to_vec();
+        let mut missing: Vec<ItemId> = Vec::new();
+        for generic in &self.drop_impls.generic_targets {
+            let pattern = Ty::Item {
+                item_id: generic.item_id,
+                name: String::new(),
+                args: generic.pattern_args.clone(),
+            };
+            for known in &known_types {
+                let known = self.drop_impls.canonical_ty(known);
+                let Ty::Item { item_id, .. } = &known else {
+                    continue;
+                };
+                if *item_id != generic.item_id {
+                    continue;
+                }
+                let mut bindings = BTreeMap::new();
+                if !unify_generic(&pattern, &known, &mut bindings) {
+                    continue;
+                }
+                if self.drop_impls.method(&known).is_none()
+                    && !missing.contains(&generic.target.item_id)
+                {
+                    missing.push(generic.target.item_id);
+                }
+            }
+        }
+        for impl_item in missing {
+            let span = self.module.item(impl_item).span;
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "this `{DROP_TRAIT_NAME}` implementation has no destructor signature for a \
+                     type the program uses, so its destructor would be skipped"
+                ))
+                .with_label(Label::new(span).with_message("this destructor")),
+            );
+        }
+
+        // 字段检查：实例一旦存在，其字段的析构签名也必须查得到。
+        let mut seen: Vec<ItemId> = Vec::new();
+        for known in &known_types {
+            let known = self.drop_impls.canonical_ty(known);
+            let Ty::Item { item_id, args, .. } = &known else {
+                continue;
+            };
+            if seen.contains(item_id) {
+                continue;
+            }
+            seen.push(*item_id);
+            let Some(fields) = self.drop_impls.pinned_fields(*item_id, args) else {
+                continue;
+            };
+            let missing_field = fields.into_iter().any(|field| {
+                let field = self.drop_impls.canonical_ty(&field);
+                let Ty::Item { item_id: field_item, .. } = &field else {
+                    return false;
+                };
+                self.drop_impls.contains_item(*field_item) && self.drop_impls.method(&field).is_none()
+            });
+            if !missing_field {
+                continue;
+            }
+            let decl_span = self.module.item(*item_id).span;
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "a field of `{}` needs a destructor whose instance signature was not \
+                     registered, so the field would be skipped",
+                    item_display_name(self.module, *item_id)
+                ))
+                .with_label(Label::new(decl_span).with_message("this declaration")),
+            );
+        }
     }
 
     /// A value that owns something is not copyable, so a receiver that takes it
@@ -1032,6 +1122,22 @@ impl<'a> Checker<'a> {
         // 哪个析构体生效会取决于实例，和具体类型的重复实现一样应报错。模板
         // 的类型参数名可以不同（`impl[T]` vs `impl[U]`），所以这里按“目标
         // 条目 + 参数个数”判重，而不是按写出的模式参数精确比较。
+        let first_generic_span = if generics.is_empty() {
+            None
+        } else {
+            self.drop_impls
+                .generic_targets
+                .iter()
+                .find(|generic| {
+                    generic.item_id == target_item
+                        && generic.pattern_args.len() == drop_key.1.len()
+                })
+                .map(|generic| generic.span)
+        };
+        if let Some(first_span) = first_generic_span {
+            self.report_duplicate_generic_target(target_item, impl_span, first_span);
+            return;
+        }
         if self.report_duplicate_target(target_item, &drop_key, impl_span) {
             return;
         }
@@ -1058,6 +1164,7 @@ impl<'a> Checker<'a> {
                 generics,
                 pattern_args,
                 target: method_target,
+                span: impl_span,
             });
         }
     }
@@ -1085,6 +1192,27 @@ impl<'a> Checker<'a> {
             ),
         );
         true
+    }
+
+    /// Report a second generic `impl[T] Drop for X[T]` on the same declaration.
+    fn report_duplicate_generic_target(
+        &mut self,
+        target_item: ItemId,
+        impl_span: Span,
+        first_span: Span,
+    ) {
+        let display = item_display_name(self.module, target_item);
+        self.diagnostics.push(
+            Diagnostic::error(format!(
+                "`{display}` already has a `{DROP_TRAIT_NAME}` implementation"
+            ))
+            .with_label(Label::new(impl_span).with_message("duplicate implementation"))
+            .with_label(
+                Label::new(first_span)
+                    .secondary()
+                    .with_message("first implementation here"),
+            ),
+        );
     }
 
     /// Reject a `Drop` implementation whose target type cannot own a destructor.
