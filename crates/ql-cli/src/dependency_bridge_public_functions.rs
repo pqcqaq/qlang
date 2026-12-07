@@ -101,7 +101,20 @@ pub(crate) fn render_direct_dependency_public_function_forwarders(
     let mut required_types_by_module_path = BTreeMap::<Vec<String>, BTreeSet<String>>::new();
     let mut rendered_specializations = BTreeSet::new();
 
-    for dependency in direct_dependencies {
+    // Bridge the whole reference closure, not only the direct references: a
+    // consumer may import a function from a package reachable only through
+    // another dependency (use std.memory.alloc_bytes behind a direct one).
+    let bridge_dependencies = crate::project_reference_closure::load_reference_manifest_closure(
+        &manifest,
+    )
+    .map_err(|error| {
+        if report_failure {
+            report_project_build_dependency_error(command_label, Some(manifest_path), &error);
+        }
+        1
+    })?;
+
+    for dependency in bridge_dependencies {
         let dependency_package = match package_name(&dependency) {
             Ok(name) => name.to_owned(),
             Err(error) => {
@@ -246,7 +259,13 @@ pub(crate) fn render_direct_dependency_public_function_forwarders_quiet(
     let mut required_types_by_module_path = BTreeMap::<Vec<String>, BTreeSet<String>>::new();
     let mut rendered_specializations = BTreeSet::new();
 
-    for dependency_manifest in direct_dependencies {
+    // Same closure walk as the reporting variant: the package that declares a
+    // forwarded function can be one edge further out than the direct references.
+    let bridge_dependencies =
+        crate::project_reference_closure::load_reference_manifest_closure(&manifest)
+            .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
+
+    for dependency_manifest in bridge_dependencies {
         let dependency_package = package_name(&dependency_manifest)
             .map(str::to_owned)
             .map_err(|error| {

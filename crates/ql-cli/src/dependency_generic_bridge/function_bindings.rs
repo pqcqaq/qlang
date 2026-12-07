@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ql_ast::{Expr, ExprKind, FunctionDecl, ItemKind, Module};
 
+use crate::dependency_bridge_imports::group_import_module_path;
+
 pub(super) type FunctionTypeBindings = BTreeMap<String, FunctionDecl>;
 
 pub(super) fn collect_imported_function_type_bindings(
@@ -77,7 +79,7 @@ pub(crate) fn dependency_imported_bare_local_names(
 
     for use_decl in &root_module.uses {
         if let Some(group) = &use_decl.group {
-            if use_decl.prefix.segments != module_import_path {
+            if !group_import_module_path(&use_decl.prefix.segments, module_import_path) {
                 continue;
             }
             for item in group {
@@ -112,7 +114,7 @@ pub(super) fn dependency_imported_local_names(
 
     for use_decl in &root_module.uses {
         if let Some(group) = &use_decl.group {
-            if use_decl.prefix.segments != module_import_path {
+            if !group_import_module_path(&use_decl.prefix.segments, module_import_path) {
                 continue;
             }
             for item in group {

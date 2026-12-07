@@ -6,6 +6,10 @@ use ql_ast::{ItemKind, Module};
 pub(crate) struct ImportedDependencyExterns {
     whole_paths: BTreeSet<Vec<String>>,
     symbols_by_module_path: BTreeMap<Vec<String>, BTreeSet<String>>,
+    /// `use <module>.<Type>.{symbol}` bindings, keyed by module path and symbol,
+    /// valued by the scope segments seen. The bridge only uses such a binding when
+    /// `<Type>` does not itself provide the symbol as an associated function.
+    type_scoped_symbols_by_module_path: BTreeMap<Vec<String>, BTreeMap<String, BTreeSet<String>>>,
 }
 
 pub(crate) fn collect_top_level_definition_names(module: &Module) -> BTreeSet<String> {
@@ -41,6 +45,20 @@ pub(crate) fn collect_top_level_definition_names(module: &Module) -> BTreeSet<St
     names
 }
 
+/// Whether a group import prefix names `module_path` directly or scopes it with
+/// one extra trailing segment.
+///
+/// `use std.option.Option.{is_some, unwrap}` is how a QL consumer spells "the
+/// `is_some`/`unwrap` that belongs to `std.option`'s `Option` scope". When those
+/// names are module-level functions rather than associated functions of a type,
+/// the type segment is only a scope hint: the symbol still resolves against the
+/// enclosing module, so the bridge must bind it there.
+pub(crate) fn group_import_module_path(use_decl_prefix: &[String], module_path: &[String]) -> bool {
+    use_decl_prefix == module_path
+        || (use_decl_prefix.len() == module_path.len() + 1
+            && use_decl_prefix.starts_with(module_path))
+}
+
 pub(crate) fn collect_imported_dependency_externs(
     root_module: &Module,
     module_paths: &BTreeSet<Vec<String>>,
@@ -49,15 +67,39 @@ pub(crate) fn collect_imported_dependency_externs(
 
     for use_decl in &root_module.uses {
         if let Some(group) = &use_decl.group {
-            if !module_paths.contains(&use_decl.prefix.segments) {
+            if module_paths.contains(&use_decl.prefix.segments) {
+                let symbols = imported
+                    .symbols_by_module_path
+                    .entry(use_decl.prefix.segments.clone())
+                    .or_default();
+                for item in group {
+                    symbols.insert(item.name.clone());
+                }
                 continue;
             }
-            let symbols = imported
-                .symbols_by_module_path
-                .entry(use_decl.prefix.segments.clone())
+            // `use <module>.<Type>.{symbol}`: the trailing type segment only
+            // scopes the name. If `<Type>` does not provide the symbol as an
+            // associated function, the symbol is still the module's own and the
+            // module bridge has to bind it (see `group_import_module_path`).
+            if use_decl.prefix.segments.len() < 2 {
+                continue;
+            }
+            let (scope, module_path) = use_decl.prefix.segments.split_last().unwrap();
+            let Some(module_path) = module_paths
+                .iter()
+                .find(|candidate| candidate.as_slice() == module_path)
+            else {
+                continue;
+            };
+            let scopes = imported
+                .type_scoped_symbols_by_module_path
+                .entry(module_path.clone())
                 .or_default();
             for item in group {
-                symbols.insert(item.name.clone());
+                scopes
+                    .entry(item.name.clone())
+                    .or_default()
+                    .insert(scope.clone());
             }
             continue;
         }
@@ -109,6 +151,19 @@ pub(crate) fn dependency_extern_is_imported(
             .is_some_and(|symbols| symbols.contains(symbol_name))
 }
 
+/// The scope segments a `use <module>.<Type>.{symbol}` binding named for
+/// `symbol`, or `None` when the consumer bound `symbol` to the module directly.
+pub(crate) fn dependency_extern_type_scope_segments<'a>(
+    imported_externs: &'a ImportedDependencyExterns,
+    module_path: &[String],
+    symbol_name: &str,
+) -> Option<&'a BTreeSet<String>> {
+    imported_externs
+        .type_scoped_symbols_by_module_path
+        .get(module_path)?
+        .get(symbol_name)
+}
+
 pub(crate) fn extend_dependency_bridge_name_requirements(
     destination: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
     source: &BTreeMap<Vec<String>, BTreeSet<String>>,
@@ -140,7 +195,7 @@ pub(crate) fn dependency_import_local_names(
 
     for use_decl in &root_module.uses {
         if let Some(group) = &use_decl.group {
-            if use_decl.prefix.segments != module_path {
+            if !group_import_module_path(&use_decl.prefix.segments, module_path) {
                 continue;
             }
             for item in group {

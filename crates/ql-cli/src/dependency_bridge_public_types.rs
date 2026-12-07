@@ -323,6 +323,22 @@ pub(crate) fn dependency_public_struct_method_bridge_candidates_excluding_traits
     methods
 }
 
+/// Whether `use <module>.<Type>.{symbol}` names an associated function of
+/// `<Type>` rather than a module-level function of the enclosing module.
+///
+/// The type does not have to be declared by the module being bridged: a package
+/// may extend a type it imports (`std.string` extends `std.core.String`), and the
+/// method bridge still binds `<Type>.<symbol>` from that module. Looking only at
+/// the module's own public type declarations would miss exactly that case and
+/// then declare both the method forwarder and the module-level `const` alias.
+pub(crate) fn dependency_type_scope_claims_symbol(
+    module: &Module,
+    scope_type: &str,
+    symbol_name: &str,
+) -> bool {
+    dependency_public_struct_method_bridge_candidates(module, scope_type).contains_key(symbol_name)
+}
+
 pub(crate) fn collect_dependency_public_type_expr_dependencies<'a>(
     ty: &ql_ast::TypeExpr,
     type_candidates: &BTreeMap<String, DependencyPublicTypeBridgeCandidate<'a>>,
@@ -428,7 +444,8 @@ pub(crate) fn dependency_bridged_public_type_names(
         if !imported && !required_by_bridge {
             continue;
         }
-        if let Some(ordered_names) = dependency_public_type_bridge_order(type_name, &type_candidates)
+        if let Some(ordered_names) =
+            dependency_public_type_bridge_order(type_name, &type_candidates)
         {
             names.extend(ordered_names);
         }

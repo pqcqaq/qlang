@@ -5,7 +5,8 @@ use ql_ast::{ItemKind, Module};
 use ql_project::InterfaceModule;
 
 use crate::dependency_bridge_imports::{
-    ImportedDependencyExterns, dependency_extern_is_imported, dependency_import_local_names,
+    ImportedDependencyExterns, dependency_extern_is_imported,
+    dependency_extern_type_scope_segments, dependency_import_local_names,
 };
 use crate::dependency_bridge_modules::dependency_interface_module_import_path;
 use crate::dependency_bridge_names::{
@@ -20,7 +21,7 @@ use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
 use crate::dependency_bridge_public_types::{
     collect_dependency_public_function_imported_type_dependencies,
     collect_dependency_public_function_type_dependencies, dependency_module_imported_type_owners,
-    dependency_public_type_bridge_candidates,
+    dependency_public_type_bridge_candidates, dependency_type_scope_claims_symbol,
 };
 use crate::dependency_bridge_source_modules::collect_dependency_source_module_bridge_items;
 use crate::dependency_generic_bridge;
@@ -103,6 +104,16 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
         };
         let imported = imported_externs.is_none_or(|imports| {
             dependency_extern_is_imported(imports, &module_import_path, &function.name)
+                || dependency_extern_type_scope_segments(
+                    imports,
+                    &module_import_path,
+                    &function.name,
+                )
+                .is_some_and(|scopes| {
+                    scopes.iter().any(|scope| {
+                        !dependency_type_scope_claims_symbol(module, scope, &function.name)
+                    })
+                })
         });
         let required_by_value = required_function_names.is_some_and(|required_function_names| {
             required_function_names.contains(&function.name)

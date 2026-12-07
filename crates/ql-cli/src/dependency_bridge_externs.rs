@@ -3,8 +3,7 @@ use std::path::Path;
 
 use ql_parser::parse_source;
 use ql_project::{
-    default_interface_path, load_interface_artifact, load_project_manifest,
-    load_reference_manifests, package_name,
+    default_interface_path, load_interface_artifact, load_project_manifest, package_name,
 };
 
 use crate::build_plan::{
@@ -18,7 +17,6 @@ use crate::dependency_bridge_extern_errors::{
 use crate::dependency_bridge_names::DependencyExternOwner;
 use crate::dependency_bridge_reporting::report_dependency_interface_load_failure;
 use crate::dependency_bridge_source_modules::collect_dependency_interface_module_bridge_items;
-use crate::project_manifest_paths::reference_manifest_path;
 
 pub(crate) fn render_direct_dependency_extern_declarations(
     command_label: &str,
@@ -37,7 +35,13 @@ pub(crate) fn render_direct_dependency_extern_declarations(
         }
         1
     })?;
-    let direct_dependencies = load_reference_manifests(&manifest).map_err(|error| {
+    // The bridge has to declare an extern for every package the unit may link,
+    // not only the direct references: a consumer can import `std.memory.alloc_bytes`
+    // while `std.memory` is only reachable through another dependency.
+    let bridge_dependencies = crate::project_reference_closure::load_reference_manifest_closure(
+        &manifest,
+    )
+    .map_err(|error| {
         if report_failure {
             report_project_build_dependency_error(command_label, Some(manifest_path), &error);
         }
@@ -51,7 +55,7 @@ pub(crate) fn render_direct_dependency_extern_declarations(
     let mut declarations = Vec::new();
     let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
 
-    for dependency in direct_dependencies {
+    for dependency in bridge_dependencies {
         let dependency_package = match package_name(&dependency) {
             Ok(name) => name.to_owned(),
             Err(error) => {
@@ -126,29 +130,18 @@ pub(crate) fn render_direct_dependency_extern_declarations_quiet(
         );
     let manifest = load_project_manifest(manifest_path)
         .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
-    let manifest_dir = manifest.manifest_path.parent().unwrap_or(Path::new("."));
     let root_source_module = match parse_source(source) {
         Ok(module) => module,
         Err(_) => return Ok(String::new()),
     };
-    let direct_dependencies = manifest
-        .references
-        .packages
-        .iter()
-        .map(|reference| {
-            let reference_manifest_path = reference_manifest_path(&manifest, reference);
-            let dependency_manifest = load_project_manifest(&manifest_dir.join(reference))
-                .map_err(|error| {
-                    target_prep_dependency_manifest_failure(Some(&reference_manifest_path), &error)
-                })?;
-            Ok::<_, PrepareProjectTargetBuildError>(dependency_manifest)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let bridge_dependencies =
+        crate::project_reference_closure::load_reference_manifest_closure(&manifest)
+            .map_err(|error| target_prep_dependency_manifest_failure(None, &error))?;
 
     let mut declarations = Vec::new();
     let mut owners_by_symbol = BTreeMap::<String, DependencyExternOwner>::new();
 
-    for dependency_manifest in direct_dependencies {
+    for dependency_manifest in bridge_dependencies {
         let dependency_package = package_name(&dependency_manifest)
             .map(str::to_owned)
             .map_err(|error| {
