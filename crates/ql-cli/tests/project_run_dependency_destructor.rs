@@ -134,8 +134,20 @@ fn main() -> Int {
         7,
     )
     .expect("the dependency destructor should have written its seven marker bytes");
+    // 这条测试断言的是「程序本身静默」，不是「工具链不输出任何提示」。当 ql-runtime
+    // 源码比宿主静态库新时，`ql run` 会先自动重建静态库并在 stderr 打一条 note；
+    // 它是工具链行为（见 runtime_link_freshness 测试），与本用例的被测语义无关，
+    // 因此过滤掉这两条已知 note 后再断言，避免运行顺序/文件 mtime 造成假失败。
+    let unexpected_stderr = stderr
+        .lines()
+        .filter(|line| {
+            !line.starts_with("note: 已有 libql_runtime.a")
+                && !line.starts_with("note: libql_runtime.a 比")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        stdout.is_empty() && stderr.is_empty(),
+        stdout.is_empty() && unexpected_stderr.trim().is_empty(),
         "expected silent output, got stdout={stdout:?} stderr={stderr:?}"
     );
 }
