@@ -437,8 +437,12 @@ fn dependency_type_import_occurrence_in_expr(
     offset: usize,
 ) -> Option<DependencyImportOccurrence> {
     match &expr.kind {
-        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
-        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => None,
+        // `go`/`scope` 自 S1.5 起是普通可达表达式（typeck 正常 lowering），
+        // 早期 S1 把它们当“暂不遍历”的 no-op 会让导入名在并发体里的出现位置查不到。
+        ql_ast::ExprKind::Go(call) => dependency_type_import_occurrence_in_expr(call, offset),
+        ql_ast::ExprKind::Scope(block) => {
+            dependency_type_import_occurrence_in_block(block, offset)
+        }
         ql_ast::ExprKind::Name(_)
         | ql_ast::ExprKind::Integer(_)
         | ql_ast::ExprKind::String { .. }
@@ -564,8 +568,9 @@ fn dependency_import_occurrence_in_expr(
     offset: usize,
 ) -> Option<DependencyImportOccurrence> {
     match &expr.kind {
-        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
-        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => None,
+        // 同上：`go`/`scope` 是普通表达式，导入名出现位置必须递归到并发体内部。
+        ql_ast::ExprKind::Go(call) => dependency_import_occurrence_in_expr(call, offset),
+        ql_ast::ExprKind::Scope(block) => dependency_import_occurrence_in_block(block, offset),
         ql_ast::ExprKind::Name(name) => dependency_struct_field_completion_span_contains(
             expr.span, offset,
         )

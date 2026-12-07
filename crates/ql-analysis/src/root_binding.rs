@@ -115,8 +115,14 @@ fn dependency_value_root_iterable_binding_in_expr(
     offset: usize,
 ) -> Option<DependencyStructBinding> {
     match &expr.kind {
-        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
-        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => None,
+        // `go`/`scope` 自 S1.5 起是普通可达表达式（typeck 正常 lowering），
+        // 早期 S1 把它们当“暂不遍历”的 no-op 会让并发体里的依赖根绑定解析不到。
+        ql_ast::ExprKind::Go(call) => {
+            dependency_value_root_iterable_binding_in_expr(package, module, call, offset)
+        }
+        ql_ast::ExprKind::Scope(block) => {
+            dependency_value_root_iterable_binding_in_block(package, module, block, offset)
+        }
         ql_ast::ExprKind::Name(name)
             if dependency_struct_field_completion_span_contains(expr.span, offset) =>
         {
@@ -330,8 +336,13 @@ fn dependency_value_root_binding_in_expr(
     offset: usize,
 ) -> Option<DependencyStructBinding> {
     match &expr.kind {
-        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
-        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => None,
+        // 同上：并发体里的依赖根绑定（如 `go 处理(item)` 的 `item`）必须继续解析。
+        ql_ast::ExprKind::Go(call) => {
+            dependency_value_root_binding_in_expr(package, module, call, offset)
+        }
+        ql_ast::ExprKind::Scope(block) => {
+            dependency_value_root_binding_in_block(package, module, block, offset)
+        }
         ql_ast::ExprKind::Name(name)
             if dependency_struct_field_completion_span_contains(expr.span, offset) =>
         {

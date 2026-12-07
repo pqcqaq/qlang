@@ -4205,8 +4205,26 @@ fn trait_method_call_implementation_query_in_expr(
     offset: usize,
 ) -> Option<TraitMethodImplementationQuery> {
     match &analysis.hir().expr(expr_id).kind {
-        // S1: `go`/`scope` 暂不参与 trait 方法实现查询（并发 lowering 尚未实现）。
-        ql_hir::ExprKind::Go(_) | ql_hir::ExprKind::Scope(_) => None,
+        // `go`/`scope` 自 S1.5 起是普通表达式，trait 方法实现查询同样要递归进
+        // 并发体；S1 时期的 no-op 会导致 `go obj.default_method()` 的 go-to-implementation 失效。
+        ql_hir::ExprKind::Go(call) => trait_method_call_implementation_query_in_expr(
+            current_path,
+            source,
+            analysis,
+            package,
+            function,
+            *call,
+            offset,
+        ),
+        ql_hir::ExprKind::Scope(block_id) => trait_method_call_implementation_query_in_block(
+            current_path,
+            source,
+            analysis,
+            package,
+            function,
+            *block_id,
+            offset,
+        ),
         ql_hir::ExprKind::Tuple(items) | ql_hir::ExprKind::Array(items) => {
             items.iter().find_map(|item| {
                 trait_method_call_implementation_query_in_expr(

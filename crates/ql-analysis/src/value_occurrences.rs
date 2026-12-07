@@ -322,8 +322,24 @@ fn collect_dependency_method_occurrences_in_expr(
     occurrences: &mut Vec<DependencyMethodOccurrence>,
 ) {
     match &expr.kind {
-        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
-        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => {}
+        // `go`/`scope` 自 S1.5 起是普通可达表达式；不递归会让并发体里的
+        // 依赖方法出现位置（跨包 rename/references 的依据）漏掉。
+        ql_ast::ExprKind::Go(call) => collect_dependency_method_occurrences_in_expr(
+            package,
+            module,
+            call,
+            scopes,
+            iterable_scopes,
+            occurrences,
+        ),
+        ql_ast::ExprKind::Scope(block) => collect_dependency_method_occurrences_in_block(
+            package,
+            module,
+            block,
+            scopes,
+            iterable_scopes,
+            occurrences,
+        ),
         ql_ast::ExprKind::Tuple(items) | ql_ast::ExprKind::Array(items) => {
             for item in items {
                 collect_dependency_method_occurrences_in_expr(
@@ -926,8 +942,26 @@ fn collect_dependency_value_occurrences_in_expr(
     occurrences: &mut Vec<DependencyValueOccurrence>,
 ) {
     match &expr.kind {
-        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
-        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => {}
+        // `go`/`scope` 自 S1.5 起是普通可达表达式；不递归会让并发体里的
+        // 依赖值引用出现位置漏掉。
+        ql_ast::ExprKind::Go(call) => collect_dependency_value_occurrences_in_expr(
+            package,
+            module,
+            call,
+            binding_scopes,
+            iterable_scopes,
+            value_scopes,
+            occurrences,
+        ),
+        ql_ast::ExprKind::Scope(block) => collect_dependency_value_occurrences_in_block(
+            package,
+            module,
+            block,
+            binding_scopes,
+            iterable_scopes,
+            value_scopes,
+            occurrences,
+        ),
         ql_ast::ExprKind::Tuple(items) | ql_ast::ExprKind::Array(items) => {
             for item in items {
                 collect_dependency_value_occurrences_in_expr(
