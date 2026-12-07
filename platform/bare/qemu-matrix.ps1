@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-S5.3b1 bare-metal matrix: MMIO positive/negative, Timer0 ISR wakeup, two negative
-controls, and the R1 regression (trap visible only on stderr).
+S5.3b1/S5.3b2 bare-metal matrix: MMIO positive/negative and a Timer0 IRQ sample
+built from .ql sources by `ql build` (no scratch C fixture), Timer0 ISR wakeup, two
+negative controls, and the R1 regression (trap visible only on stderr).
 
 .DESCRIPTION
 Builds bare ELFs and runs them on QEMU mps2-an385 (Cortex-M3). Every group asserts
@@ -23,11 +24,12 @@ ANSI, so non-ASCII text here would be garbled on Chinese locales. The Chinese
 explanation for this script lives in platform/bare/README.md.
 
 .PARAMETER Mode
-All (default, six groups) | MmioPos | MmioNeg | IsrWake | Nc1 | Nc2 | R1Regression
+All (default, seven groups) | MmioPos | MmioNeg | QlTimerIrq | IsrWake | Nc1 | Nc2 | R1Regression
 
 .PARAMETER Ql
-Path to the ql CLI. Defaults to <repo>/target/debug/ql.exe; the MMIO groups need it
-(they exercise ql-driver's bare build path) and it is built with cargo when missing.
+Path to the ql CLI. Defaults to <repo>/target/debug/ql.exe; the three .ql sample
+groups (MmioPos, MmioNeg, QlTimerIrq) need it (they exercise ql-driver's bare build
+path) and it is built with cargo when missing.
 
 .PARAMETER BaselineCommit
 Commit used by R1Regression as the pre-fix runtime, default ad318e5e.
@@ -39,11 +41,11 @@ Build directory, default <repo>/target/bare-matrix (gitignored).
 powershell -NoProfile -ExecutionPolicy Bypass -File platform/bare/qemu-matrix.ps1
 
 .EXAMPLE
-$env:QLANG_QEMU = 'F:\qlang\target\s53b1\tools\qemu-wsl.sh'
+$env:QLANG_QEMU = 'F:\qlang\target\s53b2\tools\qemu-wsl.sh'
 powershell -NoProfile -ExecutionPolicy Bypass -File platform/bare/qemu-matrix.ps1 -Mode IsrWake
 #>
 param(
-    [ValidateSet('All', 'MmioPos', 'MmioNeg', 'IsrWake', 'Nc1', 'Nc2', 'R1Regression')]
+    [ValidateSet('All', 'MmioPos', 'MmioNeg', 'QlTimerIrq', 'IsrWake', 'Nc1', 'Nc2', 'R1Regression')]
     [string]$Mode = 'All',
     [string]$Ql = '',
     [string]$Qemu = '',
@@ -288,27 +290,37 @@ function Run-Qemu([string]$Elf, [string]$Prefix) {
         )
         Write-Info "qemu-system-arm $($qemuArgs -join ' ')"
         $captured = Invoke-ProcessCapture $qemu.Cmd $qemuArgs
+        $serialText = Get-TextOrEmpty $serial
     }
     else {
+        # WSL wrapper: never hand QEMU a Windows `file:` path. A wrapper that does
+        # not rewrite `file:F:\...` (e.g. a generic .exe forwarder) makes QEMU create
+        # a file with a literal Windows-looking name inside its Linux cwd - which is
+        # whatever directory wsl.exe inherited (the main checkout root) - a stray
+        # untracked file. `-serial stdio` keeps UART bytes in the captured stdout and
+        # semihosting text in stderr, so both channels stay byte-faithful and no path
+        # translation is needed at all.
         $wrapper = ConvertTo-WslPath $qemu.Wrapper
         $qemuArgs = @(
             '-M', 'mps2-an385', '-cpu', 'cortex-m3', '-nographic', '-monitor', 'none',
-            '-serial', "file:$(ConvertTo-WslPath $serial)",
+            '-serial', 'stdio',
             '-semihosting-config', 'enable=on,target=native',
             '-kernel', (ConvertTo-WslPath $Elf)
         )
         Write-Info "wsl -e bash $wrapper $($qemuArgs -join ' ')"
         $captured = Invoke-ProcessCapture 'wsl.exe' (@('-e', 'bash', $wrapper) + $qemuArgs)
+        $serialText = $captured.Stdout
     }
 
     # Keep the three channels on disk so a failure can be re-read without the script.
     Write-TextNoBom $stdoutPath ($captured.Stdout)
     Write-TextNoBom $stderrPath ($captured.Stderr)
+    Write-TextNoBom $serial $serialText
     return [pscustomobject]@{
         Code       = $captured.Code
         Stdout     = $captured.Stdout
         Stderr     = $captured.Stderr
-        Serial     = (Get-TextOrEmpty $serial)
+        Serial     = $serialText
         SerialPath = $serial
         StderrPath = $stderrPath
     }
@@ -422,6 +434,21 @@ function Run-MmioNeg {
     Record 'mmio-neg' ($result.Code -eq 1) 'bus fault -> Default_Handler -> SYS_EXIT(1)'
 }
 
+# S5.3b2: the .ql sample programs Timer0 (CTRL/RELOAD) and NVIC (ISER0/IPR8) through
+# qlrt_mmio_* + the platform timer0 shim, then polls the ISR counter. A pass proves
+# the whole device->NVIC->vector(24)->handler path executed for a program whose
+# source is .ql, not a C fixture. The negative branches of the sample have their own
+# exit codes (8: count != 1, 9: interrupt never arrived), so a stuck IRQ is visible
+# instead of hanging the group.
+function Run-QlTimerIrq {
+    $elf = Build-QlExample (Join-Path $RepoRoot 'examples\bare-mmio\timer0_irq.ql') 'ql-timer-irq'
+    $result = Run-Qemu $elf 'ql-timer-irq'
+    Assert-Check 'ql-timer-irq' 'exit==42' ($result.Code -eq 42) "exit=$($result.Code)"
+    Assert-Check 'ql-timer-irq' 'serial~QLANG-IRQ-OK' ($result.Serial -match 'QLANG-IRQ-OK') "serial=[$($result.Serial.Trim())]"
+    Assert-Check 'ql-timer-irq' 'stderr-empty' ([string]::IsNullOrWhiteSpace($result.Stderr)) "stderr=[$($result.Stderr.Trim())]"
+    Record 'ql-timer-irq' (($result.Code -eq 42) -and ($result.Serial -match 'QLANG-IRQ-OK') -and [string]::IsNullOrWhiteSpace($result.Stderr)) 'device IRQ reached vector slot 24 and the ISR ran once (exit=42, serial=QLANG-IRQ-OK)'
+}
+
 function Run-IsrWake {
     $lib = Get-BareRuntimeLib
     $elf = Build-CFixture -Name 'isr-wake' -Sources (Get-PlatformSources) -RuntimeLib $lib
@@ -485,6 +512,7 @@ switch ($Mode) {
     'All' {
         Invoke-Group 'mmio-pos' { Run-MmioPos }
         Invoke-Group 'mmio-neg' { Run-MmioNeg }
+        Invoke-Group 'ql-timer-irq' { Run-QlTimerIrq }
         Invoke-Group 'isr-wake' { Run-IsrWake }
         Invoke-Group 'nc1' { Run-NegativeControl 'nc1' 1 'PROBE-NC-NO-IRQ PASS (exit 2)' }
         Invoke-Group 'nc2' { Run-NegativeControl 'nc2' 2 'PROBE-NC-NO-WAKE PASS (exit 2)' }
@@ -492,6 +520,7 @@ switch ($Mode) {
     }
     'MmioPos' { Invoke-Group 'mmio-pos' { Run-MmioPos } }
     'MmioNeg' { Invoke-Group 'mmio-neg' { Run-MmioNeg } }
+    'QlTimerIrq' { Invoke-Group 'ql-timer-irq' { Run-QlTimerIrq } }
     'IsrWake' { Invoke-Group 'isr-wake' { Run-IsrWake } }
     'Nc1' { Invoke-Group 'nc1' { Run-NegativeControl 'nc1' 1 'PROBE-NC-NO-IRQ PASS (exit 2)' } }
     'Nc2' { Invoke-Group 'nc2' { Run-NegativeControl 'nc2' 2 'PROBE-NC-NO-WAKE PASS (exit 2)' } }

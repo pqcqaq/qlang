@@ -40,16 +40,25 @@ section + `used` 保留整表。
 # QEMU 在 PATH 或原生 Windows 时
 $env:QLANG_QEMU = 'qemu-system-arm'
 # QEMU 在 WSL 用户态时：写一个转发器（见下方）
-$env:QLANG_QEMU = 'F:\qlang\target\s53b1\tools\qemu-wsl.sh'
+$env:QLANG_QEMU = 'F:\qlang\target\s53b2\tools\qemu-wsl.sh'
 
 powershell -NoProfile -ExecutionPolicy Bypass -File platform/bare/qemu-matrix.ps1 -Mode All
+powershell -NoProfile -ExecutionPolicy Bypass -File platform/bare/qemu-matrix.ps1 -Mode QlTimerIrq
 powershell -NoProfile -ExecutionPolicy Bypass -File platform/bare/qemu-matrix.ps1 -Mode IsrWake
 powershell -NoProfile -ExecutionPolicy Bypass -File platform/bare/qemu-matrix.ps1 -Mode R1Regression `
   -Ql target/debug/ql.exe
 ```
 
-6 组：`MmioPos` / `MmioNeg` / `IsrWake` / `Nc1` / `Nc2` / `R1Regression`。每组同时断言
+7 组：`MmioPos` / `MmioNeg` / `QlTimerIrq` / `IsrWake` / `Nc1` / `Nc2` / `R1Regression`。
+前三组是 **.ql 构建组**：直接对 `examples/bare-mmio/*.ql` 跑
+`ql build --platform thumbv7m --emit exe`，不经过任何 scratch C 夹具；其中
+`QlTimerIrq` 由 `.ql` 编程 Timer0/NVIC，断言真设备中断经向量槽 24 的 handler 计数
+后 exit 42。其余组用本目录 C 夹具。每组同时断言
 **退出码 + semihosting stderr + UART serial** 三通道：
+
+- .ql 资产组的退出码约定：42 正控、1 总线故障负控（`Default_Handler`→`SYS_EXIT(1)`）、
+  7 回读不一致、8 中断计数≠1、9 中断超时；**0 永不作为通过**——运行时 trap 走
+  `SYS_EXIT(0)`，进程照样以 0 退出。
 
 - 运行时的 trap 走 `SYS_EXIT(0)`，进程以 0 退出——只看 exit 会把故障误判成通过；
 - BusFault 负例是 `Default_Handler` → `SYS_EXIT(1)`，serial 必须为空；

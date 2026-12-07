@@ -661,8 +661,9 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
   并断言去掉 `unsafe` 的裸指针解引用仍报 ``dereferencing a raw pointer requires an `unsafe` block``；
   `ql test stdlib` **29 passed / 0 failed**；`check --sync-interfaces stdlib` 22 行 `ok:`、
   `project emit-interface --check stdlib` 21 个 `ok interface`、`ql check stdlib` 0。
-- **未做项。** 语言级通用 `volatile` 不做；裸机 MMIO/ISR 设备 demo 与 QEMU 验收由 S5.3b1
-  补齐（见 §11.8），MPU/哨兵与 SysTick 抢占仍属 S5.3b 其余部分。
+- **未做项。** 语言级通用 `volatile` 不做；裸机 MMIO/ISR 设备 demo 与 QEMU 验收由
+  S5.3b1 补齐（见 §11.8）、`.ql` 源码端到端可执行面由 S5.3b2 补齐（见 §11.9），
+  MPU/哨兵与 SysTick 抢占仍属 S5.3b 其余部分。
 
 ### 11.8 S5.3b1 落地说明（裸机 MMIO + Timer0 ISR 唤醒 + R1 修复，实测于 2026-12-07）
 
@@ -699,6 +700,50 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 - **未做 / 风险。** MPU/栈哨兵未配置；SysTick 抢占未接；ISR 优先级约束靠约定（设备中断
   优先级数值必须大于 PendSV，`0x80` vs `0xE0`），暂未做运行时校验；WSL 用户态 QEMU 需自备
   `LD_LIBRARY_PATH` wrapper。
+
+### 11.9 S5.3b2 落地说明（`.ql` 端到端 MMIO/设备中断验收与退出码约定，实测于 2026-12-07）
+
+- **范围。** S5.3b1 把 MMIO/ISR 做到"平台 C 夹具 + QEMU"；S5.3b2 把同一批验收推进到
+  **用户 `.ql` 源码**这条链路：`examples/bare-mmio/` 的样本用
+  `ql build --platform thumbv7m --emit exe` 直接编出 ARM ELF，不改 ABI、不改
+  `platform/bare/**` 的平台垫片、不依赖任何未提交的 scratch C 文件。C 级
+  `isr-wake`/NC/R1 组仍在 `platform/bare/qemu-matrix.ps1` 里，两套入口互补：`.ql`
+  样本证明"用户源码能用、产物能跑"，C 夹具证明"ISR 唤醒 parked fiber 与 R1 修复"
+  这个语言层暂不可表达的内部契约。
+- **样本与判据（`examples/bare-mmio/`）。**
+  - `positive.ql`：UART0 TX 写 `QLANG-MMIO-OK\n`，回读 `CTRL==1`、`PID0==0x21`；
+    **exit 42**。为什么回读两个寄存器：只写不读分不清"写被丢弃"和"写成功"，
+    PID0 只读标识还能证明访问落在 QEMU 映射的 CMSDK UART 上，而不是被静默吞掉。
+  - `negative.ql`：写未映射 `0x5000_0000` → BusFault → `Default_Handler` →
+    `SYS_EXIT(1)`；**exit 1**，UART 输出必须为空。为什么必须有负控：MMIO 的
+    "成功"极易假阳性，只有故障路径通向可观测退出码，才证明访问真的走了设备总线。
+  - `timer0_irq.ql`：`.ql` 依次调平台垫片 `ql_bare_timer0_prepare/enable_irq/start`
+    （编程 CMSDK Timer0 `CTRL=0x4000_0000`、`RELOAD=0x4000_0008` 与 NVIC
+    `ISER0=0xE000_E100`），轮询 `ql_bare_timer0_interrupt_count()` 看到**恰好 1 次**
+    中断后 `stop`，写 `QLANG-IRQ-OK\n`；**exit 42**。为什么用轮询计数而不是读
+    `INTSTATUS`：计数非 0 才证明设备 IRQ 真的经 NVIC 进了向量槽 24 的 handler，
+    只看到挂起位无法区分"中断被屏蔽"和"中断进过 CPU"。ISR 本体仍在 C 垫片
+    （语言层还没有 IRQ 原语），handler 只清 W1C、计数、停表；"ISR 唤醒 parked
+    fiber"由 C 级 `isr-wake` 组覆盖。
+- **退出码约定（三通道里的第一通道，MUST）。** `42` = 正控通过（MMIO 与 IRQ 两个
+  正样本共用）；`1` = 总线故障负控（`Default_Handler` → `SYS_EXIT(1)`）；`7` =
+  UART `CTRL`/`PID0` 回读不一致（正样本的降级分支）；`8` = 中断计数不等于 1；
+  `9` = 中断超时（自旋 1e7 次，防止 IRQ 丢失时永久挂住）；**`0` 永不作为通过判据**：
+  运行时 trap 走 `SYS_EXIT(0)`，进程照样以 0 退出（S5.3 R3 的教训）。三通道必须
+  一起断言：退出码 + UART 输出（`-serial file:` 或 `stdio`）+ semihosting stderr
+  不得含 `trap`/`stack overflow`/`unimplemented`/`HardFault`。
+- **复现入口。** `crates/ql-cli/tests/bare_mmio_executable.rs`（`#[ignore]`；未设
+  `QLANG_QEMU` 时打印跳过说明并返回，设了就对三个随仓库样本各跑 3 次，另有一个
+  不依赖 QEMU 的静态用例断言 ARM ELF 头与向量槽 11/14/24 均已接线）与
+  `platform/bare/qemu-matrix.ps1` 的 `QlTimerIrq` 组（`-Mode QlTimerIrq`；`All`
+  现在七组）。实测 QEMU 6.2.0 `mps2-an385`/Cortex-M3：`positive` exit 42、UART
+  `QLANG-MMIO-OK`；`negative` exit 1、无输出；`timer0_irq` exit 42、UART
+  `QLANG-IRQ-OK`；stderr 全空，三个样本各 3 次一致。
+- **未做 / 风险。** 语言级 IRQ/park/wake 原语仍缺（`.ql` 里写不了 ISR，槽 24 固定是
+  C handler）；Timer0 `CTRL` 的 IRQEN 位沿用 QEMU 6.2 行为（bit3），真板按 CMSDK
+  TRM 需改 bit1（留 S5.4 真板）；WSL 用户态 QEMU 的 `file:` 路径换算由调用方
+  wrapper 负责，Rust 测试因此用 `-serial stdio` 捕获 UART，避免把路径换算写进
+  测试。
 
 ## 12. 非目标
 - 可增长栈、分段栈、栈复制；"百万任务"类承诺（内存是硬上限，默认 16 KiB/任务）。 - 函数染色、`async` 语法、`Future`/`poll` 生态。
