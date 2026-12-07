@@ -60,8 +60,10 @@ impl Analysis {
 
     /// Return the runtime capabilities currently required by this module.
     ///
-    /// This is a conservative source-ordered summary of the async/runtime surface
-    /// already present in HIR, intended for future driver/codegen/runtime wiring.
+    /// This is a conservative source-ordered summary of the runtime surface already
+    /// present in HIR: `go`/`scope` syntax sugar plus `qlrt_*` extern ABI calls from
+    /// the stdlib. `ql`'s driver/codegen already consume it to pin the runtime ABI
+    /// version a module needs (see ql-runtime `capability.rs`, current ABI v1.6).
     pub fn runtime_requirements(&self) -> &[RuntimeRequirement] {
         &self.runtime_requirements
     }
@@ -84,13 +86,15 @@ impl Analysis {
 
     /// Return the smallest indexed semantic symbol that covers `offset`.
     ///
-    /// This currently stays conservative on purpose:
-    /// - expression queries cover root bindings plus struct fields, unique method members, and
-    ///   enum variant tokens, but still do not model deeper member chains or module-path semantics
+    /// This stays conservative on purpose:
+    /// - expression queries cover root bindings plus struct fields, unique method members,
+    ///   enum variant tokens, trait default methods, Task handle intrinsics and operator
+    ///   protocol methods (`op_add` … `op_ge`), but still do not model deeper member
+    ///   chains or module-path semantics
     /// - builtin types can hover but have no source definition span
-    /// - import aliases are now source-backed within the current file, and local aliases that
-    ///   point at local enum items can forward variant-token queries, but deeper module graphs
-    ///   still are not resolved beyond the imported root binding
+    /// - import aliases are source-backed within the current file, and local aliases that
+    ///   point at local enum items can forward variant-token queries; module graphs are
+    ///   still resolved only to the imported root binding, not beyond it
     pub fn symbol_at(&self, offset: usize) -> Option<HoverInfo> {
         self.index.symbol_at(offset)
     }

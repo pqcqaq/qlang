@@ -217,8 +217,11 @@ impl<'a> RuntimeRequirementCollector<'a> {
         }
     }
 
-    /// ABI v1.3 起 stdlib 通过 `extern` 声明直接调用运行时符号（语言里没有专门语法），
-    /// 因此能力采集除了 `go`/`scope` 语法糖外，还要按 ABI 前缀识别通道、原子与线程。
+    /// 当前 ABI v1.6：stdlib 通过 `extern` 声明直接调用运行时符号（语言里没有专门语法），
+    /// 因此能力采集除了 `go`/`scope` 语法糖外，还要按 ABI 前缀识别通道、原子、线程、io 与 mmio。
+    /// 各前缀族引入版本：`task`/`scope` v1.1，`chan`/`atomic`/`thread` v1.3，`io` v1.4
+    /// （v1.6 增补 io worker 诊断符号），`mmio` v1.5；旧的 `qlrt_async_*` 已随 async 语法一并移除，
+    /// 不再列入前缀表（参见 ql-runtime 的 `capability.rs` 版本记录）。
     fn runtime_callee_capability(&self, callee: ExprId) -> Option<RuntimeCapability> {
         let ExprKind::Name(name) = &self.module.expr(callee).kind else {
             return None;
@@ -254,43 +257,4 @@ impl<'a> RuntimeRequirementCollector<'a> {
 
         span
     }
-
-    #[allow(dead_code)]
-    fn for_await_operator_span(&self, stmt_span: Span) -> Span {
-        let fallback = self.root_span(stmt_span);
-        let Some(stmt_text) = self.source.get(stmt_span.start..stmt_span.end) else {
-            return fallback;
-        };
-
-        let mut offset = skip_whitespace_prefix(stmt_text, 0);
-        let Some(rest) = stmt_text.get(offset..) else {
-            return fallback;
-        };
-        if !rest.starts_with("for") {
-            return fallback;
-        }
-
-        offset += "for".len();
-        offset = skip_whitespace_prefix(stmt_text, offset);
-        let Some(rest) = stmt_text.get(offset..) else {
-            return fallback;
-        };
-        if !rest.starts_with("await") {
-            return fallback;
-        }
-
-        let start = stmt_span.start + offset;
-        Span::new(start, start + "await".len())
-    }
-}
-
-#[allow(dead_code)]
-fn skip_whitespace_prefix(text: &str, mut offset: usize) -> usize {
-    while let Some(ch) = text.get(offset..).and_then(|rest| rest.chars().next()) {
-        if !ch.is_whitespace() {
-            break;
-        }
-        offset += ch.len_utf8();
-    }
-    offset
 }

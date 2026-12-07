@@ -69,6 +69,9 @@ fn dependency_method_hints(
             let TypeExprKind::Named { path, .. } = &extend_block.target.kind else {
                 continue;
             };
+            // typeck 的报错只用裸类型名（如 `String`）当 receiver，所以这里只匹配单段
+            // 命名目标；多段路径（`pkg.Type`）与泛型目标（`Type[T]`）的 extend 块暂时不出
+            // hint——需要先把 receiver 字符串规范化，见 report 的已知缺口。
             let [extended_type] = path.segments.as_slice() else {
                 continue;
             };
