@@ -20,6 +20,17 @@
 //!   链接期的 `undefined reference to qlrt_*` 伪装成用户代码错误（2026-12-07 已两次
 //!   误判）。过期产物在它自己的 target 目录里自动重建一次并打印一行提示；新鲜产物
 //!   直接复用。源码树缺失（发行版/已安装 CLI）时无法判定，按旧行为当作可用；
+//! - 源码 mtime 只是“可能过期”的廉价初筛，不是最终判据：ql-runtime 有按配置门控的
+//!   源码（`foundation` 只在 `cfg(any(feature = "bare", test))` 下编译，裸机
+//!   `fiber/bare/*` 只在 bare 后端编译）。它们在宿主 release 构建里根本不是输入，
+//!   改一次就会让“全部源码 mtime”长期比产物新；只看 mtime 会每次都误报“自动重建
+//!   后仍然过期”，把 `ql test stdlib` 整批打挂（2026-12-07 实测）。所以初筛命中后
+//!   交给 cargo 裁决：cargo 这次没有重编，就说明较新的文件不是本次构建的输入，
+//!   产物对当前配置已是最新，直接复用；真重编过才重新比较 mtime，仍旧才报可操作
+//!   的错误；
+//! - “cargo 确认不需要重建”的产物按 (路径, mtime) 记在进程内缓存：`ql test` 会为
+//!   stdlib 的 29 个测试可执行文件各自解析一次链接输入，没有缓存就会为每个可执行
+//!   文件各起一次 cargo，而这份产物的 mtime 不会再变；
 //! - 显式 `QLANG_RUNTIME_STATICLIB` 覆盖不做新鲜度判定、也不自动重建（用户点名了
 //!   产物，就按用户的来），`--link-input` 更早生效、优先级和去重语义不变；
 //! - 失败信息必须可操作（缺哪个 target、该跑哪条命令），而不是把 clang 的
@@ -97,6 +108,49 @@ fn observe_runtime_capabilities(capabilities: &[RuntimeCapability]) {
     }
 }
 
+/// cargo 已经确认“这份产物对当前构建配置是最新的”的进程内缓存，键是 (产物路径,
+/// 产物 mtime)。
+///
+/// 它防的是重复起 cargo 而不是重复出错：`ql test stdlib` 会为 29 个测试可执行文件
+/// 各自解析一次链接输入，而 mtime 初筛看到的那份“较新源码”在宿主 release 构建里
+/// 永远不是输入，所以初筛会一直命中；没有缓存就要为每个可执行文件各起一次 cargo。
+/// mtime 参与匹配，产物一旦被重建（mtime 变化）缓存自动失效。
+static CARGO_CONFIRMED_FRESH_RUNTIME_STATICLIBS: OnceLock<Mutex<Vec<(PathBuf, SystemTime)>>> =
+    OnceLock::new();
+
+fn cargo_confirmed_fresh_runtime_staticlib(staticlib: &Path) -> bool {
+    let Ok(modified) = fs::metadata(staticlib).and_then(|metadata| metadata.modified()) else {
+        return false;
+    };
+    CARGO_CONFIRMED_FRESH_RUNTIME_STATICLIBS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .map(|confirmed| {
+            confirmed
+                .iter()
+                .any(|(path, mtime)| path == staticlib && *mtime == modified)
+        })
+        .unwrap_or(false)
+}
+
+fn remember_cargo_confirmed_fresh_runtime_staticlib(staticlib: &Path) {
+    let Ok(modified) = fs::metadata(staticlib).and_then(|metadata| metadata.modified()) else {
+        return;
+    };
+    let Ok(mut confirmed) = CARGO_CONFIRMED_FRESH_RUNTIME_STATICLIBS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+    else {
+        return;
+    };
+    if !confirmed
+        .iter()
+        .any(|(path, mtime)| path == staticlib && *mtime == modified)
+    {
+        confirmed.push((staticlib.to_path_buf(), modified));
+    }
+}
+
 /// 驱动回调实现：按目标平台与分析出的能力返回要追加到链接命令末尾的静态库路径。
 ///
 /// `NoLink` 阶段只记录能力并返回空列表（驱动会忽略返回值）；`Link` 阶段把记录到的
@@ -163,7 +217,7 @@ pub(crate) fn resolve_runtime_link_inputs(
             })?;
             let target_dir = build_target_dir(&root);
             build_runtime_staticlib(&root, &target_dir, &target, &ability)
-                .map(|staticlib| vec![staticlib])
+                .map(|outcome| vec![outcome.staticlib])
         }
     }
 }
@@ -406,6 +460,16 @@ struct StaleRuntimeStaticlib {
     newest_source: PathBuf,
 }
 
+/// 一次 cargo 构建的结论。
+struct RuntimeBuildOutcome {
+    /// 构建后定位到的产物（候选里第一个存在的文件）。
+    staticlib: PathBuf,
+    /// 这次构建是否真的重写了产物。`false` 表示 cargo 判定 Fresh、没有重编——
+    /// 这是比源码 mtime 初筛更权威的证据：rustc 重编一定会重写产物，产物 mtime
+    /// 没前进就是没重编，初筛命中的“较新文件”不属于本次构建输入。
+    cargo_recompiled: bool,
+}
+
 /// 判断已有构建产物是否旧于 ql-runtime 源码。
 ///
 /// 只比较修改时间，不记源哈希：源码树缺失（发行版、已安装 CLI）时无从判断，按旧的
@@ -486,6 +550,11 @@ fn record_newest_file_tree(directory: &Path, newest: &mut Option<(SystemTime, Pa
 
 /// 过期产物的自动重建：必须写回产物所在的那个 target 目录，而不是另找目录构建
 /// ——否则下一次查找仍会先命中旧产物，陷入“每次都重建、却一直用旧的”。
+///
+/// “过期”只是初筛。真正决定要不要报错的是 cargo 这次有没有重编：ql-runtime 里
+/// 有一部分源码只在别的配置下编译（`foundation` 要 bare/test，`fiber/bare/*` 要
+/// bare），它们比产物新是常态，却不是宿主静态库的输入。cargo 没重编就说明初筛
+/// 命中的文件与这份产物无关，复用即可。
 fn rebuild_stale_runtime_staticlib(
     stale: &StaleRuntimeStaticlib,
     target_dir: &Path,
@@ -496,22 +565,63 @@ fn rebuild_stale_runtime_staticlib(
         // 产物在、源码树不在：无法重建，按“源码未知 = 复用”的旧行为继续。
         return Ok(stale.staticlib.clone());
     };
-    eprintln!(
-        "note: 已有 {RUNTIME_STATICLIB_FILE_NAME} 比 ql-runtime 源码旧，自动重新构建：{}（最新源码 {}）",
-        stale.staticlib.display(),
-        stale.newest_source.display()
-    );
-    let rebuilt = build_runtime_staticlib(&root, target_dir, target, ability)?;
-    if let Some(still_stale) = stale_runtime_staticlib(&rebuilt, target_dir) {
-        return Err(format!(
+    // 同一进程里 cargo 已经确认过这份产物不需要重建（例如 `ql test stdlib` 的后续
+    // 测试可执行文件）：不再重复起 cargo。
+    if cargo_confirmed_fresh_runtime_staticlib(&stale.staticlib) {
+        return Ok(stale.staticlib.clone());
+    }
+    let outcome = build_runtime_staticlib(&root, target_dir, target, ability)?;
+    if outcome.cargo_recompiled {
+        eprintln!(
+            "note: 已有 {RUNTIME_STATICLIB_FILE_NAME} 比 ql-runtime 源码旧，自动重新构建：{}（最新源码 {}）",
+            outcome.staticlib.display(),
+            stale.newest_source.display()
+        );
+    } else {
+        // 说清“为什么判旧却不重建”，否则用户会以为产物被静默复用了。
+        eprintln!(
+            "note: {RUNTIME_STATICLIB_FILE_NAME} 比 ql-runtime 里较新的文件旧（如 {}），\
+             但 cargo 确认它们不属于本次构建（多由 cfg 门控的 bare/test 模块造成），\
+             复用现有产物：{}",
+            stale.newest_source.display(),
+            outcome.staticlib.display()
+        );
+    }
+    let still_stale = if outcome.cargo_recompiled {
+        stale_runtime_staticlib(&outcome.staticlib, target_dir)
+    } else {
+        None
+    };
+    let rebuilt = accept_runtime_staticlib_after_build(&outcome, still_stale)?;
+    if !outcome.cargo_recompiled {
+        remember_cargo_confirmed_fresh_runtime_staticlib(&rebuilt);
+    }
+    Ok(rebuilt)
+}
+
+/// 重建后的最终判定（纯函数，便于单测）。
+///
+/// cargo 没有重编时，初筛结论一定作废：cargo 只在本构建配置的全部输入都没变时才
+/// 跳过重编，cfg 门控的源码本就不在输入集合里。cargo 真重编过时，产物必须不旧于
+/// 最新源码；仍旧说明“重编了但产物没变新”是环境异常（写入被拦截、产物被别处
+/// 覆盖等），这时给出可操作的错误，而不是静默复用一份时间戳可疑的产物。
+fn accept_runtime_staticlib_after_build(
+    outcome: &RuntimeBuildOutcome,
+    still_stale: Option<StaleRuntimeStaticlib>,
+) -> Result<PathBuf, String> {
+    if !outcome.cargo_recompiled {
+        return Ok(outcome.staticlib.clone());
+    }
+    match still_stale {
+        None => Ok(outcome.staticlib.clone()),
+        Some(still_stale) => Err(format!(
             "自动重建后 {RUNTIME_STATICLIB_FILE_NAME} 仍然比源码旧：{}（最新源码 {}）。\
              请删除该产物后重试，或用 `{RUNTIME_STATICLIB_ENV}=<libql_runtime.a 路径>` \
              指定一个已构建的静态库",
             still_stale.staticlib.display(),
             still_stale.newest_source.display()
-        ));
+        )),
     }
-    Ok(rebuilt)
 }
 
 /// 首次现场构建写进哪里：优先工程自己的 `CARGO_TARGET_DIR`（与查找顺序一致，
@@ -539,13 +649,25 @@ fn absolute_dir(path: &Path) -> PathBuf {
 /// 构建运行时静态库。产物过期时在产物所在的 target 目录里重建；源码树存在但没有
 /// 产物时做首次构建。裸机目标在同一 target 目录下按 `thumbv7m-none-eabi` + bare
 /// 后端构建。构建失败时把 cargo 的关键输出拼进错误，保证诊断可操作。
+///
+/// 返回值里的 `cargo_recompiled` 用来区分“cargo 真的重编了”和“cargo 判定 Fresh
+/// 直接跳过”：后者说明源码 mtime 初筛命中的较新文件不在本构建配置的输入里。
 fn build_runtime_staticlib(
     root: &Path,
     target_dir: &Path,
     target: &RuntimeTarget,
     ability: &str,
-) -> Result<PathBuf, String> {
+) -> Result<RuntimeBuildOutcome, String> {
     let target_dir = absolute_dir(target_dir);
+    // 构建前记下 cargo 即将写的那份产物的 mtime；构建后没前进即 Fresh。
+    let output_before = runtime_staticlib_candidates(&target_dir, target)
+        .into_iter()
+        .next()
+        .and_then(|candidate| {
+            fs::metadata(&candidate)
+                .and_then(|metadata| metadata.modified())
+                .ok()
+        });
 
     let mut command = Command::new(cargo_program());
     command
@@ -612,7 +734,19 @@ fn build_runtime_staticlib(
                 target.label()
             )
         })?;
-    Ok(staticlib)
+    let output_after = fs::metadata(&staticlib)
+        .and_then(|metadata| metadata.modified())
+        .ok();
+    // 读不到 mtime（第一次构建的产物刚生成、某些文件系统精度不足等）按“重编”处理：
+    // 宁可多报一次可操作错误，也不要把可疑产物当成新鲜产物复用。
+    let cargo_recompiled = match (output_before, output_after) {
+        (Some(before), Some(after)) => before != after,
+        _ => true,
+    };
+    Ok(RuntimeBuildOutcome {
+        staticlib,
+        cargo_recompiled,
+    })
 }
 
 /// 现场构建用的 cargo 可执行文件：尊重 `CARGO`（cargo 自己会给子进程设置），
