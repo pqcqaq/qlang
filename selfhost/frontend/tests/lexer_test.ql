@@ -10,6 +10,10 @@
 // the reference stores in `Token::text` (`Int` keeps the literal spelling,
 // `Ident` drops the backticks of an escaped identifier, strings decode escapes).
 //
+// The literal cases added with the L4 slice (`target/l4/report.md`) follow the
+// same transcription: escapes, end-of-file recovery, format strings, and the
+// DP3 byte model's non-ASCII escape deviation.
+//
 // Qlang string literals do not run escape sequences, so every source that needs
 // a backslash, a control byte or a non-ASCII byte is built byte by byte through
 // `std.out.Line`, exactly like the library builds diagnostic text.
@@ -580,6 +584,313 @@ fn check_format_string() -> Int {
     return failures
 }
 
+/// `\r` decodes, and `\xNN` is accepted at both ends of its ASCII range:
+/// `\x00` keeps the NUL inside the text and `\x7F` is the highest allowed byte.
+fn check_string_more_escapes() -> Int {
+    var failures: Int = 0
+    var builder: Line = line_new()
+    let wrote_open: Int = builder.byte(34)
+    let wrote_bs_cr: Int = builder.byte(92)
+    let wrote_cr: Int = builder.byte(114)
+    let wrote_bs_nul: Int = builder.byte(92)
+    let wrote_x_nul: Int = builder.byte(120)
+    let wrote_zero_1: Int = builder.byte(48)
+    let wrote_zero_2: Int = builder.byte(48)
+    let wrote_bs_lf: Int = builder.byte(92)
+    let wrote_x_lf: Int = builder.byte(120)
+    let wrote_zero_3: Int = builder.byte(48)
+    let wrote_a: Int = builder.byte(65)
+    let wrote_bs_del: Int = builder.byte(92)
+    let wrote_x_del: Int = builder.byte(120)
+    let wrote_seven: Int = builder.byte(55)
+    let wrote_f: Int = builder.byte(70)
+    let wrote_close: Int = builder.byte(34)
+    let source: String = builder.finish()
+    var text_builder: Line = line_new()
+    let wrote_text_cr: Int = text_builder.byte(13)
+    let wrote_text_nul: Int = text_builder.byte(0)
+    let wrote_text_lf: Int = text_builder.byte(10)
+    let wrote_text_del: Int = text_builder.byte(127)
+    let expected: String = text_builder.finish()
+    var output: LexOutput = lex_new()
+    let count: Int = output.lex_all(source.view())
+    failures = failures + check(count == 2)
+    failures = failures + check(output.error_count() == 0)
+    failures = failures + check_token(token_kind_name(output.token_kind(0)), output.token_start(0), output.token_end(0), output.token_text(source.view(), 0), "String", 0, 16, expected)
+    failures = failures + check_token(token_kind_name(output.token_kind(1)), output.token_start(1), output.token_end(1), output.token_text(source.view(), 1), "Eof", 16, 16, "")
+    output.free()
+    let freed_source: Int = free_string(source)
+    return failures
+}
+
+/// A raw line break inside a string is content: only a backslash before a line
+/// break is rejected, so both LF and CR reach `Token::text` unchanged.
+fn check_string_literal_line_breaks() -> Int {
+    var failures: Int = 0
+    var builder: Line = line_new()
+    let wrote_open: Int = builder.byte(34)
+    let wrote_a: Int = builder.byte(97)
+    let wrote_lf: Int = builder.byte(10)
+    let wrote_b: Int = builder.byte(98)
+    let wrote_cr: Int = builder.byte(13)
+    let wrote_c: Int = builder.byte(99)
+    let wrote_close: Int = builder.byte(34)
+    let source: String = builder.finish()
+    var text_builder: Line = line_new()
+    let wrote_text_a: Int = text_builder.byte(97)
+    let wrote_text_lf: Int = text_builder.byte(10)
+    let wrote_text_b: Int = text_builder.byte(98)
+    let wrote_text_cr: Int = text_builder.byte(13)
+    let wrote_text_c: Int = text_builder.byte(99)
+    let expected: String = text_builder.finish()
+    var output: LexOutput = lex_new()
+    let count: Int = output.lex_all(source.view())
+    failures = failures + check(count == 2)
+    failures = failures + check(output.error_count() == 0)
+    failures = failures + check_token(token_kind_name(output.token_kind(0)), output.token_start(0), output.token_end(0), output.token_text(source.view(), 0), "String", 0, 7, expected)
+    failures = failures + check_token(token_kind_name(output.token_kind(1)), output.token_start(1), output.token_end(1), output.token_text(source.view(), 1), "Eof", 7, 7, "")
+    output.free()
+    let freed_source: Int = free_string(source)
+    return failures
+}
+
+/// A literal that runs out of input is one unterminated diagnostic spanning the
+/// whole literal: after a body, right after a backslash, behind `f`, and after
+/// a truncated `\x` escape.
+fn check_string_at_end_of_file() -> Int {
+    var failures: Int = 0
+    var body_builder: Line = line_new()
+    let wrote_body_open: Int = body_builder.byte(34)
+    let wrote_body_text: Int = body_builder.text("abc")
+    let wrote_body_bs: Int = body_builder.byte(92)
+    let body_source: String = body_builder.finish()
+    var body_output: LexOutput = lex_new()
+    let body_count: Int = body_output.lex_all(body_source.view())
+    failures = failures + check(body_count == 1)
+    failures = failures + check(body_output.error_count() == 1)
+    failures = failures + check_error(lex_error_code(0), body_output.error_start(0), body_output.error_end(0), body_output.error_message(0), "E-LEX-1", 0, 5, "unterminated string literal")
+    failures = failures + check_token(token_kind_name(body_output.token_kind(0)), body_output.token_start(0), body_output.token_end(0), body_output.token_text(body_source.view(), 0), "Eof", 5, 5, "")
+    body_output.free()
+    let freed_body_source: Int = free_string(body_source)
+    var escape_builder: Line = line_new()
+    let wrote_escape_open: Int = escape_builder.byte(34)
+    let wrote_escape_a: Int = escape_builder.byte(97)
+    let wrote_escape_bs: Int = escape_builder.byte(92)
+    let escape_source: String = escape_builder.finish()
+    var escape_output: LexOutput = lex_new()
+    let escape_count: Int = escape_output.lex_all(escape_source.view())
+    failures = failures + check(escape_count == 1)
+    failures = failures + check(escape_output.error_count() == 1)
+    failures = failures + check_error(lex_error_code(0), escape_output.error_start(0), escape_output.error_end(0), escape_output.error_message(0), "E-LEX-1", 0, 3, "unterminated string literal")
+    failures = failures + check_token(token_kind_name(escape_output.token_kind(0)), escape_output.token_start(0), escape_output.token_end(0), escape_output.token_text(escape_source.view(), 0), "Eof", 3, 3, "")
+    escape_output.free()
+    let freed_escape_source: Int = free_string(escape_source)
+    var format_builder: Line = line_new()
+    let wrote_format_f: Int = format_builder.byte(102)
+    let wrote_format_open: Int = format_builder.byte(34)
+    let wrote_format_text: Int = format_builder.text("abc")
+    let format_source: String = format_builder.finish()
+    var format_output: LexOutput = lex_new()
+    let format_count: Int = format_output.lex_all(format_source.view())
+    failures = failures + check(format_count == 1)
+    failures = failures + check(format_output.error_count() == 1)
+    failures = failures + check_error(lex_error_code(0), format_output.error_start(0), format_output.error_end(0), format_output.error_message(0), "E-LEX-1", 0, 5, "unterminated string literal")
+    failures = failures + check_token(token_kind_name(format_output.token_kind(0)), format_output.token_start(0), format_output.token_end(0), format_output.token_text(format_source.view(), 0), "Eof", 5, 5, "")
+    format_output.free()
+    let freed_format_source: Int = free_string(format_source)
+    var hex_builder: Line = line_new()
+    let wrote_hex_open: Int = hex_builder.byte(34)
+    let wrote_hex_bs: Int = hex_builder.byte(92)
+    let wrote_hex_x: Int = hex_builder.byte(120)
+    let wrote_hex_digit: Int = hex_builder.byte(49)
+    let hex_source: String = hex_builder.finish()
+    var hex_output: LexOutput = lex_new()
+    let hex_count: Int = hex_output.lex_all(hex_source.view())
+    failures = failures + check(hex_count == 1)
+    failures = failures + check(hex_output.error_count() == 1)
+    failures = failures + check_error(lex_error_code(0), hex_output.error_start(0), hex_output.error_end(0), hex_output.error_message(0), "E-LEX-1", 1, 4, incomplete_hex_expected())
+    failures = failures + check_token(token_kind_name(hex_output.token_kind(0)), hex_output.token_start(0), hex_output.token_end(0), hex_output.token_text(hex_source.view(), 0), "Eof", 4, 4, "")
+    hex_output.free()
+    let freed_hex_source: Int = free_string(hex_source)
+    return failures
+}
+
+/// `/` inside a string is content: comment dispatch only sees `/` at a token
+/// boundary, so `"//"` and `"/*"` are ordinary literals.
+fn check_slashes_are_string_content() -> Int {
+    var failures: Int = 0
+    var line_builder: Line = line_new()
+    let wrote_line_open: Int = line_builder.byte(34)
+    let wrote_line_slash1: Int = line_builder.byte(47)
+    let wrote_line_slash2: Int = line_builder.byte(47)
+    let wrote_line_close: Int = line_builder.byte(34)
+    let line_source: String = line_builder.finish()
+    var line_output: LexOutput = lex_new()
+    let line_count: Int = line_output.lex_all(line_source.view())
+    failures = failures + check(line_count == 2)
+    failures = failures + check(line_output.error_count() == 0)
+    failures = failures + check_token(token_kind_name(line_output.token_kind(0)), line_output.token_start(0), line_output.token_end(0), line_output.token_text(line_source.view(), 0), "String", 0, 4, "//")
+    line_output.free()
+    let freed_line_source: Int = free_string(line_source)
+    var block_builder: Line = line_new()
+    let wrote_block_open: Int = block_builder.byte(34)
+    let wrote_block_slash: Int = block_builder.byte(47)
+    let wrote_block_star: Int = block_builder.byte(42)
+    let wrote_block_close: Int = block_builder.byte(34)
+    let block_source: String = block_builder.finish()
+    var block_output: LexOutput = lex_new()
+    let block_count: Int = block_output.lex_all(block_source.view())
+    failures = failures + check(block_count == 2)
+    failures = failures + check(block_output.error_count() == 0)
+    failures = failures + check_token(token_kind_name(block_output.token_kind(0)), block_output.token_start(0), block_output.token_end(0), block_output.token_text(block_source.view(), 0), "String", 0, 4, "/*")
+    block_output.free()
+    let freed_block_source: Int = free_string(block_source)
+    return failures
+}
+
+/// Literals can sit next to each other: `"a"f"b"` is a string then a format
+/// string, and `af"x"` is the identifier `af` then a string (the `f` prefix
+/// only counts at a token boundary).
+fn check_adjacent_literals() -> Int {
+    var failures: Int = 0
+    var pair_builder: Line = line_new()
+    let wrote_pair_open1: Int = pair_builder.byte(34)
+    let wrote_pair_a: Int = pair_builder.byte(97)
+    let wrote_pair_close1: Int = pair_builder.byte(34)
+    let wrote_pair_f: Int = pair_builder.byte(102)
+    let wrote_pair_open2: Int = pair_builder.byte(34)
+    let wrote_pair_b: Int = pair_builder.byte(98)
+    let wrote_pair_close2: Int = pair_builder.byte(34)
+    let pair_source: String = pair_builder.finish()
+    var pair_output: LexOutput = lex_new()
+    let pair_count: Int = pair_output.lex_all(pair_source.view())
+    failures = failures + check(pair_count == 3)
+    failures = failures + check(pair_output.error_count() == 0)
+    failures = failures + check_token(token_kind_name(pair_output.token_kind(0)), pair_output.token_start(0), pair_output.token_end(0), pair_output.token_text(pair_source.view(), 0), "String", 0, 3, "a")
+    failures = failures + check_token(token_kind_name(pair_output.token_kind(1)), pair_output.token_start(1), pair_output.token_end(1), pair_output.token_text(pair_source.view(), 1), "FormatString", 3, 7, "b")
+    failures = failures + check_token(token_kind_name(pair_output.token_kind(2)), pair_output.token_start(2), pair_output.token_end(2), pair_output.token_text(pair_source.view(), 2), "Eof", 7, 7, "")
+    pair_output.free()
+    let freed_pair_source: Int = free_string(pair_source)
+    var ident_builder: Line = line_new()
+    let wrote_ident_a: Int = ident_builder.byte(97)
+    let wrote_ident_f: Int = ident_builder.byte(102)
+    let wrote_ident_open: Int = ident_builder.byte(34)
+    let wrote_ident_x: Int = ident_builder.byte(120)
+    let wrote_ident_close: Int = ident_builder.byte(34)
+    let ident_source: String = ident_builder.finish()
+    var ident_output: LexOutput = lex_new()
+    let ident_count: Int = ident_output.lex_all(ident_source.view())
+    failures = failures + check(ident_count == 3)
+    failures = failures + check(ident_output.error_count() == 0)
+    failures = failures + check_token(token_kind_name(ident_output.token_kind(0)), ident_output.token_start(0), ident_output.token_end(0), ident_output.token_text(ident_source.view(), 0), "Ident", 0, 2, "af")
+    failures = failures + check_token(token_kind_name(ident_output.token_kind(1)), ident_output.token_start(1), ident_output.token_end(1), ident_output.token_text(ident_source.view(), 1), "String", 2, 5, "x")
+    failures = failures + check_token(token_kind_name(ident_output.token_kind(2)), ident_output.token_start(2), ident_output.token_end(2), ident_output.token_text(ident_source.view(), 2), "Eof", 5, 5, "")
+    ident_output.free()
+    let freed_ident_source: Int = free_string(ident_source)
+    return failures
+}
+
+/// `f""` is an empty format string, and an escape error inside one spans the
+/// escape only before the malformed literal is skipped.
+fn check_format_string_diagnostics() -> Int {
+    var failures: Int = 0
+    var empty_builder: Line = line_new()
+    let wrote_empty_f: Int = empty_builder.byte(102)
+    let wrote_empty_open: Int = empty_builder.byte(34)
+    let wrote_empty_close: Int = empty_builder.byte(34)
+    let empty_source: String = empty_builder.finish()
+    var empty_output: LexOutput = lex_new()
+    let empty_count: Int = empty_output.lex_all(empty_source.view())
+    failures = failures + check(empty_count == 2)
+    failures = failures + check(empty_output.error_count() == 0)
+    failures = failures + check_token(token_kind_name(empty_output.token_kind(0)), empty_output.token_start(0), empty_output.token_end(0), empty_output.token_text(empty_source.view(), 0), "FormatString", 0, 3, "")
+    empty_output.free()
+    let freed_empty_source: Int = free_string(empty_source)
+    var bad_builder: Line = line_new()
+    let wrote_bad_f: Int = bad_builder.byte(102)
+    let wrote_bad_open: Int = bad_builder.byte(34)
+    let wrote_bad_a: Int = bad_builder.byte(97)
+    let wrote_bad_bs: Int = bad_builder.byte(92)
+    let wrote_bad_q: Int = bad_builder.byte(113)
+    let wrote_bad_b: Int = bad_builder.byte(98)
+    let wrote_bad_close: Int = bad_builder.byte(34)
+    let bad_source: String = bad_builder.finish()
+    var bad_output: LexOutput = lex_new()
+    let bad_count: Int = bad_output.lex_all(bad_source.view())
+    failures = failures + check(bad_count == 1)
+    failures = failures + check(bad_output.error_count() == 1)
+    failures = failures + check_error(lex_error_code(0), bad_output.error_start(0), bad_output.error_end(0), bad_output.error_message(0), "E-LEX-1", 3, 5, unknown_escape_expected(113))
+    failures = failures + check_token(token_kind_name(bad_output.token_kind(0)), bad_output.token_start(0), bad_output.token_end(0), bad_output.token_text(bad_source.view(), 0), "Eof", 7, 7, "")
+    bad_output.free()
+    let freed_bad_source: Int = free_string(bad_source)
+    return failures
+}
+
+/// `\x00` decodes to a NUL the text keeps, and a non-hex digit ends `\xNN`
+/// early as the incomplete-escape diagnostic even when more input follows.
+fn check_hex_escape_edges() -> Int {
+    var failures: Int = 0
+    var nul_builder: Line = line_new()
+    let wrote_nul_open: Int = nul_builder.byte(34)
+    let wrote_nul_bs: Int = nul_builder.byte(92)
+    let wrote_nul_x: Int = nul_builder.byte(120)
+    let wrote_nul_zero1: Int = nul_builder.byte(48)
+    let wrote_nul_zero2: Int = nul_builder.byte(48)
+    let wrote_nul_close: Int = nul_builder.byte(34)
+    let nul_source: String = nul_builder.finish()
+    var nul_text: Line = line_new()
+    let wrote_nul_text: Int = nul_text.byte(0)
+    let nul_expected: String = nul_text.finish()
+    var nul_output: LexOutput = lex_new()
+    let nul_count: Int = nul_output.lex_all(nul_source.view())
+    failures = failures + check(nul_count == 2)
+    failures = failures + check(nul_output.error_count() == 0)
+    failures = failures + check_token(token_kind_name(nul_output.token_kind(0)), nul_output.token_start(0), nul_output.token_end(0), nul_output.token_text(nul_source.view(), 0), "String", 0, 6, nul_expected)
+    nul_output.free()
+    let freed_nul_source: Int = free_string(nul_source)
+    var short_builder: Line = line_new()
+    let wrote_short_open: Int = short_builder.byte(34)
+    let wrote_short_bs: Int = short_builder.byte(92)
+    let wrote_short_x: Int = short_builder.byte(120)
+    let wrote_short_digit: Int = short_builder.byte(52)
+    let wrote_short_z: Int = short_builder.byte(122)
+    let wrote_short_close: Int = short_builder.byte(34)
+    let short_source: String = short_builder.finish()
+    var short_output: LexOutput = lex_new()
+    let short_count: Int = short_output.lex_all(short_source.view())
+    failures = failures + check(short_count == 1)
+    failures = failures + check(short_output.error_count() == 1)
+    failures = failures + check_error(lex_error_code(0), short_output.error_start(0), short_output.error_end(0), short_output.error_message(0), "E-LEX-1", 1, 4, incomplete_hex_expected())
+    failures = failures + check_token(token_kind_name(short_output.token_kind(0)), short_output.token_start(0), short_output.token_end(0), short_output.token_text(short_source.view(), 0), "Eof", 6, 6, "")
+    short_output.free()
+    let freed_short_source: Int = free_string(short_source)
+    return failures
+}
+
+/// DP3 byte model: an unknown escape whose escaped byte is non-ASCII reports
+/// that one byte and is cleaned up like any other malformed literal. The
+/// reference decodes the codepoint, so it spans all of its UTF-8 bytes (1..4
+/// here) and its message carries the character instead of the raw byte.
+fn check_non_ascii_escape_bytes() -> Int {
+    var failures: Int = 0
+    var builder: Line = line_new()
+    let wrote_open: Int = builder.byte(34)
+    let wrote_bs: Int = builder.byte(92)
+    let wrote_lead: Int = builder.byte(195)
+    let wrote_continuation: Int = builder.byte(169)
+    let wrote_close: Int = builder.byte(34)
+    let source: String = builder.finish()
+    var output: LexOutput = lex_new()
+    let count: Int = output.lex_all(source.view())
+    failures = failures + check(count == 1)
+    failures = failures + check(output.error_count() == 1)
+    failures = failures + check_error(lex_error_code(0), output.error_start(0), output.error_end(0), output.error_message(0), "E-LEX-1", 1, 3, unknown_escape_expected(195))
+    failures = failures + check_token(token_kind_name(output.token_kind(0)), output.token_start(0), output.token_end(0), output.token_text(source.view(), 0), "Eof", 5, 5, "")
+    output.free()
+    let freed_source: Int = free_string(source)
+    return failures
+}
+
 /// A small T0-shaped program: the token stream a real file starts with, plus
 /// the line comment that becomes trivia.
 fn check_snippet() -> Int {
@@ -703,6 +1014,14 @@ fn main() -> Int {
     failures = failures + check_escaped_identifiers()
     failures = failures + check_escaped_identifier_errors()
     failures = failures + check_format_string()
+    failures = failures + check_string_more_escapes()
+    failures = failures + check_string_literal_line_breaks()
+    failures = failures + check_string_at_end_of_file()
+    failures = failures + check_slashes_are_string_content()
+    failures = failures + check_adjacent_literals()
+    failures = failures + check_format_string_diagnostics()
+    failures = failures + check_hex_escape_edges()
+    failures = failures + check_non_ascii_escape_bytes()
     failures = failures + check_snippet()
     failures = failures + check_non_ascii_bytes()
     failures = failures + check_error_codes()

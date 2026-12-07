@@ -11,13 +11,16 @@
 // Byte model / DP3. `std.string` never decodes UTF-8, so the port works on
 // bytes. For ASCII sources (every fixture in the tracked corpus outside
 // comments and string contents) that is byte-for-byte the reference behaviour.
-// The two deliberate deviations are listed in the slice report:
+// The three deliberate deviations are listed in the slice report:
 //
 //   * identifier classification is ASCII-only, so a non-ASCII codepoint is not
 //     an identifier character (reference: Unicode `is_alphabetic`);
 //   * a non-ASCII byte reached outside comments/strings is one
 //     `unexpected character` diagnostic per byte, and the message carries the
 //     raw byte rather than the decoded codepoint.
+//   * string literals are byte arrays: an unknown escape whose escaped byte is
+//     non-ASCII reports that byte in the message with a one-byte span, where
+//     the reference decodes the codepoint and spans its UTF-8 sequence.
 //
 // Text is not stored per token: a token is `kind + span`, and `token_text`
 // slices/decodes on demand, so the lexer itself allocates only for growing the
