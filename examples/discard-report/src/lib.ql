@@ -68,7 +68,7 @@ fn main() -> Int {
     at(values, 0);
     var slots: Vec[Int] = Vec.new(1)
     slots.push(5)
-    slots.at(0);
+    slots.get(0);
     slots.pop();
     slots.free()
     return DROPS
