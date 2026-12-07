@@ -68,6 +68,7 @@ pub(crate) fn shadow_dependency_iterable_pattern(
         | ql_ast::PatternKind::String(_)
         | ql_ast::PatternKind::Bool(_)
         | ql_ast::PatternKind::NoneLiteral
+        | ql_ast::PatternKind::Range { .. }
         | ql_ast::PatternKind::Wildcard => {}
         ql_ast::PatternKind::Or(alternatives) => {
             for alternative in alternatives {

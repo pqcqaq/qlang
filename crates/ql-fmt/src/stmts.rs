@@ -239,6 +239,15 @@ pub(crate) fn format_pattern(pattern: &Pattern, out: &mut String) {
             has_rest,
         } => format_struct_pattern(path, fields, *has_rest, out),
         PatternKind::Integer(value) => out.push_str(value),
+        PatternKind::Range { start, end } => {
+            if let Some(start) = start {
+                out.push_str(start);
+            }
+            out.push_str("..");
+            if let Some(end) = end {
+                out.push_str(end);
+            }
+        }
         PatternKind::String(value) => {
             out.push('"');
             write_string_literal_body(value, out);

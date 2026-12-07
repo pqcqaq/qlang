@@ -559,6 +559,7 @@ fn dependency_import_occurrence_in_pattern(
         | ql_ast::PatternKind::String(_)
         | ql_ast::PatternKind::Bool(_)
         | ql_ast::PatternKind::NoneLiteral
+        | ql_ast::PatternKind::Range { .. }
         | ql_ast::PatternKind::Wildcard => None,
         ql_ast::PatternKind::Or(alternatives) => alternatives
             .iter()

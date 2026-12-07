@@ -163,6 +163,7 @@ fn collect_pattern_references(
         | PatternKind::String(_)
         | PatternKind::Bool(_)
         | PatternKind::NoneLiteral
+        | PatternKind::Range { .. }
         | PatternKind::Wildcard => {}
         PatternKind::Or(alternatives) => {
             for alternative in alternatives {
@@ -388,6 +389,7 @@ fn collect_pattern_bindings(pattern: &Pattern, bound_names: &mut Vec<String>) {
         | PatternKind::String(_)
         | PatternKind::Bool(_)
         | PatternKind::NoneLiteral
+        | PatternKind::Range { .. }
         | PatternKind::Wildcard => {}
         PatternKind::Or(alternatives) => {
             for alternative in alternatives {

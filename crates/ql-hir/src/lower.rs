@@ -555,6 +555,15 @@ impl Lowerer {
                 has_rest: *has_rest,
             },
             ast::PatternKind::Integer(value) => PatternKind::Integer(value.clone()),
+            // 非 match 顶层的区间模式无法降级成守卫：报诊断后按通配符处理，
+            // 使类型检查/MIR 仍能往下走并给出后续诊断。
+            ast::PatternKind::Range { .. } => {
+                self.module.record_pattern_diagnostic(
+                    pattern.span,
+                    "range patterns are only supported at the top level of a match arm",
+                );
+                PatternKind::Wildcard
+            }
             ast::PatternKind::String(value) => PatternKind::String(value.clone()),
             ast::PatternKind::Bool(value) => PatternKind::Bool(*value),
             ast::PatternKind::NoneLiteral => PatternKind::NoneLiteral,
@@ -700,8 +709,8 @@ impl Lowerer {
     ///
     /// 编译策略：或模式在 HIR 降级阶段就展开成多个 HIR 分支（每个分支有自己的
     /// 作用域，源码 body 按分支各降级一次，运行时按书写顺序短路）。因此 MIR 及
-    /// 之后的阶段只看到普通模式，不需要认识或模式。展开前先检查各备选绑定的名字
-    /// 集合一致，不一致时记录一条诊断，
+    /// 之后的阶段只看到普通模式，不需要认识或模式；区间模式同理展开成「绑定 +
+    /// 比较守卫」。展开前先检查各备选绑定的名字集合一致，不一致时记录一条诊断，
     /// 这样 body 在每个分支的作用域里都能解析出同名绑定。
     fn lower_match_arm(&mut self, arm: &ast::MatchArm) -> Vec<MatchArm> {
         if let ast::PatternKind::Or(alternatives) = &arm.pattern.kind {
@@ -736,11 +745,103 @@ impl Lowerer {
     ) -> MatchArm {
         let guard = arm.guard.as_ref().map(|expr| self.lower_expr(expr));
         let body = self.lower_expr(&arm.body);
+        if let ast::PatternKind::Range { start, end } = &pattern.kind {
+            return self.lower_range_match_arm(
+                pattern.span,
+                start.as_deref(),
+                end.as_deref(),
+                guard,
+                body,
+            );
+        }
         MatchArm {
             pattern: self.lower_pattern(pattern),
             guard,
             body,
         }
+    }
+
+    /// 把分支顶层的区间模式改写成「绑定 + 比较守卫」。
+    ///
+    /// 编译策略：区间模式不进入 MIR 的 `PatternKind`，而是展开成 `绑定 + 比较`：
+    /// `0..10 => body` 变成 `__range_v if __range_v >= 0 && __range_v < 10 => body`，
+    /// 与用户手写的守卫合并（`&&` 串联）。这样绑定分派、移动/借用检查和守卫比较
+    /// 的代码生成全部复用已有路径，MIR/codegen 不需要新增区间指令。
+    /// 语义是半开区间 `[start, end)`：`0..10` 匹配 0..=9；`a..` 上界无穷，`..b` 下界无穷。
+    fn lower_range_match_arm(
+        &mut self,
+        span: Span,
+        start: Option<&str>,
+        end: Option<&str>,
+        guard: Option<crate::ExprId>,
+        body: crate::ExprId,
+    ) -> MatchArm {
+        let name = format!("__range_{}", span.start);
+        let pattern = self.lower_binding_local(&name, span);
+        let mut condition: Option<crate::ExprId> = None;
+        if let Some(start) = start {
+            let check = self.lower_range_bound_expr(&name, ast::BinaryOp::GtEq, start, span);
+            condition = Some(match condition {
+                Some(previous) => {
+                    self.lower_binary_expr(previous, ast::BinaryOp::AndAnd, check, span)
+                }
+                None => check,
+            });
+        }
+        if let Some(end) = end {
+            let check = self.lower_range_bound_expr(&name, ast::BinaryOp::Lt, end, span);
+            condition = Some(match condition {
+                Some(previous) => {
+                    self.lower_binary_expr(previous, ast::BinaryOp::AndAnd, check, span)
+                }
+                None => check,
+            });
+        }
+        // 语法保证区间至少有一端常量端点。
+        let condition = condition.expect("range pattern has at least one bound");
+        let guard = match guard {
+            Some(user_guard) => {
+                self.lower_binary_expr(condition, ast::BinaryOp::AndAnd, user_guard, span)
+            }
+            None => condition,
+        };
+        MatchArm {
+            pattern,
+            guard: Some(guard),
+            body,
+        }
+    }
+
+    /// 合成区间端点比较：`<绑定名> <op> <端点字面量>`。
+    fn lower_range_bound_expr(
+        &mut self,
+        name: &str,
+        op: ast::BinaryOp,
+        bound: &str,
+        span: Span,
+    ) -> crate::ExprId {
+        let left = self.module.alloc_expr(Expr {
+            span,
+            kind: ExprKind::Name(name.to_owned()),
+        });
+        let right = self.module.alloc_expr(Expr {
+            span,
+            kind: ExprKind::Integer(bound.to_owned()),
+        });
+        self.lower_binary_expr(left, op, right, span)
+    }
+
+    fn lower_binary_expr(
+        &mut self,
+        left: crate::ExprId,
+        op: ast::BinaryOp,
+        right: crate::ExprId,
+        span: Span,
+    ) -> crate::ExprId {
+        self.module.alloc_expr(Expr {
+            span,
+            kind: ExprKind::Binary { left, op, right },
+        })
     }
 
     fn lower_call_arg(&mut self, arg: &ast::CallArg) -> CallArg {
@@ -820,6 +921,7 @@ fn collect_pattern_binding_names_into(
                 }
             }
         }
+        ast::PatternKind::Range { .. }
         | ast::PatternKind::Path(_)
         | ast::PatternKind::Integer(_)
         | ast::PatternKind::String(_)

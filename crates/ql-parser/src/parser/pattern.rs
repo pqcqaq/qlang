@@ -40,9 +40,38 @@ impl Parser {
     fn parse_pattern_inner(&mut self) -> Result<Pattern, ()> {
         let start = self.current_start();
         match self.current().kind {
+            // 区间模式：`0..10` / `0..` / `..10`（半开区间 [start, end)）。
+            // 只接受整数常量端点；端点缺省表示该侧不设界。
             TokenKind::Int => {
                 let token = self.bump();
+                if self.eat(TokenKind::DotDot) {
+                    let end = if self.at(TokenKind::Int) {
+                        Some(self.bump().text)
+                    } else {
+                        None
+                    };
+                    return Ok(Pattern::new(
+                        self.span_from(start),
+                        PatternKind::Range {
+                            start: Some(token.text),
+                            end,
+                        },
+                    ));
+                }
                 return Ok(Pattern::new(token.span, PatternKind::Integer(token.text)));
+            }
+            TokenKind::DotDot => {
+                self.bump();
+                let end = self
+                    .expect(TokenKind::Int, "expected integer after `..` in range pattern")?
+                    .text;
+                return Ok(Pattern::new(
+                    self.span_from(start),
+                    PatternKind::Range {
+                        start: None,
+                        end: Some(end),
+                    },
+                ));
             }
             TokenKind::String => {
                 let token = self.bump();

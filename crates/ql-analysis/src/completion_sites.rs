@@ -144,6 +144,7 @@ fn local_struct_field_completion_site_in_pattern(
         | ql_ast::PatternKind::String(_)
         | ql_ast::PatternKind::Bool(_)
         | ql_ast::PatternKind::NoneLiteral
+        | ql_ast::PatternKind::Range { .. }
         | ql_ast::PatternKind::Wildcard => None,
         ql_ast::PatternKind::Or(alternatives) => alternatives
             .iter()
@@ -421,6 +422,7 @@ fn dependency_struct_field_completion_site_in_pattern(
         | ql_ast::PatternKind::String(_)
         | ql_ast::PatternKind::Bool(_)
         | ql_ast::PatternKind::NoneLiteral
+        | ql_ast::PatternKind::Range { .. }
         | ql_ast::PatternKind::Wildcard => None,
         ql_ast::PatternKind::Or(alternatives) => alternatives
             .iter()
