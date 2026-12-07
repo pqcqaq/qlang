@@ -24,6 +24,7 @@ use selfhost.frontend.dump.diag_record as diag_record
 use selfhost.frontend.dump.document as document
 use selfhost.frontend.dump.mode_interface as mode_interface
 use selfhost.frontend.dump.mode_source as mode_source
+use selfhost.frontend.dump.normalize_relative as normalize_relative
 use selfhost.frontend.dump.out_path as out_path
 use selfhost.frontend.dump.sha256_hex as sha256_hex
 use selfhost.frontend.dump.tok_record as tok_record
@@ -310,7 +311,8 @@ fn report_unreadable(relative: String) -> Int {
     return EXIT_FAILURE
 }
 
-fn run_one(relative: String, stage: String, out_dir: String, has_out: Bool) -> Int {
+fn run_one(text: String, stage: String, out_dir: String, has_out: Bool) -> Int {
+    let relative: String = normalize_relative(text)
     return match read_file(relative) {
         Result.Ok(source) => emit_file(relative, source, stage, out_dir, has_out),
         Result.Err(_) => report_unreadable(relative),

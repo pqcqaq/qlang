@@ -264,6 +264,34 @@ pub fn document(relative: String, sha: String, mode: String, stage: String, coun
     return builder.finish()
 }
 
+/// Normalize a command line path the way the reference driver does: drop leading
+/// `./` components and spell path separators as `/`.
+pub fn normalize_relative(relative: String) -> String {
+    let width: Int = relative.len()
+    var start: Int = 0
+    var stripped: Int = 0
+    while stripped < 64
+        && start + 1 < width
+        && byte_or(relative, start) == 46
+        && byte_or(relative, start + 1) == 47
+    {
+        start = start + 2
+        stripped = stripped + 1
+    }
+    var builder: Line = line_new()
+    var index: Int = start
+    while index < width {
+        let byte: Int = byte_or(relative, index)
+        if byte == 92 {
+            builder.byte(47)
+        } else {
+            builder.byte(byte)
+        }
+        index = index + 1
+    }
+    return builder.finish()
+}
+
 /// The `--out` artifact path: `<dir>/<file path with `/` replaced by `_`>.qlfe`.
 pub fn out_path(dir: String, relative: String) -> String {
     let width: Int = relative.len()
