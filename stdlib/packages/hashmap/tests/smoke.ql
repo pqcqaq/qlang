@@ -1,4 +1,7 @@
+use std.hashmap.HashMap as HashMap
 use std.hashmap.hash_int as hash_int
+use std.hashmap.hashmap_release as hashmap_release
+use std.hashmap.string_equals as string_equals
 use std.hashmap.hash_string as hash_string
 use std.hashmap.map_capacity as map_capacity
 use std.hashmap.map_contains as map_contains
@@ -18,7 +21,7 @@ use std.hashmap.MapIntInt as MapIntInt
 use std.hashmap.MapStrInt as MapStrInt
 use std.option.Option as Option
 use std.result.Result as Result
-use std.string.String.{concat, set_byte}
+use std.string.String.{cell, concat, set_byte}
 
 // Assertions return 0 on success; `check_*` returns 1 on failure so a test can
 // sum them and report the first failure code.
@@ -514,7 +517,177 @@ fn str_key_copy_status() -> Int {
     return status + check_bool(wrote, true) + check_int(copied, 5) + check_int(mutated, 0 - 3) + check_int(freed, 0)
 }
 
+// --- generic HashMap[K, V] -------------------------------------------------
+// The generic container only exists because the hooks are plain function
+// values: the language has no trait bounds, so `K` is hashed, compared and
+// released by the caller. These hooks are the test-side counterparts; a real
+// symbol table passes `std.string`/`std.io` wrappers (see example 170).
+
+fn generic_hash(key: Int) -> Int {
+    return hash_int(key)
+}
+
+fn generic_equal(left: Int, right: Int) -> Bool {
+    return left == right
+}
+
+/// Values of a copyable type with no heap resource need no release work.
+fn release_int(value: Int) -> Int {
+    return 0
+}
+
+fn pointer_int(slot: *mut Int) -> Int {
+    let missing: *mut Int = none
+    if slot == missing {
+        return 0 - 1
+    }
+    return unsafe { *slot }
+}
+
+/// 200 generated keys force repeated growth (8 -> 512) and exercise every
+/// read/write path on the generic body, including tombstone reuse.
+fn generic_int_status() -> Int {
+    var status: Int = 0
+    var table: HashMap[Int, Int] = HashMap.new(8, generic_hash, generic_equal, release_int, release_int)
+    status = status + check_bool(table.is_valid(), true)
+    status = status + check_int(table.len(), 0)
+    status = status + check_bool(table.is_empty(), true)
+    status = status + check_int(table.capacity(), 8)
+    status = status + check_int(pointer_int(table.get(7)), 0 - 1)
+    status = status + check_bool(table.contains(7), false)
+
+    var index: Int = 0
+    while index < 200 {
+        status = status + check_insert(table.insert(index, index * 3 + 1), 0)
+        index = index + 1
+    }
+    status = status + check_int(table.len(), 200)
+    status = status + check_int(table.tombstones(), 0)
+    index = 0
+    while index < 200 {
+        status = status + check_int(pointer_int(table.get(index)), index * 3 + 1)
+        status = status + check_bool(table.contains(index), true)
+        index = index + 1
+    }
+
+    // 覆盖：状态 1，旧值被替换。
+    status = status + check_insert(table.insert(5, 999), 1)
+    status = status + check_int(pointer_int(table.get(5)), 999)
+    status = status + check_int(table.len(), 200)
+
+    // 删除：值交回调用方，键由释放钩子处理，槽位变成墓碑。
+    let removed: Option[Int] = table.remove(7)
+    status = status + check_int(get_value(removed, 0 - 1), 7 * 3 + 1)
+    status = status + check_int(table.len(), 199)
+    status = status + check_int(table.tombstones(), 1)
+    status = status + check_int(pointer_int(table.get(7)), 0 - 1)
+    let removed_again: Option[Int] = table.remove(7)
+    status = status + check_int(get_value(removed_again, 0 - 2), 0 - 2)
+    // 删后重插复用墓碑。
+    status = status + check_insert(table.insert(7, 400), 0)
+    status = status + check_int(table.tombstones(), 0)
+    status = status + check_int(table.len(), 200)
+
+    // 遍历与 map.occupied 同口径：live 数量等于 len。
+    var live: Int = 0
+    var slot: Int = 0
+    while slot < table.capacity() {
+        let tag: Int = table.slot_tag(slot)
+        if tag == 1 {
+            live = live + 1
+            let key_pointer: *mut Int = table.slot_key_pointer(slot)
+            let value_pointer: *mut Int = table.slot_value_pointer(slot)
+            let key: Int = pointer_int(key_pointer)
+            status = status + check_bool(key >= 0, true)
+            status = status + check_bool(key < 200, true)
+            status = status + check_bool(pointer_int(value_pointer) >= 0, true)
+        }
+        slot = slot + 1
+    }
+    status = status + check_int(live, table.len())
+    status = status + check_int(table.clear(), 0)
+    status = status + check_int(table.len(), 0)
+    status = status + check_int(table.tombstones(), 0)
+    status = status + check_int(table.free(), 0)
+    return status
+}
+
+/// 难分配容量 fail-closed：无效句柄保留钩子，所有操作都不碰内存。
+fn generic_hostile_capacity_status() -> Int {
+    var status: Int = 0
+    var table: HashMap[Int, Int] = HashMap.new(1152921504606846977, generic_hash, generic_equal, release_int, release_int)
+    status = status + check_bool(table.is_valid(), false)
+    status = status + check_int(table.len(), 0)
+    status = status + check_int(pointer_int(table.get(1)), 0 - 1)
+    status = status + check_bool(table.contains(1), false)
+    status = status + check_insert(table.insert(1, 1), 0 - 1)
+    let removed: Option[Int] = table.remove(1)
+    status = status + check_int(get_value(removed, 0 - 2), 0 - 2)
+    status = status + check_int(table.clear(), 1)
+    status = status + check_int(table.free(), 1)
+    return status
+}
+
+fn text_generic_hash(text: String) -> Int {
+    return hash_string(text)
+}
+
+fn text_generic_equal(left: String, right: String) -> Bool {
+    return string_equals(left, right)
+}
+
+/// 释放键：测试只插入 `concat` 生成的堆字符串，直接释放其字节块。
+/// 真实程序的对应写法是 `std.io.free_string`（见示例 170）。
+fn release_text(text: String) -> Int {
+    return hashmap_release(cell(text) as *mut U8)
+}
+
+/// 40 个 String 键（堆字节）：insert 接管键的所有权，覆盖/删除/clear/free
+/// 都由释放钩子回收；查询用临时键并自行释放。
+fn generic_string_status() -> Int {
+    var status: Int = 0
+    var table: HashMap[String, Int] = HashMap.new(4, text_generic_hash, text_generic_equal, release_text, release_int)
+    let prefixes: [String; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"]
+    let suffixes: [String; 5] = ["0", "1", "2", "3", "4"]
+    var left: Int = 0
+    while left < 8 {
+        var right: Int = 0
+        while right < 5 {
+            let key: String = concat(prefixes[left], suffixes[right])
+            status = status + check_insert(table.insert(key, left * 5 + right), 0)
+            right = right + 1
+        }
+        left = left + 1
+    }
+    status = status + check_int(table.len(), 40)
+    var verify_left: Int = 0
+    while verify_left < 8 {
+        var verify_right: Int = 0
+        while verify_right < 5 {
+            let probe: String = concat(prefixes[verify_left], suffixes[verify_right])
+            status = status + check_int(pointer_int(table.get(probe)), verify_left * 5 + verify_right)
+            status = status + check_bool(table.contains(probe), true)
+            status = status + hashmap_release(cell(probe) as *mut U8)
+            verify_right = verify_right + 1
+        }
+        verify_left = verify_left + 1
+    }
+    // 覆盖：旧键经释放钩子回收，新键接管槽位。
+    let cover_key: String = concat("c", "2")
+    status = status + check_insert(table.insert(cover_key, 777), 1)
+    // 删除：值交回，键由释放钩子回收。
+    let drop_probe: String = concat("e", "1")
+    let removed: Option[Int] = table.remove(drop_probe)
+    status = status + check_int(get_value(removed, 0 - 1), 4 * 5 + 1)
+    status = status + hashmap_release(cell(drop_probe) as *mut U8)
+    status = status + check_int(table.len(), 39)
+    status = status + check_int(table.clear(), 0)
+    status = status + check_int(table.len(), 0)
+    status = status + check_int(table.free(), 0)
+    return status
+}
+
 fn main() -> Int {
-    let total = hash_status() + new_status() + insert_status() + capacity_status() + collision_status() + growth_status() + removal_status() + iteration_status() + clear_status() + clustering_status() + hostile_capacity_status() + allocation_failure_status() + free_once_status() + code_status() + str_new_status() + str_insert_status() + str_growth_status() + str_removal_status() + str_key_copy_status()
+    let total = hash_status() + new_status() + insert_status() + capacity_status() + collision_status() + growth_status() + removal_status() + iteration_status() + clear_status() + clustering_status() + hostile_capacity_status() + allocation_failure_status() + free_once_status() + code_status() + str_new_status() + str_insert_status() + str_growth_status() + str_removal_status() + str_key_copy_status() + generic_int_status() + generic_hostile_capacity_status() + generic_string_status()
     return total
 }
