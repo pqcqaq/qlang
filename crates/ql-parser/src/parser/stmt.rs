@@ -5,6 +5,14 @@ use super::Parser;
 
 impl Parser {
     pub(super) fn parse_block(&mut self) -> Result<Block, ()> {
+        self.enter_nesting("block")?;
+        let result = self.parse_block_inner();
+        self.exit_nesting();
+        result
+    }
+
+    /// Parse one block; nesting is checked by [`Parser::parse_block`].
+    fn parse_block_inner(&mut self) -> Result<Block, ()> {
         let start = self.current_start();
         self.expect(TokenKind::LBrace, "expected `{` to start block")?;
         let mut statements = Vec::new();

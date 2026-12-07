@@ -51,11 +51,23 @@ enum ParseMode {
     Interface,
 }
 
+/// Recursion budget for one nested syntactic construct.
+///
+/// The parser is a hand-written recursive descent: every nesting level of an
+/// expression, type, pattern or block adds stack frames. Real programs stay far
+/// below this, but a machine-generated or hostile file can nest tens of
+/// thousands of delimiters, which would overflow the stack and abort the whole
+/// process (a stack overflow cannot be caught). Crossing the limit produces an
+/// ordinary spanned diagnostic instead.
+const MAX_NESTING_DEPTH: usize = 64;
+
 struct Parser {
     tokens: Vec<Token>,
     mode: ParseMode,
     idx: usize,
     errors: Vec<ParseError>,
+    /// Current syntactic nesting depth, guarded by [`MAX_NESTING_DEPTH`].
+    nesting_depth: usize,
 }
 
 impl Parser {
@@ -65,7 +77,25 @@ impl Parser {
             mode,
             idx: 0,
             errors: Vec::new(),
+            nesting_depth: 0,
         }
+    }
+
+    /// Enter one level of a recursive syntactic construct, or report that the
+    /// input nests deeper than the parser is willing to recurse into.
+    fn enter_nesting(&mut self, construct: &str) -> Result<(), ()> {
+        if self.nesting_depth >= MAX_NESTING_DEPTH {
+            self.error_here(&format!(
+                "{construct} is nested too deeply (limit {MAX_NESTING_DEPTH}); simplify the input"
+            ));
+            return Err(());
+        }
+        self.nesting_depth += 1;
+        Ok(())
+    }
+
+    fn exit_nesting(&mut self) {
+        self.nesting_depth = self.nesting_depth.saturating_sub(1);
     }
 
     fn is_interface_mode(&self) -> bool {
@@ -250,7 +280,6 @@ impl Parser {
             span,
         });
     }
-
     /// `go` / `scope` 是上下文关键字：只在具体语法位置按关键字解释，词法层仍是
     /// 普通标识符。这样老代码里叫 `scope` 的方法名（如 `ping.scope(true)`）继续有效。
     fn at_word(&self, word: &str) -> bool {

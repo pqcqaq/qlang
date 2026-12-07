@@ -713,6 +713,14 @@ impl Parser {
     }
 
     pub(super) fn parse_type(&mut self) -> Result<TypeExpr, ()> {
+        self.enter_nesting("type")?;
+        let result = self.parse_type_inner();
+        self.exit_nesting();
+        result
+    }
+
+    /// Parse one type; nesting is checked by [`Parser::parse_type`].
+    fn parse_type_inner(&mut self) -> Result<TypeExpr, ()> {
         let start = self.current_start();
         if self.eat(TokenKind::Star) {
             // `mut` is a contextual word, not a keyword token, so match it by text.

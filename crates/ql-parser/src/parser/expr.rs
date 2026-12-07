@@ -12,11 +12,17 @@ enum StructLiteralMode {
 
 impl Parser {
     pub(super) fn parse_expr(&mut self) -> Result<Expr, ()> {
-        self.parse_expr_with_struct_literals(StructLiteralMode::Allow)
+        self.enter_nesting("expression")?;
+        let result = self.parse_expr_with_struct_literals(StructLiteralMode::Allow);
+        self.exit_nesting();
+        result
     }
 
     pub(super) fn parse_head_expr(&mut self) -> Result<Expr, ()> {
-        self.parse_expr_with_struct_literals(StructLiteralMode::HeadProjected)
+        self.enter_nesting("expression")?;
+        let result = self.parse_expr_with_struct_literals(StructLiteralMode::HeadProjected);
+        self.exit_nesting();
+        result
     }
 
     fn parse_expr_with_struct_literals(
@@ -41,7 +47,10 @@ impl Parser {
         let then_branch = self.parse_block()?;
         let else_branch = if self.eat(TokenKind::Else) {
             if self.at(TokenKind::If) {
-                Some(Box::new(self.parse_if_expr()?))
+                self.enter_nesting("`else if` chain")?;
+                let nested = self.parse_if_expr();
+                self.exit_nesting();
+                Some(Box::new(nested?))
             } else if self.at(TokenKind::LBrace) {
                 let block = self.parse_block()?;
                 Some(Box::new(Expr::new(block.span, ExprKind::Block(block))))
@@ -140,7 +149,10 @@ impl Parser {
             self.bump();
             let next_min_prec = if right_assoc { prec } else { prec + 1 };
             let start = left.span.start;
-            let right = self.parse_binary_expr(next_min_prec, struct_literal_mode)?;
+            self.enter_nesting("binary expression")?;
+            let right = self.parse_binary_expr(next_min_prec, struct_literal_mode);
+            self.exit_nesting();
+            let right = right?;
             left = Expr::new(
                 Span::new(start, right.span.end),
                 ExprKind::Binary {
@@ -170,6 +182,19 @@ impl Parser {
             return self.parse_scope_expr();
         }
 
+        if let Some(op) = unary_op(self.current().kind) {
+            let start = self.current_start();
+            self.bump();
+            let expr = self.parse_nested_prefix(struct_literal_mode)?;
+            return Ok(Expr::new(
+                self.span_from(start),
+                ExprKind::Unary {
+                    op,
+                    expr: Box::new(expr),
+                },
+            ));
+        }
+
         match self.current().kind {
             TokenKind::Unsafe => {
                 let start = self.current_start();
@@ -182,7 +207,7 @@ impl Parser {
             TokenKind::LegacyAwait => {
                 let span = self.current().span;
                 self.bump();
-                let expr = self.parse_prefix_expr(struct_literal_mode)?;
+                let expr = self.parse_nested_prefix(struct_literal_mode)?;
                 self.error_at(
                     span,
                     "`await` was removed from the language: call `task.join()` on the task handle instead",
@@ -192,76 +217,28 @@ impl Parser {
             TokenKind::LegacySpawn => {
                 let span = self.current().span;
                 self.bump();
-                let expr = self.parse_prefix_expr(struct_literal_mode)?;
+                let expr = self.parse_nested_prefix(struct_literal_mode)?;
                 self.error_at(
                     span,
                     "`spawn` was removed from the language: write `go f(args)` to start a fiber task",
                 );
                 Ok(expr)
             }
-            TokenKind::Minus => {
-                let start = self.current_start();
-                self.bump();
-                let expr = self.parse_prefix_expr(struct_literal_mode)?;
-                Ok(Expr::new(
-                    self.span_from(start),
-                    ExprKind::Unary {
-                        op: ql_ast::UnaryOp::Neg,
-                        expr: Box::new(expr),
-                    },
-                ))
-            }
-            TokenKind::Bang => {
-                let start = self.current_start();
-                self.bump();
-                let expr = self.parse_prefix_expr(struct_literal_mode)?;
-                Ok(Expr::new(
-                    self.span_from(start),
-                    ExprKind::Unary {
-                        op: ql_ast::UnaryOp::Not,
-                        expr: Box::new(expr),
-                    },
-                ))
-            }
-            TokenKind::Tilde => {
-                let start = self.current_start();
-                self.bump();
-                let expr = self.parse_prefix_expr(struct_literal_mode)?;
-                Ok(Expr::new(
-                    self.span_from(start),
-                    ExprKind::Unary {
-                        op: ql_ast::UnaryOp::BitNot,
-                        expr: Box::new(expr),
-                    },
-                ))
-            }
-            TokenKind::Star => {
-                let start = self.current_start();
-                self.bump();
-                let expr = self.parse_prefix_expr(struct_literal_mode)?;
-                Ok(Expr::new(
-                    self.span_from(start),
-                    ExprKind::Unary {
-                        op: ql_ast::UnaryOp::Deref,
-                        expr: Box::new(expr),
-                    },
-                ))
-            }
-            TokenKind::Amp => {
-                let start = self.current_start();
-                self.bump();
-                let expr = self.parse_prefix_expr(struct_literal_mode)?;
-                Ok(Expr::new(
-                    self.span_from(start),
-                    ExprKind::Unary {
-                        op: ql_ast::UnaryOp::AddressOf,
-                        expr: Box::new(expr),
-                    },
-                ))
-            }
             TokenKind::LParen => self.parse_paren_or_closure(struct_literal_mode),
             _ => self.parse_postfix_expr(struct_literal_mode),
         }
+    }
+
+    /// Parse one operand of a prefix operator.
+    ///
+    /// The recursive descent needs a budget: `---------1` or `go go go ...` can
+    /// nest arbitrarily often and would otherwise overflow the stack (which
+    /// aborts the process instead of producing a diagnostic).
+    fn parse_nested_prefix(&mut self, struct_literal_mode: StructLiteralMode) -> Result<Expr, ()> {
+        self.enter_nesting("prefix expression")?;
+        let result = self.parse_prefix_expr(struct_literal_mode);
+        self.exit_nesting();
+        result
     }
 
     /// `go` 前缀表达式：操作数整体按表达式解析后再校验形状。
@@ -271,7 +248,10 @@ impl Parser {
     fn parse_go_expr(&mut self, struct_literal_mode: StructLiteralMode) -> Result<Expr, ()> {
         let start = self.current_start();
         self.bump(); // `go`
-        let operand = self.parse_expr_with_struct_literals(struct_literal_mode)?;
+        self.enter_nesting("`go` expression")?;
+        let operand = self.parse_expr_with_struct_literals(struct_literal_mode);
+        self.exit_nesting();
+        let operand = operand?;
         if !matches!(operand.kind, ExprKind::Call { .. }) {
             let span = operand.span;
             self.error_at(span, "`go` expects a function call as its operand");
@@ -682,6 +662,18 @@ impl Parser {
                 | (TokenKind::Ident, TokenKind::Comma)
                 | (TokenKind::Ident, TokenKind::RBrace)
         )
+    }
+}
+
+/// Prefix operators that take one operand, and the AST operator they build.
+fn unary_op(kind: TokenKind) -> Option<ql_ast::UnaryOp> {
+    match kind {
+        TokenKind::Minus => Some(ql_ast::UnaryOp::Neg),
+        TokenKind::Bang => Some(ql_ast::UnaryOp::Not),
+        TokenKind::Tilde => Some(ql_ast::UnaryOp::BitNot),
+        TokenKind::Star => Some(ql_ast::UnaryOp::Deref),
+        TokenKind::Amp => Some(ql_ast::UnaryOp::AddressOf),
+        _ => None,
     }
 }
 

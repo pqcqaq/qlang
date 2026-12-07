@@ -5,6 +5,14 @@ use super::{Parser, is_binding_name};
 
 impl Parser {
     pub(super) fn parse_pattern(&mut self) -> Result<Pattern, ()> {
+        self.enter_nesting("pattern")?;
+        let result = self.parse_pattern_inner();
+        self.exit_nesting();
+        result
+    }
+
+    /// Parse one pattern; nesting is checked by [`Parser::parse_pattern`].
+    fn parse_pattern_inner(&mut self) -> Result<Pattern, ()> {
         let start = self.current_start();
         match self.current().kind {
             TokenKind::Int => {
