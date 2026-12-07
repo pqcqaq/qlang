@@ -1,7 +1,7 @@
 use ql_hir::lower_module as lower_hir;
 use ql_mir::{
-    CleanupKind, Constant, LocalId, MirBody, MirModule, Operand, Place, Rvalue, StatementKind,
-    TerminatorKind, lower_module as lower_mir, render_module,
+    CleanupKind, Constant, LocalId, LocalKind, MirBody, MirModule, Operand, Place, ProjectionElem,
+    Rvalue, StatementKind, TerminatorKind, lower_module as lower_mir, render_module,
 };
 use ql_parser::parse_source;
 use ql_resolve::resolve_module;
@@ -1062,5 +1062,223 @@ fn a_for_loop_over_an_owning_tuple_consumes_elements_through_tuple_projection() 
     assert!(
         rendered.contains(&format!("drop_remaining l{}[0]", pair.index())),
         "the tuple loop drops the elements it did not consume:\n{rendered}"
+    );
+}
+
+/// The projected iterable of a consuming loop is first moved into a fresh
+/// temporary local in the loop preheader; the loop then consumes that local
+/// exactly like any other whole-local iterable. Returns `(header, temp,
+/// source_place)` when such a materialization is present.
+fn projected_iterable(
+    body: &MirBody,
+) -> Option<(ql_mir::BasicBlockId, LocalId, Place)> {
+    for block_id in body.block_ids() {
+        let TerminatorKind::ForLoop {
+            iterable: Operand::Place(iterable),
+            preheader,
+            ..
+        } = &body.block(block_id).terminator.kind
+        else {
+            continue;
+        };
+        if !iterable.projections.is_empty() {
+            continue;
+        }
+        let temp = iterable.base;
+        for statement_id in &body.block(*preheader).statements {
+            let StatementKind::Assign { place, value } = &body.statement(*statement_id).kind else {
+                continue;
+            };
+            let Rvalue::Use(Operand::Place(source)) = value else {
+                continue;
+            };
+            if place.base == temp
+                && place.projections.is_empty()
+                && source.base != temp
+                && !source.projections.is_empty()
+            {
+                return Some((block_id, temp, source.clone()));
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn a_for_loop_over_a_projected_field_consumes_the_field_through_a_temporary() {
+    let source = format!(
+        "{FILE}
+struct Holder {{
+    items: [File; 2],
+}}
+
+fn main() -> Int {{
+    let holder: Holder = Holder {{ items: [File {{ handle: 1 }}, File {{ handle: 2 }}] }}
+    for item in holder.items {{
+        let _ = item.handle
+    }}
+    return 0
+}}
+"
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let holder = local_named(main, "holder");
+    let (header, temp, source) = projected_iterable(main).unwrap_or_else(|| {
+        panic!("expected the projected iterable to be materialized:\n{rendered}")
+    });
+
+    assert!(
+        matches!(
+            source.projections.as_slice(),
+            [ProjectionElem::Field(name)] if name == "items"
+        ),
+        "the preheader moves `holder.items` into the loop temporary:\n{rendered}"
+    );
+    assert_eq!(source.base, holder);
+    assert!(
+        matches!(main.local(temp).kind, LocalKind::Temp),
+        "the loop iterable is a temporary local:\n{rendered}"
+    );
+
+    // The container no longer destroys the field as a whole: it switches to one
+    // flag per owning leaf, and the move already cleared the two it gave away.
+    assert!(
+        main.drop_flag(holder).is_none(),
+        "the whole-value flag is replaced by per-leaf flags:\n{rendered}"
+    );
+    let leaves = main.partial_drops(holder);
+    assert_eq!(leaves.len(), 2, "each element is an owning leaf:\n{rendered}");
+    assert!(
+        leaves.iter().all(|leaf| leaf.path.first()
+            == Some(&ql_typeck::StaticPath::Field("items".to_owned()))),
+        "the leaves live under `items`:\n{rendered}"
+    );
+
+    // The loop's remainder cleanup names the temporary, not the container.
+    let remainder = main
+        .scopes()
+        .iter()
+        .flat_map(|scope| scope.remainder_drops.iter().copied())
+        .find(|cleanup_id| {
+            matches!(
+                &main.cleanup(*cleanup_id).kind,
+                CleanupKind::DropRemaining { place, .. } if place.base == temp && place.projections.is_empty()
+            )
+        })
+        .unwrap_or_else(|| panic!("expected a remainder cleanup for the loop temporary:\n{rendered}"));
+    assert!(
+        matches!(
+            &main.cleanup(remainder).kind,
+            CleanupKind::DropRemaining { index_block, .. } if *index_block == header
+        ),
+        "the remainder cleanup resumes from the loop header:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("drop_remaining l{}", temp.index())),
+        "the loop drops the elements it did not consume:\n{rendered}"
+    );
+}
+#[test]
+fn a_for_loop_over_a_nested_projected_field_consumes_it_through_a_temporary() {
+    let source = format!(
+        "{FILE}
+struct Inner {{
+    items: [File; 2],
+}}
+
+struct Outer {{
+    inner: Inner,
+}}
+
+fn main() -> Int {{
+    let outer: Outer = Outer {{ inner: Inner {{ items: [File {{ handle: 1 }}, File {{ handle: 2 }}] }} }}
+    for item in outer.inner.items {{
+        let _ = item.handle
+    }}
+    return 0
+}}
+"
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let outer = local_named(main, "outer");
+    let (_header, temp, source) = projected_iterable(main).unwrap_or_else(|| {
+        panic!("expected the nested projected iterable to be materialized:\n{rendered}")
+    });
+
+    assert_eq!(source.base, outer);
+    assert!(
+        matches!(
+            source.projections.as_slice(),
+            [ProjectionElem::Field(inner), ProjectionElem::Field(items)]
+                if inner == "inner" && items == "items"
+        ),
+        "the preheader moves `outer.inner.items` into the loop temporary:\n{rendered}"
+    );
+    assert!(matches!(main.local(temp).kind, LocalKind::Temp));
+    assert!(
+        main.drop_flag(outer).is_none(),
+        "the nested container switches to per-leaf flags:\n{rendered}"
+    );
+    assert_eq!(main.partial_drops(outer).len(), 2);
+    assert!(
+        rendered.contains(&format!("drop_remaining l{}", temp.index())),
+        "the loop drops the elements it did not consume:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_for_loop_over_a_projected_tuple_slot_consumes_it_through_a_temporary() {
+    let source = format!(
+        "{FILE}
+struct Holder {{
+    pair: (File, File),
+}}
+
+fn main() -> Int {{
+    let holder: Holder = Holder {{ pair: (File {{ handle: 1 }}, File {{ handle: 2 }}) }}
+    for item in holder.pair {{
+        let _ = item.handle
+    }}
+    return 0
+}}
+"
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let holder = local_named(main, "holder");
+    let (header, temp, source) = projected_iterable(main).unwrap_or_else(|| {
+        panic!("expected the tuple-slot iterable to be materialized:\n{rendered}")
+    });
+
+    assert_eq!(source.base, holder);
+    assert!(
+        matches!(
+            source.projections.as_slice(),
+            [ProjectionElem::Field(name)] if name == "pair"
+        ),
+        "the preheader moves `holder.pair` into the loop temporary:\n{rendered}"
+    );
+    assert!(matches!(main.local(temp).kind, LocalKind::Temp));
+    assert!(main.drop_flag(holder).is_none());
+    assert_eq!(main.partial_drops(holder).len(), 2);
+    let remainder = main
+        .scopes()
+        .iter()
+        .flat_map(|scope| scope.remainder_drops.iter().copied())
+        .find(|cleanup_id| {
+            matches!(
+                &main.cleanup(*cleanup_id).kind,
+                CleanupKind::DropRemaining { place, .. } if place.base == temp && place.projections.is_empty()
+            )
+        })
+        .unwrap_or_else(|| panic!("expected a remainder cleanup for the loop temporary:\n{rendered}"));
+    assert!(
+        matches!(
+            &main.cleanup(remainder).kind,
+            CleanupKind::DropRemaining { index_block, .. } if *index_block == header
+        ),
+        "the remainder cleanup resumes from the loop header:\n{rendered}"
     );
 }

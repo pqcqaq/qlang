@@ -143,3 +143,245 @@ fn main() -> Int {
     let borrowck = analyze_borrowck(&hir, &resolution, &typeck, &mir);
     let _ = render_result(&borrowck, &mir);
 }
+
+// --- M6c2b: projected iterables -------------------------------------------------
+//
+// `for item in holder.items` used to fall back to the copy path, which copied
+// each element into the loop item while the container still destroyed its own
+// copy at scope exit (double drop). Lowering now moves the projected value into
+// a loop temporary first, so the container hands ownership over exactly like a
+// `let` field move. A borrowed receiver cannot give a value away (the caller
+// still owns and destroys it), so those loops keep the M6b2 field-move
+// diagnostic instead of becoming a runtime double free.
+
+#[test]
+fn rejects_a_projected_field_loop_over_a_borrowed_receiver() {
+    let source = format!(
+        "{OWNING_LEAF}
+
+struct Holder {{
+    items: [Leaf; 2],
+}}
+
+impl Holder {{
+    fn scan(&self) -> Int {{
+        var seen: Int = 0
+        for item in self.items {{
+            seen = seen + item.stamp
+        }}
+        return seen
+    }}
+}}
+
+fn main() -> Int {{
+    let holder: Holder = Holder {{ items: [Leaf {{ stamp: 1 }}, Leaf {{ stamp: 2 }}] }}
+    return holder.scan()
+}}
+"
+    );
+
+    let messages = diagnostic_messages(&source);
+    assert!(
+        messages.iter().any(|message| message
+            == "cannot move out of field `items` of `self` because type `Holder` owns a value of type `[Leaf; 2]`, which has a destructor"),
+        "expected a field-move rejection for the projected iterable, got {messages:?}"
+    );
+}
+
+#[test]
+fn rejects_a_projected_tuple_slot_loop_over_a_borrowed_receiver() {
+    let source = format!(
+        "{OWNING_LEAF}
+
+struct Holder {{
+    pair: (Leaf, Leaf),
+}}
+
+impl Holder {{
+    fn scan(&self) -> Int {{
+        var seen: Int = 0
+        for item in self.pair {{
+            seen = seen + item.stamp
+        }}
+        return seen
+    }}
+}}
+
+fn main() -> Int {{
+    let holder: Holder = Holder {{ pair: (Leaf {{ stamp: 1 }}, Leaf {{ stamp: 2 }}) }}
+    return holder.scan()
+}}
+"
+    );
+
+    let messages = diagnostic_messages(&source);
+    assert!(
+        messages.iter().any(|message| message
+            == "cannot move out of field `pair` of `self` because type `Holder` owns a value of type `(Leaf, Leaf)`, which has a destructor"),
+        "expected a field-move rejection for the tuple projection, got {messages:?}"
+    );
+}
+
+#[test]
+fn rejects_a_nested_projected_field_loop_over_a_borrowed_receiver() {
+    let source = format!(
+        "{OWNING_LEAF}
+
+struct Inner {{
+    items: [Leaf; 2],
+}}
+
+struct Outer {{
+    inner: Inner,
+}}
+
+impl Outer {{
+    fn scan(&self) -> Int {{
+        var seen: Int = 0
+        for item in self.inner.items {{
+            seen = seen + item.stamp
+        }}
+        return seen
+    }}
+}}
+
+fn main() -> Int {{
+    let outer: Outer = Outer {{ inner: Inner {{ items: [Leaf {{ stamp: 1 }}, Leaf {{ stamp: 2 }}] }} }}
+    return outer.scan()
+}}
+"
+    );
+
+    let messages = diagnostic_messages(&source);
+    assert!(
+        messages.iter().any(|message| message
+            == "cannot move out of field `inner` of `self` because type `Outer` owns a value of type `[Leaf; 2]`, which has a destructor"),
+        "expected a field-move rejection for the nested projection, got {messages:?}"
+    );
+}
+
+#[test]
+fn rejects_a_projected_field_loop_out_of_a_type_that_declares_drop() {
+    let source = format!(
+        "{OWNING_LEAF}
+
+struct Holder {{
+    items: [Leaf; 2],
+    tag: Int,
+}}
+
+impl Drop for Holder {{
+    fn drop(move self) -> Void {{
+        let ignored: Int = self.tag
+        return
+    }}
+}}
+
+fn main() -> Int {{
+    let holder: Holder = Holder {{ items: [Leaf {{ stamp: 1 }}, Leaf {{ stamp: 2 }}], tag: 7 }}
+    var seen: Int = 0
+    for item in holder.items {{
+        seen = seen + item.stamp
+    }}
+    return seen
+}}
+"
+    );
+
+    let messages = diagnostic_messages(&source);
+    assert!(
+        messages.iter().any(|message| message
+            == "cannot move out of field `items` of `holder` because type `Holder` implements `Drop`"),
+        "expected a field-move rejection for the owning container, got {messages:?}"
+    );
+}
+
+#[test]
+fn accepts_a_projected_field_loop_over_an_owned_local() {
+    let source = format!(
+        "{OWNING_LEAF}
+
+struct Holder {{
+    items: [Leaf; 2],
+}}
+
+struct Inner {{
+    items: [Leaf; 2],
+}}
+
+struct Outer {{
+    inner: Inner,
+}}
+
+struct Pair {{
+    pair: (Leaf, Leaf),
+}}
+
+fn scan(holder: Holder) -> Int {{
+    var seen: Int = 0
+    for item in holder.items {{
+        seen = seen + item.stamp
+    }}
+    return seen
+}}
+
+fn main() -> Int {{
+    let holder: Holder = Holder {{ items: [Leaf {{ stamp: 1 }}, Leaf {{ stamp: 2 }}] }}
+    var seen: Int = 0
+    for item in holder.items {{
+        seen = seen + item.stamp
+    }}
+    let outer: Outer = Outer {{ inner: Inner {{ items: [Leaf {{ stamp: 3 }}, Leaf {{ stamp: 4 }}] }} }}
+    for item in outer.inner.items {{
+        seen = seen + item.stamp
+    }}
+    let pair: Pair = Pair {{ pair: (Leaf {{ stamp: 5 }}, Leaf {{ stamp: 6 }}) }}
+    for item in pair.pair {{
+        seen = seen + item.stamp
+    }}
+    seen = seen + scan(Holder {{ items: [Leaf {{ stamp: 7 }}, Leaf {{ stamp: 8 }}] }})
+    return seen
+}}
+"
+    );
+
+    let messages = diagnostic_messages(&source);
+    assert!(
+        messages.is_empty(),
+        "owned projected iterables stay accepted, got {messages:?}"
+    );
+}
+
+#[test]
+fn rejects_a_projected_field_loop_over_a_move_self_receiver() {
+    let source = format!(
+        "{OWNING_LEAF}
+
+struct Holder {{
+    items: [Leaf; 2],
+}}
+
+impl Holder {{
+    fn take(move self) -> Int {{
+        var seen: Int = 0
+        for item in self.items {{
+            seen = seen + item.stamp
+        }}
+        return seen
+    }}
+}}
+
+fn main() -> Int {{
+    let holder: Holder = Holder {{ items: [Leaf {{ stamp: 1 }}, Leaf {{ stamp: 2 }}] }}
+    return holder.take()
+}}
+"
+    );
+
+    let messages = diagnostic_messages(&source);
+    assert!(
+        messages.iter().any(|message| message
+            .contains("cannot move out of field `items` of `self` because type `Holder` owns a value of type `[Leaf; 2]`")),
+        "M6b2 keeps move-self field moves conservative, got {messages:?}"
+    );
+}

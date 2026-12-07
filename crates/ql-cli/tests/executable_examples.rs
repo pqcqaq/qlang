@@ -770,6 +770,16 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/161_sync_partial_move_drop_completeness.ql",
             expected_exit: 42,
         },
+        // M6c2b：消费性 `for` 的 iterable 是投影（`holder.items`、深投影
+        // `outer.inner.items`、元组槽 `holder.pair`、按值参数的字段）时，先把投影
+        // 移进循环临时量，元素随循环变量析构一次、`break` 未走到的元素由剩余清理
+        // 按序补析构一次；容器其它字段仍可用。旧实现退回 copy 路径，同一元素被
+        // 析构两次。日志断言 102、102、102、102、102、304，唯一成功通道是退出码 42。
+        ExecutableExampleCase {
+            name: "sync_for_loop_consumes_projected_iterable",
+            source_relative: "ramdon_tests/executable_examples/162_sync_for_loop_consumes_projected_iterable.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
