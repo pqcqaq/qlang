@@ -103,6 +103,14 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 
 - 已落地：`std.string` 增加 lexer 扫描原语（`find` / `find_from` / `rfind` / `index_of_byte` / `slice` / `trim*` 等）与 `StringView` 视图类型；`src/lib.ql` 1349 行 / 10 个自由函数 + 50 个 `extend String` 方法；`.qi` 同步、`tests/string_view.ql` 与可执行例 `ramdon_tests/executable_examples/168_string_lexer_scan/`（239 行 `src/main.ql`，exit 42）。提交 `e34c3d83`。
 
+### M6c2b 投影 iterable 消费（2026-12-07）
+
+- 已落地：消费型 `for` 的 iterable 是投影（`for item in holder.items`、`outer.inner.items`、元组槽 `holder.pair`）时，lowering 在 preheader 先把投影 move 进循环临时量（`Assign temp = <projection>` + 清掉被搬走叶子的 flag），再对该临时量复用 M6c2a 的整值消费与 `DropRemaining`。`for_consume_plan` 原先对投影直接 `return None`（`crates/ql-mir/src/lower.rs:1654`）退回 copy 路径，每轮 item 与 copy 路径 cleanup 各析构一次；审计探针 p08b（malloc/free 载荷、`&self` 方法里 `for x in self.items`）退化为堆破坏 `0xC0000374`。新增 `iterable_element_ty`（元素类型推导）与 `prepare_for_consume`（投影计划 + 物化）；投影基必须是有静态路径的局部/参数/`self`，借用接收者、自有 `Drop` 容器、`move self`/`var self` 接收者、动态下标/Deref 投影仍走 M6b2 精确诊断（`cannot move out of field ...`），不再静默 copy。
+- 决策：没有把 `DropRemaining` 扩展到投影 place——剩余析构需要"已消费到第几个元素"，数组下标是运行期值，现有静态叶子 flag 无法表达；物化成临时量后，整值 flag 清除（含部分移动前缀匹配）由 M6b2 既有机制完成，`for` 仍只面对整值 place。
+- 异构 tuple 不在本单：typeck `iterable_item_ty` 要求元组元素两两 `value_compatible`，`for x in (a, 1)` 今天即类型错误（`docs/roadmap/current-supported-surface.md:90`、`crates/ql-typeck/tests/typing.rs:2034` 已锁）；真正的异构消费需要按元素类型分别实例化循环体（泛型循环体承载 `T0`/`T1` 的架构改动），M6c2a 行里"异构 tuple 走 copy 路径"的描述据此更正。
+- `Vec` 仍不可迭代：`Vec` 是库类型 `{ cell: *mut T, len }`，无类型级长度，`DropRemaining` 不能静态展开；需要动态长度析构循环（与 M6c 的枚举 payload、动态数组同批），本单不动 stdlib。
+- 实测（审计探针 `target/dropaudit/probes` + 本单 q/t 探针）：p08b 堆破坏 `0xC0000374` → 诊断；p08/p15/p25/p28 `1020102`/`1029990102` → 诊断；p10 `1020102` → `102`；跨包 app_loop_proj `1020102` → 精确诊断（`Ty::Import needs_drop=false` 的 P1 另派修复）；q01/q02/q04/q08/q10/q11 `102`、q03 `102`、t1–t5 `102`、t6（break）`304` 且各元素恰好一次。回归 4 层：MIR 3 单测、borrowck 6 单测、可执行例子 162（7 stage，退出码 42）、IR 金样 `for_consume_projected_iterable.{ql,ll}`。
+- 边界：投影基必须是局部/参数/`self`（动态下标、Deref 拒绝）；容器 `impl Drop` 时不能搬字段（沿用 M6b2）；`&self`/`&mut self`/`var self` 接收者保守拒绝；临时值析构（§3.7）不变。详见 [`destructor-mechanism`](/design/destructor-mechanism) §4.9。
 
 ## 主线
 

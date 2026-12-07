@@ -309,6 +309,33 @@ MIR 5 个新金样（`partial_move_drop_field` / `partial_move_drop_array_elemen
 
 **边界（仍属 M6c/后续）**：叶子预算 32；枚举 payload 搬出与"枚举内字段"不动；`move self` 接收者保守拒绝；动态下标不跟踪（下标静态化后按静态路径放行）；临时值析构（§3.7）不变。
 
+### 4.9 M6c2b 投影 iterable 的消费型 for（2026-12-07，分支 `m6c2b-iter-consume`）
+
+M6c2a 的消费型 `for` 只认整值 iterable：`for_consume_plan`（`crates/ql-mir/src/lower.rs:1654`）在 iterable 是投影时直接 `return None`，循环退回「拷一份再遍历」的旧路径（`lower.rs:1578-1640`）。旧路径里 M6c2a 的循环体只析构 item，旧路径的 copy cleanup 又析构一遍，`&self` 方法里的 `for x in self.items` 因此在 malloc/free 载荷上退化为堆破坏（审计探针 p08b，`0xC0000374`）——typeck 对同类 `let copied = self.items` 本来就会拒绝（`cannot move out of field ... has a destructor`），是 `for` 漏了同一条规则。
+
+**机制。** lowering 在循环 preheader 把投影 move 进一个新的循环临时量：`prepare_for_consume` 用 `projected_for_consume_plan` 生成 `Assign temp = <projection>`（`emit_move_clears` 清掉被搬走叶子的内容与 flag），再对 `temp` 复用 M6c2a 的整值消费（`for_consume_plan` + `DropRemaining`）。元素类型由新函数 `iterable_element_ty` 单点推导（从 iterable ty 剥到数组/元组元素），投影计划和物化都在 `prepare_for_consume` 里完成。投影基必须是有静态路径的局部 / 形参 / `self`：借用接收者（`&self`/`&mut self`/`var self`）、自有 `Drop` 容器、`move self`、动态下标 / `Deref` 投影交给 M6b2 的 `reject_field_move_out_of_a_drop_type` / `reject_move_of_a_borrowed_receiver` / `consume_droppable_place` 精确拒绝（`cannot move out of field ...`），不再静默走 copy。
+
+**为什么物化而不是扩展 `DropRemaining`。** 剩余析构要知道"已消费到第几个元素"，数组下标是运行期值；M6b2 的静态叶子 flag 表达不了"运行期第 i 个元素已搬走"。物化成临时量后，`for` 仍只面对整值 place，整值 flag 的清除（含部分移动的前缀匹配）完全复用 M6b2 既有机制，新增逻辑只在 lowering 的循环准备阶段（约 130 行），IR 形状与 M6c2a 一致。
+
+**实测**（审计探针 `target/dropaudit/probes` 与 M6c2a 同构的 `ql run` 退出码/析构日志）：
+
+| 形状（探针） | 基线 7bb307e8 | M6c2b |
+| --- | --- | --- |
+| `&self` 方法里 `for x in self.items`（p08） | `1020102` | 诊断并拒绝 |
+| 同上，malloc/free 载荷（p08b） | `0xC0000374` 堆破坏 | 诊断并拒绝 |
+| 本地 `h.items`（p10） | `1020102` | `102` |
+| 元组投影 `self.pair`/本地 `pair.items.1`（p15） | `1020102` | `102` |
+| 深投影 `self.inner.items`（p25） | `1020102` | `102` |
+| 跨包 import 类型的投影（app_loop_proj） | `1020102` | 诊断并拒绝（`Ty::Import needs_drop=false` 属 P1、另修，见下） |
+| 局部字段 / 深投影 / 元组槽 / 形参字段（q01/q02/q03/q04/q08/q10/q11） | `1020102` / 诊断 | `102` |
+| `break` 后剩余元素（t6） | 双析构 | `304`（元素 1,2,3 各一次） |
+
+被拒绝的 P0 探针是「精确诊断」而非缺口：p08/p08b/p15/p25 都写在 `&self` 方法里（借用接收者，M6b2 语义拒绝），p28 的容器 `impl Drop`（自有析构不能搬字段），跨包 `app_loop_proj` 的 `Ty::Import` 目前 `needs_drop=false`（P1 跨包所有权事实，另一 workstream）；这些形状在基线上分别是双析构 / 堆破坏，现在统一变成 `cannot move out of field ...` 的编译期诊断。
+
+回归 4 层：MIR 3 单测（`drop_lowering.rs`：临时量 + 整值 flag + `DropRemaining`；深投影；元组槽）、borrowck 6 单测（`&self`/`var self`/`move self`/自有 `Drop`/动态下标拒绝、元组槽放行）、可执行例子 `162_sync_for_loop_consumes_projected_iterable.ql`（7 stage，退出码 42，覆盖局部/深投影/元组槽/形参/`break`/`return`）、IR 金样 `for_consume_projected_iterable.{ql,ll}`。
+
+**边界**：投影基必须是局部/形参/`self`（动态下标、`Deref` 拒绝）；容器 `impl Drop` 时不能搬字段（沿用 M6b2）；`&self`/`&mut self`/`var self` 接收者保守拒绝；临时值析构（§3.7）不变。**异构 tuple 不是本单的缺口而是类型错误**：typeck `iterable_item_ty` 要求元组元素两两 `value_compatible`（`crates/ql-typeck/src/typing.rs:7670-7725`），`for x in (a, 1)` 今天就报 `cannot iterate over a value of type ...`（`current-supported-surface.md:90`、`typing.rs:2034` 已锁）；真正的异构消费需要按元素类型分别实例化循环体（同一份泛型 MIR 无法承载 `T0`/`T1`），属架构级改动，未做。`Vec` 仍不可迭代：库类型无类型级长度，`DropRemaining` 无法静态展开，需要动态长度析构循环（与 M6c 的枚举 payload、动态数组同批），本单未动 stdlib。
+
 ## 五、M6b：跨包析构链
 
 ### 5.1 `.qi` 要补的所有权事实
@@ -342,7 +369,7 @@ MIR 5 个新金样（`partial_move_drop_field` / `partial_move_drop_array_elemen
 3. **panic unwind**：landing pad + cleanup + 「析构中 panic=abort」；工作量大，先保持 trap。
 4. **stdlib 容器迁移**：`Vec`（`stdlib/.../array.ql:290` 的 `free_vec` 类手写释放）、`Map`、`Box`、`Mutex`/`Atomic`、`chan` 改为 `impl Drop` 并删除手写 `free_*`；**必须等 ownership P2 的 String 所有权切换**，否则 `String` 元素双释放。
 5. **枚举 variant-aware drop flag**（M6c 之后）：允许 payload 搬出、match 部分消费。
-6. **性能**：glue 内联 vs 共享函数；tag switch 代码膨胀；用 IR golden 只锁语义、性能单独测。7. **for 循环消费语义（M6c2a，2026-12-07 实测）**：`for` 遍历定长数组 / 同构 tuple 且元素拥有析构时，循环入口接管 iterable 所有权；每轮元素由 item 析构，`break`/`return` 时只析构未消费后缀。实现上没有落 per-element 运行时标志：数组用 loop header 已有的运行时 index slot 做剩余循环，tuple 用 `TupleIndex` 静态链；MIR 新增 `CleanupKind::DropRemaining` + `MirScope::remainder_drops`，裸 cleanups 只在 `break`/`return` 作用域出口运行（正常耗尽时后缀为空）。probe：c1/c3/c8/c12/c13/c22 由 `1020102` → `102`，c10 `10203`、c14 `1020304`、c18 `304`、c9 `3040102`；borrowck 同时把消费型循环当整体 move（c23 写 iterable、c11/c15 循环后再用均报 span 诊断）。**未做**：异构 tuple 与投影 iterable（如 `for x in self.field`）仍走 copy 路径，元素双析构保留到 M6b2/M6c2b；per-field flag 与 panic unwind 仍按 §六 原计划。
+6. **性能**：glue 内联 vs 共享函数；tag switch 代码膨胀；用 IR golden 只锁语义、性能单独测。7. **for 循环消费语义（M6c2a，2026-12-07 实测）**：`for` 遍历定长数组 / 同构 tuple 且元素拥有析构时，循环入口接管 iterable 所有权；每轮元素由 item 析构，`break`/`return` 时只析构未消费后缀。实现上没有落 per-element 运行时标志：数组用 loop header 已有的运行时 index slot 做剩余循环，tuple 用 `TupleIndex` 静态链；MIR 新增 `CleanupKind::DropRemaining` + `MirScope::remainder_drops`，裸 cleanups 只在 `break`/`return` 作用域出口运行（正常耗尽时后缀为空）。probe：c1/c3/c8/c12/c13/c22 由 `1020102` → `102`，c10 `10203`、c14 `1020304`、c18 `304`、c9 `3040102`；borrowck 同时把消费型循环当整体 move（c23 写 iterable、c11/c15 循环后再用均报 span 诊断）。**未做**：异构 tuple 与投影 iterable（如 `for x in self.field`）仍走 copy 路径，元素双析构保留到 M6b2/M6c2b（M6c2b 已修复投影 iterable，见 §4.9；异构 tuple 证实为类型错误、非 copy 路径缺口，见 §4.9）；per-field flag 与 panic unwind 仍按 §六 原计划。
 
 ## 七、分阶段与排期
 
