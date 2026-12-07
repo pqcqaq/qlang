@@ -206,3 +206,113 @@ fn nested(pp: *mut *mut Work) -> Int {
         "`ql fmt --write` should be a fixed point on deref member source"
     );
 }
+
+#[test]
+fn fmt_check_reports_unformatted_files_without_writing_them() {
+    // `ql fmt --check` is a CI gate: it must report the files whose formatting
+    // would change, leave every file untouched, and fail when there is at least
+    // one of them.
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-fmt-check");
+    let formatted_path = temp.write(
+        "src/formatted.ql",
+        "fn one() -> Int {\n    return 1\n}\n",
+    );
+    let unformatted_path = temp.write(
+        "src/unformatted.ql",
+        "fn two()->Int{\nreturn 2\n}\n",
+    );
+    let unformatted_source = std::fs::read_to_string(&unformatted_path)
+        .expect("read the unformatted source before checking");
+
+    let mut command = ql_command(&workspace_root);
+    command.arg("fmt").arg(temp.path()).arg("--check");
+    let output = run_command_capture(&mut command, "`ql fmt --check` on a tree with one unformatted file");
+    let (stdout, stderr) = expect_exit_code(
+        "fmt-check",
+        "`ql fmt --check` on a tree with one unformatted file",
+        &output,
+        1,
+    )
+    .expect("`ql fmt --check` should fail when a file is not formatted");
+    expect_empty_stderr(
+        "fmt-check",
+        "`ql fmt --check` on a tree with one unformatted file",
+        &stderr,
+    )
+    .expect("`ql fmt --check` should keep stderr empty");
+
+    let reported: Vec<&str> = stdout.lines().filter(|line| !line.trim().is_empty()).collect();
+    assert_eq!(
+        reported.len(),
+        1,
+        "`ql fmt --check` should report exactly the unformatted file, got:\n{stdout}"
+    );
+    assert!(
+        reported[0].ends_with("unformatted.ql"),
+        "`ql fmt --check` reported the wrong file: {}",
+        reported[0]
+    );
+    assert!(
+        !reported[0].ends_with("/formatted.ql"),
+        "`ql fmt --check` reported a file that is already formatted: {}",
+        reported[0]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&unformatted_path).expect("read the unformatted source after checking"),
+        unformatted_source,
+        "`ql fmt --check` must not write the file it reports"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&formatted_path).expect("read the formatted source after checking"),
+        "fn one() -> Int {\n    return 1\n}\n",
+        "`ql fmt --check` must not rewrite an already formatted file"
+    );
+
+    let mut command = ql_command(&workspace_root);
+    command.arg("fmt").arg(&unformatted_path).arg("--write");
+    let output = run_command_capture(&mut command, "`ql fmt --write` before `--check`");
+    expect_success("fmt-check", "`ql fmt --write` before `--check`", &output)
+        .expect("`ql fmt --write` should format the reported file");
+
+    let mut command = ql_command(&workspace_root);
+    command.arg("fmt").arg(temp.path()).arg("--check");
+    let output = run_command_capture(&mut command, "`ql fmt --check` after `--write`");
+    let (stdout, stderr) = expect_success("fmt-check", "`ql fmt --check` after `--write`", &output)
+        .expect("`ql fmt --check` should pass once every file is formatted");
+    expect_empty_stdout("fmt-check", "`ql fmt --check` after `--write`", &stdout)
+        .expect("`ql fmt --check` should not report anything when every file is formatted");
+    expect_empty_stderr("fmt-check", "`ql fmt --check` after `--write`", &stderr)
+        .expect("`ql fmt --check` should keep stderr empty when every file is formatted");
+}
+
+#[test]
+fn fmt_check_rejects_mixing_check_and_write() {
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-fmt-check-conflict");
+    let source_path = temp.write("src/main.ql", "fn main() -> Int {\n    return 0\n}\n");
+
+    let mut command = ql_command(&workspace_root);
+    command.arg("fmt").arg(&source_path).arg("--check").arg("--write");
+    let output = run_command_capture(&mut command, "`ql fmt` with `--check` and `--write`");
+    let (stdout, stderr) = expect_exit_code(
+        "fmt-check-conflict",
+        "`ql fmt` with `--check` and `--write`",
+        &output,
+        1,
+    )
+    .expect("`ql fmt --check --write` should be rejected");
+    expect_empty_stdout(
+        "fmt-check-conflict",
+        "`ql fmt` with `--check` and `--write`",
+        &stdout,
+    )
+    .expect("the conflicting-mode failure should not print stdout");
+    expect_stderr_contains(
+        "fmt-check-conflict",
+        "`ql fmt` with `--check` and `--write`",
+        &stderr,
+        "accepts only one of `--check` and `--write`",
+    )
+    .expect("the conflicting-mode failure should explain the conflict");
+}
