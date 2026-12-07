@@ -45,6 +45,9 @@ use selfhost.frontend.token.TokenKind as TokenKind
 use selfhost.frontend.token.eof_token as token_eof_token
 use selfhost.frontend.token.token_kind_name as token_token_kind_name
 use selfhost.frontend.token.{is_valid_identifier as token_is_valid_identifier, keyword_kind as token_keyword_kind, punctuation_kind as token_punctuation_kind, token_kind_at as token_token_kind_at}
+use selfhost.frontend.lexer.LexOutput as LexOutput
+use selfhost.frontend.lexer.lex_error_code as lexer_lex_error_code
+use selfhost.frontend.lexer.lex_new as lexer_lex_new
 use std.option.Option as Option
 use std.string.StringView as StringView
 
@@ -210,4 +213,16 @@ pub fn span_lines_count(source: String) -> Int {
 /// The whole span stage block: one `LINE idx=N start=OFFSET` row per line.
 pub fn span_line_table(source: String) -> String {
     return span_impl_line_table(source)
+}
+
+// ---- L3 lexer: tokens, trivia and recoverable errors ------------------------
+
+/// A fresh, empty lexer output; `lex_all` on it fills the three channels.
+pub fn lex_new() -> LexOutput {
+    return lexer_lex_new()
+}
+
+/// The dump diagnostic code of lex error `index` (`E-LEX-N`, one-based).
+pub fn lex_error_code(index: Int) -> String {
+    return lexer_lex_error_code(index)
 }
