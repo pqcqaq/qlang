@@ -155,6 +155,7 @@ pub(crate) fn collect_package_under_test_bridge_items(
             manifest_path,
             root_source_module,
             bridge_modules,
+            &required_types_by_module_path,
         );
 
     Ok(CollectedPackageUnderTestBridgeItems {

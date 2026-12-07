@@ -116,6 +116,7 @@ pub(crate) fn render_direct_dependency_bridge_items(
         command_label,
         manifest_path,
         source,
+        &required_types_by_module_path,
         report_failure,
     )?;
     let declarations =
@@ -193,7 +194,11 @@ pub(crate) fn render_direct_dependency_bridge_items_quiet(
     )?;
     let extern_declarations =
         render_direct_dependency_extern_declarations_quiet(manifest_path, source)?;
-    let drop_forwarders = render_direct_dependency_drop_forwarders_quiet(manifest_path, source)?;
+    let drop_forwarders = render_direct_dependency_drop_forwarders_quiet(
+        manifest_path,
+        source,
+        &required_types_by_module_path,
+    )?;
     let declarations =
         join_dependency_bridge_sections(&type_declarations, &value_declarations.declarations);
     let declarations = join_dependency_bridge_sections(&declarations, &extern_declarations);

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ql_ast::{FunctionDecl, ItemKind, Module, Param, Visibility};
 
+use crate::dependency_bridge_imports::ImportedDependencyExterns;
 use crate::dependency_bridge_names::supports_dependency_public_method_import_bridge;
 
 #[derive(Clone, Copy)]
@@ -392,6 +393,47 @@ pub(crate) fn dependency_public_type_bridge_order<'a>(
     } else {
         None
     }
+}
+
+/// The type names whose declaration the bridge copies into the consumer.
+///
+/// A type is copied when the consumer imports it, or when a forwarded value,
+/// function, or method signature names it; copying a type also copies every type
+/// its fields and variant payloads name (`dependency_public_type_bridge_order`).
+/// A destructor bridge is only usable for a type the consumer holds a
+/// declaration for, so the drop pass asks exactly this set. A type the consumer
+/// imported directly needs the forwarding `impl Drop`, and so does a type that
+/// only arrived as another copied type's field: the consumer's own aggregate
+/// declares that field, its type checker recurses into the field's destructor,
+/// and without the forwarding impl it sees no destructor at all and skips the
+/// drop.
+pub(crate) fn dependency_bridged_public_type_names(
+    module: &Module,
+    imported_externs: Option<&ImportedDependencyExterns>,
+    module_import_path: &[String],
+    required_type_names: Option<&BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let type_candidates = dependency_public_type_bridge_candidates(module);
+    let mut names = BTreeSet::new();
+    for type_name in type_candidates.keys() {
+        let imported = imported_externs.is_none_or(|imports| {
+            crate::dependency_bridge_imports::dependency_extern_is_imported(
+                imports,
+                module_import_path,
+                type_name,
+            )
+        });
+        let required_by_bridge = required_type_names
+            .is_some_and(|required_type_names| required_type_names.contains(type_name));
+        if !imported && !required_by_bridge {
+            continue;
+        }
+        if let Some(ordered_names) = dependency_public_type_bridge_order(type_name, &type_candidates)
+        {
+            names.extend(ordered_names);
+        }
+    }
+    names
 }
 
 /// Records the packages that must supply a declaration for every type name a

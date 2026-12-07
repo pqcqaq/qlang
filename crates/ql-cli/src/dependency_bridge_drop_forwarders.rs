@@ -20,6 +20,7 @@ pub(crate) fn render_direct_dependency_drop_forwarders(
     command_label: &str,
     manifest_path: &Path,
     source: &str,
+    required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
     report_failure: bool,
 ) -> Result<String, u8> {
     let type_renames =
@@ -108,12 +109,14 @@ pub(crate) fn render_direct_dependency_drop_forwarders(
          _dependency_source,
          imported_externs,
          module_import_path| {
+            let required_type_names = required_types_by_module_path.get(module_import_path);
             collect_dependency_module_drop_forwarders(
                 dependency_package,
                 &dependency.manifest_path,
                 module_import_path,
                 source_module,
                 Some(imported_externs),
+                required_type_names,
                 &occupied_root_names,
                 &mut owners_by_symbol,
                 &mut declarations,
@@ -129,6 +132,7 @@ pub(crate) fn render_direct_dependency_drop_forwarders(
 pub(crate) fn render_direct_dependency_drop_forwarders_quiet(
     manifest_path: &Path,
     source: &str,
+    required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
 ) -> Result<String, PrepareProjectTargetBuildError> {
     let type_renames =
         crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
@@ -191,12 +195,14 @@ pub(crate) fn render_direct_dependency_drop_forwarders_quiet(
          _dependency_source,
          imported_externs,
          module_import_path| {
+            let required_type_names = required_types_by_module_path.get(module_import_path);
             collect_dependency_module_drop_forwarders(
                 dependency_package,
                 &dependency.manifest_path,
                 module_import_path,
                 source_module,
                 Some(imported_externs),
+                required_type_names,
                 &occupied_root_names,
                 &mut owners_by_symbol,
                 &mut declarations,
@@ -227,6 +233,7 @@ pub(crate) fn collect_package_under_test_drop_forwarders(
     manifest_path: &Path,
     root_source_module: &ql_ast::Module,
     bridge_modules: &[crate::dependency_bridge_modules::PackageBridgeModule],
+    required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
 ) -> Vec<String> {
     let module_import_paths = bridge_modules
         .iter()
@@ -257,6 +264,7 @@ pub(crate) fn collect_package_under_test_drop_forwarders(
             &module_import_path,
             &module.module,
             Some(&imported_externs),
+            required_types_by_module_path.get(&module_import_path),
             &occupied_root_names,
             &mut owners_by_symbol,
             &mut declarations,
@@ -286,11 +294,25 @@ fn collect_dependency_module_drop_forwarders(
     module_import_path: &[String],
     module: &ql_ast::Module,
     imported_externs: Option<&crate::dependency_bridge_imports::ImportedDependencyExterns>,
+    required_type_names: Option<&BTreeSet<String>>,
     occupied_root_names: &BTreeSet<String>,
     owners_by_symbol: &mut BTreeMap<String, DependencyExternOwner>,
     declarations: &mut Vec<String>,
     type_renames: &DependencyTypeRenames,
 ) {
+    // 桥接只搬运声明、不搬运析构：本类型在消费包里是可写的聚合声明，但没有
+    // 本地 `impl Drop`。消费包的类型检查器沿字段递归找析构时看到的是"无析构"，
+    // 于是不登记 drop、不生成清理。这里按"声明是否被搬进消费包"而不是"源码
+    // 是否 import 该类型名"来决定转发：聚合的字段类型（以及枚举 payload 类型）
+    // 也会被 `dependency_public_type_bridge_order` 一起搬进来，它们同样需要
+    // 转发 impl，否则字段析构在消费包里丢失。
+    let bridged_type_names =
+        crate::dependency_bridge_public_types::dependency_bridged_public_type_names(
+            module,
+            imported_externs,
+            module_import_path,
+            required_type_names,
+        );
     let mut emitted = BTreeSet::new();
     for item in &module.items {
         let ql_ast::ItemKind::Impl(impl_block) = &item.kind else {
@@ -302,17 +324,10 @@ fn collect_dependency_module_drop_forwarders(
         if !emitted.insert(type_name.clone()) {
             continue;
         }
-        let imported = imported_externs.is_none_or(|imports| {
-            crate::dependency_bridge_imports::dependency_extern_is_imported(
-                imports,
-                module_import_path,
-                &type_name,
-            )
-        });
         let local_name = type_renames
             .local_name(module_import_path, &type_name)
             .to_owned();
-        if !imported || occupied_root_names.contains(&local_name) {
+        if !bridged_type_names.contains(&type_name) || occupied_root_names.contains(&local_name) {
             continue;
         }
         let symbol = crate::dependency_bridge_names::dependency_drop_export_name(
@@ -363,3 +378,7 @@ pub(crate) fn drop_impl_target_name(impl_block: &ql_ast::ImplBlock) -> Option<St
     }
     path.segments.last().map(|segment| segment.to_string())
 }
+
+#[cfg(test)]
+#[path = "dependency_bridge_drop_forwarders_tests.rs"]
+mod tests;

@@ -119,3 +119,41 @@ fn imported_type_dependencies_use_local_names_not_written_paths() {
         "the signature spells `Option`, which is not the name this module imported"
     );
 }
+
+#[test]
+fn bridged_type_names_include_the_declaration_closure_of_required_types() {
+    // 桥接把 `Holder` 的声明搬进消费包时会连字段类型 `Leaf` 的声明一起搬；
+    // 这些被搬进来的类型同样需要析构转发，所以"桥接类型名"必须取声明的闭包，
+    // 而不是只取消费包源码里 import 到的名字。
+    let module = parse_source(
+        "pub struct Leaf { stamp: Int }\n\npub struct Holder { leaf: Leaf }\n\npub struct Lane { mark: Int }\n",
+    )
+    .unwrap();
+    let root_module = parse_source("use dep.holder\n").unwrap();
+    let imports = crate::dependency_bridge_imports::collect_imported_dependency_externs(
+        &root_module,
+        &BTreeSet::from([vec!["dep".to_owned()]]),
+    );
+    let module_import_path = vec!["dep".to_owned()];
+    let required = BTreeSet::from(["Holder".to_owned()]);
+
+    let names = dependency_bridged_public_type_names(
+        &module,
+        Some(&imports),
+        &module_import_path,
+        Some(&required),
+    );
+
+    assert!(
+        names.contains("Holder"),
+        "a required aggregate should be bridged: {names:?}"
+    );
+    assert!(
+        names.contains("Leaf"),
+        "the copied declaration of Holder names Leaf, so Leaf is bridged too: {names:?}"
+    );
+    assert!(
+        !names.contains("Lane"),
+        "a struct nothing requires is not copied: {names:?}"
+    );
+}
