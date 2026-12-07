@@ -2077,6 +2077,10 @@ fn run_project_executable_example_case(
         &output,
         case.expected_exit,
     )?;
+    // `ql run` 自动链接宿主 ql-runtime 静态库时，可能输出「产物比源码旧/自动重建」的
+    // informational note（见 crates/ql-cli/src/runtime_link.rs）。这不是被运行程序自己的
+    // 输出，项目可执行示例的静默断言不应据此失败。
+    let stderr = strip_runtime_link_notes(&stderr);
     expect_silent_output(
         case.name,
         "project executable example run",
@@ -2084,6 +2088,21 @@ fn run_project_executable_example_case(
         &stderr,
     )?;
     Ok(())
+}
+
+/// 过滤 `ql run` 自动链接 ql-runtime 时输出的两条 informational note
+/// （`runtime_link.rs` 中的「已有 libql_runtime.a 比源码旧，自动重新构建」与
+/// 「libql_runtime.a 比 ql-runtime 里较新的文件旧……复用现有产物」）。它们只在
+/// 产物 mtime 落后于源码 mtime（例如刚做完 worktree 检出）时出现，与被测程序无关。
+fn strip_runtime_link_notes(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|line| {
+            !line.starts_with("note: 已有 libql_runtime.a")
+                && !line.starts_with("note: libql_runtime.a 比 ql-runtime")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn toolchain_available(context: &str) -> bool {
