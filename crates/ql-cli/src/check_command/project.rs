@@ -9,10 +9,11 @@ use crate::check_json_report::CheckJsonReport;
 use crate::check_reporting::{
     format_check_command_label, format_workspace_member_check_rerun_command,
     report_check_package_selector_requires_workspace_context,
-    report_package_check_manifest_failure, report_package_check_no_sources_failure,
-    report_package_check_reference_failure, report_package_check_source_diagnostics_failure,
-    report_package_check_source_root_failure,
+    report_package_check_manifest_failure, report_package_check_multi_source_diagnostics_failure,
+    report_package_check_no_sources_failure, report_package_check_reference_failure,
+    report_package_check_source_diagnostics_failure, report_package_check_source_root_failure,
     report_workspace_member_package_check_manifest_failure,
+    report_workspace_member_package_check_multi_source_diagnostics_failure,
     report_workspace_member_package_check_no_sources_failure,
     report_workspace_member_package_check_reference_failure,
     report_workspace_member_package_check_source_diagnostics_failure,
@@ -36,6 +37,37 @@ use crate::project_workspace::select_workspace_members;
 pub(super) enum CheckProjectPathOutcome {
     Checked,
     FallbackToFiles,
+}
+
+/// 把包级源码诊断（单单元或多单元）写入 JSON 报告；不归源码诊断的错误返回
+/// `false`，调用方继续走各自的错误打印路径。
+fn record_package_source_diagnostics(
+    report: &mut CheckJsonReport,
+    error: &PackageAnalysisError,
+    owner_manifest_path: Option<&Path>,
+) -> bool {
+    match error {
+        PackageAnalysisError::SourceDiagnostics {
+            path,
+            source,
+            diagnostics,
+        } => {
+            report.record_source_diagnostics(path, source, diagnostics, owner_manifest_path);
+            true
+        }
+        PackageAnalysisError::MultiSourceDiagnostics { units } => {
+            for unit in units {
+                report.record_source_diagnostics(
+                    unit.path(),
+                    unit.source(),
+                    unit.diagnostics(),
+                    owner_manifest_path,
+                );
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn check_project_path(
@@ -214,24 +246,30 @@ fn check_package_path(
             Err(1)
         }
         Err(error) => {
-            if let PackageAnalysisError::SourceDiagnostics {
-                path,
-                source,
-                diagnostics,
-            } = &error
-                && let Some(mut report) = json_report
+            if let Some(mut report) = json_report
+                && record_package_source_diagnostics(&mut report, &error, package_manifest_path)
             {
-                report.record_source_diagnostics(path, source, diagnostics, package_manifest_path);
                 print!("{}", report.into_json());
                 return Err(1);
             }
             print_package_analysis_error(&error);
-            if matches!(&error, PackageAnalysisError::SourceDiagnostics { .. }) {
-                report_package_check_source_diagnostics_failure(
-                    package_manifest_path
-                        .expect("package source diagnostics require a loaded manifest"),
-                    sync_interfaces,
-                );
+            match &error {
+                PackageAnalysisError::SourceDiagnostics { .. } => {
+                    report_package_check_source_diagnostics_failure(
+                        package_manifest_path
+                            .expect("package source diagnostics require a loaded manifest"),
+                        sync_interfaces,
+                    );
+                }
+                PackageAnalysisError::MultiSourceDiagnostics { units } => {
+                    report_package_check_multi_source_diagnostics_failure(
+                        package_manifest_path
+                            .expect("package source diagnostics require a loaded manifest"),
+                        units,
+                        sync_interfaces,
+                    );
+                }
+                _ => {}
             }
             Err(1)
         }
@@ -522,30 +560,34 @@ fn check_workspace_member_package(
             false
         }
         Err(error) => {
-            if let PackageAnalysisError::SourceDiagnostics {
-                path,
-                source,
-                diagnostics,
-            } = &error
-                && let Some(report) = json_report
-            {
-                report.record_source_diagnostics(
-                    path,
-                    source,
-                    diagnostics,
+            if let Some(report) = json_report
+                && record_package_source_diagnostics(
+                    report,
+                    &error,
                     Some(&member_manifest.manifest_path),
-                );
+                )
+            {
                 return false;
             }
             *json_supported_failure_only = false;
             print_package_analysis_error(&error);
-            if matches!(&error, PackageAnalysisError::SourceDiagnostics { .. }) {
-                report_workspace_member_package_check_source_diagnostics_failure(
-                    &member_manifest.manifest_path,
-                    sync_interfaces,
-                );
-            } else {
-                report_workspace_member_failure(&member_manifest.manifest_path, None);
+            match &error {
+                PackageAnalysisError::SourceDiagnostics { .. } => {
+                    report_workspace_member_package_check_source_diagnostics_failure(
+                        &member_manifest.manifest_path,
+                        sync_interfaces,
+                    );
+                }
+                PackageAnalysisError::MultiSourceDiagnostics { units } => {
+                    report_workspace_member_package_check_multi_source_diagnostics_failure(
+                        &member_manifest.manifest_path,
+                        units,
+                        sync_interfaces,
+                    );
+                }
+                _ => {
+                    report_workspace_member_failure(&member_manifest.manifest_path, None);
+                }
             }
             false
         }

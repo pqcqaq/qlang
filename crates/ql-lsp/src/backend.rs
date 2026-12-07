@@ -421,7 +421,9 @@ fn visible_manifest_paths_for_package_and_open_docs(
 fn should_fallback_to_manifest_sources(error: &PackageAnalysisError) -> bool {
     matches!(
         error,
-        PackageAnalysisError::SourceDiagnostics { .. } | PackageAnalysisError::Project(_)
+        PackageAnalysisError::SourceDiagnostics { .. }
+            | PackageAnalysisError::MultiSourceDiagnostics { .. }
+            | PackageAnalysisError::Project(_)
     ) || is_interface_artifact_failure(error)
 }
 

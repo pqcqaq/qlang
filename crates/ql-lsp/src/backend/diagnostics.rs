@@ -73,6 +73,20 @@ fn package_diagnostics_for_document(
                 diagnostics,
             ))
         }
+        Err(PackageAnalysisError::MultiSourceDiagnostics { units }) => {
+            if !context.source_matches_disk {
+                return None;
+            }
+            let current_path = canonicalize_or_clone(&path);
+            let unit = units
+                .iter()
+                .find(|unit| canonicalize_or_clone(unit.path()) == current_path)?;
+            Some(diagnostics_to_lsp(
+                context.uri,
+                unit.source(),
+                unit.diagnostics(),
+            ))
+        }
         Err(PackageAnalysisError::Project(ql_project::ProjectError::ManifestNotFound {
             ..
         })) => None,

@@ -1,17 +1,21 @@
 //! Package and dependency loading entry points.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::path::PathBuf;
 
 use ql_borrowck::analyze_module as analyze_borrowck;
 use ql_diagnostics::Diagnostic;
 use ql_hir::lower_module;
 use ql_mir::lower_module_with_typeck as lower_mir_with_typeck;
 use ql_parser::parse_source;
+use ql_project::BuildTargetKind;
 use ql_project::InterfaceError;
 use ql_project::ProjectManifest;
 use ql_project::collect_package_sources;
 use ql_project::default_interface_path;
+use ql_project::discover_package_build_targets;
 use ql_project::load_interface_artifact;
 use ql_project::load_project_manifest;
 use ql_project::load_reference_manifests;
@@ -131,20 +135,29 @@ pub fn analyze_package_with_source_overrides(
     let manifest = load_project_manifest(path).map_err(PackageAnalysisError::Project)?;
     let files = collect_package_sources(&manifest).map_err(PackageAnalysisError::Project)?;
 
+    let target_kinds = package_build_target_kinds(&manifest);
     let mut modules = Vec::with_capacity(files.len());
     let mut sources = Vec::with_capacity(files.len());
+    // 聚合顺序固定为 `collect_package_sources` 排序后的文件顺序，失败单元按此
+    // 顺序压栈；上报时的诊断与汇总行因此可复现。
+    let mut failing_sources: Vec<PackageModuleDiagnostics> = Vec::new();
     for file in files {
         let source = fs::read_to_string(&file).map_err(|error| PackageAnalysisError::Read {
             path: file.clone(),
             error,
         })?;
-        let analysis = analyze_source(&source).map_err(|diagnostics| {
-            PackageAnalysisError::SourceDiagnostics {
-                path: file.clone(),
-                source: source.clone(),
-                diagnostics,
+        let analysis = match analyze_source(&source) {
+            Ok(analysis) => analysis,
+            Err(diagnostics) => {
+                failing_sources.push(package_module_diagnostics(
+                    &target_kinds,
+                    file,
+                    source,
+                    diagnostics,
+                ));
+                continue;
             }
-        })?;
+        };
         if analysis.has_errors()
             && override_source_clears_errors(&override_source, &manifest, &source)
         {
@@ -161,14 +174,13 @@ pub fn analyze_package_with_source_overrides(
             // 依赖接口本来要等到下面导入检查才加载。把提示补早一点，用户拿到的
             // 仍是同一条早期错误，只是多了“哪个包定义、导入怎么写”。加载失败
             // 不归这条错误路径管（导入检查会报），此时干脆不给提示。
-            let mut diagnostics = analysis.diagnostics().to_vec();
-            let dependencies = load_package_dependencies(&manifest).unwrap_or_default();
-            enrich_unknown_member_diagnostics(&mut diagnostics, &dependencies);
-            return Err(PackageAnalysisError::SourceDiagnostics {
-                path: file,
+            failing_sources.push(package_module_diagnostics(
+                &target_kinds,
+                file,
                 source,
-                diagnostics,
-            });
+                analysis.diagnostics().to_vec(),
+            ));
+            continue;
         }
         sources.push(source);
         modules.push(PackageModuleAnalysis {
@@ -177,12 +189,21 @@ pub fn analyze_package_with_source_overrides(
         });
     }
 
+    if !failing_sources.is_empty() {
+        let dependencies = load_package_dependencies(&manifest).unwrap_or_default();
+        for unit in &mut failing_sources {
+            enrich_unknown_member_diagnostics(&mut unit.diagnostics, &dependencies);
+        }
+        return Err(source_diagnostics_error(failing_sources));
+    }
+
     let dependencies = load_package_dependencies(&manifest)?;
 
     // A clean module resolves no dependency declaration at all, so a call into
     // an imported type would stay unchecked. The imported type's public methods
     // come from the dependency interfaces, and the checker reports what the
     // plain pass cannot see: a missing, private, or ambiguous method.
+    let mut imported_method_failures = Vec::new();
     for (module, source) in modules.iter().zip(sources.iter()) {
         if module.analysis.has_errors() {
             continue;
@@ -197,12 +218,16 @@ pub fn analyze_package_with_source_overrides(
             &imported_methods,
         );
         if !typeck.diagnostics().is_empty() {
-            return Err(PackageAnalysisError::SourceDiagnostics {
-                path: module.path.clone(),
-                source: source.clone(),
-                diagnostics: typeck.diagnostics().to_vec(),
-            });
+            imported_method_failures.push(package_module_diagnostics(
+                &target_kinds,
+                module.path.clone(),
+                source.clone(),
+                typeck.diagnostics().to_vec(),
+            ));
         }
+    }
+    if !imported_method_failures.is_empty() {
+        return Err(source_diagnostics_error(imported_method_failures));
     }
 
     let mut import_diagnostics = Vec::new();
@@ -215,6 +240,7 @@ pub fn analyze_package_with_source_overrides(
             path: module.path.clone(),
             source: source.clone(),
             diagnostics,
+            target_kind: None,
         });
     }
 
@@ -242,6 +268,52 @@ fn override_source_clears_errors(
     match analyze_source(&overridden) {
         Ok(analysis) => !analysis.has_errors(),
         Err(_) => false,
+    }
+}
+
+fn package_module_diagnostics(
+    target_kinds: &HashMap<PathBuf, BuildTargetKind>,
+    path: PathBuf,
+    source: String,
+    diagnostics: Vec<Diagnostic>,
+) -> PackageModuleDiagnostics {
+    let target_kind = target_kinds.get(&target_path_key(&path)).copied();
+    PackageModuleDiagnostics {
+        path,
+        source,
+        diagnostics,
+        target_kind,
+    }
+}
+
+/// 目标种类只用于稳定标注（lib/bin/source）。构建目标发现失败时退化为不带
+/// 种类，不影响诊断本身——这里绝不能因为标注信息而让分析失败。
+fn package_build_target_kinds(manifest: &ProjectManifest) -> HashMap<PathBuf, BuildTargetKind> {
+    let Ok(targets) = discover_package_build_targets(manifest) else {
+        return HashMap::new();
+    };
+    targets
+        .into_iter()
+        .map(|target| (target_path_key(&target.path), target.kind))
+        .collect()
+}
+
+fn target_path_key(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn source_diagnostics_error(mut units: Vec<PackageModuleDiagnostics>) -> PackageAnalysisError {
+    debug_assert!(!units.is_empty(), "a failing package needs a unit");
+    if units.len() == 1 {
+        let unit = units.pop().expect("checked above");
+        // 单一失败保持旧变体与旧输出，多失败才聚合。
+        PackageAnalysisError::SourceDiagnostics {
+            path: unit.path,
+            source: unit.source,
+            diagnostics: unit.diagnostics,
+        }
+    } else {
+        PackageAnalysisError::MultiSourceDiagnostics { units }
     }
 }
 

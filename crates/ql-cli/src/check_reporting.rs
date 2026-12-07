@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use ql_analysis::PackageModuleDiagnostics;
+
 use crate::cli_utils::normalize_path;
 
 pub(crate) fn format_check_command(sync_interfaces: bool, manifest_path: Option<&str>) -> String {
@@ -156,6 +158,52 @@ pub(crate) fn report_package_check_source_diagnostics_failure(
     eprintln!("hint: rerun `{rerun_command}` after fixing the package sources");
 }
 
+pub(crate) fn report_package_check_multi_source_diagnostics_failure(
+    manifest_path: &Path,
+    units: &[PackageModuleDiagnostics],
+    sync_interfaces: bool,
+) {
+    let manifest_path = normalize_path(manifest_path);
+    let rerun_command = format_check_command(sync_interfaces, Some(&manifest_path));
+    eprintln!("note: failing package manifest: {manifest_path}");
+    report_failing_source_units(units, &format_check_command_label(sync_interfaces));
+    eprintln!("hint: rerun `{rerun_command}` after fixing the package sources");
+}
+
+pub(crate) fn report_workspace_member_package_check_multi_source_diagnostics_failure(
+    manifest_path: &Path,
+    units: &[PackageModuleDiagnostics],
+    sync_interfaces: bool,
+) {
+    let manifest_path = normalize_path(manifest_path);
+    let rerun_command =
+        format_workspace_member_check_rerun_command(&manifest_path, sync_interfaces);
+    eprintln!("note: failing package manifest: {manifest_path}");
+    eprintln!("note: failing workspace member manifest: {manifest_path}");
+    report_failing_source_units(units, &format_check_command_label(sync_interfaces));
+    eprintln!("hint: rerun `{rerun_command}` after fixing the package sources");
+}
+
+/// 多单元失败时的稳定汇总：先报计数，再逐单元列出 `path (kind)`。
+/// 单元顺序由分析层按 `collect_package_sources` 的排序保证，不再重新排序。
+fn report_failing_source_units(units: &[PackageModuleDiagnostics], check_command_label: &str) {
+    eprintln!(
+        "error: {check_command_label} found {} failing source file(s)",
+        units.len()
+    );
+    let labels = units
+        .iter()
+        .map(|unit| {
+            let path = normalize_path(unit.path());
+            match unit.target_kind() {
+                Some(kind) => format!("{path} ({})", kind.as_str()),
+                None => path,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    eprintln!("note: failing source files: {labels}");
+}
 pub(crate) fn report_package_check_reference_failure(manifest_path: &Path, sync_interfaces: bool) {
     let manifest_path = normalize_path(manifest_path);
     let rerun_command = format_check_command(sync_interfaces, Some(&manifest_path));

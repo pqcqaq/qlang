@@ -136,6 +136,11 @@ pub(crate) fn print_package_analysis_error(error: &PackageAnalysisError) {
             source,
             diagnostics,
         } => print_diagnostics(path, source, diagnostics),
+        PackageAnalysisError::MultiSourceDiagnostics { units } => {
+            for unit in units {
+                print_diagnostics(unit.path(), unit.source(), unit.diagnostics());
+            }
+        }
         PackageAnalysisError::InterfaceNotFound { package_name, path } => {
             eprintln!(
                 "error: referenced package `{package_name}` is missing interface artifact `{}`",

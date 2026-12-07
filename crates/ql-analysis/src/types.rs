@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use ql_borrowck::BorrowckResult;
 use ql_diagnostics::Diagnostic;
 use ql_mir::MirModule;
+use ql_project::BuildTargetKind;
 use ql_project::InterfaceArtifact;
 use ql_project::ProjectError;
 use ql_project::ProjectManifest;
@@ -66,6 +67,8 @@ pub struct PackageModuleDiagnostics {
     pub(crate) path: PathBuf,
     pub(crate) source: String,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    /// 该单元对应的包构建目标种类（lib/bin/source）；导入诊断等非目标单元为 `None`。
+    pub(crate) target_kind: Option<BuildTargetKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,6 +247,13 @@ pub enum PackageAnalysisError {
         source: String,
         diagnostics: Vec<Diagnostic>,
     },
+    /// 一个包内多个 target 同时失败时的聚合结果。
+    ///
+    /// 单一失败仍然返回 [`PackageAnalysisError::SourceDiagnostics`]，因此既有
+    /// 打印与测试契约不变；只有至少两个单元失败时才用本变体。
+    MultiSourceDiagnostics {
+        units: Vec<PackageModuleDiagnostics>,
+    },
     InterfaceNotFound {
         package_name: String,
         path: PathBuf,
@@ -275,6 +285,10 @@ impl PackageModuleDiagnostics {
 
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
+    }
+
+    pub fn target_kind(&self) -> Option<BuildTargetKind> {
+        self.target_kind
     }
 }
 
