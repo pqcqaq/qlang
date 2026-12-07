@@ -206,7 +206,7 @@ impl<const SLOT_BYTES: usize, const SLOTS: usize> StackPool<SLOT_BYTES, SLOTS> {
 
     /// 槽底（最低地址，金丝雀所在处）指针。
     pub(crate) fn base(&self, handle: StackHandle) -> *mut u8 {
-        // 调用方保证句柄来自本池（`release`/`checked_index` 会做完整校验）。
+        // SAFETY: 调用方保证句柄来自本池（`release`/`checked_index` 会做完整校验）。
         unsafe { self.arena.add(handle.index as usize * SLOT_BYTES) }
     }
 

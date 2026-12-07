@@ -197,7 +197,8 @@ fn newest_source_includes_build_inputs_outside_src() {
 
 #[test]
 fn runtime_staticlib_candidates_prefer_target_specific_release_layout() {
-    let target_dir = Path::new("C:/qlang/target");
+    let temp = TestDir::new("candidate-prefs");
+    let target_dir = temp.path();
     let target = RuntimeTarget {
         triple: Some("x86_64-pc-windows-gnu"),
         bare: false,
@@ -221,7 +222,8 @@ fn runtime_staticlib_candidates_prefer_target_specific_release_layout() {
 
 #[test]
 fn bare_target_uses_cross_triple_without_host_fallbacks() {
-    let target_dir = Path::new("C:/qlang/target");
+    let temp = TestDir::new("bare-candidates");
+    let target_dir = temp.path();
     let target = RuntimeTarget::for_platform(Platform::thumbv7m());
     assert!(target.bare);
     assert_eq!(target.triple, Some("thumbv7m-none-eabi"));

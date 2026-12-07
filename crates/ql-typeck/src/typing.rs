@@ -5414,9 +5414,7 @@ impl<'a> Checker<'a> {
         let Some(ValueResolution::Import(binding)) = self.resolution.expr_resolution(callee) else {
             return None;
         };
-        let Some(imported_name) = binding.path.segments.last() else {
-            return None;
-        };
+        let imported_name = binding.path.segments.last()?;
         let candidates = self.local_overload_group(imported_name);
         (candidates.len() > 1).then(|| (name.clone(), candidates))
     }

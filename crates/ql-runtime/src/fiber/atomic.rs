@@ -97,7 +97,7 @@ unsafe fn data_of<'a>(cell: *mut u8, need: usize) -> (&'a AtomicU64, *mut u8, us
     if cell.is_null() {
         trap::trap("qlrt_atomic: null atomic cell handle");
     }
-    if cell as usize % DATA_ALIGN != 0 {
+    if !(cell as usize).is_multiple_of(DATA_ALIGN) {
         trap::trap("qlrt_atomic: misaligned atomic cell handle");
     }
     // SAFETY: 头由 alloc_zeroed 分配，调用方保证句柄存活。
@@ -105,6 +105,7 @@ unsafe fn data_of<'a>(cell: *mut u8, need: usize) -> (&'a AtomicU64, *mut u8, us
     if header.load(Ordering::Relaxed) != ATOM_MAGIC {
         trap::trap("qlrt_atomic: invalid atomic cell handle (magic mismatch)");
     }
+    // SAFETY: 头 8 字节由 alloc_zeroed 一次性写入、句柄存活且已通过魔数校验（同 :103/:114）。
     let size = unsafe { *(cell as *const u8).sub(HEADER_SIZE - 8) as *const u64 } as usize;
     if size < need {
         trap::trap(&format!(
@@ -157,11 +158,11 @@ pub unsafe extern "C" fn qlrt_atomic_free(cell: *mut u8) {
     // SAFETY: 调用方保证句柄来自 alloc；先取大小再清魔数。
     unsafe {
         let (_, data, size) = data_of(cell, 1);
-        let header = &mut *((data as *mut u8).sub(HEADER_SIZE) as *mut u64);
+        let header = &mut *(data.sub(HEADER_SIZE) as *mut u64);
         *header = 0;
         let layout =
             Layout::from_size_align(HEADER_SIZE + size, DATA_ALIGN).expect("valid cell layout");
-        dealloc((data as *mut u8).sub(HEADER_SIZE), layout);
+        dealloc(data.sub(HEADER_SIZE), layout);
     }
 }
 

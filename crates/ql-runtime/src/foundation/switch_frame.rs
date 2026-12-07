@@ -213,6 +213,7 @@ mod tests {
         let mut buffer = TestTop([0; 256]);
         // SAFETY: `top` 是一过末尾的最高地址，初始帧落在缓冲区内。
         let top = unsafe { buffer.0.as_mut_ptr().add(256) };
+        // SAFETY: `top` 指向缓冲区内、其下方 72 字节可写，`init_task_stack` 只写这一段。
         // 偶数地址（非 Thumb 标记）也要被置上 bit0。
         let save_base = unsafe { init_task_stack(top, 0x2000_0000) };
         let pc = unsafe {

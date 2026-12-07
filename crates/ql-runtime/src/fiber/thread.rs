@@ -265,7 +265,7 @@ fn wait(job_id: u64) -> i32 {
             }
             return 0;
         }
-        // 完成事件由 worker 投递到本 owner 的唤醒队列；这里 park 到被唤醒，
+        // SAFETY: 完成事件由 worker 投递到本 owner 的唤醒队列；这里 park 到被唤醒，
         // 醒后回到循环顶部重新检查 done（允许伪唤醒/重复唤醒）。
         unsafe { sched::block_on_worker("thread_wait") };
     }

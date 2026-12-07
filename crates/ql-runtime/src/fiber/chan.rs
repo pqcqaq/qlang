@@ -459,8 +459,13 @@ pub unsafe extern "C" fn qlrt_chan_recv(channel: *mut u8) -> *mut u8 {
 /// null 同时表示"当前没有值"（会合通道无发送者、缓冲为空）与"已关闭且已取空"；
 /// 两者对 `std.chan.try_recv` 的 `Option[T]` 语义相同，因此不额外带 status 出参
 /// （QL 侧只能取 `*const` 地址，拿不到可写出参）。
+///
+/// # Safety
+///
+/// `channel` 必须有效（来自 `qlrt_chan_new` 且尚未 `free`）。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qlrt_chan_try_recv(channel: *mut u8) -> *mut u8 {
+    // SAFETY: 调用方按 # Safety 保证 channel 有效。
     let channel = unsafe { chan_ref(channel) };
     let mut guard = lock(&channel.inner);
     if guard.len > 0 {

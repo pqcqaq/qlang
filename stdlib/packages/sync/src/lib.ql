@@ -196,6 +196,10 @@ impl WaitGroup {
     }
 
     /// 释放内部通道与原子单元；调用前必须没有 fiber 阻塞在 `wait` 上。
+    ///
+    /// 为什么是显式 `free(move self)` 而不是 `Drop`：字段是裸的 `*mut U8` 句柄，
+    /// 语言没有生命周期能表达「对象活着 ⇒ 内部原子单元/通道仍然有效」，所以
+    /// 释放只能由调用方在最后一个使用者之后发起（同 `std.io.File.close`）。
     pub fn free(move self) -> Void {
         free_token_channel(self.signal)
         atomic_free_raw(self.count)
@@ -255,6 +259,10 @@ impl Semaphore {
     }
 
     /// 释放内部通道与原子单元；调用前必须没有 fiber 阻塞在 `acquire` 上。
+    ///
+    /// 为什么是显式 `free(move self)` 而不是 `Drop`：句柄背后的许可计数与令牌
+    /// 通道不会随本结构体的值被销毁，语言也没有生命周期能把「没有等待者」这一
+    /// 前提绑定到 `self` 上，所以释放必须由调用方显式发起（同 `std.io.File.close`）。
     pub fn free(move self) -> Void {
         free_token_channel(self.wake)
         atomic_free_raw(self.permits)
@@ -263,9 +271,11 @@ impl Semaphore {
 
 /// 互斥锁：`lock` / `unlock` 必须手工配对。
 ///
-/// 为什么没有 RAII guard：语言没有泛型 Drop（plan.md §5 / drop_impl.rs 的
-/// 已知限制），也没有借用生命周期能约束「guard 活着时才能访问数据」，所以
-/// 只能像 `std.io.File.close` 一样提供显式 `unlock`。忘记 unlock 会永久
+/// 为什么没有 RAII guard：语言现在支持（含泛型的）`Drop`——`crates/ql-typeck/
+/// src/drop_impl.rs` 会把 `impl[T] Drop for X[T]` 按程序实际命名的具体类型
+/// 实例化——但 `Drop` 只在值本身被销毁时执行析构体，没有借用生命周期能约束
+/// 「guard 活着时才能访问数据」，所以缺的是生命周期而不是析构能力。因此只能
+/// 像 `std.io.File.close` 一样提供显式 `unlock`。忘记 unlock 会永久
 /// 阻塞下一个 `lock`；重复 unlock 会抬高许可数（Go 对应 panic）。
 /// 需要「作用域内自动释放」时，调用方应在同一函数体内成对书写，或改用
 /// `std.chan` 传值。
@@ -301,6 +311,11 @@ impl Mutex {
     }
 
     /// 释放内部通道与原子单元；调用前必须无人持有/阻塞在锁上。
+    ///
+    /// 为什么是显式 `free(move self)` 而不是 `Drop`：`lock`/`unlock` 的保护范围
+    /// 靠调用方的成对书写，语言没有生命周期能把「guard 活着」与「数据可访问」
+    /// 绑定起来，也没有借用检查能在最后一个 guard 结束时自动释放锁；所以释放
+    /// 只能由调用方显式发起（同 `std.io.File.close`）。
     pub fn free(move self) -> Void {
         free_token_channel(self.wake)
         atomic_free_raw(self.permits)
@@ -362,6 +377,11 @@ impl Once {
     }
 
     /// 释放内部通道与原子单元；调用前必须没有 fiber 阻塞在 `do` 上。
+    ///
+    /// 为什么是显式 `free(move self)` 而不是 `Drop`：句柄指向的原子状态与令牌
+    /// 门不随结构体的值销毁，语言也没有生命周期能表达「action 已返回、且没有
+    /// fiber 还在 `do` 里」这一前提，所以释放只能由调用方显式发起（同
+    /// `std.io.File.close`）。
     pub fn free(move self) -> Void {
         free_token_channel(self.gate)
         atomic_free_raw(self.state)

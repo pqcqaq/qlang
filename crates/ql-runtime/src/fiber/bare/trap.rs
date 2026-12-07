@@ -42,7 +42,7 @@ fn write_str(text: &str) {
 
 #[cfg(target_arch = "arm")]
 fn write_byte(byte: u8) {
-    // semihosting ANGEL ABI：`bkpt 0xAB`，r0 = 操作号，r1 = 参数。
+    // SAFETY: semihosting ANGEL ABI：`bkpt 0xAB`，r0 = 操作号，r1 = 参数。
     // SYS_WRITEC (0x03)：把 r1 指向的单个字符写到调试控制台。
     unsafe {
         core::arch::asm!(
@@ -63,7 +63,7 @@ fn write_byte(byte: u8) {
 /// 请求调试器结束会话；没有 semihosting 时自旋。
 #[cfg(target_arch = "arm")]
 fn exit() -> ! {
-    // SYS_EXIT (0x18) + ADP_Stopped_ApplicationExit (0x20026)。
+    // SAFETY: SYS_EXIT (0x18) + ADP_Stopped_ApplicationExit (0x20026)。
     unsafe {
         core::arch::asm!(
             "bkpt 0xAB",

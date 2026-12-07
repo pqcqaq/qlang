@@ -113,6 +113,11 @@ mod platform {
 #[cfg(not(all(target_arch = "x86_64", target_os = "windows")))]
 mod platform {
     /// 未移植平台：保留 `cfg` 可扩展性，真正切换时给出可读陷阱而不是静默失败。
+    ///
+    /// # Safety
+    ///
+    /// 与已移植平台保持同一 ABI（`from_sp`/`to_sp` 由调度器按栈槽给出）；本实现只 trap，
+    /// 不读写这两个指针。
     pub(crate) unsafe extern "C" fn qlrt_task_switch(_from_sp: *mut *mut u8, _to_sp: *mut u8) {
         crate::fiber::trap::trap(
             "fiber context switching is not implemented for this target yet (S0 supports x86_64 Windows only)",
@@ -120,6 +125,10 @@ mod platform {
     }
 
     /// 未移植平台永远走不到 bootstrap（switch 已经 trap），保留符号保持接口一致。
+    ///
+    /// # Safety
+    ///
+    /// 与已移植平台保持同一 ABI（无参数）；本实现只 trap，不触碰栈或寄存器。
     pub(crate) unsafe extern "C" fn qlrt_task_bootstrap() {
         crate::fiber::trap::trap("fiber bootstrap trampoline is unavailable on this target")
     }

@@ -66,16 +66,16 @@ fn collect_question_exprs(module: &Module, body: ql_hir::BlockId, found: &mut Ve
         statements, tail, ..
     } = module.block(body);
     for &stmt_id in statements {
-        if let StmtKind::Let { value, .. } = module.stmt(stmt_id).kind {
-            if matches!(module.expr(value).kind, ExprKind::Question(_)) {
-                found.push(value);
-            }
+        if let StmtKind::Let { value, .. } = module.stmt(stmt_id).kind
+            && matches!(module.expr(value).kind, ExprKind::Question(_))
+        {
+            found.push(value);
         }
     }
-    if let Some(tail) = *tail {
-        if matches!(module.expr(tail).kind, ExprKind::Question(_)) {
-            found.push(tail);
-        }
+    if let Some(tail) = *tail
+        && matches!(module.expr(tail).kind, ExprKind::Question(_))
+    {
+        found.push(tail);
     }
 }
 
