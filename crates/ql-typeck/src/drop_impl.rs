@@ -286,6 +286,58 @@ impl DropImpls {
         }
     }
 
+    /// P2b2a：`ty` 能否按位复制进闭包环境，且复制后不产生任何所有权义务。
+    ///
+    /// 这是 [`Self::needs_drop`] 的补充问句（不析构 + 可安全复制）：算量类型
+    /// 与 `Bool`/`Char` 直接可复制；定长数组、元组按元素递归；没有 `impl Drop`
+    /// 且替换类型实参后每个字段都是 copy-like 的 struct 也算 copy-like。
+    /// 拥有型（`String`/`TaskHandle`）、借用型（指针）、自带 `env` 所有权的
+    /// `Callable`、枚举 payload、别名与未知类型一律保守判否：前两类要走 P2b2
+    /// 的拥有型捕获，后三类留给后续 slice。
+    pub fn is_copy_like_capture_ty(&self, ty: &Ty) -> bool {
+        self.is_copy_like_capture_ty_inner(ty, &mut HashSet::new())
+    }
+
+    fn is_copy_like_capture_ty_inner(&self, ty: &Ty, visiting: &mut HashSet<ItemId>) -> bool {
+        match ty {
+            Ty::Builtin(BuiltinType::Bool) | Ty::Builtin(BuiltinType::Char) => true,
+            Ty::Builtin(_) => ty.is_numeric(),
+            Ty::Array { element, len } => {
+                // 长度未知的数组没有静态布局，不能按位复制。
+                len.as_known().is_some()
+                    && self.is_copy_like_capture_ty_inner(element, visiting)
+            }
+            Ty::Tuple(items) => items
+                .iter()
+                .all(|item| self.is_copy_like_capture_ty_inner(item, visiting)),
+            Ty::Item { item_id, args, .. } => {
+                if self.enum_items.contains(item_id) || self.needs_drop(ty) {
+                    return false;
+                }
+                if !visiting.insert(*item_id) {
+                    // 声明不可能按值包含自己；出现环说明表被污染，保守判否。
+                    return false;
+                }
+                let copy_like = self
+                    .substitutions(*item_id, args)
+                    .and_then(|substitutions| {
+                        self.struct_fields.get(item_id).map(|fields| {
+                            fields.iter().all(|(_, field)| {
+                                self.is_copy_like_capture_ty_inner(
+                                    &substitute_generic_ty(field.clone(), &substitutions),
+                                    visiting,
+                                )
+                            })
+                        })
+                    })
+                    .unwrap_or(false);
+                visiting.remove(item_id);
+                copy_like
+            }
+            _ => false,
+        }
+    }
+
     /// The owning leaves of `ty`, each with the static path that names it.
     ///
     /// A leaf is where a destructor call can be scheduled: a type that declares
