@@ -13,6 +13,8 @@
 > v1.4（2026-12-07）：S4.1 收尾（文档回填，无 ABI 变更）。补 §11.6 落地说明（`std.sync`：`WaitGroup` / `Semaphore` / `Mutex` / `Once`，4 个类型 19 个方法，建在既有 ABI 上、**没有新增符号**，v1.4 的 50 个不变）；并把 §11 阶段表、§11.3、§11.5 与 §12 里「S4.1（`std.sync` 四类型，ABI 不变仍 v1.4）完成，实测于 2026-12-07，见 §11.6；S4.4（M:N 评估）完成，结论为**不实施**（见 `docs/design/concurrency-mn.md`）」与「`Mutex` 属 S4.0 不做」等过时表述订正为与实现一致（S4.4 的 M:N 评估结论是**不实施**，见 `docs/design/concurrency-mn.md`）。这是澄清 + 文档回填，不是模型变更。
 
 > v1.5（2026-12-07）：S5.3a-MMIO 落地。ABI v1.4 → v1.5：新增 6 个 volatile 内存映射 I/O 符号（`qlrt_mmio_read8/16/32`、`qlrt_mmio_write8/16/32`，地址统一 `Int`/i64；50 → **56**，§7.5），既有 50 个符号签名与语义不变。这 6 个符号不依赖调度器，hosted 与 `bare` 构建共用同一实现，经 `std.mmio` 暴露；`volatile` 语义的宿主面由此落地，Cortex-M3 上的真实设备/ISR 验收属 S5.3b。这是澄清 + 纯新增，不是模型变更。
+>
+> v1.5（2026-12-07）：S4.5 落地（stdlib-only，**ABI 不变**，仍 v1.5 的 56 个符号）。旧 `File.read` / `File.write` 单次 ≥64 KiB 时把 `fread`/`fwrite` 借给 `std.task.spawn_blocking` 的 worker，owner fiber 在 `join_blocking` 上让出；小 IO 保持同步，`close`/`Drop` 保持同步，池不可用回退同步。`File` 类型、record 布局与全部 `pub` 签名不变，`std.io` 985 → 1172 行；新增 `std.io → std.task` 依赖（不成环）。见 §11.10。这是语义澄清 + stdlib 实现，不是模型变更。
 
 >
 > 本文件是 Qlang 并发模型的**唯一事实源**。实现、`.qi` 产物、其他文档与本文件冲突时以本文件为准；要改模型 MUST 先改本文件（§14）。关键词 MUST / MUST NOT / SHOULD / MAY 按 RFC 2119 解释。
@@ -443,7 +445,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 | **S1** | 编译器表面：`go`/`scope`/`Task[T]` 全链路、仿射诊断、`.qi` 去前缀、thunk、`concurrency_*` 金样 | S0 已冻结 ABI v1.1（§7） | `cargo test -p ql-cli --test codegen_concurrency_ir` + `[UI]` 负例 + `[EXE]` 新并发例 | 完成（S1.5 接线，实测于 2026-12-06；`codegen_concurrency_ir` 2 passed、fiber 可执行例 106–109 退出码 42/7/0/5、`ql-runtime` staticlib 经 `--link-input` 链入） |
 | **S2** | 旧语法从语言表面移除（`async` / `await` / `spawn` / `for await` 解析即报迁移诊断）；222 个示例迁到 `go`/`Task[T]`；`[IR]` 金样换成 `concurrency_*`；`ql fix --async` codemod；文档更新 | S1 完成 | `cargo test --workspace --no-fail-fast` 全绿；`ql test stdlib` 通过；222 例逐个运行退出码不变；`tests/ui` 含 4 条旧语法负例 | **完成**（实测于 2026-12-06；内部旧 async 表示暂留，见 §11.1） |
 | **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | **完成**（实测于 2026-12-06：`try_join`/`detach`/`cancelled` 全链路；`[RT]` 19 例含保护页/红区溢出与 detach 所有权；`[IR]` 新增 `go_try_join_handle`/`go_handle_detach` 与 S-06 切换点断言；`[EXE]` 112/113；旧 async hook/executor 表面删除，见 §11.2） |
-| **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | **完成**：S4.0（通道/原子/受控 worker，ABI v1.3）完成，实测于 2026-12-06，见 §11.3；S4.2（`spawn_blocking` 的 QL 面 + worker panic 隔离 + 借用式 ABI 入口）完成，实测于 2026-12-07，见 §11.4；S4.3（fiber 感知的异步文件 I/O，ABI v1.4，Windows IOCP）完成，实测于 2026-12-07，见 §11.5；S4.1（`std.sync` 四类型，ABI 不变仍 v1.4）完成，实测于 2026-12-07，见 §11.6；S4.4（M:N 评估）完成，结论为**不实施**（见 `docs/design/concurrency-mn.md`） |
+| **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | **完成**：S4.0（通道/原子/受控 worker，ABI v1.3）完成，实测于 2026-12-06，见 §11.3；S4.2（`spawn_blocking` 的 QL 面 + worker panic 隔离 + 借用式 ABI 入口）完成，实测于 2026-12-07，见 §11.4；S4.3（fiber 感知的异步文件 I/O，ABI v1.4，Windows IOCP）完成，实测于 2026-12-07，见 §11.5；S4.1（`std.sync` 四类型，ABI 不变仍 v1.4）完成，实测于 2026-12-07，见 §11.6；S4.4（M:N 评估）完成，结论为**不实施**（见 `docs/design/concurrency-mn.md`）；S4.5（旧 `File` 的协作式大 IO，ABI 不变仍 v1.5）完成，实测于 2026-12-07，见 §11.10 |
 | **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | **进行中**：S5.0 平台切片完成（`--platform thumbv7m` 的文本 IR 平台化、`rust-lld` ELF 链接与启动垫片，实测于 2026-12-06，见 [`platforms.md`](/design/platforms)）；S5.3 端到端切片完成（2026-12-07）：`vectors.c` 接线 SVCall/PendSV 槽、驱动对裸机自动链接 ql-runtime bare 静态库、`semihost.c` 改用 `SYS_EXIT_EXTENDED`；QEMU 6.2 `mps2-an385` 实跑 `go`/`join`/`scope`（退出码 0，连续 3 次）与 `return 42`→42、`return 1`→1，负控拆向量槽→1；仍未做 MPU/哨兵、SysTick 抢占与真实中断唤醒 demo；S5.3a-MMIO 宿主面完成（2026-12-07，ABI v1.5 的 6 个 `qlrt_mmio_*` + `std.mmio`，见 §11.7），裸机 MMIO/ISR 设备 demo 属 S5.3b |
 
 
@@ -500,7 +502,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
   无 task 指针跨线程释放；owner epoch 的 REGISTRY 只增不删（每线程常量级泄漏）；`std.sync`
   （Semaphore/WaitGroup/Mutex/Once）已由 S4.1 落地（§11.6）；M:N 评估已由 S4.4 完成、
   结论为**不实施**（§11.6、`docs/design/concurrency-mn.md`）；阻塞 I/O/reactor 已由 S4.3 的加法式
-  `AsyncFile` 落地（§11.5，Windows IOCP），旧 `File` 的 fiber-aware 透明改造仍未做。
+  `AsyncFile` 落地（§11.5，Windows IOCP）；旧 `File` 的 fiber-aware 透明改造已由 S4.5 落地（§11.10：`read`/`write` ≥64 KiB 走池让出，小 IO 同步，ABI/导出签名不变）。
 
 ### 11.4 S4.2 落地说明（实测于 2026-12-07）
 
@@ -549,7 +551,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
   `async_read_file` / `async_backend` 4 个自由函数 + `is_open`/`read`/`write`/`seek`/
   `size`/`flush`/`pending`/`cancel`/`close(move self)` 9 个方法），新增 `OpenMode` /
   `SeekFrom` 枚举；`IoError` 追加 `Cancelled`（`code()` = 11）。**旧 `File` 与 18 个既有
-  导出完全不变**；`std.io` 现为 985 行 / 31 个 `pub fn`（15 个自由函数 + 16 个方法）。
+  导出签名完全不变**（S4.5 起 `read`/`write` 的协作化见 §11.10）；`std.io` 现为 **1172 行** / 31 个 `pub fn`（15 个自由函数 + 16 个方法；985 → 1172 为 S4.5 增量）。
 - **能力采集。** `ql-analysis` 识别 `qlrt_io_*` 前缀（`crates/ql-analysis/src/runtime.rs`），
   新增 capability `fiber-io`（`crates/ql-runtime/src/capability.rs`，stable name
   `"fiber-io"`，描述 ABI v1.4）；`ql runtime` 输出对应 `runtime requirement`；
@@ -634,24 +636,24 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 
   | 场景 | 读数 |
   |---|---|
-  | 旧 `File.read`（fread）32 MB 在 fiber 内 | **1 tick / 92 ms**（25 轮共 800 MiB），ticker 完全停摆 |
+  | 旧 `File.read`（fread）32 MB 在 fiber 内（S4.5 前基线） | **1 tick / 92 ms**（25 轮共 800 MiB），ticker 完全停摆；S4.5 后见 §11.10 |
   | 300 ms 睡眠在 `spawn_blocking` 上（fiber 内） | 8,595,332 ticks / 311 ms，等待期间 ticker 持续获得调度 |
   | `AsyncFile.async_read_file` 32 MB（单独跑） | 33,554,432 B / 8 ms |
   | 同上 + 一个 spinner fiber 并发 | 200,000 ticks / 14 ms ≈ spinner 单独 6 ms + 读 8 ms（**没有重叠**） |
   | `Semaphore.acquire` 阻塞（容量 0） | 20,000 ticks / 1 ms，等待期间调度器继续推进；`release` 后唤醒（flag 0 → 1） |
   | 根 fiber 在可运行 fiber 存在时 `yield` | **63 ms** 后才回到根（S-05：不抢占、无 FIFO 公平性） |
 
-  第 1 行与第 2 行是**已知限制而不是回归**：`File` 是冻结的 `fopen` 面（§11.5
-  「旧 `File` 零改动」），fiber 内调用它会在 M:1 调度器上硬卡整条线程；需要**完全
-  让出**时必须用 `spawn_blocking`（S4.5 对旧 `File` 大 IO 的 B2 改造走同一条 worker
-  池路径）。`AsyncFile` **不能**替代这一点：它只保证结果异步交付，大缓冲的 `ReadFile`
-  提交仍可能先在 fiber 线程上同步拷贝（见 IO-02；512 MiB 停顿 154–167 ms、64 MiB
-  17–19 ms、4 KiB 1–2 ms，2026-12-07 实测），P1 之前大读应走 worker 或分块。第 4 行的
-  「不重叠」同样是已知限制：`sched.rs` 的 pump 只在没有可运行上下文时才收完成包，纯
-  计算 fiber 会饿死 reactor（这也是大读完成延迟不可控的另一面），S4.3 的加法式设计不
-  承诺 compute/IO overlap（M:N 评估 S4.4 的结论也是不实施）。第 6 行的 63 ms 来自 S-05
-  （`yield` 只把自己放回队尾、不保证公平）。这些数字是本机（debug 构建的 ql-runtime
-  静态库）的观测值，不是可移植承诺。
+  第 1 行与第 2 行是**S4.5 之前的已知限制**（`File` 是冻结的 `fopen` 面，fiber 内调用它
+  会在 M:1 调度器上硬卡整条线程）；S4.5 起旧 `File.read`/`write`（≥64 KiB）经池让出，
+  ticker 不再停摆（§11.10 实测），上面的 92 ms/停摆读数保留为改造前基线。需要**完全让出**
+  时也可用 `spawn_blocking`（与 S4.5 同一条 worker 池路径）。`AsyncFile` **不能**替代这一点：
+  它只保证结果异步交付，大缓冲的 `ReadFile` 提交仍可能先在 fiber 线程上同步拷贝（见 IO-02；
+  512 MiB 停顿 154–167 ms、64 MiB 17–19 ms、4 KiB 1–2 ms，2026-12-07 实测），P1 之前大读
+  应走 worker 或分块。第 4 行的「不重叠」同样是已知限制：`sched.rs` 的 pump 只在没有可运行
+  上下文时才收完成包，纯计算 fiber 会饿死 reactor（这也是大读完成延迟不可控的另一面），
+  S4.3 的加法式设计不承诺 compute/IO overlap（M:N 评估 S4.4 的结论也是不实施）。第 6 行的
+  63 ms 来自 S-05（`yield` 只把自己放回队尾、不保证公平）。这些数字是本机（debug 构建的
+  ql-runtime 静态库）的观测值，不是可移植承诺。
 
 ### 11.7 S5.3a-MMIO 落地说明（宿主面，实测于 2026-12-07）
 
@@ -760,6 +762,62 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
   TRM 需改 bit1（留 S5.4 真板）；WSL 用户态 QEMU 的 `file:` 路径换算由调用方
   wrapper 负责，Rust 测试因此用 `-serial stdio` 捕获 UART，避免把路径换算写进
   测试。
+
+### 11.10 S4.5 落地说明（旧 `File` 的协作式大 IO，实测于 2026-12-07）
+
+- **ABI 不变（仍是 v1.5 的 56 个符号）。** 本片纯 stdlib：只改
+  `stdlib/packages/io`（`src/lib.ql` 985 → 1172 行）、重新生成同包 `.qi`
+  （`pub` 签名一个都没动，`emit-interface --check` 无 diff），并给 `std.io`
+  的 `qlang.toml` 加一条 `std.task` 依赖。运行时、codegen、编译器零改动；
+  `ql project graph` 只多 `std.io → std.task` 一条边（`std.task` 无依赖，
+  不成环）。
+- **机制（B2）。** `File.read` / `File.write` 的单次请求 ≥
+  `POOL_MIN_BYTES`（64 KiB）时，把这次调用的借用（`FILE*`、缓冲区、长度）
+  装进栈上的 `ReadWork` / `WriteWork`（只有裸指针与计数、没有 `Drop`），
+  交 `std.task.spawn_blocking` 的受控 worker 执行 `fread`/`fwrite`，owner
+  fiber 在 `std.task.join_blocking` 上让出，返回后在当前栈帧读回结果。
+  小 IO（< 64 KiB）保持同步 `fread`/`fwrite`：p5 测到池往返 20–45 µs，
+  明显高于小 IO 的 0–5 µs，阈值放在代价翻转处。阈值是包内常量，不给
+  环境变量覆盖口（S4.5 的探针数据见 `target/s45spike2/plan.md`）。
+- **回退与错误。** `spawn_blocking` 返回 0（池满/不可用）→ 退回同步路径，
+  返回值与老实现逐字节一致；`join_blocking` 失败 → 对应操作报
+  `Err(IoError.Read/Write)`，不再回退（避免同一个 job 失败后重跑）。
+- **`close` / `Drop` 保持同步。** 析构函数里不能挂起 fiber，`fclose` 只
+  flush 一个 CRT 缓冲块；`close` 永远同步。旧 `File` 的公开面本来就没有
+  `flush`（只有 `AsyncFile.flush`），所以本片没有可池化的 flush 点。
+- **同一 `File` 的借用边界。** 多个 fiber 同时借同一个 `File`：MSVC MT CRT
+  对单个 `FILE*` 的每次调用加锁，所以不是 UB，但文件位置与缓冲区会交错。
+  约定「一个 `File` 同时只有一个在途读写」，要并发读就再 `open` 一个
+  `File`（或使用 `AsyncFile`）；这是调用方约定，不做运行时检查。
+- **探针（改造前后同机、同 512 MiB 文件，cwd 固定在仓库根；3 次读数）。**
+  一个 `while` + `task.yield()` 的 ticker fiber，加一个在 fiber 里做
+  512 MiB `File.read` 的 reader：
+
+  | 场景 | 改造前（旧 `File`） | 改造后 |
+  | --- | --- | --- |
+  | ticker 单独跑（基线） | 4–5 ms / 200,000 ticks | 4–5 ms / 200,000 ticks |
+  | ticker + 512 MiB `File.read` 同 owner | **ticker 132–151 ms（随读停摆）** | **ticker 4–5 ms（照常推进）**；`read_io_ms` 112–123 |
+  | 4 KiB × 2000 次（同步路径） | 6–12 ms | 6–7 ms（无回归） |
+  | 256 KiB × 64 次（池化路径） | 2–3 ms（同步） | 3–4 ms（每请求 +~10–16 µs 池往返） |
+
+  改造前的 `read_io_ms` 为 116–135 ms，ticker 被拖到 132–151 ms，即读期间
+  完全不调度；改造后 ticker 回到基线、读耗时不变。探针源码在
+  `target/s45impl/probes/p1s45/`（本地 scratch、不入库）。
+- **回归（实测于 2026-12-07）。** `cargo build --workspace` 通过；
+  `cargo test --workspace --no-fail-fast` 全绿；`ql test stdlib` **29 passed
+  / 0 failed**（运行时静态库按需自动链接）；`ql check stdlib` 0；
+  `ql check .` **89 行 error（集合与数量都与改造前一致）**；
+  `ql project emit-interface --check` 无 diff；`ql check --sync-interfaces
+  stdlib` 22 行 `ok:`；`ql project graph` 只多 `std.io → std.task`。新加的
+  两个项目态可执行例（`159_file_io_fiber_threshold`、
+  `160_file_io_threshold_edges`，经
+  `crates/ql-cli/tests/executable_examples.rs` 注册）退出 42、无输出，
+  覆盖池化读/写、阈值上下、短读/EOF、负 capacity、错误模式写、8-fiber
+  并发池化读（池上限 4 worker，允许排队、不 trap）。
+- **已知限制 / 风险。** 池上限固定 4 worker，>4 个并发大 IO 会排队
+  （正确性不受影响，吞吐下降）；慢设备上的 <64 KiB 读仍同步阻塞；析构
+  仍同步 flush；CRT 跨线程前提是 MSVC MT CRT（本仓工具链），换 CRT 需
+  复核；阈值是常量，慢盘上可能需要 Phase 2 的覆盖口。
 
 ## 12. 非目标
 - 可增长栈、分段栈、栈复制；"百万任务"类承诺（内存是硬上限，默认 16 KiB/任务）。 - 函数染色、`async` 语法、`Future`/`poll` 生态。

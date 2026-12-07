@@ -15,8 +15,9 @@
 ## 当前规模（2026-12-07 实测）
 
 - 20 个包 + 1 个示例（`std.array`、`std.atomic`、`std.chan`、`std.core`、`std.fs`、`std.hashmap`、`std.input`、`std.io`、`std.memory`、`std.mmio`、`std.option`、`std.out`、`std.result`、`std.strconv`、`std.string`、`std.sync`、`std.task`、`std.test`、`std.thread`、`std.time`；示例 `examples/starter`）。逐包 API 与计数以 [stdlib/README.md](../../stdlib/README.md) 为准，本页不重复维护第二份数字。
-- `packages/*/src/lib.ql` 合计 **6473** 行；**315 个 `pub fn` = 185 自由 + 130 方法**（2026-12-07 复测，含 S5.3a 新增的 `std.mmio` 6 个自由函数；旧值 5850 未随此前几批同步，本次按 `ad318e5e` 实测 6427 行 + `std.array` 的 M6c1 增量 46 行订正）。
-- 绿度：`ql test stdlib` **29 passed / 0 failed**（运行时静态库自动链接）、`ql check stdlib` 0、`ql check --sync-interfaces stdlib` 22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`。
+- `packages/*/src/lib.ql` 合计 **6680** 行；**315 个 `pub fn` = 185 自由 + 130 方法**（2026-12-07 复测，含 S5.3a 新增的 `std.mmio` 6 个自由函数与 S4.5 的 `std.io` 增量 187 行：985 → 1172；旧值 5850 未随此前几批同步，本次按 `ad318e5e` 实测 6427 行 + `std.array` 的 M6c1 增量 46 行订正）。
+- `std.io` 的 `File.read` / `File.write` 单次请求 ≥ `POOL_MIN_BYTES`（**64 KiB**）时把 CRT 调用借给 `std.task.spawn_blocking` 的 worker，owner fiber 让出；小 IO 保持同步、`close` / `Drop` 保持同步、池不可用回退同步。`File` 类型、record 布局、全部 `pub` 签名与 `AsyncFile` 均不变，契约与实测数据见 [concurrency.md §11.10](../design/concurrency.md)。
+- 绿度：`ql test stdlib` **29 passed / 0 failed**（运行时静态库自动链接；S4.5 未新增 stdlib 测试用例，池化路径由项目态可执行例 159/160 覆盖）、`ql check stdlib` 0、`ql check --sync-interfaces stdlib` 22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`。
 - 错误枚举 5 个（`IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError`），均带 `code(&self) -> Int`（码表见错误契约文档）。
 
 ## `AsyncFile` 大缓冲读的注意点（2026-12-07 补充）
