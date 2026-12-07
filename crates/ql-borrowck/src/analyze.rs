@@ -3490,39 +3490,88 @@ impl<'a> BodyAnalyzer<'a> {
         }
     }
 
-    /// P2b1：可以安全按位复制进闭包环境的「无析构标量」。
-    fn is_plain_scalar_capture_ty(ty: &Ty) -> bool {
-        ty.is_numeric() || matches!(ty, Ty::Builtin(BuiltinType::Bool))
+    /// P2b2a：可以按位复制进闭包环境、不产生所有权义务的类型。
+    ///
+    /// 判定本身在 typeck（`DropImpls::is_copy_like_capture_ty`），这样
+    /// borrowck、MIR 与 codegen 共用同一口径：标量、copy-like 字段的
+    /// struct、定长数组与元组是 copy-like；`String`/`TaskHandle`（拥有型）、
+    /// 指针（借用型）与 `Callable`（自带 env）不是。
+    fn is_copy_like_capture_ty(&self, ty: &Ty) -> bool {
+        self.typeck.drop_impls().is_copy_like_capture_ty(ty)
     }
 
-    /// P2b1：后端目前能捕获进闭包环境的类型集合。
-    fn is_supported_capture_ty(ty: &Ty) -> bool {
-        Self::is_plain_scalar_capture_ty(ty)
-            || matches!(ty, Ty::Builtin(BuiltinType::String))
-            || matches!(ty, Ty::TaskHandle(_))
+    /// P2b2a：后端 env 能按位编码、但语义上是拥有型的捕获类型。
+    ///
+    /// 这两类值仍只允许非逃逸捕获（P2b1 口径），拥有型捕获的逃逸与 `move`
+    /// 继续拒绝，直到 P2b2b/M6c2 给 env 加上字段析构钩子。
+    fn is_owning_env_capture_ty(ty: &Ty) -> bool {
+        matches!(ty, Ty::Builtin(BuiltinType::String)) || matches!(ty, Ty::TaskHandle(_))
     }
 
     fn closure_is_capturing(&self, closure_id: ClosureId) -> bool {
         !self.body.closure(closure_id).captures.is_empty()
     }
 
-    /// P2b1：闭包值是否只捕获无析构标量（`None` = 嵌套闭包里类型不可知，保守放行）。
-    fn closure_has_only_plain_scalar_captures(&self, closure_id: ClosureId) -> bool {
+    /// P2b2a：闭包值是否只捕获 copy-like 值（`None` = 嵌套闭包里类型不可知，保守放行）。
+    fn closure_has_only_copy_like_captures(&self, closure_id: ClosureId) -> bool {
         self.body
             .closure(closure_id)
             .captures
             .iter()
             .all(|capture| match self.local_ty(capture.local) {
-                Some(ty) => Self::is_plain_scalar_capture_ty(&ty),
+                Some(ty) => self.is_copy_like_capture_ty(&ty),
                 None => true,
             })
     }
 
-    /// P2b1：把捕获闭包值形状的非法情况从 codegen 前移到 `ql check`。
+    /// P2b2a：带投影的 place 接收闭包值时，闭包值以哪种形状离开函数。
     ///
-    /// 合法集合 = 捕获无析构标量的闭包值，可以返回/传参/跨包/局部保存/进
-    /// struct 字段/定长数组/重赋值；可变捕获、拥有型捕获的 `move`、拥有型
-    /// 捕获的逃逸、`go` + 闭包值、以及跨 C 函数指针边界的捕获闭包仍拒绝。
+    /// 最后一级投影决定形状：字段写入是 `StructField`，元组下标是
+    /// `TupleElement`，定长数组下标是 `ArrayElement`；写穿指针没有对应
+    /// 的新容器形状，沿用「元素」的粗分类。
+    fn closure_escape_kind_for_store_place(&self, place: &Place) -> ClosureEscapeKind {
+        let Some((last, prefix)) = place.projections.split_last() else {
+            return ClosureEscapeKind::Return;
+        };
+        match last {
+            ProjectionElem::Field(_) => ClosureEscapeKind::StructField,
+            ProjectionElem::TupleIndex(_) => ClosureEscapeKind::TupleElement,
+            ProjectionElem::Index(_) => {
+                let mut container_ty = self.local_ty(place.base);
+                for projection in prefix {
+                    container_ty = container_ty
+                        .and_then(|ty| self.project_place_ty_step(&ty, projection));
+                }
+                match container_ty {
+                    Some(Ty::Tuple(_)) => ClosureEscapeKind::TupleElement,
+                    _ => ClosureEscapeKind::ArrayElement,
+                }
+            }
+            ProjectionElem::Deref => ClosureEscapeKind::ArrayElement,
+        }
+    }
+
+    /// 与 [`Self::closure_escape_kind_for_store_place`] 配套的诊断措辞。
+    fn closure_escape_context(kind: &ClosureEscapeKind) -> &'static str {
+        match kind {
+            ClosureEscapeKind::Return => "be returned",
+            ClosureEscapeKind::CallArgument => "be passed to another function",
+            ClosureEscapeKind::CallCallee => "be called through",
+            ClosureEscapeKind::StructField => "be stored in a struct field",
+            ClosureEscapeKind::TupleElement => "be stored in a tuple element",
+            ClosureEscapeKind::ArrayElement => "be stored in an array element",
+            ClosureEscapeKind::StaticItem => "be stored in a static item",
+            ClosureEscapeKind::TaskSpawn => "be passed to a `go` task",
+            ClosureEscapeKind::CapturedByClosure { .. } => "be captured by another closure",
+        }
+    }
+
+    /// P2b2a：把捕获闭包值形状的非法情况从 codegen 前移到 `ql check`。
+    ///
+    /// 合法集合 = 只捕获 copy-like 值（标量、copy-like 字段的 struct、定长
+    /// 数组、元组）的闭包值，可以返回/传参/跨包/局部保存/进 struct 字段/
+    /// 定长数组/元组/重赋值；可变捕获、拥有型捕获的 `move`、拥有型捕获的
+    /// 逃逸、`go` + 闭包值、以及跨 C 函数指针边界的捕获闭包仍拒绝。
     fn check_closure_escape_shapes(&self, diagnostics: &mut Vec<Diagnostic>) {
         let mut emitted: HashSet<(ClosureId, usize, u8)> = HashSet::new();
 
@@ -3548,27 +3597,28 @@ impl<'a> BodyAnalyzer<'a> {
                 let Some(ty) = self.local_ty(capture.local) else {
                     continue;
                 };
-                if !Self::is_supported_capture_ty(&ty) {
+                let copy_like = self.is_copy_like_capture_ty(&ty);
+                if !copy_like && !Self::is_owning_env_capture_ty(&ty) {
                     diagnostics.push(
                         Diagnostic::error(
                             "this closure captures a value that cannot be stored in a closure environment yet",
                         )
                         .with_label(
                             Label::new(capture.span)
-                                .with_message("only immutable scalars, `String`s and task handles can be captured"),
+                                .with_message("only copy-like values, `String`s and task handles can be captured"),
                         )
                         .with_note(
-                            "owning captures of structs and other values arrive with the P2b2 owning-capture lowering",
+                            "copy-like captures are scalars, fixed arrays/tuples of copy-like values, and drop-free structs whose fields are copy-like; owning captures of other values arrive with the P2b2 owning-capture lowering",
                         ),
                     );
-                } else if closure.is_move && !Self::is_plain_scalar_capture_ty(&ty) {
+                } else if closure.is_move && !copy_like {
                     diagnostics.push(
                         Diagnostic::error(
-                            "`move` closures can only capture no-destruct scalar values yet",
+                            "`move` closures can only capture copy-like values yet",
                         )
                         .with_label(Label::new(capture.span).with_message("this `move` capture owns a value"))
                         .with_note(
-                            "owning `move` captures arrive with the P2b2 owning-capture lowering",
+                            "owning `move` captures arrive with the P2b2 owning-capture lowering; capture the value by a non-`move` closure or pass it as a parameter for now",
                         ),
                     );
                 }
@@ -3639,13 +3689,26 @@ impl<'a> BodyAnalyzer<'a> {
                             diagnostics,
                             emitted,
                         );
+                    } else if matches!(
+                        self.body.local(place.base).kind,
+                        ql_mir::LocalKind::Static { .. }
+                    ) {
+                        // P2b2a：写进模块级 static 的闭包值会活到程序结束。
+                        self.report_escaping_owning_captures(
+                            &tracked,
+                            span,
+                            Self::closure_escape_context(&ClosureEscapeKind::StaticItem),
+                            diagnostics,
+                            emitted,
+                        );
                     }
                     states[place.base.index()] = tracked;
                 } else {
+                    let kind = self.closure_escape_kind_for_store_place(place);
                     self.report_escaping_owning_captures(
                         &tracked,
                         span,
-                        "be stored in a field or element",
+                        Self::closure_escape_context(&kind),
                         diagnostics,
                         emitted,
                     );
@@ -3719,10 +3782,15 @@ impl<'a> BodyAnalyzer<'a> {
                     .iter()
                     .flat_map(|item| self.closure_ids_in_operand(states, item))
                     .collect::<BTreeSet<_>>();
+                // P2b2a：元组与定长数组分开措辞，诊断能指出具体容器形状。
+                let kind = match value {
+                    Rvalue::Tuple(_) => ClosureEscapeKind::TupleElement,
+                    _ => ClosureEscapeKind::ArrayElement,
+                };
                 self.report_escaping_owning_captures(
                     &tracked,
                     span,
-                    "be stored in a tuple or array",
+                    Self::closure_escape_context(&kind),
                     diagnostics,
                     emitted,
                 );
@@ -3733,7 +3801,7 @@ impl<'a> BodyAnalyzer<'a> {
                 self.report_escaping_owning_captures(
                     &tracked,
                     span,
-                    "be stored in an array",
+                    Self::closure_escape_context(&ClosureEscapeKind::ArrayElement),
                     diagnostics,
                     emitted,
                 );
@@ -3747,7 +3815,7 @@ impl<'a> BodyAnalyzer<'a> {
                 self.report_escaping_owning_captures(
                     &tracked,
                     span,
-                    "be stored in a struct value",
+                    Self::closure_escape_context(&ClosureEscapeKind::StructField),
                     diagnostics,
                     emitted,
                 );
@@ -3761,7 +3829,7 @@ impl<'a> BodyAnalyzer<'a> {
                 self.report_escaping_owning_captures(
                     &tracked,
                     span,
-                    "be stored in a struct value",
+                    Self::closure_escape_context(&ClosureEscapeKind::StructField),
                     diagnostics,
                     emitted,
                 );
@@ -3864,7 +3932,8 @@ impl<'a> BodyAnalyzer<'a> {
         }
     }
 
-    /// P2b1：参数列表里的捕获闭包实参若逃逸且捕获拥有型值则报错。
+    /// P2b2a：闭包值逃逸时，若它还捕获了拥有型值（`String`/`TaskHandle`/
+    /// 其他非 copy-like 值）则报错；纯 copy-like 捕获可以安全逃逸。
     fn report_escaping_owning_captures(
         &self,
         closure_ids: &BTreeSet<ClosureId>,
@@ -3875,7 +3944,7 @@ impl<'a> BodyAnalyzer<'a> {
     ) {
         for &closure_id in closure_ids {
             if !self.closure_is_capturing(closure_id)
-                || self.closure_has_only_plain_scalar_captures(closure_id)
+                || self.closure_has_only_copy_like_captures(closure_id)
             {
                 continue;
             }
@@ -3888,7 +3957,7 @@ impl<'a> BodyAnalyzer<'a> {
                 ))
                 .with_label(
                     Label::new(span)
-                        .with_message("only closures over no-destruct scalar values may escape their defining function"),
+                        .with_message("only closures over copy-like values may escape their defining function"),
                 )
                 .with_note(
                     "owning captures that escape arrive with the P2b2 owning-capture lowering; non-escaping closures may still capture `String`s and task handles",
@@ -4023,7 +4092,21 @@ impl<'a> BodyAnalyzer<'a> {
                             ClosureEscapeKind::Return,
                             reporter,
                         );
+                    } else if matches!(
+                        self.body.local(place.base).kind,
+                        ql_mir::LocalKind::Static { .. }
+                    ) {
+                        self.record_closure_escapes(
+                            &tracked,
+                            span,
+                            ClosureEscapeKind::StaticItem,
+                            reporter,
+                        );
                     }
+                } else {
+                    // P2b2a：闭包值被写进容器字段/元素，按最后一级投影记形状。
+                    let kind = self.closure_escape_kind_for_store_place(place);
+                    self.record_closure_escapes(&tracked, span, kind, reporter);
                 }
             }
             StatementKind::BindPattern {
@@ -4043,11 +4126,13 @@ impl<'a> BodyAnalyzer<'a> {
             StatementKind::RegisterCleanup { .. } | StatementKind::RunCleanup { .. } => {}
             StatementKind::TaskSpawnScope { callee, args, .. } => {
                 let mut reporter = reporter;
+                // P2b2a：`go` 任务的 callee/实参里出现闭包值，统一记成
+                // `TaskSpawn` 这种逃逸形状。
                 let callee_ids = self.closure_ids_in_operand(states, callee);
                 self.record_closure_escapes(
                     &callee_ids,
                     span,
-                    ClosureEscapeKind::CallCallee,
+                    ClosureEscapeKind::TaskSpawn,
                     reporter.as_deref_mut(),
                 );
                 for arg in args {
@@ -4055,7 +4140,7 @@ impl<'a> BodyAnalyzer<'a> {
                     self.record_closure_escapes(
                         &arg_ids,
                         span,
-                        ClosureEscapeKind::CallArgument,
+                        ClosureEscapeKind::TaskSpawn,
                         reporter.as_deref_mut(),
                     );
                 }
@@ -4120,11 +4205,28 @@ impl<'a> BodyAnalyzer<'a> {
     ) -> BTreeSet<ClosureId> {
         match value {
             Rvalue::Use(operand) => self.closure_ids_in_operand(states, operand),
-            Rvalue::Tuple(items) | Rvalue::Array(items) => items
-                .iter()
-                .flat_map(|item| self.closure_ids_in_operand(states, item))
-                .collect(),
-            Rvalue::RepeatArray { value, .. } => self.closure_ids_in_operand(states, value),
+            Rvalue::Tuple(items) | Rvalue::Array(items) => {
+                let tracked = items
+                    .iter()
+                    .flat_map(|item| self.closure_ids_in_operand(states, item))
+                    .collect::<BTreeSet<_>>();
+                let kind = match value {
+                    Rvalue::Tuple(_) => ClosureEscapeKind::TupleElement,
+                    _ => ClosureEscapeKind::ArrayElement,
+                };
+                self.record_closure_escapes(&tracked, span, kind, reporter.as_deref_mut());
+                tracked
+            }
+            Rvalue::RepeatArray { value, .. } => {
+                let tracked = self.closure_ids_in_operand(states, value);
+                self.record_closure_escapes(
+                    &tracked,
+                    span,
+                    ClosureEscapeKind::ArrayElement,
+                    reporter.as_deref_mut(),
+                );
+                tracked
+            }
             Rvalue::Call { callee, args, .. } => {
                 let callee_ids = self.closure_ids_in_operand(states, callee);
                 self.record_closure_escapes(
@@ -4145,11 +4247,12 @@ impl<'a> BodyAnalyzer<'a> {
                 BTreeSet::new()
             }
             Rvalue::TaskSpawn { callee, args, .. } => {
+                // P2b2a：`go` 闭包值（callee 或实参）记成 `TaskSpawn`。
                 let callee_ids = self.closure_ids_in_operand(states, callee);
                 self.record_closure_escapes(
                     &callee_ids,
                     span,
-                    ClosureEscapeKind::CallCallee,
+                    ClosureEscapeKind::TaskSpawn,
                     reporter.as_deref_mut(),
                 );
                 for arg in args {
@@ -4157,7 +4260,7 @@ impl<'a> BodyAnalyzer<'a> {
                     self.record_closure_escapes(
                         &arg_ids,
                         span,
-                        ClosureEscapeKind::CallArgument,
+                        ClosureEscapeKind::TaskSpawn,
                         reporter.as_deref_mut(),
                     );
                 }
@@ -4176,14 +4279,32 @@ impl<'a> BodyAnalyzer<'a> {
             Rvalue::Unary { operand, .. }
             | Rvalue::Question(operand)
             | Rvalue::Cast { operand, .. } => self.closure_ids_in_operand(states, operand),
-            Rvalue::AggregateTupleStruct { items, .. } => items
-                .iter()
-                .flat_map(|item| self.closure_ids_in_operand(states, item))
-                .collect(),
-            Rvalue::AggregateStruct { fields, .. } => fields
-                .iter()
-                .flat_map(|field| self.closure_ids_in_operand(states, &field.value))
-                .collect(),
+            Rvalue::AggregateTupleStruct { items, .. } => {
+                let tracked = items
+                    .iter()
+                    .flat_map(|item| self.closure_ids_in_operand(states, item))
+                    .collect::<BTreeSet<_>>();
+                self.record_closure_escapes(
+                    &tracked,
+                    span,
+                    ClosureEscapeKind::StructField,
+                    reporter.as_deref_mut(),
+                );
+                tracked
+            }
+            Rvalue::AggregateStruct { fields, .. } => {
+                let tracked = fields
+                    .iter()
+                    .flat_map(|field| self.closure_ids_in_operand(states, &field.value))
+                    .collect::<BTreeSet<_>>();
+                self.record_closure_escapes(
+                    &tracked,
+                    span,
+                    ClosureEscapeKind::StructField,
+                    reporter.as_deref_mut(),
+                );
+                tracked
+            }
             Rvalue::Closure { closure } => {
                 let decl = self.body.closure(*closure);
                 for capture in &decl.captures {
@@ -6450,6 +6571,11 @@ fn render_closure_escape_sort_key(kind: &ClosureEscapeKind) -> String {
         ClosureEscapeKind::Return => "return".to_owned(),
         ClosureEscapeKind::CallArgument => "call-arg".to_owned(),
         ClosureEscapeKind::CallCallee => "call-callee".to_owned(),
+        ClosureEscapeKind::StructField => "struct-field".to_owned(),
+        ClosureEscapeKind::TupleElement => "tuple-element".to_owned(),
+        ClosureEscapeKind::ArrayElement => "array-element".to_owned(),
+        ClosureEscapeKind::StaticItem => "static-item".to_owned(),
+        ClosureEscapeKind::TaskSpawn => "task-spawn".to_owned(),
         ClosureEscapeKind::CapturedByClosure { outer } => {
             format!("captured-by-cl{}", outer.index())
         }

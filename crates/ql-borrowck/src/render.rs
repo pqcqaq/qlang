@@ -157,6 +157,11 @@ fn render_closure_escape_kind(kind: &ClosureEscapeKind) -> String {
         ClosureEscapeKind::Return => "return".to_owned(),
         ClosureEscapeKind::CallArgument => "call-arg".to_owned(),
         ClosureEscapeKind::CallCallee => "call-callee".to_owned(),
+        ClosureEscapeKind::StructField => "struct-field".to_owned(),
+        ClosureEscapeKind::TupleElement => "tuple-element".to_owned(),
+        ClosureEscapeKind::ArrayElement => "array-element".to_owned(),
+        ClosureEscapeKind::StaticItem => "static-item".to_owned(),
+        ClosureEscapeKind::TaskSpawn => "task-spawn".to_owned(),
         ClosureEscapeKind::CapturedByClosure { outer } => {
             format!("captured-by-cl{}", outer.index())
         }

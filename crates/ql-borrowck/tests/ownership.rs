@@ -515,6 +515,35 @@ fn main() -> Int {
 }
 
 #[test]
+fn renders_copy_like_escape_kinds_for_debugging() {
+    let rendered = render_output(
+        r#"
+fn apply(f: () -> Int) -> Int {
+    return f()
+}
+
+struct Wrap {
+    f: () -> Int,
+}
+
+fn main() -> Int {
+    let base = 1
+    let w = Wrap { f: move () => base }
+    let pair = (move () => base, 0)
+    let values = [move () => base]
+    go apply(move () => base)
+    return base
+}
+"#,
+    );
+
+    assert!(rendered.contains("struct-field@"));
+    assert!(rendered.contains("tuple-element@"));
+    assert!(rendered.contains("array-element@"));
+    assert!(rendered.contains("task-spawn@"));
+}
+
+#[test]
 fn non_terminating_loops_keep_the_analysis_stable() {
     // A `loop` with no `break` lowers to a self-loop whose exit block is
     // unreachable. The fixpoint pass never visits that block, so the diagnostic
