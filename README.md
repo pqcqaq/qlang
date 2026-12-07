@@ -21,14 +21,14 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 只剩一条，且是预期行为：
 
-- `ql check .` 在仓库根退出 1。它报 85 条 error、54 个文件出错、61 个文件 ok（实测于 2026-12-06：`ql check .` 输出 85 行 `error:`、61 行 `ok:`）。出错的是 `tests/ui` 的 34 组负例（34 个 `.ql` + 34 个 `.stderr`）和 `tests/codegen/fail` 的 20 个负例文件（该目录共 28 个 `.ql` + 29 个 `.stderr`），都是有意留的。其中 17 个任务句柄仿射负例已随 S2 从 `async`/`await` 迁到 `go`/`Task[T]`/`join()`（`tests/codegen/fail/` 下 `task_handle_*` 共 34 个文件 = 17 个 `.ql` + 17 个 `.stderr`，实测于 2026-12-06）。
+- `ql check .` 在仓库根退出 1。它报 89 条 error、73 个文件 ok（实测于 2026-12-07：`ql check .` 输出 391 行，`error:` 89 行、`ok:` 73 行）。出错的是 `tests/ui` 的 38 组负例（38 个 `.ql` + 38 个 `.stderr`）和 `tests/codegen/fail` 的 28 个负例文件（该目录共 28 个 `.ql` + 29 个 `.stderr`），都是有意留的。其中 17 个任务句柄仿射负例已随 S2 从 `async`/`await` 迁到 `go`/`Task[T]`/`join()`（`tests/codegen/fail/` 下 `task_handle_*` 共 34 个文件 = 17 个 `.ql` + 17 个 `.stderr`，实测于 2026-12-06）。
 
-其余检查实测于 2026-12-06 全绿：
+其余检查实测于 2026-12-07 全绿：
 
 - `cargo test -p ql-cli --test ffi` 5 passed / 0 failed。此前 Windows + MinGW 上 `--emit dylib` 的导出符号已改走模块定义文件。
-- `ql test stdlib` 28 passed / 0 failed（实测于 2026-12-07）：`std.chan` / `std.atomic` / `std.thread` 等包的 smoke 调用 ABI v1.3 符号，CLI 会自动解析并链接 runtime 静态库；已有静态库比 `crates/ql-runtime` 源码旧时先自动重建（stderr 一行提示），不会静默沿用过期产物。显式 `--link-input <libql_runtime.a>` 仍然可用且优先。
-- `cargo test -p ql-cli --test executable_examples` 通过：sync 118 例、并发（原 async 语料迁移后）222 例逐个构建并运行（实测于 2026-12-06）。旧 `async`/`await`/`spawn`/`for await` 语法已删除，解析即报迁移诊断，存量代码用 `ql fix --async` 迁移。
-- `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 报 1 passed / 0 failed。这个纯 Qlang 的 2803 行程序（`src/lib.ql`，`tests/smoke.ql` 另 360 行）是自举阶段 A 的出口门。
+- `ql test stdlib` 29 passed / 0 failed（实测于 2026-12-07，S5.3a 加 `std.mmio` smoke 后）：`std.chan` / `std.atomic` / `std.thread` 等包的 smoke 调用 ABI v1.3 符号，CLI 会自动解析并链接 runtime 静态库；已有静态库比 `crates/ql-runtime` 源码旧时先自动重建（stderr 一行提示），不会静默沿用过期产物。显式 `--link-input <libql_runtime.a>` 仍然可用且优先。
+- `cargo test -p ql-cli --test executable_examples` 通过：sync 148 例、并发（原 async 语料迁移后）222 例逐个构建并运行（实测于 2026-12-07）。旧 `async`/`await`/`spawn`/`for await` 语法已删除，解析即报迁移诊断，存量代码用 `ql fix --async` 迁移。
+- `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/record-report` 上全部退出 0，`ql test` 报 1 passed / 0 failed。这个纯 Qlang 的 2815 行程序（`src/lib.ql`，`tests/smoke.ql` 另 360 行）是自举阶段 A 的出口门。
 - `ql check` / `ql build` / `ql run` / `ql test` 在 `examples/qlvm` 上全部退出 0（**实测于 2026-12-06**）：一份 2169 行物理行的纯 Qlang 栈式字节码 VM、两遍汇编器与反汇编器，`ql run` 打印 28 条 PASS 检查且 `checks failed: 0`，`ql test` 报 1 passed / 0 failed；回归门是 `crates/ql-cli/tests/project_run_examples_qlvm.rs`。
 
 事实以代码和回归测试为准。文档只记录入口、边界和开发顺序。
@@ -89,18 +89,18 @@ npm run build
 
 ```text
 crates/                 18 个 Rust crate：编译器、project、runtime、CLI、LSP
-stdlib/                 仓库内标准库 workspace，含 16 个包和 examples/starter
+stdlib/                 仓库内标准库 workspace，含 20 个包和 examples/starter
 editors/vscode/qlang/  VSCode thin client，启动 qlsp
 examples/               已提交示例，含纯 Qlang 的 record-report 与 qlvm
 fixtures/               parser / codegen 夹具
 tests/                  跨 crate 黑盒测试：ui、codegen、ffi
-ramdon_tests/           已提交的 executable smoke 语料（342 个跟踪文件）
+ramdon_tests/           已提交的 executable smoke 语料（388 个跟踪文件）
 docs/                   VitePress 文档站、路线图、设计稿
 ```
 
-`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 342 个跟踪文件都受版本控制（实测于 2026-12-06：118 个 `executable_examples` 的 `.ql`、222 个 `async_program_surface_examples` 目录里已迁移到 `go`/`Task[T]` 的 `.ql`、2 个 `README`）。
+`ramdon_tests/` 需要说明：`.gitignore` 里写了 `ramdon_tests/`，新放进去的文件会被忽略。已有的 388 个跟踪文件都受版本控制（实测于 2026-12-07：`executable_examples` 165 个文件 = 156 个 `.ql`（其中 148 个登记为 sync 用例）+ 8 个 `.toml` + 1 个 `README`；`async_program_surface_examples` 223 个 = 222 个已迁移到 `go`/`Task[T]` 的 `.ql`（已登记并发用例 222 个）+ 1 个 `README`）。
 
-规模参考（实测于 2026-12-06）：`crates/` 下 472122 行 Rust（约 47.2 万，含测试）与 1118 个 `.rs` 文件，`ql-cli` 476 个 `.rs`，`ql-lsp` 437 个 `.rs`。
+规模参考（实测于 2026-12-07）：`crates/` 下 503647 行 Rust（约 50.4 万，含测试）与 1199 个 `.rs` 文件，`ql-cli` 509 个 `.rs`，`ql-lsp` 442 个 `.rs`。
 
 ## 后端
 

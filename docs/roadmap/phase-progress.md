@@ -18,6 +18,7 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 | Phase 6 | 已完成 | 单文件 hover、definition、rename、completion、semantic tokens、symbols |
 | Phase 7 | 进行中 | `go`/`scope`/`Task[T]` fiber 并发、runtime、Rust interop 的保守扩面；旧 async 表面已在 S2 删除 |
 | Phase 8 | 进行中 | package/workspace、`.qi`、本地依赖、dependency-backed tooling、cross-file LSP |
+| 2026-12-07 文档回同步 | 已完成 | 按合并波次重测四份路线图文档（M2-S3、M3、M4.1、M4.2a/b、M6a/M6b1/M6b2/M6c1/M6c2a、S4.5/v1.6、S5.1–S5.3b2、P2a、task-220）；数字均带「实测于 2026-12-07」 |
 
 ## 各阶段当前边界
 
@@ -34,11 +35,11 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 
 ### Phase 7
 
-- 已落地：`go`/`scope`/仿射 `Task[T]` 与 `ql-runtime` 的 native fiber 调度（栈池、switch、park/wake；ABI v1.1 → v1.3）、`ql runtime` 输出 runtime requirements。S2 已删除 `async`/`await`/`spawn`/`for await` 语法面（解析即报迁移诊断，存量代码用 `ql fix --async`）。
+- 已落地：`go`/`scope`/仿射 `Task[T]` 与 `ql-runtime` 的 native fiber 调度（栈池、switch、park/wake；ABI v1.1 → v1.6）、`ql runtime` 输出 runtime requirements。S2 已删除 `async`/`await`/`spawn`/`for await` 语法面（解析即报迁移诊断，存量代码用 `ql fix --async`）。
 - （历史）保守 async lowering：S2 删除了该实现，`[IR]` 改为 `concurrency_*` 金样。
 - 已落地：Rust host 通过 C ABI 加生成 header 调用 Qlang。
 - 还剩：前端已支持、backend 仍保守拒绝的路径；cleanup、control-flow、projection、task-handle reinit 收口到同一份 lowering。
-- 已绿：`crates/ql-cli/tests/executable_examples.rs` 的 sync 118 例与并发 222 例（原 async 语料已迁移，实测于 2026-12-06）。
+- 已绿：`crates/ql-cli/tests/executable_examples.rs` 的 sync 148 例与并发 222 例（原 async 语料已迁移，实测于 2026-12-07）。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前那 2 例的 Windows + MinGW dylib 导出问题已修（`crates/ql-driver/src/toolchain.rs:192`）。
 - 已落地 S5.0 平台切片：`--platform thumbv7m` 的文本 IR 平台化（triple + datalayout）、`PlatformSpec`/`Platform` 模型、Linux 式 ELF 链接（`rust-lld`）与裸机启动垫片，详见 [`platforms.md`](/design/platforms)。
 - 已落地 S5.3 端到端切片（2026-12-07）：`platform/bare/vectors.c` 把 SVCall/PendSV 槽接到 ql-runtime 的 `SVC_Handler`/`PendSV_Handler`，驱动对 `thumbv7m-none-eabi` 自动链接 ql-runtime 的 bare 静态库（`--no-default-features --features bare`，宿主行为不变）；`semihost.c` 改用 `SYS_EXIT_EXTENDED` 使 `main` 返回值成为 QEMU 进程退出码。QEMU 6.2 `mps2-an385` 实测：`return 42`→42、`go`/`join`/`scope`→0、`return 1`→1，各 3 次；负控拆切换向量槽→1。可重复验证：`crates/ql-cli/tests/bare_fiber_executable.rs`（`#[ignore]`，设 `QLANG_QEMU` 时真跑）与 `platform/bare/qemu-smoke.sh`（缺 QEMU 时 SKIP）。
@@ -47,7 +48,7 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 
 ### Phase 8
 
-- 已落地：package/workspace manifest graph、`qlang.lock`、`.qi` interface 产物（stdlib 的 17 个 `.qi` 已提交，实测于 2026-12-06：16 个包加 `examples/starter` 各一份）。
+- 已落地：package/workspace manifest graph、`qlang.lock`、`.qi` interface 产物（stdlib 的 21 个 `.qi` 已提交，实测于 2026-12-07：20 个包加 `examples/starter` 各一份）。
 - 已落地：`ql project` 全套子命令、`ql check --sync-interfaces`、dependency-backed build/run/test 的保守切片；跨包 `impl Drop`、依赖里 `extend` 内置类型的方法、组导入与模块限定调用、符号按模块身份限定、被测包析构转发都已打通（2026-12-01 与 2026-12-02）。
 - 已落地：LSP 的 cross-file 导航，覆盖 open-doc 依赖跳转、workspace/symbol、`documentLink` 指向 `.qi`、保守 workspace rename。
 - 还剩：完整 workspace index/cache 生命周期；`crates/ql-lsp/src/backend/tests.rs` 的内联用例外置（23853 行）；`.qi` 与 build cache、文档生成的复用。
@@ -70,6 +71,38 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 - 已落地：typeck `owning_leaf_paths` 枚举析构叶子（`StaticPath` = 字段名/元组下标/定长数组下标，`MAX_PARTIAL_LEAVES = 32`）；MIR 新增 `PartialDrop` 表与 `CleanupKind::DropPart`，lowering 在第一次从某局部搬走 owning 叶子时把整值 cleanup **惰性**替换成按叶子 flag 守卫的 cleanup（整值 flag 复用给第一个叶子，未发生部分移动的类型 IR 逐字节不变）；borrowck/codegen 的 G18 实例化期闸门改为「静态路径 + 叶子表存在」放行，并在实例化期对容器 ty 做 `check_drop_type_signatures`；投影重赋值把旧值析构收窄到被覆盖叶子并重新置位。
 - 实测：13+1 探针里 9 种「搬出/覆盖」形状由拒绝变放行且析构恰好一次（struct 字段 `102`、覆盖 `10502`、tuple `102`、嵌套 `102`、数组元素 `10502`、`Box[Leaf]` 字段 `102`、形参字段 `201`、两次搬出 `201`、常量下标 `102`）；动态下标、循环内元素搬出、搬出后整值再用仍拒绝；`Box[Int]` 不变。可执行例子 161（9 stage）退出码 42；MIR 8 单测、borrowck 6 新单测、IR 5 新金样、UI snapshots 全绿；5 个既有 borrowck 断言（plain owner / 返回字段 / 数组元素 / 搬入聚合 / tuple slot）由「拒绝」翻转为「放行」，`drop_glue*.ll` / `drop_whole_value_move.ll` 零 diff。
 - 边界：叶子预算 32；枚举 payload 搬出与枚举内字段不动；`move self` 接收者保守拒绝；动态下标不跟踪；临时值析构（§3.7）不变。详见 [`destructor-mechanism`](/design/destructor-mechanism) §4.8。
+
+### M3 参数默认值（2026-12-07）
+
+- 已落地：函数参数与 struct 字段可带默认值；parser → HIR → MIR → codegen 全链路 lower，formatter 与依赖桥（跨包默认实参）同步支持。证据：`crates/ql-parser/tests/default_parameters.rs`、`crates/ql-mir/tests/default_arguments.rs`、`crates/ql-cli/tests/project_run_dependency_default_arguments.rs`；提交 `7f248219`。
+
+### M6a 泛型与枚举 Drop glue（2026-12-07）
+
+- 已落地：generic/enum 的 drop glue 落地并修掉重新赋值路径；G17 例外取消——`fn drop(move self)` 体内不再允许搬出字段（探针 38 的双重析构），诊断定位到搬出点。证据：`crates/ql-typeck/src/drop_impl.rs`、`crates/ql-cli/tests/codegen_enum_drop_glue_ir.rs`、`crates/ql-typeck/tests/drop_semantics.rs`；设计口径 [`destructors.md`](/design/destructors)、[`ownership.md`](/design/ownership)；提交 `0c61131b`。
+
+### M6b1 丢弃临时值（2026-12-07）
+
+- 已落地：被丢弃的临时值在它的丢弃点析构，不再留到作用域出口；`crates/ql-mir/tests/discarded_value_drop.rs`（320 行）覆盖并由 executable examples 登记。提交 `fb008d32`。
+
+### M6c1 Vec 所有权（2026-12-07）
+
+- 已落地：`Vec.set` / `clear` / `free` 写回、清空、释放前先析构旧元素；可执行例 `140_sync_vec_set_drops_old` / `141_sync_vec_clear_drops_each` / `142_sync_vec_free_drops_each`（均退出 42）。提交 `516bebfd`。
+
+### S4.5 协作式大 IO 与 ABI v1.6（2026-12-07）
+
+- 已落地：`std.io` 的 `File.read` / `write` 单次 ≥64 KiB 经 `std.task.spawn_blocking` 的受控 worker 执行、owner fiber 让出；小 IO 保持同步、`close`/`Drop` 保持同步、池不可用回退同步。ABI 不变（仍 v1.5 的 56 个符号），`std.io` 985 → 1172 行，新增 `std.io → std.task` 依赖（不成环）。探针：512 MiB 读时 ticker 由 132–151 ms 停摆变为 4–5 ms。
+- 已落地（同批 S4.3 收尾，ABI v1.6）：`AsyncFile` 大缓冲读（默认阈值 1 MiB，`QL_RT_IO_WORKER_THRESHOLD` 可覆盖、0 = 禁用）改由有界受控 worker 池执行 `ReadFile`，新增 `qlrt_io_worker_threshold` / `qlrt_io_worker_reads`（56 → 58）；512 MiB 读的 owner 线程内核→用户拷贝（129–167 ms）消除。
+- 证据：`docs/design/concurrency.md` §11.10 与 v1.6 头注/§7.4；`ramdon_tests/executable_examples/160_sync_asyncfile_large_read_worker.ql`；`ql test stdlib` 29/29。
+
+### S5.1/S5.2 runtime 拆分与裸机验收（2026-12-07）
+
+- S5.1 已落地：runtime 拆出平台中立 fiber 基座与静态 task 池/栈池（提交 `b0b21e15`、`4bb04150`）。
+- S5.2 已落地：裸机端到端构建 + QEMU 验收（提交 `c26bd9be`），`--platform thumbv7m` 自动链 bare 运行时与启动垫片；S5.3b-MPU 守卫带（提交 `041eceea`，task-214）：每个 fiber 栈槽前 256 B 守卫带编成 no-access region，MemManage 诊断 + exit 3，QEMU 矩阵扩到 8 组。
+
+### task-220 String lexer 原语与 StringView（2026-12-07）
+
+- 已落地：`std.string` 增加 lexer 扫描原语（`find` / `find_from` / `rfind` / `index_of_byte` / `slice` / `trim*` 等）与 `StringView` 视图类型；`src/lib.ql` 1349 行 / 10 个自由函数 + 50 个 `extend String` 方法；`.qi` 同步、`tests/string_view.ql` 与可执行例 `ramdon_tests/executable_examples/168_string_lexer_scan/`（239 行 `src/main.ql`，exit 42）。提交 `e34c3d83`。
+
 
 ## 主线
 
