@@ -1,11 +1,12 @@
 //! M6b1：被丢弃的临时值在被丢弃的位置析构。
 //!
-//! 表达式语句（`make();`）、`let _ = value;`、以及语句位置的 `if` / 块表达式
-//! 都不创建绑定，作用域退出时也没有 cleanup 认识它们的值；降级必须当场发射
-//! 一次 `DropPlace`，否则每次丢弃都泄漏一个所有者。这些测试同时钉住安全闸：
-//! 只有能证明「值由本处求值新建」的形状才插析构，`&self` / `self` 接收者、
-//! `extern "c"` 声明与 bridge 复制出来的泛型特化一律不插（它们的返回值可能
-//! 是调用方仍持有值的按位复制，插了就是双析构）。
+//! 表达式语句（`make();`）、`let _ = value;`、以及语句位置的 `if` / `match` /
+//! 块表达式都不创建绑定，作用域退出时也没有 cleanup 认识它们的值；降级必须
+//! 当场发射一次 `DropPlace`，否则每次丢弃都泄漏一个所有者。这些测试同时钉住
+//! 安全闸：只有能证明「值由本处求值新建」的形状才插析构。方法调用还要再看方法
+//! 体的返回形状（本处构造才放行）；`&self` / `&mut self` 接收者、`extern "c"`
+//! 声明与 bridge 复制出来的泛型特化一律不插——它们的返回值可能是调用方仍持有
+//! 值的按位复制，插了就是双析构。
 
 use ql_hir::lower_module as lower_hir;
 use ql_mir::{MirModule, lower_module as lower_mir, render_module};
@@ -164,8 +165,8 @@ fn a_discarded_binding_read_is_left_to_the_scope_destructor() {
     );
 }
 
-/// `&self` / `self` 接收者只拿到借用，方法可以把调用方仍持有的值按位复制出来
-/// 交回（`std.array.Vec.at` 就是这种形状）。这样的返回值不能插析构，否则同一个
+/// `&self` 接收者是借用闸：方法可以把调用方仍持有的值按位复制出来交回
+/// （`std.array.Vec.at` 就是这种形状）。这样的返回值不能插析构，否则同一个
 /// 所有者会被原持有者和丢弃点各析构一次。
 #[test]
 fn a_read_only_receiver_result_is_not_dropped() {
@@ -204,9 +205,9 @@ fn main() -> Int {
     );
 }
 
-/// 方法调用一律不插析构：接收者怎么传只决定借用形状，不说明返回什么。
-/// `&self` 可以返回字段的按位复制（`Vec.at`），`var self` / `move self` 也可能
-/// 经裸指针交回仍被别处持有的值（`Vec.pop` 只是其中「容器已不再拥有」的特例）。
+/// 方法体返回裸解引用（`unsafe { *self.raw }`）是按位复制、不是本处新建：
+/// `self` / `var self` / `move self` 三种接收者都不插析构。`&self` 更在前面
+/// 就被借用闸挡下（`Vec.at` 的形状）。
 #[test]
 fn a_method_receiver_result_is_not_dropped() {
     let source = r#"
@@ -316,5 +317,143 @@ fn main() -> Int {
     assert!(
         !main.contains("drop_place") && !main.contains("run_cleanup"),
         "a bridge specialization result must not be destroyed:\n{main}"
+    );
+}
+
+/// 方法体自己构造返回值（`produce` 返回 `make(self.handle)` 新建的 `File`）：
+/// 接收者 `self` 按值进入，返回值由方法体本处新建，丢弃点析构它唯一一次销毁。
+#[test]
+fn a_method_constructed_result_is_destroyed_once() {
+    let source = r#"
+struct File {
+    handle: Int,
+}
+
+extern "c" {
+    fn release(handle: Int) -> Int
+}
+
+impl Drop for File {
+    fn drop(move self) -> Void {
+        let _ = release(self.handle)
+        return
+    }
+}
+
+fn make(handle: Int) -> File {
+    return File { handle: handle }
+}
+
+struct Bag {
+    handle: Int,
+}
+
+impl Bag {
+    fn produce(self) -> File {
+        return make(self.handle)
+    }
+}
+
+fn main() -> Int {
+    let bag: Bag = Bag { handle: 7 }
+    bag.produce();
+    return 0
+}
+"#;
+    let main = main_mir(source);
+
+    assert_eq!(
+        drop_place_count(&main),
+        1,
+        "a method that constructs its result should be destroyed exactly once:\n{main}"
+    );
+    assert!(
+        main.contains("run_cleanup c"),
+        "the destructor should run at the discard point:\n{main}"
+    );
+    assert!(
+        main.contains("drops=[]"),
+        "the temporary must not also be registered on the scope (that would double drop):\n{main}"
+    );
+}
+
+/// `Vec.pop()` 的等价形状：`var self` 方法在方法体里构造枚举变体交回 payload，
+/// 丢弃整个 `Option` 值时由这一次析构销毁 payload。
+#[test]
+fn a_discarded_option_payload_is_destroyed_once() {
+    let source = r#"
+struct File {
+    handle: Int,
+}
+
+impl Drop for File {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+enum Maybe {
+    Empty,
+    Full(File),
+}
+
+struct Store {
+    raw: *mut File,
+    filled: Bool,
+}
+
+impl Store {
+    fn pop(var self) -> Maybe {
+        if !self.filled {
+            return Maybe.Empty
+        }
+        self.filled = false
+        return Maybe.Full(unsafe { *self.raw })
+    }
+}
+
+fn main() -> Int {
+    var store: Store = Store { raw: none, filled: false }
+    store.pop();
+    return 0
+}
+"#;
+    let main = main_mir(source);
+
+    assert_eq!(
+        drop_place_count(&main),
+        1,
+        "the payload of a discarded `Option` should be destroyed exactly once:\n{main}"
+    );
+}
+
+/// 枚举元组变体构造是一次新建：`Maybe.Full(make(1));` 丢弃时析构 payload 一次。
+#[test]
+fn a_discarded_enum_variant_construction_is_destroyed_once() {
+    let source = format!(
+        "{FILE}enum Maybe {{\n    Empty,\n    Full(File),\n}}\n\nfn main() -> Int {{\n    Maybe.Full(make(1));\n    return 0\n}}\n"
+    );
+    let main = main_mir(&source);
+
+    assert_eq!(
+        drop_place_count(&main),
+        1,
+        "an enum tuple-variant construction should be destroyed exactly once:\n{main}"
+    );
+}
+
+/// 语句位置的 `match`：被丢弃的值来自各分支尾表达式，两支都是本处新建的
+/// `make(...)` 调用，应该在合并点析构一次。
+#[test]
+fn a_discarded_match_result_is_destroyed_once() {
+    let source = format!(
+        "{FILE}enum Flag {{\n    Off,\n    On,\n}}\n\nfn main() -> Int {{\n    let flag: Flag = Flag.Off\n    match flag {{\n        Flag.Off => make(1),\n        Flag.On => make(2),\n    }};\n    return 0\n}}\n"
+    );
+    let main = main_mir(&source);
+
+    assert_eq!(
+        drop_place_count(&main),
+        1,
+        "the value produced by the discarded `match` should be destroyed once:\n{main}"
     );
 }

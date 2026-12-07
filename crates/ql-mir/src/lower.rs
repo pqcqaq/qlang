@@ -4808,6 +4808,23 @@ impl<'a> BodyBuilder<'a> {
                     _ => None,
                 }
             }
+            // `match` 被丢弃的值来自各分支尾表达式；某个分支发散（`Never`）时
+            // 它不产出值，跳过它、由其余分支决定。类型对不上就是判不出形状，
+            // 保守返回 `None`（泄漏，不冒险析构）。
+            ExprKind::Match { arms, .. } => {
+                let mut found: Option<ql_typeck::Ty> = None;
+                for arm in arms {
+                    match self.discarded_expression_ty(arm.body) {
+                        Some(arm_ty) => match &found {
+                            Some(existing) if existing != &arm_ty => return None,
+                            _ => found = Some(arm_ty),
+                        },
+                        None if self.expr_is_never(arm.body) => {}
+                        None => return None,
+                    }
+                }
+                found
+            }
             ExprKind::Block(block_id) | ExprKind::Unsafe(block_id) => {
                 self.block_value_ty(*block_id)
             }
@@ -4850,12 +4867,14 @@ impl<'a> BodyBuilder<'a> {
     /// 函数有没有函数体、接收者怎么传），不依赖跨包源码里可以看到的实现细节。
     ///
     /// 允许的形状：字面量与聚合体字面量、直接调用（见
-    /// [`Self::call_result_owns_fresh_value`]）、`if` / 块 / `unsafe` 块（要求
-    /// 尾表达式同样满足）、以及初值可追踪的不可变绑定（`let a = make(); let _ = a;`）。
+    /// [`Self::call_result_owns_fresh_value`]）、枚举变体构造、
+    /// `if` / `match` / 块 / `unsafe` 块（要求每支与尾表达式同样满足）、以及
+    /// 初值可追踪的不可变绑定（`let a = make(); let _ = a;`）。
     ///
-    /// 排除的形状（报告 §被排除形状 有完整清单与原因）：任何方法调用（接收者
-    /// 方式不说明返回什么）、`extern "c"` 声明、bridge 复制出来的泛型特化、成员与
-    /// 索引投影、解引用、`&x`、`match` / `?` / 闭包调用。
+    /// 排除的形状（报告 §被排除形状 有完整清单与原因）：方法调用只在方法体
+    /// 里构造出返回值时才放行（见 [`Self::method_result_owns_fresh_value`]），
+    /// `&self` / `&mut self` 接收者一律排除；`extern "c"` 声明、bridge 复制
+    /// 出来的泛型特化、字段与索引投影、解引用、`&x`、`?` 同样排除。
     fn expr_owns_fresh_value(&self, expr_id: ExprId, depth: usize) -> bool {
         // 名字追踪的深度上限只为防御（初值链只能引用更早的绑定，正常不会成环）。
         if depth > 16 {
@@ -4868,7 +4887,15 @@ impl<'a> BodyBuilder<'a> {
             | ExprKind::RepeatArray { .. }
             | ExprKind::StructLiteral { .. }
             | ExprKind::NoneLiteral => true,
-            ExprKind::Call { callee, .. } => self.call_result_owns_fresh_value(*callee),
+            ExprKind::Call { callee, .. } => self.call_result_owns_fresh_value(*callee, depth + 1),
+            // 枚举单元变体（`Option.None` / `Maybe.Empty`）是一次构造：值里
+            // 没有 payload 从别处复制过来，析构它是构造者唯一一次销毁。
+            ExprKind::Member { .. } => self.enum_variant_for_expr_path(expr_id).is_some(),
+            // `match` 的值来自各分支尾表达式；与 `if` 同理，要求每支都新建
+            // （发散分支不产出值，跳过）。
+            ExprKind::Match { arms, .. } => arms.iter().all(|arm| {
+                self.expr_is_never(arm.body) || self.expr_owns_fresh_value(arm.body, depth + 1)
+            }),
             ExprKind::If {
                 then_branch,
                 else_branch,
@@ -4916,26 +4943,147 @@ impl<'a> BodyBuilder<'a> {
 
     /// 一次调用的结果是否「由被调方新建并交回」。
     ///
-    /// 方法调用一律排除：接收者的传递方式（`self` / `&self` / `var self` /
-    /// `move self` / `&mut self`）只说明 `self` 怎么进方法，不说明方法返回什么。
-    /// 方法体可以经裸指针把调用方（或别处 owner）仍持有的值按位复制出来交回，
-    /// 而跨包方法体在本模块不可见：`std.array.Vec.at` 是 `&self` 收 `&Vec`、
-    /// 返回元素的拷贝；`std.array.Vec.pop` 是 `var self` 收 `&mut Vec`、返回
-    /// 移出的元素。两者都「从容器里交回一个 T」，唯一区别是前者容器仍拥有
-    /// 该元素、后者已把长度减一；编译器在丢弃点分辨不出这类语义，插一次析构
-    /// 就会把 `let v` / 调用方仍拥有的值析构第二次（双析构）。保守代价是
-    /// `v.pop();` 这类「方法交回值又被丢弃」的写法会泄漏，属已知取舍，见
-    /// RFC M6b1 的排除形状。
+    /// 三种 callee 分开判：
     ///
-    /// 非接收者的关联函数退回普通函数的判据（函数体可见性）。
-    fn call_result_owns_fresh_value(&self, callee_expr: ExprId) -> bool {
-        if self.resolve_method_value_expr(callee_expr).is_some() {
+    /// - 枚举元组变体构造（`Option.Some(x)` / `Maybe.Full(x)`）：调用现场把
+    ///   参数移进新变体，payload 的所有权在此交出，析构它唯一一次销毁。判据与
+    ///   [`Self::lower_call_rvalue`] 共用 [`Self::tuple_enum_variant_call_path`]。
+    /// - 方法调用：接收者的传递方式只说明 `self` 怎么进方法，不说明方法返回
+    ///   什么，必须看方法体的返回形状（见
+    ///   [`Self::method_result_owns_fresh_value`]）。
+    /// - 非接收者的关联函数退回普通函数判据（函数体可见性，见
+    ///   [`Self::function_result_owns_fresh_value`]）。
+    fn call_result_owns_fresh_value(&self, callee_expr: ExprId, depth: usize) -> bool {
+        if depth > 16 {
             return false;
+        }
+        if self.tuple_enum_variant_call_path(callee_expr).is_some() {
+            return true;
+        }
+        if let Some((_, target)) = self.resolve_method_value_expr(callee_expr) {
+            return self.method_result_owns_fresh_value(target, depth + 1);
         }
         let Some(function) = self.callee_function_ref(callee_expr) else {
             return false;
         };
         self.function_result_owns_fresh_value(function)
+    }
+
+    /// 方法调用交回的值是否「方法体里本处新建」。
+    ///
+    /// **被丢弃值的形状**：语句位置或 `let _` 直接把一次求值的结果丢掉、没有
+    /// 任何绑定接住它。这样的值只有在方法体自己把它构造出来时才可以在这里
+    /// 析构——聚合体字面量、调用另一个构造者、枚举变体构造，或这些形状组成的
+    /// `if` / `match` / 块尾。任何看起来像「把既有所有者按位复制出来」的返回
+    /// 形状（字段、索引、解引用读取、名字、`?`、闭包调用）都拒绝，因为调用方
+    /// 仍持有那份值，再析构一次就是二次销毁。
+    ///
+    /// 接收者先过借用闸：`&self` / `&mut self` 的返回值可能只是引用目标的按位
+    /// 副本（`std.array.Vec.at` 就是这样），只在 `self` / `var self` /
+    /// `move self` 这些按值或就地借用的接收者上才继续看方法体。
+    fn method_result_owns_fresh_value(&self, target: MethodTarget, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let declaration = self.hir.function(method_function_ref(self.hir, target));
+        let Some(body) = declaration.body else {
+            return false;
+        };
+        if declaration.name.starts_with("__ql_bridge_local_")
+            || declaration.name.starts_with("__ql_bridge_")
+        {
+            return false;
+        }
+        let receiver_is_by_value = matches!(
+            declaration.params.first(),
+            Some(Param::Receiver(receiver))
+                if matches!(
+                    receiver.kind,
+                    ReceiverKind::ReadOnly | ReceiverKind::Move | ReceiverKind::Mutable
+                )
+        );
+        if !receiver_is_by_value {
+            return false;
+        }
+        self.block_returns_own_fresh_value(body, depth + 1)
+    }
+
+    /// 方法体（块）里每个 `return` 与块尾表达式的值是否都是本处新建。
+    ///
+    /// 返回 `false` 只表示「判不出」，调用方按保守路线不插入析构。
+    fn block_returns_own_fresh_value(&self, block_id: BlockId, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let block = self.hir.block(block_id);
+        for statement in &block.statements {
+            if !self.statement_returns_own_fresh_value(*statement, depth + 1) {
+                return false;
+            }
+        }
+        match block.tail {
+            Some(tail) => self.expr_owns_fresh_value(tail, depth + 1),
+            None => true,
+        }
+    }
+
+    /// 一条语句是否 `return` 了非新建或判不出的值。
+    fn statement_returns_own_fresh_value(&self, statement_id: StmtId, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match &self.hir.stmt(statement_id).kind {
+            StmtKind::Return(Some(value)) => self.expr_owns_fresh_value(*value, depth + 1),
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => true,
+            StmtKind::Let { value, .. } | StmtKind::Defer(value) => {
+                self.expr_nested_returns_own_fresh_value(*value, depth + 1)
+            }
+            StmtKind::Expr { expr, .. } => {
+                self.expr_nested_returns_own_fresh_value(*expr, depth + 1)
+            }
+            StmtKind::While { condition, body } => {
+                self.expr_nested_returns_own_fresh_value(*condition, depth + 1)
+                    && self.block_returns_own_fresh_value(*body, depth + 1)
+            }
+            StmtKind::Loop { body } => self.block_returns_own_fresh_value(*body, depth + 1),
+            StmtKind::For { iterable, body, .. } => {
+                self.expr_nested_returns_own_fresh_value(*iterable, depth + 1)
+                    && self.block_returns_own_fresh_value(*body, depth + 1)
+            }
+        }
+    }
+
+    /// 普通表达式里嵌着的、可能包住 `return` 的结构化子表达式。
+    ///
+    /// 只有 `if` / `match` / 块能包住 `return`；闭包体属于另一个可调用对象，
+    /// 丢弃点看不到它的返回语句。其余表达式返回 `true`（没有内嵌 `return`）。
+    fn expr_nested_returns_own_fresh_value(&self, expr_id: ExprId, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match &self.hir.expr(expr_id).kind {
+            ExprKind::Block(block_id)
+            | ExprKind::Unsafe(block_id)
+            | ExprKind::Scope(block_id) => self.block_returns_own_fresh_value(*block_id, depth + 1),
+            ExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.block_returns_own_fresh_value(*then_branch, depth + 1)
+                    && match else_branch {
+                        Some(branch) => {
+                            self.expr_nested_returns_own_fresh_value(*branch, depth + 1)
+                        }
+                        None => true,
+                    }
+            }
+            ExprKind::Match { arms, .. } => arms
+                .iter()
+                .all(|arm| self.expr_nested_returns_own_fresh_value(arm.body, depth + 1)),
+            ExprKind::Closure { .. } => true,
+            _ => true,
+        }
     }
 
     /// 被调函数的结果是否由它本处新建。
