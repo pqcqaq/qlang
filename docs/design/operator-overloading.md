@@ -106,7 +106,7 @@ M4 的目标（沿用 `ergonomics-mechanisms.md` §4.1–4.7，按实测修订�
 
 与 §5.2 实施步骤的差异：`Rvalue::StringConcat` 的 lowering 点落在 `ql-mir/src/lower.rs` 的 Binary 分支（按 typeck 判定提前分流），而不是在通用 Binary 构造之后改写；其余步骤（typeck、codegen、声明注入、borrowck 登记）与计划一致。
 
-仍未实现（按 §6/§8 不变）：`+=`（M4.1b，等 M6 P2 的非 Copy/析构）、用户类型协议的剩余部分与 `Index` 只读（M4.2b）、`==`/`!=` 继续内建优先。
+仍未实现（按 §6/§8 不变）：`+=`（M4.1b，等 M6 P2 的非 Copy/析构）、`Index` 只读（M4.2 后半，尚未开工）、`==`/`!=` 继续内建优先。用户类型运算符协议已由 M4.2a/M4.2b 两片落地（§2.5/§2.6）。
 
 ### 2.5 实施状态（M4.2a 已落地，2026-12-07 实测）
 
@@ -126,7 +126,28 @@ M4.2a 给五个算术操作符接上用户类型的**前缀协议**：同包 `im
 - **内建永远优先**：数值算术、指针、`String + String` 在查协议表之前就返回；全量 typeck 测试与既有金样逐字节不变。
 - **同包可见性等同普通方法**：`fn op_add` 不带 `pub` 在同包另一个文件里也能驱动 `+`（实测 `ql check` 两文件 ok）；`pub` 过滤是跨包 `.qi` 通道的事，留给 M4.2b。
 - **返回类型由方法决定**：`a + b + c` 要求 `a + b` 的结果类型自己也有 `op_add`，与手写 `a.op_add(b).op_add(c)` 相同。
-- 顺带观察（未纳入本切片验收）：项目模式下依赖包的 `pub struct` 与方法经 bridge 复制成本地 `Ty::Item`，消费方 `a + b` 在 `ql run`（探测 exit 63）与 `ql check --sync-interfaces` 都能跑通；纯 `.qi` imported 通道未验证，M4.2b 负责两条通道一致，因此**不宣称跨包操作符已支持**。
+- 顺带观察（未纳入本切片验收）：项目模式下依赖包的 `pub struct` 与方法经 bridge 复制成本地 `Ty::Item`，消费方 `a + b` 在 `ql run`（探测 exit 63）与 `ql check --sync-interfaces` 都能跑通；纯 `.qi` imported 通道未验证，M4.2b 负责两条通道一致，因此**不宣称跨包操作符已支持**。M4.2b 已把这条观察转正（`.qi` 与 bridge 两条通道同时验收），见 §2.6。
+
+### 2.6 实施状态（M4.2b 已落地，2026-12-07 实测）
+
+M4.2b 补齐 M4.2a 留下的三件事：比较操作符、跨包两条通道（`.qi` imported 与 bridge）、诊断与保留名校验。
+
+| 触点 | 落地位置 | 实测口径 |
+| --- | --- | --- |
+| 比较协议 | `crates/ql-typeck/src/operator_protocol.rs` 的 `ProtocolCategory::{Arithmetic, Comparison}` | `op_lt`/`op_le`/`op_gt`/`op_ge` 分别接 `<`/`<=`/`>`/`>=`；返回类型必须是 `Bool`，否则报 ``operator protocol method `op_lt` must return `Bool` for `<`, found `Int``` + note ``comparison operators produce a boolean; change the return type of `op_lt` to `Bool``；算术五个符号返回类型仍不限。签名校验与 M4.2a 相同（无接收者、右操作数参数不是恰好一个、参数带默认值、参数类型与右操作数不兼容）。 |
+| 保留名与 `op_` 校验 | 同上 `RESERVED_METHODS = ["op_eq", "op_ne"]`、`PROTOCOL_METHODS: [&str; 9]` | 声明 `op_eq`/`op_ne` 在声明处报 ``operator protocol method `op_eq` is reserved but not implemented``，note 说明 `==`/`!=` 仍走内建结构相等；`op_` 前缀但不在九个协议名内的（如 `op_foo`）报 `` `op_foo` is not an operator protocol method ``，note 列出九个合法名。 |
+| 跨包 `.qi` 通道 | `crates/ql-typeck/src/typing.rs:4512` `check_imported_operator_protocol`、`:4631` `check_imported_operator_method`、`:4677` `imported_operand_compatible` | `ql check` 经 `.qi` 的 `ImportedMethodTable`（`Ty::Import`）解析：只有 `pub` 方法可见，私有方法报 ``method `op_add` on type `dep.Point` is private to package `dep```，多个候选报 ``ambiguous method `op_add` on type `dep.Point`; multiple matching methods found`` 并逐条列出 package / source_path:line；`.qi` 里右操作数类型常写成短名 `Point`，`imported_operand_compatible` 补 `dep.` 全限定后比较。imported 命中不写 `MemberTarget`（MIR 走 bridge 的函数引用，不走普通方法调用）。 |
+| 跨包 bridge 通道 | 未改 `crates/ql-cli/src/dependency_bridge*` 与 `crates/ql-mir` | `ql run` 里依赖包方法经 bridge 复制成本地 `Ty::Item`，仍走同包协议解析（`check_same_package_operator_protocol`）；两条通道用同一个 fixture 同时验收，不需要改 bridge。 |
+| 诊断 | `typing.rs` 三个新 helper（ambiguous / private / imported-origin note） | 全部带 span、无 panic；unknown / ambiguity / private / wrong-return 四类文案与 M4.2a 同包版一致，跨包版附加 `it is declared at ...` 或 `is declared in package ... at ...` note。 |
+
+测试入口（2026-12-07 实测）：typeck `crates/ql-typeck/tests/operator_protocol.rs` 共 26 条（M4.2a 14 + M4.2b 12：比较四符号表、比较返回类型、保留 `op_eq`、非法 `op_foo`、imported 算术/比较正例、全限定类型实参、imported 比较返回类型、imported 私有、imported 歧义、imported 缺方法、imported 右操作数类型不符、内建比较不回归）。可执行例 `ramdon_tests/executable_examples/146_sync_comparison_operators_struct.ql`（四个比较符号 + `&self` 之后仍可读，exit 42）、`147_sync_comparison_operators_chain.ql`（`Point + Point < Point` 链式与 while 里 `current + Point { .. }`，exit 42）。项目模式 `crates/ql-cli/tests/project_run_operator_protocol.rs` 2 条：M4.2a 的同包跨文件一条 + 新增 `project_check_then_run_resolves_imported_operator_methods`（依赖包 `dep` 定义 `op_add`/`op_lt`，消费者只 `use dep.Point`；先 `ql project emit-interface` 再 `ql check` 0 errors、`ql run` exit 42，钉住 `.qi` 与 bridge 两条通道一致）。IR 金样不变：MIR 仍把协议调用降成普通 `Rvalue::Call`，无新增/修改金样。
+
+实现期确认的边界：
+
+- **`==`/`!=` 仍内建**：`op_eq`/`op_ne` 在声明处就报 reserved，`a == b` 不查协议表。
+- **比较结果必须是 `Bool`**：`op_lt` 返回 `Int` 时 `a < b` 直接报错，不做隐式转换。
+- **跨包可见性**：只有 `pub` 的 `op_*` 能从依赖包驱动操作符；同包不受 `pub` 限制（与 M4.2a 一致）。
+- **两条通道语义一致**：同一 fixture 在 `ql check`（`.qi`）与 `ql run`（bridge）都必须 exit 42，任一通道解析不到都会在 CI 立刻暴露。
 
 ---
 
@@ -383,6 +404,8 @@ M4.2a 给五个算术操作符接上用户类型的**前缀协议**：同包 `im
 - `Index` 只读：Copy 元素、越界行为、非 Copy 元素文档警告、`v[i] = x` 明确报"不支持索引赋值"；
 - 回归：数值/`String`/结构相等等 p03–p09 全部不变。
 
+**2026-12-07 实施记录（M4.2b）**：上面第 1、2、5 条已覆盖——比较协议与算术协议的类型规则、跨包 `.qi`/bridge 两条通道正例、签名/可见性/保留名反例、泛型上下文（M4.2a 的 `Pair[Int] + Pair[Int]` 实例化）、数值与 `String + String` 回归均不变。`==`/`!=` 按 §5.1.3 决定不实现（`op_eq`/`op_ne` 报 reserved）；`Index` 只读仍未实现。测试入口见 §2.6。
+
 ---
 
 ## 10. 迁移与影响面
@@ -399,8 +422,8 @@ M4.2a 给五个算术操作符接上用户类型的**前缀协议**：同包 `im
 | --- | --- | --- |
 | `String + String` | `binary operator '+' expects numeric operands, found 'String' and 'String'` + concat note | 已实现（M4.1，2026-12-07）：无诊断，结果为新分配的 `String`（`malloc` + 两次 `memcpy`） |
 | `String + Int` | 同上 + note | 保留原文本 ``binary operator `+` expects numeric operands, found `String` and `Int```，note 已随 `String + String` 放行删除（实测无 note）；`Int + String` 同 |
-| `Pair + Pair` | `binary operator '+' expects numeric operands, found 'Pair' and 'Pair'` | M4.2：`type 'Pair' does not provide '+' ; implement 'extend Pair { fn add(self, other: Pair) -> Pair }'` |
-| `Pair < Pair` | `comparison operator '<' expects compatible numeric or string operands, found 'Pair' and 'Pair'` | M4.2：提示 `lt` 协议 |
+| `Pair + Pair` | `binary operator '+' expects numeric operands, found 'Pair' and 'Pair'` | 已实现（M4.2a）：``binary operator `+` is not defined for `Pair``` + 可复制的 ``fn op_add(self, other: Pair) -> Pair`` note |
+| `Pair < Pair` | `comparison operator '<' expects compatible numeric or string operands, found 'Pair' and 'Pair'` | 已实现（M4.2b）：``binary operator `<` is not defined for `Pair``` + 可复制的 ``fn op_lt(self, other: Pair) -> Bool`` note（返回类型必须是 `Bool`） |
 | `v[i]`（用户类型） | `indexing is not supported on type ...; only arrays and tuples are indexable` | M4.2：提示 `index` 协议 |
 
 ### 10.3 需同步更新的文档（实施时）
@@ -428,8 +451,8 @@ M4.2a 给五个算术操作符接上用户类型的**前缀协议**：同包 `im
 
 1. **`+=` 的发布窗口**：M4.1b 与 M6 P2 同窗（推荐），还是提前并接受泄漏（不推荐）。
 2. **`concat` 是否标 deprecated**：建议暂不标，M4.1 后文档并列 `+` / `concat`，观察使用后由 M4.2 决定。
-3. **M4.2 协议形态**：`extend Type { fn add(...) }`（推荐，复用 M1 跨包可见性）还是 `impl Add for Type`（更接近 Rust，但需 trait 声明与 `.qi` impl 记录）。
-4. **大小比较协议**：统一 `cmp` 返回枚举，还是逐个 `lt`/`le`/`gt`/`ge`（推荐后者：与现有 `<` 语义一一对应，诊断简单）。
+3. **M4.2 协议形态**：`extend Type { fn add(...) }`（推荐，复用 M1 跨包可见性）还是 `impl Add for Type`（更接近 Rust，但需 trait 声明与 `.qi` impl 记录）。**已落地（M4.2a/b）**：采用 `extend`/`impl` 里的前缀协议方法，见 §2.5/§2.6。
+4. **大小比较协议**：统一 `cmp` 返回枚举，还是逐个 `lt`/`le`/`gt`/`ge`（推荐后者：与现有 `<` 语义一一对应，诊断简单）。**已落地（M4.2b）**：逐个 `op_lt`/`op_le`/`op_gt`/`op_ge`，返回 `Bool`，见 §2.6。
 5. **M4 与 M6 的排期**：M4.1 可在 P2 前；M4.2 建议在 M2 合入 + M6 P2 之后，还是与 M2 并行。
 6. **task-172 口径更新**：按 §2.2 修订"结构/枚举相等报错"的旧描述（建议更新）。
 7. **`String + Int` 的 note 文本**：保留"要数值操作数"通用文本，还是给字符串定制提示（推荐定制，成本 1 行）。
