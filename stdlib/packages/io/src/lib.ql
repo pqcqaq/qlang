@@ -56,6 +56,35 @@ package std.io
 //   same calls synchronously (identical values, no concurrency win).
 // - `File` is untouched: the C stdio surface above stays the portable default.
 //
+// Fiber aware `File` I/O (S4.5):
+// - A single `File.read` / `File.write` of at least `POOL_MIN_BYTES` bytes is
+//   handed to the runtime's controlled blocking pool (`std.task.spawn_blocking`)
+//   instead of running on the calling fiber; the owning fiber yields until the
+//   pool worker finishes (`std.task.join_blocking`), so other fibers -- a
+//   ticker, a second reader -- keep running while the C `fread`/`fwrite` is
+//   blocked in the CRT. The buffer and the `FILE*` are borrowed for the
+//   duration of that one call, exactly as with the synchronous path.
+// - Smaller requests stay synchronous: a pool round trip costs tens of
+//   microseconds, more than a small `fread` itself, so the threshold keeps the
+//   common path at C speed (see `target/s45spike2/plan.md` P5 numbers).
+// - The fallback is the old path, not an error: if the blocking pool cannot be
+//   used (`spawn_blocking` returns 0) or the join fails, the call runs the
+//   same `fread`/`fwrite` synchronously and returns the same value it always
+//   did. Nothing about the surface, the record, or the error table changed.
+// - `close`, the destructor, and `Drop` never touch the pool: suspending a
+//   fiber inside a destructor is not a supported shape, and `fclose` only
+//   flushes one CRT buffer. `File` exposes no `flush` method, so there is no
+//   flush path to move to the pool: the only flush on this surface is the
+//   `fclose` inside `close`/`Drop`/`write_file`, and it stays synchronous.
+// - Frontier (same `File` borrowed by more than one fiber): the CRT locks one
+//   `fread`/`fwrite` against another on a `FILE*`, so concurrent calls are not
+//   UB, but they interleave the shared file position and the shared buffer
+//   contract. The supported shape is one in-flight `read`/`write`/`seek` per
+//   `File`; a caller that wants a second concurrent reader should `open` a
+//   second `File`. Only the size split is fiber aware: a request below
+//   `POOL_MIN_BYTES` still runs synchronously on the calling fiber, so it is a
+//   short file position step, not a suspension point.
+//
 // Conventions:
 // - Anything that can fail reports `Err(<operation>)` through `Result`, where
 //   the payload names the operation that did not complete (`IoError.Read`,
@@ -86,6 +115,25 @@ use std.memory.block_is_owned as block_is_owned
 use std.option.unwrap_or as unwrap_or
 use std.result.Result as Result
 use std.string.String.{concat, len, byte_at, slice, cell}
+use std.task.join_blocking as join_blocking
+use std.task.spawn_blocking as spawn_blocking
+
+/// S4.5 threshold: a `File.read` / `File.write` request of at least this many
+/// bytes is handed to the runtime blocking pool so the owning fiber yields;
+/// anything smaller runs synchronously. 64 KiB is where a C `fread`/`fwrite`
+/// costs clearly more than one pool round trip (~20-45 us on the measured
+/// machine), so moving it off the fiber is a win; below it, the round trip is
+/// the larger cost and the synchronous path is kept (see
+/// `target/s45spike2/plan.md` P5 numbers).
+const POOL_MIN_BYTES: Int = 65536
+
+/// Pooled-path result: the blocking pool refused the job, so the caller runs
+/// the same `fread`/`fwrite` on the calling fiber (the old behavior).
+const POOL_UNAVAILABLE: Int = 0 - 1
+
+/// Pooled-path result: the job was accepted but waiting for it failed; the
+/// caller reports the operation error instead of falling back.
+const POOL_FAILED: Int = 0 - 2
 
 /// Why an `std.io` operation did not complete. One variant per operation, named
 /// after the operation rather than after an `errno`, because the only decision a
@@ -216,6 +264,21 @@ impl File {
             return Result.Err(IoError.Read)
         }
         let handle = record_handle(self.record)
+        if capacity >= POOL_MIN_BYTES {
+            var work: ReadWork = ReadWork { crt: handle, buffer: buffer, capacity: capacity, taken: 0 }
+            let work_ptr: *mut ReadWork = unsafe {
+                (&work) as *mut ReadWork
+            }
+            let outcome: Int = run_pooled_read(work_ptr)
+            if outcome == POOL_UNAVAILABLE {
+                // The blocking pool could not take the job: run synchronously.
+            } else {
+                if outcome < 0 {
+                    return Result.Err(IoError.Read)
+                }
+                return Result.Ok(outcome)
+            }
+        }
         let taken: Int = fread(buffer, 1, capacity, handle)
         if taken < 0 {
             return Result.Err(IoError.Read)
@@ -234,6 +297,21 @@ impl File {
         let length = contents.len()
         let base = contents.cell()
         let handle = record_handle(self.record)
+        if length >= POOL_MIN_BYTES {
+            var work: WriteWork = WriteWork { crt: handle, base: base, length: length, written: 0 }
+            let work_ptr: *mut WriteWork = unsafe {
+                (&work) as *mut WriteWork
+            }
+            let outcome: Int = run_pooled_write(work_ptr)
+            if outcome != POOL_UNAVAILABLE {
+                // A pool failure and a short write both fail `write` the same way.
+                if outcome != length {
+                    return Result.Err(IoError.Write)
+                }
+                return Result.Ok(outcome)
+            }
+            // The blocking pool could not take the job: run synchronously.
+        }
         let written: Int = fwrite(base, 1, length, handle)
         if written != length {
             return Result.Err(IoError.Write)
@@ -726,6 +804,115 @@ fn set_open_field(record: *mut U8, flag: Int) {
     unsafe {
         *open_slot = flag;
     }
+}
+
+// ============================================================================
+// File 的协作式大 IO（S4.5）
+//
+// `File.read` / `File.write` 在单次请求 >= `POOL_MIN_BYTES`（64 KiB）时不再
+// 在调用 fiber 上直接跑 CRT：把这次调用的借用（`FILE*`、缓冲区、长度）装进
+// 栈上的 work 描述，交给 `std.task.spawn_blocking` 的受控 worker 线程执行
+// `fread`/`fwrite`，owner fiber 在 `std.task.join_blocking` 上让出。这样别的
+// fiber（ticker、第二个 reader）不会被一次慢盘读拖住；join 返回后 work 描述
+// 仍在当前栈帧上，借用只覆盖这一次调用。
+//
+// 几条硬约束：
+// - work 描述是 locals 且没有 `Drop`（只有裸指针和计数）：worker 里挂起或
+//   析构都不安全，所以池化路径的借用必须能用一个不含析构的栈值表达。
+// - 池子不可用（`spawn_blocking` 返回 0）：退回同步路径，返回值和老实现
+//   完全一样；join 失败：报对应操作错误。绝不悬空等待。
+// - `close` / `Drop` / `fclose` 永不走池：析构函数里不能挂起 fiber，而且
+//   `fclose` 只 flush 一个 CRT 缓冲区（本包也没有 `flush` 方法）。
+// - 同一个 `File` 被多个 fiber 借用：CRT 对单个 `FILE*` 的每次调用加锁，
+//   所以不是 UB，但文件位置和缓冲区会交错。约定"一个 File 同时只有一个在途
+//   读写"（见文件头 Frontier 段）；要并发读就再 `open` 一个 `File`。
+// ============================================================================
+
+/// 一次池化 `fread` 的借用描述：`crt` / `buffer` / `capacity` 在 worker 执行
+/// 期间有效，`taken` 由 worker 写回。三个借用字段都在 `fread` 返回后失效。
+struct ReadWork {
+    crt: *mut U8,
+    buffer: *mut U8,
+    capacity: Int,
+    taken: Int,
+}
+
+/// 一次池化 `fwrite` 的借用描述；`base` / `length` 只在 worker 执行期间有效。
+struct WriteWork {
+    crt: *mut U8,
+    base: *const U8,
+    length: Int,
+    written: Int,
+}
+
+/// worker 线程上执行的 `fread`：只碰 work 描述里的借用，不碰 fiber 状态。
+fn read_on_worker(env: *mut U8) -> Void {
+    let work: *mut ReadWork = env as *mut ReadWork
+    let crt: *mut U8 = unsafe {
+        (*work).crt
+    }
+    let buffer: *mut U8 = unsafe {
+        (*work).buffer
+    }
+    let capacity: Int = unsafe {
+        (*work).capacity
+    }
+    let taken: Int = fread(buffer, 1, capacity, crt)
+    unsafe {
+        (*work).taken = taken;
+    }
+}
+
+/// worker 线程上执行的 `fwrite`；语义与同步路径逐字节相同。
+fn write_on_worker(env: *mut U8) -> Void {
+    let work: *mut WriteWork = env as *mut WriteWork
+    let crt: *mut U8 = unsafe {
+        (*work).crt
+    }
+    let base: *const U8 = unsafe {
+        (*work).base
+    }
+    let length: Int = unsafe {
+        (*work).length
+    }
+    let written: Int = fwrite(base, 1, length, crt)
+    unsafe {
+        (*work).written = written;
+    }
+}
+
+/// 派发一次池化读并等它完成：成功返回 `fread` 读到的字节数，池子不可用返回
+/// `POOL_UNAVAILABLE`（调用方退回同步路径），join 失败返回 `POOL_FAILED`。
+fn run_pooled_read(work: *mut ReadWork) -> Int {
+    let job: Int = spawn_blocking(read_on_worker, work as *mut U8)
+    if job == 0 {
+        return POOL_UNAVAILABLE
+    }
+    let status: Int = join_blocking(job)
+    if status != 0 {
+        return POOL_FAILED
+    }
+    let taken: Int = unsafe {
+        (*work).taken
+    }
+    return taken
+}
+
+/// 派发一次池化写并等它完成：成功返回 `fwrite` 写到的字节数，其余同
+/// [`run_pooled_read`]。
+fn run_pooled_write(work: *mut WriteWork) -> Int {
+    let job: Int = spawn_blocking(write_on_worker, work as *mut U8)
+    if job == 0 {
+        return POOL_UNAVAILABLE
+    }
+    let status: Int = join_blocking(job)
+    if status != 0 {
+        return POOL_FAILED
+    }
+    let written: Int = unsafe {
+        (*work).written
+    }
+    return written
 }
 
 // ============================================================================
