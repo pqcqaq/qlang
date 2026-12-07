@@ -684,6 +684,93 @@ fn diagnostic_backlog_is_bounded() {
 }
 
 #[test]
+fn body_reports_every_independent_statement_error() {
+    // 同一函数体内的 N 处独立解析错误必须各报一条：语句级恢复不能只报第一条
+    // 就把整个 block 丢弃、交给 item 级恢复跳走。
+    let source = "fn f() -> Int {\n    let = 1\n    let = 2\n    let = 3\n    return 0\n}\n";
+    let errors = parse_source(source).expect_err("three broken statements");
+    assert_eq!(
+        errors.len(),
+        3,
+        "expected one diagnostic per independent statement error, got {errors:?}"
+    );
+    let expected_spans: Vec<usize> = source
+        .match_indices('=')
+        .map(|(start, _)| start)
+        .take(3)
+        .collect();
+    let spans: Vec<usize> = errors.iter().map(|error| error.span.start).collect();
+    assert_eq!(
+        spans, expected_spans,
+        "diagnostics should point at each `=`"
+    );
+    for error in &errors {
+        assert!(
+            error.message.contains("expected identifier path segment"),
+            "unexpected diagnostic: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn statement_recovery_resumes_after_nested_block_error() {
+    // 内层 block 的错误由内层语句级恢复处理（恢复停在 `}` 前且不消费它）；
+    // 外层后续语句仍要继续解析并各报一条，也不能多出 "expected `}`" 级联。
+    let source = "fn f() -> Void {\n    if true { let = 1 }\n    let = 2\n}\n";
+    let errors = parse_source(source).expect_err("two broken statements in nested scope");
+    assert_eq!(errors.len(), 2, "unexpected cascades: {errors:?}");
+    assert!(
+        errors[0].span.start < errors[1].span.start,
+        "diagnostics should be reported in source order: {errors:?}"
+    );
+}
+
+#[test]
+fn statement_recovery_keeps_missing_semicolon_error_and_later_errors() {
+    // 缺 `;` 的内联诊断与后面的独立语句错误都要保留。
+    let source = "fn f() -> Void {\n    1 2\n    let = 3\n}\n";
+    let errors = parse_source(source).expect_err("missing `;` then a broken `let`");
+    assert_eq!(errors.len(), 2, "unexpected cascades: {errors:?}");
+    assert!(
+        errors[0].message.contains("expected `;`"),
+        "first diagnostic should be the missing `;`: {errors:?}"
+    );
+    assert!(
+        errors[1]
+            .message
+            .contains("expected identifier path segment"),
+        "second diagnostic should survive recovery: {errors:?}"
+    );
+}
+
+#[test]
+fn statement_recovery_reaches_each_match_arm_body() {
+    // match 的每个 arm 块体各自做语句级恢复：两个 arm 里的独立错误都要报。
+    let source = "fn f(x: Int) -> Void {\n    match x {\n        _ => { let = 1 },\n        _ => { let = 2 }\n    }\n}\n";
+    let errors = parse_source(source).expect_err("two broken arm bodies");
+    assert_eq!(errors.len(), 2, "unexpected cascades: {errors:?}");
+}
+
+#[test]
+fn adversarial_statement_junk_is_bounded() {
+    // 恢复必须按 token 前进：200 条坏语句只有 200 条诊断，耗时有界（无死循环）。
+    let mut source = String::from("fn f() -> Void {\n");
+    for _ in 0..200 {
+        source.push_str("    let = 1\n");
+    }
+    source.push_str("}\n");
+    let (outcome, elapsed) = parse_checked(&source, false);
+    let errors = outcome.expect_err("junk statements are not valid");
+    assert_eq!(
+        errors.len(),
+        200,
+        "expected one diagnostic per broken statement, got {}",
+        errors.len()
+    );
+    assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+}
+
+#[test]
 fn valid_program_still_parses_after_recovery_changes() {
     let source = "\
 package demo

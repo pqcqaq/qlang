@@ -1,0 +1,9 @@
+error: tests/ui/parse_body_multiple_errors.ql:3:9: expected identifier path segment
+      let = 1
+          ^
+error: tests/ui/parse_body_multiple_errors.ql:4:9: expected identifier path segment
+      let = 2
+          ^
+error: tests/ui/parse_body_multiple_errors.ql:5:19: expected identifier path segment
+      if true { let = 3 }
+                    ^
