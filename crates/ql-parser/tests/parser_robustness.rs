@@ -339,6 +339,19 @@ const CORPUS: &[Case] = &[
         source: "fn f() { match x { _ => } }",
         expected: "expected expression",
     },
+    // --- pattern completeness: malformed or / range patterns -----------------
+    Case {
+        name: "match-arm-range-leading-non-integer",
+        category: Category::BadPattern,
+        source: "fn f() { match x { ..y => 1, _ => 0 } }",
+        expected: "expected integer after `..`",
+    },
+    Case {
+        name: "match-arm-range-double-dot",
+        category: Category::BadPattern,
+        source: "fn f() { match x { 1..2..3 => 1, _ => 0 } }",
+        expected: "expected `=>` in match arm",
+    },
     // --- recovery: several independent errors -----------------------------
     Case {
         name: "two-broken-items",

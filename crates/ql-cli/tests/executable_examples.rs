@@ -765,6 +765,35 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/166_sync_stdlib_number_pad_join.ql",
             expected_exit: 42,
         },
+        // 模式补全：或模式在 HIR 降级时展开成多个分支（每分支独立作用域，
+        // 运行时按书写顺序短路）；区间模式降级成「绑定 + 比较守卫」，复用已有
+        // 守卫代码生成；元组/结构体/嵌套模式复用已有 let 解构降级。五个用例
+        // 分别锁定 or 路由、半开区间分类、元组交换、结构体解构、枚举载荷嵌套。
+        ExecutableExampleCase {
+            name: "sync_or_pattern_routing",
+            source_relative: "ramdon_tests/executable_examples/169_sync_or_pattern_routing.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_range_pattern_classification",
+            source_relative: "ramdon_tests/executable_examples/170_sync_range_pattern_classification.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_tuple_pattern_swap",
+            source_relative: "ramdon_tests/executable_examples/171_sync_tuple_pattern_swap.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_struct_pattern_destructure",
+            source_relative: "ramdon_tests/executable_examples/172_sync_struct_pattern_destructure.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_nested_enum_payload_destructure",
+            source_relative: "ramdon_tests/executable_examples/173_sync_nested_enum_payload_destructure.ql",
+            expected_exit: 42,
+        },
         ExecutableExampleCase {
             name: "sync_partial_move_drop_completeness",
             source_relative: "ramdon_tests/executable_examples/161_sync_partial_move_drop_completeness.ql",

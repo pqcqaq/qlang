@@ -104,7 +104,7 @@ CLI：`--platform <host|thumbv7m>`、`--linker-script`、`--link-arg`（可重�
 
 `while` 可用。实测 `while total < 3` 构建并运行成功。
 
-`match` 的 pattern 形态：整数字面量、布尔、字符串字面量、enum payload 绑定、`struct` 解构、guard、嵌套与无兜底 enum 分支都能 lower（2026-12-03 实测）。`struct` 模式按每个命名字段的子模式比较，简写字段在分支体里绑定，`..` rest 形式跳过其余字段，嵌套 struct 模式递归匹配（回归：`ramdon_tests/executable_examples/79_sync_match_struct_destructuring.ql` 退出码 42，IR 夹具 `fixtures/codegen/pass/match_struct_destructuring.ql` + `tests/codegen/pass/match_struct_destructuring.ll`）。仍未做：或模式 `1 | 2`、元组模式、范围模式。
+`match` 的 pattern 形态：整数字面量、布尔、字符串字面量、enum payload 绑定、`struct` 解构、guard、嵌套与无兜底 enum 分支都能 lower（2026-12-03 实测）。`struct` 模式按每个命名字段的子模式比较，简写字段在分支体里绑定，`..` rest 形式跳过其余字段，嵌套 struct 模式递归匹配（回归：`ramdon_tests/executable_examples/79_sync_match_struct_destructuring.ql` 退出码 42，IR 夹具 `fixtures/codegen/pass/match_struct_destructuring.ql` + `tests/codegen/pass/match_struct_destructuring.ll`）。已支持（2026-12-07）：或模式 `1 | 2`、元组模式、范围模式（半开 `[a, b)`，仅分支顶层）、嵌套的元组/结构体/枚举载荷模式；或模式在 HIR 降级成多个短路分支，区间降级成绑定 + 比较守卫，嵌套模式递归复用 let 解构。回归：`ramdon_tests/executable_examples/169..173`。
 
 `match` 的穷尽性在类型检查阶段判定：`Int` 与 `Bool` 缺 `_` 兜底、enum 缺变体都报错（`match is not exhaustive: ...`），带动态 `guard` 的臂不计入覆盖；落空路径在 MIR 里被改写成终止块（`unreachable`），不再并入后继块。`Ty::Unknown`、泛型参数与跨包 `Ty::Import` 上的 scrutinee 不判定，因为此时类型信息还不足以证明覆盖。
 
