@@ -1,6 +1,6 @@
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ql_driver::{ToolchainOptions, discover_toolchain};
 use support::{
@@ -20,7 +20,7 @@ fn toolchain_available(context: &str) -> bool {
 
 /// Writes a two-package project: `app` (the package under test) and `dep`
 /// (a path dependency of `app`). Returns the `app` project root.
-fn write_app_project(temp: &TempDir, app_sources: &[(&str, &str)], dep_source: &str) -> Path {
+fn write_app_project(temp: &TempDir, app_sources: &[(&str, &str)], dep_source: &str) -> PathBuf {
     temp.write(
         "dep/qlang.toml",
         r#"
