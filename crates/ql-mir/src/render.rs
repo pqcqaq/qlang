@@ -275,6 +275,7 @@ fn render_terminator(
             is_await,
             body_target,
             exit_target,
+            ..
         } => format!(
             "for{} {} item=l{} body=bb{} exit=bb{}",
             if *is_await { " await" } else { "" },
@@ -323,6 +324,17 @@ fn render_cleanup_kind(hir: &hir::Module, cleanup: &crate::CleanupKind) -> Strin
             place.base.index(),
             place.projections.len(),
             ty
+        ),
+        crate::CleanupKind::DropRemaining {
+            place,
+            element_ty,
+            index_block,
+        } => format!(
+            "drop_remaining l{}[{}] {:?} after bb{}",
+            place.base.index(),
+            place.projections.len(),
+            element_ty,
+            index_block.index()
         ),
     }
 }

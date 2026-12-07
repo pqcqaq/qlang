@@ -312,7 +312,7 @@
 3. **panic unwind**：landing pad + cleanup + 「析构中 panic=abort」；工作量大，先保持 trap。
 4. **stdlib 容器迁移**：`Vec`（`stdlib/.../array.ql:290` 的 `free_vec` 类手写释放）、`Map`、`Box`、`Mutex`/`Atomic`、`chan` 改为 `impl Drop` 并删除手写 `free_*`；**必须等 ownership P2 的 String 所有权切换**，否则 `String` 元素双释放。
 5. **枚举 variant-aware drop flag**（M6c 之后）：允许 payload 搬出、match 部分消费。
-6. **性能**：glue 内联 vs 共享函数；tag switch 代码膨胀；用 IR golden 只锁语义、性能单独测。
+6. **性能**：glue 内联 vs 共享函数；tag switch 代码膨胀；用 IR golden 只锁语义、性能单独测。7. **for 循环消费语义（M6c2a，2026-12-07 实测）**：`for` 遍历定长数组 / 同构 tuple 且元素拥有析构时，循环入口接管 iterable 所有权；每轮元素由 item 析构，`break`/`return` 时只析构未消费后缀。实现上没有落 per-element 运行时标志：数组用 loop header 已有的运行时 index slot 做剩余循环，tuple 用 `TupleIndex` 静态链；MIR 新增 `CleanupKind::DropRemaining` + `MirScope::remainder_drops`，裸 cleanups 只在 `break`/`return` 作用域出口运行（正常耗尽时后缀为空）。probe：c1/c3/c8/c12/c13/c22 由 `1020102` → `102`，c10 `10203`、c14 `1020304`、c18 `304`、c9 `3040102`；borrowck 同时把消费型循环当整体 move（c23 写 iterable、c11/c15 循环后再用均报 span 诊断）。**未做**：异构 tuple 与投影 iterable（如 `for x in self.field`）仍走 copy 路径，元素双析构保留到 M6b2/M6c2b；per-field flag 与 panic unwind 仍按 §六 原计划。
 
 ## 七、分阶段与排期
 

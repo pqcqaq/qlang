@@ -61,6 +61,21 @@ struct BodyAnalyzer<'a> {
     bool_index_refinements: HashMap<MirLocalId, BoolIndexRefinement>,
     block_entry_index_refinements: Vec<Vec<IndexRefinement>>,
     block_entry_index_exclusions: Vec<Vec<IndexRefinement>>,
+    consuming_for_loops: Vec<ConsumingForLoop>,
+}
+
+/// A `for` loop that takes ownership of its iterable: the loop hands each
+/// element it reaches to the body and drops the elements after it on every
+/// early exit, so the iterable is moved out of its local by the loop itself.
+#[derive(Clone, Debug)]
+struct ConsumingForLoop {
+    /// The block that falls into the loop from outside the loop.
+    preheader: BasicBlockId,
+    /// The local holding the iterable the loop consumes.
+    iterable_base: MirLocalId,
+    /// Blocks reached while executing the loop body, including nested control flow.
+    body_blocks: HashSet<BasicBlockId>,
+    span: ql_span::Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -106,6 +121,7 @@ impl<'a> BodyAnalyzer<'a> {
         let immutable_temp_places = collect_immutable_temp_places(body);
         let mut param_locals = HashMap::new();
         let mut receiver_local = None;
+        let consuming_for_loops = collect_consuming_for_loops(body);
 
         for local_id in body.local_ids() {
             let local = body.local(local_id);
@@ -142,6 +158,7 @@ impl<'a> BodyAnalyzer<'a> {
             bool_index_refinements: HashMap::new(),
             block_entry_index_refinements: vec![Vec::new(); body.blocks().len()],
             block_entry_index_exclusions: vec![Vec::new(); body.blocks().len()],
+            consuming_for_loops,
         };
         analyzer.bool_index_refinements = analyzer.collect_bool_index_refinements();
         analyzer.block_entry_index_refinements = analyzer.collect_block_entry_index_refinements();
@@ -485,6 +502,7 @@ impl<'a> BodyAnalyzer<'a> {
         }
 
         let mut reporter = Reporter::default();
+        self.check_consuming_for_loop_entries(&exit_states, &mut reporter);
         let mut blocks = Vec::with_capacity(self.body.blocks().len());
         for (index, block_id) in self.body.block_ids().enumerate() {
             let block = self.body.block(block_id);
@@ -546,6 +564,7 @@ impl<'a> BodyAnalyzer<'a> {
         for statement_id in &block.statements {
             let statement = self.body.statement(*statement_id);
             self.apply_statement(
+                block_id,
                 &mut states,
                 refinements,
                 exclusions,
@@ -556,6 +575,7 @@ impl<'a> BodyAnalyzer<'a> {
         }
 
         self.apply_terminator(
+            block_id,
             &mut states,
             refinements,
             block.terminator.span,
@@ -566,17 +586,25 @@ impl<'a> BodyAnalyzer<'a> {
         states
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_statement(
         &self,
+        block_id: BasicBlockId,
         states: &mut [LocalState],
         refinements: &[IndexRefinement],
         exclusions: &[IndexRefinement],
         span: ql_span::Span,
         statement: &StatementKind,
-        reporter: Option<&mut Reporter>,
+        mut reporter: Option<&mut Reporter>,
     ) {
         match statement {
             StatementKind::Assign { place, value } => {
+                self.reject_write_to_consuming_iterable(
+                    block_id,
+                    place,
+                    span,
+                    reporter.as_deref_mut(),
+                );
                 let mut reporter = reporter;
                 if let Some((target, reason)) = self
                     .classify_task_handle_return_rvalue_with_refinements(place, value, refinements)
@@ -731,6 +759,7 @@ impl<'a> BodyAnalyzer<'a> {
 
     fn apply_terminator(
         &self,
+        block_id: BasicBlockId,
         states: &mut [LocalState],
         refinements: &[IndexRefinement],
         span: ql_span::Span,
@@ -746,11 +775,83 @@ impl<'a> BodyAnalyzer<'a> {
                 self.read_operand(states, refinements, scrutinee, span, reporter);
             }
             TerminatorKind::ForLoop { iterable, .. } => {
-                self.read_operand(states, refinements, iterable, span, reporter);
+                if let Some(consuming) = self.consuming_for_loop_at(span) {
+                    // The loop takes ownership of the iterable, so entering it
+                    // moves the iterable out of its local. The move itself is
+                    // reported against the loop entry edge, not here: on later
+                    // fixpoint rounds the header state legitimately carries the
+                    // move from the loop's own back edge.
+                    if let Operand::Place(place) = iterable {
+                        self.apply_consume(
+                            states,
+                            place.base,
+                            &[],
+                            span,
+                            MoveReason::MoveDroppableValue,
+                            reporter,
+                        );
+                    }
+                    let _ = consuming;
+                } else {
+                    self.read_operand(states, refinements, iterable, span, reporter);
+                }
             }
             TerminatorKind::Question { value, .. } => {
                 self.read_operand(states, refinements, value, span, reporter);
             }
+        }
+        let _ = block_id;
+    }
+
+    fn consuming_for_loop_at(&self, span: ql_span::Span) -> Option<&ConsumingForLoop> {
+        self.consuming_for_loops
+            .iter()
+            .find(|consuming| consuming.span == span)
+    }
+
+    fn reject_write_to_consuming_iterable(
+        &self,
+        block_id: BasicBlockId,
+        place: &Place,
+        span: ql_span::Span,
+        reporter: Option<&mut Reporter>,
+    ) {
+        if !self.consuming_for_loops.iter().any(|consuming| {
+            consuming.iterable_base == place.base && consuming.body_blocks.contains(&block_id)
+        }) {
+            return;
+        }
+        let Some(reporter) = reporter else {
+            return;
+        };
+        let name = &self.body.local(place.base).name;
+        reporter.diagnostics.push(
+            Diagnostic::error(format!(
+                "local `{name}` cannot be modified while it is being iterated by a `for` loop that takes ownership of it"
+            ))
+            .with_label(Label::new(span).with_message("write to the loop's iterable")),
+        );
+    }
+
+    /// Rejects uses of an iterable after a consuming `for` loop: the loop drops
+    /// every element it does not hand to the body, so a block that falls into the
+    /// loop with the iterable already moved is using a moved value.
+    fn check_consuming_for_loop_entries(
+        &self,
+        exit_states: &[Option<Vec<LocalState>>],
+        reporter: &mut Reporter,
+    ) {
+        for consuming in &self.consuming_for_loops {
+            let Some(state) = exit_states[consuming.preheader.index()].as_ref() else {
+                continue;
+            };
+            self.check_moved_use(
+                state,
+                consuming.iterable_base,
+                &[],
+                UseSite::normal(consuming.span),
+                Some(reporter),
+            );
         }
     }
 
@@ -3704,6 +3805,10 @@ impl<'a> BodyAnalyzer<'a> {
             // keeps its storage and the destructor only reads it, so the store
             // that follows is not observed as a use of a moved value.
             CleanupKind::DropPlace { .. } => {}
+            // A loop destroys the elements it never reached: the elements are
+            // destroyed by pointer and the iterable itself was moved into the
+            // loop, so there is no local state left to update here.
+            CleanupKind::DropRemaining { .. } => {}
         }
     }
 
@@ -5895,4 +6000,68 @@ fn receiver_target_ty(
         },
         BodyOwner::Item(_) | BodyOwner::TraitMethod { .. } => None,
     }
+}
+
+/// Finds the `for` loops whose iterable local is consumed by the loop: MIR lowers
+/// such a loop with a `DropRemaining` cleanup on the loop scope and the cleanup
+/// points back at the loop header, which is the link used here to recover the
+/// loop's iterable, body blocks and entry edge.
+fn collect_consuming_for_loops(body: &MirBody) -> Vec<ConsumingForLoop> {
+    let mut consumed: HashMap<BasicBlockId, (MirLocalId, ql_span::Span)> = HashMap::new();
+    for cleanup in body.cleanups() {
+        if let CleanupKind::DropRemaining {
+            place, index_block, ..
+        } = &cleanup.kind
+        {
+            consumed.insert(*index_block, (place.base, cleanup.span));
+        }
+    }
+
+    let mut loops = Vec::new();
+    for block_id in body.block_ids() {
+        let Some((iterable_base, span)) = consumed.get(&block_id).copied() else {
+            continue;
+        };
+        let block = body.block(block_id);
+        let TerminatorKind::ForLoop {
+            body_target,
+            exit_target,
+            preheader,
+            ..
+        } = &block.terminator.kind
+        else {
+            continue;
+        };
+
+        let mut body_blocks = HashSet::new();
+        let mut worklist = VecDeque::from([*body_target]);
+        while let Some(id) = worklist.pop_front() {
+            if id == *exit_target || !body_blocks.insert(id) {
+                continue;
+            }
+            match &body.block(id).terminator.kind {
+                TerminatorKind::Return | TerminatorKind::Terminate => {}
+                TerminatorKind::ForLoop {
+                    body_target,
+                    exit_target,
+                    ..
+                } => {
+                    worklist.push_back(*body_target);
+                    worklist.push_back(*exit_target);
+                }
+                terminator => {
+                    worklist.extend(successors(terminator));
+                }
+            }
+        }
+
+        loops.push(ConsumingForLoop {
+            preheader: *preheader,
+            iterable_base,
+            body_blocks,
+            span,
+        });
+    }
+
+    loops
 }

@@ -181,6 +181,9 @@ pub enum TerminatorKind {
         is_await: bool,
         body_target: BasicBlockId,
         exit_target: BasicBlockId,
+        /// The block that falls into this loop, so analyses can tell the entry
+        /// edge apart from the loop's own back edges.
+        preheader: BasicBlockId,
     },
     /// Reads the success payload out of a fallible value and leaves the error payload
     /// for the failure edge, which the caller turns into an early return.

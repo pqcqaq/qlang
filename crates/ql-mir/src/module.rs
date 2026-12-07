@@ -188,6 +188,9 @@ impl MirBody {
             .filter_map(|cleanup| match &self.cleanup(*cleanup).kind {
                 crate::CleanupKind::Drop { local } => Some(*local),
                 crate::CleanupKind::DropPlace { .. } => None,
+                // 剩余元素清理只在提前离开循环时运行，不属于作用域正常出口的
+                // 析构序列。
+                crate::CleanupKind::DropRemaining { .. } => None,
                 crate::CleanupKind::Defer { .. } => None,
             })
     }

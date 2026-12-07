@@ -1,4 +1,4 @@
-use crate::ids::{CleanupId, LocalId, ScopeId};
+use crate::ids::{BasicBlockId, CleanupId, LocalId, ScopeId};
 use crate::Place;
 use ql_hir::ExprId;
 use ql_span::Span;
@@ -15,6 +15,16 @@ pub struct MirScope {
     /// after every `defer` of the scope and before its `StorageDead`, so a
     /// cleanup always observes the scope's values intact.
     pub drops: Vec<CleanupId>,
+    /// Destructors that only run when control flow *leaves* the scope early, as
+    /// opposed to the end of the scope's own body.
+    ///
+    /// A `for` loop over an iterable that owns its elements consumes one element
+    /// per iteration; the elements it never reached are still owned by the
+    /// iterable when the loop is abandoned by `break` or `return`. Those
+    /// remaining elements are destroyed here, after the loop item's destructor
+    /// and before the scope's `StorageDead`. The normal body end does not run
+    /// them: reaching it means every element was consumed.
+    pub remainder_drops: Vec<CleanupId>,
     /// 该作用域是否是 fiber 任务的 nursery（C-06/C-07）。
     ///
     /// 函数体根作用域在体内出现 `go`/`scope` 时成为隐式 nursery；显式
@@ -63,5 +73,24 @@ pub enum CleanupKind {
     DropPlace {
         place: Place,
         ty: Ty,
+    },
+    /// The destructors of the elements a `for` loop's iterable still owns when
+    /// the loop is abandoned early.
+    ///
+    /// A loop over an iterable that owns its elements takes ownership of the
+    /// whole iterable at entry: it clears the iterable's drop flag so the scope
+    /// exit will not destroy the elements a second time, copies one element out
+    /// per iteration into the loop item, and destroys the ones it never reached
+    /// through this cleanup on every path that leaves the loop early. The
+    /// cleanup is registered on the loop scope's `remainder_drops`, so the
+    /// normal end of the loop body does not run it.
+    ///
+    /// `index_block` is the loop header block: the backend keeps the current
+    /// iteration index in a slot named after it, which tells the cleanup where
+    /// the unconsumed elements start.
+    DropRemaining {
+        place: Place,
+        element_ty: Ty,
+        index_block: BasicBlockId,
     },
 }

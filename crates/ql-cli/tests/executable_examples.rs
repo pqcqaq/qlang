@@ -742,6 +742,15 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/150_sync_noncapturing_closure_param_call.ql",
             expected_exit: 42,
         },
+        // M6c2a：`for` 循环消费「元素带析构」的定长数组/元组。循环体每轮吃掉的
+        // 元素随循环变量析构一次，`break` 早退时没走到的元素由循环的剩余清理
+        // 按序析构一次：数组 1、2 被消费后 3 由剩余清理补上（10203），元组两个
+        // 元素按序消费（102030708），退出码 42 是唯一同时满足两条日志断言的通道。
+        ExecutableExampleCase {
+            name: "sync_for_loop_consumes_owning_iterable",
+            source_relative: "ramdon_tests/executable_examples/151_sync_for_loop_consumes_owning_iterable.ql",
+            expected_exit: 42,
+        },
         ExecutableExampleCase {
             name: "sync_match_multi_field_binding",
             source_relative: "ramdon_tests/executable_examples/158_sync_match_multi_field_binding.ql",

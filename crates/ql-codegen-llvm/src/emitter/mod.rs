@@ -918,15 +918,30 @@ impl<'a> ModuleEmitter<'a> {
                 // cleanup that carries no drop flag and no local type: the cleanup
                 // names the place's type instead.
                 for cleanup in body.cleanups() {
-                    if let mir::CleanupKind::DropPlace { ty, .. } = &cleanup.kind {
-                        let ty = signature.specialize_ty(ty);
-                        self.check_drop_type_signatures(
-                            &ty,
-                            signature,
-                            body.span,
-                            &mut diagnostics,
-                            0,
-                        );
+                    match &cleanup.kind {
+                        mir::CleanupKind::DropPlace { ty, .. } => {
+                            let ty = signature.specialize_ty(ty);
+                            self.check_drop_type_signatures(
+                                &ty,
+                                signature,
+                                body.span,
+                                &mut diagnostics,
+                                0,
+                            );
+                        }
+                        // A loop's remaining-element cleanup destroys elements of
+                        // the iterable's element type, named by the cleanup.
+                        mir::CleanupKind::DropRemaining { element_ty, .. } => {
+                            let ty = signature.specialize_ty(element_ty);
+                            self.check_drop_type_signatures(
+                                &ty,
+                                signature,
+                                body.span,
+                                &mut diagnostics,
+                                0,
+                            );
+                        }
+                        mir::CleanupKind::Defer { .. } | mir::CleanupKind::Drop { .. } => {}
                     }
                 }
             }
@@ -1161,6 +1176,9 @@ impl<'a> ModuleEmitter<'a> {
                                     // than by a `RegisterCleanup` statement, so they
                                     // are collected from `MirScope::drops` below.
                                 }
+                                // Remaining-element drops call the element destructor
+                                // directly; they name no expression of this body.
+                                mir::CleanupKind::DropRemaining { .. } => {}
                             }
                         }
                         StatementKind::TaskSpawnScope { callee, args, .. } => {
@@ -1221,11 +1239,16 @@ impl<'a> ModuleEmitter<'a> {
             // reachable from `scope.drops` either.
             let specializations = self.body_specializations(function_ref);
             for cleanup in body.cleanups() {
-                if let mir::CleanupKind::DropPlace { ty, .. } = &cleanup.kind {
-                    for (names, lengths) in &specializations {
-                        let ty = specialize_body_ty(ty, names, lengths);
-                        self.collect_value_destructors_of_ty(&ty, names, lengths, &mut queue);
-                    }
+                let ty = match &cleanup.kind {
+                    mir::CleanupKind::DropPlace { ty, .. } => ty,
+                    // A loop's remaining-element cleanup destroys values of the
+                    // element type named by the cleanup.
+                    mir::CleanupKind::DropRemaining { element_ty, .. } => element_ty,
+                    mir::CleanupKind::Defer { .. } | mir::CleanupKind::Drop { .. } => continue,
+                };
+                for (names, lengths) in &specializations {
+                    let ty = specialize_body_ty(ty, names, lengths);
+                    self.collect_value_destructors_of_ty(&ty, names, lengths, &mut queue);
                 }
             }
             for scope in body.scopes() {
@@ -2158,6 +2181,9 @@ impl<'a> ModuleEmitter<'a> {
             // Inline drop of an overwritten value: the renderer emits the same
             // destructor call and field glue a scope-exit drop does.
             mir::CleanupKind::DropPlace { .. } => true,
+            // Remaining-element drops: same destructor + field glue, emitted in a
+            // loop over the array or unrolled over a tuple.
+            mir::CleanupKind::DropRemaining { .. } => true,
         }
     }
 

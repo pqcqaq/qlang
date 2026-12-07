@@ -573,13 +573,127 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 let ty = self.prepared.signature.specialize_ty(ty);
                 self.render_value_drops(output, place, &ty, span);
             }
+            mir::CleanupKind::DropRemaining {
+                place,
+                element_ty,
+                index_block,
+            } => self.render_drop_remaining(output, place, element_ty, *index_block, span),
+        }
+    }
+
+    /// Destroy the elements a `for` loop's iterable still owns.
+    ///
+    /// The loop moves one element into the loop item per iteration, so when the
+    /// loop is abandoned by `break` or `return` the elements after the current
+    /// one are still owned by the iterable: the loop cleared the iterable's drop
+    /// flag and promises to destroy them here. The loop keeps the current
+    /// iteration index in a slot named after its header block, so the elements
+    /// before it are owned by the loop item (destroyed by the loop scope's
+    /// ordinary drop) and the ones after it start at `index + 1`.
+    ///
+    /// The cleanup reuses that index slot as its own counter: the loop is being
+    /// left, so the slot is dead after this point.
+    fn render_drop_remaining(
+        &mut self,
+        output: &mut String,
+        place: &mir::Place,
+        element_ty: &Ty,
+        index_block: mir::BasicBlockId,
+        span: Span,
+    ) {
+        let (base_ptr, iterable_ty) = self.render_place_pointer(output, place, span);
+        let iterable_ty = self.prepared.signature.specialize_ty(&iterable_ty);
+        let element_ty = self.prepared.signature.specialize_ty(element_ty);
+        let Ok(element_llvm_ty) =
+            self.emitter
+                .lower_llvm_type(&element_ty, span, "for-loop remaining element")
+        else {
+            return;
+        };
+        let index_slot = for_await_index_slot_name(index_block);
+        let start = self.fresh_temp();
+        let begin = self.fresh_temp();
+        let _ = writeln!(output, "  {start} = load i64, ptr {index_slot}");
+        let _ = writeln!(output, "  {begin} = add i64 {start}, 1");
+        match &iterable_ty {
+            // A fixed-length array's remaining elements are contiguous: walk them
+            // with a runtime loop and one element pointer.
+            Ty::Array { len, .. } => {
+                let Some(count) = len.as_known() else {
+                    return;
+                };
+                let cond = self.fresh_label("drop_remaining_cond");
+                let body = self.fresh_label("drop_remaining_body");
+                let done = self.fresh_label("drop_remaining_done");
+                let _ = writeln!(output, "  store i64 {begin}, ptr {index_slot}");
+                let _ = writeln!(output, "  br label %{cond}");
+                let _ = writeln!(output, "  {cond}:");
+                let index = self.fresh_temp();
+                let _ = writeln!(output, "  {index} = load i64, ptr {index_slot}");
+                let keep_going = self.fresh_temp();
+                let _ = writeln!(output, "  {keep_going} = icmp slt i64 {index}, {count}");
+                let _ = writeln!(output, "  br i1 {keep_going}, label %{body}, label %{done}");
+                let _ = writeln!(output, "  {body}:");
+                let element_ptr = self.fresh_temp();
+                let _ = writeln!(
+                    output,
+                    "  {element_ptr} = getelementptr inbounds {element_llvm_ty}, ptr {base_ptr}, i64 {index}"
+                );
+                let slot = ValueSlot {
+                    ptr: element_ptr,
+                    llvm_ty: element_llvm_ty.clone(),
+                    ty: element_ty.clone(),
+                };
+                self.render_value_drops_at_slot(output, &slot, span);
+                let next = self.fresh_temp();
+                let _ = writeln!(output, "  {next} = add i64 {index}, 1");
+                let _ = writeln!(output, "  store i64 {next}, ptr {index_slot}");
+                let _ = writeln!(output, "  br label %{cond}");
+                let _ = writeln!(output, "  {done}:");
+            }
+            // A tuple's fields are separately typed, so its remaining elements are
+            // unrolled: each one is destroyed when the loop index has reached it.
+            Ty::Tuple(items) => {
+                let count = items.len();
+                let mut labels = Vec::with_capacity(count + 1);
+                for _ in 0..=count {
+                    labels.push(self.fresh_label("drop_remaining_tuple"));
+                }
+                let _ = writeln!(output, "  br label %{}", labels[0]);
+                for index in 0..count {
+                    let check = labels[index].clone();
+                    let next_check = labels[index + 1].clone();
+                    let _ = writeln!(output, "  {check}:");
+                    let reached = self.fresh_temp();
+                    let _ = writeln!(output, "  {reached} = icmp sle i64 {begin}, {index}");
+                    let drop_label = self.fresh_label("drop_remaining_tuple_drop");
+                    let _ = writeln!(
+                        output,
+                        "  br i1 {reached}, label %{drop_label}, label %{next_check}"
+                    );
+                    let _ = writeln!(output, "  {drop_label}:");
+                    let mut element_place = place.clone();
+                    element_place
+                        .projections
+                        .push(mir::ProjectionElem::TupleIndex(index));
+                    let (element_ptr, _) = self.render_place_pointer(output, &element_place, span);
+                    let slot = ValueSlot {
+                        ptr: element_ptr,
+                        llvm_ty: element_llvm_ty.clone(),
+                        ty: element_ty.clone(),
+                    };
+                    self.render_value_drops_at_slot(output, &slot, span);
+                    let _ = writeln!(output, "  br label %{next_check}");
+                }
+                let _ = writeln!(output, "  {}:", labels[count]);
+            }
+            _ => {}
         }
     }
 
     /// Call the destructor of `local`.
     ///
-    /// This is drop glue, not a `defer` expression: it names the droppable local
-    /// and the type's `drop` method that destroys it, and it carries the value by
+    /// This is drop glue, not a `defer` expression: it names the droppable local    /// and the type's `drop` method that destroys it, and it carries the value by
     /// value exactly like the `move self` receiver the method declares. The
     /// per-local drop flag guarded the call, so a value that moved away does not
     /// reach here and never gets destroyed twice.

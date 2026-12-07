@@ -60,6 +60,11 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 - 回归/P2b 边界（P2a.1 已收敛）：动态载入的 callable 值转 C 函数指针（跨包转发到 `extern "c"` 形参，如 stdlib `task.spawn_blocking`）原先无法携带 env；P2a.1 对非捕获值改用模块级 `{ ptr, ptr }` 槽位 + `internal` C 约定 trampoline（trampoline 从槽位取 code/env，env 非 null 走 `llvm.trap()`，否则以 `null` env 调 env-first thunk），`ql test stdlib` 恢复 **29/29**；捕获型 callable 仍保持既有编译期诊断（捕获闭包作为值传给别的函数更早即被拒）。槽位方案是同步回调的 spike 下限，异步/并发回调的 env 存储与生命周期仍留待 P2b `to_raw_fn_ptr`。
 - 遗留：逃逸扩展（返回/实参/字段/数组、跨包捕获闭包值）、`move` 闭包与 owning 捕获的 env 内字段析构、`to_raw_fn_ptr`、`go` + 捕获闭包仍拒绝；表示决策与 why 见 [`callable-representation.md`](/design/callable-representation)。
 
+### M6c2a for 循环消费（2026-12-07）
+
+- 已落地：`for` 遍历定长数组 / 同构 tuple 且元素有析构时，循环接管 iterable 所有权；每轮 item 析构自己的元素，`break`/`return` 由新增 `CleanupKind::DropRemaining` 只析构未消费后缀（数组运行时 index、tuple 静态展开，无 per-element 标志）。MIR 侧 `MirScope::remainder_drops` + `ForLoop::preheader`；borrowck 把消费型循环当整体 move，循环体内写 / 循环后再用 iterable 直接诊断。
+- 实测：probe c1/c3/c8/c12/c13/c22 由 `1020102` → `102`（原来 2 个元素析构 4 次）；c10 `10203`、c14 `1020304`、c18 `304`（rvalue 临时值已清理）、c9 `3040102`、c25 `102`；c23/c11/c15/c1b 均被拒。`cargo test --workspace --no-fail-fast` 全绿、`ql test stdlib` 29/29、`ql check .` 89 errors（与基线一致）。
+- 边界：异构 tuple 与投影 iterable（`for x in self.field`）仍走 copy 路径（双重析构保留，需 M6b2/M6c2b）；`Vec` 尚不可迭代。
 ## 主线
 
 1. 先保证小型本地 Qlang workspace 可真实使用。

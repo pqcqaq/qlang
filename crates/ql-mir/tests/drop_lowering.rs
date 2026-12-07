@@ -890,3 +890,177 @@ fn main() -> Int {
         "element temporaries must not carry their own drop flags:\n{rendered}"
     );
 }
+
+#[test]
+fn a_for_loop_over_an_owning_array_consumes_its_elements() {
+    let source = with_main(
+        "    let items: [File; 2] = [File { handle: 1 }, File { handle: 2 }]\n    for item in items {\n        let _ = item.handle\n    }\n    return 0",
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let items = local_named(main, "items");
+    let flag = main
+        .drop_flag(items)
+        .expect("`items` should have a drop flag");
+    let loop_block = main
+        .block_ids()
+        .find(|block_id| {
+            matches!(
+                &main.block(*block_id).terminator.kind,
+                TerminatorKind::ForLoop {
+                    iterable: Operand::Place(place),
+                    ..
+                } if place.base == items
+            )
+        })
+        .expect("expected a for loop over `items`");
+    let TerminatorKind::ForLoop {
+        preheader,
+        body_target,
+        exit_target,
+        ..
+    } = &main.block(loop_block).terminator.kind
+    else {
+        unreachable!("the loop block carries a `for` terminator");
+    };
+    assert_ne!(
+        *preheader, *body_target,
+        "the preheader is outside the loop:\n{rendered}"
+    );
+    assert_ne!(
+        *preheader, *exit_target,
+        "the preheader is not the loop exit"
+    );
+
+    // The flag clear is what hands ownership to the loop: it must happen on the
+    // entry edge, before the header checks whether there is anything to iterate.
+    assert!(
+        main.block(*preheader)
+            .statements
+            .iter()
+            .any(|statement_id| {
+                matches!(
+                    &main.statement(*statement_id).kind,
+                    StatementKind::Assign {
+                        place,
+                        value: Rvalue::Use(Operand::Constant(Constant::Bool(false))),
+                    } if place.base == flag
+                )
+            }),
+        "the loop entry should clear the iterable's drop flag:\n{rendered}"
+    );
+
+    // The elements the loop never reached are destroyed on early exits only, so
+    // they live in the loop scope's remainder list, not in its ordinary drops.
+    let remainder = main
+        .scopes()
+        .iter()
+        .flat_map(|scope| scope.remainder_drops.iter().copied())
+        .find(|cleanup_id| {
+            matches!(
+                &main.cleanup(*cleanup_id).kind,
+                CleanupKind::DropRemaining { place, .. } if place.base == items
+            )
+        })
+        .unwrap_or_else(|| panic!("expected a remainder cleanup for `items`:\n{rendered}"));
+    assert!(
+        matches!(
+            &main.cleanup(remainder).kind,
+            CleanupKind::DropRemaining { index_block, .. } if *index_block == loop_block
+        ),
+        "the remainder cleanup must resume from the loop header:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("drop_remaining l{}[0]", items.index())),
+        "the loop should drop the elements it did not consume:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_for_loop_over_a_copy_array_keeps_the_iterable_untouched() {
+    let source = with_main(
+        "    let items: [Int; 2] = [1, 2]\n    for item in items {\n        let _ = item\n    }\n    return 0",
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let items = local_named(main, "items");
+
+    assert!(
+        main.drop_flag(items).is_none(),
+        "a copy array owns nothing, so it needs no drop flag:\n{rendered}"
+    );
+    assert!(
+        main.scopes()
+            .iter()
+            .all(|scope| scope.remainder_drops.is_empty()),
+        "a copy array is not consumed by the loop:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("drop_remaining"),
+        "a copy iterable needs no remainder cleanup:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_for_loop_that_binds_nothing_does_not_consume_the_iterable() {
+    let source = with_main(
+        "    let items: [File; 2] = [File { handle: 1 }, File { handle: 2 }]\n    for _ in items {\n    }\n    return 0",
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let items = local_named(main, "items");
+    let flag = main
+        .drop_flag(items)
+        .expect("`items` should have a drop flag");
+
+    // With no binding there is nothing to move out of the iterable, so the loop
+    // stays a plain read and the whole array is destroyed in one cleanup.
+    assert!(
+        !main
+            .scopes()
+            .iter()
+            .any(|scope| !scope.remainder_drops.is_empty()),
+        "the iterable is not consumed:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("drop_remaining"),
+        "no element is moved out, so nothing is left to drop:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains(&format!("l{}($drop_flag(items)) = false", flag.index())),
+        "the unbound loop keeps the iterable's flag:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_for_loop_over_an_owning_tuple_consumes_elements_through_tuple_projection() {
+    let source = with_main(
+        "    let pair: (File, File) = (File { handle: 1 }, File { handle: 2 })\n    for item in pair {\n        let _ = item.handle\n    }\n    return 0",
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let pair = local_named(main, "pair");
+
+    let remainder = main
+        .scopes()
+        .iter()
+        .flat_map(|scope| scope.remainder_drops.iter().copied())
+        .find(|cleanup_id| {
+            matches!(
+                &main.cleanup(*cleanup_id).kind,
+                CleanupKind::DropRemaining { place, .. } if place.base == pair
+            )
+        })
+        .unwrap_or_else(|| panic!("expected a remainder cleanup for `pair`:\n{rendered}"));
+    assert!(
+        matches!(
+            &main.cleanup(remainder).kind,
+            CleanupKind::DropRemaining { index_block, .. } if main.scopes().iter().any(|scope| scope.remainder_drops.contains(&remainder))
+        ),
+        "the remainder cleanup belongs to the loop scope:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("drop_remaining l{}[0]", pair.index())),
+        "the tuple loop drops the elements it did not consume:\n{rendered}"
+    );
+}

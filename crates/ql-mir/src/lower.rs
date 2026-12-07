@@ -29,6 +29,13 @@ struct LoweredCall {
     length_arguments: Vec<ql_typeck::TyArrayLen>,
 }
 
+/// A `for` loop that takes ownership of the iterable it walks.
+struct ForLoopConsume {
+    iterable: Place,
+    iterable_ty: Ty,
+    element_ty: Ty,
+}
+
 /// `Task[T]` 上 S1 支持的内建方法（T-02..T-05）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TaskHandleMethod {
@@ -1297,7 +1304,7 @@ impl<'a> BodyBuilder<'a> {
                     let value_block = self.new_block(self.hir.expr(expr_id).span);
                     self.lower_expr_into_target(expr_id, current, scope, place, value_block);
                     let final_block =
-                        self.emit_scope_exit(value_block, scope, self.body.scope(scope).parent);
+                        self.emit_scope_exit(value_block, scope, self.body.scope(scope).parent, false);
                     self.set_terminator(
                         final_block,
                         block.span,
@@ -1314,7 +1321,7 @@ impl<'a> BodyBuilder<'a> {
 
             let final_block = self.lower_expr_statement(expr_id, current, scope);
             let final_block =
-                self.emit_scope_exit(final_block, scope, self.body.scope(scope).parent);
+                self.emit_scope_exit(final_block, scope, self.body.scope(scope).parent, false);
             self.set_terminator(
                 final_block,
                 block.span,
@@ -1336,7 +1343,7 @@ impl<'a> BodyBuilder<'a> {
             );
         }
 
-        let current = self.emit_scope_exit(current, scope, self.body.scope(scope).parent);
+        let current = self.emit_scope_exit(current, scope, self.body.scope(scope).parent, false);
         self.set_terminator(
             current,
             block.span,
@@ -1423,7 +1430,7 @@ impl<'a> BodyBuilder<'a> {
                     current
                 };
 
-                let current = self.emit_scope_exit(current, scope, None);
+                let current = self.emit_scope_exit(current, scope, None, true);
                 self.set_terminator(
                     current,
                     stmt.span,
@@ -1451,7 +1458,7 @@ impl<'a> BodyBuilder<'a> {
                 let frame = self.loop_stack.last()?;
                 let break_target = frame.break_target;
                 let exit_scope_parent = frame.exit_scope_parent;
-                let current = self.emit_scope_exit(current, scope, exit_scope_parent);
+                let current = self.emit_scope_exit(current, scope, exit_scope_parent, true);
                 self.set_terminator(
                     current,
                     stmt.span,
@@ -1465,7 +1472,7 @@ impl<'a> BodyBuilder<'a> {
                 let frame = self.loop_stack.last()?;
                 let continue_target = frame.continue_target;
                 let exit_scope_parent = frame.exit_scope_parent;
-                let current = self.emit_scope_exit(current, scope, exit_scope_parent);
+                let current = self.emit_scope_exit(current, scope, exit_scope_parent, false);
                 self.set_terminator(
                     current,
                     stmt.span,
@@ -1532,7 +1539,9 @@ impl<'a> BodyBuilder<'a> {
                 iterable,
                 body,
             } => {
+                let iterable_expr = *iterable;
                 let (current, iterable) = self.lower_expr_to_operand(*iterable, current, scope);
+                let consume = self.for_consume_plan(iterable_expr, &iterable, *pattern, *is_await);
                 let header = self.new_block(stmt.span);
                 let body_entry = self.new_block(self.hir.block(*body).span);
                 let exit = self.new_block(stmt.span);
@@ -1550,8 +1559,13 @@ impl<'a> BodyBuilder<'a> {
                         is_await: *is_await,
                         body_target: body_entry,
                         exit_target: exit,
+                        preheader: current,
                     },
                 );
+
+                if let Some(plan) = consume {
+                    self.emit_for_consume_setup(current, plan, loop_scope, header, stmt.span);
+                }
 
                 self.push_statement(
                     body_entry,
@@ -1585,6 +1599,116 @@ impl<'a> BodyBuilder<'a> {
                 }
             }
         }
+    }
+
+    /// The iterable of a `for` loop that owns the elements it yields, when the
+    /// loop can take ownership of the whole iterable.
+    ///
+    /// The loop copies each element into the loop item. When the element type
+    /// owns something, that copy becomes the value's only owner, so the
+    /// iterable must stop owning its elements at the same time: leaving both in
+    /// charge is exactly the double-drop this milestone fixes. Taking ownership
+    /// is only possible for the shapes where the lowering knows how to destroy
+    /// the unconsumed elements later (fixed-length arrays and homogeneous
+    /// tuples) and where the iterable is a whole local whose drop flag it can
+    /// clear.
+    fn for_consume_plan(
+        &self,
+        iterable_expr: ExprId,
+        iterable: &Operand,
+        pattern: PatternId,
+        is_await: bool,
+    ) -> Option<ForLoopConsume> {
+        if is_await {
+            return None;
+        }
+        let Operand::Place(place) = iterable else {
+            return None;
+        };
+        // A projected root (`for item in holder.items`) owns its value through
+        // the container, which has no drop flag of its own to clear.
+        if !place.projections.is_empty() {
+            return None;
+        }
+        if matches!(self.body.local(place.base).kind, LocalKind::Static { .. }) {
+            return None;
+        }
+        // A wildcard pattern drops nothing, so the iterable is already the only
+        // owner of each element: the ordinary copy path is sound.
+        if self.collect_binding_locals(pattern).is_empty() {
+            return None;
+        }
+        let iterable_ty = self
+            .typeck
+            .expr_ty(iterable_expr)
+            .cloned()
+            .or_else(|| self.local_ty(place.base))?;
+        let element_ty = match &iterable_ty {
+            Ty::Array { element, len } if len.as_known().is_some() => element.as_ref().clone(),
+            Ty::Tuple(items)
+                if !items.is_empty()
+                    && items.iter().skip(1).all(|item| {
+                        item.compatible_with(&items[0]) && items[0].compatible_with(item)
+                    }) =>
+            {
+                items[0].clone()
+            }
+            _ => return None,
+        };
+        // A generic element type only owns something once an instantiation pins
+        // it down; the per-instantiation decision is a later milestone, so a
+        // generic body keeps the copy path.
+        if element_ty.contains_generic() {
+            return None;
+        }
+        if !self.typeck.drop_impls().contains_ty(&element_ty) {
+            return None;
+        }
+        Some(ForLoopConsume {
+            iterable: place.clone(),
+            iterable_ty,
+            element_ty,
+        })
+    }
+
+    /// Move ownership of a `for` loop's iterable into the loop.
+    ///
+    /// The iterable's drop flag is cleared so its scope no longer destroys the
+    /// elements, and the elements the loop never reaches are destroyed by a
+    /// `DropRemaining` cleanup registered on the loop scope, which only runs
+    /// when the loop is abandoned by `break` or `return`.
+    fn emit_for_consume_setup(
+        &mut self,
+        current: BasicBlockId,
+        plan: ForLoopConsume,
+        loop_scope: ScopeId,
+        header: BasicBlockId,
+        span: ql_span::Span,
+    ) {
+        let owner_scope = self.body.local(plan.iterable.base).scope;
+        // A `let` binding already owns its value; a value materialized into a
+        // temporary on the way to the loop (`for item in make_items()`) does
+        // not, and would leak when the loop is abandoned early.
+        self.register_drop_with_ty(
+            owner_scope,
+            plan.iterable.base,
+            Some(plan.iterable_ty),
+            span,
+        );
+        self.emit_drop_flag_clear(current, plan.iterable.base);
+        let cleanup = self.body.alloc_cleanup(CleanupAction {
+            span,
+            scope: loop_scope,
+            kind: CleanupKind::DropRemaining {
+                place: plan.iterable,
+                element_ty: plan.element_ty,
+                index_block: header,
+            },
+        });
+        self.body
+            .scope_mut(loop_scope)
+            .remainder_drops
+            .push(cleanup);
     }
 
     fn expr_is_never(&self, expr_id: ExprId) -> bool {
@@ -2734,7 +2858,7 @@ impl<'a> BodyBuilder<'a> {
             },
         );
         self.emit_move_clears(current, &value);
-        let current = self.emit_scope_exit(current, scope, None);
+        let current = self.emit_scope_exit(current, scope, None, true);
         self.set_terminator(
             current,
             span,
@@ -3902,10 +4026,27 @@ impl<'a> BodyBuilder<'a> {
     /// The cleanup is registered once per local, so the scope's exit runs each
     /// destructor exactly once, in reverse declaration order.
     fn register_drop(&mut self, scope: ScopeId, local: LocalId, span: ql_span::Span) {
+        let drop_ty = self.local_ty(local);
+        self.register_drop_with_ty(scope, local, drop_ty, span);
+    }
+
+    /// Give `local` a drop flag and a destructor cleanup in `scope`, using
+    /// `drop_ty` as the type that describes what it owns.
+    ///
+    /// A local declared by a `let` knows its type from that declaration. A value
+    /// materialized into a temporary (`for item in make_items()`) is declared
+    /// nowhere, so the caller passes the type it inferred from the expression;
+    /// the temporary then owns its value exactly like a binding would.
+    fn register_drop_with_ty(
+        &mut self,
+        scope: ScopeId,
+        local: LocalId,
+        drop_ty: Option<ql_typeck::Ty>,
+        span: ql_span::Span,
+    ) {
         if self.body.drop_flag(local).is_some() {
             return;
         }
-        let drop_ty = self.local_ty(local);
         let drop_target = drop_ty
             .as_ref()
             .and_then(|ty| self.typeck.drop_impls().method(ty));
@@ -4524,11 +4665,18 @@ impl<'a> BodyBuilder<'a> {
         local
     }
 
+    /// Emit the exit sequence of `scope` and every enclosing scope up to
+    /// `stop_before`.
+    ///
+    /// `run_remainders` says whether this exit abandons enclosing `for` loops
+    /// early (`break`, `return`, `?`). Only then do the loops' remaining-element
+    /// cleanups run; the normal end of a loop body has consumed every element.
     fn emit_scope_exit(
         &mut self,
         current: BasicBlockId,
         scope: ScopeId,
         stop_before: Option<ScopeId>,
+        run_remainders: bool,
     ) -> BasicBlockId {
         let mut cursor = Some(scope);
         let mut current = current;
@@ -4555,6 +4703,15 @@ impl<'a> BodyBuilder<'a> {
                 );
             }
             current = self.emit_scope_drops(current, &scope);
+            if run_remainders {
+                for cleanup in &scope.remainder_drops {
+                    self.push_statement(
+                        current,
+                        self.body.cleanup(*cleanup).span,
+                        StatementKind::RunCleanup { cleanup: *cleanup },
+                    );
+                }
+            }
             for local in scope.locals.iter().rev() {
                 self.push_statement(
                     current,
@@ -4654,6 +4811,7 @@ impl<'a> BodyBuilder<'a> {
             locals: Vec::new(),
             cleanups: Vec::new(),
             drops: Vec::new(),
+            remainder_drops: Vec::new(),
             nursery: false,
         })
     }
