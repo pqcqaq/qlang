@@ -154,6 +154,7 @@ impl Parser {
                 ));
             } else {
                 self.error_here("expected `;` or end of block");
+                self.guard_cascade_here();
                 statements.push(Stmt::new(
                     self.span_from(stmt_start),
                     StmtKind::Expr {

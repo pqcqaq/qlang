@@ -68,6 +68,9 @@ struct Parser {
     errors: Vec<ParseError>,
     /// Current syntactic nesting depth, guarded by [`MAX_NESTING_DEPTH`].
     nesting_depth: usize,
+    /// Token where recovery just reported a problem. The next diagnostic at the
+    /// same offset is a cascade of that one and is dropped.
+    cascade_guard: Option<Span>,
 }
 
 impl Parser {
@@ -78,6 +81,7 @@ impl Parser {
             idx: 0,
             errors: Vec::new(),
             nesting_depth: 0,
+            cascade_guard: None,
         }
     }
 
@@ -268,18 +272,35 @@ impl Parser {
     }
 
     fn error_here(&mut self, message: &str) {
-        self.errors.push(ParseError {
-            message: message.into(),
-            span: self.current().span,
-        });
+        self.push_error(self.current().span, message);
     }
 
     fn error_at(&mut self, span: ql_span::Span, message: &str) {
+        self.push_error(span, message);
+    }
+
+    /// Record a diagnostic, dropping a cascade that repeats the offset recovery
+    /// just reported. Without this one malformed token can produce two errors at
+    /// the same span (the recovery error and the failed re-parse of the same
+    /// token).
+    fn push_error(&mut self, span: Span, message: &str) {
+        if let Some(guarded) = self.cascade_guard.take()
+            && guarded == span
+        {
+            return;
+        }
         self.errors.push(ParseError {
             message: message.into(),
             span,
         });
     }
+
+    /// Remember that recovery already reported the current token, so a second
+    /// diagnostic at this exact offset is suppressed as a cascade.
+    fn guard_cascade_here(&mut self) {
+        self.cascade_guard = Some(self.current().span);
+    }
+
     /// `go` / `scope` 是上下文关键字：只在具体语法位置按关键字解释，词法层仍是
     /// 普通标识符。这样老代码里叫 `scope` 的方法名（如 `ping.scope(true)`）继续有效。
     fn at_word(&self, word: &str) -> bool {
