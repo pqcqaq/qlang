@@ -20,8 +20,77 @@ struct KeywordInfo {
     example: &'static str,
 }
 
+/// Semantic documentation for words the parser treats contextually.
+///
+/// `go` / `scope` / `Task` and the discard pattern `_` are not lexer keywords,
+/// so they have no `TokenKind` of their own; hovering them still deserves an
+/// explanation of the concurrency or ownership rule they stand for.
+fn contextual_keyword_info(text: &str) -> Option<KeywordInfo> {
+    Some(match text {
+        "go" => KeywordInfo {
+            category: "concurrency",
+            summary: "Starts a call on a new fiber task and evaluates to a `Task[T]` handle; `join()` waits for the result.",
+            example: "let handle = go load(1)\nlet value = handle.join()",
+        },
+        "scope" => KeywordInfo {
+            category: "concurrency",
+            summary: "Runs a block that owns the `go` tasks started inside it: every child is joined before the block exits.",
+            example: "scope {\n    go worker()\n}",
+        },
+        "Task" => KeywordInfo {
+            category: "type",
+            summary: "Handle of a running task. `join()` waits for the value, `try_join()` returns `Option[T]` when the task was cancelled, and `cancel()` requests cancellation.",
+            example: "let handle: Task[Int] = go compute()",
+        },
+        _ => return None,
+    })
+}
+
+/// The discard pattern `_` has its own token kind instead of text.
+fn discard_pattern_info() -> KeywordInfo {
+    KeywordInfo {
+        category: "ownership",
+        summary: "Discard pattern: `let _ = expr` evaluates `expr` and drops the value at that point; it does not bind a name.",
+        example: "let _ = make();",
+    }
+}
+
+fn hover_markup(source: &str, span: Span, text: &str, info: KeywordInfo) -> Hover {
+    Hover {
+        contents: HoverContents::Markup(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: format!(
+                "**{} keyword `{}`**\n\n{}\n\n```ql\n{}\n```",
+                info.category, text, info.summary, info.example,
+            ),
+        }),
+        range: Some(span_to_range(source, span)),
+    }
+}
+
+fn contextual_keyword_at_offset(
+    source: &str,
+    offset: usize,
+) -> Option<(String, Span, KeywordInfo)> {
+    if let Some(token) = token_at_offset(source, offset)
+        && token.kind == TokenKind::Underscore
+    {
+        return Some((token.text, token.span, discard_pattern_info()));
+    }
+    let span = identifier_word_span_at_offset(source, offset)?;
+    if is_escaped_identifier_word(source, span) {
+        return None;
+    }
+    let text = source.get(span.start..span.end)?;
+    let info = contextual_keyword_info(text)?;
+    Some((text.to_owned(), span, info))
+}
+
 pub fn hover_for_keyword(source: &str, position: Position) -> Option<Hover> {
     let offset = position_to_offset(source, position)?;
+    if let Some((text, span, info)) = contextual_keyword_at_offset(source, offset) {
+        return Some(hover_markup(source, span, &text, info));
+    }
     let keyword = keyword_target_at_offset(source, offset)?;
     let info = keyword_info(keyword.kind)?;
     Some(Hover {
@@ -593,6 +662,24 @@ fn keyword_completion_items(source: &str, replace_span: Span) -> Vec<LspCompleti
             ))
         })
         .collect::<Vec<_>>();
+    for label in ["go", "scope", "Task"] {
+        if let Some(info) = contextual_keyword_info(label) {
+            items.push(keyword_completion_item(
+                source,
+                replace_span,
+                label,
+                label,
+                info,
+            ));
+        }
+    }
+    if let Some(info) = contextual_keyword_info("go") {
+        let mut item =
+            keyword_completion_item(source, replace_span, "go", "go ${1:function}(${2})", info);
+        item.kind = Some(CompletionItemKind::SNIPPET);
+        item.insert_text_format = Some(InsertTextFormat::SNIPPET);
+        items.push(item);
+    }
     for (label, snippet) in keyword_snippets() {
         if let Some(info) = keyword_info(keyword_kind_for_label(label).unwrap_or(TokenKind::Fn)) {
             let mut item = keyword_completion_item(source, replace_span, label, snippet, info);
