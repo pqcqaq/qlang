@@ -1,4 +1,4 @@
-# ql-runtime 有栈 fiber ABI（S0–S5.3a，ABI v1.5）
+# ql-runtime 有栈 fiber ABI（S0–S5.3a，ABI v1.6）
 
 本文档是 `crates/ql-runtime/src/fiber/` 的稳定契约：codegen（S1）之后只依赖这里列出的
 C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由演进。改动签名必须有意识地进行，
@@ -22,6 +22,14 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 > `qlrt_mmio_write8/16/32`（50 → 56，见 §2.4）。地址是 QL `Int`（i64），每次调用恰好一次
 > volatile 访问，不依赖调度器；hosted 与 `bare` 构建导出同一份实现，因此也没有 feature 门控。
 > 既有 50 个符号签名与语义不变。规范见 `docs/design/concurrency.md` §7.5、§11.6。
+>
+> v1.6（2026-12-07，S4.3 收尾）：新增 2 个文件 I/O 诊断符号 `qlrt_io_worker_threshold`
+> （`i64 ()`，默认 1 MiB，`QL_RT_IO_WORKER_THRESHOLD` 覆盖、`0` 禁用）与
+> `qlrt_io_worker_reads`（`u64 ()`，自启动以来由 worker 执行的 read 次数；56 → 58）。
+> `qlrt_io_read` 在 `capacity ≥` 阈值时改由既有有界受控 worker 池执行 `ReadFile`、
+> 调用 fiber park 到完成，小缓冲与同步后端保持原 inline 语义；在途 worker 读时 `close`
+> 是可读 trap（不 UAF）。既有 56 个符号签名与语义不变。规范见 `docs/design/concurrency.md`
+> §7.4 IO-06、§11.5。
 
 ## 1. 执行模型
 

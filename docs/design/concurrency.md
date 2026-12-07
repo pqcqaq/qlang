@@ -1,6 +1,6 @@
 # 并发模型（规范）
 
-> **Status**: Accepted　**Version**: v1.5　**Date**: 2026-12-07　**Baseline**: `7f248219`
+> **Status**: Accepted　**Version**: v1.6　**Date**: 2026-12-07　**Baseline**: `61cc0f93`
 >
 > v1.1（2026-12-06）：S0 落地时补上 `qlrt_scope_spawn`——语句式 `go` 挂到 nursery，句柄式 `qlrt_task_spawn` 保持 detached；ABI 符号 13 → 14（§7）。这是澄清而不是模型变更。
 >
@@ -15,6 +15,7 @@
 > v1.5（2026-12-07）：S5.3a-MMIO 落地。ABI v1.4 → v1.5：新增 6 个 volatile 内存映射 I/O 符号（`qlrt_mmio_read8/16/32`、`qlrt_mmio_write8/16/32`，地址统一 `Int`/i64；50 → **56**，§7.5），既有 50 个符号签名与语义不变。这 6 个符号不依赖调度器，hosted 与 `bare` 构建共用同一实现，经 `std.mmio` 暴露；`volatile` 语义的宿主面由此落地，Cortex-M3 上的真实设备/ISR 验收属 S5.3b。这是澄清 + 纯新增，不是模型变更。
 >
 > v1.5（2026-12-07）：S4.5 落地（stdlib-only，**ABI 不变**，仍 v1.5 的 56 个符号）。旧 `File.read` / `File.write` 单次 ≥64 KiB 时把 `fread`/`fwrite` 借给 `std.task.spawn_blocking` 的 worker，owner fiber 在 `join_blocking` 上让出；小 IO 保持同步，`close`/`Drop` 保持同步，池不可用回退同步。`File` 类型、record 布局与全部 `pub` 签名不变，`std.io` 985 → 1172 行；新增 `std.io → std.task` 依赖（不成环）。见 §11.10。这是语义澄清 + stdlib 实现，不是模型变更。
+> v1.6（2026-12-07）：S4.3 收尾把大缓冲 `AsyncFile` 读的提交从 owner 线程挪到**有界受控 worker 池**。ABI v1.5 → v1.6：新增 2 个诊断/观测符号（`qlrt_io_worker_threshold`、`qlrt_io_worker_reads`；56 → **58**，§7.4），既有 56 个符号签名与语义不变。阈值默认 1 MiB（`DEFAULT_WORKER_READ_THRESHOLD_BYTES`，可用 `QL_RT_IO_WORKER_THRESHOLD` 覆盖、0 = 禁用）：`capacity ≥ 阈值` 的读由 `qlrt_thread_*` 的既有有界池执行 `ReadFile`、fiber 在 `block_on_worker` 上 park 到完成，≤ 阈值仍走 inline 快路径（零额外开销、小读不回归）。修掉的是 IO-02 原先未载明的行为：inline 提交时缓存命中也要在 owner 线程做内核→用户拷贝（512 MiB 实测 129–167 ms），现在 owner 只做调度。这是澄清 + 纯新增，不是模型变更。
 
 >
 > 本文件是 Qlang 并发模型的**唯一事实源**。实现、`.qi` 产物、其他文档与本文件冲突时以本文件为准；要改模型 MUST 先改本文件（§14）。关键词 MUST / MUST NOT / SHOULD / MAY 按 RFC 2119 解释。
@@ -33,7 +34,7 @@
 | 并发入口 | 调用点前缀 `go f(args)`，求值为 `Task[T]` | C-02/C-05 |
 | 执行体 | 每任务一条独立**固定大小栈**的 fiber；函数体原样运行 | §8.1 |
 | 任务值 | `Task[T]` 仿射句柄，MUST 恰好消费一次 | T-01/T-03 |
-| ABI | 56 个 C ABI 导出符号（§7，v1.5）：15 个任务/作用域 + 9 个通道 + 11 个原子 + 5 个受控 worker + 10 个文件 I/O + 6 个 MMIO；S1 起冻结，v1.4/v1.5 仅追加 | A-01 |
+| ABI | 58 个 C ABI 导出符号（§7，v1.6）：15 个任务/作用域 + 9 个通道 + 11 个原子 + 5 个受控 worker + 12 个文件 I/O + 6 个 MMIO；S1 起冻结，v1.4/v1.5/v1.6 仅追加 | A-01 |
 
 最小的并发程序（最终语义）：
 
@@ -175,9 +176,9 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 
 ## 7. 运行时 ABI
 
-**结论**：并发原语共 **56** 个 C ABI 符号，由 `ql-runtime` 导出、codegen 只声明：15 个 fiber 任务/作用域符号（12 个 `qlrt_task_*` + 3 个 `qlrt_scope_*`，v1.2，见下表）、9 个通道符号（`qlrt_chan_*`，v1.3）、11 个原子符号（`qlrt_atomic_*`，v1.3）、5 个受控阻塞 worker 符号（`qlrt_thread_*`，v1.3；S4.2 追加 `qlrt_thread_spawn_blocking_borrowed`）、10 个文件 I/O 符号（`qlrt_io_*`，v1.4，见 §7.4）与 6 个 MMIO 符号（`qlrt_mmio_*`，v1.5，见 §7.5）。通道、原子与文件句柄**不是语言内建类型**：语言层没有 `Ty::Chan`/`Ty::Atomic`/`Ty::AsyncFile`，也没有泛型 `Drop`，因此以 stdlib 泛型包 + 不透明 heap 句柄的形式落在 `std.chan`/`std.atomic`/`std.io.AsyncFile`；M:1 调度模型（S-05）与 §8 的语义不变。
+**结论**：并发原语共 **58** 个 C ABI 符号，由 `ql-runtime` 导出、codegen 只声明：15 个 fiber 任务/作用域符号（12 个 `qlrt_task_*` + 3 个 `qlrt_scope_*`，v1.2，见下表）、9 个通道符号（`qlrt_chan_*`，v1.3）、11 个原子符号（`qlrt_atomic_*`，v1.3）、5 个受控阻塞 worker 符号（`qlrt_thread_*`，v1.3；S4.2 追加 `qlrt_thread_spawn_blocking_borrowed`）、12 个文件 I/O 符号（`qlrt_io_*`，v1.4 的 10 个 + v1.6 追加 2 个诊断符号，见 §7.4）与 6 个 MMIO 符号（`qlrt_mmio_*`，v1.5，见 §7.5）。通道、原子与文件句柄**不是语言内建类型**：语言层没有 `Ty::Chan`/`Ty::Atomic`/`Ty::AsyncFile`，也没有泛型 `Drop`，因此以 stdlib 泛型包 + 不透明 heap 句柄的形式落在 `std.chan`/`std.atomic`/`std.io.AsyncFile`；M:1 调度模型（S-05）与 §8 的语义不变。
 
-- **A-01 稳定性。** 下表是 ABI v1.2 的 15 个 fiber 符号（v1.1 + S3 新增的 `qlrt_task_detach`）；v1.3 新增的通道/原子/worker 符号在 §7.1–§7.3，命名空间分别是 `qlrt_chan_*`/`qlrt_atomic_*`/`qlrt_thread_*`；v1.4 新增的 10 个文件 I/O 符号在 §7.4、v1.5 新增的 6 个 MMIO 符号在 §7.5，既有 50 个符号签名与语义不变（append-only）。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
+- **A-01 稳定性。** 下表是 ABI v1.2 的 15 个 fiber 符号（v1.1 + S3 新增的 `qlrt_task_detach`）；v1.3 新增的通道/原子/worker 符号在 §7.1–§7.3，命名空间分别是 `qlrt_chan_*`/`qlrt_atomic_*`/`qlrt_thread_*`；v1.4 新增的 10 个文件 I/O 符号在 §7.4、v1.5 新增的 6 个 MMIO 符号在 §7.5、v1.6 新增的 2 个 I/O 诊断符号在 §7.4，既有 56 个符号签名与语义不变（append-only）。S1 冻结后改签名 = 改模型（§14）；新增符号 MUST 用 `qlrt_task_*`/`qlrt_scope_*` 命名空间且不得改变既有语义。上下文切换内部函数 `qlrt_task_switch` 不是 ABI。
 - **A-02 约定。** 所有符号 `extern "C"`、`#[no_mangle]`；panic MUST NOT 跨 fiber 边界展开（跨边界即 abort）；指针参数 MUST 非空。
 
 | 符号 | C 签名 | 语义 |
@@ -289,7 +290,7 @@ ABI 侧因此补了借用式入口 `qlrt_thread_spawn_blocking_borrowed`，并�
   `qlrt_thread_wait` 返回）；作业完成记录 MUST 在 `wait` 成功时回收，且回收顺序跟随每个作业
   自己的完成事件，而不是派发顺序；`wait` 只允许派发它的 owner 线程调用（其它线程 trap）。-- `[RT]`
 
-### 7.4 文件 I/O ABI（v1.4，Windows IOCP；实测于 2026-12-07）
+### 7.4 文件 I/O ABI（v1.4 + v1.6 worker 路由，Windows IOCP；实测于 2026-12-07）
 
 **结论**：S4.3 用**方案 B（加法式）**给 `std.io` 增加 `AsyncFile`，不改旧 `File`——旧 `File`
 仍是 C stdio 同步实现，旧代码零改动。`AsyncFile` 的读/写把 `OVERLAPPED` 投递到
@@ -297,7 +298,9 @@ ABI 侧因此补了借用式入口 `qlrt_thread_spawn_blocking_borrowed`，并�
 上下文、且有 I/O 在途”时亲自 `GetQueuedCompletionStatus`；完成包只做 `deliver_wake`，
 **绝不在完成回调里切栈**（S-10：外部等待不算死锁）。文件句柄**不是语言内建类型**：语言层
 没有 `Ty::AsyncFile`，也没有泛型 `Drop`，因此以 `std.io.AsyncFile` + 不透明 heap 句柄的
-形式落地，释放由析构体显式完成。
+形式落地，释放由析构体显式完成。**v1.6 起**：`capacity ≥` 阈值（默认 1 MiB）的 `read`
+在提交前改由既有有界受控 worker 池执行 `ReadFile`（IO-06），owner 只 park 等完成包，
+不再承担内核→用户缓冲拷贝；≤ 阈值仍走 inline 快路径。
 
 | 符号 | C 签名 | 语义 |
 |---|---|---|
@@ -311,6 +314,8 @@ ABI 侧因此补了借用式入口 `qlrt_thread_spawn_blocking_borrowed`，并�
 | `qlrt_io_cancel` | `i64 (*mut u8)` | `CancelIoEx`（null `OVERLAPPED` = 取消该句柄上全部在途请求）；被取消的操作以 `-2` 完成；0 = 请求已提交（含没有在途操作时）、`-1` 失败 |
 | `qlrt_io_close` | `i64 (*mut u8)` | 回收文件对象、`CloseHandle` 并释放记录；**仍有在途 I/O 时是可读 trap**（先 `cancel` 并等挂起 fiber 返回再 close），重复 close 同样 trap；成功 0 / 失败 -1 |
 | `qlrt_io_backend` | `i32 ()` | 1 = IOCP reactor、0 = 同步兜底（`ql runtime` / `std.io.async_backend` 用） |
+| `qlrt_io_worker_threshold` | `i64 ()` | **v1.6**：大缓冲读的 worker 路由阈值（字节），默认 1 MiB；环境变量 `QL_RT_IO_WORKER_THRESHOLD` 覆盖，`0` = 禁用（全部 inline）。只读诊断，不改变既有调用语义 |
+| `qlrt_io_worker_reads` | `u64 ()` | **v1.6**：自进程启动以来由 worker 池执行的 `read` 次数（诊断/测试用；同步后端与 `0` 阈值下恒 0） |
 
 - **IO-01 平台可用性（重要）。** IOCP 后端只在 `#[cfg(all(windows, feature = "reactor"))]`
   下编译（`crates/ql-runtime` 默认开启 `reactor`）；其它构建（Linux/macOS，或显式关掉
@@ -328,8 +333,10 @@ ABI 侧因此补了借用式入口 `qlrt_thread_spawn_blocking_borrowed`，并�
   fiber 停顿 **154–167 ms**（同线程 ticker 的 `max_gap` 129–156 ms）、64 MiB
   **17–19 ms**、4 KiB **1–2 ms**；同机改走 `spawn_blocking` 读 512 MiB 时 ticker
   `max_gap` 仅 1 ms（完全让出）。所以 `AsyncFile.read` 的准确契约是「结果异步交付、
-  提交可能同步阻塞」，**ABI 不变**（仍是 v1.5 的 56 个符号）；P1 之前大读应走 worker
-  路径或分块读。收包侧 `GetOverlappedResult` 读结果后推进 `position`、在途计数 -1、
+  提交可能同步阻塞」；**v1.6 起** `capacity >= 阈值` 的大读在 owner 线程上根本不调
+  `ReadFile`（见 IO-06），inline 快路径只承载写与 ≤ 阈值的小读。**ABI v1.5 → v1.6
+  仅新增 2 个诊断符号**（58 个）。
+  收包侧 `GetOverlappedResult` 读结果后推进 `position`、在途计数 -1、
   `deliver_wake` 对应 fiber；另注意**完成包收取时机**：pump 只在没有任何可运行上下文时
   才 `GetQueuedCompletionStatus`，与纯计算 fiber 并发时完成包可能迟迟不取（§11.5 表第
   4 行），所以「异步完成」也不等于「完成延迟可控」。一次 pump 的等待上限是
@@ -346,6 +353,21 @@ ABI 侧因此补了借用式入口 `qlrt_thread_spawn_blocking_borrowed`，并�
 - **IO-05 错误编码。** 运行时只回 `-1`/`-2`/非负值，不泄漏 Win32 错误码；QL 表面把 `-1`
   映射成调用方给的操作名（`IoError.Read` 等）、`-2` 映射成 `IoError.Cancelled`；需要
   errno 的话由 `std.io` 以后自己扩展（当前不塞）。
+- **IO-06 大缓冲读的 worker 路由（v1.6）。** `capacity ≥ DEFAULT_WORKER_READ_THRESHOLD_BYTES`
+  （`crates/ql-runtime/src/fiber/io.rs`，默认 1 MiB，`QL_RT_IO_WORKER_THRESHOLD` 覆盖、
+  `0` 禁用）的 `read` 走**既有有界受控 worker 池**（`qlrt_thread_*` 背后的
+  `fiber/thread.rs` 池）：fiber 在当前栈帧里备好一个 `WorkerReadJob`（文件句柄、缓冲指针、
+  容量、结果槽），作为 `env` 借给 `qlrt_thread_spawn_blocking_borrowed`，然后
+  `qlrt_thread_wait` 经 `sched::block_on_worker` park 到作业完成；worker 里对 `position`
+  做一次 `ReadFile`，结果写回 job，完成事件投递到 owner 的唤醒队列，owner 在 `pump` 里
+  resume 该 fiber。**不无界开线程**：池子大小与排队语义完全复用现有限制（2–4 个线程、
+  `mpsc` 队列积压排队），大读不会把线程数顶上去。`capacity < 阈值`、同步后端、或 `0`
+  阈值时完全走原来的 inline 路径，行为与 v1.4/v1.5 逐字节一致。worker 读也占用“一次一个
+  在途操作”的同一约束（IO-03）；**close/析构**在 worker 在途时是**可读 trap**
+  （`qlrt_io_close: N I/O operation(s) still pending; call cancel and wait for the waiting
+  fiber to finish before closing`，与 IO-03/§11.5 的“先等挂起 fiber 返回再 close”一致，
+  绝不 UAF）：worker 读在 `pending` 里计数，`close` 看到 `pending > 0` 即 trap，错误映射
+  仍只有 `-1`/`-2`。
 
 ### 7.5 MMIO ABI（v1.5，hosted 与 `bare` 共用；实测于 2026-12-07）
 
@@ -571,11 +593,54 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
   **3 passed**。
 - **已知限制。** `AsyncFile` 一次只允许一个在途操作（不共享句柄）；`close` 不代为 cancel——
   仍有在途 I/O 时直接 trap，调用方须先 `cancel` 并等挂起 fiber 返回；没有真正的“超时取消”
-  （耐心窗口只报诊断）；`flush` 是同步等待；**大缓冲读的提交在 fiber 线程上可能同步拷贝**
-  （512 MiB 停顿 154–167 ms、64 MiB 17–19 ms、4 KiB 1–2 ms，见 IO-02 与 §11.5 表第 4 行），
-  `AsyncFile` 只保证完成异步，P1 之前大读应走 `spawn_blocking` 或分块；Linux 上语义正确但
-  不异步；同步后端里 `pending` 恒 0、`cancel` 恒成功空操作；M:N 评估（S4.4）已完成、结论为
-  不实施，S4.1 已收尾（§11.6）。
+  （耐心窗口只报诊断）；`flush` 是同步等待；Linux 上语义正确但不异步；同步后端里
+  `pending` 恒 0、`cancel` 恒成功空操作；M:N 评估（S4.4）已完成、结论为不实施，S4.1 已收尾（§11.6）。
+- **v1.6 已知限制（设计内，不是回归）。** worker 路由只覆盖 IOCP 后端的 `read`：`write`、
+  `seek`/`size`/`flush` 与 ≤ 阈值的小读仍在 owner 线程 inline 执行（小读的缓存命中拷贝
+  照样发生，只是量小、不构成 129–167 ms 级停顿）；worker 读完成回到 owner 后，调用方
+  缓冲的释放/首次触页仍由 owner 承担——600 ms ticker 场景实测残余 `max_gap` 14–17 ms
+  正是 512 MiB 缓冲释放的 allocator 成本（同跑 `release_ms` 13–17 ms），不是 `ReadFile`。
+  同步后端（非 Windows / `--no-default-features`）不路由，行为与 v1.5 一致。
+- **ABI v1.6（大读 worker 路由，2026-12-07 回填）。** 新增 2 个诊断/观测符号（§7.4：
+  `qlrt_io_worker_threshold`、`qlrt_io_worker_reads`），并发 ABI 总数 56 → **58**；既有
+  56 个符号签名与语义不变。修的是 v1.4 的缺陷：`read` 在 owner 线程 inline 调 `ReadFile`，
+  `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS` 只免完成包、不免内核→用户缓冲拷贝——缓存命中的
+  512 MiB 读把 owner（及其它 fiber）同期卡 129–167 ms（见 §11.6 表中 `File`/`AsyncFile` 行）。
+- **实现。** `crates/ql-runtime/src/fiber/io.rs`：新增 `DEFAULT_WORKER_READ_THRESHOLD_BYTES`
+  （默认 1 MiB）与环境变量 `QL_RT_IO_WORKER_THRESHOLD`、`worker_read_threshold()`（覆盖
+  默认值、`0` 禁用）、`worker_reads()`（`AtomicU64` 计数）、`WorkerReadJob` 与 5 个新单测
+  （阈值两侧路由、1 MiB 默认值、大读往返、小读仍 inline、在途 close trap）。**复用**
+  `fiber/thread.rs` 的既有有界池与 `sched::block_on_worker`：worker 执行 `ReadFile` 后投递
+  完成事件，owner 的 `pump` 收包并 resume；**没有新增线程/队列**（池固定 2–4 线程、`mpsc`
+  队列积压排队，绝不无界开线程）。调度器**零改动**（worker 读复用现成的
+  `sched::block_on_worker` 等待路径）；`abi.rs` 追加 2 个非 unsafe
+  `#[unsafe(no_mangle)] extern "C"` 符号。
+- **close/析构边界。** worker 读在途时 `close`/析构是**可读 trap**
+  （`qlrt_io_close: N I/O operation(s) still pending; call cancel and wait for the waiting
+  fiber to finish before closing`）；释放路径不释放仍被 worker 引用的文件
+  对象，**禁止 UAF**。调用方必须先 `join` 挂起 fiber（与 IO-03/既有 close 语义一致）；
+  错误映射不变（`-1` 失败 / `-2` 取消，不泄漏 Win32 错误码）。
+- **验收（实测于 2026-12-07，本机）。** `[RT]`：`cargo test -p ql-runtime` 0 failed——
+  lib 86 例（含 io 的 5 个新路由单测）+ `abi_surface` 3 例（58 个符号、v1.5 → v1.6 追加
+  2 个）+ `io_reactor` 9 例（新增 1.5 MiB 读经池且计数 +1、8 个并发大读全部走池且池大小
+  2–4）。`[EXE]`：`sync_asyncfile_large_read_worker`（示例 160，退出 42，断言阈值、IOCP 下
+  池计数恰 +1、逐字节校验）。探针复测（`target\afimpl\probe`，v7 双 fiber 同构，矩阵与
+  task-209 一致，取 3 次跑的结果区间）：
+
+  | 场景 | v1.4/v1.5（before） | v1.6（after） |
+  |---|---|---|
+  | `ASYNC_512_B50`（512 MiB + 50 ms ticker） | io 131 ms / **max_gap 131 ms** | io 135–146 ms / **1 ms** |
+  | `ASYNC_512_B600`（512 MiB + 600 ms ticker） | io 599 ms / **142 ms** | io 139–142 ms / **15–17 ms**¹ |
+  | `ASYNC_512_B600_2`（第二次） | **132 ms** | **14–16 ms**¹ |
+  | `FIX_512`（512 MiB + 定长 ticker） | **145 ms** | **1 ms** |
+  | `ASYNC_64_B50` / `ASYNC_64_B400` | 17–18 ms | **2–3 ms** |
+  | `ASYNC_4K_B50` / `ASYNC_4K_B600` | 1 ms | **1 ms（小读不回归）** |
+  | `POOL_TIME`（`spawn_blocking` 池基线） | 1 ms | 1 ms |
+
+  ¹ `max_gap` 与同一跑的 `release_ms`（13–17 ms，释放 512 MiB 缓冲）完全同步：B600 的
+  ticker 会活到读返回之后，因此它量到的是 allocator 的 `free` 成本（owner 线程），已不在
+  `ReadFile` 提交路径上；B50/FIX 的 ticker 在读返回前结束，故只看到 1 ms。结论：大读的
+  owner 停顿 **129–167 ms → 1–3 ms**（512 MiB/64 MiB），4 KiB 保持 1 ms。
 
 ### 11.6 S4.1 落地说明（`std.sync`，实测于 2026-12-07）
 
@@ -827,7 +892,7 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 ## 13. 风险
 
 - **固定栈爆栈。** 默认 16 KiB 下深递归很快触顶；溢出是 abort 不是异常，S1 后 MUST 在教程/诊断里写明，并给出 `--task-stack-size` 的调大路径。
-- **ABI 进链接面。** `switch.S` 与 56 个符号（ABI v1.5；S5.3a 追加 6 个 `qlrt_mmio_*`）要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
+- **ABI 进链接面。** `switch.S` 与 58 个符号（ABI v1.6；S4.3 收尾追加 2 个 `qlrt_io_*` 诊断符号）要进每个产物（含 `--emit llvm-ir` 金样）；Windows x64 有对齐/ABI 细节要单独验，ARM 与裸机（S5）未验前不得宣称跨平台。
 - **迁移与死锁。** 120 个语义文件 + 73 个金样 + 546 个 async 测试要重录；语句式 `go` 的 join 会把旧 fire-and-forget 变成等待，误用会死锁（S3 的死锁诊断是兜底，不是解决）。
 - **取消与两套语义并存。** 协作式取消对不设检查点的任务无效；`std.task` 包到 S1/S4 才建，迁移期新旧语义并存，文档 MUST 明确切换点（S2）。
 
@@ -839,4 +904,4 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 ## 附录：实测数据来源
 
 - 收录口径：`ramdon_tests/async_program_surface_examples/*.ql` 共 222 个文件；S2 迁移前 222 个含 `async`、222 个含 `await`、97 个含 `spawn`、38 个含 `for await`，迁移后四种形态均为 0（**2026-12-06** 本地复核）。 全量规模（532 / 992 / 162 / 65、102/120 文件分类、108/162 句柄、73 金样、546 测试）引自 `asyncaudit` 只读盘点（**实测于 2026-12-05**），命令与脚本见该报告 §6。
-- IR 钩子计数：`tests/codegen/**/*.ll` 117 个，含 `@qlrt_task_await` 的 0 个；9 个含 `@qlrt_*`、共 108 处引用（**2026-12-07** 本地统计；S5.3a 新增 `mmio_abi.ll`）。`.qi`：stdlib 内 21 个签入 `.qi`（20 个包 + starter 1 个），0 个含 `async`；渲染器仍保留 `if function.is_async` 的 `"async "` 前缀分支（`crates/ql-project/src/render.rs:362`），但语法面已移除，该分支不可达（**2026-12-06**）。 旧运行时：S2/S3 已删除 `hook.rs`/`executor.rs`/`signature.rs` 与 6 个旧钩子；当前 `crates/ql-runtime` 是 `capability.rs` + `fiber/`（`sched.rs`/`stack.rs`/`chan.rs`/`atomic.rs`/`thread.rs`/`owner.rs`/`io.rs` 等），ABI v1.5 共 56 个符号（**2026-12-06** 的 v1.3 为 39 个；S4.2 追加 borrowed worker 入口后 40 个，**2026-12-07**；S4.3 追加 10 个 `qlrt_io_*` 后 50 个，**2026-12-07**；S5.3a 追加 6 个 `qlrt_mmio_*` 后 56 个，**2026-12-07**）。
+- IR 钩子计数：`tests/codegen/**/*.ll` 117 个，含 `@qlrt_task_await` 的 0 个；9 个含 `@qlrt_*`、共 108 处引用（**2026-12-07** 本地统计；S5.3a 新增 `mmio_abi.ll`）。`.qi`：stdlib 内 21 个签入 `.qi`（20 个包 + starter 1 个），0 个含 `async`；渲染器仍保留 `if function.is_async` 的 `"async "` 前缀分支（`crates/ql-project/src/render.rs:362`），但语法面已移除，该分支不可达（**2026-12-06**）。 旧运行时：S2/S3 已删除 `hook.rs`/`executor.rs`/`signature.rs` 与 6 个旧钩子；当前 `crates/ql-runtime` 是 `capability.rs` + `fiber/`（`sched.rs`/`stack.rs`/`chan.rs`/`atomic.rs`/`thread.rs`/`owner.rs`/`io.rs` 等），ABI v1.5 共 56 个符号（**2026-12-06** 的 v1.3 为 39 个；S4.2 追加 borrowed worker 入口后 40 个，**2026-12-07**；S4.3 追加 10 个 `qlrt_io_*` 后 50 个，**2026-12-07**；S5.3a 追加 6 个 `qlrt_mmio_*` 后 56 个，**2026-12-07**；S4.3 收尾追加 2 个 `qlrt_io_*` 诊断符号后 **58** 个 / ABI v1.6，**2026-12-07**）。
