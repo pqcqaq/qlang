@@ -1070,8 +1070,8 @@ impl<'a> QueryIndexBuilder<'a> {
     fn index_expr_async_contexts(&mut self, expr_id: ExprId) {
         let expr = self.module.expr(expr_id);
         match &expr.kind {
-            // S1: `go`/`scope` 暂不参与 IDE 侧索引（并发 lowering 尚未实现）。
-            ExprKind::Go(_) | ExprKind::Scope(_) => {}
+            ExprKind::Go(call) => self.index_expr_async_contexts(*call),
+            ExprKind::Scope(block_id) => self.index_block_async_contexts(*block_id),
             ExprKind::Name(_)
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
@@ -1155,7 +1155,7 @@ impl<'a> QueryIndexBuilder<'a> {
                 self.index_expr_async_contexts(*expr);
             }
             ExprKind::Question(expr) => self.index_expr_async_contexts(*expr),
-            ExprKind::SizeOf { .. } => {},
+            ExprKind::SizeOf { .. } => {}
         }
     }
 
@@ -1220,8 +1220,10 @@ impl<'a> QueryIndexBuilder<'a> {
     fn index_expr_loop_control_contexts(&mut self, expr_id: ExprId, loop_depth: usize) {
         let expr = self.module.expr(expr_id);
         match &expr.kind {
-            // S1: `go`/`scope` 暂不参与 IDE 侧索引（并发 lowering 尚未实现）。
-            ExprKind::Go(_) | ExprKind::Scope(_) => {}
+            ExprKind::Go(call) => self.index_expr_loop_control_contexts(*call, loop_depth),
+            ExprKind::Scope(block_id) => {
+                self.index_block_loop_control_contexts(*block_id, loop_depth)
+            }
             ExprKind::Name(_)
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
@@ -1296,7 +1298,7 @@ impl<'a> QueryIndexBuilder<'a> {
             ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => {
                 self.index_expr_loop_control_contexts(*expr, loop_depth);
             }
-            ExprKind::SizeOf { .. } => {},
+            ExprKind::SizeOf { .. } => {}
         }
     }
 
@@ -1871,8 +1873,8 @@ impl<'a> QueryIndexBuilder<'a> {
         }
 
         match &expr.kind {
-            // S1: `go`/`scope` 暂不参与 IDE 侧索引（并发 lowering 尚未实现）。
-            ExprKind::Go(_) | ExprKind::Scope(_) => {}
+            ExprKind::Go(call) => self.index_expr_completion_sites(*call),
+            ExprKind::Scope(block_id) => self.index_block_completion_sites(*block_id),
             ExprKind::Name(_)
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
@@ -1959,7 +1961,7 @@ impl<'a> QueryIndexBuilder<'a> {
             ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => {
                 self.index_expr_completion_sites(*expr);
             }
-            ExprKind::SizeOf { .. } => {},
+            ExprKind::SizeOf { .. } => {}
         }
     }
 
@@ -2144,8 +2146,8 @@ impl<'a> QueryIndexBuilder<'a> {
     fn index_expr_local_definitions(&mut self, expr_id: ExprId) {
         let expr = self.module.expr(expr_id);
         match &expr.kind {
-            // S1: `go`/`scope` 暂不参与 IDE 侧索引（并发 lowering 尚未实现）。
-            ExprKind::Go(_) | ExprKind::Scope(_) => {}
+            ExprKind::Go(call) => self.index_expr_local_definitions(*call),
+            ExprKind::Scope(block_id) => self.index_block_local_definitions(*block_id),
             ExprKind::Name(_)
             | ExprKind::Integer(_)
             | ExprKind::String { .. }
@@ -2220,7 +2222,7 @@ impl<'a> QueryIndexBuilder<'a> {
             ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => {
                 self.index_expr_local_definitions(*expr);
             }
-            ExprKind::SizeOf { .. } => {},
+            ExprKind::SizeOf { .. } => {}
         }
     }
 
@@ -2353,8 +2355,8 @@ impl<'a> QueryIndexBuilder<'a> {
     fn index_expr_use(&mut self, expr_id: ExprId) {
         let expr = self.module.expr(expr_id);
         match &expr.kind {
-            // S1: `go`/`scope` 暂不参与 IDE 侧索引（并发 lowering 尚未实现）。
-            ExprKind::Go(_) | ExprKind::Scope(_) => {}
+            ExprKind::Go(call) => self.index_expr_use(*call),
+            ExprKind::Scope(block_id) => self.index_block_use(*block_id),
             ExprKind::Name(_) => {
                 if let Some(resolution) = self.resolution.expr_resolution(expr_id)
                     && let Some(symbol) = self.symbol_for_value_resolution(

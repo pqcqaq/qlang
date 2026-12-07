@@ -153,8 +153,10 @@ fn local_struct_field_completion_site_in_expr(
     offset: usize,
 ) -> Option<LocalStructFieldCompletionSite> {
     match &expr.kind {
-        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
-        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => None,
+        ql_ast::ExprKind::Go(call) => local_struct_field_completion_site_in_expr(call, offset),
+        ql_ast::ExprKind::Scope(block) => {
+            local_struct_field_completion_site_in_block(block, offset)
+        }
         ql_ast::ExprKind::Tuple(items) | ql_ast::ExprKind::Array(items) => items
             .iter()
             .find_map(|item| local_struct_field_completion_site_in_expr(item, offset)),
@@ -423,8 +425,10 @@ fn dependency_struct_field_completion_site_in_expr(
     offset: usize,
 ) -> Option<DependencyStructFieldCompletionSite> {
     match &expr.kind {
-        // S1: `go`/`scope` 暂不参与 IDE 侧遍历（typeck 对并发 lowering 仍报“未实现”并拒绝编译）。
-        ql_ast::ExprKind::Go(_) | ql_ast::ExprKind::Scope(_) => None,
+        ql_ast::ExprKind::Go(call) => dependency_struct_field_completion_site_in_expr(call, offset),
+        ql_ast::ExprKind::Scope(block) => {
+            dependency_struct_field_completion_site_in_block(block, offset)
+        }
         ql_ast::ExprKind::Tuple(items) | ql_ast::ExprKind::Array(items) => items
             .iter()
             .find_map(|item| dependency_struct_field_completion_site_in_expr(item, offset)),
