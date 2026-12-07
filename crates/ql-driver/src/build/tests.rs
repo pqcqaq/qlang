@@ -1412,13 +1412,13 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
 }
 
 #[test]
-fn build_file_surfaces_capturing_closure_codegen_diagnostics() {
+fn build_file_surfaces_escaping_closure_analysis_diagnostics() {
     let dir = TestDir::new("ql-driver-unsupported");
     let source = dir.write(
         "unsupported.ql",
         r#"
 fn main() -> Int {
-    let base = 1
+    var base = 1
     let capture = move () => base
     return capture()
 }
@@ -1432,7 +1432,7 @@ fn main() -> Int {
 
     assert!(diagnostics.iter().any(|diagnostic| {
             diagnostic.message
-                == "cannot lower this capturing closure yet: the LLVM IR backend supports immutable captures of same-function bindings, function parameters, `String`s, and task handles; `move` closures and closures that capture mutable or pattern-bound locals are not supported yet"
+                == "closures cannot capture the mutable local `base` yet"
         }));
     assert!(diagnostics.iter().all(|diagnostic| {
         !diagnostic
@@ -7023,7 +7023,7 @@ fn main() -> Int {
 }
 
 #[test]
-fn build_file_surfaces_cleanup_and_capturing_closure_value_codegen_diagnostics_once_each() {
+fn build_file_surfaces_mutable_capture_diagnostics_once_each() {
     let dir = TestDir::new("ql-driver-cleanup-closure-value-unsupported");
     let source = dir.write(
         "cleanup_closure_value.ql",
@@ -7032,7 +7032,7 @@ extern "c" fn first()
 
 fn main() -> Int {
     defer first()
-    let base = 1
+    var base = 1
     let capture = move () => base
     return capture()
 }
@@ -7059,7 +7059,7 @@ fn main() -> Int {
                 .iter()
                 .filter(|diagnostic| {
                     diagnostic.message
-                        == "cannot lower this capturing closure yet: the LLVM IR backend supports immutable captures of same-function bindings, function parameters, `String`s, and task handles; `move` closures and closures that capture mutable or pattern-bound locals are not supported yet"
+                        == "closures cannot capture the mutable local `base` yet"
                 })
                 .count(),
             1

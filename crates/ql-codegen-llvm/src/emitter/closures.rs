@@ -425,15 +425,20 @@ impl<'a> ModuleEmitter<'a> {
                 continue;
             }
 
-            if staged.insert(place.base, *closure).is_some() {
-                diagnostics.push(self.capturing_closure_diagnostic(closure_decl.span));
+            let replaced = staged.insert(place.base, *closure).is_some();
+            closure_spans.insert(place.base, closure_decl.span);
+            if replaced {
+                // P2b1: several capturing closure literals assigned to one local
+                // is no longer rejected. Drop the direct-call specialization and
+                // let the call sites go through the 16-byte callable value path;
+                // the affine move checker keeps the env freed exactly once.
+                supported.remove(&place.base);
+                conflicting_temps.insert(place.base);
                 continue;
             }
-            closure_spans.insert(place.base, closure_decl.span);
             // The closure literal itself is a proven direct-call value at its
             // defining site: an immediate `((x) => x + n)(41)` call is lowered
-            // as a direct call with the capture as the leading argument, and any
-            // other use of the value is rejected below as an escape.
+            // as a direct call with the capture as the leading argument.
             supported.insert(place.base, *closure);
         }
 
@@ -483,13 +488,10 @@ impl<'a> ModuleEmitter<'a> {
                         && temp_forwarded_closure.is_none()
                         && supported_forwarded_closure.is_none()
                     {
-                        diagnostics.push(
-                            self.capturing_closure_diagnostic(
-                                *closure_spans
-                                    .get(&place.base)
-                                    .expect("capturing closure local should preserve its span"),
-                            ),
-                        );
+                        // P2b1: the local now holds something else; stop proving a
+                        // direct call and fall back to the callable value path.
+                        supported.remove(&place.base);
+                        conflicting_temps.insert(place.base);
                     }
                     if same_supported_forwarded_closure {
                         continue;
@@ -515,12 +517,6 @@ impl<'a> ModuleEmitter<'a> {
                         closure_spans.insert(place.base, closure_span);
                         continue;
                     }
-                    self.validate_direct_local_capturing_closure_rvalue(
-                        value,
-                        &supported,
-                        &closure_spans,
-                        diagnostics,
-                    );
                 }
                 StatementKind::BindPattern {
                     pattern, source, ..
@@ -539,33 +535,21 @@ impl<'a> ModuleEmitter<'a> {
                             let Some(binding_local) =
                                 self.binding_local_for_pattern(body, *pattern)
                             else {
-                                diagnostics.push(self.capturing_closure_diagnostic(closure_span));
+                                // P2b1: an untrackable binding is not an error; the
+                                // binding simply uses the callable value path.
                                 continue;
                             };
                             if supported.insert(binding_local, closure_id).is_some() {
-                                diagnostics.push(self.capturing_closure_diagnostic(closure_span));
+                                supported.remove(&binding_local);
+                                conflicting_temps.insert(binding_local);
                             } else {
                                 closure_spans.insert(binding_local, closure_span);
                             }
                             continue;
                         }
                     }
-                    self.validate_direct_local_capturing_closure_operand(
-                        source,
-                        false,
-                        &supported,
-                        &closure_spans,
-                        diagnostics,
-                    );
                 }
-                StatementKind::Eval { value } => {
-                    self.validate_direct_local_capturing_closure_rvalue(
-                        value,
-                        &supported,
-                        &closure_spans,
-                        diagnostics,
-                    );
-                }
+                StatementKind::Eval { .. } => {}
                 StatementKind::RegisterCleanup { cleanup }
                 | StatementKind::RunCleanup { cleanup } => {
                     match &body.cleanup(*cleanup).kind {
@@ -592,50 +576,6 @@ impl<'a> ModuleEmitter<'a> {
             }
         }
 
-        for block in body.blocks() {
-            match &block.terminator.kind {
-                TerminatorKind::Branch { condition, .. } => {
-                    self.validate_direct_local_capturing_closure_operand(
-                        condition,
-                        false,
-                        &supported,
-                        &closure_spans,
-                        diagnostics,
-                    );
-                }
-                TerminatorKind::Match { scrutinee, .. } => {
-                    self.validate_direct_local_capturing_closure_operand(
-                        scrutinee,
-                        false,
-                        &supported,
-                        &closure_spans,
-                        diagnostics,
-                    );
-                }
-                TerminatorKind::ForLoop { iterable, .. } => {
-                    self.validate_direct_local_capturing_closure_operand(
-                        iterable,
-                        false,
-                        &supported,
-                        &closure_spans,
-                        diagnostics,
-                    );
-                }
-                TerminatorKind::Question { value, .. } => {
-                    self.validate_direct_local_capturing_closure_operand(
-                        value,
-                        false,
-                        &supported,
-                        &closure_spans,
-                        diagnostics,
-                    );
-                }
-                TerminatorKind::Goto { .. }
-                | TerminatorKind::Return
-                | TerminatorKind::Terminate => {}
-            }
-        }
-
         let ordinary_control_flow_capturing_closure_calls = self
             .collect_supported_ordinary_control_flow_capturing_closure_calls(
                 body,
@@ -653,154 +593,7 @@ impl<'a> ModuleEmitter<'a> {
             &mut conflicting_temps,
             &mut closure_spans,
         );
-        self.validate_ordinary_control_flow_capturing_closure_candidates(
-            body,
-            &ordinary_control_flow_capturing_closure_calls,
-            &conflicting_temps,
-            &closure_spans,
-            diagnostics,
-        );
-
         (supported, ordinary_control_flow_capturing_closure_calls)
-    }
-
-    fn validate_direct_local_capturing_closure_rvalue(
-        &self,
-        value: &Rvalue,
-        supported: &HashMap<mir::LocalId, mir::ClosureId>,
-        closure_spans: &HashMap<mir::LocalId, Span>,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) {
-        match value {
-            // `go` 实参里的捕获闭包由普通调用路径负责；句柄式 spawn 的
-            // 结果类型是 `Task[T]`，不可能是闭包，因此这里不需要额外校验。
-            Rvalue::TaskSpawn { .. } => {}
-            Rvalue::Use(operand)
-            | Rvalue::Question(operand)
-            | Rvalue::Unary { operand, .. }
-            | Rvalue::Cast { operand, .. } => {
-                self.validate_direct_local_capturing_closure_operand(
-                    operand,
-                    false,
-                    supported,
-                    closure_spans,
-                    diagnostics,
-                );
-            }
-            Rvalue::Tuple(items) | Rvalue::Array(items) => {
-                for item in items {
-                    self.validate_direct_local_capturing_closure_operand(
-                        item,
-                        false,
-                        supported,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-            }
-            Rvalue::RepeatArray { value, .. } => {
-                self.validate_direct_local_capturing_closure_operand(
-                    value,
-                    false,
-                    supported,
-                    closure_spans,
-                    diagnostics,
-                );
-            }
-            Rvalue::AggregateTupleStruct { items, .. } => {
-                for item in items {
-                    self.validate_direct_local_capturing_closure_operand(
-                        item,
-                        false,
-                        supported,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-            }
-            Rvalue::AggregateStruct { fields, .. } => {
-                for field in fields {
-                    self.validate_direct_local_capturing_closure_operand(
-                        &field.value,
-                        false,
-                        supported,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-            }
-            Rvalue::Call { callee, args, .. } => {
-                self.validate_direct_local_capturing_closure_operand(
-                    callee,
-                    true,
-                    supported,
-                    closure_spans,
-                    diagnostics,
-                );
-                for arg in args {
-                    self.validate_direct_local_capturing_closure_operand(
-                        &arg.value,
-                        false,
-                        supported,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-            }
-            Rvalue::Binary { left, right, .. } | Rvalue::StringConcat { left, right } => {
-                self.validate_direct_local_capturing_closure_operand(
-                    left,
-                    false,
-                    supported,
-                    closure_spans,
-                    diagnostics,
-                );
-                self.validate_direct_local_capturing_closure_operand(
-                    right,
-                    false,
-                    supported,
-                    closure_spans,
-                    diagnostics,
-                );
-            }
-            Rvalue::Closure { .. } | Rvalue::SizeOf { .. } | Rvalue::OpaqueExpr(_) => {}
-        }
-    }
-
-    fn validate_direct_local_capturing_closure_operand(
-        &self,
-        operand: &Operand,
-        allow_direct_call_callee: bool,
-        supported: &HashMap<mir::LocalId, mir::ClosureId>,
-        closure_spans: &HashMap<mir::LocalId, Span>,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) {
-        let Operand::Place(place) = operand else {
-            return;
-        };
-        if place.projections.is_empty()
-            && supported.contains_key(&place.base)
-            && !allow_direct_call_callee
-        {
-            diagnostics.push(
-                self.capturing_closure_diagnostic(
-                    *closure_spans
-                        .get(&place.base)
-                        .expect("capturing closure local should preserve its span"),
-                ),
-            );
-        }
-        for projection in &place.projections {
-            if let mir::ProjectionElem::Index(index) = projection {
-                self.validate_direct_local_capturing_closure_operand(
-                    index,
-                    false,
-                    supported,
-                    closure_spans,
-                    diagnostics,
-                );
-            }
-        }
     }
 
     fn collect_supported_ordinary_control_flow_capturing_closure_calls(
@@ -1178,127 +971,6 @@ impl<'a> ModuleEmitter<'a> {
         binding_locals
     }
 
-    fn validate_ordinary_control_flow_capturing_closure_candidates(
-        &self,
-        body: &mir::MirBody,
-        ordinary_calls: &HashMap<
-            (mir::BasicBlockId, mir::LocalId),
-            SupportedOrdinaryCapturingClosureCall,
-        >,
-        conflicting_temps: &HashSet<mir::LocalId>,
-        closure_spans: &HashMap<mir::LocalId, Span>,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) {
-        for block_id in body.block_ids() {
-            let block = body.block(block_id);
-            for statement_id in &block.statements {
-                let statement = body.statement(*statement_id);
-                match &statement.kind {
-                    // 调度语句不参与普通控制流捕获闭包的候选登记。
-                    StatementKind::TaskSpawnScope { .. }
-                    | StatementKind::TaskJoin { .. }
-                    | StatementKind::TaskCancel { .. }
-                    | StatementKind::TaskTryJoin { .. }
-                    | StatementKind::TaskDetach { .. }
-                    | StatementKind::TaskCheckCancelled { .. }
-                    | StatementKind::ScopeEnter { .. }
-                    | StatementKind::ScopeExit { .. } => {}
-                    StatementKind::Assign { value, .. } | StatementKind::Eval { value } => {
-                        self.validate_ordinary_control_flow_capturing_closure_rvalue(
-                            block_id,
-                            value,
-                            ordinary_calls,
-                            conflicting_temps,
-                            closure_spans,
-                            diagnostics,
-                        );
-                    }
-                    StatementKind::BindPattern {
-                        pattern, source, ..
-                    } => {
-                        let supported_binding = if let Operand::Place(place) = source {
-                            place.projections.is_empty()
-                                && conflicting_temps.contains(&place.base)
-                                && self.binding_local_for_pattern(body, *pattern).is_some_and(
-                                    |binding_local| {
-                                        ordinary_calls.contains_key(&(block_id, binding_local))
-                                    },
-                                )
-                        } else {
-                            false
-                        };
-                        if supported_binding {
-                            continue;
-                        }
-                        self.validate_ordinary_control_flow_capturing_closure_operand(
-                            block_id,
-                            source,
-                            false,
-                            ordinary_calls,
-                            conflicting_temps,
-                            closure_spans,
-                            diagnostics,
-                        );
-                    }
-                    StatementKind::RegisterCleanup { .. }
-                    | StatementKind::RunCleanup { .. }
-                    | StatementKind::StorageLive { .. }
-                    | StatementKind::StorageDead { .. } => {}
-                }
-            }
-
-            match &block.terminator.kind {
-                TerminatorKind::Branch { condition, .. } => {
-                    self.validate_ordinary_control_flow_capturing_closure_operand(
-                        block_id,
-                        condition,
-                        false,
-                        ordinary_calls,
-                        conflicting_temps,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-                TerminatorKind::Match { scrutinee, .. } => {
-                    self.validate_ordinary_control_flow_capturing_closure_operand(
-                        block_id,
-                        scrutinee,
-                        false,
-                        ordinary_calls,
-                        conflicting_temps,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-                TerminatorKind::Question { value, .. } => {
-                    self.validate_ordinary_control_flow_capturing_closure_operand(
-                        block_id,
-                        value,
-                        false,
-                        ordinary_calls,
-                        conflicting_temps,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-                TerminatorKind::ForLoop { iterable, .. } => {
-                    self.validate_ordinary_control_flow_capturing_closure_operand(
-                        block_id,
-                        iterable,
-                        false,
-                        ordinary_calls,
-                        conflicting_temps,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-                TerminatorKind::Goto { .. }
-                | TerminatorKind::Return
-                | TerminatorKind::Terminate => {}
-            }
-        }
-    }
-
     fn propagate_supported_ordinary_control_flow_capturing_closure_calls(
         &self,
         body: &mir::MirBody,
@@ -1432,176 +1104,6 @@ impl<'a> ModuleEmitter<'a> {
         }
 
         changed
-    }
-
-    fn validate_ordinary_control_flow_capturing_closure_rvalue(
-        &self,
-        block_id: mir::BasicBlockId,
-        value: &Rvalue,
-        ordinary_calls: &HashMap<
-            (mir::BasicBlockId, mir::LocalId),
-            SupportedOrdinaryCapturingClosureCall,
-        >,
-        conflicting_temps: &HashSet<mir::LocalId>,
-        closure_spans: &HashMap<mir::LocalId, Span>,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) {
-        match value {
-            // `go` 的实参按普通函数值路径校验；这里不把它登记成
-            // 普通控制流捕获闭包候选（保守但正确）。
-            Rvalue::TaskSpawn { .. } => {}
-            Rvalue::Use(operand)
-            | Rvalue::Question(operand)
-            | Rvalue::Unary { operand, .. }
-            | Rvalue::Cast { operand, .. } => {
-                self.validate_ordinary_control_flow_capturing_closure_operand(
-                    block_id,
-                    operand,
-                    false,
-                    ordinary_calls,
-                    conflicting_temps,
-                    closure_spans,
-                    diagnostics,
-                );
-            }
-            Rvalue::Tuple(items) | Rvalue::Array(items) => {
-                for item in items {
-                    self.validate_ordinary_control_flow_capturing_closure_operand(
-                        block_id,
-                        item,
-                        false,
-                        ordinary_calls,
-                        conflicting_temps,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-            }
-            Rvalue::RepeatArray { value, .. } => {
-                self.validate_ordinary_control_flow_capturing_closure_operand(
-                    block_id,
-                    value,
-                    false,
-                    ordinary_calls,
-                    conflicting_temps,
-                    closure_spans,
-                    diagnostics,
-                );
-            }
-            Rvalue::AggregateTupleStruct { items, .. } => {
-                for item in items {
-                    self.validate_ordinary_control_flow_capturing_closure_operand(
-                        block_id,
-                        item,
-                        false,
-                        ordinary_calls,
-                        conflicting_temps,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-            }
-            Rvalue::AggregateStruct { fields, .. } => {
-                for field in fields {
-                    self.validate_ordinary_control_flow_capturing_closure_operand(
-                        block_id,
-                        &field.value,
-                        false,
-                        ordinary_calls,
-                        conflicting_temps,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-            }
-            Rvalue::Call { callee, args, .. } => {
-                self.validate_ordinary_control_flow_capturing_closure_operand(
-                    block_id,
-                    callee,
-                    true,
-                    ordinary_calls,
-                    conflicting_temps,
-                    closure_spans,
-                    diagnostics,
-                );
-                for arg in args {
-                    self.validate_ordinary_control_flow_capturing_closure_operand(
-                        block_id,
-                        &arg.value,
-                        false,
-                        ordinary_calls,
-                        conflicting_temps,
-                        closure_spans,
-                        diagnostics,
-                    );
-                }
-            }
-            Rvalue::Binary { left, right, .. } | Rvalue::StringConcat { left, right } => {
-                self.validate_ordinary_control_flow_capturing_closure_operand(
-                    block_id,
-                    left,
-                    false,
-                    ordinary_calls,
-                    conflicting_temps,
-                    closure_spans,
-                    diagnostics,
-                );
-                self.validate_ordinary_control_flow_capturing_closure_operand(
-                    block_id,
-                    right,
-                    false,
-                    ordinary_calls,
-                    conflicting_temps,
-                    closure_spans,
-                    diagnostics,
-                );
-            }
-            Rvalue::Closure { .. } | Rvalue::SizeOf { .. } | Rvalue::OpaqueExpr(_) => {}
-        }
-    }
-
-    fn validate_ordinary_control_flow_capturing_closure_operand(
-        &self,
-        block_id: mir::BasicBlockId,
-        operand: &Operand,
-        allow_direct_call_callee: bool,
-        ordinary_calls: &HashMap<
-            (mir::BasicBlockId, mir::LocalId),
-            SupportedOrdinaryCapturingClosureCall,
-        >,
-        conflicting_temps: &HashSet<mir::LocalId>,
-        closure_spans: &HashMap<mir::LocalId, Span>,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) {
-        let Operand::Place(place) = operand else {
-            return;
-        };
-        if place.projections.is_empty() && conflicting_temps.contains(&place.base) {
-            let supported_direct_call =
-                allow_direct_call_callee && ordinary_calls.contains_key(&(block_id, place.base));
-            if !supported_direct_call {
-                diagnostics.push(
-                    self.capturing_closure_diagnostic(
-                        *closure_spans
-                            .get(&place.base)
-                            .expect("capturing closure local should preserve its span"),
-                    ),
-                );
-            }
-        }
-        for projection in &place.projections {
-            if let mir::ProjectionElem::Index(index) = projection {
-                self.validate_ordinary_control_flow_capturing_closure_operand(
-                    block_id,
-                    index,
-                    false,
-                    ordinary_calls,
-                    conflicting_temps,
-                    closure_spans,
-                    diagnostics,
-                );
-            }
-        }
     }
 
     fn cleanup_expr_mentions_supported_capturing_closure_local(

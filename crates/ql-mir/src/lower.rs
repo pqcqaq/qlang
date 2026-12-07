@@ -2668,48 +2668,54 @@ impl<'a> BodyBuilder<'a> {
                 body,
             } => {
                 let captures = self.collect_closure_captures(*body);
-                let capture_bindings = (!*is_move)
-                    .then(|| {
-                        captures
-                            .iter()
-                            .map(|capture| {
-                                let local = self.body.local(capture.local);
-                                if local.mutable {
-                                    return None;
-                                }
-                                match &local.origin {
-                                    LocalOrigin::Binding(hir_local) => {
-                                        Some(CaptureBinding::Local(*hir_local))
-                                    }
-                                    LocalOrigin::Param { index }
-                                    | LocalOrigin::CapturedParam { index, .. } => {
-                                        Some(CaptureBinding::Param {
-                                            index: *index,
-                                            name: local.name.clone(),
-                                            span: local.span,
-                                        })
-                                    }
-                                    _ => None,
-                                }
-                            })
-                            .collect::<Option<Vec<_>>>()
+                // P2b1：`move` 闭包也 lower body（捕获是无析构标量时可按值复制进
+                // env）；拥有型捕获的 `move` 仍留给 P2b2，可变/模式绑定捕获继续
+                // 返回 `None`，由后端报「无法 lower」而不是在这里硬拒绝。
+                let capture_bindings = captures
+                    .iter()
+                    .map(|capture| {
+                        let local = self.body.local(capture.local);
+                        if local.mutable {
+                            return None;
+                        }
+                        match &local.origin {
+                            LocalOrigin::Binding(hir_local) => {
+                                Some(CaptureBinding::Local(*hir_local))
+                            }
+                            LocalOrigin::Param { index }
+                            | LocalOrigin::CapturedParam { index, .. } => {
+                                Some(CaptureBinding::Param {
+                                    index: *index,
+                                    name: local.name.clone(),
+                                    span: local.span,
+                                })
+                            }
+                            _ => None,
+                        }
                     })
-                    .flatten()
+                    .collect::<Option<Vec<_>>>()
                     .unwrap_or_default();
+                let move_captures_lowerable = !*is_move
+                    || captures.iter().all(|capture| {
+                        self.local_ty(capture.local)
+                            .is_some_and(|ty| is_plain_scalar_ty(&ty))
+                    });
                 let param_locals = params.clone();
                 let params = params
                     .iter()
                     .map(|local_id| self.hir.local(*local_id).name.clone())
                     .collect();
                 let lowered_body =
-                    (!*is_move && capture_bindings.len() == captures.len()).then(|| {
-                        Box::new(self.lower_closure_body(
-                            expr.span,
-                            capture_bindings.clone(),
-                            param_locals.clone(),
-                            *body,
-                        ))
-                    });
+                    (move_captures_lowerable && capture_bindings.len() == captures.len()).then(
+                        || {
+                            Box::new(self.lower_closure_body(
+                                expr.span,
+                                capture_bindings.clone(),
+                                param_locals.clone(),
+                                *body,
+                            ))
+                        },
+                    );
                 let closure = self.body.alloc_closure(ClosureDecl {
                     expr: expr_id,
                     span: expr.span,
@@ -3432,6 +3438,18 @@ impl<'a> BodyBuilder<'a> {
                 if passes_by_value {
                     self.emit_move_clears(current, &arg.value);
                 }
+            }
+        } else {
+            // An indirect call through a callable value has no declaration to read
+            // the parameter list from, so recover it from the callable type: every
+            // callable parameter is passed by value, and the callee owns (and
+            // drops) an owning argument such as a capturing closure value.
+            let param_count = match self.typeck.expr_ty(callee_expr) {
+                Some(ql_typeck::Ty::Callable { params, .. }) => params.len(),
+                _ => 0,
+            };
+            for arg in lowered.iter().take(param_count) {
+                self.emit_move_clears(current, &arg.value);
             }
         }
 
@@ -5221,4 +5239,10 @@ impl<'a> BodyBuilder<'a> {
             ItemKind::ExternBlock(_) => "extern".to_owned(),
         }
     }
+}
+
+/// P2b1：可安全按位复制进闭包 env 的「无析构标量」集合
+/// （Int/UInt/I8..I64/ISize/USize/F32/F64/Bool）。
+fn is_plain_scalar_ty(ty: &ql_typeck::Ty) -> bool {
+    ty.is_numeric() || ty.is_bool()
 }

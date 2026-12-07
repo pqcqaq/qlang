@@ -1134,8 +1134,8 @@ return match caller() {
 }
 
 #[test]
-fn dedupes_cleanup_and_capturing_closure_value_lowering_diagnostics() {
-    let messages = emit_error(
+fn lowers_move_scalar_capturing_closure_with_defer() {
+    let rendered = emit(
         r#"
 extern "c" fn first()
 
@@ -1148,28 +1148,8 @@ return capture()
 "#,
     );
 
-    assert_eq!(
-        messages
-            .iter()
-            .filter(|message| {
-                message.as_str()
-                    == "LLVM IR backend foundation does not support cleanup lowering yet"
-            })
-            .count(),
-        0
-    );
-    assert_eq!(
-        messages
-            .iter()
-            .filter(|message| {
-                message.as_str()
-                    == "cannot lower this capturing closure yet: the LLVM IR backend supports immutable captures of same-function bindings, function parameters, `String`s, and task handles; `move` closures and closures that capture mutable or pattern-bound locals are not supported yet"
-            })
-            .count(),
-        1
-    );
-    assert!(messages.iter().all(|message| {
-        !message.contains("could not resolve LLVM type for local")
-            && !message.contains("could not infer LLVM type for MIR local")
-    }));
+    assert!(rendered.contains("__closure0__callable_env"));
+    assert!(rendered.contains("call void @first()"));
+    assert!(!rendered.contains("does not support cleanup lowering yet"));
+    assert!(!rendered.contains("cannot lower this capturing closure"));
 }

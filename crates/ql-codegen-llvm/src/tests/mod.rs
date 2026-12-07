@@ -75,6 +75,7 @@ fn analyze_diagnostics(source: &str) -> Vec<String> {
 }
 
 mod basics;
+mod escaping_closures;
 mod callable_values;
 mod cleanup;
 mod literals;
