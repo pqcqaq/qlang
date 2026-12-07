@@ -7192,7 +7192,30 @@ impl<'a> Checker<'a> {
         // The running result is the type plus the flow that produced it: an arm that never falls
         // through contributes no value, so it unifies as a bottom value instead of `Void`.
         let mut result: Option<(Ty, ControlFlowSummary)> = None;
+        // 不可达分支检测：只做保守情形 —— 前一个无守卫分支是 catch-all，或重复
+        // 出现同一个字面量值。保守是刻意的：这里漏报只会少一条 warning，误报会
+        // 让合法程序带错，所以不尝试完整的覆盖矩阵。
+        let mut covered_values: Vec<String> = Vec::new();
+        let mut covered_all_values = false;
         for arm in arms {
+            if arm.guard.is_none() {
+                let arm_span = self.module.pattern(arm.pattern).span;
+                let value_key = self.single_value_pattern_key(arm.pattern);
+                let duplicate = value_key
+                    .as_ref()
+                    .is_some_and(|key| covered_values.contains(key));
+                if covered_all_values || duplicate {
+                    self.diagnostics.push(
+                        Diagnostic::warning("unreachable pattern: an earlier arm already covers this value".to_owned())
+                            .with_label(Label::new(arm_span).with_message("this arm can never run"))
+                            .with_note("remove the arm or make the earlier arm narrower".to_owned()),
+                    );
+                }
+                if let Some(key) = value_key {
+                    covered_values.push(key);
+                }
+                covered_all_values |= self.pattern_is_irrefutable(arm.pattern);
+            }
             self.bind_pattern(arm.pattern, value_ty);
             if let Some(guard) = arm.guard {
                 self.check_bool_condition(guard, "match guard");
@@ -7535,6 +7558,63 @@ impl<'a> Checker<'a> {
             PatternKind::Path(_) => true,
             _ => self.pattern_is_total(pattern_id),
         }
+    }
+
+    /// 把只能匹配单个常量值的模式映射成去重键，用于不可达分支检测。
+    ///
+    /// 只覆盖字面量与解析到常量的路径模式；其它形状返回 `None`，让检查保持保守。
+    fn single_value_pattern_key(&self, pattern_id: PatternId) -> Option<String> {
+        match &self.module.pattern(pattern_id).kind {
+            PatternKind::Integer(value) => Some(format!("int:{value}")),
+            PatternKind::String(value) => Some(format!("str:{value}")),
+            PatternKind::Bool(value) => Some(format!("bool:{value}")),
+            PatternKind::Path(_) => {
+                if let Some(value) = self.path_pattern_bool_literal(pattern_id) {
+                    Some(format!("bool:{value}"))
+                } else if let Some(value) = self.path_pattern_int_literal(pattern_id) {
+                    Some(format!("int:{value}"))
+                } else {
+                    self.path_pattern_string_literal(pattern_id)
+                        .map(|value| format!("str:{value}"))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Report whether a pattern accepts every value of its scrutinee type without
+    /// any test. This is stricter than [`Self::pattern_is_total`]: enum variants
+    /// are refutable even when their payload shape is fully listed, so only
+    /// bindings, wildcards, and destructuring patterns of plain structs and
+    /// tuples built from irrefutable sub-patterns qualify.
+    fn pattern_is_irrefutable(&self, pattern_id: PatternId) -> bool {
+        match &self.module.pattern(pattern_id).kind {
+            PatternKind::Binding(_) | PatternKind::Wildcard => true,
+            PatternKind::Tuple(items) | PatternKind::Array(items) => {
+                items.iter().all(|item| self.pattern_is_irrefutable(*item))
+            }
+            PatternKind::Struct { fields, .. } => {
+                !self.pattern_root_is_enum_variant(pattern_id)
+                    && fields
+                        .iter()
+                        .all(|field| self.pattern_is_irrefutable(field.pattern))
+            }
+            PatternKind::TupleStruct { .. }
+            | PatternKind::Integer(_)
+            | PatternKind::String(_)
+            | PatternKind::Bool(_)
+            | PatternKind::NoneLiteral
+            | PatternKind::Path(_) => false,
+        }
+    }
+
+    /// Report whether a struct pattern names an enum variant rather than a plain
+    /// struct: enum variants are refutable even when every field is listed.
+    fn pattern_root_is_enum_variant(&self, pattern_id: PatternId) -> bool {
+        self.resolution
+            .pattern_resolution(pattern_id)
+            .and_then(|resolution| self.item_id_for_value_resolution(resolution))
+            .is_some_and(|item_id| matches!(&self.module.item(item_id).kind, ItemKind::Enum(_)))
     }
 
     /// Report whether a pattern accepts every value of its scrutinee type.
