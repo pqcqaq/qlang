@@ -2408,6 +2408,7 @@ impl<'a> QueryIndexBuilder<'a> {
             ExprKind::Call { callee, args } => {
                 self.index_call_hierarchy_site(expr_id, *callee);
                 self.index_expr_use(*callee);
+                self.index_named_call_arguments(*callee, args);
                 for arg in args {
                     match arg {
                         ql_hir::CallArg::Positional(expr) => self.index_expr_use(*expr),
@@ -2640,6 +2641,119 @@ impl<'a> QueryIndexBuilder<'a> {
             return self.method_defs.get(&target).cloned();
         }
         None
+    }
+
+    /// Look up the HIR [`Function`] behind a [`FunctionRef`] without panicking
+    /// on references that do not point at a function body.
+    fn hir_function(&self, function_ref: FunctionRef) -> Option<&Function> {
+        match function_ref {
+            FunctionRef::Item(item_id) => match &self.module.item(item_id).kind {
+                ItemKind::Function(function) => Some(function),
+                _ => None,
+            },
+            FunctionRef::TraitMethod { item, index } => match &self.module.item(item).kind {
+                ItemKind::Trait(trait_decl) => trait_decl.methods.get(index),
+                _ => None,
+            },
+            FunctionRef::ImplMethod { item, index } => match &self.module.item(item).kind {
+                ItemKind::Impl(impl_block) => impl_block.methods.get(index),
+                _ => None,
+            },
+            FunctionRef::ExtendMethod { item, index } => match &self.module.item(item).kind {
+                ItemKind::Extend(extend_block) => extend_block.methods.get(index),
+                _ => None,
+            },
+            FunctionRef::ExternBlockMember { block, index } => {
+                match &self.module.item(block).kind {
+                    ItemKind::ExternBlock(extern_block) => extern_block.functions.get(index),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Map a call callee expression to the HIR function it resolves to.
+    fn function_ref_for_callee(&self, callee_expr_id: ExprId) -> Option<FunctionRef> {
+        if let Some(function_ref) = self.typeck.call_target(callee_expr_id) {
+            return Some(function_ref);
+        }
+        let callee = self.module.expr(callee_expr_id);
+        match &callee.kind {
+            ExprKind::Name(_) => match self.resolution.expr_resolution(callee_expr_id)? {
+                ValueResolution::Function(function_ref) => Some(*function_ref),
+                _ => None,
+            },
+            ExprKind::Member { .. } => {
+                let MemberTarget::Method(target) = self.typeck.member_target(callee_expr_id)?
+                else {
+                    return None;
+                };
+                match &self.module.item(target.item_id).kind {
+                    ItemKind::Impl(_) => Some(FunctionRef::ImplMethod {
+                        item: target.item_id,
+                        index: target.method_index,
+                    }),
+                    ItemKind::Extend(_) => Some(FunctionRef::ExtendMethod {
+                        item: target.item_id,
+                        index: target.method_index,
+                    }),
+                    ItemKind::Trait(_) => Some(FunctionRef::TraitMethod {
+                        item: target.item_id,
+                        index: target.method_index,
+                    }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Index named-argument labels as parameter occurrences.
+    ///
+    /// `place(x: 1, y: 2)` spells the parameter name at the call site; without
+    /// this the label is plain text, so hover and go-to-definition on it do
+    /// nothing.
+    fn index_named_call_arguments(&mut self, callee_expr_id: ExprId, args: &[ql_hir::CallArg]) {
+        if !args
+            .iter()
+            .any(|arg| matches!(arg, ql_hir::CallArg::Named { .. }))
+        {
+            return;
+        }
+        let Some(function_ref) = self.function_ref_for_callee(callee_expr_id) else {
+            return;
+        };
+        let Some(function) = self.hir_function(function_ref) else {
+            return;
+        };
+        let Some(scope) = self.resolution.function_scope(function.span) else {
+            return;
+        };
+        let mut occurrences = Vec::new();
+        for arg in args {
+            let ql_hir::CallArg::Named {
+                name, name_span, ..
+            } = arg
+            else {
+                continue;
+            };
+            let Some(param_index) = function.params.iter().position(|param| match param {
+                Param::Regular(regular) => regular.name == *name,
+                Param::Receiver(_) => false,
+            }) else {
+                continue;
+            };
+            let binding = ParamBinding {
+                scope,
+                index: param_index,
+            };
+            if let Some(symbol) = self.param_defs.get(&binding).cloned() {
+                occurrences.push((*name_span, symbol));
+            }
+        }
+        for (span, symbol) in occurrences {
+            self.push_occurrence(span, &symbol);
+        }
     }
 
     fn enclosing_function_selection_span(&self, expr_id: ExprId) -> Option<Span> {
