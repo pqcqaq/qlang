@@ -33,6 +33,13 @@ use selfhost.frontend.span.Span as Span
 use selfhost.frontend.span.eof_span as span_eof_span
 use selfhost.frontend.span.line_record as span_line_record
 use selfhost.frontend.span.span_text as span_span_text
+use selfhost.frontend.span.line_col_text as span_impl_line_col
+use selfhost.frontend.span.line_count as span_impl_line_count
+use selfhost.frontend.span.line_start_at as span_impl_line_start
+use selfhost.frontend.span.line_table as span_impl_line_table
+use selfhost.frontend.span.lines_count as span_impl_lines_count
+use selfhost.frontend.span.locate_text as span_impl_locate_text
+use selfhost.frontend.span.slice_for_line as span_impl_slice_line
 use selfhost.frontend.token.Token as Token
 use selfhost.frontend.token.TokenKind as TokenKind
 use selfhost.frontend.token.eof_token as token_eof_token
@@ -164,4 +171,43 @@ pub fn punctuation_kind(text: StringView) -> Option[TokenKind] {
 
 pub fn is_valid_identifier(text: StringView) -> Bool {
     return token_is_valid_identifier(text)
+}
+
+// ---- span base layer: line tables and byte-offset positions ----------------
+
+/// The number of tabulated line starts, the count of the span stage's `LINE`
+/// rows (`1` for the empty source).
+pub fn span_line_count(source: String) -> Int {
+    return span_impl_line_count(source)
+}
+
+/// Byte offset at which one-based `line` starts, or `-1` when it has none.
+pub fn span_line_start(source: String, line: Int) -> Int {
+    return span_impl_line_start(source, line)
+}
+
+/// The `line:column` rendering of one byte offset (the oracle `span=l:c` arm).
+pub fn span_line_col(source: String, offset: Int) -> String {
+    return span_impl_line_col(source, offset)
+}
+
+/// The `line:column-line:column` rendering of a byte range.
+pub fn span_locate_text(source: String, start: Int, end: Int) -> String {
+    return span_impl_locate_text(source, start, end)
+}
+
+/// One line with Rust `str::lines` semantics; the empty string when the line
+/// does not exist (the line terminator and its preceding `\r` are dropped).
+pub fn span_slice_line(source: String, line: Int) -> String {
+    return span_impl_slice_line(source, line)
+}
+
+/// The number of lines Rust `str::lines` would yield.
+pub fn span_lines_count(source: String) -> Int {
+    return span_impl_lines_count(source)
+}
+
+/// The whole span stage block: one `LINE idx=N start=OFFSET` row per line.
+pub fn span_line_table(source: String) -> String {
+    return span_impl_line_table(source)
 }
