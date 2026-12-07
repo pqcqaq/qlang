@@ -68,7 +68,7 @@ MinGW 的 GNU ld 不认这个参数（报 `cannot find /EXPORT:q_add`），所�
 
 别的入口形状是诊断而不是崩溃：两个参数但不是 `argc`/`argv` 这一对（`Int` + `*mut *mut U8`）报 ``entry function `main` must take no parameters or exactly `argc: Int, argv: *mut *mut U8` in the P4 backend foundation``；`async fn main` 带参数报 ``entry function `main` cannot take `argc`/`argv` parameters when it is `async` in the P4 backend foundation``（2026-12-05 实测，都是 `Span` 指在 `main` 上的 `error:`）。
 
-## 平台与裸机（S5.0 → S5.3）
+## 平台与裸机（S5.0 → S5.3b1）
 
 代码生成与驱动已平台参数化：`PlatformSpec`（`crates/ql-codegen-llvm/src/platform.rs`）描述 triple、datalayout、指针宽度与 ABI 字宽，`Platform`（`crates/ql-driver/src/platform.rs`）在其上加 clang 目标参数、启动源码、链接脚本与产物扩展名。
 
@@ -76,10 +76,10 @@ CLI：`--platform <host|thumbv7m>`、`--linker-script`、`--link-arg`（可重�
 
 `--platform thumbv7m` 的 IR 只多出 `target triple = "thumbv7m-none-unknown-eabi"` 与 `target datalayout = "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"` 两行；ABI v1.3 把运行期 `usize` 固定为 64 位（`i64`），`Int`/`ISize`/enum tag/`String` 长度保持 64 位，`String` 布局按指针宽度推导（两种平台都是 `16/8`）。宿主 IR 逐字节不变：103/103 宿主金样一致，220 个 `fixtures/codegen/pass/*.ql` 中 215 个可单文件重建的与基线 `983cf53a` 逐字节相同（其余 5 个库模式 fixture 在基线与 S5.0 上同样报缺少 `main`，行为未变）。证据：`crates/ql-cli/tests/codegen_bare_platform_ir.rs`。
 
-`--emit exe` + `--platform thumbv7m` 会产出 ELF32 ARM 可执行文件（默认扩展名 `.elf`），启动链路由 `platform/bare/*.c` 与 `platform/bare/link.ld` 提供（向量表、`.data`/`.bss` 初始化、freestanding `mem*`、semihosting `SYS_EXIT_EXTENDED` 退出）。`fn main() -> Int` 的返回值直接成为 QEMU 进程退出码。**S5.3 起执行已验证**（2026-12-07，QEMU 6.2 `mps2-an385`，WSL2 用户态 QEMU）：`return 42` → 42、`go`/`join`/`scope` 程序 → 0、`return 1` → 1，各连续 3 次；负控（把槽 11/14 改回 `Default_Handler` 再链接）退 1。并发程序按能力自动链接 `ql-runtime` 的 `thumbv7m-none-eabi` 静态库（`--no-default-features --features bare`），`platform/bare/vectors.c` 把槽 11/14 接到运行时的 `SVC_Handler`/`PendSV_Handler`。证据：`crates/ql-cli/tests/bare_fiber_executable.rs`（`#[ignore]`：链接用例 + 设 `QLANG_QEMU` 时的 QEMU 用例）、`platform/bare/qemu-smoke.sh`（缺 QEMU 时 SKIP）；命令与退出码约定见 [`platforms.md`](/design/platforms)。
+`--emit exe` + `--platform thumbv7m` 会产出 ELF32 ARM 可执行文件（默认扩展名 `.elf`），启动链路由 `platform/bare/*.c` 与 `platform/bare/link.ld` 提供（向量表、`.data`/`.bss` 初始化、freestanding `mem*`、semihosting `SYS_EXIT_EXTENDED` 退出）。`fn main() -> Int` 的返回值直接成为 QEMU 进程退出码。**S5.3 起执行已验证**（2026-12-07，QEMU 6.2 `mps2-an385`，WSL2 用户态 QEMU）：`return 42` → 42、`go`/`join`/`scope` 程序 → 0、`return 1` → 1，各连续 3 次；负控（把槽 11/14 改回 `Default_Handler` 再链接）退 1。并发程序按能力自动链接 `ql-runtime` 的 `thumbv7m-none-eabi` 静态库（`--no-default-features --features bare`），`platform/bare/vectors.c` 把槽 11/14 接到运行时的 `SVC_Handler`/`PendSV_Handler`。**S5.3b1 起 MMIO 与真实中断也已被执行验证**：向量表扩到 48 项（槽 24 = `Timer0_IRQHandler`，`platform/bare/timer0.c` 登记进 `BARE_BOOT_SOURCES`），六组 QEMU 矩阵（MMIO 正/负、Timer0 ISR 唤醒 parked fiber、NC1、NC2、修复前 R1 回归）全部三通道（exit/stderr/serial）通过；修复了运行时 R1（ISR 上下文用 handler MSP 采样栈水位导致假"栈溢出"，改用被打断线程 PSP + 32 字节硬件帧）。证据：`crates/ql-cli/tests/bare_fiber_executable.rs`（`#[ignore]`：链接用例 + 设 `QLANG_QEMU` 时的 QEMU 用例）、`crates/ql-runtime/tests/bare_qemu_matrix.rs`（`#[ignore]`）、`platform/bare/qemu-matrix.ps1`、`platform/bare/qemu-smoke.sh`（缺 QEMU 时 SKIP）；命令与退出码约定见 [`platforms.md`](/design/platforms) §6.1/§6.3。
 
 
-已知残留：裸机 `main(argc, argv)` 没有受支持语义（未加诊断）；`__aeabi_ldivmod`/`__aeabi_uldivmod` 未提供，运行期 i64 除法在链接期报未定义符号；无堆、单核 M:1 纤程调度（宿主独有的 `fiber-chan`/`fiber-atomic`/`fiber-thread`/`fiber-io` 在裸机链接前给出可读诊断，不再落到 `undefined symbol`）、ISR 里不允许 `go`；裸机 runtime 没有 `malloc`/`_write`，`std.out` 不可用（执行断言只能靠退出码）；MPU 未配置；ISR 里 wake 任务经 PendSV 的路径只有 S5.2 程序化测试，QEMU 里没有真实中断源。
+已知残留：裸机 `main(argc, argv)` 没有受支持语义（未加诊断）；`__aeabi_ldivmod`/`__aeabi_uldivmod` 未提供，运行期 i64 除法在链接期报未定义符号；无堆、单核 M:1 纤程调度（宿主独有的 `fiber-chan`/`fiber-atomic`/`fiber-thread`/`fiber-io` 在裸机链接前给出可读诊断，不再落到 `undefined symbol`）、ISR 里不允许 `go`；裸机 runtime 没有 `malloc`/`_write`，`std.out` 不可用（S5.3b1 起矩阵断言 exit/stderr/serial 三通道，不再只看退出码）；MPU/栈哨兵未配置；ISR 里 wake 任务经 PendSV 的路径已由 S5.3b1 的 Timer0 真实中断在 QEMU 上验证（NC1/NC2 证明唤醒来自 `qlrt_task_wake` 而非中断本身）；设备 IRQ 优先级必须低于 PendSV（`0x80` vs `0xE0`）靠约定、无运行时校验。
 
 `struct` 按值传参可生成可执行文件。实测 `Point` 参数 + `--emit exe` 构建成功。
 
