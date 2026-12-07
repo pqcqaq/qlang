@@ -639,6 +639,9 @@ fn concurrent_large_reads_are_served_by_the_bounded_pool() {
     }
 
     let before = qlrt_io_worker_reads();
+    // 池在第一个作业投递时惰性创建；先取一次，后面用它证明大读不会把池撑大。
+    // SAFETY: 查询受控 worker 池的线程数是纯读取，无前置条件。
+    let workers_before = unsafe { qlrt_thread_workers() };
     let jobs: Vec<LargeReadJob> = files
         .iter()
         .map(|file| LargeReadJob::new(*file, LARGE_READ_BYTES))
@@ -669,6 +672,14 @@ fn concurrent_large_reads_are_served_by_the_bounded_pool() {
     assert!(
         (2..=4).contains(&workers),
         "受控 worker 池必须有界（2–4 个线程），实际 {workers}"
+    );
+    assert_eq!(
+        workers, workers_before,
+        "大读复用既有池，不得为读单开线程（池大小必须不变）"
+    );
+    assert!(
+        WRITERS > workers,
+        "8 个并发大读 > {workers} 个 worker：多出来的作业应在队列里积压排队，而不是丢件"
     );
     for file in &files {
         assert_eq!(unsafe { qlrt_io_pending(*file) }, 0, "完成后没有在途 I/O");
