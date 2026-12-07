@@ -45,6 +45,9 @@ use selfhost.frontend.token.TokenKind as TokenKind
 use selfhost.frontend.token.eof_token as token_eof_token
 use selfhost.frontend.token.token_kind_name as token_token_kind_name
 use selfhost.frontend.token.{is_valid_identifier as token_is_valid_identifier, keyword_kind as token_keyword_kind, punctuation_kind as token_punctuation_kind, token_kind_at as token_token_kind_at}
+use selfhost.frontend.ast.{arena_binary_op_code as ast_impl_binary_op_code, arena_binary_op_name as ast_impl_binary_op_name, arena_kind_count as ast_impl_kind_count, arena_kind_name_at as ast_impl_kind_name_at, arena_len as ast_impl_arena_len, arena_new as ast_impl_arena_new, arena_release as ast_impl_arena_release, arena_receiver_name as ast_impl_receiver_name, arena_unary_op_code as ast_impl_unary_op_code, arena_unary_op_name as ast_impl_unary_op_name, arena_vis_name as ast_impl_vis_name}
+use selfhost.frontend.ast.{arena_node_add_flag as ast_impl_node_add_flag, arena_node_aux_span_end as ast_impl_node_aux_span_end, arena_node_aux_span_start as ast_impl_node_aux_span_start, arena_node_child_at as ast_impl_node_child_at, arena_node_child_count as ast_impl_node_child_count, arena_node_child_label as ast_impl_node_child_label, arena_node_detail as ast_impl_node_detail, arena_node_flags as ast_impl_node_flags, arena_node_has_flag as ast_impl_node_has_flag, arena_node_kind_index as ast_impl_node_kind_index, arena_node_kind_name as ast_impl_node_kind_name, arena_node_name as ast_impl_node_name, arena_node_new as ast_impl_node_new, arena_node_push_child as ast_impl_node_push_child, arena_node_set_aux_span as ast_impl_node_set_aux_span, arena_node_set_detail as ast_impl_node_set_detail, arena_node_set_flags as ast_impl_node_set_flags, arena_node_set_name as ast_impl_node_set_name, arena_node_set_span as ast_impl_node_set_span, arena_node_set_text as ast_impl_node_set_text, arena_node_span_end as ast_impl_node_span_end, arena_node_span_start as ast_impl_node_span_start, arena_node_text as ast_impl_node_text, arena_node_valid as ast_impl_node_valid}
+use selfhost.frontend.ast.{flag_async as ast_impl_flag_async, flag_bool_value as ast_impl_flag_bool_value, flag_data as ast_impl_flag_data, flag_extern as ast_impl_flag_extern, flag_for_await as ast_impl_flag_for_await, flag_format_string as ast_impl_flag_format_string, flag_is_align as ast_impl_flag_is_align, flag_move_closure as ast_impl_flag_move_closure, flag_mutable as ast_impl_flag_mutable, flag_opaque as ast_impl_flag_opaque, flag_pointer_const as ast_impl_flag_pointer_const, flag_public as ast_impl_flag_public, flag_rest as ast_impl_flag_rest, flag_terminated as ast_impl_flag_terminated, flag_unsafe as ast_impl_flag_unsafe}
 use selfhost.frontend.lexer.LexOutput as LexOutput
 use selfhost.frontend.lexer.lex_error_code as lexer_lex_error_code
 use selfhost.frontend.lexer.lex_new as lexer_lex_new
@@ -225,4 +228,274 @@ pub fn lex_new() -> LexOutput {
 /// The dump diagnostic code of lex error `index` (`E-LEX-N`, one-based).
 pub fn lex_error_code(index: Int) -> String {
     return lexer_lex_error_code(index)
+}
+
+// ---- ast arena layer: frozen DP2 arena and node accessors ------------------
+//
+// The arena is allocated by `ast_arena_new` and exposed as an opaque handle so
+// the package root never has to name the arena struct (it stays private to
+// `selfhost.frontend.ast`, which is frozen once P1 lands). Ids are `Int`; `-1`
+// is the "none" id. Every mutator returns the value it set (`Bool`) or the id
+// it created (`Int`).
+
+/// Allocates an empty arena; empty pointer when the allocation failed.
+pub fn ast_arena_new() -> *mut U8 {
+    return ast_impl_arena_new()
+}
+
+/// Releases every block the arena owns. `0` on success, `-1` for an empty
+/// handle.
+pub fn ast_arena_free(arena: *mut U8) -> Int {
+    return ast_impl_arena_release(arena)
+}
+
+/// Number of allocated node slots (also the id the next node will get).
+pub fn ast_arena_len(arena: *mut U8) -> Int {
+    return ast_impl_arena_len(arena)
+}
+
+/// Whether `id` names a live node slot.
+pub fn ast_node_valid(arena: *mut U8, id: Int) -> Bool {
+    return ast_impl_node_valid(arena, id)
+}
+
+/// Appends a node of kind-table index `kind`; returns its id, `-1` on failure.
+pub fn ast_node_new(arena: *mut U8, kind: Int, start: Int, end: Int) -> Int {
+    return ast_impl_node_new(arena, kind, start, end)
+}
+
+/// Kind-table index of the node's kind; `-1` when the id is invalid.
+pub fn ast_node_kind(arena: *mut U8, id: Int) -> Int {
+    return ast_impl_node_kind_index(arena, id)
+}
+
+/// Dump spelling of the node's kind (`Path`, `ExprBinary`, ...).
+pub fn ast_node_kind_name(arena: *mut U8, id: Int) -> String {
+    return ast_impl_node_kind_name(arena, id)
+}
+
+/// Byte start of the node's span.
+pub fn ast_node_start(arena: *mut U8, id: Int) -> Int {
+    return ast_impl_node_span_start(arena, id)
+}
+
+/// Byte end of the node's span.
+pub fn ast_node_end(arena: *mut U8, id: Int) -> Int {
+    return ast_impl_node_span_end(arena, id)
+}
+
+/// Rewrites the node's byte span.
+pub fn ast_node_set_span(arena: *mut U8, id: Int, start: Int, end: Int) -> Bool {
+    return ast_impl_node_set_span(arena, id, start, end)
+}
+
+/// Byte start of the node's auxiliary span (name/field/alias position).
+pub fn ast_node_aux_start(arena: *mut U8, id: Int) -> Int {
+    return ast_impl_node_aux_span_start(arena, id)
+}
+
+/// Byte end of the node's auxiliary span.
+pub fn ast_node_aux_end(arena: *mut U8, id: Int) -> Int {
+    return ast_impl_node_aux_span_end(arena, id)
+}
+
+/// Rewrites the node's auxiliary span.
+pub fn ast_node_set_aux_span(arena: *mut U8, id: Int, start: Int, end: Int) -> Bool {
+    return ast_impl_node_set_aux_span(arena, id, start, end)
+}
+
+/// Interned name (`""` when absent): identifier, field name, op spelling.
+pub fn ast_node_name(arena: *mut U8, id: Int) -> String {
+    return ast_impl_node_name(arena, id)
+}
+
+/// Interned text (`""` when absent): literal text, ABI, array length.
+pub fn ast_node_text(arena: *mut U8, id: Int) -> String {
+    return ast_impl_node_text(arena, id)
+}
+
+/// Sets the interned name from `name`; the arena keeps its own copy.
+pub fn ast_node_set_name(arena: *mut U8, id: Int, name: String) -> Bool {
+    return ast_impl_node_set_name(arena, id, name)
+}
+
+/// Sets the interned text from `text`; the arena keeps its own copy.
+pub fn ast_node_set_text(arena: *mut U8, id: Int, text: String) -> Bool {
+    return ast_impl_node_set_text(arena, id, text)
+}
+
+/// Raw flag word of the node.
+pub fn ast_node_flags(arena: *mut U8, id: Int) -> Int {
+    return ast_impl_node_flags(arena, id)
+}
+
+/// Replaces the whole flag word.
+pub fn ast_node_set_flags(arena: *mut U8, id: Int, flags: Int) -> Bool {
+    return ast_impl_node_set_flags(arena, id, flags)
+}
+
+/// Sets one flag bit, keeping the others.
+pub fn ast_node_add_flag(arena: *mut U8, id: Int, flag: Int) -> Bool {
+    return ast_impl_node_add_flag(arena, id, flag)
+}
+
+/// Whether one flag bit is set.
+pub fn ast_node_has_flag(arena: *mut U8, id: Int, flag: Int) -> Bool {
+    return ast_impl_node_has_flag(arena, id, flag)
+}
+
+/// Small non-boolean payload (group size, segment count, variant count).
+pub fn ast_node_detail(arena: *mut U8, id: Int) -> Int {
+    return ast_impl_node_detail(arena, id)
+}
+
+/// Replaces the small non-boolean payload.
+pub fn ast_node_set_detail(arena: *mut U8, id: Int, detail: Int) -> Bool {
+    return ast_impl_node_set_detail(arena, id, detail)
+}
+
+/// Number of direct children in insertion order.
+pub fn ast_node_child_count(arena: *mut U8, id: Int) -> Int {
+    return ast_impl_node_child_count(arena, id)
+}
+
+/// Child node id at `index`; `-1` when out of range.
+pub fn ast_node_child_at(arena: *mut U8, id: Int, index: Int) -> Int {
+    return ast_impl_node_child_at(arena, id, index)
+}
+
+/// Child path label at `index` (`path`, `generic.0`, ...); `""` out of range.
+pub fn ast_node_child_label(arena: *mut U8, id: Int, index: Int) -> String {
+    return ast_impl_node_child_label(arena, id, index)
+}
+
+/// Appends a labelled child edge; returns the edge id, `-1` on failure.
+pub fn ast_node_push_child(arena: *mut U8, id: Int, label: String, child: Int) -> Int {
+    return ast_impl_node_push_child(arena, id, label, child)
+}
+
+/// Variant count of the frozen node-kind table (79).
+pub fn ast_kind_count() -> Int {
+    return ast_impl_kind_count()
+}
+
+/// Whether `index` names a kind in the frozen table.
+pub fn ast_kind_at(index: Int) -> Option[Int] {
+    if index < 0 {
+        return Option.None
+    }
+    if index >= ast_impl_kind_count() {
+        return Option.None
+    }
+    return Option.Some(index)
+}
+
+/// Dump spelling at table `index`; `""` outside the table.
+pub fn ast_kind_name_at(index: Int) -> String {
+    return ast_impl_kind_name_at(index)
+}
+
+/// Code of binary operator spelling `text`; `0` when unknown.
+pub fn ast_binary_op_code(text: StringView) -> Int {
+    return ast_impl_binary_op_code(text)
+}
+
+/// Dump spelling of binary operator code; `""` when unknown.
+pub fn ast_binary_op_name(code: Int) -> String {
+    return ast_impl_binary_op_name(code)
+}
+
+/// Code of unary operator spelling `text`; `0` when unknown.
+pub fn ast_unary_op_code(text: StringView) -> Int {
+    return ast_impl_unary_op_code(text)
+}
+
+/// Dump spelling of unary operator code; `""` when unknown.
+pub fn ast_unary_op_name(code: Int) -> String {
+    return ast_impl_unary_op_name(code)
+}
+
+/// Receiver dump spelling (1..5); `""` when unknown.
+pub fn ast_receiver_name(code: Int) -> String {
+    return ast_impl_receiver_name(code)
+}
+
+/// `public`/`private` from the public bit.
+pub fn ast_vis_name(flags: Int) -> String {
+    return ast_impl_vis_name(flags)
+}
+
+/// Flag bit: `pub` item or field.
+pub fn ast_flag_public() -> Int {
+    return ast_impl_flag_public()
+}
+
+/// Flag bit: `async fn`.
+pub fn ast_flag_async() -> Int {
+    return ast_impl_flag_async()
+}
+
+/// Flag bit: `unsafe` item or constructor.
+pub fn ast_flag_unsafe() -> Int {
+    return ast_impl_flag_unsafe()
+}
+
+/// Flag bit: `let mut` / `var` statement.
+pub fn ast_flag_mutable() -> Int {
+    return ast_impl_flag_mutable()
+}
+
+/// Flag bit: format-string literal.
+pub fn ast_flag_format_string() -> Int {
+    return ast_impl_flag_format_string()
+}
+
+/// Flag bit: `move` closure.
+pub fn ast_flag_move_closure() -> Int {
+    return ast_impl_flag_move_closure()
+}
+
+/// Flag bit: terminated expression statement (`;`).
+pub fn ast_flag_terminated() -> Int {
+    return ast_impl_flag_terminated()
+}
+
+/// Flag bit: `extern` struct/enum.
+pub fn ast_flag_extern() -> Int {
+    return ast_impl_flag_extern()
+}
+
+/// Flag bit: `data` struct/enum.
+pub fn ast_flag_data() -> Int {
+    return ast_impl_flag_data()
+}
+
+/// Flag bit: opaque type alias.
+pub fn ast_flag_opaque() -> Int {
+    return ast_impl_flag_opaque()
+}
+
+/// Flag bit: struct pattern with `..`.
+pub fn ast_flag_rest() -> Int {
+    return ast_impl_flag_rest()
+}
+
+/// Flag bit: `const` pointer type.
+pub fn ast_flag_pointer_const() -> Int {
+    return ast_impl_flag_pointer_const()
+}
+
+/// Flag bit: `align_of` instead of `size_of`.
+pub fn ast_flag_is_align() -> Int {
+    return ast_impl_flag_is_align()
+}
+
+/// Flag bit: `for ... await`.
+pub fn ast_flag_for_await() -> Int {
+    return ast_impl_flag_for_await()
+}
+
+/// Flag bit: boolean literal / pattern value.
+pub fn ast_flag_bool_value() -> Int {
+    return ast_impl_flag_bool_value()
 }
