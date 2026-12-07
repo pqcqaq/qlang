@@ -19,6 +19,10 @@
 - 绿度：`ql test stdlib` **29 passed / 0 failed**（运行时静态库自动链接）、`ql check stdlib` 0、`ql check --sync-interfaces stdlib` 22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`。
 - 错误枚举 5 个（`IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError`），均带 `code(&self) -> Int`（码表见错误契约文档）。
 
+## `AsyncFile` 大缓冲读的注意点（2026-12-07 补充）
+
+- `std.io.AsyncFile.read` 的**结果**是异步交付的（完成包 + fiber park/wake，ABI 不变），但**提交**发生在 fiber 线程上：大缓冲 `ReadFile` 在返回 `ERROR_IO_PENDING` 之前可能先同步拷贝，实测 512 MiB 单次读把该 fiber 拖住 154–167 ms（64 MiB 17–19 ms、4 KiB 1–2 ms）。P1 之前大读应走 `spawn_blocking`——完全让出的 worker 路径，512 MiB 时 ticker `max_gap` 仅 1 ms；这也是 S4.5 对旧 `File` 大 IO 的 B2 改造所用的同一条池化路径——或分块读。机制与完成包收取时机的权威说明见 [concurrency.md](../design/concurrency.md) 的 IO-02 与 §11.5。
+
 ## 曾经漂移过的地方（避免再犯）
 
 - 旧文本引用 `docs/reference/standard-library.md` 但文件不存在（本页补上指针）。

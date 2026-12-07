@@ -317,11 +317,20 @@ ABI 侧因此补了借用式入口 `qlrt_thread_spawn_blocking_borrowed`，并�
   （Linux epoll/io_uring）留到 P4**，因此 `AsyncFile` 今天在 Linux 上是“正确但不异步”的。
   能力采集把 `qlrt_io_*` 识别成 capability `fiber-io`，`ql runtime` 输出对应
   `runtime requirement`。
-- **IO-02 完成时序。** 句柄关联完成端口后立刻打开
+- **IO-02 完成时序（2026-12-07 实测订正）。** 句柄关联完成端口后立刻打开
   `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`：`ReadFile`/`WriteFile` 直接返回 TRUE 的操作
-  **不投递完成包**，结果就地返回、不阻塞；只有 `ERROR_IO_PENDING` 才把在途计数 +1 并
-  `sched::block_on_io`。命中缓存页时走前者（多数情况）。收包侧 `GetOverlappedResult` 读
-  结果后推进 `position`、在途计数 -1、`deliver_wake` 对应 fiber；一次 pump 的等待上限是
+  **不投递完成包**，只有 `ERROR_IO_PENDING` 才把在途计数 +1 并 `sched::block_on_io`。
+  但这只省掉「完成包 + 调度器往返」，**提交阶段并不零阻塞**：`ReadFile` 在把请求交给
+  内核时可能先在调用线程上同步拷贝缓冲区（缓存页命中、或大缓冲的内联拷贝），完成或
+  挂起之后才返回。实测（`target/afprobe`，单次读，读发生在 fiber 内）：512 MiB 该
+  fiber 停顿 **154–167 ms**（同线程 ticker 的 `max_gap` 129–156 ms）、64 MiB
+  **17–19 ms**、4 KiB **1–2 ms**；同机改走 `spawn_blocking` 读 512 MiB 时 ticker
+  `max_gap` 仅 1 ms（完全让出）。所以 `AsyncFile.read` 的准确契约是「结果异步交付、
+  提交可能同步阻塞」，**ABI 不变**（仍是 v1.5 的 56 个符号）；P1 之前大读应走 worker
+  路径或分块读。收包侧 `GetOverlappedResult` 读结果后推进 `position`、在途计数 -1、
+  `deliver_wake` 对应 fiber；另注意**完成包收取时机**：pump 只在没有任何可运行上下文时
+  才 `GetQueuedCompletionStatus`，与纯计算 fiber 并发时完成包可能迟迟不取（§11.5 表第
+  4 行），所以「异步完成」也不等于「完成延迟可控」。一次 pump 的等待上限是
   `PUMP_SLICE`（2 ms），避免 I/O 等待饿死通道/worker 分支。
 - **IO-03 一次一个在途操作、句柄线程亲和。** `AsyncFile` 在 QL 侧是 move-only 所有者类型，
   同一时刻不可能有两个上下文合法操作同一句柄；完成回调据此无条件写回 `position`。文件
@@ -560,8 +569,11 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
   **3 passed**。
 - **已知限制。** `AsyncFile` 一次只允许一个在途操作（不共享句柄）；`close` 不代为 cancel——
   仍有在途 I/O 时直接 trap，调用方须先 `cancel` 并等挂起 fiber 返回；没有真正的“超时取消”
-  （耐心窗口只报诊断）；`flush` 是同步等待；Linux 上语义正确但不异步；同步后端里
-  `pending` 恒 0、`cancel` 恒成功空操作；M:N 评估（S4.4）已完成、结论为不实施，S4.1 已收尾（§11.6）。
+  （耐心窗口只报诊断）；`flush` 是同步等待；**大缓冲读的提交在 fiber 线程上可能同步拷贝**
+  （512 MiB 停顿 154–167 ms、64 MiB 17–19 ms、4 KiB 1–2 ms，见 IO-02 与 §11.5 表第 4 行），
+  `AsyncFile` 只保证完成异步，P1 之前大读应走 `spawn_blocking` 或分块；Linux 上语义正确但
+  不异步；同步后端里 `pending` 恒 0、`cancel` 恒成功空操作；M:N 评估（S4.4）已完成、结论为
+  不实施，S4.1 已收尾（§11.6）。
 
 ### 11.6 S4.1 落地说明（`std.sync`，实测于 2026-12-07）
 
@@ -630,12 +642,16 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
   | 根 fiber 在可运行 fiber 存在时 `yield` | **63 ms** 后才回到根（S-05：不抢占、无 FIFO 公平性） |
 
   第 1 行与第 2 行是**已知限制而不是回归**：`File` 是冻结的 `fopen` 面（§11.5
-  「旧 `File` 零改动」），fiber 内调用它会在 M:1 调度器上硬卡整条线程；需要重叠
-  时必须用 `AsyncFile` 或 `spawn_blocking`。第 4 行的「不重叠」同样是已知限制：
-  `sched.rs` 的 pump 只在没有可运行上下文时才收完成包，纯计算 fiber 会饿死
-  reactor，S4.3 的加法式设计不承诺 compute/IO overlap（M:N 评估 S4.4 的结论也是
-  不实施）。第 6 行的 63 ms 来自 S-05（`yield` 只把自己放回队尾、不保证公平）。
-  这些数字是本机（debug 构建的 ql-runtime 静态库）的观测值，不是可移植承诺。
+  「旧 `File` 零改动」），fiber 内调用它会在 M:1 调度器上硬卡整条线程；需要**完全
+  让出**时必须用 `spawn_blocking`（S4.5 对旧 `File` 大 IO 的 B2 改造走同一条 worker
+  池路径）。`AsyncFile` **不能**替代这一点：它只保证结果异步交付，大缓冲的 `ReadFile`
+  提交仍可能先在 fiber 线程上同步拷贝（见 IO-02；512 MiB 停顿 154–167 ms、64 MiB
+  17–19 ms、4 KiB 1–2 ms，2026-12-07 实测），P1 之前大读应走 worker 或分块。第 4 行的
+  「不重叠」同样是已知限制：`sched.rs` 的 pump 只在没有可运行上下文时才收完成包，纯
+  计算 fiber 会饿死 reactor（这也是大读完成延迟不可控的另一面），S4.3 的加法式设计不
+  承诺 compute/IO overlap（M:N 评估 S4.4 的结论也是不实施）。第 6 行的 63 ms 来自 S-05
+  （`yield` 只把自己放回队尾、不保证公平）。这些数字是本机（debug 构建的 ql-runtime
+  静态库）的观测值，不是可移植承诺。
 
 ### 11.7 S5.3a-MMIO 落地说明（宿主面，实测于 2026-12-07）
 
