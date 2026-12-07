@@ -2069,6 +2069,13 @@ fn project_executable_examples_build_and_run() {
             project_relative: "ramdon_tests/executable_examples/162_hashmap_string_keys",
             expected_exit: 42,
         },
+        // 泛型容器：`HashMap[K, V]` 的符号表用法（120 个 String 键，哈希/比较/
+        // 释放都是调用方传进来的函数值；跨包泛型实例化走依赖接口复核）。
+        ProjectExecutableExampleCase {
+            name: "hashmap_generic_symbol_table",
+            project_relative: "ramdon_tests/executable_examples/170_hashmap_generic_symbol_table",
+            expected_exit: 42,
+        },
         // strutil：`std.string` 词法面（find/slice/trim 的字节偏移契约）。
         ProjectExecutableExampleCase {
             name: "string_lexer_scan",

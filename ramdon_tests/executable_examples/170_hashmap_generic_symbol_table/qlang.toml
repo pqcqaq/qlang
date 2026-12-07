@@ -1,0 +1,9 @@
+[package]
+name = "examples.hashmap-generic-symbol-table"
+
+[dependencies]
+"std.hashmap" = "../../../stdlib/packages/hashmap"
+"std.io" = "../../../stdlib/packages/io"
+"std.option" = "../../../stdlib/packages/option"
+"std.string" = "../../../stdlib/packages/string"
+"std.strconv" = "../../../stdlib/packages/strconv"
