@@ -114,7 +114,7 @@ pub fn collect_overload_selections(source: &str) -> Vec<OverloadSelection> {
 }
 
 pub fn analyze_package(path: &Path) -> Result<PackageAnalysis, PackageAnalysisError> {
-    analyze_package_with_source_overrides(path, |_, _| None)
+    analyze_package_with_source_overrides(path, |_, _, _| None)
 }
 
 /// Analyze one package, letting `override_source` supply an alternative copy of a
@@ -130,7 +130,7 @@ pub fn analyze_package(path: &Path) -> Result<PackageAnalysis, PackageAnalysisEr
 /// detail of the checks, not part of the module.
 pub fn analyze_package_with_source_overrides(
     path: &Path,
-    override_source: impl Fn(&ProjectManifest, &str) -> Option<String>,
+    override_source: impl Fn(&ProjectManifest, &Path, &str) -> Option<String>,
 ) -> Result<PackageAnalysis, PackageAnalysisError> {
     let manifest = load_project_manifest(path).map_err(PackageAnalysisError::Project)?;
     let files = collect_package_sources(&manifest).map_err(PackageAnalysisError::Project)?;
@@ -159,7 +159,7 @@ pub fn analyze_package_with_source_overrides(
             }
         };
         if analysis.has_errors()
-            && override_source_clears_errors(&override_source, &manifest, &source)
+            && override_source_clears_errors(&override_source, &manifest, &file, &source)
         {
             sources.push(source);
             modules.push(PackageModuleAnalysis {
@@ -255,11 +255,12 @@ pub fn analyze_package_with_source_overrides(
 /// Whether the override copy of `source` analyzes cleanly, so the reported
 /// errors are only the ones the missing dependency declarations cause.
 fn override_source_clears_errors(
-    override_source: &impl Fn(&ProjectManifest, &str) -> Option<String>,
+    override_source: &impl Fn(&ProjectManifest, &Path, &str) -> Option<String>,
     manifest: &ProjectManifest,
+    module_path: &Path,
     source: &str,
 ) -> bool {
-    let Some(overridden) = override_source(manifest, source) else {
+    let Some(overridden) = override_source(manifest, module_path, source) else {
         return false;
     };
     if overridden == source {

@@ -181,7 +181,7 @@ fn emit_package_interface_path_impl(
                 continue;
             }
         };
-        if analysis.has_errors() && !override_analysis_is_clean(&manifest, &source) {
+        if analysis.has_errors() && !override_analysis_is_clean(&manifest, &file, &source) {
             if report_failure {
                 print_diagnostics(&file, &source, analysis.diagnostics());
             }
@@ -292,11 +292,17 @@ fn record_first_failing_path(slot: &mut Option<PathBuf>, path: &Path) {
     }
 }
 
-/// Whether `source` fails only because its dependency declarations are missing:
-/// the module analyzes cleanly once `ql build`'s dependency bridge is applied.
-fn override_analysis_is_clean(manifest: &ql_project::ProjectManifest, source: &str) -> bool {
-    crate::cli_analysis::dependency_aware_source_clears_errors(
+/// Whether `source` fails only because it needs another module's declaration:
+/// the module analyzes cleanly once `ql build`'s same-package sibling merge and
+/// dependency bridge are applied.
+fn override_analysis_is_clean(
+    manifest: &ql_project::ProjectManifest,
+    module_path: &Path,
+    source: &str,
+) -> bool {
+    crate::cli_analysis::analysis_override_source_clears_errors(
         manifest.manifest_path.as_path(),
+        module_path,
         source,
     )
 }
