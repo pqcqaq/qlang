@@ -2431,6 +2431,11 @@ impl<'a> QueryIndexBuilder<'a> {
                     if let MemberTarget::Field(target) = target {
                         self.record_field_type_definition_occurrence(target, *field_span);
                     }
+                } else if let Some(object_ty) = self.typeck.expr_ty(*object)
+                    && let ql_typeck::Ty::TaskHandle(output) = object_ty
+                    && let Some(symbol) = self.task_handle_member_symbol(field, output, *field_span)
+                {
+                    self.push_occurrence(*field_span, &symbol);
                 } else if matches!(self.module.expr(*object).kind, ExprKind::Name(_))
                     && let Some(resolution) = self.resolution.expr_resolution(expr_id)
                     && let Some(item_id) = self.enum_item_for_value_resolution(resolution)
@@ -2484,7 +2489,7 @@ impl<'a> QueryIndexBuilder<'a> {
                 self.index_expr_use(*right);
             }
             ExprKind::Unary { expr, .. } | ExprKind::Question(expr) => self.index_expr_use(*expr),
-            ExprKind::SizeOf { .. } => {},
+            ExprKind::SizeOf { .. } => {}
         }
     }
 
@@ -3221,6 +3226,21 @@ impl<'a> QueryIndexBuilder<'a> {
     }
 
     fn member_completion_items(&self, object_ty: &ql_typeck::Ty) -> Vec<CompletionItem> {
+        if let ql_typeck::Ty::TaskHandle(output) = object_ty {
+            return self
+                .task_handle_members(output)
+                .into_iter()
+                .map(|(name, detail)| CompletionItem {
+                    label: name.to_owned(),
+                    insert_text: name.to_owned(),
+                    kind: SymbolKind::Method,
+                    detail,
+                    ty: None,
+                    source_package: None,
+                })
+                .collect();
+        }
+
         let ql_typeck::Ty::Item { item_id, .. } = object_ty else {
             return Vec::new();
         };
@@ -3347,6 +3367,44 @@ impl<'a> QueryIndexBuilder<'a> {
                 continue;
             }
             if let Some(symbol) = self.method_defs.get(&targets[0]) {
+                items.push(completion_item_from_symbol(symbol));
+            }
+        }
+    }
+
+    /// Synthesized signatures for the built-in task handle methods.
+    ///
+    /// `go expr` yields a `Task[T]` handle whose `join`/`try_join`/`cancel`
+    /// methods are compiler intrinsics with no HIR declaration, so they are
+    /// described here instead of in `method_defs`.
+    fn task_handle_members(&self, output: &ql_typeck::Ty) -> Vec<(&'static str, String)> {
+        vec![
+            ("join", format!("fn join(self) -> {output}")),
+            ("try_join", format!("fn try_join(self) -> Option[{output}]")),
+            ("cancel", "fn cancel(self) -> Void".to_owned()),
+        ]
+    }
+
+    fn task_handle_member_symbol(
+        &self,
+        name: &str,
+        output: &ql_typeck::Ty,
+        span: Span,
+    ) -> Option<SymbolData> {
+        let (member_name, detail) = self
+            .task_handle_members(output)
+            .into_iter()
+            .find(|(member_name, _)| *member_name == name)?;
+        Some(SymbolData {
+            key: SymbolKey::DefinitionSpan(span),
+            kind: SymbolKind::Method,
+            name: member_name.to_owned(),
+            detail,
+            ty: None,
+            definition_span: None,
+        })
+    }
+
                 items.push(completion_item_from_symbol(symbol));
             }
         }
