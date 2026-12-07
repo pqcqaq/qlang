@@ -22,7 +22,6 @@
 //!    1 字节单元会在写内存之前 trap，而不是静默越界。
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
-use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, Ordering, fence};
 
 use super::trap;
@@ -307,10 +306,4 @@ pub unsafe extern "C" fn qlrt_atomic_store_ptr(cell: *mut u8, value: *mut u8, or
 pub unsafe extern "C" fn qlrt_atomic_fence(order: i32) {
     let order = ordering(order, "a fence");
     fence(order);
-}
-
-/// 便于调试：把 `std::ptr::null_mut` 的导入显式用上（避免 cfg 差异告警）。
-#[allow(dead_code)]
-fn _null() -> *mut u8 {
-    ptr::null_mut()
 }

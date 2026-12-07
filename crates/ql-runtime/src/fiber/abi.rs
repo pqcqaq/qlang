@@ -2,29 +2,21 @@
 //!
 //! 所有入口都要求调用方是当前线程上的执行上下文；跨线程使用句柄属于未定义行为
 //! （S0 是单线程 M:1，文档中明确禁止）。签名与语义见 `crates/ql-runtime/task.md`。
+//!
+//! 15 个 `qlrt_task_*` / `qlrt_scope_*` 入口的文档与签名由共享宏
+//! `fiber/abi_macro.rs` 生成（与裸机 `fiber/bare/abi.rs` 逐字同源），本文件只写
+//! 宿主特有的函数体，外加文件 I/O ABI。
 
 use super::io;
 use super::sched;
 use super::stack::DEFAULT_STACK_SIZE;
-use super::task::{QlScope, QlTask};
+use super::task::{QlScope, QlTask, Thunk};
 
-/// 创建任务并立即入就绪队列（不切换），句柄归调用方所有（detached）。
-///
-/// `thunk(env, out)` 在 fiber 上运行；`env` 会按 `env_size` 拷贝一份，`out` 是
-/// 零初始化的 `out_size` 字节结果缓冲。`stack_size == 0` 使用默认 16 KiB。
-/// 语句形式 `go` 请用 [`qlrt_scope_spawn`]（任务挂到 nursery，由 scope 负责 join）。
-///
-/// # Safety
-///
-/// `env` 在 `env_size > 0` 时必须可读；`thunk` 必须有效。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_spawn(
-    thunk: extern "C" fn(*mut u8, *mut u8),
-    env: *const u8,
-    env_size: usize,
-    out_size: usize,
-    stack_size: usize,
-) -> *mut QlTask {
+include!("abi_macro.rs");
+
+// ---- 任务 ABI：15 个符号（文档与签名见 fiber/abi_macro.rs） ----
+
+qlrt_task_abi!(usize; task_spawn = (thunk, env, env_size, out_size, stack_size) {
     let stack_size = if stack_size == 0 {
         DEFAULT_STACK_SIZE
     } else {
@@ -32,25 +24,9 @@ pub unsafe extern "C" fn qlrt_task_spawn(
     };
     // SAFETY: 由调用方保证 env/thunk 有效；栈大小在 Stack::allocate 内钳制。
     unsafe { sched::spawn(thunk, env, env_size, out_size, stack_size, false) }
-}
+});
 
-/// 创建任务并挂到最内层 nursery 作用域：`qlrt_scope_exit` 时统一 join + free。
-///
-/// 这是语句形式 `go`（fire-and-forget，但受作用域约束）的入口。它不在最初约定的
-/// 17 个 ABI 符号里，是为了让 `qlrt_task_spawn` 保持"句柄归调用方"的干净语义；
-/// 句柄形式 `let t = go` 使用 `qlrt_task_spawn`。没有活动作用域时本调用直接 trap。
-///
-/// # Safety
-///
-/// 同 [`qlrt_task_spawn`]。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_scope_spawn(
-    thunk: extern "C" fn(*mut u8, *mut u8),
-    env: *const u8,
-    env_size: usize,
-    out_size: usize,
-    stack_size: usize,
-) -> *mut QlTask {
+qlrt_task_abi!(usize; scope_spawn = (thunk, env, env_size, out_size, stack_size) {
     let stack_size = if stack_size == 0 {
         DEFAULT_STACK_SIZE
     } else {
@@ -58,141 +34,24 @@ pub unsafe extern "C" fn qlrt_scope_spawn(
     };
     // SAFETY: 同 qlrt_task_spawn；attach_to_scope 由 spawn 内部校验作用域存在。
     unsafe { sched::spawn(thunk, env, env_size, out_size, stack_size, true) }
-}
+});
 
-/// 等待任务结束并返回结果缓冲；重复 join 会 trap。
-///
-/// # Safety
-///
-/// `task` 必须来自 `qlrt_task_spawn` 且尚未释放。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_join(task: *mut QlTask) -> *mut u8 {
-    unsafe { sched::join(task) }
-}
-
-/// 非阻塞查询任务是否已结束。
-///
-/// # Safety
-///
-/// 同 `qlrt_task_join`。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_try_join(task: *mut QlTask) -> bool {
-    unsafe { sched::try_join(task) }
-}
-
-/// 结果缓冲指针；任务未结束时返回 null。
-///
-/// # Safety
-///
-/// 同 `qlrt_task_join`。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_result(task: *mut QlTask) -> *mut u8 {
-    unsafe { sched::result(task) }
-}
-
-/// 释放已完成任务；scope 挂靠的任务由 scope 负责释放。
-///
-/// # Safety
-///
-/// 释放后句柄不得再被使用。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_free(task: *mut QlTask) {
-    unsafe { sched::free(task) }
-}
-
-/// 设置协作式取消标志（不会中断正在运行的 fiber）。
-///
-/// # Safety
-///
-/// 同 `qlrt_task_join`。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_cancel(task: *mut QlTask) {
-    unsafe { sched::cancel(task) }
-}
-
-/// 读取协作式取消标志。
-///
-/// # Safety
-///
-/// 同 `qlrt_task_join`。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_cancelled(task: *mut QlTask) -> bool {
-    unsafe { sched::cancelled(task) }
-}
-/// 转后台：把任务所有权交给运行时，结果丢弃，结束后由运行时释放。
-///
-/// 这是 A-03 里 `try_join` 未完成分支、`cancel` 与 `std.task.detach` 共用的
-/// 落点。已结束的任务在这里立即释放；未结束的任务从 nursery 摘除并标记
-/// detached，之后**不得**再 join / free / cancel。
-///
-/// # Safety
-///
-/// `task` 必须是存活句柄；调用后句柄即失效。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_detach(task: *mut QlTask) {
-    unsafe { sched::detach(task) }
-}
-
-/// 协作式让出 CPU：当前 fiber 排到就绪队列尾部。
-///
-/// # Safety
-///
-/// 必须在运行时上下文（根上下文或 fiber）中调用。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_yield() {
-    unsafe { sched::yield_now() }
-}
-
-/// 当前 fiber 句柄；根上下文（非 fiber 代码）返回 null。
-///
-/// # Safety
-///
-/// 无额外约束；返回的句柄只在本次执行期间有效。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_self() -> *mut QlTask {
-    sched::current()
-}
-
-/// 挂起当前 fiber，直到被 `qlrt_task_wake` 唤醒；对根上下文是错误。
-///
-/// # Safety
-///
-/// 必须在 fiber 上调用；根上下文调用会 trap。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_park() {
-    unsafe { sched::park() }
-}
-
-/// 唤醒被 park 的 fiber；对已完成任务是无操作。
-///
-/// # Safety
-///
-/// `task` 必须是存活句柄。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_task_wake(task: *mut QlTask) {
-    unsafe { sched::wake(task) }
-}
-
-/// 打开一个 nursery 作用域，其内 spawn 的任务在 `qlrt_scope_exit` 时统一 join。
-///
-/// # Safety
-///
-/// 无额外约束；返回的句柄必须交给配对的 `qlrt_scope_exit`。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_scope_enter() -> *mut QlScope {
-    sched::scope_enter()
-}
-
-/// 关闭最内层作用域：按 spawn 顺序 join 并释放其内任务。
-///
-/// # Safety
-///
-/// `scope` 必须来自 `qlrt_scope_enter`、且是当前上下文最内层未关闭的作用域。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn qlrt_scope_exit(scope: *mut QlScope) {
+qlrt_task_abi!(usize; task_join = (task) { unsafe { sched::join(task) } });
+qlrt_task_abi!(usize; task_try_join = (task) { unsafe { sched::try_join(task) } });
+qlrt_task_abi!(usize; task_result = (task) { unsafe { sched::result(task) } });
+qlrt_task_abi!(usize; task_free = (task) { unsafe { sched::free(task) } });
+qlrt_task_abi!(usize; task_cancel = (task) { unsafe { sched::cancel(task) } });
+qlrt_task_abi!(usize; task_cancelled = (task) { unsafe { sched::cancelled(task) } });
+qlrt_task_abi!(usize; task_detach = (task) { unsafe { sched::detach(task) } });
+qlrt_task_abi!(usize; task_yield = { unsafe { sched::yield_now() } });
+qlrt_task_abi!(usize; task_self = { sched::current() });
+qlrt_task_abi!(usize; task_park = { unsafe { sched::park() } });
+qlrt_task_abi!(usize; task_wake = (task) { unsafe { sched::wake(task) } });
+qlrt_task_abi!(usize; scope_enter = { sched::scope_enter() });
+qlrt_task_abi!(usize; scope_exit = (scope) {
     // SAFETY: 空句柄走统一的可读陷阱，不会解引用。
     unsafe { sched::scope_exit(scope) }
-}
+});
 
 // ============================================================================
 // 文件 I/O ABI（S4.3）

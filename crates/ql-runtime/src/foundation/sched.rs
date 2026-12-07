@@ -26,7 +26,7 @@ use core::fmt;
 use super::ring::ReadyRing;
 use super::stack_pool::StackPoolError;
 use super::task_table::{
-    NO_SCOPE, NO_STACK, NO_TASK, QlTask, TaskState, TaskTable, TaskTableError, Waiter,
+    NO_SCOPE, NO_STACK, NO_TASK, QlTask, TaskState, TaskTable, TaskTableError, Thunk, Waiter,
 };
 
 /// 一次调度决策的结果。
@@ -518,7 +518,7 @@ impl<const TASKS: usize, const ENV_BYTES: usize, const OUT_BYTES: usize, const S
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn spawn(
         &mut self,
-        thunk: extern "C" fn(*mut u8, *mut u8),
+        thunk: Thunk,
         env: *const u8,
         env_size: usize,
         out_size: usize,

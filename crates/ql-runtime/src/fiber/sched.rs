@@ -23,7 +23,7 @@ use std::time::Instant;
 use super::io;
 use super::owner;
 use super::switch;
-use super::task::{QlScope, QlTask, TaskState, Waiter};
+use super::task::{QlScope, QlTask, TaskState, Thunk, Waiter};
 use super::trap;
 
 /// 所有上下文都阻塞在通道上时，给跨线程投递留的耐心窗口。
@@ -132,7 +132,7 @@ fn with_scopes<R>(function: impl FnOnce(&mut Vec<*mut QlScope>) -> R) -> R {
 ///
 /// `env` 在 `env_size > 0` 时必须可读；`thunk` 必须有效。
 pub(crate) unsafe fn spawn(
-    thunk: extern "C" fn(*mut u8, *mut u8),
+    thunk: Thunk,
     env: *const u8,
     env_size: usize,
     out_size: usize,
@@ -303,16 +303,29 @@ fn deadlock_trap_with(hint: &str) -> ! {
     trap::trap(&message)
 }
 
-/// 切到 `next` 并等它切回来；返回时当前上下文已恢复运行。
-unsafe fn switch_to(next: Next) {
-    let previous = current();
-    let (to_sp, new_current) = match next {
+/// 解析切换目标：把目标 fiber 标成 Running，并取出它的栈指针与新的 `CURRENT`。
+///
+/// 返回 `(to_sp, new_current)`；`Next::Root` 的栈指针取自 thread-local `ROOT_SP`，
+/// 新 `CURRENT` 为 null。两条切换路径共用同一份目标解析（热路径，逐字等价）。
+///
+/// # Safety
+///
+/// `next` 必须是调度器刚选出的目标；目标 fiber（若有）在本线程仍然存活。
+unsafe fn resolve_target(next: Next) -> (*mut u8, *mut QlTask) {
+    match next {
         Next::Fiber(task) => {
             unsafe { (*task).state = TaskState::Running };
             (unsafe { (*task).sp }, task)
         }
         Next::Root => (ROOT_SP.with(Cell::get), ptr::null_mut()),
-    };
+    }
+}
+
+/// 切到 `next` 并等它切回来；返回时当前上下文已恢复运行。
+unsafe fn switch_to(next: Next) {
+    let previous = current();
+    // SAFETY: next 是刚选出的目标；目标 fiber 在本线程存活。
+    let (to_sp, new_current) = unsafe { resolve_target(next) };
     CURRENT.with(|slot| slot.set(new_current));
     with_state(|state| state.stats.context_switches += 1);
     let from_sp: *mut *mut u8 = if previous.is_null() {
@@ -370,13 +383,8 @@ unsafe fn check_stack_guard(task: *mut QlTask, site: &str) {
 
 /// 已结束 fiber 的收尾路径：切走之后永不再回来。
 unsafe fn switch_away_from_finished(finished: *mut QlTask, next: Next) -> ! {
-    let (to_sp, new_current) = match next {
-        Next::Fiber(task) => {
-            unsafe { (*task).state = TaskState::Running };
-            (unsafe { (*task).sp }, task)
-        }
-        Next::Root => (ROOT_SP.with(Cell::get), ptr::null_mut()),
-    };
+    // SAFETY: next 是刚选出的目标；目标 fiber 在本线程存活。
+    let (to_sp, new_current) = unsafe { resolve_target(next) };
     CURRENT.with(|slot| slot.set(new_current));
     with_state(|state| state.stats.context_switches += 1);
     // SAFETY: 保存区写到即将废弃的任务结构里，不会再被恢复。

@@ -43,6 +43,10 @@ pub(crate) enum Waiter {
     Fiber(*mut QlTask),
 }
 
+/// 任务体签名：codegen 传入的 `thunk(env, out)`；`env` 是环境拷贝，`out` 是结果
+/// 缓冲。宿主与裸机（`foundation::task_table::Thunk`）逐字同形。
+pub(crate) type Thunk = extern "C" fn(*mut u8, *mut u8);
+
 /// 面向 codegen 的不透明任务句柄。
 pub struct QlTask {
     pub(crate) magic: u64,
@@ -53,7 +57,7 @@ pub struct QlTask {
     pub(crate) sp: *mut u8,
     pub(crate) stack: Stack,
     pub(crate) stack_reclaimed: bool,
-    pub(crate) thunk: extern "C" fn(*mut u8, *mut u8),
+    pub(crate) thunk: Thunk,
     /// env 字节的私有拷贝（thunk 的第一个参数）。
     pub(crate) env: *mut u8,
     pub(crate) env_size: usize,
@@ -94,7 +98,7 @@ impl QlTask {
     /// - `env` 在 `env_size > 0` 时必须指向至少 `env_size` 字节可读内存；
     /// - `thunk` 必须是非空、有效的 C-ABI 函数指针。
     pub(crate) unsafe fn create(
-        thunk: extern "C" fn(*mut u8, *mut u8),
+        thunk: Thunk,
         env: *const u8,
         env_size: usize,
         out_size: usize,

@@ -32,12 +32,12 @@
 //! 时切换（B-03）。其余 ABI 入口在 ISR 里会给出 "must run in task context"
 //! 诊断（B-04）。
 //!
-//! # 平台集成缺口
+//! # 平台集成
 //!
-//! [`switch::SVC_Handler`] / [`switch::PendSV_Handler`] 是强符号，但向量表由
-//! 平台切片 `platform/bare/vectors.c` 提供（目前槽 11/14 仍指向
-//! `Default_Handler`）。S5.2 的运行时侧已就位，端到端接线需要在平台切片把这两个
-//! 槽改成 `SVC_Handler` / `PendSV_Handler`（本次改动范围只允许 `crates/ql-runtime`）。
+//! [`switch::SVC_Handler`] / [`switch::PendSV_Handler`] 是强符号，向量表由平台
+//! 切片 `platform/bare/vectors.c` 提供：槽 11 指向 `SVC_Handler`、槽 14 指向
+//! `PendSV_Handler`（S5.3b1 起已接线），因此显式切换与 PendSV 延迟切换端到端
+//! 可用。
 
 #![allow(dead_code)]
 

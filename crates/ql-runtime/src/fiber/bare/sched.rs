@@ -35,7 +35,7 @@ use crate::foundation::sched::{
 };
 use crate::foundation::stack_pool::{StackHandle, StackPool};
 use crate::foundation::switch_frame::{self, SOFTWARE_SAVE_AREA_BYTES};
-use crate::foundation::task_table::{NO_SCOPE, NO_STACK, NO_TASK, QlTask};
+use crate::foundation::task_table::{NO_SCOPE, NO_STACK, NO_TASK, QlTask, Thunk};
 
 use super::switch;
 use super::trap;
@@ -338,7 +338,7 @@ fn install_deferred_preemption(state: &mut BareState) {
 /// `stack_size` 是宿主的 ABI 参数；裸机栈容量是构建期常量，只接受 `0`（默认）
 /// 或不超过 `QL_BARE_STACK_BYTES` 的值，超限直接 trap 而不是静默钳制。
 pub(crate) unsafe fn spawn(
-    thunk: extern "C" fn(*mut u8, *mut u8),
+    thunk: Thunk,
     env: *const u8,
     env_size: u64,
     out_size: u64,

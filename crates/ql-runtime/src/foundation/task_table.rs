@@ -47,6 +47,9 @@ pub(crate) enum Waiter {
     Task(u16),
 }
 
+/// 任务体签名：平台后端传入的 `thunk(env, out)`；与宿主 `fiber::task::Thunk` 同形。
+pub(crate) type Thunk = extern "C" fn(*mut u8, *mut u8);
+
 /// 裸机任务记录。所有容量都来自编译期常量，记录本身可平凡复制（静态表用）。
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -56,7 +59,7 @@ pub struct QlTask<const ENV_BYTES: usize, const OUT_BYTES: usize> {
     /// 稳定递增的任务编号（诊断用，只增不减）。
     pub(crate) id: u64,
     /// 任务体。
-    pub(crate) thunk: Option<extern "C" fn(*mut u8, *mut u8)>,
+    pub(crate) thunk: Option<Thunk>,
     /// env 负载的静态副本。
     pub(crate) env: [u8; ENV_BYTES],
     /// env 有效字节数。
@@ -229,7 +232,7 @@ impl<const TASKS: usize, const ENV_BYTES: usize, const OUT_BYTES: usize>
     /// `env_size > 0` 时 `env` 必须可读 `env_size` 字节。
     pub(crate) unsafe fn allocate(
         &mut self,
-        thunk: extern "C" fn(*mut u8, *mut u8),
+        thunk: Thunk,
         env: *const u8,
         env_size: usize,
         out_size: usize,
