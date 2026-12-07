@@ -1,8 +1,8 @@
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -25,6 +25,17 @@ use crate::{replace_file_atomically, write_file_atomically};
 
 const BUILD_OUTPUT_LOCK_TIMEOUT: Duration = Duration::from_secs(120);
 const BUILD_OUTPUT_LOCK_RETRY: Duration = Duration::from_millis(25);
+/// 无 owner 元数据的锁目录（旧版本 ql 或创建者被强杀）需要先观察一段时间，
+/// 避免误抢「刚 create_dir、owner 文件还没落盘」的活锁。
+const BUILD_OUTPUT_LOCK_UNOWNED_GRACE: Duration = Duration::from_secs(30);
+/// 锁目录内记录持有者 pid / 进程启动指纹 / 产物路径的元数据文件名。
+const BUILD_OUTPUT_LOCK_OWNER_FILE: &str = "owner";
+/// 跨进程回收遗留锁时使用的旁路抢占文件名后缀。
+const BUILD_OUTPUT_LOCK_RECLAIM_MARKER_SUFFIX: &str = ".reclaim";
+/// 允许测试/CI 覆写锁等待上限，默认 120s。
+const BUILD_OUTPUT_LOCK_TIMEOUT_ENV: &str = "QLANG_BUILD_OUTPUT_LOCK_TIMEOUT_MS";
+/// 打开后向 stderr 打印遗留锁回收摘要，默认静默。
+const BUILD_OUTPUT_LOCK_DIAGNOSTICS_ENV: &str = "QLANG_BUILD_OUTPUT_LOCK_DIAGNOSTICS";
 
 #[derive(Debug)]
 struct BuildCodegenPreparation {
@@ -786,80 +797,519 @@ fn emit_build_artifact(
     }
 }
 
+/// 构建产物写锁。
+///
+/// 互斥载体仍是「原子创建锁目录」：`fs::create_dir` 成功即代表持锁，`Drop` 先删
+/// 目录内的 `owner` 元数据再删目录本身。这样锁的生命周期严格等于 guard 的生命周期，
+/// 不需要额外的文件句柄；代价是进程被强杀（SIGKILL / 任务管理器结束 / agent 超时
+/// 杀进程）时锁目录会留下，所以下面增加了「owner 元数据 + 进程探活 + 回收」：
+/// 只有确认持有者进程已退出（或 pid 被复用）才回收遗留锁，绝不在持有者存活时抢锁。
 pub struct BuildOutputLock {
-    path: PathBuf,
+    /// 锁目录路径（目录存在即表示锁被占用）。
+    lock_path: PathBuf,
+}
+
+/// 锁持有者元数据，写在锁目录内的 `owner` 文件里。
+///
+/// 它只用于「探活 + 诊断」，本身不提供互斥：即使写失败/被截断，另一个进程也只会
+/// 走「无 owner 宽限期」的保守分支，不会因此同时拿到同一产物的写权限。
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct BuildOutputLockOwner {
+    pid: u32,
+    /// 进程启动时间指纹（Windows 为 FILETIME 创建时间，Linux 为 /proc/<pid>/stat
+    /// 的 starttime）。0 表示当前平台采集不到，此时只能按 pid 探活。
+    process_start_token: u64,
+    /// 目标产物路径，超时诊断里必须带上，方便定位是哪次构建没放锁。
+    artifact_path: PathBuf,
+    created_unix_seconds: u64,
+}
+
+impl BuildOutputLockOwner {
+    fn for_current_process(artifact_path: &Path) -> Self {
+        Self {
+            pid: std::process::id(),
+            process_start_token: process_probe::process_start_token(),
+            artifact_path: artifact_path.to_path_buf(),
+            created_unix_seconds: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn write_to(&self, lock_dir: &Path) -> io::Result<()> {
+        let contents = format!(
+            "pid={}\nprocess_start={}\ncreated_unix={}\nartifact={}\n",
+            self.pid,
+            self.process_start_token,
+            self.created_unix_seconds,
+            self.artifact_path.display()
+        );
+        fs::write(lock_dir.join(BUILD_OUTPUT_LOCK_OWNER_FILE), contents)
+    }
+
+    fn read_from(lock_dir: &Path) -> Option<Self> {
+        let contents = fs::read_to_string(lock_dir.join(BUILD_OUTPUT_LOCK_OWNER_FILE)).ok()?;
+        let mut pid = None;
+        let mut process_start_token = 0_u64;
+        let mut created_unix_seconds = 0_u64;
+        let mut artifact_path = None;
+        for line in contents.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key {
+                "pid" => pid = value.trim().parse::<u32>().ok(),
+                "process_start" => {
+                    process_start_token = value.trim().parse::<u64>().ok().unwrap_or_default()
+                }
+                "created_unix" => {
+                    created_unix_seconds = value.trim().parse::<u64>().ok().unwrap_or_default()
+                }
+                "artifact" => artifact_path = Some(PathBuf::from(value)),
+                _ => {}
+            }
+        }
+        Some(Self {
+            pid: pid?,
+            process_start_token,
+            created_unix_seconds,
+            artifact_path: artifact_path?,
+        })
+    }
+
+    /// 诊断描述：pid 与产物路径是定位「谁没放锁」的关键信息，缺一不可。
+    fn describe(&self) -> String {
+        format!(
+            "holder pid={} (process start token {}, artifact `{}`, locked at unix {}s)",
+            self.pid,
+            self.process_start_token,
+            self.artifact_path.display(),
+            self.created_unix_seconds
+        )
+    }
+}
+
+/// 进程探活结论。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProcessLiveness {
+    Alive,
+    /// 进程已不存在，或 pid 已被回收给另一个进程（启动指纹不一致）。
+    Dead,
+    /// 无法判定（跨用户、受保护进程、平台不支持）：保守当作存活，避免抢锁。
+    Unknown,
+}
+
+#[cfg(windows)]
+mod process_probe {
+    use std::ffi::c_void;
+    use std::io;
+
+    use super::ProcessLiveness;
+
+    type Handle = *mut c_void;
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> Handle;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn GetCurrentProcess() -> Handle;
+        fn GetProcessTimes(
+            handle: Handle,
+            creation_time: *mut u64,
+            exit_time: *mut u64,
+            kernel_time: *mut u64,
+            user_time: *mut u64,
+        ) -> i32;
+    }
+
+    pub(super) fn process_start_token() -> u64 {
+        creation_token_of(unsafe { GetCurrentProcess() }).unwrap_or_default()
+    }
+
+    pub(super) fn probe_process(pid: u32, recorded_start_token: u64) -> ProcessLiveness {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return match io::Error::last_os_error().raw_os_error() {
+                // 进程存在但无权查询（其他用户 / 受保护进程）：保守视为存活。
+                Some(ERROR_ACCESS_DENIED) => ProcessLiveness::Unknown,
+                // ERROR_INVALID_PARAMETER：pid 对应的进程对象已经不存在。
+                _ => ProcessLiveness::Dead,
+            };
+        }
+        let token = creation_token_of(handle);
+        unsafe { CloseHandle(handle) };
+        match token {
+            None => ProcessLiveness::Unknown,
+            // 启动时间对不上说明 pid 已被复用给别的进程，原持有者早已退出。
+            Some(observed) if recorded_start_token != 0 && observed != recorded_start_token => {
+                ProcessLiveness::Dead
+            }
+            Some(_) => ProcessLiveness::Alive,
+        }
+    }
+
+    fn creation_token_of(handle: Handle) -> Option<u64> {
+        let mut creation = 0_u64;
+        let mut exit = 0_u64;
+        let mut kernel = 0_u64;
+        let mut user = 0_u64;
+        let succeeded =
+            unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) };
+        (succeeded != 0).then_some(creation)
+    }
+}
+
+#[cfg(unix)]
+mod process_probe {
+    use std::fs;
+    use std::io;
+
+    use super::ProcessLiveness;
+
+    const EPERM: i32 = 1;
+    const ESRCH: i32 = 3;
+    /// /proc/<pid>/stat 中 comm 之后 state 是整体第 3 个字段，starttime 是整体第 22 个，
+    /// 也就是 comm 之后的第 20 个（下标 19）。
+    const STARTTIME_FIELD_INDEX_AFTER_COMM: usize = 19;
+
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+
+    pub(super) fn process_start_token() -> u64 {
+        read_process_start_token("self").unwrap_or_default()
+    }
+
+    pub(super) fn probe_process(pid: u32, recorded_start_token: u64) -> ProcessLiveness {
+        let result = unsafe { kill(pid as i32, 0) };
+        if result != 0 {
+            return match io::Error::last_os_error().raw_os_error() {
+                // ESRCH：进程不存在，锁无主。
+                Some(ESRCH) => ProcessLiveness::Dead,
+                // EPERM：进程存在但属于其他用户，读不到启动时间，保守视为存活。
+                Some(EPERM) => ProcessLiveness::Unknown,
+                _ => ProcessLiveness::Unknown,
+            };
+        }
+        if recorded_start_token != 0
+            && let Some(observed) = read_process_start_token(&pid.to_string())
+            && observed != recorded_start_token
+        {
+            return ProcessLiveness::Dead;
+        }
+        ProcessLiveness::Alive
+    }
+
+    fn read_process_start_token(pid: &str) -> Option<u64> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // comm 字段可能是任意内容（含空格和右括号），所以从最后一个 ')' 之后切分。
+        let rest = stat.rsplit_once(')')?.1;
+        rest.split_whitespace()
+            .nth(STARTTIME_FIELD_INDEX_AFTER_COMM)?
+            .parse::<u64>()
+            .ok()
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+mod process_probe {
+    use super::ProcessLiveness;
+
+    pub(super) fn process_start_token() -> u64 {
+        0
+    }
+
+    pub(super) fn probe_process(_pid: u32, _recorded_start_token: u64) -> ProcessLiveness {
+        ProcessLiveness::Unknown
+    }
+}
+
+#[derive(Debug)]
+enum BuildOutputLockObservation {
+    /// 锁目录不存在，可以立即创建。
+    Free,
+    /// 锁仍被持有，或无法判定归属：继续等待。
+    Held { owner: Option<BuildOutputLockOwner> },
+    /// 可以安全回收的遗留锁。
+    Stale {
+        owner: Option<BuildOutputLockOwner>,
+        reason: String,
+    },
+}
+
+fn observe_build_output_lock(lock_dir: &Path) -> BuildOutputLockObservation {
+    let metadata = match fs::metadata(lock_dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return BuildOutputLockObservation::Free;
+        }
+        // 权限等错误无法判定归属：保守等待，避免误删仍在使用的锁。
+        Err(_) => return BuildOutputLockObservation::Held { owner: None },
+    };
+    if !metadata.is_dir() {
+        return BuildOutputLockObservation::Held { owner: None };
+    }
+    let Some(owner) = BuildOutputLockOwner::read_from(lock_dir) else {
+        // 没有可解析的 owner：可能是旧版本 ql 留下的锁目录，或进程在 create_dir 与
+        // 写 owner 之间被强杀。观察 BUILD_OUTPUT_LOCK_UNOWNED_GRACE 后仍无 owner 才
+        // 回收，避免抢走「刚创建、owner 还没写出来」的活锁。
+        let age = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .unwrap_or_default();
+        if age >= BUILD_OUTPUT_LOCK_UNOWNED_GRACE {
+            return BuildOutputLockObservation::Stale {
+                owner: None,
+                reason: format!(
+                    "锁目录缺少 owner 元数据且已存在 {}s（旧版本 ql 遗留，或创建进程被强杀）",
+                    age.as_secs()
+                ),
+            };
+        }
+        return BuildOutputLockObservation::Held { owner: None };
+    };
+    match process_probe::probe_process(owner.pid, owner.process_start_token) {
+        ProcessLiveness::Alive => BuildOutputLockObservation::Held { owner: Some(owner) },
+        ProcessLiveness::Dead => BuildOutputLockObservation::Stale {
+            owner: Some(owner),
+            reason: "锁持有者进程已退出".to_owned(),
+        },
+        // 无法探活（跨用户 / 平台不支持）：保持旧语义等待超时，交给诊断信息提示。
+        ProcessLiveness::Unknown => BuildOutputLockObservation::Held { owner: Some(owner) },
+    }
+}
+
+fn reclaim_marker_path(lock_dir: &Path) -> PathBuf {
+    let parent = lock_dir.parent().unwrap_or_else(|| Path::new("."));
+    let name = lock_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("build-output-lock");
+    parent.join(format!("{name}{BUILD_OUTPUT_LOCK_RECLAIM_MARKER_SUFFIX}"))
+}
+
+/// 回收遗留锁目录。
+///
+/// 跨进程回收必须串行：两个等待者同时删除/重建同一路径会互相踩。这里先用
+/// `create_new` 抢占旁路 marker 文件作为「回收权」，抢到后复核一次判定（期间没有
+/// 其他进程能重建锁目录），只有仍是 Stale/Free 才 `remove_dir_all`，最后释放 marker。
+/// marker 写入者若被强杀，下一个等待者按 pid 探活或宽限期清理 marker，因此 marker
+/// 不会变成新的永久锁。
+fn reclaim_stale_build_output_lock(lock_dir: &Path, reason: &str, holder: Option<&str>) -> bool {
+    let marker_path = reclaim_marker_path(lock_dir);
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker_path)
+    {
+        Ok(mut marker) => {
+            let _ = marker.write_all(std::process::id().to_string().as_bytes());
+            let _ = marker.flush();
+            drop(marker);
+            let reclaimable = !matches!(
+                observe_build_output_lock(lock_dir),
+                BuildOutputLockObservation::Held { .. }
+            );
+            if reclaimable {
+                let _ = fs::remove_dir_all(lock_dir);
+            }
+            let _ = fs::remove_file(&marker_path);
+            if reclaimable && build_output_lock_diagnostics_enabled() {
+                match holder {
+                    // 诊断必须带上持有者 pid 与产物路径，否则运维无法定位是谁没放锁。
+                    Some(holder) => eprintln!(
+                        "note: 回收遗留的 ql 构建锁 `{}`（{}；{holder}）",
+                        lock_dir.display(),
+                        reason
+                    ),
+                    None => eprintln!(
+                        "note: 回收遗留的 ql 构建锁 `{}`（{}）",
+                        lock_dir.display(),
+                        reason
+                    ),
+                }
+            }
+            reclaimable
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            // 另一个进程正在回收（或提交 marker 后崩溃）：清理死 marker 后重试。
+            if reclaim_marker_holder_is_dead(&marker_path) {
+                let _ = fs::remove_file(&marker_path);
+            }
+            false
+        }
+        Err(_) => false,
+    }
+}
+
+fn reclaim_marker_holder_is_dead(marker_path: &Path) -> bool {
+    let age = fs::metadata(marker_path)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .unwrap_or_default();
+    let Ok(contents) = fs::read_to_string(marker_path) else {
+        return age >= BUILD_OUTPUT_LOCK_UNOWNED_GRACE;
+    };
+    let Ok(pid) = contents.trim().parse::<u32>() else {
+        return age >= BUILD_OUTPUT_LOCK_UNOWNED_GRACE;
+    };
+    matches!(process_probe::probe_process(pid, 0), ProcessLiveness::Dead)
+}
+
+fn build_output_lock_diagnostics_enabled() -> bool {
+    env::var(BUILD_OUTPUT_LOCK_DIAGNOSTICS_ENV)
+        .map(|value| matches!(value.trim(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+fn build_output_lock_timeout() -> Duration {
+    env::var(BUILD_OUTPUT_LOCK_TIMEOUT_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|millis| *millis > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(BUILD_OUTPUT_LOCK_TIMEOUT)
+}
+
+fn format_build_output_lock_timeout(timeout: Duration) -> String {
+    if timeout.as_secs() > 0 {
+        format!("{}s", timeout.as_secs())
+    } else {
+        format!("{}ms", timeout.as_millis())
+    }
+}
+
+fn build_output_lock_timeout_error(
+    lock_path: &Path,
+    artifact_path: &Path,
+    timeout: Duration,
+    holder: Option<&str>,
+) -> BuildError {
+    let holder = holder.map(str::to_owned).unwrap_or_else(|| {
+        "holder unknown (legacy ql or owner metadata not written yet)".to_owned()
+    });
+    BuildError::Io {
+        path: lock_path.to_path_buf(),
+        error: io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!(
+                "timed out waiting for ql build output lock after {} on `{}` for artifact `{}`; {holder} (set {} to change the wait)",
+                format_build_output_lock_timeout(timeout),
+                lock_path.display(),
+                artifact_path.display(),
+                BUILD_OUTPUT_LOCK_TIMEOUT_ENV
+            ),
+        ),
+    }
 }
 
 impl BuildOutputLock {
-    fn acquire(path: PathBuf) -> Result<Self, BuildError> {
-        if let Some(parent) = path.parent() {
+    fn acquire(lock_path: PathBuf, artifact_path: PathBuf) -> Result<Self, BuildError> {
+        if let Some(parent) = lock_path.parent() {
             fs::create_dir_all(parent).map_err(|error| BuildError::Io {
                 path: parent.to_path_buf(),
                 error,
             })?;
         }
 
+        let timeout = build_output_lock_timeout();
         let started = Instant::now();
+        let mut holder: Option<String> = None;
         loop {
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self { path }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    if started.elapsed() >= BUILD_OUTPUT_LOCK_TIMEOUT {
+            match fs::create_dir(&lock_path) {
+                Ok(()) => {
+                    let owner = BuildOutputLockOwner::for_current_process(&artifact_path);
+                    // 持锁生命周期从这里开始；owner 写不出来就放弃本次加锁并清掉目录，
+                    // 不留下「无法诊断的锁」。正常路径由 Drop 清理。
+                    if let Err(error) = owner.write_to(&lock_path) {
+                        let _ = fs::remove_dir(&lock_path);
                         return Err(BuildError::Io {
-                            path,
-                            error: io::Error::new(
-                                io::ErrorKind::WouldBlock,
-                                format!(
-                                    "timed out waiting for ql build output lock after {}s",
-                                    BUILD_OUTPUT_LOCK_TIMEOUT.as_secs()
-                                ),
-                            ),
+                            path: lock_path,
+                            error,
                         });
                     }
-                    thread::sleep(BUILD_OUTPUT_LOCK_RETRY);
+                    return Ok(Self { lock_path });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    match observe_build_output_lock(&lock_path) {
+                        BuildOutputLockObservation::Free => {}
+                        BuildOutputLockObservation::Held { owner } => {
+                            holder = owner.map(|owner| owner.describe()).or(holder);
+                        }
+                        BuildOutputLockObservation::Stale { owner, reason } => {
+                            let holder_description =
+                                owner.as_ref().map(BuildOutputLockOwner::describe);
+                            holder = holder_description.clone().or(holder);
+                            // 回收失败通常意味着别的进程正持有回收 marker，或刚好有人
+                            // 抢到了锁：落回下一轮等待即可，不在这里重试。
+                            let _ = reclaim_stale_build_output_lock(
+                                &lock_path,
+                                &reason,
+                                holder_description.as_deref(),
+                            );
+                        }
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                    if started.elapsed() >= BUILD_OUTPUT_LOCK_TIMEOUT {
-                        return Err(BuildError::Io { path, error });
-                    }
-                    thread::sleep(BUILD_OUTPUT_LOCK_RETRY);
+                    // 目录可能正好处于创建/删除窗口：短暂重试，超时后由统一诊断报出。
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    if started.elapsed() >= BUILD_OUTPUT_LOCK_TIMEOUT {
-                        return Err(BuildError::Io { path, error });
-                    }
-                    if let Some(parent) = path.parent() {
+                    if let Some(parent) = lock_path.parent() {
                         fs::create_dir_all(parent).map_err(|error| BuildError::Io {
                             path: parent.to_path_buf(),
                             error,
                         })?;
                     }
-                    thread::sleep(BUILD_OUTPUT_LOCK_RETRY);
                 }
                 Err(error) => {
-                    return Err(BuildError::Io { path, error });
+                    return Err(BuildError::Io {
+                        path: lock_path,
+                        error,
+                    });
                 }
             }
+            if started.elapsed() >= timeout {
+                return Err(build_output_lock_timeout_error(
+                    &lock_path,
+                    &artifact_path,
+                    timeout,
+                    holder.as_deref(),
+                ));
+            }
+            thread::sleep(BUILD_OUTPUT_LOCK_RETRY);
         }
     }
 }
 
 impl Drop for BuildOutputLock {
     fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.path);
+        // 先删 owner 元数据再删目录：目录 mtime 变化会把「无 owner 遗留锁」的宽限期
+        // 重新计时，缩小「刚释放的锁被误判为遗留锁」的窗口。
+        let _ = fs::remove_file(self.lock_path.join(BUILD_OUTPUT_LOCK_OWNER_FILE));
+        let _ = fs::remove_dir(&self.lock_path);
     }
 }
 
 pub fn acquire_build_output_locks(
     paths: impl IntoIterator<Item = PathBuf>,
 ) -> Result<Vec<BuildOutputLock>, BuildError> {
-    let lock_paths = paths
-        .into_iter()
-        .map(|path| build_output_lock_path(&path))
-        .collect::<BTreeSet<_>>();
-    let mut locks = Vec::with_capacity(lock_paths.len());
-    for path in lock_paths {
-        locks.push(BuildOutputLock::acquire(path)?);
+    // 不同产物名 sanitize 后可能映射到同一个锁路径：先按锁路径去重，否则同一个
+    // 进程会对自己重复加锁而永久阻塞。
+    let mut artifacts_by_lock = BTreeMap::new();
+    for artifact in paths {
+        artifacts_by_lock
+            .entry(build_output_lock_path(&artifact))
+            .or_insert(artifact);
+    }
+    let mut locks = Vec::with_capacity(artifacts_by_lock.len());
+    for (lock_path, artifact_path) in artifacts_by_lock {
+        locks.push(BuildOutputLock::acquire(lock_path, artifact_path)?);
     }
     Ok(locks)
 }
@@ -1502,7 +1952,11 @@ mod build_output_lock_tests {
     use std::thread;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use super::{acquire_build_output_locks, build_output_lock_path};
+    use super::{
+        BUILD_OUTPUT_LOCK_OWNER_FILE, BUILD_OUTPUT_LOCK_TIMEOUT_ENV, BuildOutputLockObservation,
+        BuildOutputLockOwner, acquire_build_output_locks, build_output_lock_path,
+        build_output_lock_timeout_error, observe_build_output_lock,
+    };
 
     struct TestDir {
         path: PathBuf,
@@ -1580,6 +2034,154 @@ mod build_output_lock_tests {
             !lock_path.exists(),
             "lock directory should be removed after both guards drop"
         );
+    }
+
+    fn spawn_and_reap_short_lived_process() -> u32 {
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "exit"]);
+            command
+        };
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "true"]);
+            command
+        };
+        #[cfg(not(any(windows, unix)))]
+        compile_error!("lock liveness tests need a short-lived child process on this platform");
+        let mut child = command.spawn().expect("spawn short-lived process");
+        let pid = child.id();
+        child.wait().expect("reap short-lived process");
+        pid
+    }
+
+    #[test]
+    fn owner_metadata_roundtrips_pid_and_artifact() {
+        let dir = TestDir::new("ql-driver-output-lock-owner");
+        let artifact = dir.path().join("target/ql/debug/lib.core.lib");
+        let lock_dim = dir.path().join("lock");
+        fs::create_dir_all(&lock_dim).expect("create lock directory");
+        let owner = BuildOutputLockOwner::for_current_process(&artifact);
+        owner.write_to(&lock_dim).expect("write owner metadata");
+
+        let observed = BuildOutputLockOwner::read_from(&lock_dim).expect("read owner metadata");
+        assert_eq!(observed.pid, std::process::id());
+        assert_eq!(observed.artifact_path, artifact);
+        assert!(
+            observed
+                .describe()
+                .contains(&format!("pid={}", std::process::id()))
+        );
+    }
+
+    #[test]
+    fn stale_lock_from_dead_process_is_reclaimed() {
+        let dir = TestDir::new("ql-driver-output-lock-stale");
+        let artifact = dir.path().join("target/ql/debug/lib.core.lib");
+        let lock_path = build_output_lock_path(&artifact);
+        fs::create_dir_all(&lock_path).expect("create stale lock directory");
+        let dead_pid = spawn_and_reap_short_lived_process();
+        fs::write(
+            lock_path.join(BUILD_OUTPUT_LOCK_OWNER_FILE),
+            format!(
+                "pid={dead_pid}\nprocess_start=0\ncreated_unix=0\nartifact={}\n",
+                artifact.display()
+            ),
+        )
+        .expect("write stale owner metadata");
+
+        let locks = acquire_build_output_locks(vec![artifact])
+            .expect("stale lock from a dead process should be reclaimed");
+        assert!(lock_path.is_dir(), "reclaimed lock should be re-acquired");
+        drop(locks);
+        assert!(
+            !lock_path.exists(),
+            "lock directory should be removed on drop"
+        );
+    }
+
+    #[test]
+    fn fresh_unowned_lock_directory_is_not_reclaimed() {
+        let dir = TestDir::new("ql-driver-output-lock-unowned");
+        let artifact = dir.path().join("target/ql/debug/lib.core.lib");
+        let lock_path = build_output_lock_path(&artifact);
+        fs::create_dir_all(&lock_path).expect("create unowned lock directory");
+        assert!(
+            matches!(
+                observe_build_output_lock(&lock_path),
+                BuildOutputLockObservation::Held { .. }
+            ),
+            "a fresh lock directory without owner metadata must not be treated as stale"
+        );
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker_artifact = artifact.clone();
+        let worker = thread::spawn(move || {
+            let _locks =
+                acquire_build_output_locks(vec![worker_artifact]).expect("acquire after release");
+            done_tx.send(()).expect("send done");
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(150)).is_err(),
+            "acquisition must wait while an unowned lock is inside its grace window"
+        );
+        fs::remove_dir_all(&lock_path).expect("release unowned lock from the test");
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker should acquire the lock once it is released");
+        worker.join().expect("worker should finish");
+    }
+
+    #[test]
+    fn artifacts_mapping_to_the_same_lock_path_do_not_self_deadlock() {
+        let dir = TestDir::new("ql-driver-output-lock-collision");
+        let first = dir.path().join("target/ql/debug/a:b.lib");
+        let second = dir.path().join("target/ql/debug/a?b.lib");
+        assert_eq!(
+            build_output_lock_path(&first),
+            build_output_lock_path(&second)
+        );
+
+        let locks = acquire_build_output_locks(vec![first, second])
+            .expect("colliding lock paths must be deduplicated");
+        assert_eq!(
+            locks.len(),
+            1,
+            "one lock should guard both colliding artifacts"
+        );
+        drop(locks);
+        assert!(!build_output_lock_path(&dir.path().join("target/ql/debug/a:b.lib")).exists());
+    }
+
+    #[test]
+    fn timeout_error_reports_holder_pid_and_artifact() {
+        let dir = TestDir::new("ql-driver-output-lock-timeout");
+        let artifact = dir.path().join("main.exe");
+        let lock_path = build_output_lock_path(&artifact);
+        let owner = BuildOutputLockOwner::for_current_process(&artifact);
+        let error = build_output_lock_timeout_error(
+            &lock_path,
+            &artifact,
+            Duration::from_millis(250),
+            Some(owner.describe().as_str()),
+        );
+        let message = match error {
+            super::BuildError::Io { error, .. } => error.to_string(),
+            other => panic!("unexpected build error: {other:?}"),
+        };
+        assert!(
+            message.contains("timed out waiting for ql build output lock"),
+            "{message}"
+        );
+        assert!(message.contains("250ms"), "{message}");
+        assert!(
+            message.contains(&format!("pid={}", std::process::id())),
+            "{message}"
+        );
+        assert!(message.contains("main.exe"), "{message}");
+        assert!(message.contains(BUILD_OUTPUT_LOCK_TIMEOUT_ENV), "{message}");
     }
 }
 
