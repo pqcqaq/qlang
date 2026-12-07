@@ -520,7 +520,11 @@ pub fn discover_bare_linker(
     }
 
     if let Some(rust_lld) = find_rust_lld() {
-        let copied = scratch_dir.join(if cfg!(windows) { "ld.lld.exe" } else { "ld.lld" });
+        let copied = scratch_dir.join(if cfg!(windows) {
+            "ld.lld.exe"
+        } else {
+            "ld.lld"
+        });
         fs::copy(&rust_lld, &copied).map_err(|error| ToolchainError::InvocationFailed {
             program: rust_lld.display().to_string(),
             status: None,
@@ -529,14 +533,14 @@ pub fn discover_bare_linker(
         return Ok(ProgramInvocation::new(copied));
     }
 
-    find_program_on_path(&["ld.lld"]).map(ProgramInvocation::new).ok_or_else(|| {
-        ToolchainError::NotFound {
+    find_program_on_path(&["ld.lld"])
+        .map(ProgramInvocation::new)
+        .ok_or_else(|| ToolchainError::NotFound {
             tool: "ld.lld",
             hint: "install an ELF lld (`rustup component add llvm-tools` provides rust-lld) \
                 or point QLANG_LLD at one"
                 .to_owned(),
-        }
-    })
+        })
 }
 
 /// 在 rustup 工具链里找 `rust-lld`（随 llvm-tools 组件安装）。
@@ -546,7 +550,11 @@ fn find_rust_lld() -> Option<PathBuf> {
         .or_else(|| env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".rustup")))
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")))?;
     let toolchains = rustup_home.join("toolchains");
-    let executable = if cfg!(windows) { "rust-lld.exe" } else { "rust-lld" };
+    let executable = if cfg!(windows) {
+        "rust-lld.exe"
+    } else {
+        "rust-lld"
+    };
 
     let mut candidates = Vec::new();
     for toolchain in fs::read_dir(&toolchains).ok()?.flatten() {
