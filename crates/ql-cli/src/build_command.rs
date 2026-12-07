@@ -154,6 +154,14 @@ fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliO
                 };
                 build_options.toolchain.link_args.push(value.clone());
             }
+            "--stack-size" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql build --stack-size` expects a byte count");
+                    return Err(1);
+                };
+                build_options.toolchain.host_stack_bytes = Some(parse_stack_size(value)?);
+            }
             "--ld-path" => {
                 index += 1;
                 let Some(value) = remaining.get(index) else {
@@ -182,6 +190,10 @@ fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliO
                     .toolchain
                     .link_args
                     .push(other["--link-arg=".len()..].to_owned());
+            }
+            other if other.starts_with("--stack-size=") => {
+                build_options.toolchain.host_stack_bytes =
+                    Some(parse_stack_size(&other["--stack-size=".len()..])?);
             }
             other if other.starts_with("--ld-path=") => {
                 build_options.toolchain.linker =
@@ -249,6 +261,17 @@ fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliO
         json,
         list,
         link_inputs,
+    })
+}
+
+/// 解析 `ql build --stack-size` 的字节数。
+///
+/// 只接受十进制字节数（例如 `16777216`）；`0` 表示不覆盖链接器默认栈
+/// （Windows PE 上是 2 MiB），供需要还原旧行为的场景使用。
+fn parse_stack_size(value: &str) -> Result<u64, u8> {
+    value.parse::<u64>().map_err(|_| {
+        eprintln!("error: `ql build --stack-size` expects a decimal byte count, got `{value}`");
+        1
     })
 }
 

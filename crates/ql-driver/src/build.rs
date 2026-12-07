@@ -1687,11 +1687,17 @@ fn build_executable_file(
         keep_codegen,
         |_, _| Ok(()),
         |toolchain, workspace| {
+            // 宿主 exe 默认带一张显式的 16 MiB 主线程栈（PE 默认只有 2 MiB）；
+            // 用户 `--link-arg` 自带栈参数时让给用户。裸机与静态库/动态库路径不走这里。
+            let link_args = toolchain.host_executable_link_arguments(
+                toolchain_options.host_stack_bytes,
+                &toolchain_options.link_args,
+            );
             toolchain.link_object_to_executable_with_inputs(
                 workspace.intermediate_object(),
                 &workspace.temp_output_path,
                 additional_link_inputs,
-                &toolchain_options.link_args,
+                &link_args,
             )
         },
     )

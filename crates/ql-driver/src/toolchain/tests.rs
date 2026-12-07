@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{
-    ArchiverFlavor, WindowsDynamicLibraryExportStyle, WindowsToolchainRoots,
-    archiver_flavor_from_override, dynamic_library_export_definition_path,
-    executable_link_arguments, find_program_in_directories, missing_archiver_error,
-    missing_clang_hint, render_module_definition_exports,
+    ArchiverFlavor, DEFAULT_HOST_EXECUTABLE_STACK_BYTES, WindowsDynamicLibraryExportStyle,
+    WindowsToolchainRoots, archiver_flavor_from_override, dynamic_library_export_definition_path,
+    executable_link_arguments, find_program_in_directories, has_explicit_stack_link_argument,
+    missing_archiver_error, missing_clang_hint, render_module_definition_exports,
     windows_export_style_from_program_path, windows_export_style_from_target_triple,
-    windows_llvm_bin_dirs_from_roots,
+    windows_llvm_bin_dirs_from_roots, windows_stack_link_argument,
 };
 
 struct TempDir {
@@ -284,4 +284,138 @@ fn executable_link_arguments_place_link_args_after_inputs_and_before_output() {
             .expect("windows platform libraries should be present for external inputs");
         assert!(last_platform_library_index < xlinker_index);
     }
+}
+
+#[test]
+fn default_host_executable_stack_is_sixteen_mebibytes() {
+    assert_eq!(DEFAULT_HOST_EXECUTABLE_STACK_BYTES, 16 * 1024 * 1024);
+}
+
+#[test]
+fn windows_stack_link_argument_matches_linker_flavor() {
+    assert_eq!(
+        windows_stack_link_argument(WindowsDynamicLibraryExportStyle::MinGw, 8_388_608),
+        "--stack=8388608"
+    );
+    assert_eq!(
+        windows_stack_link_argument(WindowsDynamicLibraryExportStyle::Msvc, 8_388_608),
+        "/STACK:8388608"
+    );
+}
+
+#[test]
+fn explicit_stack_link_arguments_are_detected_in_all_spellings() {
+    for link_arg in [
+        "--stack=4194304",
+        "-Wl,--stack,4194304",
+        "-Wl,--stack=4194304",
+        "/STACK:4194304",
+        "/stack:4194304",
+    ] {
+        assert!(
+            has_explicit_stack_link_argument(&[link_arg.to_owned()]),
+            "`{link_arg}` should count as an explicit stack argument"
+        );
+    }
+    for link_arg in ["-Wl,--gc-sections", "-lws2_32", "--strip-all", ""] {
+        assert!(
+            !has_explicit_stack_link_argument(&[link_arg.to_owned()]),
+            "`{link_arg}` should not count as an explicit stack argument"
+        );
+    }
+}
+
+#[test]
+fn executable_link_arguments_place_host_stack_before_user_link_args() {
+    let args = executable_link_arguments(
+        Path::new("build/app.o"),
+        Path::new("build/app.exe"),
+        &[],
+        &["--stack=33554432".to_owned(), "-Wl,--gc-sections".to_owned()],
+    );
+
+    let stack_index = args
+        .iter()
+        .position(|arg| arg == "-Xlinker")
+        .expect("stack argument should be forwarded through -Xlinker");
+    assert_eq!(args[stack_index + 1], "--stack=33554432");
+    assert!(args.iter().any(|arg| arg == "-Wl,--gc-sections"));
+    assert_eq!(args.last().map(String::as_str), Some("build/app.exe"));
+}
+
+fn host_stack_toolchain(clang: &Path) -> super::DiscoveredToolchain {
+    super::DiscoveredToolchain {
+        clang: super::ProgramInvocation::new(clang),
+        archiver: None,
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn host_executable_link_arguments_use_mingw_stack_by_default() {
+    let toolchain = host_stack_toolchain(Path::new("C:/tools/mingw64/bin/clang.exe"));
+
+    assert_eq!(
+        toolchain.host_executable_stack_argument(None),
+        Some("--stack=16777216".to_owned())
+    );
+    assert_eq!(
+        toolchain.host_executable_link_arguments(None, &[]),
+        vec!["--stack=16777216".to_owned()]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn host_executable_link_arguments_use_msvc_stack_for_msvc_clang() {
+    let toolchain = host_stack_toolchain(Path::new("C:/tools/msvc/bin/clang.exe"));
+
+    assert_eq!(
+        toolchain.host_executable_stack_argument(None),
+        Some("/STACK:16777216".to_owned())
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn host_executable_link_arguments_honour_stack_override_and_user_link_args() {
+    let toolchain = host_stack_toolchain(Path::new("C:/tools/mingw64/bin/clang.exe"));
+
+    assert_eq!(
+        toolchain.host_executable_link_arguments(
+            Some(32 * 1024 * 1024),
+            &["-Wl,--gc-sections".to_owned()],
+        ),
+        vec!["--stack=33554432".to_owned(), "-Wl,--gc-sections".to_owned()]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn host_executable_link_arguments_let_user_stack_argument_win() {
+    let toolchain = host_stack_toolchain(Path::new("C:/tools/mingw64/bin/clang.exe"));
+    let link_args = vec!["-Wl,--stack,8388608".to_owned()];
+
+    assert_eq!(
+        toolchain.host_executable_link_arguments(None, &link_args),
+        link_args
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn zero_host_stack_size_restores_linker_default() {
+    let toolchain = host_stack_toolchain(Path::new("C:/tools/mingw64/bin/clang.exe"));
+
+    assert_eq!(toolchain.host_executable_stack_argument(Some(0)), None);
+    assert!(toolchain.host_executable_link_arguments(Some(0), &[]).is_empty());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn non_windows_hosts_do_not_receive_a_stack_argument() {
+    let toolchain = host_stack_toolchain(Path::new("/usr/bin/clang"));
+
+    assert_eq!(toolchain.host_executable_stack_argument(None), None);
+    assert!(toolchain.host_executable_link_arguments(None, &[]).is_empty());
 }

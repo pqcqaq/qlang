@@ -7,7 +7,7 @@ pub(crate) fn print_usage() {
     eprintln!("  ql version");
     eprintln!("  ql check <file-or-dir> [--sync-interfaces] [--json]");
     eprintln!(
-        "  ql build <file-or-dir> [--emit llvm-ir|asm|obj|exe|dylib|staticlib] [--profile debug|release|--release] [--package <name>] [--lib|--bin <name>|--target <path>] [--link-input <path>]... [--list] [-o <output>] [--emit-interface] [--header] [--header-surface exports|imports|both] [--header-output <output>] [--json] [--keep-codegen]"
+        "  ql build <file-or-dir> [--emit llvm-ir|asm|obj|exe|dylib|staticlib] [--profile debug|release|--release] [--package <name>] [--lib|--bin <name>|--target <path>] [--link-input <path>]... [--link-arg <arg>]... [--stack-size <bytes>] [--list] [-o <output>] [--emit-interface] [--header] [--header-surface exports|imports|both] [--header-output <output>] [--json] [--keep-codegen]"
     );
     eprintln!(
         "  ql run <file-or-dir> [--profile debug|release|--release] [--package <name>] [--bin <name>|--target <path>] [--link-input <path>]... [--list] [--json] [--keep-codegen] [-- <args...>]"
@@ -48,6 +48,12 @@ pub(crate) fn print_usage() {
     eprintln!();
     eprintln!(
         "  --link-input <path> is accepted by build, run, and test; repeat it to pass extra static libraries or object files (for example the ql-runtime fiber ABI library) to the linker"
+    );
+    eprintln!(
+        "  --link-arg <arg> is forwarded verbatim to the system linker used for host executables; repeat it for multiple arguments"
+    );
+    eprintln!(
+        "  host executables reserve a 16 MiB main-thread stack by default; --stack-size <bytes> overrides it (0 restores the 2 MiB PE default), and a stack argument passed via --link-arg takes precedence"
     );
     eprintln!(
         "  --keep-codegen keeps this build's codegen intermediates under `<output_dir>/.tmp/<pid>.<nanos>/` instead of deleting them after a successful build"

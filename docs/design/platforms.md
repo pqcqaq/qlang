@@ -162,12 +162,18 @@ ql build app.ql --emit exe --platform thumbv7m `
     --linker-script custom.ld --link-arg=-Wl,--defsym=foo=1 --ld-path C:\path\to\ld.lld
 ```
 
-`--platform`、`--linker-script`、`--link-arg`、`--ld-path` 都同时接受 `--opt value` 与 `--opt=value`
-两种写法。`--link-arg` 可重复，原样透传给 clang（一般写成 `-Wl,…`）。宿主可执行文件
-（`--platform host` 且 `--emit exe`）链接时 `--link-arg` 同样生效：写成 `-Wl,...` 的值原样
-交给 clang，其余值经 clang 的 `-Xlinker` 逐字转发给系统链接器。GNU 链接器抬栈用
-`--link-arg=-Wl,--stack,8388608`（或 `--link-arg=--stack=8388608`），MSVC 链接器用
-`--link-arg=/STACK:8388608`。裸机路径保持原有行为（参数仍原样拼到 clang 命令行）。
+`--platform`、`--linker-script`、`--link-arg`、`--stack-size`、`--ld-path` 都同时接受
+`--opt value` 与 `--opt=value` 两种写法。`--link-arg` 可重复，原样透传给 clang（一般写成
+`-Wl,…`）。宿主可执行文件（`--platform host` 且 `--emit exe`）链接时 `--link-arg` 同样生效：
+写成 `-Wl,...` 的值原样交给 clang，其余值经 clang 的 `-Xlinker` 逐字转发给系统链接器。GNU
+链接器抬栈用 `--link-arg=-Wl,--stack,8388608`（或 `--link-arg=--stack=8388608`），MSVC
+链接器用 `--link-arg=/STACK:8388608`。裸机路径保持原有行为（参数仍原样拼到 clang 命令行）。
+
+宿主 exe 的主线程栈不再依赖 PE 默认的 2 MiB：驱动默认在最终链接命令里加一条显式栈参数
+（GNU `ld` 用 `--stack=16777216`，MSVC `link.exe` 用 `/STACK:16777216`，均经 `-Xlinker`
+转发），可用 `--stack-size <字节数>` 覆盖，`--stack-size=0` 恢复链接器默认。默认栈参数排在
+`--link-arg` 之前；如果 `--link-arg` 里已经自带栈参数（`-Wl,--stack,…`、`--stack=…`、
+`/STACK:…`），驱动不再注入默认值，以用户参数为准。静态库、动态库与裸机目标不受影响。
 
 `--ld-path` 指向的文件**名字必须是 `ld.lld`**（Windows 上可以写不带 `.exe` 的路径，clang 会自己补
 `.exe`）：`rust-lld` 是通用 lld 驱动，按 argv[0] 分发 flavor，直接传 `rust-lld.exe` 会得到

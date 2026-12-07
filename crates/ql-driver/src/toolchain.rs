@@ -68,7 +68,20 @@ pub struct ToolchainOptions {
     pub linker_script: Option<std::path::PathBuf>,
     /// 追加给链接器的参数（对应 CLI 的 `--link-arg`）。
     pub link_args: Vec<String>,
+    /// 宿主可执行文件的主线程栈预留字节数（对应 CLI 的 `--stack-size`）。
+    ///
+    /// `None` 使用 [`DEFAULT_HOST_EXECUTABLE_STACK_BYTES`]；`Some(0)` 表示不覆盖
+    /// 链接器默认值（Windows PE 上是 2 MiB）。只影响宿主可执行文件，静态库、
+    /// 动态库与裸机目标完全不传这个参数。
+    pub host_stack_bytes: Option<u64>,
 }
+
+/// 宿主可执行文件默认的主线程栈预留字节数（16 MiB）。
+///
+/// PE 头里的默认 `SizeOfStackReserve` 只有 2 MiB，前端自举、大递归测试这类深栈
+/// 程序会在默认栈上随机 `0xC00000FD`（R5）。宿主 exe 链接时默认显式抬到这个值，
+/// 可用 `ql build --stack-size` 覆盖，或在 `--link-arg` 里自带栈参数让给用户。
+pub const DEFAULT_HOST_EXECUTABLE_STACK_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiscoveredToolchain {
@@ -237,6 +250,44 @@ impl DiscoveredToolchain {
             link_args,
         );
         self.run_clang(args)
+    }
+
+    /// 宿主可执行文件的主线程栈预留参数。
+    ///
+    /// Windows PE 头默认 `SizeOfStackReserve` 只有 2 MiB，前端自举、大递归测试会在
+    /// 默认栈上随机 `0xC00000FD`（R5）。这里按本机 clang 实际使用的链接器家族给出
+    /// 显式栈参数；非 Windows 宿主、`host_stack_bytes == Some(0)`（恢复链接器默认）
+    /// 时不返回参数。裸机入口走 [`Self::link_bare_executable`]，不受影响。
+    pub fn host_executable_stack_argument(&self, host_stack_bytes: Option<u64>) -> Option<String> {
+        if !cfg!(windows) {
+            return None;
+        }
+        let stack_bytes = match host_stack_bytes {
+            Some(0) => return None,
+            Some(bytes) => bytes,
+            None => DEFAULT_HOST_EXECUTABLE_STACK_BYTES,
+        };
+        let style = self.windows_dynamic_library_export_style();
+        Some(windows_stack_link_argument(style, stack_bytes))
+    }
+
+    /// 宿主可执行文件的最终链接参数：默认栈参数在前，`--link-arg` 按原顺序在后。
+    ///
+    /// 用户在 `--link-arg` 里显式给了栈参数时完全让给用户（用于临时调大或调回
+    /// 链接器默认），不再注入默认值；其余参数顺序与接线前保持一致。
+    pub fn host_executable_link_arguments(
+        &self,
+        host_stack_bytes: Option<u64>,
+        link_args: &[String],
+    ) -> Vec<String> {
+        let mut args = Vec::with_capacity(link_args.len() + 1);
+        if !has_explicit_stack_link_argument(link_args) {
+            if let Some(stack_argument) = self.host_executable_stack_argument(host_stack_bytes) {
+                args.push(stack_argument);
+            }
+        }
+        args.extend(link_args.iter().cloned());
+        args
     }
 
     pub fn link_object_to_dynamic_library(
@@ -470,6 +521,32 @@ fn push_link_arguments(args: &mut Vec<String>, link_args: &[String]) {
             args.push(link_arg.clone());
         }
     }
+}
+
+/// Windows 链接器的显式主线程栈参数写法。
+///
+/// MSVC `link.exe` 用 `/STACK:<bytes>`，GNU `ld`（MinGW clang 的默认链接器）用
+/// `--stack=<bytes>`；两者都经 [`push_link_arguments`] 的 `-Xlinker` 逐字转发。
+fn windows_stack_link_argument(
+    style: WindowsDynamicLibraryExportStyle,
+    stack_bytes: u64,
+) -> String {
+    match style {
+        WindowsDynamicLibraryExportStyle::Msvc => format!("/STACK:{stack_bytes}"),
+        WindowsDynamicLibraryExportStyle::MinGw => format!("--stack={stack_bytes}"),
+    }
+}
+
+/// 判断用户是否已在 `--link-arg` 里自带栈参数。
+///
+/// 同时识别 clang 转发形式（`-Wl,--stack,8388608`）、裸 GNU 形式
+/// （`--stack=8388608`）与 MSVC 形式（`/STACK:8388608`）：用户显式设置优先，
+/// 避免默认值与用户参数重复（重复的栈参数会让链接器报错）。
+fn has_explicit_stack_link_argument(link_args: &[String]) -> bool {
+    link_args.iter().any(|link_arg| {
+        let argument = link_arg.to_ascii_lowercase();
+        argument.starts_with("/stack") || argument.contains("--stack")
+    })
 }
 
 /// 追加 Windows 平台库，供外部 staticlib（Rust 运行时）解析其 std 的导入符号。

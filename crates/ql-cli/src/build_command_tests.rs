@@ -65,3 +65,36 @@ fn parse_build_args_rejects_link_input_without_value() {
 fn parse_build_args_rejects_conflicting_profile_options() {
     assert!(parse(&["--release", "--profile", "debug"]).is_err());
 }
+
+#[test]
+fn parse_build_args_accepts_repeated_link_args() {
+    let options = parse(&[
+        "--link-arg",
+        "/STACK:8388608",
+        "--link-arg=-Wl,--gc-sections",
+    ])
+    .expect("build args should parse");
+
+    assert_eq!(
+        options.build_options.toolchain.link_args,
+        vec!["/STACK:8388608".to_owned(), "-Wl,--gc-sections".to_owned()]
+    );
+}
+
+#[test]
+fn parse_build_args_accepts_host_stack_size() {
+    let options = parse(&["--stack-size", "33554432"]).expect("build args should parse");
+    assert_eq!(
+        options.build_options.toolchain.host_stack_bytes,
+        Some(33_554_432)
+    );
+
+    let options = parse(&["--stack-size=0"]).expect("build args should parse");
+    assert_eq!(options.build_options.toolchain.host_stack_bytes, Some(0));
+}
+
+#[test]
+fn parse_build_args_rejects_invalid_host_stack_size() {
+    assert!(parse(&["--stack-size", "8MiB"]).is_err());
+    assert!(parse(&["--stack-size"]).is_err());
+}
