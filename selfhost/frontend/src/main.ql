@@ -12,21 +12,22 @@
 // failure. A diagnostic record is data; it does not by itself fail the run.
 //
 // Only the `tokens` and `span` stages exist in this slice: `tokens` renders the
-// empty token stream (one end-of-stream token) and `span` renders the line
-// table, so the QLFE framing is executable before the lexer lands.
+// lexer's trivia, token, and diagnostic records, and `span` renders the line
+// table. The later stages stay stubs until their implementations land.
 
 use selfhost.frontend.dump.counts_summary as counts_summary
+use selfhost.frontend.dump.diag_record as diag_record
 use selfhost.frontend.dump.document as document
 use selfhost.frontend.dump.mode_source as mode_source
 use selfhost.frontend.dump.out_path as out_path
 use selfhost.frontend.dump.sha_placeholder as sha_placeholder
 use selfhost.frontend.dump.tok_record as tok_record
-use selfhost.frontend.span.Span as Span
-use selfhost.frontend.span.eof_span as eof_span
+use selfhost.frontend.dump.triv_record as triv_record
+use selfhost.frontend.lexer.LexOutput as LexOutput
+use selfhost.frontend.lexer.lex_error_code as lex_error_code
+use selfhost.frontend.lexer.lex_new as lex_new
 use selfhost.frontend.span.line_record as span_line_record
-use selfhost.frontend.span.span_text as span_text
-use selfhost.frontend.token.Token as Token
-use selfhost.frontend.token.eof_token as eof_token
+use selfhost.frontend.span.locate_text as locate_text
 use selfhost.frontend.token.token_kind_name as token_kind_name
 use std.env.args as env_args
 use std.env.Args as Args
@@ -40,7 +41,7 @@ use std.out.line_new as line_new
 use std.out.write as write
 use std.out.write_line as write_line
 use std.result.Result as Result
-use std.string.String.{byte_at, len, starts_with}
+use std.string.String.{byte_at, len, starts_with, view}
 
 const EXIT_OK: Int = 0
 
@@ -128,6 +129,88 @@ fn span_records(source: String) -> String {
     return builder.finish()
 }
 
+/// The `tokens` stage: lex `source` and render the reference dump's records.
+///
+/// Trivia and tokens are merged by span start, and a comment that starts where
+/// a token starts is emitted first, matching `ql_frontend_oracle::Dump`. Every
+/// token becomes a `TOK` row (the final `Eof` token carries `eof="1"`) and every
+/// lexical error becomes one `DIAG` row after the token stream, numbered
+/// `E-LEX-N` from one. `source` is released here; the caller keeps `stage`.
+fn emit_tokens(relative: String, source: String, stage: String, out_dir: String, has_out: Bool) -> Int {
+    var output: LexOutput = lex_new()
+    let token_total: Int = output.lex_all(source.view())
+    let trivia_total: Int = output.trivia_count()
+    let error_total: Int = output.error_count()
+    var builder: Line = line_new()
+    var trivia_index: Int = 0
+    var token_index: Int = 0
+    var finished: Bool = false
+    while !finished {
+        let has_trivia: Bool = trivia_index < trivia_total
+        let has_token: Bool = token_index < token_total
+        if !has_trivia && !has_token {
+            finished = true
+        } else {
+            var take_trivia: Bool = false
+            if has_trivia {
+                if !has_token {
+                    take_trivia = true
+                } else if output.trivia_start(trivia_index) <= output.token_start(token_index) {
+                    take_trivia = true
+                }
+            }
+            if take_trivia {
+                let trivia_text: String = output.trivia_text(source.view(), trivia_index)
+                let trivia_span: String = locate_text(source, output.trivia_start(trivia_index), output.trivia_end(trivia_index))
+                var trivia_kind: String = "line"
+                if output.trivia_is_block(trivia_index) {
+                    trivia_kind = "block"
+                }
+                let record: String = triv_record(trivia_kind, trivia_text, trivia_span)
+                builder.text(record)
+                let freed_kind: Int = free_string(trivia_kind)
+                let freed_text: Int = free_string(trivia_text)
+                let freed_span: Int = free_string(trivia_span)
+                let freed_record: Int = free_string(record)
+                trivia_index = trivia_index + 1
+            } else {
+                let kind_name: String = token_kind_name(output.token_kind(token_index))
+                let token_text: String = output.token_text(source.view(), token_index)
+                let token_span: String = locate_text(source, output.token_start(token_index), output.token_end(token_index))
+                let eof: Bool = kind_name == "Eof"
+                let record: String = tok_record(token_index, kind_name, token_text, token_span, eof)
+                builder.text(record)
+                let freed_kind: Int = free_string(kind_name)
+                let freed_text: Int = free_string(token_text)
+                let freed_span: Int = free_string(token_span)
+                let freed_record: Int = free_string(record)
+                token_index = token_index + 1
+            }
+        }
+    }
+    var error_index: Int = 0
+    while error_index < error_total {
+        let code: String = lex_error_code(error_index)
+        let error_span: String = locate_text(source, output.error_start(error_index), output.error_end(error_index))
+        let message: String = output.error_message(error_index)
+        let record: String = diag_record(error_index, code, error_span, message)
+        builder.text(record)
+        let freed_code: Int = free_string(code)
+        let freed_span: Int = free_string(error_span)
+        let freed_message: Int = free_string(message)
+        let freed_record: Int = free_string(record)
+        error_index = error_index + 1
+    }
+    let records: String = builder.finish()
+    let counts: String = counts_summary(line_count(source), token_total, trivia_total, error_total, 0)
+    output.free()
+    let status: Int = deliver(relative, stage, counts, records, out_dir, has_out)
+    let freed_records: Int = free_string(records)
+    let freed_counts: Int = free_string(counts)
+    let freed_source: Int = free_string(source)
+    return status
+}
+
 fn stdout_status(written: Option[Int]) -> Int {
     return match written {
         Option.Some(_) => EXIT_OK,
@@ -170,19 +253,7 @@ fn emit_file(relative: String, source: String, stage: String, out_dir: String, h
         let freed_source: Int = free_string(source)
         return status
     }
-    let eof: Token = eof_token(source.len())
-    let gap: Span = eof_span(source.len())
-    let kind_name: String = token_kind_name(eof.kind())
-    let span_name: String = span_text(gap)
-    let record: String = tok_record(0, kind_name, "", span_name, true)
-    let counts: String = counts_summary(line_count(source), 1, 0, 0, 0)
-    let status: Int = deliver(relative, stage, counts, record, out_dir, has_out)
-    let freed_kind: Int = free_string(kind_name)
-    let freed_span: Int = free_string(span_name)
-    let freed_record: Int = free_string(record)
-    let freed_counts: Int = free_string(counts)
-    let freed_source: Int = free_string(source)
-    return status
+    return emit_tokens(relative, source, stage, out_dir, has_out)
 }
 
 fn report_unreadable(relative: String) -> Int {

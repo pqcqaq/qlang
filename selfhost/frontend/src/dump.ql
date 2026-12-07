@@ -221,20 +221,19 @@ pub fn tok_record(index: Int, kind: String, text: String, span: String, eof: Boo
     return builder.finish()
 }
 
-/// `DIAG idx=N code="..." span="..." msg="..."`.
+/// `DIAG idx=N code="..." span="..." msg="..."`: the reference prints the
+/// diag index bare, unlike the quoted `TOK`/`TRIV` attributes.
 pub fn diag_record(index: Int, code: String, span: String, msg: String) -> String {
-    let index_attr: String = attr_num("idx", index)
     let code_attr: String = attr_str("code", code)
     let span_attr: String = attr_str("span", span)
     let msg_attr: String = attr_str("msg", msg)
     var builder: Line = line_new()
-    builder.text("DIAG")
-    builder.text(index_attr)
+    builder.text("DIAG idx=")
+    builder.number(index)
     builder.text(code_attr)
     builder.text(span_attr)
     builder.text(msg_attr)
     builder.byte(10)
-    let freed_index: Int = free_string(index_attr)
     let freed_code: Int = free_string(code_attr)
     let freed_span: Int = free_string(span_attr)
     let freed_msg: Int = free_string(msg_attr)
