@@ -6,7 +6,7 @@ use ql_project::InterfaceModule;
 
 use crate::dependency_bridge_imports::{
     ImportedDependencyExterns, dependency_extern_is_imported,
-    dependency_extern_type_scope_segments, dependency_import_local_names,
+    dependency_extern_type_scope_segments, dependency_import_local_names_for_module_function,
 };
 use crate::dependency_bridge_modules::dependency_interface_module_import_path;
 use crate::dependency_bridge_names::{
@@ -271,11 +271,16 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
         // import (`use depa.describe as describe_a` next to
         // `use depb.describe as describe_b`) therefore declares both aliases,
         // while two imports that both bind the same local name still conflict.
-        let local_names = dependency_import_local_names(
+        // A type-scoped import (`use dep.Type.{describe}`) is not one of these
+        // names when `Type` provides its own `describe`: the method forwarder
+        // owns that local name, and aliasing the module function here would
+        // declare it twice.
+        let local_names = dependency_import_local_names_for_module_function(
             root_module,
             &module_import_path,
             &function.name,
             required_by_value || imported_externs.is_none(),
+            |scope| dependency_type_scope_claims_symbol(module, scope, &function.name),
         );
         for local_name in &local_names {
             if occupied_root_names.contains(local_name) {

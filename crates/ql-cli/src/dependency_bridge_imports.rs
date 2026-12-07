@@ -191,11 +191,74 @@ pub(crate) fn dependency_import_local_names(
     symbol_name: &str,
     required_by_value: bool,
 ) -> BTreeSet<String> {
+    dependency_import_local_names_with_type_scope(
+        root_module,
+        module_path,
+        symbol_name,
+        required_by_value,
+        |_| false,
+    )
+}
+
+/// The local names a module-level function may bind when type members are
+/// bridged too.
+///
+/// Like [`dependency_import_local_names`], but a type-scoped group import
+/// (`use <module>.<Type>.{symbol}`) names `<Type>`'s member, not the
+/// module-level function of the same spelling. When `type_scope_claims_symbol`
+/// reports that `<Type>` provides `symbol`, that import contributes no local
+/// name here: the member's own forwarder already binds the name in the consumer
+/// root module (a bare `fn` for a builtin `extend`, an `impl` method for a
+/// declared type), so aliasing the module-level function under the same name
+/// would render the name twice.
+pub(crate) fn dependency_import_local_names_for_module_function(
+    root_module: &Module,
+    module_path: &[String],
+    symbol_name: &str,
+    required_by_value: bool,
+    type_scope_claims_symbol: impl FnMut(&str) -> bool,
+) -> BTreeSet<String> {
+    dependency_import_local_names_with_type_scope(
+        root_module,
+        module_path,
+        symbol_name,
+        required_by_value,
+        type_scope_claims_symbol,
+    )
+}
+
+fn dependency_import_local_names_with_type_scope(
+    root_module: &Module,
+    module_path: &[String],
+    symbol_name: &str,
+    required_by_value: bool,
+    mut type_scope_claims_symbol: impl FnMut(&str) -> bool,
+) -> BTreeSet<String> {
     let mut local_names = BTreeSet::new();
+    // An unaliased type-scoped import binds the member forwarder's local name;
+    // the required-by-value fallback below must not claim that spelling again.
+    let mut claimed_by_type_member = false;
 
     for use_decl in &root_module.uses {
         if let Some(group) = &use_decl.group {
-            if !group_import_module_path(&use_decl.prefix.segments, module_path) {
+            let prefix = &use_decl.prefix.segments;
+            // `<module>.<Type>.{symbol}` where `<Type>` provides the symbol:
+            // the type member -- not the module function -- owns the name.
+            if prefix.len() == module_path.len() + 1
+                && prefix.starts_with(module_path)
+                && prefix
+                    .last()
+                    .is_some_and(|scope| type_scope_claims_symbol(scope))
+            {
+                if group
+                    .into_iter()
+                    .any(|item| item.name == symbol_name && item.alias.is_none())
+                {
+                    claimed_by_type_member = true;
+                }
+                continue;
+            }
+            if !group_import_module_path(prefix, module_path) {
                 continue;
             }
             for item in group {
@@ -225,7 +288,7 @@ pub(crate) fn dependency_import_local_names(
         }
     }
 
-    if local_names.is_empty() && required_by_value {
+    if local_names.is_empty() && required_by_value && !claimed_by_type_member {
         // No import binds the symbol by name, but a forwarded dependency call
         // reaches it, so it keeps its own name.
         local_names.insert(symbol_name.to_owned());
