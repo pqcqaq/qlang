@@ -793,6 +793,15 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/175_sync_copylike_array_tuple_capture.ql",
             expected_exit: 42,
         },
+        // M6d：`Vec.push` 扩容在把元素 move 进新块之后释放旧块。1000 次 push
+        // 跨 9 次扩容，每次扩容后旧块 `block_is_owned` = 0（修复前恒为 1，
+        // 每次扩容泄漏一个 buffer）；len/capacity/元素逐位校验，free 后堆仍可
+        // 分配。退出码 42 是唯一成功通道。
+        ExecutableExampleCase {
+            name: "sync_vec_grow_frees_old_buffer",
+            source_relative: "ramdon_tests/executable_examples/176_sync_vec_grow_frees_old_buffer.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

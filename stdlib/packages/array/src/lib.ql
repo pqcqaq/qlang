@@ -241,7 +241,13 @@ impl[T] Vec[T] {
     }
 
     /// Appending grows geometrically: the capacity starts at four and doubles,
-    /// and the elements already stored are copied into the larger block.
+    /// and the elements already stored are moved into the larger block.
+    ///
+    /// 扩容必须先 move 再释放旧块：元素逐个按位移进新块后，旧块就只剩一段裸
+    /// buffer，元素所有权已经转移，所以只释放旧块、绝不再析构里面的元素（否则
+    /// 同一份资源被释放两次）。旧实现只把 `store`/`slots` 指向新块、从不释放
+    /// 旧块，每次扩容泄漏一个 buffer（dropprobe 探针 a16：旧块 `block_is_owned`
+    /// 仍为 1）。新块分配成功、元素搬完之后才释放旧块，搬移失败前的旧块仍可用。
     pub fn push(var self, value: T) -> Void {
         if self.length >= self.slots {
             let wanted: Int = if self.slots < 4 {
@@ -267,8 +273,12 @@ impl[T] Vec[T] {
                 }
                 index = index + 1
             }
+            let previous: *mut U8 = self.store as *mut U8
             self.store = grown
             self.slots = wanted
+            // 元素已经 move 到新块，旧块只是裸 buffer：只释放内存，不析构元素。
+            // `previous` 在容量为 0 时是 none，`vec_release` 对空指针返回 0。
+            vec_release(previous)
         }
         let slot: *mut T = unsafe {
             self.store + self.length

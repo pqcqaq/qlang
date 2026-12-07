@@ -11,6 +11,7 @@ use std.array.sort as sort
 use std.array.Vec as Vec
 use std.array.vec_alloc as vec_alloc
 use std.array.vec_release as vec_release
+use std.memory.block_is_owned as block_is_owned
 use std.option.Option as Option
 use std.option.unwrap_or as unwrap_or
 
@@ -214,6 +215,75 @@ fn vec_status() -> Int {
     flags.free()
     return empty_status + filled_status + written_status + grown_status + pop_status + clear_status + size_status + bool_status + alloc_status}
 
+// 扩容必须先 move 再释放旧块：`push` 把已有元素搬进更大的新块后，旧块只剩
+// 一段裸 buffer（元素所有权已经转移），所以只释放内存、不析构元素。旧实现
+// 从不释放旧块，每跨过一次容量翻倍就永久泄漏一个 buffer。
+//
+// 断言链（对应 Vec.push 的修复；修复前第 3 条会在第一次扩容后失败）：
+//   1. 40 次 push 跨 5 次扩容（4/8/16/32/64），length 每次 +1、容量按 4 起步
+//      后逐次翻倍；
+//   2. 每次扩容前容量块 `block_is_owned` = 1，扩容后 = 0（旧块已释放，不再
+//      泄漏；这个查询直接走 std.memory 的 Win32 闸门）；
+//   3. 每次 push 之后 0..len 的元素逐位等于 push 进去的下标（move 没有丢元素、
+//      没有错位）；
+//   4. 收尾 len=40 / capacity=64 / 扩容 5 次；`free` 之后容量块 = 0 且本测试
+//      进程仍在跑（堆没有被这些释放弄坏）。
+fn vec_growth_status() -> Int {
+    var values: Vec[Int] = Vec.new(0)
+    var status: Int = 0
+    var index: Int = 0
+    var growths: Int = 0
+    while index < 40 {
+        let before_len: Int = values.len()
+        let before_capacity: Int = values.capacity()
+        var old_block: *mut U8 = none
+        var old_owned: Int = 0
+        if before_len > 0 {
+            let first: *mut Int = values.get(0)
+            old_block = first as *mut U8
+            old_owned = block_is_owned(old_block)
+        }
+        values.push(index)
+        let after_len: Int = values.len()
+        let after_capacity: Int = values.capacity()
+        status = status + check_int(after_len, before_len + 1)
+        if before_len > 0 {
+            status = status + check_int(old_owned, 1)
+        }
+        if after_capacity != before_capacity {
+            growths = growths + 1
+            if before_len > 0 {
+                // 修复后：元素搬完，旧块必须已释放。修复前这里恒为 1。
+                status = status + check_int(block_is_owned(old_block), 0)
+            }
+            if before_capacity == 0 {
+                status = status + check_int(after_capacity, 4)
+            } else {
+                status = status + check_int(after_capacity, before_capacity * 2)
+            }
+        }
+        var inner: Int = 0
+        while inner < after_len {
+            let slot: *mut Int = values.get(inner)
+            let stored: Int = unsafe { *slot }
+            status = status + check_int(stored, inner)
+            inner = inner + 1
+        }
+        index = index + 1
+    }
+    status = status + sum_statuses([
+        check_int(values.len(), 40),
+        check_int(values.capacity(), 64),
+        check_int(growths, 5),
+    ])
+    let last_slot: *mut Int = values.get(0)
+    let last_block: *mut U8 = last_slot as *mut U8
+    status = status + check_int(block_is_owned(last_block), 1)
+    values.free()
+    status = status + check_int(block_is_owned(last_block), 0)
+    return status
+}
+
 fn main() -> Int {
-    return shape_status() + search_status() + predicate_status() + ordering_status() + vec_status()
+    return shape_status() + search_status() + predicate_status() + ordering_status() + vec_status() + vec_growth_status()
 }
