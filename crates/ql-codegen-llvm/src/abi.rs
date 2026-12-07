@@ -179,6 +179,18 @@ pub(crate) fn is_supported_capture_ty(ty: &Ty) -> bool {
     )
 }
 
+/// P2b2a：闭包 env 能编码的捕获类型。
+///
+/// [`is_supported_capture_ty`] 只描述「后端能把哪些标量/`String`/任务句柄按位
+/// 搬进 env」，这张白名单本身保持不变；copy-like 聚合（无析构 struct、定长
+/// 数组、元组）同样按位可编码，因此这里把 typeck 的 copy-like 判定并进来。
+pub(crate) fn is_supported_closure_capture_ty(
+    typeck: &ql_typeck::TypeckResult,
+    ty: &Ty,
+) -> bool {
+    is_supported_capture_ty(ty) || typeck.drop_impls().is_copy_like_capture_ty(ty)
+}
+
 pub(crate) fn align_to(value: u64, align: u64) -> u64 {
     debug_assert!(align > 0);
     let remainder = value % align;

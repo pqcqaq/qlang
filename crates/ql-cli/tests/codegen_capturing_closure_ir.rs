@@ -40,5 +40,9 @@ fn capturing_closure_ir_stems() -> &'static [&'static str] {
     &[
         "capturing_closure_reassigned_alias_call",
         "cleanup_reassigned_capturing_closure_value",
+        // P2b2a：copy-like 捕获（无析构 struct / 定长数组 / 元组）按位复制进
+        // env；这两个 golden 钉住 env 布局与跨函数边界的 callable 形状。
+        "copylike_struct_capture_escape",
+        "copylike_array_tuple_capture",
     ]
 }

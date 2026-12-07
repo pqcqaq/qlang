@@ -15,7 +15,9 @@ use ql_span::Span;
 use ql_typeck::Ty;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use crate::abi::{const_or_static_item_type, is_supported_capture_ty, seed_inferred_local_type};
+use crate::abi::{
+    const_or_static_item_type, is_supported_closure_capture_ty, seed_inferred_local_type,
+};
 use crate::analysis::{
     SupportedBoolGuardAnalysis,
     cleanup_expr_mentions_binding_local_outside_direct_local_capturing_closure_call,
@@ -418,7 +420,7 @@ impl<'a> ModuleEmitter<'a> {
             let closure_supported = closure_decl.captures.iter().all(|capture| {
                 local_types
                     .get(&capture.local)
-                    .is_some_and(is_supported_capture_ty)
+                    .is_some_and(|ty| is_supported_closure_capture_ty(self.input.typeck, ty))
             });
             if !closure_supported {
                 diagnostics.push(self.capturing_closure_diagnostic(closure_decl.span));

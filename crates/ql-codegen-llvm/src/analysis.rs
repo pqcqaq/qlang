@@ -10,7 +10,7 @@ use ql_span::Span;
 use ql_typeck::{Ty, TypeckResult, lower_type};
 use std::collections::{HashMap, HashSet};
 
-use crate::abi::{const_or_static_item_type, is_supported_capture_ty};
+use crate::abi::{const_or_static_item_type, is_supported_closure_capture_ty};
 use crate::emitter::ModuleEmitter;
 use crate::layout::{FunctionSignature, SignatureTable, callable_ty_from_signature};
 use crate::literals::llvm_integer_literal;
@@ -2110,6 +2110,7 @@ pub(crate) fn direct_local_capturing_closure_for_expr(
 
 fn supported_direct_local_capturing_closure_locals_for_guard(
     module: &hir::Module,
+    typeck: &TypeckResult,
     body: &mir::MirBody,
     local_types: &HashMap<mir::LocalId, Ty>,
 ) -> HashMap<mir::LocalId, mir::ClosureId> {
@@ -2135,7 +2136,7 @@ fn supported_direct_local_capturing_closure_locals_for_guard(
         let closure_supported = closure_decl.captures.iter().all(|capture| {
             local_types
                 .get(&capture.local)
-                .is_some_and(is_supported_capture_ty)
+                .is_some_and(|ty| is_supported_closure_capture_ty(typeck, ty))
         });
         if !closure_supported || staged.contains_key(&place.base) {
             continue;
@@ -4433,7 +4434,12 @@ fn supported_guard_callable_block_expr_as_type(
     }
 
     let supported_direct_local_capturing_closures =
-        supported_direct_local_capturing_closure_locals_for_guard(module, body, local_types);
+        supported_direct_local_capturing_closure_locals_for_guard(
+            module,
+            typeck,
+            body,
+            local_types,
+        );
     supported_direct_local_capturing_closure_callee_block_closure(
         module,
         resolution,
@@ -4458,7 +4464,12 @@ fn supported_guard_call<'a>(
     args: &'a [hir::CallArg],
 ) -> Option<(Vec<Ty>, Ty)> {
     let supported_direct_local_capturing_closures =
-        supported_direct_local_capturing_closure_locals_for_guard(module, body, local_types);
+        supported_direct_local_capturing_closure_locals_for_guard(
+            module,
+            typeck,
+            body,
+            local_types,
+        );
 
     if let Some(function) = guard_direct_callee_function(module, resolution, callee_expr) {
         let signature = signatures.get(&function)?;

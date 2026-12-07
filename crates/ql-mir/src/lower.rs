@@ -2808,10 +2808,13 @@ impl<'a> BodyBuilder<'a> {
                     })
                     .collect::<Option<Vec<_>>>()
                     .unwrap_or_default();
+                // P2b2a：`move` 闭包只在捕获全是 copy-like 时才能按位复制进 env；
+                // `String`/`TaskHandle` 等拥有型捕获留给 P2b2 的 owning-capture lowering。
                 let move_captures_lowerable = !*is_move
                     || captures.iter().all(|capture| {
-                        self.local_ty(capture.local)
-                            .is_some_and(|ty| is_plain_scalar_ty(&ty))
+                        self.local_ty(capture.local).is_some_and(|ty| {
+                            self.typeck.drop_impls().is_copy_like_capture_ty(&ty)
+                        })
                     });
                 let param_locals = params.clone();
                 let params = params
@@ -5352,10 +5355,4 @@ impl<'a> BodyBuilder<'a> {
             ItemKind::ExternBlock(_) => "extern".to_owned(),
         }
     }
-}
-
-/// P2b1：可安全按位复制进闭包 env 的「无析构标量」集合
-/// （Int/UInt/I8..I64/ISize/USize/F32/F64/Bool）。
-fn is_plain_scalar_ty(ty: &ql_typeck::Ty) -> bool {
-    ty.is_numeric() || ty.is_bool()
 }
