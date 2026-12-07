@@ -6,8 +6,8 @@ use std::{
 use ql_ast::{Path, ReceiverKind, UnaryOp};
 use ql_hir::{
     BlockId, EnumVariant, ExprId, ExprKind, Field, Function, FunctionRef, GenericParam, ItemId,
-    ItemKind, LocalId, MatchArm, Module, Param, PatternId, PatternKind, TypeAlias, TypeId,
-    TypeKind, VariantFields, WherePredicate,
+    ItemKind, LocalId, MatchArm, Module, Param, PatternId, PatternKind, RegularParam, TypeAlias,
+    TypeId, TypeKind, VariantFields, WherePredicate,
 };
 use ql_lexer::{is_keyword, is_valid_identifier};
 use ql_resolve::{
@@ -2003,11 +2003,12 @@ impl<'a> QueryIndexBuilder<'a> {
             match param {
                 Param::Regular(param) => {
                     let ty = render_type(self.module, param.ty);
+                    let detail = format!("param {}", render_regular_param(self.module, param));
                     self.define_param(
                         ParamBinding { scope, index },
                         param.name.clone(),
                         param.name_span,
-                        format!("param {}: {}", param.name, ty),
+                        detail,
                         Some(ty),
                     );
                 }
@@ -3607,8 +3608,60 @@ pub(crate) fn render_generics(generics: &[GenericParam]) -> String {
 
 fn render_param(module: &Module, param: &Param) -> String {
     match param {
-        Param::Regular(param) => format!("{}: {}", param.name, render_type(module, param.ty)),
+        Param::Regular(param) => render_regular_param(module, param),
         Param::Receiver(receiver) => render_receiver(receiver.kind).to_owned(),
+    }
+}
+
+fn render_regular_param(module: &Module, param: &RegularParam) -> String {
+    let mut rendered = format!("{}: {}", param.name, render_type(module, param.ty));
+    // M3: a default is part of how the parameter is written, so hover,
+    // completion detail and signature help all spell it out. The value
+    // is an arbitrary constant expression; the shapes below cover what
+    // real signatures use and `…` keeps an unusual one from breaking the
+    // single-line signature format.
+    if let Some(default) = param.default {
+        rendered.push_str(&format!(" = {}", render_default_value(module, default)));
+    }
+    rendered
+}
+
+/// Render a default parameter value for display in a signature.
+fn render_default_value(module: &Module, expr_id: ExprId) -> String {
+    match &module.expr(expr_id).kind {
+        ExprKind::Integer(text) => text.clone(),
+        ExprKind::Bool(value) => value.to_string(),
+        ExprKind::NoneLiteral => "none".to_owned(),
+        ExprKind::String { value, .. } => format!("{value:?}"),
+        ExprKind::Name(name) => name.clone(),
+        ExprKind::Member { object, field, .. } => {
+            format!("{}.{}", render_default_value(module, *object), field)
+        }
+        ExprKind::Unary { op, expr } => {
+            let operator = match op {
+                UnaryOp::Neg => "-",
+                UnaryOp::Not => "!",
+                UnaryOp::Deref => "*",
+                UnaryOp::BitNot | UnaryOp::AddressOf | UnaryOp::Await | UnaryOp::Spawn => {
+                    return "…".to_owned();
+                }
+            };
+            format!("{operator}{}", render_default_value(module, *expr))
+        }
+        ExprKind::Call { callee, args } => {
+            let arguments = args
+                .iter()
+                .filter_map(|argument| match argument {
+                    ql_hir::CallArg::Positional(expr) => Some(render_default_value(module, *expr)),
+                    ql_hir::CallArg::Named { name, value, .. } => {
+                        Some(format!("{name}: {}", render_default_value(module, *value)))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{}({arguments})", render_default_value(module, *callee))
+        }
+        _ => "…".to_owned(),
     }
 }
 
