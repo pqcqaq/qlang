@@ -33,7 +33,9 @@
 //!    完成包并 park。注意这**只**省掉「完成包 + 调度器往返」，**不省内核同步拷贝**：
 //!    大缓冲读在这条路径上照样先在 fiber 线程上同步拷贝（见上文「准确契约」）。
 //!    命中的是缓存页时这条路径占多数，它对小缓冲和同步 I/O 一样快，但语义仍属于
-//!    `AsyncFile`。
+//!    `AsyncFile`。因此小缓冲走这条 inline 路径，`capacity >= 阈值` 的大缓冲改走
+//!    第 6 点的有界 worker（S4.3「提交不阻塞」实测订正见
+//!    `docs/design/concurrency.md` §7.4 IO-02）。
 //! 3. **文件位置由运行时自己维护**。每次读/写都把目标偏移写进
 //!    `OVERLAPPED.Offset / OffsetHigh`，`seek` 只改运行时里的 `position`，
 //!    因此 seek 不产生系统调用，也不会和尚未完成的 I/O 争抢“系统文件指针”。
@@ -44,6 +46,17 @@
 //!    其它平台退化为同步实现 [`sync_backend`]，`qlrt_io_*` 符号集合不变
 //!    （plan §6.1：同一份 `std.io` 源码两种构建语义一致，只是不再有并发收益）。
 //!    取消、超时、pending 诊断在同步后端里是“恒为空操作 / 0”，文档里写明。
+//! 6. **大缓冲读走有界 worker（ABI v1.6）**。`capacity >= 阈值`（默认 1 MiB，
+//!    见 [`DEFAULT_WORKER_READ_THRESHOLD_BYTES`]）的读不再在 fiber 线程上提交，
+//!    而是把同步 `ReadFile` 投给 S4.2 的受控阻塞 worker 池（2–4 线程、有界队列，
+//!    与 `spawn_blocking` 共用），当前上下文 `block_on_worker` park 到作业完成，
+//!    fiber 线程在整段读期间都可调度。小缓冲仍走第 2 点的 IOCP inline 路径。
+//!    worker 用**第二个不带 `OVERLAPPED` 的句柄**：同步 `ReadFile` 的完成不会
+//!    落进 owner 的完成端口被当成 IOCP 完成包（那会把完成包地址误当 `PendingOp`）。
+//!    管道等非磁盘句柄没有可用的第二句柄，因此永不触发该路径（行为不变）。
+//!    阈值由 `QL_RT_IO_WORKER_THRESHOLD` 覆盖，`0` = 禁用（全部走 inline）。
+//!    `close` 在有 worker 大读在途时照旧 trap（先等读完成）；`cancel` 不能中断
+//!    worker 读——它只作用于 inline 的 IOCP 请求（worker 读会跑到完成）。
 //!
 //! # 超时诊断
 //!
@@ -75,6 +88,35 @@ pub(crate) const DEFAULT_IO_PATIENCE_MS: u64 = 30_000;
 /// 单次 pump 的等待上限：足够吸收一次磁盘完成，又不会让“I/O + 通道/worker
 /// 混合等待”里的其它分支饿死。
 pub(crate) const PUMP_SLICE: Duration = Duration::from_millis(2);
+
+/// 大缓冲读的 worker 路由阈值（字节）：`read` 的 capacity 达到该值时把同步
+/// `ReadFile` 交给受控阻塞 worker，fiber park 到完成（模块文档第 6 点）。
+pub(crate) const WORKER_READ_THRESHOLD_ENV: &str = "QL_RT_IO_WORKER_THRESHOLD";
+/// [`WORKER_READ_THRESHOLD_ENV`] 未设置（或无法解析）时的默认阈值：1 MiB。
+pub(crate) const DEFAULT_WORKER_READ_THRESHOLD_BYTES: i64 = 1 << 20;
+
+/// 生效的大缓冲读阈值（字节）；`0` 表示禁用 worker 路径（全部走 inline 提交）。
+///
+/// `QL_RT_IO_WORKER_THRESHOLD` 可覆盖默认值：正数按字节解释，`0` 或负数表示
+/// 关闭 worker 路径（ABI 面因此读到 `0`）。配置只影响路由，不影响读写语义。
+pub(crate) fn worker_read_threshold() -> i64 {
+    static THRESHOLD: OnceLock<i64> = OnceLock::new();
+    *THRESHOLD.get_or_init(|| {
+        std::env::var(WORKER_READ_THRESHOLD_ENV)
+            .ok()
+            .and_then(|raw| raw.trim().parse::<i64>().ok())
+            .map_or(DEFAULT_WORKER_READ_THRESHOLD_BYTES, |bytes| bytes.max(0))
+    })
+}
+
+/// 已由受控 worker 执行的大缓冲读次数（诊断；ABI v1.6 的 `qlrt_io_worker_reads`）。
+#[cfg(all(windows, feature = "reactor"))]
+pub(crate) use iocp::worker_reads;
+/// 同步兜底后端没有 worker 大读路径：计数恒 0（符号语义在两种后端一致）。
+#[cfg(not(all(windows, feature = "reactor")))]
+pub(crate) fn worker_reads() -> u64 {
+    0
+}
 
 /// 读取 I/O 耐心配置；解析失败回退默认值（诊断配置不应该让运行时启动失败）。
 pub(crate) fn io_patience() -> Duration {
@@ -137,9 +179,11 @@ mod iocp {
 
     use std::ffi::c_void;
     use std::ptr;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::{FILE_MAGIC, MODE_APPEND, MODE_READ, MODE_WRITE, RESULT_CANCELLED, RESULT_ERROR};
     use crate::fiber::task::QlTask;
+    use crate::fiber::thread;
     use crate::fiber::{owner, sched, trap};
 
     /// Win32 `HANDLE`；用裸指针表示，避免引入 `windows-sys` 依赖（与 stack.rs 一致）。
@@ -162,6 +206,23 @@ mod iocp {
     const ERROR_HANDLE_EOF: u32 = 38;
     const ERROR_OPERATION_ABORTED: u32 = 995;
     const ERROR_NOT_FOUND: u32 = 1168;
+    /// `GetFileType` 的磁盘类型；只有磁盘文件才建 worker 大读用的第二句柄。
+    const FILE_TYPE_DISK: u32 = 1;
+    /// `SetFilePointerEx` 的起始位置：从文件开头。
+    const FILE_BEGIN: u32 = 0;
+
+    /// 已交给 worker 执行的大缓冲读次数（ABI v1.6 诊断面）。
+    static WORKER_READS: AtomicU64 = AtomicU64::new(0);
+
+    /// 读 worker 大读计数。
+    pub(crate) fn worker_reads() -> u64 {
+        WORKER_READS.load(Ordering::Relaxed)
+    }
+
+    /// 某次读的缓冲是否该交给 worker：阈值被禁用（`0`）时永不路由。
+    fn routes_through_worker(capacity: i64, threshold: i64) -> bool {
+        threshold > 0 && capacity >= threshold
+    }
 
     // 手写 kernel32 声明：ql-runtime 不额外依赖 `windows-sys`。
     #[link(name = "kernel32")]
@@ -214,6 +275,13 @@ mod iocp {
         fn CancelIoEx(handle: Handle, overlapped: *mut Overlapped) -> i32;
         fn FlushFileBuffers(handle: Handle) -> i32;
         fn GetLastError() -> u32;
+        fn GetFileType(handle: Handle) -> u32;
+        fn SetFilePointerEx(
+            handle: Handle,
+            distance: i64,
+            new_position: *mut i64,
+            method: u32,
+        ) -> i32;
     }
 
     /// `OVERLAPPED` 在 x64 上的布局（32 字节）：两个 `usize` 状态字、偏移联合
@@ -268,7 +336,11 @@ mod iocp {
         /// 下一次读/写使用的绝对偏移，由运行时维护（见模块文档第 3 点）。
         position: i64,
         /// 该句柄上尚未完成的 I/O 数量：close 时据此报可读错误而不是悬空。
+        /// worker 大读在提交时也计入（由 owner 线程维护，worker 自己不碰它）。
         pending: usize,
+        /// 给 worker 大读用的同步句柄（不带 `FILE_FLAG_OVERLAPPED`）；非磁盘
+        /// 文件或第二次打开失败时为 `INVALID_HANDLE_VALUE`，大读退回 inline 提交。
+        worker_handle: Handle,
     }
 
     thread_local! {
@@ -490,6 +562,15 @@ mod iocp {
             } else {
                 0
             };
+            // 大缓冲读要走 worker，而 worker 的同步 `ReadFile` 必须用不带
+            // `OVERLAPPED` 的句柄：否则同步完成也会在完成端口留下完成包，被 owner
+            // 的 pump 当成普通 IOCP 完成交给 `complete()`（那里期望 `PendingOp`）。
+            // 管道等非磁盘句柄没有可用的第二句柄，大读就留在 inline 路径上。
+            let worker_handle = if GetFileType(handle) == FILE_TYPE_DISK {
+                open_worker_handle(&wide, access)
+            } else {
+                INVALID_HANDLE_VALUE
+            };
             let file = Box::new(QlIoFile {
                 magic: FILE_MAGIC,
                 owner_epoch: owner::current_epoch(),
@@ -497,8 +578,33 @@ mod iocp {
                 mode,
                 position,
                 pending: 0,
+                worker_handle,
             });
             Box::into_raw(file).cast::<u8>()
+        }
+    }
+
+    /// 为 worker 大读打开第二个句柄：与主句柄同样的访问权与共享模式，但**不带**
+    /// `FILE_FLAG_OVERLAPPED`，因此 worker 上的同步 `ReadFile` 不产生完成包。
+    ///
+    /// 打开失败返回 `INVALID_HANDLE_VALUE`：大读退回 inline 提交，功能不受影响。
+    fn open_worker_handle(wide: &[u16], access: u32) -> Handle {
+        // SAFETY: wide 是 NUL 结尾的 UTF-16；只有 flags 与主句柄不同。
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                ptr::null_mut(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            INVALID_HANDLE_VALUE
+        } else {
+            handle
         }
     }
 
@@ -527,6 +633,24 @@ mod iocp {
             if capacity == 0 {
                 return 0;
             }
+            // 大缓冲：同步 `ReadFile` 的提交阶段会在 fiber 线程上拷贝缓冲区
+            // （512 MiB 单次读实测停顿 154–167 ms），改由受控 worker 执行，
+            // 当前上下文 park 到作业完成，fiber 线程整段都可调度。
+            if routes_through_worker(capacity, super::worker_read_threshold())
+                && file.worker_handle != INVALID_HANDLE_VALUE
+            {
+                return worker_read(file, buffer, capacity);
+            }
+            inline_read(file, buffer, capacity)
+        }
+    }
+
+    /// IOCP inline 提交路径：小缓冲、以及 worker 句柄不可用时的回退路径。
+    ///
+    /// 行为与 ABI v1.5 完全一致：先试同步完成（`FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`），
+    /// 只有 `ERROR_IO_PENDING` 才登记完成包并 park。
+    unsafe fn inline_read(file: &mut QlIoFile, buffer: *mut u8, capacity: i64) -> i64 {
+        unsafe {
             let base = file.position;
             let mut pending = Box::new(PendingOp {
                 overlapped: Overlapped::at(base),
@@ -560,6 +684,130 @@ mod iocp {
                 _ => RESULT_ERROR,
             }
         }
+    }
+
+    /// 一个 worker 大读作业的入参/出参。生命周期由 [`worker_read`] 的栈帧保证：
+    /// worker 只在 `qlrt_thread_wait` 返回之前写它。
+    #[repr(C)]
+    struct WorkerReadJob {
+        /// 不带 `OVERLAPPED` 的第二句柄。
+        handle: Handle,
+        /// 本次读的绝对偏移（worker 用 `SetFilePointerEx` 定位）。
+        base: i64,
+        buffer: *mut u8,
+        capacity: u32,
+        /// worker 写入：字节数或 `RESULT_ERROR`；读越过 EOF 记为 0。
+        result: i64,
+    }
+
+    /// worker 线程上的作业入口：做一次同步 `ReadFile`，结果写回 `job`。
+    extern "C-unwind" fn worker_read_thunk(env: *mut u8) {
+        #[cfg(debug_assertions)]
+        test_worker_delay();
+        // SAFETY: `env` 来自 `worker_read` 里仍存活的 `WorkerReadJob`。
+        let job = unsafe { &mut *env.cast::<WorkerReadJob>() };
+        // SAFETY: 句柄与缓冲区都由 `worker_read` 的调用方契约保证。
+        job.result =
+            unsafe { worker_read_blocking(job.handle, job.base, job.buffer, job.capacity) };
+    }
+
+    /// 同步读：定位到 `base` 后 `ReadFile`（不带 `OVERLAPPED`，不会产生完成包）。
+    ///
+    /// # Safety
+    ///
+    /// `handle` 是有效的同步句柄；`buffer` 可写 `capacity` 字节。
+    unsafe fn worker_read_blocking(
+        handle: Handle,
+        base: i64,
+        buffer: *mut u8,
+        capacity: u32,
+    ) -> i64 {
+        unsafe {
+            if SetFilePointerEx(handle, base, ptr::null_mut(), FILE_BEGIN) == 0 {
+                return RESULT_ERROR;
+            }
+            let mut transferred: u32 = 0;
+            // SAFETY: 句柄是同步的，overlapped 传 null；缓冲区按 capacity 可写。
+            if ReadFile(
+                handle,
+                buffer.cast::<c_void>(),
+                capacity,
+                &mut transferred,
+                ptr::null_mut(),
+            ) != 0
+            {
+                i64::from(transferred)
+            } else {
+                match GetLastError() {
+                    ERROR_HANDLE_EOF => 0,
+                    _ => RESULT_ERROR,
+                }
+            }
+        }
+    }
+
+    /// 调试构建专用的测试缝：worker 读在真正 `ReadFile` 之前等待
+    /// `QL_RT_IO_TEST_WORKER_DELAY_MS`，让测试能稳定观察“大读在途”的窗口
+    /// （release 构建与探针里不存在这条路径）。
+    #[cfg(debug_assertions)]
+    fn test_worker_delay() {
+        if let Ok(raw) = std::env::var("QL_RT_IO_TEST_WORKER_DELAY_MS")
+            && let Ok(millis) = raw.trim().parse::<u64>()
+        {
+            std::thread::sleep(std::time::Duration::from_millis(millis.min(5_000)));
+        }
+    }
+
+    /// 大缓冲读：把同步 `ReadFile` 交给受控阻塞 worker 池，当前上下文 park 到完成。
+    ///
+    /// worker 池是 S4.2 的固定池（2–4 线程，`mpsc` 队列 + worker 串行取件），与
+    /// `spawn_blocking` / `sleep` 共用：池满时作业排队，**不会**为每次大读新开线程；
+    /// owner 线程在等待期间不参与拷贝，fiber 线程可以继续调度别的上下文。
+    ///
+    /// # Safety
+    ///
+    /// `file` 来自 `open`；`buffer` 可写 `capacity` 字节。
+    unsafe fn worker_read(file: &mut QlIoFile, buffer: *mut u8, capacity: i64) -> i64 {
+        let base = file.position;
+        let mut job = WorkerReadJob {
+            handle: file.worker_handle,
+            base,
+            buffer,
+            capacity: capacity as u32,
+            result: RESULT_ERROR,
+        };
+        // 在途计数由 owner 线程维护（worker 不碰 QlIoFile）：close 据此拒绝释放。
+        file.pending += 1;
+        // SAFETY: job 在 `qlrt_thread_wait` 返回前一直存活；thunk 只写 job。
+        let job_id = unsafe {
+            thread::qlrt_thread_spawn_blocking_borrowed(
+                worker_read_thunk,
+                (&mut job as *mut WorkerReadJob).cast::<u8>(),
+            )
+        };
+        if job_id == 0 {
+            // 池创建失败（极端受限环境）：退回 inline 提交，语义不变。
+            file.pending -= 1;
+            // SAFETY: 同 read 的契约。
+            return unsafe { inline_read(file, buffer, capacity) };
+        }
+        WORKER_READS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: job_id 来自上面的投递，且来自本线程。
+        let waited = unsafe { thread::qlrt_thread_wait(job_id) };
+        file.pending -= 1;
+        if waited != 0 {
+            // 作业记录丢失时 worker 可能仍在写 job/调用方缓冲区：栈帧绝不能交还，
+            // trap 是唯一安全结局（跨线程 wait 的 owner 校验失败也走这里）。
+            trap::trap(
+                "qlrt_io_read: the blocking job record for a worker read was lost; \\
+                 the read buffer cannot be reused safely",
+            );
+        }
+        let result = job.result;
+        if result >= 0 {
+            file.position = base.saturating_add(result);
+        }
+        result
     }
 
     /// 异步写。返回写入字节数、`RESULT_ERROR` 或 `RESULT_CANCELLED`。
@@ -673,7 +921,7 @@ mod iocp {
         }
     }
 
-    /// 该文件对象上在途的 I/O 数量（诊断/测试用）。
+    /// 该文件对象上在途的 I/O 数量（诊断/测试用）；worker 大读在途时也计入。
     ///
     /// # Safety
     ///
@@ -685,7 +933,10 @@ mod iocp {
         }
     }
 
-    /// 取消该句柄上全部在途 I/O；被取消的操作以 `RESULT_CANCELLED` 完成。
+    /// 取消该句柄上全部在途的 IOCP I/O；被取消的操作以 `RESULT_CANCELLED` 完成。
+    ///
+    /// worker 大读不在 `CancelIoEx` 的作用域内：它已经在 worker 线程上用同步
+    /// `ReadFile` 跑起来了，`cancel` 不会中断它（返回 0），读会跑到完成后正常返回。
     ///
     /// # Safety
     ///
@@ -728,8 +979,12 @@ mod iocp {
                     owned.pending
                 ));
             }
-            // SAFETY: 句柄是 owned 独占的，没有在途 I/O。
+            // SAFETY: 句柄是 owned 独占的，没有在途 I/O（大小读都在 pending 里计数）。
             let _ = CloseHandle(owned.handle);
+            if owned.worker_handle != INVALID_HANDLE_VALUE {
+                // SAFETY: worker 句柄同样独占，且 worker 大读已经全部完成。
+                let _ = CloseHandle(owned.worker_handle);
+            }
             0
         }
     }
@@ -752,6 +1007,16 @@ mod iocp {
                 "qlang-io-{tag}-{}-{serial}.tmp",
                 std::process::id()
             ))
+        }
+
+        /// 串行化「读 worker 计数前后差」的测试：`WORKER_READS` 是进程级计数，
+        /// 并行测试会互相把增量搅在一起。断言前后差值的用例都必须拿这把锁。
+        static WORKER_COUNTER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        fn lock_worker_counter() -> std::sync::MutexGuard<'static, ()> {
+            WORKER_COUNTER_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
         }
 
         /// 把路径转成 NUL 结尾 UTF-16。
@@ -848,6 +1113,161 @@ mod iocp {
         #[test]
         fn backend_reports_iocp() {
             assert_eq!(backend_kind(), 1);
+        }
+
+        #[test]
+        fn worker_route_threshold_boundaries() {
+            let threshold = super::super::DEFAULT_WORKER_READ_THRESHOLD_BYTES;
+            assert_eq!(threshold, 1 << 20);
+            // 恰好等于阈值走 worker；少一个字节仍 inline。
+            assert!(routes_through_worker(threshold, threshold));
+            assert!(!routes_through_worker(threshold - 1, threshold));
+            assert!(routes_through_worker(threshold + 1, threshold));
+            assert!(routes_through_worker(i64::MAX, threshold));
+            // 0 = 禁用：连 i64::MAX 也不路由。
+            assert!(!routes_through_worker(i64::MAX, 0));
+            assert!(!routes_through_worker(0, threshold));
+        }
+
+        #[test]
+        fn worker_threshold_defaults_to_one_mebibyte() {
+            if std::env::var(super::super::WORKER_READ_THRESHOLD_ENV).is_err() {
+                assert_eq!(
+                    super::super::worker_read_threshold(),
+                    super::super::DEFAULT_WORKER_READ_THRESHOLD_BYTES
+                );
+            }
+        }
+
+        #[test]
+        fn large_read_routes_through_worker_and_roundtrips() {
+            let _counter_guard = lock_worker_counter();
+            let path = temp_path("worker-read");
+            // 比默认阈值多 4 KiB：走 worker 路径，并且跨越一次内联拷贝的边界。
+            const SIZE: usize = (1 << 20) + 4096;
+            let pattern: Vec<u8> = (0..SIZE).map(|index| (index % 251) as u8).collect();
+            std::fs::write(&path, &pattern).expect("写测试文件应成功");
+            let units = wide(&path);
+            unsafe {
+                let before = super::worker_reads();
+                let file = open(units.as_ptr(), MODE_READ);
+                assert!(!file.is_null(), "读模式打开应成功");
+                let mut buffer = vec![0u8; SIZE];
+                let read_back = read(file, buffer.as_mut_ptr(), SIZE as i64);
+                assert_eq!(read_back, SIZE as i64);
+                assert_eq!(buffer, pattern);
+                assert!(super::worker_reads() > before, "大缓冲读应交给 worker 执行");
+                assert_eq!(pending(file), 0);
+                assert_eq!(close(file), 0);
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+
+        #[test]
+        fn small_read_stays_on_the_inline_path() {
+            let _counter_guard = lock_worker_counter();
+            let path = temp_path("inline-read");
+            std::fs::write(&path, b"small").expect("写测试文件应成功");
+            let units = wide(&path);
+            unsafe {
+                let before = super::worker_reads();
+                let file = open(units.as_ptr(), MODE_READ);
+                assert!(!file.is_null());
+                let mut buffer = [0u8; 5];
+                assert_eq!(read(file, buffer.as_mut_ptr(), 5), 5);
+                assert_eq!(&buffer, b"small");
+                assert_eq!(
+                    super::worker_reads(),
+                    before,
+                    "小缓冲读不应触发 worker 路径"
+                );
+                assert_eq!(close(file), 0);
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+
+        /// 子进程里跑“worker 大读在途时 close”：`close` 必须拒绝（trap），而不是
+        /// 释放仍在被 worker 写的文件对象。trap 会 abort 整个进程，所以只能在
+        /// 子进程里观察；`QL_RT_IO_TEST_WORKER_DELAY_MS` 把在途窗口稳定拉开。
+        #[test]
+        fn close_while_worker_read_is_in_flight_traps() {
+            const CHILD_ENV: &str = "QLANG_IO_CLOSE_INFLIGHT_CHILD";
+            if std::env::var_os(CHILD_ENV).is_some() {
+                run_close_inflight_child();
+                return;
+            }
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("测试可执行文件"))
+                    .args([
+                        "--exact",
+                        "fiber::io::iocp::tests::close_while_worker_read_is_in_flight_traps",
+                        "--nocapture",
+                    ])
+                    .env(CHILD_ENV, "1")
+                    .env(super::super::WORKER_READ_THRESHOLD_ENV, "1")
+                    .env("QL_RT_IO_TEST_WORKER_DELAY_MS", "300")
+                    .output()
+                    .expect("应能启动子进程");
+            assert!(
+                !output.status.success(),
+                "close 在有 worker 大读在途时必须 trap（子进程应异常结束）"
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("still pending"),
+                "trap 应说明仍有在途 I/O，实际 stderr: {stderr}"
+            );
+        }
+
+        /// 子进程主体：spawn 一个 fiber 做大读，根上下文在 `pending == 1` 时 close。
+        fn run_close_inflight_child() {
+            let path = temp_path("close-inflight");
+            std::fs::write(&path, vec![7u8; 64]).expect("写测试文件应成功");
+            let units = wide(&path);
+            let file = unsafe { open(units.as_ptr(), MODE_READ) };
+            assert!(!file.is_null());
+            // 阈值被 env 设成 1，所以 64 字节的读也走 worker；delay seam 保证
+            // pending 在 300 ms 窗口内保持 1。
+            let env = ReadJob {
+                file,
+                buffer: [0u8; 64],
+                result: 0,
+            };
+            extern "C" fn read_thunk(raw: *mut u8, _out: *mut u8) {
+                let job = unsafe { &mut *raw.cast::<ReadJob>() };
+                job.result = unsafe { read(job.file, job.buffer.as_mut_ptr(), 64) };
+            }
+            unsafe {
+                let task = crate::fiber::abi::qlrt_task_spawn(
+                    read_thunk,
+                    (&env as *const ReadJob).cast::<u8>(),
+                    std::mem::size_of::<ReadJob>(),
+                    0,
+                    0,
+                );
+                assert!(!task.is_null());
+                // 根上下文反复让出，直到读 fiber 把在途计数置 1 并 park 在 worker。
+                let mut in_flight = false;
+                for _ in 0..2000 {
+                    if pending(file) == 1 {
+                        in_flight = true;
+                        break;
+                    }
+                    crate::fiber::sched::yield_now();
+                    std::thread::yield_now();
+                }
+                assert!(in_flight, "大读应处于在途状态（pending == 1）");
+                // 预期 trap：close 拒绝释放有在途 worker 读的文件对象。
+                let closed = close(file);
+                unreachable!("close 在在途 I/O 上应 trap，却返回了 {closed}");
+            }
+        }
+
+        /// 子进程测试用的最小读作业（按值拷贝进任务 env，无堆共享）。
+        struct ReadJob {
+            file: *mut u8,
+            buffer: [u8; 64],
+            result: i64,
         }
     }
 }

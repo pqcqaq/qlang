@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use ql_runtime::fiber::{
     QlTask, qlrt_io_backend, qlrt_io_cancel, qlrt_io_close, qlrt_io_flush, qlrt_io_open,
-    qlrt_io_pending, qlrt_io_read, qlrt_io_seek, qlrt_io_size, qlrt_io_write, qlrt_task_join,
-    qlrt_task_spawn, qlrt_task_yield,
+    qlrt_io_pending, qlrt_io_read, qlrt_io_seek, qlrt_io_size, qlrt_io_worker_reads, qlrt_io_write,
+    qlrt_task_join, qlrt_task_spawn, qlrt_task_yield, qlrt_thread_workers,
 };
 
 type Handle = *mut c_void;
@@ -512,4 +512,168 @@ fn invalid_file_handle_traps_with_readable_diagnostics() {
         &[("QL_RT_IO_CHILD", "badhandle")],
         "invalid file handle (magic mismatch)",
     );
+}
+
+// ---------------------------------------------------------------------------
+// 大缓冲读：ABI v1.6 的受控 worker 路径
+// ---------------------------------------------------------------------------
+//
+// 阈值默认 1 MiB（`WORKER_READ_THRESHOLD_ENV`），这里的用例都用一个大文件
+// 一次性读满，保证 capacity 达到阈值、走 worker 而不是 inline 提交。
+// 与管道用例不同：worker 读的是真实磁盘文件（第二个 OVERLAPPED 句柄 +
+// SetFilePointerEx/ReadFile 同步读），完成后由受控 worker 池唤醒 fiber。
+
+/// 大读用例的文件大小：超过默认 1 MiB 阈值（多 4 KiB，验证读满）。
+const LARGE_READ_BYTES: usize = (1 << 20) + 4096;
+
+/// 串行化「读 worker 计数前后差」的用例：计数是进程级全局量，并行会互相搅增量。
+static WORKER_COUNTER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_worker_counter() -> std::sync::MutexGuard<'static, ()> {
+    WORKER_COUNTER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 一次大读的输入/输出。`buffer` 由父线程分配、join 前一直存活。
+struct LargeReadJob {
+    file: *mut u8,
+    buffer: Vec<u8>,
+    result: i64,
+}
+
+impl LargeReadJob {
+    fn new(file: *mut u8, bytes: usize) -> Self {
+        Self {
+            file,
+            buffer: vec![0u8; bytes],
+            result: i64::MIN,
+        }
+    }
+}
+
+/// fiber 入口：把整块文件读进 `LargeReadJob::buffer`。
+extern "C" fn large_read_job_thunk(env: *mut u8, _out: *mut u8) {
+    // SAFETY: env 是 spawn 拷贝的 8 字节负载：指向一个存活的 *mut LargeReadJob。
+    let job = unsafe { *env.cast::<*mut LargeReadJob>() };
+    // SAFETY: 父线程在 join 返回前一直持有该作业。
+    let job = unsafe { &mut *job };
+    let capacity = job.buffer.len() as i64;
+    // SAFETY: file 来自 qlrt_io_open；buffer 容量为 capacity。
+    job.result = unsafe { qlrt_io_read(job.file, job.buffer.as_mut_ptr(), capacity) };
+}
+
+/// spawn 一个大读作业 fiber（env 负载 = 指向 LargeReadJob 的指针）。
+unsafe fn spawn_large_read_job(job: &LargeReadJob) -> *mut QlTask {
+    let payload: *const LargeReadJob = job;
+    let env = ptr::addr_of!(payload).cast::<u8>();
+    // SAFETY: env 指向 8 字节指针值；LargeReadJob 在 join 返回前存活。
+    unsafe {
+        qlrt_task_spawn(
+            large_read_job_thunk,
+            env,
+            std::mem::size_of::<*const LargeReadJob>(),
+            0,
+            0,
+        )
+    }
+}
+
+/// 生成确定性的 1 MiB+ 文件内容（每字节 `index % 251`，便于定位偏移错误）。
+fn large_file_content() -> Vec<u8> {
+    (0..LARGE_READ_BYTES)
+        .map(|index| (index % 251) as u8)
+        .collect()
+}
+
+#[test]
+fn large_read_on_disk_file_roundtrips_through_worker() {
+    let _counter_guard = lock_worker_counter();
+    let content = large_file_content();
+    let (path, wide) = temp_file("large-read");
+    std::fs::write(&path, &content).expect("写入大读测试文件");
+
+    let file = unsafe { qlrt_io_open(wide.as_ptr(), MODE_READ) };
+    assert!(!file.is_null(), "打开大读测试文件失败: {}", unsafe {
+        GetLastError()
+    });
+
+    let before = qlrt_io_worker_reads();
+    let job = LargeReadJob::new(file, LARGE_READ_BYTES);
+    let task = unsafe { spawn_large_read_job(&job) };
+    unsafe { qlrt_task_join(task) };
+
+    assert_eq!(
+        job.result, LARGE_READ_BYTES as i64,
+        "大读应一次读满文件，实际结果 {}",
+        job.result
+    );
+    assert_eq!(job.buffer, content, "大读内容必须与磁盘文件逐字节一致");
+    assert_eq!(
+        qlrt_io_worker_reads(),
+        before + 1,
+        "超过阈值的大读必须恰好投递一次 worker 作业"
+    );
+    assert_eq!(unsafe { qlrt_io_pending(file) }, 0, "完成后没有在途 I/O");
+    assert_eq!(unsafe { qlrt_io_close(file) }, 0);
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn concurrent_large_reads_are_served_by_the_bounded_pool() {
+    let _counter_guard = lock_worker_counter();
+    // 8 个并发大读：都必须正确完成，且 worker 池仍保持有界（2–4 个线程）。
+    let content = large_file_content();
+    let (path, wide) = temp_file("large-read-concurrent");
+    std::fs::write(&path, &content).expect("写入并发大读测试文件");
+
+    const WRITERS: usize = 8;
+    let mut files = Vec::with_capacity(WRITERS);
+    for _ in 0..WRITERS {
+        let file = unsafe { qlrt_io_open(wide.as_ptr(), MODE_READ) };
+        assert!(!file.is_null(), "打开并发大读句柄失败: {}", unsafe {
+            GetLastError()
+        });
+        files.push(file);
+    }
+
+    let before = qlrt_io_worker_reads();
+    let jobs: Vec<LargeReadJob> = files
+        .iter()
+        .map(|file| LargeReadJob::new(*file, LARGE_READ_BYTES))
+        .collect();
+    let tasks: Vec<*mut QlTask> = jobs
+        .iter()
+        .map(|job| unsafe { spawn_large_read_job(job) })
+        .collect();
+    for task in tasks {
+        unsafe { qlrt_task_join(task) };
+    }
+
+    for (index, job) in jobs.iter().enumerate() {
+        assert_eq!(
+            job.result, LARGE_READ_BYTES as i64,
+            "并发大读 #{index} 应读满，实际结果 {}",
+            job.result
+        );
+        assert_eq!(job.buffer, content, "并发大读 #{index} 内容必须一致");
+    }
+    assert_eq!(
+        qlrt_io_worker_reads(),
+        before + WRITERS as u64,
+        "8 个大读必须各投递一次 worker 作业"
+    );
+    // SAFETY: 查询受控 worker 池的线程数是纯读取，无前置条件。
+    let workers = unsafe { qlrt_thread_workers() };
+    assert!(
+        (2..=4).contains(&workers),
+        "受控 worker 池必须有界（2–4 个线程），实际 {workers}"
+    );
+    for file in &files {
+        assert_eq!(unsafe { qlrt_io_pending(*file) }, 0, "完成后没有在途 I/O");
+        assert_eq!(unsafe { qlrt_io_close(*file) }, 0);
+    }
+
+    let _ = std::fs::remove_file(&path);
 }
