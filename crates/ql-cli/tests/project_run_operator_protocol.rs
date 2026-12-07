@@ -170,3 +170,130 @@ fn project_check_then_run_resolves_the_operator_protocol_across_files() {
     )
     .expect("operator protocol package should stay silent");
 }
+
+/// `Point`'s comparison and arithmetic protocol methods live in the dependency
+/// package; the consumer package only sees them through the emitted `.qi` in
+/// `ql check` and through the dependency bridge in `ql run`.
+const CROSS_PACKAGE_DEPENDENCY_SOURCE: &str = r#"
+pub struct Point { pub x: Int, pub y: Int }
+
+extend Point {
+    pub fn op_add(&self, other: Point) -> Int {
+        return self.x + other.x
+    }
+
+    pub fn op_lt(&self, other: Point) -> Bool {
+        return self.x < other.x
+    }
+}
+"#;
+
+/// Neither method is declared in this package: resolution has to go through the
+/// dependency channel, and the exit code proves which method was actually called.
+const CROSS_PACKAGE_CONSUMER_SOURCE: &str = r#"
+use dep.Point
+
+fn add(left: Point, right: Point) -> Int {
+    return left + right
+}
+
+fn less(left: Point, right: Point) -> Bool {
+    return left < right
+}
+
+fn main() -> Int {
+    let a = Point { x: 1, y: 2 }
+    let b = Point { x: 3, y: 4 }
+    let sum = add(a, b)
+    let ordered = less(a, b)
+    if !ordered {
+        return 1
+    }
+    if sum != 4 {
+        return 2
+    }
+    return 42
+}
+"#;
+
+fn write_cross_package_project() -> TempDir {
+    let temp = TempDir::new("ql-project-operator-protocol-dependencies");
+    std::fs::create_dir_all(temp.path().join("dep/src")).expect("create dependency source tree");
+    std::fs::create_dir_all(temp.path().join("app/src")).expect("create consumer source tree");
+    temp.write("dep/qlang.toml", "[package]\nname = \"dep\"\n");
+    temp.write("dep/src/lib.ql", CROSS_PACKAGE_DEPENDENCY_SOURCE);
+    temp.write(
+        "app/qlang.toml",
+        "[package]\nname = \"app\"\n\n[dependencies]\ndep = \"../dep\"\n",
+    );
+    temp.write("app/src/main.ql", CROSS_PACKAGE_CONSUMER_SOURCE);
+    temp
+}
+
+/// `ql check` must resolve `a + b` / `a < b` through the dependency's `.qi`
+/// `ImportedMethodTable`; `ql run` resolves the same methods through the
+/// dependency bridge. Both paths have to agree on the fixture, otherwise one of
+/// the two operator channels is broken.
+#[test]
+fn project_check_then_run_resolves_imported_operator_methods() {
+    if !toolchain_available("project imported operator protocol check/run test") {
+        return;
+    }
+
+    let workspace_root = workspace_root();
+    let temp = write_cross_package_project();
+    let project_root = temp.path().join("app");
+
+    // Stage the dependency interface first so `ql check` exercises the `.qi`
+    // imported-method channel instead of rebuilding the dependency in memory.
+    let mut emit = ql_command(&workspace_root);
+    emit.current_dir(temp.path());
+    emit.args(["project", "emit-interface"])
+        .arg(temp.path().join("dep/qlang.toml"));
+    let output = run_command_capture(&mut emit, "`ql project emit-interface` operator dependency");
+    support::expect_success(
+        "operator-protocol-dependencies-interface",
+        "`ql project emit-interface` for an operator protocol dependency",
+        &output,
+    )
+    .expect("the dependency interface should be emitted");
+
+    let mut check = ql_command(&workspace_root);
+    check.arg("check").arg(&project_root);
+    let output = run_command_capture(&mut check, "`ql check` imported operator protocol package");
+    let (stdout, stderr) = support::expect_success(
+        "operator-protocol-dependencies",
+        "`ql check` package using imported operator methods",
+        &output,
+    )
+    .expect("the consumer package should pass `ql check`");
+    expect_stdout_contains_all(
+        "operator-protocol-dependencies",
+        &stdout,
+        &["ok:", "main.ql"],
+    )
+    .expect("the consumer package should be reported as checked");
+    assert!(
+        stderr.is_empty(),
+        "a package using imported operator methods should not report diagnostics, got: {stderr}"
+    );
+
+    // Exit code 42 means the imported `op_add` and `op_lt` were both called.
+    let mut run = ql_command(&workspace_root);
+    run.args(["run"]).arg(&project_root);
+    let output = run_command_capture(&mut run, "`ql run` imported operator protocol package");
+    let (stdout, stderr) = expect_exit_code(
+        "operator-protocol-dependencies",
+        "`ql run` package using imported operator methods",
+        &output,
+        42,
+    )
+    .expect("the consumer package should run and exit 42");
+    expect_silent_output(
+        "operator-protocol-dependencies",
+        "`ql run` package using imported operator methods",
+        &stdout,
+        &stderr,
+    )
+    .expect("the consumer package should stay silent");
+}

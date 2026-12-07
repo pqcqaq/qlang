@@ -711,6 +711,19 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/142_sync_vec_free_drops_each.ql",
             expected_exit: 42,
         },
+        // M4.2b 比较操作符协议：`a < b` 等价于 `a.op_lt(b)`，四个比较方法必须返回
+        // `Bool`。第一个例子钉同包结构体的四种比较与 `&self` 借用；第二个例子
+        // 钉协议结果互相串联（`(a + b) >= c`）以及比较结果驱动 `while` 条件。
+        ExecutableExampleCase {
+            name: "sync_comparison_operators_struct",
+            source_relative: "ramdon_tests/executable_examples/146_sync_comparison_operators_struct.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_comparison_operators_chain",
+            source_relative: "ramdon_tests/executable_examples/147_sync_comparison_operators_chain.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
