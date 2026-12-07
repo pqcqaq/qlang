@@ -1,0 +1,5 @@
+[package]
+name = "examples.memory-box-ownership"
+
+[dependencies]
+"std.memory" = "../../../stdlib/packages/memory"

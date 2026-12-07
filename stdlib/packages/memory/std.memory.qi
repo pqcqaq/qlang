@@ -35,11 +35,15 @@ pub fn write[T](pointer: *T, value: T) -> Int
 
 pub fn box_new[T](value: T) -> Box[T]
 
-pub fn box_get[T](boxed: Box[T]) -> T
+pub fn box_get[T](boxed: Box[T]) -> *T
 
 pub fn box_set[T](boxed: Box[T], value: T) -> Int
 
-pub fn box_pointer[T](boxed: Box[T]) -> *T
+pub fn box_take[T](boxed: Box[T]) -> T
+
+pub fn box_take_default[T](boxed: Box[T], fallback: T) -> T
+
+pub fn box_free[T](boxed: Box[T]) -> Int
 
 pub fn box_release[T](boxed: Box[T]) -> Int
 

@@ -366,7 +366,7 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
 
 1. `let b = a` 不移动、两侧继续可用（`ph_string_copy.ql` exit=0；`target/own-doc/p9_string_copy.ql`）。复制是 16 字节位拷贝，堆缓冲共用。
 2. 传参、返回、放进聚合都是位拷贝，不转移所有权：`fn f(s: String)` 之后调用方仍可用 `s`；`p36_droppable_holds_string.ql` 证明一个 droppable struct 可以持有一个它不拥有的 `String`（check ok）。
-3. 释放只能走 `free_string` 家族；2026-12-05 起入口先经 `std.memory.block_is_owned`（Win32 `HeapValidate`）确认是本进程堆上的存活块，不是就返回非零且不动内存（P0 闸门，`stdlib/packages/io/src/lib.ql:520`；同一守卫覆盖 `release_bytes` / `release` / `box_release` / `block_release` / `vec_release`）。`free_string("字面量")` 今天返回非零、进程存活，不再是 `0xC0000374` 崩溃（`ramdon_tests/executable_examples/105_sync_free_of_non_owned_string_is_refused.ql`）。
+3. 释放只能走 `free_string` 家族；2026-12-05 起入口先经 `std.memory.block_is_owned`（Win32 `HeapValidate`）确认是本进程堆上的存活块，不是就返回非零且不动内存（P0 闸门，`stdlib/packages/io/src/lib.ql:520`；同一守卫覆盖 `release_bytes` / `release` / `box_free` / `box_release` / `block_release` / `vec_release`）。`free_string("字面量")` 今天返回非零、进程存活，不再是 `0xC0000374` 崩溃（`ramdon_tests/executable_examples/105_sync_free_of_non_owned_string_is_refused.ql`）。
 4. 把 `String` 放进可析构类型不会让 `String` 获得析构：`needs_drop` 的递归（`crates/ql-typeck/src/drop_impl.rs:120-130`）会跳过 `String` 字段，所以结构体析构不释放它的 `String` 字段——这是规则，不是漏洞。`impl Drop for String` 今天被拒，诊断是"`String` 的所有权在调用方，用 `free_string`"。
 
 ### 8.3 今天没有强制的规则（写清楚，别当成已实现）

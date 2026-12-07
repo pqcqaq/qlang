@@ -2085,6 +2085,15 @@ fn project_executable_examples_build_and_run() {
             project_relative: "ramdon_tests/executable_examples/170_hashmap_generic_symbol_table",
             expected_exit: 42,
         },
+        // `std.memory.Box[T]` 所有权契约：`box_get` 只借（返回指针）、`box_set`
+        // 覆盖前先析构旧值、`box_take` 恰好搬出一次、`box_take_default` 换而不
+        // 拿空、`box_free` 析构一次并由 `block_is_owned`（HeapValidate）闸门拒绝
+        // 第二次 free。跨包泛型体 + 调用方定义的 Drop 载荷，只有项目示例能表达。
+        ProjectExecutableExampleCase {
+            name: "memory_box_ownership",
+            project_relative: "ramdon_tests/executable_examples/176_memory_box_ownership",
+            expected_exit: 42,
+        },
         // strutil：`std.string` 词法面（find/slice/trim 的字节偏移契约）。
         ProjectExecutableExampleCase {
             name: "string_lexer_scan",

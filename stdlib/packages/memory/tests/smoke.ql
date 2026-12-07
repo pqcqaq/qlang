@@ -4,13 +4,16 @@ use std.memory.alloc as alloc
 use std.memory.alloc_bytes as alloc_bytes
 use std.memory.alloc_zeroed as alloc_zeroed
 use std.memory.alloc_zeroed_bytes as alloc_zeroed_bytes
+use std.memory.block_is_owned as block_is_owned
 use std.memory.block_new as block_new
 use std.memory.block_release as block_release
+use std.memory.box_free as box_free
 use std.memory.box_get as box_get
 use std.memory.box_new as box_new
-use std.memory.box_pointer as box_pointer
 use std.memory.box_release as box_release
 use std.memory.box_set as box_set
+use std.memory.box_take as box_take
+use std.memory.box_take_default as box_take_default
 use std.memory.read as read
 use std.memory.realloc_bytes as realloc_bytes
 use std.memory.release as release
@@ -184,16 +187,87 @@ fn zeroed_level() -> Int {
     return status + check_int(freed, 0)
 }
 
-// --- Box[T] ---------------------------------------------------------------
+// --- Box[Int] 借用/覆盖/释放 ------------------------------------------------
 
 fn box_level() -> Int {
     let boxed: Box[Int] = box_new(41)
-    let initial: Int = box_get(boxed)
-    let raw: *mut Int = box_pointer(boxed)
+    let raw: *mut Int = box_get(boxed)
+    let initial: Int = unsafe { *raw }
     let updated: Int = box_set(boxed, 42)
-    let after: Int = box_get(boxed)
+    let after: Int = unsafe { *box_get(boxed) }
     let freed: Int = box_release(boxed)
-    return check_int(initial, 41) + check_bool(raw == none, false) + check_int(updated, 0) + check_int(after, 42) + check_int(freed, 0)
+    let twice: Int = box_release(boxed)
+    return check_int(initial, 41) + check_bool(raw == none, false) + check_int(updated, 0) + check_int(after, 42) + check_int(freed, 0) + check_int(twice, 1)
+}
+
+// --- Box[T] 所有权契约 ------------------------------------------------------
+//
+// `box_level` 覆盖无析构载荷（`Int`）的借用/覆盖/释放；`box_ownership_level`
+// 用带 `Drop` 的 `BoxLeaf` 把每次析构编码进 `log`，从而把四条契约变成可数的
+// 断言：get 只借（不产生第二个所有者）、set 先析构旧值、take 恰好搬出一次、
+// take_default 换而不拿空、free 恰好析构一次且第二次被闸门拒绝。
+// `block_is_owned`（Win32 `HeapValidate`）用来断言 get/set/take/free 序列前后
+// 进程仍存活、块的状态与契约一致。
+
+struct BoxLeaf {
+    sink: *mut Int,
+    stamp: Int,
+}
+
+impl Drop for BoxLeaf {
+    fn drop(move self) -> Void {
+        let slot: *mut Int = self.sink
+        let recorded: Int = unsafe { *slot }
+        unsafe { *slot = recorded * 100 + self.stamp }
+        return
+    }
+}
+
+fn box_leaf(sink: *mut Int, stamp: Int) -> BoxLeaf {
+    let made: BoxLeaf = BoxLeaf { sink: sink, stamp: stamp }
+    return made
+}
+
+/// 参数在函数返回时析构一次：用来让 `box_take` 搬出的载荷刚好析构一次。
+fn box_leaf_drop(value: BoxLeaf) -> Int {
+    return 0
+}
+
+fn box_ownership_level() -> Int {
+    var log: Int = 0
+    let sink: *mut Int = unsafe { &log }
+    // 1) get 只借：读到的还是同一个槽位，不产生第二个所有者。
+    let boxed: Box[BoxLeaf] = box_new(box_leaf(sink, 1))
+    let borrowed: *mut BoxLeaf = box_get(boxed)
+    let stamp: Int = unsafe { (*borrowed).stamp }
+    let owned: Int = block_is_owned(unsafe { borrowed as *mut U8 })
+    let freed: Int = box_free(boxed)
+    let after_free: Int = block_is_owned(unsafe { borrowed as *mut U8 })
+    let get_status: Int = check_int(stamp, 1) + check_int(owned, 1) + check_int(after_free, 0) + check_int(freed, 0) + check_int(log, 1)
+    // 2) set 覆盖：旧叶先析构（日志 1*100+2 = 102），新叶在 free 时再析构（102*100+3 = 10203）。
+    let replaced: Box[BoxLeaf] = box_new(box_leaf(sink, 2))
+    let written: Int = box_set(replaced, box_leaf(sink, 3))
+    let seen: *mut BoxLeaf = box_get(replaced)
+    let seen_stamp: Int = unsafe { (*seen).stamp }
+    let replaced_freed: Int = box_free(replaced)
+    let set_status: Int = check_int(written, 0) + check_int(seen_stamp, 3) + check_int(replaced_freed, 0) + check_int(log, 10203)
+    // 3) take：载荷搬出一次、空块归还；对失效的 box 再 free 被拒绝且不 double-drop。
+    let taken_box: Box[BoxLeaf] = box_new(box_leaf(sink, 4))
+    let taken_raw: *mut BoxLeaf = box_get(taken_box)
+    let taken: BoxLeaf = box_take(taken_box)
+    let taken_owned: Int = block_is_owned(unsafe { taken_raw as *mut U8 })
+    let second_free: Int = box_free(taken_box)
+    let taken_stamp: Int = taken.stamp
+    let discarded: Int = box_leaf_drop(taken)
+    let take_status: Int = check_int(taken_stamp, 4) + check_int(taken_owned, 0) + check_int(second_free, 1) + check_int(discarded, 0) + check_int(log, 1020304)
+    // 4) take_default：旧叶交给返回值、fallback 写回并仍归 box 所有。
+    let swapped: Box[BoxLeaf] = box_new(box_leaf(sink, 5))
+    let old: BoxLeaf = box_take_default(swapped, box_leaf(sink, 6))
+    let old_stamp: Int = old.stamp
+    let swapped_freed: Int = box_free(swapped)
+    let old_discarded: Int = box_leaf_drop(old)
+    let swap_status: Int = check_int(old_stamp, 5) + check_int(swapped_freed, 0) + check_int(old_discarded, 0) + check_int(log, 10203040605)
+    return get_status + set_status + take_status + swap_status
 }
 
 // --- linked structure -----------------------------------------------------
@@ -312,7 +386,7 @@ fn zero_size_level() -> Int {
 }
 
 fn main() -> Int {
-    return bytes_level() + byte_copy_level() + realloc_level() + element_size_level() + typed_level() + zeroed_level() + box_level() + linked_level() + zero_size_level() + gate_level()
+    return bytes_level() + byte_copy_level() + realloc_level() + element_size_level() + typed_level() + zeroed_level() + box_level() + box_ownership_level() + linked_level() + zero_size_level() + gate_level()
 }
 
 // `release_bytes` is gated on `block_is_owned` now: a pointer that is not a

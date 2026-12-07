@@ -37,6 +37,11 @@ pub struct Block {
 
 /// One owned heap value. There is no language-level `Box`, so this is a
 /// one-field struct whose payload pointer is the whole value.
+///
+/// 所有权契约见下方 `--- Box[T] 所有权契约 ---`；简短版：`Box` 是载荷的唯一
+/// 所有者，`box_get` 只借、`box_take`/`box_take_default` 恰好搬出一次、
+/// `box_free` 恰好析构一次。`Box` 结构体本身可复制（只有 `*mut T` 字段），
+/// 所以复制一个 `Box` 值只复制指针、不复制载荷。
 pub struct Box[T] {
     pointer: *mut T,
 }
@@ -196,7 +201,39 @@ pub fn write[T](pointer: *mut T, value: T) -> Int {
     return 0
 }
 
-// --- Box[T] ---------------------------------------------------------------
+// --- Box[T] 所有权契约 ------------------------------------------------------
+//
+// `Box[T]` 是载荷块的**唯一所有者**，但 `Box[T]` 自己仍是可复制的纯数据值
+// （只有一个 `*mut T` 字段，没有 `impl Drop`）。由此定下四条契约：
+//
+//   1. `box_new` 是唯一创建入口：它把 `value` 的所有权搬进堆块，之后由 `Box`
+//      负责归还。复制一个 `Box` 值只复制指针、**不**复制载荷，所以同一块
+//      只能被消费（`box_free` / `box_take`）一次。
+//   2. `box_get` 只**借用**载荷，返回 `*mut T`（读写由调用方 `unsafe` 决定）。
+//      它**不**按值返回 `T`：位拷贝对带析构的 `T` 会凭空多出一个所有者
+//      （p03：`Box[Leaf]` 被读一次就 double-owner，日志里只有一次析构）。
+//      借出的指针只在 `Box` 未被消费期间有效。
+//   3. 消费 `Box` 只有两条正确的路：
+//      - `box_take` 把载荷**搬出**（所有权恰好转移一次）后释放空块；
+//      - `box_free` 先让载荷析构**恰好一次**再释放块；块已释放或不是本进程
+//        堆块时返回 1，既不碰内存也**不**析构载荷（因此没有 double-drop，
+//        也没有 double-free）。
+//      `box_take_default` 是"换而不是拿空"：旧载荷所有权交出、`fallback`
+//      写回同一个槽位，`Box` 继续有效并拥有 `fallback`。
+//   4. 被消费过的 `Box` 值立即失效：再对它调用 `box_get`/`box_take`/
+//      `box_free` 是调用方错误。可复制的 `Box` 没有 `move` 检查可依赖，这条
+//      只能由文档与用例约束（第二次 `box_free` 由闸门拒绝，不会 double-drop）。
+//
+// 为什么不是 `impl Drop for Box[T]`：泛型 Drop 需要编译器侧实例登记与跨包
+// 析构 glue（见 docs/design/destructors.md §10），本轮不碰编译器 ABI 与
+// `.qi` 结构，只把**库层**的所有权约定写成可检查的手动入口。等语言级 Drop
+// 落地后，`box_get` 的借用语义与 `box_take`/`box_take_default` 可原样保留，
+// `box_free` 会被析构函数取代。
+//
+// 这四条契约的验收在 `tests/smoke.ql` 的 `box_ownership_level`（带 `Drop` 的
+// 载荷把每次析构编码进日志，并直接用 `block_is_owned` 走 `HeapValidate`
+// 断言 get/set/take/free 序列之后进程仍存活）与项目示例
+// `ramdon_tests/executable_examples/176_memory_box_ownership`。
 
 pub fn box_new[T](value: T) -> Box[T] {
     let raw: *mut U8 = alloc_bytes(sizeof(T))
@@ -209,33 +246,105 @@ pub fn box_new[T](value: T) -> Box[T] {
     return Box { pointer: pointer }
 }
 
-pub fn box_get[T](boxed: Box[T]) -> T {
-    let pointer: *mut T = boxed.pointer
-    return unsafe {
-        *pointer
-    }
+/// 借用载荷：返回指向 `Box` 内部槽位的裸指针，**不**返回值、**不**拷贝 `T`。
+/// 调用方读它要 `unsafe`（`unsafe { *box_get(boxed) }`），写它同理；借出的
+/// 指针在 `boxed` 被 `box_free`/`box_take` 消费后立即失效。
+pub fn box_get[T](boxed: Box[T]) -> *mut T {
+    return boxed.pointer
 }
 
+/// 覆盖载荷：先把旧值**搬进 `T` 局部**让它析构，再把 `value` 写入槽位。
+/// 直接 `*pointer = value` 会漏掉旧值的析构（p04：`Box[Leaf]` 覆盖时旧叶
+/// 泄漏）；`if true` 块只为了让旧值的掉落发生在写回之前（与 `Vec.set` 同款，
+/// 见 `stdlib/packages/array/src/lib.ql` 的 `set`）。
 pub fn box_set[T](boxed: Box[T], value: T) -> Int {
     let pointer: *mut T = boxed.pointer
+    if true {
+        let old: T = unsafe {
+            *pointer
+        }
+    }
     unsafe {
         *pointer = value;
     }
     return 0
 }
 
-pub fn box_pointer[T](boxed: Box[T]) -> *mut T {
-    return boxed.pointer
+/// 把载荷**搬出**并释放空块：载荷所有权恰好转移一次给返回值，本函数**不**
+/// 再析构载荷（否则就是 double-drop）。返回后 `boxed` 失效、块已归还。
+pub fn box_take[T](boxed: Box[T]) -> T {
+    let pointer: *mut T = boxed.pointer
+    let value: T = unsafe {
+        *pointer
+    }
+    let raw: *mut U8 = unsafe {
+        pointer as *mut U8
+    }
+    release_bytes(raw)
+    return value
 }
 
-/// `release_bytes` for a `box_new` payload; `0` = freed, non-zero = refused
-/// (the payload pointer is not a live block of the process heap, untouched).
+/// 取出当前载荷并把 `fallback` 写回同一个槽位：旧值所有权交给返回值
+/// （恰好转移一次，本函数不析构它），`Box` 继续有效并拥有 `fallback`。
+pub fn box_take_default[T](boxed: Box[T], fallback: T) -> T {
+    let pointer: *mut T = boxed.pointer
+    let old: T = unsafe {
+        *pointer
+    }
+    unsafe {
+        *pointer = fallback;
+    }
+    return old
+}
+
+/// 析构载荷**一次**后释放块：`0` = 已释放，非零 = 拒绝（块不是本进程堆的
+/// 存活块），此时内存未动、载荷**没有**被析构。第二次 `box_free` 因此返回 1
+/// 而不是 double-drop / double-free。拥有型载荷用本入口；`box_release` 是
+/// 它的旧名（等价），裸 `release_bytes` 只释放块、不析构载荷。
+pub fn box_free[T](boxed: Box[T]) -> Int {
+    let pointer: *mut T = boxed.pointer
+    let raw: *mut U8 = unsafe {
+        pointer as *mut U8
+    }
+    if block_is_owned(raw) == 0 {
+        return 1
+    }
+    if true {
+        let value: T = unsafe {
+            *pointer
+        }
+    }
+    unsafe {
+        free(raw);
+    }
+    return 0
+}
+
+/// `box_free` 的旧名，行为完全一致（析构载荷一次 + 存活块闸门 + 释放块）。
+/// 保留它只为既有调用点与 `.qi` 消费方不必同步改名；新代码用 `box_free`。
+///
+/// 注意：这里**重复一遍** `box_free` 的函数体，而不是 `return box_free(boxed)`。
+/// 泛型函数体被复制进消费包时，它调用的同包**泛型**兄弟函数要再经一层
+/// gcopy 实例化桥；本包没有已实测的"泛型体调泛型兄弟"形状，重复 12 行
+/// 换来跨包行为与包内完全一致（`box_free` 体只调非泛型的 `block_is_owned`
+/// 与被携带的 `free`，这个形状已实测可用）。
 pub fn box_release[T](boxed: Box[T]) -> Int {
     let pointer: *mut T = boxed.pointer
     let raw: *mut U8 = unsafe {
         pointer as *mut U8
     }
-    return release_bytes(raw)
+    if block_is_owned(raw) == 0 {
+        return 1
+    }
+    if true {
+        let value: T = unsafe {
+            *pointer
+        }
+    }
+    unsafe {
+        free(raw);
+    }
+    return 0
 }
 
 // --- Block ----------------------------------------------------------------

@@ -541,6 +541,22 @@ pub fn release_bytes(block: *mut U8) -> Int
 
 注意一条已实测的实现约束（E18）：`free` 返回 `Void`，写成 `let freed = free(block)` 会生成 `store void void` 并被 clang 拒。包内必须有一个 `release_bytes`/`release` 这样的 `-> Int` 包装（`std.io` 的私有 `release` 就是同一个原因，注释 `:33-35`）。这是**实现细节**，不进公共面。
 
+**2026-12-07 落地的过渡契约：`Box[T]` 用「借地址」而不是值返回**（不改编译器 ABI / `.qi` schema，只改 stdlib 面）
+
+`box_get` 原先 `-> T` 值返回，与搬出/释放入口同时存在时会产生**两个所有者**（dropprobe p03：`let copied = box_get(boxed)` 之后 `boxed` 与 `copied` 各自析构一次，载荷的 `Drop` 跑两遍）；`box_set` 原先直接写穿槽位、旧载荷从不析构（p04：覆盖即泄漏）。今天的实现：
+
+```ql
+pub fn box_get[T](boxed: Box[T]) -> *mut T     // 只借，不交所有权
+pub fn box_set[T](boxed: Box[T], value: T) -> Int  // 覆盖前先析构旧值
+pub fn box_take[T](boxed: Box[T]) -> T         // 搬走：恰好一次，所有权转移给返回值
+pub fn box_take_default[T](boxed: Box[T], fallback: T) -> T  // 换入新值并交回旧值
+pub fn box_free[T](boxed: Box[T]) -> Int       // 析构载荷一次 + 存活块闸门
+```
+
+`box_release` 保留为 `box_free` 的同义旧名；`box_pointer` 删除（借地址已由 `box_get` 承担）。
+
+**为什么是借用指针而不是回调 `with(f: (T) -> R)`**：（i）回调要跨包传递函数值并实例化新的泛型结果类型 `R`，跨包泛型桥今天只对「已镜像的 pub 表面」有实测证据，闭包 ABI（16B `{code, env}`）在泛型体复制路径上没有实测；（ii）`*mut T` 借用与 `std.array.Vec.get` 的既有形状一致（越界回空指针、读值由调用方 `unsafe` 读），调用点迁移是机械的；（iii）借用不引入新类型、不改 ABI，`.qi` 只是把 `-> T` 换成 `-> *T`。代价：读值必须写 `unsafe { *pointer }`，且借出的指针在 `box_set` / `box_free` 之后失效——与「拿地址」的既有语义一致。运行时验收：`packages/memory/tests/smoke.ql` 的 `box_ownership_level`（带 `Drop` 的载荷把每次析构编码成日志，并用 `block_is_owned` 断言 get/set/take/free 序列后进程仍存活）与项目例 `176_memory_box_ownership`（跨包，exit 42）。
+
 ### 3.3 `std.core`：16 → 0
 
 ```ql
