@@ -1,6 +1,10 @@
 mod support;
 
+use ql_typeck::{
+    ImportedMethod, ImportedMethodOrigin, ImportedMethodTable, ImportedType, ReceiverKind,
+};
 use support::diagnostics;
+use support::imported_method_diagnostic_messages;
 
 /// 五个算术操作符（`+ - * / %`）都通过 `op_*` 前缀方法声明。
 ///
@@ -420,6 +424,394 @@ extend Pair {
 
 fn sum(a: Pair, b: Pair) -> Pair {
     return a + b
+}
+"#,
+    );
+
+    assert_eq!(diagnostics, Vec::new(), "got {diagnostics:?}");
+}
+
+// ---------------------------------------------------------------------------
+// M4.2b: comparison operators (`< <= > >=`) and the cross-package channel.
+//
+// Comparison operators reuse the same protocol table as arithmetic, but the
+// method must return `Bool`: the result is what a condition consumes, so an
+// `Int`-returning `op_lt` is a user error the checker reports at the `a < b`
+// expression. The cross-package half is exercised through
+// `analyze_with_imported_methods`, which mirrors `ql check` resolving methods
+// from dependency `.qi` interface tables (`Ty::Import` operands).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn comparison_operators_lower_to_protocol_methods() {
+    let diagnostics = diagnostics(
+        r#"
+struct Pair { x: Int, y: Int }
+
+extend Pair {
+    pub fn op_lt(&self, other: Pair) -> Bool {
+        return self.x < other.x
+    }
+
+    pub fn op_le(&self, other: Pair) -> Bool {
+        return self.x <= other.x
+    }
+
+    pub fn op_gt(&self, other: Pair) -> Bool {
+        return self.x > other.x
+    }
+
+    pub fn op_ge(&self, other: Pair) -> Bool {
+        return self.x >= other.x
+    }
+}
+
+fn ordered(a: Pair, b: Pair) -> Bool {
+    let less: Bool = a < b
+    let less_equal: Bool = a <= b
+    let greater: Bool = a > b
+    let greater_equal: Bool = a >= b
+    if less {
+        return true
+    }
+    if greater {
+        return false
+    }
+    return less_equal && greater_equal
+}
+"#,
+    );
+
+    assert_eq!(diagnostics, Vec::new(), "got {diagnostics:?}");
+}
+
+/// A comparison protocol method that does not return `Bool` is rejected at the
+/// operator expression, with the fix spelled out in a note.
+#[test]
+fn a_comparison_protocol_method_must_return_bool() {
+    let diagnostics = diagnostics(
+        r#"
+struct Pair { x: Int }
+
+extend Pair {
+    pub fn op_lt(&self, other: Pair) -> Int {
+        return self.x
+    }
+}
+
+fn ordered(a: Pair, b: Pair) -> Bool {
+    return a < b
+}
+"#,
+    );
+
+    assert_eq!(diagnostics.len(), 1, "got {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0].message,
+        "operator protocol method `op_lt` must return `Bool` for `<`, found `Int`"
+    );
+    assert_eq!(
+        diagnostics[0].labels[0].message.as_deref(),
+        Some("expression here")
+    );
+    assert_eq!(
+        diagnostics[0].notes,
+        vec![
+            "comparison operators produce a boolean; change the return type of `op_lt` to `Bool`"
+                .to_string()
+        ]
+    );
+}
+
+/// `==`/`!=` are still built-in, so `op_eq` is reserved rather than silently
+/// ignored or half-wired into the protocol.
+#[test]
+fn declaring_a_reserved_equality_method_is_rejected() {
+    let diagnostics = diagnostics(
+        r#"
+struct Pair { x: Int }
+
+extend Pair {
+    pub fn op_eq(&self, other: Pair) -> Bool {
+        return self.x < other.x
+    }
+}
+"#,
+    );
+
+    assert_eq!(diagnostics.len(), 1, "got {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0].message,
+        "operator protocol method `op_eq` is reserved but not implemented"
+    );
+    assert_eq!(
+        diagnostics[0].labels[0].message.as_deref(),
+        Some("reserved operator method declared here")
+    );
+    assert!(
+        diagnostics[0].notes[0].contains("built-in structural equality"),
+        "got {:?}",
+        diagnostics[0].notes
+    );
+}
+
+/// Any other `op_`-prefixed name is a mistake, not an extension point: the
+/// diagnostic lists the nine recognized protocol methods.
+#[test]
+fn an_unknown_operator_prefixed_method_is_rejected() {
+    let diagnostics = diagnostics(
+        r#"
+struct Pair { x: Int }
+
+extend Pair {
+    pub fn op_foo(&self, other: Pair) -> Pair {
+        return other
+    }
+}
+"#,
+    );
+
+    assert_eq!(diagnostics.len(), 1, "got {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0].message,
+        "`op_foo` is not an operator protocol method"
+    );
+    assert_eq!(
+        diagnostics[0].labels[0].message.as_deref(),
+        Some("unknown operator method declared here")
+    );
+    assert!(
+        diagnostics[0].notes[0].starts_with("recognized operator protocol methods are"),
+        "got {:?}",
+        diagnostics[0].notes
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Cross-package channel: operands are `Ty::Import` values and methods come
+// from the dependency `.qi` method table (`ImportedMethodTable`).
+// ---------------------------------------------------------------------------
+
+const IMPORTED_POINT: &str = "dep.Point";
+
+fn imported_method(
+    name: &str,
+    params: Vec<ImportedType>,
+    ret: Option<ImportedType>,
+    is_public: bool,
+) -> ImportedMethod {
+    ImportedMethod {
+        name: name.to_owned(),
+        receiver: Some(ReceiverKind::ReadOnly),
+        params,
+        ret,
+        is_public,
+        type_generics: Vec::new(),
+        origin: ImportedMethodOrigin {
+            type_path: IMPORTED_POINT.to_owned(),
+            package: "dep".to_owned(),
+            source_path: "src/lib.ql".to_owned(),
+            line: 7,
+        },
+    }
+}
+
+fn imported_builtin(name: &str) -> ImportedType {
+    ImportedType::Builtin(ql_typeck::builtin_type(name).expect("builtin type name"))
+}
+
+/// The `.qi` spells the dependency's own types with their short name
+/// (`other: Point`), which is what the interface writer emits today.
+fn short_point_ty() -> ImportedType {
+    ImportedType::TypePath {
+        path: "Point".to_owned(),
+        args: Vec::new(),
+    }
+}
+
+fn point_operator_table(methods: Vec<ImportedMethod>) -> ImportedMethodTable {
+    let mut table = ImportedMethodTable::new();
+    table.insert_type(IMPORTED_POINT);
+    for method in methods {
+        table.push_method(IMPORTED_POINT, method);
+    }
+    table
+}
+
+fn imported_arithmetic_source() -> &'static str {
+    "use dep.Point\n\nfn add(a: Point, b: Point) -> Int {\n    return a + b\n}\n"
+}
+
+fn imported_comparison_source() -> &'static str {
+    "use dep.Point\n\nfn less(a: Point, b: Point) -> Bool {\n    return a < b\n}\n"
+}
+
+#[test]
+fn imported_operator_methods_drive_arithmetic_and_comparison() {
+    let table = point_operator_table(vec![
+        imported_method(
+            "op_add",
+            vec![short_point_ty()],
+            Some(imported_builtin("Int")),
+            true,
+        ),
+        imported_method(
+            "op_lt",
+            vec![short_point_ty()],
+            Some(imported_builtin("Bool")),
+            true,
+        ),
+    ]);
+
+    let messages = imported_method_diagnostic_messages(imported_arithmetic_source(), &table);
+    assert!(messages.is_empty(), "arithmetic: {messages:?}");
+    let messages = imported_method_diagnostic_messages(imported_comparison_source(), &table);
+    assert!(messages.is_empty(), "comparison: {messages:?}");
+}
+
+/// An interface may also spell the operand with the fully qualified path; both
+/// spellings name the same type.
+#[test]
+fn a_fully_qualified_imported_operand_type_is_compatible() {
+    let table = point_operator_table(vec![imported_method(
+        "op_add",
+        vec![ImportedType::TypePath {
+            path: IMPORTED_POINT.to_owned(),
+            args: Vec::new(),
+        }],
+        Some(imported_builtin("Int")),
+        true,
+    )]);
+
+    let messages = imported_method_diagnostic_messages(imported_arithmetic_source(), &table);
+    assert!(messages.is_empty(), "got {messages:?}");
+}
+
+#[test]
+fn an_imported_comparison_method_must_return_bool() {
+    let table = point_operator_table(vec![imported_method(
+        "op_lt",
+        vec![short_point_ty()],
+        Some(imported_builtin("Int")),
+        true,
+    )]);
+
+    let (_, result) = support::analyze_with_imported_methods(imported_comparison_source(), &table);
+    let diagnostics = result.into_diagnostics();
+    assert_eq!(diagnostics.len(), 1, "got {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0].message,
+        "operator protocol method `op_lt` must return `Bool` for `<`, found `Int`"
+    );
+    assert!(
+        diagnostics[0]
+            .notes
+            .iter()
+            .any(|note| note.contains("is declared in package `dep` at src/lib.ql:7")),
+        "got {:?}",
+        diagnostics[0].notes
+    );
+}
+
+#[test]
+fn a_private_imported_operator_method_is_reported() {
+    let table = point_operator_table(vec![imported_method(
+        "op_add",
+        vec![short_point_ty()],
+        Some(imported_builtin("Int")),
+        false,
+    )]);
+
+    let messages = imported_method_diagnostic_messages(imported_arithmetic_source(), &table);
+    assert_eq!(
+        messages,
+        vec!["method `op_add` on type `dep.Point` is private to package `dep`".to_string()]
+    );
+}
+
+#[test]
+fn ambiguous_imported_operator_methods_are_reported() {
+    let table = point_operator_table(vec![
+        imported_method(
+            "op_add",
+            vec![short_point_ty()],
+            Some(imported_builtin("Int")),
+            true,
+        ),
+        imported_method(
+            "op_add",
+            vec![short_point_ty()],
+            Some(imported_builtin("Int")),
+            true,
+        ),
+    ]);
+
+    let (_, result) = support::analyze_with_imported_methods(imported_arithmetic_source(), &table);
+    let diagnostics = result.into_diagnostics();
+    assert_eq!(diagnostics.len(), 1, "got {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0].message,
+        "ambiguous method `op_add` on type `dep.Point`; multiple matching methods found"
+    );
+    assert_eq!(
+        diagnostics[0]
+            .notes
+            .iter()
+            .filter(|note| note.starts_with("candidate "))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_missing_imported_operator_method_is_reported() {
+    let table = point_operator_table(Vec::new());
+
+    let messages = imported_method_diagnostic_messages(imported_arithmetic_source(), &table);
+    assert_eq!(
+        messages,
+        vec!["binary operator `+` is not defined for `dep.Point`".to_string()]
+    );
+}
+
+#[test]
+fn an_imported_operator_method_with_the_wrong_operand_type_is_reported() {
+    let table = point_operator_table(vec![imported_method(
+        "op_add",
+        vec![ImportedType::TypePath {
+            path: "Other".to_owned(),
+            args: Vec::new(),
+        }],
+        Some(imported_builtin("Int")),
+        true,
+    )]);
+
+    let messages = imported_method_diagnostic_messages(imported_arithmetic_source(), &table);
+    assert_eq!(
+        messages,
+        vec![
+            "operator protocol method `op_add` expects `Other` as its right operand, found `dep.Point`"
+                .to_string()
+        ]
+    );
+}
+
+/// Built-in comparisons still short-circuit before the protocol lookup.
+#[test]
+fn builtin_comparisons_stay_builtin() {
+    let diagnostics = diagnostics(
+        r#"
+fn ordered(a: Int, b: Int) -> Bool {
+    if a < b {
+        return true
+    }
+    if a <= b {
+        return true
+    }
+    if a > b {
+        return false
+    }
+    return a >= b
 }
 "#,
     );

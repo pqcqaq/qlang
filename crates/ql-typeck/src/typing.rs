@@ -758,6 +758,7 @@ impl<'a> Checker<'a> {
         for &item_id in &self.module.items {
             match &self.module.item(item_id).kind {
                 ItemKind::Function(function) => {
+                    self.check_operator_protocol_method_name(function);
                     self.check_parameter_defaults(function, DefaultParameterSite::Function);
                     self.check_function(function, None);
                 }
@@ -801,6 +802,7 @@ impl<'a> Checker<'a> {
                 }
                 ItemKind::Trait(trait_decl) => {
                     for method in &trait_decl.methods {
+                        self.check_operator_protocol_method_name(method);
                         self.check_parameter_defaults(method, DefaultParameterSite::TraitMethod);
                         self.check_function(method, None);
                     }
@@ -813,6 +815,7 @@ impl<'a> Checker<'a> {
                     };
                     let self_ty = lower_type(self.module, self.resolution, impl_block.target);
                     for method in &impl_block.methods {
+                        self.check_operator_protocol_method_name(method);
                         self.check_parameter_defaults(method, site);
                         self.check_function(method, Some(self_ty.clone()));
                     }
@@ -820,6 +823,7 @@ impl<'a> Checker<'a> {
                 ItemKind::Extend(extend_block) => {
                     let self_ty = lower_type(self.module, self.resolution, extend_block.target);
                     for method in &extend_block.methods {
+                        self.check_operator_protocol_method_name(method);
                         self.check_parameter_defaults(method, DefaultParameterSite::ExtendMethod);
                         self.check_function(method, Some(self_ty.clone()));
                     }
@@ -831,6 +835,21 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// Reject `op_*` method names the protocol does not know, and the names it
+    /// reserves for a later milestone (`op_eq`/`op_ne`).
+    ///
+    /// Called for every method-like declaration (free functions, trait methods,
+    /// `impl`/`extend` methods) before its body is checked, so a typo shows up
+    /// once at the declaration instead of as a confusing "operator undefined"
+    /// at every use site.
+    fn check_operator_protocol_method_name(&mut self, function: &Function) {
+        if let Some(diagnostic) =
+            operator_protocol::method_name_diagnostic(function.name_span, &function.name)
+        {
+            self.diagnostics.push(diagnostic);
         }
     }
 
@@ -4361,19 +4380,21 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// M4.2a：把 `a OP b` 决议成同包的 `op_add` 一类方法。
+    /// M4.2a/M4.2b：把 `a OP b` 决议成 `op_add`/`op_lt` 一类方法。
     ///
     /// 返回 `None` 表示「这条表达式不归协议管」——操作符不在协议表里
     /// （`==`/`&&`/位运算等），或左右不是名义同型的用户类型。调用方随后继续
     /// 走原有诊断，老文案不变（左右不同型、`T + T` 等仍报原来的错误）。
     ///
-    /// 返回 `Some(ty)` 表示协议已经接手：要么找到了方法并记录了解析结果
-    /// （`ty` 是方法签名算出的返回类型），要么找到候选但签名不合法、已经
-    /// 报过更具体的错（`ty` 是 `Unknown`，调用方不再叠一条 numeric 诊断）。
+    /// 两条解析通道：
+    /// - 同包：左右都是本地具名类型（`Ty::Item` 且 `item_id` 相同），走成员解析
+    ///   的 impl/extend/trait 优先级，并记录 `MemberTarget::Method` 供 MIR 降级；
+    /// - 跨包：左右都是同一个 imported 类型（`Ty::Import`，路径相同），从 `.qi`
+    ///   方法表 `ImportedMethodTable` 决议，本地对导入类型写的 `extend` 仍优先。
     ///
-    /// 可见性沿用 M1 的成员规则：同包内 `fn op_add` 不带 `pub` 也能用；
-    /// 跨包（imported 方法表）通道是 M4.2b 的范围，这里不查，因此不会从别包
-    /// 泄漏私有方法进来。
+    /// 返回 `Some(ty)` 表示协议已经接手：要么找到了方法并记录了解析结果
+    /// （`ty` 是方法签名算出的返回类型），要么找到候选但签名/返回类型不合法、
+    /// 已经报过更具体的错（`ty` 是 `Unknown`，调用方不再叠一条 numeric 诊断）。
     fn check_operator_protocol(
         &mut self,
         expr_id: ExprId,
@@ -4383,48 +4404,34 @@ impl<'a> Checker<'a> {
         right_ty: &Ty,
     ) -> Option<Ty> {
         let protocol = operator_protocol::protocol_for(op)?;
-        if !operator_protocol::same_nominal_operand_ty(left_ty, right_ty) {
-            return None;
+        if operator_protocol::same_nominal_operand_ty(left_ty, right_ty) {
+            return Some(
+                self.check_same_package_operator_protocol(
+                    expr_id, left, protocol, left_ty, right_ty,
+                ),
+            );
         }
+        if operator_protocol::same_imported_operand_ty(left_ty, right_ty) {
+            return Some(
+                self.check_imported_operator_protocol(expr_id, left, protocol, left_ty, right_ty),
+            );
+        }
+        None
+    }
+
+    /// 同包通道：`a OP b` 解析成同一模块内声明的方法。
+    fn check_same_package_operator_protocol(
+        &mut self,
+        expr_id: ExprId,
+        left: ExprId,
+        protocol: operator_protocol::OperatorProtocol,
+        left_ty: &Ty,
+        right_ty: &Ty,
+    ) -> Ty {
         let span = self.module.expr(expr_id).span;
         match self.select_member_target(left_ty, protocol.method) {
             SelectedMember::Method(target) => {
-                let declared = self.method(target);
-                let has_receiver = matches!(declared.params.first(), Some(Param::Receiver(_)));
-                let signature = Signature::from_function(self.module, self.resolution, declared);
-                if let Err(problem) = operator_protocol::check_signature(
-                    has_receiver,
-                    &signature,
-                    right_ty,
-                    |expected, actual| self.value_compatible(expected, actual),
-                ) {
-                    self.diagnostics
-                        .push(operator_protocol::signature_diagnostic(
-                            span, protocol, &problem,
-                        ));
-                    return Some(Ty::Unknown);
-                }
-                // 泛型接收者（`extend [T] Pair[T]`）：返回类型里的块泛型只能从
-                // 接收者钉死——`other: Pair[T]` 的 `T` 与接收者同源，不能从实参
-                // 重新推断，否则 `Pair[Int] + Pair[Int]` 的返回类型会留着泛型名。
-                let impl_bindings = self.method_impl_bindings(target, left_ty);
-                let argument_types = [right_ty.clone()];
-                let bindings = self.call_generic_bindings(&signature, Some(&argument_types));
-                // 方法自己声明的类型参数（少见但允许）按普通调用一样记录，
-                // MIR 的单态化与 codegen 的泛型实例都要用到。
-                self.record_call_type_arguments(
-                    expr_id,
-                    &signature,
-                    &bindings,
-                    Some(&argument_types),
-                );
-                // 类型检查器与 MIR 的契约：Binary 表达式上记录的方法目标，就是
-                // MIR 把这条 `+` 改走方法调用的唯一依据（见 ql-mir lower.rs 的
-                // Binary 臂）。不记录的话后端会把用户类型当数值算。
-                self.member_targets
-                    .insert(expr_id, MemberTarget::Method(target));
-                self.check_receiver_place(target, left);
-                Some(self.call_return_ty(&signature, &bindings, &impl_bindings))
+                self.check_local_operator_method(expr_id, left, protocol, left_ty, right_ty, target)
             }
             // 具名同型却没有协议方法：给出「未定义 + 怎么加」的诊断。具名字段
             // 同名（`op_add` 是字段而不是方法）也归到这里——`a OP b` 调用的
@@ -4434,22 +4441,273 @@ impl<'a> Checker<'a> {
                     .push(operator_protocol::undefined_diagnostic(
                         span, protocol, left_ty,
                     ));
-                Some(Ty::Unknown)
+                Ty::Unknown
             }
-            // 多个候选（典型是 `impl` 与 `extend` 之外的多个 `extend` 块、或
-            // trait 默认方法撞名）：不猜，直接报歧义。M4.2a 不统一各条诊断的
-            // 措辞，这里沿用成员访问既有的「ambiguous method」说法。
+            // 多个候选（典型是多个 `extend` 块、或 trait 默认方法撞名）：不猜，
+            // 直接报歧义，与成员访问的措辞保持一致。
             SelectedMember::AmbiguousMethod => {
-                self.diagnostics.push(
-                    Diagnostic::error(format!(
-                        "ambiguous method `{}` on type `{left_ty}`; multiple matching methods found",
-                        protocol.method
-                    ))
-                    .with_label(Label::new(span).with_message("expression here")),
-                );
-                Some(Ty::Unknown)
+                self.push_ambiguous_protocol_method_diagnostic(span, left_ty, protocol.method);
+                Ty::Unknown
             }
         }
+    }
+
+    /// 同包方法目标：校验签名与返回类型、记录 MIR 需要的类型参数与方法目标，
+    /// 再从签名算出 `a OP b` 的结果类型。
+    fn check_local_operator_method(
+        &mut self,
+        expr_id: ExprId,
+        left: ExprId,
+        protocol: operator_protocol::OperatorProtocol,
+        left_ty: &Ty,
+        right_ty: &Ty,
+        target: MethodTarget,
+    ) -> Ty {
+        let span = self.module.expr(expr_id).span;
+        let declared = self.method(target);
+        let has_receiver = matches!(declared.params.first(), Some(Param::Receiver(_)));
+        let signature = Signature::from_function(self.module, self.resolution, declared);
+        if let Err(problem) = operator_protocol::check_signature(
+            has_receiver,
+            &signature,
+            right_ty,
+            |expected, actual| self.value_compatible(expected, actual),
+        ) {
+            self.diagnostics
+                .push(operator_protocol::signature_diagnostic(
+                    span, protocol, &problem,
+                ));
+            return Ty::Unknown;
+        }
+        // 泛型接收者（`extend [T] Pair[T]`）：返回类型里的块泛型只能从
+        // 接收者钉死——`other: Pair[T]` 的 `T` 与接收者同源，不能从实参
+        // 重新推断，否则 `Pair[Int] + Pair[Int]` 的返回类型会留着泛型名。
+        let impl_bindings = self.method_impl_bindings(target, left_ty);
+        let argument_types = [right_ty.clone()];
+        let bindings = self.call_generic_bindings(&signature, Some(&argument_types));
+        // 方法自己声明的类型参数（少见但允许）按普通调用一样记录，
+        // MIR 的单态化与 codegen 的泛型实例都要用到。
+        self.record_call_type_arguments(expr_id, &signature, &bindings, Some(&argument_types));
+        // 类型检查器与 MIR 的契约：Binary 表达式上记录的方法目标，就是
+        // MIR 把这条 `+` 改走方法调用的唯一依据（见 ql-mir lower.rs 的
+        // Binary 臂）。不记录的话后端会把用户类型当数值算。
+        self.member_targets
+            .insert(expr_id, MemberTarget::Method(target));
+        self.check_receiver_place(target, left);
+        let result_ty = self.call_return_ty(&signature, &bindings, &impl_bindings);
+        if let Err(problem) = operator_protocol::check_return(protocol.category, &result_ty, |ty| {
+            self.value_is_bool(ty)
+        }) {
+            self.diagnostics.push(operator_protocol::return_diagnostic(
+                span, protocol, &problem,
+            ));
+            return Ty::Unknown;
+        }
+        result_ty
+    }
+
+    /// 跨包通道：左右都是同一个 imported 类型，方法来自 `.qi` `ImportedMethodTable`。
+    ///
+    /// 消费者侧对导入类型写的 `impl`/`extend` 仍然可见（与成员访问一致）：
+    /// 本地方法与导入方法同时存在时按歧义报错，而不是静默选一个。跨包方法不
+    /// 记录 `MemberTarget::Method`——它的目标不在本模块里，`ql check` 也不需要
+    /// 降级；`ql run` 走依赖 bridge，导入类型在桥接模块里已经是本地 `Ty::Item`。
+    fn check_imported_operator_protocol(
+        &mut self,
+        expr_id: ExprId,
+        left: ExprId,
+        protocol: operator_protocol::OperatorProtocol,
+        left_ty: &Ty,
+        right_ty: &Ty,
+    ) -> Ty {
+        let Ty::Import {
+            path: type_path,
+            args: type_args,
+        } = left_ty
+        else {
+            return Ty::Unknown;
+        };
+        let type_path = type_path.clone();
+        let type_args = type_args.clone();
+        let span = self.module.expr(expr_id).span;
+        let local = self.select_imported_local_method(left_ty, protocol.method);
+        let table = self.imported_methods;
+        let selection = match table.resolve_member(&type_path, protocol.method) {
+            ImportedMemberSelection::UnknownType | ImportedMemberSelection::NoSuchMethod => {
+                ImportedProtocolSelection::Missing
+            }
+            ImportedMemberSelection::Method(method) => {
+                ImportedProtocolSelection::Unique(method.clone())
+            }
+            ImportedMemberSelection::Private(private) => {
+                ImportedProtocolSelection::Private(private.iter().map(|m| (*m).clone()).collect())
+            }
+            ImportedMemberSelection::Ambiguous(candidates) => ImportedProtocolSelection::Ambiguous(
+                candidates.iter().map(|m| (*m).clone()).collect(),
+            ),
+        };
+        match selection {
+            ImportedProtocolSelection::Missing => match local {
+                MethodSelection::Unique(target) => self.check_local_operator_method(
+                    expr_id, left, protocol, left_ty, right_ty, target,
+                ),
+                MethodSelection::Ambiguous => {
+                    self.push_ambiguous_protocol_method_diagnostic(span, left_ty, protocol.method);
+                    Ty::Unknown
+                }
+                MethodSelection::None => {
+                    self.diagnostics
+                        .push(operator_protocol::undefined_diagnostic(
+                            span, protocol, left_ty,
+                        ));
+                    Ty::Unknown
+                }
+            },
+            ImportedProtocolSelection::Private(private) => match local {
+                // 消费者自己的同名声明是独立方法；依赖包里的私有实现无关。
+                MethodSelection::Unique(target) => self.check_local_operator_method(
+                    expr_id, left, protocol, left_ty, right_ty, target,
+                ),
+                MethodSelection::Ambiguous => {
+                    self.push_ambiguous_protocol_method_diagnostic(span, left_ty, protocol.method);
+                    Ty::Unknown
+                }
+                MethodSelection::None => {
+                    let candidates: Vec<&ImportedMethod> = private.iter().collect();
+                    self.push_private_imported_method_diagnostic(
+                        expr_id,
+                        left_ty,
+                        protocol.method,
+                        &candidates,
+                    );
+                    Ty::Unknown
+                }
+            },
+            ImportedProtocolSelection::Ambiguous(candidates) => match local {
+                MethodSelection::Unique(_) => {
+                    self.push_ambiguous_imported_method_diagnostic(
+                        expr_id,
+                        left_ty,
+                        protocol.method,
+                        &[],
+                    );
+                    Ty::Unknown
+                }
+                MethodSelection::Ambiguous => {
+                    self.push_ambiguous_protocol_method_diagnostic(span, left_ty, protocol.method);
+                    Ty::Unknown
+                }
+                MethodSelection::None => {
+                    let candidates: Vec<&ImportedMethod> = candidates.iter().collect();
+                    self.push_ambiguous_imported_method_diagnostic(
+                        expr_id,
+                        left_ty,
+                        protocol.method,
+                        &candidates,
+                    );
+                    Ty::Unknown
+                }
+            },
+            ImportedProtocolSelection::Unique(method) => match local {
+                MethodSelection::Unique(_) => {
+                    let candidates = [&method];
+                    self.push_ambiguous_imported_method_diagnostic(
+                        expr_id,
+                        left_ty,
+                        protocol.method,
+                        &candidates,
+                    );
+                    Ty::Unknown
+                }
+                MethodSelection::Ambiguous => {
+                    self.push_ambiguous_protocol_method_diagnostic(span, left_ty, protocol.method);
+                    Ty::Unknown
+                }
+                MethodSelection::None => self.check_imported_operator_method(
+                    expr_id, protocol, right_ty, &method, &type_args,
+                ),
+            },
+        }
+    }
+
+    /// 跨包方法目标：把 `.qi` 签名实例化、校验右操作数与返回类型。
+    fn check_imported_operator_method(
+        &mut self,
+        expr_id: ExprId,
+        protocol: operator_protocol::OperatorProtocol,
+        right_ty: &Ty,
+        method: &ImportedMethod,
+        type_args: &[Ty],
+    ) -> Ty {
+        let span = self.module.expr(expr_id).span;
+        let package = method.origin.package.clone();
+        let Ty::Callable { params, ret } = self.imported_method_callable_ty(method, type_args)
+        else {
+            return Ty::Unknown;
+        };
+        let origin_note = format!(
+            "`{}.{}` is declared in package `{}` at {}:{}",
+            method.origin.type_path,
+            protocol.method,
+            method.origin.package,
+            method.origin.source_path,
+            method.origin.line
+        );
+        if let Err(problem) =
+            operator_protocol::check_imported_signature(&params, right_ty, |expected, actual| {
+                self.imported_operand_compatible(&package, expected, actual)
+            })
+        {
+            let mut diagnostic = operator_protocol::signature_diagnostic(span, protocol, &problem);
+            diagnostic.notes.push(origin_note);
+            self.diagnostics.push(diagnostic);
+            return Ty::Unknown;
+        }
+        if let Err(problem) =
+            operator_protocol::check_return(protocol.category, &ret, |ty| self.value_is_bool(ty))
+        {
+            let mut diagnostic = operator_protocol::return_diagnostic(span, protocol, &problem);
+            diagnostic.notes.push(origin_note);
+            self.diagnostics.push(diagnostic);
+            return Ty::Unknown;
+        }
+        // 跨包通道只出现在 `ql check`（`.qi`）路径；`ql run` 的 bridge 会把导入
+        // 类型转成本地 `Ty::Item`，因此这里不需要给 MIR 记录方法目标。
+        *ret
+    }
+
+    /// `.qi` 里依赖包自己的类型按短名拼写（`other: Point`），消费者拼成
+    /// `dep.Point`；两者是同一个类型，比较时先按包名补全短名再走普通兼容规则。
+    fn imported_operand_compatible(&self, package: &str, expected: &Ty, actual: &Ty) -> bool {
+        if self.value_compatible(expected, actual) {
+            return true;
+        }
+        let Ty::Import { path, args } = expected else {
+            return false;
+        };
+        if path.contains('.') {
+            return false;
+        }
+        let qualified = Ty::Import {
+            path: format!("{package}.{path}"),
+            args: args.clone(),
+        };
+        self.value_compatible(&qualified, actual)
+    }
+
+    /// 协议解析的歧义诊断（措辞与成员访问的 `ambiguous method` 保持一致）。
+    fn push_ambiguous_protocol_method_diagnostic(
+        &mut self,
+        span: Span,
+        left_ty: &Ty,
+        method: &str,
+    ) {
+        self.diagnostics.push(
+            Diagnostic::error(format!(
+                "ambiguous method `{method}` on type `{left_ty}`; multiple matching methods found"
+            ))
+            .with_label(Label::new(span).with_message("expression here")),
+        );
     }
 
     /// Name of the binding a place expression is rooted at, when it has one.
@@ -6505,6 +6763,13 @@ impl<'a> Checker<'a> {
                         return Ty::Unknown;
                     }
                     Ty::Builtin(ql_resolve::BuiltinType::Bool)
+                // M4.2b：内建数值/字符串/指针比较都不命中，但左右是同一个用户
+                // 具名类型时，`a < b` 等价于 `a.op_lt(b)`（协议名见
+                // `operator_protocol`）。与算术一样放在内建规则之后、报错之前。
+                } else if let Some(result_ty) =
+                    self.check_operator_protocol(expr_id, left, op, &left_ty, &right_ty)
+                {
+                    result_ty
                 } else {
                     self.diagnostics.push(
                         Diagnostic::error(format!(
@@ -8206,6 +8471,15 @@ enum MethodSelection {
     None,
     Unique(MethodTarget),
     Ambiguous,
+}
+
+/// `.qi` 方法表为跨包操作符协议返回的候选，先复制成 owned 值再写诊断，
+/// 这样 `resolve_member` 的借用不会和 `&mut self` 的诊断写入冲突。
+enum ImportedProtocolSelection {
+    Missing,
+    Unique(ImportedMethod),
+    Private(Vec<ImportedMethod>),
+    Ambiguous(Vec<ImportedMethod>),
 }
 
 enum SelectedAssociatedFunction {

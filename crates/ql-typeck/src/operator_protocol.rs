@@ -16,8 +16,10 @@
 //!
 //! 这个模块只放「协议表 + 签名校验 + 诊断构造」这些与 `Checker` 内部状态无关
 //! 的部分，方法查找本身留在 `typing.rs`（它要用成员解析的 impl/extend/trait
-//! 优先级）。M4.2b 增加比较操作符和跨包 imported 通道时，只需要扩展这张表和
-//! `SignatureProblem`，不用改类型检查钩子记录下来的形状。
+//! 优先级）。M4.2b 增加了比较操作符（`op_lt`/`op_le`/`op_gt`/`op_ge`，必须返回
+//! `Bool`）和跨包 imported 通道（消费者侧的 `Ty::Import` 操作数从 `.qi` 方法表
+//! 决议，方法查找与歧义/私有诊断仍由 `typing.rs` 负责）；协议名之外的 `op_*`
+//! 声明和保留的 `op_eq`/`op_ne` 在这里统一生成诊断。
 
 use ql_ast::BinaryOp;
 use ql_diagnostics::{Diagnostic, Label};
@@ -28,8 +30,9 @@ use crate::typing::Signature;
 
 /// 一个参与操作符解析的协议：源码符号 + 约定的方法名 + 语义分类。
 ///
-/// 分类目前只影响签名校验的严格程度（算术操作符允许任意返回类型），把「这个
-/// 符号属于哪类语义」显式记下来，M4.2b 加比较符时不用再猜。
+/// 分类决定签名校验的严格程度：算术操作符允许任意返回类型，比较操作符必须
+/// 返回 `Bool`（它要直接当作条件使用）。把「这个符号属于哪类语义」显式记下来，
+/// 新增符号时不用再猜。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OperatorProtocol {
     pub symbol: &'static str,
@@ -42,27 +45,86 @@ pub struct OperatorProtocol {
 pub enum ProtocolCategory {
     /// `+ - * / %`：左右同型，返回类型由方法决定。
     Arithmetic,
+    /// `< <= > >=`：左右同型，方法必须返回 `Bool`。
+    Comparison,
 }
 
-/// 算术操作符到协议名的映射。
+/// 操作符协议认识的全部方法名，按源码符号顺序排列。
 ///
-/// `==`/`!=` 故意不在表里：相等比较有内建的分量逐项比较语义（M2），用户自定义
-/// 相等是后续里程碑；混进这张表会让同一段 `==` 同时有「内建比较」和「方法调用」
-/// 两种归约路径，而 M4.2a 明确不碰 `==`/`!=`。
+/// 这张表是「保留前缀」的唯一真相来源：`op_` 开头但不在这里也不在
+/// [`RESERVED_METHODS`] 里的名字会在声明处直接报错，防止用户以为
+/// `op_foo` 已经被协议接管。
+pub const PROTOCOL_METHODS: [&str; 9] = [
+    "op_add", "op_sub", "op_mul", "op_div", "op_rem", "op_lt", "op_le", "op_gt", "op_ge",
+];
+
+/// 为后续里程碑保留、但当前明确不实现的方法名。
+///
+/// `==`/`!=` 目前只有内建的分量逐项比较语义；把它们挂到协议上会让同一段
+/// `==` 同时有内建比较和方法调用两条归约路径，所以 M4.2b 只诊断、不解析。
+pub const RESERVED_METHODS: [&str; 2] = ["op_eq", "op_ne"];
+
+/// 操作符到协议名的映射。
+///
+/// 相等比较故意不在表里（见 [`RESERVED_METHODS`]）：`==`/`!=` 仍由
+/// `check_binary` 的内建规则处理，声明 `op_eq`/`op_ne` 会在声明处报诊断。
 pub fn protocol_for(op: BinaryOp) -> Option<OperatorProtocol> {
-    let (symbol, method) = match op {
-        BinaryOp::Add => ("+", "op_add"),
-        BinaryOp::Sub => ("-", "op_sub"),
-        BinaryOp::Mul => ("*", "op_mul"),
-        BinaryOp::Div => ("/", "op_div"),
-        BinaryOp::Rem => ("%", "op_rem"),
+    let (symbol, method, category) = match op {
+        BinaryOp::Add => ("+", "op_add", ProtocolCategory::Arithmetic),
+        BinaryOp::Sub => ("-", "op_sub", ProtocolCategory::Arithmetic),
+        BinaryOp::Mul => ("*", "op_mul", ProtocolCategory::Arithmetic),
+        BinaryOp::Div => ("/", "op_div", ProtocolCategory::Arithmetic),
+        BinaryOp::Rem => ("%", "op_rem", ProtocolCategory::Arithmetic),
+        BinaryOp::Lt => ("<", "op_lt", ProtocolCategory::Comparison),
+        BinaryOp::LtEq => ("<=", "op_le", ProtocolCategory::Comparison),
+        BinaryOp::Gt => (">", "op_gt", ProtocolCategory::Comparison),
+        BinaryOp::GtEq => (">=", "op_ge", ProtocolCategory::Comparison),
         _ => return None,
     };
     Some(OperatorProtocol {
         symbol,
         method,
-        category: ProtocolCategory::Arithmetic,
+        category,
     })
+}
+
+/// `name` 是否是协议认识的九个方法名之一。
+pub fn is_protocol_method(name: &str) -> bool {
+    PROTOCOL_METHODS.contains(&name)
+}
+
+/// `name` 是否是协议保留、但当前未实现的 `op_eq`/`op_ne`。
+pub fn is_reserved_method(name: &str) -> bool {
+    RESERVED_METHODS.contains(&name)
+}
+
+/// 声明处对一个 `op_` 前缀方法名的校验；合法名字返回 `None`。
+///
+/// 只检查 `op_` 前缀的名字：普通方法（`add`）仍是普通方法，不参与协议也
+/// 不报错。`op_eq`/`op_ne` 与「未知 `op_*`」分开报，是因为前者是用户可预期
+/// 的「以后会有」，后者通常是把符号猜错了（比如 `op_mod`）。
+pub(crate) fn method_name_diagnostic(span: Span, name: &str) -> Option<Diagnostic> {
+    if !name.starts_with("op_") || is_protocol_method(name) {
+        return None;
+    }
+    let diagnostic = if is_reserved_method(name) {
+        Diagnostic::error(format!(
+            "operator protocol method `{name}` is reserved but not implemented"
+        ))
+        .with_label(Label::new(span).with_message("reserved operator method declared here"))
+        .with_note(
+            "`==` and `!=` still use the built-in structural equality; user-defined equality \
+             is a later milestone. Remove this declaration or rename the method",
+        )
+    } else {
+        Diagnostic::error(format!("`{name}` is not an operator protocol method"))
+            .with_label(Label::new(span).with_message("unknown operator method declared here"))
+            .with_note(format!(
+                "recognized operator protocol methods are `{}`",
+                PROTOCOL_METHODS.join("`, `")
+            ))
+    };
+    Some(diagnostic)
 }
 
 /// 协议方法与 `a OP b` 形状不符的原因。
@@ -80,6 +142,13 @@ pub enum SignatureProblem {
     DefaultValue,
     /// 右操作数参数类型与右操作数不兼容。
     ParameterType { expected: Ty, found: Ty },
+}
+
+/// 协议方法返回类型不合格的原因（M4.2b）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReturnProblem {
+    /// 比较操作符的协议方法返回了非 `Bool` 类型。
+    ComparisonMustReturnBool { found: Ty },
 }
 
 /// 校验协议方法的签名是否真的能承接 `a OP b`。
@@ -112,6 +181,46 @@ pub(crate) fn check_signature(
         });
     }
     Ok(())
+}
+
+/// 跨包 imported 通道的签名校验：参数类型已经从 `.qi` 展开，没有默认值信息。
+///
+/// `.qi` 方法表只收录带接收者的方法，所以缺接收者的情形不会出现在这里；
+/// 其余规则与同包通道一致（恰好一个右操作数参数、类型可兼容）。
+pub(crate) fn check_imported_signature(
+    param_tys: &[Ty],
+    right_ty: &Ty,
+    compatible: impl Fn(&Ty, &Ty) -> bool,
+) -> Result<(), SignatureProblem> {
+    if param_tys.len() != 1 {
+        return Err(SignatureProblem::ParameterCount {
+            found: param_tys.len(),
+        });
+    }
+    if !compatible(&param_tys[0], right_ty) {
+        return Err(SignatureProblem::ParameterType {
+            expected: param_tys[0].clone(),
+            found: right_ty.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// 校验协议方法的返回类型：算术不限，比较必须返回 `Bool`。
+///
+/// `Unknown` 一律放行：推断失败时再叠一条「返回类型不是 Bool」只会制造级联
+/// 噪音，真正的原因（未定义的方法/未解析的类型）另有诊断。
+pub(crate) fn check_return(
+    category: ProtocolCategory,
+    ret_ty: &Ty,
+    is_bool: impl Fn(&Ty) -> bool,
+) -> Result<(), ReturnProblem> {
+    if category != ProtocolCategory::Comparison || ret_ty.is_unknown() || is_bool(ret_ty) {
+        return Ok(());
+    }
+    Err(ReturnProblem::ComparisonMustReturnBool {
+        found: ret_ty.clone(),
+    })
 }
 
 /// `a OP b` 在左右名义同型、但该类型没有定义协议方法时的诊断。
@@ -155,6 +264,25 @@ pub(crate) fn signature_diagnostic(
     Diagnostic::error(message).with_label(Label::new(span).with_message("expression here"))
 }
 
+/// 比较协议方法返回了非 `Bool` 类型时的诊断（M4.2b）。
+pub(crate) fn return_diagnostic(
+    span: Span,
+    protocol: OperatorProtocol,
+    problem: &ReturnProblem,
+) -> Diagnostic {
+    match problem {
+        ReturnProblem::ComparisonMustReturnBool { found } => Diagnostic::error(format!(
+            "operator protocol method `{}` must return `Bool` for `{}`, found `{found}`",
+            protocol.method, protocol.symbol
+        ))
+        .with_label(Label::new(span).with_message("expression here"))
+        .with_note(format!(
+            "comparison operators produce a boolean; change the return type of `{}` to `Bool`",
+            protocol.method
+        )),
+    }
+}
+
 /// 左右操作数是否「名义同型」——协议解析的门槛。
 ///
 /// 要求两侧都是具名类型（`Ty::Item`）且 `item_id` 相同，泛型实参逐个双向
@@ -178,6 +306,34 @@ pub(crate) fn same_nominal_operand_ty(left: &Ty, right: &Ty) -> bool {
         return false;
     };
     if left_item != right_item || left_args.len() != right_args.len() {
+        return false;
+    }
+    left_args
+        .iter()
+        .zip(right_args)
+        .all(|(left, right)| left.compatible_with(right) && right.compatible_with(left))
+}
+
+/// 跨包通道的「名义同型」：左右都是同一个 imported 类型（`.qi` 里的路径相同），
+/// 泛型实参逐个双向兼容。
+///
+/// 与 [`same_nominal_operand_ty`] 分开，是因为 imported 类型没有本地 `item_id`；
+/// 路径已经是消费者解析后的完整拼写（`dep.Point`），可以直接比较。
+pub(crate) fn same_imported_operand_ty(left: &Ty, right: &Ty) -> bool {
+    let (
+        Ty::Import {
+            path: left_path,
+            args: left_args,
+        },
+        Ty::Import {
+            path: right_path,
+            args: right_args,
+        },
+    ) = (left, right)
+    else {
+        return false;
+    };
+    if left_path != right_path || left_args.len() != right_args.len() {
         return false;
     }
     left_args
