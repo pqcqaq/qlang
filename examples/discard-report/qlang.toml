@@ -1,0 +1,12 @@
+[package]
+name = "examples.discard_report"
+
+[dependencies]
+"std.array" = "../../stdlib/packages/array"
+"std.core" = "../../stdlib/packages/core"
+"std.option" = "../../stdlib/packages/option"
+
+# 单文件包：`src/lib.ql` 既是库也是 bin（`fn main` 在文件末尾）。这样做与
+# `examples/record-report` 相同，`ql check` / `ql run` / `ql test` 都看同一份源。
+[[bin]]
+path = "src/lib.ql"

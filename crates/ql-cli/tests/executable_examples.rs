@@ -674,23 +674,24 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/134_sync_operators_generic.ql",
             expected_exit: 42,
         },
-        // M6c1：Vec 槽位写回/清空/释放前必须析构旧元素。三个例子各自用析构计数器
-        // 断言「每个元素恰好析构一次」，`set` 旧值、`clear` 全量、`free` 全量；
-        // 对照例（不析构）退出码为 3，说明差异来自手写析构而不是计数器偏差。
+        // 被丢弃的临时值（M6b1）：表达式语句、`let _ = ...`、语句位置的 `if`
+        // 与块表达式都在丢弃点析构一次；`&self` 方法交回的值不析构（可以是
+        // 调用方仍持有的值的按位复制）。三个例子的退出码都是析构计数，基线
+        // 全为 0（泄漏），M6b1 后分别为 10 / 11 / 7。
         ExecutableExampleCase {
-            name: "sync_vec_set_drops_old",
-            source_relative: "ramdon_tests/executable_examples/140_sync_vec_set_drops_old.ql",
-            expected_exit: 42,
+            name: "sync_discarded_values_drop",
+            source_relative: "ramdon_tests/executable_examples/138_sync_discarded_values_drop.ql",
+            expected_exit: 10,
         },
         ExecutableExampleCase {
-            name: "sync_vec_clear_drops_each",
-            source_relative: "ramdon_tests/executable_examples/141_sync_vec_clear_drops_each.ql",
-            expected_exit: 42,
+            name: "sync_let_underscore_move_drops_once",
+            source_relative: "ramdon_tests/executable_examples/139_sync_let_underscore_move_drops_once.ql",
+            expected_exit: 11,
         },
         ExecutableExampleCase {
-            name: "sync_vec_free_drops_each",
-            source_relative: "ramdon_tests/executable_examples/142_sync_vec_free_drops_each.ql",
-            expected_exit: 42,
+            name: "sync_loop_body_discard_drops_each_iteration",
+            source_relative: "ramdon_tests/executable_examples/140_sync_loop_body_discard_drops_each_iteration.ql",
+            expected_exit: 7,
         },
     ];
 
