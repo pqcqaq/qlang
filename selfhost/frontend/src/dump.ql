@@ -200,13 +200,12 @@ pub fn triv_record(kind: String, text: String, span: String) -> String {
 /// `TOK idx=N kind="..." text="..." span="..."` plus ` eof="1"` on the end-of-stream
 /// token.
 pub fn tok_record(index: Int, kind: String, text: String, span: String, eof: Bool) -> String {
-    let index_attr: String = attr_num("idx", index)
     let kind_attr: String = attr_str("kind", kind)
     let text_attr: String = attr_str("text", text)
     let span_attr: String = attr_str("span", span)
     var builder: Line = line_new()
-    builder.text("TOK")
-    builder.text(index_attr)
+    builder.text("TOK idx=")
+    builder.number(index)
     builder.text(kind_attr)
     builder.text(text_attr)
     builder.text(span_attr)
@@ -216,7 +215,6 @@ pub fn tok_record(index: Int, kind: String, text: String, span: String, eof: Boo
         let freed_eof: Int = free_string(eof_attr)
     }
     builder.byte(10)
-    let freed_index: Int = free_string(index_attr)
     let freed_kind: Int = free_string(kind_attr)
     let freed_text: Int = free_string(text_attr)
     let freed_span: Int = free_string(span_attr)

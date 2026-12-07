@@ -81,17 +81,84 @@ fn duplicate_use_declarations_are_merged_once() {
 }
 
 #[test]
-fn a_name_the_target_already_declares_is_not_inlined_twice() {
+fn a_name_the_target_already_declares_is_renamed_in_the_sibling() {
     let target =
         "fn value() -> Int {\n    return 1\n}\n\nfn main() -> Int {\n    return value()\n}\n";
     let sibling = "pub fn value() -> Int {\n    return 2\n}\n";
+    let merged = merge_sibling_modules(
+        target,
+        &module(target),
+        &[(sibling.to_owned(), module(sibling))],
+    )
+    .expect("a colliding sibling item should be renamed and inlined");
+
     assert_eq!(
-        merge_sibling_modules(
-            target,
-            &module(target),
-            &[(sibling.to_owned(), module(sibling))]
-        ),
-        None
+        merged,
+        "fn value() -> Int {\n    return 1\n}\n\nfn main() -> Int {\n    return value()\n}\n\n\
+pub fn __ql_sibling_value() -> Int {\n    return 2\n}\n"
+    );
+    // Both declarations exist: the target keeps `value`, the sibling got a
+    // fresh name, and the target's `value()` call still names the target one.
+    let merged_module = module(&merged);
+    assert_eq!(merged_module.items.len(), 3);
+}
+
+#[test]
+fn a_renamed_sibling_item_is_still_reached_from_its_own_module() {
+    let target = "use probe.demo.helper.value as value_inner\n\n\
+fn value() -> Int {\n    return value_inner()\n}\n\n\
+fn main() -> Int {\n    return value()\n}\n";
+    let sibling = "package probe.demo.helper\n\n\
+pub fn value() -> Int {\n    return value() + 1\n}\n\n\
+pub fn wrapper() -> Int {\n    return value()\n}\n";
+    let merged = merge_sibling_modules(
+        target,
+        &module(target),
+        &[(sibling.to_owned(), module(sibling))],
+    )
+    .expect("a same-name sibling should be inlined under a fresh name");
+
+    // The sibling declaration and the sibling-internal call both move to the
+    // fresh name; the target wrapper keeps calling its own alias.
+    assert!(merged.contains("pub fn __ql_sibling_probe_demo_helper_value() -> Int {"));
+    assert!(merged.contains("return __ql_sibling_probe_demo_helper_value() + 1"));
+    assert!(merged.contains("return __ql_sibling_probe_demo_helper_value()"));
+    // The aliased import of the target now names the sibling's fresh name and
+    // keeps its alias, so the target body is untouched.
+    assert!(
+        merged
+            .contains("use probe.demo.helper.__ql_sibling_probe_demo_helper_value as value_inner"),
+        "merged={merged}"
+    );
+    assert!(merged.contains("return value_inner()"));
+}
+
+#[test]
+fn two_siblings_with_the_same_name_keep_the_first_and_rename_the_second() {
+    let target = "use probe.demo.first.shared as first_shared\n\
+use probe.demo.second.shared as second_shared\n\n\
+fn main() -> Int {\n    return first_shared() + second_shared()\n}\n";
+    let first = "package probe.demo.first\n\n\
+pub fn shared() -> Int {\n    return 1\n}\n";
+    let second = "package probe.demo.second\n\n\
+pub fn shared() -> Int {\n    return shared() + 1\n}\n";
+    let merged = merge_sibling_modules(
+        target,
+        &module(target),
+        &[
+            (first.to_owned(), module(first)),
+            (second.to_owned(), module(second)),
+        ],
+    )
+    .unwrap_or_else(|| panic!("no merge; expected second-sibling rename"));
+
+    assert!(merged.contains("pub fn shared() -> Int {"));
+    assert!(merged.contains("pub fn __ql_sibling_probe_demo_second_shared() -> Int {"));
+    assert!(merged.contains("return __ql_sibling_probe_demo_second_shared() + 1"));
+    assert!(
+        merged.contains(
+            "use probe.demo.second.__ql_sibling_probe_demo_second_shared as second_shared"
+        )
     );
 }
 

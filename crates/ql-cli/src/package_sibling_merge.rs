@@ -38,16 +38,16 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ql_ast::{ItemKind, Module, UseDecl};
+use ql_ast::{ItemKind, Module};
 use ql_parser::parse_source;
 use ql_project::{
     BuildTargetKind, collect_package_sources, discover_package_build_targets,
     load_project_manifest, package_source_root,
 };
 
-use crate::dependency_bridge_imports::collect_top_level_definition_names;
-use crate::dependency_bridge_package_imports::{
-    collect_qualified_symbol_references, module_import_aliases,
+use crate::package_sibling_merge_rename::{
+    SiblingRenamePlan, plan_sibling_renames, rewrite_sibling_item_text,
+    rewrite_target_source_for_renames,
 };
 
 /// Why a package's own modules could not be inlined into a build unit.
@@ -134,18 +134,29 @@ pub(crate) fn render_package_sibling_source_merge(
         return Ok(None);
     }
     let package_paths = package_import_paths(&package_name, &sibling_modules);
-    let rewritten = rewrite_module_alias_reads(
+    let plan = plan_sibling_renames(&target_module, &sibling_modules, &package_name);
+    let rewritten = rewrite_target_source_for_renames(
         target_source,
         &target_module,
         &sibling_modules,
+        &plan,
         &package_paths,
     );
     Ok(match rewritten {
         Some(source) => match parse_source(&source) {
-            Ok(module) => merge_sibling_modules(&source, &module, &sibling_modules),
-            Err(_) => merge_sibling_modules(target_source, &target_module, &sibling_modules),
+            Ok(module) => {
+                merge_sibling_modules_with_plan(&source, &module, &sibling_modules, &plan)
+            }
+            Err(_) => merge_sibling_modules_with_plan(
+                target_source,
+                &target_module,
+                &sibling_modules,
+                &plan,
+            ),
         },
-        None => merge_sibling_modules(target_source, &target_module, &sibling_modules),
+        None => {
+            merge_sibling_modules_with_plan(target_source, &target_module, &sibling_modules, &plan)
+        }
     })
 }
 
@@ -284,7 +295,13 @@ fn package_import_paths(
 /// Rewrites the `<alias>.<symbol>` member reads that reach one of the package's
 /// own modules through a module alias of the package into the bare symbol name.
 ///
+/// This is the pre-plan-rewrite behavior; the merge path now performs the same
+/// rewrite under [`SiblingRenamePlan`], which can also substitute a renamed
+/// sibling item. The function stays as the direct unit-test seam for the alias
+/// rewriting rules.
+///
 /// Returns `None` when there is nothing to rewrite.
+#[cfg(test)]
 fn rewrite_module_alias_reads(
     target_source: &str,
     target_module: &Module,
@@ -293,7 +310,10 @@ fn rewrite_module_alias_reads(
 ) -> Option<String> {
     let mut aliases = Vec::new();
     for package_path in package_paths {
-        for alias in module_import_aliases(target_module, package_path) {
+        for alias in crate::dependency_bridge_package_imports::module_import_aliases(
+            target_module,
+            package_path,
+        ) {
             if !aliases.contains(&alias) {
                 aliases.push(alias);
             }
@@ -303,7 +323,8 @@ fn rewrite_module_alias_reads(
         return None;
     }
 
-    let mut occupied_names = collect_top_level_definition_names(target_module);
+    let mut occupied_names =
+        crate::dependency_bridge_imports::collect_top_level_definition_names(target_module);
     let mut spans = Vec::new();
     for (_, sibling_module) in sibling_modules {
         for item in &sibling_module.items {
@@ -315,11 +336,13 @@ fn rewrite_module_alias_reads(
                 // declares it; a rewrite would change what the read binds to.
                 continue;
             }
-            spans.extend(collect_qualified_symbol_references(
-                target_module,
-                &aliases,
-                name,
-            ));
+            spans.extend(
+                crate::dependency_bridge_package_imports::collect_qualified_symbol_references(
+                    target_module,
+                    &aliases,
+                    name,
+                ),
+            );
         }
     }
     if spans.is_empty() {
@@ -376,37 +399,68 @@ fn package_sibling_source_paths(
         .collect())
 }
 
+/// Inlines the sibling modules into one unit without collision renaming.
+///
+/// This is the direct unit-test seam: the build path goes through
+/// [`merge_sibling_modules_with_plan`], which always receives the plan that
+/// renames colliding sibling items.
+#[cfg(test)]
 fn merge_sibling_modules(
     target_source: &str,
     target_module: &Module,
     sibling_modules: &[(String, Module)],
 ) -> Option<String> {
+    let plan = plan_sibling_renames(target_module, sibling_modules, "");
+    let package_paths = plan.module_paths.clone();
+    match rewrite_target_source_for_renames(
+        target_source,
+        target_module,
+        sibling_modules,
+        &plan,
+        &package_paths,
+    ) {
+        Some(source) => match parse_source(&source) {
+            Ok(module) => merge_sibling_modules_with_plan(&source, &module, sibling_modules, &plan),
+            Err(_) => merge_sibling_modules_with_plan(
+                target_source,
+                target_module,
+                sibling_modules,
+                &plan,
+            ),
+        },
+        None => {
+            merge_sibling_modules_with_plan(target_source, target_module, sibling_modules, &plan)
+        }
+    }
+}
+
+fn merge_sibling_modules_with_plan(
+    target_source: &str,
+    target_module: &Module,
+    sibling_modules: &[(String, Module)],
+    plan: &SiblingRenamePlan,
+) -> Option<String> {
     let mut known_uses = target_module
         .uses
         .iter()
-        .map(render_use_decl)
+        .map(|use_decl| plan.render_use_decl(use_decl))
         .collect::<BTreeSet<_>>();
-    let mut occupied_names = collect_top_level_definition_names(target_module);
     let mut hoisted_uses = Vec::new();
     let mut inlined_items = Vec::new();
 
-    for (sibling_source, sibling_module) in sibling_modules {
+    for (index, (sibling_source, sibling_module)) in sibling_modules.iter().enumerate() {
         for use_decl in &sibling_module.uses {
-            let rendered = render_use_decl(use_decl);
+            let rendered = plan.render_use_decl(use_decl);
             if known_uses.insert(rendered.clone()) {
                 hoisted_uses.push(rendered);
             }
         }
+        let mut visible = plan.renames(index).clone();
+        visible.extend(plan.visible_bindings(sibling_module));
         for item in &sibling_module.items {
-            if let Some(name) = item_definition_name(&item.kind)
-                && !occupied_names.insert(name.to_owned())
-            {
-                // The target module already declares a top-level item of that
-                // name; a second declaration in one unit would be a duplicate
-                // definition rather than a module-qualified one.
-                continue;
-            }
-            let Some(text) = item_source_text(sibling_source, item.span) else {
+            let Some(text) =
+                rewrite_sibling_item_text(sibling_source, item, &visible, plan.module_path(index))
+            else {
                 continue;
             };
             inlined_items.push(text);
@@ -447,7 +501,7 @@ fn merge_sibling_modules(
     Some(merged)
 }
 
-fn item_source_text(source: &str, span: ql_span::Span) -> Option<String> {
+pub(crate) fn item_source_text(source: &str, span: ql_span::Span) -> Option<String> {
     if span.end > source.len() || span.start > span.end {
         return None;
     }
@@ -461,7 +515,7 @@ fn item_source_text(source: &str, span: ql_span::Span) -> Option<String> {
     Some(text.to_owned())
 }
 
-fn item_definition_name(kind: &ItemKind) -> Option<&str> {
+pub(crate) fn item_definition_name(kind: &ItemKind) -> Option<&str> {
     match kind {
         ItemKind::Function(function) => Some(function.name.as_str()),
         ItemKind::Const(global) | ItemKind::Static(global) => Some(global.name.as_str()),
@@ -471,27 +525,6 @@ fn item_definition_name(kind: &ItemKind) -> Option<&str> {
         ItemKind::TypeAlias(alias) => Some(alias.name.as_str()),
         ItemKind::Impl(_) | ItemKind::Extend(_) | ItemKind::ExternBlock(_) => None,
     }
-}
-
-fn render_use_decl(use_decl: &UseDecl) -> String {
-    let mut rendered = format!("use {}", use_decl.prefix.segments.join("."));
-    if let Some(group) = &use_decl.group {
-        let items = group
-            .iter()
-            .map(|item| match &item.alias {
-                Some(alias) => format!("{} as {alias}", item.name),
-                None => item.name.clone(),
-            })
-            .collect::<Vec<_>>();
-        rendered.push_str(".{");
-        rendered.push_str(&items.join(", "));
-        rendered.push('}');
-    }
-    if let Some(alias) = &use_decl.alias {
-        rendered.push_str(" as ");
-        rendered.push_str(alias);
-    }
-    rendered
 }
 
 #[cfg(test)]

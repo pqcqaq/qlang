@@ -69,6 +69,7 @@ mod ffi_command;
 mod fix_command;
 mod fmt_command;
 mod package_sibling_merge;
+mod package_sibling_merge_rename;
 mod project_dependencies;
 mod project_dependency_commands;
 mod project_dependency_edit;
