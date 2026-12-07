@@ -290,7 +290,7 @@ pub(crate) fn format_expr(expr: &Expr, indent: usize, trivia: &mut Trivia, out: 
 /// every prefix operator (`-x as T` is `-(x as T)`) and tighter than every
 /// binary operator (`a + b as T` is `a + (b as T)`), so an operand that is
 /// one of those subtypes the cast rather than the whole expression.
-fn cast_operand_needs_parens(kind: &ExprKind) -> bool {
+pub(crate) fn cast_operand_needs_parens(kind: &ExprKind) -> bool {
     matches!(
         kind,
         ExprKind::Unary { .. }
@@ -314,7 +314,7 @@ fn cast_operand_needs_parens(kind: &ExprKind) -> bool {
 /// re-parses to a different tree with a different meaning. The same holds for
 /// every other form the grammar does not accept as a postfix base: prefix
 /// operators, casts, `if`, `match`, closures, `unsafe`, `go` and `scope`.
-fn postfix_operand_needs_parens(kind: &ExprKind) -> bool {
+pub(crate) fn postfix_operand_needs_parens(kind: &ExprKind) -> bool {
     !matches!(
         kind,
         ExprKind::Name(_)
@@ -358,7 +358,7 @@ fn binary_precedence(op: BinaryOp) -> u8 {
 /// nothing; a looser one needs parentheses, and so does an equal one on the
 /// side associativity does not already pick up: `a - (b - c)` is not
 /// `a - b - c`.
-fn binary_operand_needs_parens(operand: &Expr, op: BinaryOp, is_right: bool) -> bool {
+pub(crate) fn binary_operand_needs_parens(operand: &Expr, op: BinaryOp, is_right: bool) -> bool {
     let Some(operand_op) = operand_binary_op(&operand.kind) else {
         // Not a binary operator: an `if`/`match`/closure/block takes the whole
         // expression at statement level, so as an operand it needs parentheses on

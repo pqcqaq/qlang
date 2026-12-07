@@ -1,15 +1,23 @@
-use ql_ast::{Block, Path, Pattern, PatternField, PatternKind, Stmt, StmtKind};
+use ql_ast::{Block, Expr, ExprKind, Path, Pattern, PatternField, PatternKind, Stmt, StmtKind};
 
-use crate::exprs::{format_expr, format_ident, format_path};
+use crate::exprs::{
+    binary_operand_needs_parens, cast_operand_needs_parens, format_expr, format_ident,
+    format_path, postfix_operand_needs_parens,
+};
 use crate::text::{write_indent, write_string_literal_body};
 use crate::trivia::Trivia;
 use crate::types::format_type;
 
 pub(crate) fn format_block(block: &Block, indent: usize, trivia: &mut Trivia, out: &mut String) {
     out.push_str("{\n");
-    for stmt in &block.statements {
+    for (index, stmt) in block.statements.iter().enumerate() {
         trivia.emit_before(stmt.span.start, indent + 1, out);
-        format_stmt(stmt, indent + 1, trivia, out);
+        let next = block
+            .statements
+            .get(index + 1)
+            .map(StmtBoundary::Statement)
+            .or_else(|| block.tail.as_deref().map(StmtBoundary::Tail));
+        format_stmt(stmt, indent + 1, trivia, out, next);
         out.push('\n');
     }
     if let Some(tail) = &block.tail {
@@ -29,7 +37,91 @@ fn closing_brace_offset(block: &Block) -> usize {
     block.span.end.saturating_sub(1)
 }
 
-fn format_stmt(stmt: &Stmt, indent: usize, trivia: &mut Trivia, out: &mut String) {
+/// What follows a statement inside a block: the next statement or the block's
+/// tail expression.
+///
+/// Statements that the AST does not record a trailing semicolon for (`let`,
+/// `return`, `defer`) are printed without one, because the canonical style keeps
+/// blocks semicolon-light. That is only safe when the next item starts with a
+/// token the parser cannot read as the continuation of the expression just
+/// printed: `let cell = pointer as *mut Int` followed by `*cell = 21` would
+/// re-parse into a single statement, because `*` continues the cast. In that
+/// case the formatter has to print the semicolon that the source needed to split
+/// the two statements, even though the AST does not remember it.
+enum StmtBoundary<'a> {
+    Statement(&'a Stmt),
+    Tail(&'a Expr),
+}
+
+impl StmtBoundary<'_> {
+    fn continues_expression(&self) -> bool {
+        match self {
+            StmtBoundary::Statement(stmt) => match &stmt.kind {
+                StmtKind::Expr { expr, .. } => expr_starts_with_continuation(expr),
+                _ => false,
+            },
+            StmtBoundary::Tail(expr) => expr_starts_with_continuation(expr),
+        }
+    }
+}
+
+/// Whether the first token printed for `expr` could be read as the continuation
+/// of the expression before it (a binary operator, a postfix operator, or an
+/// opening bracket the parser takes as a call/index/struct-literal).
+fn expr_starts_with_continuation(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Tuple(_)
+        | ExprKind::Array(_)
+        | ExprKind::RepeatArray { .. }
+        | ExprKind::Block(_)
+        | ExprKind::Closure { .. }
+        | ExprKind::Unary { .. } => true,
+        ExprKind::Cast { expr, .. } => {
+            cast_operand_needs_parens(&expr.kind) || expr_starts_with_continuation(expr)
+        }
+        ExprKind::Question(expr) => {
+            postfix_operand_needs_parens(&expr.kind) || expr_starts_with_continuation(expr)
+        }
+        ExprKind::Call { callee, .. } => {
+            postfix_operand_needs_parens(&callee.kind) || expr_starts_with_continuation(callee)
+        }
+        ExprKind::Member { object, .. } => {
+            postfix_operand_needs_parens(&object.kind) || expr_starts_with_continuation(object)
+        }
+        ExprKind::Bracket { target, .. } => {
+            postfix_operand_needs_parens(&target.kind) || expr_starts_with_continuation(target)
+        }
+        ExprKind::Binary { left, op, .. } => {
+            binary_operand_needs_parens(left, *op, false) || expr_starts_with_continuation(left)
+        }
+        ExprKind::Name(_)
+        | ExprKind::Integer(_)
+        | ExprKind::String { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::NoneLiteral
+        | ExprKind::StructLiteral { .. }
+        | ExprKind::SizeOf { .. }
+        | ExprKind::Go(_)
+        | ExprKind::Scope(_)
+        | ExprKind::Unsafe(_)
+        | ExprKind::If { .. }
+        | ExprKind::Match { .. } => false,
+    }
+}
+
+fn write_terminator_if_needed(next: Option<StmtBoundary<'_>>, out: &mut String) {
+    if matches!(next, Some(boundary) if boundary.continues_expression()) {
+        out.push(';');
+    }
+}
+
+fn format_stmt(
+    stmt: &Stmt,
+    indent: usize,
+    trivia: &mut Trivia,
+    out: &mut String,
+    next: Option<StmtBoundary<'_>>,
+) {
     write_indent(indent, out);
     match &stmt.kind {
         StmtKind::Let {
@@ -46,6 +138,7 @@ fn format_stmt(stmt: &Stmt, indent: usize, trivia: &mut Trivia, out: &mut String
             }
             out.push_str(" = ");
             format_expr(value, indent, trivia, out);
+            write_terminator_if_needed(next, out);
         }
         StmtKind::Return(value) => {
             out.push_str("return");
@@ -53,10 +146,12 @@ fn format_stmt(stmt: &Stmt, indent: usize, trivia: &mut Trivia, out: &mut String
                 out.push(' ');
                 format_expr(value, indent, trivia, out);
             }
+            write_terminator_if_needed(next, out);
         }
         StmtKind::Defer(expr) => {
             out.push_str("defer ");
             format_expr(expr, indent, trivia, out);
+            write_terminator_if_needed(next, out);
         }
         StmtKind::Break => out.push_str("break"),
         StmtKind::Continue => out.push_str("continue"),
