@@ -241,8 +241,31 @@ impl Parser {
         if self.at(kind) {
             Ok(self.bump())
         } else {
-            self.error_here(message);
+            // Name the token that was found so a reader does not have to count
+            // columns from the message alone to see what went wrong.
+            let found = self.describe_current_token();
+            self.error_here(&format!("{message}, found {found}"));
             Err(())
+        }
+    }
+
+    /// Human-readable form of the current token for "found ..." suffixes.
+    fn describe_current_token(&self) -> String {
+        let token = self.current();
+        if token.kind == TokenKind::Eof {
+            return "end of file".into();
+        }
+        match token.kind {
+            TokenKind::String | TokenKind::FormatString => "a string literal".into(),
+            TokenKind::Int => format!("integer literal `{}`", token.text),
+            TokenKind::Ident => format!("`{}`", token.text),
+            _ => {
+                if token.text.is_empty() {
+                    format!("{:?}", token.kind)
+                } else {
+                    format!("`{}`", token.text)
+                }
+            }
         }
     }
 
