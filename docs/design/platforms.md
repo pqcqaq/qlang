@@ -128,7 +128,7 @@ clang -target thumbv7m-none-unknown-eabi -mcpu=cortex-m3 -mthumb \
 
 | 文件 | 职责 |
 | --- | --- |
-| `vectors.c` | 48 项向量表（0x00..0xBC，S5.3b1 从前 16 项扩到 48）：`_estack`、`Reset_Handler`、槽 11 `SVC_Handler`、槽 14 `PendSV_Handler`（均引用 ql-runtime 的强符号；没有链接运行时的旧产物在这两个槽仍是 `Default_Handler`，第一次换栈就会停住）、槽 24 `Timer0_IRQHandler`、其余槽 `Default_Handler`；带 `KEEP` 防 `--gc-sections` 丢掉。为什么要一次覆盖到 48：NVIC 对表外向量号会取表尾之后的内存当入口地址，漏扩表等于随机跳转，而不是干净的 `Default_Handler` |
+| `vectors.c` | 48 项向量表（0x00..0xBC，S5.3b1 从前 16 项扩到 48）：`_estack`、`Reset_Handler`、槽 11 `SVC_Handler`、槽 14 `PendSV_Handler`（均引用 ql-runtime 的强符号；没有链接运行时的旧产物在这两个槽仍是 `Default_Handler`，第一次换栈就会停住）、槽 24 `Timer0_IRQHandler`、其余槽 `Default_Handler`；S5.3b 把槽 3/4 改指运行时强符号 `HardFault_Handler` / `MemManage_Handler`（前者带 HFSR/CFSR 诊断、退出码 1；后者是 MPU 守卫带命中、退出码 3）；带 `KEEP` 防 `--gc-sections` 丢掉。为什么要一次覆盖到 48：NVIC 对表外向量号会取表尾之后的内存当入口地址，漏扩表等于随机跳转，而不是干净的 `Default_Handler` |
 | `reset.c` | `.data` 从 LMA 搬到 VMA、`.bss` 清零、调 `main()`，返回值交给 `__semihost_exit` |
 | `builtins.c` | freestanding `memcpy`/`memmove`/`memset`/`memcmp`（`count` 用 `unsigned long long`，对应 ABI v1.3）、`__aeabi_unwind_cpp_pr0/pr1` 空桩（ARM 目标所有对象都会引用） |
 | `semihost.c` | `bkpt 0xAB`：`SYS_WRITEC`(0x03)、`SYS_WRITE0`(0x04)、`SYS_EXIT_EXTENDED`(0x20) 与基 ABI `SYS_EXIT`(0x18)。退出用扩展形式传块 `[ADP 0x20026 (Stopped_ApplicationExit), code]`，QEMU 把 `block[1]` 当进程退出码（2026-12-07 QEMU 6.2 实测）；不支持扩展形式的监视器退回基 ABI 的 `0x20026`/`0x20023`（只能区分正常/异常），再不行死循环 |
@@ -228,7 +228,8 @@ QEMU 退出码立即变成 1（只拆 SVCall 或只拆 PendSV 同样退 1）—�
 
 **执行侧已知残留**：裸机 runtime 没有 `malloc`/`_write` 实现，`std.out` 在裸机上不可用，因此
 `std.out` 这类用例的断言只能靠退出码（S5.3b1 起矩阵另外断言 semihosting stderr 与 UART serial）；
-MPU 未配置；中断上下文里 wake 任务的路径（ISR → PendSV）已在 S5.3b1 用 Timer0 真实中断在 QEMU
+MPU 已配置（S5.3b：4 个 no-access 守卫带 region，MemManage 诊断 + 退出码 3，见
+`concurrency.md` §11.11）；中断上下文里 wake 任务的路径（ISR → PendSV）已在 S5.3b1 用 Timer0 真实中断在 QEMU
 上验证（见 §6.3）。WSL 用户态 QEMU 需要自己拼 `LD_LIBRARY_PATH`，不属于仓库可移植性范围。
 
 ### 6.2 MMIO 宿主面（S5.3a，2026-12-07 实测）
@@ -253,8 +254,9 @@ B-01 只要求目标平台有 volatile MMIO，越界/非设备地址由调用方
   22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`、`ql check stdlib` 0。
 
 **S5.3b1（2026-12-07）已补**：Cortex-M3 上的真实 UART MMIO、Timer0 中断里 `wake` + PendSV
-唤醒已 park 的 fiber、以及 QEMU 下"退出码 + stderr + serial"三通道断言（见 §6.3）；MPU/哨兵
-与真实设备驱动仍未做。
+唤醒已 park 的 fiber、以及 QEMU 下"退出码 + stderr + serial"三通道断言（见 §6.3）；
+**S5.3b-MPU（2026-12-07）已补**栈守卫带 + MPU（见 §6.4）；SysTick 抢占 demo 与真实设备
+驱动仍未做。
 
 ### 6.3 S5.3b1：MMIO + Timer0 ISR 唤醒（2026-12-07 QEMU 实测）
 
@@ -289,6 +291,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File platform/bare/qemu-matrix.ps
 R1 回归组用 `git worktree` 现场构建修复前运行时、链接同一份平台与夹具，证明"修复前仅 stderr
 报 trap（exit 0）→ 修复后 ISR 唤醒真跑通（exit 0 且 stderr 无 trap）"。Rust 入口：
 `cargo test -p ql-runtime --test bare_qemu_matrix -- --ignored`（未设 `QLANG_QEMU` 时按约定跳过）。
+
+### 6.4 S5.3b-MPU：栈守卫带 + MPU 野写 trap（2026-12-07 QEMU 实测）
+
+S5.2 的哨兵都是**事后**判定（切换采样 SP、释放查金丝雀），不经过 SP 的野写只要落进
+同池其它槽或 `.bss` 就静默。S5.3b 给每个 fiber 栈槽前方留 256 B 守卫带（`stride =
+2048 + 256`，32 B 对齐），首次 `spawn` 在临界区里把每条守卫带编程成 Cortex-M3 的
+no-access MPU region（4 个槽 / 8 个 region，`PRIVDEFENA=1`、`HFNMIENA=0`），此后
+region 与切换路径都不再动；槽内访问与 ROM/RAM 默认映射照常。
+
+| 用例（`-Mode GuardWildWrite`） | 改造前 `92321abd` | 改造后 |
+| --- | --- | --- |
+| 写 `__ql_stacks_start + 2304`（不经过 SP） | exit 0，stderr 只有 `PROBE-GUARD SURVIVED` | exit 3，stderr `bare-metal MPU guard violation: data access to a no-access fiber-stack guard band at 0x20001660 (CFSR=0x82)` |
+| 正常栈访问 + `spawn`/`join` 正控 | exit 0 | exit 0（无误报） |
+
+矩阵因此从 7 组扩到 8 组（新增 `GuardWildWrite`，仍以退出码 + stderr + serial 三通道
+断言）。限制：守卫带 256 B 可被更长的下溢跨过（仍由 SP 采样/金丝雀兜底）；只保护
+fiber 栈槽，不隔离 `.bss`/`.data`/MSP；region 上限 `min(DREGION, STACK_SLOTS)`；
+无 MPU 的核静默退化为哨兵。细节见 `concurrency.md` §11.11。
 
 ## 7. 相关文档
 

@@ -34,6 +34,14 @@ pub(crate) fn trap_error(error: &dyn fmt::Display) -> ! {
     trap(line.as_str())
 }
 
+/// 写一行诊断，然后用调用方指定的**固定退出码**结束会话（S5.3b 故障处理器用：
+/// MemManage = 3、HardFault = 1，见 `fault`）。没有 semihosting 时自旋。
+pub(crate) fn trap_with_exit_code(line: &str, code: u32) -> ! {
+    write_str(line);
+    write_str("\n");
+    exit_with_code(code)
+}
+
 fn write_str(text: &str) {
     for byte in text.as_bytes() {
         write_byte(*byte);
@@ -79,6 +87,37 @@ fn exit() -> ! {
 
 #[cfg(not(target_arch = "arm"))]
 fn exit() -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// 用指定的退出码请求调试器结束会话（`SYS_EXIT_EXTENDED`，ANGEL ABI 0x20）。
+///
+/// 参数块必须是 8 字节对齐的 `[reason, code]`（reason = `ADP_Stopped_ApplicationExit`
+/// = 0x20026）；QEMU 把 `code` 原样变成进程退出码，矩阵据此区分故障类别。
+#[cfg(target_arch = "arm")]
+fn exit_with_code(code: u32) -> ! {
+    #[repr(C, align(8))]
+    struct Block([u32; 2]);
+    let block = Block([0x20026, code]);
+    // SAFETY: semihosting ANGEL ABI：r0 = 操作号，r1 = 8 字节对齐的参数块。
+    unsafe {
+        core::arch::asm!(
+            "bkpt 0xAB",
+            in("r0") 0x20usize,
+            in("r1") &block as *const Block as usize,
+            options(nostack),
+        );
+    }
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+#[cfg(not(target_arch = "arm"))]
+fn exit_with_code(code: u32) -> ! {
+    let _ = code;
     loop {
         core::hint::spin_loop();
     }

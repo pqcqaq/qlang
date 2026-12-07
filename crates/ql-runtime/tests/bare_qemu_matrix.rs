@@ -98,3 +98,15 @@ fn qemu_r1_regression_group() {
     };
     assert_matrix_passed("R1Regression", output);
 }
+
+#[test]
+#[ignore = "requires clang(ARM) + ELF rust-lld + thumbv7m target + QLANG_QEMU"]
+fn qemu_guard_wild_write_matrix_group() {
+    // 野写不经过 SP（控制在 `__ql_stacks_start + stride`，即第二个 fiber 栈槽
+    // 前方的 MPU 守卫带）：改造后由 MemManage 截住，stderr 带明确诊断，退出码
+    // 固定为 3；同组的正例（正常栈访问 + spawn/join）必须仍以 exit 0 通过。
+    let Some(output) = run_matrix("GuardWildWrite") else {
+        return;
+    };
+    assert_matrix_passed("GuardWildWrite", output);
+}

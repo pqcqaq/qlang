@@ -49,10 +49,10 @@ pub(crate) type BareTask = QlTask<ENV_BYTES, OUT_BYTES>;
 /// 也不放过已经越过金丝雀边界的 fiber。
 const STACK_SWITCH_MARGIN: usize = SOFTWARE_SAVE_AREA_BYTES + 16;
 
-/// 裸机调度器：状态机 + 静态栈池。
+/// 裸机调度器：状态机 + 静态栈池（S5.3b 起每槽带一段 MPU 守卫带）。
 pub(crate) struct BareState {
     sched: SchedCore<TASK_SLOTS, ENV_BYTES, OUT_BYTES, SCOPE_DEPTH>,
-    pool: StackPool<STACK_BYTES, STACK_SLOTS>,
+    pool: StackPool<STACK_BYTES, STACK_SLOTS, { super::ql_stacks::GUARD_BYTES }>,
 }
 
 impl BareState {
@@ -358,6 +358,10 @@ pub(crate) unsafe fn spawn(
     let env_size = usize_from_u64(env_size, "qlrt_task_spawn: env_size does not fit usize");
     let out_size = usize_from_u64(out_size, "qlrt_task_spawn: out_size does not fit usize");
     with_bare(|state| {
+        // S5.3b：首次 spawn 前把每个栈槽的守卫带编程成 no-access MPU region。
+        // 放在临界区里做，保证初始化原子（PendSV 不能在初始化到一半时切走），
+        // 且此时还没有任何 fiber 能在栈上跑。
+        super::mpu::ensure_ready();
         // SAFETY: 栈池只在临界区内访问；`slot` 是本调度器独占的。
         let slot = match state.pool.acquire() {
             Some(slot) => slot,

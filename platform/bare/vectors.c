@@ -16,6 +16,11 @@
  * SVC_Handler / PendSV_Handler 由 ql-runtime 静态库提供，因此裸机可执行文件的
  * 链接输入必须包含 `--platform thumbv7m` 对应的 ql-runtime 静态库（由驱动按目标
  * 自动补上）。KEEP(*(.vectors)) 保证 --gc-sections 不把这张表当死数据丢掉。
+ *
+ * S5.3b：槽 3（HardFault）与槽 4（MemManage）也改指向 ql-runtime 的强符号
+ * HardFault_Handler / MemManage_Handler：前者保持退出码 1 并补 HFSR/CFSR 诊断，
+ * 后者在 MPU 守卫带命中时打印精确故障地址并以固定退出码 3 结束（见
+ * crates/ql-runtime/src/fiber/bare/fault.rs 与 docs/design/concurrency.md §11.11）。
  */
 
 extern unsigned int _estack;
@@ -23,6 +28,8 @@ void Reset_Handler(void);
 void Default_Handler(void);
 extern void SVC_Handler(void);
 extern void PendSV_Handler(void);
+extern void HardFault_Handler(void);
+extern void MemManage_Handler(void);
 void Timer0_IRQHandler(void);
 
 __attribute__((section(".vectors"), used))
@@ -30,8 +37,8 @@ void (*const ql_vector_table[48])(void) = {
     (void (*)(void))(&_estack), /* 0x00 初始 MSP */
     Reset_Handler,              /* 0x04 复位 */
     Default_Handler,            /* 0x08 NMI */
-    Default_Handler,            /* 0x0C HardFault */
-    Default_Handler,            /* 0x10 MemManage */
+    HardFault_Handler,          /* 0x0C HardFault：S5.3b 运行时诊断 + 退出码 1 */
+    MemManage_Handler,          /* 0x10 MemManage：S5.3b MPU 守卫带命中 + 退出码 3 */
     Default_Handler,            /* 0x14 BusFault */
     Default_Handler,            /* 0x18 UsageFault */
     0, 0, 0, 0,                 /* 0x1C..0x28 保留 */

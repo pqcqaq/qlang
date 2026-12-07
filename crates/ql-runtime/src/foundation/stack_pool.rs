@@ -14,6 +14,12 @@
 //! - **水位**：每次切换前把当前 SP 采样交给 [`StackPool::observe_sp`]，池记录每个
 //!   槽观察到的最深使用量。金丝雀是"已经溢出"的兜底，水位是"快溢出"的早期
 //!   信号（诊断/MPU 阈值都可以读它），二者互补。
+//! - **守卫带（S5.3b）**：`GUARD_BYTES > 0` 时每个槽前面留一段纯填充（默认由
+//!   `fiber::bare::ql_stacks` 传入 256 字节），裸机 MPU 把它设成 no-access，
+//!   于是"不经过 SP 的野写"在**写入那一拍**就触发 MemManage，而不是等到释放时
+//!   才看金丝雀。守卫带不属于任何槽，句柄只能看到 `[base, end)`；槽与槽之间
+//!   按 32 字节对齐（MPU region 对齐要求），槽大小不是 32 的倍数时差额归入
+//!   填充。宿主构建默认 `GUARD_BYTES = 0`，布局与 S5.2 逐字节一致。
 //!
 //! 池本身**不做同步**：调用方必须在临界区里使用它。S5.2 起该临界区是可重入的
 //! （[`crate::foundation::critical`]），且中断入口只允许 `wake`，不会并发改池。
@@ -26,6 +32,25 @@ pub(crate) const CANARY_LEN: usize = 16;
 pub(crate) const CANARY_BYTE: u8 = 0xA5;
 /// 一个栈槽的最小可用字节数：足够跑陷阱格式化与最小 thunk。
 pub(crate) const MIN_SLOT_BYTES: usize = 512;
+
+/// 守卫带的最小字节数（Cortex-M MPU region 的最小粒度）。
+pub(crate) const MIN_GUARD_BYTES: usize = 32;
+
+/// 槽间距：`GUARD_BYTES == 0` 时就是槽大小（宿主布局不变）；否则按 32 字节
+/// 向上下取整（守卫带必须 32 字节对齐才能编程成一个 MPU region）。
+pub(crate) const fn stride_for(slot_bytes: usize, guard_bytes: usize) -> usize {
+    if guard_bytes == 0 {
+        slot_bytes
+    } else {
+        (slot_bytes + guard_bytes + (MIN_GUARD_BYTES - 1)) & !(MIN_GUARD_BYTES - 1)
+    }
+}
+
+/// 整个 arena 需要的字节数（含守卫带与对齐填充）。
+pub(crate) const fn arena_bytes_for(slots: usize, slot_bytes: usize, guard_bytes: usize) -> usize {
+    slots * stride_for(slot_bytes, guard_bytes)
+}
+
 
 /// 栈槽句柄（就是池内下标）。句柄只在本池内有效。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,8 +120,12 @@ impl core::fmt::Display for StackPoolError {
 }
 
 /// 固定槽数、固定槽大小的静态栈池；栈内存来自外部 arena。
-pub(crate) struct StackPool<const SLOT_BYTES: usize, const SLOTS: usize> {
-    /// 槽 0 的基址；槽 `index` 的基址 = `arena + index * SLOT_BYTES`。
+///
+/// `GUARD_BYTES` 是每个槽前方的守卫带长度（0 = 关闭，S5.2 的紧凑布局）。
+/// 守卫带是纯填充：池从不读写它，裸机后端可以把它们编程成 no-access MPU region。
+pub(crate) struct StackPool<const SLOT_BYTES: usize, const SLOTS: usize, const GUARD_BYTES: usize = 0> {
+    /// 槽 0 的守卫带起点；槽 `index` 的基址 =
+    /// `arena + index * stride_for(SLOT_BYTES, GUARD_BYTES) + GUARD_BYTES`。
     arena: *mut u8,
     in_use: [bool; SLOTS],
     used: usize,
@@ -104,11 +133,13 @@ pub(crate) struct StackPool<const SLOT_BYTES: usize, const SLOTS: usize> {
     peak_usage: [usize; SLOTS],
 }
 
-impl<const SLOT_BYTES: usize, const SLOTS: usize> StackPool<SLOT_BYTES, SLOTS> {
+impl<const SLOT_BYTES: usize, const SLOTS: usize, const GUARD_BYTES: usize>
+    StackPool<SLOT_BYTES, SLOTS, GUARD_BYTES>
+{
     /// 用一块静态 arena 建一个全空闲的栈池。容量与对齐约束在编译期检查。
     ///
-    /// `arena` 必须指向 `SLOT_BYTES * SLOTS` 字节、16 字节对齐的可写内存，并且
-    /// 活得比池长（裸机上它就是 `static`）。
+    /// `arena` 必须指向 `arena_bytes_for(SLOTS, SLOT_BYTES, GUARD_BYTES)` 字节、
+    /// 32 字节对齐的可写内存，并且活得比池长（裸机上它就是 `static`）。
     pub(crate) const fn new(arena: *mut u8) -> Self {
         assert!(
             SLOT_BYTES.is_multiple_of(STACK_ALIGN),
@@ -116,15 +147,36 @@ impl<const SLOT_BYTES: usize, const SLOTS: usize> StackPool<SLOT_BYTES, SLOTS> {
         );
         assert!(SLOT_BYTES >= MIN_SLOT_BYTES, "栈槽至少要有 512 字节");
         assert!(SLOTS >= 1, "栈池至少要有 1 个槽");
-        // 指针值不能在 const 求值里转成整数比较，所以"非空 / 16 对齐"放到首次
+        assert!(
+            GUARD_BYTES == 0
+                || (GUARD_BYTES >= MIN_GUARD_BYTES && GUARD_BYTES.is_power_of_two()),
+            "守卫带必须是 2 的幂且不小于 32 字节（MPU region 粒度）"
+        );
+        assert!(
+            GUARD_BYTES == 0 || stride_for(SLOT_BYTES, GUARD_BYTES).is_multiple_of(MIN_GUARD_BYTES),
+            "带守卫带的槽间距必须是 32 的倍数"
+        );
+        // 指针值不能在 const 求值里转成整数比较，所以"非空 / 对齐"放到首次
         // acquire 的 debug 断言里；生产路径由 arena 的类型保证（裸机上它是
-        // `#[repr(align(16))]` 的 `StackArena`）。
+        // `#[repr(align(32))]` 的 `StackArena`）。
         Self {
             arena,
             in_use: [false; SLOTS],
             used: 0,
             peak_usage: [0; SLOTS],
         }
+    }
+
+    /// 槽间距（基址之差）：`SLOT_BYTES + GUARD_BYTES` 按 32 字节对齐。
+    #[allow(dead_code)] // 裸机后端起 MPU region 时读它；宿主只靠布局不变。
+    pub(crate) const fn stride(&self) -> usize {
+        stride_for(SLOT_BYTES, GUARD_BYTES)
+    }
+
+    /// 守卫带长度（0 表示与 S5.2 相同的紧凑布局）。
+    #[allow(dead_code)] // 裸机后端起 MPU region 时读它。
+    pub(crate) const fn guard_bytes(&self) -> usize {
+        GUARD_BYTES
     }
 
     /// 槽位总数。
@@ -154,6 +206,10 @@ impl<const SLOT_BYTES: usize, const SLOTS: usize> StackPool<SLOT_BYTES, SLOTS> {
         debug_assert!(
             (self.arena as usize).is_multiple_of(STACK_ALIGN),
             "栈池 arena 必须 16 字节对齐"
+        );
+        debug_assert!(
+            GUARD_BYTES == 0 || (self.arena as usize).is_multiple_of(MIN_GUARD_BYTES),
+            "带守卫带的栈池 arena 必须 32 字节对齐"
         );
         let mut index = 0;
         while index < SLOTS {
@@ -204,17 +260,24 @@ impl<const SLOT_BYTES: usize, const SLOTS: usize> StackPool<SLOT_BYTES, SLOTS> {
         Ok(self.canary_intact_at(index))
     }
 
-    /// 槽底（最低地址，金丝雀所在处）指针。
+    /// 槽底（最低地址，金丝雀所在处）指针；守卫带在它下方。
     pub(crate) fn base(&self, handle: StackHandle) -> *mut u8 {
         // SAFETY: 调用方保证句柄来自本池（`release`/`checked_index` 会做完整校验）。
-        unsafe { self.arena.add(handle.index as usize * SLOT_BYTES) }
+        self.slot_base_at(handle.index as usize)
     }
 
-    /// 槽顶（最高地址之后）指针；因为 arena 与槽大小都按 16 对齐，该指针同样
-    /// 16 字节对齐（异常返回要求 SP 8 字节对齐，16 对齐是更强的保证）。
+    /// 槽顶（最高地址之后）指针；因为 arena、槽大小与守卫带都按 16/32 对齐，该
+    /// 指针同样 16 字节对齐（异常返回要求 SP 8 字节对齐，16 对齐是更强的保证）。
     pub(crate) fn end(&self, handle: StackHandle) -> *mut u8 {
-        // SAFETY: 槽区间由 arena 容量保证在 `SLOT_BYTES * SLOTS` 之内。
+        // SAFETY: 槽区间由 arena 容量保证在 `stride * SLOTS` 之内。
         unsafe { self.base(handle).add(SLOT_BYTES) }
+    }
+
+    /// 守卫带起点（槽 `index` 的 `base - GUARD_BYTES`）；裸机后端起 MPU 用。
+    #[allow(dead_code)] // 仅裸机后端的 MPU 初始化读它。
+    pub(crate) fn guard_base(&self, index: usize) -> *mut u8 {
+        // SAFETY: 守卫带在 arena 内（下标由 MPU 侧按 SLOTS 检查）。
+        unsafe { self.arena.add(index * stride_for(SLOT_BYTES, GUARD_BYTES)) }
     }
 
     /// `sp` 是否落在该槽的 `[base, end)` 区间内。
@@ -274,14 +337,23 @@ impl<const SLOT_BYTES: usize, const SLOTS: usize> StackPool<SLOT_BYTES, SLOTS> {
         Ok(index)
     }
 
+    fn slot_base_at(&self, index: usize) -> *mut u8 {
+        // SAFETY: 槽区间由 arena 容量保证在 `stride * SLOTS` 之内；调用方传入的
+        // 下标已经过 `checked_index` 或来自 `acquire` 的空位扫描。
+        unsafe {
+            self.arena
+                .add(index * stride_for(SLOT_BYTES, GUARD_BYTES) + GUARD_BYTES)
+        }
+    }
+
     fn reset_canary(&mut self, index: usize) {
-        let base = unsafe { self.arena.add(index * SLOT_BYTES) };
+        let base = self.slot_base_at(index);
         // SAFETY: 槽底 16 字节属于 arena。
         unsafe { core::ptr::write_bytes(base, CANARY_BYTE, CANARY_LEN) };
     }
 
     fn canary_intact_at(&self, index: usize) -> bool {
-        let base = unsafe { self.arena.add(index * SLOT_BYTES) };
+        let base = self.slot_base_at(index);
         // SAFETY: 槽底 16 字节属于 arena。
         (0..CANARY_LEN).all(|offset| unsafe { base.add(offset).read() } == CANARY_BYTE)
     }
@@ -429,5 +501,94 @@ mod tests {
         // 新一轮占用从 0 开始计水位；金丝雀也被重新填充。
         assert_eq!(pool.peak_usage(handle), Ok(0));
         assert_eq!(pool.canary_intact(handle), Ok(true));
+    }
+
+    // ---- S5.3b 守卫带布局（宿主上只验证几何，MPU 编程在裸机后端） ----
+
+    /// 32 字节对齐的测试 arena：带守卫带的池要求 MPU region 粒度对齐。
+    #[repr(align(32))]
+    struct GuardArena<const BYTES: usize>([u8; BYTES]);
+
+    impl<const BYTES: usize> GuardArena<BYTES> {
+        const fn new() -> Self {
+            Self([0; BYTES])
+        }
+
+        fn base(&mut self) -> *mut u8 {
+            self.0.as_mut_ptr()
+        }
+
+        fn bytes(&self) -> &[u8] {
+            &self.0
+        }
+    }
+
+    #[test]
+    fn guard_bands_pad_slots_and_never_alias_them() {
+        // 512 + 64 = 576（32 的倍数）：槽 0 的守卫带 = arena[0..64]，
+        // 槽 0 = arena[64..576]，槽 1 的守卫带 = arena[576..640]。
+        let mut arena = GuardArena::<{ arena_bytes_for(2, 512, 64) }>::new();
+        let mut pool = StackPool::<512, 2, 64>::new(arena.base());
+        assert_eq!(arena_bytes_for(2, 512, 64), 1152);
+        assert_eq!(pool.stride(), 576);
+        assert_eq!(pool.guard_bytes(), 64);
+
+        let first = pool.acquire().unwrap();
+        let second = pool.acquire().unwrap();
+        let arena_base = arena.base() as usize;
+        assert_eq!(pool.base(first) as usize, arena_base + 64);
+        assert_eq!(pool.end(first) as usize, arena_base + 576);
+        assert_eq!(pool.base(second) as usize, arena_base + 640);
+        assert_eq!(pool.end(second) as usize, arena_base + 1152);
+        // 守卫带起点就是该槽区间在 arena 里的偏移。
+        assert_eq!(pool.guard_base(0) as usize, arena_base);
+        assert_eq!(pool.guard_base(1) as usize, arena_base + 576);
+        // 槽顶满足异常返回的 16 字节对齐。
+        assert_eq!(pool.end(first) as usize % STACK_ALIGN, 0);
+
+        // 金丝雀写在槽底而不是守卫带里：守卫带保持全 0（裸机 MPU 会把它设成
+        // no-access，池自己绝不能碰）。
+        let guard = &arena.bytes()[0..64];
+        assert!(guard.iter().all(|byte| *byte == 0));
+
+        // 水位/边界检查仍然按槽（base..end），守卫带里的 SP 一律算溢出。
+        let floor = pool.base(first) as usize + CANARY_LEN;
+        assert_eq!(
+            pool.observe_sp(first, floor - 1),
+            Err(StackPoolError::StackOverflow { sp: floor - 1 })
+        );
+    }
+
+    #[test]
+    fn slot_stride_rounds_non_32_multiple_slots_up() {
+        // 528 不是 32 的倍数：528 + 32 = 560，向上取整到 576。
+        assert_eq!(stride_for(528, 32), 576);
+        let mut arena = GuardArena::<{ arena_bytes_for(2, 528, 32) }>::new();
+        let mut pool = StackPool::<528, 2, 32>::new(arena.base());
+        assert_eq!(arena_bytes_for(2, 528, 32), 1152);
+        let first = pool.acquire().unwrap();
+        let second = pool.acquire().unwrap();
+        assert_eq!(
+            pool.base(second) as usize - pool.base(first) as usize,
+            576
+        );
+        // 守卫带仍然 32 字节对齐，可以编程成一个 region。
+        assert_eq!(pool.guard_base(1) as usize % MIN_GUARD_BYTES, 0);
+        assert_eq!((pool.guard_base(1) as usize) - (pool.guard_base(0) as usize), 576);
+    }
+
+    #[test]
+    fn guard_bytes_zero_keeps_s52_compact_layout() {
+        // 宿主/旧配置的布局契约：guard=0 时间距就是槽大小，没有对齐取整。
+        assert_eq!(stride_for(528, 0), 528);
+        let mut arena = GuardArena::<{ arena_bytes_for(2, 528, 0) }>::new();
+        let mut pool = StackPool::<528, 2, 0>::new(arena.base());
+        let first = pool.acquire().unwrap();
+        let second = pool.acquire().unwrap();
+        assert_eq!(
+            pool.base(second) as usize - pool.base(first) as usize,
+            528
+        );
+        assert_eq!(pool.guard_bytes(), 0);
     }
 }

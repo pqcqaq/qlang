@@ -42,6 +42,8 @@
 #![allow(dead_code)]
 
 pub(crate) mod abi;
+mod fault;
+mod mpu;
 mod ql_stacks;
 mod sched;
 mod switch;

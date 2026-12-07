@@ -468,7 +468,10 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
 | **S2** | 旧语法从语言表面移除（`async` / `await` / `spawn` / `for await` 解析即报迁移诊断）；222 个示例迁到 `go`/`Task[T]`；`[IR]` 金样换成 `concurrency_*`；`ql fix --async` codemod；文档更新 | S1 完成 | `cargo test --workspace --no-fail-fast` 全绿；`ql test stdlib` 通过；222 例逐个运行退出码不变；`tests/ui` 含 4 条旧语法负例 | **完成**（实测于 2026-12-06；内部旧 async 表示暂留，见 §11.1） |
 | **S3** | `scope` 嵌套与早退、`cancel`/`cancelled`、死锁诊断、可选 tick、全平台溢出检测 | S2 | `[UI]` 取消/早退用例；`[RT]` 终止性测试；`[EXE]` 取消示例 | **完成**（实测于 2026-12-06：`try_join`/`detach`/`cancelled` 全链路；`[RT]` 19 例含保护页/红区溢出与 detach 所有权；`[IR]` 新增 `go_try_join_handle`/`go_handle_detach` 与 S-06 切换点断言；`[EXE]` 112/113；旧 async hook/executor 表面删除，见 §11.2） |
 | **S4** | `std.chan`/`std.sync`/`std.atomic`、`spawn_blocking`、fiber-aware 阻塞 I/O 与 reactor、M:N 评估 | S3 | 生产者/消费者、通道关闭、I/O 挂起示例 `[EXE]`；`spawn_blocking` 线程池测试 | **完成**：S4.0（通道/原子/受控 worker，ABI v1.3）完成，实测于 2026-12-06，见 §11.3；S4.2（`spawn_blocking` 的 QL 面 + worker panic 隔离 + 借用式 ABI 入口）完成，实测于 2026-12-07，见 §11.4；S4.3（fiber 感知的异步文件 I/O，ABI v1.4，Windows IOCP）完成，实测于 2026-12-07，见 §11.5；S4.1（`std.sync` 四类型，ABI 不变仍 v1.4）完成，实测于 2026-12-07，见 §11.6；S4.4（M:N 评估）完成，结论为**不实施**（见 `docs/design/concurrency-mn.md`）；S4.5（旧 `File` 的协作式大 IO，ABI 不变仍 v1.5）完成，实测于 2026-12-07，见 §11.10 |
-| **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | **进行中**：S5.0 平台切片完成（`--platform thumbv7m` 的文本 IR 平台化、`rust-lld` ELF 链接与启动垫片，实测于 2026-12-06，见 [`platforms.md`](/design/platforms)）；S5.3 端到端切片完成（2026-12-07）：`vectors.c` 接线 SVCall/PendSV 槽、驱动对裸机自动链接 ql-runtime bare 静态库、`semihost.c` 改用 `SYS_EXIT_EXTENDED`；QEMU 6.2 `mps2-an385` 实跑 `go`/`join`/`scope`（退出码 0，连续 3 次）与 `return 42`→42、`return 1`→1，负控拆向量槽→1；仍未做 MPU/哨兵、SysTick 抢占与真实中断唤醒 demo；S5.3a-MMIO 宿主面完成（2026-12-07，ABI v1.5 的 6 个 `qlrt_mmio_*` + `std.mmio`，见 §11.7），裸机 MMIO/ISR 设备 demo 属 S5.3b |
+| **S5** | 裸机：静态栈池、PendSV/SysTick、MPU/哨兵、QEMU 验收 | S4 | QEMU Cortex-M3 的交替/中断唤醒/溢出三个 demo 全绿 | **进行中**：S5.0 平台切片完成（`--platform thumbv7m` 的文本 IR 平台化、`rust-lld` ELF 链接与启动垫片，实测于 2026-12-06，见 [`platforms.md`](/design/platforms)）；S5.3 端到端切片完成（2026-12-07）：`vectors.c` 接线 SVCall/PendSV 槽、驱动对裸机自动链接 ql-runtime bare 静态库、`semihost.c` 改用 `SYS_EXIT_EXTENDED`；QEMU 6.2 `mps2-an385` 实跑 `go`/`join`/`scope`（退出码 0，连续 3 次）与 `return 42`→42、`return 1`→1，负控拆向量槽→1；仍未做 MPU/哨兵、SysTick 抢占与真实中断唤醒 demo；S5.3a-MMIO 宿主面完成（2026-12-07，ABI v1.5 的 6 个 `qlrt_mmio_*` + `std.mmio`，见 §11.7），裸机 MMIO/ISR 设备 demo 属 S5.3b。S5.3b-MPU 完成（2026-12-07）：fiber 栈槽前
+256 B 守卫带 + Cortex-M3 MPU no-access region，MemManage 打诊断并以退出码 3 结束；
+QEMU 上同一条"不经过 SP 的野写"改造前静默、改造后 trap（§11.11）；SysTick 抢占
+demo 仍未做 |
 
 
 阶段规则：任一分片 MUST 先补 `[UI]`/`[RT]` 验收再合并；S0 ABI 变更 MUST 同步改 §7 与 task-131。
@@ -883,6 +886,59 @@ S2 MUST 提供 `ql fix --async`（默认 dry-run，`--write` 落盘）：
   （正确性不受影响，吞吐下降）；慢设备上的 <64 KiB 读仍同步阻塞；析构
   仍同步 flush；CRT 跨线程前提是 MSVC MT CRT（本仓工具链），换 CRT 需
   复核；阈值是常量，慢盘上可能需要 Phase 2 的覆盖口。
+
+### 11.11 S5.3b 栈守卫带 + MPU（实测于 2026-12-07）
+
+- **范围 / ABI 不变（仍是 v1.5 的 56 个符号）。** 本切片只在裸机后端内部加保护：
+  `fiber/bare/{ql_stacks,sched,switch}`、`fiber/bare/mpu.rs`（新）、
+  `fiber/bare/fault.rs`（新）、`fiber/bare/trap.rs`、`foundation/stack_pool.rs`，
+  平台侧 `platform/bare/{vectors.c,link.ld,README.md,qemu-matrix.ps1}` 与
+  `examples/bare-guard/`；编译器 crate 零改动。宿主构建 `GUARD_BYTES = 0`，
+  S5.2 的栈池布局逐字节不变。
+- **改造前能检测什么、漏什么。** 现有哨兵都是**事后**判定：切换时采样 SP 落在自己
+  槽外（`StackOverflow`）、释放时查金丝雀（`CanaryOverwritten`）。任何**不经过
+  SP** 的写——下溢、悬垂指针、越界索引——只要落进同池其它槽或 `.bss`，就完全
+  静默：QEMU 上在 `92321abd` 运行时会话里对 `__ql_stacks_start + 2304` 写一个字，
+  退出码 0、stderr 只有夹具自己的探针行。
+- **方案对比（选最稳的）。**
+
+  | 方案 | region 数 | 每次切换开销 | 挡得住的野写 | 风险 |
+  | --- | --- | --- | --- | --- |
+  | 池边界只读 1 个 region | 1 | 0 | 只挡池两端；槽间越界仍落进相邻槽静默 | 保护太薄，挡不住本切片场景 |
+  | **静态巡逻带（选中）** | `min(DREGION, SLOTS)`=4 | **0**（切换体零改动） | 每槽下溢/上溢进 256 B 守卫带，**写的那一拍** trap | 守卫带宽度有限；槽数受 region 数约束 |
+  | 切换时按当前 fiber 更新 region | 1 | RNR/RBAR/RASR+DSB/ISB，M3 约十几个周期/切换 | 每槽边界精确挡 | 开销进最热路径；"切换窗口里 region 指向旧 fiber"本身是新失效模式 |
+
+  本仓 RAM 只够 4 个 2 KiB 槽（默认），region 数（QEMU/M3 实测 `MPU_TYPE=0x800`
+  → DREGION=8）不是瓶颈，因此选静态方案：**只在首次 `spawn` 编程一次，此后
+  region 与切换路径都不再动**。
+- **实现。** 栈池每槽 stride = 2048 栈 + 256 守卫、向上 32 字节对齐（2304）；
+  首次 `spawn` 在 `PRIMASK` 临界区里把每个守卫带写成 no-access region
+  （RASR = ENABLE | SIZE<<1 | XN，AP=000），使能 `SHCSR.MEMFAULTENA` 后打开
+  `MPU_CTRL`（`PRIVDEFENA=1` 让槽内与 ROM/RAM 默认映射照常可访问，
+  `HFNMIENA=0` 让故障处理器永远跑得起来）。命中时 `MemManage_Handler` 用
+  semihosting 打印
+  `bare-metal MPU guard violation: data access to a no-access fiber-stack guard band at 0x... (CFSR=0x...)`，
+  固定退出码 **3**；HardFault 仍带 HFSR/CFSR 诊断、退出码 1。
+- **探测矩阵（真 QEMU 6.2 `mps2-an385` / cortex-m3，改造前后各一次）。**
+
+  | 用例 | `92321abd`（改造前） | 本切片（改造后） |
+  | --- | --- | --- |
+  | 野写 `__ql_stacks_start + 2304`（不经过 SP） | exit 0，stderr 只有 `PROBE-GUARD SURVIVED` | **exit 3**，stderr 带故障地址 `0x20001660`、`CFSR=0x82`（DACCVIOL\|MMARVALID） |
+  | 同布局下正常栈访问 + `spawn`/`join` 正控 | exit 0 | exit 0，无误报 |
+  | `IsrWake` / 3 个 `.ql` 组 / `Nc1`/`Nc2` / `R1Regression` | 7 组通过 | **8 组全过**（含新 `GuardWildWrite`） |
+- **开销。** 切换路径 0 指令新增、0 周期（`switch.rs` 未改）；一次性成本是首次
+  spawn 的 4×3 次寄存器写 + 2 个屏障；静态池多 4×256 = 1024 B（`isr-wake` ELF
+  链接后 RAM 仍留 ~2.4 KiB 给 MSP，16 KiB 未溢出）。
+- **限制 / 风险。** 守卫带 256 B：单次下溢超过 256 B 会越过守卫带，仍由 SP 采样
+  与金丝雀兜底；只保护 fiber 栈槽，不隔离 `.bss`/`.data`，也不保护异常用的 MSP；
+  region 上限 `min(DREGION, STACK_SLOTS)`，槽数超出时多余的槽不受保护；M3 的
+  no-access region 必须 32 B 对齐且长度为 2 的幂；`HFNMIENA=0` 意味着故障处理期间
+  MPU 关闭（有意的，避免故障处理自身再触发一次保护）；无 MPU 的核静默退化为
+  S5.2 哨兵，正常路径 stderr 保持为空（矩阵有 `stderr-empty` 断言）。
+- **回归（实测于 2026-12-07）。** `cargo test -p ql-runtime` 全绿；裸机 8 组矩阵
+  全过（`SUMMARY: all groups passed (8 groups)`）；`--platform thumbv7m` bare
+  构建干净；`ql test stdlib` 29 passed / 0 failed；`ql check .` 89 行 error
+  （与改造前一致）。
 
 ## 12. 非目标
 - 可增长栈、分段栈、栈复制；"百万任务"类承诺（内存是硬上限，默认 16 KiB/任务）。 - 函数染色、`async` 语法、`Future`/`poll` 生态。

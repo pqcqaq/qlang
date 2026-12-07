@@ -44,7 +44,9 @@ SECTIONS
 
   .ql_stacks (NOLOAD) :
   {
-    __ql_stacks_start = .;
+    /* S5.3b：栈区前面每槽带一段 no-access 守卫带，MPU region 基址要求 32 字节
+     * 对齐，所以段起点显式对齐（运行时的 StackArena 也是 repr(align(32))）。 */
+    __ql_stacks_start = ALIGN(32);
     *(.ql_stacks)
     __ql_stacks_end = .;
   } > RAM

@@ -49,7 +49,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File platform/bare/qemu-matrix.ps
   -Ql target/debug/ql.exe
 ```
 
-7 组：`MmioPos` / `MmioNeg` / `QlTimerIrq` / `IsrWake` / `Nc1` / `Nc2` / `R1Regression`。
+8 组：`MmioPos` / `MmioNeg` / `QlTimerIrq` / `IsrWake` / `Nc1` / `Nc2` / `R1Regression` /
+`GuardWildWrite`。
 前三组是 **.ql 构建组**：直接对 `examples/bare-mmio/*.ql` 跑
 `ql build --platform thumbv7m --emit exe`，不经过任何 scratch C 夹具；其中
 `QlTimerIrq` 由 `.ql` 编程 Timer0/NVIC，断言真设备中断经向量槽 24 的 handler 计数
@@ -68,7 +69,32 @@ R1 回归组的 `-BaselineCommit` 默认 `ad318e5e`：脚本用 `git worktree` �
 的 ql-runtime，链接**同一份**修复后平台与夹具，证明"退出码 0 + stderr trap"的
 修复前行为与修复后通过。需要本机有 `git`、`clang`（可编 ARM 目标）、ELF flavor 的
 `rust-lld`（脚本自动从 rustup sysroot 复制成 `ld.lld.exe`）和 `thumbv7m-none-eabi`
-target。
+target。修复前运行时没有导出 `HardFault_Handler`/`MemManage_Handler`，而当前
+`vectors.c` 已把槽 3/4 指向它们，所以脚本在 scratch 里生成一份只含这两个转发桩
+（转 `Default_Handler`）的 C 文件，保持"只回滚运行时"的隔离语义。
+
+## 栈守卫带与 MPU（S5.3b，`concurrency.md` §11.11）
+
+每个 fiber 栈槽前方留一段 256 字节纯填充守卫带：槽间距 = 2048 栈 + 256 守卫，
+再向上按 32 字节对齐（每槽 stride 2304）。守卫带不属于任何槽的 `[base, end)`，
+正常路径永远不碰它；栈池整体 32 字节对齐，满足 MPU region 基址对齐要求。
+
+首次 `spawn` 在 `PRIMASK` 临界区里做一次 MPU 初始化：把每个槽的守卫带编程成一个
+no-access region（RASR = ENABLE | SIZE<<1 | XN，AP=000），同时使能 MemManage 并
+打开 `MPU_CTRL`（`PRIVDEFENA=1`、`HFNMIENA=0`）。此后**从不修改 region**：切换
+路径（`switch.rs`）零改动、零额外周期，也不需要"切换窗口里 region 指向旧 fiber"
+这种新失效模式。region 数少于槽数时只保护前 `min(DREGION, STACK_SLOTS)` 个槽；
+`DREGION == 0`（无 MPU 的核）静默退化为 S5.2 的 SP 采样/金丝雀哨兵，正常路径
+stderr 保持为空。
+
+命中的野写由 `MemManage_Handler` 截住：semihosting stderr 打印
+`bare-metal MPU guard violation: data access to a no-access fiber-stack guard band at 0x...`
+（带 CFSR），固定退出码 **3**。HardFault 仍打印 HFSR/CFSR 诊断并以退出码 1 结束。
+
+`GuardWildWrite` 组覆盖两个方向：夹具在 `spawn` 之后直接写
+`__ql_stacks_start + stride`（下溢过一整段 256 字节守卫带、不经过 SP 的野写），
+断言 exit=3 + stderr 带故障地址；同一份布局下再跑一次正常栈访问 + `spawn`/`join`
+的正控，断言 exit=0 且没有误报。改动前同一条野写**静默穿过**（exit=0，无 stderr）。
 
 WSL 转发器示例（QEMU 装在 WSL 用户态、带私有 ld 路径时）：
 

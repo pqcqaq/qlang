@@ -24,7 +24,7 @@ ANSI, so non-ASCII text here would be garbled on Chinese locales. The Chinese
 explanation for this script lives in platform/bare/README.md.
 
 .PARAMETER Mode
-All (default, seven groups) | MmioPos | MmioNeg | QlTimerIrq | IsrWake | Nc1 | Nc2 | R1Regression
+All (default, eight groups) | MmioPos | MmioNeg | QlTimerIrq | IsrWake | Nc1 | Nc2 | R1Regression | GuardWildWrite
 
 .PARAMETER Ql
 Path to the ql CLI. Defaults to <repo>/target/debug/ql.exe; the three .ql sample
@@ -45,7 +45,7 @@ $env:QLANG_QEMU = 'F:\qlang\target\s53b2\tools\qemu-wsl.sh'
 powershell -NoProfile -ExecutionPolicy Bypass -File platform/bare/qemu-matrix.ps1 -Mode IsrWake
 #>
 param(
-    [ValidateSet('All', 'MmioPos', 'MmioNeg', 'QlTimerIrq', 'IsrWake', 'Nc1', 'Nc2', 'R1Regression')]
+    [ValidateSet('All', 'MmioPos', 'MmioNeg', 'QlTimerIrq', 'IsrWake', 'Nc1', 'Nc2', 'R1Regression', 'GuardWildWrite')]
     [string]$Mode = 'All',
     [string]$Ql = '',
     [string]$Qemu = '',
@@ -372,7 +372,7 @@ function Get-BareRuntimeLib {
     return Build-BareRuntime -ManifestDir $RepoRoot -TargetDir (Join-Path $Scratch 'cargo')
 }
 
-function Get-PlatformSources {
+function Get-BarePlatformSources {
     return @(
         (Join-Path $RepoRoot 'platform\bare\reset.c'),
         (Join-Path $RepoRoot 'platform\bare\builtins.c'),
@@ -380,7 +380,22 @@ function Get-PlatformSources {
         (Join-Path $RepoRoot 'platform\bare\mmio.c'),
         (Join-Path $RepoRoot 'platform\bare\vectors.c'),
         (Join-Path $RepoRoot 'platform\bare\timer0.c')
-    ) + @(Join-Path $RepoRoot 'examples\bare-isr-wake\isr_wake.c')
+    )
+}
+
+function Get-PlatformSources {
+    return (Get-BarePlatformSources) + @(Join-Path $RepoRoot 'examples\bare-isr-wake\isr_wake.c')
+}
+
+# S5.3b MPU guard-band layout: the build-time default of QL_BARE_STACK_BYTES must
+# match ql_stacks.rs (the matrix builds the runtime from the current checkout, so
+# the defaults are 2048/256). Slot stride = (slot + guard) rounded up to 32 bytes,
+# the Cortex-M3 MPU region granularity.
+$script:GuardStackBytes = if ($env:QL_BARE_STACK_BYTES) { [int]$env:QL_BARE_STACK_BYTES } else { 2048 }
+$script:GuardBytes = 256
+function Get-GuardStride {
+    $raw = $script:GuardStackBytes + $script:GuardBytes
+    return ((($raw + 31) -shr 5) -shl 5)
 }
 
 # --------------------------------------------------------------------------
@@ -459,6 +474,43 @@ function Run-IsrWake {
     Record 'isr-wake' (($result.Code -eq 0) -and ($result.Stderr -match 'PROBE-ISR-WAKE PASS')) 'PendSV preempts the spinner after exception return; waiter resumes from its park site'
 }
 
+function Run-GuardWildWrite {
+    $lib = Get-BareRuntimeLib
+    $stride = Get-GuardStride
+    $sources = (Get-BarePlatformSources) + @(Join-Path $RepoRoot 'examples\bare-guard\guard_wild_write.c')
+    $defines = @("-DQL_GUARD_STRIDE=$stride")
+
+    # AFTER evidence: the wild write lands in a no-access guard band, so MemManage
+    # fires, the runtime prints its diagnosis and exits with the fixed code 3.
+    $elf = Build-CFixture -Name 'guard-wild-write' -Sources $sources -RuntimeLib $lib -Defines $defines
+    $result = Run-Qemu $elf 'guard-wild-write'
+    $stderr = $result.Stderr
+    Assert-Check 'guard-wild-write' 'exit==3 (MemManage)' ($result.Code -eq 3) "exit=$($result.Code)"
+    Assert-Check 'guard-wild-write' 'stderr~MPU guard violation' ($stderr -match 'MPU guard violation') "stderr=[$($stderr.Trim())]"
+    Assert-Check 'guard-wild-write' 'stderr~data access' ($stderr -match 'data access') "stderr=[$($stderr.Trim())]"
+    Assert-Check 'guard-wild-write' 'stderr~fault-address-in-SRAM' ($stderr -match 'at 0x2000[0-9a-f]{4}') "stderr=[$($stderr.Trim())]"
+    Assert-Check 'guard-wild-write' 'stderr~PROBE-GUARD ARMED' ($stderr -match 'PROBE-GUARD ARMED') "stderr=[$($stderr.Trim())]"
+    Assert-Check 'guard-wild-write' 'write-was-trapped' (-not ($stderr -match 'PROBE-GUARD (NO-TRAP|SURVIVED)')) "stderr=[$($stderr.Trim())]"
+    Assert-Check 'guard-wild-write' 'serial-empty' ([string]::IsNullOrWhiteSpace($result.Serial)) "serial=[$($result.Serial.Trim())]"
+    $trapped = ($result.Code -eq 3) -and ($stderr -match 'MPU guard violation') -and
+        ($stderr -match 'at 0x2000[0-9a-f]{4}') -and ($stderr -match 'PROBE-GUARD ARMED') -and
+        (-not ($stderr -match 'PROBE-GUARD (NO-TRAP|SURVIVED)')) -and
+        [string]::IsNullOrWhiteSpace($result.Serial)
+
+    # Positive control: with the same MPU layout, ordinary stack use and
+    # spawn/join must not be caught by the guard regions.
+    $legitElf = Build-CFixture -Name 'guard-legit' -Sources $sources -RuntimeLib $lib -Defines ($defines + @('-DPROBE_LEGIT=1'))
+    $legit = Run-Qemu $legitElf 'guard-legit'
+    Assert-Check 'guard-wild-write' 'legit-exit==0' ($legit.Code -eq 0) "exit=$($legit.Code)"
+    Assert-Check 'guard-wild-write' 'legit~PROBE-GUARD LEGIT PASS' ($legit.Stderr -match 'PROBE-GUARD LEGIT PASS') "stderr=[$($legit.Stderr.Trim())]"
+    Assert-Check 'guard-wild-write' 'legit-no-false-trap' (-not ($legit.Stderr -match 'MPU guard violation|hard fault')) "stderr=[$($legit.Stderr.Trim())]"
+    $legitOk = ($legit.Code -eq 0) -and ($legit.Stderr -match 'PROBE-GUARD LEGIT PASS') -and
+        (-not ($legit.Stderr -match 'MPU guard violation|hard fault'))
+
+    Record 'guard-wild-write' ($trapped -and $legitOk) `
+        "wild write into the guard band traps as MemManage (exit=3, fault address), while normal stack access still runs"
+}
+
 function Run-NegativeControl([string]$Name, [int]$Nc, [string]$Expected) {
     $lib = Get-BareRuntimeLib
     $elf = Build-CFixture -Name $Name -Sources (Get-PlatformSources) -RuntimeLib $lib -Defines @("-DNC=$Nc")
@@ -483,8 +535,19 @@ function Run-R1Regression {
             $baseLib = Build-BareRuntime -ManifestDir $baselineDir -TargetDir (Join-Path $Scratch 'cargo-baseline')
         }
         # Fixture and platform sources stay at the fixed revision; only ql-runtime is
-        # rolled back, which isolates the R1 regression.
-        $elf = Build-CFixture -Name 'r1-baseline' -Sources (Get-PlatformSources) -RuntimeLib $baseLib
+        # rolled back, which isolates the R1 regression. The current vectors.c routes
+        # slots 3/4 to HardFault_Handler/MemManage_Handler from ql-runtime (S5.3b),
+        # which the pre-fix library does not export; these stubs keep the pre-fix
+        # wiring (both funnel into Default_Handler, like the old 16-entry table) so
+        # that the rest of the current platform still builds against the old runtime.
+        $faultStubs = Join-Path $Scratch 'r1-fault-stubs.c'
+        $stubBody = @'
+void Default_Handler(void);
+void HardFault_Handler(void) { Default_Handler(); }
+void MemManage_Handler(void) { Default_Handler(); }
+'@
+        Set-Content -Path $faultStubs -Value $stubBody -Encoding ASCII
+        $elf = Build-CFixture -Name 'r1-baseline' -Sources ((Get-PlatformSources) + @($faultStubs)) -RuntimeLib $baseLib
         $result = Run-Qemu $elf 'r1-baseline'
         Assert-Check 'r1-regression' 'exit==0 (trap uses SYS_EXIT 0)' ($result.Code -eq 0) "exit=$($result.Code)"
         Assert-Check 'r1-regression' 'stderr~stack overflow' ($result.Stderr -match 'stack overflow') "stderr=[$($result.Stderr.Trim())]"
@@ -517,6 +580,7 @@ switch ($Mode) {
         Invoke-Group 'nc1' { Run-NegativeControl 'nc1' 1 'PROBE-NC-NO-IRQ PASS (exit 2)' }
         Invoke-Group 'nc2' { Run-NegativeControl 'nc2' 2 'PROBE-NC-NO-WAKE PASS (exit 2)' }
         Invoke-Group 'r1-regression' { Run-R1Regression }
+        Invoke-Group 'guard-wild-write' { Run-GuardWildWrite }
     }
     'MmioPos' { Invoke-Group 'mmio-pos' { Run-MmioPos } }
     'MmioNeg' { Invoke-Group 'mmio-neg' { Run-MmioNeg } }
@@ -525,6 +589,7 @@ switch ($Mode) {
     'Nc1' { Invoke-Group 'nc1' { Run-NegativeControl 'nc1' 1 'PROBE-NC-NO-IRQ PASS (exit 2)' } }
     'Nc2' { Invoke-Group 'nc2' { Run-NegativeControl 'nc2' 2 'PROBE-NC-NO-WAKE PASS (exit 2)' } }
     'R1Regression' { Invoke-Group 'r1-regression' { Run-R1Regression } }
+    'GuardWildWrite' { Invoke-Group 'guard-wild-write' { Run-GuardWildWrite } }
 }
 
 Write-Host ''
