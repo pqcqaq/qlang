@@ -3260,6 +3260,7 @@ impl<'a> QueryIndexBuilder<'a> {
             &mut seen,
             &mut items,
         );
+        self.collect_trait_default_completion_items(object_ty, &mut seen, &mut items);
 
         if let ItemKind::Struct(struct_decl) = &self.module.item(*item_id).kind {
             for (field_index, field) in struct_decl.fields.iter().enumerate() {
@@ -3405,6 +3406,68 @@ impl<'a> QueryIndexBuilder<'a> {
         })
     }
 
+    /// Collect members a trait supplies to implementors.
+    ///
+    /// Completion enumerates candidate blocks by receiver type, so a default
+    /// method declared on the trait itself would stay invisible: it is reached
+    /// through the `impl Trait for Type` block, not through `ItemKind::Trait`.
+    fn collect_trait_default_completion_items(
+        &self,
+        object_ty: &ql_typeck::Ty,
+        seen: &mut HashSet<String>,
+        items: &mut Vec<CompletionItem>,
+    ) {
+        let mut candidates: HashMap<String, MethodTarget> = HashMap::new();
+
+        for &candidate_item_id in &self.module.items {
+            let ItemKind::Impl(impl_block) = &self.module.item(candidate_item_id).kind else {
+                continue;
+            };
+            let Some(trait_ty) = impl_block.trait_ty else {
+                continue;
+            };
+            let target_ty = ql_typeck::lower_type(self.module, self.resolution, impl_block.target);
+            if !object_ty.compatible_with(&target_ty) {
+                continue;
+            }
+            let ql_typeck::Ty::Item {
+                item_id: trait_item,
+                ..
+            } = ql_typeck::lower_type(self.module, self.resolution, trait_ty)
+            else {
+                continue;
+            };
+            let ItemKind::Trait(trait_decl) = &self.module.item(trait_item).kind else {
+                continue;
+            };
+            let overridden = impl_block
+                .methods
+                .iter()
+                .map(|method| method.name.as_str())
+                .collect::<HashSet<_>>();
+            for (method_index, method) in trait_decl.methods.iter().enumerate() {
+                if method.body.is_none()
+                    || overridden.contains(method.name.as_str())
+                    || !matches!(method.params.first(), Some(Param::Receiver(_)))
+                {
+                    continue;
+                }
+                candidates
+                    .entry(method.name.clone())
+                    .or_insert(MethodTarget {
+                        item_id: trait_item,
+                        method_index,
+                    });
+            }
+        }
+
+        let mut names = candidates.into_iter().collect::<Vec<_>>();
+        names.sort_by(|left, right| left.0.cmp(&right.0));
+        for (name, target) in names {
+            if !seen.insert(name) {
+                continue;
+            }
+            if let Some(symbol) = self.method_defs.get(&target) {
                 items.push(completion_item_from_symbol(symbol));
             }
         }
