@@ -4,7 +4,7 @@ use std.io.free_string as free_string
 use std.option.Option as Option
 use std.out.Line as Line
 use std.out.line_new as line_new
-use std.string.String.{byte_at, len}
+use std.string.String.{byte_at, cell, len}
 
 /// Placeholder SHA-256 digest: 64 lowercase hex zeros keep the `META` field
 /// shape byte-identical to a finished dump. The checksum slice replaces this
@@ -281,5 +281,139 @@ pub fn out_path(dir: String, relative: String) -> String {
         index = index + 1
     }
     builder.text(".qlfe")
+    return builder.finish()
+}
+
+// ---- SHA-256 ----------------------------------------------------------------
+
+/// Round constants of SHA-256 (FIPS 180-4, section 4.2.2).
+const SHA256_ROUND_CONSTANTS: [Int; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]
+
+/// Rotate a 32-bit unsigned word right by `count` bits, keeping the low 32 bits.
+fn sha256_rotr32(value: Int, count: Int) -> Int {
+    let low: Int = (value >> count) & 4294967295
+    let high: Int = (value << (32 - count)) & 4294967295
+    return (low | high) & 4294967295
+}
+
+/// SHA-256 digest of a string's raw bytes, as 64 lowercase hex digits.
+pub fn sha256_hex(text: String) -> String {
+    return sha256_hex_bytes(text.cell(), text.len())
+}
+
+/// SHA-256 digest of `bytes` raw bytes starting at `cell`, as 64 lowercase hex
+/// digits. The digest covers the pointed-to bytes verbatim (no normalization);
+/// `cell` only has to stay valid for the duration of the call.
+pub fn sha256_hex_bytes(cell: *const U8, bytes: Int) -> String {
+    var hash: [Int; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ]
+    let bit_count: Int = bytes * 8
+    let padded: Int = ((bytes + 72) / 64) * 64
+    var block: [U8; 64] = [0; 64]
+    var words: [Int; 64] = [0; 64]
+    var offset: Int = 0
+    while offset < padded {
+        var index: Int = 0
+        while index < 64 {
+            let point: Int = offset + index
+            var value: U8 = 0 as U8
+            if point < bytes {
+                value = unsafe { *(cell + point) }
+            }
+            if point == bytes {
+                value = 128 as U8
+            }
+            if point >= padded - 8 {
+                let shift: Int = (padded - 1 - point) * 8
+                value = ((bit_count >> shift) & 255) as U8
+            }
+            block[index] = value
+            index = index + 1
+        }
+        let state0: Int = hash[0]
+        let state1: Int = hash[1]
+        let state2: Int = hash[2]
+        let state3: Int = hash[3]
+        let state4: Int = hash[4]
+        let state5: Int = hash[5]
+        let state6: Int = hash[6]
+        let state7: Int = hash[7]
+        var round: Int = 0
+        while round < 64 {
+            var word: Int = 0
+            if round < 16 {
+                let base: Int = round * 4
+                let first: Int = block[base] as Int
+                let second: Int = block[base + 1] as Int
+                let third: Int = block[base + 2] as Int
+                let fourth: Int = block[base + 3] as Int
+                word = ((first << 24) | (second << 16) | (third << 8)) | fourth
+            } else {
+                let previous: Int = words[round - 2]
+                let gamma0: Int = (sha256_rotr32(previous, 17) ^ sha256_rotr32(previous, 19)) ^ (previous >> 10)
+                let earlier: Int = words[round - 15]
+                let gamma1: Int = (sha256_rotr32(earlier, 7) ^ sha256_rotr32(earlier, 18)) ^ (earlier >> 3)
+                word = (words[round - 16] + gamma0 + words[round - 7] + gamma1) & 4294967295
+            }
+            words[round] = word
+            let aa: Int = hash[0]
+            let bb: Int = hash[1]
+            let cc: Int = hash[2]
+            let dd: Int = hash[3]
+            let ee: Int = hash[4]
+            let ff: Int = hash[5]
+            let gg: Int = hash[6]
+            let hh: Int = hash[7]
+            let sigma1: Int = (sha256_rotr32(ee, 6) ^ sha256_rotr32(ee, 11)) ^ sha256_rotr32(ee, 25)
+            let choose: Int = (ee & ff) ^ ((~ee) & gg)
+            let temp1: Int = (hh + sigma1 + choose + SHA256_ROUND_CONSTANTS[round] + word) & 4294967295
+            let sigma0: Int = (sha256_rotr32(aa, 2) ^ sha256_rotr32(aa, 13)) ^ sha256_rotr32(aa, 22)
+            let majority: Int = ((aa & bb) ^ (aa & cc)) ^ (bb & cc)
+            let temp2: Int = (sigma0 + majority) & 4294967295
+            let next0: Int = (temp1 + temp2) & 4294967295
+            let next4: Int = (dd + temp1) & 4294967295
+            hash[0] = next0
+            hash[1] = aa
+            hash[2] = bb
+            hash[3] = cc
+            hash[4] = next4
+            hash[5] = ee
+            hash[6] = ff
+            hash[7] = gg
+            round = round + 1
+        }
+        hash[0] = (hash[0] + state0) & 4294967295
+        hash[1] = (hash[1] + state1) & 4294967295
+        hash[2] = (hash[2] + state2) & 4294967295
+        hash[3] = (hash[3] + state3) & 4294967295
+        hash[4] = (hash[4] + state4) & 4294967295
+        hash[5] = (hash[5] + state5) & 4294967295
+        hash[6] = (hash[6] + state6) & 4294967295
+        hash[7] = (hash[7] + state7) & 4294967295
+        offset = offset + 64
+    }
+    var builder: Line = line_new()
+    var slot: Int = 0
+    while slot < 8 {
+        let word: Int = hash[slot]
+        var part: Int = 28
+        while part >= 0 {
+            let nibble: Int = (word >> part) & 15
+            builder.byte(hex_digit(nibble))
+            part = part - 4
+        }
+        slot = slot + 1
+    }
     return builder.finish()
 }

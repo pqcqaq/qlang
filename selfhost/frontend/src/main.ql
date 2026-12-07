@@ -25,7 +25,7 @@ use selfhost.frontend.dump.document as document
 use selfhost.frontend.dump.mode_interface as mode_interface
 use selfhost.frontend.dump.mode_source as mode_source
 use selfhost.frontend.dump.out_path as out_path
-use selfhost.frontend.dump.sha_placeholder as sha_placeholder
+use selfhost.frontend.dump.sha256_hex as sha256_hex
 use selfhost.frontend.dump.tok_record as tok_record
 use selfhost.frontend.dump.triv_record as triv_record
 use selfhost.frontend.lexer.LexOutput as LexOutput
@@ -214,7 +214,7 @@ fn emit_tokens(relative: String, source: String, stage: String, out_dir: String,
     let records: String = builder.finish()
     let counts: String = counts_summary(line_count(source), token_total, trivia_total, error_total, 0)
     output.free()
-    let status: Int = deliver(relative, mode_source(), stage, counts, records, out_dir, has_out)
+    let status: Int = deliver(relative, source, mode_source(), stage, counts, records, out_dir, has_out)
     let freed_records: Int = free_string(records)
     let freed_counts: Int = free_string(counts)
     let freed_source: Int = free_string(source)
@@ -239,8 +239,8 @@ fn written_status(written: Result[Int, IoError]) -> Int {
 ///
 /// `mode` is the dump's parsing mode (`source` or `interface`); the caller owns
 /// the string and keeps it alive for the call, as with `stage`.
-fn deliver(relative: String, mode: String, stage: String, counts: String, records: String, out_dir: String, has_out: Bool) -> Int {
-    let digest: String = sha_placeholder()
+fn deliver(relative: String, source: String, mode: String, stage: String, counts: String, records: String, out_dir: String, has_out: Bool) -> Int {
+    let digest: String = sha256_hex(source)
     let rendered: String = document(relative, digest, mode, stage, counts, records)
     if has_out {
         let target: String = out_path(out_dir, relative)
@@ -276,7 +276,7 @@ fn emit_ast(relative: String, source: String, stage: String, out_dir: String, ha
         mode = mode_interface()
     }
     let counts: String = counts_summary(line_count(source), 0, 0, errors, nodes)
-    let status: Int = deliver(relative, mode, stage, counts, records, out_dir, has_out)
+    let status: Int = deliver(relative, source, mode, stage, counts, records, out_dir, has_out)
     let freed_records: Int = free_string(records)
     let freed_counts: Int = free_string(counts)
     let freed_source: Int = free_string(source)
@@ -291,7 +291,7 @@ fn emit_file(relative: String, source: String, stage: String, out_dir: String, h
     if stage == "span" {
         let records: String = span_records(source)
         let counts: String = counts_summary(line_count(source), 0, 0, 0, 0)
-        let status: Int = deliver(relative, mode_source(), "span", counts, records, out_dir, has_out)
+        let status: Int = deliver(relative, source, mode_source(), "span", counts, records, out_dir, has_out)
         let freed_records: Int = free_string(records)
         let freed_counts: Int = free_string(counts)
         let freed_source: Int = free_string(source)

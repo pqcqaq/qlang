@@ -26,6 +26,7 @@ use selfhost.frontend.dump.mode_interface as dump_mode_interface
 use selfhost.frontend.dump.mode_source as dump_mode_source
 use selfhost.frontend.dump.out_path as dump_out_path
 use selfhost.frontend.dump.quoted as dump_quoted
+use selfhost.frontend.dump.sha256_hex as dump_sha256_hex
 use selfhost.frontend.dump.sha_placeholder as dump_sha_placeholder
 use selfhost.frontend.dump.tok_record as dump_tok_record
 use selfhost.frontend.dump.triv_record as dump_triv_record
@@ -115,6 +116,10 @@ pub fn document(relative: String, sha: String, mode: String, stage: String, coun
 
 pub fn out_path(dir: String, relative: String) -> String {
     return dump_out_path(dir, relative)
+}
+
+pub fn sha256_hex(text: String) -> String {
+    return dump_sha256_hex(text)
 }
 
 pub fn sha_placeholder() -> String {
