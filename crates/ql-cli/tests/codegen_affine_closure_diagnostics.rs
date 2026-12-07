@@ -109,7 +109,7 @@ fn affine_reject_cases() -> &'static [AffineRejectCase] {
         AffineRejectCase {
             name: "capturing_closure_c_fn_pointer_boundary_build",
             source_relative: "fixtures/codegen/affine_reject/capturing_closure_c_fn_pointer_boundary_build.ql",
-            expected_stderr: "capturing closures can only be called directly inside the function that defines them",
+            expected_stderr: "a capturing closure cannot cross the C function pointer boundary yet",
         },
         AffineRejectCase {
             name: "capturing_closure_mutable_alias_reassign_call_build",

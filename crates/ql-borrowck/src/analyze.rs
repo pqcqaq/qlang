@@ -538,6 +538,7 @@ impl<'a> BodyAnalyzer<'a> {
         }
 
         let closures = self.analyze_closure_facts();
+        self.check_closure_escape_shapes(&mut reporter.diagnostics);
 
         (
             BodyFacts {
@@ -3486,6 +3487,438 @@ impl<'a> BodyAnalyzer<'a> {
                 Ty::Pointer { inner, .. } => Some((**inner).clone()),
                 _ => None,
             },
+        }
+    }
+
+    /// P2b1：可以安全按位复制进闭包环境的「无析构标量」。
+    fn is_plain_scalar_capture_ty(ty: &Ty) -> bool {
+        ty.is_numeric() || matches!(ty, Ty::Builtin(BuiltinType::Bool))
+    }
+
+    /// P2b1：后端目前能捕获进闭包环境的类型集合。
+    fn is_supported_capture_ty(ty: &Ty) -> bool {
+        Self::is_plain_scalar_capture_ty(ty)
+            || matches!(ty, Ty::Builtin(BuiltinType::String))
+            || matches!(ty, Ty::TaskHandle(_))
+    }
+
+    fn closure_is_capturing(&self, closure_id: ClosureId) -> bool {
+        !self.body.closure(closure_id).captures.is_empty()
+    }
+
+    /// P2b1：闭包值是否只捕获无析构标量（`None` = 嵌套闭包里类型不可知，保守放行）。
+    fn closure_has_only_plain_scalar_captures(&self, closure_id: ClosureId) -> bool {
+        self.body
+            .closure(closure_id)
+            .captures
+            .iter()
+            .all(|capture| match self.local_ty(capture.local) {
+                Some(ty) => Self::is_plain_scalar_capture_ty(&ty),
+                None => true,
+            })
+    }
+
+    /// P2b1：把捕获闭包值形状的非法情况从 codegen 前移到 `ql check`。
+    ///
+    /// 合法集合 = 捕获无析构标量的闭包值，可以返回/传参/跨包/局部保存/进
+    /// struct 字段/定长数组/重赋值；可变捕获、拥有型捕获的 `move`、拥有型
+    /// 捕获的逃逸、`go` + 闭包值、以及跨 C 函数指针边界的捕获闭包仍拒绝。
+    fn check_closure_escape_shapes(&self, diagnostics: &mut Vec<Diagnostic>) {
+        let mut emitted: HashSet<(ClosureId, usize, u8)> = HashSet::new();
+
+        for closure_id in self.body.closure_ids() {
+            let closure = self.body.closure(closure_id);
+            for capture in &closure.captures {
+                let local = self.body.local(capture.local);
+                if local.mutable {
+                    diagnostics.push(
+                        Diagnostic::error(format!(
+                            "closures cannot capture the mutable local `{}` yet",
+                            local.name
+                        ))
+                        .with_label(
+                            Label::new(capture.span).with_message("this local is declared `var`"),
+                        )
+                        .with_note(
+                            "capture an immutable binding declared with `let`, or pass the value as an explicit parameter instead",
+                        ),
+                    );
+                    continue;
+                }
+                let Some(ty) = self.local_ty(capture.local) else {
+                    continue;
+                };
+                if !Self::is_supported_capture_ty(&ty) {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "this closure captures a value that cannot be stored in a closure environment yet",
+                        )
+                        .with_label(
+                            Label::new(capture.span)
+                                .with_message("only immutable scalars, `String`s and task handles can be captured"),
+                        )
+                        .with_note(
+                            "owning captures of structs and other values arrive with the P2b2 owning-capture lowering",
+                        ),
+                    );
+                } else if closure.is_move && !Self::is_plain_scalar_capture_ty(&ty) {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "`move` closures can only capture no-destruct scalar values yet",
+                        )
+                        .with_label(Label::new(capture.span).with_message("this `move` capture owns a value"))
+                        .with_note(
+                            "owning `move` captures arrive with the P2b2 owning-capture lowering",
+                        ),
+                    );
+                }
+            }
+        }
+
+        // 值流数据流：与闭包逃逸分析共用转移函数，只在最终回放里报诊断。
+        let local_count = self.body.locals().len();
+        let mut entry_states = vec![None; self.body.blocks().len()];
+        entry_states[self.body.entry.index()] = Some(vec![BTreeSet::new(); local_count]);
+        let mut worklist = VecDeque::from([self.body.entry]);
+        while let Some(block_id) = worklist.pop_front() {
+            let entry = entry_states[block_id.index()]
+                .clone()
+                .unwrap_or_else(|| vec![BTreeSet::new(); local_count]);
+            let exit = self.transfer_closure_block(block_id, entry, None);
+            for successor in successors(&self.body.block(block_id).terminator.kind) {
+                let (merged, changed) =
+                    merge_closure_state_vec(entry_states[successor.index()].as_deref(), &exit);
+                if changed {
+                    entry_states[successor.index()] = Some(merged);
+                    worklist.push_back(successor);
+                }
+            }
+        }
+
+        for (index, block_id) in self.body.block_ids().enumerate() {
+            let mut states = entry_states[index]
+                .clone()
+                .unwrap_or_else(|| vec![BTreeSet::new(); local_count]);
+            let block = self.body.block(block_id);
+            for statement_id in &block.statements {
+                let statement = self.body.statement(*statement_id);
+                self.check_closure_statement_escapes(
+                    &mut states,
+                    statement.span,
+                    &statement.kind,
+                    diagnostics,
+                    &mut emitted,
+                );
+            }
+        }
+    }
+
+    fn check_closure_statement_escapes(
+        &self,
+        states: &mut [BTreeSet<ClosureId>],
+        span: ql_span::Span,
+        statement: &StatementKind,
+        diagnostics: &mut Vec<Diagnostic>,
+        emitted: &mut HashSet<(ClosureId, usize, u8)>,
+    ) {
+        match statement {
+            StatementKind::Assign { place, value } => {
+                let tracked = self.check_closure_rvalue_escapes(
+                    states,
+                    value,
+                    span,
+                    diagnostics,
+                    emitted,
+                );
+                if place.projections.is_empty() {
+                    if place.base == self.body.return_local {
+                        self.report_escaping_owning_captures(
+                            &tracked,
+                            span,
+                            "be returned",
+                            diagnostics,
+                            emitted,
+                        );
+                    }
+                    states[place.base.index()] = tracked;
+                } else {
+                    self.report_escaping_owning_captures(
+                        &tracked,
+                        span,
+                        "be stored in a field or element",
+                        diagnostics,
+                        emitted,
+                    );
+                }
+            }
+            StatementKind::BindPattern {
+                pattern, source, ..
+            } => {
+                let tracked = self.closure_ids_in_operand(states, source);
+                for local in self.binding_pattern_mir_locals(*pattern) {
+                    states[local.index()] = tracked.clone();
+                }
+            }
+            StatementKind::Eval { value } => {
+                let tracked = self.check_closure_rvalue_escapes(
+                    states,
+                    value,
+                    span,
+                    diagnostics,
+                    emitted,
+                );
+                self.report_escaping_owning_captures(
+                    &tracked,
+                    span,
+                    "be discarded",
+                    diagnostics,
+                    emitted,
+                );
+            }
+            StatementKind::TaskSpawnScope { callee, args, .. } => {
+                let callee_ids = self.closure_ids_in_operand(states, callee);
+                self.report_spawned_closure(&callee_ids, span, diagnostics, emitted);
+                for arg in args {
+                    let arg_ids = self.closure_ids_in_operand(states, &arg.value);
+                    self.report_escaping_owning_captures(
+                        &arg_ids,
+                        span,
+                        "be passed to a `go` task",
+                        diagnostics,
+                        emitted,
+                    );
+                }
+            }
+            StatementKind::TaskJoin { task, result } => {
+                let _ = self.closure_ids_in_operand(states, task);
+                if let Some(place) = result
+                    && place.projections.is_empty()
+                {
+                    states[place.base.index()] = BTreeSet::new();
+                }
+            }
+            StatementKind::StorageLive { local } | StatementKind::StorageDead { local } => {
+                states[local.index()].clear();
+            }
+            _ => {}
+        }
+    }
+
+    fn check_closure_rvalue_escapes(
+        &self,
+        states: &[BTreeSet<ClosureId>],
+        value: &Rvalue,
+        span: ql_span::Span,
+        diagnostics: &mut Vec<Diagnostic>,
+        emitted: &mut HashSet<(ClosureId, usize, u8)>,
+    ) -> BTreeSet<ClosureId> {
+        match value {
+            Rvalue::Use(operand) => self.closure_ids_in_operand(states, operand),
+            Rvalue::Tuple(items) | Rvalue::Array(items) => {
+                let tracked = items
+                    .iter()
+                    .flat_map(|item| self.closure_ids_in_operand(states, item))
+                    .collect::<BTreeSet<_>>();
+                self.report_escaping_owning_captures(
+                    &tracked,
+                    span,
+                    "be stored in a tuple or array",
+                    diagnostics,
+                    emitted,
+                );
+                tracked
+            }
+            Rvalue::RepeatArray { value, .. } => {
+                let tracked = self.closure_ids_in_operand(states, value);
+                self.report_escaping_owning_captures(
+                    &tracked,
+                    span,
+                    "be stored in an array",
+                    diagnostics,
+                    emitted,
+                );
+                tracked
+            }
+            Rvalue::AggregateTupleStruct { items, .. } => {
+                let tracked = items
+                    .iter()
+                    .flat_map(|item| self.closure_ids_in_operand(states, item))
+                    .collect::<BTreeSet<_>>();
+                self.report_escaping_owning_captures(
+                    &tracked,
+                    span,
+                    "be stored in a struct value",
+                    diagnostics,
+                    emitted,
+                );
+                tracked
+            }
+            Rvalue::AggregateStruct { fields, .. } => {
+                let tracked = fields
+                    .iter()
+                    .flat_map(|field| self.closure_ids_in_operand(states, &field.value))
+                    .collect::<BTreeSet<_>>();
+                self.report_escaping_owning_captures(
+                    &tracked,
+                    span,
+                    "be stored in a struct value",
+                    diagnostics,
+                    emitted,
+                );
+                tracked
+            }
+            Rvalue::Binary { left, right, .. } | Rvalue::StringConcat { left, right } => {
+                self.closure_ids_in_operand(states, left)
+                    .into_iter()
+                    .chain(self.closure_ids_in_operand(states, right))
+                    .collect()
+            }
+            Rvalue::Unary { operand, .. }
+            | Rvalue::Question(operand)
+            | Rvalue::Cast { operand, .. } => self.closure_ids_in_operand(states, operand),
+            Rvalue::Call { callee, args, .. } => {
+                self.report_c_fn_pointer_closure_boundary(callee, args, span, states, diagnostics, emitted);
+                for arg in args {
+                    let arg_ids = self.closure_ids_in_operand(states, &arg.value);
+                    self.report_escaping_owning_captures(
+                        &arg_ids,
+                        span,
+                        "be passed to another function",
+                        diagnostics,
+                        emitted,
+                    );
+                }
+                BTreeSet::new()
+            }
+            Rvalue::TaskSpawn { callee, args, .. } => {
+                let callee_ids = self.closure_ids_in_operand(states, callee);
+                self.report_spawned_closure(&callee_ids, span, diagnostics, emitted);
+                for arg in args {
+                    let arg_ids = self.closure_ids_in_operand(states, &arg.value);
+                    self.report_escaping_owning_captures(
+                        &arg_ids,
+                        span,
+                        "be passed to a `go` task",
+                        diagnostics,
+                        emitted,
+                    );
+                }
+                BTreeSet::new()
+            }
+            Rvalue::Closure { closure } => BTreeSet::from([*closure]),
+            Rvalue::SizeOf { .. } | Rvalue::OpaqueExpr(_) => BTreeSet::new(),
+        }
+    }
+
+    /// P2b1：捕获型闭包值不能跨 C 函数指针边界（env 无处存放）。
+    fn report_c_fn_pointer_closure_boundary(
+        &self,
+        callee: &Operand,
+        args: &[CallArgument],
+        span: ql_span::Span,
+        states: &[BTreeSet<ClosureId>],
+        diagnostics: &mut Vec<Diagnostic>,
+        emitted: &mut HashSet<(ClosureId, usize, u8)>,
+    ) {
+        let Operand::Constant(Constant::Function { function, .. }) = callee else {
+            return;
+        };
+        let target = self.hir.function(*function);
+        let Some(abi) = &target.abi else {
+            return;
+        };
+        if !abi.eq_ignore_ascii_case("c") {
+            return;
+        }
+        for (index, param) in target.params.iter().enumerate() {
+            let Param::Regular(param) = param else {
+                continue;
+            };
+            let ty = lower_type(self.hir, self.resolution, param.ty);
+            if !matches!(ty, Ty::Callable { .. }) {
+                continue;
+            }
+            let Some(arg) = args.get(index) else {
+                continue;
+            };
+            for closure_id in self.closure_ids_in_operand(states, &arg.value) {
+                if !self.closure_is_capturing(closure_id) {
+                    continue;
+                }
+                if !emitted.insert((closure_id, span.start, 3)) {
+                    continue;
+                }
+                diagnostics.push(
+                    Diagnostic::error(
+                        "a capturing closure cannot cross the C function pointer boundary yet",
+                    )
+                    .with_label(
+                        Label::new(span)
+                            .with_message("the closure environment has no place in an 8-byte C function pointer"),
+                    )
+                    .with_note(
+                        "the P2b `to_raw_fn_ptr` boundary will fix the environment storage; pass an explicit `env` pointer instead for now",
+                    ),
+                );
+            }
+        }
+    }
+
+    /// P2b1：参数列表里的捕获闭包实参若逃逸且捕获拥有型值则报错。
+    fn report_escaping_owning_captures(
+        &self,
+        closure_ids: &BTreeSet<ClosureId>,
+        span: ql_span::Span,
+        context: &str,
+        diagnostics: &mut Vec<Diagnostic>,
+        emitted: &mut HashSet<(ClosureId, usize, u8)>,
+    ) {
+        for &closure_id in closure_ids {
+            if !self.closure_is_capturing(closure_id)
+                || self.closure_has_only_plain_scalar_captures(closure_id)
+            {
+                continue;
+            }
+            if !emitted.insert((closure_id, span.start, 1)) {
+                continue;
+            }
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "a closure that captures an owning value cannot {context} yet"
+                ))
+                .with_label(
+                    Label::new(span)
+                        .with_message("only closures over no-destruct scalar values may escape their defining function"),
+                )
+                .with_note(
+                    "owning captures that escape arrive with the P2b2 owning-capture lowering; non-escaping closures may still capture `String`s and task handles",
+                ),
+            );
+        }
+    }
+
+    /// P2b1：`go` 目前只 lower 具名函数的直接调用，闭包值一律拒绝。
+    fn report_spawned_closure(
+        &self,
+        closure_ids: &BTreeSet<ClosureId>,
+        span: ql_span::Span,
+        diagnostics: &mut Vec<Diagnostic>,
+        emitted: &mut HashSet<(ClosureId, usize, u8)>,
+    ) {
+        for &closure_id in closure_ids {
+            if !emitted.insert((closure_id, span.start, 2)) {
+                continue;
+            }
+            diagnostics.push(
+                Diagnostic::error("`go` only supports direct calls to named functions")
+                    .with_label(
+                        Label::new(span)
+                            .with_message("this `go` call spawns a closure value"),
+                    )
+                    .with_note(
+                        "spawning a closure value requires the closure task lowering scheduled for P2b2; call a named function in `go` for now",
+                    ),
+            );
         }
     }
 
