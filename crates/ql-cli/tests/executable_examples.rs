@@ -2131,6 +2131,16 @@ fn project_executable_examples_build_and_run() {
             project_relative: "ramdon_tests/executable_examples/176_memory_box_ownership",
             expected_exit: 42,
         },
+        // M6b1.5：跨包 `var self` 方法返回的载荷在丢弃点析构。`std.array.Vec.pop`
+        // 的接收者是就地借用，返回值是接收者存储里的那一份；`v.pop();` 在语句
+        // 位置丢弃它时，元素必须析构一次。`main` 返回析构日志：泄漏时 0、正确时
+        // 1，于是退出码直接体现泄漏是否修复。
+        ProjectExecutableExampleCase {
+            name: "cross_package_discarded_owning_method",
+            project_relative:
+                "ramdon_tests/executable_examples/178_cross_package_discarded_owning_method",
+            expected_exit: 1,
+        },
         // strutil：`std.string` 词法面（find/slice/trim 的字节偏移契约）。
         ProjectExecutableExampleCase {
             name: "string_lexer_scan",

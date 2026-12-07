@@ -1,0 +1,6 @@
+[package]
+name = "examples.cross-package-discarded-owning-method"
+
+[dependencies]
+"std.array" = "../../../stdlib/packages/array"
+"std.option" = "../../../stdlib/packages/option"
