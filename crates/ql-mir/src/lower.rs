@@ -4994,6 +4994,12 @@ impl<'a> BodyBuilder<'a> {
         {
             return false;
         }
+        // 跨包桥接方法的保守裁量，见 [`Self::bridge_method_owns_fresh_result`]。
+        // 放在名字前缀排除之后：转发包装（`__ql_bridge_*`）保持「不插析构」，
+        // 只有保留原名、整块复制进来的依赖方法体走这条裁量。
+        if self.bridge_method_owns_fresh_result(target, declaration) {
+            return true;
+        }
         let receiver_is_by_value = matches!(
             declaration.params.first(),
             Some(Param::Receiver(receiver))
@@ -5006,6 +5012,67 @@ impl<'a> BodyBuilder<'a> {
             return false;
         }
         self.block_returns_own_fresh_value(body, depth + 1)
+    }
+
+    /// 跨包桥接方法的结果是否按「本处新建」保守放行。
+    ///
+    /// 桥接把依赖包落在 `impl` 块上的方法搬进消费者模块：泛型类型整块镜像
+    /// 方法体，非泛型类型生成转发包装。镜像方法体保留原名（调用点看到的
+    /// `pop` 就是它），转发包装的名字带 `__ql_bridge_` 前缀、仍按原规则排除；
+    /// 这里的裁量只覆盖前者。这些方法的目标类型是桥接从依赖接口复制过来的
+    /// `extern` 结构/枚举声明（`Struct::is_extern` / `Enum::is_extern`），
+    /// 或直接以 [`Ty::Import`] 指名的外部类型——它的定义、存储布局与方法实现
+    /// 都在别的包里，本模块看到的方法体是复制文本，
+    /// [`Self::block_returns_own_fresh_value`] 的形状分析对它不可靠。
+    ///
+    /// 因此在**接收者把值交出去**的前提下保守认定返回值为新所有者：
+    /// `var self` / `&mut self` / `move self` 会就地改写或整个移走接收者，
+    /// 方法返回的是它从接收者存储里取出的那一份（`Vec.pop` 先减长度再交回
+    /// 元素），不是接收者仍然持有的副本。`self`（按值只读）与 `&self`
+    /// （共享借用）排除，理由与 [`Self::method_result_owns_fresh_value`] 的
+    /// 借用闸一致：它们可能只是把字段按位复制出来（`std.array.Vec.at`）。
+    ///
+    /// 不会二次析构：这个判定只被 [`Self::droppable_discard`] 在「求值后直接
+    /// 丢弃、没有任何绑定接住」的位置询问，值只在这一处析构一次；接收者自身
+    /// 剩余的字段仍由其作用域清理负责。
+    fn bridge_method_owns_fresh_result(
+        &self,
+        target: MethodTarget,
+        declaration: &Function,
+    ) -> bool {
+        if !matches!(
+            declaration.params.first(),
+            Some(Param::Receiver(receiver))
+                if matches!(
+                    receiver.kind,
+                    ReceiverKind::Mutable | ReceiverKind::Exclusive | ReceiverKind::Move
+                )
+        ) {
+            return false;
+        }
+        let type_expr = match &self.hir.item(target.item_id).kind {
+            // 只认固有 `impl`：trait impl 与 `impl Drop` 的方法语义由 trait
+            // 决定，`extend` 只给内建接收者用，都不在这里裁量。
+            ItemKind::Impl(implementation) if implementation.trait_ty.is_none() => {
+                implementation.target
+            }
+            _ => return false,
+        };
+        match ql_typeck::lower_type(self.hir, self.resolution, type_expr) {
+            Ty::Item { item_id, .. } => self.item_is_foreign_aggregate(item_id),
+            // 没有复制声明、直接以导入类型出现的接收者，定义同样在别的包里。
+            Ty::Import { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// 该条目是否是从别的包接口复制出来的 `extern` 结构/枚举声明。
+    fn item_is_foreign_aggregate(&self, item_id: ItemId) -> bool {
+        match &self.hir.item(item_id).kind {
+            ItemKind::Struct(struct_decl) => struct_decl.is_extern,
+            ItemKind::Enum(enum_decl) => enum_decl.is_extern,
+            _ => false,
+        }
     }
 
     /// 方法体（块）里每个 `return` 与块尾表达式的值是否都是本处新建。

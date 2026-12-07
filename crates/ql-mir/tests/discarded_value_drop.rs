@@ -457,3 +457,92 @@ fn a_discarded_match_result_is_destroyed_once() {
         "the value produced by the discarded `match` should be destroyed once:\n{main}"
     );
 }
+
+/// 跨包桥接的接收者类型：bridge 把依赖接口里的公开类型声明复制进消费者模块
+/// 并写成 `extern struct`。它的方法体是依赖源码的复制文本，形状分析不可靠；
+/// 但 `var self`（就地借用）把值交出去，`pop` 这类方法返回的是从接收者存储里
+/// 取出的那一份，丢弃点必须析构它一次。
+#[test]
+fn a_bridge_extern_receiver_result_is_destroyed_once() {
+    let source = r#"
+struct File {
+    handle: Int,
+}
+
+impl Drop for File {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+extern struct ForeignSlot {
+    pub raw: *mut File
+}
+
+impl ForeignSlot {
+    fn take(var self) -> File {
+        return unsafe { *self.raw }
+    }
+}
+
+fn main() -> Int {
+    var slot: ForeignSlot = ForeignSlot { raw: none }
+    slot.take();
+    return 0
+}
+"#;
+    let main = main_mir(source);
+
+    assert_eq!(
+        drop_place_count(&main),
+        1,
+        "a bridge receiver's own value should be destroyed exactly once:\n{main}"
+    );
+    assert!(
+        main.contains("run_cleanup c"),
+        "the destructor should run at the discard point:\n{main}"
+    );
+    assert!(
+        main.contains("drops=[]"),
+        "the temporary must not also be registered on the scope (that would double drop):\n{main}"
+    );
+}
+
+/// 同一个 `extern` 接收者上的 `&self` 方法仍被借用闸挡下：共享借用可能只把
+/// 字段按位复制出来，丢弃点不能析构，否则与接收者里的那份一起是双析构。
+#[test]
+fn a_bridge_extern_shared_receiver_result_is_not_dropped() {
+    let source = r#"
+struct File {
+    handle: Int,
+}
+
+impl Drop for File {
+    fn drop(move self) -> Void {
+        return
+    }
+}
+
+extern struct ForeignSlot {
+    pub raw: *mut File
+}
+
+impl ForeignSlot {
+    fn peek(&self) -> File {
+        return unsafe { *self.raw }
+    }
+}
+
+fn main() -> Int {
+    let slot: ForeignSlot = ForeignSlot { raw: none }
+    slot.peek();
+    return 0
+}
+"#;
+    let main = main_mir(source);
+
+    assert!(
+        !main.contains("drop_place") && !main.contains("run_cleanup"),
+        "a shared-receiver bridge result must not be destroyed at the discard point:\n{main}"
+    );
+}
