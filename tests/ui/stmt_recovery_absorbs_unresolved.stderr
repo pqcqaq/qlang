@@ -1,9 +1,9 @@
 error: tests/ui/stmt_recovery_absorbs_unresolved.ql:2:12: unresolved type `Missing`
       let a: Missing = 1
-           ^^^^^^^ could not resolve this type in the current scope
+             ^^^^^^^ could not resolve this type in the current scope
 error: tests/ui/stmt_recovery_absorbs_unresolved.ql:4:12: unresolved type `Other`
       let c: Other = 2
-           ^^^^^ could not resolve this type in the current scope
+             ^^^^^^^ could not resolve this type in the current scope
 error: tests/ui/stmt_recovery_absorbs_unresolved.ql:3:5: local binding value has type mismatch: expected `Int`, found `Bool`
       let b: Int = true
       ^^^^^^^^ statement here

@@ -1,9 +1,9 @@
 error: tests/ui/stmt_recovery_independent_errors.ql:2:12: unresolved type `Missing`
       let a: Missing = 1
-           ^^^^^^^ could not resolve this type in the current scope
+             ^^^^^^^ could not resolve this type in the current scope
 error: tests/ui/stmt_recovery_independent_errors.ql:3:12: unresolved type `Other`
       let b: Other = 2
-           ^^^^^ could not resolve this type in the current scope
+             ^^^^^^^ could not resolve this type in the current scope
 error: tests/ui/stmt_recovery_independent_errors.ql:4:12: unresolved type `Third`
       let c: Third = 3
-           ^^^^^ could not resolve this type in the current scope
+             ^^^^^^^ could not resolve this type in the current scope
