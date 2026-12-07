@@ -65,6 +65,12 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 - 已落地：`for` 遍历定长数组 / 同构 tuple 且元素有析构时，循环接管 iterable 所有权；每轮 item 析构自己的元素，`break`/`return` 由新增 `CleanupKind::DropRemaining` 只析构未消费后缀（数组运行时 index、tuple 静态展开，无 per-element 标志）。MIR 侧 `MirScope::remainder_drops` + `ForLoop::preheader`；borrowck 把消费型循环当整体 move，循环体内写 / 循环后再用 iterable 直接诊断。
 - 实测：probe c1/c3/c8/c12/c13/c22 由 `1020102` → `102`（原来 2 个元素析构 4 次）；c10 `10203`、c14 `1020304`、c18 `304`（rvalue 临时值已清理）、c9 `3040102`、c25 `102`；c23/c11/c15/c1b 均被拒。`cargo test --workspace --no-fail-fast` 全绿、`ql test stdlib` 29/29、`ql check .` 89 errors（与基线一致）。
 - 边界：异构 tuple 与投影 iterable（`for x in self.field`）仍走 copy 路径（双重析构保留，需 M6b2/M6c2b）；`Vec` 尚不可迭代。
+### M6b2 部分移动析构完备（2026-12-07）
+
+- 已落地：typeck `owning_leaf_paths` 枚举析构叶子（`StaticPath` = 字段名/元组下标/定长数组下标，`MAX_PARTIAL_LEAVES = 32`）；MIR 新增 `PartialDrop` 表与 `CleanupKind::DropPart`，lowering 在第一次从某局部搬走 owning 叶子时把整值 cleanup **惰性**替换成按叶子 flag 守卫的 cleanup（整值 flag 复用给第一个叶子，未发生部分移动的类型 IR 逐字节不变）；borrowck/codegen 的 G18 实例化期闸门改为「静态路径 + 叶子表存在」放行，并在实例化期对容器 ty 做 `check_drop_type_signatures`；投影重赋值把旧值析构收窄到被覆盖叶子并重新置位。
+- 实测：13+1 探针里 9 种「搬出/覆盖」形状由拒绝变放行且析构恰好一次（struct 字段 `102`、覆盖 `10502`、tuple `102`、嵌套 `102`、数组元素 `10502`、`Box[Leaf]` 字段 `102`、形参字段 `201`、两次搬出 `201`、常量下标 `102`）；动态下标、循环内元素搬出、搬出后整值再用仍拒绝；`Box[Int]` 不变。可执行例子 161（9 stage）退出码 42；MIR 8 单测、borrowck 6 新单测、IR 5 新金样、UI snapshots 全绿；5 个既有 borrowck 断言（plain owner / 返回字段 / 数组元素 / 搬入聚合 / tuple slot）由「拒绝」翻转为「放行」，`drop_glue*.ll` / `drop_whole_value_move.ll` 零 diff。
+- 边界：叶子预算 32；枚举 payload 搬出与枚举内字段不动；`move self` 接收者保守拒绝；动态下标不跟踪；临时值析构（§3.7）不变。详见 [`destructor-mechanism`](/design/destructor-mechanism) §4.8。
+
 ## 主线
 
 1. 先保证小型本地 Qlang workspace 可真实使用。

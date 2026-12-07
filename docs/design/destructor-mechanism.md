@@ -279,6 +279,36 @@
 
 **残留风险**：临时值仍不析构（§3.7，M6a 之外）；跨包（M6b）；`known_types` 实例集合依赖类型注解/用法（`let v: Box[Leaf] = ...` 才能登记，纯字面量推导可能漏）；带析构值的 move 语义仍按整值走，`Box[Leaf]` 里的 `T` 字段类型在泛型体内是 `T`，字段级 drop flag 未做。
 
+### 4.8 M6b2 部分移动：按叶子跟踪（2026-12-07，分支 `m6b2-drop-completeness`）
+
+§4.7 偏离 1 说 G18（`pkg18b` 部分字段搬出双 free）在 M6a 是**按实例拒绝**：一份泛型 MIR 不知道实例化后哪个字段已被搬走。M6b2 把这条拒绝换成**运行期按叶子标志**，并把"部分搬出"从错误变成受跟踪的移动。
+
+**机制。** typeck `DropImpls::owning_leaf_paths(&Ty) -> Option<Vec<(StaticPath, Ty)>>` 把类型的析构叶子枚举成静态路径（`Field(name)` / `TupleIndex` / `ArrayIndex`；`Ty::Generic` 与不可再拆的内建 owning 类型本身是叶子；`MAX_PARTIAL_LEAVES = 32`）。枚举、动态长度数组、超过预算返回 `None`，维持整值语义（枚举 payload 搬出仍归 M6c）。MIR 侧 `MirBody::partial_drops: HashMap<LocalId, Vec<PartialDrop>>`、`PartialDrop { path, place, ty, flag }`，新增 `CleanupKind::DropPart { place, ty, flag }`：对"那个叶子的 place"跑一次 `render_value_drops`，由叶子 flag 守卫。lowering **惰性安装**——整值 `CleanupKind::Drop{local}` 照旧登记，第一次从该局部搬走一个 owning 叶子时才把整值 cleanup 原位替换成 N 个 `DropPart`，整值 flag 复用给第一个叶子、其余叶子新分配 flag（未发生部分移动的类型 IR 逐字节不变）。整值 move 清所有叶子 flag，投影 move 只清路径前缀匹配的叶子；投影重赋值把旧值析构收窄到被覆盖的叶子，并用新值重新置位。borrowck `reject_field_move_out_of_a_drop_type` 只在"静态路径 + `owning_leaf_paths` 有值 + 该 body 确实登记了叶子"时放行，自有 `Drop`、枚举 payload、动态下标、`move self` 接收者仍拒绝；codegen `check_partial_field_moves` 的实例化期闸门同样只放行静态路径，并按实例对容器 ty 做 `check_drop_type_signatures`（R1）。
+
+**为什么不能用类型级 glue。** 析构 glue 是按"类型/实例"生成的、入参只有值本身：它不知道某个字段此前是否已经被搬走。部分搬出后继续整值跑 glue 就是双 free，不跑就是泄漏；要改对，要么给 glue 加"已搬走掩码"参数（改 ABI/`.qi`，且每条路径都得带着掩码走），要么把判断放回 MIR——后者已有 flag 局部和分支机制，M6b2 选后者，glue 保持不变。
+
+**实测**（基线 92321abd 二进制 vs M6b2 二进制，13 个探针；原 46 探针源码在磁盘清理中丢失，其基线记录 `target/m6b2impl/probes/baseline_92321abd.txt` 仍在）。数字是 `ql run` 的退出码，也就是析构日志（`log = log*100 + stamp`）：
+
+| 形状（探针） | 基线 92321abd | M6b2 |
+| --- | --- | --- |
+| struct 字段搬出（f4/f22/t1 同构） | 拒绝 | `102` |
+| 搬出后覆盖同一字段（n1；f2/f7 同构） | 拒绝 | `10502` |
+| tuple slot 搬出（n2；f5） | 拒绝 | `102` |
+| 嵌套字段搬出（n3） | 拒绝 | `102` |
+| 定长数组元素搬出/覆盖（n4；f3/f6/f8/f20 同构） | 拒绝 | `10502` |
+| 泛型实例 `Box[Leaf]` 字段搬出（n5） | 拒绝 | `102` |
+| 形参字段搬出（n10） | 拒绝 | `201` |
+| 连续两次字段搬出（n7） | 拒绝 | `201` |
+| 搬出后整值再用（n9；f22 同构） | 拒绝 | 仍拒绝（used after move） |
+| 循环内元素搬出（n8） | 拒绝 | 仍拒绝 |
+| 动态下标搬出（dyn2；f15 同构） | 拒绝 | 仍拒绝 |
+| 常量下标搬出（dyn/dyn4，`let i: Int = 0`） | 拒绝 | `102`（按静态路径放行） |
+| 无析构 `Box[Int]`（n6） | `2` | `2`（不变） |
+
+MIR 5 个新金样（`partial_move_drop_field` / `partial_move_drop_array_element` / `overwrite_after_move` / `nested_field` / `generic_instantiation`）锁住 flag、分支与部分析构的形状；既有 `drop_glue*.ll`、`drop_whole_value_move.ll` 零 diff，2 个含部分移动的泛型金样各只 +1/+2 行 flag clear。可执行例子 `161_sync_partial_move_drop_completeness.ql`（9 个 stage，退出码 42）在真实析构日志上验收。
+
+**边界（仍属 M6c/后续）**：叶子预算 32；枚举 payload 搬出与"枚举内字段"不动；`move self` 接收者保守拒绝；动态下标不跟踪（下标静态化后按静态路径放行）；临时值析构（§3.7）不变。
+
 ## 五、M6b：跨包析构链
 
 ### 5.1 `.qi` 要补的所有权事实

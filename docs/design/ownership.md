@@ -69,6 +69,8 @@
 
 结论：**移动是被推导的，不是被写的。** 语言的表面不给用户"我在这里搬一次"的语法，因为那会让移动成为调用点的责任（第一条硬要求的反面）。将来要加"显式搬一个部分"，得先回答"为什么推导不够"，今天没有这个理由。
 
+M6b2 之后，"部分移动"仍然**没有语法**，但不再一律是错误：从一个没有自有 `Drop`、字段析构链可拆的 struct/tuple/定长数组上搬走一个带析构的字段或元素，会被推导成一次**按叶子跟踪的移动**（`crates/ql-typeck/src/drop_impl.rs` 的 `owning_leaf_paths`；MIR 侧 `PartialDrop` + `CleanupKind::DropPart`）。搬走只清该叶子的 flag，容器出口只析构仍在位的叶子；随后覆盖该位置会重新置位并对旧值析构。自有 `Drop` 的类型、枚举 payload、动态下标、`move self` 接收者仍是整值移动或拒绝。设计细节与实测见 [`destructor-mechanism`](/design/destructor-mechanism) §4.8。
+
 ### 2.3 模式判定只有一个输入：`impl Drop` 是否存在
 
 实现侧看得很清楚：`crates/ql-typeck/src/drop_impl.rs:20-24` 定义了编译器已知的两个名字（`DROP_TRAIT_NAME = "Drop"`、`DROP_METHOD_NAME = "drop"`），`:44-45` 的 `collect_owning_items` 把 `targets` 的 `ItemId` 收进 `owning_items`，`contains_ty`（`:81-83`）今天直接委托递归的 `needs_drop`（`:90`）——旧版这里只看 `ItemId` 是否在表里：

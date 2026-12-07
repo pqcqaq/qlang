@@ -765,6 +765,11 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/166_sync_stdlib_number_pad_join.ql",
             expected_exit: 42,
         },
+        ExecutableExampleCase {
+            name: "sync_partial_move_drop_completeness",
+            source_relative: "ramdon_tests/executable_examples/161_sync_partial_move_drop_completeness.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
