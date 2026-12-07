@@ -125,8 +125,8 @@ fn signature_help_from_detail(
     if is_method_call(tokens, callee_index) && parameters.first().is_some_and(|p| p == "self") {
         parameters.remove(0);
     }
-    let active_parameter = active_parameter_index(tokens, open_index, offset)
-        .min(parameters.len().saturating_sub(1)) as u32;
+    let active_parameter =
+        active_parameter_index_for_parameters(tokens, open_index, offset, &parameters) as u32;
     let parameter_info = parameters
         .iter()
         .map(|parameter| ParameterInformation {
@@ -1008,14 +1008,17 @@ where
             continue;
         }
 
-        for (argument_index, argument_token_index) in
-            call_argument_start_indices(tokens, open_index, close_index)
-                .into_iter()
-                .enumerate()
-        {
-            let Some(parameter) = parameters.get(argument_index) else {
+        // Named arguments already spell their parameter at the call site, and
+        // they do not consume a positional slot.
+        let mut positional_index = 0usize;
+        for argument_token_index in call_argument_start_indices(tokens, open_index, close_index) {
+            if argument_is_named(tokens, argument_token_index) {
+                continue;
+            }
+            let Some(parameter) = parameters.get(positional_index) else {
                 break;
             };
+            positional_index += 1;
             let Some(label) = parameter_hint_label(parameter) else {
                 continue;
             };
@@ -1044,6 +1047,16 @@ where
         index += 1;
     }
     hints
+}
+
+/// Whether the argument starting at `index` begins with a `name:` label.
+fn argument_is_named(tokens: &[Token], index: usize) -> bool {
+    tokens
+        .get(index)
+        .is_some_and(|token| token.kind == TokenKind::Ident)
+        && tokens
+            .get(index + 1)
+            .is_some_and(|token| token.kind == TokenKind::Colon)
 }
 
 fn is_function_declaration(tokens: &[Token], callee_index: usize) -> bool {
@@ -1108,6 +1121,63 @@ fn parameter_hint_label(parameter: &str) -> Option<String> {
         return None;
     }
     Some(format!("{name}:"))
+}
+
+/// Resolve which parameter the cursor is editing, honoring named arguments.
+///
+/// A named argument spells its parameter name at the call site, so a plain
+/// comma count would report the wrong parameter once labels are used.
+fn active_parameter_index_for_parameters(
+    tokens: &[Token],
+    open_index: usize,
+    offset: usize,
+    parameters: &[String],
+) -> usize {
+    if let Some(name) = active_named_argument_name(tokens, open_index, offset)
+        && let Some(position) = parameters
+            .iter()
+            .position(|parameter| signature_parameter_name(parameter) == Some(name))
+    {
+        return position;
+    }
+    active_parameter_index(tokens, open_index, offset).min(parameters.len().saturating_sub(1))
+}
+
+/// Return the named-argument label the cursor sits in, if the current argument
+/// starts with `name:`.
+fn active_named_argument_name<'a>(
+    tokens: &'a [Token],
+    open_index: usize,
+    offset: usize,
+) -> Option<&'a str> {
+    let mut depth = 0i32;
+    let mut argument_start = open_index + 1;
+    for (index, token) in tokens.iter().enumerate().skip(open_index + 1) {
+        if token.span.start >= offset {
+            break;
+        }
+        match token.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+            TokenKind::Comma if depth == 0 => argument_start = index + 1,
+            _ => {}
+        }
+    }
+    let name = tokens.get(argument_start)?;
+    if name.kind != TokenKind::Ident || tokens.get(argument_start + 1)?.kind != TokenKind::Colon {
+        return None;
+    }
+    Some(name.text.as_str())
+}
+
+/// The declared name of a rendered parameter like `name: String = "origin"`.
+fn signature_parameter_name(parameter: &str) -> Option<&str> {
+    let (name, _) = parameter.split_once(':')?;
+    let name = name.trim();
+    if name.is_empty() || name == "self" || name == "_" {
+        return None;
+    }
+    Some(name)
 }
 
 fn active_parameter_index(tokens: &[Token], open_index: usize, offset: usize) -> usize {
