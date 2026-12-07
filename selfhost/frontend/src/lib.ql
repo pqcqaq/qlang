@@ -51,6 +51,10 @@ use selfhost.frontend.ast.{flag_async as ast_impl_flag_async, flag_bool_value as
 use selfhost.frontend.lexer.LexOutput as LexOutput
 use selfhost.frontend.lexer.lex_error_code as lexer_lex_error_code
 use selfhost.frontend.lexer.lex_new as lexer_lex_new
+use selfhost.frontend.ast_dump.ast_stage_records as ast_dump_ast_stage_records
+use selfhost.frontend.ast_dump.node_records as ast_dump_node_records
+use selfhost.frontend.ast_dump.record_lines as ast_dump_record_lines
+use selfhost.frontend.ast_dump.records_are_diags as ast_dump_records_are_diags
 use std.option.Option as Option
 use std.string.StringView as StringView
 use selfhost.frontend.parser.{parser_aborted as parser_impl_aborted, parser_arena as parser_impl_arena, parser_at_eof as parser_impl_at_eof, parser_budget_exhausted as parser_impl_budget_exhausted, parser_compile as parser_impl_compile, parser_error_cap as parser_impl_error_cap, parser_error_code as parser_impl_error_code, parser_error_count as parser_impl_error_count, parser_error_end as parser_impl_error_end, parser_error_kind as parser_impl_error_kind, parser_error_message as parser_impl_error_message, parser_error_start as parser_impl_error_start, parser_free as parser_impl_free, parser_guard_count as parser_impl_guard_count, parser_item_at as parser_impl_item_at, parser_item_count as parser_impl_item_count, parser_lex_error_count as parser_impl_lex_error_count, parser_lex_error_end as parser_impl_lex_error_end, parser_lex_error_message as parser_impl_lex_error_message, parser_lex_error_start as parser_impl_lex_error_start, parser_lex_failed as parser_impl_lex_failed, parser_mark as parser_impl_mark, parser_max_depth as parser_impl_max_depth, parser_max_nesting as parser_impl_max_nesting, parser_new as parser_impl_new, parser_ok as parser_impl_ok, parser_overflowed as parser_impl_overflowed, parser_package as parser_impl_package, parser_pos as parser_impl_pos, parser_reset as parser_impl_reset, parser_run as parser_impl_run, parser_use_at as parser_impl_use_at, parser_use_count as parser_impl_use_count}
@@ -664,4 +668,29 @@ pub fn parse_lex_error_end(state: *mut U8, index: Int) -> Int {
 /// Message of lexer diagnostic `index`; the caller owns the copy.
 pub fn parse_lex_error_message(state: *mut U8, index: Int) -> String {
     return parser_impl_lex_error_message(state, index)
+}
+
+// ---- AST stage -------------------------------------------------------------
+
+/// Render the AST stage record block for source.
+///
+/// interface_mode selects the dump mode of a .qi source. The caller owns
+/// the returned record text.
+pub fn ast_stage_records(source: String, interface_mode: Bool) -> String {
+    return ast_dump_ast_stage_records(source, interface_mode)
+}
+
+/// Render arena node id and its subtree as NODE records.
+pub fn ast_node_records(arena: *mut U8, source: String, id: Int, path: String) -> String {
+    return ast_dump_node_records(arena, source, id, path)
+}
+
+/// Number of record lines in an AST stage record block.
+pub fn ast_record_lines(records: String) -> Int {
+    return ast_dump_record_lines(records)
+}
+
+/// True when an AST stage record block holds diagnostics (not NODE lines).
+pub fn ast_records_are_diags(records: String) -> Bool {
+    return ast_dump_records_are_diags(records)
 }
