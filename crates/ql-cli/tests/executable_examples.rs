@@ -833,6 +833,14 @@ fn fiber_concurrency_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/135_sync_semaphore.ql",
             expected_exit: 42,
         },
+        // S4.3 / ABI v1.6：大缓冲 `AsyncFile` 读（capacity ≥ 1 MiB 阈值）由受控
+        // worker 池执行、fiber park 到完成；示例直接声明 `qlrt_io_*` 与 v1.6 新增的
+        // `qlrt_io_worker_threshold` / `qlrt_io_worker_reads`，并断言 worker 计数 +1。
+        ExecutableExampleCase {
+            name: "sync_asyncfile_large_read_worker",
+            source_relative: "ramdon_tests/executable_examples/160_sync_asyncfile_large_read_worker.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_fiber_example_cases_run(
@@ -2177,4 +2185,3 @@ fn run_executable_example_case_with_inputs(
 
     Ok(())
 }
-
