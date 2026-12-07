@@ -1247,7 +1247,14 @@ fn find_store(stores: Vec[StoreAgg], text: String, start: Int, end: Int) -> Int 
     return found}
 
 fn read_store(stores: Vec[StoreAgg], index: Int) -> StoreAgg {
-    return unwrap_or(stores.at(index), empty_store())}
+    // `get` 只借出槽位：空指针是越界，否则按值读出。StoreAgg 不拥有资源（没有析构器），
+    // 这份按值读出是安全的第二份位副本；一旦 StoreAgg 将来有了析构器，这里要改成借用读。
+    let slot: *mut StoreAgg = stores.get(index)
+    let empty: *mut StoreAgg = none
+    if slot == empty {
+        return empty_store()
+    }
+    return unsafe { *slot }}
 
 fn write_store(stores: Vec[StoreAgg], index: Int, value: StoreAgg) -> Int {
     var block: Vec[StoreAgg] = stores
@@ -1594,7 +1601,12 @@ fn better_rank(candidate: StoreAgg, held: StoreAgg) -> Bool {
     return candidate.name.order(held.name) < 0}
 
 fn read_rank(rank: Vec[Int], position: Int) -> Int {
-    return unwrap_or(rank.at(position), 0 - 1)}
+    let slot: *mut Int = rank.get(position)
+    let empty: *mut Int = none
+    if slot == empty {
+        return 0 - 1
+    }
+    return unsafe { *slot }}
 
 // --- rendering ------------------------------------------------------------
 //

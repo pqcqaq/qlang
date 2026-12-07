@@ -192,23 +192,33 @@ impl[T] Vec[T] {
         return self.length == 0
     }
 
-    /// `None` when `index` is outside the current length, so a caller cannot
-    /// add a position and the absence of one up in one sum.
-    pub fn at(&self, index: Int) -> Option[T] {
+    /// Borrows the slot at `index`; an empty pointer when `index` is outside the
+    /// current length, so a caller cannot add a position and the absence of one
+    /// up in one sum. The pointer only borrows the slot: read a copy through it
+    /// with `unsafe { *slot }`, take ownership with `pop`.
+    ///
+    /// A raw pointer, not `Option[T]`: 元素有析构器后，`Option[T]` 的返回值就是元素的
+    /// 第二个所有者，元素内容按位复制出去、却只由 `Vec` 释放一次。指针只是借用槽位，
+    /// 调用方要「读一眼」就 `unsafe { *ptr }` 复制一份，要「拿走所有权」用 `pop`。
+    pub fn get(&self, index: Int) -> *mut T {
+        let empty: *mut T = none
         if index < 0 {
-            return Option.None
+            return empty
         }
         if index >= self.length {
-            return Option.None
+            return empty
         }
         let slot: *mut T = unsafe {
             self.store + index
         }
-        return Option.Some(unsafe { *slot })
+        return slot
     }
 
     /// Writes one element in place and reports whether it landed: `false` when
     /// `index` is outside the current length. It never grows the vector.
+    ///
+    /// 覆盖前必须先把旧值搬进一个 `T` 局部让它析构：直接 `*slot = value` 会把旧值的
+    /// 资源漏掉（旧值没有别的所有者会替它释放）。`if true` 块只为了让掉落在写回之前发生。
     pub fn set(var self, index: Int, value: T) -> Bool {
         if index < 0 {
             return false
@@ -218,6 +228,11 @@ impl[T] Vec[T] {
         }
         let slot: *mut T = unsafe {
             self.store + index
+        }
+        if true {
+            let old: T = unsafe {
+                *slot
+            }
         }
         unsafe {
             *slot = value;
@@ -267,30 +282,61 @@ impl[T] Vec[T] {
 
     /// Removes and returns the last element; `None` on an empty vector. The
     /// block is kept, so a later `push` reuses the capacity.
+    ///
+    /// 不在返回前落一个 `T` 中间局部：那会留下「局部析构一次 + `Some` 里再析构一次」
+    /// 的双重释放（P3=22），直接从槽位读进 `Some` 是所有权唯一一次转移。
     pub fn pop(var self) -> Option[T] {
         if self.length == 0 {
             return Option.None
         }
-        let slot: *mut T = unsafe {
-            self.store + self.length - 1
-        }
-        let element: T = unsafe { *slot }
         self.length = self.length - 1
-        return Option.Some(element)
+        let slot: *mut T = unsafe {
+            self.store + self.length
+        }
+        return Option.Some(unsafe { *slot })
     }
 
     /// Keeps the block and its capacity; only the length returns to zero.
+    ///
+    /// 长度清零后槽位不再算「活元素」，所以要先逐个把元素搬进 `T` 局部析构，
+    /// 否则这块容量再被 `push` 复用时旧值就永远漏掉了。
     pub fn clear(var self) -> Void {
+        var index: Int = 0
+        while index < self.length {
+            let slot: *mut T = unsafe {
+                self.store + index
+            }
+            if true {
+                let element: T = unsafe {
+                    *slot
+                }
+            }
+            index = index + 1
+        }
         self.length = 0
         return
     }
 
     /// Releases the block. `move self` consumes the binding, so a second
     /// `free` on the same binding is a compile error instead of a double free.
+    ///
+    /// 释放块之前逐元素析构；块一经释放，槽位里的位就不再是任何所有者的资源。
     pub fn free(move self) -> Void {
         let empty: *mut T = none
         if self.store == empty {
             return
+        }
+        var index: Int = 0
+        while index < self.length {
+            let slot: *mut T = unsafe {
+                self.store + index
+            }
+            if true {
+                let element: T = unsafe {
+                    *slot
+                }
+            }
+            index = index + 1
         }
         let raw: *mut U8 = self.store as *mut U8
         vec_release(raw)

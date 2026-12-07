@@ -69,8 +69,28 @@ fn option_bool_or(value: Option[Bool], fallback: Bool) -> Bool {
     return unwrap_or(value, fallback)
 }
 
+// `Vec.get` hands back the slot pointer, not an element copy: this is the
+// unsafe-borrow idiom a reader uses — an empty pointer is the miss, otherwise
+// dereference to read a borrowed value (the vector stays the owner).
+fn ptr_int_or(slot: *mut Int, fallback: Int) -> Int {
+    let empty: *mut Int = none
+    if slot == empty {
+        return fallback
+    }
+    return unsafe { *slot }
+}
+
+fn ptr_bool_or(slot: *mut Bool, fallback: Bool) -> Bool {
+    let empty: *mut Bool = none
+    if slot == empty {
+        return fallback
+    }
+    return unsafe { *slot }
+}
+
 // The three `_or` entry points are gone: they collapsed `Option`'s two
-// branches into one value. A fallback is now spelled `unwrap_or(at(...), d)`.
+// branches into one value. A fallback is now spelled with a pointer check, as
+// in `ptr_int_or` above; there is no `Option` to unwrap on the read path.
 
 fn shape_status() -> Int {
     let four: [Int; 4] = [2, 3, 4, 5]
@@ -135,34 +155,34 @@ fn vec_status() -> Int {
         check_bool(ints.is_empty(), false),
         check_int(ints.len(), 2),
         check_int(ints.capacity(), 2),
-        check_int(option_int_or(ints.at(0), 0), 11),
-        check_int(option_int_or(ints.at(1), 0), 22),
-        check_int(option_int_or(ints.at(2), 99), 99),
-        check_int(option_int_or(ints.at(0 - 1), 99), 99),
+        check_int(ptr_int_or(ints.get(0), 0), 11),
+        check_int(ptr_int_or(ints.get(1), 0), 22),
+        check_int(ptr_int_or(ints.get(2), 99), 99),
+        check_int(ptr_int_or(ints.get(0 - 1), 99), 99),
         check_bool(ints.set(1, 44), true),
         check_bool(ints.set(5, 44), false),
     ])
-    let written_status = check_int(option_int_or(ints.at(1), 0), 44)
+    let written_status = check_int(ptr_int_or(ints.get(1), 0), 44)
     ints.push(33)
     let grown_status = sum_statuses([
         check_int(ints.len(), 3),
         check_int(ints.capacity(), 4),
-        check_int(option_int_or(ints.at(0), 0), 11),
-        check_int(option_int_or(ints.at(1), 0), 44),
-        check_int(option_int_or(ints.at(2), 0), 33),
+        check_int(ptr_int_or(ints.get(0), 0), 11),
+        check_int(ptr_int_or(ints.get(1), 0), 44),
+        check_int(ptr_int_or(ints.get(2), 0), 33),
     ])
     let popped: Int = option_int_or(ints.pop(), 0 - 1)
     let pop_status = sum_statuses([
         check_int(popped, 33),
         check_int(ints.len(), 2),
         check_int(ints.capacity(), 4),
-        check_int(option_int_or(ints.at(1), 0), 44),
+        check_int(ptr_int_or(ints.get(1), 0), 44),
     ])
     ints.clear()
     let clear_status = sum_statuses([
         check_int(ints.len(), 0),
         check_int(ints.capacity(), 4),
-        check_int(option_int_or(ints.at(0), 77), 77),
+        check_int(ptr_int_or(ints.get(0), 77), 77),
     ])
     let size_status = check_int(sizeof(Int), 8)
     var flags: Vec[Bool] = Vec.new(0)
@@ -170,8 +190,8 @@ fn vec_status() -> Int {
     flags.push(false)
     let bool_status = sum_statuses([
         check_int(flags.len(), 2),
-        check_bool(option_bool_or(flags.at(0), false), true),
-        check_bool(option_bool_or(flags.at(1), true), false),
+        check_bool(ptr_bool_or(flags.get(0), false), true),
+        check_bool(ptr_bool_or(flags.get(1), true), false),
         check_bool(option_bool_or(flags.pop(), true), false),
     ])
     let alloc_status = check_int(vec_release(vec_alloc(16)), 0)

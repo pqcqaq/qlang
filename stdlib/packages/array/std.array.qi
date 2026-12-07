@@ -46,7 +46,7 @@ impl[T] Vec[T] {
 
     pub fn is_empty(&self) -> Bool
 
-    pub fn at(&self, index: Int) -> Option[T]
+    pub fn get(&self, index: Int) -> *T
 
     pub fn set(var self, index: Int, value: T) -> Bool
 
