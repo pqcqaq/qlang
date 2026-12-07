@@ -153,7 +153,8 @@ fn walk(
         if file_type.is_dir() {
             walk(root, &relative.join(&name), &child_text, extensions, files)?;
         } else if file_type.is_file() {
-            let extension = match entry.path().extension().and_then(|value| value.to_str()) {
+            let path = entry.path();
+            let extension = match path.extension().and_then(|value| value.to_str()) {
                 Some(extension) => extension,
                 None => continue,
             };
