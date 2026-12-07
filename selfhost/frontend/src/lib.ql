@@ -53,6 +53,7 @@ use selfhost.frontend.lexer.lex_error_code as lexer_lex_error_code
 use selfhost.frontend.lexer.lex_new as lexer_lex_new
 use std.option.Option as Option
 use std.string.StringView as StringView
+use selfhost.frontend.parser.{parser_aborted as parser_impl_aborted, parser_arena as parser_impl_arena, parser_at_eof as parser_impl_at_eof, parser_budget_exhausted as parser_impl_budget_exhausted, parser_compile as parser_impl_compile, parser_error_cap as parser_impl_error_cap, parser_error_code as parser_impl_error_code, parser_error_count as parser_impl_error_count, parser_error_end as parser_impl_error_end, parser_error_kind as parser_impl_error_kind, parser_error_message as parser_impl_error_message, parser_error_start as parser_impl_error_start, parser_free as parser_impl_free, parser_guard_count as parser_impl_guard_count, parser_item_at as parser_impl_item_at, parser_item_count as parser_impl_item_count, parser_lex_error_count as parser_impl_lex_error_count, parser_lex_error_end as parser_impl_lex_error_end, parser_lex_error_message as parser_impl_lex_error_message, parser_lex_error_start as parser_impl_lex_error_start, parser_lex_failed as parser_impl_lex_failed, parser_mark as parser_impl_mark, parser_max_depth as parser_impl_max_depth, parser_max_nesting as parser_impl_max_nesting, parser_new as parser_impl_new, parser_ok as parser_impl_ok, parser_overflowed as parser_impl_overflowed, parser_package as parser_impl_package, parser_pos as parser_impl_pos, parser_reset as parser_impl_reset, parser_run as parser_impl_run, parser_use_at as parser_impl_use_at, parser_use_count as parser_impl_use_count}
 
 // ---- dump primitives -------------------------------------------------------
 
@@ -491,4 +492,176 @@ pub fn ast_flag_for_await() -> Int {
 /// Flag bit: boolean literal / pattern value.
 pub fn ast_flag_bool_value() -> Int {
     return ast_impl_flag_bool_value()
+}
+
+// ---- parser surface --------------------------------------------------------
+
+/// Parse `source` in full mode and return the parser state handle.
+pub fn parse_module(source: String) -> *mut U8 {
+    return parser_impl_new(source, false)
+}
+
+/// Parse `source` in interface mode: function bodies are optional.
+pub fn parse_module_interface(source: String) -> *mut U8 {
+    return parser_impl_new(source, true)
+}
+
+/// Parse `source` and return the state handle in one call.
+pub fn parse_compile(source: String, interface_mode: Bool) -> *mut U8 {
+    return parser_impl_compile(source, interface_mode)
+}
+
+/// Run the parser; returns the number of items it retained.
+pub fn parse_run(state: *mut U8) -> Int {
+    return parser_impl_run(state)
+}
+
+/// Release the parser, its token stream, its arena and owned strings.
+pub fn parse_free(state: *mut U8) -> Int {
+    return parser_impl_free(state)
+}
+
+/// True when the module parsed with no diagnostics.
+pub fn parse_ok(state: *mut U8) -> Bool {
+    return parser_impl_ok(state)
+}
+
+/// True when lexing failed and parsing was skipped.
+pub fn parse_lex_failed(state: *mut U8) -> Bool {
+    return parser_impl_lex_failed(state)
+}
+
+/// True when a package/use failure aborted the parse.
+pub fn parse_aborted(state: *mut U8) -> Bool {
+    return parser_impl_aborted(state)
+}
+
+/// True when the diagnostic list hit its cap and dropped messages.
+pub fn parse_overflowed(state: *mut U8) -> Bool {
+    return parser_impl_overflowed(state)
+}
+
+/// True when the item/recovery guard stopped the driver.
+pub fn parse_budget_exhausted(state: *mut U8) -> Bool {
+    return parser_impl_budget_exhausted(state)
+}
+
+/// Number of stored parse diagnostics (bounded by `parse_error_cap`).
+pub fn parse_error_count(state: *mut U8) -> Int {
+    return parser_impl_error_count(state)
+}
+
+/// Source start of stored diagnostic `index`.
+pub fn parse_error_start(state: *mut U8, index: Int) -> Int {
+    return parser_impl_error_start(state, index)
+}
+
+/// Source end of stored diagnostic `index`.
+pub fn parse_error_end(state: *mut U8, index: Int) -> Int {
+    return parser_impl_error_end(state, index)
+}
+
+/// Numeric code of stored diagnostic `index`.
+pub fn parse_error_kind(state: *mut U8, index: Int) -> Int {
+    return parser_impl_error_kind(state, index)
+}
+
+/// Stable text code of stored diagnostic `index`, for example `E-PARSE-1`.
+pub fn parse_error_code(state: *mut U8, index: Int) -> String {
+    return parser_impl_error_code(state, index)
+}
+
+/// Message of stored diagnostic `index`; the caller owns the copy.
+pub fn parse_error_message(state: *mut U8, index: Int) -> String {
+    return parser_impl_error_message(state, index)
+}
+
+/// Largest number of diagnostics a parser keeps.
+pub fn parse_error_cap() -> Int {
+    return parser_impl_error_cap()
+}
+
+/// Largest nesting depth the parser recurses to.
+pub fn parse_max_nesting() -> Int {
+    return parser_impl_max_nesting()
+}
+
+/// Number of forced-progress guard hits.
+pub fn parse_guard_count(state: *mut U8) -> Int {
+    return parser_impl_guard_count(state)
+}
+
+/// Deepest nesting level the parser reached.
+pub fn parse_max_depth(state: *mut U8) -> Int {
+    return parser_impl_max_depth(state)
+}
+
+/// Current token index.
+pub fn parse_pos(state: *mut U8) -> Int {
+    return parser_impl_pos(state)
+}
+
+/// True when the cursor sits on the end-of-file token.
+pub fn parse_at_eof(state: *mut U8) -> Bool {
+    return parser_impl_at_eof(state)
+}
+
+/// The arena the parser writes into.
+pub fn parse_arena(state: *mut U8) -> *mut U8 {
+    return parser_impl_arena(state)
+}
+
+/// Node id of the package item, or `-1` when the module has none.
+pub fn parse_package(state: *mut U8) -> Int {
+    return parser_impl_package(state)
+}
+
+/// Number of `use` items the parser retained.
+pub fn parse_use_count(state: *mut U8) -> Int {
+    return parser_impl_use_count(state)
+}
+
+/// Node id of `use` item `index`.
+pub fn parse_use_at(state: *mut U8, index: Int) -> Int {
+    return parser_impl_use_at(state, index)
+}
+
+/// Number of top-level items the parser retained.
+pub fn parse_item_count(state: *mut U8) -> Int {
+    return parser_impl_item_count(state)
+}
+
+/// Node id of retained item `index`.
+pub fn parse_item_at(state: *mut U8, index: Int) -> Int {
+    return parser_impl_item_at(state, index)
+}
+
+/// Record a backtracking save point; returns its index or `-1`.
+pub fn parse_mark(state: *mut U8) -> Int {
+    return parser_impl_mark(state)
+}
+
+/// Restore a save point recorded by `parse_mark`.
+pub fn parse_reset(state: *mut U8, mark_index: Int) -> Bool {
+    return parser_impl_reset(state, mark_index)
+}
+
+/// Number of lexer diagnostics recorded so far.
+pub fn parse_lex_error_count(state: *mut U8) -> Int {
+    return parser_impl_lex_error_count(state)
+}
+
+/// Source start of lexer diagnostic `index`.
+pub fn parse_lex_error_start(state: *mut U8, index: Int) -> Int {
+    return parser_impl_lex_error_start(state, index)
+}
+
+/// Source end of lexer diagnostic `index`.
+pub fn parse_lex_error_end(state: *mut U8, index: Int) -> Int {
+    return parser_impl_lex_error_end(state, index)
+}
+
+/// Message of lexer diagnostic `index`; the caller owns the copy.
+pub fn parse_lex_error_message(state: *mut U8, index: Int) -> String {
+    return parser_impl_lex_error_message(state, index)
 }
