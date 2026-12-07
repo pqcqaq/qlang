@@ -2401,6 +2401,10 @@ impl<'a> BodyBuilder<'a> {
         scope: ScopeId,
     ) -> BasicBlockId {
         let expr = self.hir.expr(expr_id);
+        // 语句位置的 `if` 只有两支尾值类型一致时才能共用目标槽；判不出公共
+        // 类型时必须按语句降低，见 [`Self::statement_if_needs_per_branch_discard`]。
+        let per_branch_discard = matches!(&expr.kind, ExprKind::If { .. })
+            && self.statement_if_needs_per_branch_discard(expr_id);
 
         match &expr.kind {
             // 语句式 `go f(args);`：结果丢弃，任务挂到最内层 nursery（C-04）。
@@ -2474,6 +2478,19 @@ impl<'a> BodyBuilder<'a> {
                 self.emit_reassignment_flags(current, &place);
                 current
             }
+            ExprKind::If { condition, then_branch, else_branch } if per_branch_discard => {
+                let condition = *condition;
+                let then_branch = *then_branch;
+                let else_branch = *else_branch;
+                self.lower_statement_if(
+                    expr_id,
+                    condition,
+                    then_branch,
+                    else_branch,
+                    current,
+                    scope,
+                )
+            }
             _ => {
                 let (current, operand) = self.lower_expr_to_operand(expr_id, current, scope);
                 // M6b1：`if` / 块表达式作为语句时，它的值同样被丢弃。
@@ -2495,6 +2512,111 @@ impl<'a> BodyBuilder<'a> {
                 }
             }
         }
+    }
+
+    /// 语句位置的 `if` 是否必须按「每支各自丢弃尾值」降低。
+    ///
+    /// 语义依据：语句位置没有值接收者，按 Go 的语句 `if` 处理——两支各自求值、
+    /// 不要求尾值同类型；只有值位置才是 Rust 式的「两支必须统一到公共类型」
+    /// （typeck 的 `check_expr` / `unify_flowing_branch_types` 已强制，`Never`
+    /// 可发散）。`check_expr_statement` 相应把语句化 `if` 记成 `Void`，MIR 必须
+    /// 与这个「无值」结论一致。
+    ///
+    /// 两支尾值类型一致时，值路径可以用一个共享目标临时值接住它们、在 join 后
+    /// 统一析构；类型对不上（或一支有值、一支没有）时，这个临时值没有公共类型
+    /// 可分配——后端只能按先到的一支给它定类型，另一支按自己的类型写入，于是
+    /// 生成 `alloca i1` 收 `store i64` 的坏 IR。这种 `if` 必须按语句降低：两支
+    /// 各自在分支内丢弃尾值，不需要任何共享槽。
+    ///
+    /// 没有 `else` 的 `if` 不带被丢弃的值；两支尾值类型一致（含 `Never` 与
+    /// 另一支的公共类型）时值路径仍然正确。两种情况都沿用原路径。
+    fn statement_if_needs_per_branch_discard(&self, expr_id: ExprId) -> bool {
+        let ExprKind::If {
+            then_branch,
+            else_branch: Some(else_branch),
+            ..
+        } = &self.hir.expr(expr_id).kind
+        else {
+            return false;
+        };
+        if self.discarded_expression_ty(expr_id).is_some() {
+            return false;
+        }
+        self.block_value_ty(*then_branch).is_some()
+            || self.discarded_expression_ty(*else_branch).is_some()
+    }
+
+    /// 语句位置 `if` 的结构化降低：两支各自按语句处理，不建立共享目标槽。
+    ///
+    /// 分支尾值是否析构由 [`Self::lower_expr_statement`] 在各支内部决定；每支
+    /// 只写自己的绑定，类型不一致也不会出现两种类型写同一个槽的情况。`else`
+    /// 是块时它自己的作用域与 `defer` / 析构照常运行；`else if` 递归回到本
+    /// 路径（内层 `if` 同样是语句位置）。
+    fn lower_statement_if(
+        &mut self,
+        expr_id: ExprId,
+        condition: ExprId,
+        then_branch: BlockId,
+        else_branch: Option<ExprId>,
+        current: BasicBlockId,
+        scope: ScopeId,
+    ) -> BasicBlockId {
+        let span = self.hir.expr(expr_id).span;
+        let (condition_block, condition_value) =
+            self.lower_expr_to_operand(condition, current, scope);
+        let then_entry = self.new_block(self.hir.block(then_branch).span);
+        let join = self.new_block(span);
+        let else_entry = if else_branch.is_some() {
+            Some(self.new_block(span))
+        } else {
+            None
+        };
+        self.set_terminator(
+            condition_block,
+            span,
+            TerminatorKind::Branch {
+                condition: condition_value,
+                then_target: then_entry,
+                else_target: else_entry.unwrap_or(join),
+            },
+        );
+
+        let then_scope = self.alloc_scope(
+            self.hir.block(then_branch).span,
+            ScopeKind::Block,
+            Some(scope),
+        );
+        self.lower_scoped_block(then_branch, then_entry, then_scope, None, join);
+
+        if let Some(else_expr) = else_branch {
+            let else_entry = else_entry.expect("the else branch allocated its entry block");
+            match &self.hir.expr(else_expr).kind {
+                ExprKind::Block(block_id) => {
+                    let block_id = *block_id;
+                    let else_scope = self.alloc_scope(
+                        self.hir.block(block_id).span,
+                        ScopeKind::Block,
+                        Some(scope),
+                    );
+                    self.lower_scoped_block(block_id, else_entry, else_scope, None, join);
+                }
+                ExprKind::Unsafe(block_id) => {
+                    let block_id = *block_id;
+                    let else_scope = self.alloc_scope(
+                        self.hir.block(block_id).span,
+                        ScopeKind::UnsafeBlock,
+                        Some(scope),
+                    );
+                    self.lower_scoped_block(block_id, else_entry, else_scope, None, join);
+                }
+                _ => {
+                    let final_block = self.lower_expr_statement(else_expr, else_entry, scope);
+                    self.set_terminator(final_block, span, TerminatorKind::Goto { target: join });
+                }
+            }
+        }
+
+        join
     }
 
     fn lower_expr_to_operand(

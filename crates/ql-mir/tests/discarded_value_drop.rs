@@ -546,3 +546,81 @@ fn main() -> Int {
         "a shared-receiver bridge result must not be destroyed at the discard point:\n{main}"
     );
 }
+
+/// 语句位置 `if` 的两支尾值类型不一致（`Bool` / `Int`）时没有公共类型可以给
+/// 共享目标临时值。降级必须按语句处理：两支各自执行自己的赋值尾表达式，不能
+/// 写进同一个槽——否则槽按先到的一支定成 `i1`，另一支按 `i64` 写入，后端得到
+/// `alloca i1` 收 `store i64` 的坏 IR（B14c 探针的误编译）。
+#[test]
+fn a_statement_if_with_mismatched_branch_values_needs_no_shared_temp() {
+    let source = "\
+fn main() -> Int {
+    var finished: Bool = false;
+    var token_index: Int = 0
+    if finished {
+        finished = true
+    } else {
+        token_index = 1
+    }
+    return token_index
+}
+";
+    let main = main_mir(source);
+
+    assert!(
+        !main.contains("_t"),
+        "a statement `if` with mismatched branch values must not allocate a shared temporary:\n{main}"
+    );
+    assert!(
+        main.contains("= true") && main.contains("= 1"),
+        "both branch tails still run their assignments:\n{main}"
+    );
+    assert_eq!(
+        drop_place_count(&main),
+        0,
+        "`Bool` / `Int` tails are discarded without destructors:\n{main}"
+    );
+}
+
+/// 类型对不上的一支有所有者、另一支没有时，仍要在**各自分支内**析构：没有共享
+/// 槽可以让它在 join 之后统一析构。
+#[test]
+fn a_statement_if_with_mismatched_branch_values_drops_the_owner_in_its_branch() {
+    let source = with_main(
+        "    if 0 == 0 {\n        make(1)\n    } else {\n        0\n    };\n    return 0",
+    );
+    let main = main_mir(&source);
+
+    assert_eq!(
+        drop_place_count(&main),
+        1,
+        "only the `File` branch owns a value to destroy:\n{main}"
+    );
+}
+
+/// `else if` 链上的内层 `if` 同样是语句位置：内层两支类型不一致时递归走同一
+/// 条结构化路径，整条链都不需要共享槽。
+#[test]
+fn a_statement_if_else_chain_with_mismatched_values_needs_no_shared_temp() {
+    let source = "\
+fn main() -> Int {
+    var flag: Bool = false;
+    var other: Bool = false;
+    var count: Int = 0
+    if flag {
+        flag = true
+    } else if other {
+        count = 1
+    } else {
+        other = false
+    }
+    return count
+}
+";
+    let main = main_mir(source);
+
+    assert!(
+        !main.contains("_t"),
+        "an `else if` chain with mismatched branch values must not allocate a shared temporary:\n{main}"
+    );
+}
