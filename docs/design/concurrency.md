@@ -746,7 +746,7 @@ demo 仍未做 |
   `crates/ql-cli/tests/project_run_s5_mmio.rs` 跑堆内存 read→write→read 退出 42，
   并断言去掉 `unsafe` 的裸指针解引用仍报 ``dereferencing a raw pointer requires an `unsafe` block``；
   `ql test stdlib` **29 passed / 0 failed**；`check --sync-interfaces stdlib` 22 行 `ok:`、
-  `project emit-interface --check stdlib` 21 个 `ok interface`、`ql check stdlib` 0。
+  `project emit-interface --check stdlib` 21 个 `ok interface`、`ql check stdlib` 0（当批；2026-12-07 末次复测：30 passed、23 行 `ok:`、22 个 `ok interface`）。
 - **未做项。** 语言级通用 `volatile` 不做；裸机 MMIO/ISR 设备 demo 与 QEMU 验收由
   S5.3b1 补齐（见 §11.8）、`.ql` 源码端到端可执行面由 S5.3b2 补齐（见 §11.9），
   MPU/哨兵与 SysTick 抢占仍属 S5.3b 其余部分。
@@ -874,7 +874,8 @@ demo 仍未做 |
 - **回归（实测于 2026-12-07）。** `cargo build --workspace` 通过；
   `cargo test --workspace --no-fail-fast` 全绿；`ql test stdlib` **29 passed
   / 0 failed**（运行时静态库按需自动链接）；`ql check stdlib` 0；
-  `ql check .` **89 行 error（集合与数量都与改造前一致）**；
+  `ql check .` **89 行 error（集合与数量都与改造前一致）**（2026-12-07 末次复测：
+  `ql test stdlib` 30 passed、`ql check .` 99 行 error，新增 patterns/S1 负例 10 条）；
   `ql project emit-interface --check` 无 diff；`ql check --sync-interfaces
   stdlib` 22 行 `ok:`；`ql project graph` 只多 `std.io → std.task`。新加的
   两个项目态可执行例（`159_file_io_fiber_threshold`、
@@ -938,7 +939,7 @@ demo 仍未做 |
 - **回归（实测于 2026-12-07）。** `cargo test -p ql-runtime` 全绿；裸机 8 组矩阵
   全过（`SUMMARY: all groups passed (8 groups)`）；`--platform thumbv7m` bare
   构建干净；`ql test stdlib` 29 passed / 0 failed；`ql check .` 89 行 error
-  （与改造前一致）。
+  （与改造前一致；2026-12-07 末次复测：30 passed、99 行 error）。
 
 ## 12. 非目标
 - 可增长栈、分段栈、栈复制；"百万任务"类承诺（内存是硬上限，默认 16 KiB/任务）。 - 函数染色、`async` 语法、`Future`/`poll` 生态。
@@ -960,4 +961,4 @@ demo 仍未做 |
 ## 附录：实测数据来源
 
 - 收录口径：`ramdon_tests/async_program_surface_examples/*.ql` 共 222 个文件；S2 迁移前 222 个含 `async`、222 个含 `await`、97 个含 `spawn`、38 个含 `for await`，迁移后四种形态均为 0（**2026-12-06** 本地复核）。 全量规模（532 / 992 / 162 / 65、102/120 文件分类、108/162 句柄、73 金样、546 测试）引自 `asyncaudit` 只读盘点（**实测于 2026-12-05**），命令与脚本见该报告 §6。
-- IR 钩子计数：`tests/codegen/**/*.ll` 117 个，含 `@qlrt_task_await` 的 0 个；9 个含 `@qlrt_*`、共 108 处引用（**2026-12-07** 本地统计；S5.3a 新增 `mmio_abi.ll`）。`.qi`：stdlib 内 21 个签入 `.qi`（20 个包 + starter 1 个），0 个含 `async`；渲染器仍保留 `if function.is_async` 的 `"async "` 前缀分支（`crates/ql-project/src/render.rs:362`），但语法面已移除，该分支不可达（**2026-12-06**）。 旧运行时：S2/S3 已删除 `hook.rs`/`executor.rs`/`signature.rs` 与 6 个旧钩子；当前 `crates/ql-runtime` 是 `capability.rs` + `fiber/`（`sched.rs`/`stack.rs`/`chan.rs`/`atomic.rs`/`thread.rs`/`owner.rs`/`io.rs` 等），ABI v1.5 共 56 个符号（**2026-12-06** 的 v1.3 为 39 个；S4.2 追加 borrowed worker 入口后 40 个，**2026-12-07**；S4.3 追加 10 个 `qlrt_io_*` 后 50 个，**2026-12-07**；S5.3a 追加 6 个 `qlrt_mmio_*` 后 56 个，**2026-12-07**；S4.3 收尾追加 2 个 `qlrt_io_*` 诊断符号后 **58** 个 / ABI v1.6，**2026-12-07**）。
+- IR 钩子计数：`tests/codegen/**/*.ll` **136** 个，含 `@qlrt_task_await` 的 0 个；**11** 个含 `@qlrt_*`、共 **122** 处引用（**2026-12-07 末次统计**；S5.3a 新增 `mmio_abi.ll`）。`.qi`：stdlib 内 **22** 个签入 `.qi`（21 个包 + starter 1 个），0 个含 `async`；渲染器仍保留 `if function.is_async` 的 `"async "` 前缀分支（`crates/ql-project/src/render.rs:362`），但语法面已移除，该分支不可达（**2026-12-06**）。 旧运行时：S2/S3 已删除 `hook.rs`/`executor.rs`/`signature.rs` 与 6 个旧钩子；当前 `crates/ql-runtime` 是 `capability.rs` + `fiber/`（`sched.rs`/`stack.rs`/`chan.rs`/`atomic.rs`/`thread.rs`/`owner.rs`/`io.rs` 等），ABI v1.5 共 56 个符号（**2026-12-06** 的 v1.3 为 39 个；S4.2 追加 borrowed worker 入口后 40 个，**2026-12-07**；S4.3 追加 10 个 `qlrt_io_*` 后 50 个，**2026-12-07**；S5.3a 追加 6 个 `qlrt_mmio_*` 后 56 个，**2026-12-07**；S4.3 收尾追加 2 个 `qlrt_io_*` 诊断符号后 **58** 个 / ABI v1.6，**2026-12-07**）。

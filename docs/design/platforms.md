@@ -251,7 +251,7 @@ B-01 只要求目标平台有 volatile MMIO，越界/非设备地址由调用方
   同一文件断言去掉 `unsafe` 的裸指针解引用仍报
   ``dereferencing a raw pointer requires an `unsafe` block``；
 - `ql test stdlib` 29 passed / 0 failed（新增 `std.mmio` smoke）、`ql check --sync-interfaces stdlib`
-  22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`、`ql check stdlib` 0。
+  22 行 `ok:`、`ql project emit-interface --check stdlib` 21 个 `ok interface`、`ql check stdlib` 0（2026-12-07 末次复测：30 passed、23 行 `ok:`、22 个 `ok interface`）。
 
 **S5.3b1（2026-12-07）已补**：Cortex-M3 上的真实 UART MMIO、Timer0 中断里 `wake` + PendSV
 唤醒已 park 的 fiber、以及 QEMU 下"退出码 + stderr + serial"三通道断言（见 §6.3）；

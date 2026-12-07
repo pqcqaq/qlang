@@ -298,12 +298,12 @@ package / workspace 的 library target 默认 `--emit staticlib`，见 `crates/q
 | 层 | 位置 | 规模 |
 | --- | --- | --- |
 | crate 内回归 | `crates/*/tests/`、模块目录 `tests.rs`、`*_tests.rs`、`src/lib_tests.rs`、`src/tests/` | 按 crate 分组 |
-| UI diagnostics 快照 | 夹具 `tests/ui/`，驱动 `crates/ql-cli/tests/ui.rs` | 17 组 `.ql` + `.stderr` |
-| codegen 快照 | 夹具 `tests/codegen/{pass,fail}`，驱动 `crates/ql-cli/tests/` | 170 个黄金文件（157 个 `.ll` + 6 个 `.h` + 7 个 `.txt`，2026-12-05 实测）；失败侧 16 个 `.ql` 与 17 个 `.stderr` |
+| UI diagnostics 快照 | 夹具 `tests/ui/`，驱动 `crates/ql-cli/tests/ui.rs` | 42 组 `.ql` + `.stderr` |
+| codegen 快照 | 夹具 `tests/codegen/{pass,fail}`，驱动 `crates/ql-cli/tests/` | 147 个黄金文件（134 个 `.ll` + 6 个 `.h` + 7 个 `.txt`，2026-12-07 实测）；失败侧 28 个 `.ql` 与 29 个 `.stderr` |
 | FFI 快照与集成 | `tests/ffi/`、`crates/ql-cli/tests/ffi*.rs` | 12 个 pass 文件 |
-| codegen 语料 | `fixtures/codegen/pass` | 216 个 `.ql`（2026-12-06 实测） |
+| codegen 语料 | `fixtures/codegen/pass` | 236 个 `.ql`（2026-12-07 实测） |
 | parser 语料 | `fixtures/parser/{pass,fail}` | 各 3 个 |
-| executable smoke | `ramdon_tests/` | 334 个 `.ql`（sync 110 + 并发 222，另有 2 个 `README.md`；2026-12-06 实测） |
+| executable smoke | `ramdon_tests/` | 393 个 `.ql`（`executable_examples` 171 + `async_program_surface_examples` 222；其中 sync 用例 148、fiber 9、project 11，另有 2 个 `README.md` 与 14 个 `.toml`；2026-12-07 实测；`git ls-files ramdon_tests` 共 409 个文件） |
 
 - 黑盒用例驱动真实 `ql` 二进制，不直接调库函数。
 - `tests/ffi/pass/*.header-surface` 为单个夹具声明 header surface，避免特判散回测试源码。

@@ -17,7 +17,7 @@
 | 顺序 | 主题 | 目标 |
 | --- | --- | --- |
 | 1 | 项目可用性 | `ql project/check/build/run/test` 在真实本地 workspace 中稳定工作 |
-| 2 | stdlib | 收口 20 个包的 public API，扩 downstream smoke |
+| 2 | stdlib | 收口 21 个包的 public API，扩 downstream smoke |
 | 3 | generics/backend | 补齐 generic monomorphization 和 dependency-aware backend |
 | 4 | LSP/VSCode | 补齐真实 workspace 下的导航、补全、格式化、code action |
 | 5 | 分发准备 | release、VSIX、CI、JSON 输出、安装文档 |
@@ -64,14 +64,14 @@
 ### LSP
 
 - 常驻请求已共享 workspace request context。diagnostics、semantic tokens、codeLens、documentLink、formatting、workspace/symbol 已拆成独立模块。
-- `crates/ql-lsp/tests/` 有 407 个顶层请求级测试文件（实测于 2026-12-07）。
+- `crates/ql-lsp/tests/` 有 423 个顶层请求级测试文件（实测于 2026-12-07）。
 - 还剩：统一 workspace index/cache 生命周期，避免重复扫描；把 `crates/ql-lsp/src/backend/tests.rs` 的内联用例外置（23853 行）。
 
 ### stdlib
 
-- 20 个包（`std.core`、`std.option`、`std.result`、`std.array`、`std.test`、`std.string`、`std.io`、`std.memory`、`std.strconv`、`std.hashmap`、`std.out`、`std.input`、`std.task`、`std.chan`、`std.atomic`、`std.thread`、`std.fs`、`std.sync`、`std.time`、`std.mmio`）和 `examples/starter` 都在（实测于 2026-12-07：`stdlib/qlang.toml` 的 members 共 21 项）。
+- 21 个包（`std.core`、`std.option`、`std.result`、`std.array`、`std.test`、`std.string`、`std.io`、`std.memory`、`std.strconv`、`std.hashmap`、`std.out`、`std.input`、`std.task`、`std.chan`、`std.atomic`、`std.thread`、`std.fs`、`std.sync`、`std.time`、`std.mmio`、`std.env`）和 `stdlib/examples/starter` 都在（实测于 2026-12-07：`stdlib/qlang.toml` 的 members 共 22 项，含 starter）。
 - 新 API 必须用泛型和数组长度泛型表达，不新增固定 arity 包装。
-- `ql test stdlib` 29 passed / 0 failed（实测于 2026-12-07），覆盖 20 个包加 `examples/starter` 的测试文件；链接阶段自动定位/构建并链入 `libql_runtime.a`，不再需要显式 `--link-input`（该参数仍用于额外用户库与无源码发行包）。
+- `ql test stdlib` 30 passed / 0 failed（实测于 2026-12-07），覆盖 21 个包加 `stdlib/examples/starter` 的测试文件；链接阶段自动定位/构建并链入 `libql_runtime.a`，不再需要显式 `--link-input`（该参数仍用于额外用户库与无源码发行包）。
 - 自举档位 B0 要求 stdlib 不再依赖 Rust 侧桥接。这条决定 stdlib 的下一个边界：[自举路线图](/plans/2026-11-29-self-hosting-roadmap)。
 
 ### 自举前置能力
@@ -83,9 +83,9 @@
 
 ### 2026-12-07 合并波次（已落地）
 
-- 语言语义：M2-S3 跨包 trait 默认方法、M3 参数/字段默认值、M4.1 `String + String`、M4.2a/b 用户类型运算符协议（`op_add`…`op_ge`）、M6a 泛型/枚举 Drop glue、M6b1 丢弃临时值析构、M6b2 部分移动析构、M6c1 `Vec` 所有权、M6c2a for 循环消费 iterable、P2a/P2a.1 callable 16B `{ code, env }` 表示——均已落地（实测于 2026-12-07），入口见 [当前支持基线](/roadmap/current-supported-surface) 的「2026-12-07 合并波次」与 [阶段总览](/roadmap/phase-progress)。
+- 语言语义：M2-S3 跨包 trait 默认方法、M3 参数/字段默认值、M4.1 `String + String`、M4.2a/b 用户类型运算符协议（`op_add`…`op_ge`）、M6a 泛型/枚举 Drop glue、M6b1 丢弃临时值析构、M6b2 部分移动析构、M6c1 `Vec` 所有权、M6c2a for 循环消费 iterable、P2a/P2a.1 callable 16B `{ code, env }` 表示、patterns（或模式/整数范围/元组模式、struct 完整性检查、不可达 arm 警告）与 S1a–S1d 跨包泛型 Drop——均已落地（实测于 2026-12-07），入口见 [当前支持基线](/roadmap/current-supported-surface) 的「2026-12-07 合并波次」与 [阶段总览](/roadmap/phase-progress)。
 - runtime/平台：S4.5 `File` 大 IO 协作化（ABI 不变）、ABI v1.6 worker 池大 `AsyncFile` 读（56 → 58 符号）、S5.1 runtime 拆分、S5.2 裸机端到端验收、S5.3b2 用户 `.ql` MMIO/ISR、S5.3b-MPU 栈守卫带——均已落地（实测于 2026-12-07）。
-- stdlib：`std.string` lex 原语与 `StringView`（task-220）、`std.sync`/`std.fs`/`std.time`/`std.mmio` 四包在册，stdlib 合计 20 包 / 7566 行 / 342 个 `pub fn`（实测于 2026-12-07）。
+- stdlib：`std.string` lex 原语与 `StringView`（task-220）、`std.sync`/`std.fs`/`std.time`/`std.mmio` 四包在册，stdlib 合计 21 包 / 9067 行 / 373 个 `pub fn` = 209 自由 + 164 方法（实测于 2026-12-07）。
 
 ## 明确后置
 

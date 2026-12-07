@@ -18,7 +18,7 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 | Phase 6 | 已完成 | 单文件 hover、definition、rename、completion、semantic tokens、symbols |
 | Phase 7 | 进行中 | `go`/`scope`/`Task[T]` fiber 并发、runtime、Rust interop 的保守扩面；旧 async 表面已在 S2 删除 |
 | Phase 8 | 进行中 | package/workspace、`.qi`、本地依赖、dependency-backed tooling、cross-file LSP |
-| 2026-12-07 文档回同步 | 已完成 | 按合并波次重测四份路线图文档（M2-S3、M3、M4.1、M4.2a/b、M6a/M6b1/M6b2/M6c1/M6c2a、S4.5/v1.6、S5.1–S5.3b2、P2a、task-220）；数字均带「实测于 2026-12-07」 |
+| 2026-12-07 文档回同步 | 已完成 | 按合并波次重测四份路线图文档（M2-S3、M3、M4.1、M4.2a/b、M6a/M6b1/M6b2/M6c1/M6c2a、S4.5/v1.6、S5.1–S5.3b2、P2a、task-220），并补记 patterns 批（或/范围/元组模式、struct 完整性、不可达 arm 警告）、S1a–S1d 跨包泛型 Drop 与泛型 `HashMap[K, V]`；数字均带「实测于 2026-12-07」 |
 
 ## 各阶段当前边界
 
@@ -48,7 +48,7 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 
 ### Phase 8
 
-- 已落地：package/workspace manifest graph、`qlang.lock`、`.qi` interface 产物（stdlib 的 21 个 `.qi` 已提交，实测于 2026-12-07：20 个包加 `examples/starter` 各一份）。
+- 已落地：package/workspace manifest graph、`qlang.lock`、`.qi` interface 产物（stdlib 的 22 个 `.qi` 已提交，实测于 2026-12-07：21 个包加 `stdlib/examples/starter` 各一份）。
 - 已落地：`ql project` 全套子命令、`ql check --sync-interfaces`、dependency-backed build/run/test 的保守切片；跨包 `impl Drop`、依赖里 `extend` 内置类型的方法、组导入与模块限定调用、符号按模块身份限定、被测包析构转发都已打通（2026-12-01 与 2026-12-02）。
 - 已落地：LSP 的 cross-file 导航，覆盖 open-doc 依赖跳转、workspace/symbol、`documentLink` 指向 `.qi`、保守 workspace rename。
 - 还剩：完整 workspace index/cache 生命周期；`crates/ql-lsp/src/backend/tests.rs` 的内联用例外置（23853 行）；`.qi` 与 build cache、文档生成的复用。
@@ -111,6 +111,12 @@ Phase 1–6 已完成。Phase 7 和 Phase 8 进行中。
 - `Vec` 仍不可迭代：`Vec` 是库类型 `{ cell: *mut T, len }`，无类型级长度，`DropRemaining` 不能静态展开；需要动态长度析构循环（与 M6c 的枚举 payload、动态数组同批），本单不动 stdlib。
 - 实测（审计探针 `target/dropaudit/probes` + 本单 q/t 探针）：p08b 堆破坏 `0xC0000374` → 诊断；p08/p15/p25/p28 `1020102`/`1029990102` → 诊断；p10 `1020102` → `102`；跨包 app_loop_proj `1020102` → 精确诊断（`Ty::Import needs_drop=false` 的 P1 另派修复）；q01/q02/q04/q08/q10/q11 `102`、q03 `102`、t1–t5 `102`、t6（break）`304` 且各元素恰好一次。回归 4 层：MIR 3 单测、borrowck 6 单测、可执行例子 162（7 stage，退出码 42）、IR 金样 `for_consume_projected_iterable.{ql,ll}`。
 - 边界：投影基必须是局部/参数/`self`（动态下标、Deref 拒绝）；容器 `impl Drop` 时不能搬字段（沿用 M6b2）；`&self`/`&mut self`/`var self` 接收者保守拒绝；临时值析构（§3.7）不变。详见 [`destructor-mechanism`](/design/destructor-mechanism) §4.9。
+
+## 2026-12-07 末次复测（patterns 与跨包泛型 Drop）
+
+- patterns（提交 `cb713c68`…`f54e4edf`）：或模式 `1 | 2 =>`、整数范围模式（半开 `0..10`，边界须整数字面量、仅分支顶层）、元组模式、struct 模式完整性检查（缺字段只 warning）与不可达 arm 警告（保守：catch-all 与重复字面量）落地；可执行例 169–173、`tests/ui` 新增 4 组负例、`tests/codegen/pass` 补金样。剩余边界：或模式各 alternative 不各带 guard、`p.0` 元组字段访问。
+- 跨包泛型 Drop（S1a–S1d：`c4f53df1`/`beb434a0`/`4c6d9cd6`/`60ca0f74`）、泛型 `HashMap[K, V]`、parser 语句级恢复（`405cbb5f`）与诊断聚合（`77d346c3`）落地；随后 `ql check .` 由 89 条 error 变 99 条，全部是 `tests/ui` 新负例。
+- 末测（2026-12-07）：`ql check .` 99 error / 80 ok / 430 行输出（179 个文件）；`ql test stdlib` 30 passed / 0 failed；`ql project emit-interface --check stdlib` 22/22；`ql check --sync-interfaces stdlib` 23 行 `ok:`；`ql check stdlib` 0；`crates/` 1208 个 `.rs`、508447 行；提交 3012。口径见 [当前支持基线](/roadmap/current-supported-surface)。
 
 ## 主线
 

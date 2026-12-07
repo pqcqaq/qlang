@@ -82,11 +82,11 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 ### 表达式面偏窄
 
 - 闭包用 `(x: Int) => x` 或 `(x) => x`，捕获也能用；`|x: Int| x` 不是 Qlang 写法，报 `expected expression`。
-- 或模式 `1 | 2 =>` 报 `expected `=>` in match arm`。
+- 或模式 `1 | 2 =>` 已于 2026-12-07 支持（此前报 `expected `=>` in match arm`）。
 - 元组字段访问 `p.0` 报 `expected expression`；`p[0]` 与 `let (a, b) = p` 可用。
-- `match` 无范围模式：`0..10 =>` 报 ``expected `=>` in match arm``。
+- 范围模式 `0..10 =>` 已于 2026-12-07 支持（半开 `[0, 10)`、边界须整数字面量、仅分支顶层；仍然不支持 `0..=10`、负数边界与绑定范围）。
 - `loop` 只是语句。`let x = loop { break 1 }` 报 `expected expression`。
-- struct 模式进 `match` 已可用：`match p { Point { x: 7, y: 9 } => 11, _ => 22 }` 能编译运行（2026-12-02 实测）。仍未做：或模式、元组模式与范围模式。
+- struct 模式进 `match` 已可用：`match p { Point { x: 7, y: 9 } => 11, _ => 22 }` 能编译运行（2026-12-02 实测）；或模式、元组模式与范围模式于 2026-12-07 落地（struct 模式缺字段现在只给 warning）。
 - 关联函数调用已可用：`impl User { pub fn from_id(id: Int) -> User }` 之后 `User.from_id(1)` 能编译运行（2026-12-02 实测）。
 
 ### 没有 prelude
@@ -142,13 +142,13 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 这些是自举的地基，不需要重做：
 
-- `std.sync` 的四个同步类型（**实测于 2026-12-07**，S4.1）：`WaitGroup`（`new`/`add`/`done`/`wait`/`free`，计数归零时按等待者数逐一唤醒）、`Semaphore`（`new`/`acquire`/`try_acquire`/`release`/`available`/`free`，许可数 = 可用许可 - 等待欠账，`initial = 0` 合法）、`Mutex`（`new`/`lock`/`unlock`/`free`，显式配对、无 RAII guard）与 `Once`（`new`/`do`/`status`/`free`，`do` 返回 `Bool`）。共 4 类型、19 方法、0 自由函数（`stdlib/packages/sync/src/lib.ql` 369 行），建在 ABI v1.4 既有的 `qlrt_atomic_*` + `qlrt_chan_*` 上、**不新增符号**（`docs/design/concurrency.md` §11.6）。证据：`ql test stdlib` **28 passed / 0 failed**、`ramdon_tests/executable_examples/135_sync_semaphore.ql`（退出 42）、项目态 `crates/ql-cli/tests/project_run_s4_sync.rs` 跑 `examples/sync-sema`（退出 42）。仍未做：`Condvar`、RAII guard（`Mutex` 需手工 `unlock`）。
+- `std.sync` 的四个同步类型（**实测于 2026-12-07**，S4.1）：`WaitGroup`（`new`/`add`/`done`/`wait`/`free`，计数归零时按等待者数逐一唤醒）、`Semaphore`（`new`/`acquire`/`try_acquire`/`release`/`available`/`free`，许可数 = 可用许可 - 等待欠账，`initial = 0` 合法）、`Mutex`（`new`/`lock`/`unlock`/`free`，显式配对、无 RAII guard）与 `Once`（`new`/`do`/`status`/`free`，`do` 返回 `Bool`）。共 4 类型、19 方法、0 自由函数（`stdlib/packages/sync/src/lib.ql` 389 行），建在 ABI v1.4 既有的 `qlrt_atomic_*` + `qlrt_chan_*` 上、**不新增符号**（`docs/design/concurrency.md` §11.6）。证据：`ql test stdlib` **30 passed / 0 failed**（末次复测）、`ramdon_tests/executable_examples/135_sync_semaphore.ql`（退出 42）、项目态 `crates/ql-cli/tests/project_run_s4_sync.rs` 跑 `examples/sync-sema`（退出 42）。仍未做：`Condvar`、RAII guard（`Mutex` 需手工 `unlock`）。
 
 - 递归与互递归函数。
 - `while` 循环；`defer` 按作用域 LIFO 执行。
 - `struct`、嵌套 struct、字段赋值、`o.inner.v` 链式取字段。
 - 定长数组、数组索引与索引赋值、多维数组 `[[Int; 2]; 2]`。
-- `enum` 带 payload；`match` 支持整数字面量、布尔、字符串字面量、payload 绑定、guard、嵌套与无兜底分支（2026-11-30 实测）。`struct` 解构在 `let Point { x, y } = p` 绑定与 `match` 的 struct 模式里都可用；struct 模式分支按字面量字段比较、简写字段在分支里绑定（2026-12-02 实测：`Point { x: 7, y: 9 } => 11, _ => 22` 的 `ql run` 退出 42）。仍未做：或模式、元组模式、范围模式。
+- `enum` 带 payload；`match` 支持整数字面量、布尔、字符串字面量、payload 绑定、guard、嵌套与无兜底分支（2026-11-30 实测）。`struct` 解构在 `let Point { x, y } = p` 绑定与 `match` 的 struct 模式里都可用；struct 模式分支按字面量字段比较、简写字段在分支里绑定（2026-12-02 实测：`Point { x: 7, y: 9 } => 11, _ => 22` 的 `ql run` 退出 42）；或模式、元组模式与范围模式于 2026-12-07 落地。
 - `match` 可作表达式，`if` 可作表达式。
 - `trait` 声明与 `impl Trait for Type`；`extend` 给 struct 加方法。
 - `extern "c"` 块、`unsafe {}` 块、`ql ffi header` 生成头文件。
@@ -184,7 +184,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 语言级 `String` 操作：**索引与 `for` 已落地**（2026-12-05），剩下的缺口是 `a + b` 仍报 ``binary operator `+` expects numeric operands``；`String` 自身没有方法，方法来自 `std.string` 的 `extend String`（`use std.string.String.{len}` 之后 `text.len()`）。文本处理仍只能走库（2026-12-04 实测：`text.len()` / `text.byte_at(i)` / `text.cell()` / `text.set_byte(i, b)` 与自由函数 `adopt` 一起跑通）。
 - `&arr[i]` 与 `&holder.field` 取地址**已可用**（`7a31f106`，2026-12-04 实测：常量下标与运行时下标都可，`&holder.value` 在 `let holder` 上是 `*const Int`、在 `var holder` 上是 `*mut Int`）。仍报错的只剩临时值与调用结果的投影：`&make(42).value` 报 `cannot take the address of this expression; only local bindings, and fields or elements projected from them, can be borrowed into a raw pointer`。
 - 语言级 `Box[T]`：没有内置 `Box`，`unresolved type `Box``；`std.memory` 的 `Box[T]` 是库级 struct，得自己 `impl Drop` 或手动 `dealloc`。
-- 或模式、元组模式、范围模式（`0..10 =>` 报 ``expected `=>` in match arm``）、`p.0` 元组字段访问。`match` 已支持 struct 解构、enum payload、嵌套 unit 变体与 guard（2026-12-04）。
+- `p.0` 元组字段访问（仍报 `expected expression`）。或模式、元组模式、范围模式与 struct 模式完整性检查已于 2026-12-07 落地；`match` 另已支持 struct 解构、enum payload、嵌套 unit 变体与 guard（2026-12-04）。
 - 可变参数声明或数组初始化，替代固定 arity 包装。
 
 ### 阶段 B：能写编译器前端
@@ -195,7 +195,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - `HashMap` 或等价的关联容器，供符号表用。现状：`std.hashmap` 有 `MapIntInt`（开放寻址，`Int` 键到 `Int` 值，含 `map_insert` / `map_get` / `map_remove` / `map_contains` / `map_len`），`String` 键的容器还没写。字符串符号表要先解决 `String` 键的哈希与所有权。
 - 泛型 struct 与泛型函数体直接 lower，不再只靠调用点展开。现状：上下文推断字面量的泛型 struct 可用；泛型 impl 方法按实例 lower（2026-12-01）；泛型 free function 体按调用点实例 lower 且支持泛型体内延迟实例化（2026-12-05）。仍缺长度泛型实例化与跨包 `.qi` 泛型。
   **订正（2026-12-06，W2 phase2）**：长度泛型实例化已缺转有——单包 `[T; N]` 的函数、`impl`/`extend` 方法按长度 lower，长度参数在实例化后的体里折叠为常量；跨包 `.qi` 长度泛型函数也可用。仍缺：跨包数组 `extend` 方法、长度表达式语法。
-- 完整 `match`：或模式、元组模式、嵌套 pattern、整数范围、struct 解构。现状（2026-12-02 实测）：嵌套 pattern、payload 绑定、guard 与 struct 解构可用；或模式、元组模式、整数范围仍报 ``expected `=>` in match arm`` 或 `expected expression`。
+- 完整 `match`：或模式、元组模式、嵌套 pattern、整数范围、struct 解构。现状（2026-12-07 实测）：上述全部可用；剩余边界是或模式各 alternative 不各带 guard、`p.0`（见上）与 `let` 位置的部分嵌套形态。
 - 闭包与函数值：`(x: Int) => x` 的完整形态，含捕获。
 - `?` 的真实传播语义已于 2026-12-01 完成（见 `## 已修的阻塞项`），不再是本阶段的前置条件。
 - 错误恢复：多处诊断累积，而不是遇到第一个错就停。

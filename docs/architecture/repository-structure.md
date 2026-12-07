@@ -230,7 +230,7 @@ fixtures/
 │  ├─ pass/            # 3 个 .ql
 │  └─ fail/            # 3 个 .ql
 └─ codegen/
-   └─ pass/            # 408 个 .ql
+   └─ pass/            # 236 个 .ql
 ```
 
 `fixtures/codegen` 只有 `pass`，没有 `fail`。失败用例在 `tests/codegen/fail/`。
@@ -243,11 +243,11 @@ fixtures/
 
 ```text
 ramdon_tests/
-├─ executable_examples/                # 65 个 .ql
+├─ executable_examples/                # 171 个 .ql
 └─ async_program_surface_examples/       # 222 个 .ql
 ```
 
-共 287 个 `.ql`。两个目录各另有 1 个 `README.md`，`git ls-files` 合计 289 个文件。这些用例编译并执行真实程序，校验退出码。
+共 393 个 `.ql`。两个目录各另有 1 个 `README.md`，另有 14 个 `.toml`，`git ls-files` 合计 409 个文件。这些用例编译并执行真实程序，校验退出码。
 
 `ramdon_tests/` 当前被 `.gitignore` 排除，但文件已提交。
 

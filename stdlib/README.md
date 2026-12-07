@@ -1,6 +1,6 @@
 # Qlang Stdlib
 
-> 最后同步：2026-12-07（S5.3a-MMIO：新增 `std.mmio` 包与 ABI v1.5 的 6 个 `qlrt_mmio_*` 符号（`read8/16/32` + `write8/16/32`，地址 `Int`/i64、volatile 恰好一次访问）；`ql test stdlib` 28→29 passed、包数 19→20、全 workspace 计数复测为 **319 个 `pub fn` = 187 个自由函数 + 132 个方法**（task-217 的 std-fmt 增量：`std.strconv` 补 `format_u64` / `format_u64_radix` 2 个自由函数、`std.string` 补 `pad_left` / `pad_right` 2 个方法）、`.qi` 20→21 个、`check --sync-interfaces` 22 行 `ok:`、`project emit-interface --check` 21 个 `ok interface`。同日 S4.3：`std.io` 加法式新增 `AsyncFile` 与 ABI v1.4 的 10 个 `qlrt_io_*` 符号，Windows IOCP、其它平台同步退化；同日早些时候 `std.fs` / `std.time` 两个纯 `extern "c"` CRT 直映射包让包数 17→19、`.qi` 18→20 个、`emit-interface --check` 18→20 个 `ok interface`）。
+> 同步记录：2026-12-07（S5.3a-MMIO：新增 `std.mmio` 包与 ABI v1.5 的 6 个 `qlrt_mmio_*` 符号（`read8/16/32` + `write8/16/32`，地址 `Int`/i64、volatile 恰好一次访问）；`ql test stdlib` 28→29 passed、包数 19→20、全 workspace 计数复测为 **319 个 `pub fn` = 187 个自由函数 + 132 个方法**（task-217 的 std-fmt 增量：`std.strconv` 补 `format_u64` / `format_u64_radix` 2 个自由函数、`std.string` 补 `pad_left` / `pad_right` 2 个方法）、`.qi` 20→21 个、`check --sync-interfaces` 22 行 `ok:`、`project emit-interface --check` 21 个 `ok interface`。同日 S4.3：`std.io` 加法式新增 `AsyncFile` 与 ABI v1.4 的 10 个 `qlrt_io_*` 符号，Windows IOCP、其它平台同步退化；同日早些时候 `std.fs` / `std.time` 两个纯 `extern "c"` CRT 直映射包让包数 17→19、`.qi` 18→20 个、`emit-interface --check` 18→20 个 `ok interface`）。
 
 > 后续：2026-12-07 `std.hashmap` 扩展（Stage B 自举前端缺口）：新增 byte-keyed `MapStrInt`（`new` / `insert` / `get` / `remove` / `len` / `is_empty` / `free` 共 7 个方法，`MapStrState` 只作内部布局），hashmap 行 17→24（**15 个自由函数 + 9 个方法**）、包内 `lib.ql` 625→1177 行；并入 task-217 的格式化增量后全 workspace 复测 **326 个 `pub fn` = 187 个自由函数 + 139 个方法**（`packages/*/src/lib.ql` 合计 7310 行）。包数仍是 20、`.qi` 仍 21 个、`check --sync-interfaces` 22 行 `ok:`、`emit-interface --check` 21 个 `ok interface`、`ql test stdlib` 29 passed（smoke 加在既有 hashmap 测试文件里，不新增测试条目）。
 
@@ -10,6 +10,8 @@
 
 > 2026-12-07 追加（两笔合并）：`std.array` 的 `Vec.push` 扩容修复——旧实现把元素 move 进更大的新块后只改 `store`/`slots`、从不释放旧块，每跨一次容量翻倍就泄漏一个 buffer（dropprobe a16 实测扩容后旧块 `block_is_owned` 仍为 1）；现在元素搬完之后 `vec_release(previous)` 释放旧块（元素所有权已转移，只释放内存、不再析构元素），`lib.ql` 345→355 行（`pub fn` 仍 12 + 10），项目例 `176_sync_vec_grow_frees_old_buffer` 覆盖 1000 次 push / 9 次扩容（exit 42）。
 > 2026-12-07 `std.memory.Box[T]` 所有权契约修正（dropprobe 已确认的 p03 / p04 缺陷）：`box_get` 从值返回改为**只借** `-> *mut T`（不再把载荷复制出第二个所有者），`box_set` 覆盖前先析构旧值，新增 `box_take`（搬走所有权、恰好一次）/ `box_take_default`（换入新值并交回旧值）/ `box_free`（析构载荷一次 + `block_is_owned` 闸门），`box_release` 保留为同义旧名，删掉暴露裸指针的 `box_pointer`；`std.memory` 254→363 行、`pub fn` 17→19（0 方法）。两笔合并后全 workspace 复测（2026-12-07 22:17，`Get-Content` + `^pub fn` / `^\s+pub fn` 口径）：**21 个包合计 9067 行 / 373 个 `pub fn` = 209 个自由函数 + 164 个方法**。smoke 覆盖加在既有 `std.array/tests/smoke.ql` 与 `std.memory/tests/smoke.ql`（测试文件数仍 21）；项目例 `176_memory_box_ownership`（项目态，exit 42）；设计裁决见 `docs/design/stdlib-api.md` §3.2。本轮写入由仓库统一验证流水串行复跑。
+
+> 2026-12-07 末次复测（patterns / S1 合并后，HEAD `f54e4edf`）：`stdlib/qlang.toml` 21 个包 + `stdlib/examples/starter`；`packages/*/src/lib.ql` 合计 **9067** 行、**373 个 `pub fn` = 209 自由 + 164 方法**、20 个 smoke 文件共 5004 行；`ql test stdlib` **30 passed / 0 failed**、`project emit-interface --check` **22 个 `ok interface`**、`check --sync-interfaces` **23 行 `ok:`**、`ql check stdlib` 退出 0；签入 `.qi` 共 **22 个**。
 
 > 历史：2026-12-06（S4.0：新增 `std.chan` / `std.atomic` / `std.thread` 三个包与 ABI v1.3 运行时链接说明；同日错误契约 `code()`、文档纠偏与 S5.0 平台说明也已合入）
 
@@ -113,7 +115,7 @@
 
 ### `std.io` / `std.strconv` / `std.hashmap`
 
-失败一律走 `Result[T, <Domain>Error]`，不用 `-1` 哨兵、不用 `(T, Bool)`、不用 `Int` 状态码；每个包只有**一个**自己的错误枚举（`IoError` / `ParseError` / `MapError`），错误里不塞 errno，需要区分就自己拿 `match` 分支，取退出码用枚举上的 `code` 方法。四个错误枚举的 `code` 取值表与“为什么是枚举而不是整数”的裁决见 `docs/design/stdlib-error-contract.md`（2026-12-06 落地：`io` / `strconv` / `hashmap` / `string` 各一个 `code(&self) -> Int`，0 留给成功，数值一经发布只增不改）。
+失败一律走 `Result[T, <Domain>Error]`，不用 `-1` 哨兵、不用 `(T, Bool)`、不用 `Int` 状态码；每个包只有**一个**自己的错误枚举（`IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError`），错误里不塞 errno，需要区分就自己拿 `match` 分支，取退出码用枚举上的 `code` 方法。五个错误枚举（`IoError` / `ParseError` / `MapError` / `CapacityError` / `FsError`）的 `code` 取值表与“为什么是枚举而不是整数”的裁决见 `docs/design/stdlib-error-contract.md`（2026-12-06 落地前四个，2026-12-07 加 `FsError`；0 留给成功，数值一经发布只增不改）。
 
 - `std.io`：`open(path, mode) -> Result[File, IoError]`；`File` 是唯一的所有者，`is_open` / `read` / `write` / `seek` / `size` 都是 `&self` 方法（`let` 绑定就能连续调用）、`close(move self) -> Result[Int, IoError]` 是唯一的消耗动作，自由函数 `close_file(file) -> Result[Int, IoError]` 保留（体内就是 `file.close()`），析构也会关同一个文件；`read_file -> Result[String, IoError]`（字节数就是 `String` 的长度，失败分支交回的是字面量 `""`，**不能**再交给 `free_string`）、`write_file -> Result[Int, IoError]`（写出的字节数）；`remove_file` / `rename_file` / `create_dir` / `remove_dir` 只在失败时有话说，成功臂是 `Result.Ok(())`，所以回 `Result[Void, IoError]`。`exists(path) -> Bool` 仍是「有没有」的查询，`is_open` 只作诊断。
 - `std.strconv`：`format_int` / `format_hex` / `format_u64` / `format_u64_radix` 把整数打成十进制/给定进制的**新 `String`**（调用方 `free_string` 释放；有符号入口负责 `-` 与最小负数，无符号入口不带符号，进制只收 `2..=36`、越界按十进制）；`parse_int` / `parse_int_radix -> Result[Int, ParseError]`，`ParseError` 区分 `Empty` / `Sign` / `Digit(byte)` / `Overflow` / `BadRadix`。
@@ -283,14 +285,14 @@ use std.test.assert_eq as assert_eq
 .\target\debug\ql.exe test stdlib
 ```
 
-四条都应退出 0。**2026-12-07 实测**：`check --sync-interfaces` **23 行 `ok:`**（21 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **21 个 `ok interface`**；不带 `--link-input` 的 `test stdlib` 是 **29 passed、0 failed**（28 + S5.3a 给 `std.mmio` 加的 1 个 smoke；运行时静态库自动链接）。`ql check stdlib` 退出 0。
+四条都应退出 0。**2026-12-07 实测**：`check --sync-interfaces` **23 行 `ok:`**（21 个包的 `src/lib.ql` + starter 的 `lib.ql` 与 `main.ql`）、0 error；`project emit-interface --check` **22 个 `ok interface`**；不带 `--link-input` 的 `test stdlib` 是 **30 passed、0 failed**（21 个包各自的 smoke 加 starter 的 1 个用例；S4.3 的 28 → S5.3a 的 29 → 计入 `std.env` 后 30；运行时静态库自动链接）。`ql check stdlib` 退出 0。
 单独跑一个包要带 `--package`，否则会把整个 workspace 的 smoke 一起跑：
 
 ```powershell
 .\target\debug\ql.exe test stdlib/packages/core --package std.core
 ```
 
-不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（29 passed；运行时静态库自动链接）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
+不带 `--package` 的 `ql test stdlib/packages/core` 只跑该包目录下的 smoke（**2026-12-06 实测**：`1 passed; 0 failed`）；要跑整个 workspace 用 `ql test stdlib`（30 passed；运行时静态库自动链接）。写作时记的 `1 passed; 10 failed` 是“其余包依赖 `core` 的 `.qi` 而这条路径不带 workspace 解析”那个状态，今天已不复现。
 
 `unwrap` / `expect` / `unwrap_ok` / `expect_ok` 在失败分支调 `extern "c" fn exit`。`std.option` 把它声明为 `pub extern "c" fn exit(code: Int)`，所以消费方不必自己声明；`std.result` 保持私有（两个直接依赖不能导出同名符号），只调 `std.result` 取值族的程序要在自己的源码里写一份 `extern "c" fn exit(code: Int)`。
 
