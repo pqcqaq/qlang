@@ -20,6 +20,48 @@ pub fn parse_interface_source(source: &str) -> Result<Module, Vec<ParseError>> {
 }
 
 fn parse_with_mode(source: &str, mode: ParseMode) -> Result<Module, Vec<ParseError>> {
+    match parse_on_parser_stack(|| parse_with_mode_inner(source, mode)) {
+        Some(module) => module,
+        // Could not reserve a parser thread; retry on the caller's stack so an
+        // environment failure is not reported as an input error.
+        None => parse_with_mode_inner(source, mode),
+    }
+}
+
+/// Stack reservation for the recursive-descent parse.
+///
+/// [`MAX_NESTING_DEPTH`] bounds how deep the parser recurses, but the frames of
+/// a single nesting level are large in unoptimized builds: measured on x86_64
+/// debug, one nested expression costs ~20 KiB and one nested block ~35 KiB, so
+/// input the parser is supposed to *accept* can still need several MiB.
+/// A Windows process' main thread only gets a 1 MiB reservation (and tests run
+/// on similarly sized threads), so a caller cannot be assumed to have enough.
+/// Parsing therefore happens on a thread with an explicit reservation, which
+/// makes the crash threshold independent of the caller's stack; the depth guard
+/// keeps the worst case far below it (64 levels x ~40 KiB < 3 MiB).
+///
+/// Returns `None` only when the thread could not be created.
+fn parse_on_parser_stack<T: Send>(body: impl FnOnce() -> T + Send) -> Option<T> {
+    const PARSER_STACK_SIZE: usize = 8 * 1024 * 1024;
+
+    std::thread::scope(|scope| {
+        let spawned = std::thread::Builder::new()
+            .name("ql-parser".to_owned())
+            .stack_size(PARSER_STACK_SIZE)
+            .spawn_scoped(scope, body);
+        match spawned {
+            Ok(handle) => match handle.join() {
+                Ok(result) => Some(result),
+                // Preserve normal panic behaviour (and `catch_unwind` based
+                // callers) instead of swallowing a parser bug.
+                Err(payload) => std::panic::resume_unwind(payload),
+            },
+            Err(_) => None,
+        }
+    })
+}
+
+fn parse_with_mode_inner(source: &str, mode: ParseMode) -> Result<Module, Vec<ParseError>> {
     let (tokens, lex_errors) = lex(source);
     if !lex_errors.is_empty() {
         return Err(lex_errors
