@@ -519,6 +519,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ql-frontend-oracle"
+version = "0.1.0"
+dependencies = [
+ "ql-ast",
+ "ql-hir",
+ "ql-lexer",
+ "ql-parser",
+ "ql-span",
+]
+
+[[package]]
 name = "ql-hir"
 version = "0.1.0"
 dependencies = [

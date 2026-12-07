@@ -18,6 +18,7 @@ members = [
     "crates/ql-codegen-llvm",
     "crates/ql-project",
     "crates/ql-cli",
+    "crates/ql-frontend-oracle",
 ]
 resolver = "2"
 

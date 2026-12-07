@@ -1,0 +1,18 @@
+[package]
+name = "ql-frontend-oracle"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "ql-frontend-oracle"
+path = "src/main.rs"
+
+[dependencies]
+ql-span.workspace = true
+ql-ast.workspace = true
+ql-lexer.workspace = true
+ql-parser.workspace = true
+ql-hir.workspace = true
