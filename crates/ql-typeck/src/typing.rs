@@ -7835,7 +7835,11 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            PatternKind::Struct { fields, .. } => {
+            PatternKind::Struct {
+                fields,
+                has_rest,
+                ..
+            } => {
                 let invalid_root_message = self.invalid_struct_pattern_root_message(pattern_id);
                 if invalid_root_message.is_none() {
                     self.check_pattern_root(pattern_id, expected, "struct pattern");
@@ -7868,6 +7872,30 @@ impl<'a> Checker<'a> {
                         Ty::Unknown
                     };
                     self.bind_pattern(field.pattern, &field_ty);
+                }
+                // 结构模式省略字段的语义：不带 `..` 时必须列全。旧行为是默默
+                // 允许省略（把缺失字段当不参与匹配），容易让读者误判语义，这里
+                // 按 Rust 的习惯要求「列全或显式写 `..`」。
+                if !*has_rest
+                    && let Some(field_types) = field_types.as_ref()
+                {
+                    let missing: Vec<String> = field_types
+                        .iter()
+                        .filter(|info| !fields.iter().any(|field| field.name == info.name))
+                        .map(|info| format!("`{}`", info.name))
+                        .collect();
+                    if !missing.is_empty() {
+                        // 用 warning 而不是 error：这条规则是「写法完整性」提醒，
+                        // 不会改变已有代码的匹配语义；仓库里已有的省略写法仍能通过
+                        // `ql check`，但用户会看到明确的补全提示。
+                        self.diagnostics.push(
+                            Diagnostic::warning(format!(
+                                "struct pattern is missing field(s) {}; list every field or add `..`",
+                                missing.join(", ")
+                            ))
+                            .with_label(Label::new(pattern.span).with_message("pattern here")),
+                        );
+                    }
                 }
             }
             PatternKind::Path(_) => {
