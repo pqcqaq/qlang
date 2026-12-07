@@ -134,6 +134,11 @@ impl Parser {
             _ => {
                 if is_async || is_unsafe {
                     self.error_here("expected `fn` after item modifier");
+                } else if let Some(suggestion) = self.item_keyword_suggestion() {
+                    let found = self.current().text.clone();
+                    self.error_here(&format!(
+                        "expected item declaration, found `{found}`: did you mean `{suggestion}`?"
+                    ));
                 } else {
                     self.error_here("expected item declaration");
                 }
@@ -823,4 +828,56 @@ impl Parser {
             TypeExprKind::Named { path, args },
         ))
     }
+
+    /// Closest item-start keyword when a top-level word looks like a typo of
+    /// one; used to turn "expected item declaration" into a suggestion.
+    fn item_keyword_suggestion(&self) -> Option<&'static str> {
+        if self.current().kind != TokenKind::Ident {
+            return None;
+        }
+        const ITEM_KEYWORDS: &[&str] = &[
+            "fn", "const", "static", "type", "opaque", "struct", "data", "enum", "trait", "impl",
+            "extend", "extern", "pub", "unsafe",
+        ];
+        let word = self.current().text.as_str();
+        ITEM_KEYWORDS
+            .iter()
+            .copied()
+            .map(|keyword| (edit_distance(word, keyword), keyword))
+            .filter(|(distance, keyword)| *distance > 0 && *distance <= typo_budget(keyword))
+            .min_by_key(|(distance, _)| *distance)
+            .map(|(_, keyword)| keyword)
+    }
+}
+
+/// How many edits a keyword of this length may be away from a typed word before
+/// suggesting it stops being plausible.
+fn typo_budget(keyword: &str) -> usize {
+    if keyword.chars().count() <= 3 {
+        1
+    } else {
+        2
+    }
+}
+
+/// Plain Levenshtein distance over chars; inputs are keywords and single words,
+/// so the quadratic table stays tiny.
+fn edit_distance(left: &str, right: &str) -> usize {
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    let mut current = vec![0usize; right.len() + 1];
+
+    for (row, left_char) in left.iter().enumerate() {
+        current[0] = row + 1;
+        for (column, right_char) in right.iter().enumerate() {
+            let substitution = previous[column] + usize::from(left_char != right_char);
+            current[column + 1] = (previous[column + 1] + 1)
+                .min(current[column] + 1)
+                .min(substitution);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+
+    previous[right.len()]
 }
