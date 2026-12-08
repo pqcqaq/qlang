@@ -340,6 +340,8 @@ impl Parser {
                 | TokenKind::Bang
                 | TokenKind::Tilde
                 | TokenKind::Minus
+                | TokenKind::Star
+                | TokenKind::Amp
         )
     }
 }
