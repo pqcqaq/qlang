@@ -35,6 +35,9 @@ T1	tests/ui/drop_impl_generic_parameter.ql
 T1	tests/ui/drop_impl_receiver_not_move_self.ql
 T1	tests/ui/drop_move_enum_payload.ql
 T1	tests/ui/drop_move_enum_payload_generic.ql
+T1	tests/ui/drop_move_field_of_exclusive_receiver.ql
+T1	tests/ui/drop_move_field_of_shared_receiver.ql
+T1	tests/ui/drop_move_field_of_var_self.ql
 T1	tests/ui/drop_move_out_of_self.ql
 T1	tests/ui/drop_move_self_forwarded_from_var_self.ql
 T1	tests/ui/drop_move_self_returned_from_shared_receiver.ql
@@ -444,6 +447,7 @@ T3	stdlib/packages/io/std.io.qi
 T3	stdlib/packages/io/tests/async_flush.ql
 T3	stdlib/packages/io/tests/free_string_refusal.ql
 T3	stdlib/packages/io/tests/long_path.ql
+T3	stdlib/packages/io/tests/scope_drop.ql
 T3	stdlib/packages/io/tests/smoke.ql
 T3	stdlib/packages/memory/src/lib.ql
 T3	stdlib/packages/memory/std.memory.qi
