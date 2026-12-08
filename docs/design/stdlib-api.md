@@ -559,7 +559,7 @@ pub fn box_free[T](boxed: Box[T]) -> Int       // 析构载荷一次 + 存活块
 
 `box_release` 保留为 `box_free` 的同义旧名；`box_pointer` 删除（借地址已由 `box_get` 承担）。
 
-**为什么是借用指针而不是回调 `with(f: (T) -> R)`**：（i）回调要跨包传递函数值并实例化新的泛型结果类型 `R`，跨包泛型桥今天只对「已镜像的 pub 表面」有实测证据，闭包 ABI（16B `{code, env}`）在泛型体复制路径上没有实测；（ii）`*mut T` 借用与 `std.array.Vec.get` 的既有形状一致（越界回空指针、读值由调用方 `unsafe` 读），调用点迁移是机械的；（iii）借用不引入新类型、不改 ABI，`.qi` 只是把 `-> T` 换成 `-> *T`。代价：读值必须写 `unsafe { *pointer }`，且借出的指针在 `box_set` / `box_free` 之后失效——与「拿地址」的既有语义一致。运行时验收：`packages/memory/tests/smoke.ql` 的 `box_ownership_level`（带 `Drop` 的载荷把每次析构编码成日志，并用 `block_is_owned` 断言 get/set/take/free 序列后进程仍存活）与项目例 `176_memory_box_ownership`（跨包，exit 42）。
+**为什么是借用指针而不是回调 `with(f: (T) -> R)`**：（i）回调要跨包传递函数值并实例化新的泛型结果类型 `R`，跨包泛型桥今天只对「已镜像的 pub 表面」有实测证据；闭包 ABI（16B `{code, env}`）进入**泛型回调面**（泛型体复制 + 捕获闭包作实参）已有可执行例覆盖——`190_sync_array_any_all_captured_callback.ql`（内联 `any`/`all` 泛型体，捕获标量/定长数组的 `(T) -> Bool` 回调，短路以 poison + `exit` 观测）、`191_sync_option_map_chained_callback.ql`（`Option.map` 两层链式 `(T) -> U`，Some/None 两路）、`192_sync_result_map_ok_callback.ql`（`Result.map_ok` 的 Ok/Err 两路）、`193_sync_hashmap_new_callback_hooks.ql`（结构体的四个函数类型字段 + `HashMap.new` 五参回调形状），四例都 exit 42；仍缺的是**跨包**把闭包值当实参、并在新包里实例化泛型结果类型这条组合（包内 hook 目前只有命名函数的证据，`stdlib/packages/hashmap/tests/smoke.ql:551`）；（ii）`*mut T` 借用与 `std.array.Vec.get` 的既有形状一致（越界回空指针、读值由调用方 `unsafe` 读），调用点迁移是机械的；（iii）借用不引入新类型、不改 ABI，`.qi` 只是把 `-> T` 换成 `-> *T`。代价：读值必须写 `unsafe { *pointer }`，且借出的指针在 `box_set` / `box_free` 之后失效——与「拿地址」的既有语义一致。运行时验收：`packages/memory/tests/smoke.ql` 的 `box_ownership_level`（带 `Drop` 的载荷把每次析构编码成日志，并用 `block_is_owned` 断言 get/set/take/free 序列后进程仍存活）与项目例 `176_memory_box_ownership`（跨包，exit 42）。
 
 ### 3.3 `std.core`：16 → 0
 

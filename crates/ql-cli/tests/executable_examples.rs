@@ -919,6 +919,47 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/187_sync_projection_reassign_drops_old_value.ql",
             expected_exit: 42,
         },
+        // S1 sync callback surface: closures capturing a scalar / fixed array
+        // are passed as the callbacks of the inlined `std.array.any` /
+        // `std.array.all` generic bodies. `any` must stop on the first hit and
+        // `all` on the first miss; because HEAD closures cannot capture
+        // pointers or `var` locals, the unvisited tail element is a poison that
+        // `exit`s with a deterministic non-42 code if the short-circuit is
+        // missed.
+        ExecutableExampleCase {
+            name: "sync_array_any_all_captured_callback",
+            source_relative: "ramdon_tests/executable_examples/190_sync_array_any_all_captured_callback.ql",
+            expected_exit: 42,
+        },
+        // S1: two chained `std.option.Option.map` calls whose callbacks capture
+        // a scalar and a fixed array. The Some route applies them and produces
+        // 42; on the None route both callbacks are replaced by guards that
+        // `exit` a non-42 code, so a `map` that wrongly applies a callback to
+        // `None` is caught instead of silently passing.
+        ExecutableExampleCase {
+            name: "sync_option_map_chained_callback",
+            source_relative: "ramdon_tests/executable_examples/191_sync_option_map_chained_callback.ql",
+            expected_exit: 42,
+        },
+        // S1: `std.result.Result.map_ok` on both routes. Ok applies a callback
+        // capturing a fixed array / a scalar and yields 42; Err must invoke the
+        // callback zero times and keep error value 7, so the Err callback is a
+        // guard that `exit`s a non-42 code if it runs.
+        ExecutableExampleCase {
+            name: "sync_result_map_ok_callback",
+            source_relative: "ramdon_tests/executable_examples/192_sync_result_map_ok_callback.ql",
+            expected_exit: 42,
+        },
+        // S1 hashmap callback surface: a mirror of `HashMap.new`'s five
+        // parameter shape (four callback hooks stored in function-typed struct
+        // fields, floor-8 / round-up-to-power-of-two capacity) is built from
+        // capturing closures and every hook is invoked through `&self`; the real
+        // `HashMap[K, V]` is generic but only importable inside its package.
+        ExecutableExampleCase {
+            name: "sync_hashmap_new_callback_hooks",
+            source_relative: "ramdon_tests/executable_examples/193_sync_hashmap_new_callback_hooks.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
