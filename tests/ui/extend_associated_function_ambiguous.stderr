@@ -1,0 +1,3 @@
+error: tests/ui/extend_associated_function_ambiguous.ql:18:16: ambiguous associated function `make` on type `Pair`; multiple matching functions found
+      let pair = Pair.make()
+                 ^^^^^^^^ associated function access here

@@ -1,0 +1,3 @@
+error: tests/ui/operator_protocol_arithmetic_result_type_mismatch.ql:18:31: call argument has type mismatch: expected `Int`, found `Bool`
+      let total: Int = plus_one(a + b)
+                                ^^^^^ expression here

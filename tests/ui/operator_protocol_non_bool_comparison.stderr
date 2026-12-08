@@ -1,0 +1,4 @@
+error: tests/ui/operator_protocol_non_bool_comparison.ql:12:12: operator protocol method `op_lt` must return `Bool` for `<`, found `Int`
+      return a < b
+             ^^^^^ expression here
+  note: comparison operators produce a boolean; change the return type of `op_lt` to `Bool`

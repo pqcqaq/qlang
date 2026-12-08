@@ -1,0 +1,3 @@
+error: tests/ui/trait_bound_not_satisfied.ql:15:18: type `Value` does not implement `Named`, which the bound on `T` requires
+      return shout(value)
+                   ^^^^^ argument has no matching `impl`
