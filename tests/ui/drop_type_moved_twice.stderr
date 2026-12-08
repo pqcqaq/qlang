@@ -1,0 +1,10 @@
+error: tests/ui/drop_type_moved_twice.ql:19:9: local `a` was used after move
+      let c = a
+          ^ use here
+      let b = a
+          ^ consumed here because the type has a `Drop` implementation and is not copyable
+error: tests/ui/drop_type_moved_twice.ql:21:13: local `b` was used after move
+      let m = consume(b)
+              ^^^^^^^^ use here
+      let n = consume(b)
+              ^^^^^^^^ consumed here because the type has a `Drop` implementation and is not copyable
