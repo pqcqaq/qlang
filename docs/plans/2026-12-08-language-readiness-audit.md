@@ -80,7 +80,7 @@
 |---|---|---|
 | 前端 oracle 语料 | **917 文件**（895 `.ql` + 22 `.qi`）× 4 stage = **3668 用例**；T0 128 项（B44 时点为 904/3616；2026-12-09 先后刷新 908→913→914→917，并入 QFW wire.ql、闭包 S1 四例与闭包体 helper 例 194） | `tools/frontend-diff.ps1`，逐字节；B44 在 904 口径 3616/3616 全绿（94.1s）；908 口径由 B48 复验 3632/3632；917 口径由 B52 终验 |
 | cargo 集成测试（ql-cli） | **240 个 `.rs` 测试文件**（2026-12-08 盘面计数） | `cargo test -p ql-cli`；**B44 `--bin ql` 409/409 全绿**（B38b 393 的续测） |
-| UI 负例 | **62 对** `.ql`+`.stderr`（含 dropcopy 2 对、G18 varself 3 对） | `tests/ui` 逐字节；check-baseline ui=97（include-UI=435） |
+| UI 负例 | **63 对** `.ql`+`.stderr`（含 dropcopy 2 对、G18 varself 3 对、go-closure 1 对） | `tests/ui` 逐字节；check-baseline ui=99（include-UI=437） |
 | IR golden | **144 个 `.ll`**（142 pass + 2 bare；含 g7b projection golden） | `codegen_p2.rs` 9 对 + `codegen_reassign_drop_old_value_ir` 2 个 |
 | 可执行回归 | **170 个 `.ql`**（execp2 6 + unixapi 2 + `187_sync_projection_reassign_drops_old_value`） | 退出码 + expected_exit（B44 干净 worktree 4/4，118.98s） |
 | stdlib 冒烟 | **40 个** | `ql test stdlib`（B44 40/40） |
