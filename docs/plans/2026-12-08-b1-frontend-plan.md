@@ -9,9 +9,9 @@
 
 B1 出口 = 同一 Qlang 前端（`selfhost/frontend`）在冻结语料上逐字节复刻 Rust 前端：
 - 4 个 stage 输出与 `ql-frontend-oracle` 的 QLFE 1 文本**逐字节一致**：`tokens` / `span` / `ast` / `hir`；
-- T0 语料（24 文件，主仓当前口径）每 PR 必绿；T1 每日、T2 nightly、T3/T4 release 前全量（§3）；
+- T0 语料（31 文件，主仓当前口径）每 PR 必绿；T1 每日、T2 nightly、T3/T4 release 前全量（§3）；
 - 同一输入两次运行的 QLFE sha256 相同（确定性）；
-- `ql test selfhost\frontend\` 全绿（F1 修复后才有意义，见 task-284）。
+- `ql test selfhost\frontend\` 全绿（F1 修复完成后已达成，见 task-284/f1recur）。
 
 ## 2. QLFE 1 格式（§4.2，以 `crates/ql-frontend-oracle/src/dump.rs` 为准）
 
@@ -32,40 +32,39 @@ END
 - META sha256 由 `5c9f6ef3` 起是真实摘要（此前为全零占位）。
 - 每个 stage 的输出集合：tokens=TRIV+TOK+lexer diag；span=TRIV+TOK（含 span 修正）；ast=TRIV+TOK+NODE+parse diag；hir=HIR NODE（`--stage hir`，oracle 已实现，qlf 待接，task P2-10）。
 
-## 3. 语料与验收闸（数字为 2026-12-08 实测）
+## 3. 语料与验收闸（数字为 2026-12-08 T4 通过时实测）
 
-`tools/frontend-corpus.txt` 当前 **849** 条目；T0 **24**（6 个 `fixtures/parser` + 9 个 `selfhost/frontend/src` + 9 个 `selfhost/frontend/tests`）。
-分层（审计口径）：T0 24 / T1 42（parser 负例 `.stderr`）/ T2 295 / T3 94 / T4 394，合计 849。待冻结新增 4 条（`parser_type.ql`、`hir.ql`、`hir_test.ql`、`parser_type_test.ql`）→ 853/T0 28（需 lead 批准后 `-Update` 并提交 lock）。
+`tools/frontend-corpus.txt` 当前 **863 条**（`841 .ql` + `22 .qi`，sha256 见 `tools/frontend-corpus.lock`）；T0 **31**（6 个 `fixtures/parser` + 13 个 `selfhost/frontend/src` + 12 个 `selfhost/frontend/tests`）。
+分层：T0 31 / T1 47 / T2 295 / T3 96 / T4 394，合计 863；`frontend-diff -Tier all -Stage all` 选中 **3452 项**（863×4）。
 
 | 闸 | 语料 | 门 |
 |---|---|---|
-| T0 | 24（每 PR） | 4 stage 逐字节 0 差异 + 确定性 |
-| T1 | 42 | tokens/ast 0 差异 + 诊断逐字节 42/42 |
+| T0 | 31（每 PR） | 4 stage 逐字节 0 差异 + 确定性 |
+| T1 | 47 | tokens/ast 0 差异 + 诊断逐字节 47/47 |
 | T2 | 295 | ast/hir 0 差异 |
-| T3 | 94 | ast/hir 0 差异 |
+| T3 | 96 | ast/hir 0 差异 |
 | T4 | 394 | `-Stage all` 0 差异，known 表必须为空 |
 
-## 4. 切片状态（main 视角，截至 2026-12-08 09:20）
+**2026-12-08 12:56 实测**：T4 = **3452/3452 PASS、diff 0 / known 0 / error 0**（85.1s，qlf `3ffc876e…`，HEAD `9518e509`）；T1 `.stderr` 47/47 EXACT；`ql test stdlib` 32/32、`ql test selfhost/frontend` 12/12、`ql check selfhost/frontend` 0 error。判定行与日志见 decisions doc §3 与 `F:\qlang-patches\tester\B36_gate\`。
+
+## 4. 切片状态（main 视角，截至 2026-12-08 12:56，T4 通过）
 
 | 切片 | 证据 | 状态 |
 |---|---|---|
-| S0 oracle | `crates/ql-frontend-oracle` 6 stage、`--root/--tier/--mode`；basic.ql HIR 15900B/138 nodes | ✅ |
-| S1 corpus/diff | `tools/frontend-diff.ps1`；corpus 849 已冻结 sha256 | 🟡 脚本 `Argument types do not match`/无 report.json（task-287） |
-| L1 span | 16/16 字节一致（30–53ms） | ✅ |
-| L2 token | 16/16 一致；parser.ql 104.3s（span.ql:190 locate O(n²)） | ✅ 正确性 / ❌ 性能（task-289） |
-| L3 lexer | lexer_test exit 6 且零输出 | 🟡 |
-| L4 字面量 | 分支 `l4-lex-strings`（154a9cbb） | 🟡 未合 |
-| P1/P2 parser | parser.ql 4552 行；break/continue 强制分号已修（`9d1ab7d1`） | 🟡 待 tester 复核（task-288） |
-| P3 类型 parser | parser_type.ql 1300 行、28 cases，lib.ql 导出 16 wrapper | 🟡 parser_type_test exit 8（静默） |
-| P3w 全接线 | parser.ql 中 `type_parser_` 0 次；12 处 scan 占位 `parser.ql:1137/1181/1483/1576/1583/1645/1652/1731/1845/1851/1880/2154` | ❌ 未开工（P1-5） |
-| AST 全量 | ast-full 已合；`ast_stage_test.ql` 因 `StringView.order` bridge group import 编译失败 | ❌（P1-6/P1-7） |
-| H1a arena | `hir.ql` 2076 行/7 arena（h1a-hir-arena e7801feb） | ✅ 静态核验 |
-| H1w 包根 | lib.ql +369 行/71 wrapper | ✅ build 过 |
-| H1b lowering | `h1b-hir-lower` 分支 `lower.ql` 2601 行，base 旧（相对 main 删 7564 行） | ❌ 需 rebase + 编译（P2-9） |
-| HIR dump/schema | qlf `--stage hir` 未接；无 hir_dump.ql | ❌（P2-10） |
-| main 接线 | main.ql 3/4 stage；无 `--root/--tier/--mode`；绝对路径产 0 字节 `F`（dump.ql:269/296） | 🟡（P0-1） |
-| F1 测试 wrapper | 同名再导出 wrapper 自递归（task-256） | 🟡 task-284 在修 |
+| S0 oracle | `crates/ql-frontend-oracle` 6 stage、`--root/--tier/--mode` | ✅ |
+| S1 corpus/diff | `tools/frontend-diff.ps1` + report.json；corpus 863 冻结 sha256 | ✅ |
+| L1 span | T0 全绿（16/16 起，final 31/31） | ✅ |
+| L2 token | T0 全绿；parser.ql tokens 由 spanperf `da630b3e` 去 O(n²) | ✅ |
+| L3 lexer | `ql test selfhost/frontend` lexer_test 绿 | ✅ |
+| L4 字面量 | `l4-lex-strings`（`154a9cbb`）已合 | ✅ |
+| P1/P2 parser | parser.ql 全量 + parser_test 绿（`9d1ab7d1`、parser3 `d1bc9080`） | ✅ |
+| P3 类型 parser | p3wire `8c18a499` 接线；parser_type_test 绿 | ✅ |
+| AST 全量 | aststage `71788e1b`/`094d682e`/`9d1ab7d1`；AST T0 31/31 | ✅ |
+| H1–H4 HIR | hir.ql/hir_dump.ql/lower.ql 全合；HIR 31/31 T0、T4 全绿（`fb3015b6`…`dbc2652e`） | ✅ |
+| main 接线 | main.ql 四 stage + `--root/--tier/--mode`（qlftools `7c0ed2f6`） | ✅ |
+| F1/F2 测试 | f1recur `6f1e5812` 等；`ql test selfhost/frontend` 12/12 | ✅ |
 
+**T4 收口链（2026-12-08）**：HIR 差分 `a2f961d5`→`0e6171cb`（T0 hir 31/31）→`fb3015b6`（ast 全量 93/93）→ 全语料归因（302 diff/26 error）→ B33 收口（hirtest `f066ff5c`、parser3 `d1bc9080`+`a229d5b4`、hirid `478aa378`、enum extern `dbc2652e`、stdlib 长路径 `b0bfc81d`+`9518e509`、语料 `2c6a9dfc`）→ T4 3452/3452。
 ## 5. 历史切片标签映射
 
 旧 plan 的 A0–A2/I1/G* 标签在仓库内无定义；按分支/提交/文档还原如下（以证据为准）：
@@ -79,24 +78,9 @@ END
 | G2 | 宿主栈门禁（release 16MiB、depth 100000） | decisions doc §5 修订行；分支 `g2-host-stack` |
 | G3 | 「返回 droppable 局部」检查点 | `docs/design/ownership.md:138`（已修） |
 
-## 6. 缺口 → 任务（2026-12-08 审计派单）
+## 6. 缺口 → 任务（2026-12-08 T4 通过后的状态）
 
-| 缺口 | 任务/状态 |
-|---|---|
-| F1 wrapper 自递归 | task-284（f1recur 在写） |
-| ui 负例偏科 | task-285（testui） |
-| 8 孤儿 IR fixture + 4 条 exit-0 断言 | task-286（closurereg，已提交 `e446ad62`，待 tester bless） |
-| qlf `--root/--stage` + diff harness report | task-287（qlftools） |
-| AST 残差（break/continue、where、unsafe-RHS） | task-288（astdiff，已提交 `9d1ab7d1`，待 tester 复核） |
-| tokens 性能 O(n²) | task-289（spanperf） |
-| 静默跳过 268/909 测试、12 处 #[ignore]、T0–T4 未进 cargo、oracle 无 golden | 待派（audit-tests B1-1..B1-5、G-1..G-4） |
-| P3w 接线（12 占位） | 待派（P1-5，中 3–4d） |
-| AST 全量收尾 + bridge group import | 待派（P1-6/P1-7） |
-| H1b rebase + 编译 | 待派（P2-9，大 5–8d） |
-| H2/H3 hir_dump + `--stage hir` | 待派（P2-10，大 4–6d） |
-| 冻结 golden 入库 + CI 离线门 | 待派（P2-12） |
-| `ql test --stack-size/--link-arg` | 待派（P2-11） |
-
+B1 范围全部收口（T0–T4 全绿、自举测试 12/12）。剩余为范围外/后续：**B1.5** bridge 拆除（DP1，5–8 人日，B1 完成后评估）、**B2** 默认前端替换；以及 B1 不做项：Unicode 标识符、闭包、trait solver、effect system、`ql fmt` 输出保真。工具缺陷登记（未修）：`ql build` 失败残留 `<源名>.<纳秒>.codegen.ll/.obj`、`ql test` 不接受 `--link-arg`。
 ## 7. 工作约定（现行）
 
 1. **唯一编译/验收者 tester**：作者零编译（禁 cargo/rustc/ql build）；每片合入前 tester 按任务书命令逐条验、报告贴 verbatim。

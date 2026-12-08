@@ -11,7 +11,7 @@
 | 档位 | 内容 | 验收 |
 | --- | --- | --- |
 | B0 标准库自举 | `stdlib` 全部用 Qlang 写成，不再依赖 Rust 侧桥接 | `ql test stdlib --link-input <libql_runtime.a>` 全绿，且 16 个包的 `src/lib.ql` 覆盖现有 public API |
-| B1 前端自举 | `ql-lexer`、`ql-parser`、`ql-hir` 三步用 Qlang 重写 | 用 Qlang 版前端解析 `fixtures/parser/` 与 `crates/` 下全部回归语料，结果与 Rust 版逐字节一致 |
+| B1 前端自举 | `ql-lexer`、`ql-parser`、`ql-hir` 三步用 Qlang 重写 | 用 Qlang 版前端解析 `fixtures/parser/` 与 `crates/` 下全部回归语料，结果与 Rust 版逐字节一致 **（✅ 2026-12-08 达成：T4 3452/3452）** |
 | B2 完全自举 | 前端加 typeck、MIR、codegen 全部用 Qlang 写 | stage1 由 Rust 版编译；stage2 由 stage1 编译；stage2 再编译自己能复现同一份产物 |
 
 B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表。B2 要等 B1 稳定。
@@ -201,6 +201,8 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 - 错误恢复：多处诊断累积，而不是遇到第一个错就停。
 
 出口标准：B1 档验收通过，即 Qlang 版前端与 Rust 版前端对同一语料输出一致。
+
+**已达成的记录（2026-12-08 12:56）**：B1 出口已通过。`selfhost/frontend` 的 4 个 stage（tokens/span/ast/hir）在冻结语料 863 条上对 `ql-frontend-oracle` 逐字节一致：`frontend-diff -Tier all -Stage all` = **3452/3452 PASS、0 diff / 0 known / 0 error**（qlf sha256 `3ffc876e…`，HEAD `9518e509`）；T1 `.stderr` 47/47；`ql test selfhost/frontend` 12/12、`ql test stdlib` 32/32。细节见 `docs/plans/2026-12-08-b1-frontend-decisions.md` §3 与 `docs/plans/2026-12-08-b1-frontend-plan.md` §3–§4。后续：B1.5 bridge 拆除、B2 默认前端替换。
 
 ### 阶段 C：能写编译器后端
 
