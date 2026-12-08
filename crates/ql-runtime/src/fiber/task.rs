@@ -15,6 +15,14 @@ use super::trap;
 /// 任务句柄里的调试魔数，用于尽早识破明显的野指针（不能识破释放后复用）。
 const TASK_MAGIC: u64 = 0x514C_5254_4153_4B30;
 
+/// 任务 `env` 缓冲的对齐。
+///
+/// codegen 的任务帧按语言 ABI 的标量/指针对齐写 `env`：最大标量（`i64`/指针）
+/// 与 16B callable 聚合（`{ ptr, ptr }`，S2 的 `go` 闭包帧）都只要求 8 字节，
+/// 捕获值按 `loadable_abi_layout` 逐个 `store`/`load` 时使用的对齐也不超过 8。
+/// 与 `thread::ENV_ALIGN`（阻塞 worker 的 env 缓冲）保持一致。
+const TASK_ENV_ALIGN: usize = 8;
+
 /// 暴露魔数给句柄校验使用。
 pub(crate) const fn task_magic() -> u64 {
     TASK_MAGIC
@@ -113,16 +121,26 @@ impl QlTask {
                 if env.is_null() {
                     trap::trap("qlrt_task_spawn: env is null but env_size > 0");
                 }
-                let layout = Layout::from_size_align(env_size, 1)
+                // 对齐必须覆盖 thunk 从任务帧载入的值：S2 的 `go` callable 帧
+                // 以 align 8 载入 16B callable，直接调用帧的标量/指针实参同样
+                // 不超过 8；`copy_nonoverlapping` 只搬字节，对齐由分配保证。
+                let layout = Layout::from_size_align(env_size, TASK_ENV_ALIGN)
                     .expect("env layout is valid non-zero size");
                 let dst = alloc(layout);
                 if dst.is_null() {
                     std::alloc::handle_alloc_error(layout);
                 }
+                debug_assert_eq!(
+                    dst as usize % TASK_ENV_ALIGN,
+                    0,
+                    "task env allocation must honour TASK_ENV_ALIGN"
+                );
                 ptr::copy_nonoverlapping(env, dst, env_size);
                 dst
             };
             let out_alloc_size = out_size.max(1);
+            // out 是 join/result 按结果类型的对齐读取的缓冲；16 覆盖当前 ABI 的
+            // 所有结果类型（含 16B 聚合），与栈分配对齐保持一致。
             let out_layout =
                 Layout::from_size_align(out_alloc_size, 16).expect("out layout is valid");
             let out = alloc(out_layout);
@@ -178,7 +196,7 @@ impl Drop for QlTask {
             if !self.env.is_null() {
                 dealloc(
                     self.env,
-                    Layout::from_size_align_unchecked(self.env_size, 1),
+                    Layout::from_size_align_unchecked(self.env_size, TASK_ENV_ALIGN),
                 );
             }
             if !self.out.is_null() {
@@ -216,5 +234,50 @@ unsafe fn fabricate_start_frame(task: *mut QlTask) {
         let mxcsr_slot = save_base.add(switch::MXCSR_SLOT_OFFSET) as *mut u32;
         *mxcsr_slot = switch::DEFAULT_MXCSR;
         task_ref.sp = save_base;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::stack::DEFAULT_STACK_SIZE;
+    use super::*;
+
+    /// 一个最小 thunk：测试只关心任务帧缓冲的分配，不真正调度。
+    extern "C" fn noop_thunk(_env: *mut u8, _out: *mut u8) {}
+
+    /// S2 的 `go` 闭包帧在任务帧里存一个 16B callable（`{ ptr, ptr }`，align 8），
+    /// thunk 按 align 8 载入它；env 分配必须满足这个对齐，否则 dock 住的
+    /// `load` 是未定义行为。out 是 join/result 按结果类型读取的缓冲，16 对齐
+    /// 覆盖当前 ABI 的所有结果类型（含 16B 聚合）。
+    #[test]
+    fn task_env_and_out_are_aligned_for_callable_frames() {
+        // 16B = 一个 callable 聚合；用 align 1 的数组证明对齐来自分配而不是入参。
+        let env = [0u8; 16];
+        let task = unsafe {
+            QlTask::create(
+                noop_thunk,
+                env.as_ptr(),
+                env.len(),
+                8,
+                DEFAULT_STACK_SIZE,
+                1,
+                0,
+            )
+        };
+        unsafe {
+            let task_ref = &*task;
+            assert_eq!(
+                task_ref.env as usize % TASK_ENV_ALIGN,
+                0,
+                "task env must be {TASK_ENV_ALIGN}-byte aligned"
+            );
+            assert_eq!(
+                task_ref.out as usize % 16,
+                0,
+                "task out must be 16-byte aligned"
+            );
+            // SAFETY: `create` 刚返回、尚未入队的任务由调用方独占，直接归还堆即可。
+            drop(Box::from_raw(task));
+        }
     }
 }
