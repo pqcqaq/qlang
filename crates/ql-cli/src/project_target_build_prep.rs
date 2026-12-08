@@ -23,6 +23,7 @@ use crate::dependency_bridge_public_export_wrappers::{
     render_public_dependency_function_export_wrappers_quiet,
 };
 use crate::package_sibling_merge::render_package_sibling_source_merge;
+use crate::test_unit_dependency_visibility::test_unit_imported_dependency_members;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PreparedProjectTargetBuild {
@@ -107,13 +108,16 @@ pub(crate) fn prepare_project_test_target_build(
     profile_overridden: bool,
     report_failure: bool,
 ) -> Result<PreparedProjectTargetBuild, u8> {
-    let selected_members =
+    let source = read_project_source_for_build(path, None, false, report_failure)?;
+    let mut selected_members =
         select_project_build_plan_root_members(workspace_members, &[manifest_path.to_path_buf()]);
+    let imported_dependency_members =
+        test_unit_imported_dependency_members(workspace_members, manifest_path, &source);
+    selected_members.extend(imported_dependency_members.iter().cloned());
     let build_plan =
         resolve_project_build_plan_members(workspace_members, &selected_members, command_label)?;
     let additional_link_inputs =
         project_test_link_inputs(&build_plan, dependency_options, profile_overridden);
-    let source = read_project_source_for_build(path, None, false, report_failure)?;
     let extra_type_requirements = match workspace_members
         .iter()
         .find(|member| normalize_path(&member.member_manifest_path) == normalize_path(manifest_path))
@@ -142,6 +146,19 @@ pub(crate) fn prepare_project_test_target_build(
         &source,
         report_failure,
     )?);
+    // A test file may import a workspace package the package under test does not
+    // reference; the declared-reference bridge above has nothing for it. Mirror
+    // those members like the package under test so imported values have local
+    // declarations, and link their libraries via the widened plan above.
+    for imported_member in &imported_dependency_members {
+        bridge_items.append_items(render_package_under_test_bridge_items(
+            command_label,
+            workspace_members,
+            &imported_member.member_manifest_path,
+            &source,
+            report_failure,
+        )?);
+    }
     bridge_items.append_items(render_local_generic_function_specializations(&source));
 
     Ok(PreparedProjectTargetBuild {

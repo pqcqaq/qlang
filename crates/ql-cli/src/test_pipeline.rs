@@ -10,6 +10,7 @@ use crate::build_plan::{
 use crate::build_single_source::{
     build_single_source_target_quiet, build_single_source_target_silent,
 };
+use crate::cli_utils::normalize_path;
 use crate::project_reference_interfaces::prepare_reference_interfaces_for_manifests;
 use crate::project_target_build::{
     build_project_test_source_target_quiet, build_project_test_source_target_silent,
@@ -19,6 +20,7 @@ use crate::test_execution::{
     execute_test_binary, execute_ui_test, report_test_failure, test_target_manifest_paths,
 };
 use crate::test_reporting::{TestExecutionReport, TestFailure, TestTarget, TestTargetKind};
+use crate::test_unit_dependency_visibility::test_target_imported_dependency_members;
 
 pub(crate) fn test_build_options(profile: BuildProfile, keep_codegen: bool) -> BuildOptions {
     let mut options = BuildOptions {
@@ -47,8 +49,34 @@ pub(crate) fn execute_test_targets(
             request_root,
             "`ql test`",
         )?;
-        let selected_members =
+        let mut selected_members =
             select_project_build_plan_root_members(&workspace_members, &manifest_paths);
+        let imported_dependency_members =
+            test_target_imported_dependency_members(&workspace_members, targets);
+        if !imported_dependency_members.is_empty() {
+            let imported_manifest_paths = imported_dependency_members
+                .iter()
+                .map(|member| member.member_manifest_path.clone())
+                .collect::<Vec<_>>();
+            // These members are only visible to the test units, so no target
+            // manifest above references them. Their libraries still have to be
+            // built and linked, and compiling them needs their own references'
+            // interfaces.
+            prepare_reference_interfaces_for_manifests(
+                &imported_manifest_paths,
+                "`ql test`",
+                false,
+            )?;
+            for member in imported_dependency_members {
+                let member_manifest_path = normalize_path(&member.member_manifest_path);
+                let already_selected = selected_members
+                    .iter()
+                    .any(|selected| normalize_path(&selected.member_manifest_path) == member_manifest_path);
+                if !already_selected {
+                    selected_members.push(member);
+                }
+            }
+        }
         prepare_project_dependency_builds(
             &workspace_members,
             &selected_members,

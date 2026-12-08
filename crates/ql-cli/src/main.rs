@@ -106,6 +106,7 @@ mod test_discovery;
 mod test_execution;
 mod test_pipeline;
 mod test_reporting;
+mod test_unit_dependency_visibility;
 mod trait_default_method_forwarders;
 
 use cli_usage::print_usage;
