@@ -44,6 +44,8 @@
 
 **B38b 复验（2026-12-08，main `bf28e6b9`，语料 882 条冻结口径）**：`frontend-diff -Tier all -Stage all` = **items 3528 / pass 3528 / diff 0 / known 0 / error 0**（882×4；T0/T1/T2/T3/T4 = 31/52/297/104/398）；`ql test stdlib` **40/40**、`ql test selfhost/frontend` **12/12**。cargo 侧把同一口径钉成回归：`crates/ql-cli/tests/frontend_corpus_lock.rs` 断言 882 行（860 `.ql` + 22 `.qi`）、分层 31/52/297/104/398 与逐行 sha256；`crates/ql-cli/tests/selfhost_stage_tests.rs` 断言 12 个 target 12/12；`crates/ql-frontend-oracle/tests/dump_determinism.rs` 断言四 stage 两次 dump 逐字节一致。依据：`tools/README.md`（B38b 段）与 commit `bf28e6b9` 提交信息。
 
+> **口径更新（2026-12-08 B44 后）**：语料 904 条（882 `.ql` + 22 `.qi`）、3616 项；分层 T0 31 / T1 58 / T2 302 / T3 104 / T4 404；`-Tier all -Stage all` 3616/3616 全绿（HEAD `83842aa3`）。表内 882/3528 为 B38b 时点记录。
+
 ## 4. 范围声明（B1 不做）
 
 Unicode 标识符、闭包（B1 不需要，遍历写顶层 fn）、trait solver、effect system、`ql fmt` 输出保真、bridge 拆除（B1.5）、`ql build` 默认前端替换（B2）。

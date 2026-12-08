@@ -49,6 +49,8 @@ END
 
 **B38b 复验（2026-12-08，main `bf28e6b9`，882 条/3528 项冻结口径）**：T4 = **3528/3528 PASS、diff 0 / known 0 / error 0**；`ql test stdlib` **40/40**、`ql test selfhost/frontend` **12/12**；语料口径与分层由 `crates/ql-cli/tests/frontend_corpus_lock.rs` 钉住（882 = 860 `.ql` + 22 `.qi`，31/52/297/104/398），自举 12/12 由 `crates/ql-cli/tests/selfhost_stage_tests.rs` 钉住。依据：`tools/README.md` 与 commit `bf28e6b9` 提交信息。
 
+**B1 收尾口径（2026-12-08）**：B42 在 899 条语料上 3596/3596 全绿；B44 后语料 **904 条（882 `.ql` + 22 `.qi`）、3616 项**（分层 T0 31 / T1 58 / T2 302 / T3 104 / T4 404），HEAD `83842aa3` 实测 3616/3616 diff 0（94.1s）。本文档 §3 的 882/3528 为 B38b 时点记录；B2 计划以 904/3616 为基线（见 `2026-12-08-b2-stage2-plan.md`）。
+
 ## 4. 切片状态（main 视角，截至 2026-12-08 12:56，T4 通过）
 
 | 切片 | 证据 | 状态 |

@@ -64,7 +64,7 @@
 - 审计说的 8 个孤儿 golden / 4 条 `expected_exit: 0` 弱断言已在 main `309838a1`/`ef5e7088` 修完（base 的祖先），新增 `crates/ql-cli/tests/codegen_corpus_registry.rs` 4 个不变式守卫（`a203ba8f`）；
 - 剩余真实弱项：部分 execute 型 golden 只校验构建成功（合法），运行时行为由 executable_examples 覆盖。
 
-### 4.4 B1.5（bridge 拆除，DP1，5–8 人日）——**S1/S2/S3 已完成，S4–S6 未开始**
+### 4.4 B1.5（bridge 拆除，DP1，5–8 人日）——**S1–S6 全部完成**（B45 签收，`de54fc0f`；桥接安装入口已拆除，`dependency_bridge_direct.rs` 仅剩 Reporting/Quiet 两个 sink 数据）
 - **前提更正（b1bridge 实测 2026-12-08）**：代码里并没有"名字键控 bridge 注册表"（`string_builders`/`prelude_fn_sources`/`op_protocols`/`builtin_values` 全仓 0 命中，`ql-driver` 无 session/init）；真实的耦合是 `crates/ql-cli/src/dependency_bridge_direct.rs` 里两条近重复的 ~120 行安装序列（reporting/quiet），以及 build/run/test 与 check/analysis 三条启动路径各自调用；
 - **S1/S2 已完成并合入 main**（`9414d273`）：`bridge_system_call.rs` 新增 `SystemCall` 8 变体枚举（声明顺序单一来源）+ 统一 installer + 薄转发；design note `docs/plans/2026-12-08-b15-bridge-unify.md`；
 - **S3 已完成**（b15s3，`12f1ace1`）：`BridgeInstallSink::extra_type_requirements`/`declaration_order` 两个 sink 输入 + `PACKAGE_UNDER_TEST_DECLARATION_ORDER` 落地；`collect_package_under_test_bridge_items` 改为「sink 渲染 + 安装器累积」单一来源（删掉自带累积）；单测 149/149 绿；
