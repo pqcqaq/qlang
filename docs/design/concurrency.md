@@ -255,7 +255,11 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
   load 只接受 0/1/4，store 只接受 0/2/4，compare-exchange 的失败序不得强于成功序；越界或
   非法组合在 ABI 边界 trap（不静默降级）。`qlrt_atomic_fence` 是例外中的“全部合法”：
   五档都接受，`0 = relaxed` 按 C++ 语义是 no-op（对齐 `atomic_thread_fence(Relaxed)`），
-  `1..=4` 映射到对应栅栏；非法序仍然 trap。没有 通用 `volatile` 语义（S5.3a 只以 `std.mmio` 的 6 个符号落地了 MMIO 读写，语言级 `volatile` 仍不做）。
+  `1..=4` 映射到对应栅栏；非法序仍然 trap（2026-12-08 修：实现
+  `crates/ql-runtime/src/fiber/atomic.rs` 对 order 0 提前返回，分支 `2f1e75db`、合入 main 的
+  `0e2e7eaa`；回归 `crates/ql-runtime/tests/chan_atomic_thread.rs` 覆盖五档栅栏并用子进程探针
+  钉住 order 9 的 trap 诊断，stdlib `atomic_edges.ql` 同步口径）。没有 通用 `volatile` 语义
+  （S5.3a 只以 `std.mmio` 的 6 个符号落地了 MMIO 读写，语言级 `volatile` 仍不做）。
 - **AT-02 happens-before。** 所有操作遵守 §8.2 的运行时内存规则：原子操作本身不 park、
   不经过调度器，可在根上下文与 fiber 里无条件使用；跨线程对同一单元的原子访问是安全的，
   但 `free` 必须由分配者在线程退出前完成。

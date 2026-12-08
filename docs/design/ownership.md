@@ -304,7 +304,7 @@ branch l3($drop_flag(inner)) ? bb2 : bb3
 bb2: run_cleanup c0     // 析构了刚返回的那个值
 ```
 
-`destructors.md` 第五节只说了"早退出复用 `emit_scope_exit`"，没说"返回值必须从作用域出口的析构里扣除"。**这是一条本文补的规则**：`return <droppable 局部>` 的语义是"搬进 `$return`"，所以等同 §5.2/§5.3 的一次移动 —— `$return` 的赋值之后要清该局部的标志。**2026-12-02 复核：这条已落地**：`return` 值在 `crates/ql-mir/src/lower.rs:1139` 走 `emit_move_clears`（探针 `g3` 的 MIR 里 `assign $return = r` 之后有 `assign $drop_flag(r) = false`）。仍成立的是"重赋值不析构旧值"（`crates/ql-mir/src/lower.rs:2755-2761` 只置 flag）。同一个问题也出现在 `return <droppable 临时>`：`target/own-doc/p52_return_temp_droppable.ql`（`fn make() -> File { return File { .. } }`）里返回值是 `_t0` 临时，没有标志也没有 drop，**一旦临时值开始析构，return 临时值同样要扣除**。
+`destructors.md` 第五节只说了"早退出复用 `emit_scope_exit`"，没说"返回值必须从作用域出口的析构里扣除"。**这是一条本文补的规则**：`return <droppable 局部>` 的语义是"搬进 `$return`"，所以等同 §5.2/§5.3 的一次移动 —— `$return` 的赋值之后要清该局部的标志。**2026-12-02 复核：这条已落地**：`return` 值在 `crates/ql-mir/src/lower.rs:1139` 走 `emit_move_clears`（探针 `g3` 的 MIR 里 `assign $return = r` 之后有 `assign $drop_flag(r) = false`）。**2026-12-07 订正：旧版这里写“仍成立的是重赋值不析构旧值（`lower.rs:2755-2761` 只置 flag）”——那句已过期**，重赋值现在先按 `$drop_flag` 条件析构旧值再覆盖（`emit_reassignment_old_value_drop`，`crates/ql-mir/src/lower.rs:3696`；两处 Assign 降级调用点 `:2122`/`:2281`；见 §3.4 G7 行与 §5.3）。仍开着的是**带 projection 的**字段/数组元素重赋值（G7b，M6a 修）。同一个问题也出现在 `return <droppable 临时>`：`target/own-doc/p52_return_temp_droppable.ql`（`fn make() -> File { return File { .. } }`）里返回值是 `_t0` 临时，没有标志也没有 drop。临时值自 M6b 起已按丢弃点析构，`return` 临时的扣除是否已完整覆盖未单独复跑（**未实测**）。
 
 ### 5.7 一条今天就已经成立的规则：析构器不能被调用
 
@@ -350,17 +350,17 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
 
 ## 八、三种字符串形态与所有权
 
-结论：`String` 的所有权不是一种形态，而是三种形态、三个阶段：**今天只有第一种落地**；`StringView` 是 P1（计划中）；拥有型 `String` 是 P2（计划中）。所以本节把"今天已经强制的规则"与"今天没有强制的规则"分开写，避免把路线图读成现状。
+结论：`String` 的所有权不是一种形态，而是三种形态、三个阶段：**今天第一、第二种都已落地**（`StringView` 于 2026-12-06 起在 `stdlib/packages/string`，`cda4cc54` 引入、`e34c3d83` 扩充）；拥有型 `String` 是 P2（计划中）。所以本节把"今天已经强制的规则"与"今天没有强制的规则"分开写，避免把路线图读成现状。
 
 ### 8.1 三种形态
 
 | 形态 | 状态 | 表示 | 所有权 / 释放 | 编译期强制 |
 | --- | --- | --- | --- | --- |
 | ① `String`（今天） | **已落地** | `{ ptr, i64 }` 16 字节（`crates/ql-codegen-llvm/src/abi.rs:19-24`） | 可复制；堆缓冲由调用方拥有，唯一释放出口是 `free_string`（`stdlib/packages/io/src/lib.ql:520`，P0 fail-closed 闸门：误释放返回非零、不崩进程） | 无。`needs_drop(String) = false`：`String` 不是 `Ty::Item`（`crates/ql-typeck/src/drop_impl.rs:120-130` 的 `needs_drop` 对其走 `_ => false`）；`collect_owning_items` 只遍历 `ItemKind::Struct` 的字段（`:80-82`），所以字符串不进 owning 集合 |
-| ② `StringView`（P1） | **计划中** | `struct StringView { cell: *const U8, length: Int }` + `extend String { fn view(&self) -> StringView }` | 不拥有、永不释放；只读消费按值传 | 无所有权义务（值语义视图） |
+| ② `StringView`（P1） | **已落地（2026-12-06，`cda4cc54`；`e34c3d83` 扩充词法面）** | `pub struct StringView { cell: *const U8, length: Int }`（`stdlib/packages/string/src/lib.ql:131-134`）+ 20 个只读方法与 8 个词法方法（`stdlib/README.md:31`） | 不拥有、永不释放；只读消费按值传 | 无所有权义务（值语义视图） |
 | ③ 拥有型 `String`（P2） | **计划中，不近期做** | 布局同 ①，但类型不可复制 + `impl Drop` | 所有权随移动转移；删除 `free_string` | 移动检查 + 析构；依赖六个前置条件，逐条见 [String 所有权计划](../plans/2026-12-05-string-ownership-plan.md) |
 
-形态 ② 的可行性已经在 `target/ownstring/probes/pview`、`pview2` 上实测（纯 stdlib 结构，`ql run .` exit 0，2026-12-05）；但 `git grep StringView -- stdlib docs` 今天零命中，所以它仍是**计划中**，不是现状。形态 ③ 今天连 `impl Drop for String` 都不允许（本文与 `destructors.md` 第七节）。
+形态 ② 的可行性已经在 `target/ownstring/probes/pview`、`pview2` 上实测（纯 stdlib 结构，`ql run .` exit 0，2026-12-05）；**2026-12-06 起它已不是“计划中”**：`cda4cc54` 把 `pub struct StringView` 与 `view()` 落进 `stdlib/packages/string/src/lib.ql:131`，`e34c3d83` 又补了 `find`/`slice`/`trim*` 等词法方法；本文旧句“`git grep StringView -- stdlib docs` 今天零命中”已过期（`stdlib/README.md:31` 记 `std.string` 共 60 个入口，含 `StringView` 的 20 个只读方法）。形态 ③ 今天连 `impl Drop for String` 都不允许（本文与 `destructors.md` 第七节）。
 
 ### 8.2 今天已经强制的规则（2026-12-05/06 实测）
 
@@ -371,7 +371,7 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
 
 ### 8.3 今天没有强制的规则（写清楚，别当成已实现）
 
-1. **整值移动的检查面不完整**：`move self` 方法交还字段（`fn into_string(move self) -> String { return self.text }` 后再 free）与从 Drop 类型取字段（`let s = a.text; free_string(s)`）今天**都没有编译期诊断**，运行期是双 free 崩溃（探针 R1/R2，exit `-1073740940`，2026-12-05 实测）。task-126 正在实现"移动即消费"的整值检查；本文写的是基线 `e9e4e68f` 的现状，合并后应复核这两条探针。
+1. **整值移动的检查面不完整**：`move self` 方法交还字段（`fn into_string(move self) -> String { return self.text }` 后再 free）与从 Drop 类型取字段（`let s = a.text; free_string(s)`）今天**都没有编译期诊断**，运行期是双 free 崩溃（探针 R1/R2，exit `-1073740940`，2026-12-05 实测）。旧版写“task-126 正在实现‘移动即消费’的整值检查”；2026-12-08 复核时该切片未并入 base（`git log` 未见移动检查提交），这里保留的是基线 `e9e4e68f` 的实测，**今天是否已随某分支变化未重跑（未实测）**。
 2. ~~**枚举 payload 不受管理**~~：**已由 M6a 修正（2026-12-07，`0c61131b`）**——`collect_owning_items` 现在也遍历枚举变体字段（`crates/ql-typeck/src/drop_impl.rs` 的 `ItemKind::Enum` 分支），泛型实例经 `DropImpls` 的 `(ItemId, Vec<Ty>)` 键登记；MIR 在枚举构造/搬移/`?` 早退时登记 `$drop_flag` 与 scope-exit 分支析构，codegen 按 tag 生成 per-variant glue；`match` 里按值搬 payload 被 borrowck 拒绝（`tests/ui/drop_move_enum_payload{,_generic}.{ql,stderr}`）。本文档 2026-12-05 快照里的 E1/E2/E3 三个探针已过时，待用新实现复跑。验收：`ramdon_tests/executable_examples/177_sync_enum_payload_drop_scope_exit.ql`、`178_sync_question_mark_drops_owned_locals.ql`、`179_sync_extern_enum_payload_drop.ql`。`String` 今天仍不受影响（它本来就不析构），P2 的拥有型 `String` 才依赖这条先修；机制记录见 `docs/design/destructor-mechanism.md` §4.7/§4.8。
 3. **对 `String` 的编译期检查不存在**：编译器不跟踪"这块缓冲是否已释放 / 是否忘了释放"。`let b = a; free_string(a); free_string(b)` 在编译期合法——P0 闸门让第二次释放返回非零而不是崩溃，但它不是所有权检查。忘掉 `free_string` 仍是泄漏，P0 与 P1 都不解决。
 

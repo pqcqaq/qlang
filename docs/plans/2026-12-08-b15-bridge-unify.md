@@ -41,6 +41,11 @@
 | S5 | 删过渡壳（三个公开函数），sink selection 由启动路径显式给出 | 三路径行为不变；`.qi` / 接口面不变 |
 | S6 | 回归与收口（见 §4） | 全绿后关闭 task-300 |
 
+**状态（2026-12-08 傍晚，main `bf28e6b9`；本节数字均以 base 盘面实测为准）**
+- **S1 / S2：已完成并合入 main**。`9414d273` 是 base 祖先（`git merge-base --is-ancestor 9414d273 HEAD` 成功），`crates/ql-cli/src/bridge_system_call.rs`（273 行，`SystemCall` 8 变体 + `BridgeInstallSink` + `install_direct_dependency_bridge`）在树内，`dependency_bridge_direct.rs` 的两个公开入口已变薄转发。
+- **S3：进行中**。sink 的两个输入已落地（`a70168d4`：`BridgeInstallSink::extra_type_requirements`/`declaration_order`、`join_system_call_sections`、`PACKAGE_UNDER_TEST_DECLARATION_ORDER`，均在 `bridge_system_call.rs`）；但 `collect_package_under_test_bridge_items` 至今仍自带 required-types 累积，尚未改成「sink 渲染 + 安装器累积」（详见 §7 的「未落地」项）。
+- **S4 / S5 / S6：未开始**（`BridgeInstallSite` 记录点、删过渡壳、全量回归均未在 base 出现）。
+
 ## 3. 全片不变量
 
 - 桥接输出（`declarations` 文本、`source_rewrites` 顺序）逐字节不变；`.qi` 格式不动。

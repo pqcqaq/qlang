@@ -30,22 +30,24 @@ END
 - 记录顺序即遍历顺序，不得重排；`NODE` 的属性按 oracle 输出顺序（`name`、`name_span` 等）。
 - `bytes` 是源字节区间，`span` 是行列（1 基）。
 - META sha256 由 `5c9f6ef3` 起是真实摘要（此前为全零占位）。
-- 每个 stage 的输出集合：tokens=TRIV+TOK+lexer diag；span=TRIV+TOK（含 span 修正）；ast=TRIV+TOK+NODE+parse diag；hir=HIR NODE（`--stage hir`，oracle 已实现，qlf 待接，task P2-10）。
+- 每个 stage 的输出集合：tokens=TRIV+TOK+lexer diag；span=TRIV+TOK（含 span 修正）；ast=TRIV+TOK+NODE+parse diag；hir=HIR NODE（`--stage hir`，**oracle 与 qlf 都已实现并接线**：2026-12-08 HIR 收尾 `-Tier T0 -Stage hir` 31/31、`-Stage all` 124/124，qlf `06d55084…`；harness 不再把 hir 当 unavailable stub）。
 
 ## 3. 语料与验收闸（数字为 2026-12-08 T4 通过时实测）
 
-`tools/frontend-corpus.txt` 当前 **882 条**（`860 .ql` + `22 .qi`，sha256 见 `tools/frontend-corpus.lock`）；T0 **31**（6 个 `fixtures/parser` + 13 个 `selfhost/frontend/src` + 12 个 `selfhost/frontend/tests`）。
-分层：T0 31 / T1 52 / T2 297 / T3 104 / T4 398，合计 882；`frontend-diff -Tier all -Stage all` 选中 **3528 项**（882×4）。2026-12-08 14:06 因 P2a 新增 5 个语料输入刷新，B38 复验。
+`tools/frontend-corpus.txt` 当前 **882 条**（`860 .ql` + `22 .qi`，sha256 见 `tools/frontend-corpus.lock`）；T0 **31**（6 个 `fixtures/parser/{pass,fail}` + 13 个 `selfhost/frontend/src` + 12 个 `selfhost/frontend/tests`，分层规则 `tools/frontend-diff.ps1:315-316`）。
+分层：T0 31 / T1 52 / T2 297 / T3 104 / T4 398，合计 882；`frontend-diff -Tier all -Stage all` 选中 **3528 项**（882×4）。2026-12-08 14:06 因 P2a 新增 5 个语料输入刷新，**B38b 已按同一口径复验 3528/3528 全绿**（2026-12-08，`bf28e6b9` 提交信息与 `tools/README.md` B38b 段）。
 
 | 闸 | 语料 | 门 |
 |---|---|---|
-| T0 | 31（每 PR） | 4 stage 逐字节 0 差异 + 确定性 |
-| T1 | 47 | tokens/ast 0 差异 + 诊断逐字节 47/47 |
-| T2 | 295 | ast/hir 0 差异 |
-| T3 | 96 | ast/hir 0 差异 |
-| T4 | 394 | `-Stage all` 0 差异，known 表必须为空 |
+| T0 | 31（每 PR） | 4 stage 逐字节 0 差异 + 确定性（`-Stage all` = 124 项） |
+| T1 | 52 | tokens/ast 0 差异 + 诊断逐字节 52/52 |
+| T2 | 297 | ast/hir 0 差异 |
+| T3 | 104 | ast/hir 0 差异 |
+| T4 | 398 | `-Stage all` 0 差异，known 表必须为空 |
 
 **2026-12-08 12:56 实测**：T4 = **3452/3452 PASS、diff 0 / known 0 / error 0**（85.1s，qlf `3ffc876e…`，HEAD `9518e509`）；T1 `.stderr` 47/47 EXACT；`ql test stdlib` 32/32、`ql test selfhost/frontend` 12/12、`ql check selfhost/frontend` 0 error。判定行与日志见 decisions doc §3 与 `F:\qlang-patches\tester\B36_gate\`。
+
+**B38b 复验（2026-12-08，main `bf28e6b9`，882 条/3528 项冻结口径）**：T4 = **3528/3528 PASS、diff 0 / known 0 / error 0**；`ql test stdlib` **40/40**、`ql test selfhost/frontend` **12/12**；语料口径与分层由 `crates/ql-cli/tests/frontend_corpus_lock.rs` 钉住（882 = 860 `.ql` + 22 `.qi`，31/52/297/104/398），自举 12/12 由 `crates/ql-cli/tests/selfhost_stage_tests.rs` 钉住。依据：`tools/README.md` 与 commit `bf28e6b9` 提交信息。
 
 ## 4. 切片状态（main 视角，截至 2026-12-08 12:56，T4 通过）
 
@@ -64,7 +66,7 @@ END
 | main 接线 | main.ql 四 stage + `--root/--tier/--mode`（qlftools `7c0ed2f6`） | ✅ |
 | F1/F2 测试 | f1recur `6f1e5812` 等；`ql test selfhost/frontend` 12/12 | ✅ |
 
-**T4 收口链（2026-12-08）**：HIR 差分 `a2f961d5`→`0e6171cb`（T0 hir 31/31）→`fb3015b6`（ast 全量 93/93）→ 全语料归因（302 diff/26 error）→ B33 收口（hirtest `f066ff5c`、parser3 `d1bc9080`+`a229d5b4`、hirid `478aa378`、enum extern `dbc2652e`、stdlib 长路径 `b0bfc81d`+`9518e509`、语料 `2c6a9dfc`）→ T4 3452/3452。
+**T4 收口链（2026-12-08）**：HIR 差分 `a2f961d5`→`0e6171cb`（T0 hir 31/31）→`fb3015b6`（ast 全量 93/93）→ 全语料归因（302 diff/26 error）→ B33 收口（hirtest `f066ff5c`、parser3 `d1bc9080`+`a229d5b4`、hirid `478aa378`、enum extern `dbc2652e`、stdlib 长路径 `b0bfc81d`+`9518e509`、语料 `2c6a9dfc`）→ T4 3452/3452（语料 863 时）→ B38b 3528/3528（882 条冻结口径，2026-12-08）。
 ## 5. 历史切片标签映射
 
 旧 plan 的 A0–A2/I1/G* 标签在仓库内无定义；按分支/提交/文档还原如下（以证据为准）：

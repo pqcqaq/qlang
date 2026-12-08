@@ -32,13 +32,17 @@
 
 | 层 | 语料 | 门 |
 |---|---|---|
-| T0 | 6 个核心文件 | `-Stage tokens|span|ast|hir` 逐字节 0 差异 |
-| T1 | 47 组负例（parser 等，`.stderr`） | token/ast 0 差异 + 诊断逐字节 0 差异 47/47 |
-| T2 | 236 个 codegen pass | ast/hir 0 差异 |
-| T3 | fixtures/codegen + ramdon_tests 子集 | ast/hir 0 差异 |
+| T0 | 31 个文件（6 个 `fixtures/parser/{pass,fail}` + 13 个 `selfhost/frontend/src` + 12 个 `selfhost/frontend/tests`；分层规则见 `tools/frontend-diff.ps1:315-316`） | `-Stage tokens|span|ast|hir` 逐字节 0 差异；`-Stage all` = **124 项**（31×4，HIR 收尾时 qlf `06d55084…` 实测 124/124） |
+| T1 | 52 组负例（parser 等，`.stderr`） | token/ast 0 差异 + 诊断逐字节 0 差异 52/52（`tests/ui` 今天 52 对 `.ql`+`.stderr`，2026-12-08 盘面计数） |
+| T2 | 297 个 codegen pass | ast/hir 0 差异 |
+| T3 | 104 个（fixtures/codegen + ramdon_tests 子集） | ast/hir 0 差异 |
 | T4 | 全 882 条语料（860 `.ql` + 22 `.qi`），3528 个 stage 项 | `-Stage all` 0 差异、0 error，无 known-diff 空表 |
 
-输出格式：`QLFE 1` 纯 ASCII 线性文本（`FILE/META/TRIV/TOK/NODE/DIAG/END` 行，结构化路径 `item.3.fn.block.2...`），见 plan §4；同一输入两次 sha256 必须相同。\n\n**T4 闸门判定（2026-12-08 12:56，首次通过）**：`HEAD=9518e509`（语料刷新后 `2c6a9dfc`）`qlf_sha256=3ffc876e7a391d94a733d40c15764d29855d3c9f920f86ba0563fd88d956c1e8`；`frontend-diff -Tier all -Stage all` = **items 3452 / pass 3452 / diff 0 / known 0 / error 0 / elapsed 85.1s**（ALL GREEN）；T1 `.stderr` 47/47 EXACT；`ql test stdlib` 32/32、`ql test selfhost/frontend` 12/12、`ql check selfhost/frontend` 0 error。日志 `F:\qlang-patches\tester\B36_gate\`。
+输出格式：`QLFE 1` 纯 ASCII 线性文本（`FILE/META/TRIV/TOK/NODE/DIAG/END` 行，结构化路径 `item.3.fn.block.2...`），见 plan §4；同一输入两次 sha256 必须相同。
+
+**T4 闸门判定（2026-12-08 12:56，首次通过）**：`HEAD=9518e509`（语料刷新后 `2c6a9dfc`）`qlf_sha256=3ffc876e7a391d94a733d40c15764d29855d3c9f920f86ba0563fd88d956c1e8`；`frontend-diff -Tier all -Stage all` = **items 3452 / pass 3452 / diff 0 / known 0 / error 0 / elapsed 85.1s**（ALL GREEN）；T1 `.stderr` 47/47 EXACT；`ql test stdlib` 32/32、`ql test selfhost/frontend` 12/12、`ql check selfhost/frontend` 0 error。日志 `F:\qlang-patches\tester\B36_gate\`。
+
+**B38b 复验（2026-12-08，main `bf28e6b9`，语料 882 条冻结口径）**：`frontend-diff -Tier all -Stage all` = **items 3528 / pass 3528 / diff 0 / known 0 / error 0**（882×4；T0/T1/T2/T3/T4 = 31/52/297/104/398）；`ql test stdlib` **40/40**、`ql test selfhost/frontend` **12/12**。cargo 侧把同一口径钉成回归：`crates/ql-cli/tests/frontend_corpus_lock.rs` 断言 882 行（860 `.ql` + 22 `.qi`）、分层 31/52/297/104/398 与逐行 sha256；`crates/ql-cli/tests/selfhost_stage_tests.rs` 断言 12 个 target 12/12；`crates/ql-frontend-oracle/tests/dump_determinism.rs` 断言四 stage 两次 dump 逐字节一致。依据：`tools/README.md`（B38b 段）与 commit `bf28e6b9` 提交信息。
 
 ## 4. 范围声明（B1 不做）
 
@@ -50,4 +54,6 @@ Unicode 标识符、闭包（B1 不需要，遍历写顶层 fn）、trait solver
 - 2026-12-08（实现期）：**G2 验收口径修订**。`--link-arg=-Wl,--stack,8388608` 只保证 PE `SizeOfStackReserve=8MiB`（G2 管线正确），但 debug 栈帧实测约 248 B/帧，depth 100000 需 ≥16 MiB：release 16 MiB 3/3 通过（stdout 5000050000），8 MiB release 到 depth 80000 通过、90000 起崩。门禁改为 **release、`-Wl,--stack,16777216`、depth 100000 不崩**；8 MiB 仅作机制验证。S2 结论「8 MiB 可承载 depth 100000」作废。
 - 2026-12-08：登记 B1 期工具缺陷（未修，待排任务）：① `ql build` 失败时把 `<源名>.<纳秒>.codegen.ll/.obj` 残留在源码目录（`selfhost/frontend/src` 与 stdlib 18 个包的 `tests/` 下均见）；② `ql test` 不接受 `--link-arg`，tests 构建无法传链接参数。
 - 2026-12-08：新增两项必修 F1（`ql test` 库单元同名再导出 wrapper 自递归，task-256）与 F2（S1 corpus/lock 收录 B1 骨架 6 文件，task-257）；F1 修复合入前，B1 骨架的 `ql test` 验收挂起。
-- 2026-12-08（T4 闸门通过）：四个 stage 在冻结语料上逐字节对齐，**T4 = 3452/3452 pass、0 diff/0 known/0 error**（语料 863 时；P2a 后 868 条/3472 项，待 B38 复验）；收口链：HIR 差分 `a2f961d5`→`0e6171cb`（31/31）→B33 收口（hirtest `f066ff5c`、parser3 `d1bc9080`、hirid `478aa378`、enum extern `dbc2652e`、stdlib 长路径 `b0bfc81d`+`9518e509`，语料 `2c6a9dfc`）。B1 前端 parity 达成，余项为 B1.5（bridge 拆除）与 B2（默认前端替换）。\n- 2026-12-08（HIR 收尾）：`hir` stage 与 Rust oracle 在 **T0 31/31 逐字节对齐**（`frontend-diff -Tier T0 -Stage hir` 31/31，`-Stage all` 124/124，qlf `06d55084…`）。lowering 修 7 处：Item/Diag pool run 连续性、表达式语句载荷槽、guardless match arm 的 guard/body 分类、alias 泛型、`extern "c"` 块内与顶层 fn 的 ABI、`pub extern` 块可见性、顶层 item id 先分配后 lower；harness 不再把 hir 当 unavailable stub。
+- 2026-12-08（T4 闸门通过）：四个 stage 在冻结语料上逐字节对齐，**T4 = 3452/3452 pass、0 diff/0 known/0 error**（语料 863 时；P2a 后 868 条/3472 项；最终冻结口径 882 条/3528 项由 B38b 复验全绿，见 §3）；收口链：HIR 差分 `a2f961d5`→`0e6171cb`（31/31）→B33 收口（hirtest `f066ff5c`、parser3 `d1bc9080`、hirid `478aa378`、enum extern `dbc2652e`、stdlib 长路径 `b0bfc81d`+`9518e509`，语料 `2c6a9dfc`）。B1 前端 parity 达成，余项为 B1.5（bridge 拆除）与 B2（默认前端替换）。
+
+- 2026-12-08（HIR 收尾）：`hir` stage 与 Rust oracle 在 **T0 31/31 逐字节对齐**（`frontend-diff -Tier T0 -Stage hir` 31/31，`-Stage all` 124/124，qlf `06d55084…`）。lowering 修 7 处：Item/Diag pool run 连续性、表达式语句载荷槽、guardless match arm 的 guard/body 分类、alias 泛型、`extern "c"` 块内与顶层 fn 的 ABI、`pub extern` 块可见性、顶层 item id 先分配后 lower；harness 不再把 hir 当 unavailable stub。
