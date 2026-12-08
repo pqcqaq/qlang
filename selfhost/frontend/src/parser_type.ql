@@ -475,46 +475,22 @@ impl TypeState {
         return matched
     }
 
-    fn next_word_is(&self, word: String) -> Bool {
-        return self.word_at(self.state_pos + 1, word)
-    }
-
-    /// `next_word_is("mut")` and the token after it is `self`.
-    fn mut_word_ahead(&self) -> Bool {
-        if !self.next_word_is("mut") {
-            return false
-        }
-        return self.nth_kind(2) == TokenKind.SelfKw
-    }
-
     fn eat_mut_word(var self) -> Bool {
-        if self.next_word_is("mut") {
+        if self.word_at(self.state_pos, "mut") {
             let consumed: Token = self.bump()
             return true
         }
         return false
     }
 
-    /// The reference `reference_receiver_ahead`.
-    fn reference_receiver_ahead(&self) -> Bool {
-        if self.nth_kind(1) == TokenKind.SelfKw {
-            return true
-        }
-        return self.mut_word_ahead()
-    }
-
-    /// True when the cursor starts one of the five receiver forms.
-    fn at_receiver_start(&self) -> Bool {
-        if self.at(TokenKind.SelfKw) {
-            return true
-        }
-        if self.at(TokenKind.Var) && self.nth_kind(1) == TokenKind.SelfKw {
-            return true
-        }
-        if self.at(TokenKind.MoveKw) && self.nth_kind(1) == TokenKind.SelfKw {
-            return true
-        }
-        if self.at(TokenKind.Amp) && self.reference_receiver_ahead() {
+    /// True when the cursor token alone starts a receiver form.
+    ///
+    /// The reference only enters the receiver branch when the whole form is
+    /// ahead; dispatching on the first token instead keeps every valid
+    /// parameter a regular parameter while still reporting the reference
+    /// wording for malformed receivers such as `(&mut)` and `(var)`.
+    fn at_receiver_token(&self) -> Bool {
+        if self.at(TokenKind.SelfKw) || self.at(TokenKind.Var) || self.at(TokenKind.MoveKw) || self.at(TokenKind.Amp) {
             return true
         }
         return false
@@ -705,7 +681,6 @@ impl TypeState {
         let length_start: Int = self.current_start()
         let length_end: Int = self.current_end()
         let length_text: String = self.token_text_at(length_index)
-        let consumed_length: Token = self.bump()
         var fits: Bool = true
         if length_kind == TokenKind.Int {
             fits = literal_fits_usize(length_text)
@@ -716,6 +691,7 @@ impl TypeState {
             self.push_error_span(length_start, length_end, TYPE_ERR_LENGTH, "array length literal must fit in `usize`")
             return 0 - 1
         }
+        let consumed_length: Token = self.bump()
         if !self.expect(TokenKind.RBracket, TYPE_ERR_TYPE, "expected `]` after array type") {
             return 0 - 1
         }
@@ -986,7 +962,7 @@ impl TypeState {
     /// parses the default expression (P5) and appends it as the `default`
     /// child of the last `param.N`.
     fn parse_param_node(var self) -> Int {
-        if self.at_receiver_start() {
+        if self.at_receiver_token() {
             return self.parse_receiver_node()
         }
         let start: Int = self.current_start()
@@ -1002,7 +978,7 @@ impl TypeState {
         if ty < 0 {
             return 0 - 1
         }
-        let node: Int = self.make_node(AstNodeKind.ParamRegular, start, self.previous_end())
+        let node: Int = self.make_node(AstNodeKind.ParamRegular, start, name_end)
         let name: String = self.token_text_at(name_index)
         let set_name: Bool = self.node_set_name(node, name)
         let set_aux: Bool = self.node_set_aux_span(node, start, name_end)

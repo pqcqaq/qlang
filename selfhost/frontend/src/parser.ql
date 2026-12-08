@@ -49,10 +49,11 @@
 package selfhost.frontend.parser
 
 use selfhost.frontend.ast.AstNodeKind as AstNodeKind
-use selfhost.frontend.ast.{arena_new as ast_arena_new, arena_node_add_flag as ast_arena_node_add_flag, arena_node_aux_span_end as ast_arena_node_aux_span_end, arena_node_aux_span_start as ast_arena_node_aux_span_start, arena_node_child_at as ast_arena_node_child_at, arena_node_child_count as ast_arena_node_child_count, arena_node_child_label as ast_arena_node_child_label, arena_node_kind_name as ast_arena_node_kind_name, arena_node_name as ast_arena_node_name, arena_node_new as ast_arena_node_new, arena_node_push_child as ast_arena_node_push_child, arena_node_set_aux_span as ast_arena_node_set_aux_span, arena_node_set_detail as ast_arena_node_set_detail, arena_node_set_name as ast_arena_node_set_name, arena_node_set_span as ast_arena_node_set_span, arena_node_set_text as ast_arena_node_set_text, arena_node_span_end as ast_arena_node_span_end, arena_node_span_start as ast_arena_node_span_start, arena_node_text as ast_arena_node_text, arena_release as ast_arena_release, flag_async as ast_flag_async, flag_bool_value as ast_flag_bool_value, flag_data as ast_flag_data, flag_extern as ast_flag_extern, flag_for_await as ast_flag_for_await, flag_format_string as ast_flag_format_string, flag_is_align as ast_flag_is_align, flag_move_closure as ast_flag_move_closure, flag_mutable as ast_flag_mutable, flag_opaque as ast_flag_opaque, flag_pointer_const as ast_flag_pointer_const, flag_public as ast_flag_public, flag_rest as ast_flag_rest, flag_terminated as ast_flag_terminated, flag_unsafe as ast_flag_unsafe, level_kind_index as ast_kind_index}
+use selfhost.frontend.ast.{arena_new as ast_arena_new, arena_node_add_flag as ast_arena_node_add_flag, arena_node_aux_span_end as ast_arena_node_aux_span_end, arena_node_aux_span_start as ast_arena_node_aux_span_start, arena_node_child_at as ast_arena_node_child_at, arena_node_child_count as ast_arena_node_child_count, arena_node_child_label as ast_arena_node_child_label, arena_node_kind_name as ast_arena_node_kind_name, arena_node_name as ast_arena_node_name, arena_node_new as ast_arena_node_new, arena_node_push_child as ast_arena_node_push_child, arena_node_set_aux_span as ast_arena_node_set_aux_span, arena_node_set_detail as ast_arena_node_set_detail, arena_node_set_name as ast_arena_node_set_name, arena_node_set_span as ast_arena_node_set_span, arena_node_set_text as ast_arena_node_set_text, arena_node_span_end as ast_arena_node_span_end, arena_node_span_start as ast_arena_node_span_start, arena_node_text as ast_arena_node_text, arena_release as ast_arena_release, flag_async as ast_flag_async, flag_bool_value as ast_flag_bool_value, flag_data as ast_flag_data, flag_extern as ast_flag_extern, flag_for_await as ast_flag_for_await, flag_format_string as ast_flag_format_string, flag_is_align as ast_flag_is_align, flag_move_closure as ast_flag_move_closure, flag_mutable as ast_flag_mutable, flag_opaque as ast_flag_opaque, flag_public as ast_flag_public, flag_rest as ast_flag_rest, flag_terminated as ast_flag_terminated, flag_unsafe as ast_flag_unsafe, level_kind_index as ast_kind_index}
 use selfhost.frontend.lexer.LexOutput as LexOutput
 use selfhost.frontend.lexer.lex_new as lex_new
 use selfhost.frontend.token.{Token as Token, TokenKind as TokenKind, eof_token as token_eof_token, token_kind_name as token_kind_name}
+use selfhost.frontend.parser_type.{type_parser_depth as type_parser_depth, type_parser_error_code as type_parser_error_code, type_parser_error_count as type_parser_error_count, type_parser_error_end as type_parser_error_end, type_parser_error_message as type_parser_error_message, type_parser_error_start as type_parser_error_start, type_parser_flush_errors as type_parser_flush_errors, type_parser_free as type_parser_free, type_parser_new as type_parser_new, type_parser_parse_generic_params as type_parser_parse_generic_params, type_parser_parse_param_into as type_parser_parse_param_into, type_parser_parse_type as type_parser_parse_type, type_parser_parse_where_clause as type_parser_parse_where_clause, type_parser_pos as type_parser_pos, type_parser_set_depth as type_parser_set_depth, type_parser_set_pos as type_parser_set_pos, type_parser_take_max_depth as type_parser_take_max_depth}
 use std.array.Vec as Vec
 use std.io.free_string as free_string
 use std.memory.alloc_bytes as alloc_bytes
@@ -215,6 +216,9 @@ pub struct ParseState {
     state_source: String,
     state_lex: LexOutput,
     state_arena: *mut U8,
+    /// P3 type slice handle; it lexes `state_source` itself, so its token
+    /// indices line up one-to-one with `state_lex`.
+    state_type: *mut U8,
     state_pos: Int,
     state_depth: Int,
     state_max_depth: Int,
@@ -306,6 +310,31 @@ fn byte_value_at(text: String, index: Int) -> Int {
         Option.Some(byte) => byte,
         Option.None => 0,
     }
+}
+
+/// Map a `parser_type` diagnostic onto the parser's diagnostic code space.
+///
+/// `parser_type` numbers its own codes (1 path, 2 type, 3 parameter, 4 generic,
+/// 5 where, 6 nesting, 7 length); the parser keeps its historical numbering so
+/// `ql test` diagnostics stay stable. Type/length reports were expression
+/// reports before the slice existed, hence `PARSER_ERR_EXPR`.
+fn map_type_error_code(code: Int) -> Int {
+    if code == 1 {
+        return PARSER_ERR_PATH
+    }
+    if code == 3 {
+        return PARSER_ERR_PARAMS
+    }
+    if code == 4 {
+        return PARSER_ERR_GENERICS
+    }
+    if code == 5 {
+        return PARSER_ERR_WHERE
+    }
+    if code == 6 {
+        return PARSER_ERR_NESTING
+    }
+    return PARSER_ERR_EXPR
 }
 
 /// The reference parser's `is_binding_name`: a path becomes a binding pattern
@@ -406,7 +435,8 @@ pub fn parser_new(source: String, interface_mode: Bool) -> *mut U8 {
     let owned_source: String = view(source).copy()
     let lex: LexOutput = lex_new()
     let arena: *mut U8 = ast_arena_new()
-    let state: ParseState = ParseState { state_started: false, state_interface: interface_mode, state_source: owned_source, state_lex: lex, state_arena: arena, state_pos: 0, state_depth: 0, state_max_depth: 0, state_guard_hits: 0, state_overflow: false, state_lex_failed: false, state_aborted: false, state_budget_exhausted: false, state_cascade_active: false, state_cascade_start: 0, state_cascade_end: 0, state_package: 0 - 1, state_errors: Vec.new(0), state_message_pool: Vec.new(0), state_marks: Vec.new(0), state_uses: Vec.new(0), state_items: Vec.new(0), state_pending_tail: 0 }
+    let type_handle: *mut U8 = type_parser_new(owned_source, arena)
+    let state: ParseState = ParseState { state_started: false, state_interface: interface_mode, state_source: owned_source, state_lex: lex, state_arena: arena, state_type: type_handle, state_pos: 0, state_depth: 0, state_max_depth: 0, state_guard_hits: 0, state_overflow: false, state_lex_failed: false, state_aborted: false, state_budget_exhausted: false, state_cascade_active: false, state_cascade_start: 0, state_cascade_end: 0, state_package: 0 - 1, state_errors: Vec.new(0), state_message_pool: Vec.new(0), state_marks: Vec.new(0), state_uses: Vec.new(0), state_items: Vec.new(0), state_pending_tail: 0 }
     state_write(raw, state)
     return raw
 }
@@ -418,6 +448,7 @@ pub fn parser_free(handle: *mut U8) -> Int {
         return 0 - 1
     }
     let state: ParseState = state_read(handle)
+    let released_type: Int = type_parser_free(state.state_type)
     let released_arena: Int = ast_arena_release(state.state_arena)
     let lex: LexOutput = state.state_lex
     lex.free()
@@ -648,54 +679,6 @@ impl ParseState {
         }
         let freed_word: Int = free_string(word)
         return matched
-    }
-
-    /// True when the token after the cursor is the identifier word `word`.
-    fn next_word_is(&self, word: String) -> Bool {
-        return self.word_at(self.state_pos + 1, word)
-    }
-
-    /// True when `next_word_is("mut")` and the token after it is `self`.
-    fn mut_word_ahead(&self) -> Bool {
-        if !self.next_word_is("mut") {
-            return false
-        }
-        return self.nth_kind(2) == TokenKind.SelfKw
-    }
-
-    /// Consume the contextual `mut` word if it is at the cursor.
-    fn eat_mut_word(var self) -> Bool {
-        if self.word_at(self.state_pos, "mut") {
-            let consumed: Token = self.bump()
-            return true
-        }
-        return false
-    }
-
-    /// `&self` / `&mut self` lookahead: the reference parser's
-    /// `reference_receiver_ahead`.
-    fn reference_receiver_ahead(&self) -> Bool {
-        if self.nth_kind(1) == TokenKind.SelfKw {
-            return true
-        }
-        return self.mut_word_ahead()
-    }
-
-    /// True when the cursor starts one of the five receiver forms.
-    fn at_receiver_start(&self) -> Bool {
-        if self.at(TokenKind.SelfKw) {
-            return true
-        }
-        if self.at(TokenKind.Var) && self.nth_kind(1) == TokenKind.SelfKw {
-            return true
-        }
-        if self.at(TokenKind.MoveKw) && self.nth_kind(1) == TokenKind.SelfKw {
-            return true
-        }
-        if self.at(TokenKind.Amp) && self.reference_receiver_ahead() {
-            return true
-        }
-        return false
     }
 
     // ---- expect -----------------------------------------------------------
@@ -1580,195 +1563,56 @@ impl ParseState {
     // ---- generics / bounds / where ---------------------------------------
 
     /// `[T: A + B, U]`: one `GenericParam` per parameter, `bound.N` children.
-    /// `[T: A + B, U]`: one `GenericParam` per parameter, `bound.N` children.
+    /// The grammar and its recovery live in `parser_type` (P3).
     fn parse_generic_params(var self, parent: Int) -> Bool {
-        if !self.eat(TokenKind.LBracket) {
-            return true
-        }
-        var index: Int = 0
-        while !self.at(TokenKind.RBracket) && !self.at_eof() {
-            let before: Int = self.state_pos
-            let name_index: Int = self.state_pos
-            if !self.expect_ident_bare(PARSER_ERR_GENERICS, "expected generic parameter name") {
-                self.skip_to_member_end(TokenKind.RBracket)
-                return false
-            }
-            let name_start: Int = self.token_start_at(name_index)
-            let name_end: Int = self.token_end_at(name_index)
-            let name_text: String = self.token_text_at(name_index)
-            let generic_id: Int = self.make_node(AstNodeKind.GenericParam, name_start, name_end)
-            let set_name: Bool = self.node_set_name(generic_id, name_text)
-            let set_aux: Bool = self.node_set_aux_span(generic_id, name_start, name_end)
-            if self.at(TokenKind.Colon) {
-                let consumed_colon: Token = self.bump()
-                if !self.parse_bound_list(generic_id) {
-                    self.skip_to_member_end(TokenKind.RBracket)
-                    return false
-                }
-            }
-            let label: String = self.index_label("generic.", index)
-            let pushed: Int = self.node_push_child(parent, label, generic_id)
-            index = index + 1
-            if !self.eat(TokenKind.Comma) {
-                break
-            }
-            if self.state_pos == before {
-                let forced: Token = self.bump()
-            }
-        }
-        if !self.expect(TokenKind.RBracket, PARSER_ERR_GENERICS, "expected `]` after generic parameters") {
+        self.type_enter()
+        let ok: Bool = type_parser_parse_generic_params(self.state_type, parent)
+        self.type_leave()
+        if !ok {
+            self.skip_to_member_end(TokenKind.RBracket)
             return false
         }
         return true
     }
 
-    /// `A + B + c.d`: one `Path` node per bound, pushed as `bound.N`.
-    /// `A + B`: one `bound.N` `Path` child per bound.
-    fn parse_bound_list(var self, parent: Int) -> Bool {
-        var index: Int = 0
-        var more: Bool = true
-        while more {
-            let path: Int = self.parse_path()
-            if path < 0 {
-                return false
-            }
-            let label: String = self.index_label("bound.", index)
-            let pushed: Int = self.node_push_child(parent, label, path)
-            index = index + 1
-            more = self.eat(TokenKind.Plus)
-        }
-        return true
-    }
-
-    /// `where T: A + B, U: C`: one `WherePredicate` per entry, pushed as
-    /// `where.N`. The predicate node spans its target type; the `target` type
-    /// child is P3 work and the `bound.N` children are `Path` nodes.
-    /// `where T: A + B, U: C`: one `WherePredicate` per predicate.
+    /// `where T: A + B, U: C`: one `WherePredicate` per predicate, pushed as
+    /// `where.N`; its `target` and `bound.N` children come from `parser_type`.
     fn parse_where_clause(var self, parent: Int) -> Bool {
-        if !self.eat(TokenKind.Where) {
-            return true
-        }
-        var index: Int = 0
-        while !self.at(TokenKind.LBrace) && !self.at(TokenKind.Semi) && !self.at_eof() && !self.at(TokenKind.RParen) {
-            let before: Int = self.state_pos
-            let target_start: Int = self.current_start()
-            let target: Int = self.parse_type_node()
-            if target < 0 {
-                return false
-            }
-            if !self.expect(TokenKind.Colon, PARSER_ERR_WHERE, "expected `:` in where predicate") {
-                return false
-            }
-            let arena: *mut U8 = self.state_arena
-            let target_end: Int = ast_arena_node_span_end(arena, target)
-            let predicate_id: Int = self.make_node(AstNodeKind.WherePredicate, target_start, target_end)
-            let pushed_target: Int = self.node_push_child(predicate_id, "target", target)
-            if !self.parse_bound_list(predicate_id) {
-                return false
-            }
-            let label: String = self.index_label("where.", index)
-            let pushed: Int = self.node_push_child(parent, label, predicate_id)
-            index = index + 1
-            if !self.eat(TokenKind.Comma) {
-                break
-            }
-            if self.state_pos == before {
-                let forced: Token = self.bump()
-            }
-        }
-        return true
+        self.type_enter()
+        let ok: Bool = type_parser_parse_where_clause(self.state_type, parent)
+        self.type_leave()
+        return ok
     }
 
     // ---- parameters -------------------------------------------------------
 
-    /// One receiver form as a `ParamReceiver` node; `detail` is the receiver
-    /// code (1 readonly / 2 mutable / 3 move / 4 exclusive / 5 shared).
-    fn parse_receiver_param(var self) -> Int {
-        let start: Int = self.current_start()
-        var code: Int = 1
-        if self.at(TokenKind.Var) {
-            let consumed_var: Token = self.bump()
-            if !self.expect(TokenKind.SelfKw, PARSER_ERR_RECEIVER, "expected `self` after `var`") {
-                return 0 - 1
-            }
-            code = 2
-        } else if self.at(TokenKind.MoveKw) {
-            let consumed_move: Token = self.bump()
-            if !self.expect(TokenKind.SelfKw, PARSER_ERR_RECEIVER, "expected `self` after `move`") {
-                return 0 - 1
-            }
-            code = 3
-        } else if self.at(TokenKind.Amp) {
-            let consumed_amp: Token = self.bump()
-            if self.eat_mut_word() {
-                code = 4
-            } else {
-                code = 5
-            }
-            if !self.expect(TokenKind.SelfKw, PARSER_ERR_RECEIVER, "expected `self` after `&`") {
-                return 0 - 1
-            }
-        } else if !self.expect(TokenKind.SelfKw, PARSER_ERR_RECEIVER, "expected `self`") {
-            return 0 - 1
-        }
-        let end: Int = self.previous_end()
-        let receiver_id: Int = self.make_node(AstNodeKind.ParamReceiver, start, end)
-        let set_detail: Bool = self.node_set_detail(receiver_id, code)
-        return receiver_id
-    }
-
-    /// `( param, ... )`: receiver forms and `name: Type [= default]`, pushed as
-    /// `param.N`. The `ty` / `default` children are P3 / P5 work.
-    /// `( param, ... )`: receiver forms and `name: Type [= default]`, pushed as
-    /// `param.N`, with `ty` / `default` children.
+    /// `( param, ... )`: receivers and `name: Type` come from `parser_type`
+    /// (P3) and are pushed as `param.N`; a `= default` expression after a
+    /// regular parameter is parsed here (P5) and appended as the `default`
+    /// child of that parameter.
     fn parse_param_list(var self, parent: Int) -> Bool {
         let consumed_open: Token = self.bump()
         var index: Int = 0
         while !self.at(TokenKind.RParen) && !self.at_eof() {
             let before: Int = self.state_pos
-            if self.at_receiver_start() {
-                let receiver_id: Int = self.parse_receiver_param()
-                if receiver_id < 0 {
+            let is_receiver: Bool = self.at(TokenKind.SelfKw) || self.at(TokenKind.Var) || self.at(TokenKind.MoveKw) || self.at(TokenKind.Amp)
+            let label: String = self.index_label("param.", index)
+            self.type_enter()
+            let param: Int = type_parser_parse_param_into(self.state_type, parent, label)
+            self.type_leave()
+            if param < 0 {
+                self.skip_to_member_end(TokenKind.RParen)
+                return false
+            }
+            index = index + 1
+            if !is_receiver && self.at(TokenKind.Eq) {
+                let consumed_eq: Token = self.bump()
+                let default: Int = self.parse_expr_node()
+                if default < 0 {
                     self.skip_to_member_end(TokenKind.RParen)
                     return false
                 }
-                let receiver_label: String = self.index_label("param.", index)
-                let pushed_receiver: Int = self.node_push_child(parent, receiver_label, receiver_id)
-                index = index + 1
-            } else {
-                let name_index: Int = self.state_pos
-                if !self.expect_ident_bare(PARSER_ERR_PARAMS, "expected parameter name") {
-                    self.skip_to_member_end(TokenKind.RParen)
-                    return false
-                }
-                let name_start: Int = self.token_start_at(name_index)
-                let name_end: Int = self.token_end_at(name_index)
-                let name_text: String = self.token_text_at(name_index)
-                let param_id: Int = self.make_node(AstNodeKind.ParamRegular, name_start, name_end)
-                let set_name: Bool = self.node_set_name(param_id, name_text)
-                let set_aux: Bool = self.node_set_aux_span(param_id, name_start, name_end)
-                let param_label: String = self.index_label("param.", index)
-                let pushed_param: Int = self.node_push_child(parent, param_label, param_id)
-                index = index + 1
-                if !self.expect(TokenKind.Colon, PARSER_ERR_PARAMS, "expected `:` after parameter name") {
-                    self.skip_to_member_end(TokenKind.RParen)
-                    return false
-                }
-                let ty: Int = self.parse_type_node()
-                if ty < 0 {
-                    self.skip_to_member_end(TokenKind.RParen)
-                    return false
-                }
-                let pushed_ty: Int = self.node_push_child(param_id, "ty", ty)
-                if self.at(TokenKind.Eq) {
-                    let consumed_eq: Token = self.bump()
-                    let default: Int = self.parse_expr_node()
-                    if default < 0 {
-                        self.skip_to_member_end(TokenKind.RParen)
-                        return false
-                    }
-                    let pushed_default: Int = self.node_push_child(param_id, "default", default)
-                }
+                let pushed_default: Int = self.node_push_child(param, "default", default)
             }
             if !self.eat(TokenKind.Comma) {
                 break
@@ -2412,140 +2256,50 @@ impl ParseState {
         return true
     }
 
-    // ---- P3: type / pattern / statement node builders ---------------------
+    // ---- P3 type-parser bridge --------------------------------------------
+
+    /// Hand the cursor and the nesting budget to the P3 type module.
+    fn type_enter(&self) -> Void {
+        let set_pos: Int = type_parser_set_pos(self.state_type, self.state_pos)
+        let set_depth: Int = type_parser_set_depth(self.state_type, self.state_depth)
+        return
+    }
+
+    /// Copy the cursor back and move the type module's diagnostics over.
+    fn type_leave(var self) -> Void {
+        self.state_pos = type_parser_pos(self.state_type)
+        self.state_depth = type_parser_depth(self.state_type)
+        let deepest: Int = type_parser_take_max_depth(self.state_type)
+        if deepest > self.state_max_depth {
+            self.state_max_depth = deepest
+        }
+        let count: Int = type_parser_error_count(self.state_type)
+        var index: Int = 0
+        while index < count {
+            let start: Int = type_parser_error_start(self.state_type, index)
+            let end: Int = type_parser_error_end(self.state_type, index)
+            let code: Int = map_type_error_code(type_parser_error_code(self.state_type, index))
+            let message: String = type_parser_error_message(self.state_type, index)
+            self.push_error_span(start, end, code, message)
+            index = index + 1
+        }
+        let dropped: Int = type_parser_flush_errors(self.state_type)
+        return
+    }
 
     /// Build the arena type tree for one type expression.
+    ///
+    /// The grammar lives in `parser_type` (P3); this wrapper copies the cursor
+    /// and the nesting budget across and drains the slice's diagnostics, so the
+    /// parser's error list and token position stay authoritative.
     fn parse_type_node(var self) -> Int {
-        if !self.enter_nesting("type") {
-            return 0 - 1
-        }
-        let result: Int = self.parse_type_inner_node()
-        self.exit_nesting()
-        return result
+        self.type_enter()
+        let node: Int = type_parser_parse_type(self.state_type)
+        self.type_leave()
+        return node
     }
 
-    fn parse_type_inner_node(var self) -> Int {
-        let type_start: Int = self.current_start()
-        if self.eat(TokenKind.Star) {
-            var is_const: Bool = false
-            if self.eat(TokenKind.Const) {
-                is_const = true
-            } else if self.at(TokenKind.Ident) && self.word_at(self.state_pos, "mut") {
-                let consumed_mut: Token = self.bump()
-            }
-            let inner: Int = self.parse_type_node()
-            if inner < 0 {
-                return 0 - 1
-            }
-            let pointer: Int = self.make_node(AstNodeKind.TypePointer, type_start, self.previous_end())
-            if is_const {
-                let flagged: Bool = self.node_add_flag(pointer, ast_flag_pointer_const())
-            }
-            let pushed: Int = self.node_push_child(pointer, "inner", inner)
-            return pointer
-        }
-        if self.eat(TokenKind.LBracket) {
-            let element: Int = self.parse_type_node()
-            if element < 0 {
-                return 0 - 1
-            }
-            if !self.expect(TokenKind.Semi, PARSER_ERR_EXPR, "expected `;` after array element type") {
-                return 0 - 1
-            }
-            if !self.at(TokenKind.Int) && !self.at(TokenKind.Ident) {
-                self.push_error_here(PARSER_ERR_EXPR, "expected array length literal or generic length after `;`")
-                return 0 - 1
-            }
-            let length_index: Int = self.state_pos
-            let length_start: Int = self.token_start_at(length_index)
-            let length_end: Int = self.token_end_at(length_index)
-            let length_text: String = self.token_text_at(length_index)
-            let is_int: Bool = self.at(TokenKind.Int)
-            if is_int && !usize_literal_valid(length_text) {
-                self.push_error_span(length_start, length_end, PARSER_ERR_EXPR, "array length literal must fit in `usize`")
-                return 0 - 1
-            }
-            let consumed_len: Token = self.bump()
-            if !self.expect(TokenKind.RBracket, PARSER_ERR_EXPR, "expected `]` after array type") {
-                return 0 - 1
-            }
-            let array_type: Int = self.make_node(AstNodeKind.TypeArray, type_start, self.previous_end())
-            let set_len: Bool = self.node_set_text(array_type, length_text)
-            let pushed_element: Int = self.node_push_child(array_type, "element", element)
-            return array_type
-        }
-        if self.eat(TokenKind.LParen) {
-            let callable: Int = self.make_node(AstNodeKind.TypeCallable, type_start, type_start)
-            var param_index: Int = 0
-            var saw_comma: Bool = false
-            while !self.at(TokenKind.RParen) && !self.at_eof() {
-                let param_type: Int = self.parse_type_node()
-                if param_type < 0 {
-                    return 0 - 1
-                }
-                let label: String = self.index_label("param.", param_index)
-                let pushed_param: Int = self.node_push_child(callable, label, param_type)
-                param_index = param_index + 1
-                if self.eat(TokenKind.Comma) {
-                    saw_comma = true
-                } else {
-                    break
-                }
-            }
-            if !self.expect(TokenKind.RParen, PARSER_ERR_EXPR, "expected `)` after type list") {
-                return 0 - 1
-            }
-            if self.eat(TokenKind.Arrow) {
-                let ret: Int = self.parse_type_node()
-                if ret < 0 {
-                    return 0 - 1
-                }
-                let pushed_ret: Int = self.node_push_child(callable, "ret", ret)
-                let set_callable_span: Bool = self.node_set_span(callable, type_start, self.previous_end())
-                return callable
-            }
-            if param_index == 1 && !saw_comma {
-                let arena: *mut U8 = self.state_arena
-                return ast_arena_node_child_at(arena, callable, 0)
-            }
-            let tuple_type: Int = self.make_node(AstNodeKind.TypeTuple, type_start, self.previous_end())
-            let arena_tuple: *mut U8 = self.state_arena
-            var item_index: Int = 0
-            while item_index < param_index {
-                let item_id: Int = ast_arena_node_child_at(arena_tuple, callable, item_index)
-                let label: String = self.index_label("item.", item_index)
-                let pushed_item: Int = self.node_push_child(tuple_type, label, item_id)
-                item_index = item_index + 1
-            }
-            return tuple_type
-        }
-        let path: Int = self.parse_path()
-        if path < 0 {
-            return 0 - 1
-        }
-        let named: Int = self.make_node(AstNodeKind.TypeNamed, type_start, type_start)
-        let pushed_path: Int = self.node_push_child(named, "path", path)
-        if self.eat(TokenKind.LBracket) {
-            var arg_index: Int = 0
-            while !self.at(TokenKind.RBracket) && !self.at_eof() {
-                let arg: Int = self.parse_type_node()
-                if arg < 0 {
-                    return 0 - 1
-                }
-                let label: String = self.index_label("arg.", arg_index)
-                let pushed_arg: Int = self.node_push_child(named, label, arg)
-                arg_index = arg_index + 1
-                if !self.eat(TokenKind.Comma) {
-                    break
-                }
-            }
-            if !self.expect(TokenKind.RBracket, PARSER_ERR_EXPR, "expected `]` after generic arguments") {
-                return 0 - 1
-            }
-        }
-        let set_named_span: Bool = self.node_set_span(named, type_start, self.previous_end())
-        return named
-    }
+    // ---- P3: pattern / statement node builders ----------------------------
 
     /// Build the arena pattern tree for one pattern.
     fn parse_pattern_node(var self) -> Int {
@@ -2693,6 +2447,25 @@ impl ParseState {
             }
             let set_span: Bool = self.node_set_span(node, pattern_start, self.previous_end())
             return node
+        }
+        // A plain lower-case identifier binds directly: allocating and then
+        // discarding `Path`/`PathSegment` would leave orphan arena entries
+        // (the reference stores no path for a `PatternName`).
+        if self.at(TokenKind.Ident) {
+            let next_kind: TokenKind = self.nth_kind(1)
+            if next_kind != TokenKind.Dot && next_kind != TokenKind.LParen && next_kind != TokenKind.LBrace {
+                let binding_index: Int = self.state_pos
+                let binding_text: String = self.token_text_at(binding_index)
+                if is_binding_name_text(binding_text) {
+                    let binding_start: Int = self.current_start()
+                    let binding_end: Int = self.current_end()
+                    let consumed_binding: Token = self.bump()
+                    let binding_node: Int = self.make_node(AstNodeKind.PatternName, binding_start, binding_end)
+                    let set_binding_name: Bool = self.node_set_name(binding_node, binding_text)
+                    return binding_node
+                }
+                let freed_binding: Int = free_string(binding_text)
+            }
         }
         let path: Int = self.parse_path()
         if path < 0 {

@@ -344,11 +344,16 @@ fn case_regular_params() -> Int {
     failures = failures + check(result == 1)
     failures = failures + check(ast_node_child_count(arena, parent) == 2)
     failures = failures + kind_is(arena, first, "ParamRegular")
-    failures = failures + span_is(arena, first, 1, 7)
+    // The reference gives `Param::Regular` the span of its name only
+    // (`Param::Regular.name_span`): crates/ql-parser/src/parser/item.rs:602-607
+    // builds it from `name.span`, crates/ql-ast/src/items.rs:88-101 declares it,
+    // and crates/ql-frontend-oracle/src/dump.rs:498-511 dumps the node span from
+    // `name_span`. The oracle therefore prints `1..2` / `9..10` for these.
+    failures = failures + span_is(arena, first, 1, 2)
     failures = failures + same(ast_node_name(arena, first), "a")
     failures = failures + check(ast_node_child_count(arena, first) == 1)
     failures = failures + same(ast_node_child_label(arena, first, 0), "ty")
-    failures = failures + span_is(arena, second, 9, 21)
+    failures = failures + span_is(arena, second, 9, 10)
     failures = failures + kind_is(arena, ast_node_child_at(arena, second, 0), "TypePointer")
     failures = failures + pos_is_done(handle)
     let freed_handle: Int = type_parser_free(handle)
@@ -379,8 +384,10 @@ fn case_param_entry() -> Int {
     var failures: Int = 0
     failures = failures + kind_is(arena, param, "ParamRegular")
     failures = failures + same(ast_node_name(arena, param), "b")
+    // `Param::Regular` spans its name only (see `case_regular_params`):
+    // the reference oracle prints `0..1` for `b: *U8`.
     failures = failures + check(ast_node_start(arena, param) == 0)
-    failures = failures + check(ast_node_end(arena, param) == 6)
+    failures = failures + check(ast_node_end(arena, param) == 1)
     failures = failures + pos_is_done(handle)
     let freed_handle: Int = type_parser_free(handle)
     let freed_arena: Int = ast_arena_free(arena)
