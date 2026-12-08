@@ -165,6 +165,8 @@
 
 ### S1 同步回调面收口：闭包值跨泛型体 / 跨包（2–3 人日，**推荐下一刀**）
 
+> **状态（2026-12-09）：已落地。** `6a65c80a` 交付 190–193 四例 + stdlib-api 段；`621d92fd` 修「闭包体可达性」导致的 `could not pick an instantiation`（根因：签名表只走顶层 body，`ClosureDecl.lowered_body` 未走查）；`66aaf6b4` 修三例 fixture 自算术错。tester B50b：harness 3656/3656、T0 128/128、executable_examples 190–194 全绿、stdlib 41/41、selfhost 12/12。
+
 - 目标：让 stdlib 现有同步回调 API 在"调用方闭包捕获标量 / copy-like 聚合"形态下端到端可用，并把 `stdlib-api.md:562` 的未实测点钉死。
   - 覆盖：`array.any/all`（`stdlib/packages/array/src/lib.ql:63`/`:72`）、`option.map/and_then/filter`（`option/src/lib.ql:45`/`:52`/`:59`）、`result.map_ok/and_then_ok`（`result/src/lib.ql:55`/`:69`）、`HashMap[K,V].new` 的 `hash_key/keys_equal/release_*` 回调（`hashmap/src/lib.ql:1260-1270`）。
   - 形态：捕获 1–2 个标量/copy-like 值的闭包，分别作"直接实参"和"存局部变量再传"两种用法，跨包（app 调依赖的 stdlib/项目包）。
@@ -178,6 +180,8 @@
 - 退出条件：跨包 `HashMap` 捕获配置闭包 + stdlib HOF 捕获标量闭包两个 project test 稳定 exit 42，且 IR 中 env 形状符合 callable-representation 的 16B 约定。
 
 ### S2 `go` / fiber 闭包（P2b3，2–4 人日）
+
+> **状态（2026-12-09）：进行中** —— `closurego` 在 worktree `F:\qlang-wt\closurego`（base `66aaf6b4`，task-331）实现 `go` 接受 callable：非捕获/copy-like move 捕获可运行，owning 捕获按 G1 拒绝；零编译，tester 验证。
 
 - 目标：`go` 接受 callable 值。按 `docs/design/closures.md:203` 的 **D4** 决策，跨 fiber 的闭包**只允许 `move`**（先非捕获 `move`，再 copy-like `move` 捕获）；env 按 `docs/design/concurrency.md` **E-04** 复制进任务帧，任务结束只释放一次；owning 捕获仍按 G1 拒绝。
 - 写域：`crates/ql-mir/src/lower.rs`（`go` callee 表达式）、`crates/ql-codegen-llvm/src/renderer/mod.rs`（`:328` 附近 + fiber thunk 生成）、`crates/ql-codegen-llvm/src/emitter/closures.rs`（`go` 目标收集/特化）、`crates/ql-borrowck/src/analyze.rs`（TaskSpawn 逃逸规则按 E-04 放宽）、必要时 `crates/ql-runtime/src/fiber/`（优先零改动）。
