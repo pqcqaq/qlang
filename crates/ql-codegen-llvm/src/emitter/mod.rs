@@ -1186,123 +1186,148 @@ impl<'a> ModuleEmitter<'a> {
                 continue;
             };
 
-            for block in body.blocks() {
-                for statement_id in &block.statements {
-                    match &body.statement(*statement_id).kind {
-                        StatementKind::Assign { value, .. } | StatementKind::Eval { value } => {
-                            self.collect_rvalue_callees(value, &mut queue);
-                        }
-                        StatementKind::BindPattern { source, .. } => {
-                            self.collect_operand_function_values(source, &mut queue);
-                        }
-                        StatementKind::RegisterCleanup { cleanup } => {
-                            let cleanup = body.cleanup(*cleanup);
-                            match &cleanup.kind {
-                                mir::CleanupKind::Defer { expr } => {
-                                    self.collect_guard_expr_callees(*expr, &mut queue);
-                                }
-                                mir::CleanupKind::DropPlace { .. } => {}
-                                mir::CleanupKind::DropPart { .. } => {}
-                                mir::CleanupKind::Drop { .. } => {
-                                    // Destructors are registered on the scope rather
-                                    // than by a `RegisterCleanup` statement, so they
-                                    // are collected from `MirScope::drops` below.
-                                }
-                                // Remaining-element drops call the element destructor
-                                // directly; they name no expression of this body.
-                                mir::CleanupKind::DropRemaining { .. } => {}
-                            }
-                        }
-                        StatementKind::TaskSpawnScope { callee, args, .. } => {
-                            if let Some(function) = self.resolve_direct_callee_function(callee) {
-                                queue.push_back(function);
-                            }
-                            self.collect_operand_function_values(callee, &mut queue);
-                            for arg in args {
-                                self.collect_operand_function_values(&arg.value, &mut queue);
-                            }
-                        }
-                        StatementKind::TaskJoin { task, .. }
-                        | StatementKind::TaskCancel { task }
-                        | StatementKind::TaskTryJoin { task, .. }
-                        | StatementKind::TaskDetach { task }
-                        | StatementKind::TaskCheckCancelled { task, .. } => {
-                            self.collect_operand_function_values(task, &mut queue);
-                        }
-                        StatementKind::ScopeEnter { .. } | StatementKind::ScopeExit { .. } => {}
-                        StatementKind::StorageLive { .. }
-                        | StatementKind::StorageDead { .. }
-                        | StatementKind::RunCleanup { .. } => {}
-                    }
-                }
-                if let TerminatorKind::ForLoop { iterable, .. } = &block.terminator.kind {
-                    let item_id = match iterable {
-                        Operand::Constant(Constant::Item { item, .. }) => Some(*item),
-                        Operand::Constant(Constant::Import(path)) => {
-                            local_item_for_import_path(self.input.hir, path)
-                        }
-                        _ => None,
-                    };
-                    if let Some(item_id) = item_id
-                        && let Some((value_expr, _)) = runtime_task_iterable_item_value(
-                            self.input.hir,
-                            self.input.resolution,
-                            item_id,
-                        )
-                    {
-                        self.collect_guard_expr_callees(value_expr, &mut queue);
-                    }
-                }
-                if let TerminatorKind::Match { arms, .. } = &block.terminator.kind {
-                    for arm in arms {
-                        if let Some(guard) = arm.guard {
-                            self.collect_guard_expr_callees(guard, &mut queue);
-                        }
-                    }
-                }
-            }
+            self.collect_body_callees(function_ref, body, &mut queue);
+        }
 
-            // A destructor is reached through the droppable local's type rather
-            // than through an expression, so its body is reached from the scope's
-            // drop list instead of from a statement. A local whose type declares
-            // no destructor of its own reaches its fields' destructors instead,
-            // which drop glue calls one by one. A place an assignment overwrites
-            // is destroyed inline, not at scope exit, so its destructor is not
-            // reachable from `scope.drops` either.
-            let specializations = self.body_specializations(function_ref);
-            for cleanup in body.cleanups() {
-                let ty = match &cleanup.kind {
-                    mir::CleanupKind::DropPlace { ty, .. }
-                    | mir::CleanupKind::DropPart { ty, .. } => ty,
-                    // A loop's remaining-element cleanup destroys values of the
-                    // element type named by the cleanup.
-                    mir::CleanupKind::DropRemaining { element_ty, .. } => element_ty,
-                    mir::CleanupKind::Defer { .. } | mir::CleanupKind::Drop { .. } => continue,
-                };
-                for (names, lengths) in &specializations {
-                    let ty = specialize_body_ty(ty, names, lengths);
-                    self.collect_value_destructors_of_ty(&ty, names, lengths, &mut queue);
+        ordered.sort_by_key(|function_ref| function_sort_key(*function_ref));
+        ordered
+    }
+
+    /// Collect every function one lowered body names: direct callees,
+    /// functions used as values, and the destructors its drop glue reaches.
+    ///
+    /// A closure body is not a body of its own - `MirModule::bodies()` never
+    /// lists it - and is prepared and rendered as part of the function that
+    /// defines the closure. Whatever a closure body calls is therefore only
+    /// reachable through the enclosing body, so closure bodies nested in
+    /// `body` are walked here as well, under the same enclosing
+    /// `function_ref`.
+    fn collect_body_callees(
+        &self,
+        function_ref: FunctionRef,
+        body: &mir::MirBody,
+        queue: &mut VecDeque<FunctionRef>,
+    ) {
+        for block in body.blocks() {
+            for statement_id in &block.statements {
+                match &body.statement(*statement_id).kind {
+                    StatementKind::Assign { value, .. } | StatementKind::Eval { value } => {
+                        self.collect_rvalue_callees(value, &mut queue);
+                    }
+                    StatementKind::BindPattern { source, .. } => {
+                        self.collect_operand_function_values(source, &mut queue);
+                    }
+                    StatementKind::RegisterCleanup { cleanup } => {
+                        let cleanup = body.cleanup(*cleanup);
+                        match &cleanup.kind {
+                            mir::CleanupKind::Defer { expr } => {
+                                self.collect_guard_expr_callees(*expr, &mut queue);
+                            }
+                            mir::CleanupKind::DropPlace { .. } => {}
+                            mir::CleanupKind::DropPart { .. } => {}
+                            mir::CleanupKind::Drop { .. } => {
+                                // Destructors are registered on the scope rather
+                                // than by a `RegisterCleanup` statement, so they
+                                // are collected from `MirScope::drops` below.
+                            }
+                            // Remaining-element drops call the element destructor
+                            // directly; they name no expression of this body.
+                            mir::CleanupKind::DropRemaining { .. } => {}
+                        }
+                    }
+                    StatementKind::TaskSpawnScope { callee, args, .. } => {
+                        if let Some(function) = self.resolve_direct_callee_function(callee) {
+                            queue.push_back(function);
+                        }
+                        self.collect_operand_function_values(callee, &mut queue);
+                        for arg in args {
+                            self.collect_operand_function_values(&arg.value, &mut queue);
+                        }
+                    }
+                    StatementKind::TaskJoin { task, .. }
+                    | StatementKind::TaskCancel { task }
+                    | StatementKind::TaskTryJoin { task, .. }
+                    | StatementKind::TaskDetach { task }
+                    | StatementKind::TaskCheckCancelled { task, .. } => {
+                        self.collect_operand_function_values(task, &mut queue);
+                    }
+                    StatementKind::ScopeEnter { .. } | StatementKind::ScopeExit { .. } => {}
+                    StatementKind::StorageLive { .. }
+                    | StatementKind::StorageDead { .. }
+                    | StatementKind::RunCleanup { .. } => {}
                 }
             }
-            for scope in body.scopes() {
-                for cleanup in &scope.drops {
-                    if let mir::CleanupKind::Drop { local } = &body.cleanup(*cleanup).kind {
-                        let Some(drop_ty) = body.drop_type(*local) else {
-                            continue;
-                        };
-                        // Which destructor answers for the local, if any, is a
-                        // per-instantiation question for a generic body.
-                        for (names, lengths) in &specializations {
-                            let ty = specialize_body_ty(drop_ty, names, lengths);
-                            self.collect_value_destructors_of_ty(&ty, names, lengths, &mut queue);
-                        }
+            if let TerminatorKind::ForLoop { iterable, .. } = &block.terminator.kind {
+                let item_id = match iterable {
+                    Operand::Constant(Constant::Item { item, .. }) => Some(*item),
+                    Operand::Constant(Constant::Import(path)) => {
+                        local_item_for_import_path(self.input.hir, path)
+                    }
+                    _ => None,
+                };
+                if let Some(item_id) = item_id
+                    && let Some((value_expr, _)) = runtime_task_iterable_item_value(
+                        self.input.hir,
+                        self.input.resolution,
+                        item_id,
+                    )
+                {
+                    self.collect_guard_expr_callees(value_expr, &mut queue);
+                }
+            }
+            if let TerminatorKind::Match { arms, .. } = &block.terminator.kind {
+                for arm in arms {
+                    if let Some(guard) = arm.guard {
+                        self.collect_guard_expr_callees(guard, &mut queue);
                     }
                 }
             }
         }
 
-        ordered.sort_by_key(|function_ref| function_sort_key(*function_ref));
-        ordered
+        // A destructor is reached through the droppable local's type rather
+        // than through an expression, so its body is reached from the scope's
+        // drop list instead of from a statement. A local whose type declares
+        // no destructor of its own reaches its fields' destructors instead,
+        // which drop glue calls one by one. A place an assignment overwrites
+        // is destroyed inline, not at scope exit, so its destructor is not
+        // reachable from `scope.drops` either.
+        let specializations = self.body_specializations(function_ref);
+        for cleanup in body.cleanups() {
+            let ty = match &cleanup.kind {
+                mir::CleanupKind::DropPlace { ty, .. } | mir::CleanupKind::DropPart { ty, .. } => {
+                    ty
+                }
+                // A loop's remaining-element cleanup destroys values of the
+                // element type named by the cleanup.
+                mir::CleanupKind::DropRemaining { element_ty, .. } => element_ty,
+                mir::CleanupKind::Defer { .. } | mir::CleanupKind::Drop { .. } => continue,
+            };
+            for (names, lengths) in &specializations {
+                let ty = specialize_body_ty(ty, names, lengths);
+                self.collect_value_destructors_of_ty(&ty, names, lengths, &mut queue);
+            }
+        }
+        for scope in body.scopes() {
+            for cleanup in &scope.drops {
+                if let mir::CleanupKind::Drop { local } = &body.cleanup(*cleanup).kind {
+                    let Some(drop_ty) = body.drop_type(*local) else {
+                        continue;
+                    };
+                    // Which destructor answers for the local, if any, is a
+                    // per-instantiation question for a generic body.
+                    for (names, lengths) in &specializations {
+                        let ty = specialize_body_ty(drop_ty, names, lengths);
+                        self.collect_value_destructors_of_ty(&ty, names, lengths, &mut queue);
+                    }
+                }
+            }
+        }
+
+        for closure_id in body.closure_ids() {
+            if let Some(closure_body) = body.closure(closure_id).lowered_body.as_deref() {
+                self.collect_body_callees(function_ref, closure_body, queue);
+            }
+        }
     }
 
     fn collect_rvalue_callees(&self, value: &Rvalue, queue: &mut VecDeque<FunctionRef>) {
@@ -1353,6 +1378,9 @@ impl<'a> ModuleEmitter<'a> {
                     self.collect_operand_function_values(&field.value, queue);
                 }
             }
+            // A closure names its body by id; that body is walked by
+            // `collect_body_callees` (it is not a body of its own), so nothing
+            // this rvalue can name is collected here.
             Rvalue::Closure { .. } | Rvalue::SizeOf { .. } | Rvalue::OpaqueExpr(_) => {}
         }
     }

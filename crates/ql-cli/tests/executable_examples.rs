@@ -960,6 +960,16 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/193_sync_hashmap_new_callback_hooks.ql",
             expected_exit: 42,
         },
+        // S1 reachability control: a non-generic named function takes a
+        // capturing closure whose body's only direct call is a helper nothing
+        // else in the file calls. 190-193 exercise the same rule through
+        // generic callbacks; this case drops the generic surface so a build
+        // failure points straight at the closure-body walk in codegen.
+        ExecutableExampleCase {
+            name: "sync_nongeneric_closure_body_helper_call",
+            source_relative: "ramdon_tests/executable_examples/194_sync_nongeneric_closure_body_helper_call.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

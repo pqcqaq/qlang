@@ -86,8 +86,8 @@ fn main() -> Int {
 
     // None 路径：两个回调都换成守卫。正确实现下一个都不被调用，None 原样
     // 穿过（若错误地在 None 上应用回调，会 exit(7) / exit(8)）。
-    let none: Option[Int] = Option.None
-    let kept = map(none, (x: Int) => refuse(7))
+    let nothing: Option[Int] = Option.None
+    let kept = map(nothing, (x: Int) => refuse(7))
     let still_none = map(kept, (x: Int) => refuse(8))
     let absent = match still_none {
         Option.Some(value) => value,
