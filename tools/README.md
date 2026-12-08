@@ -12,24 +12,24 @@ S1 只冻结**语料 + 清单 + 差分脚本**；Rust 侧 oracle（S0，dev-only
 
 | 文件 | 作用 |
 |---|---|
-| `frontend-corpus.txt` | 冻结语料清单：853 行 `<tier>\t<repo 相对路径>`（831 `.ql` + 22 `.qi`），**只能**由脚本 `-Update` 从 `git ls-files` 实测重生成 |
-| `frontend-corpus.lock` | 内容锁：853 行 `<sha256>  <path>`（小写 hex、两个空格、按路径 ordinal 升序），防止语料被静默改动 |
+| `frontend-corpus.txt` | 冻结语料清单：861 行 `<tier>\t<repo 相对路径>`（839 `.ql` + 22 `.qi`），**只能**由脚本 `-Update` 从 `git ls-files` 实测重生成 |
+| `frontend-corpus.lock` | 内容锁：861 行 `<sha256>  <path>`（小写 hex、两个空格、按路径 ordinal 升序），防止语料被静默改动 |
 | `frontend-diff.ps1` | 差分 harness（PowerShell 7.2+；从 Windows PowerShell 5.1 启动时自动转交 `pwsh`） |
 | `frontend-diff-known.txt` | **唯一**允许的差异豁免通道（plan §4.5），由 lead 批准；B1 收尾时必须为空（当前只有注释头） |
 
 两个清单文件都是 ASCII、LF-only、无 BOM、文件尾恰好一个 LF，由脚本以
 `UTF8Encoding(false)` 写出；`-CheckOnly` 会逐项校验这些性质。
 
-## 2. 语料 tier（实测计数，2026-12-08，基线 main=8e9566c1）
+## 2. 语料 tier（实测计数，2026-12-08，基线 main=f045d31c）
 
 | tier | 规则（repo 相对路径前缀） | 文件数 | 说明 |
 |---|---|---|---|
-| T0 | `fixtures/parser/{pass,fail}/`、`selfhost/frontend/` | 28 | 3 pass + 3 fail + 22（`selfhost/frontend/src/` 11 个 + `tests/` 11 个） |
-| T1 | `tests/ui/` | 42 | UI/错误信息快照用例 |
+| T0 | `fixtures/parser/{pass,fail}/`、`selfhost/frontend/` | 31 | 3 pass + 3 fail + 25（`selfhost/frontend/src/` 13 个 + `tests/` 12 个） |
+| T1 | `tests/ui/` | 47 | UI/错误信息快照用例 |
 | T2 | `fixtures/codegen/{pass,affine_reject,bare}/`、`tests/codegen/fail/`、`fixtures/fmt/` | 295 | 236 + 17 + 2 + 28 + 12（`fixtures/fmt/` 为 plan §4.4 未列出、按 codegen 归层） |
 | T3 | `stdlib/packages/`、`stdlib/examples/`、`examples/`、`tests/ffi/`、所有 `.qi` | 94 | 72 `.ql`（50+3+15+4）+ 22 `.qi`；`tests/ffi/` 为 plan 未列出、按 stdlib/接口面归层 |
 | T4 | `ramdon_tests/` | 394 | 随机 UI/代码生成语料 |
-| 合计 | | **853** | 831 `.ql` + 22 `.qi` |
+| 合计 | | **861** | 839 `.ql` + 22 `.qi` |
 
 `.qi` 一律按 interface 模式（`Mode=interface`）归 T3；tier 规则集中在
 `frontend-diff.ps1` 的 `Get-TierForPath`，`-CheckOnly` 会校验清单里每一行的
@@ -51,8 +51,7 @@ Unicode 标识符，harness 的 QLFE 格式检查（ASCII-only、UTF-8 无 BOM�
   `<仓库相对路径把 / 换成 _>.qlfe`，与两侧实现一致。
 * `--expect <file>`（可选）：与该文件逐字节比较，相同退出 0、不同退出 1；
   harness 不使用它（harness 自己比较两侧 dump）。
-* 退出码：0 成功；1 `--expect` 差异；2 用法错 / 不支持的 stage（`hir` 明确报
-  unavailable）；3 IO 错或根外路径。harness 只把 0 当成功，其他一律基础设施错。
+* 退出码：0 成功；1 `--expect` 差异；2 用法错 / 不支持的 stage；3 IO 错或根外路径。harness 只把 0 当成功，其他一律基础设施错。
 * 诊断是数据（QLFE 的 `DIAG` 记录），不靠退出码表达。
 * 每次调用都给一个**全新的空目录**；harness 只接受其中恰好一个 `*.qlfe`。
 * QLFE 必须 ASCII、LF、文件尾恰好一个 LF、无 BOM（harness 逐字节校验）。
@@ -85,8 +84,8 @@ pwsh tools/frontend-diff.ps1 -Tier T0 -Stage all -OracleMode golden             
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `-Tier` | `T0` | `T0..T4`/`all`（T5 已废弃，不在 ValidateSet 内）；T0=28 个、T1=42、T2=295、T3=94、T4=394 |
-| `-Stage` | `tokens` | `tokens`/`span`/`ast`/`hir`/`all`；`hir` 在 qlf 侧明确报 unavailable（本 harness 直接提示并退出 0），`all`=tokens+span+ast |
+| `-Tier` | `T0` | `T0..T4`/`all`（T5 已废弃，不在 ValidateSet 内）；T0=31 个、T1=47、T2=295、T3=94、T4=394 |
+| `-Stage` | `tokens` | `tokens`/`span`/`ast`/`hir`/`all`；qlf 侧 H1b 已支持 `--stage hir`，harness 暂不把 hir 纳入默认 `all`（`all`=tokens+span+ast） |
 | `-Filter` | `*` | 对仓库相对路径做 `-like` 通配 |
 | `-Limit` | `0` | 只取前 N 个**文件**（0=不限）；stage 展开在限额之后，`-Stage all -Limit 2` = 2 文件 × 3 stage |
 | `-Jobs` | `min(8,CPU)` | 并行 worker 数；oracle 用 `cargo` 模式时强制 1 |
@@ -117,7 +116,7 @@ failures、knownExemptions、results）与 `report.md`（汇总表 + 逐文件 +
 格式：每行 `path | stage | sha256 | reason | approver`，`#` 开头为注释；文件必须是
 LF-only 无 BOM（否则按 integrity 错误处理）。
 
-* `path` 必须是冻结语料（853 条）里的仓库相对路径；`stage` 取
+* `path` 必须是冻结语料（861 条）里的仓库相对路径；`stage` 取
   `tokens|span|ast|hir`（单值，`all`/组合不合法）。
 * `sha256` 是**Qlang 侧该 dump 的 sha256**（即结果里的 `qlangSha`），不是 oracle 侧。
 * 豁免只在 path+stage+sha256 三者全部匹配时生效；sha 漂移按**错误**处理（防止旧
@@ -141,6 +140,6 @@ LF-only 无 BOM（否则按 integrity 错误处理）。
 * 语料 sha256 漂移默认 warning（`-StrictLock` 可升 fatal）：语料在冻结后新增/改动
   文件时，其余结构性检查（coverage=missing/extra、tier 规则、排序、known 引用）
   仍是 fatal，需要 lead 批准后 `-Update -ConfirmUpdate` 重生成基线。
-* 限制 1：qlf 的 `hir` 明确报 unavailable；B1 的 hir 差分要等 hir 实现落地。
+* 限制 1：hir 差分待 H2w 用 oracle `hir_stage` 逐字节校准；qlf 侧 H1b 已接线（`--stage hir`），harness 暂不把 hir 纳入默认 `all`。
 * 限制 2：Unicode 标识符按 DP3 排除在 B1 外；多字节标识符语料出现时应先决策。
 * 限制 3：known 表只是格式+引用校验，审批责任在 lead（脚本不验证 approver 身份）。
