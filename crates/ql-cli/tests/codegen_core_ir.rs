@@ -481,6 +481,30 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/match_multi_field_binding.ll",
             context: "a `match` over a struct, tuple or array scrutinee is a single-shape match: a total pattern ends the arm chain, so a `match` whose only arm binds `Point { x, y }` (or three fields, a nested `Segment { head: Point { .. }, tail: Point { .. } }`, or a two-field enum variant) and returns from its body types as `Never` and lowers with no destination temporary, instead of materializing an untyped `_t` local that made codegen report `could not infer LLVM type for MIR local`; every bound field is still projected out of the materialized scrutinee with `extractvalue` and stored into its own slot",
         },
+        CoreIrCase {
+            name: "p2_stmt_if_tail_temp_llvm_ir",
+            source_relative: "fixtures/codegen/pass/p2_stmt_if_tail_temp.ql",
+            expected_relative: "tests/codegen/pass/p2_stmt_if_tail_temp.ll",
+            context: "P2 statement-position `if` without `else`: the then block's discarded tail value lowers to one destructor call inside the then edge, emitted after the temporary has been materialized and before the edge joins the continuation, followed by the block-local `inner`'s destructor in the same edge; the `Int`-returning control `if` has no destructor call",
+        },
+        CoreIrCase {
+            name: "p2_enum_drop_match_payload_llvm_ir",
+            source_relative: "fixtures/codegen/pass/p2_enum_drop_match_payload.ql",
+            expected_relative: "tests/codegen/pass/p2_enum_drop_match_payload.ll",
+            context: "P2 `match` consuming an enum by value whose `Full` variant owns a payload: the wildcard arm pattern binds nothing, so the matched enum is destroyed exactly once through its per-variant drop glue -- the tag switch selects the `Full` variant, projects that payload out of the enum storage and runs exactly one destructor call, while the `Empty` tag continues without a destructor call; the matched payload is destroyed before the still-live `guard`, whose destructor runs in the function exit block",
+        },
+        CoreIrCase {
+            name: "p2_reassign_drops_old_llvm_ir",
+            source_relative: "fixtures/codegen/pass/p2_reassign_drops_old.ql",
+            expected_relative: "tests/codegen/pass/p2_reassign_drops_old.ll",
+            context: "P2 reassignment of a `var` that still holds an owning value: each assignment after the initializer tests the place's drop flag and calls the old value's destructor, and only then is the fresh value stored into the same place; the value held at the end is destroyed in the exit block, and each tag read sits between the two reassignment drop sites",
+        },
+        CoreIrCase {
+            name: "p2_qmark_cleanup_branch_llvm_ir",
+            source_relative: "fixtures/codegen/pass/p2_qmark_cleanup_branch.ql",
+            expected_relative: "tests/codegen/pass/p2_qmark_cleanup_branch.ll",
+            context: "P2 `?` cleanup branch: the question-error edge of `advance(seed)?` tests and calls `guard`'s destructor, then rebuilds `Outcome.Err(payload)` and returns, while the success edge continues to `Outcome.Ok` and destroys `guard` at scope exit; both edges carry the guard's drop glue exactly once and the error payload is moved into the rebuilt enum without a second drop",
+        },
     ]
 }
 
