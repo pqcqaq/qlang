@@ -48,7 +48,7 @@
   `BridgeInstallEdition` 落在 `bridge_system_call.rs`；`dependency_bridge_direct.rs`
   三个过渡壳与 package-under-test 安装入口都改为「构造 sink + site → `install()`」，
   安装引擎成为该模块私有。详见 §8。
-- **S5 / S6：未开始**（删过渡壳、全量回归）。
+- **S5 / S6：已完成（2026-12-08，task-322，main `5122b77e`）**：S5 删除 3 个过渡壳、5 个调用点内联 `BridgeInstallSite`（edition 映射不变：build/run/test→Reporting，check/analysis→Quiet）；S6 全量回归由 tester B45 签收（`--bin ql` 409/409、bridge 三 target、stdlib 40、selfhost 12、T0 124/124、check-baseline 五项、executable 170）。详见 §9。
 
 ## 3. 全片不变量
 
@@ -138,7 +138,16 @@
   `join_system_call_sections`）；声明顺序仍由 `SystemCall` 数据给出，且 site 与
   sink 的顺序在 `install()` 里 `debug_assert` 一致；`source_rewrites` 组成逻辑未动。
   因此三个 edition 的字节输出不变。
-- **S5 待做**：删除 `dependency_bridge_direct.rs` 三个公开过渡函数，把 sink
-  selection 提到 build/run/test 与 check/analysis 的 prep 层（直接构造 sink + site）。
+- **S5 已完成**（`5122b77e`）：三个公开过渡函数已删除，`dependency_bridge_direct.rs` 只剩 `ReportingBridgeSink`/`QuietBridgeSink` 两个数据（新增 `new`/`with_requirements` 构造器），无安装入口；5 个生产调用点（`project_target_build_prep.rs` ×3、`check_files_context.rs`、`cli_analysis.rs`）直接构造 sink + site。静态度量：`render_direct_dependency_bridge_items` 0 命中、rustfmt `--edition 2024` 7 文件 diff=0、clippy 相对 base 112w/0e 不变；行为闸门见 §9。
 - 未做（S3 遗留，仍待下一片）：`collect_package_under_test_bridge_items` 的
   required-types 累积改写（见 §7「未落地」），S4 不触碰。
+
+
+## 9. S5/S6 验收（tester B45，main `5122b77e`，2026-12-08 夜）
+
+- 构建：`cargo build -p ql-cli` EXIT0；`ql build selfhost/frontend` EXIT0（main.exe 3,439,221B）。
+- 回归：`--bin ql` **409/409**（同 commit 干净 worktree；主树因锁路径不可写而 408/1 环境假红）；`project_test_dependency_bridge` 21/21、`project_test_current_package_bridge` 13/13、`project_cross_package_drop_diag` 2/2（worktree；主树 1/2 环境假红）、`ui` 1/1；`ql test stdlib` 40/40；`ql test selfhost/frontend` 12/12。
+- 前端：`frontend-diff -Tier T0 -Stage all` **124/124** diff 0。
+- 基线：干净 worktree `check-baseline` 338/432/94/24/1 OK；`executable_examples` 4/4（170 例，112.2s，TMP 用普通目录）。
+- fmt/clippy：7 个改动文件 rustfmt `--edition 2024` diff=0（顺带把 base 的非规范格式清掉）；仓库级 fmt 无新增漂移；clippy 相对 base 0 新增。
+- 环境口径（与 B44 §7 一致）：主树 `target\debug\ql.exe` 的锁/临时目录写入受 capability 限制，bin-ql 与 crossdrop 的主树红为环境假红；同 commit 干净 worktree 为权威。

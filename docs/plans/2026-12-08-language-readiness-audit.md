@@ -68,7 +68,7 @@
 - **前提更正（b1bridge 实测 2026-12-08）**：代码里并没有"名字键控 bridge 注册表"（`string_builders`/`prelude_fn_sources`/`op_protocols`/`builtin_values` 全仓 0 命中，`ql-driver` 无 session/init）；真实的耦合是 `crates/ql-cli/src/dependency_bridge_direct.rs` 里两条近重复的 ~120 行安装序列（reporting/quiet），以及 build/run/test 与 check/analysis 三条启动路径各自调用；
 - **S1/S2 已完成并合入 main**（`9414d273`）：`bridge_system_call.rs` 新增 `SystemCall` 8 变体枚举（声明顺序单一来源）+ 统一 installer + 薄转发；design note `docs/plans/2026-12-08-b15-bridge-unify.md`；
 - **S3 已完成**（b15s3，`12f1ace1`）：`BridgeInstallSink::extra_type_requirements`/`declaration_order` 两个 sink 输入 + `PACKAGE_UNDER_TEST_DECLARATION_ORDER` 落地；`collect_package_under_test_bridge_items` 改为「sink 渲染 + 安装器累积」单一来源（删掉自带累积）；单测 149/149 绿；
-- **S4 已完成**（b15s4，`822b02b8`，2026-12-08）：`BridgeInstallEdition{Reporting,Quiet,PackageUnderTest}` + `BridgeInstallSite` 单入口；旧 3 个过渡壳函数体改为 `site.install()`，安装引擎模块私有；+2 不变量单测；bridge 单测 203/0、fmt 相对 diff=0、clippy 97w/0e 同基线；S5（删过渡壳）、S6（全量回归）未开始。
+- **S4 已完成**（b15s4，`822b02b8`，2026-12-08）：`BridgeInstallEdition{Reporting,Quiet,PackageUnderTest}` + `BridgeInstallSite` 单入口；旧 3 个过渡壳函数体改为 `site.install()`，安装引擎模块私有；+2 不变量单测；bridge 单测 203/0、fmt 相对 diff=0、clippy 97w/0e 同基线；**S5/S6 已完成**（task-322，`5122b77e`）：3 个过渡壳删除、5 个调用点内联 `BridgeInstallSite`；S6 由 tester B45 签收（`--bin ql` 409/409、bridge 三 target、stdlib 40、selfhost 12、T0 124/124、check-baseline 五项、executable 170）。
 
 ### 4.5 已知工具缺陷（不在语言语义内，登记）
 - **已修**（clifix `45ea4d74`，2026-12-08）：`ql build` 失败残留 `<源名>.<纳秒>.codegen.ll/.obj`（失败路径清理）；`ql test` 支持 `--link-arg`；`ql check .` 负例扫描口径改为与 package-mode 一致并稳定路径（file-mode 不再扫 `tests/ui`）；`tools/check-baseline.ps1` 同步加固；
