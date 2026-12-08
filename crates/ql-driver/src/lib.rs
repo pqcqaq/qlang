@@ -19,6 +19,8 @@ pub use build::{
     build_file, build_file_with_link_inputs, build_source_with_link_inputs,
     build_source_with_link_inputs_and_runtime, default_output_path,
 };
+pub use ql_analysis::FrontendKind as BuildFrontend;
+pub use ql_analysis::FrontendOptions as BuildFrontendOptions;
 pub use ffi::{
     CHeaderArtifact, CHeaderError, CHeaderOptions, CHeaderSurface, default_c_header_output_path,
     default_c_header_output_path_for_surface, emit_c_header, resolve_c_header_output_path,

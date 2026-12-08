@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use ql_driver::{
-    BuildCHeaderOptions, BuildEmit, BuildOptions, BuildProfile, CHeaderSurface, Platform,
-    ProgramInvocation,
+    BuildCHeaderOptions, BuildEmit, BuildFrontend, BuildOptions, BuildProfile, CHeaderSurface,
+    Platform, ProgramInvocation,
 };
 
 use crate::build_pipeline::build_path;
@@ -237,6 +237,43 @@ fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliO
             }
             "--keep-codegen" => {
                 build_options.keep_codegen = true;
+            }
+            "--frontend" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql build --frontend` expects `rust` or `selfhost`");
+                    return Err(1);
+                };
+                let Some(frontend) = BuildFrontend::parse(value) else {
+                    eprintln!(
+                        "error: unknown `ql build` frontend `{value}`; expected `rust` or `selfhost`"
+                    );
+                    return Err(1);
+                };
+                build_options.frontend.kind = frontend;
+            }
+            other if other.starts_with("--frontend=") => {
+                let value = &other["--frontend=".len()..];
+                let Some(frontend) = BuildFrontend::parse(value) else {
+                    eprintln!(
+                        "error: unknown `ql build` frontend `{value}`; expected `rust` or `selfhost`"
+                    );
+                    return Err(1);
+                };
+                build_options.frontend.kind = frontend;
+            }
+            "--qlf" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql build --qlf` expects the path of the `qlf` executable");
+                    return Err(1);
+                };
+                build_options.frontend.kind = BuildFrontend::Selfhost;
+                build_options.frontend.qlf = Some(PathBuf::from(value));
+            }
+            other if other.starts_with("--qlf=") => {
+                build_options.frontend.kind = BuildFrontend::Selfhost;
+                build_options.frontend.qlf = Some(PathBuf::from(&other["--qlf=".len()..]));
             }
             other => {
                 eprintln!("error: unknown `ql build` option `{other}`");

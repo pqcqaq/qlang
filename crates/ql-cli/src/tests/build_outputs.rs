@@ -30,6 +30,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     assert!(
@@ -73,6 +74,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     assert!(
@@ -119,6 +121,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     assert!(
@@ -165,6 +168,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     assert!(
@@ -213,6 +217,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     assert!(
@@ -260,6 +265,7 @@ fn add_one(value: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     assert!(

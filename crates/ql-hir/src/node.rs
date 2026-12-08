@@ -132,6 +132,41 @@ impl Module {
         &self.local_data
     }
 
+    /// Number of items in the item arena (used by the QFW encoder).
+    pub fn item_count(&self) -> usize {
+        self.item_data.len()
+    }
+
+    /// Number of types in the type arena (used by the QFW encoder).
+    pub fn type_count(&self) -> usize {
+        self.type_data.len()
+    }
+
+    /// Number of blocks in the block arena (used by the QFW encoder).
+    pub fn block_count(&self) -> usize {
+        self.block_data.len()
+    }
+
+    /// Number of statements in the statement arena (used by the QFW encoder).
+    pub fn stmt_count(&self) -> usize {
+        self.stmt_data.len()
+    }
+
+    /// Number of patterns in the pattern arena (used by the QFW encoder).
+    pub fn pattern_count(&self) -> usize {
+        self.pattern_data.len()
+    }
+
+    /// Number of expressions in the expression arena (used by the QFW encoder).
+    pub fn expr_count(&self) -> usize {
+        self.expr_data.len()
+    }
+
+    /// Number of locals in the local arena (used by the QFW encoder).
+    pub fn local_count(&self) -> usize {
+        self.local_data.len()
+    }
+
     pub(crate) fn alloc_item(&mut self, item: Item) -> ItemId {
         let id = ItemId::from_index(self.item_data.len());
         self.item_data.push(item);

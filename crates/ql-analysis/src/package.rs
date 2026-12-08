@@ -38,6 +38,19 @@ use crate::unknown_member_hints::enrich_unknown_member_diagnostics;
 pub fn analyze_source(source: &str) -> Result<Analysis, Vec<Diagnostic>> {
     let ast = parse_source(source).map_err(parse_errors_to_diagnostics)?;
     let hir = lower_module(&ast);
+    Ok(analyze_ast_and_hir(source, ast, hir))
+}
+
+/// Analyze an already parsed and lowered module.
+///
+/// The frontend provider supplies `ast` and `hir` from another frontend (the
+/// self-hosted one); every pass after lowering is shared so both frontends keep
+/// the same [`Analysis`] shape.
+pub(crate) fn analyze_ast_and_hir(
+    source: &str,
+    ast: ql_ast::Module,
+    hir: ql_hir::Module,
+) -> Analysis {
     let resolution = resolve_module(&hir);
     let typeck = analyze_types(&hir, &resolution);
     let mir = lower_mir_with_typeck(&hir, &resolution, &typeck);
@@ -48,7 +61,7 @@ pub fn analyze_source(source: &str) -> Result<Analysis, Vec<Diagnostic>> {
     diagnostics.extend(typeck.diagnostics().iter().cloned());
     diagnostics.extend(borrowck.diagnostics().iter().cloned());
 
-    Ok(Analysis {
+    Analysis {
         ast,
         hir,
         mir,
@@ -58,7 +71,7 @@ pub fn analyze_source(source: &str) -> Result<Analysis, Vec<Diagnostic>> {
         index,
         runtime_requirements,
         diagnostics,
-    })
+    }
 }
 
 /// One call whose callee names an overloaded function, together with the

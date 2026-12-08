@@ -7,6 +7,7 @@ mod body;
 mod ids;
 mod lower;
 mod node;
+pub mod wire;
 
 pub use body::{
     Block, CallArg, Expr, ExprKind, Local, MatchArm, Pattern, PatternField, PatternKind, Stmt,

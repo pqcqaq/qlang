@@ -59,6 +59,8 @@ use std.io.IoError as IoError
 use std.io.join_path as join_path
 use std.io.read_file as read_file
 use std.io.write_file as write_file
+use selfhost.frontend.wire.hir_qfw_for_source as hir_qfw_for_source
+use selfhost.frontend.wire.wire_out_path as wire_out_path
 use std.option.Option as Option
 use std.out.Line as Line
 use std.out.line_new as line_new
@@ -98,6 +100,7 @@ fn print_usage() -> Int {
     write_line("  --stage   dump stage; default tokens (tokens, span, ast, hir are implemented)")
     write_line("  --root    repository root for inputs and artifacts; default .")
     write_line("  --out     write each <root-relative path>.qlfe under DIR")
+    write_line("  --emit    output form; \"wire\" writes the QFW binary instead of QLFE text")
     write_line("  --expect  compare one rendered dump with a golden .qlfe file")
     write_line("  exit: 0 success, 1 difference, 2 usage/unsupported, 3 input/output error")
     return EXIT_OK
@@ -130,6 +133,9 @@ fn is_flag(text: String) -> Bool {
         return true
     }
     if text == "--expect" {
+        return true
+    }
+    if text == "--emit" {
         return true
     }
     return false
@@ -357,7 +363,10 @@ fn emit_ast(relative: String, source: String, stage: String, out_dir: String, ha
 }
 
 /// Render one source file. `source` is released here; the caller keeps `stage`.
-fn emit_file(relative: String, source: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool) -> Int {
+fn emit_file(relative: String, source: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool, emit_mode: String, has_emit: Bool) -> Int {
+    if has_emit {
+        return emit_wire(relative, source, out_dir, has_out)
+    }
     if stage == "hir" {
         return emit_hir(relative, source, stage, out_dir, has_out, expect_path, has_expect)
     }
@@ -397,6 +406,36 @@ fn emit_hir(relative: String, source: String, stage: String, out_dir: String, ha
     let freed_counts: Int = free_string(counts)
     let freed_source: Int = free_string(source)
     return status
+}
+
+/// Render the `hir` stage as a QFW binary instead of QLFE text (`--emit wire`).
+/// `source` is released here; an empty encoded result means the input did not
+/// parse, which the QLFE paths report as `DIAG` records instead.
+fn emit_wire(relative: String, source: String, out_dir: String, has_out: Bool) -> Int {
+    let interface_mode: Bool = relative.ends_with(".qi")
+    let bytes: String = hir_qfw_for_source(source, interface_mode)
+    if bytes.len() == 0 {
+        var builder: Line = line_new()
+        builder.text("qlf: cannot lower to HIR: ")
+        builder.text(relative)
+        let message: String = builder.finish()
+        write_line(message)
+        let freed_message: Int = free_string(message)
+        let freed_source: Int = free_string(source)
+        return EXIT_USAGE
+    }
+    if has_out {
+        let target: String = wire_out_path(out_dir, relative)
+        let written: Result[Int, IoError] = write_file(target, bytes)
+        let freed_target: Int = free_string(target)
+        let freed_bytes: Int = free_string(bytes)
+        let freed_source: Int = free_string(source)
+        return written_status(written)
+    }
+    let written: Option[Int] = write(bytes)
+    let freed_bytes: Int = free_string(bytes)
+    let freed_source: Int = free_string(source)
+    return stdout_status(written)
 }
 
 fn report_unreadable(relative: String) -> Int {
@@ -475,10 +514,10 @@ fn report_outside_root(text: String) -> Int {
 }
 
 /// Read and render one resolved input; `relative` and `full` are released here.
-fn render_resolved(relative: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool, root_base: String) -> Int {
+fn render_resolved(relative: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool, emit_mode: String, has_emit: Bool, root_base: String) -> Int {
     let full: String = join_path(root_base, relative)
     let status: Int = match read_file(full) {
-        Result.Ok(source) => emit_file(relative, source, stage, out_dir, has_out, expect_path, has_expect),
+        Result.Ok(source) => emit_file(relative, source, stage, out_dir, has_out, expect_path, has_expect, emit_mode, has_emit),
         Result.Err(_) => report_unreadable(relative),
     }
     let freed_full: Int = free_string(full)
@@ -486,10 +525,10 @@ fn render_resolved(relative: String, stage: String, out_dir: String, has_out: Bo
     return status
 }
 
-fn run_one(text: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool, root_base: String) -> Int {
+fn run_one(text: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool, emit_mode: String, has_emit: Bool, root_base: String) -> Int {
     let resolved: Option[String] = resolve_input(text, root_base)
     return match resolved {
-        Option.Some(relative) => render_resolved(relative, stage, out_dir, has_out, expect_path, has_expect, root_base),
+        Option.Some(relative) => render_resolved(relative, stage, out_dir, has_out, expect_path, has_expect, emit_mode, has_emit, root_base),
         Option.None => report_outside_root(text),
     }
 }
@@ -527,6 +566,8 @@ fn main(argc: Int, argv: *mut *mut U8) -> Int {
     var root: String = "."
     var expect_path: String = ""
     var has_expect: Bool = false
+    var emit_mode: String = ""
+    var has_emit: Bool = false
     var wants_help: Bool = false
     var usage_bad: Bool = false
     var inputs: Int = 0
@@ -561,6 +602,14 @@ fn main(argc: Int, argv: *mut *mut U8) -> Int {
             } else {
                 expect_path = arg_at(view, index + 1)
                 has_expect = true
+                index = index + 1
+            }
+        } else if text == "--emit" {
+            if index + 1 >= total {
+                usage_bad = true
+            } else {
+                emit_mode = arg_at(view, index + 1)
+                has_emit = true
                 index = index + 1
             }
         } else if text == "-h" {
@@ -601,6 +650,35 @@ fn main(argc: Int, argv: *mut *mut U8) -> Int {
         let freed_expect: Int = free_string(expect_path)
         return EXIT_USAGE
     }
+    if has_emit {
+        if emit_mode != "wire" {
+            write_line("qlf: --emit accepts only 'wire'")
+            let freed_stage: Int = free_string(stage)
+            let freed_out: Int = free_string(out_dir)
+            let freed_root: Int = free_string(root)
+            let freed_expect: Int = free_string(expect_path)
+            let freed_emit: Int = free_string(emit_mode)
+            return EXIT_USAGE
+        }
+        if stage != "hir" {
+            write_line("qlf: --emit wire is available for the hir stage only")
+            let freed_stage: Int = free_string(stage)
+            let freed_out: Int = free_string(out_dir)
+            let freed_root: Int = free_string(root)
+            let freed_expect: Int = free_string(expect_path)
+            let freed_emit: Int = free_string(emit_mode)
+            return EXIT_USAGE
+        }
+        if has_expect {
+            write_line("qlf: --expect compares rendered text; it cannot be combined with --emit")
+            let freed_stage: Int = free_string(stage)
+            let freed_out: Int = free_string(out_dir)
+            let freed_root: Int = free_string(root)
+            let freed_expect: Int = free_string(expect_path)
+            let freed_emit: Int = free_string(emit_mode)
+            return EXIT_USAGE
+        }
+    }
     if has_expect && inputs > 1 {
         write_line("qlf: --expect compares one rendered dump at a time")
         let freed_stage: Int = free_string(stage)
@@ -619,7 +697,7 @@ fn main(argc: Int, argv: *mut *mut U8) -> Int {
             scan = scan + 2
         } else {
             files = files + 1
-            exit_status = merge_status(exit_status, run_one(text, stage, out_dir, has_out, expect_path, has_expect, root_base))
+            exit_status = merge_status(exit_status, run_one(text, stage, out_dir, has_out, expect_path, has_expect, emit_mode, has_emit, root_base))
             scan = scan + 1
         }
         let freed_arg: Int = free_string(text)
@@ -628,6 +706,7 @@ fn main(argc: Int, argv: *mut *mut U8) -> Int {
     let freed_out: Int = free_string(out_dir)
     let freed_root: Int = free_string(root)
     let freed_expect: Int = free_string(expect_path)
+    let freed_emit: Int = free_string(emit_mode)
     let freed_base: Int = free_string(root_base)
     if files == 0 {
         print_usage()

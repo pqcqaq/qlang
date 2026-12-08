@@ -222,6 +222,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect("build file should succeed");
@@ -310,6 +311,7 @@ fn resolve_build_outputs_tracks_artifact_header_and_link_input_locks() {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
         &[link_input.clone()],
     )
@@ -351,6 +353,7 @@ fn resolve_build_outputs_rejects_header_output_path_collisions() {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
         &[],
     )
@@ -629,6 +632,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect("object build should succeed");
@@ -678,6 +682,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let error = build_file(&source, &options).expect_err("build should fail");
@@ -758,6 +763,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: true,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect("object build should succeed");
@@ -863,6 +869,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect("object build should succeed");
@@ -914,6 +921,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect("assembly build should succeed");
@@ -973,6 +981,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect("executable build should succeed");
@@ -1026,6 +1035,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -1080,6 +1090,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact =
@@ -1130,6 +1141,7 @@ fn add_two(value: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect("static library build should succeed");
@@ -1190,6 +1202,7 @@ fn answer() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect("static library rebuild should succeed");
@@ -1232,6 +1245,7 @@ fn add_two(value: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact =
@@ -1292,6 +1306,7 @@ fn add_two(value: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect("static library build with import header");
@@ -1339,6 +1354,7 @@ fn add_two(value: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -1392,6 +1408,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -1444,6 +1461,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let error = build_file(&source, &options).expect_err("object build should fail");
@@ -1490,6 +1508,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let error = build_file(&source, &options).expect_err("object build should fail");
@@ -1529,6 +1548,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let error = build_file(&source, &options).expect_err("executable build should fail");
@@ -1581,6 +1601,7 @@ fn main() -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let error = build_file(&source, &options).expect_err("executable build should fail");
@@ -1620,6 +1641,7 @@ fn add_one(value: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let error = build_file(&source, &options).expect_err("static library build should fail");
@@ -1673,6 +1695,7 @@ fn add_one(value: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let error = build_file(&source, &options).expect_err("static library build should fail");
@@ -1785,6 +1808,7 @@ extern "c" pub fn q_add(left: Int, right: Int) -> Int {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let error = build_file(&source, &options).expect_err("dynamic library build should fail");
@@ -1855,6 +1879,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("function value local calls should emit LLVM IR");
@@ -1901,6 +1926,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("method value local calls should emit LLVM IR");
@@ -1940,6 +1966,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("non-capturing closure values should emit LLVM IR");
@@ -1979,6 +2006,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("parameterized non-capturing closure values should emit LLVM IR");
@@ -2023,6 +2051,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("typed non-capturing closure values should emit LLVM IR");
@@ -2068,6 +2097,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("string capturing closure values should emit LLVM IR");
@@ -2116,6 +2146,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("callable const/static values should emit LLVM IR");
@@ -2163,6 +2194,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup callable const alias should emit LLVM IR");
@@ -2205,6 +2237,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact =
@@ -2431,6 +2464,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup match lowering should emit LLVM IR");
@@ -2489,6 +2523,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup match callable guard alias should emit LLVM IR");
@@ -2567,6 +2602,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup string match lowering should emit LLVM IR");
@@ -2626,6 +2662,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("capturing closure string match call roots should emit LLVM IR");
@@ -2691,6 +2728,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("guarded capturing closure string match call roots should emit LLVM IR");
@@ -2735,6 +2773,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup block sequence lowering should emit LLVM IR");
@@ -2781,6 +2820,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup block while lowering should emit LLVM IR");
@@ -2833,6 +2873,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup block while break/continue lowering should emit LLVM IR");
@@ -2886,6 +2927,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup block loop break/continue lowering should emit LLVM IR");
@@ -2943,6 +2985,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup block for lowering should emit LLVM IR");
@@ -2992,6 +3035,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("fixed-array match catch-all should emit LLVM IR");
@@ -3055,6 +3099,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("tuple/struct match catch-all should emit LLVM IR");
@@ -3140,6 +3185,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("projected aggregate match catch-all should emit LLVM IR");
@@ -3235,6 +3281,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("import-alias projected aggregate match catch-all should emit LLVM IR");
@@ -3347,6 +3394,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("import-alias control-flow projected aggregate match catch-all should emit LLVM IR");
@@ -3439,6 +3487,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("control-flow projected aggregate match catch-all should emit LLVM IR");
@@ -3571,6 +3620,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("nested projected aggregate match catch-all should emit LLVM IR");
@@ -3736,6 +3786,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("import-alias nested projected aggregate match catch-all should emit LLVM IR");
@@ -3890,6 +3941,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("control-flow nested projected aggregate match catch-all should emit LLVM IR");
@@ -4114,6 +4166,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect(
@@ -4204,6 +4257,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("question-wrapped projected aggregate match catch-all should emit LLVM IR");
@@ -4306,6 +4360,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect(
@@ -4409,6 +4464,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect(
@@ -4534,6 +4590,7 @@ fn main() -> Int {
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
                 keep_codegen: false,
+                frontend: Default::default(),
             },
         )
         .expect(
@@ -4669,6 +4726,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("question-wrapped nested projected aggregate match catch-all should emit LLVM IR");
@@ -4838,6 +4896,7 @@ fn main() -> Int {
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
                 keep_codegen: false,
+                frontend: Default::default(),
             },
         )
         .expect(
@@ -4998,6 +5057,7 @@ fn main() -> Int {
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
                 keep_codegen: false,
+                frontend: Default::default(),
             },
         )
         .expect(
@@ -5225,6 +5285,7 @@ fn main() -> Int {
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
                 keep_codegen: false,
+                frontend: Default::default(),
             },
         )
         .expect(
@@ -5314,6 +5375,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("call-root aggregate match catch-all should emit LLVM IR");
@@ -5404,6 +5466,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("import-alias call-root aggregate match catch-all should emit LLVM IR");
@@ -5504,6 +5567,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("control-flow call-root aggregate match catch-all should emit LLVM IR");
@@ -5612,6 +5676,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("import-alias control-flow call-root aggregate match catch-all should emit LLVM IR");
@@ -5698,6 +5763,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("question-wrapped call-root aggregate match catch-all should build");
@@ -5792,6 +5858,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("import-alias question-wrapped call-root aggregate match catch-all should build");
@@ -5896,6 +5963,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("control-flow question-wrapped call-root aggregate match catch-all should build");
@@ -6008,6 +6076,7 @@ fn main() -> Int {
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
                 keep_codegen: false,
+                frontend: Default::default(),
             },
         )
         .expect(
@@ -6158,6 +6227,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("question-wrapped nested call-root aggregate match catch-all should build");
@@ -6313,6 +6383,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect(
@@ -6473,6 +6544,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect(
@@ -6640,6 +6712,7 @@ fn main() -> Int {
                 toolchain: ToolchainOptions::default(),
                 module_identity: None,
                 keep_codegen: false,
+                frontend: Default::default(),
             },
         )
         .expect(
@@ -6789,6 +6862,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("nested call-root aggregate match catch-all should emit LLVM IR");
@@ -6940,6 +7014,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("import-alias nested call-root aggregate match catch-all should emit LLVM IR");
@@ -7094,6 +7169,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("control-flow nested call-root aggregate match catch-all should emit LLVM IR");
@@ -7258,6 +7334,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect(
@@ -7325,6 +7402,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup guard/scrutinee/value block lowering should emit LLVM IR");
@@ -7373,6 +7451,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("match + question-mark lowering should emit LLVM IR");
@@ -7413,6 +7492,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup + question-mark lowering should emit LLVM IR");
@@ -7455,6 +7535,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("cleanup-internal question-mark lowering should emit LLVM IR");
@@ -7541,6 +7622,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact =
@@ -7579,6 +7661,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -7617,6 +7700,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -7656,6 +7740,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -7716,6 +7801,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -7783,6 +7869,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -7826,6 +7913,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -7885,6 +7973,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -7940,6 +8029,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -7998,6 +8088,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -8062,6 +8153,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -8141,6 +8233,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -8208,6 +8301,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -8263,6 +8357,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -8328,6 +8423,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -8409,6 +8505,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -8484,6 +8581,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -8560,6 +8658,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -8642,6 +8741,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -8731,6 +8831,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -8824,6 +8925,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -8902,6 +9004,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -8992,6 +9095,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -9061,6 +9165,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9131,6 +9236,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9225,6 +9331,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9323,6 +9430,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9374,6 +9482,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9434,6 +9543,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9483,6 +9593,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9535,6 +9646,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact =
@@ -9588,6 +9700,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9631,6 +9744,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9674,6 +9788,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9716,6 +9831,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9766,6 +9882,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9803,6 +9920,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact =
@@ -9843,6 +9961,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9885,6 +10004,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9927,6 +10047,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -9980,6 +10101,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -10038,6 +10160,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -10097,6 +10220,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options).expect(
@@ -10159,6 +10283,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -10199,6 +10324,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -10235,6 +10361,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -10276,6 +10403,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -10320,6 +10448,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact =
@@ -10358,6 +10487,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -10398,6 +10528,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact =
@@ -10441,6 +10572,7 @@ fn main() -> Int {
         toolchain: ToolchainOptions::default(),
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let artifact = build_file(&source, &options)
@@ -10511,6 +10643,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect("direct cleanup lowering should emit LLVM IR");
@@ -10543,6 +10676,7 @@ fn add_one(value: Int) -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect_err("dynamic library build should require a public extern export");
@@ -10579,6 +10713,7 @@ fn main() -> Int {
             toolchain: ToolchainOptions::default(),
             module_identity: None,
             keep_codegen: false,
+            frontend: Default::default(),
         },
     )
     .expect_err("header sidecars should be rejected for executables");
@@ -10623,6 +10758,7 @@ extern "c" pub fn q_print(value: Int) -> Void {
         },
         module_identity: None,
         keep_codegen: false,
+        frontend: Default::default(),
     };
 
     let error = build_file(&source, &options)

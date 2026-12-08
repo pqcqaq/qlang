@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ql_analysis::analyze_source;
 use ql_codegen_llvm::{CodegenInput, CodegenMode, emit_module};
 use ql_diagnostics::{Diagnostic, Label};
 use ql_runtime::RuntimeCapability;
@@ -230,6 +229,11 @@ pub struct BuildOptions {
     /// 成功构建后保留 codegen 中间目录（`--keep-codegen`），路径写进
     /// [`BuildArtifact::retained_intermediate_dir`]；默认成功后整目录删除。
     pub keep_codegen: bool,
+    /// Frontend that produces the AST and HIR. The default is the in-tree Rust
+    /// frontend, so a build that does not select a frontend keeps its exact
+    /// historical output; `selfhost` runs the external `qlf` executable and feeds
+    /// its `QFW 1` frames through the shared analysis passes.
+    pub frontend: ql_analysis::FrontendOptions,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -409,6 +413,7 @@ pub fn build_source_with_link_inputs_and_runtime(
         options.emit,
         options.module_identity.as_deref(),
         platform,
+        &options.frontend,
     )?;
     let link_inputs = link_inputs_with_runtime_staticlib(
         path,
@@ -616,9 +621,12 @@ fn prepare_build_codegen(
     emit: BuildEmit,
     module_identity: Option<&str>,
     platform: Platform,
+    frontend: &ql_analysis::FrontendOptions,
 ) -> Result<BuildCodegenPreparation, BuildError> {
     let source = source.to_owned();
-    let analysis = match catch_unwind(AssertUnwindSafe(|| analyze_source(&source))) {
+    let analysis = match catch_unwind(AssertUnwindSafe(|| {
+        ql_analysis::analyze_source_with_frontend(source.as_str(), path, frontend)
+    })) {
         Ok(Ok(analysis)) => analysis,
         Ok(Err(diagnostics)) => {
             return Err(BuildError::Diagnostics {

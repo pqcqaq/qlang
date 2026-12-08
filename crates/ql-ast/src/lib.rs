@@ -10,6 +10,7 @@ mod path;
 mod pattern;
 mod stmt;
 mod types;
+pub mod wire;
 
 pub use expr::{BinaryOp, CallArg, Expr, ExprKind, MatchArm, StructLiteralField, UnaryOp};
 pub use items::{

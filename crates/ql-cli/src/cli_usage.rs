@@ -7,7 +7,7 @@ pub(crate) fn print_usage() {
     eprintln!("  ql version");
     eprintln!("  ql check <file-or-dir> [--sync-interfaces] [--json] [--include-ui-negatives]");
     eprintln!(
-        "  ql build <file-or-dir> [--emit llvm-ir|asm|obj|exe|dylib|staticlib] [--profile debug|release|--release] [--package <name>] [--lib|--bin <name>|--target <path>] [--link-input <path>]... [--link-arg <arg>]... [--stack-size <bytes>] [--list] [-o <output>] [--emit-interface] [--header] [--header-surface exports|imports|both] [--header-output <output>] [--json] [--keep-codegen]"
+        "  ql build <file-or-dir> [--emit llvm-ir|asm|obj|exe|dylib|staticlib] [--profile debug|release|--release] [--package <name>] [--lib|--bin <name>|--target <path>] [--link-input <path>]... [--link-arg <arg>]... [--stack-size <bytes>] [--list] [-o <output>] [--emit-interface] [--header] [--header-surface exports|imports|both] [--header-output <output>] [--json] [--keep-codegen] [--frontend rust|selfhost] [--qlf <path>]"
     );
     eprintln!(
         "  ql run <file-or-dir> [--profile debug|release|--release] [--package <name>] [--bin <name>|--target <path>] [--link-input <path>]... [--list] [--json] [--keep-codegen] [-- <args...>]"

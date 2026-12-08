@@ -33,6 +33,7 @@ STAGES:
     ast          NODE records from ql-parser plus parse diagnostics
     hir          NODE/LOCAL records from ql-hir plus lowering diagnostics
     hir-schema   HIR structure inventory (SCHEMA/SCHEMA_ID/SCHEMA_ARENA)
+    wire         QFW 1 binary: AST frame followed by HIR frame
     token-kinds  every TokenKind in declaration order (TOKENKIND)
 
 OPTIONS:
@@ -145,6 +146,10 @@ fn run() -> i32 {
 
     if files.is_empty() {
         eprintln!("oracle: stage={} inputs={}", stage.name(), inputs.len());
+    }
+
+    if stage == Stage::Wire {
+        return dump_wire_inputs(&out, &inputs);
     }
 
     for input in &inputs {
@@ -283,6 +288,80 @@ fn relative_to_slash(relative: &Path) -> Result<String, String> {
         }
     }
     Ok(parts.join("/"))
+}
+
+/// Write the binary `QFW 1` reference for every input.
+fn dump_wire_inputs(out: &Option<PathBuf>, inputs: &[Input]) -> i32 {
+    for input in inputs {
+        let bytes = match fs::read(&input.path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("error: failed to read `{}`: {}", input.relative, error);
+                return 3;
+            }
+        };
+        let source = match String::from_utf8(bytes.clone()) {
+            Ok(source) => source,
+            Err(_) => {
+                eprintln!("error: input is not valid UTF-8: `{}`", input.relative);
+                return 3;
+            }
+        };
+        let wire = match dump::wire_bytes(&source, &bytes, input.interface) {
+            Ok(wire) => wire,
+            Err(message) => {
+                eprintln!("error: {}: {}", input.relative, message);
+                return 3;
+            }
+        };
+        match out {
+            Some(directory) => {
+                if let Err(error) = fs::create_dir_all(directory) {
+                    eprintln!(
+                        "error: failed to create output directory `{}`: {}",
+                        directory.display(),
+                        error
+                    );
+                    return 3;
+                }
+                let filename = wire_output_filename(&input.relative);
+                if let Err(error) = fs::write(directory.join(&filename), &wire) {
+                    eprintln!("error: failed to write `{}`: {}", filename, error);
+                    return 3;
+                }
+            }
+            None => {
+                if let Err(error) = write_stdout_bytes(&wire) {
+                    if error.kind() == std::io::ErrorKind::BrokenPipe {
+                        return 0;
+                    }
+                    eprintln!("error: failed to write stdout: {}", error);
+                    return 3;
+                }
+            }
+        }
+    }
+    0
+}
+
+fn wire_output_filename(relative: &str) -> String {
+    let mut name = String::with_capacity(relative.len() + 5);
+    for character in relative.chars() {
+        if character == '/' {
+            name.push('_');
+        } else {
+            name.push(character);
+        }
+    }
+    name.push_str(".qfw");
+    name
+}
+
+fn write_stdout_bytes(bytes: &[u8]) -> std::io::Result<()> {
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    handle.write_all(bytes)?;
+    handle.flush()
 }
 
 fn output_filename(relative: &str) -> String {

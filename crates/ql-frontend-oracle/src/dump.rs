@@ -22,6 +22,7 @@ pub enum Stage {
     Hir,
     HirSchema,
     TokenKinds,
+    Wire,
 }
 
 impl Stage {
@@ -34,6 +35,7 @@ impl Stage {
             "hir" => Some(Stage::Hir),
             "hir-schema" => Some(Stage::HirSchema),
             "token-kinds" => Some(Stage::TokenKinds),
+            "wire" => Some(Stage::Wire),
             _ => None,
         }
     }
@@ -47,6 +49,7 @@ impl Stage {
             Stage::Hir => "hir",
             Stage::HirSchema => "hir-schema",
             Stage::TokenKinds => "token-kinds",
+            Stage::Wire => "wire",
         }
     }
 
@@ -77,6 +80,46 @@ impl Mode {
 pub struct FileDump {
     /// Complete `QLFE 1` text, ASCII only, LF line endings.
     pub text: String,
+}
+
+/// Encode one input as the binary `QFW 1` wire reference.
+///
+/// The result is the reference encoding of the two frontend stages the self-hosted
+/// frontend must produce: one AST frame followed by one HIR frame. Each frame is
+/// `QFW1`, a stage byte, a little-endian format version, the source SHA-256, a
+/// little-endian payload length and the payload.
+pub fn wire_bytes(source: &str, bytes: &[u8], interface: bool) -> Result<Vec<u8>, String> {
+    let (_, lex_errors) = lexer::lex(source);
+    if let Some(first) = lex_errors.first() {
+        return Err(format!(
+            "lex error at {}..{}: {}",
+            first.span.start, first.span.end, first.message
+        ));
+    }
+
+    let parsed = if interface {
+        ql_parser::parse_interface_source(source)
+    } else {
+        ql_parser::parse_source(source)
+    };
+    let module = match parsed {
+        Ok(module) => module,
+        Err(errors) => {
+            return Err(match errors.first() {
+                Some(first) => format!(
+                    "parse error at {}..{}: {}",
+                    first.span.start, first.span.end, first.message
+                ),
+                None => "parse error".to_string(),
+            });
+        }
+    };
+
+    let digest = sha256_digest(bytes);
+    let lowered = hir::lower_module(&module);
+    let mut wire = ast::wire::ast_qfw_encode(&module, digest);
+    wire.extend_from_slice(&hir::wire::hir_qfw_encode(&lowered, digest));
+    Ok(wire)
 }
 
 /// Render `source` as a `QLFE 1` dump for `stage`.
@@ -2392,6 +2435,25 @@ const SHA256_K: [u32; 64] = [
 const SHA256_H: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
+
+fn sha256_digest(bytes: &[u8]) -> [u8; 32] {
+    let hex = sha256_hex(bytes);
+    let mut digest = [0u8; 32];
+    for (index, byte) in digest.iter_mut().enumerate() {
+        let high = hex_digit(hex.as_bytes()[index * 2]);
+        let low = hex_digit(hex.as_bytes()[index * 2 + 1]);
+        *byte = (high << 4) | low;
+    }
+    digest
+}
+
+fn hex_digit(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        _ => 0,
+    }
+}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut state = SHA256_H;

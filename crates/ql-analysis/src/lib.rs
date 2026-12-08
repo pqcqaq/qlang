@@ -14,6 +14,7 @@ mod dependency_imports;
 mod dependency_interface;
 mod dependency_methods;
 mod dependency_semantic;
+mod frontend_provider;
 mod implementation;
 mod member_completion;
 mod occurrences;
@@ -30,6 +31,10 @@ mod types;
 mod unknown_member_hints;
 mod value_occurrences;
 
+pub use frontend_provider::{
+    DEFAULT_FRONTEND_TIMEOUT, FrontendKind, FrontendOptions, QLF_ENV_VAR,
+    analyze_source_with_frontend,
+};
 pub use package::{
     OverloadSelection, analyze_available_package_dependencies, analyze_package,
     analyze_package_dependencies, analyze_package_with_available_dependencies,

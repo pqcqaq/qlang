@@ -8,7 +8,7 @@ mod diagnostic;
 mod render;
 
 pub use codes::{
-    INTERFACE_PRIVATE_TYPE_CODE, UNRESOLVED_IMPORT_CODE, UNRESOLVED_TYPE_CODE,
+    FRONTEND_CODE, INTERFACE_PRIVATE_TYPE_CODE, UNRESOLVED_IMPORT_CODE, UNRESOLVED_TYPE_CODE,
     UNRESOLVED_VALUE_CODE,
 };
 pub use diagnostic::{Diagnostic, DiagnosticSeverity, Label};
