@@ -52,7 +52,9 @@ fn build_to(command: &mut std::process::Command, source: &Path, artifact: &Path)
 ///
 /// `stderr_text` is printed to stderr when non-empty, `write_frame` makes the
 /// mock write a deliberately invalid wire frame to the output directory, and
-/// the process exits with `code`.
+/// the process exits with `code`. The `--version`/`--help` probes used for the
+/// process-contract check answer `0` with no output, so every test below still
+/// exercises the stage invocation it is named after.
 fn write_mock_qlf(
     root: &Path,
     name: &str,
@@ -62,6 +64,8 @@ fn write_mock_qlf(
 ) -> PathBuf {
     if cfg!(windows) {
         let mut body = String::from("@echo off\r\n");
+        body.push_str("if \"%~1\"==\"--version\" exit /b 0\r\n");
+        body.push_str("if \"%~1\"==\"--help\" exit /b 0\r\n");
         if let Some(text) = stderr_text {
             body.push_str(&format!("echo {text} 1>&2\r\n"));
         }
@@ -74,6 +78,7 @@ fn write_mock_qlf(
         script
     } else {
         let mut body = String::from("#!/bin/sh\n");
+        body.push_str("case \"$1\" in --version|--help) exit 0;; esac\n");
         if let Some(text) = stderr_text {
             body.push_str(&format!("echo \"{text}\" 1>&2\n"));
         }
@@ -95,6 +100,34 @@ fn write_mock_qlf(
         script
     }
 }
+
+/// Writes a `qlf` stand-in whose script body is supplied verbatim.
+///
+/// `windows_body` is batch text (the helper adds `@echo off` and CRLF line
+/// endings); `unix_body` is POSIX shell text (the helper adds the shebang and
+/// marks the script executable). Used for the process-contract probes.
+fn write_qlf_script(root: &Path, name: &str, windows_body: &str, unix_body: &str) -> PathBuf {
+    if cfg!(windows) {
+        let script = root.join(format!("{name}.cmd"));
+        fs::write(&script, format!("@echo off\r\n{windows_body}\r\n"))
+            .expect("write qlf wrapper");
+        script
+    } else {
+        let script = root.join(format!("{name}.sh"));
+        fs::write(&script, format!("#!/bin/sh\n{unix_body}\n")).expect("write qlf script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&script)
+                .expect("read qlf script metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&script, permissions).expect("mark qlf script executable");
+        }
+        script
+    }
+}
+
 
 fn selfhost_extra<'a>(qlf: &'a OsStr) -> [&'a OsStr; 3] {
     [OsStr::new("--frontend=selfhost"), OsStr::new("--qlf"), qlf]
@@ -198,6 +231,10 @@ fn build_frontend_selfhost_requires_a_qlf_path() {
 
     let mut command = ql_command(&workspace_root);
     command.env_remove("QL_QLF");
+    command.env_remove("QL_QLF_TIMEOUT_MS");
+    // Run from a directory without a built frontend so the default artifact
+    // lookup cannot accidentally find the tester's `selfhost/frontend` build.
+    command.current_dir(temp.path());
     build_to_with(
         &mut command,
         &source,
@@ -222,6 +259,13 @@ fn build_frontend_selfhost_requires_a_qlf_path() {
         "needs `--qlf <path>`",
     )
     .expect("a missing `qlf` path should be named in the diagnostic");
+    expect_stderr_contains(
+        "frontend-needs-qlf",
+        "`ql build --frontend=selfhost` without `--qlf`",
+        &stderr,
+        "selfhost/frontend/target/ql/debug/main.exe",
+    )
+    .expect("the default frontend locations should be named in the diagnostic");
     assert!(
         !artifact.exists(),
         "a failed frontend selection must not write an artifact"
@@ -468,6 +512,263 @@ fn build_frontend_qlf_spawn_failure_is_reported() {
         "failed to run the self-hosted frontend",
     )
     .expect("a `qlf` spawn failure should be reported");
+}
+
+#[test]
+fn build_frontend_qlf_contract_version_mismatch_is_a_failure() {
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-frontend-qlf-version");
+    let source = single_source(&temp);
+    let qlf = write_qlf_script(
+        temp.path(),
+        "wrong-version-qlf",
+        "if \"%~1\"==\"--version\" echo qlf 2\r\n\
+         if \"%~1\"==\"--version\" exit /b 0\r\n\
+         exit /b 7",
+        "if [ \"$1\" = \"--version\" ]; then\n\
+         \x20 echo \"qlf 2\"\n\
+         \x20 exit 0\n\
+         fi\n\
+         exit 7",
+    );
+    let artifact = artifact_path(&temp);
+
+    let mut command = ql_command(&workspace_root);
+    build_to_with(
+        &mut command,
+        &source,
+        &artifact,
+        &selfhost_extra(qlf.as_os_str()),
+    );
+    let output = run_command_capture(
+        &mut command,
+        "`ql build --frontend=selfhost` with a version-mismatched `qlf`",
+    );
+    let (_, stderr) = expect_exit_code(
+        "frontend-qlf-version",
+        "`ql build --frontend=selfhost` with a version-mismatched `qlf`",
+        &output,
+        1,
+    )
+    .expect("a version-mismatched `qlf` should fail the build");
+    expect_stderr_contains(
+        "frontend-qlf-version",
+        "`ql build --frontend=selfhost` with a version-mismatched `qlf`",
+        &stderr,
+        "reports qlf contract version 2",
+    )
+    .expect("the reported contract version should be named");
+    expect_stderr_contains(
+        "frontend-qlf-version",
+        "`ql build --frontend=selfhost` with a version-mismatched `qlf`",
+        &stderr,
+        "requires version 1",
+    )
+    .expect("the required contract version should be named");
+    assert!(
+        !artifact.exists(),
+        "a version mismatch must not write an artifact"
+    );
+}
+
+#[test]
+fn build_frontend_qlf_capability_mismatch_is_a_failure() {
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-frontend-qlf-contract");
+    let source = single_source(&temp);
+    let qlf = write_qlf_script(
+        temp.path(),
+        "old-contract-qlf",
+        "if \"%~1\"==\"--version\" exit /b 2\r\n\
+         if \"%~1\"==\"--help\" echo usage: qlf --stage tokens\r\n\
+         if \"%~1\"==\"--help\" exit /b 0\r\n\
+         exit /b 7",
+        "if [ \"$1\" = \"--version\" ]; then exit 2; fi\n\
+         if [ \"$1\" = \"--help\" ]; then echo \"usage: qlf [--stage tokens]\"; exit 0; fi\n\
+         exit 7",
+    );
+    let artifact = artifact_path(&temp);
+
+    let mut command = ql_command(&workspace_root);
+    build_to_with(
+        &mut command,
+        &source,
+        &artifact,
+        &selfhost_extra(qlf.as_os_str()),
+    );
+    let output = run_command_capture(
+        &mut command,
+        "`ql build --frontend=selfhost` with an old-contract `qlf`",
+    );
+    let (_, stderr) = expect_exit_code(
+        "frontend-qlf-contract",
+        "`ql build --frontend=selfhost` with an old-contract `qlf`",
+        &output,
+        1,
+    )
+    .expect("an old-contract `qlf` should fail the build");
+    expect_stderr_contains(
+        "frontend-qlf-contract",
+        "`ql build --frontend=selfhost` with an old-contract `qlf`",
+        &stderr,
+        "does not speak the wire stage contract",
+    )
+    .expect("a missing `--emit wire` capability should be reported");
+    assert!(
+        !artifact.exists(),
+        "a capability mismatch must not write an artifact"
+    );
+}
+
+#[test]
+fn build_frontend_qlf_timeout_is_a_failure() {
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-frontend-qlf-timeout");
+    let source = single_source(&temp);
+    let qlf = write_qlf_script(
+        temp.path(),
+        "slow-qlf",
+        "ping -n 6 127.0.0.1 >NUL\r\nexit /b 0",
+        "sleep 5\nexit 0",
+    );
+    let artifact = artifact_path(&temp);
+
+    let mut command = ql_command(&workspace_root);
+    command.env("QL_QLF_TIMEOUT_MS", "200");
+    build_to_with(
+        &mut command,
+        &source,
+        &artifact,
+        &selfhost_extra(qlf.as_os_str()),
+    );
+    let output = run_command_capture(
+        &mut command,
+        "`ql build --frontend=selfhost` with a slow `qlf`",
+    );
+    let (_, stderr) = expect_exit_code(
+        "frontend-qlf-timeout",
+        "`ql build --frontend=selfhost` with a slow `qlf`",
+        &output,
+        1,
+    )
+    .expect("a slow `qlf` should fail the build instead of hanging");
+    expect_stderr_contains(
+        "frontend-qlf-timeout",
+        "`ql build --frontend=selfhost` with a slow `qlf`",
+        &stderr,
+        "timed out after 200 ms",
+    )
+    .expect("the timeout should be reported with its bound");
+    expect_stderr_contains(
+        "frontend-qlf-timeout",
+        "`ql build --frontend=selfhost` with a slow `qlf`",
+        &stderr,
+        "QL_QLF_TIMEOUT_MS",
+    )
+    .expect("the timeout environment variable should be named");
+    assert!(
+        !artifact.exists(),
+        "a timed-out frontend must not write an artifact"
+    );
+}
+
+#[test]
+fn build_frontend_invalid_timeout_environment_is_a_failure() {
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-frontend-timeout-env");
+    let source = single_source(&temp);
+    let qlf = write_mock_qlf(temp.path(), "silent-qlf", 0, None, false);
+    let artifact = artifact_path(&temp);
+
+    let mut command = ql_command(&workspace_root);
+    command.env("QL_QLF_TIMEOUT_MS", "soon");
+    build_to_with(
+        &mut command,
+        &source,
+        &artifact,
+        &selfhost_extra(qlf.as_os_str()),
+    );
+    let output = run_command_capture(
+        &mut command,
+        "`ql build --frontend=selfhost` with an invalid timeout",
+    );
+    let (_, stderr) = expect_exit_code(
+        "frontend-timeout-env",
+        "`ql build --frontend=selfhost` with an invalid timeout",
+        &output,
+        1,
+    )
+    .expect("an invalid timeout should fail the build");
+    expect_stderr_contains(
+        "frontend-timeout-env",
+        "`ql build --frontend=selfhost` with an invalid timeout",
+        &stderr,
+        "QL_QLF_TIMEOUT_MS",
+    )
+    .expect("the invalid timeout variable should be named");
+    expect_stderr_contains(
+        "frontend-timeout-env",
+        "`ql build --frontend=selfhost` with an invalid timeout",
+        &stderr,
+        "milliseconds",
+    )
+    .expect("the expected unit should be named");
+}
+
+#[test]
+fn build_frontend_qlf_paths_with_spaces_and_unicode_work() {
+    let workspace_root = workspace_root();
+    let cases = [
+        ("ql-frontend path with spaces", "space-path-marker"),
+        ("ql-frontend 中文路径", "unicode-path-marker"),
+    ];
+
+    for (prefix, marker) in cases {
+        let temp = TempDir::new(prefix);
+        let source = single_source(&temp);
+        let qlf = write_qlf_script(
+            temp.path(),
+            "marker qlf",
+            &format!(
+                "if \"%~1\"==\"--version\" exit /b 0\r\n\
+                 if \"%~1\"==\"--help\" exit /b 0\r\n\
+                 echo {marker} 1>&2\r\n\
+                 exit /b 0"
+            ),
+            &format!(
+                "case \"$1\" in --version|--help) exit 0;; esac\n\
+                 echo \"{marker}\" 1>&2\n\
+                 exit 0"
+            ),
+        );
+        let artifact = artifact_path(&temp);
+
+        let mut command = ql_command(&workspace_root);
+        build_to_with(
+            &mut command,
+            &source,
+            &artifact,
+            &selfhost_extra(qlf.as_os_str()),
+        );
+        let output = run_command_capture(
+            &mut command,
+            "`ql build --frontend=selfhost` with a path containing spaces or Unicode",
+        );
+        let (_, stderr) = expect_exit_code(
+            "frontend-qlf-path",
+            "`ql build --frontend=selfhost` with a path containing spaces or Unicode",
+            &output,
+            1,
+        )
+        .expect("the marker `qlf` should run and then fail the build");
+        expect_stderr_contains(
+            "frontend-qlf-path",
+            "`ql build --frontend=selfhost` with a path containing spaces or Unicode",
+            &stderr,
+            &format!("wrote to stderr: {marker}"),
+        )
+        .expect("a `qlf` living under a spaced/Unicode path must still be started");
+    }
 }
 
 #[test]

@@ -103,7 +103,7 @@ pwsh tools/frontend-diff.ps1 -Tier T0 -Stage all -OracleMode golden             
 | `-RequireTools` | 关 | 与 `-CheckOnly` 连用：额外要求 oracle 与 qlf 可解析 |
 | `-Update -ConfirmUpdate` | 关 | 用 `git ls-files` 重生成 corpus+lock 并自检；改冻结基线必须显式确认 |
 | `-OracleMode` | `auto` | `auto`（有 exe 用 exe，否则 `cargo run -p ql-frontend-oracle --`）/`exe`/`cargo`/`golden`（不用 oracle，比 `tools/frontend-golden/`） |
-| `-OracleExe`/`-QlfExe` | 空 | 显式指定可执行文件；qlf 依次尝试 `selfhost/frontend/target/ql/debug/main.exe`（`ql build selfhost/frontend` 的实际产物）、`selfhost/frontend/target/ql/release/main.exe`、同目录下最新 `*.exe`，再回退 `target/ql/release/selfhost/frontend/qlf.exe`、`target/release/qlf.exe`、`target/debug/qlf.exe`、`target/ql/debug/selfhost/frontend/qlf.exe` |
+| `-OracleExe`/`-QlfExe` | 空 | 显式指定可执行文件（`-QlfExe` 支持绝对路径、相对**仓库根**的路径、含空格/中文的路径）；未给时 qlf 依次尝试 `selfhost/frontend/target/ql/debug/main.exe`（`ql build selfhost/frontend` 的实际产物）、`selfhost/frontend/target/ql/release/main.exe`、同目录下最新 `*.exe`，再回退 `target/ql/release/selfhost/frontend/qlf.exe`、`target/release/qlf.exe`、`target/debug/qlf.exe`、`target/ql/debug/selfhost/frontend/qlf.exe` |
 | `-GoldenDir` | `tools/frontend-golden` | golden 模式基线目录 |
 | `-UpdateGolden` | 关 | 用 qlf dump 重写 golden（需同时 `-ConfirmUpdate`；oracle 被跳过） |
 | `-KnownFile` | `tools/frontend-diff-known.txt` | 豁免表路径 |
@@ -168,3 +168,39 @@ B1 的手工验收已固化为三条 cargo 测试，日常只需跑这些；不�
 | `cargo test -p ql-cli --test selfhost_stage_tests` | `ql test --list --json selfhost/frontend` 恰为 12 个阶段测试；`ql test --json selfhost/frontend` 12/12 全绿（无 clang 工具链时 run 用例自动 skip 并说明） |
 
 非 cargo 的验收事实（2026-12-08 B42）：`ql test selfhost/frontend` 12/12、`ql test stdlib` 40/40、全量 T4 **3616/3616**（904 文件 × 4 stage）0 差异、known-diff 空表；`ql check` baseline（`.`=338 / include-UI=432 / tests/ui=94 / codegen-fail=24 / docs=1）全 OK；**B46 G18 varself 新增 3 对 UI 负例后为 include-UI=435 / tests/ui=97**（2026-12-08，tester B46 实测）。
+
+## 8. selfhost 前端开关与 qlf 进程契约（B2 S2）
+
+`ql build --frontend=selfhost` 用 Qlang 自举前端（qlf）替代 Rust 前端做词法/
+语法/HIR 解析（`--frontend=rust` 是默认值；不带该开关时行为不变）。qlf 位置按
+以下优先级确定：
+
+* `--qlf <path>`（显式；绝对路径、相对当前工作目录、含空格/中文均可）；
+* 否则读 `QL_QLF` 环境变量（非空才算设置）；
+* 否则按契约顺序查找默认产物（与 `frontend-diff.ps1` 一致）：
+  `selfhost/frontend/target/ql/debug/main.exe`（`ql build selfhost/frontend`
+  的实际产物）→ `selfhost/frontend/target/ql/release/main.exe` → 这两个目录里
+  最新的 `*.exe`（Windows）。**不要**依赖文件名 `qlf.exe`；那只是 legacy 产物名。
+
+超时：单次 qlf 进程默认 60s；`QL_QLF_TIMEOUT_MS=<毫秒>` 覆盖（须在
+`1..=86400000` 内，非法值直接报错而不是静默回退）。
+
+每次 selfhost 构建先做一次进程契约探测（`--version` 期望 `qlf <major>` /
+`qlf v<major>`，major 必须等于 `QLF_CONTRACT_VERSION=1`；若 qlf 不认
+`--version` 则退化为 `--help` 输出必须同时提到 `--stage` 与 `--emit wire`），
+再分别以 `--stage ast|hir --emit wire --root <repo> --out <tmp> <file>` 调用两次；
+QFW 输出做 magic/format/stage/source-sha 校验并重新编码自检，任何不一致都
+fail-closed（**不会**静默回退 Rust 前端）。
+
+五类故障（stderr 可直接 grep；全部让 `ql build` 以非 0 退出）：
+
+| 故障 | 诊断文本（片段） |
+|---|---|
+| qlf 不存在/未配置 | `needs --qlf <path>`（缺路径时）/ `does not exist` / `no self-hosted frontend was found (tried: ...)` |
+| 版本/契约不符 | `reports qlf contract version <n>, but this compiler requires version 1` / `does not speak the wire stage contract` |
+| exit≠0 | `rejected the invocation (exit code 2...)` / `reported a stage failure (exit code 1)` / `could not read or write an input (exit code 3)` / `failed with exit code <n>` |
+| 超时 | `timed out after <ms> ms (limit from QL_QLF_TIMEOUT_MS)`（进程被杀死） |
+| stderr 非空 | `wrote to stderr: <摘要>`（exit 0 也算失败；>2000 字符截断为中段省略） |
+
+`frontend-diff.ps1 -QlfExe` 与 `ql --qlf` 的路径语义一致（绝对/相对仓库根/
+空格/中文均可）；默认查找顺序见 §4 参数表。

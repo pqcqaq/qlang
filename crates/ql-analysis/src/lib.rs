@@ -21,6 +21,7 @@ mod occurrences;
 mod package;
 mod package_analysis;
 mod package_analysis_queries;
+mod qlf_process;
 mod query;
 mod rename;
 mod root_binding;
@@ -32,9 +33,9 @@ mod unknown_member_hints;
 mod value_occurrences;
 
 pub use frontend_provider::{
-    DEFAULT_FRONTEND_TIMEOUT, FrontendKind, FrontendOptions, QLF_ENV_VAR,
-    analyze_source_with_frontend,
+    FrontendKind, FrontendOptions, analyze_source_with_frontend,
 };
+pub use qlf_process::{DEFAULT_FRONTEND_TIMEOUT, QLF_CONTRACT_VERSION, QLF_ENV_VAR, QLF_TIMEOUT_ENV_VAR};
 pub use package::{
     OverloadSelection, analyze_available_package_dependencies, analyze_package,
     analyze_package_dependencies, analyze_package_with_available_dependencies,

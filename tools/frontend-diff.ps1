@@ -111,9 +111,15 @@ Explicit oracle executable path.
 Extra arguments appended to every oracle invocation.
 
 .PARAMETER QlfExe
-Qlang frontend executable. Default: the first existing path among
+Qlang frontend executable. Accepts absolute paths, paths relative to the
+repository root, paths containing spaces and non-ASCII characters. Default:
+the first existing path among selfhost/frontend/target/ql/debug/main.exe,
+selfhost/frontend/target/ql/release/main.exe, the newest *.exe in either of
+those directories, then the legacy locations
 target/ql/release/selfhost/frontend/qlf.exe, target/release/qlf.exe,
-target/debug/qlf.exe, target/ql/debug/selfhost/frontend/qlf.exe.
+target/debug/qlf.exe, target/ql/debug/selfhost/frontend/qlf.exe. The
+canonical artifact of `ql build selfhost/frontend` is
+selfhost/frontend/target/ql/debug/main.exe; the name qlf.exe is legacy.
 
 .PARAMETER QlfExtraArgs
 Extra arguments appended to every qlf invocation.
@@ -679,7 +685,12 @@ function Resolve-OracleCommand {
 
 function Resolve-QlfCommand {
     $candidates = New-Object System.Collections.Generic.List[string]
-    if ($QlfExe) { $candidates.Add($QlfExe) }
+    if ($QlfExe) {
+        # Relative paths are resolved against the repository root, like -KnownFile,
+        # so the script behaves the same from any working directory.
+        if ([System.IO.Path]::IsPathRooted($QlfExe)) { $candidates.Add($QlfExe) }
+        else { $candidates.Add((Join-Path $Root $QlfExe)) }
+    }
     else {
         # Canonical artifact of `ql build selfhost/frontend` is `<root>/selfhost/frontend/target/ql/debug/main.exe`.
         $candidates.Add((Join-Path $Root 'selfhost/frontend/target/ql/debug/main.exe'))
@@ -702,7 +713,7 @@ function Resolve-QlfCommand {
         }
     }
     $tried = ($candidates -join ', ')
-    throw "qlang frontend executable not found (tried: $tried); build selfhost/frontend and pass -QlfExe <path>"
+    throw "qlang frontend executable not found (tried: $tried); build selfhost/frontend (`ql build selfhost/frontend`) and pass -QlfExe <path>; relative paths are resolved against the repository root"
 }
 
 function Write-Banner {

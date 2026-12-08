@@ -2,33 +2,41 @@
 //!
 //! The default frontend is the in-tree Rust frontend ([`crate::analyze_source`]).
 //! With `--frontend=selfhost` the AST and the HIR are both produced by the
-//! self-hosted `qlf` executable as `QFW 1` wire frames. This module owns that
-//! contract:
+//! self-hosted `qlf` executable as `QFW 1` wire frames. The process side of
+//! that boundary (path resolution, timeout, capture, version probe, exit-code
+//! classification) lives in [`crate::qlf_process`]; this module owns the wire
+//! contract layered on top:
 //!
-//! * path resolution: `--qlf <path>`, else the `QL_QLF` environment variable;
-//! * version validation: the `QFW 1` header must name the HIR stage at the
-//!   supported format version and carry the SHA-256 of the exact source Rust
-//!   analyzed (`ql_ast::wire::sha256`), so a stale artifact is rejected;
-//! * a bounded timeout per stage invocation;
-//! * captured stderr: any stderr output fails the run instead of being ignored;
-//! * exit-code to [`Diagnostic`] mapping, all diagnostics carrying
-//!   [`ql_diagnostics::FRONTEND_CODE`]; unmapped codes collapse to `E-FRONTEND`;
-//! * a re-encoding self check: every decoded frame is encoded again by the Rust
-//!   reference encoder and must reproduce the input bytes exactly, otherwise the
-//!   run fails with an `internal compiler error` diagnostic.
+//! * the `QFW 1` header must name the requested stage at the supported format
+//!   version and carry the SHA-256 of the exact source Rust analyzed
+//!   (`ql_ast::wire::sha256`), so a stale artifact is rejected;
+//! * every decoded frame is encoded again by the Rust reference encoder and
+//!   must reproduce the input bytes exactly, otherwise the run fails with an
+//!   `internal compiler error` diagnostic.
 //!
 //! A self-hosted run never falls back to the Rust frontend implicitly; retrying
 //! requires an explicit `--frontend=rust`.
+//!
+//! The five externally visible failure classes each have a stable diagnostic
+//! text, and every one of them makes `ql` exit non-zero (the build reports the
+//! diagnostic as an error):
+//!
+//! | class | diagnostic contains |
+//! |---|---|
+//! | frontend not found | ``the self-hosted frontend `<path>` does not exist`` / ``needs `--qlf <path>` ... (tried: ...)`` |
+//! | version mismatch | ``reports qlf contract version`` / ``does not speak the wire stage contract`` |
+//! | exit code != 0 | ``rejected the invocation (exit code 2`` / ``could not read or write an input (exit code 3)`` / ``failed with exit code`` |
+//! | timeout | ``timed out after <ms> ms (limit from `QL_QLF_TIMEOUT_MS`)`` |
+//! | stderr non-empty | ``wrote to stderr: <captured text>`` |
+//!
+//! The path/timeout environment variables (`QL_QLF`, `QL_QLF_TIMEOUT_MS`) and
+//! the default artifact locations are documented in `tools/README.md`.
 
+use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Child;
-use std::process::Command;
-use std::process::Stdio;
 use std::time::Duration;
-use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -36,12 +44,9 @@ use ql_diagnostics::Diagnostic;
 use ql_diagnostics::FRONTEND_CODE;
 
 use crate::package::analyze_ast_and_hir;
-
-/// Environment variable consulted when `--qlf` is not passed.
-pub const QLF_ENV_VAR: &str = "QL_QLF";
-
-/// Default bound on one `qlf` stage invocation.
-pub const DEFAULT_FRONTEND_TIMEOUT: Duration = Duration::from_secs(60);
+use crate::qlf_process::QlfProcess;
+use crate::qlf_process::frontend_error;
+use crate::qlf_process::summarize;
 
 /// Which frontend produces the AST and HIR.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,8 +80,17 @@ impl FrontendKind {
 /// Frontend selection carried by the driver and the command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FrontendOptions {
+    /// Selected frontend; the default never spawns an external process.
     pub kind: FrontendKind,
+    /// Path passed with `--qlf`. `None` consults the `QL_QLF` environment
+    /// variable and then the default build-artifact locations under the
+    /// compiler's working directory (`selfhost/frontend/target/ql/debug/main.exe`,
+    /// then `.../release/main.exe`, then the newest executable in those
+    /// directories).
     pub qlf: Option<PathBuf>,
+    /// Bound on one `qlf` invocation. `None` consults `QL_QLF_TIMEOUT_MS` and
+    /// finally the 60 s default; a process that runs past the bound is killed
+    /// and reported as a timeout diagnostic.
     pub timeout: Option<Duration>,
 }
 
@@ -93,10 +107,6 @@ impl FrontendOptions {
             qlf: Some(qlf.into()),
             timeout: None,
         }
-    }
-
-    fn timeout(&self) -> Duration {
-        self.timeout.unwrap_or(DEFAULT_FRONTEND_TIMEOUT)
     }
 }
 
@@ -120,11 +130,14 @@ fn analyze_selfhost(
     source_path: &Path,
     options: &FrontendOptions,
 ) -> Result<crate::Analysis, Vec<Diagnostic>> {
-    let qlf = resolve_qlf(options)?;
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let qlf = QlfProcess::resolve(options.qlf.as_deref(), options.timeout, &root)?;
     let digest = ql_ast::wire::sha256(source.as_bytes());
 
     let workspace = FrontendWorkspace::create(source_path)?;
-    let ast_bytes = run_stage(&qlf, &workspace, "ast", options.timeout())?;
+    qlf.probe_contract(&workspace.dir)?;
+
+    let ast_bytes = run_stage(&qlf, &workspace, "ast")?;
     let ast_frame = ql_ast::wire::ast_qfw_decode(&ast_bytes).map_err(|error| {
         frontend_error(format!(
             "the self-hosted frontend produced an invalid AST wire frame: {error}"
@@ -142,7 +155,7 @@ fn analyze_selfhost(
         ));
     }
 
-    let hir_bytes = run_stage(&qlf, &workspace, "hir", options.timeout())?;
+    let hir_bytes = run_stage(&qlf, &workspace, "hir")?;
 
     let hir_frame = ql_hir::wire::hir_qfw_decode(&hir_bytes).map_err(|error| {
         frontend_error(format!(
@@ -156,36 +169,18 @@ fn analyze_selfhost(
     }
     let hir_reencoded = ql_hir::wire::hir_qfw_encode(&hir_frame.module, digest);
     if hir_reencoded != hir_bytes {
-        return Err(internal_error("HIR wire re-encoding differs from the frontend output"));
+        return Err(internal_error(
+            "HIR wire re-encoding differs from the frontend output",
+        ));
     }
 
     Ok(analyze_ast_and_hir(source, ast_frame.module, hir_frame.module))
 }
 
-fn resolve_qlf(options: &FrontendOptions) -> Result<PathBuf, Vec<Diagnostic>> {
-    let explicit = options
-        .qlf
-        .clone()
-        .or_else(|| std::env::var_os(QLF_ENV_VAR).map(PathBuf::from));
-    let Some(path) = explicit else {
-        return Err(frontend_error(format!(
-            "`--frontend=selfhost` needs `--qlf <path>` or the `{QLF_ENV_VAR}` environment variable"
-        )));
-    };
-    if !path.is_file() {
-        return Err(frontend_error(format!(
-            "the self-hosted frontend `{}` does not exist",
-            path.display()
-        )));
-    }
-    Ok(path)
-}
-
 fn run_stage(
-    qlf: &Path,
+    qlf: &QlfProcess,
     workspace: &FrontendWorkspace,
     stage: &str,
-    timeout: Duration,
 ) -> Result<Vec<u8>, Vec<Diagnostic>> {
     let out_dir = workspace.dir.join(stage);
     fs::create_dir_all(&out_dir).map_err(|error| {
@@ -194,70 +189,57 @@ fn run_stage(
             out_dir.display()
         ))
     })?;
-    let stderr_path = workspace.dir.join(format!("{stage}.stderr"));
-    let stderr_file = fs::File::create(&stderr_path).map_err(|error| {
-        frontend_error(format!(
-            "failed to create the frontend stderr capture file `{}`: {error}",
-            stderr_path.display()
-        ))
-    })?;
+    let arguments = [
+        OsString::from("--stage"),
+        OsString::from(stage),
+        OsString::from("--emit"),
+        OsString::from("wire"),
+        OsString::from("--root"),
+        workspace.root.clone().into_os_string(),
+        OsString::from("--out"),
+        out_dir.clone().into_os_string(),
+        OsString::from(workspace.file_name.as_str()),
+    ];
+    let output = qlf.run(&arguments, &format!("stage `{stage}`"), &workspace.dir)?;
+    let stdout = summarize(&output.stdout);
+    let stderr = summarize(&output.stderr);
 
-    let mut child = Command::new(qlf)
-        .arg("--stage")
-        .arg(stage)
-        .arg("--emit")
-        .arg("wire")
-        .arg("--root")
-        .arg(&workspace.root)
-        .arg("--out")
-        .arg(&out_dir)
-        .arg(&workspace.file_name)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(stderr_file))
-        .spawn()
-        .map_err(|error| {
-            frontend_error(format!(
-                "failed to run the self-hosted frontend `{}`: {error}",
-                qlf.display()
-            ))
-        })?;
-
-    let status = wait_with_timeout(&mut child, timeout).map_err(|message| {
-        let _ = child.kill();
-        let _ = child.wait();
-        frontend_error(format!(
-            "self-hosted frontend stage `{stage}` {message}"
-        ))
-    })?;
-
-    let mut stderr = String::new();
-    if let Ok(mut file) = fs::File::open(&stderr_path) {
-        let _ = file.read_to_string(&mut stderr);
-    }
-    let stderr = stderr.trim();
     if !stderr.is_empty() {
-        return Err(frontend_error(format!(
+        let mut diagnostic = Diagnostic::error(format!(
             "self-hosted frontend stage `{stage}` wrote to stderr: {stderr}"
-        )));
+        ))
+        .with_code(FRONTEND_CODE)
+        .with_note(format!(
+            "the self-hosted frontend `{}` exited with {}",
+            qlf.program().display(),
+            describe_exit(output.exit_code)
+        ));
+        if !stdout.is_empty() {
+            diagnostic = diagnostic.with_note(format!("stdout: {stdout}"));
+        }
+        return Err(vec![diagnostic]);
     }
 
-    let code = status.code().unwrap_or(-1);
+    let code = output.exit_code.unwrap_or(-1);
     if code != 0 {
-        return Err(match code {
-            1 => frontend_error(format!(
+        let mut message = match code {
+            1 => format!(
                 "self-hosted frontend stage `{stage}` reported a stage failure (exit code 1)"
-            )),
-            2 => frontend_error(format!(
+            ),
+            2 => format!(
                 "self-hosted frontend stage `{stage}` rejected the invocation (exit code 2: usage or unsupported stage)"
-            )),
-            3 => frontend_error(format!(
+            ),
+            3 => format!(
                 "self-hosted frontend stage `{stage}` could not read or write an input (exit code 3)"
-            )),
-            other => frontend_error(format!(
+            ),
+            other => format!(
                 "self-hosted frontend stage `{stage}` failed with exit code {other}"
-            )),
-        });
+            ),
+        };
+        if !stdout.is_empty() {
+            message.push_str(&format!("; stdout: {stdout}"));
+        }
+        return Err(vec![Diagnostic::error(message).with_code(FRONTEND_CODE)]);
     }
 
     let wire_path = out_dir.join(format!("{}.qfw", workspace.file_name));
@@ -269,35 +251,19 @@ fn run_stage(
     })
 }
 
-fn wait_with_timeout(
-    child: &mut Child,
-    timeout: Duration,
-) -> Result<std::process::ExitStatus, String> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) => {}
-            Err(error) => return Err(format!("could not be observed: {error}")),
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "timed out after {} ms",
-                timeout.as_millis()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(5));
+fn describe_exit(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(code) => format!("exit code {code}"),
+        None => "no exit code (terminated by a signal)".to_owned(),
     }
 }
 
-fn frontend_error(message: impl Into<String>) -> Vec<Diagnostic> {
-    vec![Diagnostic::error(message.into()).with_code(FRONTEND_CODE)]
-}
-
 fn internal_error(message: &str) -> Vec<Diagnostic> {
-    vec![Diagnostic::error(format!("internal compiler error: {message}"))
-        .with_code(FRONTEND_CODE)
-        .with_note("the self-hosted frontend and the Rust reference encoder disagree")]
+    vec![
+        Diagnostic::error(format!("internal compiler error: {message}"))
+            .with_code(FRONTEND_CODE)
+            .with_note("the self-hosted frontend and the Rust reference encoder disagree"),
+    ]
 }
 
 /// Temporary directory and input metadata for one frontend run.
@@ -348,39 +314,5 @@ impl FrontendWorkspace {
 impl Drop for FrontendWorkspace {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::wait_with_timeout;
-    use std::process::Command;
-    use std::process::Stdio;
-    use std::time::Duration;
-
-    /// A frontend that keeps running past the deadline must be reported as a
-    /// timeout instead of hanging the compiler.
-    #[test]
-    fn wait_with_timeout_reports_a_slow_frontend() {
-        let (program, arguments): (&str, [&str; 2]) = if cfg!(windows) {
-            ("cmd", ["/C", "ping -n 4 127.0.0.1 >NUL"])
-        } else {
-            ("sh", ["-c", "sleep 3"])
-        };
-        let mut child = Command::new(program)
-            .args(arguments)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn a slow frontend stand-in");
-        let error = wait_with_timeout(&mut child, Duration::from_millis(50))
-            .expect_err("a slow frontend must time out");
-        assert!(
-            error.contains("timed out after"),
-            "unexpected timeout error: {error}"
-        );
-        let _ = child.kill();
-        let _ = child.wait();
     }
 }
