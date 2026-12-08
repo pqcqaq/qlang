@@ -1674,7 +1674,7 @@ pub fn hir_entry_set(handle: *mut U8, arena: Int, id: Int, slot: Int, value: Int
     if position < 0 {
         return false
     }
-    let pool: Vec[Int] = pool_load(handle)
+    var pool: Vec[Int] = pool_load(handle)
     let ok: Bool = pool.set(position, value)
     return ok
 }
@@ -1730,7 +1730,7 @@ pub fn hir_pool_set(handle: *mut U8, index: Int, value: Int) -> Bool {
     if index < 0 {
         return false
     }
-    let pool: Vec[Int] = pool_load(handle)
+    var pool: Vec[Int] = pool_load(handle)
     if index >= pool.len() {
         return false
     }
@@ -1931,7 +1931,7 @@ pub fn hir_inline_set(handle: *mut U8, base: Int, index: Int, value: Int) -> Boo
     if index < 0 {
         return false
     }
-    let pool: Vec[Int] = pool_load(handle)
+    var pool: Vec[Int] = pool_load(handle)
     let position: Int = base + index
     if base < 0 {
         return false
