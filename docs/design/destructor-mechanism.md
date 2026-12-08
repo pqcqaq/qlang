@@ -280,6 +280,8 @@
 
 **残留风险**：临时值仍不析构（§3.7，M6a 之外）；跨包（M6b）；`known_types` 实例集合依赖类型注解/用法（`let v: Box[Leaf] = ...` 才能登记，纯字面量推导可能漏）；带析构值的 move 语义仍按整值走，`Box[Leaf]` 里的 `T` 字段类型在泛型体内是 `T`，字段级 drop flag 未做。
 
+**P2a 复核（2026-12-08，基线 `eb40dab5`）**：M6a 的枚举 glue 在 P2a 复核中未发现行为缺口。11 个 `ql run` 探针全部符合预期：逐 variant 析构（单字段/双字段/空 variant）、嵌套枚举、泛型枚举实例、`?` 沿嵌套 scope 链析构已拥有局部并搬出 error payload、重赋值析构旧值、数组/元组聚合里的枚举（按逆声明顺序退出）、struct 字段中的枚举，以及**仅凭 `pub extern enum` 接口声明**的依赖形状（payload 仍被正确析构）；`match` 里按值搬 payload 的拒绝对泛型实例同样生效。留存的验收：`ramdon_tests/executable_examples/177_sync_enum_payload_drop_scope_exit.ql`、`178_sync_question_mark_drops_owned_locals.ql`、`179_sync_extern_enum_payload_drop.ql`、`tests/ui/drop_move_enum_payload_generic.{ql,stderr}`、`fixtures/codegen/pass/enum_question_mark_drops_owned_locals.ql`（IR 黄金由 tester bless）。未定性的观察项：`enum Outcome[V,E]{Ok(V),Err(E)}` 以 `V=Void` 构造 `Outcome.Ok(())` 在单文件里报 `expected Void, found Void` / `found ()`，与 `fixtures/codegen/pass/result_void_payload.ql` 的表面形状不一致；非 P2a 范围，留作观察。
+
 ### 4.8 M6b2 部分移动：按叶子跟踪（2026-12-07，分支 `m6b2-drop-completeness`）
 
 §4.7 偏离 1 说 G18（`pkg18b` 部分字段搬出双 free）在 M6a 是**按实例拒绝**：一份泛型 MIR 不知道实例化后哪个字段已被搬走。M6b2 把这条拒绝换成**运行期按叶子标志**，并把"部分搬出"从错误变成受跟踪的移动。

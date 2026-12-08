@@ -372,7 +372,7 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
 ### 8.3 今天没有强制的规则（写清楚，别当成已实现）
 
 1. **整值移动的检查面不完整**：`move self` 方法交还字段（`fn into_string(move self) -> String { return self.text }` 后再 free）与从 Drop 类型取字段（`let s = a.text; free_string(s)`）今天**都没有编译期诊断**，运行期是双 free 崩溃（探针 R1/R2，exit `-1073740940`，2026-12-05 实测）。task-126 正在实现"移动即消费"的整值检查；本文写的是基线 `e9e4e68f` 的现状，合并后应复核这两条探针。
-2. **枚举 payload 不受管理**：`collect_owning_items` 只遍历 struct 字段，枚举永远不进 owning 集合；`crates/ql-mir/src/lower.rs:3063-3072` 的注释写明"enum drop glue 存在之前"payload 不被析构。实测：`Box.Full(a)` 只有源 local 析构、枚举里的副本永不析构（E1）；内联构造进枚举零次析构（E2）；match 取出 payload 再释放是双 free（E3）。`String` 今天不受影响（它本来就不析构），但 P2 的拥有型 `String` 一旦进 `Result[String, E]` 就依赖这条先修。M6a 的枚举 glue 方案（typeck owning + codegen tag switch + 构造搬移）见 `docs/design/destructor-mechanism.md` §四。
+2. ~~**枚举 payload 不受管理**~~：**已由 M6a 修正（2026-12-07，`0c61131b`）**——`collect_owning_items` 现在也遍历枚举变体字段（`crates/ql-typeck/src/drop_impl.rs` 的 `ItemKind::Enum` 分支），泛型实例经 `DropImpls` 的 `(ItemId, Vec<Ty>)` 键登记；MIR 在枚举构造/搬移/`?` 早退时登记 `$drop_flag` 与 scope-exit 分支析构，codegen 按 tag 生成 per-variant glue；`match` 里按值搬 payload 被 borrowck 拒绝（`tests/ui/drop_move_enum_payload{,_generic}.{ql,stderr}`）。本文档 2026-12-05 快照里的 E1/E2/E3 三个探针已过时，待用新实现复跑。验收：`ramdon_tests/executable_examples/177_sync_enum_payload_drop_scope_exit.ql`、`178_sync_question_mark_drops_owned_locals.ql`、`179_sync_extern_enum_payload_drop.ql`。`String` 今天仍不受影响（它本来就不析构），P2 的拥有型 `String` 才依赖这条先修；机制记录见 `docs/design/destructor-mechanism.md` §4.7/§4.8。
 3. **对 `String` 的编译期检查不存在**：编译器不跟踪"这块缓冲是否已释放 / 是否忘了释放"。`let b = a; free_string(a); free_string(b)` 在编译期合法——P0 闸门让第二次释放返回非零而不是崩溃，但它不是所有权检查。忘掉 `free_string` 仍是泄漏，P0 与 P1 都不解决。
 
 （原先列在这里的"重赋值泄漏（G7）"已于 2026-12-07 修掉：赋值点先按 `$drop_flag` 条件析构旧值再覆盖，见 §五 5.3 与第三节 G7 行。）

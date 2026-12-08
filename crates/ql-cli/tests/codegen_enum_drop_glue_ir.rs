@@ -65,3 +65,26 @@ fn enum_construct_moves_payload_ir_matches() {
         panic!("enum_construct_moves_payload IR regression:\n\n{message}");
     }
 }
+
+/// `?` 提前返回路径上的枚举析构：错误边必须先检查并析构本作用域已经拥有的局部
+/// （`guard` 的 `$drop_flag` 检查 + Leaf drop 调用），再把传播的错误 payload 搬进
+/// 重建的枚举返回；成功边继续按块尾析构。
+#[test]
+fn enum_question_mark_drops_owned_locals_ir_matches() {
+    let workspace_root = workspace_root();
+    let case = PassCase {
+        name: "enum_question_mark_drops_owned_locals_build",
+        source_relative: "fixtures/codegen/pass/enum_question_mark_drops_owned_locals.ql",
+        emit: "llvm-ir",
+        expected_relative: "tests/codegen/pass/enum_question_mark_drops_owned_locals.ll",
+        mock_compiler: false,
+        mock_archiver: false,
+        archiver_style: None,
+        header_surface: None,
+        expected_header_relative: None,
+    };
+
+    if let Err(message) = run_pass_case(&workspace_root, &case) {
+        panic!("enum question-mark local drop IR regression:\n\n{message}");
+    }
+}

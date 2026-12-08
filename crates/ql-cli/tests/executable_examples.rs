@@ -835,6 +835,26 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/176_sync_vec_grow_frees_old_buffer.ql",
             expected_exit: 42,
         },
+        // P2a：枚举 payload 的析构验收。177 逐 variant 析构（单字段/双字段/空
+        // variant），178 `?` 早退沿整条 scope 链析构已拥有的局部并搬出 error
+        // payload，179 只凭 `pub extern enum` 接口声明也要生成 per-variant
+        // glue（依赖包形状）。三例都用 `*mut Int` 计数器校验逐次析构顺序：
+        // 泄漏或双 free 都会让退出码偏离 42。
+        ExecutableExampleCase {
+            name: "sync_enum_payload_drop_scope_exit",
+            source_relative: "ramdon_tests/executable_examples/177_sync_enum_payload_drop_scope_exit.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_question_mark_drops_owned_locals",
+            source_relative: "ramdon_tests/executable_examples/178_sync_question_mark_drops_owned_locals.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_extern_enum_payload_drop",
+            source_relative: "ramdon_tests/executable_examples/179_sync_extern_enum_payload_drop.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
