@@ -1345,7 +1345,7 @@ extend Line {
             return self.id_run(hir, first, count)
         }
         if kind == hir_expr_kind_repeat_array() {
-            let value: Int = hir_entry_payload(hir, arena, id, hir_expr_slot_path())
+            let value: Int = hir_entry_payload(hir, arena, id, hir_expr_slot_left())
             self.req_id(value)
             let len_kind: Int = hir_entry_payload(hir, arena, id, hir_expr_slot_len_kind())
             let len_value: Int = hir_entry_payload(hir, arena, id, hir_expr_slot_len_value())
