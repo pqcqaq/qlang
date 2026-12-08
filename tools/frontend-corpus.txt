@@ -409,6 +409,7 @@ T3	stdlib/packages/env/std.env.qi
 T3	stdlib/packages/env/tests/smoke.ql
 T3	stdlib/packages/fs/src/lib.ql
 T3	stdlib/packages/fs/std.fs.qi
+T3	stdlib/packages/fs/tests/long_path.ql
 T3	stdlib/packages/fs/tests/smoke.ql
 T3	stdlib/packages/hashmap/src/lib.ql
 T3	stdlib/packages/hashmap/std.hashmap.qi
@@ -419,6 +420,7 @@ T3	stdlib/packages/in/tests/smoke.ql
 T3	stdlib/packages/io/src/lib.ql
 T3	stdlib/packages/io/std.io.qi
 T3	stdlib/packages/io/tests/free_string_refusal.ql
+T3	stdlib/packages/io/tests/long_path.ql
 T3	stdlib/packages/io/tests/smoke.ql
 T3	stdlib/packages/memory/src/lib.ql
 T3	stdlib/packages/memory/std.memory.qi
