@@ -268,7 +268,7 @@ skip 规则在 `crates/ql-cli/src/cli_scan.rs`。扫描目录时跳过：
 
 `tests/ui/` 是唯一的例外：file-mode `ql check` 默认跳过任意层级的 `tests/ui/` 目录，避免把有意保留的 UI 负例算进检查基线；`ql check --include-ui-negatives <dir>` 恢复把 `tests/ui/` 当普通源码检查，直接 `ql check tests/ui`（显式指定该目录）也始终扫描。
 
-实跑口径（2026-12-08，基线 `bf28e6b9`，可用 `tools/check-baseline.ps1` 复核）：`ql check .` 退出码 1、338 条 error（默认跳过 `tests/ui/`）；加 `--include-ui-negatives` 为 424 条；`ql check tests/ui` 86 条；`ql check tests/codegen/fail` 24 条。`tools/check-baseline.ps1` 串行跑这些目录、逐目录比对错误行数，任一漂移即非零退出。
+实跑口径（2026-12-09，基线 `264c6ad8`，可用 `tools/check-baseline.ps1` 复核）：`ql check .` 退出码 1、338 条 error（默认跳过 `tests/ui/`）；加 `--include-ui-negatives` 为 435 条；`ql check tests/ui` 97 条；`ql check tests/codegen/fail` 24 条。`tools/check-baseline.ps1` 串行跑这些目录、逐目录比对错误行数，任一漂移即非零退出。
 
 需要全绿检查时，对具体文件或排除负例后的目录执行，不要对仓库根执行。
 
