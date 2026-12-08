@@ -23,6 +23,7 @@ pub(crate) struct TestCommandOptions {
     pub(crate) package_name: Option<String>,
     pub(crate) target_path: Option<String>,
     pub(crate) keep_codegen: bool,
+    pub(crate) link_args: Vec<String>,
 }
 
 pub(crate) fn test_cli_path(args: &mut impl Iterator<Item = String>) -> Result<(), u8> {
@@ -32,7 +33,15 @@ pub(crate) fn test_cli_path(args: &mut impl Iterator<Item = String>) -> Result<(
 }
 
 fn test_path(path: &Path, command_options: &TestCommandOptions) -> Result<(), u8> {
-    let build_options = test_build_options(command_options.profile, command_options.keep_codegen);
+    let mut build_options =
+        test_build_options(command_options.profile, command_options.keep_codegen);
+    // `--link-arg` is accepted by `ql test` exactly as by `ql build`: the
+    // arguments are forwarded verbatim to the host linker used for the test
+    // executables, and the same options object drives project test builds.
+    build_options
+        .toolchain
+        .link_args
+        .extend(command_options.link_args.iter().cloned());
     let command_scope = resolve_project_command_scope(path);
     let discovered = discover_test_targets(path, &build_options, command_options, &command_scope)?;
     let project_request_root = discovered.project_request_root_manifest_path.clone();
@@ -246,6 +255,19 @@ fn parse_test_args(args: &mut impl Iterator<Item = String>) -> Result<TestCliOpt
             }
             "--json" => {
                 command_options.json = true;
+            }
+            "--link-arg" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql test --link-arg` expects one linker argument");
+                    return Err(1);
+                };
+                command_options.link_args.push(value.clone());
+            }
+            other if other.starts_with("--link-arg=") => {
+                command_options
+                    .link_args
+                    .push(other["--link-arg=".len()..].to_owned());
             }
             "--link-input" => {
                 crate::cli_link_inputs::parse_link_input_option(

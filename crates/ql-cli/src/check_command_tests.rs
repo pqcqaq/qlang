@@ -24,3 +24,19 @@ fn parse_check_args_rejects_missing_path() {
 fn parse_check_args_rejects_duplicate_package_selector() {
     assert!(parse(&["pkg", "--package", "app", "--package", "lib"]).is_err());
 }
+
+#[test]
+fn parse_check_args_defaults_to_skipping_ui_negatives() {
+    let options = parse(&["pkg"]).expect("check args should parse");
+
+    assert!(!options.include_ui_negatives);
+}
+
+#[test]
+fn parse_check_args_accepts_include_ui_negatives() {
+    let options =
+        parse(&["pkg", "--include-ui-negatives"]).expect("check args should parse the UI switch");
+
+    assert_eq!(options.path, "pkg");
+    assert!(options.include_ui_negatives);
+}

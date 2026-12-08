@@ -21,7 +21,7 @@ Qlang 是一门编译型系统语言。这个仓库是它的完整工具链实�
 
 只剩一条，且是预期行为：
 
-- `ql check .` 在仓库根退出 1。它报 99 条 error、80 个文件 ok（实测于 2026-12-07：`ql check .` 输出 430 行，`error:` 99 行、`ok:` 80 行，共检查 179 个文件）。出错的是 `tests/ui` 的 42 组负例（42 个 `.ql` + 42 个 `.stderr`：38 组原有，含 4 条旧语法迁移负例；另加泛型 Drop 重复实现 1 组与语句级恢复 3 组）和 `tests/codegen/fail` 的 28 个负例文件（该目录共 28 个 `.ql` + 29 个 `.stderr`），都是有意留的。其中 10 个任务句柄仿射负例已随 S2 从 `async`/`await` 迁到 `go`/`Task[T]`/`join()`（`tests/codegen/fail/` 下 `task_handle_*` 共 20 个文件 = 10 个 `.ql` + 10 个 `.stderr`，实测于 2026-12-07）。
+- `ql check .` 在仓库根退出 1：file-mode 默认跳过任意层级的 `tests/ui/`（42 组有意保留的 UI 负例），其余报错都来自仓库里有意保留的负例；`--include-ui-negatives` 恢复把 `tests/ui/` 算进检查的旧口径（实测于 2026-12-08，基线 `bf28e6b9`：默认 338 条 `error` 行，加开关 424 条，`ql check tests/ui` 86 条，`ql check tests/codegen/fail` 24 条，口径见 `tools/check-baseline.ps1`）。其中 10 个任务句柄仿射负例已随 S2 从 `async`/`await` 迁到 `go`/`Task[T]`/`join()`（`tests/codegen/fail/` 下 `task_handle_*` 共 20 个文件 = 10 个 `.ql` + 10 个 `.stderr`，实测于 2026-12-07）。
 
 其余检查实测于 2026-12-07 全绿：
 

@@ -1,10 +1,106 @@
 mod support;
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use support::{
     TempDir, executable_output_path, expect_empty_stderr, expect_empty_stdout, expect_exit_code,
     expect_stderr_contains, expect_stdout_contains_all, expect_success, ql_command,
     run_command_capture, workspace_root,
 };
+
+/// Writes a compiler wrapper that appends its argv to `log` and then emulates a
+/// successful host compiler, so `ql test --link-arg` can be observed end to end.
+fn write_recording_mock_compiler(root: &Path) -> PathBuf {
+    if cfg!(windows) {
+        let script = root.join("recording-clang.ps1");
+        fs::write(
+            &script,
+            r#"
+Add-Content -Path $env:QLANG_MOCK_COMPILER_LOG -Value ($args -join ' ')
+$out = $null
+$isCompile = $false
+$isShared = $false
+for ($i = 0; $i -lt $args.Count; $i++) {
+    if ($args[$i] -eq '-c') { $isCompile = $true }
+    if ($args[$i] -eq '-shared' -or $args[$i] -eq '-dynamiclib') { $isShared = $true }
+    if ($args[$i] -eq '-o') { $out = $args[$i + 1] }
+}
+if ($null -eq $out) { Write-Error 'missing -o'; exit 1 }
+if ($isCompile) {
+    Set-Content -Path $out -NoNewline -Value 'mock-object'
+} elseif ($isShared) {
+    Set-Content -Path $out -NoNewline -Value 'mock-dylib'
+} else {
+    Set-Content -Path $out -NoNewline -Value 'mock-executable'
+}
+"#,
+        )
+        .expect("write recording mock clang powershell script");
+        let wrapper = root.join("recording-clang.cmd");
+        fs::write(
+            &wrapper,
+            format!(
+                "@echo off\r\npowershell.exe -ExecutionPolicy Bypass -File \"{}\" %*\r\n",
+                script.display()
+            ),
+        )
+        .expect("write recording mock clang wrapper");
+        wrapper
+    } else {
+        let script = root.join("recording-clang.sh");
+        fs::write(
+            &script,
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "$QLANG_MOCK_COMPILER_LOG"
+out=""
+is_compile=0
+is_shared=0
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-c" ]; then
+    is_compile=1
+    shift
+    continue
+  fi
+  if [ "$1" = "-shared" ] || [ "$1" = "-dynamiclib" ]; then
+    is_shared=1
+    shift
+    continue
+  fi
+  if [ "$1" = "-o" ]; then
+    out="$2"
+    shift 2
+    continue
+  fi
+  shift
+done
+if [ "$out" = "" ]; then
+  echo "missing -o" 1>&2
+  exit 1
+fi
+if [ "$is_compile" -eq 1 ]; then
+  printf 'mock-object' > "$out"
+elif [ "$is_shared" -eq 1 ]; then
+  printf 'mock-dylib' > "$out"
+else
+  printf 'mock-executable' > "$out"
+fi
+"#,
+        )
+        .expect("write recording mock clang shell script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&script)
+                .expect("read recording mock clang metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&script, permissions)
+                .expect("mark recording mock clang executable");
+        }
+        script
+    }
+}
 
 fn write_test_package(prefix: &str) -> TempDir {
     let temp = TempDir::new(prefix);
@@ -212,4 +308,33 @@ fn test_command_rejects_invalid_arguments() {
             .expect("invalid test arguments should include the expected hint");
         }
     }
+}
+
+#[test]
+fn test_command_forwards_link_args_to_the_host_linker() {
+    let workspace_root = workspace_root();
+    let temp = write_test_package("ql-test-link-arg");
+    let log = temp.path().join("clang-args.log");
+    let compiler = write_recording_mock_compiler(temp.path());
+
+    let mut command = ql_command(&workspace_root);
+    command
+        .arg("test")
+        .arg(temp.path())
+        .arg("--link-arg=--qlang-test-link-marker")
+        .env("QLANG_CLANG", &compiler)
+        .env("QLANG_MOCK_COMPILER_LOG", &log);
+    let output = run_command_capture(&mut command, "`ql test --link-arg` passthrough");
+    // The mock executable cannot run, so the test binaries themselves fail; the
+    // point of the assertion is which arguments reached the host linker.
+    assert!(
+        !output.status.success(),
+        "a mock test executable should not report passing tests"
+    );
+
+    let recorded = fs::read_to_string(&log).expect("mock compiler should record its argv");
+    assert!(
+        recorded.contains("--qlang-test-link-marker"),
+        "`ql test --link-arg` should forward the argument to the host linker; recorded argv: {recorded}"
+    );
 }

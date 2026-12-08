@@ -6,7 +6,7 @@ use crate::check_json_report::CheckJsonReport;
 use crate::check_reporting::report_check_package_selector_requires_workspace_context;
 use crate::cli_analysis::analyze_source;
 use crate::cli_diagnostics::print_diagnostics;
-use crate::cli_scan::collect_ql_files;
+use crate::cli_scan::{ScanOptions, collect_ql_files_with_options};
 use crate::project_targets::{
     ProjectCheckCommandScope, resolve_project_check_command_scope,
     resolve_project_named_check_package_manifest,
@@ -23,6 +23,7 @@ pub(crate) fn check_cli_path(args: impl Iterator<Item = String>) -> Result<(), u
         options.sync_interfaces,
         options.json,
         options.package_name.as_deref(),
+        options.include_ui_negatives,
     )
 }
 
@@ -31,6 +32,7 @@ struct CheckCliOptions {
     sync_interfaces: bool,
     json: bool,
     package_name: Option<String>,
+    include_ui_negatives: bool,
 }
 
 fn parse_check_args(args: impl Iterator<Item = String>) -> Result<CheckCliOptions, u8> {
@@ -39,6 +41,7 @@ fn parse_check_args(args: impl Iterator<Item = String>) -> Result<CheckCliOption
     let mut sync_interfaces = false;
     let mut json = false;
     let mut package_name = None;
+    let mut include_ui_negatives = false;
     let mut index = 0;
 
     while index < remaining.len() {
@@ -48,6 +51,9 @@ fn parse_check_args(args: impl Iterator<Item = String>) -> Result<CheckCliOption
             }
             "--json" => {
                 json = true;
+            }
+            "--include-ui-negatives" => {
+                include_ui_negatives = true;
             }
             "--package" => {
                 index += 1;
@@ -87,6 +93,7 @@ fn parse_check_args(args: impl Iterator<Item = String>) -> Result<CheckCliOption
         sync_interfaces,
         json,
         package_name,
+        include_ui_negatives,
     })
 }
 
@@ -95,6 +102,7 @@ fn check_path(
     sync_interfaces: bool,
     json: bool,
     package_name: Option<&str>,
+    include_ui_negatives: bool,
 ) -> Result<(), u8> {
     let command_scope = resolve_project_check_command_scope(path);
     match command_scope {
@@ -116,7 +124,7 @@ fn check_path(
             )? {
                 CheckProjectPathOutcome::Checked => Ok(()),
                 CheckProjectPathOutcome::FallbackToFiles => {
-                    check_files_path(path, sync_interfaces, json)
+                    check_files_path(path, sync_interfaces, json, include_ui_negatives)
                 }
             }
         }
@@ -125,7 +133,7 @@ fn check_path(
                 report_check_package_selector_requires_workspace_context(package_name);
                 return Err(1);
             }
-            check_files_path(path, sync_interfaces, json)
+            check_files_path(path, sync_interfaces, json, include_ui_negatives)
         }
     }
 }
@@ -152,8 +160,19 @@ fn resolve_check_request_manifest_path(
         .or_else(|| request_root_manifest_path.map(Path::to_path_buf))
 }
 
-fn check_files_path(path: &Path, sync_interfaces: bool, json: bool) -> Result<(), u8> {
-    let files = collect_ql_files(path).map_err(|error| {
+fn check_files_path(
+    path: &Path,
+    sync_interfaces: bool,
+    json: bool,
+    include_ui_negatives: bool,
+) -> Result<(), u8> {
+    // File-mode checks skip `tests/ui` negative fixtures by default: they are
+    // intentional compiler errors, so including them would widen the check
+    // baseline with failures that no source change can fix.
+    let scan_options = ScanOptions {
+        skip_ui_negatives: !include_ui_negatives,
+    };
+    let files = collect_ql_files_with_options(path, scan_options).map_err(|error| {
         eprintln!("error: {error}");
         1
     })?;

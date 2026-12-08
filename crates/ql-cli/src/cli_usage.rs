@@ -5,7 +5,7 @@ pub(crate) fn print_usage() {
     eprintln!("usage:");
     eprintln!("  ql --version");
     eprintln!("  ql version");
-    eprintln!("  ql check <file-or-dir> [--sync-interfaces] [--json]");
+    eprintln!("  ql check <file-or-dir> [--sync-interfaces] [--json] [--include-ui-negatives]");
     eprintln!(
         "  ql build <file-or-dir> [--emit llvm-ir|asm|obj|exe|dylib|staticlib] [--profile debug|release|--release] [--package <name>] [--lib|--bin <name>|--target <path>] [--link-input <path>]... [--link-arg <arg>]... [--stack-size <bytes>] [--list] [-o <output>] [--emit-interface] [--header] [--header-surface exports|imports|both] [--header-output <output>] [--json] [--keep-codegen]"
     );
@@ -13,7 +13,7 @@ pub(crate) fn print_usage() {
         "  ql run <file-or-dir> [--profile debug|release|--release] [--package <name>] [--bin <name>|--target <path>] [--link-input <path>]... [--list] [--json] [--keep-codegen] [-- <args...>]"
     );
     eprintln!(
-        "  ql test <file-or-dir> [--profile debug|release|--release] [--package <name>] [--target <tests/...ql>] [--link-input <path>]... [--list] [--filter <substring>] [--json] [--keep-codegen]"
+        "  ql test <file-or-dir> [--profile debug|release|--release] [--package <name>] [--target <tests/...ql>] [--link-input <path>]... [--link-arg <arg>]... [--list] [--filter <substring>] [--json] [--keep-codegen]"
     );
     eprintln!(
         "  ql project targets [file-or-dir] [--package <name>] [--lib|--bin <name>|--target <path>] [--json]"
@@ -50,12 +50,15 @@ pub(crate) fn print_usage() {
         "  --link-input <path> is accepted by build, run, and test; repeat it to pass extra static libraries or object files (for example the ql-runtime fiber ABI library) to the linker"
     );
     eprintln!(
-        "  --link-arg <arg> is forwarded verbatim to the system linker used for host executables; repeat it for multiple arguments"
+        "  --link-arg <arg> is forwarded verbatim to the system linker used for host executables; build and test both accept it, repeat it for multiple arguments"
     );
     eprintln!(
         "  host executables reserve a 16 MiB main-thread stack by default; --stack-size <bytes> overrides it (0 restores the 2 MiB PE default), and a stack argument passed via --link-arg takes precedence"
     );
     eprintln!(
-        "  --keep-codegen keeps this build's codegen intermediates under `<output_dir>/.tmp/<pid>.<nanos>/` instead of deleting them after a successful build"
+        "  --keep-codegen keeps this build's codegen intermediates under `<output_dir>/.tmp/<pid>.<nanos>/` instead of deleting them after a successful build; when a build fails its preserved intermediates are moved to the OS temp directory instead of staying in the project tree"
+    );
+    eprintln!(
+        "  --include-ui-negatives makes `ql check <dir>` analyse `tests/ui` negative fixtures; file-mode checks skip them by default so intentional UI compile errors do not widen the check baseline"
     );
 }

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::cli_scan::collect_ql_files;
+use crate::cli_scan::{ScanOptions, collect_ql_files, collect_ql_files_with_options};
 
 struct TestDir {
     path: PathBuf,
@@ -77,4 +77,53 @@ fn collect_ql_files_respects_explicit_negative_fixture_roots() {
     let files = collect_ql_files(&root).expect("collect explicit fail fixture files");
 
     assert_eq!(relative_paths(&root, files), vec!["bad.ql"]);
+}
+
+#[test]
+fn collect_ql_files_skips_ui_negatives_only_when_requested() {
+    let dir = TestDir::new("ql-cli-scan-ui");
+    dir.write("src/main.ql", "fn main() {}");
+    dir.write("tests/ui/type_error.ql", "fn");
+    dir.write("tests/api/case.ql", "fn case() {}");
+    dir.write("stdlib/packages/pkg/tests/ui/nested_error.ql", "fn");
+
+    let skip_options = ScanOptions {
+        skip_ui_negatives: true,
+    };
+    let files = collect_ql_files_with_options(dir.path(), skip_options)
+        .expect("collect ql files with UI negatives skipped");
+    assert_eq!(
+        relative_paths(dir.path(), files),
+        vec!["src/main.ql", "tests/api/case.ql"]
+    );
+
+    let include_options = ScanOptions {
+        skip_ui_negatives: false,
+    };
+    let files = collect_ql_files_with_options(dir.path(), include_options)
+        .expect("collect ql files with UI negatives included");
+    assert_eq!(
+        relative_paths(dir.path(), files),
+        vec![
+            "src/main.ql",
+            "stdlib/packages/pkg/tests/ui/nested_error.ql",
+            "tests/api/case.ql",
+            "tests/ui/type_error.ql",
+        ]
+    );
+}
+
+#[test]
+fn collect_ql_files_scans_an_explicit_ui_negative_root() {
+    let dir = TestDir::new("ql-cli-explicit-ui");
+    dir.write("tests/ui/type_error.ql", "fn");
+
+    let root = dir.path().join("tests/ui");
+    let skip_options = ScanOptions {
+        skip_ui_negatives: true,
+    };
+    let files = collect_ql_files_with_options(&root, skip_options)
+        .expect("collect an explicit UI negative root");
+
+    assert_eq!(relative_paths(&root, files), vec!["type_error.ql"]);
 }

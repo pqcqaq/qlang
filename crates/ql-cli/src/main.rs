@@ -7,6 +7,7 @@ mod analysis_commands;
 mod bridge_system_call;
 mod build_command;
 mod build_failure_reporting;
+mod build_intermediates;
 mod build_interface_emission;
 mod build_json_report;
 mod build_outputs;

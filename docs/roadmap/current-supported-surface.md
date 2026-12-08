@@ -84,7 +84,7 @@ MinGW 的 GNU ld 不认这个参数（报 `cannot find /EXPORT:q_add`），所�
 
 代码生成与驱动已平台参数化：`PlatformSpec`（`crates/ql-codegen-llvm/src/platform.rs`）描述 triple、datalayout、指针宽度与 ABI 字宽，`Platform`（`crates/ql-driver/src/platform.rs`）在其上加 clang 目标参数、启动源码、链接脚本与产物扩展名。
 
-CLI：`--platform <host|thumbv7m>`、`--linker-script`、`--link-arg`（可重复）、`--ld-path`。`--link-arg` 在宿主可执行文件链接上同样生效（写成 `-Wl,...` 的值原样交给 clang，其余值经 `-Xlinker` 转发给系统链接器；GNU 链接器抬栈如 `--link-arg=-Wl,--stack,8388608`，MSVC 链接器如 `--link-arg=/STACK:8388608`）。未知平台报 `unknown platform \`…\`; known platforms: host, thumbv7m`。`ql run` / `ql test` 接受 `--platform`，但非 `host` 时报 `cannot run a cross-target executable on the host`（runner 留后续切片）。
+CLI：`--platform <host|thumbv7m>`、`--linker-script`、`--link-arg`（可重复）、`--ld-path`。`--link-arg` 在宿主可执行文件链接上同样生效（写成 `-Wl,...` 的值原样交给 clang，其余值经 `-Xlinker` 转发给系统链接器；GNU 链接器抬栈如 `--link-arg=-Wl,--stack,8388608`，MSVC 链接器如 `--link-arg=/STACK:8388608`）。未知平台报 `unknown platform \`…\`; known platforms: host, thumbv7m`。`ql run` / `ql test` 接受 `--platform`，但非 `host` 时报 `cannot run a cross-target executable on the host`（runner 留后续切片）。`ql test` 另接受 `--link-arg` 并透传到 tests 可执行文件的宿主链接。
 
 `--platform thumbv7m` 的 IR 只多出 `target triple = "thumbv7m-none-unknown-eabi"` 与 `target datalayout = "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"` 两行；ABI v1.3 把运行期 `usize` 固定为 64 位（`i64`），`Int`/`ISize`/enum tag/`String` 长度保持 64 位，`String` 布局按指针宽度推导（两种平台都是 `16/8`）。宿主 IR 逐字节不变：103/103 宿主金样一致，220 个 `fixtures/codegen/pass/*.ql` 中 215 个可单文件重建的与基线 `983cf53a` 逐字节相同（其余 5 个库模式 fixture 在基线与 S5.0 上同样报缺少 `main`，行为未变）。证据：`crates/ql-cli/tests/codegen_bare_platform_ir.rs`。
 

@@ -164,7 +164,8 @@ ql build app.ql --emit exe --platform thumbv7m `
 
 `--platform`、`--linker-script`、`--link-arg`、`--stack-size`、`--ld-path` 都同时接受
 `--opt value` 与 `--opt=value` 两种写法。`--link-arg` 可重复，原样透传给 clang（一般写成
-`-Wl,…`）。宿主可执行文件（`--platform host` 且 `--emit exe`）链接时 `--link-arg` 同样生效：
+`-Wl,…`）。`ql build` 与 `ql test` 都接受 `--link-arg`：`ql test` 把它透传到 tests 可执行文件
+的链接命令。宿主可执行文件（`--platform host` 且 `--emit exe`）链接时 `--link-arg` 同样生效：
 写成 `-Wl,...` 的值原样交给 clang，其余值经 clang 的 `-Xlinker` 逐字转发给系统链接器。GNU
 链接器抬栈用 `--link-arg=-Wl,--stack,8388608`（或 `--link-arg=--stack=8388608`），MSVC
 链接器用 `--link-arg=/STACK:8388608`。裸机路径保持原有行为（参数仍原样拼到 clang 命令行）。
@@ -181,6 +182,7 @@ ql build app.ql --emit exe --platform thumbv7m `
 
 `--platform` 也出现在 `ql run` / `ql test` 上，但目前只接受 `host`；交叉目标产物会报
 `error: \`ql run\` cannot run a cross-target executable on the host`，runner 支持留给后续切片。
+`ql test` 还接受 `--link-arg`，用于 tests 可执行文件的宿主链接（与 `ql build` 同名同义）。
 
 ## 6. 验证
 

@@ -104,7 +104,7 @@ pub(crate) fn build_single_source_target_with_inputs_result(
     // atomic/thread 能力补 ql-runtime 静态库；不链接的 emit 由驱动侧跳过。目标平台
     // 决定要哪份静态库（宿主 vs thumbv7m 裸机），裸机即使没有并发调用也要链接它。
     let platform = options.toolchain.platform.unwrap_or_default();
-    build_source_with_link_inputs_and_runtime(
+    let result = build_source_with_link_inputs_and_runtime(
         path,
         prepared_source.source(),
         options,
@@ -112,5 +112,11 @@ pub(crate) fn build_single_source_target_with_inputs_result(
         &|capabilities, stage| {
             crate::runtime_link::resolve_runtime_link_inputs(platform, capabilities, stage)
         },
-    )
+    );
+    // A failed build keeps the driver's codegen intermediates for inspection.
+    // Move them into the OS temp directory so a failed `ql build` never leaves
+    // build residue inside the project tree (see `build_intermediates`).
+    result.map_err(|error| {
+        crate::build_intermediates::relocate_failed_build_artifacts(error, options.keep_codegen)
+    })
 }

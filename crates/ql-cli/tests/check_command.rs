@@ -166,3 +166,64 @@ fn main() -> Int {
     )
     .expect("a cyclic constant should be reported as a diagnostic");
 }
+
+#[test]
+fn check_directory_skips_tests_ui_negatives_unless_requested() {
+    let workspace_root = workspace_root();
+    let temp = TempDir::new("ql-check-ui-negatives");
+    temp.write("src/app.ql", "fn main() -> Int { return 0 }\n");
+    temp.write(
+        "tests/ui/type_error.ql",
+        "fn main() -> Int { return \"not an int\" }\n",
+    );
+
+    // File-mode checks skip `tests/ui` negative fixtures by default: they are
+    // intentional compile errors and would widen the check baseline.
+    let mut command = ql_command(&workspace_root);
+    command.arg("check").arg(temp.path());
+    let output = run_command_capture(&mut command, "`ql check` over a tree with tests/ui");
+    let (stdout, stderr) = expect_success(
+        "check-command-ui-negatives-default",
+        "`ql check` over a tree with tests/ui",
+        &output,
+    )
+    .expect("`tests/ui` should be skipped unless the check opts in");
+    assert!(
+        !stdout.contains("tests/ui") && !stderr.contains("tests/ui"),
+        "default check output should not mention `tests/ui`: stdout={stdout} stderr={stderr}"
+    );
+
+    // The opt-in flag restores the negative fixtures.
+    let mut command = ql_command(&workspace_root);
+    command
+        .arg("check")
+        .arg(temp.path())
+        .arg("--include-ui-negatives");
+    let output = run_command_capture(
+        &mut command,
+        "`ql check --include-ui-negatives` over a tree with tests/ui",
+    );
+    let (stdout, stderr) = expect_exit_code(
+        "check-command-ui-negatives-opt-in",
+        "`ql check --include-ui-negatives` over a tree with tests/ui",
+        &output,
+        1,
+    )
+    .expect("`--include-ui-negatives` should analyse the negative fixture");
+    assert!(
+        stdout.contains("tests/ui") || stderr.contains("tests/ui"),
+        "opt-in check should report the `tests/ui` fixture: stdout={stdout} stderr={stderr}"
+    );
+
+    // An explicitly requested `tests/ui` directory is always scanned.
+    let mut command = ql_command(&workspace_root);
+    command.arg("check").arg(temp.path().join("tests/ui"));
+    let output = run_command_capture(&mut command, "`ql check tests/ui` explicitly");
+    expect_exit_code(
+        "check-command-ui-negatives-explicit",
+        "`ql check tests/ui` explicitly",
+        &output,
+        1,
+    )
+    .expect("an explicit `tests/ui` path should be checked");
+}

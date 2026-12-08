@@ -264,9 +264,11 @@ skip 规则在 `crates/ql-cli/src/cli_scan.rs`。扫描目录时跳过：
 
 扫描文件时跳过名字以 `.` 开头的文件和负例路径。
 
-未跳过的负例目录有两个：`tests/ui/` 与 `tests/codegen/fail/`。它们不在 skip 名单里，所以会被当普通源码检查。
+未跳过的负例目录是 `tests/codegen/fail/`，它会被当普通源码检查。
 
-实跑 `ql check .` 的结果（2026-12-06 实测）：退出码 1，85 条 error，覆盖 54 个文件，另有 61 个文件报 `ok`。出错文件里 34 个来自 `tests/ui/`，20 个来自 `tests/codegen/fail/`。
+`tests/ui/` 是唯一的例外：file-mode `ql check` 默认跳过任意层级的 `tests/ui/` 目录，避免把有意保留的 UI 负例算进检查基线；`ql check --include-ui-negatives <dir>` 恢复把 `tests/ui/` 当普通源码检查，直接 `ql check tests/ui`（显式指定该目录）也始终扫描。
+
+实跑口径（2026-12-08，基线 `bf28e6b9`，可用 `tools/check-baseline.ps1` 复核）：`ql check .` 退出码 1、338 条 error（默认跳过 `tests/ui/`）；加 `--include-ui-negatives` 为 424 条；`ql check tests/ui` 86 条；`ql check tests/codegen/fail` 24 条。`tools/check-baseline.ps1` 串行跑这些目录、逐目录比对错误行数，任一漂移即非零退出。
 
 需要全绿检查时，对具体文件或排除负例后的目录执行，不要对仓库根执行。
 
@@ -283,7 +285,7 @@ skip 规则在 `crates/ql-cli/src/cli_scan.rs`。扫描目录时跳过：
 
 当前回归状态只剩一处不绿：
 
-- 仓库根 `ql check .` 退出 1，扫到有意保留的负例，见上一节的扫描规则。
+- 仓库根 `ql check .` 退出 1，扫到有意保留的负例（`tests/codegen/fail/` 等；`tests/ui/` 默认跳过），见上一节的扫描规则与 `tools/check-baseline.ps1` 基线。
 - `cargo test -p ql-cli --test ffi` 已绿：5 passed / 0 failed。此前 Windows + MinGW 的 dylib 导出问题已修，见 `crates/ql-driver/src/toolchain.rs:192` 的 `windows_export_arguments`。
 
 ## 未落地的顶层目录

@@ -7217,8 +7217,8 @@ version = "0.1.0"
     );
     let preserved_ir = find_codegen_artifact(&output_path, ".codegen.ll");
     assert!(
-        preserved_ir,
-        "toolchain output-path failure should preserve an intermediate LLVM IR file near `{}`",
+        !preserved_ir,
+        "toolchain output-path failure should not leave an intermediate LLVM IR file in the project tree near `{}`",
         output_path.display()
     );
 }
@@ -7379,8 +7379,8 @@ version = "0.1.0"
     );
     let preserved_obj = find_codegen_artifact(&output_path, ".codegen.obj");
     assert!(
-        preserved_obj,
-        "archiver output-path failure should preserve an intermediate object near `{}`",
+        !preserved_obj,
+        "archiver output-path failure should not leave an intermediate object in the project tree near `{}`",
         output_path.display()
     );
 }

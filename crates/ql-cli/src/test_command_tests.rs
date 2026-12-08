@@ -87,3 +87,28 @@ fn parse_test_args_rejects_link_input_without_value() {
 
     assert_eq!(parse_test_args(&mut args).map(|_| ()), Err(1));
 }
+
+#[test]
+fn parse_test_args_accepts_repeated_link_args() {
+    let mut args = vec![
+        "pkg".to_owned(),
+        "--link-arg".to_owned(),
+        "-lmylib".to_owned(),
+        "--link-arg=--emit-test-marker".to_owned(),
+    ]
+    .into_iter();
+
+    let parsed = parse_test_args(&mut args).expect("valid test args");
+
+    assert_eq!(
+        parsed.command_options.link_args,
+        vec!["-lmylib".to_owned(), "--emit-test-marker".to_owned()]
+    );
+}
+
+#[test]
+fn parse_test_args_rejects_link_arg_without_value() {
+    let mut args = vec!["pkg".to_owned(), "--link-arg".to_owned()].into_iter();
+
+    assert_eq!(parse_test_args(&mut args).map(|_| ()), Err(1));
+}
