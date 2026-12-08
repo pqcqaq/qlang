@@ -71,6 +71,9 @@ use selfhost.frontend.hir.{hir_intern as hir_impl_intern, hir_string_copy as hir
 use selfhost.frontend.hir.{hir_inline_get as hir_impl_inline_get, hir_inline_new as hir_impl_inline_new, hir_inline_set as hir_impl_inline_set}
 use selfhost.frontend.hir.{hir_call_arg_new as hir_impl_call_arg_new, hir_arm_new as hir_impl_arm_new, hir_field_new as hir_impl_field_new, hir_generic_new as hir_impl_generic_new, hir_litfield_new as hir_impl_litfield_new, hir_param_new as hir_impl_param_new, hir_patfield_new as hir_impl_patfield_new, hir_variant_new as hir_impl_variant_new, hir_where_new as hir_impl_where_new}
 use selfhost.frontend.hir.{hir_diag_or_pattern_binding_mismatch as hir_impl_diag_or_pattern_binding_mismatch, hir_diag_or_pattern_top_level as hir_impl_diag_or_pattern_top_level, hir_diag_range_pattern_top_level as hir_impl_diag_range_pattern_top_level, hir_diag_width as hir_impl_diag_width}
+use selfhost.frontend.hir.{hir_call_arg_named as hir_impl_call_arg_named, hir_call_arg_positional as hir_impl_call_arg_positional, hir_param_kind_receiver as hir_impl_param_kind_receiver, hir_param_kind_regular as hir_impl_param_kind_regular, hir_variant_shape_struct as hir_impl_variant_shape_struct}
+use selfhost.frontend.hir.{hir_flag_async as hir_impl_flag_async, hir_flag_public as hir_impl_flag_public, hir_flag_shorthand as hir_impl_flag_shorthand}
+use selfhost.frontend.hir.{hir_arm_slot_body as hir_impl_arm_slot_body, hir_arm_slot_guard as hir_impl_arm_slot_guard, hir_call_arg_slot_kind as hir_impl_call_arg_slot_kind, hir_call_arg_slot_value as hir_impl_call_arg_slot_value, hir_field_slot_default as hir_impl_field_slot_default, hir_field_slot_flags as hir_impl_field_slot_flags, hir_generic_slot_bound_count as hir_impl_generic_slot_bound_count, hir_generic_slot_name as hir_impl_generic_slot_name, hir_generic_slot_name_end as hir_impl_generic_slot_name_end, hir_generic_slot_name_start as hir_impl_generic_slot_name_start, hir_litfield_slot_value as hir_impl_litfield_slot_value, hir_param_slot_default as hir_impl_param_slot_default, hir_param_slot_end as hir_impl_param_slot_end, hir_param_slot_kind as hir_impl_param_slot_kind, hir_param_slot_name as hir_impl_param_slot_name, hir_param_slot_start as hir_impl_param_slot_start, hir_param_slot_ty as hir_impl_param_slot_ty, hir_patfield_slot_pattern as hir_impl_patfield_slot_pattern, hir_variant_slot_name as hir_impl_variant_slot_name, hir_variant_slot_shape as hir_impl_variant_slot_shape, hir_where_slot_target as hir_impl_where_slot_target}
 use selfhost.frontend.parser_type.{type_parser_error_count as pt_impl_error_count, type_parser_error_end as pt_impl_error_end, type_parser_error_message as pt_impl_error_message, type_parser_error_start as pt_impl_error_start, type_parser_free as pt_impl_free, type_parser_lex_failed as pt_impl_lex_failed, type_parser_new as pt_impl_new, type_parser_parse_bound_list as pt_impl_parse_bound_list, type_parser_parse_generic_params as pt_impl_parse_generic_params, type_parser_parse_param as pt_impl_parse_param, type_parser_parse_param_list as pt_impl_parse_param_list, type_parser_parse_path as pt_impl_parse_path, type_parser_parse_type as pt_impl_parse_type, type_parser_parse_where_clause as pt_impl_parse_where_clause, type_parser_pos as pt_impl_pos, type_parser_token_count as pt_impl_token_count}
 
 
@@ -769,6 +772,17 @@ pub fn hir_arena_name(arena: Int) -> String {
     return hir_impl_arena_name(arena)
 }
 
+// ---- HIR flag bits ---------------------------------------------------------
+
+/// 条目或字段上的 `Visibility::Public` 标志位。
+pub fn hir_flag_public() -> Int { return hir_impl_flag_public() }
+
+/// `Function::is_async` 标志位。
+pub fn hir_flag_async() -> Int { return hir_impl_flag_async() }
+
+/// 结构体字面量字段与模式字段的简写（shorthand）标志位。
+pub fn hir_flag_shorthand() -> Int { return hir_impl_flag_shorthand() }
+
 /// Create a HIR module (7 arenas plus the shared payload and string pools).
 pub fn hir_module_new() -> *mut U8 {
     return hir_impl_module_new()
@@ -979,6 +993,9 @@ pub fn hir_string_intern(handle: *mut U8, text: StringView) -> Int {
     return hir_impl_intern(handle, text)
 }
 
+/// 驻留一段文本并返回其 id（`none` 句柄返回 `0 - 1`）；id `0` 保留给空串。
+pub fn hir_intern(handle: *mut U8, text: StringView) -> Int { return hir_impl_intern(handle, text) }
+
 /// Byte length of an interned string; 0 for unknown ids.
 pub fn hir_string_len(handle: *mut U8, id: Int) -> Int {
     return hir_impl_string_len(handle, id)
@@ -993,6 +1010,95 @@ pub fn hir_string_view(handle: *mut U8, id: Int) -> StringView {
 pub fn hir_string_copy(handle: *mut U8, id: Int) -> String {
     return hir_impl_string_copy(handle, id)
 }
+
+// ---- HIR inline discriminators and record slot codes ----------------------
+
+/// `Param::Regular`：普通参数判别码。
+pub fn hir_param_kind_regular() -> Int { return hir_impl_param_kind_regular() }
+
+/// `Param::Receiver`：接收者参数判别码。
+pub fn hir_param_kind_receiver() -> Int { return hir_impl_param_kind_receiver() }
+
+/// `VariantFields::Struct`：结构体式枚举变体判别码。
+pub fn hir_variant_shape_struct() -> Int { return hir_impl_variant_shape_struct() }
+
+/// `CallArg::Positional`：位置实参判别码。
+pub fn hir_call_arg_positional() -> Int { return hir_impl_call_arg_positional() }
+
+/// `CallArg::Named`：具名实参判别码。
+pub fn hir_call_arg_named() -> Int { return hir_impl_call_arg_named() }
+
+// 泛型参数记录（`GenericParam`）的槽位。
+/// 名字（字符串 id）的槽位。
+pub fn hir_generic_slot_name() -> Int { return hir_impl_generic_slot_name() }
+
+/// 名字跨度起点的槽位。
+pub fn hir_generic_slot_name_start() -> Int { return hir_impl_generic_slot_name_start() }
+
+/// 名字跨度终点的槽位。
+pub fn hir_generic_slot_name_end() -> Int { return hir_impl_generic_slot_name_end() }
+
+/// 约束 id 运行长度的槽位。
+pub fn hir_generic_slot_bound_count() -> Int { return hir_impl_generic_slot_bound_count() }
+
+// where 谓词记录（`WherePredicate`）的槽位。
+/// 被约束类型 id 的槽位。
+pub fn hir_where_slot_target() -> Int { return hir_impl_where_slot_target() }
+
+// 参数记录（`Param`）的槽位。
+/// 判别码（1 普通 / 2 接收者）的槽位。
+pub fn hir_param_slot_kind() -> Int { return hir_impl_param_slot_kind() }
+
+/// 跨度起点的槽位。
+pub fn hir_param_slot_start() -> Int { return hir_impl_param_slot_start() }
+
+/// 跨度终点的槽位。
+pub fn hir_param_slot_end() -> Int { return hir_impl_param_slot_end() }
+
+/// 名字（字符串 id）的槽位。
+pub fn hir_param_slot_name() -> Int { return hir_impl_param_slot_name() }
+
+/// 类型 id 的槽位。
+pub fn hir_param_slot_ty() -> Int { return hir_impl_param_slot_ty() }
+
+/// 默认值表达式 id（缺省 `-1`）的槽位。
+pub fn hir_param_slot_default() -> Int { return hir_impl_param_slot_default() }
+
+// 字段记录（`Field`）的槽位。
+/// 标志字（public 位）的槽位。
+pub fn hir_field_slot_flags() -> Int { return hir_impl_field_slot_flags() }
+
+/// 默认值表达式 id（缺省 `-1`）的槽位。
+pub fn hir_field_slot_default() -> Int { return hir_impl_field_slot_default() }
+
+// 枚举变体记录（`EnumVariant`）的槽位。
+/// 名字（字符串 id）的槽位。
+pub fn hir_variant_slot_name() -> Int { return hir_impl_variant_slot_name() }
+
+/// 字段形态判别码（1 unit / 2 tuple / 3 struct）的槽位。
+pub fn hir_variant_slot_shape() -> Int { return hir_impl_variant_slot_shape() }
+
+// match 分支记录（`MatchArm`）的槽位。
+/// 守卫表达式 id（缺省 `-1`）的槽位。
+pub fn hir_arm_slot_guard() -> Int { return hir_impl_arm_slot_guard() }
+
+/// 分支体表达式 id 的槽位。
+pub fn hir_arm_slot_body() -> Int { return hir_impl_arm_slot_body() }
+
+// 调用实参记录（`CallArg`）的槽位。
+/// 判别码（1 位置 / 2 具名）的槽位。
+pub fn hir_call_arg_slot_kind() -> Int { return hir_impl_call_arg_slot_kind() }
+
+/// 值表达式 id 的槽位。
+pub fn hir_call_arg_slot_value() -> Int { return hir_impl_call_arg_slot_value() }
+
+// 结构体字面量字段记录（`StructLiteralField`）的槽位。
+/// 值表达式 id 的槽位。
+pub fn hir_litfield_slot_value() -> Int { return hir_impl_litfield_slot_value() }
+
+// 模式字段记录（`PatternField`）的槽位。
+/// 子模式 id 的槽位。
+pub fn hir_patfield_slot_pattern() -> Int { return hir_impl_patfield_slot_pattern() }
 
 /// Reserve a zero-initialised inline record of width slots; returns its base handle.
 pub fn hir_inline_new(handle: *mut U8, width: Int) -> Int {
