@@ -1,8 +1,16 @@
+//! The startup-path entry points of the dependency bridge, one per edition.
+//!
+//! S1-S3 moved the install sequence into `bridge_system_call`; S4 moved the
+//! *calls* onto one [`BridgeInstallSite`] per startup path. This module is now
+//! only the transitional shell S5 deletes: each function builds its edition's
+//! sink and one site, then installs -- it does not render, accumulate or join
+//! anything itself.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::bridge_system_call::{
-    BridgeInstallSink, NameRequirements, install_direct_dependency_bridge,
+    BridgeInstallEdition, BridgeInstallSink, BridgeInstallSite, NameRequirements,
 };
 use crate::build_plan::PrepareProjectTargetBuildError;
 use crate::build_source_rewrites::RenderedDependencyBridgeItems;
@@ -319,22 +327,28 @@ pub(crate) fn render_direct_dependency_bridge_items_with_requirements(
     extra_type_requirements: &BTreeMap<Vec<String>, BTreeSet<String>>,
     report_failure: bool,
 ) -> Result<RenderedDependencyBridgeItems, u8> {
-    install_direct_dependency_bridge(
-        &ReportingBridgeSink {
-            command_label,
-            report_failure,
-            extra_type_requirements: Some(extra_type_requirements),
-        },
+    let sink = ReportingBridgeSink {
+        command_label,
+        report_failure,
+        extra_type_requirements: Some(extra_type_requirements),
+    };
+    // S4：启动路径只构造一次 site（edition + 本单元），安装序列由 site 转发一次。
+    // S5 会删掉这层过渡壳，让 `build` / `run` / `test` 的 prep 层直接构造 sink/site。
+    BridgeInstallSite::new(
+        &sink,
+        BridgeInstallEdition::Reporting,
         manifest_path,
         source,
     )
+    .install()
 }
 
 pub(crate) fn render_direct_dependency_bridge_items_quiet(
     manifest_path: &Path,
     source: &str,
 ) -> Result<RenderedDependencyBridgeItems, PrepareProjectTargetBuildError> {
-    install_direct_dependency_bridge(&QuietBridgeSink, manifest_path, source)
+    let sink = QuietBridgeSink;
+    BridgeInstallSite::new(&sink, BridgeInstallEdition::Quiet, manifest_path, source).install()
 }
 
 #[cfg(test)]

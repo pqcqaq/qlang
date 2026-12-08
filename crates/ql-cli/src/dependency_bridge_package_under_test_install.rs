@@ -47,8 +47,8 @@ use std::path::Path;
 use ql_ast::Module;
 
 use crate::bridge_system_call::{
-    BridgeInstallSink, NameRequirements, PACKAGE_UNDER_TEST_DECLARATION_ORDER, SystemCall,
-    install_direct_dependency_bridge,
+    BridgeInstallEdition, BridgeInstallSink, BridgeInstallSite, NameRequirements,
+    PACKAGE_UNDER_TEST_DECLARATION_ORDER, SystemCall,
 };
 use crate::build_source_rewrites::RenderedDependencyBridgeItems;
 use crate::dependency_bridge_builtin_method_forwarders::{
@@ -113,8 +113,10 @@ pub(crate) enum PackageUnderTestBridgeError {
 /// This is the package-under-test counterpart of
 /// [`crate::dependency_bridge_direct::render_direct_dependency_bridge_items`]:
 /// same engine, a sink whose passes mirror the package's own modules instead of
-/// a dependency's interface. The engine's `source` parameter is only read by
-/// sinks that rewrite the consumer's source text and by the default
+/// a dependency's interface. S4 起它也是同一安装点的一个 edition：调用方构造
+/// [`BridgeInstallSite`]（`PackageUnderTest`，声明顺序 drop 在最后）并安装一次。
+/// The engine's `source` parameter is only read by sinks that rewrite the
+/// consumer's source text and by the default
 /// [`BridgeInstallSink::type_renames`]; this sink does neither -- it was handed
 /// the already-parsed root module and overrides the rename table -- so it passes
 /// the empty source and never reparses it.
@@ -123,7 +125,13 @@ pub(crate) fn install_package_under_test_bridge(
     inputs: PackageUnderTestBridgeInputs<'_>,
 ) -> Result<RenderedDependencyBridgeItems, PackageUnderTestBridgeError> {
     let sink = PackageUnderTestBridgeSink::new(inputs);
-    install_direct_dependency_bridge(&sink, manifest_path, "")
+    BridgeInstallSite::new(
+        &sink,
+        BridgeInstallEdition::PackageUnderTest,
+        manifest_path,
+        "",
+    )
+    .install()
 }
 
 /// The package-under-test edition of the install engine.

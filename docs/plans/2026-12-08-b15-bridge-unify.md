@@ -37,14 +37,18 @@
 | S1 | 新增 `bridge_system_call.rs`（`SystemCall`+`ALL`+`BridgeInstallSink`+`install_direct_dependency_bridge`+顺序拼接助手）+ `main.rs` 加 `mod` | 纯新增、无调用方改动；编译产物行为 0 变化 |
 | S2 | `dependency_bridge_direct.rs` 两个大函数改为「构造 sink → 转发统一入口」，删除重复序列 | 桥接输出逐字节不变：8 个 feature 顺序、累积链、`extra_type_requirements` 注入点（values 之后、functions 类型合并之前）、拼接顺序、`source_rewrites` 组成全部照抄 |
 | S3 | package-under-test 桥接（`dependency_bridge_package_under_test.rs` + collection）共用同一 sink/入口（task-303 落地范围见 §6） | test 路径输出不变；消除第三套 required-types 收集 |
-| S4 | 启动期一次性安装：三条路径在 prep 层各解析一次、把结果向下传递，直接调用收敛到一个 `BridgeInstallSite` 记录点 | 调用点变更但每次编译单元仍只解析一次；无名字键控 |
+| S4 ✅ | 启动期一次性安装：三条路径在 prep 层各解析一次、把结果向下传递，直接调用收敛到一个 `BridgeInstallSite` 记录点 | 调用点变更但每次编译单元仍只解析一次；无名字键控 |
 | S5 | 删过渡壳（三个公开函数），sink selection 由启动路径显式给出 | 三路径行为不变；`.qi` / 接口面不变 |
 | S6 | 回归与收口（见 §4） | 全绿后关闭 task-300 |
 
 **状态（2026-12-08 傍晚，main `bf28e6b9`；本节数字均以 base 盘面实测为准）**
 - **S1 / S2：已完成并合入 main**。`9414d273` 是 base 祖先（`git merge-base --is-ancestor 9414d273 HEAD` 成功），`crates/ql-cli/src/bridge_system_call.rs`（273 行，`SystemCall` 8 变体 + `BridgeInstallSink` + `install_direct_dependency_bridge`）在树内，`dependency_bridge_direct.rs` 的两个公开入口已变薄转发。
 - **S3：进行中**。sink 的两个输入已落地（`a70168d4`：`BridgeInstallSink::extra_type_requirements`/`declaration_order`、`join_system_call_sections`、`PACKAGE_UNDER_TEST_DECLARATION_ORDER`，均在 `bridge_system_call.rs`）；但 `collect_package_under_test_bridge_items` 至今仍自带 required-types 累积，尚未改成「sink 渲染 + 安装器累积」（详见 §7 的「未落地」项）。
-- **S4 / S5 / S6：未开始**（`BridgeInstallSite` 记录点、删过渡壳、全量回归均未在 base 出现）。
+- **S4：已完成（2026-12-08，分支 `b15s4`，base `5fbd1263`）**。`BridgeInstallSite` /
+  `BridgeInstallEdition` 落在 `bridge_system_call.rs`；`dependency_bridge_direct.rs`
+  三个过渡壳与 package-under-test 安装入口都改为「构造 sink + site → `install()`」，
+  安装引擎成为该模块私有。详见 §8。
+- **S5 / S6：未开始**（删过渡壳、全量回归）。
 
 ## 3. 全片不变量
 
@@ -108,3 +112,33 @@
   package-under-test 单文件与兄弟模块嵌套字段的 Drop 转发均已按预期工作；因此 S3 是
   结构性统一（消除第三套累积/拼接），不是在旧编译器上可复现的失败行为修复。
   `crates/ql-cli/tests/project_cross_package_drop_diag.rs` 是上述两处改动的回归闸门。
+
+## 8. S4 进度（task-320：分支 `b15s4`，base `5fbd1263`）
+
+- 已落地：
+  - `crates/ql-cli/src/bridge_system_call.rs` 新增 `BridgeInstallEdition`
+    （`Reporting` / `Quiet` / `PackageUnderTest`）与 `BridgeInstallSite<'a, S>`：
+    site 记录本启动路径的 edition、声明拼接顺序（由 edition 派生：依赖桥
+    `SystemCall::ALL`，包测试桥 `PACKAGE_UNDER_TEST_DECLARATION_ORDER`）、被安装
+    单元的 `manifest_path` / `source`（只借用，不解析、不缓存）以及 sink。
+    `install()` 是安装序列的唯一对外入口；安装引擎改为模块私有
+    `install_direct_dependency_bridge_in_order(sink, declaration_order, ...)`。
+  - `dependency_bridge_direct.rs` 三个过渡壳（reporting / reporting+requirements /
+    quiet）不再直接调用安装引擎，各构造一次 site 并 `install()`；S5 仍会删掉它们。
+  - `dependency_bridge_package_under_test_install.rs` 的安装入口同样走
+    `BridgeInstallSite::new(..., BridgeInstallEdition::PackageUnderTest, ...)`。
+  - 三个启动路径的*调用点*未变（build/run 与 test 的 prep、check/analysis 的
+    `check_files_context` / `cli_analysis` 仍经过渡壳），入口差异只落在 site 的
+    edition/sink/顺序上；每单元仍只安装一次（site 不重解析单元）。
+  - 单测：`bridge_system_call::tests` 原 3 个 installer 用例改走 site，并新增
+    `site_edition_decides_the_declaration_order_it_installs`、
+    `quiet_and_reporting_sites_install_identical_declarations` 两个不变量用例。
+- 行为等价论证：site 只把原先 `install_direct_dependency_bridge(&sink, ...)` 的参数
+  原样转交（sink 同、manifest/source 同、join 用同一个
+  `join_system_call_sections`）；声明顺序仍由 `SystemCall` 数据给出，且 site 与
+  sink 的顺序在 `install()` 里 `debug_assert` 一致；`source_rewrites` 组成逻辑未动。
+  因此三个 edition 的字节输出不变。
+- **S5 待做**：删除 `dependency_bridge_direct.rs` 三个公开过渡函数，把 sink
+  selection 提到 build/run/test 与 check/analysis 的 prep 层（直接构造 sink + site）。
+- 未做（S3 遗留，仍待下一片）：`collect_package_under_test_bridge_items` 的
+  required-types 累积改写（见 §7「未落地」），S4 不触碰。
