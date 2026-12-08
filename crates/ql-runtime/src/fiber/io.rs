@@ -912,6 +912,11 @@ mod iocp {
     pub(crate) unsafe fn flush(file: *mut u8) -> i64 {
         unsafe {
             let file = file_mut(file);
+            // 只读句柄的 flush 是合法的空操作（QL 契约）：FlushFileBuffers 在只读
+            // 句柄上会 ACCESS_DENIED，不能把“没有可刷新的缓冲”当成写入失败。
+            if file.mode == MODE_READ {
+                return 0;
+            }
             // SAFETY: handle 有效。
             if FlushFileBuffers(file.handle) != 0 {
                 0
@@ -1181,6 +1186,20 @@ mod iocp {
                     before,
                     "小缓冲读不应触发 worker 路径"
                 );
+                assert_eq!(close(file), 0);
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+
+        #[test]
+        fn read_only_flush_is_a_noop() {
+            let path = temp_path("read-flush");
+            std::fs::write(&path, b"flush-me").expect("写测试文件应成功");
+            let units = wide(&path);
+            unsafe {
+                let file = open(units.as_ptr(), MODE_READ);
+                assert!(!file.is_null(), "读模式打开应成功");
+                assert_eq!(flush(file), 0, "只读句柄的 flush 应是成功空操作");
                 assert_eq!(close(file), 0);
             }
             let _ = std::fs::remove_file(&path);
@@ -1472,6 +1491,10 @@ mod sync_backend {
     pub(crate) unsafe fn flush(file: *mut u8) -> i64 {
         unsafe {
             let file = file_mut(file);
+            // 只读句柄没有可刷新的缓冲，flush 按 QL 契约是合法空操作。
+            if file.mode == MODE_READ {
+                return 0;
+            }
             match file.file.flush() {
                 Ok(()) => 0,
                 Err(_) => RESULT_ERROR,
@@ -1598,6 +1621,20 @@ mod sync_backend {
                 assert!(!file.is_null());
                 assert_eq!(pending(file), 0);
                 assert_eq!(cancel(file), 0);
+                assert_eq!(close(file), 0);
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+
+        #[test]
+        fn sync_backend_read_only_flush_is_a_noop() {
+            let path = temp_path("sync-read-flush");
+            std::fs::write(&path, b"flush-me").expect("写测试文件应成功");
+            let units = wide(&path);
+            unsafe {
+                let file = open(units.as_ptr(), MODE_READ);
+                assert!(!file.is_null(), "读模式打开应成功");
+                assert_eq!(flush(file), 0, "只读句柄的 flush 应是成功空操作");
                 assert_eq!(close(file), 0);
             }
             let _ = std::fs::remove_file(&path);
