@@ -7,7 +7,7 @@ fn function_body(source: &str) -> Block {
         .items
         .iter()
         .find_map(|item| match &item.kind {
-            ItemKind::Function(function) => Some(function.body.clone()),
+            ItemKind::Function(function) => function.body.clone(),
             _ => None,
         })
         .expect("fixture should contain a function")
