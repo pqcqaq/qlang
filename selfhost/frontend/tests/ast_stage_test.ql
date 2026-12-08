@@ -3216,12 +3216,10 @@ fn exp_missing_name() -> String {
 }
 
 fn exp_path_backslash() -> String {
+    // `normalize_relative` canonicalizes both separators to `/`, so the
+    // backslash spelling of the same path has to come out with slashes.
     var builder: Line = line_new()
-    builder.text("a")
-    builder.byte(92)
-    builder.text("b")
-    builder.byte(92)
-    builder.text("c.ql")
+    builder.text("a/b/c.ql")
     return builder.finish()
 }
 

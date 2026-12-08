@@ -249,12 +249,15 @@ fn check_fixture(hir: *mut U8) -> Int {
     // Module wiring: package, uses and items runs stay addressable.
     failures = failures + check(hir_module_ok(hir))
     failures = failures + check(hir_module_package(hir) == 0)
+    // Module runs are ranges of the shared list pool: the fixture appended the
+    // binary's right-operand run first (index 0), then the item run (1) and the
+    // use run (2).
     failures = failures + check(hir_module_uses_count(hir) == 1)
     failures = failures + check(hir_module_use_at(hir, 0) == 0)
-    failures = failures + check(hir_module_uses_first(hir) == 0)
+    failures = failures + check(hir_module_uses_first(hir) == 2)
     failures = failures + check(hir_module_items_count(hir) == 1)
     failures = failures + check(hir_module_item_at(hir, 0) == 0)
-    failures = failures + check(hir_module_items_first(hir) == 0)
+    failures = failures + check(hir_module_items_first(hir) == 1)
     let body: Int = hir_entry_payload(hir, hir_arena_item(), 0, item_slot_body())
     failures = failures + check(body == 0)
     failures = failures + check(hir_entry_valid(hir, hir_arena_block(), body))

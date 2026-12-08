@@ -1807,24 +1807,31 @@ pub fn hir_string_view(handle: *mut U8, id: Int) -> StringView {
     return owned.view()
 }
 
+/// Owned empty string. A string literal is not freeable, so callers that hand
+/// their result to `free_string` must get a heap copy instead.
+fn empty_owned() -> String {
+    let literal: String = ""
+    let viewed: StringView = literal.view()
+    return viewed.copy()
+}
+
 /// Owned copy of interned string `id` (`""` when it does not exist).
 pub fn hir_string_copy(handle: *mut U8, id: Int) -> String {
-    let empty_string: String = ""
     let empty: *mut U8 = none
     if handle == empty {
-        return empty_string
+        return empty_owned()
     }
     let strings: Vec[String] = strings_load(handle)
     if id < 0 {
-        return empty_string
+        return empty_owned()
     }
     if id >= strings.len() {
-        return empty_string
+        return empty_owned()
     }
     let slot: *mut String = strings.get(id)
     let no_slot: *mut String = none
     if slot == no_slot {
-        return empty_string
+        return empty_owned()
     }
     let owned: String = unsafe {
         *slot
