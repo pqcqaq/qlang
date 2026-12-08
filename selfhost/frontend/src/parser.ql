@@ -73,6 +73,14 @@ const PARSER_MAX_NESTING_DEPTH: Int = 64
 /// Maximum item iterations before the driver gives up (always terminates).
 const PARSER_ITEM_GUARD: Int = 4096
 
+// ---- expression-position modes ---------------------------------------------
+
+/// Ordinary expression position: struct-literal tails are consumed eagerly.
+const PARSER_EXPR_ALLOW: Int = 0
+/// Head position (`if` / `match` / `while` scrutinee): a struct-literal tail is
+/// speculative, so a following `{` starts the head's block instead.
+const PARSER_EXPR_HEAD: Int = 1
+
 // ---- diagnostic codes -----------------------------------------------------
 
 const PARSER_ERR_PACKAGE: Int = 1

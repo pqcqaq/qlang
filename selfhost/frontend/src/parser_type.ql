@@ -1154,7 +1154,7 @@ pub fn type_parser_overflowed(handle: *mut U8) -> Bool {
 /// Drop every diagnostic (the wiring slice calls this after moving them over).
 pub fn type_parser_flush_errors(handle: *mut U8) -> Int {
     var state: TypeState = type_state_read(handle)
-    let pool: Vec[String] = state.state_message_pool
+    var pool: Vec[String] = state.state_message_pool
     var index: Int = 0
     while index < pool.len() {
         let slot: *mut String = pool.get(index)
