@@ -78,7 +78,7 @@
 
 | 层 | 规模 | 判据/入口 |
 |---|---|---|
-| 前端 oracle 语料 | **904 文件**（882 `.ql` + 22 `.qi`）× 4 stage = **3616 用例**；T0 124 项 | `tools/frontend-diff.ps1`，逐字节；**B44 3616/3616 全绿**（94.1s） |
+| 前端 oracle 语料 | **908 文件**（886 `.ql` + 22 `.qi`）× 4 stage = **3632 用例**；T0 124 项（B44 时点为 904/3616，G18 varself + io 回归后 2026-12-09 刷新为 908） | `tools/frontend-diff.ps1`，逐字节；B44 在 904 口径 3616/3616 全绿（94.1s），908 口径待 B48 复验 |
 | cargo 集成测试（ql-cli） | **240 个 `.rs` 测试文件**（2026-12-08 盘面计数） | `cargo test -p ql-cli`；**B44 `--bin ql` 409/409 全绿**（B38b 393 的续测） |
 | UI 负例 | **62 对** `.ql`+`.stderr`（含 dropcopy 2 对、G18 varself 3 对） | `tests/ui` 逐字节；check-baseline ui=97（include-UI=435） |
 | IR golden | **144 个 `.ll`**（142 pass + 2 bare；含 g7b projection golden） | `codegen_p2.rs` 9 对 + `codegen_reassign_drop_old_value_ir` 2 个 |
