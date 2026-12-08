@@ -36,7 +36,7 @@
 | 裸机（thumbv7m、QEMU、MPU/MMIO） | 可用 | S5.3a/b；`platform/` |
 | I/O 与长路径（Windows `\\?\`、IOCP、post-1.6） | 可用（2026-12-08 起补只读句柄 flush=Ok 空操作，`f0188a82`） | `stdlib/packages/{io,fs}/tests/long_path.ql`（274 字节路径，2026-12-08） |
 | 错误处理（Result/Option/`?`） | 可用（`?` 已真实传播，含跨包；剩余边界见 §4.2） | `project_check_dependency_question_mark.rs`、`codegen_cleanup_question_marks.rs` |
-| 所有权/Drop（move self、跨包 Drop、泛型 Drop、枚举 drop glue） | **P2 主体收口**：P2a/P2b/P2c 已落地；`&T` 借用参数（Rust 前端 + 自举前端）已落地；字面量纪律已落地（litdisc `26db57aa`：只读去重常量 + 整数即时数）；G7b projection 重赋值仍缺 | §4.1 |
+| 所有权/Drop（move self、跨包 Drop、泛型 Drop、枚举 drop glue） | **P2 主体收口**：P2a/P2b/P2c 已落地；`&T` 借用参数（Rust 前端 + 自举前端）已落地；字面量纪律已落地（litdisc `26db57aa`：只读去重常量 + 整数即时数）；G7b projection 重赋值已修（g7b `9eb9d2e9`，2026-12-08） | §4.1 |
 | 借用/引用参数（`&T` 只读形参） | 可用（2026-12-08 refparam + b1borrow）：AST `is_borrow`、HIR `TypePointer is_const`，borrowck 拒绝逃逸；`&mut` 报「参考诊断」 | `fixtures/codegen/pass/readonly_borrow_parameter.ql`、`186_sync_readonly_borrow_parameter.ql` |
 | trait 系统 | 仅直接 trait method 调用（无完整 solver） | roadmap「未支持」 |
 | effect system / 完整 M:N 调度 / 语言级容器 | **未支持**（不在 B1 前提内） | roadmap「未支持」 |
@@ -46,9 +46,9 @@
 ### 4.1 P2 所有权/析构 backlog（task-296，B2 硬前提）——**已解决项标状态**
 - enum 的 drop glue（跨包 + 泛型实例）：**已解决**（M6a `0c61131b`，2026-12-08 前即 main 祖先）。`collect_owning_items` 遍历 `ItemKind::Enum` 变体字段（`crates/ql-typeck/src/drop_impl.rs`），codegen 按 tag 生成 per-variant glue，`match` 按值搬 payload 被 borrowck 拒；p2enum 10 组 prebuilt 探针复验全部正确（逐 variant 析构、`?` 早退、泛型/跨包/嵌套枚举、重赋值、数组元组内枚举）。验收：`ramdon_tests/executable_examples/177_sync_enum_payload_drop_scope_exit.ql`、`178_sync_question_mark_drops_owned_locals.ql`、`179_sync_extern_enum_payload_drop.ql`、`tests/ui/drop_move_enum_payload{,_generic}.{ql,stderr}`。
 - 临时值析构：丢弃点析构自 M6b 起按丢弃点落地（表达式语句、`let _ =`、块尾、match 臂尾、调用实参）。最后一个实测缺口「语句位**无 else** `if` 的 then 分支尾临时值」**已解决**（p2temp，`b8c5c15b`，2026-12-08）：`crates/ql-mir/src/lower.rs` 的 `block_tail_needs_per_branch_discard` 让 then 块自己的 scope exit 析构；回归 `ramdon_tests/executable_examples/180_sync_if_stmt_then_temp_drop.ql`（exit=42）与 `fixtures/codegen/pass/if_stmt_then_temp_drop.ql`。
-- 重赋值先析构旧值（G7）：**已解决**（`f6ad76b6`，2026-12-07）：`emit_reassignment_old_value_drop`（`crates/ql-mir/src/lower.rs:3696`）在两处 Assign 降级点条件析构旧值；回归 `crates/ql-mir/tests/drop_lowering.rs` 六个用例、`fixtures/codegen/pass/reassign_drop_old_value.ql`、`ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql`。**仍缺**：带 projection 的字段/数组元素重赋值（G7b，`target/m6design/probes/adhoc/g7b_*`）。
+- 重赋值先析构旧值（G7）：**已解决**（`f6ad76b6`，2026-12-07）：`emit_reassignment_old_value_drop`（`crates/ql-mir/src/lower.rs:3696`）在两处 Assign 降级点条件析构旧值；回归 `crates/ql-mir/tests/drop_lowering.rs` 六个用例、`fixtures/codegen/pass/reassign_drop_old_value.ql`、`ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql`。**G7b 带 projection 的字段/数组元素重赋值已修**（g7b `9eb9d2e9`，2026-12-08）：base 主路径已有 `RunCleanup(DropPlace)`，真缺陷是 per-leaf 跟踪容器 + 运行期下标命中已 move 洞时重复析构，修复为「无静态 leaf 名时不发 DropPart」（宁可漏一次被覆盖旧值，绝不双析构）；回归 `drop_lowering.rs` 4 例 + `fixtures/codegen/pass/projection_reassign_drops_old_value.ql`+`.ll` + `187_sync_projection_reassign_drops_old_value.ql`（exit 42）。
 - **字面量纪律已解决**（litdisc `26db57aa`）：字符串字面量落在 `private unnamed_addr constant` 只读段并按内容去重（`StringLiteralKey` 去掉 `is_format` 的重复键），整数字面量为 LLVM 即时数；回归 `crates/ql-cli/tests/codegen_literal_data_ir.rs` + `ql-codegen-llvm` 单测。
-- 仍缺（未修，不在 P2a/P2b/P2c 范围）：G7b（字段/数组元素 projection 重赋值的旧值析构，task-318）。
+- P2 剩余语义边界（有意记录，不作 P2 must-fix）：运行期下标覆盖「已 move 出的洞」时旧值可能泄漏（G7b 的保守取舍）；`*ptr = v` 不经本路径；`var self` 借用语义见 G15。
 - **c03「有 `Drop` 的类型复制」已闭合**（2026-12-08 复核）：复制点即移动，重复按值使用报 `used after move`（borrowck `consume_droppable_place`），锁于 `tests/ui/drop_type_moved_twice`（dropcopy `873c4f66`）与 `drop_semantics.rs`。题面 `drop(x)` 调用在 Qlang 不存在（名称解析即 `unresolved value`，探针 p2）。
 - 2026-12-08 已落地：`&T` 借用形参（Rust 前端 refparam `6cfc0fc2`；自举前端 b1borrow `6cef14c1`：AST `is_borrow`、HIR `TypePointer is_const`，先 lower inner 再建 Pointer），回归 `fixtures/codegen/pass/readonly_borrow_parameter.ql` 与 `ramdon_tests/executable_examples/186_sync_readonly_borrow_parameter.ql`；`&mut` 形参给参考诊断。
 - 状态：P2 的已解决项以上文 commit/回归为准；未解决项以可复现探针为准，确认缺口后按「编译器修复 + executable/IR/ui 三层回归」补。
@@ -68,7 +68,7 @@
 - **前提更正（b1bridge 实测 2026-12-08）**：代码里并没有"名字键控 bridge 注册表"（`string_builders`/`prelude_fn_sources`/`op_protocols`/`builtin_values` 全仓 0 命中，`ql-driver` 无 session/init）；真实的耦合是 `crates/ql-cli/src/dependency_bridge_direct.rs` 里两条近重复的 ~120 行安装序列（reporting/quiet），以及 build/run/test 与 check/analysis 三条启动路径各自调用；
 - **S1/S2 已完成并合入 main**（`9414d273`）：`bridge_system_call.rs` 新增 `SystemCall` 8 变体枚举（声明顺序单一来源）+ 统一 installer + 薄转发；design note `docs/plans/2026-12-08-b15-bridge-unify.md`；
 - **S3 已完成**（b15s3，`12f1ace1`）：`BridgeInstallSink::extra_type_requirements`/`declaration_order` 两个 sink 输入 + `PACKAGE_UNDER_TEST_DECLARATION_ORDER` 落地；`collect_package_under_test_bridge_items` 改为「sink 渲染 + 安装器累积」单一来源（删掉自带累积）；单测 149/149 绿；
-- **S4（三入口收敛到 `BridgeInstallSite`）、S5（删过渡壳）、S6（全量回归）未开始**。正确性闸门：`crates/ql-cli/tests/project_cross_package_drop_diag.rs`。
+- **S4 已完成**（b15s4，`822b02b8`，2026-12-08）：`BridgeInstallEdition{Reporting,Quiet,PackageUnderTest}` + `BridgeInstallSite` 单入口；旧 3 个过渡壳函数体改为 `site.install()`，安装引擎模块私有；+2 不变量单测；bridge 单测 203/0、fmt 相对 diff=0、clippy 97w/0e 同基线；S5（删过渡壳）、S6（全量回归）未开始。
 
 ### 4.5 已知工具缺陷（不在语言语义内，登记）
 - **已修**（clifix `45ea4d74`，2026-12-08）：`ql build` 失败残留 `<源名>.<纳秒>.codegen.ll/.obj`（失败路径清理）；`ql test` 支持 `--link-arg`；`ql check .` 负例扫描口径改为与 package-mode 一致并稳定路径（file-mode 不再扫 `tests/ui`）；`tools/check-baseline.ps1` 同步加固；

@@ -297,7 +297,7 @@ fn main() -> Int {
 
 1. **布局不变**：`String` 的 LLVM 聚合类型是 `{ ptr, i64 }` 16 字节（`crates/ql-codegen-llvm/src/abi.rs:19-24` 的 `llvm_string_aggregate_ty`）。给 `String` 加 `impl Drop` 只改作用域退出的析构 glue，不改布局；原句里 `{i64 length, *U8 bytes}` 的字段顺序也与实现相反（实现是 ptr 在前）。
 2. **接口是文本 `.qi`**：跨包接口是 `stdlib/packages/string/std.string.qi`（首行 `// qlang interface v1`，内容就是源码签名）。改的是接口版本与源级兼容性，不是二进制 ABI。
-3. **真实成本是六种缺失机制（其中"重赋值析构旧值"与"枚举 drop glue"已于 2026-12-07 修掉，"临时值析构"的丢弃点覆盖已于 2026-12-08 补齐最后缺口，余三项未做）**：枚举 drop glue（`crates/ql-typeck/src/drop_impl.rs:80-82` 只收 `ItemKind::Struct` 字段；`crates/ql-mir/src/lower.rs:3063-3072` 注释"until enum drop glue exists"；M6a 已补 variant payload 的 owning 判定、按 tag 的 drop glue 与构造搬入的所有权转移）、临时值析构（本文件第三节：早期"一期不析构"，M6b 起按丢弃点析构；2026-12-08 补齐语句位无 else if 尾临时值这一最后实测缺口）、`move self` 交还字段 / 字段搬出（实测双 free）、重赋值不析构旧值（G7，**已修**）、字面量纪律（字面量在只读数据段）、`&T` 参数类型（`&` 只在接收者位置）。逐条证据与报价见 [计划 §3.2](../plans/2026-12-05-string-ownership-plan.md)。
+3. **六种机制已全部落地（截至 2026-12-08）**：枚举 drop glue（M6a）、临时值析构（M6b，2026-12-08 补齐语句位无 else if 尾）、`move self` 交还字段/字段搬出（G4/G12/G14）、重赋值析构旧值（G7 `f6ad76b6`；G7b 带 projection 于 2026-12-08 `9eb9d2e9` 收口，残留运行期下标覆盖已 move 洞时的有意泄漏取舍）、字面量纪律（litdisc `26db57aa`：只读去重常量 + 整数即时数）、`&T` 只读借用参数（refparam `e3cdb074` + 自举 b1borrow `6cef14c1`）。逐条证据与报价见 [计划 §3.2](../plans/2026-12-05-string-ownership-plan.md)。
 
 ### `impl Drop for String` 的禁令（P2 前仍成立）
 
