@@ -1,0 +1,3 @@
+error: tests/ui/extend_builtin_duplicate_method.ql:14:12: ambiguous method `twice` on type `Int`; multiple matching methods found
+      return 21.twice()
+             ^^^^^^^^ member access here

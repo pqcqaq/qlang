@@ -1,0 +1,8 @@
+error: tests/ui/trait_impl_signature_mismatch.ql:10:8: method `name` in `impl Named for Value` has the wrong signature: trait declares `fn name(self) -> Int`, implementation declares `fn name(self) -> Bool`
+      fn name(self) -> Bool {
+         ^^^^ implementation here
+      fn name(self) -> Int;
+         ^^^^ declared by the trait here
+error: tests/ui/trait_impl_signature_mismatch.ql:17:5: return value has type mismatch: expected `Int`, found `Bool`
+      return value.name()
+      ^^^^^^^^ statement here

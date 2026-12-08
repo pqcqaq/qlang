@@ -1,0 +1,3 @@
+error: tests/ui/type_question_mark_error_type_mismatch.ql:11:21: the `?` operator returns the error unchanged, but `Outcome[Int, Int]` carries `Int` while this function returns `Outcome[Int, String]`, whose error type is `String`
+      let good: Int = load(value)?
+                      ^^^^^^^^ `?` propagates the error from here

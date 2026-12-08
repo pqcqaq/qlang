@@ -1,0 +1,4 @@
+error: tests/ui/operator_protocol_missing_impl.ql:8:19: binary operator `+` is not defined for `Pair`
+      let c: Pair = a + b
+                    ^^^^^ expression here
+  note: define `fn op_add(self, other: Pair) -> Pair` in an `impl` or `extend` block of `Pair` to make `+` usable on these values
