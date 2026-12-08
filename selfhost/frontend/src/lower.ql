@@ -1755,7 +1755,7 @@ impl Lower {
         }
         if kind == K_STMT_EXPR {
             let expr: Int = self.lower_expr(self.ast_first_expr(ast_id))
-            let entry: Int = self.entry(ARENA_STMT, STMT_EXPR, start, end)
+            let entry: Int = self.entry(ARENA_STMT, STMT_KIND_EXPR, start, end)
             self.fill_stmt(entry, NONE, NONE, NONE, NONE, NONE, expr, NONE)
             if self.ast_has_flag(ast_id, ast_flag_terminated()) {
                 self.add_flag(ARENA_STMT, entry, hir_flag_terminated())
