@@ -64,20 +64,21 @@ use selfhost.frontend.ast.arena_node_name as arena_node_name
 use selfhost.frontend.ast.arena_node_span_end as arena_node_span_end
 use selfhost.frontend.ast.arena_node_span_start as arena_node_span_start
 use selfhost.frontend.ast.arena_node_text as arena_node_text
-use selfhost.frontend.ast.ast_flag_async as ast_flag_async
-use selfhost.frontend.ast.ast_flag_bool_value as ast_flag_bool_value
-use selfhost.frontend.ast.ast_flag_data as ast_flag_data
-use selfhost.frontend.ast.ast_flag_extern as ast_flag_extern
-use selfhost.frontend.ast.ast_flag_format_string as ast_flag_format_string
-use selfhost.frontend.ast.ast_flag_for_await as ast_flag_for_await
-use selfhost.frontend.ast.ast_flag_is_align as ast_flag_is_align
-use selfhost.frontend.ast.ast_flag_move_closure as ast_flag_move_closure
-use selfhost.frontend.ast.ast_flag_opaque as ast_flag_opaque
-use selfhost.frontend.ast.ast_flag_pointer_const as ast_flag_pointer_const
-use selfhost.frontend.ast.ast_flag_public as ast_flag_public
-use selfhost.frontend.ast.ast_flag_rest as ast_flag_rest
-use selfhost.frontend.ast.ast_flag_terminated as ast_flag_terminated
-use selfhost.frontend.ast.ast_flag_unsafe as ast_flag_unsafe
+use std.option.Option as Option
+use selfhost.frontend.ast.flag_async as ast_flag_async
+use selfhost.frontend.ast.flag_bool_value as ast_flag_bool_value
+use selfhost.frontend.ast.flag_data as ast_flag_data
+use selfhost.frontend.ast.flag_extern as ast_flag_extern
+use selfhost.frontend.ast.flag_format_string as ast_flag_format_string
+use selfhost.frontend.ast.flag_for_await as ast_flag_for_await
+use selfhost.frontend.ast.flag_is_align as ast_flag_is_align
+use selfhost.frontend.ast.flag_move_closure as ast_flag_move_closure
+use selfhost.frontend.ast.flag_opaque as ast_flag_opaque
+use selfhost.frontend.ast.flag_pointer_const as ast_flag_pointer_const
+use selfhost.frontend.ast.flag_public as ast_flag_public
+use selfhost.frontend.ast.flag_rest as ast_flag_rest
+use selfhost.frontend.ast.flag_terminated as ast_flag_terminated
+use selfhost.frontend.ast.flag_unsafe as ast_flag_unsafe
 use selfhost.frontend.hir.hir_entry_add_flag as hir_entry_add_flag
 use selfhost.frontend.hir.hir_entry_new as hir_entry_new
 use selfhost.frontend.hir.hir_entry_payload as hir_entry_payload
@@ -93,7 +94,7 @@ use selfhost.frontend.hir.hir_flag_move_closure as hir_flag_move_closure
 use selfhost.frontend.hir.hir_flag_opaque as hir_flag_opaque
 use selfhost.frontend.hir.hir_flag_pointer_const as hir_flag_pointer_const
 use selfhost.frontend.hir.hir_flag_public as hir_flag_public
-use selfhost.frontend.hir.hir_flag_rest as hir_flag_rest
+use selfhost.frontend.hir.hir_flag_has_rest as hir_flag_has_rest
 use selfhost.frontend.hir.hir_flag_shorthand as hir_flag_shorthand
 use selfhost.frontend.hir.hir_flag_terminated as hir_flag_terminated
 use selfhost.frontend.hir.hir_flag_unsafe as hir_flag_unsafe
@@ -109,7 +110,7 @@ use selfhost.frontend.hir.hir_module_set_items as hir_module_set_items
 use selfhost.frontend.hir.hir_module_set_package as hir_module_set_package
 use selfhost.frontend.hir.hir_module_set_uses as hir_module_set_uses
 use selfhost.frontend.hir.hir_pool_append as hir_pool_append
-use selfhost.frontend.hir.hir_string_intern as hir_string_intern
+use selfhost.frontend.hir.hir_intern as hir_intern
 use selfhost.frontend.parser.parser_arena as parser_arena
 use selfhost.frontend.parser.parser_item_at as parser_item_at
 use selfhost.frontend.parser.parser_item_count as parser_item_count
@@ -760,7 +761,7 @@ impl Lower {
             return NONE
         }
         let slice: StringView = view(text)
-        let id: Int = hir_string_intern(self.low_hir, slice)
+        let id: Int = hir_intern(self.low_hir, slice)
         free_string(text)
         return id
     }
@@ -781,7 +782,11 @@ impl Lower {
         var all_digits: Bool = True
         var index: Int = 0
         while index < total {
-            let byte: Int = byte_at(text, index)
+            let found: Option[Int] = byte_at(text, index)
+            let byte: Int = match found {
+                Option.Some(digit) => digit,
+                Option.None => 0,
+            }
             if byte < 48 {
                 all_digits = False
             }
@@ -888,17 +893,8 @@ impl Lower {
         var index: Int = 0
         while index < use_total {
             let use_ast: Int = parser_use_at(parser, index)
-            let offset: Int = hir_module_add_use(self.low_hir, use_ast)
-            if offset != index {
-                return 2
-            }
+            hir_module_add_use(self.low_hir, use_ast)
             index = index + 1
-        }
-        if use_total > 0 {
-            let stored: Bool = hir_module_set_uses(self.low_hir, 0, use_total)
-            if !stored {
-                return 3
-            }
         }
         self.collect_consts(parser)
         let item_total: Int = parser_item_count(parser)
@@ -906,28 +902,13 @@ impl Lower {
         while index < item_total {
             let item_ast: Int = parser_item_at(parser, index)
             let item: Int = self.lower_item(item_ast)
-            let offset: Int = hir_module_add_item(self.low_hir, item)
-            if offset != index {
-                return 4
+            if item >= 0 {
+                hir_module_add_item(self.low_hir, item)
             }
             index = index + 1
         }
-        if item_total > 0 {
-            let stored: Bool = hir_module_set_items(self.low_hir, 0, item_total)
-            if !stored {
-                return 5
-            }
-        }
-        let diag_total: Int = self.low_diags.len()
-        if diag_total > 0 {
-            let stored: Bool = hir_module_set_diags(self.low_hir, 0, diag_total)
-            if !stored {
-                return 6
-            }
-        }
         return 0
     }
-
     // ---- items --------------------------------------------------------
 
     fn lower_item(var self, item: Int) -> Int {
@@ -1975,7 +1956,7 @@ impl Lower {
         let entry: Int = self.entry(ARENA_PATTERN, PAT_STRUCT, start, end)
         self.fill_pattern(entry, NONE, path, empty_run(), NONE, field_run, NONE)
         if self.ast_has_flag(ast_id, ast_flag_rest()) {
-            self.add_flag(ARENA_PATTERN, entry, hir_flag_rest())
+            self.add_flag(ARENA_PATTERN, entry, hir_flag_has_rest())
         }
         return entry
     }
