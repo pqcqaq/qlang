@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::bridge_system_call::{BridgeInstallSink, install_direct_dependency_bridge};
+use crate::bridge_system_call::{
+    BridgeInstallSink, NameRequirements, install_direct_dependency_bridge,
+};
 use crate::build_plan::PrepareProjectTargetBuildError;
 use crate::build_source_rewrites::RenderedDependencyBridgeItems;
 use crate::dependency_bridge_builtin_method_forwarders::{
@@ -42,10 +44,14 @@ use crate::dependency_bridge_trait_default_methods::{
 /// `ql test`.
 ///
 /// It renders with the caller's command label and failure-reporting choice, and
-/// fails with the CLI exit code the paths propagate.
+/// fails with the CLI exit code the paths propagate. `extra_type_requirements`
+/// 是调用方从「本单元源码之外」收集来的类型需求：test 单元镜像
+/// package-under-test 自己的声明时，被镜像声明的字段类型可能只出现在依赖包里，
+/// 这些名字不会出现在本单元源码里，所以只能由调用方交给 sink（S3）。
 struct ReportingBridgeSink<'a> {
     command_label: &'a str,
     report_failure: bool,
+    extra_type_requirements: Option<&'a NameRequirements>,
 }
 
 impl BridgeInstallSink for ReportingBridgeSink<'_> {
@@ -162,6 +168,18 @@ impl BridgeInstallSink for ReportingBridgeSink<'_> {
             self.report_failure,
         )
     }
+
+    /// S3：把调用方交来的额外类型需求作为 sink 输入交给统一安装器。
+    fn extra_type_requirements(
+        &self,
+        _manifest_path: &Path,
+        _source: &str,
+    ) -> Result<NameRequirements, u8> {
+        Ok(self
+            .extra_type_requirements
+            .map(|requirements| requirements.clone())
+            .unwrap_or_default())
+    }
 }
 
 /// The quiet edition of the startup paths: `ql check` and the analysis commands.
@@ -169,7 +187,7 @@ impl BridgeInstallSink for ReportingBridgeSink<'_> {
 /// It renders without reporting failures and fails with the prepared build
 /// error the analysis paths already propagate; it also never seeds extra type
 /// requirements, because no caller in this edition copies a unit's own
-/// declarations.
+/// declarations -- the trait's default empty requirements say exactly that.
 struct QuietBridgeSink;
 
 impl BridgeInstallSink for QuietBridgeSink {
@@ -289,8 +307,9 @@ pub(crate) fn render_direct_dependency_bridge_items(
 /// not mentioned in the test source at all (`Vec` used only inside a copied
 /// struct's field). Those declarations still need the dependency's extern type
 /// declaration in the unit, so the caller collects the field-type leaves and
-/// hands them over as `extra_type_requirements`, keyed exactly like the bridge's
-/// own requirement map: owner module path to type names.
+/// hands them over as the sink's `extra_type_requirements` (keyed exactly like
+/// the bridge's own requirement map: owner module path to type names). S3 把这份
+/// 需求从安装入口的参数改成 sink 输入，安装序列本身不再关心它来自哪条路径。
 pub(crate) fn render_direct_dependency_bridge_items_with_requirements(
     command_label: &str,
     manifest_path: &Path,
@@ -302,10 +321,10 @@ pub(crate) fn render_direct_dependency_bridge_items_with_requirements(
         &ReportingBridgeSink {
             command_label,
             report_failure,
+            extra_type_requirements: Some(extra_type_requirements),
         },
         manifest_path,
         source,
-        Some(extra_type_requirements),
     )
 }
 
@@ -313,7 +332,7 @@ pub(crate) fn render_direct_dependency_bridge_items_quiet(
     manifest_path: &Path,
     source: &str,
 ) -> Result<RenderedDependencyBridgeItems, PrepareProjectTargetBuildError> {
-    install_direct_dependency_bridge(&QuietBridgeSink, manifest_path, source, None)
+    install_direct_dependency_bridge(&QuietBridgeSink, manifest_path, source)
 }
 
 #[cfg(test)]

@@ -36,7 +36,7 @@
 | --- | --- | --- |
 | S1 | 新增 `bridge_system_call.rs`（`SystemCall`+`ALL`+`BridgeInstallSink`+`install_direct_dependency_bridge`+顺序拼接助手）+ `main.rs` 加 `mod` | 纯新增、无调用方改动；编译产物行为 0 变化 |
 | S2 | `dependency_bridge_direct.rs` 两个大函数改为「构造 sink → 转发统一入口」，删除重复序列 | 桥接输出逐字节不变：8 个 feature 顺序、累积链、`extra_type_requirements` 注入点（values 之后、functions 类型合并之前）、拼接顺序、`source_rewrites` 组成全部照抄 |
-| S3 | package-under-test 桥接（`dependency_bridge_package_under_test.rs` + collection）共用同一 sink/入口 | test 路径输出不变；消除第三套 required-types 收集 |
+| S3 | package-under-test 桥接（`dependency_bridge_package_under_test.rs` + collection）共用同一 sink/入口（task-303 落地范围见 §6） | test 路径输出不变；消除第三套 required-types 收集 |
 | S4 | 启动期一次性安装：三条路径在 prep 层各解析一次、把结果向下传递，直接调用收敛到一个 `BridgeInstallSite` 记录点 | 调用点变更但每次编译单元仍只解析一次；无名字键控 |
 | S5 | 删过渡壳（三个公开函数），sink selection 由启动路径显式给出 | 三路径行为不变；`.qi` / 接口面不变 |
 | S6 | 回归与收口（见 §4） | 全绿后关闭 task-300 |
@@ -82,3 +82,24 @@
 3. 单测同步：`module_function_forwarders_report_local_conflicts` 的 root source 改为带 `use dep.add`（未别名），让冲突来源与修复后的判定点一致；新增 `module_function_forwarders_allow_root_definition_shadowing_the_exporting_name` 钉住正例。项目级正例：`test_package_test_keeps_local_and_dependency_same_name_apart`。错误契约测试 `project_build_dependency_conflict_contracts::build_package_path_json_reports_dependency_public_function_local_conflict` 的工程 shape 由 `use dep.add as sum` 改为未别名 `use dep.add`：`as sum` 形状按新规则合法（不再报错），冲突改由真正绑定 local name `add` 的未别名导入触发，`dependency-function-local-conflict` 契约与 message 不变。
 
 未覆盖：generic specialization 分支有自己的 qualified-key 判定，本修复不动；`ql check` 本就不合成 direct dependency bridge，其行为不受影响。
+## 7. S3 进度（task-303：分支 `b1bridge2`，base `66d9f135`）
+
+- 已落地：
+  - `BridgeInstallSink` 新增两个 **sink 输入**，`install_direct_dependency_bridge` 不再收
+    `extra_type_requirements` 参数：`extra_type_requirements`（package-under-test 镜像声明的
+    字段类型 / Drop 需求，默认空）与 `declaration_order`（该单元的声明拼接顺序，默认
+    `SystemCall::ALL`）。依赖桥 reporting sink 携带调用方需求，三个公开过渡壳签名不变。
+  - 第三套安装点的声明拼接改为共用 `join_system_call_sections`；顺序由
+    `PACKAGE_UNDER_TEST_DECLARATION_ORDER`（类型 → 函数 → 方法 → extend → drop）这一处
+    `SystemCall` 数据给出，test 路径字节输出不变。
+- 未落地（需下一片）：`collect_package_under_test_bridge_items` 仍自带一套
+  `required_types_by_module_path` 累积，尚未改成「sink 渲染 + 安装器累积」。这需要把
+  collection 的 5 组 out-param 收集器改写为 sink 方法，并同步改写
+  `dependency_bridge_package_under_test_collection_tests.rs`（289 行断言按细分 Vec 段写，
+  零编译约束下不宜与本片的 sink 输入改动同批落地）。S4（build/run/test 与
+  check/analysis 三入口收敛到 `BridgeInstallSite`）未开始。
+- 复现结论（探针 `target\b1bridge2\probe\`）：在 prebuilt `F:\qlang-patches\tester\ql.exe`
+  上，消费者 `impl Drop for dep.Resource` 的拒绝诊断、跨包 struct 字段持有 Drop 依赖类型、
+  package-under-test 单文件与兄弟模块嵌套字段的 Drop 转发均已按预期工作；因此 S3 是
+  结构性统一（消除第三套累积/拼接），不是在旧编译器上可复现的失败行为修复。
+  `crates/ql-cli/tests/project_cross_package_drop_diag.rs` 是上述两处改动的回归闸门。

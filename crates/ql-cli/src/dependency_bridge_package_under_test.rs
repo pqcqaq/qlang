@@ -1,12 +1,14 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use ql_parser::parse_source;
 use ql_project::{WorkspaceBuildTargets, load_project_manifest};
 
-use crate::build_plan::report_project_build_dependency_error;
-use crate::build_source_rewrites::{
-    RenderedDependencyBridgeItems, join_dependency_bridge_sections,
+use crate::bridge_system_call::{
+    PACKAGE_UNDER_TEST_DECLARATION_ORDER, SystemCall, join_system_call_sections,
 };
+use crate::build_plan::report_project_build_dependency_error;
+use crate::build_source_rewrites::RenderedDependencyBridgeItems;
 use crate::cli_utils::normalize_path;
 use crate::dependency_bridge_modules::{
     dependency_generic_specialization_module_refs, dependency_generic_specialization_modules,
@@ -75,18 +77,33 @@ pub(crate) fn render_package_under_test_bridge_items(
         1
     })?;
 
-    let declarations = join_dependency_bridge_sections(
-        &collected.type_declarations.join("\n\n"),
-        &collected.function_forwarders.join("\n\n"),
+    // S3：第三套安装点不再手写拼接链，改成与依赖桥共用
+    // `join_system_call_sections`；段的顺序由 `SystemCall` 列表
+    // （`PACKAGE_UNDER_TEST_DECLARATION_ORDER`）这一处数据给出，拼接实现不再有
+    // 第二份。段内容不变，故 test 路径的字节输出不变。
+    let mut sections = BTreeMap::<SystemCall, String>::new();
+    sections.insert(
+        SystemCall::PublicTypeDeclarations,
+        collected.type_declarations.join("\n\n"),
+    );
+    sections.insert(
+        SystemCall::PublicFunctionForwarders,
+        collected.function_forwarders.join("\n\n"),
+    );
+    sections.insert(
+        SystemCall::PublicMethodForwarders,
+        collected.method_forwarders.join("\n\n"),
+    );
+    sections.insert(
+        SystemCall::ExtendMethodForwarders,
+        collected.builtin_method_forwarders.join("\n\n"),
+    );
+    sections.insert(
+        SystemCall::DropForwarders,
+        collected.drop_forwarders.join("\n\n"),
     );
     let declarations =
-        join_dependency_bridge_sections(&declarations, &collected.method_forwarders.join("\n\n"));
-    let declarations = join_dependency_bridge_sections(
-        &declarations,
-        &collected.builtin_method_forwarders.join("\n\n"),
-    );
-    let declarations =
-        join_dependency_bridge_sections(&declarations, &collected.drop_forwarders.join("\n\n"));
+        join_system_call_sections(&PACKAGE_UNDER_TEST_DECLARATION_ORDER, &sections);
     Ok(RenderedDependencyBridgeItems {
         declarations,
         source_rewrites: collected.source_rewrites,
