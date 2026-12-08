@@ -4419,3 +4419,126 @@ pub fn parser_lex_error_message(handle: *mut U8, index: Int) -> String {
     }
     return lex.error_message(index)
 }
+
+// ---- operator and statement tables ----------------------------------------
+//
+// These restate the reference parser's precedence table (`parser/expr.rs`), its
+// operator AST codes (`ql_ast::BinaryOp` / `ql_ast::UnaryOp` order, which is
+// also the dump spelling order in `ast.ql`) and the token sets statement
+// recovery keys on (`parser/stmt.rs`).
+
+fn is_right_assoc_binary(kind: TokenKind) -> Bool {
+    return match kind {
+        TokenKind.Eq => true,
+        _ => false,
+    }
+}
+
+fn binary_precedence(kind: TokenKind) -> Int {
+    return match kind {
+        TokenKind.Eq => 1,
+        TokenKind.PipePipe => 2,
+        TokenKind.AmpAmp => 3,
+        TokenKind.EqEq => 4,
+        TokenKind.BangEq => 4,
+        TokenKind.Gt => 5,
+        TokenKind.GtEq => 5,
+        TokenKind.Lt => 5,
+        TokenKind.LtEq => 5,
+        TokenKind.Pipe => 6,
+        TokenKind.Caret => 7,
+        TokenKind.Amp => 8,
+        TokenKind.Shl => 9,
+        TokenKind.Shr => 9,
+        TokenKind.Plus => 10,
+        TokenKind.Minus => 10,
+        TokenKind.Star => 11,
+        TokenKind.Slash => 11,
+        TokenKind.Percent => 11,
+        _ => 0,
+    }
+}
+
+fn binary_code(kind: TokenKind) -> Int {
+    return match kind {
+        TokenKind.Eq => 1,
+        TokenKind.PipePipe => 2,
+        TokenKind.AmpAmp => 3,
+        TokenKind.Pipe => 4,
+        TokenKind.Caret => 5,
+        TokenKind.Amp => 6,
+        TokenKind.Shl => 7,
+        TokenKind.Shr => 8,
+        TokenKind.Plus => 9,
+        TokenKind.Minus => 10,
+        TokenKind.Star => 11,
+        TokenKind.Slash => 12,
+        TokenKind.Percent => 13,
+        TokenKind.EqEq => 14,
+        TokenKind.BangEq => 15,
+        TokenKind.Gt => 16,
+        TokenKind.GtEq => 17,
+        TokenKind.Lt => 18,
+        TokenKind.LtEq => 19,
+        _ => 0,
+    }
+}
+
+fn unary_code(kind: TokenKind) -> Int {
+    return match kind {
+        TokenKind.Bang => 1,
+        TokenKind.Tilde => 2,
+        TokenKind.Minus => 3,
+        TokenKind.Star => 6,
+        TokenKind.Amp => 7,
+        _ => 0,
+    }
+}
+
+/// Token kinds that can begin an expression; block-shaped statements use the
+/// same set to decide whether a `;`-less expression may start.
+fn can_start_expr_kind(kind: TokenKind) -> Bool {
+    return match kind {
+        TokenKind.Ident => true,
+        TokenKind.SelfKw => true,
+        TokenKind.Int => true,
+        TokenKind.String => true,
+        TokenKind.FormatString => true,
+        TokenKind.TrueKw => true,
+        TokenKind.FalseKw => true,
+        TokenKind.NoneKw => true,
+        TokenKind.If => true,
+        TokenKind.Match => true,
+        TokenKind.LBrace => true,
+        TokenKind.LBracket => true,
+        TokenKind.LParen => true,
+        TokenKind.Unsafe => true,
+        TokenKind.MoveKw => true,
+        TokenKind.LegacyAwait => true,
+        TokenKind.LegacySpawn => true,
+        TokenKind.Bang => true,
+        TokenKind.Tilde => true,
+        TokenKind.Minus => true,
+        _ => false,
+    }
+}
+
+/// Token kinds that begin a statement in a block; statement recovery stops in
+/// front of one so the main loop resumes parsing there.
+fn is_statement_start_kind(kind: TokenKind) -> Bool {
+    return match kind {
+        TokenKind.Let => true,
+        TokenKind.Var => true,
+        TokenKind.Return => true,
+        TokenKind.Defer => true,
+        TokenKind.Break => true,
+        TokenKind.Continue => true,
+        TokenKind.While => true,
+        TokenKind.Loop => true,
+        TokenKind.For => true,
+        TokenKind.If => true,
+        TokenKind.Match => true,
+        TokenKind.Unsafe => true,
+        _ => false,
+    }
+}

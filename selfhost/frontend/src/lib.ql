@@ -56,6 +56,7 @@ use selfhost.frontend.ast_dump.ast_stage_records as ast_dump_ast_stage_records
 use selfhost.frontend.ast_dump.node_records as ast_dump_node_records
 use selfhost.frontend.ast_dump.record_lines as ast_dump_record_lines
 use selfhost.frontend.ast_dump.records_are_diags as ast_dump_records_are_diags
+use selfhost.frontend.dump.normalize_relative as dump_normalize_relative
 use std.option.Option as Option
 use std.string.StringView as StringView
 use selfhost.frontend.parser.{parser_aborted as parser_impl_aborted, parser_arena as parser_impl_arena, parser_at_eof as parser_impl_at_eof, parser_budget_exhausted as parser_impl_budget_exhausted, parser_compile as parser_impl_compile, parser_error_cap as parser_impl_error_cap, parser_error_code as parser_impl_error_code, parser_error_count as parser_impl_error_count, parser_error_end as parser_impl_error_end, parser_error_kind as parser_impl_error_kind, parser_error_message as parser_impl_error_message, parser_error_start as parser_impl_error_start, parser_free as parser_impl_free, parser_guard_count as parser_impl_guard_count, parser_item_at as parser_impl_item_at, parser_item_count as parser_impl_item_count, parser_lex_error_count as parser_impl_lex_error_count, parser_lex_error_end as parser_impl_lex_error_end, parser_lex_error_message as parser_impl_lex_error_message, parser_lex_error_start as parser_impl_lex_error_start, parser_lex_failed as parser_impl_lex_failed, parser_mark as parser_impl_mark, parser_max_depth as parser_impl_max_depth, parser_max_nesting as parser_impl_max_nesting, parser_new as parser_impl_new, parser_ok as parser_impl_ok, parser_overflowed as parser_impl_overflowed, parser_package as parser_impl_package, parser_pos as parser_impl_pos, parser_reset as parser_impl_reset, parser_run as parser_impl_run, parser_use_at as parser_impl_use_at, parser_use_count as parser_impl_use_count}
@@ -1067,4 +1068,9 @@ pub fn hir_diag_or_pattern_binding_mismatch() -> Int {
 /// Width of one diagnostic record in the payload pool.
 pub fn hir_diag_width() -> Int {
     return hir_impl_diag_width()
+}
+
+/// Normalize a command line path: drop leading `./` and spell separators as `/`.
+pub fn normalize_relative(text: String) -> String {
+    return dump_normalize_relative(text)
 }
