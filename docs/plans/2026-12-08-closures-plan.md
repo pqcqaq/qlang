@@ -181,7 +181,7 @@
 
 ### S2 `go` / fiber 闭包（P2b3，2–4 人日）
 
-> **状态（2026-12-09）：进行中** —— `closurego` 在 worktree `F:\qlang-wt\closurego`（base `66aaf6b4`，task-331）实现 `go` 接受 callable：非捕获/copy-like move 捕获可运行，owning 捕获按 G1 拒绝；零编译，tester 验证。
+> **状态（2026-12-09）：已交付待验** —— `closurego` 在 worktree `F:\qlang-wt\closurego`（base `66aaf6b4`，task-331）实现 `go` 接受 callable：非捕获/copy-like move 捕获可运行，owning 捕获按 G1 拒绝；零编译，tester 验证。
 
 - 目标：`go` 接受 callable 值。按 `docs/design/closures.md:203` 的 **D4** 决策，跨 fiber 的闭包**只允许 `move`**（先非捕获 `move`，再 copy-like `move` 捕获）；env 按 `docs/design/concurrency.md` **E-04** 复制进任务帧，任务结束只释放一次；owning 捕获仍按 G1 拒绝。
 - 写域：`crates/ql-mir/src/lower.rs`（`go` callee 表达式）、`crates/ql-codegen-llvm/src/renderer/mod.rs`（`:328` 附近 + fiber thunk 生成）、`crates/ql-codegen-llvm/src/emitter/closures.rs`（`go` 目标收集/特化）、`crates/ql-borrowck/src/analyze.rs`（TaskSpawn 逃逸规则按 E-04 放宽）、必要时 `crates/ql-runtime/src/fiber/`（优先零改动）。

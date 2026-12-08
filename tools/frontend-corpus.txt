@@ -47,6 +47,7 @@ T1	tests/ui/extend_associated_function_ambiguous.ql
 T1	tests/ui/extend_builtin_duplicate_method.ql
 T1	tests/ui/extend_duplicate_method_same_block.ql
 T1	tests/ui/extend_method_not_found.ql
+T1	tests/ui/go_closure_owning_capture.ql
 T1	tests/ui/go_discard_wildcard.ql
 T1	tests/ui/go_double_join.ql
 T1	tests/ui/go_method_call_operand.ql
@@ -830,6 +831,8 @@ T4	ramdon_tests/executable_examples/191_sync_option_map_chained_callback.ql
 T4	ramdon_tests/executable_examples/192_sync_result_map_ok_callback.ql
 T4	ramdon_tests/executable_examples/193_sync_hashmap_new_callback_hooks.ql
 T4	ramdon_tests/executable_examples/194_sync_nongeneric_closure_body_helper_call.ql
+T4	ramdon_tests/executable_examples/195_go_move_closure_no_capture.ql
+T4	ramdon_tests/executable_examples/196_go_move_closure_captures_scalars.ql
 T4	ramdon_tests/executable_examples/19_sync_match_guard_call_projection_roots.ql
 T4	ramdon_tests/executable_examples/20_sync_match_guard_aggregate_call_args.ql
 T4	ramdon_tests/executable_examples/21_sync_match_guard_inline_aggregate_call_args.ql
