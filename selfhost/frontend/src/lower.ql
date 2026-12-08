@@ -73,6 +73,7 @@ use selfhost.frontend.ast.flag_format_string as ast_flag_format_string
 use selfhost.frontend.ast.flag_for_await as ast_flag_for_await
 use selfhost.frontend.ast.flag_is_align as ast_flag_is_align
 use selfhost.frontend.ast.flag_move_closure as ast_flag_move_closure
+use selfhost.frontend.ast.flag_mutable as ast_flag_mutable
 use selfhost.frontend.ast.flag_opaque as ast_flag_opaque
 use selfhost.frontend.ast.flag_pointer_const as ast_flag_pointer_const
 use selfhost.frontend.ast.flag_public as ast_flag_public
@@ -91,6 +92,7 @@ use selfhost.frontend.hir.hir_flag_format_string as hir_flag_format_string
 use selfhost.frontend.hir.hir_flag_for_await as hir_flag_for_await
 use selfhost.frontend.hir.hir_flag_is_align as hir_flag_is_align
 use selfhost.frontend.hir.hir_flag_move_closure as hir_flag_move_closure
+use selfhost.frontend.hir.hir_flag_mutable as hir_flag_mutable
 use selfhost.frontend.hir.hir_flag_opaque as hir_flag_opaque
 use selfhost.frontend.hir.hir_flag_pointer_const as hir_flag_pointer_const
 use selfhost.frontend.hir.hir_flag_public as hir_flag_public
@@ -105,10 +107,7 @@ use selfhost.frontend.hir.hir_module_add_item as hir_module_add_item
 use selfhost.frontend.hir.hir_module_add_use as hir_module_add_use
 use selfhost.frontend.hir.hir_module_free as hir_module_free
 use selfhost.frontend.hir.hir_module_new as hir_module_new
-use selfhost.frontend.hir.hir_module_set_diags as hir_module_set_diags
-use selfhost.frontend.hir.hir_module_set_items as hir_module_set_items
 use selfhost.frontend.hir.hir_module_set_package as hir_module_set_package
-use selfhost.frontend.hir.hir_module_set_uses as hir_module_set_uses
 use selfhost.frontend.hir.hir_pool_append as hir_pool_append
 use selfhost.frontend.hir.hir_intern as hir_intern
 use selfhost.frontend.parser.parser_arena as parser_arena
@@ -1675,6 +1674,9 @@ impl Lower {
             let value: Int = self.lower_expr(self.ast_first_expr(ast_id))
             let entry: Int = self.entry(ARENA_STMT, STMT_LET, start, end)
             self.fill_stmt(entry, pattern, ty, value, NONE, NONE, NONE, NONE)
+            if self.ast_has_flag(ast_id, ast_flag_mutable()) {
+                self.add_flag(ARENA_STMT, entry, hir_flag_mutable())
+            }
             return entry
         }
         if kind == K_STMT_RETURN {
