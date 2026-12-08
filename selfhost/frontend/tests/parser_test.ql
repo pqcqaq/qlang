@@ -1024,6 +1024,17 @@ fn check_bodyless_fn_span() -> Int {
     failures = failures + check(ast_node_end(block_arena, member) == 19)
     failures = failures + bounded(block_state)
     failures = failures + release(block_state)
+    // An interface declaration has no `;` at all (`stdlib/*.qi`): the span
+    // still ends at the last type token.
+    let iface_state: *mut U8 = parse_interface_text("pub fn f() -> Int")
+    let iface_arena: *mut U8 = parse_arena(iface_state)
+    failures = failures + check(parse_ok(iface_state))
+    let iface_item: Int = parse_item_at(iface_state, 0)
+    failures = failures + same(ast_node_kind_name(iface_arena, iface_item), "Function")
+    failures = failures + check(ast_node_start(iface_arena, iface_item) == 0)
+    failures = failures + check(ast_node_end(iface_arena, iface_item) == 17)
+    failures = failures + bounded(iface_state)
+    failures = failures + release(iface_state)
     return failures
 }
 
