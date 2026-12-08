@@ -19,10 +19,13 @@ package selfhost.frontend.span
 
 use std.array.Vec as Vec
 use std.io.free_string as free_string
+use std.memory.alloc_bytes as alloc_bytes
+use std.memory.release_bytes as release_bytes
 use std.option.Option as Option
 use std.out.Line as Line
 use std.out.line_new as line_new
-use std.string.String.{byte_at, len}
+use std.string.String.{byte_at, cell, len}
+use std.string.adopt as adopt
 
 /// A byte range in one source file: `start` inclusive, `end` exclusive.
 ///
@@ -186,37 +189,187 @@ impl LineIndex {
     }
 }
 
+// ---- one table per source --------------------------------------------------
+//
+// `locate` used to build a fresh `LineIndex` on every call, and the dump
+// stages call it once per token, once per trivia item and once per span line.
+// Filling the table walks the entire source, so rebuilding it per record is
+// quadratic in the file size: roughly `bytes x records` byte visits, which is
+// enough to push a 186 KB `parser.ql` token dump past the 60 s gate while the
+// same file's span stage, one `locate` per line, stays cheap.
+//
+// The table is a pure function of the bytes of one file, so one table per
+// source is enough. The cache below owns that table in module storage and the
+// public lookups read it; `LineIndex` stays the plain reference table that the
+// tests build directly, on purpose.
+//
+// A hit is decided by comparing the bytes, never by pointer identity or
+// length. The dumpers free each source when they are done with it, the
+// allocator hands the same address back to the next file, and that next file
+// may have the same length, so a pointer-plus-length key could serve the
+// previous file's line table for the current one. Comparing the cached bytes
+// exactly, as two `String`s, is still much cheaper than refilling the table.
+//
+// Storage is `static` scalars: v1 gives module storage to scalar statics whose
+// initializer folds to a compile-time constant, raw pointers initialized to
+// `none` included. `static` carries no synchronization; v1 runs one OS thread
+// with cooperative scheduling, so this forward pass may own that storage.
+static CACHE_READY: Bool = false
+static CACHE_SOURCE: *mut U8 = none
+static CACHE_SOURCE_LENGTH: Int = 0
+static CACHE_STARTS: *mut U8 = none
+static CACHE_STARTS_LENGTH: Int = 0
+
+/// Makes the cached table describe exactly the bytes of `source`.
+fn cache_sync(source: String) -> Void {
+    let width: Int = source.len()
+    if cache_hit(source, width) {
+        return
+    }
+    cache_rebuild(source, width)
+    return
+}
+
+/// Whether the cached table was built from exactly the bytes of `source`.
+fn cache_hit(source: String, width: Int) -> Bool {
+    let ready: Bool = CACHE_READY
+    if ready {
+        let cached_length: Int = CACHE_SOURCE_LENGTH
+        if cached_length == width {
+            if width == 0 {
+                return true
+            }
+            let cached: String = adopt(CACHE_SOURCE, cached_length)
+            let same: Bool = source == cached
+            return same
+        }
+    }
+    return false
+}
+
+/// Fills the table for `source`, installs it and releases the previous copy.
+fn cache_rebuild(source: String, width: Int) -> Void {
+    var count: Int = 1
+    var offset: Int = 0
+    while offset < width {
+        if byte_or(source, offset) == 10 {
+            count = count + 1
+        }
+        offset = offset + 1
+    }
+    let starts_block: *mut U8 = alloc_bytes(count * 8)
+    let starts: *mut Int = unsafe {
+        starts_block as *mut Int
+    }
+    unsafe {
+        *starts = 0
+    }
+    var line: Int = 1
+    var scan: Int = 0
+    while scan < width {
+        if byte_or(source, scan) == 10 {
+            unsafe {
+                *(starts + line) = scan + 1
+            }
+            line = line + 1
+        }
+        scan = scan + 1
+    }
+    var copy: *mut U8 = none
+    if width > 0 {
+        copy = alloc_bytes(width)
+        let origin: *const U8 = source.cell()
+        var index: Int = 0
+        while index < width {
+            unsafe {
+                *(copy + index) = *(origin + index)
+            }
+            index = index + 1
+        }
+    }
+    if CACHE_READY {
+        let stale_starts: Int = release_bytes(CACHE_STARTS)
+        if CACHE_SOURCE_LENGTH > 0 {
+            let stale_source: Int = release_bytes(CACHE_SOURCE)
+        }
+    }
+    CACHE_STARTS = starts_block
+    CACHE_STARTS_LENGTH = count
+    CACHE_SOURCE = copy
+    CACHE_SOURCE_LENGTH = width
+    CACHE_READY = true
+    return
+}
+
+/// `start_of` on the cached table: the offset of one-based `line`, or `-1`.
+fn cache_line_start(line: Int) -> Int {
+    if line < 1 {
+        return 0 - 1
+    }
+    if line > CACHE_STARTS_LENGTH {
+        return 0 - 1
+    }
+    let starts: *mut Int = unsafe {
+        CACHE_STARTS as *mut Int
+    }
+    return unsafe {
+        *(starts + (line - 1))
+    }
+}
+
+/// `line_col` on the cached table: greatest tabulated start not past `offset`,
+/// plus one. A negative offset is clamped to `0`; an offset past the end of the
+/// file is not.
+fn cache_line_col(offset: Int) -> LineColumn {
+    var target: Int = offset
+    if target < 0 {
+        target = 0
+    }
+    var low: Int = 1
+    var high: Int = CACHE_STARTS_LENGTH
+    while low < high {
+        let middle: Int = low + (high - low + 1) / 2
+        if cache_line_start(middle) <= target {
+            low = middle
+        } else {
+            high = middle - 1
+        }
+    }
+    let origin: Int = cache_line_start(low)
+    var extra: Int = target - origin
+    if extra < 0 {
+        extra = 0
+    }
+    return LineColumn.new(low, extra + 1)
+}
+
 /// `ql_span::locate`: resolves both ends of `span` in `source`.
+///
+/// Reads the table cached for this source instead of refilling a `LineIndex`
+/// per call; the result is byte-identical to building one per call.
 pub fn locate(source: String, span: Span) -> SourceLocation {
-    var index: LineIndex = LineIndex.new(source)
-    let location: SourceLocation = SourceLocation { location_span: span, location_start: index.line_col(span.start()), location_end: index.line_col(span.end()) }
-    index.free()
+    cache_sync(source)
+    let location: SourceLocation = SourceLocation { location_span: span, location_start: cache_line_col(span.start()), location_end: cache_line_col(span.end()) }
     return location
 }
 
 /// The number of tabulated line starts for `source`.
 pub fn line_count(source: String) -> Int {
-    var index: LineIndex = LineIndex.new(source)
-    let count: Int = index.len()
-    index.free()
-    return count
+    cache_sync(source)
+    return CACHE_STARTS_LENGTH
 }
 
 /// Byte offset at which one-based `line` starts, or `-1`.
 pub fn line_start_at(source: String, line: Int) -> Int {
-    var index: LineIndex = LineIndex.new(source)
-    let start: Int = index.line_start(line)
-    index.free()
-    return start
+    cache_sync(source)
+    return cache_line_start(line)
 }
 
 /// The `line:column` rendering of one byte offset.
 pub fn line_col_text(source: String, offset: Int) -> String {
-    var index: LineIndex = LineIndex.new(source)
-    let column: LineColumn = index.line_col(offset)
-    let text: String = column.text()
-    index.free()
-    return text
+    cache_sync(source)
+    let column: LineColumn = cache_line_col(offset)
+    return column.text()
 }
 
 /// The `line:column-line:column` rendering of a byte range.
@@ -298,17 +451,16 @@ pub fn lines_count(source: String) -> Int {
 /// The whole span stage block for `source`: one `LINE idx=N start=OFFSET`
 /// record per tabulated line start, in order.
 pub fn line_table(source: String) -> String {
+    cache_sync(source)
     var builder: Line = line_new()
-    var index: LineIndex = LineIndex.new(source)
-    let count: Int = index.len()
+    let count: Int = CACHE_STARTS_LENGTH
     var line: Int = 1
     while line <= count {
-        let record: String = line_record(line - 1, index.line_start(line))
+        let record: String = line_record(line - 1, cache_line_start(line))
         builder.text(record)
         let freed: Int = free_string(record)
         line = line + 1
     }
-    index.free()
     return builder.finish()
 }
 
