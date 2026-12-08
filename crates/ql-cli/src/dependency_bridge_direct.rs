@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::bridge_system_call::{BridgeInstallSink, install_direct_dependency_bridge};
 use crate::build_plan::PrepareProjectTargetBuildError;
-use crate::build_source_rewrites::{
-    RenderedDependencyBridgeItems, join_dependency_bridge_sections,
-};
+use crate::build_source_rewrites::RenderedDependencyBridgeItems;
 use crate::dependency_bridge_builtin_method_forwarders::{
-    render_direct_dependency_extend_method_forwarders,
+    RenderedDependencyExtendMethodForwarders, render_direct_dependency_extend_method_forwarders,
     render_direct_dependency_extend_method_forwarders_quiet,
 };
 use crate::dependency_bridge_drop_forwarders::{
@@ -16,27 +15,256 @@ use crate::dependency_bridge_externs::{
     render_direct_dependency_extern_declarations,
     render_direct_dependency_extern_declarations_quiet,
 };
-use crate::dependency_bridge_imports::extend_dependency_bridge_name_requirements;
 use crate::dependency_bridge_public_functions::{
+    RenderedDependencyPublicFunctionForwarders,
     render_direct_dependency_public_function_forwarders,
     render_direct_dependency_public_function_forwarders_quiet,
 };
 use crate::dependency_bridge_public_methods::{
-    render_direct_dependency_public_method_forwarders,
+    RenderedDependencyPublicMethodForwarders, render_direct_dependency_public_method_forwarders,
     render_direct_dependency_public_method_forwarders_quiet,
 };
 use crate::dependency_bridge_public_type_declarations::{
     render_direct_dependency_public_type_declarations,
     render_direct_dependency_public_type_declarations_quiet,
 };
+use crate::dependency_bridge_public_type_renames::DependencyTypeRenames;
 use crate::dependency_bridge_public_values::{
-    render_direct_dependency_public_value_declarations,
+    RenderedDependencyPublicValueDeclarations, render_direct_dependency_public_value_declarations,
     render_direct_dependency_public_value_declarations_quiet,
 };
 use crate::dependency_bridge_trait_default_methods::{
-    render_direct_dependency_trait_default_methods,
+    RenderedDependencyTraitDefaultMethods, render_direct_dependency_trait_default_methods,
     render_direct_dependency_trait_default_methods_quiet,
 };
+
+/// The reporting edition of the startup paths: `ql build`, `ql run` and
+/// `ql test`.
+///
+/// It renders with the caller's command label and failure-reporting choice, and
+/// fails with the CLI exit code the paths propagate.
+struct ReportingBridgeSink<'a> {
+    command_label: &'a str,
+    report_failure: bool,
+}
+
+impl BridgeInstallSink for ReportingBridgeSink<'_> {
+    type Error = u8;
+
+    fn public_value_declarations(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+    ) -> Result<RenderedDependencyPublicValueDeclarations, u8> {
+        render_direct_dependency_public_value_declarations(
+            self.command_label,
+            manifest_path,
+            source,
+            self.report_failure,
+        )
+    }
+
+    fn public_function_forwarders(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        required_functions_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
+    ) -> Result<RenderedDependencyPublicFunctionForwarders, u8> {
+        render_direct_dependency_public_function_forwarders(
+            self.command_label,
+            manifest_path,
+            source,
+            required_functions_by_module_path,
+            self.report_failure,
+        )
+    }
+
+    fn public_method_forwarders(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
+    ) -> Result<RenderedDependencyPublicMethodForwarders, u8> {
+        render_direct_dependency_public_method_forwarders(
+            self.command_label,
+            manifest_path,
+            source,
+            required_types_by_module_path,
+            self.report_failure,
+        )
+    }
+
+    fn trait_default_methods(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
+    ) -> Result<RenderedDependencyTraitDefaultMethods, u8> {
+        render_direct_dependency_trait_default_methods(
+            self.command_label,
+            manifest_path,
+            source,
+            required_types_by_module_path,
+            self.report_failure,
+        )
+    }
+
+    fn extend_method_forwarders(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        type_renames: &DependencyTypeRenames,
+    ) -> Result<RenderedDependencyExtendMethodForwarders, u8> {
+        render_direct_dependency_extend_method_forwarders(
+            self.command_label,
+            manifest_path,
+            source,
+            type_renames,
+            self.report_failure,
+        )
+    }
+
+    fn public_type_declarations(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
+    ) -> Result<String, u8> {
+        render_direct_dependency_public_type_declarations(
+            self.command_label,
+            manifest_path,
+            source,
+            required_types_by_module_path,
+            self.report_failure,
+        )
+    }
+
+    fn extern_declarations(&self, manifest_path: &Path, source: &str) -> Result<String, u8> {
+        render_direct_dependency_extern_declarations(
+            self.command_label,
+            manifest_path,
+            source,
+            self.report_failure,
+        )
+    }
+
+    fn drop_forwarders(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
+    ) -> Result<String, u8> {
+        render_direct_dependency_drop_forwarders(
+            self.command_label,
+            manifest_path,
+            source,
+            required_types_by_module_path,
+            self.report_failure,
+        )
+    }
+}
+
+/// The quiet edition of the startup paths: `ql check` and the analysis commands.
+///
+/// It renders without reporting failures and fails with the prepared build
+/// error the analysis paths already propagate; it also never seeds extra type
+/// requirements, because no caller in this edition copies a unit's own
+/// declarations.
+struct QuietBridgeSink;
+
+impl BridgeInstallSink for QuietBridgeSink {
+    type Error = PrepareProjectTargetBuildError;
+
+    fn public_value_declarations(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+    ) -> Result<RenderedDependencyPublicValueDeclarations, PrepareProjectTargetBuildError> {
+        render_direct_dependency_public_value_declarations_quiet(manifest_path, source)
+    }
+
+    fn public_function_forwarders(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        required_functions_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
+    ) -> Result<RenderedDependencyPublicFunctionForwarders, PrepareProjectTargetBuildError> {
+        render_direct_dependency_public_function_forwarders_quiet(
+            manifest_path,
+            source,
+            required_functions_by_module_path,
+        )
+    }
+
+    fn public_method_forwarders(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
+    ) -> Result<RenderedDependencyPublicMethodForwarders, PrepareProjectTargetBuildError> {
+        render_direct_dependency_public_method_forwarders_quiet(
+            manifest_path,
+            source,
+            required_types_by_module_path,
+        )
+    }
+
+    fn trait_default_methods(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
+    ) -> Result<RenderedDependencyTraitDefaultMethods, PrepareProjectTargetBuildError> {
+        render_direct_dependency_trait_default_methods_quiet(
+            manifest_path,
+            source,
+            required_types_by_module_path,
+        )
+    }
+
+    fn extend_method_forwarders(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        type_renames: &DependencyTypeRenames,
+    ) -> Result<RenderedDependencyExtendMethodForwarders, PrepareProjectTargetBuildError> {
+        render_direct_dependency_extend_method_forwarders_quiet(manifest_path, source, type_renames)
+    }
+
+    fn public_type_declarations(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
+    ) -> Result<String, PrepareProjectTargetBuildError> {
+        render_direct_dependency_public_type_declarations_quiet(
+            manifest_path,
+            source,
+            required_types_by_module_path,
+        )
+    }
+
+    fn extern_declarations(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+    ) -> Result<String, PrepareProjectTargetBuildError> {
+        render_direct_dependency_extern_declarations_quiet(manifest_path, source)
+    }
+
+    fn drop_forwarders(
+        &self,
+        manifest_path: &Path,
+        source: &str,
+        required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
+    ) -> Result<String, PrepareProjectTargetBuildError> {
+        render_direct_dependency_drop_forwarders_quiet(
+            manifest_path,
+            source,
+            required_types_by_module_path,
+        )
+    }
+}
 
 pub(crate) fn render_direct_dependency_bridge_items(
     command_label: &str,
@@ -70,184 +298,22 @@ pub(crate) fn render_direct_dependency_bridge_items_with_requirements(
     extra_type_requirements: &BTreeMap<Vec<String>, BTreeSet<String>>,
     report_failure: bool,
 ) -> Result<RenderedDependencyBridgeItems, u8> {
-    let value_declarations = render_direct_dependency_public_value_declarations(
-        command_label,
+    install_direct_dependency_bridge(
+        &ReportingBridgeSink {
+            command_label,
+            report_failure,
+        },
         manifest_path,
         source,
-        report_failure,
-    )?;
-    let function_forwarders = render_direct_dependency_public_function_forwarders(
-        command_label,
-        manifest_path,
-        source,
-        &value_declarations.required_functions_by_module_path,
-        report_failure,
-    )?;
-    let mut required_types_by_module_path = value_declarations.required_types_by_module_path;
-    extend_dependency_bridge_name_requirements(
-        &mut required_types_by_module_path,
-        extra_type_requirements,
-    );
-    extend_dependency_bridge_name_requirements(
-        &mut required_types_by_module_path,
-        &function_forwarders.required_types_by_module_path,
-    );
-    let method_forwarders = render_direct_dependency_public_method_forwarders(
-        command_label,
-        manifest_path,
-        source,
-        &required_types_by_module_path,
-        report_failure,
-    )?;
-    extend_dependency_bridge_name_requirements(
-        &mut required_types_by_module_path,
-        &method_forwarders.required_types_by_module_path,
-    );
-    let trait_default_methods = render_direct_dependency_trait_default_methods(
-        command_label,
-        manifest_path,
-        source,
-        &required_types_by_module_path,
-        report_failure,
-    )?;
-    extend_dependency_bridge_name_requirements(
-        &mut required_types_by_module_path,
-        &trait_default_methods.required_types_by_module_path,
-    );
-    let type_renames =
-        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
-            manifest_path,
-            source,
-        );
-    let extend_method_forwarders = render_direct_dependency_extend_method_forwarders(
-        command_label,
-        manifest_path,
-        source,
-        &type_renames,
-        report_failure,
-    )?;
-    extend_dependency_bridge_name_requirements(
-        &mut required_types_by_module_path,
-        &extend_method_forwarders.required_types_by_module_path,
-    );
-    let type_declarations = render_direct_dependency_public_type_declarations(
-        command_label,
-        manifest_path,
-        source,
-        &required_types_by_module_path,
-        report_failure,
-    )?;
-    let extern_declarations = render_direct_dependency_extern_declarations(
-        command_label,
-        manifest_path,
-        source,
-        report_failure,
-    )?;
-    let drop_forwarders = render_direct_dependency_drop_forwarders(
-        command_label,
-        manifest_path,
-        source,
-        &required_types_by_module_path,
-        report_failure,
-    )?;
-    let declarations =
-        join_dependency_bridge_sections(&type_declarations, &value_declarations.declarations);
-    let declarations = join_dependency_bridge_sections(&declarations, &extern_declarations);
-    let declarations = join_dependency_bridge_sections(&declarations, &drop_forwarders);
-    let declarations =
-        join_dependency_bridge_sections(&declarations, &function_forwarders.forwarders);
-    let declarations =
-        join_dependency_bridge_sections(&declarations, &method_forwarders.forwarders);
-    let declarations =
-        join_dependency_bridge_sections(&declarations, &trait_default_methods.declarations);
-    let declarations =
-        join_dependency_bridge_sections(&declarations, &extend_method_forwarders.forwarders);
-    let mut source_rewrites = function_forwarders.source_rewrites;
-    source_rewrites.extend(type_renames.consumer_rewrites(source));
-    Ok(RenderedDependencyBridgeItems {
-        declarations,
-        source_rewrites,
-    })
+        Some(extra_type_requirements),
+    )
 }
 
 pub(crate) fn render_direct_dependency_bridge_items_quiet(
     manifest_path: &Path,
     source: &str,
 ) -> Result<RenderedDependencyBridgeItems, PrepareProjectTargetBuildError> {
-    let value_declarations =
-        render_direct_dependency_public_value_declarations_quiet(manifest_path, source)?;
-    let function_forwarders = render_direct_dependency_public_function_forwarders_quiet(
-        manifest_path,
-        source,
-        &value_declarations.required_functions_by_module_path,
-    )?;
-    let mut required_types_by_module_path = value_declarations.required_types_by_module_path;
-    extend_dependency_bridge_name_requirements(
-        &mut required_types_by_module_path,
-        &function_forwarders.required_types_by_module_path,
-    );
-    let method_forwarders = render_direct_dependency_public_method_forwarders_quiet(
-        manifest_path,
-        source,
-        &required_types_by_module_path,
-    )?;
-    extend_dependency_bridge_name_requirements(
-        &mut required_types_by_module_path,
-        &method_forwarders.required_types_by_module_path,
-    );
-    let trait_default_methods = render_direct_dependency_trait_default_methods_quiet(
-        manifest_path,
-        source,
-        &required_types_by_module_path,
-    )?;
-    extend_dependency_bridge_name_requirements(
-        &mut required_types_by_module_path,
-        &trait_default_methods.required_types_by_module_path,
-    );
-    let type_renames =
-        crate::dependency_bridge_public_type_renames::direct_dependency_type_renames_for_source(
-            manifest_path,
-            source,
-        );
-    let extend_method_forwarders = render_direct_dependency_extend_method_forwarders_quiet(
-        manifest_path,
-        source,
-        &type_renames,
-    )?;
-    extend_dependency_bridge_name_requirements(
-        &mut required_types_by_module_path,
-        &extend_method_forwarders.required_types_by_module_path,
-    );
-    let type_declarations = render_direct_dependency_public_type_declarations_quiet(
-        manifest_path,
-        source,
-        &required_types_by_module_path,
-    )?;
-    let extern_declarations =
-        render_direct_dependency_extern_declarations_quiet(manifest_path, source)?;
-    let drop_forwarders = render_direct_dependency_drop_forwarders_quiet(
-        manifest_path,
-        source,
-        &required_types_by_module_path,
-    )?;
-    let declarations =
-        join_dependency_bridge_sections(&type_declarations, &value_declarations.declarations);
-    let declarations = join_dependency_bridge_sections(&declarations, &extern_declarations);
-    let declarations = join_dependency_bridge_sections(&declarations, &drop_forwarders);
-    let declarations =
-        join_dependency_bridge_sections(&declarations, &function_forwarders.forwarders);
-    let declarations =
-        join_dependency_bridge_sections(&declarations, &method_forwarders.forwarders);
-    let declarations =
-        join_dependency_bridge_sections(&declarations, &trait_default_methods.declarations);
-    let declarations =
-        join_dependency_bridge_sections(&declarations, &extend_method_forwarders.forwarders);
-    let mut source_rewrites = function_forwarders.source_rewrites;
-    source_rewrites.extend(type_renames.consumer_rewrites(source));
-    Ok(RenderedDependencyBridgeItems {
-        declarations,
-        source_rewrites,
-    })
+    install_direct_dependency_bridge(&QuietBridgeSink, manifest_path, source, None)
 }
 
 #[cfg(test)]

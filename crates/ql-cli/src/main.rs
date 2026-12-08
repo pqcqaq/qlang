@@ -4,6 +4,7 @@ use std::env;
 use std::process::ExitCode;
 
 mod analysis_commands;
+mod bridge_system_call;
 mod build_command;
 mod build_failure_reporting;
 mod build_interface_emission;
