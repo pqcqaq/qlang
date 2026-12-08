@@ -510,8 +510,8 @@ fn extended_prefix_units(text: String) -> Int {
 /// unit 写，`w_path` 的转换就能从它后面接着写。码位：`\\?\` = 92 92 63 92；
 /// `\\?\UNC\` 再跟 85 78 67 92（`UNC\` 必须大写，Win32 只认这一种写法）。
 fn write_extended_prefix(raw: *mut U16, units: Int) {
+    let backslash: U16 = 92 as U16
     if units >= 4 {
-        let backslash: U16 = 92 as U16
         let question: U16 = 63 as U16
         let slot0: *mut U16 = raw
         let slot1: *mut U16 = unsafe {

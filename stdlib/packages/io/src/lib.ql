@@ -716,8 +716,8 @@ fn is_ascii_letter_byte(value: Int) -> Bool {
 /// at a time: that keeps `w_path`'s conversion start position exact without a
 /// second copy or an array literal.
 fn write_extended_prefix(raw: *mut U16, units: Int) {
+    let backslash: U16 = 92 as U16
     if units >= 4 {
-        let backslash: U16 = 92 as U16
         let question: U16 = 63 as U16
         let slot0: *mut U16 = raw
         let slot1: *mut U16 = unsafe {
