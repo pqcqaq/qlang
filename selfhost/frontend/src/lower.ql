@@ -44,14 +44,23 @@ package selfhost.frontend.lower
 //     into `known`.
 //   * local entries use kind `0` (H1a has no local kind table); `decl_offset`
 //     starts at `-1`.
-//   * diagnostics: top-level or-patterns / range patterns and or-pattern
-//     binding-name mismatches are recorded through `hir_module_add_diag` (kinds
-//     `hir_diag_or_pattern_top_level` / `hir_diag_range_pattern_top_level` /
+//   * diagnostics: top-level or-patterns, range patterns outside match arms and
+//     or-pattern binding-name mismatches are recorded through
+//     `hir_module_add_diag` (kinds `hir_diag_or_pattern_top_level` /
+//     `hir_diag_range_pattern_top_level` /
 //     `hir_diag_or_pattern_binding_mismatch`); lowering continues, the pattern
 //     degrades to its usable part.
-//   * range-pattern guard synthesis (`start >= lo && start < hi`) needs the HIR
-//     operator table, which H1a does not export; the diagnostic is emitted and
-//     the start binding is lowered — H2w revisits the guard.
+//   * a top-level or-pattern expands to one HIR arm per alternative; each
+//     alternative gets its own guard/body lowering (own expr ids), matching the
+//     reference `flat_map(lower_single_match_arm)`.
+//   * range-pattern guard synthesis: a range arm (`0..10 =>`, `10.. =>`,
+//     `..10 =>`) is rewritten into a binding arm plus a synthesized comparison
+//     guard, exactly like the reference lowerer: the binding is
+//     `__range_<span.start>`, the guard is `name >= lo && name < hi` (half-open;
+//     each side present only when the AST recorded that bound), the synthesized
+//     `Name`/`Integer`/`Binary` nodes all take the range pattern's span, and the
+//     arm's own guard, when it has one, becomes the right operand of the final
+//     `&&`.
 
 use selfhost.frontend.ast.arena_node_aux_span_end as arena_node_aux_span_end
 use selfhost.frontend.ast.arena_node_aux_span_start as arena_node_aux_span_start
@@ -120,6 +129,8 @@ use selfhost.frontend.parser.parser_use_at as parser_use_at
 use selfhost.frontend.parser.parser_use_count as parser_use_count
 use std.array.Vec as Vec
 use std.io.free_string as free_string
+use std.out.Line as Line
+use std.out.line_new as line_new
 use std.string.String.{byte_at, len, view}
 use std.string.StringView as StringView
 
@@ -476,6 +487,14 @@ const CAT_CALL_ARG_LAST: Int = 62
 const CAT_PAT_FIRST: Int = 65
 const CAT_PAT_LAST: Int = 78
 
+/// 1-based codes from the frozen AST binary-operator table (`ast.ql`
+/// `BINARY_OP_TEXT`, the same numbering `ExprBinary.op` stores): `&&`, `>=` and
+/// `<` are entries 3, 17 and 18. Synthesized range guards reuse that table
+/// instead of defining a second operator enum.
+const BIN_OP_AND_AND: Int = 3
+const BIN_OP_GT_EQ: Int = 17
+const BIN_OP_LT: Int = 18
+
 /// A slice of the HIR pool: `run_first` is a pool index (`-1` when empty),
 /// `run_count` the number of elements.
 struct Run {
@@ -485,6 +504,15 @@ struct Run {
 
 fn empty_run() -> Run {
     return Run { run_first: NONE, run_count: 0 }
+}
+
+/// The HIR arm pieces one range-pattern alternative lowers to. The pattern and
+/// the guard are synthesized (binding plus comparisons), so they cannot be
+/// pushed to the arm metadata straight from the lowering loop.
+struct RangeArm {
+    range_pattern: Int,
+    range_guard: Int,
+    range_body: Int,
 }
 
 /// Lowering state: the HIR handle, the input AST arena, the top-level const
@@ -2316,6 +2344,10 @@ impl Lower {
         return entry
     }
 
+    /// `ExprMatch` 的 HIR entry id 必须在 value 与所有 arm 之后分配：HIR dump 按
+    /// AST 顺序打印记录，id 由 arena 分配顺序决定（oracle 的 alloc_expr 也在整个
+    /// match 表达式 lowering 完之后才调用）。169 的 oracle 因此给出 value=0、
+    /// arm bodies=1..7、match=8；不要把 `entry` 提前到 `lower_arms` 之前。
     fn lower_match(var self, ast_id: Int, start: Int, end: Int) -> Int {
         let value: Int = self.lower_expr(self.ast_first_expr(ast_id))
         let arms: Run = self.lower_arms(ast_id)
@@ -2328,6 +2360,10 @@ impl Lower {
 
     /// Flattens top-level or-pattern alternatives and allocates the arm record
     /// run contiguously (width `W_ARM`), as the HIR contract requires.
+    ///
+    /// 一个 AST MatchArm 可能因顶层 or-pattern 拆成多个 HIR MatchArm（`1 | 2 =>`
+    /// 拆成两个）。参考实现为每个拆出的 arm 独立 lowering 一份 guard/body，
+    /// 因此每个 arm 的 body 都有各自的 expr id；这里不能复用同一份 lowering。
     fn lower_arms(var self, match_ast: Int) -> Run {
         let arm_ids: Vec[Int] = self.ast_kids_in(match_ast, K_MATCH_ARM, K_MATCH_ARM)
         let total: Int = arm_ids.len()
@@ -2360,12 +2396,12 @@ impl Lower {
             } else {
                 body_ast = self.ast_nth_in(arm_ast, CAT_EXPR_FIRST, CAT_EXPR_LAST, 0)
             }
-            let guard: Int = self.lower_expr(guard_ast)
-            let body: Int = self.lower_arm_body(body_ast)
             var alternatives: Vec[Int] = Vec.new(0)
             alternatives = self.flatten_or(pattern_ast, alternatives)
             let alt_total: Int = alternatives.len()
             if alt_total == 0 {
+                let guard: Int = self.lower_expr(guard_ast)
+                let body: Int = self.lower_arm_body(body_ast)
                 let wildcard: Int = self.lower_wildcard(self.ast_start(arm_ast), self.ast_end(arm_ast))
                 meta.push(wildcard)
                 meta.push(guard)
@@ -2374,10 +2410,31 @@ impl Lower {
                 self.check_or_bindings(alternatives, arm_ast)
                 var alt_index: Int = 0
                 while alt_index < alt_total {
-                    let pattern: Int = self.lower_pattern(self.at(alternatives, alt_index))
-                    meta.push(pattern)
-                    meta.push(guard)
-                    meta.push(body)
+                    // Rust 参考实现 lower_match_arm 对每个 or-pattern 备选把同一
+                    // MatchArm 交给 lower_single_match_arm，即**每个拆出的 arm 各自
+                    // lowering 一份 guard/body**（各自分配新的 expr id），再 lowering
+                    // 该备选的 pattern。qlf 曾只 lowering 一次并共享 id（169 的
+                    // arm.0.body/arm.1.body 都是 id=1，oracle 为 1/2）。顺序也须与参考
+                    // 一致：guard → body → pattern（pattern 里的绑定 local 因此分配在
+                    // body 之后，但 local 与 expr 分属不同 arena，不影响 expr id）。
+                    let alt_guard: Int = self.lower_expr(guard_ast)
+                    let alt_body: Int = self.lower_arm_body(body_ast)
+                    let alternative: Int = self.at(alternatives, alt_index)
+                    if self.ast_kind(alternative) == K_PAT_RANGE {
+                        // 区间模式不能直接当 PAT_BINDING：参考实现把它改写成
+                        // 「绑定 + 比较守卫」，pattern/guard 都是合成节点，且合成
+                        // 表达式在 body 之后分配（170 的 oracle：body=1，然后是
+                        // Name/Int/Binary 2..8）。
+                        let parts: RangeArm = self.lower_range_arm(alternative, alt_guard, alt_body)
+                        meta.push(parts.range_pattern)
+                        meta.push(parts.range_guard)
+                        meta.push(parts.range_body)
+                    } else {
+                        let pattern: Int = self.lower_pattern(alternative)
+                        meta.push(pattern)
+                        meta.push(alt_guard)
+                        meta.push(alt_body)
+                    }
                     alt_index = alt_index + 1
                 }
             }
@@ -2686,6 +2743,85 @@ impl Lower {
     fn lower_synth_name(&self, name: Int, start: Int, end: Int) -> Int {
         let entry: Int = self.entry(ARENA_EXPR, EXPR_NAME, start, end)
         self.fill_expr(entry, name, NONE, NONE, NONE, empty_run(), NONE, NONE, NONE, NONE, empty_run(), empty_run())
+        return entry
+    }
+
+    /// The bound text of one range-pattern side, interned; `NONE` when that side
+    /// is unbounded. The AST stores the start bound in the node name slot and the
+    /// end bound in its text slot (`10..` / `..10` leave one slot empty).
+    fn intern_range_bound(&self, ast_id: Int, use_name: Bool) -> Int {
+        if use_name {
+            return self.intern(arena_node_name(self.low_arena, ast_id))
+        }
+        return self.intern(arena_node_text(self.low_arena, ast_id))
+    }
+
+    /// `__range_<span.start>`: the reference lowerer names a synthesized range
+    /// binding after the range pattern's span start byte offset.
+    fn range_binding_name(&self, start: Int) -> Int {
+        var builder: Line = line_new()
+        let wrote_prefix: Int = builder.text("__range_")
+        let wrote_index: Int = builder.number(start)
+        let text: String = builder.finish()
+        return self.intern(text)
+    }
+
+    /// Rewrites one range-pattern arm into the reference shape: a binding arm
+    /// whose guard is `name >= lo && name < hi` (half-open; a side appears only
+    /// when the AST recorded it), with the arm's own guard appended to the `&&`
+    /// chain. The synthesized `Name`/`Integer`/`Binary` nodes take the range
+    /// pattern's span, and the arm body is lowered before them (its expr id
+    /// precedes the guard's synthesized ids, as the oracle expects).
+    fn lower_range_arm(var self, ast_id: Int, guard: Int, body: Int) -> RangeArm {
+        let start: Int = self.ast_start(ast_id)
+        let end: Int = self.ast_end(ast_id)
+        let name: Int = self.range_binding_name(start)
+        let pattern: Int = self.lower_named_binding(name, start, end)
+        let start_bound: Int = self.intern_range_bound(ast_id, true)
+        let end_bound: Int = self.intern_range_bound(ast_id, false)
+        var condition: Int = NONE
+        if start_bound >= 0 {
+            condition = self.lower_range_bound(name, BIN_OP_GT_EQ, start_bound, start, end)
+        }
+        if end_bound >= 0 {
+            let check: Int = self.lower_range_bound(name, BIN_OP_LT, end_bound, start, end)
+            if condition >= 0 {
+                condition = self.lower_synth_binary(condition, BIN_OP_AND_AND, check, start, end)
+            } else {
+                condition = check
+            }
+        }
+        var arm_guard: Int = condition
+        if guard >= 0 {
+            arm_guard = self.lower_synth_binary(condition, BIN_OP_AND_AND, guard, start, end)
+        }
+        return RangeArm { range_pattern: pattern, range_guard: arm_guard, range_body: body }
+    }
+
+    /// `name <op> bound` for one side of a synthesized range guard.
+    fn lower_range_bound(&self, name: Int, op: Int, bound: Int, start: Int, end: Int) -> Int {
+        let left: Int = self.lower_synth_name(name, start, end)
+        let right: Int = self.lower_synth_integer(bound, start, end)
+        return self.lower_synth_binary(left, op, right, start, end)
+    }
+
+    /// Synthesized `Integer` expression for an already-interned literal text.
+    fn lower_synth_integer(&self, text: Int, start: Int, end: Int) -> Int {
+        let entry: Int = self.entry(ARENA_EXPR, EXPR_INTEGER, start, end)
+        self.fill_expr(entry, NONE, text, NONE, NONE, empty_run(), NONE, NONE, NONE, NONE, empty_run(), empty_run())
+        return entry
+    }
+
+    /// Synthesized `Binary` expression over already-lowered operands.
+    fn lower_synth_binary(&self, left: Int, op: Int, right: Int, start: Int, end: Int) -> Int {
+        var right_run: Run = empty_run()
+        if right >= 0 {
+            var ids: Vec[Int] = Vec.new(0)
+            ids.push(right)
+            right_run = self.append_run(ids)
+        }
+        let entry: Int = self.entry(ARENA_EXPR, EXPR_BINARY, start, end)
+        self.fill_expr(entry, NONE, NONE, NONE, op, right_run, NONE, left, NONE, NONE, empty_run(), empty_run())
         return entry
     }
 
