@@ -1491,3 +1491,114 @@ return alias_if(1) + alias_match(2)
         "expected a diagnostic containing \"local `left` may have been moved on another control-flow path\", got: {messages:?}"
     );
 }
+
+/// S2：`go` 的 callee 是 callable 值时，任务 env 存 16B callable（代码指针 +
+/// 闭包环境指针），thunk 从 env 载入后用 env-first 约定调用，并在任务结束时
+/// 释放闭包环境；非捕获闭包的环境是 null，free(null) 是 no-op。
+#[test]
+fn emits_go_over_non_capturing_move_closure_as_callable_task() {
+    let rendered = emit(
+        r#"
+fn main() -> Int {
+    let handle = go (move () => 42)()
+    return handle.join()
+}
+"#,
+    );
+
+    let go_thunk = go_callable_thunk_body(&rendered);
+    assert!(
+        go_thunk.contains("%callable = load { ptr, ptr }, ptr %callable_slot, align 8"),
+        "thunk should load the 16-byte callable from the task env: {go_thunk}"
+    );
+    assert!(
+        go_thunk.contains("%closure_code = extractvalue { ptr, ptr } %callable, 0")
+            && go_thunk.contains("%closure_env = extractvalue { ptr, ptr } %callable, 1"),
+        "thunk should split the callable into code and environment pointers: {go_thunk}"
+    );
+    assert!(
+        go_thunk.contains("call i64 %closure_code(ptr %closure_env)"),
+        "thunk should call the callable with the env-first convention: {go_thunk}"
+    );
+    assert!(
+        go_thunk.contains("call void @free(ptr %closure_env)"),
+        "thunk should release the closure environment exactly once: {go_thunk}"
+    );
+    assert!(
+        rendered.contains("call ptr @qlrt_task_spawn(ptr @__go_thunk_go_callable"),
+        "the spawned callable task should go through qlrt_task_spawn (ABI unchanged)"
+    );
+    assert!(
+        rendered.contains("declare void @free(ptr)"),
+        "the go callable thunk's free needs a module declaration"
+    );
+}
+
+/// S2：捕获 copy-like 标量的 `move` 闭包在 spawn 点把捕获值复制进闭包环境
+/// （E-04），任务 env 仍然只存 16B callable；thunk 结束时释放该环境。
+#[test]
+fn emits_go_over_move_closure_capturing_scalars_as_callable_task() {
+    let rendered = emit(
+        r#"
+fn main() -> Int {
+    let base: Int = 40
+    let offset: Int = 2
+    let handle = go (move () => base + offset)()
+    return handle.join()
+}
+"#,
+    );
+
+    let go_thunk = go_callable_thunk_body(&rendered);
+    assert!(
+        go_thunk.contains("%closure_code = extractvalue { ptr, ptr } %callable, 0"),
+        "thunk should split the callable it loaded from the task env: {go_thunk}"
+    );
+    assert!(
+        go_thunk.contains("call i64 %closure_code(ptr %closure_env)"),
+        "captured scalars live in the callable's environment, not the task env: {go_thunk}"
+    );
+    assert!(
+        go_thunk.contains("call void @free(ptr %closure_env)"),
+        "thunk should release the closure environment once: {go_thunk}"
+    );
+    // 任务 env = 16B callable；两个 Int 捕获属于闭包自己的 env。
+    assert!(
+        rendered.contains("alloca [16 x i8], align 8"),
+        "task env should hold only the 16-byte callable: {rendered}"
+    );
+    assert!(rendered.contains("call ptr @malloc(i64 16)"));
+}
+
+/// S2：语句式 `go` 的 callable 调度走 nursery 作用域（`qlrt_scope_spawn`），
+/// 与句柄式共用同一个 callable thunk。
+#[test]
+fn emits_go_statement_over_move_closure_through_scope_spawn() {
+    let rendered = emit(
+        r#"
+fn main() -> Int {
+    go (move () => 42)();
+    return 42
+}
+"#,
+    );
+
+    let go_thunk = go_callable_thunk_body(&rendered);
+    assert!(go_thunk.contains("call i64 %closure_code(ptr %closure_env)"));
+    assert!(
+        rendered.contains("call ptr @qlrt_scope_spawn(ptr @__go_thunk_go_callable"),
+        "statement-form go should attach the task to the enclosing nursery: {rendered}"
+    );
+}
+
+/// 取模块里第一个 `go` callable thunk 的函数体（`define ... {` 之后到收尾 `}`）。
+fn go_callable_thunk_body(rendered: &str) -> String {
+    let start = rendered
+        .find("define internal void @__go_thunk_go_callable")
+        .expect("a go callable thunk should be emitted");
+    let body = &rendered[start..];
+    let end = body
+        .find("\n}\n")
+        .expect("the thunk should end with a closing brace");
+    body[..end].to_owned()
+}

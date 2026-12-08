@@ -16,8 +16,8 @@
 
     Baseline targets (2026-12-08, base bf28e6b9):
       '.'                      338 errors  (file-mode default; tests/ui skipped)
-      '.' --include-ui-negatives 435 errors (tests/ui negative fixtures included; +3 since G18 varself negatives)
-      'tests/ui'                97 errors  (explicit path is always scanned; +3 since G18)
+      '.' --include-ui-negatives 437 errors (tests/ui negative fixtures included; +3 since G18 varself negatives, +2 since S2 go-closure negatives)
+      'tests/ui'                99 errors  (explicit path is always scanned; +3 since G18, +2 since S2 go-closure negatives)
       'tests/codegen/fail'      24 errors
       'docs'                     1 error
 
@@ -76,8 +76,8 @@ Write-Host "repository: $RepoRoot"
 
 $baseline = @(
     [pscustomobject]@{ Name = '.'; Target = '.'; Args = @(); ExpectedErrors = 338 },
-    [pscustomobject]@{ Name = '. (include UI negatives)'; Target = '.'; Args = @('--include-ui-negatives'); ExpectedErrors = 435 },
-    [pscustomobject]@{ Name = 'tests/ui'; Target = 'tests/ui'; Args = @(); ExpectedErrors = 97 },
+    [pscustomobject]@{ Name = '. (include UI negatives)'; Target = '.'; Args = @('--include-ui-negatives'); ExpectedErrors = 437 },
+    [pscustomobject]@{ Name = 'tests/ui'; Target = 'tests/ui'; Args = @(); ExpectedErrors = 99 },
     [pscustomobject]@{ Name = 'tests/codegen/fail'; Target = 'tests/codegen/fail'; Args = @(); ExpectedErrors = 24 },
     [pscustomobject]@{ Name = 'docs'; Target = 'docs'; Args = @(); ExpectedErrors = 1 }
 )

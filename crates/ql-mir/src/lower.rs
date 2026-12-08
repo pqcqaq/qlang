@@ -2345,6 +2345,7 @@ impl<'a> BodyBuilder<'a> {
             .cloned()
             .unwrap_or(ql_typeck::Ty::Unknown);
         let lowered = self.lower_call_components(*callee, args, current, scope);
+        self.transfer_go_callee_ownership(*callee, lowered.current, &lowered.callee);
         self.push_statement(
             lowered.current,
             span,
@@ -2380,6 +2381,7 @@ impl<'a> BodyBuilder<'a> {
             return (current, Operand::Constant(Constant::Void));
         };
         let lowered = self.lower_call_components(*callee, args, current, scope);
+        self.transfer_go_callee_ownership(*callee, lowered.current, &lowered.callee);
         self.materialize_rvalue(
             lowered.current,
             scope,
@@ -2392,6 +2394,35 @@ impl<'a> BodyBuilder<'a> {
                 result_ty,
             },
         )
+    }
+
+    /// `go` 的 callee 是 callable 值时（闭包字面量或函数值绑定），任务帧持有
+    /// 它的副本，所以 spawn 点必须让出所有权：清掉源绑定的 drop flag，否则
+    /// 调用方析构与任务帧会重复释放同一份闭包环境（E-04 / D4）。
+    ///
+    /// 闭包字面量先被 materialize 成临时量，临时量没有 drop flag，这一步是
+    /// no-op；`let f = …; go f()` 这类绑定才有 flag 需要清。
+    fn transfer_go_callee_ownership(
+        &mut self,
+        callee_expr: ExprId,
+        current: BasicBlockId,
+        callee: &Operand,
+    ) {
+        let callable = self
+            .typeck
+            .expr_ty(callee_expr)
+            .is_some_and(|ty| matches!(ty, ql_typeck::Ty::Callable { .. }))
+            || matches!(
+                callee,
+                Operand::Place(place)
+                    if place.projections.is_empty()
+                        && self
+                            .local_ty(place.base)
+                            .is_some_and(|ty| matches!(ty, ql_typeck::Ty::Callable { .. }))
+            );
+        if callable {
+            self.emit_move_clears(current, callee);
+        }
     }
 
     fn lower_expr_statement(

@@ -970,6 +970,24 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/194_sync_nongeneric_closure_body_helper_call.ql",
             expected_exit: 42,
         },
+        // S2 `go` + callable: the callee may be a callable value instead of a
+        // named function. A non-capturing `move` closure runs as a fiber task
+        // whose frame stores the 16-byte callable (code pointer + null
+        // environment); joining observes 42.
+        ExecutableExampleCase {
+            name: "go_move_closure_no_capture",
+            source_relative: "ramdon_tests/executable_examples/195_go_move_closure_no_capture.ql",
+            expected_exit: 42,
+        },
+        // S2 `go` + callable: a `move` closure over two copy-like scalars. E-04
+        // copies the captured values into the task frame at the spawn point, so
+        // the task never shares the caller's stack; the environment is released
+        // exactly once when the task ends, and joining observes 40 + 2 = 42.
+        ExecutableExampleCase {
+            name: "go_move_closure_captures_scalars",
+            source_relative: "ramdon_tests/executable_examples/196_go_move_closure_captures_scalars.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

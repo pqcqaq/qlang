@@ -677,8 +677,16 @@ impl<'a> BodyAnalyzer<'a> {
             StatementKind::TaskSpawnScope { callee, args, .. } => {
                 // `go f(args);` 把实参移进任务环境，语义与一次调用相同；结果
                 // 由运行时丢弃，因此这里只处理 callee 与实参的读取/移动。
+                // callee 是 callable 值时，任务帧持有它的副本，绑定因此被
+                // 移进任务（S2 / D4）；具名函数 callee 是常量，不受影响。
                 let mut reporter = reporter;
-                self.read_operand(states, refinements, callee, span, reporter.as_deref_mut());
+                self.read_or_consume_operand(
+                    states,
+                    refinements,
+                    callee,
+                    span,
+                    reporter.as_deref_mut(),
+                );
                 for arg in args {
                     self.read_or_consume_operand(
                         states,
@@ -886,8 +894,16 @@ impl<'a> BodyAnalyzer<'a> {
             Rvalue::TaskSpawn { callee, args, .. } => {
                 // 句柄式 `go f(args)` 与调用一样按值移动实参，只是任务在
                 // 另一个纤程里执行；这里按普通调用的读取/移动规则处理。
+                // callee 是 callable 值时，任务帧持有它的副本，绑定因此被
+                // 移进任务（S2 / D4）；具名函数 callee 是常量，不受影响。
                 let mut reporter = reporter;
-                self.read_operand(states, refinements, callee, span, reporter.as_deref_mut());
+                self.read_or_consume_operand(
+                    states,
+                    refinements,
+                    callee,
+                    span,
+                    reporter.as_deref_mut(),
+                );
                 for arg in args {
                     self.read_or_consume_operand(
                         states,
@@ -4030,7 +4046,12 @@ impl<'a> BodyAnalyzer<'a> {
         }
     }
 
-    /// P2b1：`go` 目前只 lower 具名函数的直接调用，闭包值一律拒绝。
+    /// S2：`go` 的 callee 可以是 callable 值（闭包字面量或函数值绑定）。
+    ///
+    /// D4：跨 fiber 只允许 `move` 闭包——任务帧按 E-04 复制捕获值，绝不共享
+    /// 调用者栈上的环境；非 `move` 闭包会把环境留在调用者作用域里，任务可能
+    /// 比它活得更久，所以在这里拒绝（E_CLOSURE_GO）。`move` 闭包再按 G1
+    /// 检查捕获：只允许 copy-like 值，owning 捕获继续拒绝。
     fn report_spawned_closure(
         &self,
         closure_ids: &BTreeSet<ClosureId>,
@@ -4039,18 +4060,32 @@ impl<'a> BodyAnalyzer<'a> {
         emitted: &mut HashSet<(ClosureId, usize, u8)>,
     ) {
         for &closure_id in closure_ids {
-            if !emitted.insert((closure_id, span.start, 2)) {
-                continue;
-            }
-            diagnostics.push(
-                Diagnostic::error("`go` only supports direct calls to named functions")
+            let is_move = self.body.closure(closure_id).is_move;
+            // A non-capturing closure has no environment to outlive the caller,
+            // so `move` is only required once the closure actually captures.
+            if !is_move && self.closure_is_capturing(closure_id) {
+                if !emitted.insert((closure_id, span.start, 2)) {
+                    continue;
+                }
+                diagnostics.push(
+                    Diagnostic::error(
+                        "`go` closures must be `move`: the environment is copied into the task frame",
+                    )
                     .with_label(
-                        Label::new(span)
-                            .with_message("this `go` call spawns a closure value"),
+                        Label::new(span).with_message("this `go` call spawns a closure value"),
                     )
                     .with_note(
-                        "spawning a closure value requires the closure task lowering scheduled for P2b2; call a named function in `go` for now",
+                        "a `go` task outlives the enclosing call, so captured values are copied into the task frame instead of shared with the caller; write `go (move () => { ... })()`",
                     ),
+                );
+                continue;
+            }
+            self.report_escaping_owning_captures(
+                &BTreeSet::from([closure_id]),
+                span,
+                "be passed to a `go` task",
+                diagnostics,
+                emitted,
             );
         }
     }

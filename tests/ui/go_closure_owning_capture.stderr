@@ -1,0 +1,8 @@
+error: tests/ui/go_closure_owning_capture.ql:11:36: `move` closures can only capture copy-like values yet
+      let handle = go (move () => if tag == "p2a" { 42 } else { 0 })()
+                                     ^^^ this `move` capture owns a value
+  note: owning `move` captures arrive with the P2b2 owning-capture lowering; capture the value by a non-`move` closure or pass it as a parameter for now
+error: tests/ui/go_closure_owning_capture.ql:11:18: a closure that captures an owning value cannot be passed to a `go` task yet
+      let handle = go (move () => if tag == "p2a" { 42 } else { 0 })()
+                   ^^^^^^^^ only closures over copy-like values may escape their defining function
+  note: owning captures that escape arrive with the P2b2 owning-capture lowering; non-escaping closures may still capture `String`s and task handles

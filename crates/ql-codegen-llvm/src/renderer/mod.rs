@@ -321,6 +321,25 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             attach_to_scope,
             span,
         } = request;
+        // S2：`go` 的 callee 也可以是 callable 值（`go (move () => …)()`，或
+        // `go f()` 里的 `f: fn(…)`）。callable 由代码指针 + 闭包环境指针组成，
+        // 这里把整个 callable 连同实参复制进任务 env；thunk 从 env 取出
+        // callable，按值调用约定（env-first）发起调用，并在任务结束时释放
+        // 闭包环境（每个任务恰好一次）。运行时 ABI 不变。
+        if let mir::Operand::Place(place) = callee
+            && let Some(Ty::Callable { params, ret }) = self.prepared_place_type(place, span)
+        {
+            return self.render_callable_task_spawn(
+                output,
+                callee,
+                args,
+                &params,
+                &ret,
+                result_ty,
+                attach_to_scope,
+                span,
+            );
+        }
         let Some(function) = self.emitter.resolve_direct_callee_function(callee) else {
             self.emitter
                 .report_renderer_diagnostic(crate::naming::unsupported(
@@ -540,6 +559,228 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
             });
         // ABI v1.3：三个 `usize` 参数固定按平台 ABI 字宽（当前恒为 i64）声明，
         // 值本身仍是 64 位槽，所以调用点不需要插 trunc/zext。
+        let word = self.emitter.input.platform.abi_word_ty();
+        if attach_to_scope {
+            let _ = writeln!(
+                output,
+                "  call ptr @qlrt_scope_spawn(ptr @{thunk_name}, ptr {env_slot}, {word} {env_size}, {word} {out_size}, {word} 0)"
+            );
+            self.emitter.mark_qlrt_symbol("qlrt_scope_spawn");
+            None
+        } else {
+            let task = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {task} = call ptr @qlrt_task_spawn(ptr @{thunk_name}, ptr {env_slot}, {word} {env_size}, {word} {out_size}, {word} 0)"
+            );
+            self.emitter.mark_qlrt_symbol("qlrt_task_spawn");
+            Some(LoweredValue {
+                ty: Ty::TaskHandle(Box::new(result_ty.clone())),
+                llvm_ty: "ptr".to_owned(),
+                repr: task,
+            })
+        }
+    }
+
+    /// S2：把 `go` 一个 callable 值的调用降级成纤维任务。
+    ///
+    /// callable 的运行时表示是 `{ ptr code, ptr env }`（P2a 调用约定：被调用
+    /// 者第一个参数是闭包环境指针）。任务 env 的布局是：callable 本体占前
+    /// 16 字节（align 8），随后是实参按各自 ABI 对齐的槽位。thunk 从 env
+    /// 载入 callable 与实参，用 `call {ret} %code(ptr %closure_env, args...)`
+    /// 发起调用，调用返回后释放闭包环境，最后把结果写进 out。运行时
+    /// `qlrt_task_spawn` / `qlrt_scope_spawn` 的 ABI 不变。
+    fn render_callable_task_spawn(
+        &mut self,
+        output: &mut String,
+        callee: &mir::Operand,
+        args: &[mir::CallArgument],
+        params: &[Ty],
+        ret: &Ty,
+        result_ty: &Ty,
+        attach_to_scope: bool,
+        span: Span,
+    ) -> Option<LoweredValue> {
+        if args.iter().any(|arg| arg.name.is_some()) || args.len() != params.len() {
+            self.emitter.report_renderer_diagnostic(crate::naming::unsupported(
+                span,
+                "`go` on a callable value requires positional arguments matching its parameters",
+            ));
+            return None;
+        }
+        let return_llvm_ty = match self
+            .emitter
+            .lower_llvm_type(ret, span, "`go` closure result")
+        {
+            Ok(return_llvm_ty) => return_llvm_ty,
+            Err(diagnostic) => {
+                self.emitter.report_renderer_diagnostic(diagnostic);
+                return None;
+            }
+        };
+        // E-01：`go` 立即入队而不是同步调用，callable 与实参因此在 spawn 之前
+        // 在当前纤维里按源码顺序求值一次，再复制进任务 env（E-04）。
+        let callable = self.render_operand(output, callee, span);
+        let mut rendered_args = Vec::with_capacity(args.len());
+        for arg in args {
+            let value = self.render_operand(output, &arg.value, span);
+            if is_void_ty(&value.ty) {
+                self.emitter
+                    .report_renderer_diagnostic(crate::naming::unsupported(
+                        span,
+                        "`go` does not support unit-typed arguments yet",
+                    ));
+                return None;
+            }
+            let layout =
+                match self
+                    .emitter
+                    .loadable_abi_layout(&value.ty, span, "`go` closure argument")
+                {
+                    Ok(layout) => layout,
+                    Err(diagnostic) => {
+                        self.emitter.report_renderer_diagnostic(diagnostic);
+                        return None;
+                    }
+                };
+            rendered_args.push(TaskEnvArg {
+                llvm_ty: value.llvm_ty,
+                repr: value.repr,
+                size: layout.size,
+                align: layout.align.max(1),
+            });
+        }
+        // callable 本体（16B）在偏移 0；实参槽位按 ABI 对齐跟在后面。
+        let callable_ty = llvm_callable_aggregate_ty();
+        let callable_size = 16u64;
+        let callable_align = 8u64;
+        let mut offset = callable_size;
+        let mut env_align = callable_align;
+        let mut env_slots = Vec::with_capacity(rendered_args.len());
+        for arg in rendered_args {
+            let align = arg.align.max(1);
+            let size = arg.size;
+            offset = align_to(offset, align);
+            env_align = env_align.max(align);
+            env_slots.push((offset, arg));
+            offset += size;
+        }
+        let env_size = align_to(offset, env_align).max(1);
+        // 结果缓冲大小由静态结果类型决定；unit 结果不需要 out 缓冲。
+        let result_void = is_void_ty(result_ty);
+        let (out_size, out_align) = if result_void {
+            (0u64, 1u64)
+        } else {
+            match self
+                .emitter
+                .loadable_abi_layout(result_ty, span, "`go` result")
+            {
+                Ok(layout) => (layout.size.max(1), layout.align.max(1)),
+                Err(diagnostic) => {
+                    self.emitter.report_renderer_diagnostic(diagnostic);
+                    return None;
+                }
+            }
+        };
+        let env_slot = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {env_slot} = alloca [{env_size} x i8], align {env_align}"
+        );
+        let callable_slot = self.fresh_temp();
+        let _ = writeln!(
+            output,
+            "  {callable_slot} = getelementptr i8, ptr {env_slot}, i64 0"
+        );
+        let _ = writeln!(
+            output,
+            "  store {callable_ty} {}, ptr {callable_slot}, align {callable_align}",
+            callable.repr
+        );
+        for (slot_offset, arg) in &env_slots {
+            if arg.size == 0 {
+                continue;
+            }
+            let slot = self.fresh_temp();
+            let _ = writeln!(
+                output,
+                "  {slot} = getelementptr i8, ptr {env_slot}, i64 {slot_offset}"
+            );
+            let _ = writeln!(
+                output,
+                "  store {} {}, ptr {slot}, align {}",
+                arg.llvm_ty, arg.repr, arg.align
+            );
+        }
+        // thunk：载入 callable → env-first 调用 → 释放闭包环境 → 写结果。
+        let mut thunk_key = String::from("go_callable|");
+        thunk_key.push_str(callable_ty);
+        for (_, arg) in &env_slots {
+            thunk_key.push('|');
+            thunk_key.push_str(&arg.llvm_ty);
+        }
+        thunk_key.push_str("->");
+        thunk_key.push_str(&return_llvm_ty);
+        thunk_key.push_str(&format!("|out{out_align}"));
+        let thunk_name = self
+            .emitter
+            .concurrency_thunk(&thunk_key, "go_callable", move |name| {
+                let mut thunk = String::new();
+                let _ = writeln!(thunk, "define internal void @{name}(ptr %env, ptr %out) {{");
+                thunk.push_str("entry:\n");
+                let _ = writeln!(
+                    thunk,
+                    "  %callable_slot = getelementptr i8, ptr %env, i64 0"
+                );
+                let _ = writeln!(
+                    thunk,
+                    "  %callable = load {callable_ty}, ptr %callable_slot, align {callable_align}"
+                );
+                let _ = writeln!(
+                    thunk,
+                    "  %closure_code = extractvalue {callable_ty} %callable, 0"
+                );
+                let _ = writeln!(
+                    thunk,
+                    "  %closure_env = extractvalue {callable_ty} %callable, 1"
+                );
+                let mut loaded_args = Vec::with_capacity(env_slots.len() + 1);
+                loaded_args.push("ptr %closure_env".to_owned());
+                for (index, (slot_offset, arg)) in env_slots.iter().enumerate() {
+                    let slot = format!("%env_arg{index}");
+                    let value = format!("%arg{index}");
+                    let _ = writeln!(
+                        thunk,
+                        "  {slot} = getelementptr i8, ptr %env, i64 {slot_offset}"
+                    );
+                    let _ = writeln!(
+                        thunk,
+                        "  {value} = load {}, ptr {slot}, align {}",
+                        arg.llvm_ty, arg.align
+                    );
+                    loaded_args.push(format!("{} {value}", arg.llvm_ty));
+                }
+                let loaded_args = loaded_args.join(", ");
+                if result_void {
+                    let _ = writeln!(thunk, "  call void %closure_code({loaded_args})");
+                } else {
+                    let _ = writeln!(
+                        thunk,
+                        "  %result = call {return_llvm_ty} %closure_code({loaded_args})"
+                    );
+                }
+                // 闭包环境由任务帧持有（E-04 复制进来的 callable 副本），
+                // 任务结束时在这里释放，恰好一次。
+                thunk.push_str("  call void @free(ptr %closure_env)\n");
+                if !result_void {
+                    let _ = writeln!(
+                        thunk,
+                        "  store {return_llvm_ty} %result, ptr %out, align {out_align}"
+                    );
+                }
+                thunk.push_str("  ret void\n}\n");
+                thunk
+            });
         let word = self.emitter.input.platform.abi_word_ty();
         if attach_to_scope {
             let _ = writeln!(
