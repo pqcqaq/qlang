@@ -1444,7 +1444,7 @@ fn empty() -> String {
 fn hir_payload(hir: *mut U8, ast: *mut U8) -> String {
     var writer: Line = line_new()
     writer.u16(HIR_WIRE_VERSION)
-    writer.u32(hir_entry_len(hir, hir_arena_item()))
+    writer.u32(hir_module_items_count(hir))
     writer.u32(hir_entry_len(hir, hir_arena_type()))
     writer.u32(hir_entry_len(hir, hir_arena_block()))
     writer.u32(hir_entry_len(hir, hir_arena_stmt()))
@@ -1481,8 +1481,9 @@ fn hir_payload(hir: *mut U8, ast: *mut U8) -> String {
         index = index + 1
     }
     index = 0
-    while index < hir_entry_len(hir, hir_arena_item()) {
-        writer.item(hir, ast, index)
+    while index < hir_module_items_count(hir) {
+        let item: Int = hir_module_item_at(hir, index)
+        writer.item(hir, ast, item)
         index = index + 1
     }
     index = 0
