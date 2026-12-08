@@ -20,6 +20,7 @@ use std.out.Line as Line
 use std.out.line_new as line_new
 use selfhost.frontend.ast.arena_binary_op_name as arena_binary_op_name
 use selfhost.frontend.ast.arena_unary_op_name as arena_unary_op_name
+use selfhost.frontend.ast_dump.ast_stage_records as ast_stage_records
 use selfhost.frontend.ast_dump.lines_close as lines_close
 use selfhost.frontend.ast_dump.lines_open as lines_open
 use selfhost.frontend.ast_dump.node_records as ast_node_records
@@ -298,25 +299,31 @@ pub fn hir_records(hir: *mut U8, ast_arena: *mut U8, source: String) -> String {
 
 /// Lex, parse and lower `source`, then dump the resulting HIR module.
 ///
-/// Returns the empty string when the lexer/parser rejected the source (the AST
-/// stage owns those diagnostics) or when lowering fails; it never holds the
-/// `FILE` / `META` / `END` framing the driver owns.
+/// A lexer/parser rejection renders the same `DIAG` records the AST stage owns,
+/// so the `hir` stage reports errors instead of an empty body. An empty string
+/// means lowering failed; it never holds the `FILE` / `META` / `END` framing the
+/// driver owns.
 pub fn hir_stage_records(source: String, interface_mode: Bool) -> String {
     let parser: *mut U8 = parser_new(source, interface_mode)
     parser_run(parser)
     let empty_handle: *mut U8 = none
     if !parser_ok(parser) {
+        let diagnostics: String = ast_stage_records(source, interface_mode)
         parser_free(parser)
-        return ""
+        return diagnostics
     }
     let arena: *mut U8 = parser_arena(parser)
     let hir: *mut U8 = lower_module(parser)
-    parser_free(parser)
     if hir == empty_handle {
+        parser_free(parser)
         return ""
     }
+    // The walker resolves the AST subtrees the HIR keeps by id, so `arena` must
+    // stay alive until the records are rendered: freeing the parser first would
+    // release the arena mid-walk and crash.
     let records: String = hir_records(hir, arena, source)
     hir_module_free(hir)
+    parser_free(parser)
     return records
 }
 

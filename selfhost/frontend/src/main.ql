@@ -375,12 +375,18 @@ fn emit_hir(relative: String, source: String, stage: String, out_dir: String, ha
     let interface_mode: Bool = relative.ends_with(".qi")
     let records: String = hir_stage_records(source, interface_mode)
     let record_total: Int = ast_record_lines(records)
-    let nodes: Int = record_total
+    var errors: Int = 0
+    var nodes: Int = 0
+    if ast_records_are_diags(records) {
+        errors = record_total
+    } else {
+        nodes = record_total
+    }
     var mode: String = mode_source()
     if interface_mode {
         mode = mode_interface()
     }
-    let counts: String = counts_summary(line_count(source), 0, 0, 0, nodes)
+    let counts: String = counts_summary(line_count(source), 0, 0, errors, nodes)
     let status: Int = deliver(relative, source, mode, stage, counts, records, out_dir, has_out, expect_path, has_expect)
     let freed_records: Int = free_string(records)
     let freed_counts: Int = free_string(counts)
