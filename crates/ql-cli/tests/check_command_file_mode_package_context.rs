@@ -132,7 +132,12 @@ fn main() -> Int {
     let checked_dir = temp.path().join("root");
 
     let mut command = ql_command(&workspace_root);
-    command.arg("check").arg(&checked_dir);
+    // Directory scans skip `tests/ui` unless the caller asks for the negatives;
+    // this test is about the package context, so ask for them explicitly.
+    command
+        .arg("check")
+        .arg("--include-ui-negatives")
+        .arg(&checked_dir);
     let output = run_command_capture(
         &mut command,
         "`ql check` a negative fixture inside a package",

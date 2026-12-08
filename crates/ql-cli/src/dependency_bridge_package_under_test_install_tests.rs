@@ -162,13 +162,14 @@ fn package_under_test_install_includes_builtin_extend_method_forwarders() {
     let rendered = install("app", &root_source_module, &bridge_modules);
     let declarations = rendered.declarations;
     // `use app.String.size` binds the method by its bare name as well as by
-    // member, so the section holds exactly the forwarding `extend` block and the
-    // free forwarder a bare `size(text)` names, in that order.
+    // member, so the rendered declarations hold three sections in order: the
+    // `extern "c"` symbol declaration, the forwarding `extend` block, and the
+    // free forwarder that a bare `size(text)` names.
     let groups = declarations.split("\n\n").collect::<Vec<_>>();
     assert_eq!(
         groups.len(),
-        2,
-        "a package-under-test builtin `extend` method needs the forwarding `extend` block and the bare-name forwarder, got: {declarations}"
+        3,
+        "a package-under-test builtin `extend` method renders the extern declaration, the forwarding `extend` block and the bare-name forwarder, got: {declarations}"
     );
     assert!(
         groups[0].contains(
@@ -178,20 +179,20 @@ fn package_under_test_install_includes_builtin_extend_method_forwarders() {
         groups[0]
     );
     assert!(
-        groups[0].contains("extend String {"),
+        groups[1].contains("extend String {"),
         "the forwarder is an `extend` block on the same builtin receiver type, got: {}",
-        groups[0]
+        groups[1]
     );
     assert!(
-        groups[1].starts_with("fn size(bridge_receiver: String) -> Int {"),
+        groups[2].starts_with("fn size(bridge_receiver: String) -> Int {"),
         "the bare-name forwarder is a free function of the imported name, got: {}",
-        groups[1]
+        groups[2]
     );
     assert!(
-        groups[1]
+        groups[2]
             .contains("return __ql_bridge_method_app_String_size(unsafe { &bridge_receiver })"),
         "the bare-name forwarder calls the same exported symbol, got: {}",
-        groups[1]
+        groups[2]
     );
 }
 
