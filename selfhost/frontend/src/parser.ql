@@ -4304,6 +4304,8 @@ fn can_start_expr_kind(kind: TokenKind) -> Bool {
         TokenKind.Bang => true,
         TokenKind.Tilde => true,
         TokenKind.Minus => true,
+        TokenKind.Star => true,
+        TokenKind.Amp => true,
         _ => false,
     }
 }
