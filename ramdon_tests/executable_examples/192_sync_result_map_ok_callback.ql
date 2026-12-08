@@ -41,7 +41,7 @@ fn map_ok[T, U](value: Result[T, Int], transform: (T) -> U) -> Result[U, Int] {
 
 // 捕获定长数组的回调：乘以捕获数组里的因子。
 fn scale(value: Int, factors: [Int; 2]) -> Int {
-    return value * factors[1]
+    return value * factors[0]
 }
 
 // 捕获标量的回调：把 payload 加上捕获的 base。

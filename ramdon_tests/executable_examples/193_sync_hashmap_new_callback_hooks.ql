@@ -78,7 +78,7 @@ impl CallbackTable {
 fn main() -> Int {
     // 四个 hook 各自捕获标量：hash 加 seed、相等看 width、释放偏置 bias。
     let seed: Int = 100
-    let width: Int = 2
+    let width: Int = 4
     let bias: Int = 5
     let table: CallbackTable = CallbackTable.new(3, (key: Int) => key + seed, (left: Int, right: Int) => (left - right) * (left - right) <= width, (key: Int) => key + bias, (value: Int) => value - bias)
 

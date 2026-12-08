@@ -47,7 +47,7 @@ fn add_base(value: Int, base: Int) -> Int {
 
 // 捕获定长数组的回调：乘以捕获数组里的因子。
 fn scale(value: Int, factors: [Int; 2]) -> Int {
-    return value * factors[1]
+    return value * factors[0]
 }
 
 // None 路径的守卫：回调若真的被调用就 exit(code)。`exit` 是 `Never`，尾表达式
