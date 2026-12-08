@@ -11,14 +11,14 @@
 // Exit codes: 0 when every requested file was rendered, 1 on a usage or input
 // failure. A diagnostic record is data; it does not by itself fail the run.
 //
-// The `tokens`, `span`, and `ast` stages exist in this slice: `tokens` renders
-// the lexer's trivia, token, and diagnostic records, `span` renders the line
-// table, and `ast` renders the parser arena. The later stages stay stubs until
-// their implementations land.
+// 本切片已实现四个阶段：`tokens` 渲染词法 trivia/token/诊断记录，`span` 渲染行表，
+// `ast` 渲染解析器 arena，`hir` 把解析后的 arena lowering 成 HIR arena 再渲染。
+// 词法/语法被拒时 `hir` 不产记录，那些 `DIAG` 记录属于 `ast` 阶段。
 
 use selfhost.frontend.ast_dump.ast_stage_records as ast_stage_records
 use selfhost.frontend.ast_dump.record_lines as ast_record_lines
 use selfhost.frontend.ast_dump.records_are_diags as ast_records_are_diags
+use selfhost.frontend.hir_dump.hir_stage_records as hir_stage_records
 use selfhost.frontend.dump.counts_summary as counts_summary
 use selfhost.frontend.dump.diag_record as diag_record
 use selfhost.frontend.dump.document as document
@@ -66,7 +66,7 @@ fn byte_or(text: String, index: Int) -> Int {
 
 fn print_usage() -> Int {
     write_line("usage: qlf --stage <tokens|span|ast|hir> [--out DIR] <file>...")
-    write_line("  this scaffold slice renders the `tokens`, `span`, and `ast` stages only")
+    write_line("  this slice renders the `tokens`, `span`, `ast`, and `hir` stages")
     write_line("  exit: 0 success, 1 usage or input failure")
     return EXIT_OK
 }
@@ -79,6 +79,9 @@ fn stage_supported(stage: String) -> Bool {
         return true
     }
     if stage == "ast" {
+        return true
+    }
+    if stage == "hir" {
         return true
     }
     return false
@@ -284,8 +287,33 @@ fn emit_ast(relative: String, source: String, stage: String, out_dir: String, ha
     return status
 }
 
+/// `hir` 阶段：词法+语法解析 `source`，lowering 后渲染 HIR 记录。
+///
+/// 词法/语法被拒（`DIAG` 记录归 `ast` 阶段）或 lowering 失败时阶段入口返回空串，
+/// 于是被拒文件只渲染零记录 `META` 计数。模式与 `ast` 阶段一样跟随扩展名。
+/// `source` 在此释放，`stage` 归调用方。
+fn emit_hir(relative: String, source: String, stage: String, out_dir: String, has_out: Bool) -> Int {
+    let interface_mode: Bool = relative.ends_with(".qi")
+    let records: String = hir_stage_records(source, interface_mode)
+    let record_total: Int = ast_record_lines(records)
+    let nodes: Int = record_total
+    var mode: String = mode_source()
+    if interface_mode {
+        mode = mode_interface()
+    }
+    let counts: String = counts_summary(line_count(source), 0, 0, 0, nodes)
+    let status: Int = deliver(relative, source, mode, stage, counts, records, out_dir, has_out)
+    let freed_records: Int = free_string(records)
+    let freed_counts: Int = free_string(counts)
+    let freed_source: Int = free_string(source)
+    return status
+}
+
 /// Render one source file. `source` is released here; the caller keeps `stage`.
 fn emit_file(relative: String, source: String, stage: String, out_dir: String, has_out: Bool) -> Int {
+    if stage == "hir" {
+        return emit_hir(relative, source, stage, out_dir, has_out)
+    }
     if stage == "ast" {
         return emit_ast(relative, source, stage, out_dir, has_out)
     }

@@ -56,6 +56,9 @@ use selfhost.frontend.ast_dump.ast_stage_records as ast_dump_ast_stage_records
 use selfhost.frontend.ast_dump.node_records as ast_dump_node_records
 use selfhost.frontend.ast_dump.record_lines as ast_dump_record_lines
 use selfhost.frontend.ast_dump.records_are_diags as ast_dump_records_are_diags
+use selfhost.frontend.hir_dump.hir_records as hir_dump_records
+use selfhost.frontend.hir_dump.hir_stage_records as hir_dump_stage_records
+use selfhost.frontend.lower.lower_module as lower_lower_module
 use selfhost.frontend.dump.normalize_relative as dump_normalize_relative
 use std.option.Option as Option
 use std.string.StringView as StringView
@@ -1155,4 +1158,24 @@ pub fn type_parser_error_end(handle: *mut U8, index: Int) -> Int {
 /// Diagnostic message by index (caller frees it).
 pub fn type_parser_error_message(handle: *mut U8, index: Int) -> String {
     return pt_impl_error_message(handle, index)
+}
+
+// ---- HIR stage（H1b：lowering 与 dump） ------------------------------------
+
+/// 把已解析的模块 lowering 成新的 HIR 模块；解析失败或 lowering 中止时返回 `none`。
+/// 调用方用 `hir_module_free` 释放结果。
+pub fn lower_module(parser: *mut U8) -> *mut U8 {
+    return lower_lower_module(parser)
+}
+
+/// 把已 lowering 的 HIR 模块渲染成 QLFE `NODE`/`DIAG`/`LOCAL` 记录。
+/// `ast_arena` 是 HIR 引用的解析器 arena（package/use/path 子树仍是 AST id）。调用方拥有返回文本。
+pub fn hir_records(hir: *mut U8, ast_arena: *mut U8, source: String) -> String {
+    return hir_dump_records(hir, ast_arena, source)
+}
+
+/// 渲染 `source` 的 `hir` 阶段记录块；词法/语法被拒（诊断归 `ast` 阶段）或 lowering
+/// 失败时返回空串。调用方拥有返回文本。
+pub fn hir_stage_records(source: String, interface_mode: Bool) -> String {
+    return hir_dump_stage_records(source, interface_mode)
 }
