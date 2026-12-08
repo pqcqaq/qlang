@@ -3,11 +3,16 @@
 # Format, one entry per line (pipe-separated, fields trimmed):
 #     <repo-relative path> | <tokens|span|ast|hir> | <sha256 of the qlang dump> | <reason> | <approver>
 #
-# Rules:
-#   * only the lead may approve an entry; this file is consumed by
-#     tools/frontend-diff.ps1, never edited by it;
-#   * the exemption only applies when path + stage + qlang dump sha256 all match
-#     -- a stale sha256 is a hard error, so an old entry cannot mask a new diff;
-#   * the table MUST be empty when B1 closes (plan section 4.5).
+# Semantics (what the harness actually enforces):
+#   * `path` must be one of the 853 frozen corpus entries (tools/frontend-corpus.txt);
+#   * `stage` is a single stage name -- `all` or a stage list is invalid;
+#   * `sha256` is the sha256 of the QLANG-side dump (report field `qlangSha`),
+#     NOT the oracle-side dump; stale/case-wrong hex is a hard error;
+#   * an entry only applies when path + stage + qlang sha256 all match, and it only
+#     exempts a `diff` result (it never hides an infrastructure `error`);
+#   * reads are strict: the file must be LF-only UTF-8 without BOM, otherwise the
+#     integrity check fails and the run is refused;
+#   * only the lead may approve an entry; the script never edits this file.
 #
-# The table is empty today: no exemptions have been requested.
+# The table MUST be empty when B1 closes (plan section 4.5). Current state:
+# 0 entries -- no exemption has been requested or approved.

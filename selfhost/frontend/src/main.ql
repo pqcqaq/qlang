@@ -2,18 +2,30 @@
 //
 // This module is the executable entry point of `selfhost/frontend`. It parses
 // the stage-driver command line, renders QLFE records through
-// `selfhost.frontend.dump`, and writes the dump to stdout or to the `--out`
-// artifact file.
+// `selfhost.frontend.dump`, and writes the dump to stdout, to the `--out`
+// artifact file, or compares it against an `--expect` golden dump.
 //
 // Usage:
-//   qlf --stage <tokens|span|ast|hir> [--out DIR] <file>...
+//   qlf [--stage <tokens|span|ast|hir>] [--root DIR] [--out DIR]
+//       [--expect FILE] <file>...
 //
-// Exit codes: 0 when every requested file was rendered, 1 on a usage or input
-// failure. A diagnostic record is data; it does not by itself fail the run.
+// `--root` is the repository (or corpus) root that relative inputs, absolute
+// inputs, and `--out` artifact names are resolved against; it defaults to the
+// current directory. Absolute inputs are accepted as long as they sit under the
+// root: the input is mapped back to its root-relative spelling, so every `FILE`
+// record and every artifact name stays relative and `--out` never receives an
+// absolute path (that used to write a 0-byte file named after the drive letter).
 //
-// 本切片已实现四个阶段：`tokens` 渲染词法 trivia/token/诊断记录，`span` 渲染行表，
+// Exit codes: 0 when every requested file was rendered (and matched `--expect`
+// when given), 1 when a rendered dump differs from its `--expect` golden file,
+// 2 on a usage error or an unsupported stage, 3 when an input cannot be read or
+// resolved under `--root` (or `--expect` cannot be read). A diagnostic record is
+// data; it does not by itself fail the run.
+//
+// 本切片实现四个阶段：`tokens` 渲染词法 trivia/token/诊断记录，`span` 渲染行表，
 // `ast` 渲染解析器 arena，`hir` 把解析后的 arena lowering 成 HIR arena 再渲染。
-// 词法/语法被拒时 `hir` 不产记录，那些 `DIAG` 记录属于 `ast` 阶段。
+// 词法/语法被拒时 `hir` 不产记录，那些 `DIAG` 记录属于 `ast` 阶段；`--expect`
+// 只与单个 golden dump 比对，`--root` 把绝对输入映射回仓库相对拼写。
 
 use selfhost.frontend.ast_dump.ast_stage_records as ast_stage_records
 use selfhost.frontend.ast_dump.record_lines as ast_record_lines
@@ -22,11 +34,14 @@ use selfhost.frontend.hir_dump.hir_stage_records as hir_stage_records
 use selfhost.frontend.dump.counts_summary as counts_summary
 use selfhost.frontend.dump.diag_record as diag_record
 use selfhost.frontend.dump.document as document
+use selfhost.frontend.dump.is_absolute_path as is_absolute_path
 use selfhost.frontend.dump.mode_interface as mode_interface
 use selfhost.frontend.dump.mode_source as mode_source
 use selfhost.frontend.dump.normalize_relative as normalize_relative
 use selfhost.frontend.dump.out_path as out_path
+use selfhost.frontend.dump.path_under_root as path_under_root
 use selfhost.frontend.dump.sha256_hex as sha256_hex
+use selfhost.frontend.dump.strip_trailing_separators as strip_trailing_separators
 use selfhost.frontend.dump.tok_record as tok_record
 use selfhost.frontend.dump.triv_record as triv_record
 use selfhost.frontend.lexer.LexOutput as LexOutput
@@ -37,8 +52,10 @@ use selfhost.frontend.span.locate_text as locate_text
 use selfhost.frontend.token.token_kind_name as token_kind_name
 use std.env.args as env_args
 use std.env.Args as Args
+use std.env.cwd as env_cwd
 use std.io.free_string as free_string
 use std.io.IoError as IoError
+use std.io.join_path as join_path
 use std.io.read_file as read_file
 use std.io.write_file as write_file
 use std.option.Option as Option
@@ -51,9 +68,17 @@ use std.result.Result as Result
 use std.string.String.{byte_at, len, starts_with, view}
 use std.string.String.ends_with as ends_with
 
+/// Nothing failed: every requested dump was rendered, or matched `--expect`.
 const EXIT_OK: Int = 0
 
-const EXIT_FAILURE: Int = 1
+/// A rendered dump differs from the `--expect` golden file.
+const EXIT_DIFF: Int = 1
+
+/// The command line is malformed, or the requested stage is unavailable.
+const EXIT_USAGE: Int = 2
+
+/// An input could not be read, resolved under `--root`, or written.
+const EXIT_IO: Int = 3
 
 /// Byte value at `index`, or 0 when the offset is outside the string.
 fn byte_or(text: String, index: Int) -> Int {
@@ -65,9 +90,13 @@ fn byte_or(text: String, index: Int) -> Int {
 }
 
 fn print_usage() -> Int {
-    write_line("usage: qlf --stage <tokens|span|ast|hir> [--out DIR] <file>...")
-    write_line("  this slice renders the `tokens`, `span`, `ast`, and `hir` stages")
-    write_line("  exit: 0 success, 1 usage or input failure")
+    write_line("usage: qlf [--stage <tokens|span|ast|hir>] [--root DIR] [--out DIR]")
+    write_line("           [--expect FILE] <file>...")
+    write_line("  --stage   dump stage; default tokens (tokens, span, ast, hir are implemented)")
+    write_line("  --root    repository root for inputs and artifacts; default .")
+    write_line("  --out     write each <root-relative path>.qlfe under DIR")
+    write_line("  --expect  compare one rendered dump with a golden .qlfe file")
+    write_line("  exit: 0 success, 1 difference, 2 usage/unsupported, 3 input/output error")
     return EXIT_OK
 }
 
@@ -91,7 +120,13 @@ fn is_flag(text: String) -> Bool {
     if text == "--stage" {
         return true
     }
+    if text == "--root" {
+        return true
+    }
     if text == "--out" {
+        return true
+    }
+    if text == "--expect" {
         return true
     }
     return false
@@ -150,7 +185,7 @@ fn span_records(source: String) -> String {
 /// token becomes a `TOK` row (the final `Eof` token carries `eof="1"`) and every
 /// lexical error becomes one `DIAG` row after the token stream, numbered
 /// `E-LEX-N` from one. `source` is released here; the caller keeps `stage`.
-fn emit_tokens(relative: String, source: String, stage: String, out_dir: String, has_out: Bool) -> Int {
+fn emit_tokens(relative: String, source: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool) -> Int {
     var output: LexOutput = lex_new()
     let token_total: Int = output.lex_all(source.view())
     let trivia_total: Int = output.trivia_count()
@@ -218,7 +253,7 @@ fn emit_tokens(relative: String, source: String, stage: String, out_dir: String,
     let records: String = builder.finish()
     let counts: String = counts_summary(line_count(source), token_total, trivia_total, error_total, 0)
     output.free()
-    let status: Int = deliver(relative, source, mode_source(), stage, counts, records, out_dir, has_out)
+    let status: Int = deliver(relative, source, mode_source(), stage, counts, records, out_dir, has_out, expect_path, has_expect)
     let freed_records: Int = free_string(records)
     let freed_counts: Int = free_string(counts)
     let freed_source: Int = free_string(source)
@@ -228,24 +263,50 @@ fn emit_tokens(relative: String, source: String, stage: String, out_dir: String,
 fn stdout_status(written: Option[Int]) -> Int {
     return match written {
         Option.Some(_) => EXIT_OK,
-        Option.None => EXIT_FAILURE,
+        Option.None => EXIT_IO,
     }
 }
 
 fn written_status(written: Result[Int, IoError]) -> Int {
     return match written {
         Result.Ok(_) => EXIT_OK,
-        Result.Err(_) => EXIT_FAILURE,
+        Result.Err(_) => EXIT_IO,
     }
 }
 
-/// Render one dump and deliver it to stdout or to its `--out` artifact.
+/// `EXIT_OK` when `rendered` is byte-identical to `expected` (`expected` is
+/// released here); `EXIT_DIFF` otherwise.
+fn compare_expected_text(expected: String, rendered: String) -> Int {
+    var status: Int = EXIT_DIFF
+    if rendered == expected {
+        status = EXIT_OK
+    }
+    let freed_expected: Int = free_string(expected)
+    return status
+}
+
+/// Compare `rendered` against the `--expect` golden dump read from `path`.
+fn compare_with_golden(path: String, rendered: String) -> Int {
+    return match read_file(path) {
+        Result.Ok(expected) => compare_expected_text(expected, rendered),
+        Result.Err(_) => report_unreadable(path),
+    }
+}
+
+/// Render one dump and deliver it to stdout, to its `--out` artifact, or to the
+/// `--expect` golden comparison (only one of the three is active).
 ///
 /// `mode` is the dump's parsing mode (`source` or `interface`); the caller owns
 /// the string and keeps it alive for the call, as with `stage`.
-fn deliver(relative: String, source: String, mode: String, stage: String, counts: String, records: String, out_dir: String, has_out: Bool) -> Int {
+fn deliver(relative: String, source: String, mode: String, stage: String, counts: String, records: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool) -> Int {
     let digest: String = sha256_hex(source)
     let rendered: String = document(relative, digest, mode, stage, counts, records)
+    let freed_digest: Int = free_string(digest)
+    if has_expect {
+        let status: Int = compare_with_golden(expect_path, rendered)
+        let freed_rendered: Int = free_string(rendered)
+        return status
+    }
     if has_out {
         let target: String = out_path(out_dir, relative)
         let written: Result[Int, IoError] = write_file(target, rendered)
@@ -264,7 +325,7 @@ fn deliver(relative: String, source: String, mode: String, stage: String, counts
 /// errors, not nodes, and stay data like the `tokens` stage's diagnostics. The
 /// mode follows the input extension, matching the reference driver. `source` is
 /// released here; the caller keeps `stage`.
-fn emit_ast(relative: String, source: String, stage: String, out_dir: String, has_out: Bool) -> Int {
+fn emit_ast(relative: String, source: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool) -> Int {
     let interface_mode: Bool = relative.ends_with(".qi")
     let records: String = ast_stage_records(source, interface_mode)
     let record_total: Int = ast_record_lines(records)
@@ -280,7 +341,7 @@ fn emit_ast(relative: String, source: String, stage: String, out_dir: String, ha
         mode = mode_interface()
     }
     let counts: String = counts_summary(line_count(source), 0, 0, errors, nodes)
-    let status: Int = deliver(relative, source, mode, stage, counts, records, out_dir, has_out)
+    let status: Int = deliver(relative, source, mode, stage, counts, records, out_dir, has_out, expect_path, has_expect)
     let freed_records: Int = free_string(records)
     let freed_counts: Int = free_string(counts)
     let freed_source: Int = free_string(source)
@@ -310,23 +371,41 @@ fn emit_hir(relative: String, source: String, stage: String, out_dir: String, ha
 }
 
 /// Render one source file. `source` is released here; the caller keeps `stage`.
-fn emit_file(relative: String, source: String, stage: String, out_dir: String, has_out: Bool) -> Int {
+fn emit_file(relative: String, source: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool) -> Int {
     if stage == "hir" {
-        return emit_hir(relative, source, stage, out_dir, has_out)
+        return emit_hir(relative, source, stage, out_dir, has_out, expect_path, has_expect)
     }
     if stage == "ast" {
-        return emit_ast(relative, source, stage, out_dir, has_out)
+        return emit_ast(relative, source, stage, out_dir, has_out, expect_path, has_expect)
     }
     if stage == "span" {
         let records: String = span_records(source)
         let counts: String = counts_summary(line_count(source), 0, 0, 0, 0)
-        let status: Int = deliver(relative, source, mode_source(), "span", counts, records, out_dir, has_out)
+        let status: Int = deliver(relative, source, mode_source(), "span", counts, records, out_dir, has_out, expect_path, has_expect)
         let freed_records: Int = free_string(records)
         let freed_counts: Int = free_string(counts)
         let freed_source: Int = free_string(source)
         return status
     }
-    return emit_tokens(relative, source, stage, out_dir, has_out)
+    return emit_tokens(relative, source, stage, out_dir, has_out, expect_path, has_expect)
+}
+
+/// Render the `hir` stage: lower the parsed arena to HIR, print its QLFE records.
+fn emit_hir(relative: String, source: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool) -> Int {
+    let interface_mode: Bool = relative.ends_with(".qi")
+    let records: String = hir_stage_records(source, interface_mode)
+    let record_total: Int = ast_record_lines(records)
+    let nodes: Int = record_total
+    var mode: String = mode_source()
+    if interface_mode {
+        mode = mode_interface()
+    }
+    let counts: String = counts_summary(line_count(source), 0, 0, 0, nodes)
+    let status: Int = deliver(relative, source, mode, stage, counts, records, out_dir, has_out, expect_path, has_expect)
+    let freed_records: Int = free_string(records)
+    let freed_counts: Int = free_string(counts)
+    let freed_source: Int = free_string(source)
+    return status
 }
 
 fn report_unreadable(relative: String) -> Int {
@@ -336,15 +415,116 @@ fn report_unreadable(relative: String) -> Int {
     let message: String = builder.finish()
     write_line(message)
     let freed_message: Int = free_string(message)
-    return EXIT_FAILURE
+    return EXIT_IO
 }
 
-fn run_one(text: String, stage: String, out_dir: String, has_out: Bool) -> Int {
-    let relative: String = normalize_relative(text)
-    return match read_file(relative) {
-        Result.Ok(source) => emit_file(relative, source, stage, out_dir, has_out),
+/// The absolute, `/`-spelled working directory, or `""` when it is unknown.
+fn cwd_root() -> String {
+    return match env_cwd() {
+        Option.Some(directory) => take_normalized(directory),
+        Option.None => "",
+    }
+}
+
+/// Normalize `directory` to `/` spelling and release it: `cwd()` hands back an
+/// owned block and the caller here owns it.
+fn take_normalized(directory: String) -> String {
+    let slashed: String = normalize_relative(directory)
+    let freed_directory: Int = free_string(directory)
+    return slashed
+}
+
+/// The absolute, `/`-spelled form of `--root` without a trailing separator.
+///
+/// `.` (the default) and the empty string mean the working directory; a
+/// relative root is resolved against the working directory.
+fn absolute_root(root: String) -> String {
+    let slashed: String = normalize_relative(root)
+    let clean: String = strip_trailing_separators(slashed)
+    let freed_slashed: Int = free_string(slashed)
+    if clean == "" || clean == "." {
+        let freed_clean: Int = free_string(clean)
+        return cwd_root()
+    }
+    if is_absolute_path(clean) {
+        return clean
+    }
+    let base: String = cwd_root()
+    let joined: String = join_path(base, clean)
+    let freed_base: Int = free_string(base)
+    let freed_clean: Int = free_string(clean)
+    return joined
+}
+
+/// Resolve one command line input against `root_base` (absolute, `/`-spelled).
+///
+/// Relative inputs keep their normalized spelling; absolute inputs are mapped
+/// back under the root so every `FILE` record and artifact name stays relative.
+/// `None` means the input escapes `--root` and must not be rendered (writing it
+/// would let an absolute path reach `--out`, which used to yield the 0-byte
+/// drive-letter file).
+fn resolve_input(text: String, root_base: String) -> Option[String] {
+    let normalized: String = normalize_relative(text)
+    if !is_absolute_path(normalized) {
+        return Option.Some(normalized)
+    }
+    let relative: Option[String] = path_under_root(normalized, root_base)
+    let freed_normalized: Int = free_string(normalized)
+    return relative
+}
+
+fn report_outside_root(text: String) -> Int {
+    var builder: Line = line_new()
+    builder.text("qlf: input is outside --root: ")
+    builder.text(text)
+    let message: String = builder.finish()
+    write_line(message)
+    let freed_message: Int = free_string(message)
+    return EXIT_IO
+}
+
+/// Read and render one resolved input; `relative` and `full` are released here.
+fn render_resolved(relative: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool, root_base: String) -> Int {
+    let full: String = join_path(root_base, relative)
+    let status: Int = match read_file(full) {
+        Result.Ok(source) => emit_file(relative, source, stage, out_dir, has_out, expect_path, has_expect),
         Result.Err(_) => report_unreadable(relative),
     }
+    let freed_full: Int = free_string(full)
+    let freed_relative: Int = free_string(relative)
+    return status
+}
+
+fn run_one(text: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool, root_base: String) -> Int {
+    let resolved: Option[String] = resolve_input(text, root_base)
+    return match resolved {
+        Option.Some(relative) => render_resolved(relative, stage, out_dir, has_out, expect_path, has_expect, root_base),
+        Option.None => report_outside_root(text),
+    }
+}
+
+/// Combine two per-file exit codes: an I/O failure dominates a difference, and
+/// success never overrides either.
+fn merge_status(current: Int, next: Int) -> Int {
+    if next == EXIT_OK {
+        return current
+    }
+    if current == EXIT_IO || next == EXIT_IO {
+        return EXIT_IO
+    }
+    return next
+}
+
+/// Report a recognized but not yet implemented stage (`hir`) and exit usage.
+fn report_unavailable(stage: String) -> Int {
+    var builder: Line = line_new()
+    builder.text("qlf: stage '")
+    builder.text(stage)
+    builder.text("' is not available yet; supported stages: tokens, span, ast")
+    let message: String = builder.finish()
+    write_line(message)
+    let freed_message: Int = free_string(message)
+    return EXIT_USAGE
 }
 
 fn main(argc: Int, argv: *mut *mut U8) -> Int {
@@ -353,17 +533,45 @@ fn main(argc: Int, argv: *mut *mut U8) -> Int {
     var stage: String = "tokens"
     var out_dir: String = ""
     var has_out: Bool = false
+    var root: String = "."
+    var expect_path: String = ""
+    var has_expect: Bool = false
     var wants_help: Bool = false
+    var usage_bad: Bool = false
+    var inputs: Int = 0
     var index: Int = 1
     while index < total {
         let text: String = arg_at(view, index)
         if text == "--stage" {
-            stage = arg_at(view, index + 1)
-            index = index + 1
+            if index + 1 >= total {
+                usage_bad = true
+            } else {
+                stage = arg_at(view, index + 1)
+                index = index + 1
+            }
         } else if text == "--out" {
-            out_dir = arg_at(view, index + 1)
-            has_out = true
-            index = index + 1
+            if index + 1 >= total {
+                usage_bad = true
+            } else {
+                out_dir = arg_at(view, index + 1)
+                has_out = true
+                index = index + 1
+            }
+        } else if text == "--root" {
+            if index + 1 >= total {
+                usage_bad = true
+            } else {
+                root = arg_at(view, index + 1)
+                index = index + 1
+            }
+        } else if text == "--expect" {
+            if index + 1 >= total {
+                usage_bad = true
+            } else {
+                expect_path = arg_at(view, index + 1)
+                has_expect = true
+                index = index + 1
+            }
         } else if text == "-h" {
             wants_help = true
         } else if text == "--help" {
@@ -371,7 +579,9 @@ fn main(argc: Int, argv: *mut *mut U8) -> Int {
         } else if text.starts_with("--") {
             print_usage()
             let freed_flag: Int = free_string(text)
-            return EXIT_FAILURE
+            return EXIT_USAGE
+        } else {
+            inputs = inputs + 1
         }
         let freed_arg: Int = free_string(text)
         index = index + 1
@@ -380,16 +590,37 @@ fn main(argc: Int, argv: *mut *mut U8) -> Int {
         print_usage()
         let freed_stage: Int = free_string(stage)
         let freed_out: Int = free_string(out_dir)
+        let freed_root: Int = free_string(root)
+        let freed_expect: Int = free_string(expect_path)
         return EXIT_OK
     }
-    if !stage_supported(stage) {
+    if usage_bad {
         print_usage()
         let freed_stage: Int = free_string(stage)
         let freed_out: Int = free_string(out_dir)
-        return EXIT_FAILURE
+        let freed_root: Int = free_string(root)
+        let freed_expect: Int = free_string(expect_path)
+        return EXIT_USAGE
     }
+    if !stage_supported(stage) {
+        report_unavailable(stage)
+        let freed_stage: Int = free_string(stage)
+        let freed_out: Int = free_string(out_dir)
+        let freed_root: Int = free_string(root)
+        let freed_expect: Int = free_string(expect_path)
+        return EXIT_USAGE
+    }
+    if has_expect && inputs > 1 {
+        write_line("qlf: --expect compares one rendered dump at a time")
+        let freed_stage: Int = free_string(stage)
+        let freed_out: Int = free_string(out_dir)
+        let freed_root: Int = free_string(root)
+        let freed_expect: Int = free_string(expect_path)
+        return EXIT_USAGE
+    }
+    let root_base: String = absolute_root(root)
     var files: Int = 0
-    var failures: Int = 0
+    var exit_status: Int = EXIT_OK
     var scan: Int = 1
     while scan < total {
         let text: String = arg_at(view, scan)
@@ -397,19 +628,22 @@ fn main(argc: Int, argv: *mut *mut U8) -> Int {
             scan = scan + 2
         } else {
             files = files + 1
-            failures = failures + run_one(text, stage, out_dir, has_out)
+            exit_status = merge_status(exit_status, run_one(text, stage, out_dir, has_out, expect_path, has_expect, root_base))
             scan = scan + 1
         }
         let freed_arg: Int = free_string(text)
     }
     let freed_stage: Int = free_string(stage)
     let freed_out: Int = free_string(out_dir)
+    let freed_root: Int = free_string(root)
+    let freed_expect: Int = free_string(expect_path)
+    let freed_base: Int = free_string(root_base)
     if files == 0 {
         print_usage()
-        return EXIT_FAILURE
+        return EXIT_USAGE
     }
-    if failures > 0 {
-        return EXIT_FAILURE
+    if exit_status != EXIT_OK {
+        return exit_status
     }
     return EXIT_OK
 }

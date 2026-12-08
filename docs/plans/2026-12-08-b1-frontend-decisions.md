@@ -16,7 +16,7 @@
 | DP2 | B1 是否允许 arena + `Int` id 表示 AST/HIR？ | **允许**。Rust 版 HIR 本身即 9 个 arena + 7 个 u32 Id；不做"Qlang 直接表达自引用递归 enum"的验收要求（`Box[T]` 存在但语料无自引用先例）。 |
 | DP3 | B1 验收是否排除非 ASCII 标识符/Unicode 空白？ | **排除**：语料实测标识符全 ASCII；harness 增加"全语料标识符必须 ASCII"断言；Unicode 标识符列为 B1.x。 |
 | DP4 | 是否新增 dev-only Rust crate `ql-frontend-oracle`？ | **允许**：唯一可行的逐字节参照物；不进发布产物，仅 dev/CI 用。 |
-| DP5 | 是否冻结 809 文件（+22 `.qi`）语料 sha256？ | **冻结**：`tools/frontend-corpus.txt` + `tools/frontend-corpus.lock`；`-Update` 仅 lead 批准后可改。 |
+| DP5 | 是否冻结 853 文件（831 `.ql` + 22 `.qi`）语料 sha256？（2026-12-08 实测重生成后为 853；旧口径 809/839 已过时） | **冻结**：`tools/frontend-corpus.txt` + `tools/frontend-corpus.lock`；`-Update` 仅 lead 批准后可改。 |
 
 ## 2. 执行顺序与分工
 
@@ -36,7 +36,7 @@
 | T1 | 42 组 parser 负例（`.stderr`） | token/ast 0 差异 + 诊断逐字节 0 差异 42/42 |
 | T2 | 236 个 codegen pass | ast/hir 0 差异 |
 | T3 | fixtures/codegen + ramdon_tests 子集 | ast/hir 0 差异 |
-| T4 | 全 809 `.ql` + 22 `.qi` | `-Stage all` 0 差异，无 known-diff 空表 |
+| T4 | 全 853 条语料（831 `.ql` + 22 `.qi`） | `-Stage all` 0 差异，无 known-diff 空表 |
 
 输出格式：`QLFE 1` 纯 ASCII 线性文本（`FILE/META/TRIV/TOK/NODE/DIAG/END` 行，结构化路径 `item.3.fn.block.2...`），见 plan §4；同一输入两次 sha256 必须相同。
 

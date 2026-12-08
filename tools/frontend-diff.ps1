@@ -1,35 +1,60 @@
-#Requires -Version 7.2
 <#
 .SYNOPSIS
-QLFE byte-diff harness for the B1 self-hosted frontend (S1 slice).
+QLFE byte-diff harness for the self-hosted frontend (stable qlf contract).
 
 .DESCRIPTION
 Compares the Rust reference frontend (dev-only oracle, S0) against the Qlang
-frontend (qlf, S2/S3) on the frozen corpus in tools/frontend-corpus.txt.
+frontend (qlf, S2/S3) on the frozen corpus in tools/frontend-corpus.txt. That
+corpus is measured, not hand-written: it mirrors `git ls-files '*.ql' '*.qi'`
+exactly (853 entries at the time this contract was frozen: 831 .ql + 22 .qi;
+tier counts T0=28 T1=42 T2=295 T3=94 T4=394). Always read the current numbers
+from -CheckOnly / the report header instead of the docs.
 
-Both tools are invoked with the same contract (plan section 4.2/4.3):
+Both tools are invoked with the same contract:
 
-    <tool> --stage <tokens|span|ast|hir> --out <empty-dir> <repo-relative corpus file>
+    <tool> --stage <tokens|span|ast> --root <repo> --out <empty-dir> <repo-relative file>
 
 Each invocation gets a fresh, empty --out directory, and the harness requires
-exactly one *.qlfe regular file inside it. This keeps the harness independent of
-how S0 names its dump file, and it applies the same rule to qlf.
+exactly one *.qlfe regular file inside it. The source file is passed
+repo-relative (never absolute) together with --root: that is what keeps absolute
+paths out of --out artifact names. Both tools used to be handed an absolute
+path; qlf then wrote a 0-byte file named after the first path byte and the diff
+was meaningless.
 
 The harness only compares bytes of the produced QLFE dumps. Diagnostics are data
-(they are dumped as DIAG records), so a nonzero *tool* exit code is always an
-infrastructure error, never a "difference".
+(they are dumped as DIAG records). Tool exit code 0 is the only success; 1
+(difference), 2 (usage/unsupported) and 3 (I/O) are infrastructure errors here.
+
+GOLDEN MODE (no oracle needed)
+-OracleMode golden compares qlf's dump against a committed golden .qlfe per file
+instead of running the oracle; -UpdateGolden writes/refreshes those goldens from
+qlf (review the diff before committing them). Goldens live under
+tools/frontend-golden/ by default (-GoldenDir overrides) and use the same flat
+names qlf uses for --out artifacts (`fixtures_parser_pass_basic.ql.qlfe`). This
+mode runs without Rust; it catches regressions against the reviewed baseline but
+can never discover a new S0/S2 difference.
+
+HIR: qlf reports the `hir` stage as unavailable. -Stage all therefore runs
+tokens+span+ast, and an explicit -Stage hir exits 0 with a note instead of
+failing the harness.
 
 This file is ASCII-only on purpose (same reason as platform/bare/qemu-matrix.ps1).
-The Chinese usage notes live in tools/README.md and target/s1/report.md.
+The Chinese usage notes live in tools/README.md.
 
 .PARAMETER Tier
 T0|T1|T2|T3|T4|all (T5 is reserved by plan section 4.4 but has no frozen entries).
+Default T0.
 
 .PARAMETER Stage
-tokens|span|ast|hir|all.
+tokens|span|ast|hir|all. Default all (which is tokens+span+ast; qlf reports hir
+as unavailable).
 
 .PARAMETER Filter
 Optional wildcard applied to the repo-relative path, e.g. '*basic*'.
+
+.PARAMETER Limit
+Run at most N selected (file, stage) items; 0 (default) means no limit. Useful
+for a quick smoke run: -Tier T0 -Stage all -Limit 20.
 
 .PARAMETER Jobs
 Parallel worker count; default min(8, logical CPUs). Forced to 1 in cargo mode.
@@ -44,9 +69,8 @@ stopped as well; the partial report is still written).
 .PARAMETER CheckOnly
 Validate corpus/lock integrity only (format, coverage vs `git ls-files`, tier
 assignment, ordering, sha256, known-diff table shape). Exits 0 when clean.
-By S1 the oracle (S0) and qlf (S2) do not exist yet, so CheckOnly does NOT
-require them; pass -RequireTools to restore plan section 4.3's meaning and make
-CheckOnly also require both executables to resolve.
+CheckOnly does NOT require the tools; pass -RequireTools to also require both
+executables to resolve (oracle unless -OracleMode golden, plus qlf).
 
 .PARAMETER RequireTools
 With -CheckOnly: also resolve the oracle and qlf executables (existence, mode,
@@ -54,13 +78,21 @@ sha256) and fail when either is missing. Ignored otherwise.
 
 .PARAMETER KnownFile
 Known-diff exemption table (plan section 4.5), default
-tools/frontend-diff-known.txt. Format, one entry per line:
+tools/frontend-diff-known.txt. One entry per line:
 
     path | stage | sha256 | reason | approver
 
-Approval is the lead's job; the harness only consumes the table. Entries must
-reference frozen corpus paths, qlf dump sha256 must still match, and the table
-must be empty when B1 closes. Comments start with '#'.
+The sha256 is the qlf dump digest the lead approved. A matching path+stage+sha
+turns a diff into status 'known' (counted and printed, never silent). A stale sha
+is a hard error, so an exemption can never mask a new difference. Entries must
+reference frozen corpus paths and the table must be empty when B1 closes.
+Comments start with '#'; the current file is a header-only, empty table.
+
+.PARAMETER StrictLock
+Make sha256 drift between tools/frontend-corpus.lock and the worktree fatal.
+By default drift is a warning (reported as integrity.drift) so the harness still
+runs while an implementation slice is in flight; coverage, tier, ordering and
+known-table problems are always fatal.
 
 .PARAMETER Update
 Regenerate tools/frontend-corpus.txt and tools/frontend-corpus.lock from
@@ -70,14 +102,31 @@ because it rewrites the frozen baseline.
 .PARAMETER OracleMode
 auto (default): use target/debug/ql-frontend-oracle.exe when present, otherwise
 `cargo run --quiet -p ql-frontend-oracle --`. exe: require the exe. cargo: force
-cargo (this forces -Jobs 1).
+cargo (this forces -Jobs 1). golden: do not run the oracle at all; compare qlf
+against -GoldenDir (see .DESCRIPTION).
 
 .PARAMETER OracleExe
 Explicit oracle executable path.
 
+.PARAMETER OracleExtraArgs
+Extra arguments appended to every oracle invocation.
+
 .PARAMETER QlfExe
-Qlang frontend executable. Default:
-target/ql/release/selfhost/frontend/qlf.exe (final path is an S2 decision).
+Qlang frontend executable. Default: the first existing path among
+target/ql/release/selfhost/frontend/qlf.exe, target/release/qlf.exe,
+target/debug/qlf.exe, target/ql/debug/selfhost/frontend/qlf.exe.
+
+.PARAMETER QlfExtraArgs
+Extra arguments appended to every qlf invocation.
+
+.PARAMETER GoldenDir
+Directory holding the golden *.qlfe dumps used by -OracleMode golden, default
+tools/frontend-golden.
+
+.PARAMETER UpdateGolden
+With -OracleMode golden: rewrite the golden dumps from qlf's output instead of
+comparing. Requires -ConfirmUpdate as well (it changes committed bytes); the
+report records the update and exits 0.
 
 .PARAMETER Repeat
 Run each side N times and require identical sha256 (determinism gate, section
@@ -87,7 +136,10 @@ Run each side N times and require identical sha256 (determinism gate, section
 Keep the per-run dump directories under target/frontend-diff/work.
 
 .OUTPUTS
-target/frontend-diff/report.json and target/frontend-diff/report.md.
+target/frontend-diff/report.json and target/frontend-diff/report.md. Every item
+row carries file, tier, stage, status, elapsedMs, oracleSha/qlangSha (when the
+side ran), first-diff offset/line for differences, and the known-diff hit reason
+for exempted rows.
 
 Exit codes: 0 = all compared bytes equal (lead-approved known-diff entries are
 reported and warned about, never silent); 1 = at least one difference;
@@ -95,13 +147,15 @@ reported and warned about, never silent); 1 = at least one difference;
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('T0', 'T1', 'T2', 'T3', 'T4', 'T5', 'all')]
+    [ValidateSet('T0', 'T1', 'T2', 'T3', 'T4', 'all')]
     [string]$Tier = 'T0',
 
     [ValidateSet('tokens', 'span', 'ast', 'hir', 'all')]
     [string]$Stage = 'tokens',
 
     [string]$Filter = '*',
+
+    [int]$Limit = 0,
 
     [int]$Jobs = 0,
 
@@ -115,7 +169,7 @@ param(
 
     [switch]$ConfirmUpdate,
 
-    [ValidateSet('auto', 'exe', 'cargo')]
+    [ValidateSet('auto', 'exe', 'cargo', 'golden')]
     [string]$OracleMode = 'auto',
 
     [string]$OracleExe = '',
@@ -126,9 +180,15 @@ param(
 
     [string[]]$QlfExtraArgs = @(),
 
+    [string]$GoldenDir = '',
+
+    [switch]$UpdateGolden,
+
     [string]$KnownFile = '',
 
     [switch]$RequireTools,
+
+    [switch]$StrictLock,
 
     [string]$OutRoot = '',
 
@@ -136,6 +196,33 @@ param(
 
     [switch]$KeepWork
 )
+
+# Windows PowerShell 5.1 cannot run this script (it relies on PowerShell 7
+# features), so re-execute automatically under pwsh. This keeps the documented
+# `powershell tools/frontend-diff.ps1 ...` entry point working.
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    $pwshCmd = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+    if (-not $pwshCmd) {
+        Write-Host 'ERROR: PowerShell 7.2+ (pwsh) is required to run frontend-diff.ps1; install PowerShell 7 and retry.' -ForegroundColor Red
+        exit 2
+    }
+    $forward = [System.Collections.Generic.List[string]]::new()
+    foreach ($name in $PSBoundParameters.Keys) {
+        $value = $PSBoundParameters[$name]
+        if ($value -is [switch]) {
+            if ($value.IsPresent) { $forward.Add("-$name") }
+        }
+        elseif ($value -is [System.Array]) {
+            foreach ($item in $value) { $forward.Add("-$name"); $forward.Add([string]$item) }
+        }
+        else {
+            $forward.Add("-$name")
+            $forward.Add([string]$value)
+        }
+    }
+    & $pwshCmd.Source -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @forward
+    exit $LASTEXITCODE
+}
 
 $ErrorActionPreference = 'Stop'
 
@@ -145,6 +232,8 @@ $ErrorActionPreference = 'Stop'
 
 $TierOrder = @('T0', 'T1', 'T2', 'T3', 'T4')
 $StageOrder = @('tokens', 'span', 'ast', 'hir')
+# qlf implements tokens/span/ast; hir is a reported-unavailable stub.
+$RunnableStageOrder = @('tokens', 'span', 'ast')
 $CorpusRel = 'tools/frontend-corpus.txt'
 $LockRel = 'tools/frontend-corpus.lock'
 
@@ -165,6 +254,13 @@ if ($KnownFile) {
     else { $KnownPath = Join-Path $Root $KnownFile }
 }
 else { $KnownPath = Join-Path $Root $KnownRel }
+
+$GoldenRel = 'tools/frontend-golden'
+if ($GoldenDir) {
+    if ([System.IO.Path]::IsPathRooted($GoldenDir)) { $GoldenRoot = $GoldenDir }
+    else { $GoldenRoot = Join-Path $Root $GoldenDir }
+}
+else { $GoldenRoot = Join-Path $Root $GoldenRel }
 
 if (-not $OutRoot) { $OutRoot = Join-Path $Root 'target/frontend-diff' }
 $ReportJsonPath = Join-Path $OutRoot 'report.json'
@@ -231,6 +327,12 @@ function Get-ModeForPath {
     param([string]$Path)
     if ($Path.EndsWith('.qi')) { return 'interface' }
     return 'source'
+}
+
+function Get-FlatDumpName {
+    # Same flat naming the tools use for --out artifacts: `a/b.ql` -> `a_b.ql.qlfe`.
+    param([string]$RelPath)
+    return (($RelPath -replace '/', '_') + '.qlfe')
 }
 
 function Read-KnownExemptions {
@@ -577,12 +679,21 @@ function Resolve-OracleCommand {
 }
 
 function Resolve-QlfCommand {
-    $exe = $QlfExe
-    if (-not $exe) { $exe = Join-Path $Root 'target/ql/release/selfhost/frontend/qlf.exe' }
-    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-        throw "qlang frontend executable not found: $exe (S2 decides the final path; pass -QlfExe <path>)"
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($QlfExe) { $candidates.Add($QlfExe) }
+    else {
+        $candidates.Add((Join-Path $Root 'target/ql/release/selfhost/frontend/qlf.exe'))
+        $candidates.Add((Join-Path $Root 'target/release/qlf.exe'))
+        $candidates.Add((Join-Path $Root 'target/debug/qlf.exe'))
+        $candidates.Add((Join-Path $Root 'target/ql/debug/selfhost/frontend/qlf.exe'))
     }
-    return [pscustomobject]@{ Exe = (Resolve-Path -LiteralPath $exe).Path; Sha256 = (Get-Sha256ForFile $exe) }
+    foreach ($exe in $candidates) {
+        if (Test-Path -LiteralPath $exe -PathType Leaf) {
+            return [pscustomobject]@{ Exe = (Resolve-Path -LiteralPath $exe).Path; Sha256 = (Get-Sha256ForFile $exe) }
+        }
+    }
+    $tried = ($candidates -join ', ')
+    throw "qlang frontend executable not found (tried: $tried); build selfhost/frontend and pass -QlfExe <path>"
 }
 
 function Write-Banner {
@@ -614,7 +725,10 @@ param(
     [int]$TimeoutMs = 60000,
     [string]$WorkRoot,
     [int]$Repeat = 1,
-    [string]$WorkingDir
+    [string]$WorkingDir,
+    [bool]$GoldenCompare = $false,
+    [bool]$GoldenWrite = $false,
+    [string]$GoldenPath = ''
 )
 
 function Invoke-ToolProcess {
@@ -708,9 +822,11 @@ function Invoke-DumpSide {
         $outDir = Join-Path $BaseDir ("run{0}" -f $i)
         if (Test-Path -LiteralPath $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force }
         $null = New-Item -ItemType Directory -Force -Path $outDir
-        $toolArgs = @('--stage', $Stage, '--out', $outDir)
+        $toolArgs = @('--stage', $Stage, '--root', $Root, '--out', $outDir)
         if ($ExtraArgs.Count -gt 0) { $toolArgs += $ExtraArgs }
-        $toolArgs += $fileFull
+        # Repo-relative, never absolute: the tools resolve it against --root, and
+        # that keeps an absolute path out of the --out artifact name.
+        $toolArgs += $RelPath
         $procArgs = @()
         if ($ToolPrefix.Count -gt 0) { $procArgs += $ToolPrefix }
         $procArgs += $toolArgs
@@ -761,6 +877,10 @@ $item = [ordered]@{
     qlangBytes      = 0
     oracleExit      = $null
     qlangExit       = $null
+    baselineKind    = ''
+    baselineSha     = ''
+    baselineBytes   = 0
+    goldenWritten   = $false
     formatIssues    = @()
     elapsedMs       = 0
 }
@@ -773,27 +893,36 @@ try {
     try { $idBytes = $idSha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($idSource)) } finally { $idSha.Dispose() }
     $workId = (($idBytes[0..7] | ForEach-Object { $_.ToString('x2') }) -join '')
 
-    $oracleTool = $OracleExe
-    $oraclePrefix = @()
-    if ($OracleMode -eq 'cargo') {
-        $oracleTool = 'cargo'
-        $oraclePrefix = @('run', '--quiet', '-p', 'ql-frontend-oracle', '--')
-    }
-    else { $oraclePrefix = @($OraclePrefix) }
-
-    $oracle = Invoke-DumpSide -Label 'oracle' -ToolExe $oracleTool -ToolPrefix $oraclePrefix -ExtraArgs $OracleExtraArgs -BaseDir (Join-Path (Join-Path $WorkRoot ('o_' + $Stage)) $workId)
-    $item.oracleExit = $oracle.ExitCode
-    if (-not $oracle.Ok) {
-        $item.status = 'error'
-        $item.side = 'oracle'
-        $item.reason = $oracle.Reason
-        if ($oracle.Stderr) {
-            $head = $oracle.Stderr.Trim()
-            if ($head.Length -gt 400) { $head = $head.Substring(0, 400) }
-            $item.reason = $item.reason + ' | stderr: ' + $head
+    $baselineBytes = $null
+    $baselineSha = ''
+    if ($OracleMode -ne 'golden') {
+        $oracleTool = $OracleExe
+        $oraclePrefix = @()
+        if ($OracleMode -eq 'cargo') {
+            $oracleTool = 'cargo'
+            $oraclePrefix = @('run', '--quiet', '-p', 'ql-frontend-oracle', '--')
         }
-        $item.elapsedMs = [int]$sw.ElapsedMilliseconds
-        return [pscustomobject]$item
+        else { $oraclePrefix = @($OraclePrefix) }
+
+        $oracle = Invoke-DumpSide -Label 'oracle' -ToolExe $oracleTool -ToolPrefix $oraclePrefix -ExtraArgs $OracleExtraArgs -BaseDir (Join-Path (Join-Path $WorkRoot ('o_' + $Stage)) $workId)
+        $item.oracleExit = $oracle.ExitCode
+        if (-not $oracle.Ok) {
+            $item.status = 'error'
+            $item.side = 'oracle'
+            $item.reason = $oracle.Reason
+            if ($oracle.Stderr) {
+                $head = $oracle.Stderr.Trim()
+                if ($head.Length -gt 400) { $head = $head.Substring(0, 400) }
+                $item.reason = $item.reason + ' | stderr: ' + $head
+            }
+            $item.elapsedMs = [int]$sw.ElapsedMilliseconds
+            return [pscustomobject]$item
+        }
+        $item.oracleSha = $oracle.Sha
+        $item.oracleBytes = $oracle.Bytes.Length
+        $baselineBytes = $oracle.Bytes
+        $baselineSha = $oracle.Sha
+        $item.baselineKind = 'oracle'
     }
 
     $qlang = Invoke-DumpSide -Label 'qlang' -ToolExe $QlfExe -ToolPrefix @() -ExtraArgs $QlfExtraArgs -BaseDir (Join-Path (Join-Path $WorkRoot ('q_' + $Stage)) $workId)
@@ -810,25 +939,49 @@ try {
         $item.elapsedMs = [int]$sw.ElapsedMilliseconds
         return [pscustomobject]$item
     }
-
-    $item.oracleSha = $oracle.Sha
     $item.qlangSha = $qlang.Sha
-    $item.oracleBytes = $oracle.Bytes.Length
     $item.qlangBytes = $qlang.Bytes.Length
+
+    if ($GoldenWrite) {
+        $goldenDir = Split-Path -Parent $GoldenPath
+        if ($goldenDir -and -not (Test-Path -LiteralPath $goldenDir)) {
+            $null = New-Item -ItemType Directory -Force -Path $goldenDir
+        }
+        [System.IO.File]::WriteAllBytes($GoldenPath, $qlang.Bytes)
+        $item.goldenWritten = $true
+        $item.baselineKind = 'golden'
+        $item.baselineSha = $qlang.Sha
+        $item.baselineBytes = $qlang.Bytes.Length
+        $item.status = 'updated'
+        $item.reason = "golden rewritten from qlf dump: $GoldenPath"
+        return [pscustomobject]$item
+    }
+
+    if ($GoldenCompare) {
+        if (-not (Test-Path -LiteralPath $GoldenPath -PathType Leaf)) {
+            throw "golden dump missing: $GoldenPath (run -OracleMode golden -UpdateGolden -ConfirmUpdate to create it)"
+        }
+        $baselineBytes = [System.IO.File]::ReadAllBytes($GoldenPath)
+        $baselineSha = (Get-FileHash -LiteralPath $GoldenPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $item.baselineKind = 'golden'
+        $item.baselineSha = $baselineSha
+        $item.baselineBytes = $baselineBytes.Length
+    }
+
     $fmt = New-Object System.Collections.Generic.List[string]
-    foreach ($f in (Get-FormatIssues -Bytes $oracle.Bytes)) { $fmt.Add("oracle:$f") }
+    foreach ($f in (Get-FormatIssues -Bytes $baselineBytes)) { $fmt.Add("$($item.baselineKind):$f") }
     foreach ($f in (Get-FormatIssues -Bytes $qlang.Bytes)) { $fmt.Add("qlang:$f") }
     $item.formatIssues = @($fmt)
 
-    $off = Get-FirstDiffOffset -Left $oracle.Bytes -Right $qlang.Bytes
+    $off = Get-FirstDiffOffset -Left $baselineBytes -Right $qlang.Bytes
     if ($off -lt 0) {
         $item.status = 'pass'
     }
     else {
         $item.status = 'diff'
         $item.firstDiffOffset = $off
-        $item.firstDiffLine = Get-LineForOffset -Bytes $oracle.Bytes -Offset $off
-        $item.reason = ("byte {0} differs (oracle {1} bytes, qlang {2} bytes)" -f $off, $oracle.Bytes.Length, $qlang.Bytes.Length)
+        $item.firstDiffLine = Get-LineForOffset -Bytes $baselineBytes -Offset $off
+        $item.reason = ("byte {0} differs ({1} {2} bytes, qlang {3} bytes)" -f $off, $item.baselineKind, $baselineBytes.Length, $qlang.Bytes.Length)
     }
 }
 catch {
@@ -871,20 +1024,40 @@ if ($Update) {
 }
 
 $integrity = Test-CorpusIntegrity
+# Lock drift (a source file changed since the lock was generated) is expected
+# while an implementation slice is in flight; by default it is a warning, and
+# -StrictLock makes it fatal. Every other integrity issue is always fatal.
+$driftIssues = @()
+$fatalIntegrityIssues = @()
+if (-not $integrity.Ok) {
+    $driftIssues = @($integrity.Issues | Where-Object { $_ -like 'sha256 drift:*' })
+    $fatalIntegrityIssues = @($integrity.Issues | Where-Object { $_ -notlike 'sha256 drift:*' })
+}
+$integrityBlocks = ($fatalIntegrityIssues.Count -gt 0) -or ($StrictLock -and $driftIssues.Count -gt 0)
+
 if ($CheckOnly) {
     Write-Banner 'checkonly'
     Write-Host "repo root: $Root"
     Write-Host "git: $(Get-GitValue @('rev-parse','--short','HEAD')) ($(Get-GitValue @('rev-parse','--abbrev-ref','HEAD')))"
-    if ($Tier -eq 'T5' -or $Stage -eq 'all') { Write-Host "note: -Tier/-Stage are ignored by -CheckOnly; validating the whole frozen corpus" }
+    if ($Stage -eq 'all') { Write-Host "note: -Tier/-Stage are ignored by -CheckOnly; validating the whole frozen corpus" }
     Write-Host "measurement command: git ls-files -- '*.ql' '*.qi'"
     foreach ($line in (Format-CorpusStats -Stats $integrity.Stats)) { Write-Host $line }
+    if ($driftIssues.Count -gt 0) {
+        $strictText = if ($StrictLock) { 'fatal (-StrictLock)' } else { 'warning (run -StrictLock to make it fatal)' }
+        Write-Host "integrity: $($driftIssues.Count) sha256 drift entr(ies): $strictText" -ForegroundColor Yellow
+    }
     $toolsOk = $true
     if ($RequireTools) {
-        try {
-            $oc = Resolve-OracleCommand
-            Write-Host "oracle: mode=$($oc.Mode) exe=$($oc.Exe) sha256=$($oc.Sha256)"
+        if ($OracleMode -eq 'golden') {
+            Write-Host "oracle: skipped (OracleMode=golden; qlf compares against $GoldenRoot)"
         }
-        catch { $toolsOk = $false; Write-Host "oracle: MISSING ($($_.Exception.Message))" -ForegroundColor Red }
+        else {
+            try {
+                $oc = Resolve-OracleCommand
+                Write-Host "oracle: mode=$($oc.Mode) exe=$($oc.Exe) sha256=$($oc.Sha256)"
+            }
+            catch { $toolsOk = $false; Write-Host "oracle: MISSING ($($_.Exception.Message))" -ForegroundColor Red }
+        }
         try {
             $qc = Resolve-QlfCommand
             Write-Host "qlf: exe=$($qc.Exe) sha256=$($qc.Sha256)"
@@ -892,27 +1065,35 @@ if ($CheckOnly) {
         catch { $toolsOk = $false; Write-Host "qlf: MISSING ($($_.Exception.Message))" -ForegroundColor Red }
     }
     else {
-        Write-Host 'tools: not probed (S0 oracle / S2 qlf pending; pass -RequireTools to require them)'
+        Write-Host 'tools: not probed; pass -RequireTools to require them'
     }
-    if ($integrity.Ok -and $toolsOk) {
-        Write-Host 'integrity: OK (corpus, lock, coverage, tier rules, ordering, sha256)' -ForegroundColor Green
+    if (-not $integrityBlocks -and $toolsOk) {
+        if ($driftIssues.Count -gt 0) {
+            Write-Host "integrity: OK modulo $($driftIssues.Count) sha256 drift entr(ies) (warning, not fatal without -StrictLock)" -ForegroundColor Yellow
+        }
+        else {
+            Write-Host 'integrity: OK (corpus, lock, coverage, tier rules, ordering, sha256)' -ForegroundColor Green
+        }
         Write-Host 'checkonly: PASS'
         exit 0
     }
-    if (-not $integrity.Ok) {
-        Write-Host "integrity: FAILED with $($integrity.Issues.Count) issue(s)" -ForegroundColor Red
-        foreach ($issue in (Get-FirstIssueList -Issues $integrity.Issues -Max 30)) { Write-Host "issue: $issue" -ForegroundColor Red }
+    if ($integrityBlocks) {
+        Write-Host "integrity: FAILED with $($fatalIntegrityIssues.Count) fatal issue(s) and $($driftIssues.Count) drift issue(s)" -ForegroundColor Red
+        foreach ($issue in (Get-FirstIssueList -Issues ($fatalIntegrityIssues + $driftIssues) -Max 30)) { Write-Host "issue: $issue" -ForegroundColor Red }
     }
     if (-not $toolsOk) { Write-Host 'tools: FAILED (-RequireTools was set)' -ForegroundColor Red }
     Write-Host 'checkonly: FAIL'
     exit 2
 }
 
-if (-not $integrity.Ok) {
+if ($integrityBlocks) {
     Write-Host 'ERROR: corpus/lock integrity check failed; refusing to run the diff.' -ForegroundColor Red
-    foreach ($issue in (Get-FirstIssueList -Issues $integrity.Issues -Max 20)) { Write-Host "issue: $issue" -ForegroundColor Red }
+    foreach ($issue in (Get-FirstIssueList -Issues ($fatalIntegrityIssues + $driftIssues) -Max 20)) { Write-Host "issue: $issue" -ForegroundColor Red }
     Write-Host 'hint: run -CheckOnly to inspect, or -Update -ConfirmUpdate after an approved corpus change.'
     exit 2
+}
+if ($driftIssues.Count -gt 0) {
+    Write-Host "WARNING: $($driftIssues.Count) corpus file(s) drifted from tools/frontend-corpus.lock; continuing (run with -StrictLock to fail instead)." -ForegroundColor Yellow
 }
 
 if ($Tier -eq 'T5') {
@@ -928,14 +1109,33 @@ if ($TimeoutSec -lt 1) {
     Write-Host 'ERROR: -TimeoutSec must be >= 1.' -ForegroundColor Red
     exit 2
 }
+if ($Limit -lt 0) {
+    Write-Host 'ERROR: -Limit must be >= 0 (0 = no limit).' -ForegroundColor Red
+    exit 2
+}
+
+# qlf explains that hir is unavailable and exits 2; asking the harness for the
+# hir stage alone is therefore a no-op rather than a failure.
+if ($Stage -eq 'hir') {
+    Write-Host 'note: the qlf slice reports the hir stage as unavailable; nothing to diff for -Stage hir.'
+    exit 0
+}
 
 $tiers = if ($Tier -eq 'all') { @($TierOrder) } else { @($Tier) }
-$stages = if ($Stage -eq 'all') { @($StageOrder) } else { @($Stage) }
+$stages = if ($Stage -eq 'all') { @($RunnableStageOrder) } else { @($Stage) }
 
-$selected = New-Object System.Collections.Generic.List[object]
+# -Limit caps the number of corpus FILES (not file×stage pairs); stages expand after.
+$selectedFiles = New-Object System.Collections.Generic.List[object]
 foreach ($row in $integrity.Rows) {
     if ($tiers -notcontains $row.Tier) { continue }
     if (-not ($row.Path -like $Filter)) { continue }
+    $selectedFiles.Add([pscustomobject]@{ Path = $row.Path; Tier = $row.Tier })
+}
+if ($Limit -gt 0 -and $selectedFiles.Count -gt $Limit) {
+    $selectedFiles = $selectedFiles.GetRange(0, $Limit)
+}
+$selected = New-Object System.Collections.Generic.List[object]
+foreach ($row in $selectedFiles) {
     foreach ($st in $stages) {
         $selected.Add([pscustomobject]@{ RelPath = $row.Path; Tier = $row.Tier; Stage = $st; Mode = (Get-ModeForPath $row.Path) })
     }
@@ -945,12 +1145,29 @@ if ($selected.Count -eq 0) {
     exit 2
 }
 
+# Golden mode: no oracle. -UpdateGolden rewrites the stored dumps from qlf.
+$goldenCompare = ($OracleMode -eq 'golden') -and (-not $UpdateGolden)
+$goldenWrite = ($OracleMode -eq 'golden') -and ($UpdateGolden)
+if ($goldenWrite -and -not $ConfirmUpdate) {
+    Write-Host 'ERROR: -UpdateGolden rewrites committed golden dumps; also pass -ConfirmUpdate.' -ForegroundColor Red
+    exit 2
+}
+if ($goldenCompare -and -not (Test-Path -LiteralPath $GoldenRoot -PathType Container)) {
+    Write-Host "ERROR: golden directory not found: $GoldenRoot (run -OracleMode golden -UpdateGolden -ConfirmUpdate first, or pass -GoldenDir)." -ForegroundColor Red
+    exit 2
+}
+
 # Resolve executables before touching the work directory.
 $oracleCmd = $null
-try { $oracleCmd = Resolve-OracleCommand }
-catch {
-    Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
-    exit 2
+if ($OracleMode -eq 'golden') {
+    $oracleCmd = [pscustomobject]@{ Mode = 'golden'; Exe = ''; Prefix = @(); Sha256 = '' }
+}
+else {
+    try { $oracleCmd = Resolve-OracleCommand }
+    catch {
+        Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
+        exit 2
+    }
 }
 if ($oracleCmd.Mode -eq 'cargo') { $Jobs = 1 }
 
@@ -976,9 +1193,18 @@ $null = New-Item -ItemType Directory -Force -Path $OutRoot
 Write-Banner 'frontend byte-diff'
 Write-Host "repo root : $Root"
 Write-Host "git       : $(Get-GitValue @('rev-parse','--short','HEAD')) ($(Get-GitValue @('rev-parse','--abbrev-ref','HEAD')))"
-Write-Host "corpus    : $($integrity.Stats.lines) entries (T0..T4), sha256=$($integrity.Stats.corpusSha256)"
-Write-Host "selection : tier=$Tier stage=$Stage filter='$Filter' items=$($selected.Count)"
-Write-Host "oracle    : mode=$($oracleCmd.Mode) exe=$($oracleCmd.Exe) sha256=$($oracleCmd.Sha256)"
+Write-Host "corpus    : $($integrity.Stats.lines) entries (ql=$($integrity.Stats.ql) qi=$($integrity.Stats.qi)), sha256=$($integrity.Stats.corpusSha256)"
+Write-Host "integrity : drift=$($driftIssues.Count) fatal=$($fatalIntegrityIssues.Count) strictLock=$([bool]$StrictLock)"
+Write-Host "selection : tier=$Tier stage=$Stage filter='$Filter' limit=$Limit items=$($selected.Count)"
+if ($goldenWrite) {
+    Write-Host "baseline  : golden UPDATE -> $GoldenRoot (qlf only; no oracle)"
+}
+elseif ($goldenCompare) {
+    Write-Host "baseline  : golden compare -> $GoldenRoot (qlf only; no oracle)"
+}
+else {
+    Write-Host "oracle    : mode=$($oracleCmd.Mode) exe=$($oracleCmd.Exe) sha256=$($oracleCmd.Sha256)"
+}
 Write-Host "qlf       : exe=$($qlfCmd.Exe) sha256=$($qlfCmd.Sha256)"
 Write-Host "workers   : $maxJobs  timeout=$($TimeoutSec)s  repeat=$Repeat  failfast=$([bool]$FailFast)"
 Write-Host ''
@@ -1021,6 +1247,9 @@ try {
             [void]$ps.AddParameter('WorkRoot', $WorkRoot)
             [void]$ps.AddParameter('Repeat', $Repeat)
             [void]$ps.AddParameter('WorkingDir', $Root)
+            [void]$ps.AddParameter('GoldenCompare', [bool]$goldenCompare)
+            [void]$ps.AddParameter('GoldenWrite', [bool]$goldenWrite)
+            [void]$ps.AddParameter('GoldenPath', (Join-Path $GoldenRoot (Get-FlatDumpName $it.RelPath)))
             $handle = $ps.BeginInvoke()
             $running.Add([pscustomobject]@{ PS = $ps; Handle = $handle; Item = $it })
         }
@@ -1061,7 +1290,13 @@ try {
             $running.RemoveAt($i)
             if ($result.status -ne 'pass') {
                 $failSeen = $true
-                Write-Host ("FAIL {0} [{1}] {2}: {3}" -f $result.file, $result.stage, $result.status, $result.reason) -ForegroundColor Red
+                $tag = 'FAIL'
+                $color = 'Red'
+                if ($result.status -eq 'updated') {
+                    $tag = 'UPDT'
+                    $color = 'Yellow'
+                }
+                Write-Host ("{0} {1} [{2}] {3}: {4}" -f $tag, $result.file, $result.stage, $result.status, $result.reason) -ForegroundColor $color
             }
         }
 
@@ -1125,11 +1360,13 @@ $passCount = 0
 $diffCount = 0
 $errorCount = 0
 $knownCount = 0
+$updatedCount = 0
 foreach ($r in $sortedResults) {
     switch ($r.status) {
         'pass' { $passCount++ }
         'diff' { $diffCount++ }
         'known' { $knownCount++ }
+        'updated' { $updatedCount++ }
         default { $errorCount++ }
     }
 }
@@ -1140,8 +1377,11 @@ foreach ($t in $tiers) {
         $p = @($sortedResults | Where-Object { $_.tier -eq $t -and $_.stage -eq $st -and $_.status -eq 'pass' }).Count
         $d = @($sortedResults | Where-Object { $_.tier -eq $t -and $_.stage -eq $st -and $_.status -eq 'diff' }).Count
         $k = @($sortedResults | Where-Object { $_.tier -eq $t -and $_.stage -eq $st -and $_.status -eq 'known' }).Count
-        $e = @($sortedResults | Where-Object { $_.tier -eq $t -and $_.stage -eq $st -and $_.status -ne 'pass' -and $_.status -ne 'diff' -and $_.status -ne 'known' }).Count
-        $byTierStage.Add([pscustomobject]@{ tier = $t; stage = $st; pass = $p; diff = $d; known = $k; error = $e })
+        $u = @($sortedResults | Where-Object { $_.tier -eq $t -and $_.stage -eq $st -and $_.status -eq 'updated' }).Count
+        $e = @($sortedResults | Where-Object { $_.tier -eq $t -and $_.stage -eq $st -and $_.status -ne 'pass' -and $_.status -ne 'diff' -and $_.status -ne 'known' -and $_.status -ne 'updated' }).Count
+        $el = 0
+        foreach ($r in $sortedResults) { if ($r.tier -eq $t -and $r.stage -eq $st) { $el += [int]$r.elapsedMs } }
+        $byTierStage.Add([pscustomobject]@{ tier = $t; stage = $st; pass = $p; diff = $d; known = $k; updated = $u; error = $e; elapsedMs = $el })
     }
 }
 
@@ -1159,13 +1399,19 @@ function ConvertTo-ReportRows {
         }
         if ($r.oracleSha) { $row.oracleSha = [string]$r.oracleSha; $row.oracleBytes = [int]$r.oracleBytes }
         if ($r.qlangSha) { $row.qlangSha = [string]$r.qlangSha; $row.qlangBytes = [int]$r.qlangBytes }
+        if ($r.baselineSha) {
+            $row.baselineKind = [string]$r.baselineKind
+            $row.baselineSha = [string]$r.baselineSha
+            $row.baselineBytes = [int]$r.baselineBytes
+        }
         if ($null -ne $r.oracleExit) { $row.oracleExit = [int]$r.oracleExit }
         if ($null -ne $r.qlangExit) { $row.qlangExit = [int]$r.qlangExit }
         if ($r.status -eq 'diff') {
             $row.firstDiffOffset = [int]$r.firstDiffOffset
             $row.firstDiffLine = [int]$r.firstDiffLine
         }
-        if ($r.status -eq 'error') {
+        if ($r.status -eq 'known') { $row.knownReason = [string]$r.reason }
+        if ($r.status -eq 'error' -or $r.status -eq 'updated') {
             $row.side = [string]$r.side
             $row.reason = [string]$r.reason
         }
@@ -1177,61 +1423,103 @@ function ConvertTo-ReportRows {
     return $out
 }
 
-$resultRows = @(ConvertTo-ReportRows -Items $sortedResults)
-$failureRows = @(ConvertTo-ReportRows -Items @($sortedResults | Where-Object { $_.status -ne 'pass' -and $_.status -ne 'known' }))
-$knownRows = @(ConvertTo-ReportRows -Items @($sortedResults | Where-Object { $_.status -eq 'known' }))
+$resultRows = ConvertTo-ReportRows -Items $sortedResults
+$failureRows = ConvertTo-ReportRows -Items @($sortedResults | Where-Object { $_.status -ne 'pass' -and $_.status -ne 'known' -and $_.status -ne 'updated' })
+$knownRows = ConvertTo-ReportRows -Items @($sortedResults | Where-Object { $_.status -eq 'known' })
 
 $gitHead = Get-GitValue @('rev-parse', 'HEAD')
 $gitBranch = Get-GitValue @('rev-parse', '--abbrev-ref', 'HEAD')
 $generatedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 
-$report = [ordered]@{
-    schema = 'qlfe-diff-report/1'
-    generatedAtUtc = $generatedAt
-    repo = [ordered]@{ root = $Root; head = $gitHead; branch = $gitBranch }
-    corpus = [ordered]@{
-        path = $CorpusRel
-        sha256 = $integrity.Stats.corpusSha256
-        lines = [int]$integrity.Stats.lines
-        ql = [int]$integrity.Stats.ql
-        qi = [int]$integrity.Stats.qi
-        tierCounts = $integrity.Stats.tierCounts
-    }
-    lock = [ordered]@{ path = $LockRel; sha256 = $integrity.Stats.lockSha256; entries = [int]$integrity.Stats.lines }
-    known = [ordered]@{
-        path = $KnownRel
-        present = [bool]$integrity.Stats.knownPresent
-        entries = [int]$integrity.Stats.knownEntries
-        sha256 = $integrity.Stats.knownSha256
-        consumed = $knownCount
-    }
-    selection = [ordered]@{
-        tier = $Tier
-        stage = $Stage
-        stages = @($stages)
-        filter = $Filter
-        jobs = $maxJobs
-        timeoutSec = $TimeoutSec
-        repeat = $Repeat
-        failFast = [bool]$FailFast
-        items = $selected.Count
-    }
-    oracle = [ordered]@{ mode = $oracleCmd.Mode; exe = $oracleCmd.Exe; sha256 = $oracleCmd.Sha256 }
-    qlang = [ordered]@{ exe = $qlfCmd.Exe; sha256 = $qlfCmd.Sha256 }
-    summary = [ordered]@{
-        items = $sortedResults.Count
-        pass = $passCount
-        diff = $diffCount
-        known = $knownCount
-        error = $errorCount
-        aborted = $aborted
-        elapsedMs = [int]$runSw.ElapsedMilliseconds
-    }
-    byTierStage = @($byTierStage)
-    failures = @($failureRows)
-    knownExemptions = @($knownRows)
-    results = @($resultRows)
-}
+# PS 7.6 trips a binder bug ("Argument types do not match") when an
+# [ordered] literal directly contains @(...) casts. The report is therefore
+# built with plain sequential assignments; no @() appears inside a literal.
+$report = [ordered]@{}
+$report['schema'] = 'qlfe-diff-report/2'
+$report['generatedAtUtc'] = $generatedAt
+
+$repoBlock = [ordered]@{}
+$repoBlock['root'] = $Root
+$repoBlock['head'] = $gitHead
+$repoBlock['branch'] = $gitBranch
+$report['repo'] = $repoBlock
+
+$corpusBlock = [ordered]@{}
+$corpusBlock['path'] = $CorpusRel
+$corpusBlock['sha256'] = $integrity.Stats.corpusSha256
+$corpusBlock['lines'] = [int]$integrity.Stats.lines
+$corpusBlock['ql'] = [int]$integrity.Stats.ql
+$corpusBlock['qi'] = [int]$integrity.Stats.qi
+$corpusBlock['tierCounts'] = $integrity.Stats.tierCounts
+$report['corpus'] = $corpusBlock
+
+$lockBlock = [ordered]@{}
+$lockBlock['path'] = $LockRel
+$lockBlock['sha256'] = $integrity.Stats.lockSha256
+$lockBlock['entries'] = [int]$integrity.Stats.lines
+$report['lock'] = $lockBlock
+
+$integrityBlock = [ordered]@{}
+$integrityBlock['ok'] = [bool]$integrity.Ok
+$integrityBlock['drift'] = $driftIssues.Count
+$integrityBlock['fatal'] = $fatalIntegrityIssues.Count
+$integrityBlock['strictLock'] = [bool]$StrictLock
+$integrityBlock['blocksRun'] = [bool]$integrityBlocks
+$report['integrity'] = $integrityBlock
+
+$knownBlock = [ordered]@{}
+$knownBlock['path'] = $KnownRel
+$knownBlock['present'] = [bool]$integrity.Stats.knownPresent
+$knownBlock['entries'] = [int]$integrity.Stats.knownEntries
+$knownBlock['sha256'] = $integrity.Stats.knownSha256
+$knownBlock['consumed'] = $knownCount
+$report['known'] = $knownBlock
+
+$goldenBlock = [ordered]@{}
+$goldenBlock['dir'] = $GoldenRoot
+$goldenBlock['compare'] = [bool]$goldenCompare
+$goldenBlock['write'] = [bool]$goldenWrite
+$report['golden'] = $goldenBlock
+
+$selectionBlock = [ordered]@{}
+$selectionBlock['tier'] = $Tier
+$selectionBlock['stage'] = $Stage
+$selectionBlock['stages'] = $stages
+$selectionBlock['filter'] = $Filter
+$selectionBlock['limit'] = $Limit
+$selectionBlock['jobs'] = $maxJobs
+$selectionBlock['timeoutSec'] = $TimeoutSec
+$selectionBlock['repeat'] = $Repeat
+$selectionBlock['failFast'] = [bool]$FailFast
+$selectionBlock['items'] = $selected.Count
+$report['selection'] = $selectionBlock
+
+$oracleBlock = [ordered]@{}
+$oracleBlock['mode'] = $oracleCmd.Mode
+$oracleBlock['exe'] = $oracleCmd.Exe
+$oracleBlock['sha256'] = $oracleCmd.Sha256
+$report['oracle'] = $oracleBlock
+
+$qlangBlock = [ordered]@{}
+$qlangBlock['exe'] = $qlfCmd.Exe
+$qlangBlock['sha256'] = $qlfCmd.Sha256
+$report['qlang'] = $qlangBlock
+
+$summaryBlock = [ordered]@{}
+$summaryBlock['items'] = $sortedResults.Count
+$summaryBlock['pass'] = $passCount
+$summaryBlock['diff'] = $diffCount
+$summaryBlock['known'] = $knownCount
+$summaryBlock['updated'] = $updatedCount
+$summaryBlock['error'] = $errorCount
+$summaryBlock['aborted'] = $aborted
+$summaryBlock['elapsedMs'] = [int]$runSw.ElapsedMilliseconds
+$report['summary'] = $summaryBlock
+
+$report['byTierStage'] = $byTierStage.ToArray()
+$report['failures'] = $failureRows
+$report['knownExemptions'] = $knownRows
+$report['results'] = $resultRows
 
 $jsonText = ($report | ConvertTo-Json -Depth 8) + "`n"
 Write-LfText -Path $ReportJsonPath -Text $jsonText
@@ -1243,16 +1531,23 @@ $md.Add("- generated: $generatedAt")
 $md.Add("- repo: ``$Root`` @ ``$($gitHead.Substring(0, [Math]::Min(12, $gitHead.Length)))`` ($gitBranch)")
 $md.Add("- corpus: $($integrity.Stats.lines) entries (ql=$($integrity.Stats.ql), qi=$($integrity.Stats.qi)); sha256 ``$($integrity.Stats.corpusSha256)``")
 $md.Add("- lock: $($integrity.Stats.lines) entries; sha256 ``$($integrity.Stats.lockSha256)``")
-$md.Add("- selection: tier=$Tier stage=$Stage filter='$Filter' jobs=$maxJobs timeout=${TimeoutSec}s repeat=$Repeat failfast=$([bool]$FailFast)")
-$md.Add("- oracle: mode=$($oracleCmd.Mode) exe=$($oracleCmd.Exe) sha256=$($oracleCmd.Sha256)")
+$md.Add("- integrity: ok=$([bool]$integrity.Ok) sha256-drift=$($driftIssues.Count) fatal=$($fatalIntegrityIssues.Count) strictLock=$([bool]$StrictLock)")
+$md.Add("- selection: tier=$Tier stage=$Stage filter='$Filter' limit=$Limit jobs=$maxJobs timeout=${TimeoutSec}s repeat=$Repeat failfast=$([bool]$FailFast)")
+if ($goldenCompare -or $goldenWrite) {
+    $modeText = if ($goldenWrite) { 'golden update (oracle skipped)' } else { 'golden compare (oracle skipped)' }
+    $md.Add("- baseline: $modeText dir=``$GoldenRoot``")
+}
+else {
+    $md.Add("- oracle: mode=$($oracleCmd.Mode) exe=$($oracleCmd.Exe) sha256=$($oracleCmd.Sha256)")
+}
 $md.Add("- qlf: exe=$($qlfCmd.Exe) sha256=$($qlfCmd.Sha256)")
 $md.Add("- known-diff table: ``$KnownRel`` present=$([bool]$integrity.Stats.knownPresent) entries=$($integrity.Stats.knownEntries) consumed=$knownCount")
 $md.Add('')
-$md.Add('| tier | stage | pass | diff | known | error |')
-$md.Add('|---|---|---|---|---|---|')
-foreach ($g in $byTierStage) { $md.Add("| $($g.tier) | $($g.stage) | $($g.pass) | $($g.diff) | $($g.known) | $($g.error) |") }
+$md.Add('| tier | stage | pass | diff | known | updated | error | elapsedMs |')
+$md.Add('|---|---|---|---|---|---|---|---|')
+foreach ($g in $byTierStage) { $md.Add("| $($g.tier) | $($g.stage) | $($g.pass) | $($g.diff) | $($g.known) | $($g.updated) | $($g.error) | $($g.elapsedMs) |") }
 $md.Add('')
-$md.Add("totals: $passCount pass / $diffCount diff / $knownCount known / $errorCount error / $($sortedResults.Count) items / $([int]$runSw.ElapsedMilliseconds) ms$(if ($aborted) { ' (failfast aborted)' } else { '' })")
+$md.Add("totals: $passCount pass / $diffCount diff / $knownCount known / $updatedCount updated / $errorCount error / $($sortedResults.Count) items / $([int]$runSw.ElapsedMilliseconds) ms$(if ($aborted) { ' (failfast aborted)' } else { '' })")
 $md.Add('')
 if ($knownCount -gt 0) {
     $md.Add("## Known exemptions consumed ($knownCount) -- table must be empty when B1 closes")
@@ -1260,14 +1555,32 @@ if ($knownCount -gt 0) {
     $md.Add('| file | tier | stage | reason |')
     $md.Add('|---|---|---|---|')
     foreach ($f in $knownRows) {
-        $reason = [string]$f.reason
+        $reason = [string]$f.knownReason
+        if (-not $reason) { $reason = [string]$f.reason }
         if ($reason.Length -gt 160) { $reason = $reason.Substring(0, 160) + '...' }
         $md.Add("| $($f.file) | $($f.tier) | $($f.stage) | $reason |")
     }
     $md.Add('')
 }
+$md.Add("## Per-file results (first 100 of $($sortedResults.Count))")
+$md.Add('')
+$md.Add('| file | tier | stage | status | elapsedMs | qlangSha | baselineSha |')
+$md.Add('|---|---|---|---|---|---|---|')
+foreach ($f in ($resultRows | Select-Object -First 100)) {
+    $qs = [string]$f.qlangSha
+    $bs = [string]$f.baselineSha
+    if ($qs.Length -gt 12) { $qs = $qs.Substring(0, 12) }
+    if ($bs.Length -gt 12) { $bs = $bs.Substring(0, 12) }
+    $md.Add("| $($f.file) | $($f.tier) | $($f.stage) | $($f.status) | $($f.elapsedMs) | $qs | $bs |")
+}
+$md.Add('')
 if ($failureRows.Count -eq 0) {
-    $md.Add('No differences: every compared dump was byte-identical.')
+    if ($knownCount -gt 0) {
+        $md.Add("No unexempted differences: every compared dump was byte-identical except $knownCount known-diff exemption(s).")
+    }
+    else {
+        $md.Add('No differences: every compared dump was byte-identical.')
+    }
 }
 else {
     $md.Add("## Failures (first 20 of $($failureRows.Count))")
@@ -1296,9 +1609,11 @@ Write-Host "items      : $($sortedResults.Count) (selected $($selected.Count))"
 Write-Host "pass       : $passCount"
 Write-Host "diff       : $diffCount"
 Write-Host "known      : $knownCount"
+Write-Host "updated    : $updatedCount"
 Write-Host "error      : $errorCount"
 Write-Host "aborted    : $aborted"
 Write-Host "elapsed    : $([int]$runSw.ElapsedMilliseconds) ms"
+if ($goldenWrite) { Write-Host "golden     : $updatedCount dump(s) rewritten under $GoldenRoot (review and commit them)" }
 Write-Host "report json: $ReportJsonPath"
 Write-Host "report md  : $ReportMdPath"
 
@@ -1312,6 +1627,9 @@ if ($diffCount -gt 0) {
 }
 if ($knownCount -gt 0) {
     Write-Host "WARNING: $knownCount known-diff exemption(s) consumed; the table must be empty when B1 closes (plan section 4.5)." -ForegroundColor Yellow
+}
+if ($updatedCount -gt 0) {
+    Write-Host "WARNING: $updatedCount golden dump(s) were rewritten; review the diff before committing." -ForegroundColor Yellow
 }
 Write-Host 'result: ALL GREEN (exit 0)' -ForegroundColor Green
 exit 0

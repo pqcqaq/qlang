@@ -292,6 +292,139 @@ pub fn normalize_relative(relative: String) -> String {
     return builder.finish()
 }
 
+// ---- Path resolution --------------------------------------------------------
+//
+// The stage driver accepts both repository-relative and absolute source paths.
+// These helpers keep every artifact and every `FILE` record relative to
+// `--root`, so `--out` never receives a path with a drive or a leading
+// separator (the "0-byte `F`" failure: an absolute input used to be written as
+// the flat file `F` because the first path byte became the whole name).
+
+/// Whether `byte` is a path separator in either Windows spelling.
+fn is_path_separator(byte: Int) -> Bool {
+    if byte == 47 {
+        return true
+    }
+    return byte == 92
+}
+
+/// Whether `byte` is an ASCII letter, i.e. a plausible drive prefix.
+fn is_drive_letter(byte: Int) -> Bool {
+    if byte >= 65 && byte <= 90 {
+        return true
+    }
+    if byte >= 97 && byte <= 122 {
+        return true
+    }
+    return false
+}
+
+/// ASCII lowercase of `byte`, leaving every other byte unchanged.
+fn ascii_lower(byte: Int) -> Int {
+    if byte >= 65 && byte <= 90 {
+        return byte + 32
+    }
+    return byte
+}
+
+/// The first `end` bytes of `path` as a fresh string.
+fn path_prefix_bytes(path: String, end: Int) -> String {
+    var builder: Line = line_new()
+    var index: Int = 0
+    while index < end {
+        builder.byte(byte_or(path, index))
+        index = index + 1
+    }
+    return builder.finish()
+}
+
+/// `path` from byte `start` to its end as a fresh string.
+fn path_tail_bytes(path: String, start: Int) -> String {
+    let width: Int = path.len()
+    var builder: Line = line_new()
+    var index: Int = start
+    while index < width {
+        builder.byte(byte_or(path, index))
+        index = index + 1
+    }
+    return builder.finish()
+}
+
+/// Whether the first `width` bytes of `path` and `root` match case-insensitively.
+/// Windows drive letters and directory names are case-insensitive, and the
+/// driver must not turn `F:/repo/a.ql` into an out-of-root rejection because the
+/// user spelled the drive differently.
+fn path_has_prefix(path: String, root: String, width: Int) -> Bool {
+    var index: Int = 0
+    while index < width {
+        if ascii_lower(byte_or(path, index)) != ascii_lower(byte_or(root, index)) {
+            return false
+        }
+        index = index + 1
+    }
+    return true
+}
+
+/// Whether `path` carries a root: a leading separator (`\x`, `/x`,
+/// `\\server\share`) or an `[A-Za-z]:<separator>` drive prefix. `""`, `a`,
+/// `C:`, and `C:a` stay relative, matching the reference driver's Windows
+/// reading.
+pub fn is_absolute_path(path: String) -> Bool {
+    let width: Int = path.len()
+    if width == 0 {
+        return false
+    }
+    if is_path_separator(byte_or(path, 0)) {
+        return true
+    }
+    if width >= 3 {
+        if byte_or(path, 1) == 58 && is_drive_letter(byte_or(path, 0)) {
+            return is_path_separator(byte_or(path, 2))
+        }
+    }
+    return false
+}
+
+/// `path` without trailing separators, so `F:/repo/` and `F:/repo` compare
+/// alike. A path that is only separators keeps its first byte.
+pub fn strip_trailing_separators(path: String) -> String {
+    let width: Int = path.len()
+    var end: Int = width
+    while end > 0 && is_path_separator(byte_or(path, end - 1)) {
+        end = end - 1
+    }
+    if end == 0 && width > 0 {
+        return path_prefix_bytes(path, 1)
+    }
+    return path_prefix_bytes(path, end)
+}
+
+/// `path` expressed relative to the absolute `root`, or `None` when it does not
+/// sit strictly under `root`. Both sides are `/`-spelled absolute paths without
+/// a trailing separator. Comparison is case-insensitive (see `path_has_prefix`);
+/// the result goes through `normalize_relative` so `FILE` records keep the
+/// reference spelling.
+pub fn path_under_root(path: String, root: String) -> Option[String] {
+    let root_width: Int = root.len()
+    let path_width: Int = path.len()
+    if root_width == 0 {
+        return Option.None
+    }
+    if path_width <= root_width {
+        return Option.None
+    }
+    if !path_has_prefix(path, root, root_width) {
+        return Option.None
+    }
+    if !is_path_separator(byte_or(path, root_width)) {
+        return Option.None
+    }
+    let tail: String = path_tail_bytes(path, root_width + 1)
+    let relative: String = normalize_relative(tail)
+    let freed_tail: Int = free_string(tail)
+    return Option.Some(relative)
+}
+
 /// The `--out` artifact path: `<dir>/<file path with `/` replaced by `_`>.qlfe`.
 pub fn out_path(dir: String, relative: String) -> String {
     let width: Int = relative.len()
