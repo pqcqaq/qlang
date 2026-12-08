@@ -1,0 +1,3 @@
+error: tests/ui/type_question_mark_different_fallible_enum.ql:16:22: the `?` operator cannot propagate `Outcome[Int, Int]` from a function that returns `Maybe[Int]`
+      let value: Int = helper()?
+                       ^^^^^^^^ `?` returns the operand's error, so the operand and the function return type must be the same enum

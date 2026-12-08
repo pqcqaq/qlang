@@ -1,0 +1,5 @@
+error: tests/ui/extend_duplicate_method_same_block.ql:13:8: duplicate method in extend block `ping`
+      fn ping(self) -> Int {
+         ^^^^ first seen here
+      fn ping(self) -> Int {
+         ^^^^ duplicate here

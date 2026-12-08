@@ -1,0 +1,3 @@
+error: tests/ui/drop_destructor_called_by_name.ql:15:5: the destructor `drop` cannot be called; it runs automatically when the value leaves scope
+      file.drop()
+      ^^^^^^^^ this call of the destructor

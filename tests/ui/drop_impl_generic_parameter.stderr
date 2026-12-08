@@ -1,0 +1,3 @@
+error: tests/ui/drop_impl_generic_parameter.ql:4:18: `Drop` cannot be implemented for the generic parameter `T` itself; implement it for the type that holds the parameter, for example `impl[T] Drop for Holder[T]`
+  impl[T] Drop for T {
+                   ^ this type

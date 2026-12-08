@@ -1,0 +1,3 @@
+error: tests/ui/type_question_mark_in_infallible_function.ql:11:22: the `?` operator can only be used in a function that returns a `Result` or `Option`, but this function returns `Int`
+      let value: Int = helper()?
+                       ^^^^^^^^ `?` used here

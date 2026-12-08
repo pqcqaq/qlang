@@ -1,0 +1,3 @@
+error: tests/ui/drop_impl_receiver_not_move_self.ql:9:13: `drop` must take its value by `move self`
+      fn drop(self) -> Void {
+              ^^^^ this receiver
