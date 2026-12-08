@@ -48,7 +48,8 @@
 - 临时值析构：丢弃点析构自 M6b 起按丢弃点落地（表达式语句、`let _ =`、块尾、match 臂尾、调用实参）。最后一个实测缺口「语句位**无 else** `if` 的 then 分支尾临时值」**已解决**（p2temp，`b8c5c15b`，2026-12-08）：`crates/ql-mir/src/lower.rs` 的 `block_tail_needs_per_branch_discard` 让 then 块自己的 scope exit 析构；回归 `ramdon_tests/executable_examples/180_sync_if_stmt_then_temp_drop.ql`（exit=42）与 `fixtures/codegen/pass/if_stmt_then_temp_drop.ql`。
 - 重赋值先析构旧值（G7）：**已解决**（`f6ad76b6`，2026-12-07）：`emit_reassignment_old_value_drop`（`crates/ql-mir/src/lower.rs:3696`）在两处 Assign 降级点条件析构旧值；回归 `crates/ql-mir/tests/drop_lowering.rs` 六个用例、`fixtures/codegen/pass/reassign_drop_old_value.ql`、`ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql`。**仍缺**：带 projection 的字段/数组元素重赋值（G7b，`target/m6design/probes/adhoc/g7b_*`）。
 - **字面量纪律已解决**（litdisc `26db57aa`）：字符串字面量落在 `private unnamed_addr constant` 只读段并按内容去重（`StringLiteralKey` 去掉 `is_format` 的重复键），整数字面量为 LLVM 即时数；回归 `crates/ql-cli/tests/codegen_literal_data_ir.rs` + `ql-codegen-llvm` 单测。
-- 仍缺（未修，不在 P2a/P2b/P2c 范围）：G7b（字段/数组元素 projection 重赋值的旧值析构）；`drop` 类型复制诊断（`c03` `ql check` 过、`ql run` exit 1 且无诊断文本）。
+- 仍缺（未修，不在 P2a/P2b/P2c 范围）：G7b（字段/数组元素 projection 重赋值的旧值析构，task-318）。
+- **c03「有 `Drop` 的类型复制」已闭合**（2026-12-08 复核）：复制点即移动，重复按值使用报 `used after move`（borrowck `consume_droppable_place`），锁于 `tests/ui/drop_type_moved_twice`（dropcopy `873c4f66`）与 `drop_semantics.rs`。题面 `drop(x)` 调用在 Qlang 不存在（名称解析即 `unresolved value`，探针 p2）。
 - 2026-12-08 已落地：`&T` 借用形参（Rust 前端 refparam `6cfc0fc2`；自举前端 b1borrow `6cef14c1`：AST `is_borrow`、HIR `TypePointer is_const`，先 lower inner 再建 Pointer），回归 `fixtures/codegen/pass/readonly_borrow_parameter.ql` 与 `ramdon_tests/executable_examples/186_sync_readonly_borrow_parameter.ql`；`&mut` 形参给参考诊断。
 - 状态：P2 的已解决项以上文 commit/回归为准；未解决项以可复现探针为准，确认缺口后按「编译器修复 + executable/IR/ui 三层回归」补。
 
@@ -89,7 +90,7 @@
 ## 6. 下一步建议（顺序，2026-12-08 夜间状态）
 
 1. **B1 收口（已达成）**：B42 在 899 冻结口径复验 **3596/3596 全绿**（diff 0 / error 0，90.5s），T0 124/124、stdlib 40/40、selfhost 12/12、check-baseline 全 OK——本轮「语言能力 + 真实测试」盘点以此文为准。
-2. **P2 收尾（B2 硬前提）**：G7b（字段/数组元素 projection 重赋值旧值析构）；`drop` 类型复制诊断（`c03`）。字面量纪律已随 litdisc（`26db57aa`）落地，不再列入。
+2. **P2 收尾（B2 硬前提）**：G7b（字段/数组元素 projection 重赋值旧值析构，task-318）。字面量纪律已随 litdisc（`26db57aa`）落地、c03 已复核闭合（dropcopy `873c4f66`），均不再列入。
 3. **B1.5**：S4（三入口收敛 `BridgeInstallSite`）→ S5（删过渡壳）→ S6（全量回归）；之后用自举前端替换 Rust 前端做 stage2 差分（B2 起点）。
 4. **门禁**：cargo 全量基线 + `ql test stdlib` + selfhost 12 + harness 3596 纳入本地脚本（当前无 CI；`tools/check-baseline.ps1` 已加固）。
 
