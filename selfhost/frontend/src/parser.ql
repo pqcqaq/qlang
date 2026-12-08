@@ -1434,7 +1434,6 @@ impl ParseState {
     /// A bare `extern "abi" [pub] [unsafe] fn f(...);`: a `Function` item with
     /// the ABI in `text` and an optional body (the reference body mode).
     fn parse_extern_function(var self, item_start: Int, visibility: Int, is_unsafe: Bool, abi_text: String) -> Int {
-        let unused_start: Int = item_start
         var member_visibility: Int = visibility
         if self.eat(TokenKind.Pub) {
             member_visibility = 1
@@ -1454,7 +1453,6 @@ impl ParseState {
                 modifying = false
             }
         }
-        let function_start: Int = self.current_start()
         if !self.at(TokenKind.Fn) {
             self.fail_expected(PARSER_ERR_EXTERN, "expected `fn` after extern ABI")
             let freed_abi: Int = free_string(abi_text)
@@ -1466,7 +1464,7 @@ impl ParseState {
         }
         let consumed_fn: Token = self.bump()
         let member_unsafe: Bool = is_unsafe || fn_is_unsafe
-        return self.parse_function_decl(function_start, member_visibility, false, member_unsafe, true, abi_text, PARSER_BODY_OPTIONAL)
+        return self.parse_function_decl(item_start, member_visibility, false, member_unsafe, true, abi_text, PARSER_BODY_OPTIONAL)
     }
 
     /// Skip one extern function signature up to and including its `;` if present.
@@ -1661,7 +1659,9 @@ impl ParseState {
             if !self.expect(TokenKind.Colon, PARSER_ERR_WHERE, "expected `:` in where predicate") {
                 return false
             }
-            let predicate_id: Int = self.make_node(AstNodeKind.WherePredicate, target_start, self.previous_end())
+            let arena: *mut U8 = self.state_arena
+            let target_end: Int = ast_arena_node_span_end(arena, target)
+            let predicate_id: Int = self.make_node(AstNodeKind.WherePredicate, target_start, target_end)
             let pushed_target: Int = self.node_push_child(predicate_id, "target", target)
             if !self.parse_bound_list(predicate_id) {
                 return false
@@ -2903,9 +2903,7 @@ impl ParseState {
         if self.at(TokenKind.Break) {
             let stmt_start: Int = self.current_start()
             let consumed_break: Token = self.bump()
-            if !self.expect(TokenKind.Semi, PARSER_ERR_STMT, "expected `;` after `break`") {
-                return 0 - 10
-            }
+            let consumed_semi: Bool = self.eat(TokenKind.Semi)
             let node: Int = self.make_node(AstNodeKind.StmtBreak, stmt_start, self.previous_end())
             let label: String = self.index_label("stmt.", index)
             let pushed_node: Int = self.node_push_child(block, label, node)
@@ -2914,9 +2912,7 @@ impl ParseState {
         if self.at(TokenKind.Continue) {
             let stmt_start: Int = self.current_start()
             let consumed_continue: Token = self.bump()
-            if !self.expect(TokenKind.Semi, PARSER_ERR_STMT, "expected `;` after `continue`") {
-                return 0 - 10
-            }
+            let consumed_semi: Bool = self.eat(TokenKind.Semi)
             let node: Int = self.make_node(AstNodeKind.StmtContinue, stmt_start, self.previous_end())
             let label: String = self.index_label("stmt.", index)
             let pushed_node: Int = self.node_push_child(block, label, node)
@@ -3371,11 +3367,12 @@ impl ParseState {
         if self.at(TokenKind.Unsafe) {
             let start: Int = self.current_start()
             let consumed_unsafe: Token = self.bump()
+            let unsafe_end: Int = self.previous_end()
             let block: Int = self.parse_block_node()
             if block < 0 {
                 return 0 - 1
             }
-            let node: Int = self.make_node(AstNodeKind.ExprUnsafe, start, self.previous_end())
+            let node: Int = self.make_node(AstNodeKind.ExprUnsafe, start, unsafe_end)
             let pushed: Int = self.node_push_child(node, "block", block)
             return node
         }
