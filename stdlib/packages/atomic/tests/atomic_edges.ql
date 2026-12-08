@@ -6,6 +6,12 @@
 //
 // 注意：非法内存序组合（例如 load 用 release）会让运行时 trap 整个测试进程，
 // 那属于运行时契约测试而不是本文件的行为测试，故意不在这里断言。
+//
+// fence 同一条规则：0=relaxed 是**合法**的 no-op（C++ `atomic_thread_fence`
+// 语义；2026-12-08 修复前它让 Rust 的 fence(Relaxed) panic 后 abort），所以
+// 五档都要调用且不崩；非法序（如 9、-1）在 ABI 边界 trap 成可读诊断，trap 会
+// 终止进程，因此非法序契约由 `crates/ql-runtime/tests/chan_atomic_thread.rs`
+// 的子进程探针固定，本文件只覆盖五档合法序。
 
 use std.atomic.AtomicBool as AtomicBool
 use std.atomic.AtomicInt as AtomicInt
@@ -173,7 +179,8 @@ fn struct_ptr_status() -> Int {
     return failed
 }
 
-/// 栅栏只影响排序、不读写数据：每个合法顺序都应正常返回，且前后值不变。
+/// 栅栏只影响排序、不读写数据：五个合法顺序都应正常返回（relaxed 是合法
+/// no-op，不是错误），且前后值不变。
 fn fence_status() -> Int {
     let counter = AtomicInt.new(21)
     atomic_fence_raw(order_relaxed())

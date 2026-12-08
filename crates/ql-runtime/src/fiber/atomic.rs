@@ -9,7 +9,9 @@
 //! 内存序用 `Int`（`i32`）表示，五档（与 Rust/C++ 对齐，数值稳定）：
 //! - 0 = relaxed、1 = acquire、2 = release、3 = acq_rel、4 = seq_cst；
 //! - QL 侧 `std.atomic.new*` 默认传 4（seq_cst），文档把"默认顺序一致"写死，
-//!   避免用户默认拿到弱语义。
+//!   避免用户默认拿到弱语义；
+//! - 栅栏接受全部五档：0 = relaxed 合法且为 no-op（C++ `atomic_thread_fence` 语义），
+//!   1..=4 映射到 std 的对应栅栏；其余原子操作按各自允许的序校验。
 //!
 //! 关键不变量：
 //! 1. 单元布局 = 16 字节头（魔数 + 数据大小）+ 数据；数据按 8 字节对齐，
@@ -20,6 +22,8 @@
 //!    但 `free` 必须由所有者在线程退出前完成（与句柄的线程亲和规则不同）。
 //! 4. 每次访问都校验头的魔数与数据大小：拿 `AtomicInt` 的句柄去 `load` 一个
 //!    1 字节单元会在写内存之前 trap，而不是静默越界。
+//! 5. ABI 边界上绝不 panic：非法输入一律走 `trap::trap` 给可读诊断。panic 不能
+//!    穿过 `extern "C"`（会直接 abort），诊断信息也就丢了。
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, Ordering, fence};
@@ -299,11 +303,22 @@ pub unsafe extern "C" fn qlrt_atomic_store_ptr(cell: *mut u8, value: *mut u8, or
 
 /// 内存栅栏（不访问单元）。
 ///
+/// `order = 0`（relaxed）是**合法**的 no-op：C++ 的
+/// `std::atomic_thread_fence(memory_order_relaxed)` 就是空操作，但 Rust 的
+/// `std::sync::atomic::fence` 会为 `Relaxed` panic（"there is no such thing as a
+/// relaxed fence"），而这个 panic 穿过 `extern "C"` 无法 unwind、只会 abort 进程。
+/// 所以这里先吃掉 relaxed，不把它交给 std；1..=4 直接映射到对应栅栏。
+/// 非法序与其它 `qlrt_atomic_*` 入口一致：trap 给确定诊断，不静默降级。
+///
 /// # Safety
 ///
 /// 无指针约束；`order` 越界会 trap。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qlrt_atomic_fence(order: i32) {
+    if order == 0 {
+        // C++ 语义：relaxed fence 合法且为 no-op。
+        return;
+    }
     let order = ordering(order, "a fence");
     fence(order);
 }

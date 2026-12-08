@@ -11,6 +11,8 @@ package std.atomic
 // 也是最保守的选择）；需要更弱的内存序时用 `*_with(order)`。
 //
 // 内存序约束（运行时校验，非法组合会 trap）：
+// - fence 接受全部五档：0=relaxed 合法且为 no-op（C++ `atomic_thread_fence` 语义），
+//   1..=4 映射到对应栅栏；
 // - load 只接受 relaxed/acquire/seq_cst；
 // - store 只接受 relaxed/release/seq_cst；
 // - compare_exchange 的失败序不能强于成功序，且不能是 release/acq_rel。
@@ -123,6 +125,9 @@ pub fn atomic_store_ptr_raw(cell: *mut U8, value: *mut U8, order: Int) -> Void {
 }
 
 /// 栅栏：只影响排序，不读写数据。
+///
+/// `0`（relaxed）合法且是 no-op（与 C++ 的 `atomic_thread_fence(Relaxed)` 一致）；
+/// `1..=4` 映射到对应栅栏。非法序（`<0` 或 `>4`）按运行时契约 trap，不静默降级。
 pub fn atomic_fence_raw(order: Int) -> Void {
     qlrt_atomic_fence(order)
 }
@@ -289,6 +294,10 @@ impl[T] AtomicPtr[T] {
 }
 
 /// 处理器级栅栏；`order` 语义同 load/store 的取值。
+///
+/// `0`（relaxed）是合法的 no-op（C++ `atomic_thread_fence(Relaxed)` 语义），
+/// `1..=4` 分别映射到 acquire/release/acq_rel/seq_cst 栅栏。非法序（`<0` 或 `>4`）
+/// 与其它原子入口一致：运行时 trap 成可读诊断，不静默降级、也不 panic。
 pub fn fence(order: Int) -> Void {
     qlrt_atomic_fence(order)
 }

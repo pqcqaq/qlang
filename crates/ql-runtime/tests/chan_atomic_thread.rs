@@ -9,7 +9,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use ql_runtime::fiber::{
-    live_task_count, qlrt_atomic_alloc, qlrt_atomic_compare_exchange_i64,
+    live_task_count, qlrt_atomic_alloc, qlrt_atomic_compare_exchange_i64, qlrt_atomic_fence,
     qlrt_atomic_fetch_add_i64, qlrt_atomic_free, qlrt_atomic_load_i64, qlrt_atomic_store_i64,
     qlrt_chan_capacity, qlrt_chan_close, qlrt_chan_free, qlrt_chan_len, qlrt_chan_new,
     qlrt_chan_recv, qlrt_chan_send, qlrt_chan_try_recv, qlrt_chan_try_send, qlrt_task_free,
@@ -243,6 +243,21 @@ fn atomic_compare_exchange_returns_the_previous_value() {
     unsafe { qlrt_atomic_free(cell) };
 }
 
+/// 栅栏的五档语义（C++ `atomic_thread_fence`）：relaxed 是**合法**的 no-op，
+/// 不是错误；另外四档也都正常返回。回归：修复前 relaxed 会落进
+/// `std::sync::atomic::fence(Relaxed)` 的 panic，而 panic 穿过 `extern "C"` 无法
+/// unwind，进程直接 abort。
+#[test]
+fn relaxed_fence_is_a_noop_and_all_orders_return() {
+    let cell = unsafe { qlrt_atomic_alloc(8) };
+    unsafe { qlrt_atomic_store_i64(cell, 42, SEQ_CST) };
+    for order in 0..=4 {
+        unsafe { qlrt_atomic_fence(order) };
+    }
+    assert_eq!(unsafe { qlrt_atomic_load_i64(cell, SEQ_CST) }, 42);
+    unsafe { qlrt_atomic_free(cell) };
+}
+
 /// 根上下文在受控工作线程上睡眠时，ready fiber 照常推进；完成后根上下文被
 /// 跨线程唤醒恢复（S-10：外部等待不算死锁）。
 #[test]
@@ -363,6 +378,14 @@ fn chan_probe_entry() {
             let cell = unsafe { qlrt_atomic_alloc(8) };
             unsafe { qlrt_atomic_compare_exchange_i64(cell, 0, 1, SEQ_CST, 3) };
         }
+        // fence 的非法序契约：ABI 边界 trap 成可读诊断，绝不让 std 的 panic
+        // 穿出去（那会变成没有诊断的 abort）。9 与 -1 分别越上界/下界。
+        "atomic-bad-fence-order" => {
+            unsafe { qlrt_atomic_fence(9) };
+        }
+        "atomic-bad-fence-order-negative" => {
+            unsafe { qlrt_atomic_fence(-1) };
+        }
         "cross-thread-task" => {
             let counter = AtomicUsize::new(0);
             let task = unsafe { spawn_with(increment_counter, &counter, 0) };
@@ -424,6 +447,20 @@ fn invalid_compare_exchange_failure_order_traps() {
     run_s4_probe(
         "atomic-bad-failure-order",
         "failure memory order 3 is not valid for a compare-exchange",
+    );
+}
+
+#[test]
+fn invalid_fence_order_traps() {
+    run_s4_probe("atomic-bad-fence-order", "memory order 9 for a fence");
+}
+
+/// 负序同样必须给出确定诊断（不静默降级、也不 panic）。
+#[test]
+fn negative_fence_order_traps() {
+    run_s4_probe(
+        "atomic-bad-fence-order-negative",
+        "memory order -1 for a fence",
     );
 }
 

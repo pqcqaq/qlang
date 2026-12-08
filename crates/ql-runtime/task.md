@@ -104,7 +104,8 @@ C 符号与签名，内部实现（调度器、栈、汇编切换）可以自由
 
 单元是 16 字节头（魔数 + 数据宽度）+ 8 字节对齐的数据区；内存序用 `i32`：0=relaxed、
 1=acquire、2=release、3=acq_rel、4=seq_cst。load 只收 0/1/4、store 只收 0/2/4、
-compare-exchange 失败序不得强于成功序；非法组合 trap。
+compare-exchange 失败序不得强于成功序；非法组合 trap。`qlrt_atomic_fence` 接受全部五档：
+0=relaxed 是合法 no-op（C++ `atomic_thread_fence` 语义），1..=4 映射到对应栅栏，非法序仍 trap。
 
 | 符号 | 签名 | 语义 |
 | --- | --- | --- |
@@ -114,7 +115,7 @@ compare-exchange 失败序不得强于成功序；非法组合 trap。
 | `qlrt_atomic_compare_exchange_i64` | `i64 (*mut u8, expected: i64, desired: i64, success: i32, failure: i32)` | 成功写入 desired；返回旧值（等于 expected 即成功） |
 | `qlrt_atomic_load_u8` / `store_u8` | `u8 (*mut u8, i32)` / `void (*mut u8, u8, i32)` | 1 字节单元 |
 | `qlrt_atomic_load_ptr` / `store_ptr` | `*mut u8 (*mut u8, i32)` / `void (*mut u8, *mut u8, i32)` | 指针宽度单元 |
-| `qlrt_atomic_fence` | `void (i32)` | 栅栏 |
+| `qlrt_atomic_fence` | `void (i32)` | 栅栏：0=relaxed 合法 no-op；1..=4 映射到对应栅栏；非法序 trap |
 
 ### 2.3 受控阻塞 worker（ABI v1.3，`thread.rs` + `owner.rs`）
 

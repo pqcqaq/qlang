@@ -248,12 +248,14 @@ IR 金样合同：S1 新增 `tests/codegen/pass/concurrency_*.ll`，产物里 MU
 | `qlrt_atomic_compare_exchange_i64` | `i64 (*mut u8, expected: i64, desired: i64, success: i32, failure: i32)` | 成功则写 `desired`；返回**旧值**（等于 `expected` 即成功） |
 | `qlrt_atomic_load_u8` / `qlrt_atomic_store_u8` | `u8 (*mut u8, order)` / `void (*mut u8, u8, order)` | 1 字节单元 |
 | `qlrt_atomic_load_ptr` / `qlrt_atomic_store_ptr` | `*mut u8 (*mut u8, order)` / `void (*mut u8, *mut u8, order)` | 指针宽度单元 |
-| `qlrt_atomic_fence` | `void (order: i32)` | 栅栏 |
+| `qlrt_atomic_fence` | `void (order: i32)` | 栅栏；0=relaxed 合法且为 no-op（C++ `atomic_thread_fence` 语义），1..=4 映射到对应栅栏 |
 
 - **AT-01 内存序编码。** `0 = relaxed`、`1 = acquire`、`2 = release`、`3 = acq_rel`、
   `4 = seq_cst`；stdlib 的默认顺序是 `4`（顺序一致），弱序只有显式 `*_with(order)` 才拿到。
   load 只接受 0/1/4，store 只接受 0/2/4，compare-exchange 的失败序不得强于成功序；越界或
-  非法组合在 ABI 边界 trap（不静默降级）。没有 通用 `volatile` 语义（S5.3a 只以 `std.mmio` 的 6 个符号落地了 MMIO 读写，语言级 `volatile` 仍不做）。
+  非法组合在 ABI 边界 trap（不静默降级）。`qlrt_atomic_fence` 是例外中的“全部合法”：
+  五档都接受，`0 = relaxed` 按 C++ 语义是 no-op（对齐 `atomic_thread_fence(Relaxed)`），
+  `1..=4` 映射到对应栅栏；非法序仍然 trap。没有 通用 `volatile` 语义（S5.3a 只以 `std.mmio` 的 6 个符号落地了 MMIO 读写，语言级 `volatile` 仍不做）。
 - **AT-02 happens-before。** 所有操作遵守 §8.2 的运行时内存规则：原子操作本身不 park、
   不经过调度器，可在根上下文与 fiber 里无条件使用；跨线程对同一单元的原子访问是安全的，
   但 `free` 必须由分配者在线程退出前完成。
