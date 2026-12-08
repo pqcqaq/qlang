@@ -1146,6 +1146,12 @@ impl Lower {
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_COUNT, generics.run_count)
         self.set_slot(ARENA_ITEM, entry, ITEM_VARIANT_FIRST, variants.run_first)
         self.set_slot(ARENA_ITEM, entry, ITEM_VARIANT_COUNT, variants.run_count)
+        // 接口工件（`.qi`）里的每个类型声明都是 `extern`：parser 只为 struct
+        // 写了这条规则，enum 的 AST 旗标由 interface 模式补上（同 struct），
+        // HIR 这里把同一个旗标继续传递下去。
+        if self.ast_has_flag(item, ast_flag_extern()) {
+            self.add_flag(ARENA_ITEM, entry, hir_flag_extern())
+        }
         return entry
     }
 
