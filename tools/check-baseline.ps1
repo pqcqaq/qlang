@@ -77,7 +77,7 @@ Write-Host "repository: $RepoRoot"
 $baseline = @(
     [pscustomobject]@{ Name = '.'; Target = '.'; Args = @(); ExpectedErrors = 338 },
     [pscustomobject]@{ Name = '. (include UI negatives)'; Target = '.'; Args = @('--include-ui-negatives'); ExpectedErrors = 430 },
-    [pscustomobject]@{ Name = 'tests/ui'; Target = 'tests/ui'; Args = @(); ExpectedErrors = 86 },
+    [pscustomobject]@{ Name = 'tests/ui'; Target = 'tests/ui'; Args = @(); ExpectedErrors = 92 },
     [pscustomobject]@{ Name = 'tests/codegen/fail'; Target = 'tests/codegen/fail'; Args = @(); ExpectedErrors = 24 },
     [pscustomobject]@{ Name = 'docs'; Target = 'docs'; Args = @(); ExpectedErrors = 1 }
 )
