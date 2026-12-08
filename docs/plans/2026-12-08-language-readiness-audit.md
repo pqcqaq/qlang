@@ -64,7 +64,8 @@
 ### 4.5 已知工具缺陷（不在语言语义内，登记）
 - `ql build` 失败残留 `<源名>.<纳秒>.codegen.ll/.obj`；
 - `ql test` 不接受 `--link-arg`；
-- `ql check .` 负例扫描口径（file-mode vs package-mode）与负例基线行数漂移。
+- `ql check .` 负例扫描口径（file-mode vs package-mode）与负例基线行数漂移；
+- 构建非确定性：同源连续 rebuild 的 `main.exe`/`lib.lib` sha256 每次不同（`.qi` 稳定），疑似 codegen 临时名/调试信息进产物（2026-12-08 B37 实测）。
 
 ## 5. 测试体系与覆盖（当前）
 
