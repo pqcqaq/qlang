@@ -32,6 +32,12 @@ fn check_int(actual: Int, expected: Int) -> Int {
     return 1
 }
 
+fn string_len_owned(contents: String) -> Int {
+    let count: Int = string_len(contents)
+    free_string(contents)
+    return count
+}
+
 // 用例只写 package 自己的 target/ 下（`ql test` 的 cwd 是包目录），
 // 跑完把文件删掉，仓库里不留痕迹。
 fn base_dir() -> String {
@@ -117,11 +123,7 @@ fn main() -> Int {
     let write_status: Int = int_status(flush_score(path))
     // flush + close 之后，另一个读者必须看到完整的 7 字节。
     let persisted: Int = match read_file(path) {
-        Result.Ok(contents) => {
-            let count: Int = string_len(contents)
-            free_string(contents)
-            count
-        }
+        Result.Ok(contents) => string_len_owned(contents),
         Result.Err(_) => 0 - 1,
     }
     let read_status: Int = int_status(read_flush_score(path))
