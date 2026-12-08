@@ -40,7 +40,7 @@
 package selfhost.frontend.parser_type
 
 use selfhost.frontend.ast.AstNodeKind as AstNodeKind
-use selfhost.frontend.ast.{arena_node_add_flag as ast_arena_node_add_flag, arena_node_new as ast_arena_node_new, arena_node_push_child as ast_arena_node_push_child, arena_node_set_aux_span as ast_arena_node_set_aux_span, arena_node_set_detail as ast_arena_node_set_detail, arena_node_set_name as ast_arena_node_set_name, arena_node_set_span as ast_arena_node_set_span, arena_node_set_text as ast_arena_node_set_text, arena_node_span_end as ast_arena_node_span_end, arena_node_span_start as ast_arena_node_span_start, flag_pointer_const as ast_flag_pointer_const, level_kind_index as ast_kind_index}
+use selfhost.frontend.ast.{arena_node_add_flag as ast_arena_node_add_flag, arena_node_new as ast_arena_node_new, arena_node_push_child as ast_arena_node_push_child, arena_node_set_aux_span as ast_arena_node_set_aux_span, arena_node_set_detail as ast_arena_node_set_detail, arena_node_set_name as ast_arena_node_set_name, arena_node_set_span as ast_arena_node_set_span, arena_node_set_text as ast_arena_node_set_text, arena_node_span_end as ast_arena_node_span_end, arena_node_span_start as ast_arena_node_span_start, flag_borrow as ast_flag_borrow, flag_pointer_const as ast_flag_pointer_const, level_kind_index as ast_kind_index}
 use selfhost.frontend.lexer.LexOutput as LexOutput
 use selfhost.frontend.lexer.lex_new as lex_new
 use selfhost.frontend.token.{Token as Token, TokenKind as TokenKind, eof_token as token_eof_token, token_kind_name as token_kind_name}
@@ -627,6 +627,23 @@ impl TypeState {
     }
 
     fn parse_type_inner(var self) -> Int {
+        if self.at(TokenKind.Amp) {
+            // `&T` is only meaningful on a regular parameter, where
+            // `parse_param_node` consumes it. Anywhere else a borrow type
+            // would name a reference value the language cannot store, pass
+            // back or return, so report it and keep the underlying type for
+            // recovery (mirrors the reference `parse_type_inner`).
+            let borrow_start: Int = self.current_start()
+            let borrow_end: Int = self.current_end()
+            let consumed_amp: Token = self.bump()
+            let is_mut: Bool = self.eat_mut_word()
+            if is_mut {
+                self.push_error_span(borrow_start, borrow_end, TYPE_ERR_TYPE, "mutable borrow types `&mut T` are not supported yet; use `&T` for a read-only borrow")
+            } else {
+                self.push_error_span(borrow_start, borrow_end, TYPE_ERR_TYPE, "borrow types `&T` are only allowed on function parameters")
+            }
+            return self.parse_type_node()
+        }
         if self.at(TokenKind.Star) {
             return self.parse_pointer_node()
         }
@@ -974,6 +991,21 @@ impl TypeState {
         if !self.expect(TokenKind.Colon, TYPE_ERR_PARAM, "expected `:` after parameter name") {
             return 0 - 1
         }
+        // `&T` is a read-only borrow parameter: the `&` is consumed here and
+        // only the underlying type becomes the `ty` child, with the borrow
+        // recorded as a `ParamRegular` flag (mirrors `parse_param_type`).
+        var is_borrow: Bool = false
+        if self.at(TokenKind.Amp) {
+            let borrow_start: Int = self.current_start()
+            let borrow_end: Int = self.current_end()
+            let consumed_amp: Token = self.bump()
+            let is_mut: Bool = self.eat_mut_word()
+            if is_mut {
+                self.push_error_span(borrow_start, borrow_end, TYPE_ERR_TYPE, "mutable borrow types `&mut T` are not supported yet; use `&T` for a read-only borrow")
+            } else {
+                is_borrow = true
+            }
+        }
         let ty: Int = self.parse_type_node()
         if ty < 0 {
             return 0 - 1
@@ -982,6 +1014,9 @@ impl TypeState {
         let name: String = self.token_text_at(name_index)
         let set_name: Bool = self.node_set_name(node, name)
         let set_aux: Bool = self.node_set_aux_span(node, start, name_end)
+        if is_borrow {
+            let flagged: Bool = self.node_add_flag(node, ast_flag_borrow())
+        }
         let pushed_ty: Int = self.node_push_child(node, "ty", ty)
         return node
     }

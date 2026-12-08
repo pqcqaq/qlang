@@ -76,6 +76,7 @@ use selfhost.frontend.ast.arena_node_text as arena_node_text
 use std.option.Option as Option
 use selfhost.frontend.ast.flag_async as ast_flag_async
 use selfhost.frontend.ast.flag_bool_value as ast_flag_bool_value
+use selfhost.frontend.ast.flag_borrow as ast_flag_borrow
 use selfhost.frontend.ast.flag_data as ast_flag_data
 use selfhost.frontend.ast.flag_extern as ast_flag_extern
 use selfhost.frontend.ast.flag_format_string as ast_flag_format_string
@@ -1423,10 +1424,14 @@ impl Lower {
                 meta.push(self.ast_name_start(param, start))
                 meta.push(self.ast_name_end(param, end))
                 meta.push(self.intern_name(param))
-                meta.push(self.lower_type(self.ast_first_type(param)))
+                meta.push(self.lower_param_type(param))
                 meta.push(self.lower_expr(self.ast_first_expr(param)))
                 meta.push(NONE)
-                meta.push(NONE)
+                if self.ast_has_flag(param, ast_flag_borrow()) {
+                    meta.push(1)
+                } else {
+                    meta.push(0)
+                }
             }
             index = index + 1
         }
@@ -1638,10 +1643,44 @@ impl Lower {
         return NONE
     }
 
+    /// The HIR type of a regular parameter.
+    ///
+    /// A plain parameter lowers its declared type. `&T` keeps the `&` out of
+    /// the AST, so it lowers to a read-only pointer (`*const T`) over the
+    /// underlying type - the ABI the reference frontend uses for a borrow
+    /// parameter - and the inner type is allocated first so type ids match the
+    /// oracle.
+    fn lower_param_type(&self, param: Int) -> Int {
+        let ast_id: Int = self.ast_first_type(param)
+        if ast_id < 0 {
+            return NONE
+        }
+        if !self.ast_has_flag(param, ast_flag_borrow()) {
+            return self.lower_type(ast_id)
+        }
+        return self.lower_type_borrow(ast_id)
+    }
+
     fn lower_type_pointer(&self, ast_id: Int) -> Int {
-        let start: Int = self.ast_start(ast_id)
-        let end: Int = self.ast_end(ast_id)
         let inner: Int = self.lower_type(self.ast_first_type(ast_id))
+        let entry: Int = self.lower_pointer_entry(inner, self.ast_start(ast_id), self.ast_end(ast_id))
+        if self.ast_has_flag(ast_id, ast_flag_pointer_const()) {
+            self.add_flag(ARENA_TYPE, entry, hir_flag_pointer_const())
+        }
+        return entry
+    }
+
+    /// `&T` parameter type: a `*const T` whose span is the underlying type's
+    /// span (the reference lowers it that way; the AST never holds the `&`).
+    fn lower_type_borrow(&self, ast_id: Int) -> Int {
+        let inner: Int = self.lower_type(ast_id)
+        let entry: Int = self.lower_pointer_entry(inner, self.ast_start(ast_id), self.ast_end(ast_id))
+        self.add_flag(ARENA_TYPE, entry, hir_flag_pointer_const())
+        return entry
+    }
+
+    /// A `Pointer` type entry with every non-pointer slot cleared.
+    fn lower_pointer_entry(&self, inner: Int, start: Int, end: Int) -> Int {
         let entry: Int = self.entry(ARENA_TYPE, TYPE_POINTER, start, end)
         self.set_slot(ARENA_TYPE, entry, TYPE_INNER, inner)
         self.set_slot(ARENA_TYPE, entry, TYPE_ELEMENT, NONE)
@@ -1653,9 +1692,6 @@ impl Lower {
         self.set_slot(ARENA_TYPE, entry, TYPE_RET, NONE)
         self.set_slot(ARENA_TYPE, entry, TYPE_ITEM_FIRST, NONE)
         self.set_slot(ARENA_TYPE, entry, TYPE_ITEM_COUNT, 0)
-        if self.ast_has_flag(ast_id, ast_flag_pointer_const()) {
-            self.add_flag(ARENA_TYPE, entry, hir_flag_pointer_const())
-        }
         return entry
     }
 

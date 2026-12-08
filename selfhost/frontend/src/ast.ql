@@ -291,6 +291,8 @@ const FLAG_FOR_AWAIT: Int = 8192
 
 const FLAG_BOOL_VALUE: Int = 16384
 
+const FLAG_BORROW: Int = 32768
+
 // Flag bits are module constants; the package root re-exports them as
 // functions because `pub const` is not visible across packages.
 
@@ -352,6 +354,12 @@ pub fn flag_for_await() -> Int {
 
 pub fn flag_bool_value() -> Int {
     return FLAG_BOOL_VALUE
+}
+
+/// `&T` on a regular parameter (`ParamRegular`): the parameter is a read-only
+/// borrow. The `&` is not part of the type, so the `ty` child stays `T`.
+pub fn flag_borrow() -> Int {
+    return FLAG_BORROW
 }
 
 /// `public` when the visibility bit is set, else `private`.

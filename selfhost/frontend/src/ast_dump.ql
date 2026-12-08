@@ -48,6 +48,7 @@ use selfhost.frontend.ast.arena_node_detail as arena_node_detail
 use selfhost.frontend.ast.arena_receiver_name as arena_receiver_name
 use selfhost.frontend.ast.arena_unary_op_name as arena_unary_op_name
 use selfhost.frontend.ast.flag_bool_value as flag_bool_value
+use selfhost.frontend.ast.flag_borrow as flag_borrow
 use selfhost.frontend.ast.flag_data as flag_data
 use selfhost.frontend.ast.flag_extern as flag_extern
 use selfhost.frontend.ast.flag_for_await as flag_for_await
@@ -689,6 +690,9 @@ fn walk_function(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: St
 fn walk_param_regular(arena: *mut U8, lines: *mut U8, id: Int, path: String, kind: String) -> String {
     var extras: String = take("name", arena_node_name(arena, id))
     extras = join_text(extras, take_span(lines, "name_span", arena_node_span_start(arena, id), arena_node_span_end(arena, id)))
+    if arena_node_has_flag(arena, id, flag_borrow()) {
+        extras = join_text(extras, attr_bool("is_borrow", true))
+    }
     let head: String = node_head(lines, kind, path, arena_node_span_start(arena, id), arena_node_span_end(arena, id))
     let record: String = close_node(head, extras)
     return join_records(record, walk_children(arena, lines, id, path))

@@ -182,6 +182,7 @@ use selfhost.frontend.hir.hir_module_package as hir_module_package
 use selfhost.frontend.hir.hir_module_use_at as hir_module_use_at
 use selfhost.frontend.hir.hir_module_uses_count as hir_module_uses_count
 use selfhost.frontend.hir.hir_param_kind_receiver as hir_param_kind_receiver
+use selfhost.frontend.hir.hir_param_slot_aux0 as hir_param_slot_aux0
 use selfhost.frontend.hir.hir_param_slot_default as hir_param_slot_default
 use selfhost.frontend.hir.hir_param_slot_kind as hir_param_slot_kind
 use selfhost.frontend.hir.hir_param_slot_name as hir_param_slot_name
@@ -906,6 +907,9 @@ impl Dump {
         let name_end: Int = self.record_value(base, hir_param_slot_end())
         var extras: String = attr_str("name", self.record_str(base, hir_param_slot_name()))
         extras = add(extras, self.span_attr("name_span", name_start, name_end))
+        if self.record_value(base, hir_param_slot_aux0()) != 0 {
+            extras = add(extras, attr_bool("is_borrow", true))
+        }
         var builder: Line = line_new()
         let head: String = self.node_text(path, "ParamRegular", name_start, name_end, extras)
         builder.text(head)
