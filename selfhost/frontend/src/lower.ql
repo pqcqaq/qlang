@@ -109,6 +109,7 @@ use selfhost.frontend.hir.hir_module_free as hir_module_free
 use selfhost.frontend.hir.hir_module_new as hir_module_new
 use selfhost.frontend.hir.hir_module_set_package as hir_module_set_package
 use selfhost.frontend.hir.hir_pool_append as hir_pool_append
+use selfhost.frontend.hir.hir_pool_get as hir_pool_get
 use selfhost.frontend.hir.hir_intern as hir_intern
 use selfhost.frontend.parser.parser_arena as parser_arena
 use selfhost.frontend.parser.parser_item_at as parser_item_at
@@ -1117,9 +1118,12 @@ impl Lower {
     fn lower_alias(var self, item: Int) -> Int {
         let start: Int = self.ast_start(item)
         let end: Int = self.ast_end(item)
+        let generics: Run = self.lower_generics(item)
         let ty: Int = self.lower_type(self.ast_first_type(item))
         let entry: Int = self.entry(ARENA_ITEM, ITEM_TYPE_ALIAS, start, end)
         self.fill_item_head(entry, item, start, end)
+        self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_FIRST, generics.run_first)
+        self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_COUNT, generics.run_count)
         self.set_slot(ARENA_ITEM, entry, ITEM_VALUE_TY, ty)
         if self.ast_has_flag(item, ast_flag_opaque()) {
             self.add_flag(ARENA_ITEM, entry, hir_flag_opaque())
@@ -1140,6 +1144,14 @@ impl Lower {
         self.set_slot(ARENA_ITEM, entry, ITEM_ABI, abi)
         self.set_slot(ARENA_ITEM, entry, ITEM_METHOD_FIRST, functions.run_first)
         self.set_slot(ARENA_ITEM, entry, ITEM_METHOD_COUNT, functions.run_count)
+        // Oracle HIR gives every function nested in an extern block the block's
+        // ABI (the AST only flags the block, not each declaration).
+        var fn_index: Int = 0
+        while fn_index < functions.run_count {
+            let fn_id: Int = hir_pool_get(self.low_hir, functions.run_first + fn_index)
+            self.set_slot(ARENA_ITEM, fn_id, ITEM_ABI, abi)
+            fn_index = fn_index + 1
+        }
         return entry
     }
 
@@ -1756,7 +1768,7 @@ impl Lower {
         if kind == K_STMT_EXPR {
             let expr: Int = self.lower_expr(self.ast_first_expr(ast_id))
             let entry: Int = self.entry(ARENA_STMT, STMT_KIND_EXPR, start, end)
-            self.fill_stmt(entry, NONE, NONE, NONE, NONE, NONE, expr, NONE)
+            self.fill_stmt(entry, NONE, NONE, NONE, NONE, NONE, NONE, expr)
             if self.ast_has_flag(ast_id, ast_flag_terminated()) {
                 self.add_flag(ARENA_STMT, entry, hir_flag_terminated())
             }
@@ -2257,13 +2269,25 @@ impl Lower {
         while index < total {
             let arm_ast: Int = self.at(arm_ids, index)
             let pattern_ast: Int = self.ast_first_pattern(arm_ast)
-            let guard_ast: Int = self.ast_first_expr(arm_ast)
-            var body_ast: Int = NONE
+            // Arms carry 0/1/2 expression children: the body is the last one, and
+            // only an arm with two expressions (or a block body plus a guard, or
+            // `expr if guard => body`) has a guard. Treating the single body
+            // expression as a guard left every guardless arm with a bogus
+            // `.guard` subtree and an empty body.
             let expr_total: Int = self.ast_count_in(arm_ast, CAT_EXPR_FIRST, CAT_EXPR_LAST)
+            let block_ast: Int = self.ast_first_block(arm_ast)
+            var guard_ast: Int = NONE
+            var body_ast: Int = NONE
             if expr_total >= 2 {
+                guard_ast = self.ast_nth_in(arm_ast, CAT_EXPR_FIRST, CAT_EXPR_LAST, 0)
                 body_ast = self.ast_nth_in(arm_ast, CAT_EXPR_FIRST, CAT_EXPR_LAST, 1)
+            } else if block_ast >= 0 {
+                if expr_total == 1 {
+                    guard_ast = self.ast_nth_in(arm_ast, CAT_EXPR_FIRST, CAT_EXPR_LAST, 0)
+                }
+                body_ast = block_ast
             } else {
-                body_ast = self.ast_first_block(arm_ast)
+                body_ast = self.ast_nth_in(arm_ast, CAT_EXPR_FIRST, CAT_EXPR_LAST, 0)
             }
             let guard: Int = self.lower_expr(guard_ast)
             let body: Int = self.lower_arm_body(body_ast)
