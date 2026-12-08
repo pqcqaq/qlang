@@ -359,10 +359,12 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/67_sync_raw_pointer_binding_address_identity.ql",
             expected_exit: 42,
         },
+        // 成功路径返回 42（语义结果约定）：断言精确退出码，空操作 `return 0`
+        // 不再能冒充通过。
         ExecutableExampleCase {
             name: "sync_function_overload_dispatch",
             source_relative: "ramdon_tests/executable_examples/68_sync_function_overload_dispatch.ql",
-            expected_exit: 0,
+            expected_exit: 42,
         },
         ExecutableExampleCase {
             name: "sync_growable_vec_with_heap_allocation",
@@ -449,10 +451,12 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/85_sync_never_returning_function.ql",
             expected_exit: 42,
         },
+        // 成功路径返回 42（语义结果约定）：内部 check 全过才返回 42，空操作
+        // `return 0` 不再能冒充通过。
         ExecutableExampleCase {
             name: "sync_console_out_and_in",
             source_relative: "ramdon_tests/executable_examples/86_sync_console_out_and_in.ql",
-            expected_exit: 0,
+            expected_exit: 42,
         },
         ExecutableExampleCase {
             name: "sync_static_drop_counter",
@@ -873,10 +877,12 @@ fn fiber_concurrency_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/107_sync_go_statement_scope.ql",
             expected_exit: 7,
         },
+        // 成功路径返回 42（语义结果约定）：走到 `go` + `cancel` 才返回 42，
+        // 空操作 `return 0` 不再能冒充通过。
         ExecutableExampleCase {
             name: "sync_go_cancel",
             source_relative: "ramdon_tests/executable_examples/108_sync_go_cancel.ql",
-            expected_exit: 0,
+            expected_exit: 42,
         },
         ExecutableExampleCase {
             name: "sync_go_nested_scope",
@@ -2142,10 +2148,12 @@ fn project_executable_examples_build_and_run() {
             expected_exit: 1,
         },
         // strutil：`std.string` 词法面（find/slice/trim 的字节偏移契约）。
+        // 成功路径返回 42（语义结果约定）：扫描/边界检查全过且源块已释放才
+        // 返回 42，空操作 `return 0` 不再能冒充通过。
         ProjectExecutableExampleCase {
             name: "string_lexer_scan",
             project_relative: "ramdon_tests/executable_examples/168_string_lexer_scan",
-            expected_exit: 0,
+            expected_exit: 42,
         },
         // `std.env`：host `argc/argv` 视图、环境变量与 cwd。同样是项目示例，
         // 因为要 import `std.env`/`std.option`/`std.string`。

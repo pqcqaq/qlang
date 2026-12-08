@@ -228,12 +228,18 @@ fn edge_status(source: String) -> Int {
     return statuses + expect_int(freed, 0)
 }
 
+// 成功路径返回 42（可执行示例把退出码当作语义结果的约定）：扫描与边界检查
+// 全 0、且源块确实已释放才返回 42；失败返回非 0 的检查和（或释放失败时的 1），
+// 空 main 的 0 不会再被当成成功。
 fn main() -> Int {
     let source: String = build_source()
     let statuses = scan_status(source) + edge_status(source)
     let freed = free_string(source)
-    if statuses == 0 {
-        return freed
+    if statuses != 0 {
+        return statuses
     }
-    return statuses
+    if freed != 0 {
+        return 1
+    }
+    return 42
 }

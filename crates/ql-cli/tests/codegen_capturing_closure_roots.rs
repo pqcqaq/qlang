@@ -86,5 +86,23 @@ fn capturing_closure_root_cases() -> &'static [CapturingClosureRootCase] {
             source_relative: "fixtures/codegen/pass/capturing_closure_match_guard_different_closure_block_binding_build.ql",
             context: "capturing closure match-guard different-closure block-binding build regression",
         },
+        // 审计报告 §3.3：以下 3 个 fixture 此前零测试引用、也没有 `.ll` 金样。
+        // 它们是可构建的正例，先用 mock-obj 的「构建成功 + stderr 空」级用例
+        // 覆盖，避免语料继续处于无人执行的状态。
+        CapturingClosureRootCase {
+            name: "callable_callee_control_flow_roots_build",
+            source_relative: "fixtures/codegen/pass/callable_callee_control_flow_roots.ql",
+            context: "callable callee control-flow roots build regression",
+        },
+        CapturingClosureRootCase {
+            name: "capturing_closure_direct_local_call_build",
+            source_relative: "fixtures/codegen/pass/capturing_closure_direct_local_call.ql",
+            context: "capturing closure direct local call build regression",
+        },
+        CapturingClosureRootCase {
+            name: "capturing_closure_direct_local_string_call_build",
+            source_relative: "fixtures/codegen/pass/capturing_closure_direct_local_string_call.ql",
+            context: "capturing closure direct local string call build regression",
+        },
     ]
 }

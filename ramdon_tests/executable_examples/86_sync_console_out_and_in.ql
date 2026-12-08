@@ -40,8 +40,9 @@
 //    `Drop`; `Drop` then frees the record alone, and a builder dropped
 //    un-finished frees its block too.
 //
-// The exit code is the sum of the checks, each 0 when it holds, so a run that
-// proves everything exits 0.
+// The exit code is the sum of the checks, each 0 when it holds: a run that proves
+// everything returns the success sentinel 42 (a failing check makes the sum
+// non-zero, so an exit of 0 from a `main` that did nothing no longer passes).
 //
 // Run it by hand with input to watch the read path take its data branch:
 //
@@ -494,6 +495,9 @@ fn sum_checks[N](statuses: [Int; N]) -> Int {
     return total
 }
 
+// 成功路径返回 42（可执行示例把退出码当作语义结果的约定）：内部 check 全 0
+// 且 read 路径走完才返回 42，任一 check 失败返回 1。一个什么都不做的 main
+// 返回 0，不会再被当成成功。
 fn main() -> Int {
     let status: Int = sum_checks([
         render_status(),
@@ -505,5 +509,5 @@ fn main() -> Int {
     if status != 0 {
         return 1
     }
-    return 0
+    return 42
 }

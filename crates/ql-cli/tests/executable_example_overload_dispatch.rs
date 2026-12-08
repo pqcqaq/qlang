@@ -43,8 +43,9 @@ fn sync_function_overload_dispatch_builds_and_runs() {
         &mut run,
         format!("built executable `{}`", artifact.display()),
     );
+    // 成功路径返回 42（语义结果约定）：空操作 `return 0` 不再能冒充通过。
     let (stdout, stderr) =
-        expect_exit_code(CASE, "runtime executable", &run, 0).expect("the example should exit 0");
+        expect_exit_code(CASE, "runtime executable", &run, 42).expect("the example should exit 42");
     expect_silent_output(CASE, "executable run", &stdout, &stderr)
         .expect("the example should stay silent");
 }
