@@ -11,7 +11,7 @@
 // corpus: a truncated or malformed module must return, must never grow the
 // diagnostic list past `parse_error_cap()`, and must stay releasable.
 
-use selfhost.frontend.{ast_arena_len, ast_flag_data, ast_flag_extern, ast_flag_opaque, ast_flag_public, ast_node_aux_end, ast_node_aux_start, ast_node_child_at, ast_node_child_count, ast_node_child_label, ast_node_detail, ast_node_end, ast_node_has_flag, ast_node_kind_name, ast_node_name, ast_node_start, ast_node_text, parse_arena, parse_error_cap, parse_error_count, parse_free, parse_item_at, parse_item_count, parse_lex_error_count, parse_lex_failed, parse_mark, parse_module, parse_module_interface, parse_ok, parse_overflowed, parse_pos, parse_reset, parse_run, parse_use_count}
+use selfhost.frontend.{ast_arena_len, ast_flag_data, ast_flag_extern, ast_flag_opaque, ast_flag_public, ast_node_aux_end, ast_node_aux_start, ast_node_child_at, ast_node_child_count, ast_node_child_label, ast_node_detail, ast_node_end, ast_node_has_flag, ast_node_kind_name, ast_node_name, ast_node_start, ast_node_text, parse_arena, parse_error_cap, parse_error_count, parse_error_message, parse_free, parse_item_at, parse_item_count, parse_lex_error_count, parse_lex_failed, parse_mark, parse_module, parse_module_interface, parse_ok, parse_overflowed, parse_pos, parse_reset, parse_run, parse_use_count}
 use std.option.Option as Option
 use std.out.print_line_int
 use std.io.free_string as free_string
@@ -436,7 +436,7 @@ fn check_extern_function_item() -> Int {
     failures = failures + same(ast_node_name(arena, first), "f")
     failures = failures + same(ast_node_text(arena, first), "C")
     failures = failures + check(ast_node_start(arena, first) == 0)
-    failures = failures + check(ast_node_end(arena, first) == 18)
+    failures = failures + check(ast_node_end(arena, first) == 17)
     failures = failures + check(ast_node_child_count(arena, first) == 0)
     let second: Int = parse_item_at(state, 1)
     failures = failures + same(ast_node_name(arena, second), "g")
@@ -666,11 +666,13 @@ fn check_trait_item() -> Int {
     failures = failures + same(ast_node_kind_name(arena, first), "Function")
     failures = failures + same(ast_node_name(arena, first), "f")
     failures = failures + check(ast_node_start(arena, first) == 14)
-    failures = failures + check(ast_node_end(arena, first) == 21)
+    failures = failures + check(ast_node_end(arena, first) == 20)
     failures = failures + check(ast_node_child_count(arena, first) == 0)
     failures = failures + check(ast_node_has_flag(arena, first, ast_flag_public()) == false)
     let second: Int = ast_node_child_at(arena, item, 1)
     failures = failures + same(ast_node_name(arena, second), "g")
+    failures = failures + check(ast_node_start(arena, second) == 26)
+    failures = failures + check(ast_node_end(arena, second) == 39)
     failures = failures + check(ast_node_has_flag(arena, second, ast_flag_public()))
     failures = failures + bounded(state)
     failures = failures + release(state)
@@ -804,7 +806,7 @@ fn check_extern_forms() -> Int {
     failures = failures + same(ast_node_name(arena, function), "f")
     failures = failures + same(ast_node_text(arena, function), "C")
     failures = failures + check(ast_node_start(arena, function) == 0)
-    failures = failures + check(ast_node_end(arena, function) == 18)
+    failures = failures + check(ast_node_end(arena, function) == 17)
     failures = failures + check(ast_node_child_count(arena, function) == 0)
     let structure: Int = parse_item_at(state, 1)
     failures = failures + same(ast_node_kind_name(arena, structure), "Struct")
@@ -988,6 +990,111 @@ fn check_invalid_handle() -> Int {
     return failures
 }
 
+fn check_bodyless_fn_span() -> Int {
+    // A body-less declaration (trait method, extern-block member) ends at its
+    // last signature token: the optional trailing `;` is outside the span.
+    let state: *mut U8 = parse_text("trait T { fn a(); fn b() -> Int; }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_error_count(state) == 0)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, item), "Trait")
+    failures = failures + check(ast_node_child_count(arena, item) == 2)
+    let first: Int = ast_node_child_at(arena, item, 0)
+    failures = failures + same(ast_node_name(arena, first), "a")
+    failures = failures + check(ast_node_start(arena, first) == 10)
+    failures = failures + check(ast_node_end(arena, first) == 16)
+    failures = failures + check(ast_node_child_count(arena, first) == 0)
+    let second: Int = ast_node_child_at(arena, item, 1)
+    failures = failures + same(ast_node_name(arena, second), "b")
+    failures = failures + check(ast_node_start(arena, second) == 18)
+    failures = failures + check(ast_node_end(arena, second) == 31)
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    // An extern-block member is the same rule with a forbidden body.
+    let block_state: *mut U8 = parse_text("extern \"C\" { fn c(); }")
+    let block_arena: *mut U8 = parse_arena(block_state)
+    failures = failures + check(parse_ok(block_state))
+    let block: Int = parse_item_at(block_state, 0)
+    failures = failures + same(ast_node_kind_name(block_arena, block), "ExternBlock")
+    failures = failures + check(ast_node_child_count(block_arena, block) == 1)
+    failures = failures + same(ast_node_child_label(block_arena, block, 0), "function.0")
+    let member: Int = ast_node_child_at(block_arena, block, 0)
+    failures = failures + check(ast_node_start(block_arena, member) == 13)
+    failures = failures + check(ast_node_end(block_arena, member) == 19)
+    failures = failures + bounded(block_state)
+    failures = failures + release(block_state)
+    return failures
+}
+
+fn check_defer_statement_span() -> Int {
+    // `defer expr;` is a statement, never a tail expression: the reference
+    // eats an optional `;` after the expression, so the span includes the `;`
+    // when present and ends at the expression otherwise.
+    let state: *mut U8 = parse_text("fn a() { defer f(); defer g() }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_error_count(state) == 0)
+    let item: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, item), "Function")
+    failures = failures + same(ast_node_child_label(arena, item, 0), "body")
+    let body: Int = ast_node_child_at(arena, item, 0)
+    failures = failures + check(ast_node_child_count(arena, body) == 2)
+    let first: Int = ast_node_child_at(arena, body, 0)
+    failures = failures + same(ast_node_child_label(arena, body, 0), "stmt.0")
+    failures = failures + same(ast_node_kind_name(arena, first), "StmtDefer")
+    failures = failures + check(ast_node_start(arena, first) == 9)
+    failures = failures + check(ast_node_end(arena, first) == 19)
+    failures = failures + check(ast_node_child_count(arena, first) == 1)
+    failures = failures + same(ast_node_child_label(arena, first, 0), "expr")
+    let second: Int = ast_node_child_at(arena, body, 1)
+    failures = failures + same(ast_node_child_label(arena, body, 1), "stmt.1")
+    failures = failures + same(ast_node_kind_name(arena, second), "StmtDefer")
+    failures = failures + check(ast_node_start(arena, second) == 20)
+    failures = failures + check(ast_node_end(arena, second) == 29)
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
+fn check_interface_type_extern() -> Int {
+    // In interface mode the reference marks every struct/enum declaration
+    // `extern`: an interface artifact is what another package sees.
+    let state: *mut U8 = parse_interface_text("struct S { x: Int } enum E { A }")
+    let arena: *mut U8 = parse_arena(state)
+    var failures: Int = check(parse_ok(state))
+    failures = failures + check(parse_item_count(state) == 2)
+    let structure: Int = parse_item_at(state, 0)
+    failures = failures + same(ast_node_kind_name(arena, structure), "Struct")
+    failures = failures + check(ast_node_has_flag(arena, structure, ast_flag_extern()))
+    let enumeration: Int = parse_item_at(state, 1)
+    failures = failures + same(ast_node_kind_name(arena, enumeration), "Enum")
+    failures = failures + check(ast_node_has_flag(arena, enumeration, ast_flag_extern()))
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    // Source mode keeps the declaration as written (no implied `extern`).
+    let source_state: *mut U8 = parse_text("struct S { x: Int } enum E { A }")
+    let source_arena: *mut U8 = parse_arena(source_state)
+    failures = failures + check(parse_ok(source_state))
+    failures = failures + check(ast_node_has_flag(source_arena, parse_item_at(source_state, 0), ast_flag_extern()) == false)
+    failures = failures + check(ast_node_has_flag(source_arena, parse_item_at(source_state, 1), ast_flag_extern()) == false)
+    failures = failures + bounded(source_state)
+    failures = failures + release(source_state)
+    return failures
+}
+
+fn check_path_diagnostic_text() -> Int {
+    // A path segment that is not an identifier reports the reference wording
+    // verbatim: `expected identifier path segment`, with no `, found ...`.
+    let state: *mut U8 = parse_text("fn f() { let = 1; }")
+    var failures: Int = check(parse_ok(state) == false)
+    failures = failures + check(parse_error_count(state) >= 1)
+    failures = failures + same(parse_error_message(state, 0), "expected identifier path segment")
+    failures = failures + bounded(state)
+    failures = failures + release(state)
+    return failures
+}
+
 fn main() -> Int {
     var failures: Int = 0
     failures = failures + check_empty_module()
@@ -1027,5 +1134,9 @@ fn main() -> Int {
     failures = failures + check_error_cap()
     failures = failures + check_mark_reset()
     failures = failures + check_invalid_handle()
+    failures = failures + check_bodyless_fn_span()
+    failures = failures + check_defer_statement_span()
+    failures = failures + check_interface_type_extern()
+    failures = failures + check_path_diagnostic_text()
     return failures
 }

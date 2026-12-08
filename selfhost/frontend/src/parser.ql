@@ -729,7 +729,7 @@ impl ParseState {
             self.expect_ident_bare(code, base)
             return false
         }
-        self.fail_expected(code, base)
+        self.push_error_here(code, base)
         return false
     }
 
@@ -1716,7 +1716,9 @@ impl ParseState {
         if visibility != 0 {
             let added_public: Bool = self.node_add_flag(struct_id, ast_flag_public())
         }
-        if is_extern {
+        // An interface artifact is what another package sees, so every type it
+        // declares is `extern` (the reference marks the item after parsing).
+        if is_extern || self.state_interface {
             let added_extern: Bool = self.node_add_flag(struct_id, ast_flag_extern())
         }
         if is_data {
@@ -1812,7 +1814,9 @@ impl ParseState {
         if visibility != 0 {
             let added_public: Bool = self.node_add_flag(enum_id, ast_flag_public())
         }
-        if is_extern {
+        // An interface artifact is what another package sees, so every type it
+        // declares is `extern` (the reference marks the item after parsing).
+        if is_extern || self.state_interface {
             let added_extern: Bool = self.node_add_flag(enum_id, ast_flag_extern())
         }
         if !self.parse_generic_params(enum_id) {
@@ -2221,6 +2225,10 @@ impl ParseState {
         if !self.parse_where_clause(function_id) {
             return 0 - 1
         }
+        // The reference sets the declaration span before the caller eats a
+        // trailing `;`, so a body-less function ends at its last type token
+        // (the `)` when there is no return type) and never includes the `;`.
+        var signature_end: Int = self.previous_end()
         if self.at(TokenKind.LBrace) {
             if body_mode == PARSER_BODY_FORBIDDEN {
                 self.fail_expected(PARSER_ERR_BODY, "functions declared with an ABI cannot have a body")
@@ -2231,13 +2239,14 @@ impl ParseState {
                 return 0 - 1
             }
             let pushed_body: Int = self.node_push_child(function_id, "body", body)
+            signature_end = self.previous_end()
         } else if body_mode == PARSER_BODY_REQUIRED && !self.state_interface {
             self.fail_expected(PARSER_ERR_BODY, "expected `{` to start block")
             return 0 - 1
         } else if self.at(TokenKind.Semi) {
             let consumed_semi_body: Token = self.bump()
         }
-        let set_span: Bool = self.node_set_span(function_id, item_start, self.previous_end())
+        let set_span: Bool = self.node_set_span(function_id, item_start, signature_end)
         return function_id
     }
 
@@ -2664,9 +2673,7 @@ impl ParseState {
             if expr < 0 {
                 return 0 - 10
             }
-            if !self.expect(TokenKind.Semi, PARSER_ERR_STMT, "expected `;` after `defer`") {
-                return 0 - 10
-            }
+            let consumed_semi: Bool = self.eat(TokenKind.Semi)
             let node: Int = self.make_node(AstNodeKind.StmtDefer, stmt_start, self.previous_end())
             let pushed: Int = self.node_push_child(node, "expr", expr)
             let label: String = self.index_label("stmt.", index)

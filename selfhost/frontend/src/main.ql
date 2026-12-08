@@ -256,7 +256,12 @@ fn emit_tokens(relative: String, source: String, stage: String, out_dir: String,
     let records: String = builder.finish()
     let counts: String = counts_summary(line_count(source), token_total, trivia_total, error_total, 0)
     output.free()
-    let status: Int = deliver(relative, source, mode_source(), stage, counts, records, out_dir, has_out, expect_path, has_expect)
+    let interface_mode: Bool = relative.ends_with(".qi")
+    var mode: String = mode_source()
+    if interface_mode {
+        mode = mode_interface()
+    }
+    let status: Int = deliver(relative, source, mode, stage, counts, records, out_dir, has_out, expect_path, has_expect)
     let freed_records: Int = free_string(records)
     let freed_counts: Int = free_string(counts)
     let freed_source: Int = free_string(source)
@@ -362,7 +367,12 @@ fn emit_file(relative: String, source: String, stage: String, out_dir: String, h
     if stage == "span" {
         let records: String = span_records(source)
         let counts: String = counts_summary(line_count(source), 0, 0, 0, 0)
-        let status: Int = deliver(relative, source, mode_source(), "span", counts, records, out_dir, has_out, expect_path, has_expect)
+        let interface_mode: Bool = relative.ends_with(".qi")
+        var mode: String = mode_source()
+        if interface_mode {
+            mode = mode_interface()
+        }
+        let status: Int = deliver(relative, source, mode, "span", counts, records, out_dir, has_out, expect_path, has_expect)
         let freed_records: Int = free_string(records)
         let freed_counts: Int = free_string(counts)
         let freed_source: Int = free_string(source)
