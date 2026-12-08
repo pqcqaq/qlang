@@ -5,6 +5,7 @@ T0	fixtures/parser/pass/basic.ql
 T0	fixtures/parser/pass/control_flow.ql
 T0	fixtures/parser/pass/phase1_declarations.ql
 T0	selfhost/frontend/src/ast.ql
+T0	selfhost/frontend/src/ast_dump.ql
 T0	selfhost/frontend/src/dump.ql
 T0	selfhost/frontend/src/lexer.ql
 T0	selfhost/frontend/src/lib.ql
@@ -12,10 +13,12 @@ T0	selfhost/frontend/src/main.ql
 T0	selfhost/frontend/src/parser.ql
 T0	selfhost/frontend/src/span.ql
 T0	selfhost/frontend/src/token.ql
+T0	selfhost/frontend/tests/ast_stage_test.ql
 T0	selfhost/frontend/tests/ast_test.ql
 T0	selfhost/frontend/tests/dump_format_test.ql
 T0	selfhost/frontend/tests/lexer_test.ql
 T0	selfhost/frontend/tests/parser_test.ql
+T0	selfhost/frontend/tests/sha256_test.ql
 T0	selfhost/frontend/tests/smoke.ql
 T0	selfhost/frontend/tests/span_test.ql
 T0	selfhost/frontend/tests/token_test.ql
