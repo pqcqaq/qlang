@@ -120,6 +120,7 @@ impl BridgeInstallSink for ReportingBridgeSink<'_> {
         manifest_path: &Path,
         source: &str,
         type_renames: &DependencyTypeRenames,
+        _required_types_by_module_path: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
     ) -> Result<RenderedDependencyExtendMethodForwarders, u8> {
         render_direct_dependency_extend_method_forwarders(
             self.command_label,
@@ -245,6 +246,7 @@ impl BridgeInstallSink for QuietBridgeSink {
         manifest_path: &Path,
         source: &str,
         type_renames: &DependencyTypeRenames,
+        _required_types_by_module_path: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
     ) -> Result<RenderedDependencyExtendMethodForwarders, PrepareProjectTargetBuildError> {
         render_direct_dependency_extend_method_forwarders_quiet(manifest_path, source, type_renames)
     }

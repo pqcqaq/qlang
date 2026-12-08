@@ -116,11 +116,21 @@ pub(crate) trait BridgeInstallSink {
         required_types_by_module_path: &BTreeMap<Vec<String>, BTreeSet<String>>,
     ) -> Result<RenderedDependencyTraitDefaultMethods, Self::Error>;
 
+    /// Renders the `extend` method forwarders of the builtin receiver types.
+    ///
+    /// `required_types_by_module_path` is the requirement map the installer has
+    /// accumulated so far. The package-under-test sink scans the copied
+    /// signatures of its own `extend` blocks while rendering them and records
+    /// the type names they spell there (exactly where the hand-written
+    /// collection used to record them), so the map is handed in borrowable. A
+    /// sink that does not need it leaves it untouched and reports its
+    /// requirements through the returned value as before.
     fn extend_method_forwarders(
         &self,
         manifest_path: &Path,
         source: &str,
         type_renames: &DependencyTypeRenames,
+        required_types_by_module_path: &mut NameRequirements,
     ) -> Result<RenderedDependencyExtendMethodForwarders, Self::Error>;
 
     fn public_type_declarations(
@@ -158,11 +168,27 @@ pub(crate) trait BridgeInstallSink {
         Ok(NameRequirements::new())
     }
 
-    /// S3：该 sink 所在单元的声明拼接顺序。
+    /// The type renames this unit renders with.
     ///
-    /// 依赖桥与 package-under-test 桥的拼接顺序不同（后者把 `impl Drop` 放在最后，
-    /// 且没有 value / extern / trait-default 段），所以顺序由 sink 声明：拼接顺序
-    /// 仍由 `SystemCall` 列表这一处数据表达，`SystemCall::ALL` 只是默认值。
+    /// The dependency bridge's rename table is a function of two inputs: the
+    /// manifest's dependencies and the importing unit's `use ... as` aliases.
+    /// The package-under-test bridge copies the package's own declarations, so
+    /// it has no dependency-side alias to rename and overrides this with the
+    /// empty table. The engine no longer computes the table itself: it asks the
+    /// sink and forwards the answer to both the `extend` pass and the source
+    /// rewrite, so each sink uses the table its old hand-written path used and
+    /// the rendered bytes stay identical.
+    fn type_renames(&self, manifest_path: &Path, source: &str) -> DependencyTypeRenames {
+        direct_dependency_type_renames_for_source(manifest_path, source)
+    }
+
+    /// The declaration join order of the unit this sink installs.
+    ///
+    /// The dependency bridge and the package-under-test bridge join in different
+    /// orders (the latter puts `impl Drop` last and has no value / extern /
+    /// trait-default sections), so the order is a sink input. The order itself is
+    /// still data -- a list of `SystemCall`s -- and `SystemCall::ALL` is only the
+    /// default.
     fn declaration_order(&self) -> &'static [SystemCall] {
         &SystemCall::ALL
     }
@@ -209,9 +235,13 @@ pub(crate) fn install_direct_dependency_bridge<S: BridgeInstallSink>(
         &mut required_types_by_module_path,
         &trait_default_methods.required_types_by_module_path,
     );
-    let type_renames = direct_dependency_type_renames_for_source(manifest_path, source);
-    let extend_method_forwarders =
-        sink.extend_method_forwarders(manifest_path, source, &type_renames)?;
+    let type_renames = sink.type_renames(manifest_path, source);
+    let extend_method_forwarders = sink.extend_method_forwarders(
+        manifest_path,
+        source,
+        &type_renames,
+        &mut required_types_by_module_path,
+    )?;
     extend_dependency_bridge_name_requirements(
         &mut required_types_by_module_path,
         &extend_method_forwarders.required_types_by_module_path,
@@ -318,6 +348,7 @@ mod tests {
     struct RecordingSink {
         extra: NameRequirements,
         package_order: bool,
+        extend_records_requirements: bool,
         seen_type_requirements: RefCell<Vec<NameRequirements>>,
         seen_drop_requirements: RefCell<Vec<NameRequirements>>,
     }
@@ -378,7 +409,14 @@ mod tests {
             _manifest_path: &Path,
             _source: &str,
             _type_renames: &DependencyTypeRenames,
+            required_types_by_module_path: &mut BTreeMap<Vec<String>, BTreeSet<String>>,
         ) -> Result<RenderedDependencyExtendMethodForwarders, u8> {
+            if self.extend_records_requirements {
+                required_types_by_module_path.insert(
+                    vec!["extend-owner".to_owned()],
+                    BTreeSet::from(["ExtendRequirement".to_owned()]),
+                );
+            }
             Ok(RenderedDependencyExtendMethodForwarders {
                 forwarders: "extend".to_owned(),
                 required_types_by_module_path: BTreeMap::new(),
@@ -505,6 +543,28 @@ mod tests {
         assert_eq!(
             rendered.declarations, "types\n\nfunctions\n\nmethods\n\nextend\n\ndrops",
             "the install engine must join in the sink's order, not SystemCall::ALL's"
+        );
+    }
+
+    /// S3: the package-under-test sink's `extend` collector records the type
+    /// requirements of its copied signatures while it renders, so the installer
+    /// hands it the accumulated map. A requirement recorded there must still be
+    /// visible to the later type declaration pass -- that is what makes the
+    /// borrow an install-engine contract and not a sink-local cache.
+    #[test]
+    fn installer_hands_the_extend_pass_the_accumulated_requirements() {
+        let sink = RecordingSink {
+            extend_records_requirements: true,
+            ..RecordingSink::default()
+        };
+        install_direct_dependency_bridge(&sink, Path::new("qlang.toml"), "")
+            .expect("recording sink never fails");
+        let seen = sink.seen_type_requirements.borrow();
+        let requirements = seen.first().expect("type declaration pass should run");
+        assert_eq!(
+            requirements.get(&vec!["extend-owner".to_owned()]).cloned(),
+            Some(BTreeSet::from(["ExtendRequirement".to_owned()])),
+            "requirements the extend pass records into the installer's map must reach the type declaration pass"
         );
     }
 }
