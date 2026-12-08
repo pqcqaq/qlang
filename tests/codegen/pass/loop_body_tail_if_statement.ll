@@ -9,13 +9,10 @@ entry:
   %l1_count = alloca i64
   %l2_flag = alloca i1
   %l3__t0 = alloca i1
-  %l4__t1 = alloca i64
-  %l5__t2 = alloca i1
+  %l4__t1 = alloca i1
+  %l5__t2 = alloca i64
   %l6__t3 = alloca i64
   %l7__t4 = alloca i64
-  %l8__t5 = alloca i1
-  %l9__t6 = alloca i64
-  %l10__t7 = alloca i64
   br label %bb0
 bb0:
   store i64 0, ptr %l1_count
@@ -33,40 +30,33 @@ bb2:
 bb3:
   %t4 = load i64, ptr %l1_count
   %t5 = icmp slt i64 %t4, 3
-  store i1 %t5, ptr %l5__t2
-  %t6 = load i1, ptr %l5__t2
-  br i1 %t6, label %bb6, label %bb7
+  store i1 %t5, ptr %l4__t1
+  %t6 = load i1, ptr %l4__t1
+  br i1 %t6, label %bb5, label %bb7
 bb4:
   %t7 = load i1, ptr %l2_flag
   br i1 %t7, label %bb8, label %bb9
 bb5:
-  br label %bb2
-bb6:
   %t8 = load i64, ptr %l1_count
   %t9 = add i64 %t8, 1
-  store i64 %t9, ptr %l6__t3
-  %t10 = load i64, ptr %l6__t3
+  store i64 %t9, ptr %l5__t2
+  %t10 = load i64, ptr %l5__t2
   store i64 %t10, ptr %l1_count
-  %t11 = load i64, ptr %l6__t3
-  store i64 %t11, ptr %l7__t4
-  %t12 = load i64, ptr %l7__t4
-  store i64 %t12, ptr %l4__t1
-  br label %bb5
+  br label %bb6
+bb6:
+  br label %bb2
 bb7:
   store i1 false, ptr %l2_flag
-  store i1 false, ptr %l8__t5
-  %t13 = load i1, ptr %l8__t5
-  store i1 %t13, ptr %l4__t1
-  br label %bb5
+  br label %bb6
 bb8:
-  %t14 = load i64, ptr %l1_count
-  %t15 = mul i64 %t14, 10
-  store i64 %t15, ptr %l9__t6
-  %t16 = load i64, ptr %l9__t6
-  %t17 = add i64 %t16, 1
-  store i64 %t17, ptr %l10__t7
-  %t18 = load i64, ptr %l10__t7
-  store i64 %t18, ptr %l0__return
+  %t11 = load i64, ptr %l1_count
+  %t12 = mul i64 %t11, 10
+  store i64 %t12, ptr %l6__t3
+  %t13 = load i64, ptr %l6__t3
+  %t14 = add i64 %t13, 1
+  store i64 %t14, ptr %l7__t4
+  %t15 = load i64, ptr %l7__t4
+  store i64 %t15, ptr %l0__return
   br label %bb1
 bb9:
   store i64 99, ptr %l0__return
