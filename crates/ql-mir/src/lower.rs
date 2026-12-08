@@ -2528,16 +2528,22 @@ impl<'a> BodyBuilder<'a> {
     /// 生成 `alloca i1` 收 `store i64` 的坏 IR。这种 `if` 必须按语句降低：两支
     /// 各自在分支内丢弃尾值，不需要任何共享槽。
     ///
-    /// 没有 `else` 的 `if` 不带被丢弃的值；两支尾值类型一致（含 `Never` 与
-    /// 另一支的公共类型）时值路径仍然正确。两种情况都沿用原路径。
+    /// 没有 `else` 的 `if` 只有一个分支会给值路径的共享目标槽赋值：else 路径上
+    /// 该槽仍是 `Void`，join 之后统一析构会销毁一个可能从未构造过的值，所以值
+    /// 路径不能安全地丢弃 then 块的尾临时值。只要这个尾值本身需要析构，就必须
+    /// 按语句降低，让它在 then 块自己的作用域退出时析构；尾值不需要析构时沿用
+    /// 值路径，保持既有 MIR/IR 不变。
     fn statement_if_needs_per_branch_discard(&self, expr_id: ExprId) -> bool {
         let ExprKind::If {
             then_branch,
-            else_branch: Some(else_branch),
+            else_branch,
             ..
         } = &self.hir.expr(expr_id).kind
         else {
             return false;
+        };
+        let Some(else_branch) = else_branch else {
+            return self.block_tail_needs_per_branch_discard(*then_branch);
         };
         if self.discarded_expression_ty(expr_id).is_some() {
             return false;
@@ -3219,6 +3225,28 @@ impl<'a> BodyBuilder<'a> {
                             value: Rvalue::Use(Operand::Constant(Constant::Void)),
                         },
                     );
+                    // 无 `else` 的 `if` 只产出 Void。then 块的尾表达式在这个位置
+                    // 没有被任何绑定接住：值路径把它写进调用方的目标 place，而该
+                    // place 在 else 路径上仍是 Void，join 之后统一析构会销毁一个
+                    // 可能从未构造过的值。只要尾临时值本身需要析构，就改按语句
+                    // 降低 then 块，让它在块作用域退出时析构——函数体尾、块尾的
+                    // 同形状临时值也因此不再泄漏。
+                    if self.block_tail_needs_per_branch_discard(*then_branch) {
+                        let final_block = self.lower_statement_if(
+                            expr_id,
+                            *condition,
+                            *then_branch,
+                            None,
+                            entry,
+                            scope,
+                        );
+                        self.set_terminator(
+                            final_block,
+                            expr.span,
+                            TerminatorKind::Goto { target: join },
+                        );
+                        return;
+                    }
                 }
 
                 let (condition_block, condition_value) =
@@ -4963,6 +4991,24 @@ impl<'a> BodyBuilder<'a> {
     fn block_value_ty(&self, block_id: BlockId) -> Option<ql_typeck::Ty> {
         self.block_tail(block_id)
             .and_then(|tail| self.discarded_expression_ty(tail))
+    }
+
+    /// 块尾表达式按语句丢弃时，值路径是否处理不了它、必须按支降低。
+    ///
+    /// 两种情形：尾值本身在丢弃点需要析构（[`Self::discard_expression_needs_drop`]，
+    /// 与表达式语句共用同一道安全闸）；或尾表达式是另一个需要按支降低的语句化
+    /// `if`（两支类型不一致、或无 `else` 但它的 then 尾值需要析构——此时值路径
+    /// 同样没有安全的地方接住并析构该临时值）。供无 `else` 的语句化 `if` 判断
+    /// 是否必须改走按支降低，见 [`Self::statement_if_needs_per_branch_discard`]。
+    fn block_tail_needs_per_branch_discard(&self, block_id: BlockId) -> bool {
+        let Some(tail) = self.block_tail(block_id) else {
+            return false;
+        };
+        if self.discard_expression_needs_drop(tail).is_some() {
+            return true;
+        }
+        matches!(&self.hir.expr(tail).kind, ExprKind::If { .. })
+            && self.statement_if_needs_per_branch_discard(tail)
     }
 
     fn block_tail(&self, block_id: BlockId) -> Option<ExprId> {

@@ -68,3 +68,28 @@ fn discard_loop_body_drop_ir_matches() {
         panic!("discard_loop_body_drop IR regression:\n\n{message}");
     }
 }
+
+/// M6c：语句位置、无 else 的 `if`，then 分支尾临时值在 then 块 scope exit
+/// 析构。修复前这条形状走 outer 值目标、被外层丢弃跳过（MIR 里没有 drop
+/// glue）；修复后按分支降级，块尾 `make_item()` 的 `Item` 在分支退出路径上
+/// 调用一次 `Item::drop`。同一份 fixture 的第二个 if 是反向对照：then 尾是
+/// 不需要析构的 `Int` 调用，仍走值路径。
+#[test]
+fn if_stmt_then_temp_drop_ir_matches() {
+    let workspace_root = workspace_root();
+    let case = PassCase {
+        name: "if_stmt_then_temp_drop_build",
+        source_relative: "fixtures/codegen/pass/if_stmt_then_temp_drop.ql",
+        emit: "llvm-ir",
+        expected_relative: "tests/codegen/pass/if_stmt_then_temp_drop.ll",
+        mock_compiler: false,
+        mock_archiver: false,
+        archiver_style: None,
+        header_surface: None,
+        expected_header_relative: None,
+    };
+
+    if let Err(message) = run_pass_case(&workspace_root, &case) {
+        panic!("if_stmt_then_temp_drop IR regression:\n\n{message}");
+    }
+}

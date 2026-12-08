@@ -116,7 +116,7 @@ defer log_handle(f)     // 想在这里看到还活着的句柄
 | 4 | 外层作用域重复 1-3 | 内层先于外层 |
 | 5 | `StorageDead` | 在对应 local 的析构之后 |
 
-临时值：**一期不析构临时值**。今天的 MIR 里临时值的 local 生命周期是作用域级，没有"用完即死"的分析（`crates/ql-mir/src/decl.rs` 的 `LocalKind::Temp` 只到作用域）。后果写明白：`open_file(path).read_into(buf)` 这种临时句柄链会泄漏，所以**一期不要在文档与 stdlib 里提供返回可析构类型的链式接口**；临时值析构列入后续阶段（第 9 节的四步之后，前置条件是临时值有了"用完即死"的生命周期）。
+临时值：**丢弃点析构已落地（2026-12-08 收口最后一个缺口）**。写作时"一期不析构临时值"的原因是 MIR 里临时值的 local 生命周期只到作用域、没有"用完即死"的分析（`crates/ql-mir/src/decl.rs` 的 `LocalKind::Temp`）；后续 M6b 按丢弃点插入析构（表达式语句、`let _ = ...`、块尾、match 臂尾、调用实参）。2026-12-08 复核又发现并修掉一个实测漏网形状：**语句位置、无 else 的 `if` 的 then 分支尾表达式临时值此前完全不析构**（探针 `if flag == 1 { make(sink) }`：期望析构计数 7、修复前实际 0；函数体尾的隐式 Void `if` 走 `lower_expr_into_target`，同一根因）。修法在 `crates/ql-mir/src/lower.rs`：then 块尾确实需要析构时，无 else 的语句位 if 改走按分支降级（`block_tail_needs_per_branch_discard`），由 then 块自己的 scope exit 析构尾临时值；then 尾不需要析构时仍走原值路径，既有 MIR/IR 不变。证据：`ramdon_tests/executable_examples/180_sync_if_stmt_then_temp_drop.ql`（语句位与体尾两种形状各 1 次、exit=42）、`fixtures/codegen/pass/if_stmt_then_temp_drop.ql`。"用完即死"的完整临时生命周期仍是后续阶段（第 9 节的四步之后）；在那之前不要提供返回可析构类型的链式接口（`open_file(path).read_into(buf)` 的句柄链会活到语句尾而不是立即释放）。
 
 ## 四、条件析构（被移动过的值不再析构）
 
@@ -297,7 +297,7 @@ fn main() -> Int {
 
 1. **布局不变**：`String` 的 LLVM 聚合类型是 `{ ptr, i64 }` 16 字节（`crates/ql-codegen-llvm/src/abi.rs:19-24` 的 `llvm_string_aggregate_ty`）。给 `String` 加 `impl Drop` 只改作用域退出的析构 glue，不改布局；原句里 `{i64 length, *U8 bytes}` 的字段顺序也与实现相反（实现是 ptr 在前）。
 2. **接口是文本 `.qi`**：跨包接口是 `stdlib/packages/string/std.string.qi`（首行 `// qlang interface v1`，内容就是源码签名）。改的是接口版本与源级兼容性，不是二进制 ABI。
-3. **真实成本是六种缺失机制（其中"重赋值析构旧值"与"枚举 drop glue"已于 2026-12-07 修掉，余四种）**：枚举 drop glue（**已修**，`0c61131b`：`collect_declarations` 收枚举变体字段与泛型实例、codegen 按 tag 生成 per-variant glue、构造/匹配搬移清源 `$drop_flag`；原"`drop_impl.rs:80-82` 只收 `ItemKind::Struct`""`lower.rs:3063-3072` 注释 until enum drop glue exists"的现场描述已随实现消失）、临时值析构（本文件第三节：一期不析构）、`move self` 交还字段 / 字段搬出（实测双 free）、重赋值不析构旧值（G7，**已修**）、字面量纪律（字面量在只读数据段）、`&T` 参数类型（`&` 只在接收者位置）。逐条证据与报价见 [计划 §3.2](../plans/2026-12-05-string-ownership-plan.md)。
+3. **真实成本是六种缺失机制（其中"重赋值析构旧值"与"枚举 drop glue"已于 2026-12-07 修掉，"临时值析构"的丢弃点覆盖已于 2026-12-08 补齐最后缺口，余三项未做）**：枚举 drop glue（`crates/ql-typeck/src/drop_impl.rs:80-82` 只收 `ItemKind::Struct` 字段；`crates/ql-mir/src/lower.rs:3063-3072` 注释"until enum drop glue exists"；M6a 已补 variant payload 的 owning 判定、按 tag 的 drop glue 与构造搬入的所有权转移）、临时值析构（本文件第三节：早期"一期不析构"，M6b 起按丢弃点析构；2026-12-08 补齐语句位无 else if 尾临时值这一最后实测缺口）、`move self` 交还字段 / 字段搬出（实测双 free）、重赋值不析构旧值（G7，**已修**）、字面量纪律（字面量在只读数据段）、`&T` 参数类型（`&` 只在接收者位置）。逐条证据与报价见 [计划 §3.2](../plans/2026-12-05-string-ownership-plan.md)。
 
 ### `impl Drop for String` 的禁令（P2 前仍成立）
 
@@ -472,7 +472,7 @@ File.close(move self) ───┘                         （清 open flag）
 非目标：
 
 1. 泛型类型上的 `Drop`（`impl[T] Drop for X[T]`）——被后端拒（已实测），等 monomorphization
-2. 临时值的析构（`open_file(p).read_into(buf)` 的泄漏）——四步之后
+2. 临时值的完整"用完即死"生命周期（`open_file(p).read_into(buf)` 这类链式临时句柄；丢弃点析构已随 M6b 落地、2026-12-08 补齐语句位无 else if 尾临时值，完整生命周期仍在四步之后）
 3. `Vec[T]` 的元素析构——`Vec[T]` 存在（`stdlib/packages/array/src/lib.ql:128`），但它的元素析构没做。固定长度数组 `[T; N]` 与元组**已按下标析构**（2026-12-01）
 4. `?` 传播时的析构——`?` 已由 task-23 实现，走同一套 `emit_scope_exit`
 5. trap/进程终止路径的析构

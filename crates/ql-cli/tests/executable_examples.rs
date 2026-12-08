@@ -855,6 +855,16 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/179_sync_extern_enum_payload_drop.ql",
             expected_exit: 42,
         },
+        // M6c：语句位置、无 else 的 `if` 的 then 分支尾临时值必须在其块
+        // scope exit 析构（修复前 `if flag == 1 { make(sink) }` 的 `Leaf`
+        // 完全漏析构：期望 1、实际 0）；函数体尾的隐式 Void `if` 走
+        // lower_expr_into_target，同一根因、同一处修复。两种形状各断言恰好
+        // 1 次析构，漏析构返回 1/2，重复析构同样非 42。
+        ExecutableExampleCase {
+            name: "sync_if_stmt_then_temp_drop",
+            source_relative: "ramdon_tests/executable_examples/180_sync_if_stmt_then_temp_drop.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
