@@ -103,7 +103,7 @@ pwsh tools/frontend-diff.ps1 -Tier T0 -Stage all -OracleMode golden             
 | `-RequireTools` | 关 | 与 `-CheckOnly` 连用：额外要求 oracle 与 qlf 可解析 |
 | `-Update -ConfirmUpdate` | 关 | 用 `git ls-files` 重生成 corpus+lock 并自检；改冻结基线必须显式确认 |
 | `-OracleMode` | `auto` | `auto`（有 exe 用 exe，否则 `cargo run -p ql-frontend-oracle --`）/`exe`/`cargo`/`golden`（不用 oracle，比 `tools/frontend-golden/`） |
-| `-OracleExe`/`-QlfExe` | 空 | 显式指定可执行文件；qlf 依次尝试 `target/ql/release/selfhost/frontend/qlf.exe`、`target/release/qlf.exe`、`target/debug/qlf.exe`、`target/ql/debug/selfhost/frontend/qlf.exe` |
+| `-OracleExe`/`-QlfExe` | 空 | 显式指定可执行文件；qlf 依次尝试 `selfhost/frontend/target/ql/debug/main.exe`（`ql build selfhost/frontend` 的实际产物）、`selfhost/frontend/target/ql/release/main.exe`、同目录下最新 `*.exe`，再回退 `target/ql/release/selfhost/frontend/qlf.exe`、`target/release/qlf.exe`、`target/debug/qlf.exe`、`target/ql/debug/selfhost/frontend/qlf.exe` |
 | `-GoldenDir` | `tools/frontend-golden` | golden 模式基线目录 |
 | `-UpdateGolden` | 关 | 用 qlf dump 重写 golden（需同时 `-ConfirmUpdate`；oracle 被跳过） |
 | `-KnownFile` | `tools/frontend-diff-known.txt` | 豁免表路径 |

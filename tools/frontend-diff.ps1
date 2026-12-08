@@ -681,6 +681,16 @@ function Resolve-QlfCommand {
     $candidates = New-Object System.Collections.Generic.List[string]
     if ($QlfExe) { $candidates.Add($QlfExe) }
     else {
+        # Canonical artifact of `ql build selfhost/frontend` is `<root>/selfhost/frontend/target/ql/debug/main.exe`.
+        $candidates.Add((Join-Path $Root 'selfhost/frontend/target/ql/debug/main.exe'))
+        $candidates.Add((Join-Path $Root 'selfhost/frontend/target/ql/release/main.exe'))
+        foreach ($dir in @((Join-Path $Root 'selfhost/frontend/target/ql/debug'), (Join-Path $Root 'selfhost/frontend/target/ql/release'))) {
+            if (Test-Path -LiteralPath $dir -PathType Container) {
+                Get-ChildItem -LiteralPath $dir -Filter '*.exe' -File -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTime -Descending |
+                    ForEach-Object { $candidates.Add($_.FullName) }
+            }
+        }
         $candidates.Add((Join-Path $Root 'target/ql/release/selfhost/frontend/qlf.exe'))
         $candidates.Add((Join-Path $Root 'target/release/qlf.exe'))
         $candidates.Add((Join-Path $Root 'target/debug/qlf.exe'))
