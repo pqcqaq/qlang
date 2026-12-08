@@ -1206,7 +1206,7 @@ impl<'a> ModuleEmitter<'a> {
         &self,
         function_ref: FunctionRef,
         body: &mir::MirBody,
-        queue: &mut VecDeque<FunctionRef>,
+        mut queue: &mut VecDeque<FunctionRef>,
     ) {
         for block in body.blocks() {
             for statement_id in &block.statements {

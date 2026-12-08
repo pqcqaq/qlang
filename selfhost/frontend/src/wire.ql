@@ -1326,6 +1326,9 @@ extend Line {
             let then_block: Int = hir_entry_payload(hir, arena, id, hir_expr_slot_block())
             self.req_id(then_block)
             let else_first: Int = hir_entry_payload(hir, arena, id, hir_expr_slot_list_first())
+            if else_first < 0 {
+                return self.opt_id(-1)
+            }
             let else_expr: Int = hir_pool_get(hir, else_first)
             return self.opt_id(else_expr)
         }
@@ -1412,7 +1415,6 @@ extend Line {
         let arena: Int = hir_arena_local()
         let start: Int = hir_entry_start(hir, arena, id)
         let end: Int = hir_entry_end(hir, arena, id)
-        self.span(start, end)
         let name_id: Int = hir_entry_payload(hir, arena, id, hir_local_slot_name())
         var name: String = empty()
         if name_id >= 0 {
@@ -1420,6 +1422,7 @@ extend Line {
         }
         self.str_bytes(name)
         free_string(name)
+        self.span(start, end)
         let ty: Int = hir_entry_payload(hir, arena, id, hir_local_slot_ty())
         return self.opt_id(ty)
     }
