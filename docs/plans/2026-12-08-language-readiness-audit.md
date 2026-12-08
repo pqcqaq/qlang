@@ -36,7 +36,7 @@
 | 裸机（thumbv7m、QEMU、MPU/MMIO） | 可用 | S5.3a/b；`platform/` |
 | I/O 与长路径（Windows `\\?\`、IOCP、post-1.6） | 可用（2026-12-08 起补只读句柄 flush=Ok 空操作，`f0188a82`） | `stdlib/packages/{io,fs}/tests/long_path.ql`（274 字节路径，2026-12-08） |
 | 错误处理（Result/Option/`?`） | 可用（`?` 已真实传播，含跨包；剩余边界见 §4.2） | `project_check_dependency_question_mark.rs`、`codegen_cleanup_question_marks.rs` |
-| 所有权/Drop（move self、跨包 Drop、泛型 Drop、枚举 drop glue） | **P2 主体收口**：P2a/P2b/P2c 已落地；`&T` 借用参数（Rust 前端 + 自举前端）已落地；字面量纪律、G7b projection 重赋值仍缺 | §4.1 |
+| 所有权/Drop（move self、跨包 Drop、泛型 Drop、枚举 drop glue） | **P2 主体收口**：P2a/P2b/P2c 已落地；`&T` 借用参数（Rust 前端 + 自举前端）已落地；字面量纪律已落地（litdisc `26db57aa`：只读去重常量 + 整数即时数）；G7b projection 重赋值仍缺 | §4.1 |
 | 借用/引用参数（`&T` 只读形参） | 可用（2026-12-08 refparam + b1borrow）：AST `is_borrow`、HIR `TypePointer is_const`，borrowck 拒绝逃逸；`&mut` 报「参考诊断」 | `fixtures/codegen/pass/readonly_borrow_parameter.ql`、`186_sync_readonly_borrow_parameter.ql` |
 | trait 系统 | 仅直接 trait method 调用（无完整 solver） | roadmap「未支持」 |
 | effect system / 完整 M:N 调度 / 语言级容器 | **未支持**（不在 B1 前提内） | roadmap「未支持」 |
@@ -47,7 +47,8 @@
 - enum 的 drop glue（跨包 + 泛型实例）：**已解决**（M6a `0c61131b`，2026-12-08 前即 main 祖先）。`collect_owning_items` 遍历 `ItemKind::Enum` 变体字段（`crates/ql-typeck/src/drop_impl.rs`），codegen 按 tag 生成 per-variant glue，`match` 按值搬 payload 被 borrowck 拒；p2enum 10 组 prebuilt 探针复验全部正确（逐 variant 析构、`?` 早退、泛型/跨包/嵌套枚举、重赋值、数组元组内枚举）。验收：`ramdon_tests/executable_examples/177_sync_enum_payload_drop_scope_exit.ql`、`178_sync_question_mark_drops_owned_locals.ql`、`179_sync_extern_enum_payload_drop.ql`、`tests/ui/drop_move_enum_payload{,_generic}.{ql,stderr}`。
 - 临时值析构：丢弃点析构自 M6b 起按丢弃点落地（表达式语句、`let _ =`、块尾、match 臂尾、调用实参）。最后一个实测缺口「语句位**无 else** `if` 的 then 分支尾临时值」**已解决**（p2temp，`b8c5c15b`，2026-12-08）：`crates/ql-mir/src/lower.rs` 的 `block_tail_needs_per_branch_discard` 让 then 块自己的 scope exit 析构；回归 `ramdon_tests/executable_examples/180_sync_if_stmt_then_temp_drop.ql`（exit=42）与 `fixtures/codegen/pass/if_stmt_then_temp_drop.ql`。
 - 重赋值先析构旧值（G7）：**已解决**（`f6ad76b6`，2026-12-07）：`emit_reassignment_old_value_drop`（`crates/ql-mir/src/lower.rs:3696`）在两处 Assign 降级点条件析构旧值；回归 `crates/ql-mir/tests/drop_lowering.rs` 六个用例、`fixtures/codegen/pass/reassign_drop_old_value.ql`、`ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql`。**仍缺**：带 projection 的字段/数组元素重赋值（G7b，`target/m6design/probes/adhoc/g7b_*`）。
-- 仍缺（未修，不在 P2a/P2b/P2c 范围）：字面量纪律（字面量在只读数据段）；G7b（字段/数组元素 projection 重赋值的旧值析构）；`drop` 类型复制诊断（`c03` `ql check` 过、`ql run` exit 1 且无诊断文本）。
+- **字面量纪律已解决**（litdisc `26db57aa`）：字符串字面量落在 `private unnamed_addr constant` 只读段并按内容去重（`StringLiteralKey` 去掉 `is_format` 的重复键），整数字面量为 LLVM 即时数；回归 `crates/ql-cli/tests/codegen_literal_data_ir.rs` + `ql-codegen-llvm` 单测。
+- 仍缺（未修，不在 P2a/P2b/P2c 范围）：G7b（字段/数组元素 projection 重赋值的旧值析构）；`drop` 类型复制诊断（`c03` `ql check` 过、`ql run` exit 1 且无诊断文本）。
 - 2026-12-08 已落地：`&T` 借用形参（Rust 前端 refparam `6cfc0fc2`；自举前端 b1borrow `6cef14c1`：AST `is_borrow`、HIR `TypePointer is_const`，先 lower inner 再建 Pointer），回归 `fixtures/codegen/pass/readonly_borrow_parameter.ql` 与 `ramdon_tests/executable_examples/186_sync_readonly_borrow_parameter.ql`；`&mut` 形参给参考诊断。
 - 状态：P2 的已解决项以上文 commit/回归为准；未解决项以可复现探针为准，确认缺口后按「编译器修复 + executable/IR/ui 三层回归」补。
 
@@ -88,7 +89,7 @@
 ## 6. 下一步建议（顺序，2026-12-08 夜间状态）
 
 1. **B1 收口（已达成）**：B42 在 899 冻结口径复验 **3596/3596 全绿**（diff 0 / error 0，90.5s），T0 124/124、stdlib 40/40、selfhost 12/12、check-baseline 全 OK——本轮「语言能力 + 真实测试」盘点以此文为准。
-2. **P2 收尾（B2 硬前提）**：G7b（字段/数组元素 projection 重赋值旧值析构）；字面量纪律（只读数据段）；`drop` 类型复制诊断（`c03`）。
+2. **P2 收尾（B2 硬前提）**：G7b（字段/数组元素 projection 重赋值旧值析构）；`drop` 类型复制诊断（`c03`）。字面量纪律已随 litdisc（`26db57aa`）落地，不再列入。
 3. **B1.5**：S4（三入口收敛 `BridgeInstallSite`）→ S5（删过渡壳）→ S6（全量回归）；之后用自举前端替换 Rust 前端做 stage2 差分（B2 起点）。
 4. **门禁**：cargo 全量基线 + `ql test stdlib` + selfhost 12 + harness 3596 纳入本地脚本（当前无 CI；`tools/check-baseline.ps1` 已加固）。
 
