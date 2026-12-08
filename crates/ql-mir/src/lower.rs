@@ -4794,11 +4794,19 @@ impl<'a> BodyBuilder<'a> {
 
     /// Drop the old value of a field or element place an assignment overwrites.
     ///
-    /// A projected place has no drop flag of its own: a field or element of a
-    /// droppable type is always initialised when it is assigned, because a type
-    /// that needs drop glue refuses to move its parts out, so the hole a moved
-    /// value leaves cannot exist here. The old value's destructor therefore runs
-    /// unconditionally, before the store, and exactly once.
+    /// A projected place has no drop flag of its own, so the destructor is not
+    /// reached through a cleanup the scope registered: the assignment pushes a
+    /// `RunCleanup` that destroys the place right before the store.
+    ///
+    /// Whether the old value can be destroyed unconditionally depends on how the
+    /// container is tracked. A container still tracked as a whole has its stored
+    /// parts initialised whenever it can be assigned through a projection — a
+    /// type with its own drop glue refuses to move its parts out, so the hole a
+    /// moved value leaves cannot appear — and dropping the place once before the
+    /// store is correct. A container tracked per leaf is a different case, and
+    /// [`Self::emit_partial_old_value_drop`] handles the projections that name
+    /// one of its leaves; see the body below for the run-time projection that
+    /// has no leaf to scope the drop to.
     ///
     /// The cleanup names the place and its type and is not registered on the
     /// scope: the assignment runs it itself with the `RunCleanup` statement it
@@ -4828,14 +4836,24 @@ impl<'a> BodyBuilder<'a> {
         };
         let span = self.body.local(place.base).span;
         // A place inside a local tracked per leaf is overwritten leaf by leaf:
-        // each leaf is dropped only when its flag says it is still present, so a
-        // field that was moved out earlier is not destroyed a second time. The
-        // assignment re-arms the leaves afterwards (see
-        // [`Self::emit_reassignment_flags`]).
-        if self.body.has_partial_drops(place.base)
-            && let Some(path) = self.static_path_of_place(place)
-        {
-            return self.emit_partial_old_value_drop(current, place.base, span, Some(&path));
+        // each leaf is dropped only when its flag still says it is present. A
+        // projection that names its leaf statically can reuse that accounting;
+        // a run-time index (`items[i] = v`) cannot. Such an index may name the
+        // hole an earlier move out left behind, and the base only carries
+        // per-leaf flags, not one flag for the indexed slot, so an unconditional
+        // `DropPlace` would destroy a value that has already moved out — a
+        // double destruction. Nothing is dropped here in that case: at worst the
+        // overwritten value leaks, while a slot that still owned its value keeps
+        // its leaf flag set, so the value the store puts into it is destroyed at
+        // scope exit. The whole-local path above (`place.projections` empty)
+        // never reaches this code, so its unconditional drop stays as is.
+        if self.body.has_partial_drops(place.base) {
+            return match self.static_path_of_place(place) {
+                Some(path) => {
+                    self.emit_partial_old_value_drop(current, place.base, span, Some(&path))
+                }
+                None => current,
+            };
         }
         if !self.typeck.drop_impls().needs_drop(place_ty) {
             return current;

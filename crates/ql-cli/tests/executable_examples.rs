@@ -909,6 +909,16 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/186_sync_readonly_borrow_parameter.ql",
             expected_exit: 63,
         },
+        // G7b projection reassignment: overwriting a struct field, a tuple
+        // element and a fixed-array element each destroys the old owning value
+        // exactly once (the malloc'd drop counter reaches 3), while the stored
+        // new values stay readable. A missing old-value drop leaks resources; a
+        // duplicate one shows up as an over-count and exits non-42.
+        ExecutableExampleCase {
+            name: "sync_projection_reassign_drops_old_value",
+            source_relative: "ramdon_tests/executable_examples/187_sync_projection_reassign_drops_old_value.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(

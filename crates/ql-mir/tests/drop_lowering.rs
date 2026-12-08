@@ -1282,3 +1282,188 @@ fn main() -> Int {{
         "the remainder cleanup resumes from the loop header:\n{rendered}"
     );
 }
+
+/// The `drop_place` cleanup that destroys a projected place of `local`.
+fn cleanup_drop_place(rendered: &str, local: LocalId) -> usize {
+    let needle = format!("drop_place l{}[", local.index());
+    let line = rendered
+        .lines()
+        .find(|line| line.trim_start().starts_with('c') && line.contains(&needle))
+        .unwrap_or_else(|| panic!("expected a `{needle}` cleanup: {rendered}"));
+    line.trim()
+        .trim_start_matches('c')
+        .split_whitespace()
+        .next()
+        .and_then(|number| number.parse().ok())
+        .unwrap_or_else(|| panic!("unexpected cleanup line `{line}`: {rendered}"))
+}
+
+/// Count the `RunCleanup` statements of `body` whose cleanup matches.
+fn run_cleanup_count(body: &MirBody, mut predicate: impl FnMut(&CleanupKind) -> bool) -> usize {
+    let mut count = 0;
+    for block_id in body.block_ids() {
+        for statement in &body.block(block_id).statements {
+            if let StatementKind::RunCleanup { cleanup } = &body.statement(*statement).kind
+                && predicate(&body.cleanup(*cleanup).kind)
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn a_field_reassignment_drops_the_old_field_before_the_store() {
+    let source = format!(
+        "{FILE}
+struct Holder {{
+    leaf: File,
+    tag: Int,
+}}
+
+fn main() -> Int {{
+    var holder: Holder = Holder {{ leaf: File {{ handle: 1 }}, tag: 0 }}
+    holder.leaf = File {{ handle: 2 }}
+    return 0
+}}
+"
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let holder = local_named(main, "holder");
+    let main_text = rendered_body(&rendered, "main");
+
+    let old_value = cleanup_drop_place(&main_text, holder);
+    let store = main_text
+        .find(&format!("assign l{}(holder).leaf", holder.index()))
+        .unwrap_or_else(|| panic!("expected the field store: {main_text}"));
+    let drop = main_text
+        .find(&format!("run_cleanup c{old_value}"))
+        .unwrap_or_else(|| panic!("expected the old field to be destroyed: {main_text}"));
+    assert!(
+        drop < store,
+        "the old field must be destroyed before the store: {main_text}"
+    );
+    assert_eq!(
+        main_text
+            .matches(&format!("run_cleanup c{old_value}"))
+            .count(),
+        1,
+        "the overwritten field is destroyed exactly once: {main_text}"
+    );
+    let whole = cleanup_for_local(&main_text, holder);
+    assert_eq!(
+        main_text.matches(&format!("run_cleanup c{whole}")).count(),
+        1,
+        "the holder is destroyed once at scope exit: {main_text}"
+    );
+}
+
+#[test]
+fn a_tuple_element_reassignment_drops_the_old_element_before_the_store() {
+    let source = with_main(
+        "    var pair: (File, File) = (File { handle: 1 }, File { handle: 2 })
+    pair[0] = File { handle: 3 }
+    return 0",
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let pair = local_named(main, "pair");
+    let main_text = rendered_body(&rendered, "main");
+
+    let old_value = cleanup_drop_place(&main_text, pair);
+    let store = main_text
+        .find(&format!("assign l{}(pair)[", pair.index()))
+        .unwrap_or_else(|| panic!("expected the tuple-element store: {main_text}"));
+    let drop = main_text
+        .find(&format!("run_cleanup c{old_value}"))
+        .unwrap_or_else(|| panic!("expected the old element to be destroyed: {main_text}"));
+    assert!(
+        drop < store,
+        "the old element must be destroyed before the store: {main_text}"
+    );
+    assert_eq!(
+        main_text
+            .matches(&format!("run_cleanup c{old_value}"))
+            .count(),
+        1,
+        "the overwritten element is destroyed exactly once: {main_text}"
+    );
+    let whole = cleanup_for_local(&main_text, pair);
+    assert_eq!(
+        main_text.matches(&format!("run_cleanup c{whole}")).count(),
+        1,
+        "the tuple is destroyed once at scope exit: {main_text}"
+    );
+}
+
+#[test]
+fn an_array_element_reassignment_drops_the_old_element_before_the_store() {
+    let source = with_main(
+        "    var items: [File; 2] = [File { handle: 1 }, File { handle: 2 }]
+    items[0] = File { handle: 3 }
+    return 0",
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let items = local_named(main, "items");
+    let main_text = rendered_body(&rendered, "main");
+
+    let old_value = cleanup_drop_place(&main_text, items);
+    let store = main_text
+        .find(&format!("assign l{}(items)[", items.index()))
+        .unwrap_or_else(|| panic!("expected the element store: {main_text}"));
+    let drop = main_text
+        .find(&format!("run_cleanup c{old_value}"))
+        .unwrap_or_else(|| panic!("expected the old element to be destroyed: {main_text}"));
+    assert!(
+        drop < store,
+        "the old element must be destroyed before the store: {main_text}"
+    );
+    assert_eq!(
+        main_text
+            .matches(&format!("run_cleanup c{old_value}"))
+            .count(),
+        1,
+        "the overwritten element is destroyed exactly once: {main_text}"
+    );
+    let whole = cleanup_for_local(&main_text, items);
+    assert_eq!(
+        main_text.matches(&format!("run_cleanup c{whole}")).count(),
+        1,
+        "the array is destroyed once at scope exit: {main_text}"
+    );
+}
+
+#[test]
+fn a_dynamic_index_reassignment_does_not_destroy_a_moved_leaf_again() {
+    let source = with_main(
+        "    var items: [File; 2] = [File { handle: 1 }, File { handle: 2 }]
+    let moved: File = items[0]
+    var index: Int = 1
+    items[index] = File { handle: 3 }
+    return moved.handle + index",
+    );
+    let (mir, rendered) = mir(&source);
+    let main = body_named(&mir, "main");
+    let items = local_named(main, "items");
+    let main_text = rendered_body(&rendered, "main");
+
+    assert!(
+        main.drop_flag(items).is_none() && !main.partial_drops(items).is_empty(),
+        "the moved-from array must be tracked per leaf: {main_text}"
+    );
+    assert!(
+        main_text.contains("drop_part"),
+        "the live array leaves keep their own destructor: {main_text}"
+    );
+    assert_eq!(
+        run_cleanup_count(main, |kind| matches!(
+            kind,
+            CleanupKind::DropPlace { place, .. } if place.base == items
+        )),
+        0,
+        "a run-time index cannot name the hole an earlier move left, so the overwrite must not destroy the indexed place unconditionally: {main_text}"
+    );
+}
