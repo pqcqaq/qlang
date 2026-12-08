@@ -167,4 +167,4 @@ B1 的手工验收已固化为三条 cargo 测试，日常只需跑这些；不�
 | `cargo test -p ql-cli --test frontend_corpus_lock` | 语料 904 行（882 `.ql` + 22 `.qi`，T0 31/T1 59/T2 303/T3 104/T4 407）、tier 规则/排序/存在性/git 跟踪、lock 路径集与每行 sha256 全部匹配（以 `tools/frontend-corpus.txt` 为唯一事实源） |
 | `cargo test -p ql-cli --test selfhost_stage_tests` | `ql test --list --json selfhost/frontend` 恰为 12 个阶段测试；`ql test --json selfhost/frontend` 12/12 全绿（无 clang 工具链时 run 用例自动 skip 并说明） |
 
-非 cargo 的验收事实（2026-12-08 B42）：`ql test selfhost/frontend` 12/12、`ql test stdlib` 40/40、全量 T4 **3616/3616**（904 文件 × 4 stage）0 差异、known-diff 空表；`ql check` baseline（`.`=338 / include-UI=432 / tests/ui=94 / codegen-fail=24 / docs=1）全 OK。
+非 cargo 的验收事实（2026-12-08 B42）：`ql test selfhost/frontend` 12/12、`ql test stdlib` 40/40、全量 T4 **3616/3616**（904 文件 × 4 stage）0 差异、known-diff 空表；`ql check` baseline（`.`=338 / include-UI=432 / tests/ui=94 / codegen-fail=24 / docs=1）全 OK；**B46 G18 varself 新增 3 对 UI 负例后为 include-UI=435 / tests/ui=97**（2026-12-08，tester B46 实测）。

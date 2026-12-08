@@ -80,7 +80,7 @@
 |---|---|---|
 | 前端 oracle 语料 | **904 文件**（882 `.ql` + 22 `.qi`）× 4 stage = **3616 用例**；T0 124 项 | `tools/frontend-diff.ps1`，逐字节；**B44 3616/3616 全绿**（94.1s） |
 | cargo 集成测试（ql-cli） | **240 个 `.rs` 测试文件**（2026-12-08 盘面计数） | `cargo test -p ql-cli`；**B44 `--bin ql` 409/409 全绿**（B38b 393 的续测） |
-| UI 负例 | **94 对** `.ql`+`.stderr`（含 dropcopy 2 对） | `tests/ui` 逐字节；check-baseline ui=94 |
+| UI 负例 | **62 对** `.ql`+`.stderr`（含 dropcopy 2 对、G18 varself 3 对） | `tests/ui` 逐字节；check-baseline ui=97（include-UI=435） |
 | IR golden | **144 个 `.ll`**（142 pass + 2 bare；含 g7b projection golden） | `codegen_p2.rs` 9 对 + `codegen_reassign_drop_old_value_ir` 2 个 |
 | 可执行回归 | **170 个 `.ql`**（execp2 6 + unixapi 2 + `187_sync_projection_reassign_drops_old_value`） | 退出码 + expected_exit（B44 干净 worktree 4/4，118.98s） |
 | stdlib 冒烟 | **40 个** | `ql test stdlib`（B44 40/40） |
