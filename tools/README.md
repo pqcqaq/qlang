@@ -15,8 +15,8 @@ tokens/span/ast/hir 四阶段逐字节对齐，T4 全量 **3616/3616**（904 文
 
 | 文件 | 作用 |
 |---|---|
-| `frontend-corpus.txt` | 冻结语料清单：913 行 `<tier>\t<repo 相对路径>`（891 `.ql` + 22 `.qi`），**只能**由脚本 `-Update` 从 `git ls-files` 实测重生成 |
-| `frontend-corpus.lock` | 内容锁：913 行 `<sha256>  <path>`（小写 hex、两个空格、按路径 ordinal 升序），防止语料被静默改动 |
+| `frontend-corpus.txt` | 冻结语料清单：914 行 `<tier>\t<repo 相对路径>`（892 `.ql` + 22 `.qi`），**只能**由脚本 `-Update` 从 `git ls-files` 实测重生成 |
+| `frontend-corpus.lock` | 内容锁：914 行 `<sha256>  <path>`（小写 hex、两个空格、按路径 ordinal 升序），防止语料被静默改动 |
 | `frontend-diff.ps1` | 差分 harness（PowerShell 7.2+；从 Windows PowerShell 5.1 启动时自动转交 `pwsh`） |
 | `frontend-diff-known.txt` | **唯一**允许的差异豁免通道（plan §4.5），由 lead 批准；B1 收尾时必须为空（当前只有注释头） |
 
@@ -31,8 +31,8 @@ tokens/span/ast/hir 四阶段逐字节对齐，T4 全量 **3616/3616**（904 文
 | T1 | `tests/ui/` | 62 | UI/错误信息快照用例（含 G18 varself 3 对） |
 | T2 | `fixtures/`、`tests/ffi/` 等 | 303 | 239 + 17 + 2 + 28 + 12（`fixtures/fmt/` 为 plan §4.4 未列出、按 codegen 归层；P2 G7b 新增 1 对 fixture） |
 | T3 | `stdlib/packages/`、`stdlib/examples/`、`examples/`、`tests/ffi/`、所有 `.qi` | 105 | 83 `.ql`（`stdlib/packages` 59 + `stdlib/examples` 4 + `examples` 15 + `tests/ffi` 4）+ 22 `.qi`；`tests/ffi/` 为 plan 未列出、按 stdlib/接口面归层 |
-| T4 | `ramdon_tests/`、`stdlib/` 等 | 411 | 随机 UI/代码生成语料（187/188/189 三个 P2 回归例已计入） |
-| 合计 | | **913** | 891 `.ql` + 22 `.qi` |
+| T4 | `ramdon_tests/`、`stdlib/` 等 | 412 | 随机 UI/代码生成语料（187/188/189 三个 P2 回归例已计入） |
+| 合计 | | **914** | 892 `.ql` + 22 `.qi` |
 
 `.qi` 一律按 interface 模式（`Mode=interface`）归 T3；tier 规则集中在
 `frontend-diff.ps1` 的 `Get-TierForPath`，`-CheckOnly` 会校验清单里每一行的
@@ -40,7 +40,7 @@ tier 与规则一致、且与 `git ls-files '*.ql' '*.qi'` 的集合完全相等
 （missing/extra 都是错误）。
 
 语料口径由 DP5 定案（见 `docs/plans/2026-12-08-b1-frontend-decisions.md`）：
-913 条 = 891 `.ql` + 22 `.qi`；任何刷新仍须 lead 批准后经 `-Update -ConfirmUpdate`
+914 条 = 892 `.ql` + 22 `.qi`；任何刷新仍须 lead 批准后经 `-Update -ConfirmUpdate`
 重生成，旧口径 809/839/849/853/861/863/868/872 均已过时。
 
 语料只使用 ASCII 路径字符（`[A-Za-z0-9_./-]`）；plan DP3 决定 B1 验收排除
@@ -149,7 +149,7 @@ LF-only 无 BOM（否则按 integrity 错误处理）。
   文件时，其余结构性检查（coverage=missing/extra、tier 规则、排序、known 引用）
   仍是 fatal，需要 lead 批准后 `-Update -ConfirmUpdate` 重生成基线。
 * 限制 1：语料/lock 是冻结基线，刷新必须 `-Update -ConfirmUpdate`；`-CheckOnly`
-  之外新增的 cargo 回归（见 §7）还把 913 / 891+22 / 各 tier 计数写成了常量，
+  之外新增的 cargo 回归（见 §7）还把 914 / 892+22 / 各 tier 计数写成了常量，
   刷新语料后必须同步改 `crates/ql-cli/tests/frontend_corpus_lock.rs` 的
   `CORPUS_LINES`/`QL_LINES`/`QI_LINES`/`TIER_COUNTS`，否则回归会失败。
 * 限制 2：Unicode 标识符按 DP3 排除在 B1 外；多字节标识符语料出现时应先决策。

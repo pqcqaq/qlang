@@ -8,7 +8,7 @@
 //!
 //! `tools/frontend-corpus.txt` is treated as the single source of truth:
 //!
-//! * the corpus is exactly 913 lines, canonically ordered (tier order, then
+//! * the corpus is exactly 914 lines, canonically ordered (tier order, then
 //!   ordinal path order inside each tier) and matches the tier rules,
 //! * every corpus path exists in the worktree and is tracked by git,
 //! * the lock has one SHA-256 per corpus path, in ordinal path order, and each
@@ -20,7 +20,7 @@
 //!   membership).
 //!
 //! At this commit `git ls-files -- '*.ql' '*.qi'` and the corpus happen to hold
-//! the same 913 paths; the per-line tracking check above keeps that honest
+//! the same 914 paths; the per-line tracking check above keeps that honest
 //! without making every future tracked `.ql` file corpus-mandatory.
 
 use std::collections::BTreeSet;
@@ -31,13 +31,13 @@ use std::process::Command;
 const CORPUS_PATH: &str = "tools/frontend-corpus.txt";
 const LOCK_PATH: &str = "tools/frontend-corpus.lock";
 
-/// Frozen corpus size: 891 `.ql` + 22 `.qi` (G18 varself + io scope_drop + QFW wire.ql + closure S1 examples).
-const CORPUS_LINES: usize = 913;
-const QL_LINES: usize = 891;
+/// Frozen corpus size: 892 `.ql` + 22 `.qi` (G18 varself + io scope_drop + QFW wire.ql + closure S1 examples + closurecallee helper).
+const CORPUS_LINES: usize = 914;
+const QL_LINES: usize = 892;
 const QI_LINES: usize = 22;
 
 /// Frozen per-tier line counts, in `T0..T4` order.
-const TIER_COUNTS: [usize; 5] = [32, 62, 303, 105, 411];
+const TIER_COUNTS: [usize; 5] = [32, 62, 303, 105, 412];
 
 struct CorpusRow {
     tier: &'static str,
