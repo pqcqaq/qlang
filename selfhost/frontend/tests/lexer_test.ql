@@ -166,7 +166,7 @@ fn check_line_comment() -> Int {
     failures = failures + check(output.trivia_count() == 1)
     failures = failures + check(output.error_count() == 0)
     failures = failures + check_trivia(output.trivia_is_block(0), output.trivia_start(0), output.trivia_end(0), output.trivia_text(source.view(), 0), false, 0, 5, "// hi")
-    failures = failures + check_token(token_kind_name(output.token_kind(1)), output.token_start(1), output.token_end(1), output.token_text(source.view(), 1), "Ident", 6, 7, "x")
+    failures = failures + check_token(token_kind_name(output.token_kind(0)), output.token_start(0), output.token_end(0), output.token_text(source.view(), 0), "Ident", 6, 7, "x")
     output.free()
     let freed_source: Int = free_string(source)
     return failures
@@ -201,7 +201,7 @@ fn check_block_comment() -> Int {
     failures = failures + check(output.trivia_count() == 1)
     failures = failures + check(output.error_count() == 0)
     failures = failures + check_trivia(output.trivia_is_block(0), output.trivia_start(0), output.trivia_end(0), output.trivia_text(source.view(), 0), true, 0, 8, "/* ab */")
-    failures = failures + check_token(token_kind_name(output.token_kind(1)), output.token_start(1), output.token_end(1), output.token_text(source.view(), 1), "Ident", 8, 9, "y")
+    failures = failures + check_token(token_kind_name(output.token_kind(0)), output.token_start(0), output.token_end(0), output.token_text(source.view(), 0), "Ident", 8, 9, "y")
     output.free()
     let freed_source: Int = free_string(source)
     return failures

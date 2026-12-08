@@ -665,7 +665,7 @@ impl ParseState {
 
     /// Consume the contextual `mut` word if it is at the cursor.
     fn eat_mut_word(var self) -> Bool {
-        if self.next_word_is("mut") {
+        if self.word_at(self.state_pos, "mut") {
             let consumed: Token = self.bump()
             return true
         }
