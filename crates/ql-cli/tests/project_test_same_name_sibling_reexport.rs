@@ -209,3 +209,64 @@ pub fn same_name(a: Int) -> Int {
         "tests/same_name_test.ql",
     );
 }
+
+/// Two packages, both names kept: `app` defines its own public `same_name` *and*
+/// reaches `dep`'s same-named public function through a renamed import. The test
+/// drives both, so the expected values can only come from each call landing on
+/// its own target (the local definition for `same_name`, the dependency bridge
+/// for `dep_same_name`) rather than on one shared declaration.
+#[test]
+fn test_package_test_keeps_local_and_dependency_same_name_apart() {
+    if !toolchain_available("`ql test` local vs dependency same-name (two packages)") {
+        return;
+    }
+    let temp = TempDir::new("paq-test-same-name-local-vs-dep");
+    let project_root = write_app_project(
+        &temp,
+        &[
+            (
+                "app/src/lib.ql",
+                r#"
+package app
+
+use dep.same_name as dep_same_name
+
+pub fn same_name(a: Int) -> Int {
+    return a + 1
+}
+
+pub fn doubled(a: Int) -> Int {
+    return dep_same_name(a)
+}
+"#,
+            ),
+            (
+                "app/tests/same_name_test.ql",
+                r#"
+use app.doubled as doubled
+use app.same_name as local_same_name
+
+fn main() -> Int {
+    if local_same_name(20) == 21 && doubled(20) == 40 {
+        return 0
+    }
+    return 1
+}
+"#,
+            ),
+        ],
+        r#"
+package dep
+
+pub fn same_name(a: Int) -> Int {
+    return a * 2
+}
+"#,
+    );
+
+    expect_package_test_passes(
+        "local vs dependency same-name (two packages)",
+        &project_root,
+        "tests/same_name_test.ql",
+    );
+}

@@ -61,3 +61,24 @@
 - S2 的唯一风险是"抄漏一处顺序/累积点"——本片通过把序列集中到一处而非重写语义来规避；tester 的第 3–5 项即为此闸门。
 - 8 个 renderer 的内部语义（B0 期桥接）不在本任务范围；S3–S5 只搬调用方式，不改渲染内容。
 - 无法本地编译验证（subagent 零编译约束），故 S1–S2 按"可编译优先"的保守写法落地，全部类型来自现有函数签名，未引入 trait object、泛型关联类型之外的任何运行期分发。
+
+## 6. 跨包同名规则（task-305，`f1bridge` 分支补充）
+
+触发回归：`crates/ql-cli/tests/project_test_same_name_sibling_reexport.rs::test_package_test_recovers_same_name_dependency_reexport_across_packages`（f1recur 6f1e5812 新增用例，parent `eb40dab5` 即红，非 b1bridge 引入）。工程形状：`app/src/lib.ql` 定义 `pub fn same_name`，并以 `use dep.same_name as dep_same_name` 导入依赖包同名 `pub fn`。`ql test` / `ql build` 在合成 direct dependency public function bridge 时报 `dependency-function-local-conflict`；`ql check` 通过（check 不合成 direct dependency bridge）。
+
+根因：`crates/ql-cli/src/dependency_bridge_public_function_forwarders.rs` 的 non-generic 分支在 09c8e263「switch bridge key to consumer local name」之后仍保留了更早的 `occupied_root_names.contains(&function.name)` 预检。该预检对应旧实现（桥接固定声明 `const <exporting symbol>`）的语义。现实现只声明：
+
+- `extern "c" fn __ql_bridge_<module path>_<symbol>`（module-qualified，永远唯一）；加
+- 每个 **consumer 本地名**一条 `const <local_name>: <callable type> = <export name>`。
+
+因此 exporting symbol 名本身不再是 root 模块声明名；真正会与 root 顶层定义冲突的是 local name 集合（`dependency_import_local_names_for_module_function` 的结果）。旧预检把「root 有同名顶层项」一律判死，误伤了「root 定义 `same_name` + 依赖同名函数以别名导入」这一合法形状。
+
+解决规则（最小且不改变语义）：
+
+1. 删除按 `function.name` 的预检；冲突判定只对**实际渲染的 local name** 做（即 `local_names` 循环里已有的 `occupied_root_names.contains(local_name)`），报同样的 `dependency-function-local-conflict`。
+2. 语义边界：
+   - root 定义 `same_name`、依赖同名函数以 `as dep_same_name` 导入 ⇒ 合法；桥接渲染 `const dep_same_name`，调用各自解析到 root 定义 / 依赖包符号。
+   - root 定义 `same_name` 且 `use dep.same_name`（不加别名），或该依赖函数被下游按值引用（`required_by_value` 回退把 exporting name 加入 local names）⇒ 仍报 `dependency-function-local-conflict`（桥接确实要声明同名 `const`），不静默跳过桥。
+3. 单测同步：`module_function_forwarders_report_local_conflicts` 的 root source 改为带 `use dep.add`（未别名），让冲突来源与修复后的判定点一致；新增 `module_function_forwarders_allow_root_definition_shadowing_the_exporting_name` 钉住正例。项目级正例：`test_package_test_keeps_local_and_dependency_same_name_apart`。错误契约测试 `project_build_dependency_conflict_contracts::build_package_path_json_reports_dependency_public_function_local_conflict` 的工程 shape 由 `use dep.add as sum` 改为未别名 `use dep.add`：`as sum` 形状按新规则合法（不再报错），冲突改由真正绑定 local name `add` 的未别名导入触发，`dependency-function-local-conflict` 契约与 message 不变。
+
+未覆盖：generic specialization 分支有自己的 qualified-key 判定，本修复不动；`ql check` 本就不合成 direct dependency bridge，其行为不受影响。

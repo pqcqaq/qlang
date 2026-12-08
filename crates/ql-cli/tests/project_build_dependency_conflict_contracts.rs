@@ -223,9 +223,13 @@ name = "app"
 dep = "../dep"
 "#,
     );
+    // The bridge binds the local name the consumer imports the symbol under, so
+    // a renamed import (`as sum`) no longer collides with the local `add`. The
+    // conflict this contract pins is the unaliased import, which does bind the
+    // local name `add` next to the root's own `fn add`.
     temp.write(
         "app/src/main.ql",
-        "use dep.add as sum\n\nfn add(left: Int, right: Int) -> Int { return left - right }\n\nfn main() -> Int { return sum(8, 5) }\n",
+        "use dep.add\n\nfn add(left: Int, right: Int) -> Int { return left - right }\n\nfn main() -> Int { return add(8, 5) }\n",
     );
 
     let dep_output = static_library_output_path(&dep_root.join("target/ql/debug"), "lib");

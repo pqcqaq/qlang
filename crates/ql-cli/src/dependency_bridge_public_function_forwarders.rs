@@ -260,11 +260,17 @@ pub(crate) fn collect_dependency_module_public_function_forwarders(
         }
         let type_dependencies =
             collect_dependency_public_function_type_dependencies(function, &type_candidates);
-        if occupied_root_names.contains(&function.name) {
-            return Err(DependencyPublicFunctionForwarderError::LocalConflict {
-                symbol: function.name.clone(),
-            });
-        }
+        // The exporting symbol name alone is not a root-module declaration: this
+        // branch declares `extern "c" fn <module-qualified export name>` plus one
+        // `const` per *local* name the consumer imports the symbol under (see
+        // below), so a root top-level item that shares the exporting name only
+        // collides when one of those local names is that same name. A package
+        // root may define its own `same_name` and import `dep.same_name as
+        // dep_same_name`; the bridge must render `const dep_same_name` and let
+        // both coexisting definitions resolve on their own names. Checking
+        // `function.name` here would reject exactly that case (and did: the
+        // cross-package same-name re-export regression). Keep the check on the
+        // rendered local names below -- that is what the linked module declares.
         // The bridge declares one `const` per local name the consumer imports
         // the symbol under, so those local names -- not the exporting symbol
         // name -- are what a second dependency really can collide on. A renamed
