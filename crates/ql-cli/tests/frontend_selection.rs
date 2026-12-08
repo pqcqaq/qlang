@@ -426,7 +426,7 @@ fn build_frontend_qlf_invalid_frame_is_a_failure() {
         "frontend-qlf-bad-frame",
         "`ql build --frontend=selfhost` with a garbage `qlf` frame",
         &stderr,
-        "invalid HIR wire frame",
+        "invalid AST wire frame",
     )
     .expect("an invalid wire frame should be reported");
     assert!(

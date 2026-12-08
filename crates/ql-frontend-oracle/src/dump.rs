@@ -82,6 +82,38 @@ pub struct FileDump {
     pub text: String,
 }
 
+/// Which QFW frame(s) an oracle wire dump contains.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WireStage {
+    /// The full reference blob: one AST frame followed by one HIR frame.
+    Both,
+    /// Only the AST frame, byte-identical to `qlf --stage ast --emit wire`.
+    Ast,
+    /// Only the HIR frame, byte-identical to `qlf --stage hir --emit wire`.
+    Hir,
+}
+
+impl WireStage {
+    /// Parse the `--wire-stage` value.
+    pub fn parse(text: &str) -> Option<WireStage> {
+        match text {
+            "both" => Some(WireStage::Both),
+            "ast" => Some(WireStage::Ast),
+            "hir" => Some(WireStage::Hir),
+            _ => None,
+        }
+    }
+
+    /// Stable name used in diagnostics and help text.
+    pub fn name(self) -> &'static str {
+        match self {
+            WireStage::Both => "both",
+            WireStage::Ast => "ast",
+            WireStage::Hir => "hir",
+        }
+    }
+}
+
 /// Encode one input as the binary `QFW 1` wire reference.
 ///
 /// The result is the reference encoding of the two frontend stages the self-hosted
@@ -89,6 +121,19 @@ pub struct FileDump {
 /// `QFW1`, a stage byte, a little-endian format version, the source SHA-256, a
 /// little-endian payload length and the payload.
 pub fn wire_bytes(source: &str, bytes: &[u8], interface: bool) -> Result<Vec<u8>, String> {
+    wire_bytes_for(source, bytes, interface, WireStage::Both)
+}
+
+/// Encode one input as one selected QFW frame, or as the full `Both` blob.
+///
+/// `Ast`/`Hir` emit exactly the bytes `qlf --emit wire` writes for that stage,
+/// which is what the self-hosted frontend is compared against.
+pub fn wire_bytes_for(
+    source: &str,
+    bytes: &[u8],
+    interface: bool,
+    stage: WireStage,
+) -> Result<Vec<u8>, String> {
     let (_, lex_errors) = lexer::lex(source);
     if let Some(first) = lex_errors.first() {
         return Err(format!(
@@ -116,9 +161,14 @@ pub fn wire_bytes(source: &str, bytes: &[u8], interface: bool) -> Result<Vec<u8>
     };
 
     let digest = sha256_digest(bytes);
-    let lowered = hir::lower_module(&module);
-    let mut wire = ast::wire::ast_qfw_encode(&module, digest);
-    wire.extend_from_slice(&hir::wire::hir_qfw_encode(&lowered, digest));
+    let mut wire = match stage {
+        WireStage::Both | WireStage::Ast => ast::wire::ast_qfw_encode(&module, digest),
+        WireStage::Hir => Vec::new(),
+    };
+    if stage != WireStage::Ast {
+        let lowered = hir::lower_module(&module);
+        wire.extend_from_slice(&hir::wire::hir_qfw_encode(&lowered, digest));
+    }
     Ok(wire)
 }
 

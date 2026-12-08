@@ -59,6 +59,7 @@ use std.io.IoError as IoError
 use std.io.join_path as join_path
 use std.io.read_file as read_file
 use std.io.write_file as write_file
+use selfhost.frontend.wire.ast_qfw_for_source as ast_qfw_for_source
 use selfhost.frontend.wire.hir_qfw_for_source as hir_qfw_for_source
 use selfhost.frontend.wire.wire_out_path as wire_out_path
 use std.option.Option as Option
@@ -100,7 +101,7 @@ fn print_usage() -> Int {
     write_line("  --stage   dump stage; default tokens (tokens, span, ast, hir are implemented)")
     write_line("  --root    repository root for inputs and artifacts; default .")
     write_line("  --out     write each <root-relative path>.qlfe under DIR")
-    write_line("  --emit    output form; \"wire\" writes the QFW binary instead of QLFE text")
+    write_line("  --emit    output form; \"wire\" writes QFW for the ast and hir stages")
     write_line("  --expect  compare one rendered dump with a golden .qlfe file")
     write_line("  exit: 0 success, 1 difference, 2 usage/unsupported, 3 input/output error")
     return EXIT_OK
@@ -365,7 +366,7 @@ fn emit_ast(relative: String, source: String, stage: String, out_dir: String, ha
 /// Render one source file. `source` is released here; the caller keeps `stage`.
 fn emit_file(relative: String, source: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool, emit_mode: String, has_emit: Bool) -> Int {
     if has_emit {
-        return emit_wire(relative, source, out_dir, has_out)
+        return emit_wire(relative, source, stage, out_dir, has_out)
     }
     if stage == "hir" {
         return emit_hir(relative, source, stage, out_dir, has_out, expect_path, has_expect)
@@ -408,15 +409,22 @@ fn emit_hir(relative: String, source: String, stage: String, out_dir: String, ha
     return status
 }
 
-/// Render the `hir` stage as a QFW binary instead of QLFE text (`--emit wire`).
-/// `source` is released here; an empty encoded result means the input did not
-/// parse, which the QLFE paths report as `DIAG` records instead.
-fn emit_wire(relative: String, source: String, out_dir: String, has_out: Bool) -> Int {
+/// Render the `ast` or `hir` stage as a QFW binary instead of QLFE text
+/// (`--emit wire`). `source` is released here; an empty encoded result means the
+/// input did not parse, which the QLFE paths report as `DIAG` records instead.
+fn emit_wire(relative: String, source: String, stage: String, out_dir: String, has_out: Bool) -> Int {
     let interface_mode: Bool = relative.ends_with(".qi")
-    let bytes: String = hir_qfw_for_source(source, interface_mode)
+    var bytes: String = ""
+    if stage == "ast" {
+        bytes = ast_qfw_for_source(source, interface_mode)
+    } else {
+        bytes = hir_qfw_for_source(source, interface_mode)
+    }
     if bytes.len() == 0 {
         var builder: Line = line_new()
-        builder.text("qlf: cannot lower to HIR: ")
+        builder.text("qlf: cannot encode stage ")
+        builder.text(stage)
+        builder.text(": ")
         builder.text(relative)
         let message: String = builder.finish()
         write_line(message)
@@ -661,13 +669,15 @@ fn main(argc: Int, argv: *mut *mut U8) -> Int {
             return EXIT_USAGE
         }
         if stage != "hir" {
-            write_line("qlf: --emit wire is available for the hir stage only")
-            let freed_stage: Int = free_string(stage)
-            let freed_out: Int = free_string(out_dir)
-            let freed_root: Int = free_string(root)
-            let freed_expect: Int = free_string(expect_path)
-            let freed_emit: Int = free_string(emit_mode)
-            return EXIT_USAGE
+            if stage != "ast" {
+                write_line("qlf: --emit wire is available for the ast and hir stages only")
+                let freed_stage: Int = free_string(stage)
+                let freed_out: Int = free_string(out_dir)
+                let freed_root: Int = free_string(root)
+                let freed_expect: Int = free_string(expect_path)
+                let freed_emit: Int = free_string(emit_mode)
+                return EXIT_USAGE
+            }
         }
         if has_expect {
             write_line("qlf: --expect compares rendered text; it cannot be combined with --emit")

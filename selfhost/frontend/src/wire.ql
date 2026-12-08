@@ -26,33 +26,33 @@ package selfhost.frontend.wire
 use std.io.free_string as free_string
 use std.out.Line as Line
 use std.out.line_new as line_new
-use std.string.String.byte_at
-use std.string.String.len
-use std.string.String.starts_with
+use std.string.String.{byte_at, len}
 use selfhost.frontend.ast.arena_node_aux_span_end as arena_node_aux_span_end
 use selfhost.frontend.ast.arena_node_aux_span_start as arena_node_aux_span_start
 use selfhost.frontend.ast.arena_node_child_at as arena_node_child_at
 use selfhost.frontend.ast.arena_node_child_count as arena_node_child_count
 use selfhost.frontend.ast.arena_node_child_label as arena_node_child_label
+use selfhost.frontend.ast.arena_node_detail as arena_node_detail
 use selfhost.frontend.ast.arena_node_has_flag as arena_node_has_flag
+use selfhost.frontend.ast.arena_node_kind_index as arena_node_kind_index
 use selfhost.frontend.ast.arena_node_name as arena_node_name
 use selfhost.frontend.ast.arena_node_span_end as arena_node_span_end
 use selfhost.frontend.ast.arena_node_span_start as arena_node_span_start
 use selfhost.frontend.ast.arena_node_text as arena_node_text
 use selfhost.frontend.ast.flag_async as flag_async
 use selfhost.frontend.ast.flag_bool_value as flag_bool_value
+use selfhost.frontend.ast.flag_borrow as flag_borrow
 use selfhost.frontend.ast.flag_data as flag_data
 use selfhost.frontend.ast.flag_extern as flag_extern
 use selfhost.frontend.ast.flag_for_await as flag_for_await
 use selfhost.frontend.ast.flag_format_string as flag_format_string
-use selfhost.frontend.ast.flag_has_rest as flag_has_rest
+use selfhost.frontend.ast.flag_rest as flag_rest
 use selfhost.frontend.ast.flag_is_align as flag_is_align
 use selfhost.frontend.ast.flag_move_closure as flag_move_closure
 use selfhost.frontend.ast.flag_mutable as flag_mutable
 use selfhost.frontend.ast.flag_opaque as flag_opaque
 use selfhost.frontend.ast.flag_pointer_const as flag_pointer_const
 use selfhost.frontend.ast.flag_public as flag_public
-use selfhost.frontend.ast.flag_shorthand as flag_shorthand
 use selfhost.frontend.ast.flag_terminated as flag_terminated
 use selfhost.frontend.ast.flag_unsafe as flag_unsafe
 use selfhost.frontend.dump.sha256_hex as sha256_hex
@@ -301,9 +301,45 @@ use selfhost.frontend.hir.hir_where_width as hir_where_width
 use selfhost.frontend.lower.lower_module as lower_module
 use selfhost.frontend.parser.parser_arena as parser_arena
 use selfhost.frontend.parser.parser_free as parser_free
+use selfhost.frontend.parser.parser_item_at as parser_item_at
+use selfhost.frontend.parser.parser_item_count as parser_item_count
 use selfhost.frontend.parser.parser_new as parser_new
 use selfhost.frontend.parser.parser_ok as parser_ok
+use selfhost.frontend.parser.parser_package as parser_package
 use selfhost.frontend.parser.parser_run as parser_run
+use selfhost.frontend.parser.parser_use_at as parser_use_at
+use selfhost.frontend.parser.parser_use_count as parser_use_count
+
+// ---- byte helpers ----------------------------------------------------------
+
+/// The byte at `index`, or 0 past the end.
+fn byte_at_or(text: String, index: Int) -> Int {
+    let found: Option[Int] = text.byte_at(index)
+    return match found {
+        Option.Some(value) => value,
+        Option.None => 0,
+    }
+}
+
+/// Whether `text` begins with `prefix`, compared bytewise.
+///
+/// Hand-rolled because importing `String.starts_with` only makes the
+/// `StringView` overload resolvable in this module and poisons the rest of the
+/// `String` method table (see `ast_dump.ql`).
+fn starts_with_prefix(text: String, prefix: String) -> Bool {
+    let prefix_len: Int = prefix.len()
+    if prefix_len > text.len() {
+        return false
+    }
+    var index: Int = 0
+    while index < prefix_len {
+        if byte_at_or(text, index) != byte_at_or(prefix, index) {
+            return false
+        }
+        index = index + 1
+    }
+    return true
+}
 
 // ---- QFW constants ---------------------------------------------------------
 
@@ -479,7 +515,7 @@ fn children_with_prefix(ast: *mut U8, id: Int, prefix: String) -> Int {
     var index: Int = 0
     while index < total {
         let child_label: String = arena_node_child_label(ast, id, index)
-        if child_label.starts_with(prefix) {
+        if starts_with_prefix(child_label, prefix) {
             count = count + 1
         }
         free_string(child_label)
@@ -546,14 +582,12 @@ extend Line {
             self.u8(1)
             self.u32(group_total)
             var index: Int = 0
-            var seen: Int = 0
             let total_children: Int = arena_node_child_count(ast, id)
             while index < total_children {
                 let label: String = arena_node_child_label(ast, id, index)
-                if label.starts_with("group.") {
+                if starts_with_prefix(label, "group.") {
                     let item: Int = arena_node_child_at(ast, id, index)
                     self.ast_use_item(ast, item)
-                    seen = seen + 1
                 }
                 free_string(label)
                 index = index + 1
@@ -1583,4 +1617,980 @@ pub fn wire_out_path(dir: String, relative: String) -> String {
     }
     builder.text(".qfw")
     return builder.finish()
+}
+
+// ---- AST envelope ----------------------------------------------------------
+
+/// Stage byte of an AST payload (`ql_ast::wire::STAGE_AST`).
+const QFW_STAGE_AST: Int = 1
+
+/// AST payload layout version (`u16`).
+const AST_WIRE_VERSION: Int = 1
+
+// `AstNodeKind` reference indices (`ast.ql` `kind_order`). Dispatch uses these
+// integers so the encoder never allocates a kind-name string on the hot path.
+const AST_KIND_FUNCTION: Int = 5
+const AST_KIND_PARAM_REGULAR: Int = 6
+const AST_KIND_PARAM_RECEIVER: Int = 7
+const AST_KIND_GENERIC_PARAM: Int = 8
+const AST_KIND_WHERE_PREDICATE: Int = 9
+const AST_KIND_CONST: Int = 10
+const AST_KIND_STATIC: Int = 11
+const AST_KIND_STRUCT: Int = 12
+const AST_KIND_FIELD: Int = 13
+const AST_KIND_ENUM: Int = 14
+const AST_KIND_ENUM_VARIANT: Int = 15
+const AST_KIND_TRAIT: Int = 16
+const AST_KIND_IMPL: Int = 17
+const AST_KIND_EXTEND: Int = 18
+const AST_KIND_TYPE_ALIAS: Int = 19
+const AST_KIND_EXTERN_BLOCK: Int = 20
+const AST_KIND_TYPE_POINTER: Int = 21
+const AST_KIND_TYPE_ARRAY: Int = 22
+const AST_KIND_TYPE_NAMED: Int = 23
+const AST_KIND_TYPE_TUPLE: Int = 24
+const AST_KIND_TYPE_CALLABLE: Int = 25
+const AST_KIND_BLOCK: Int = 26
+const AST_KIND_STMT_LET: Int = 27
+const AST_KIND_STMT_RETURN: Int = 28
+const AST_KIND_STMT_DEFER: Int = 29
+const AST_KIND_STMT_BREAK: Int = 30
+const AST_KIND_STMT_CONTINUE: Int = 31
+const AST_KIND_STMT_WHILE: Int = 32
+const AST_KIND_STMT_LOOP: Int = 33
+const AST_KIND_STMT_FOR: Int = 34
+const AST_KIND_STMT_EXPR: Int = 35
+const AST_KIND_EXPR_NAME: Int = 36
+const AST_KIND_EXPR_INTEGER: Int = 37
+const AST_KIND_EXPR_STRING: Int = 38
+const AST_KIND_EXPR_BOOL: Int = 39
+const AST_KIND_EXPR_NONE: Int = 40
+const AST_KIND_EXPR_TUPLE: Int = 41
+const AST_KIND_EXPR_ARRAY: Int = 42
+const AST_KIND_EXPR_REPEAT_ARRAY: Int = 43
+const AST_KIND_EXPR_BLOCK: Int = 44
+const AST_KIND_EXPR_UNSAFE: Int = 45
+const AST_KIND_EXPR_GO: Int = 46
+const AST_KIND_EXPR_SCOPE: Int = 47
+const AST_KIND_EXPR_IF: Int = 48
+const AST_KIND_EXPR_MATCH: Int = 49
+const AST_KIND_EXPR_CLOSURE: Int = 50
+const AST_KIND_EXPR_CALL: Int = 51
+const AST_KIND_EXPR_MEMBER: Int = 52
+const AST_KIND_EXPR_BRACKET: Int = 53
+const AST_KIND_EXPR_STRUCT_LITERAL: Int = 54
+const AST_KIND_EXPR_BINARY: Int = 55
+const AST_KIND_EXPR_UNARY: Int = 56
+const AST_KIND_EXPR_QUESTION: Int = 57
+const AST_KIND_EXPR_CAST: Int = 58
+const AST_KIND_EXPR_SIZE_OF: Int = 59
+const AST_KIND_MATCH_ARM: Int = 60
+const AST_KIND_CALL_ARG_POSITIONAL: Int = 61
+const AST_KIND_CALL_ARG_NAMED: Int = 62
+const AST_KIND_STRUCT_LITERAL_FIELD: Int = 63
+const AST_KIND_CLOSURE_PARAM: Int = 64
+const AST_KIND_PATTERN_NAME: Int = 65
+const AST_KIND_PATTERN_OR: Int = 66
+const AST_KIND_PATTERN_TUPLE: Int = 67
+const AST_KIND_PATTERN_ARRAY: Int = 68
+const AST_KIND_PATTERN_PATH: Int = 69
+const AST_KIND_PATTERN_TUPLE_STRUCT: Int = 70
+const AST_KIND_PATTERN_STRUCT: Int = 71
+const AST_KIND_PATTERN_INTEGER: Int = 72
+const AST_KIND_PATTERN_RANGE: Int = 73
+const AST_KIND_PATTERN_STRING: Int = 74
+const AST_KIND_PATTERN_BOOL: Int = 75
+const AST_KIND_PATTERN_NONE: Int = 76
+const AST_KIND_PATTERN_WILDCARD: Int = 77
+const AST_KIND_PATTERN_FIELD: Int = 78
+
+/// Receiver code (`ParamReceiver` detail) to QFW byte: `readonly` = 0 … `shared`
+/// = 4 (`ql_ast::ReceiverKind` order).
+fn ast_receiver_code(detail: Int) -> Int {
+    return detail - 1
+}
+
+// Child-record shapes used by `ast_children` / `ast_child` (not wire tags).
+const AST_CHILD_TYPE: Int = 0
+const AST_CHILD_EXPR: Int = 1
+const AST_CHILD_PATTERN: Int = 2
+const AST_CHILD_GENERIC: Int = 3
+const AST_CHILD_WHERE: Int = 4
+const AST_CHILD_FIELD: Int = 5
+const AST_CHILD_VARIANT: Int = 6
+const AST_CHILD_FUNCTION: Int = 7
+const AST_CHILD_PARAM: Int = 8
+const AST_CHILD_PATH: Int = 9
+
+extend Line {
+    // ---- AST field helpers ---------------------------------------------
+
+    /// A flag bit of `id` as the QFW `bool` byte.
+    fn ast_flag(var self, ast: *mut U8, id: Int, flag: Int) -> Int {
+        return self.bool_byte(arena_node_has_flag(ast, id, flag))
+    }
+
+    /// The `Visibility` byte of `id`.
+    fn ast_vis(var self, ast: *mut U8, id: Int) -> Int {
+        return self.ast_flag(ast, id, flag_public())
+    }
+
+    /// An optional child `TypeExpr`: tag byte, then the type.
+    fn ast_opt_type(var self, ast: *mut U8, id: Int, label: String) -> Int {
+        let child: Int = child_exact(ast, id, label)
+        if child < 0 {
+            return self.u8(0)
+        }
+        self.u8(1)
+        return self.ast_type(ast, child)
+    }
+
+    /// A required child `TypeExpr`.
+    fn ast_req_type(var self, ast: *mut U8, id: Int, label: String) -> Int {
+        return self.ast_type(ast, child_exact(ast, id, label))
+    }
+
+    /// An optional child `Expr`: tag byte, then the expression.
+    fn ast_opt_expr(var self, ast: *mut U8, id: Int, label: String) -> Int {
+        let child: Int = child_exact(ast, id, label)
+        if child < 0 {
+            return self.u8(0)
+        }
+        self.u8(1)
+        return self.ast_expr(ast, child)
+    }
+
+    /// A required child `Expr`.
+    fn ast_req_expr(var self, ast: *mut U8, id: Int, label: String) -> Int {
+        return self.ast_expr(ast, child_exact(ast, id, label))
+    }
+
+    /// A required child `Block`.
+    fn ast_req_block(var self, ast: *mut U8, id: Int, label: String) -> Int {
+        return self.ast_block(ast, child_exact(ast, id, label))
+    }
+
+    /// A required child `Pattern`.
+    fn ast_req_pattern(var self, ast: *mut U8, id: Int, label: String) -> Int {
+        return self.ast_pattern(ast, child_exact(ast, id, label))
+    }
+
+    /// An optional child `Pattern`: tag byte, then the pattern.
+    fn ast_opt_pattern(var self, ast: *mut U8, id: Int, label: String) -> Int {
+        let child: Int = child_exact(ast, id, label)
+        if child < 0 {
+            return self.u8(0)
+        }
+        self.u8(1)
+        return self.ast_pattern(ast, child)
+    }
+
+    /// A `name_span` taken from the main span (records whose stored name span
+    /// is the node span itself).
+    fn ast_main_span(var self, ast: *mut U8, id: Int) -> Int {
+        let start: Int = arena_node_span_start(ast, id)
+        let end: Int = arena_node_span_end(ast, id)
+        return self.span(start, end)
+    }
+
+    /// A `name_span` taken from the auxiliary span.
+    fn ast_aux_span(var self, ast: *mut U8, id: Int) -> Int {
+        let start: Int = arena_node_aux_span_start(ast, id)
+        let end: Int = arena_node_aux_span_end(ast, id)
+        return self.span(start, end)
+    }
+
+    // ---- AST structural records ----------------------------------------
+
+    /// One `TypeExpr`: span, tag, then the variant fields.
+    fn ast_type(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_main_span(ast, id)
+        let kind: Int = arena_node_kind_index(ast, id)
+        if kind == AST_KIND_TYPE_POINTER {
+            self.u8(0)
+            self.ast_flag(ast, id, flag_pointer_const())
+            return self.ast_req_type(ast, id, "inner")
+        }
+        if kind == AST_KIND_TYPE_ARRAY {
+            self.u8(1)
+            self.ast_req_type(ast, id, "element")
+            let len: String = arena_node_text(ast, id)
+            self.str_bytes(len)
+            free_string(len)
+            return 0
+        }
+        if kind == AST_KIND_TYPE_NAMED {
+            self.u8(2)
+            self.ast_path(ast, child_exact(ast, id, "path"))
+            let total: Int = children_with_prefix(ast, id, "arg.")
+            self.u32(total)
+            return self.ast_children(ast, id, "arg.", AST_CHILD_TYPE)
+        }
+        if kind == AST_KIND_TYPE_TUPLE {
+            self.u8(3)
+            let total: Int = children_with_prefix(ast, id, "item.")
+            self.u32(total)
+            return self.ast_children(ast, id, "item.", AST_CHILD_TYPE)
+        }
+        self.u8(4)
+        let params: Int = children_with_prefix(ast, id, "param.")
+        self.u32(params)
+        self.ast_children(ast, id, "param.", AST_CHILD_TYPE)
+        return self.ast_req_type(ast, id, "ret")
+    }
+
+    /// Repeats `ast_child` for every child whose label starts with `prefix`.
+    fn ast_children(var self, ast: *mut U8, id: Int, prefix: String, child_kind: Int) -> Int {
+        let total: Int = arena_node_child_count(ast, id)
+        var index: Int = 0
+        while index < total {
+            let label: String = arena_node_child_label(ast, id, index)
+            if starts_with_prefix(label, prefix) {
+                let child: Int = arena_node_child_at(ast, id, index)
+                self.ast_child(ast, child, child_kind)
+            }
+            free_string(label)
+            index = index + 1
+        }
+        return 0
+    }
+
+    /// One child record, dispatched on the AST node kind.
+    fn ast_child(var self, ast: *mut U8, id: Int, child_kind: Int) -> Int {
+        if child_kind == AST_CHILD_TYPE {
+            return self.ast_type(ast, id)
+        }
+        if child_kind == AST_CHILD_EXPR {
+            return self.ast_expr(ast, id)
+        }
+        if child_kind == AST_CHILD_PATTERN {
+            return self.ast_pattern(ast, id)
+        }
+        if child_kind == AST_CHILD_GENERIC {
+            return self.ast_generic_record(ast, id)
+        }
+        if child_kind == AST_CHILD_WHERE {
+            return self.ast_where_record(ast, id)
+        }
+        if child_kind == AST_CHILD_FIELD {
+            return self.ast_field_record(ast, id)
+        }
+        if child_kind == AST_CHILD_VARIANT {
+            return self.ast_variant_record(ast, id)
+        }
+        if child_kind == AST_CHILD_FUNCTION {
+            return self.ast_function_fields(ast, id)
+        }
+        if child_kind == AST_CHILD_PARAM {
+            return self.ast_param_record(ast, id)
+        }
+        if child_kind == AST_CHILD_PATH {
+            return self.ast_path(ast, id)
+        }
+        if child_kind == AST_CHILD_STMT {
+            return self.ast_stmt(ast, id)
+        }
+        if child_kind == AST_CHILD_PATTERN_FIELD {
+            return self.ast_pattern_field_record(ast, id)
+        }
+        if child_kind == AST_CHILD_MATCH_ARM {
+            return self.ast_match_arm(ast, id)
+        }
+        if child_kind == AST_CHILD_CLOSURE_PARAM {
+            return self.ast_closure_param(ast, id)
+        }
+        if child_kind == AST_CHILD_CALL_ARG {
+            return self.ast_call_arg_record(ast, id)
+        }
+        if child_kind == AST_CHILD_LITERAL_FIELD {
+            return self.ast_struct_literal_field_record(ast, id)
+        }
+        return 0
+    }
+
+    /// One `FieldDecl`.
+    fn ast_field_record(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_vis(ast, id)
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_main_span(ast, id)
+        self.ast_req_type(ast, id, "ty")
+        return self.ast_opt_expr(ast, id, "default")
+    }
+
+    /// One `EnumVariant`.
+    fn ast_variant_record(var self, ast: *mut U8, id: Int) -> Int {
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_main_span(ast, id)
+        let detail: Int = arena_node_detail(ast, id)
+        if detail == 2 {
+            self.u8(1)
+            let total: Int = children_with_prefix(ast, id, "tuple.")
+            self.u32(total)
+            return self.ast_children(ast, id, "tuple.", AST_CHILD_TYPE)
+        }
+        if detail == 3 {
+            self.u8(2)
+            let total: Int = children_with_prefix(ast, id, "field.")
+            self.u32(total)
+            return self.ast_children(ast, id, "field.", AST_CHILD_FIELD)
+        }
+        return self.u8(0)
+    }
+
+    /// One `GenericParam`.
+    fn ast_generic_record(var self, ast: *mut U8, id: Int) -> Int {
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_main_span(ast, id)
+        let total: Int = children_with_prefix(ast, id, "bound.")
+        self.u32(total)
+        return self.ast_children(ast, id, "bound.", AST_CHILD_PATH)
+    }
+
+    /// One `WherePredicate`.
+    fn ast_where_record(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_req_type(ast, id, "target")
+        let total: Int = children_with_prefix(ast, id, "bound.")
+        self.u32(total)
+        return self.ast_children(ast, id, "bound.", AST_CHILD_PATH)
+    }
+
+    /// One `Param` (`ParamRegular` or `ParamReceiver`).
+    fn ast_param_record(var self, ast: *mut U8, id: Int) -> Int {
+        let kind: Int = arena_node_kind_index(ast, id)
+        if kind == AST_KIND_PARAM_RECEIVER {
+            self.u8(1)
+            let detail: Int = arena_node_detail(ast, id)
+            self.u8(ast_receiver_code(detail))
+            return self.ast_main_span(ast, id)
+        }
+        self.u8(0)
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_main_span(ast, id)
+        self.ast_req_type(ast, id, "ty")
+        self.ast_flag(ast, id, flag_borrow())
+        return self.ast_opt_expr(ast, id, "default")
+    }
+
+    /// The shared body of a `FunctionDecl` (also used for trait methods and
+    /// `ExternBlock` functions). A function record starts with its own span
+    /// (equal to the enclosing item / method span), then the fields.
+    fn ast_function_fields(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_main_span(ast, id)
+        self.ast_vis(ast, id)
+        self.ast_flag(ast, id, flag_async())
+        self.ast_flag(ast, id, flag_unsafe())
+        let abi: String = arena_node_text(ast, id)
+        self.opt_str(abi)
+        free_string(abi)
+        let generics: Int = children_with_prefix(ast, id, "generic.")
+        self.u32(generics)
+        self.ast_children(ast, id, "generic.", AST_CHILD_GENERIC)
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_aux_span(ast, id)
+        let params: Int = children_with_prefix(ast, id, "param.")
+        self.u32(params)
+        self.ast_children(ast, id, "param.", AST_CHILD_PARAM)
+        self.ast_opt_type(ast, id, "ret")
+        let wheres: Int = children_with_prefix(ast, id, "where.")
+        self.u32(wheres)
+        self.ast_children(ast, id, "where.", AST_CHILD_WHERE)
+        return self.ast_opt_block(ast, id, "body")
+    }
+
+    /// An optional child `Block`: tag byte, then the block.
+    fn ast_opt_block(var self, ast: *mut U8, id: Int, label: String) -> Int {
+        let child: Int = child_exact(ast, id, label)
+        if child < 0 {
+            return self.u8(0)
+        }
+        self.u8(1)
+        return self.ast_block(ast, child)
+    }
+
+    /// A `Const` / `Static` item (`GlobalDecl`).
+    fn ast_global_fields(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_vis(ast, id)
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_aux_span(ast, id)
+        self.ast_req_type(ast, id, "ty")
+        return self.ast_req_expr(ast, id, "value")
+    }
+
+    /// A `StructDecl`.
+    fn ast_struct_fields(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_vis(ast, id)
+        self.ast_flag(ast, id, flag_extern())
+        self.ast_flag(ast, id, flag_data())
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_aux_span(ast, id)
+        let generics: Int = children_with_prefix(ast, id, "generic.")
+        self.u32(generics)
+        self.ast_children(ast, id, "generic.", AST_CHILD_GENERIC)
+        let fields: Int = children_with_prefix(ast, id, "field.")
+        self.u32(fields)
+        return self.ast_children(ast, id, "field.", AST_CHILD_FIELD)
+    }
+
+    /// An `EnumDecl`.
+    fn ast_enum_fields(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_vis(ast, id)
+        self.ast_flag(ast, id, flag_extern())
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_aux_span(ast, id)
+        let generics: Int = children_with_prefix(ast, id, "generic.")
+        self.u32(generics)
+        self.ast_children(ast, id, "generic.", AST_CHILD_GENERIC)
+        let variants: Int = children_with_prefix(ast, id, "variant.")
+        self.u32(variants)
+        return self.ast_children(ast, id, "variant.", AST_CHILD_VARIANT)
+    }
+
+    /// A `TraitDecl`.
+    fn ast_trait_fields(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_vis(ast, id)
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_aux_span(ast, id)
+        let generics: Int = children_with_prefix(ast, id, "generic.")
+        self.u32(generics)
+        self.ast_children(ast, id, "generic.", AST_CHILD_GENERIC)
+        let methods: Int = children_with_prefix(ast, id, "method.")
+        self.u32(methods)
+        return self.ast_children(ast, id, "method.", AST_CHILD_FUNCTION)
+    }
+
+    /// An `ImplBlock` (`is_extend == 0`) or `ExtendBlock` (`is_extend == 1`).
+    fn ast_impl_fields(var self, ast: *mut U8, id: Int, is_extend: Int) -> Int {
+        let generics: Int = children_with_prefix(ast, id, "generic.")
+        self.u32(generics)
+        self.ast_children(ast, id, "generic.", AST_CHILD_GENERIC)
+        if is_extend == 0 {
+            self.ast_opt_type(ast, id, "trait_ty")
+        }
+        self.ast_req_type(ast, id, "target")
+        let wheres: Int = children_with_prefix(ast, id, "where.")
+        self.u32(wheres)
+        self.ast_children(ast, id, "where.", AST_CHILD_WHERE)
+        let methods: Int = children_with_prefix(ast, id, "method.")
+        self.u32(methods)
+        return self.ast_children(ast, id, "method.", AST_CHILD_FUNCTION)
+    }
+
+    /// A `TypeAliasDecl`.
+    fn ast_type_alias_fields(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_vis(ast, id)
+        self.ast_flag(ast, id, flag_opaque())
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_aux_span(ast, id)
+        let generics: Int = children_with_prefix(ast, id, "generic.")
+        self.u32(generics)
+        self.ast_children(ast, id, "generic.", AST_CHILD_GENERIC)
+        return self.ast_req_type(ast, id, "ty")
+    }
+
+    /// An `ExternBlock`.
+    fn ast_extern_block_fields(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_vis(ast, id)
+        let abi: String = arena_node_text(ast, id)
+        self.str_bytes(abi)
+        free_string(abi)
+        let functions: Int = children_with_prefix(ast, id, "function.")
+        self.u32(functions)
+        return self.ast_children(ast, id, "function.", AST_CHILD_FUNCTION)
+    }
+
+    /// One `Item`: span, kind tag, then the per-kind fields.
+    fn ast_item(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_main_span(ast, id)
+        let kind: Int = arena_node_kind_index(ast, id)
+        if kind == AST_KIND_FUNCTION {
+            self.u8(0)
+            return self.ast_function_fields(ast, id)
+        }
+        if kind == AST_KIND_CONST {
+            self.u8(1)
+            return self.ast_global_fields(ast, id)
+        }
+        if kind == AST_KIND_STATIC {
+            self.u8(2)
+            return self.ast_global_fields(ast, id)
+        }
+        if kind == AST_KIND_STRUCT {
+            self.u8(3)
+            return self.ast_struct_fields(ast, id)
+        }
+        if kind == AST_KIND_ENUM {
+            self.u8(4)
+            return self.ast_enum_fields(ast, id)
+        }
+        if kind == AST_KIND_TRAIT {
+            self.u8(5)
+            return self.ast_trait_fields(ast, id)
+        }
+        if kind == AST_KIND_IMPL {
+            self.u8(6)
+            return self.ast_impl_fields(ast, id, 0)
+        }
+        if kind == AST_KIND_EXTEND {
+            self.u8(7)
+            return self.ast_impl_fields(ast, id, 1)
+        }
+        if kind == AST_KIND_TYPE_ALIAS {
+            self.u8(8)
+            return self.ast_type_alias_fields(ast, id)
+        }
+        self.u8(9)
+        return self.ast_extern_block_fields(ast, id)
+    }
+}
+
+// Additional child-record shapes for statements, patterns and expressions.
+const AST_CHILD_STMT: Int = 10
+const AST_CHILD_PATTERN_FIELD: Int = 11
+const AST_CHILD_MATCH_ARM: Int = 12
+const AST_CHILD_CLOSURE_PARAM: Int = 13
+const AST_CHILD_CALL_ARG: Int = 14
+const AST_CHILD_LITERAL_FIELD: Int = 15
+
+extend Line {
+    // ---- AST statements --------------------------------------------------
+
+    /// One `Block`.
+    fn ast_block(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_main_span(ast, id)
+        let stmts: Int = children_with_prefix(ast, id, "stmt.")
+        self.u32(stmts)
+        self.ast_children(ast, id, "stmt.", AST_CHILD_STMT)
+        return self.ast_opt_expr(ast, id, "tail")
+    }
+
+    /// One `Stmt`: span, tag, then the variant fields.
+    fn ast_stmt(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_main_span(ast, id)
+        let kind: Int = arena_node_kind_index(ast, id)
+        if kind == AST_KIND_STMT_LET {
+            self.u8(0)
+            self.ast_flag(ast, id, flag_mutable())
+            self.ast_req_pattern(ast, id, "pattern")
+            self.ast_opt_type(ast, id, "ty")
+            return self.ast_req_expr(ast, id, "value")
+        }
+        if kind == AST_KIND_STMT_RETURN {
+            self.u8(1)
+            return self.ast_opt_expr(ast, id, "value")
+        }
+        if kind == AST_KIND_STMT_DEFER {
+            self.u8(2)
+            return self.ast_req_expr(ast, id, "expr")
+        }
+        if kind == AST_KIND_STMT_BREAK {
+            return self.u8(3)
+        }
+        if kind == AST_KIND_STMT_CONTINUE {
+            return self.u8(4)
+        }
+        if kind == AST_KIND_STMT_WHILE {
+            self.u8(5)
+            self.ast_req_expr(ast, id, "condition")
+            return self.ast_req_block(ast, id, "body")
+        }
+        if kind == AST_KIND_STMT_LOOP {
+            self.u8(6)
+            return self.ast_req_block(ast, id, "body")
+        }
+        if kind == AST_KIND_STMT_FOR {
+            self.u8(7)
+            self.ast_flag(ast, id, flag_for_await())
+            self.ast_req_pattern(ast, id, "pattern")
+            self.ast_req_expr(ast, id, "iterable")
+            return self.ast_req_block(ast, id, "body")
+        }
+        self.u8(8)
+        self.ast_req_expr(ast, id, "expr")
+        return self.ast_flag(ast, id, flag_terminated())
+    }
+
+    // ---- AST patterns ----------------------------------------------------
+
+    /// One `PatternField`.
+    fn ast_pattern_field_record(var self, ast: *mut U8, id: Int) -> Int {
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_main_span(ast, id)
+        return self.ast_opt_pattern(ast, id, "pattern")
+    }
+
+    /// One `Pattern`: span, tag, then the variant fields.
+    fn ast_pattern(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_main_span(ast, id)
+        let kind: Int = arena_node_kind_index(ast, id)
+        if kind == AST_KIND_PATTERN_NAME {
+            self.u8(0)
+            let name: String = arena_node_name(ast, id)
+            self.str_bytes(name)
+            free_string(name)
+            return 0
+        }
+        if kind == AST_KIND_PATTERN_OR {
+            self.u8(1)
+            let total: Int = children_with_prefix(ast, id, "item.")
+            self.u32(total)
+            return self.ast_children(ast, id, "item.", AST_CHILD_PATTERN)
+        }
+        if kind == AST_KIND_PATTERN_TUPLE {
+            self.u8(2)
+            let total: Int = children_with_prefix(ast, id, "item.")
+            self.u32(total)
+            return self.ast_children(ast, id, "item.", AST_CHILD_PATTERN)
+        }
+        if kind == AST_KIND_PATTERN_ARRAY {
+            self.u8(3)
+            let total: Int = children_with_prefix(ast, id, "item.")
+            self.u32(total)
+            return self.ast_children(ast, id, "item.", AST_CHILD_PATTERN)
+        }
+        if kind == AST_KIND_PATTERN_PATH {
+            self.u8(4)
+            return self.ast_path(ast, child_exact(ast, id, "path"))
+        }
+        if kind == AST_KIND_PATTERN_TUPLE_STRUCT {
+            self.u8(5)
+            self.ast_path(ast, child_exact(ast, id, "path"))
+            let total: Int = children_with_prefix(ast, id, "item.")
+            self.u32(total)
+            return self.ast_children(ast, id, "item.", AST_CHILD_PATTERN)
+        }
+        if kind == AST_KIND_PATTERN_STRUCT {
+            self.u8(6)
+            self.ast_path(ast, child_exact(ast, id, "path"))
+            self.ast_flag(ast, id, flag_rest())
+            let total: Int = children_with_prefix(ast, id, "field.")
+            self.u32(total)
+            return self.ast_children(ast, id, "field.", AST_CHILD_PATTERN_FIELD)
+        }
+        if kind == AST_KIND_PATTERN_INTEGER {
+            self.u8(7)
+            let text: String = arena_node_text(ast, id)
+            self.str_bytes(text)
+            free_string(text)
+            return 0
+        }
+        if kind == AST_KIND_PATTERN_RANGE {
+            self.u8(8)
+            let start: String = arena_node_name(ast, id)
+            self.opt_str(start)
+            free_string(start)
+            let end: String = arena_node_text(ast, id)
+            self.opt_str(end)
+            free_string(end)
+            return 0
+        }
+        if kind == AST_KIND_PATTERN_STRING {
+            self.u8(9)
+            let text: String = arena_node_text(ast, id)
+            self.str_bytes(text)
+            free_string(text)
+            return 0
+        }
+        if kind == AST_KIND_PATTERN_BOOL {
+            self.u8(10)
+            return self.ast_flag(ast, id, flag_bool_value())
+        }
+        if kind == AST_KIND_PATTERN_NONE {
+            return self.u8(11)
+        }
+        self.u8(12)
+        return 0
+    }
+
+    // ---- AST expressions -------------------------------------------------
+
+    /// One `MatchArm`.
+    fn ast_match_arm(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_req_pattern(ast, id, "pattern")
+        self.ast_opt_expr(ast, id, "guard")
+        return self.ast_req_expr(ast, id, "body")
+    }
+
+    /// One `ClosureParam`.
+    fn ast_closure_param(var self, ast: *mut U8, id: Int) -> Int {
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_main_span(ast, id)
+        return self.ast_opt_type(ast, id, "ty")
+    }
+
+    /// One `CallArg`.
+    fn ast_call_arg_record(var self, ast: *mut U8, id: Int) -> Int {
+        let kind: Int = arena_node_kind_index(ast, id)
+        if kind == AST_KIND_CALL_ARG_NAMED {
+            self.u8(1)
+            let name: String = arena_node_name(ast, id)
+            self.str_bytes(name)
+            free_string(name)
+            self.ast_main_span(ast, id)
+            return self.ast_req_expr(ast, id, "value")
+        }
+        self.u8(0)
+        return self.ast_req_expr(ast, id, "value")
+    }
+
+    /// One `StructLiteralField`.
+    fn ast_struct_literal_field_record(var self, ast: *mut U8, id: Int) -> Int {
+        let name: String = arena_node_name(ast, id)
+        self.str_bytes(name)
+        free_string(name)
+        self.ast_main_span(ast, id)
+        return self.ast_opt_expr(ast, id, "value")
+    }
+
+    /// One `Expr`: span, tag, then the variant fields.
+    fn ast_expr(var self, ast: *mut U8, id: Int) -> Int {
+        self.ast_main_span(ast, id)
+        let kind: Int = arena_node_kind_index(ast, id)
+        if kind == AST_KIND_EXPR_NAME {
+            self.u8(0)
+            let name: String = arena_node_name(ast, id)
+            self.str_bytes(name)
+            free_string(name)
+            return 0
+        }
+        if kind == AST_KIND_EXPR_INTEGER {
+            self.u8(1)
+            let text: String = arena_node_text(ast, id)
+            self.str_bytes(text)
+            free_string(text)
+            return 0
+        }
+        if kind == AST_KIND_EXPR_STRING {
+            self.u8(2)
+            let text: String = arena_node_text(ast, id)
+            self.str_bytes(text)
+            free_string(text)
+            return self.ast_flag(ast, id, flag_format_string())
+        }
+        if kind == AST_KIND_EXPR_BOOL {
+            self.u8(3)
+            return self.ast_flag(ast, id, flag_bool_value())
+        }
+        if kind == AST_KIND_EXPR_NONE {
+            return self.u8(4)
+        }
+        if kind == AST_KIND_EXPR_TUPLE {
+            self.u8(5)
+            let total: Int = children_with_prefix(ast, id, "item.")
+            self.u32(total)
+            return self.ast_children(ast, id, "item.", AST_CHILD_EXPR)
+        }
+        if kind == AST_KIND_EXPR_ARRAY {
+            self.u8(6)
+            let total: Int = children_with_prefix(ast, id, "item.")
+            self.u32(total)
+            return self.ast_children(ast, id, "item.", AST_CHILD_EXPR)
+        }
+        if kind == AST_KIND_EXPR_REPEAT_ARRAY {
+            self.u8(7)
+            self.ast_req_expr(ast, id, "value")
+            let len: String = arena_node_text(ast, id)
+            self.str_bytes(len)
+            free_string(len)
+            let start: Int = arena_node_aux_span_start(ast, id)
+            let end: Int = arena_node_aux_span_end(ast, id)
+            return self.span(start, end)
+        }
+        if kind == AST_KIND_EXPR_BLOCK {
+            self.u8(8)
+            return self.ast_req_block(ast, id, "block")
+        }
+        if kind == AST_KIND_EXPR_UNSAFE {
+            self.u8(9)
+            return self.ast_req_block(ast, id, "block")
+        }
+        if kind == AST_KIND_EXPR_GO {
+            self.u8(10)
+            return self.ast_req_expr(ast, id, "expr")
+        }
+        if kind == AST_KIND_EXPR_SCOPE {
+            self.u8(11)
+            return self.ast_req_block(ast, id, "block")
+        }
+        if kind == AST_KIND_EXPR_IF {
+            self.u8(12)
+            self.ast_req_expr(ast, id, "condition")
+            self.ast_req_block(ast, id, "then")
+            return self.ast_opt_expr(ast, id, "else")
+        }
+        if kind == AST_KIND_EXPR_MATCH {
+            self.u8(13)
+            self.ast_req_expr(ast, id, "value")
+            let total: Int = children_with_prefix(ast, id, "arm.")
+            self.u32(total)
+            return self.ast_children(ast, id, "arm.", AST_CHILD_MATCH_ARM)
+        }
+        if kind == AST_KIND_EXPR_CLOSURE {
+            self.u8(14)
+            self.ast_flag(ast, id, flag_move_closure())
+            let total: Int = children_with_prefix(ast, id, "param.")
+            self.u32(total)
+            self.ast_children(ast, id, "param.", AST_CHILD_CLOSURE_PARAM)
+            return self.ast_req_expr(ast, id, "body")
+        }
+        if kind == AST_KIND_EXPR_CALL {
+            self.u8(15)
+            self.ast_req_expr(ast, id, "callee")
+            let total: Int = children_with_prefix(ast, id, "arg.")
+            self.u32(total)
+            return self.ast_children(ast, id, "arg.", AST_CHILD_CALL_ARG)
+        }
+        if kind == AST_KIND_EXPR_MEMBER {
+            self.u8(16)
+            self.ast_req_expr(ast, id, "object")
+            let field: String = arena_node_name(ast, id)
+            self.str_bytes(field)
+            free_string(field)
+            let start: Int = arena_node_aux_span_start(ast, id)
+            let end: Int = arena_node_aux_span_end(ast, id)
+            return self.span(start, end)
+        }
+        if kind == AST_KIND_EXPR_BRACKET {
+            self.u8(17)
+            self.ast_req_expr(ast, id, "target")
+            let total: Int = children_with_prefix(ast, id, "item.")
+            self.u32(total)
+            return self.ast_children(ast, id, "item.", AST_CHILD_EXPR)
+        }
+        if kind == AST_KIND_EXPR_STRUCT_LITERAL {
+            self.u8(18)
+            self.ast_path(ast, child_exact(ast, id, "path"))
+            let total: Int = children_with_prefix(ast, id, "field.")
+            self.u32(total)
+            return self.ast_children(ast, id, "field.", AST_CHILD_LITERAL_FIELD)
+        }
+        if kind == AST_KIND_EXPR_BINARY {
+            self.u8(19)
+            let detail: Int = arena_node_detail(ast, id)
+            self.u8(detail - 1)
+            self.ast_req_expr(ast, id, "left")
+            return self.ast_req_expr(ast, id, "right")
+        }
+        if kind == AST_KIND_EXPR_UNARY {
+            self.u8(20)
+            let detail: Int = arena_node_detail(ast, id)
+            self.u8(detail - 1)
+            return self.ast_req_expr(ast, id, "expr")
+        }
+        if kind == AST_KIND_EXPR_QUESTION {
+            self.u8(21)
+            return self.ast_req_expr(ast, id, "expr")
+        }
+        if kind == AST_KIND_EXPR_CAST {
+            self.u8(22)
+            self.ast_req_expr(ast, id, "expr")
+            return self.ast_req_type(ast, id, "ty")
+        }
+        self.u8(23)
+        self.ast_req_type(ast, id, "ty")
+        return self.ast_flag(ast, id, flag_is_align())
+    }
+
+    // ---- AST module ------------------------------------------------------
+
+    /// The whole module: optional package, uses, then items.
+    fn ast_module_fields(var self, parser: *mut U8, ast: *mut U8) -> Int {
+        let package_id: Int = parser_package(parser)
+        if package_id < 0 {
+            self.u8(0)
+        } else {
+            self.u8(1)
+            self.ast_package(ast, package_id)
+        }
+        let use_total: Int = parser_use_count(parser)
+        self.u32(use_total)
+        var index: Int = 0
+        while index < use_total {
+            let use_id: Int = parser_use_at(parser, index)
+            self.ast_use_decl(ast, use_id)
+            index = index + 1
+        }
+        let item_total: Int = parser_item_count(parser)
+        self.u32(item_total)
+        index = 0
+        while index < item_total {
+            let item_id: Int = parser_item_at(parser, index)
+            self.ast_item(ast, item_id)
+            index = index + 1
+        }
+        return 0
+    }
+}
+
+/// Renders the AST payload body: the payload version, then the module tree.
+fn ast_payload(parser: *mut U8, ast: *mut U8) -> String {
+    var writer: Line = line_new()
+    writer.u16(AST_WIRE_VERSION)
+    writer.ast_module_fields(parser, ast)
+    return writer.finish()
+}
+
+/// Writes the fixed QFW header around `payload`: magic, stage, format version,
+/// the 32 raw bytes of the source digest, then the payload length and body.
+pub fn ast_qfw_file(parser: *mut U8, ast: *mut U8, source: String) -> String {
+    let payload: String = ast_payload(parser, ast)
+    var writer: Line = line_new()
+    writer.u8(QFW_MAGIC_0)
+    writer.u8(QFW_MAGIC_1)
+    writer.u8(QFW_MAGIC_2)
+    writer.u8(QFW_MAGIC_3)
+    writer.u8(QFW_STAGE_AST)
+    writer.u16(QFW_FORMAT_VERSION)
+    let digest: String = sha256_hex(source)
+    var index: Int = 0
+    while index < 64 {
+        let high: Int = hex_nibble(byte_or(digest, index))
+        let low: Int = hex_nibble(byte_or(digest, index + 1))
+        writer.u8((high << 4) | low)
+        index = index + 2
+    }
+    free_string(digest)
+    writer.u32(payload.len())
+    writer.raw_text(payload)
+    free_string(payload)
+    return writer.finish()
+}
+
+/// Runs the self-hosted parser on `source` and returns the QFW AST envelope as
+/// a caller-owned string; an empty string means the source failed to parse (the
+/// normal `--stage ast` path already reports those diagnostics).
+pub fn ast_qfw_for_source(source: String, interface_mode: Bool) -> String {
+    let parser: *mut U8 = parser_new(source, interface_mode)
+    parser_run(parser)
+    if !parser_ok(parser) {
+        parser_free(parser)
+        return ""
+    }
+    let ast: *mut U8 = parser_arena(parser)
+    let out: String = ast_qfw_file(parser, ast, source)
+    parser_free(parser)
+    return out
 }

@@ -1,10 +1,9 @@
 //! Frontend selection for analysis.
 //!
 //! The default frontend is the in-tree Rust frontend ([`crate::analyze_source`]).
-//! With `--frontend=selfhost` the lowering stage is delegated to the
-//! self-hosted `qlf` executable, which renders the HIR as a `QFW 1` wire frame
-//! (the AST still comes from the in-tree parser in S1; the self-hosted AST
-//! encoder is S1b). This module owns that contract:
+//! With `--frontend=selfhost` the AST and the HIR are both produced by the
+//! self-hosted `qlf` executable as `QFW 1` wire frames. This module owns that
+//! contract:
 //!
 //! * path resolution: `--qlf <path>`, else the `QL_QLF` environment variable;
 //! * version validation: the `QFW 1` header must name the HIR stage at the
@@ -37,7 +36,6 @@ use ql_diagnostics::Diagnostic;
 use ql_diagnostics::FRONTEND_CODE;
 
 use crate::package::analyze_ast_and_hir;
-use crate::root_binding::parse_errors_to_diagnostics;
 
 /// Environment variable consulted when `--qlf` is not passed.
 pub const QLF_ENV_VAR: &str = "QL_QLF";
@@ -125,31 +123,25 @@ fn analyze_selfhost(
     let qlf = resolve_qlf(options)?;
     let digest = ql_ast::wire::sha256(source.as_bytes());
 
-    // S1 scope: the self-hosted frontend owns the HIR wire frame; the AST is
-    // still parsed by the in-tree frontend (the self-hosted AST encoder is
-    // S1b). The AST codec is exercised here anyway: the frame the Rust
-    // reference encoder builds from that AST must decode and re-encode to the
-    // exact same bytes before analysis starts.
-    let ast = ql_parser::parse_source(source).map_err(parse_errors_to_diagnostics)?;
-    let ast_bytes = ql_ast::wire::ast_qfw_encode(&ast, digest);
+    let workspace = FrontendWorkspace::create(source_path)?;
+    let ast_bytes = run_stage(&qlf, &workspace, "ast", options.timeout())?;
     let ast_frame = ql_ast::wire::ast_qfw_decode(&ast_bytes).map_err(|error| {
         frontend_error(format!(
-            "the Rust AST wire frame failed to decode: {error}"
+            "the self-hosted frontend produced an invalid AST wire frame: {error}"
         ))
     })?;
     if ast_frame.source_sha256 != digest {
-        return Err(internal_error(
-            "the Rust AST wire frame carries a different source digest",
+        return Err(frontend_error(
+            "the self-hosted AST wire frame was produced for a different source text",
         ));
     }
     let ast_reencoded = ql_ast::wire::ast_qfw_encode(&ast_frame.module, digest);
     if ast_reencoded != ast_bytes {
         return Err(internal_error(
-            "AST wire re-encoding differs from the Rust reference encoder",
+            "AST wire re-encoding differs from the frontend output",
         ));
     }
 
-    let workspace = FrontendWorkspace::create(source_path)?;
     let hir_bytes = run_stage(&qlf, &workspace, "hir", options.timeout())?;
 
     let hir_frame = ql_hir::wire::hir_qfw_decode(&hir_bytes).map_err(|error| {
@@ -167,7 +159,7 @@ fn analyze_selfhost(
         return Err(internal_error("HIR wire re-encoding differs from the frontend output"));
     }
 
-    Ok(analyze_ast_and_hir(source, ast, hir_frame.module))
+    Ok(analyze_ast_and_hir(source, ast_frame.module, hir_frame.module))
 }
 
 fn resolve_qlf(options: &FrontendOptions) -> Result<PathBuf, Vec<Diagnostic>> {

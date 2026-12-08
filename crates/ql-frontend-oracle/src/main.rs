@@ -38,6 +38,7 @@ STAGES:
 
 OPTIONS:
     --stage <STAGE>      required; one of the stages above
+    --wire-stage <WIRE>  wire only: both (default) | ast | hir single frame
     --out <DIR>          write `<relative/_>.qlfe` files under DIR (default: stdout)
     --root <DIR>         corpus root used for relative paths (default: .)
     --tier <TIER>        enumerate a whole tier: T0|T1|T2|T3|T4|all
@@ -58,6 +59,7 @@ fn run() -> i32 {
     let mut root = PathBuf::from(".");
     let mut mode: Option<Mode> = None;
     let mut tier: Option<String> = None;
+    let mut wire_stage: Option<dump::WireStage> = None;
     let mut files: Vec<String> = Vec::new();
 
     let mut arguments = env::args().skip(1);
@@ -91,6 +93,17 @@ fn run() -> i32 {
                     None => return usage_error("--root requires a directory"),
                 };
                 root = PathBuf::from(value);
+            }
+            "--wire-stage" => {
+                let value = match arguments.next() {
+                    Some(value) => value,
+                    None => return usage_error("--wire-stage requires a value"),
+                };
+                let parsed = match dump::WireStage::parse(&value) {
+                    Some(parsed) => parsed,
+                    None => return usage_error(&format!("unknown wire stage `{}`", value)),
+                };
+                wire_stage = Some(parsed);
             }
             "--tier" => {
                 let value = match arguments.next() {
@@ -149,7 +162,7 @@ fn run() -> i32 {
     }
 
     if stage == Stage::Wire {
-        return dump_wire_inputs(&out, &inputs);
+        return dump_wire_inputs(&out, &inputs, wire_stage.unwrap_or(dump::WireStage::Both));
     }
 
     for input in &inputs {
@@ -291,7 +304,7 @@ fn relative_to_slash(relative: &Path) -> Result<String, String> {
 }
 
 /// Write the binary `QFW 1` reference for every input.
-fn dump_wire_inputs(out: &Option<PathBuf>, inputs: &[Input]) -> i32 {
+fn dump_wire_inputs(out: &Option<PathBuf>, inputs: &[Input], stage: dump::WireStage) -> i32 {
     for input in inputs {
         let bytes = match fs::read(&input.path) {
             Ok(bytes) => bytes,
@@ -307,7 +320,7 @@ fn dump_wire_inputs(out: &Option<PathBuf>, inputs: &[Input]) -> i32 {
                 return 3;
             }
         };
-        let wire = match dump::wire_bytes(&source, &bytes, input.interface) {
+        let wire = match dump::wire_bytes_for(&source, &bytes, input.interface, stage) {
             Ok(wire) => wire,
             Err(message) => {
                 eprintln!("error: {}: {}", input.relative, message);
