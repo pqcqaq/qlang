@@ -1,0 +1,3 @@
+error: tests/ui/drop_move_field_of_exclusive_receiver.ql:20:13: cannot move out of field `inner` of `self` in a `&mut self` method because the receiver is a mutably borrowed reference of the caller's value, which the caller still owns and destroys
+          let taken: Inner = self.inner
+              ^^^^^ this move leaves a hole in a value the caller still owns and will destroy

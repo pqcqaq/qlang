@@ -1080,9 +1080,6 @@ impl<'a> BodyAnalyzer<'a> {
         let Operand::Place(place) = source else {
             return;
         };
-        let Some(first_projection) = place.projections.first() else {
-            return;
-        };
         // 走原始指针的路径命名的不是本帧拥有的值：`*self.record` 读的是指针
         // 指向的东西，没有作用域出口会析构它。
         if place
@@ -1094,20 +1091,8 @@ impl<'a> BodyAnalyzer<'a> {
         }
         // 枚举 payload 的搬出走 `BindPattern`，不走投影，由
         // `reject_enum_payload_move` 负责；这里只管字段、元组槽位、数组元素。
-        let element = match first_projection {
-            ProjectionElem::Field(field) => format!("field `{field}`"),
-            ProjectionElem::TupleIndex(index) => format!("tuple slot {index}"),
-            ProjectionElem::Index(index) => {
-                // 元组下标在 MIR 里与数组下标共用 `Index` 投影，按容器类型
-                // 决定措辞：`t[0]` 说的是「tuple slot 0」而不是「an element」。
-                match (self.local_ty(place.base), &**index) {
-                    (Some(Ty::Tuple(_)), Operand::Constant(Constant::Integer { value, .. })) => {
-                        format!("tuple slot {}", value.trim())
-                    }
-                    _ => "an element".to_owned(),
-                }
-            }
-            ProjectionElem::Deref => return,
+        let Some(element) = self.moved_part_element(place) else {
+            return;
         };
         let Some(moved_ty) = self.place_ty(place) else {
             return;
@@ -1123,6 +1108,21 @@ impl<'a> BodyAnalyzer<'a> {
             return;
         }
         let name = self.body.local(place.base).name.clone();
+        // (G18) 借用接收者的部分搬出：这里挡住它的理由不是「容器析构洞」，而是
+        // 「借来的值不能拆搬」——被调方只拿了一次借用，调用方在调用点没有交出
+        // 任何部分的所有权，作用域出口仍按整值析构自己那个值。与 G15 的整值
+        // 搬出同族，措辞走同一张表；`has_own_drop` 为真时仍按 `Drop` 优先规则
+        // 措辞（类型自己的析构契约更强，且既有负例已锁定那套措辞）。
+        if !has_own_drop && self.receiver_local == Some(place.base) {
+            if let Some(kind) = self.borrowed_receiver_kind() {
+                if self.typeck.drop_impls().needs_drop(&moved_ty) {
+                    self.report_borrowed_receiver_partial_move(
+                        place.base, kind, &element, &name, span, reporter,
+                    );
+                    return;
+                }
+            }
+        }
         // 两种情形的措辞不同，因为读者要知道是哪条规则挡住了自己：
         // 有自有 `Drop` 时搬走任何非位拷贝的部分都不行（析构函数可能手工
         // 释放任何字段）；只有字段析构链时，只有搬走「带析构的那部分」才
@@ -1225,14 +1225,8 @@ impl<'a> BodyAnalyzer<'a> {
         if !self.typeck.drop_impls().contains_ty(&ty) {
             return false;
         }
-        let (receiver, borrow) = match kind {
-            ReceiverKind::Shared => ("`&self`", "a borrowed reference"),
-            ReceiverKind::Exclusive => ("`&mut self`", "a mutably borrowed reference"),
-            ReceiverKind::Mutable => ("`var self`", "an in-place borrow"),
-            // 裸 `self`（`ReadOnly`）：对无析构类型按只读引用处理；有析构类型的
-            // 声明已在 `check_owning_receivers` 被拒，这里兜住其余还能走到的形状。
-            ReceiverKind::ReadOnly => ("`self`", "a borrowed reference"),
-            ReceiverKind::Move => return false,
+        let Some((receiver, borrow)) = Self::borrowed_receiver_wording(kind) else {
+            return false;
         };
         if !reporter.borrowed_receiver_moves.insert((local, span)) {
             return true;
@@ -1248,6 +1242,90 @@ impl<'a> BodyAnalyzer<'a> {
             )),
         );
         true
+    }
+
+    /// 借用接收者诊断里「接收者拼写 / 借用种类」的措辞表（G15 与 G18 共用）。
+    ///
+    /// 裸 `self`（`ReadOnly`）对无析构类型按只读引用处理；有析构类型的声明已在
+    /// `check_owning_receivers` 被拒，这里兜住其余还能走到的形状。
+    fn borrowed_receiver_wording(kind: ReceiverKind) -> Option<(&'static str, &'static str)> {
+        match kind {
+            ReceiverKind::Shared => Some(("`&self`", "a borrowed reference")),
+            ReceiverKind::Exclusive => Some(("`&mut self`", "a mutably borrowed reference")),
+            ReceiverKind::Mutable => Some(("`var self`", "an in-place borrow")),
+            ReceiverKind::ReadOnly => Some(("`self`", "a borrowed reference")),
+            ReceiverKind::Move => None,
+        }
+    }
+
+    /// 借用接收者的「部分搬出」诊断（G18）。
+    ///
+    /// 与 G15 的整值搬出同族：两者都违反「借用不转移所有权」。区别只在搬走的
+    /// 是整值还是其中一个部分，所以措辞共用一张表、去重共用同一个
+    /// `borrowed_receiver_moves` 集合（同一 `(local, span)` 只报一次，避免
+    /// 同一处搬出在读取路径与消费路径上各报一条）。
+    fn report_borrowed_receiver_partial_move(
+        &self,
+        local: MirLocalId,
+        kind: ReceiverKind,
+        element: &str,
+        name: &str,
+        span: ql_span::Span,
+        reporter: &mut Reporter,
+    ) {
+        let Some((receiver, borrow)) = Self::borrowed_receiver_wording(kind) else {
+            return;
+        };
+        if !reporter.borrowed_receiver_moves.insert((local, span)) {
+            return;
+        }
+        reporter.diagnostics.push(
+            Diagnostic::error(format!(
+                "cannot move out of {element} of `{name}` in a {receiver} method because the \
+                 receiver is {borrow} of the caller's value, which the caller still owns and \
+                 destroys"
+            ))
+            .with_label(Label::new(span).with_message(
+                "this move leaves a hole in a value the caller still owns and will destroy",
+            )),
+        );
+    }
+
+    /// 搬出位置在诊断里的措辞（`field \`x\`` / `tuple slot 0` / `an element`）。
+    ///
+    /// 元组下标在 MIR 里与数组下标共用 `Index` 投影，按容器类型决定措辞：
+    /// `t[0]` 说的是「tuple slot 0」而不是「an element」。前导 `Deref` 跳过：
+    /// `(*p).field` 命名的是指针指向的位置，诊断里说它的字段即可。
+    fn moved_part_element(&self, place: &Place) -> Option<String> {
+        match place
+            .projections
+            .iter()
+            .find(|projection| !matches!(projection, ProjectionElem::Deref))?
+        {
+            ProjectionElem::Field(field) => Some(format!("field `{field}`")),
+            ProjectionElem::TupleIndex(index) => Some(format!("tuple slot {index}")),
+            ProjectionElem::Index(index) => Some(match (self.local_ty(place.base), &**index) {
+                (Some(Ty::Tuple(_)), Operand::Constant(Constant::Integer { value, .. })) => {
+                    format!("tuple slot {}", value.trim())
+                }
+                _ => "an element".to_owned(),
+            }),
+            ProjectionElem::Deref => None,
+        }
+    }
+
+    /// 被调函数的接收者若按引用接收（`&self`/`&mut self`/`var self`/裸 `self`），
+    /// 返回它的接收者种类；`move self` 与普通函数返回 `None`。
+    fn call_receiver_kind(&self, callee: &Operand) -> Option<ReceiverKind> {
+        let Operand::Constant(Constant::Function { function, .. }) = callee else {
+            return None;
+        };
+        match self.hir.function(*function).params.first() {
+            Some(Param::Receiver(receiver)) if receiver.kind != ReceiverKind::Move => {
+                Some(receiver.kind)
+            }
+            _ => None,
+        }
     }
 
     /// 一个值能否「复制着离开」容器而不在容器里留洞。
@@ -1803,21 +1881,7 @@ impl<'a> BodyAnalyzer<'a> {
     /// Only a direct `impl`/`extend` method names the receiver kind here; a
     /// call through a value or a function pointer passes every argument by value.
     fn call_receiver_is_a_reference(&self, callee: &Operand) -> bool {
-        let Operand::Constant(Constant::Function { function, .. }) = callee else {
-            return false;
-        };
-        let function = self.hir.function(*function);
-        matches!(
-            function.params.first(),
-            Some(Param::Receiver(receiver))
-                if matches!(
-                    receiver.kind,
-                    ReceiverKind::ReadOnly
-                        | ReceiverKind::Mutable
-                        | ReceiverKind::Exclusive
-                        | ReceiverKind::Shared
-                )
-        )
+        self.call_receiver_kind(callee).is_some()
     }
 
     fn classify_task_handle_unary_operand_with_refinements(

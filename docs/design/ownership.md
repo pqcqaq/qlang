@@ -150,6 +150,7 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 | G14 | 从“外层没有 `Drop`、但字段（或数组元素、元组槽位）有”的容器里把那个字段搬出（`take(boxed.inner)`、`return boxed.inner`、`[boxed.inner, ..]`、`take(arr[0])`） | **今天直接报错**：`cannot move out of field `inner` of `boxed` because type `Holder` owns a value of type `Inner`, which has a destructor`（2026-12-05 实测，`target/gendrop-audit/probe/p5e_field_move_double_drop` 从 run 207 变 check exit 1） | `reject_field_move_out_of_a_drop_type`（`crates/ql-borrowck/src/analyze.rs:842`）已将守卫从“外层类型 Drop”改成“`needs_drop(移动的字段类型)` 且 `contains_ty(外层类型)`”的对，此前只在 `BindPattern` 一处调用、所以呼叫参数/返回/聚合文字量都漏过；现在改在 `read_or_consume_operand`（所有按值操作数的入口）里判定 | 已修 |
 | G16 | 只给某个实例化写了 `impl Drop for Holder[Int]`，却把它当成 `Holder[U8]`/`Holder[Bool]` 的析构函数 | **已修**：只对被声明的那个类型生效，别的实例化没有析构函数（`p19_partial_inst_scope` 从 run 200（LIVE=2）变 run 0（LIVE=0）、`p7b_inst_size_mismatch` 从 run 101 变 run 1） | `DropImpls` 的 `targets` 键从 `ItemId` 改成 `(ItemId, Vec<Ty>)`，`method(ty)` 逐字匹配类型实参（`crates/ql-typeck/src/drop_impl.rs`）；重复实现的判定同样按（item, 实参）而不是按 item，所以两个实例化可以各写一个析构函数。codegen 侧由 `SignatureTable::destructor_for` 严格按"接收者类型 == 被销毁类型"选，找不到就不发调用（`b6c04226`）。注意 `owning_items`（"靠字段拥有东西"）仍是声明级属性、对每个实例化成立，只有 `impl Drop` 是"某个类型"的属性 | 已修 |
 | G15 | 有析构（含只靠字段析构）的类型上声明按值 `self` 接收者的方法（`pub fn wrap(self)`、`pub fn peek(self)`） | **今天直接报错**：``Owner` owns a value with a destructor, so the value is not copyable, and `wrap` takes it by value: a `self` receiver copies the owner, so the copy is destroyed while the caller still destroys the original`（2026-12-05 实测，`F:\qlang\target\lead13\p40\main.ql` 从 run 42 变 check exit 1） | 按值 `self` 是位拷贝：被调方拿到一份拷贝，转发给 `move self` 方法或返回时那份拷贝被析构，调用方自己的原值在作用域出口再析构一次。`check_owning_receivers`（`crates/ql-typeck/src/drop_impl.rs`）在声明点按 `needs_drop(self 类型)` 判定，只有裸 `self` 被拒；`move self`（移动）、`var self`/`&mut self`（原地写借用）、`&self`（只读借用，调用点不要求可写 place）都放行。`std.out` 的 `Line::len` 由此改成 `&self`（它只读 `record`，写成 `var self` 会让 `let line: Line = ...` 调不了，等于把只读方法错标成可变）；其余 stdlib 方法本来就是 `move self`/`var self`/`&self`。**2026-12-07 收口**：`var self` 再转发给 `move self` 方法仍会二次析构（`probe-self/var_self.ql` run 43 = 2 次）这个独立缺口已由 borrowck 堵上——`var self`/`&self`/`&mut self` 方法体里把接收者整值搬出现在直接报错（见 §3.4 末的「G15 收口」段） | 已修 |
+| G18 | 从借用接收者（`&self`/`&mut self`/`var self`/裸 `self`）身上搬出一个可析构的**部分**（字段、元组槽位、定长数组元素；含 `let x = self.field` 与 `for item in self.items` 的投影） | **今天直接报错**：`cannot move out of field `inner` of `self` in a `var self` method because the receiver is an in-place borrow of the caller's value, which the caller still owns and destroys`（2026-12-08 新增；此前由 M6b2 析构洞规则用「容器析构器」措辞碰巧挡住，理由不对，且含 `Deref` 的路径整条放行） | 在唯一的字段搬出守卫 `reject_field_move_out_of_a_drop_type` 内、per-leaf 放行之前判「基座 == 借用接收者 且 `needs_drop(移动部分)`」；措辞表与去重集与 G15 共用（`borrowed_receiver_wording` / `Reporter::borrowed_receiver_moves`），`move self` 保持原措辞、空 path 整值仍归 G15 | 已修 |
 
 三条结构性观察比单条 gap 更重要：
 
@@ -168,6 +169,19 @@ pub fn contains_ty(&self, ty: &Ty) -> bool {
 不误伤的合法形状（回归：`crates/ql-borrowck/tests/drop_semantics.rs` 的 6 条新单测、`tests/ui/drop_move_self_forwarded_from_var_self.stderr` 与 `tests/ui/drop_move_self_returned_from_shared_receiver.stderr` 两条 UI 负例、`ramdon_tests/executable_examples/119_sync_borrow_receiver_whole_value_move.ql` 的运行期析构计数）：读 `self` 的 Copy 字段或子投影、`for item in self.items`、`&self` 转发 `&self` 方法、`var self` 转发 `var self` 方法并原地改字段、`move self` 接收者的所有整值移动（绑定、传参、方法转发）；"先读聚合的 Copy 字段、再整值移动聚合"仍然合法（整值只被析构一次，读走的 Copy 字段没有析构器），所以本次收口不碰这类形状。
 
 两条已知限制，写在文档里以免下次误判：(1) **调用点不诊断**——借用检查只看当前方法体，`var f = owner; f.forward()` 这种包一层绑定的调用不会在调用点被拦，被拦的是"方法体里搬走借用接收者"；(2) 判定用 `contains_ty`（即 `needs_drop` 的递归版），所以**拥有 `String`/`Bytes` 却没声明 `impl Drop` 的类型**（如 `struct Text { body: String }`）从借用接收者整值搬出仍不报错——那是 `String` 所有权未被 drop 表建模的独立缺口（G17 只在"外层有 `Drop` 的字段搬出"这条路上把 `String`/`Bytes` 算作不可复制），不在本次范围。
+
+**G18 收口（2026-12-08）：借用接收者不得把 `self` 的一部分搬出。**
+
+G15 只管**整值**搬出（空 path：转发 `move self` 方法、按值传参、`return self`）。同样的「借用不转移所有权」还落在**部分**上：`fn unwrap(var self) -> Int { let taken: Inner = self.inner; ... }`、`&self` 方法里 `for item in self.items` 把投影成元组/数组的值当移动——调用点没有交出这块字段的所有权，作用域出口仍按整值析构；被搬走的那块在方法里再析构一次就是双 free，不析构就是泄漏。今天这些形状已**全部报错**（此前靠 M6b2 的析构洞规则「碰巧」挡住，措辞说的是容器析构器，理由不对；含 `Deref` 的路径整条放行、for 循环投影走整值路径）。规则写成两条，边界写成第三条：
+
+1. **借用接收者的部分搬出 = 禁止**。接收者拼写 `&self` / `&mut self` / `var self` / 裸 `self`（`ReadOnly`）都算借用；从 `self` 身上搬出一个 `needs_drop` 为真的字段、元组槽位或定长数组元素，直接报错。诊断与 G15 同族、共用一张措辞表（`cannot move out of field `inner` of `self` in a `var self` method because the receiver is an in-place borrow of the caller's value, which the caller still owns and destroys`，标签 `this move leaves a hole in a value the caller still owns and will destroy`；`&self` 用 `a borrowed reference`、`&mut self` 用 `a mutably borrowed reference`），并共用 `Reporter::borrowed_receiver_moves` 的 `(local, span)` 去重集——同一次搬移在读取路径与消费路径上各经过一遍也只报一条。
+2. **per-leaf 放行（`owning_leaf_paths` + `has_partial_drops`）只对本帧拥有的 place 成立**。M6b2 允许从本帧的局部/参数上按静态叶子路径搬走一部分，因为 lowering 会清掉该叶子的 `$drop_flag`、容器出口只析构仍在位的叶子；但借用接收者的基座在调用方，本帧没有可清的 flag，所以这条放行**必须先被借用接收者判据挡掉**。实现里判据的顺序是「借用接收者 + `needs_drop(移动部分)`」先于 per-leaf 放行分支，且以 `!has_own_drop` 为条件：类型自己声明了 `impl Drop` 时仍按 `Drop` 措辞拒绝（析构契约更强，既有负例已锁定那套措辞）。
+3. **`Deref` 投影不算搬出，`move self` 不归本条规则**。`unsafe { *self.raw }` 是读裸指针指向的位置、不是本帧拥有的值（M6b1 的析构形状闸兜底），四种接收者拼写口径一致，整条放行；`move self` 接收者的部分搬出继续由 M6b2 保守拒绝（措辞 `... because type `X` owns a value of type `Y`, which has a destructor`），不改成借用措辞；空 path 的整值搬出仍归 G15。三条规则按「整值 / 部分 / 指针投影」分工，不重叠、不双报。
+
+反例（都应报错）：`fn unwrap(var self) -> Int { let taken: Inner = self.inner; ... }`、`fn unwrap(&mut self) -> Int { let taken: Inner = self.inner; ... }`、`fn scan(&self) -> Int { for item in self.items { ... } }`（`items: [Leaf; 2]`）、`fn pair(self) -> Int { let (a, b) = self.pair; ... }`（元组槽位）。不误伤的合法形状：读/复制 `Copy` 字段（`let copied = self.count`）、`var self` 里原地写字段（`self.count = self.count + 1`）、本帧拥有局部/参数上的投影搬出、`move self` 接收者的既有整值移动、`unsafe { *self.record }` 的裸指针读。回归：`crates/ql-borrowck/tests/borrowed_receiver_partial_moves.rs`（5 条：三种拼写负例 + `move self` 措辞边界 + 复制/写回正例，另含可复制字段放行）、`crates/ql-borrowck/tests/consuming_for_loops.rs` 里三条 for 投影负例改为借用措辞、`tests/ui/drop_move_field_of_{var_self,exclusive_receiver,shared_receiver}.{ql,stderr}` 三条 UI 负例。
+
+**边界没有被打破**：本条仍只是"接收者拼写 + 移动状态机"上的判定——没有生命周期、没有可逃逸的引用、没有 region 推断；G15 的两条已知限制（调用点不诊断、`String`/`Bytes` 不在 drop 表）原样保留（`struct Text { body: String }` 这类类型的部分搬出仍不报，因为 `needs_drop(String)` 为假）；§4.3「借用不进路线图」的决定不变，G18 只是在既有接收者语义内把"借用不转移所有权"的**部分**面补齐。
+
 
 ### 3.5 检查器今天漏掉它们的原因（不是"还没做"，是"位置不对"）
 
@@ -280,7 +294,7 @@ f = make()           // 旧值先析构，然后写新值
 2. 旧值被移动过（标志是 `false`）→ 检查跳过、不跑 `drop`，只写新值、置 `true`；
 3. 新值来自 `x` 自己（`x = x`）→ 与第 2 条同：RHS 的移动规则先把标志清成 `false`，第 1 条的检查因此是空操作，等于"搬走再存回来"，不会二次析构。
 
-覆盖范围：普通重赋值、条件分支/循环体内重赋值、含析构字段的聚合重赋值（聚合按 `drop_type` 整值析构，字段由 `render_drop_glue` 递归）。`var self` 的写回走同一个 Assign 降级点，所以"旧值先析构"对它同样成立（`var self` 自身的借用语义缺口另见 G15 末段）。证据：`crates/ql-mir/tests/drop_lowering.rs` 的 `a_reassignment_*` 六个用例、`fixtures/codegen/pass/reassign_drop_old_value.ql` + `tests/codegen/pass/reassign_drop_old_value.ll`、`ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql`（运行期析构计数逐段断言，全对才返回 42）。
+覆盖范围：普通重赋值、条件分支/循环体内重赋值、含析构字段的聚合重赋值（聚合按 `drop_type` 整值析构，字段由 `render_drop_glue` 递归）。`var self` 的写回走同一个 Assign 降级点，所以"旧值先析构"对它同样成立（`var self` 的借用语义由 G15/G18 收口，见 §3.4 末）。证据：`crates/ql-mir/tests/drop_lowering.rs` 的 `a_reassignment_*` 六个用例、`fixtures/codegen/pass/reassign_drop_old_value.ql` + `tests/codegen/pass/reassign_drop_old_value.ll`、`ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql`（运行期析构计数逐段断言，全对才返回 42）。
 
 ### 5.4 `defer` 与 `drop` 的顺序：已按设计落地
 
@@ -304,7 +318,7 @@ branch l3($drop_flag(inner)) ? bb2 : bb3
 bb2: run_cleanup c0     // 析构了刚返回的那个值
 ```
 
-**2026-12-08 订正：G7b 带 projection 的字段/数组元素重赋值已修**（g7b `9eb9d2e9`：主路径 base 即有，残留的 per-leaf 容器 + 运行期下标双析构已改为「无静态 leaf 名时不发」，见 §3.4 G7b 行）。仍开的语义边界是 `var self` 的借用语义缺口（G15 末段）与运行期下标覆盖已 move 洞时的有意泄漏取舍。同一个问题也出现在 `return <droppable 临时>`：`target/own-doc/p52_return_temp_droppable.ql`（`fn make() -> File { return File { .. } }`）里返回值是 `_t0` 临时，没有标志也没有 drop。临时值自 M6b 起已按丢弃点析构，`return` 临时的扣除是否已完整覆盖未单独复跑（**未实测**）。
+**2026-12-08 订正：G7b 带 projection 的字段/数组元素重赋值已修**（g7b `9eb9d2e9`：主路径 base 即有，残留的 per-leaf 容器 + 运行期下标双析构已改为「无静态 leaf 名时不发」，见 §3.4 G7b 行）。**2026-12-08 再订正：`var self` 的借用语义缺口已由 G15（整值）+ G18（部分）收口**（见 §3.4 末）；仍开的边界是 G15 的两条已知限制（调用点不诊断、`String`/`Bytes` 不在 drop 表）与运行期下标覆盖已 move 洞时的有意泄漏取舍。同一个问题也出现在 `return <droppable 临时>`：`target/own-doc/p52_return_temp_droppable.ql`（`fn make() -> File { return File { .. } }`）里返回值是 `_t0` 临时，没有标志也没有 drop。临时值自 M6b 起已按丢弃点析构，`return` 临时的扣除是否已完整覆盖未单独复跑（**未实测**）。
 
 ### 5.7 一条今天就已经成立的规则：析构器不能被调用
 
@@ -371,7 +385,7 @@ bb2: run_cleanup c0     // 析构了刚返回的那个值
 
 ### 8.3 今天没有强制的规则（写清楚，别当成已实现）
 
-1. **整值移动的检查面不完整**：`move self` 方法交还字段（`fn into_string(move self) -> String { return self.text }` 后再 free）与从 Drop 类型取字段（`let s = a.text; free_string(s)`）今天**都没有编译期诊断**，运行期是双 free 崩溃（探针 R1/R2，exit `-1073740940`，2026-12-05 实测）。旧版写“task-126 正在实现‘移动即消费’的整值检查”；2026-12-08 复核时该切片未并入 base（`git log` 未见移动检查提交），这里保留的是基线 `e9e4e68f` 的实测，**今天是否已随某分支变化未重跑（未实测）**。
+1. **整值移动的检查面不完整**：`move self` 方法交还字段（`fn into_string(move self) -> String { return self.text }` 后再 free）与从 Drop 类型取字段（`let s = a.text; free_string(s)`）今天**都没有编译期诊断**，运行期是双 free 崩溃（探针 R1/R2，exit `-1073740940`，2026-12-05 实测）——注意这里的 `String` 正是未进 drop 表的那一类：借用接收者的部分/整值搬出自 G15/G18 起对有析构类型的**部分**已有诊断，但 `struct Text { body: String }` 这类"只拥有 `String`"的类型仍不在判定范围内（见 §3.4 末的已知限制）。旧版写“task-126 正在实现‘移动即消费’的整值检查”；2026-12-08 复核时该切片未并入 base（`git log` 未见移动检查提交），这里保留的是基线 `e9e4e68f` 的实测，**今天是否已随某分支变化未重跑（未实测）**。
 2. ~~**枚举 payload 不受管理**~~：**已由 M6a 修正（2026-12-07，`0c61131b`）**——`collect_owning_items` 现在也遍历枚举变体字段（`crates/ql-typeck/src/drop_impl.rs` 的 `ItemKind::Enum` 分支），泛型实例经 `DropImpls` 的 `(ItemId, Vec<Ty>)` 键登记；MIR 在枚举构造/搬移/`?` 早退时登记 `$drop_flag` 与 scope-exit 分支析构，codegen 按 tag 生成 per-variant glue；`match` 里按值搬 payload 被 borrowck 拒绝（`tests/ui/drop_move_enum_payload{,_generic}.{ql,stderr}`）。本文档 2026-12-05 快照里的 E1/E2/E3 三个探针已过时，待用新实现复跑。验收：`ramdon_tests/executable_examples/177_sync_enum_payload_drop_scope_exit.ql`、`178_sync_question_mark_drops_owned_locals.ql`、`179_sync_extern_enum_payload_drop.ql`。`String` 今天仍不受影响（它本来就不析构），P2 的拥有型 `String` 才依赖这条先修；机制记录见 `docs/design/destructor-mechanism.md` §4.7/§4.8。
 3. **对 `String` 的编译期检查不存在**：编译器不跟踪"这块缓冲是否已释放 / 是否忘了释放"。`let b = a; free_string(a); free_string(b)` 在编译期合法——P0 闸门让第二次释放返回非零而不是崩溃，但它不是所有权检查。忘掉 `free_string` 仍是泄漏，P0 与 P1 都不解决。
 

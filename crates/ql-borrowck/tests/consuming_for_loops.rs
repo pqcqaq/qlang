@@ -150,9 +150,9 @@ fn main() -> Int {
 // each element into the loop item while the container still destroyed its own
 // copy at scope exit (double drop). Lowering now moves the projected value into
 // a loop temporary first, so the container hands ownership over exactly like a
-// `let` field move. A borrowed receiver cannot give a value away (the caller
-// still owns and destroys it), so those loops keep the M6b2 field-move
-// diagnostic instead of becoming a runtime double free.
+// `let` field move. A borrowed receiver cannot hand any part of the value away
+// (the caller still owns and destroys the whole), so those loops are rejected by
+// the borrow-family rule (G18) instead of becoming a runtime double free.
 
 #[test]
 fn rejects_a_projected_field_loop_over_a_borrowed_receiver() {
@@ -183,7 +183,7 @@ fn main() -> Int {{
     let messages = diagnostic_messages(&source);
     assert!(
         messages.iter().any(|message| message
-            == "cannot move out of field `items` of `self` because type `Holder` owns a value of type `[Leaf; 2]`, which has a destructor"),
+            == "cannot move out of field `items` of `self` in a `&self` method because the receiver is a borrowed reference of the caller's value, which the caller still owns and destroys"),
         "expected a field-move rejection for the projected iterable, got {messages:?}"
     );
 }
@@ -217,7 +217,7 @@ fn main() -> Int {{
     let messages = diagnostic_messages(&source);
     assert!(
         messages.iter().any(|message| message
-            == "cannot move out of field `pair` of `self` because type `Holder` owns a value of type `(Leaf, Leaf)`, which has a destructor"),
+            == "cannot move out of field `pair` of `self` in a `&self` method because the receiver is a borrowed reference of the caller's value, which the caller still owns and destroys"),
         "expected a field-move rejection for the tuple projection, got {messages:?}"
     );
 }
@@ -255,7 +255,7 @@ fn main() -> Int {{
     let messages = diagnostic_messages(&source);
     assert!(
         messages.iter().any(|message| message
-            == "cannot move out of field `inner` of `self` because type `Outer` owns a value of type `[Leaf; 2]`, which has a destructor"),
+            == "cannot move out of field `inner` of `self` in a `&self` method because the receiver is a borrowed reference of the caller's value, which the caller still owns and destroys"),
         "expected a field-move rejection for the nested projection, got {messages:?}"
     );
 }
