@@ -3,50 +3,80 @@
 source_filename = "closure_backed_callable_const_static_build.ql"
 target triple = "x86_64-pc-windows-msvc"
 
+declare void @free(ptr)
+
 define i64 @ql_closure_backed_callable_const_static_build_2_main() {
 entry:
   %l0__return = alloca i64
-  %l1_f = alloca ptr
-  %l2_g = alloca ptr
-  %l3__t0 = alloca i64
-  %l4__t1 = alloca i64
-  %l5__t2 = alloca i64
-  %l6__t3 = alloca i64
-  %l7__t4 = alloca i64
-  %l8__t5 = alloca i64
-  %l9__t6 = alloca i64
+  %l1_f = alloca { ptr, ptr }
+  %l2__drop_flag_f_ = alloca i1
+  %l3_g = alloca { ptr, ptr }
+  %l4__drop_flag_g_ = alloca i1
+  %l5__t0 = alloca i64
+  %l6__t1 = alloca i64
+  %l7__t2 = alloca i64
+  %l8__t3 = alloca i64
+  %l9__t4 = alloca i64
+  %l10__t5 = alloca i64
+  %l11__t6 = alloca i64
   br label %bb0
 bb0:
   store ptr @ql_closure_backed_callable_const_static_build_0_APPLY_CONST__closure0, ptr %l1_f
-  store ptr @ql_closure_backed_callable_const_static_build_1_APPLY_STATIC__closure0, ptr %l2_g
-  %t0 = call i64 @ql_closure_backed_callable_const_static_build_0_APPLY_CONST__closure0(i64 10)
-  store i64 %t0, ptr %l3__t0
-  %t1 = call i64 @ql_closure_backed_callable_const_static_build_1_APPLY_STATIC__closure0(i64 20)
-  store i64 %t1, ptr %l4__t1
-  %t2 = load i64, ptr %l3__t0
-  %t3 = load i64, ptr %l4__t1
-  %t4 = add i64 %t2, %t3
-  store i64 %t4, ptr %l5__t2
-  %t5 = load ptr, ptr %l1_f
-  %t6 = call i64 %t5(i64 30)
-  store i64 %t6, ptr %l6__t3
-  %t7 = load i64, ptr %l5__t2
-  %t8 = load i64, ptr %l6__t3
-  %t9 = add i64 %t7, %t8
-  store i64 %t9, ptr %l7__t4
-  %t10 = load ptr, ptr %l2_g
-  %t11 = call i64 %t10(i64 40)
-  store i64 %t11, ptr %l8__t5
-  %t12 = load i64, ptr %l7__t4
-  %t13 = load i64, ptr %l8__t5
-  %t14 = add i64 %t12, %t13
-  store i64 %t14, ptr %l9__t6
-  %t15 = load i64, ptr %l9__t6
-  store i64 %t15, ptr %l0__return
-  br label %bb1
+  store i1 true, ptr %l2__drop_flag_f_
+  store ptr @ql_closure_backed_callable_const_static_build_1_APPLY_STATIC__closure0, ptr %l3_g
+  store i1 true, ptr %l4__drop_flag_g_
+  %t0 = extractvalue { ptr, ptr } @ql_closure_backed_callable_const_static_build_0_APPLY_CONST__closure0, 0
+  %t1 = extractvalue { ptr, ptr } @ql_closure_backed_callable_const_static_build_0_APPLY_CONST__closure0, 1
+  %t2 = call i64 %t0(ptr %t1, i64 10)
+  store i64 %t2, ptr %l5__t0
+  %t3 = extractvalue { ptr, ptr } @ql_closure_backed_callable_const_static_build_1_APPLY_STATIC__closure0, 0
+  %t4 = extractvalue { ptr, ptr } @ql_closure_backed_callable_const_static_build_1_APPLY_STATIC__closure0, 1
+  %t5 = call i64 %t3(ptr %t4, i64 20)
+  store i64 %t5, ptr %l6__t1
+  %t6 = load i64, ptr %l5__t0
+  %t7 = load i64, ptr %l6__t1
+  %t8 = add i64 %t6, %t7
+  store i64 %t8, ptr %l7__t2
+  %t9 = load { ptr, ptr }, ptr %l1_f
+  %t10 = extractvalue { ptr, ptr } %t9, 0
+  %t11 = extractvalue { ptr, ptr } %t9, 1
+  %t12 = call i64 %t10(ptr %t11, i64 30)
+  store i64 %t12, ptr %l8__t3
+  %t13 = load i64, ptr %l7__t2
+  %t14 = load i64, ptr %l8__t3
+  %t15 = add i64 %t13, %t14
+  store i64 %t15, ptr %l9__t4
+  %t16 = load { ptr, ptr }, ptr %l3_g
+  %t17 = extractvalue { ptr, ptr } %t16, 0
+  %t18 = extractvalue { ptr, ptr } %t16, 1
+  %t19 = call i64 %t17(ptr %t18, i64 40)
+  store i64 %t19, ptr %l10__t5
+  %t20 = load i64, ptr %l9__t4
+  %t21 = load i64, ptr %l10__t5
+  %t22 = add i64 %t20, %t21
+  store i64 %t22, ptr %l11__t6
+  %t23 = load i64, ptr %l11__t6
+  store i64 %t23, ptr %l0__return
+  %t24 = load i1, ptr %l4__drop_flag_g_
+  br i1 %t24, label %bb2, label %bb3
 bb1:
-  %t16 = load i64, ptr %l0__return
-  ret i64 %t16
+  %t25 = load i64, ptr %l0__return
+  ret i64 %t25
+bb2:
+  %t26 = getelementptr inbounds { ptr, ptr }, ptr %l3_g, i32 0, i32 1
+  %t27 = load ptr, ptr %t26
+  call void @free(ptr %t27)
+  br label %bb3
+bb3:
+  %t28 = load i1, ptr %l2__drop_flag_f_
+  br i1 %t28, label %bb4, label %bb5
+bb4:
+  %t29 = getelementptr inbounds { ptr, ptr }, ptr %l1_f, i32 0, i32 1
+  %t30 = load ptr, ptr %t29
+  call void @free(ptr %t30)
+  br label %bb5
+bb5:
+  br label %bb1
 }
 
 define i32 @main() {

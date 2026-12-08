@@ -3,29 +3,56 @@
 source_filename = "non_capturing_param_closure_build.ql"
 target triple = "x86_64-pc-windows-msvc"
 
+declare void @free(ptr)
+
 define i64 @ql_non_capturing_param_closure_build_0_main() {
 entry:
   %l0__return = alloca i64
-  %l1__t0 = alloca ptr
-  %l2_run = alloca ptr
-  %l3_alias = alloca ptr
-  %l4__t1 = alloca i64
+  %l1__t0 = alloca { ptr, ptr }
+  %l2_run = alloca { ptr, ptr }
+  %l3__drop_flag_run_ = alloca i1
+  %l4_alias = alloca { ptr, ptr }
+  %l5__drop_flag_alias_ = alloca i1
+  %l6__t1 = alloca i64
   br label %bb0
 bb0:
-  store ptr @ql_non_capturing_param_closure_build_0_main__closure0, ptr %l1__t0
-  %t0 = load ptr, ptr %l1__t0
-  store ptr %t0, ptr %l2_run
-  %t1 = load ptr, ptr %l2_run
-  store ptr %t1, ptr %l3_alias
-  %t2 = load ptr, ptr %l3_alias
-  %t3 = call i64 %t2(i64 41)
-  store i64 %t3, ptr %l4__t1
-  %t4 = load i64, ptr %l4__t1
-  store i64 %t4, ptr %l0__return
-  br label %bb1
+  %t0 = insertvalue { ptr, ptr } undef, ptr @ql_non_capturing_param_closure_build_0_main__closure0__callable_env, 0
+  %t1 = insertvalue { ptr, ptr } %t0, ptr null, 1
+  store { ptr, ptr } %t1, ptr %l1__t0
+  %t2 = load { ptr, ptr }, ptr %l1__t0
+  store { ptr, ptr } %t2, ptr %l2_run
+  store i1 true, ptr %l3__drop_flag_run_
+  %t3 = load { ptr, ptr }, ptr %l2_run
+  store { ptr, ptr } %t3, ptr %l4_alias
+  store i1 true, ptr %l5__drop_flag_alias_
+  store i1 false, ptr %l3__drop_flag_run_
+  %t4 = load { ptr, ptr }, ptr %l4_alias
+  %t5 = extractvalue { ptr, ptr } %t4, 0
+  %t6 = extractvalue { ptr, ptr } %t4, 1
+  %t7 = call i64 %t5(ptr %t6, i64 41)
+  store i64 %t7, ptr %l6__t1
+  %t8 = load i64, ptr %l6__t1
+  store i64 %t8, ptr %l0__return
+  %t9 = load i1, ptr %l5__drop_flag_alias_
+  br i1 %t9, label %bb2, label %bb3
 bb1:
-  %t5 = load i64, ptr %l0__return
-  ret i64 %t5
+  %t10 = load i64, ptr %l0__return
+  ret i64 %t10
+bb2:
+  %t11 = getelementptr inbounds { ptr, ptr }, ptr %l4_alias, i32 0, i32 1
+  %t12 = load ptr, ptr %t11
+  call void @free(ptr %t12)
+  br label %bb3
+bb3:
+  %t13 = load i1, ptr %l3__drop_flag_run_
+  br i1 %t13, label %bb4, label %bb5
+bb4:
+  %t14 = getelementptr inbounds { ptr, ptr }, ptr %l2_run, i32 0, i32 1
+  %t15 = load ptr, ptr %t14
+  call void @free(ptr %t15)
+  br label %bb5
+bb5:
+  br label %bb1
 }
 
 define i32 @main() {
@@ -52,4 +79,10 @@ bb0:
 bb1:
   %t3 = load i64, ptr %l0__return
   ret i64 %t3
+}
+
+define linkonce_odr i64 @ql_non_capturing_param_closure_build_0_main__closure0__callable_env(ptr %env, i64 %arg0) {
+entry:
+  %result = call i64 @ql_non_capturing_param_closure_build_0_main__closure0(i64 %arg0)
+  ret i64 %result
 }

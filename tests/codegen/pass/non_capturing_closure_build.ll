@@ -3,26 +3,42 @@
 source_filename = "non_capturing_closure_build.ql"
 target triple = "x86_64-pc-windows-msvc"
 
+declare void @free(ptr)
+
 define i64 @ql_non_capturing_closure_build_0_main() {
 entry:
   %l0__return = alloca i64
-  %l1__t0 = alloca ptr
-  %l2_run = alloca ptr
-  %l3__t1 = alloca i64
+  %l1__t0 = alloca { ptr, ptr }
+  %l2_run = alloca { ptr, ptr }
+  %l3__drop_flag_run_ = alloca i1
+  %l4__t1 = alloca i64
   br label %bb0
 bb0:
-  store ptr @ql_non_capturing_closure_build_0_main__closure0, ptr %l1__t0
-  %t0 = load ptr, ptr %l1__t0
-  store ptr %t0, ptr %l2_run
-  %t1 = load ptr, ptr %l2_run
-  %t2 = call i64 %t1()
-  store i64 %t2, ptr %l3__t1
-  %t3 = load i64, ptr %l3__t1
-  store i64 %t3, ptr %l0__return
-  br label %bb1
+  %t0 = insertvalue { ptr, ptr } undef, ptr @ql_non_capturing_closure_build_0_main__closure0__callable_env, 0
+  %t1 = insertvalue { ptr, ptr } %t0, ptr null, 1
+  store { ptr, ptr } %t1, ptr %l1__t0
+  %t2 = load { ptr, ptr }, ptr %l1__t0
+  store { ptr, ptr } %t2, ptr %l2_run
+  store i1 true, ptr %l3__drop_flag_run_
+  %t3 = load { ptr, ptr }, ptr %l2_run
+  %t4 = extractvalue { ptr, ptr } %t3, 0
+  %t5 = extractvalue { ptr, ptr } %t3, 1
+  %t6 = call i64 %t4(ptr %t5)
+  store i64 %t6, ptr %l4__t1
+  %t7 = load i64, ptr %l4__t1
+  store i64 %t7, ptr %l0__return
+  %t8 = load i1, ptr %l3__drop_flag_run_
+  br i1 %t8, label %bb2, label %bb3
 bb1:
-  %t4 = load i64, ptr %l0__return
-  ret i64 %t4
+  %t9 = load i64, ptr %l0__return
+  ret i64 %t9
+bb2:
+  %t10 = getelementptr inbounds { ptr, ptr }, ptr %l2_run, i32 0, i32 1
+  %t11 = load ptr, ptr %t10
+  call void @free(ptr %t11)
+  br label %bb3
+bb3:
+  br label %bb1
 }
 
 define i32 @main() {
@@ -42,4 +58,10 @@ bb0:
 bb1:
   %t0 = load i64, ptr %l0__return
   ret i64 %t0
+}
+
+define linkonce_odr i64 @ql_non_capturing_closure_build_0_main__closure0__callable_env(ptr %env) {
+entry:
+  %result = call i64 @ql_non_capturing_closure_build_0_main__closure0()
+  ret i64 %result
 }
