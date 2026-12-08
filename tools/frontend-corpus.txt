@@ -36,6 +36,7 @@ T1	tests/ui/drop_move_out_of_self.ql
 T1	tests/ui/drop_move_self_forwarded_from_var_self.ql
 T1	tests/ui/drop_move_self_returned_from_shared_receiver.ql
 T1	tests/ui/extend_associated_function_ambiguous.ql
+T1	tests/ui/extend_builtin_duplicate_method.ql
 T1	tests/ui/extend_method_not_found.ql
 T1	tests/ui/go_discard_wildcard.ql
 T1	tests/ui/go_double_join.ql
@@ -47,6 +48,7 @@ T1	tests/ui/go_try_join_twice.ql
 T1	tests/ui/go_unconsumed_task.ql
 T1	tests/ui/let_refutable_pattern.ql
 T1	tests/ui/operator_protocol_arithmetic_result_type_mismatch.ql
+T1	tests/ui/operator_protocol_missing_impl.ql
 T1	tests/ui/operator_protocol_non_bool_comparison.ql
 T1	tests/ui/parse_body_multiple_errors.ql
 T1	tests/ui/parse_missing_name.ql
@@ -59,6 +61,7 @@ T1	tests/ui/semantic_duplicate_named_arg.ql
 T1	tests/ui/stmt_recovery_absorbs_unresolved.ql
 T1	tests/ui/stmt_recovery_independent_errors.ql
 T1	tests/ui/trait_bound_not_satisfied.ql
+T1	tests/ui/trait_impl_signature_mismatch.ql
 T1	tests/ui/type_ambiguous_method.ql
 T1	tests/ui/type_array_length_conflict.ql
 T1	tests/ui/type_call_arg_mismatch.ql
@@ -74,6 +77,7 @@ T1	tests/ui/type_invalid_struct_literal_root_no_cascade.ql
 T1	tests/ui/type_never_field.ql
 T1	tests/ui/type_never_parameter.ql
 T1	tests/ui/type_positional_after_named.ql
+T1	tests/ui/type_question_mark_error_type_mismatch.ql
 T1	tests/ui/type_question_mark_on_plain_value.ql
 T1	tests/ui/type_unknown_enum_variant.ql
 T1	tests/ui/type_unknown_member.ql
@@ -218,6 +222,7 @@ T2	fixtures/codegen/pass/guard_assignment_expr.ql
 T2	fixtures/codegen/pass/guard_if_value_call_arg.ql
 T2	fixtures/codegen/pass/guard_match_callable_callee.ql
 T2	fixtures/codegen/pass/guard_match_value_call_arg.ql
+T2	fixtures/codegen/pass/if_stmt_then_temp_drop.ql
 T2	fixtures/codegen/pass/import_alias_call_root_aggregate_match_catch_all.ql
 T2	fixtures/codegen/pass/import_alias_call_root_fixed_shapes.ql
 T2	fixtures/codegen/pass/import_alias_control_flow_call_root_aggregate_match_catch_all.ql
@@ -783,6 +788,7 @@ T4	ramdon_tests/executable_examples/178_cross_package_discarded_owning_method/sr
 T4	ramdon_tests/executable_examples/178_sync_question_mark_drops_owned_locals.ql
 T4	ramdon_tests/executable_examples/179_sync_extern_enum_payload_drop.ql
 T4	ramdon_tests/executable_examples/17_sync_match_guard_runtime_index_item_roots.ql
+T4	ramdon_tests/executable_examples/180_sync_if_stmt_then_temp_drop.ql
 T4	ramdon_tests/executable_examples/18_sync_match_guard_direct_calls.ql
 T4	ramdon_tests/executable_examples/19_sync_match_guard_call_projection_roots.ql
 T4	ramdon_tests/executable_examples/20_sync_match_guard_aggregate_call_args.ql
