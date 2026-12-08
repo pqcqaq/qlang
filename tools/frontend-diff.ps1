@@ -34,8 +34,8 @@ names qlf uses for --out artifacts (`fixtures_parser_pass_basic.ql.qlfe`). This
 mode runs without Rust; it catches regressions against the reviewed baseline but
 can never discover a new S0/S2 difference.
 
-HIR: qlf reports the `hir` stage as unavailable. -Stage all therefore runs
-tokens+span+ast, and an explicit -Stage hir exits 0 with a note instead of
+HIR: qlf implements the `hir` stage, so -Stage all runs tokens+span+ast+hir
+and -Stage hir diffs just that stage.
 failing the harness.
 
 This file is ASCII-only on purpose (same reason as platform/bare/qemu-matrix.ps1).
@@ -46,8 +46,7 @@ T0|T1|T2|T3|T4|all (T5 is reserved by plan section 4.4 but has no frozen entries
 Default T0.
 
 .PARAMETER Stage
-tokens|span|ast|hir|all. Default all (which is tokens+span+ast; qlf reports hir
-as unavailable).
+tokens|span|ast|hir|all. Default all (tokens+span+ast+hir).
 
 .PARAMETER Filter
 Optional wildcard applied to the repo-relative path, e.g. '*basic*'.
@@ -232,8 +231,8 @@ $ErrorActionPreference = 'Stop'
 
 $TierOrder = @('T0', 'T1', 'T2', 'T3', 'T4')
 $StageOrder = @('tokens', 'span', 'ast', 'hir')
-# qlf implements tokens/span/ast; hir is a reported-unavailable stub.
-$RunnableStageOrder = @('tokens', 'span', 'ast')
+# qlf implements all four stages (hir landed with the HIR lowering slice).
+$RunnableStageOrder = @('tokens', 'span', 'ast', 'hir')
 $CorpusRel = 'tools/frontend-corpus.txt'
 $LockRel = 'tools/frontend-corpus.lock'
 
@@ -1112,13 +1111,6 @@ if ($TimeoutSec -lt 1) {
 if ($Limit -lt 0) {
     Write-Host 'ERROR: -Limit must be >= 0 (0 = no limit).' -ForegroundColor Red
     exit 2
-}
-
-# qlf explains that hir is unavailable and exits 2; asking the harness for the
-# hir stage alone is therefore a no-op rather than a failure.
-if ($Stage -eq 'hir') {
-    Write-Host 'note: the qlf slice reports the hir stage as unavailable; nothing to diff for -Stage hir.'
-    exit 0
 }
 
 $tiers = if ($Tier -eq 'all') { @($TierOrder) } else { @($Tier) }
