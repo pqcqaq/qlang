@@ -1213,6 +1213,9 @@ impl Lower {
         self.set_slot(ARENA_ITEM, entry, ITEM_ABI, abi)
         self.set_slot(ARENA_ITEM, entry, ITEM_METHOD_FIRST, functions.run_first)
         self.set_slot(ARENA_ITEM, entry, ITEM_METHOD_COUNT, functions.run_count)
+        if self.ast_has_flag(item, ast_flag_public()) {
+            self.add_flag(ARENA_ITEM, entry, hir_flag_public())
+        }
         // Oracle HIR gives every function nested in an extern block the block's
         // ABI (the AST only flags the block, not each declaration).
         var fn_index: Int = 0
@@ -1257,13 +1260,12 @@ impl Lower {
         return entry
     }
 
-    /// `extern "abi"` text, `-1` when the item is not extern (or has no abi).
+    /// `extern "abi"` text, `-1` when the item has no ABI. `extern` functions
+    /// carry the ABI string in their text attribute but the parser only sets
+    /// the extern flag on `extern` blocks, so key off the text (intern maps the
+    /// empty string to `-1`).
     fn abi_of(&self, item: Int) -> Int {
-        if !self.ast_has_flag(item, ast_flag_extern()) {
-            return NONE
-        }
-        let text: String = self.ast_text(item)
-        return self.intern(text)
+        return self.intern(self.ast_text(item))
     }
 
     // ---- signature payloads -------------------------------------------
