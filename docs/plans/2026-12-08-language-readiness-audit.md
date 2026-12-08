@@ -78,22 +78,22 @@
 
 | 层 | 规模 | 判据/入口 |
 |---|---|---|
-| 前端 oracle 语料 | **899 文件**（877 `.ql` + 22 `.qi`）× 4 stage = **3596 用例**；T0 124 项 | `tools/frontend-diff.ps1`，逐字节；**B42 3596/3596 全绿** |
-| cargo 集成测试（ql-cli） | **240 个 `.rs` 测试文件**（`crates/ql-cli/tests/` 递归盘面计数，2026-12-08） | `cargo test -p ql-cli`；B38b 393 个测试全绿，本 worktree 未复跑（未实测） |
-| UI 负例 | **58 对** `.ql`+`.stderr`（2026-12-08 main 盘面计数） | `tests/ui` 逐字节 |
-| IR golden | **143 个 `.ll`**（141 pass + 2 bare） | `crates/ql-cli/tests/codegen_*`（含 `codegen_p2.rs` 9 对） |
-| 可执行回归 | **167 个 `.ql`**（`ramdon_tests/executable_examples` 目录盘面计数，2026-12-08；含 execp2 新增 6 例） | 退出码 + expected_exit（`executable_examples.rs`，0 ignore） |
-| stdlib 冒烟 | **40 个** | `ql test stdlib`（B38b 40/40） |
-| 自举前端测试 | **12 个** | `ql test selfhost/frontend`（B38b 12/12；`selfhost_stage_tests.rs` 钉住） |
+| 前端 oracle 语料 | **904 文件**（882 `.ql` + 22 `.qi`）× 4 stage = **3616 用例**；T0 124 项 | `tools/frontend-diff.ps1`，逐字节；**B44 3616/3616 全绿**（94.1s） |
+| cargo 集成测试（ql-cli） | **240 个 `.rs` 测试文件**（2026-12-08 盘面计数） | `cargo test -p ql-cli`；**B44 `--bin ql` 409/409 全绿**（B38b 393 的续测） |
+| UI 负例 | **94 对** `.ql`+`.stderr`（含 dropcopy 2 对） | `tests/ui` 逐字节；check-baseline ui=94 |
+| IR golden | **144 个 `.ll`**（142 pass + 2 bare；含 g7b projection golden） | `codegen_p2.rs` 9 对 + `codegen_reassign_drop_old_value_ir` 2 个 |
+| 可执行回归 | **170 个 `.ql`**（execp2 6 + unixapi 2 + `187_sync_projection_reassign_drops_old_value`） | 退出码 + expected_exit（B44 干净 worktree 4/4，118.98s） |
+| stdlib 冒烟 | **40 个** | `ql test stdlib`（B44 40/40） |
+| 自举前端测试 | **12 个** | `ql test selfhost/frontend`（B44 12/12） |
 | 平台/裸机 | QEMU thumbv7m、IOCP | `platform/`、`tests/codegen/bare` |
 
 ## 6. 下一步建议（顺序，2026-12-08 夜间状态）
 
 1. **B1 收口（已达成）**：B42 在 899 冻结口径复验 **3596/3596 全绿**（diff 0 / error 0，90.5s），T0 124/124、stdlib 40/40、selfhost 12/12、check-baseline 全 OK——本轮「语言能力 + 真实测试」盘点以此文为准。
-2. **P2 收尾（B2 硬前提）**：G7b（字段/数组元素 projection 重赋值旧值析构，task-318）。字面量纪律已随 litdisc（`26db57aa`）落地、c03 已复核闭合（dropcopy `873c4f66`），均不再列入。
-3. **B1.5**：S4（三入口收敛 `BridgeInstallSite`）→ S5（删过渡壳）→ S6（全量回归）；之后用自举前端替换 Rust 前端做 stage2 差分（B2 起点）。
+2. **P2 收尾（B2 硬前提）——已达成（2026-12-08 夜）**：G7b 已修（g7b `9eb9d2e9`：per-leaf 容器 + 运行期下标的双析构，修成「无静态 leaf 名时不发 DropPart」；回归 `drop_lowering.rs` 4 例 + `projection_reassign_drops_old_value` + 187 例 exit 42）；字面量纪律随 litdisc `26db57aa`、`&T` 随 refparam `6cfc0fc2`/b1borrow `6cef14c1`、c03 随 dropcopy `873c4f66` 均已闭合；B44 全绿（harness 3616/3616、T0 124/124、stdlib 40/40、selfhost 12/12、check-baseline 五项 OK、`--bin ql` 409/409）。
+3. **B1.5**：S4 已完成（b15s4 `822b02b8`）；S5（删过渡壳）→ S6（全量回归）；之后用自举前端替换 Rust 前端做 stage2 差分（B2 起点）。
 4. **门禁**：cargo 全量基线 + `ql test stdlib` + selfhost 12 + harness 3596 纳入本地脚本（当前无 CI；`tools/check-baseline.ps1` 已加固）。
 
 ## 7. 事实边界
 
-本文所有数字来自 tester 报告或仓库实测：B42（HEAD `c9822f48`）的 harness 3596/3596、T0 124/124、stdlib 40/40、selfhost 12/12、check-baseline 全 OK、定向 cargo 4 个 target 均来自 tester 实测日志（`F:\qlang-patches\tester\B42\*`），lead 未在本机复跑（零编译约束）；`cargo test -p ql-cli` 全量逐 target 计数引用 B38b 记录（393 个测试全绿），`executable_examples` 主树 120s 锁超时为环境类（非受限 worktree 复现为 4/4 绿）。凡未复跑处均标「未实测」。
+本文所有数字来自 tester 报告或仓库实测。**B44（代码基线 `15fc59fd` + 文档 `60a3f783`，2026-12-08 21:2x）**：harness 3616/3616 diff 0/error 0（94.1s）、T0 124/124、stdlib 40/40、selfhost 12/12、check-baseline 338/432/94/24/1 OK、`--bin ql` 409/409、g7b 2/2 + drop_lowering 31/0、executable_examples 4/4（118.98s）。**环境注意**：`check-baseline` 与 examples 需在同 commit 干净工作树跑——主树 `ql check .` 会扫 ignored 的 `target\TARGET\...` 旧拷贝而漂移 1883/2282，主树 `target\debug\ql.exe` 不能写仓库非能力目录导致 examples 锁超时假红；TMP 须用 capability 目录（`F:\qlang\target\tmp`）。`cargo test -p ql-cli` 逐 target 全量未复跑，引用 B44 `--bin ql` 409 与 B38b 393。B42（`c9822f48`）的 3596/3596 为前一冻结口径；B44 3616/3616 为当前口径。凡未复跑处均标「未实测」。

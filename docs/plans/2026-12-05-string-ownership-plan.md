@@ -1,6 +1,6 @@
 # String 所有权计划：P0 闸门、P1 `StringView`、P2 拥有型 `String`
 
-状态：P0 已落地（2026-12-05）；P1、P2 计划中。事实依据是设计研究 `target/ownstring/design.md`（revision `2560ce83…`，旧基线 `7ec2ed0f`，探针与复现方法见其 §7）。**基线口径**：本文件 §3.3 的迁移面计数是 2026-12-06 在 `main a7c96d7c` 上用 `target/ownstring/probes/scan_strings.py` 重跑的；同一脚本在更早快照 `e9e4e68f` 上的重跑结果里 String 各项与它相同（文件/函数数与差出的 std.sync 包见 §3.3 末注），而 `7ec2ed0f` 是 ownstring 报告的更早基线，两者不是矛盾。
+状态：P0 已落地（2026-12-05）；P1 已落地（2026-12-06 起）；P2 的六个前置条件已于 2026-12-08 **全部落地**（a 枚举 drop glue、b 字段搬移 flag、c 临时值析构、d 重赋值析构、e 字面量纪律、f `&T` 借用参数），但 P2 的 `String` 非复制翻转本身仍**延后**（§3 目标不变）。事实依据是设计研究 `target/ownstring/design.md`（revision `2560ce83…`，旧基线 `7ec2ed0f`，探针与复现方法见其 §7）。**基线口径**：本文件 §3.3 的迁移面计数是 2026-12-06 在 `main a7c96d7c` 上用 `target/ownstring/probes/scan_strings.py` 重跑的；同一脚本在更早快照 `e9e4e68f` 上的重跑结果里 String 各项与它相同（文件/函数数与差出的 std.sync 包见 §3.3 末注），而 `7ec2ed0f` 是 ownstring 报告的更早基线，两者不是矛盾。
 
 结论：**P0（fail-closed 释放闸门）已落地并验收；P1（`StringView` 只读视图）是下一批；P2（`String` 非复制 + `Drop`）明确为"延后的目标"，依赖六个前置条件，现在不做。** 编译器 provenance 方案不采纳。明确不做 GC、引用计数与生命周期/借用语法。
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | P0 | fail-closed 释放闸门（只改 stdlib） | **已落地**（2026-12-05） | 3 个包、5 个函数体、7 个公开入口；+89ns/次释放 |
 | P1 | `StringView` 只读视图（只改 stdlib，只新增） | 计划中 | 0.5 天；零现有签名变更 |
-| P2 | `String` 不可复制 + `impl Drop`，删除 `free_string` | 计划中，不近期做 | 编译器 ~2500–4500 LOC、6–10 周；六个前置 |
+| P2 | `String` 不可复制 + `impl Drop`，删除 `free_string` | 前置条件已全部落地（2026-12-08）；翻转本身计划中，不近期做 | 编译器 ~2500–4500 LOC、6–10 周；六个前置已满足 |
 
 ## 1. P0：fail-closed 释放闸门（已落地）
 
@@ -77,7 +77,7 @@ extend String {
 
 `String` 不可复制（`let b = a` 即移动）、带 `impl Drop`（作用域退出释放）、删除 `free_string`；`StringView` 保留给 FFI / C 与只读视图。前提是**布局不变**：布局仍是 `{ ptr, i64 }` 16 字节（`crates/ql-codegen-llvm/src/abi.rs:19-24` 的 `llvm_string_aggregate_ty`），`Drop` 只增加作用域退出 glue。
 
-### 3.2 六个前置条件（缺一项就双 free 或泄漏；a、d 已完成，b 随 M6a/M6b2 收口，c 部分落地）
+### 3.2 六个前置条件（**2026-12-08 全部落地**；a 枚举 glue M6a、b 字段搬移 flag M6 系、c 临时值析构 M6b/p2temp、d 重赋值 f6ad76b6 + G7b 9eb9d2e9、e 字面量纪律 litdisc 26db57aa、f `&T` 借用参数 refparam 6cfc0fc2 + b1borrow 6cef14c1）
 
 顺序即实施顺序；逐条证据与探针编号见 `destructors.md` 第七节与研究报告 §2：
 
@@ -87,8 +87,8 @@ a. **枚举 drop glue**：`crates/ql-typeck/src/drop_impl.rs:80-82` 只遍历 `I
 b. **`move self` 交还字段 / 字段搬出**：`fn into_string(move self) -> String { return self.text }` 与 `let s = a.text; free_string(s)` 今天都无编译期诊断（2026-12-05 探针 R1/R2，运行期双 free 崩溃）；`emit_move_clears`（`crates/ql-mir/src/lower.rs:3504`）只清源绑定 flag，不清被搬容器。报价 ~100–200 LOC + 语义决策。
 c. **临时值析构**：早期版本按 `destructors.md` 第三节"临时值一期不析构"处理；M6b 起按丢弃点析构（表达式语句、`let _ = ...`、块尾、match 臂尾、调用实参）。**2026-12-08 补掉最后一个实测缺口**：语句位置、无 else 的 `if` 的 then 分支尾表达式临时值此前完全漏析构（探针 `if flag == 1 { make(sink) }`：期望析构计数 7、修复前实际 0；函数体尾的隐式 Void `if` 同一根因），已在 `crates/ql-mir/src/lower.rs` 按分支降级修掉，见 `destructors.md` 第三节。报价 ~300–600 LOC。
 d. **重赋值析构旧值（G7）**：**已修（2026-12-07）**——赋值点新增 `emit_reassignment_old_value_drop`（`crates/ql-mir/src/lower.rs:3696`），覆盖已初始化 place 之前先按 `$drop_flag` 条件析构旧值，再 store 新值、置 flag；旧值被搬走过时检查为空操作，不会二次析构。证据：`crates/ql-mir/tests/drop_lowering.rs` 六个用例、`fixtures/codegen/pass/reassign_drop_old_value.ql`、`ramdon_tests/executable_examples/120_sync_reassign_drops_old_value.ql`，见 `ownership.md` §5.3。原报价 ~50–150 LOC（实际约 90 行实现 + 测试）。
-e. **字面量纪律**：字面量内存位于只读数据段（P0 闸门对字面量返回非零即证据）；拥有型 `String` 一旦 `Drop` 就会 free 静态指针。二选一：字面量类型改 `StringView` + 显式 `from_view`（源级破坏），或指针/长度里加"静态"标记位（hack，`adopt` 可伪造）。报价 ~300–800 LOC + 源级破坏。
-f. **`&T` 参数类型**：`fn f(x: &String)` 今天解析失败（`expected identifier path segment`；`&` 只在接收者位置）。新增引用参数类型报价 ~1500–2500 LOC，或把只读参数全迁到 `StringView`（无编译器工作，但签名破坏面大）。
+e. **字面量纪律**：字面量内存位于只读数据段（P0 闸门对字面量返回非零即证据）；拥有型 `String` 一旦 `Drop` 就会 free 静态指针。二选一：字面量类型改 `StringView` + 显式 `from_view`（源级破坏），或指针/长度里加"静态"标记位（hack，`adopt` 可伪造）。报价 ~300–800 LOC + 源级破坏。 **（2026-12-08 已落地：litdisc `26db57aa`——字符串字面量 `private unnamed_addr constant` 只读段按内容去重、整数为即时数；`crates/ql-codegen-llvm/tests/codegen_literal_data_ir.rs` 钉住。实现形状与本节两个备选不同：没有新增源级类型标记，owned/static 区分在 codegen 字面量渲染处完成，`free_string` 仍由 P0 闸门对静态指针 fail-closed）**
+f. **`&T` 参数类型**：`fn f(x: &String)` 今天解析失败（`expected identifier path segment`；`&` 只在接收者位置）。新增引用参数类型报价 ~1500–2500 LOC，或把只读参数全迁到 `StringView`（无编译器工作，但签名破坏面大）。 **（2026-12-08 已落地：refparam `6cfc0fc2` + 自举 b1borrow `6cef14c1`——parser/AST `is_borrow`、HIR `TypePointer{is_const}`、borrowck 拒绝逃逸，`&mut` 给参考诊断；回归 `fixtures/codegen/pass/readonly_borrow_parameter.ql` + `186_sync_readonly_borrow_parameter.ql`）**
 
 总量：编译器 ~2500–4500 LOC、6–10 周；其中 a、c 是"新机制"，不是补丁。
 
