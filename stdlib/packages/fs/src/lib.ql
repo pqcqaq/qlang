@@ -190,7 +190,7 @@ pub fn size(path: String) -> Result[Int, FsError] {
 /// 删除文件：`Ok(())` 或 `Err(FsError.Remove)`（不存在、被占用都归这一类，
 /// 与 CRT `remove` 的单一返回值一致）。文件名是 UTF-8，`_wremove` 收 UTF-16。
 pub fn remove_file(path: String) -> Result[Void, FsError] {
-    let path_copy = w_string(path)
+    let path_copy = w_path(path)
     let empty: *mut U16 = none
     if path_copy == empty {
         return Result.Err(FsError.Remove)
@@ -206,7 +206,7 @@ pub fn remove_file(path: String) -> Result[Void, FsError] {
 /// 删除空目录：`Ok(())` 或 `Err(FsError.RemoveDir)`。`_rmdir` 不递归，目录非
 /// 空会失败，这正是 CRT 的直映射语义。
 pub fn remove_dir(path: String) -> Result[Void, FsError] {
-    let path_copy = w_string(path)
+    let path_copy = w_path(path)
     let empty: *mut U16 = none
     if path_copy == empty {
         return Result.Err(FsError.RemoveDir)
@@ -222,8 +222,8 @@ pub fn remove_dir(path: String) -> Result[Void, FsError] {
 /// 重命名/移动目录项：`Ok(())` 或 `Err(FsError.Rename)`。同卷替换是 CRT
 /// `rename` 的语义；跨卷移动不保证。
 pub fn rename(from: String, to: String) -> Result[Void, FsError] {
-    let from_copy = w_string(from)
-    let to_copy = w_string(to)
+    let from_copy = w_path(from)
+    let to_copy = w_path(to)
     let empty: *mut U16 = none
     if from_copy == empty {
         free(to_copy as *mut U8)
@@ -245,7 +245,7 @@ pub fn rename(from: String, to: String) -> Result[Void, FsError] {
 /// 创建单层目录：`Ok(())` 或 `Err(FsError.CreateDir)`。父目录必须已存在，
 /// 不递归建中间层（CRT `_mkdir` 的直映射）。
 pub fn create_dir(path: String) -> Result[Void, FsError] {
-    let path_copy = w_string(path)
+    let path_copy = w_path(path)
     let empty: *mut U16 = none
     if path_copy == empty {
         return Result.Err(FsError.CreateDir)
@@ -301,7 +301,7 @@ fn write_whole(path: String, contents: String, mode: String, short: FsError) -> 
 /// 负责 `fclose`，所以这里没有所有权类型——句柄不跨函数边界，不进 Result。
 fn open_handle(path: String, mode: String) -> *mut U8 {
     let empty: *mut U8 = none
-    let path_copy = w_string(path)
+    let path_copy = w_path(path)
     let no_units: *mut U16 = none
     if path_copy == no_units {
         return empty
@@ -342,7 +342,7 @@ fn measure(handle: *mut U8) -> Int {
 /// 高位没有保证，所以先 `& 0xFFFFFFFF` 再比较 `INVALID_FILE_ATTRIBUTES`，
 /// 不能直接拿符号位判断。
 fn query_attributes(path: String) -> Int {
-    let path_copy = w_string(path)
+    let path_copy = w_path(path)
     let empty: *mut U16 = none
     if path_copy == empty {
         return 0 - 1
@@ -440,6 +440,169 @@ fn path_put_byte(block: *mut U8, index: Int, value: Int) {
     unsafe {
         *slot = value as U8;
     }
+}
+
+/// 就地把一条已转换的路径里的 `/` 换成分隔符反斜杠。普通 Win32 路径里 `/` 和
+/// 反斜杠等价，但 `\\?\` 形式按字面解释剩下的每个字符：一旦加上扩展前缀，原本
+/// 用 `/` 也能打开的长路径会变成非法路径。Rust 的 `std::fs` 在构造 verbatim
+/// 路径时同样会先统一分隔符；这里放在 `w_path` 刚写完的那块内存上扫一遍，只有
+/// 真的加了前缀的路径才会走到。
+fn normalize_extended_separators(target: *mut U16, units: Int) {
+    let backslash: U16 = 92 as U16
+    var index: Int = 0
+    while index < units {
+        let slot: *mut U16 = unsafe {
+            target + index
+        }
+        let value: U16 = unsafe {
+            *slot
+        }
+        let widened: Int = value as Int
+        if widened == 47 {
+            unsafe {
+                *slot = backslash;
+            }
+        }
+        index = index + 1
+    }
+}
+
+/// `w_path` 要前置的前缀长度（UTF-16 unit）：`\\?\` 配盘符绝对路径是 4，
+/// `\\?\UNC\` 配 UNC 路径是 8，原样交给 `_w` 入口是 0。
+///
+/// 扩展长度前缀（`\\?\`）是绕开 Win32 的 `MAX_PATH`（260 字符）的办法，代价
+/// 是它同时关闭路径规范化：只认 `\\` 分隔符，不做 `.`/`..` 归一化（路径里的
+/// `/` 由 `w_path` 在加前缀后自己统一，见 `normalize_extended_separators`）。所以
+/// 只对“绝对、且长得会触顶”的路径启用：长度 >= 240 字节，并且是盘符形如
+/// `[A-Za-z]:\\` 或 UNC（开头两个分隔符）的绝对路径。没到阈值的路径一个
+/// 字节都不动，保持原有 `_w` 行为；相对路径也不动——`\\?\` 只收绝对路径。
+/// 已经带 `\\?\` 或 `\\.\` 前缀的路径直接跳过：再套一层会变成 Win32 拒绝
+/// 的 `\\?\\\?\...`。
+fn extended_prefix_units(text: String) -> Int {
+    let length: Int = text.len()
+    if length < 240 {
+        return 0
+    }
+    let first: Int = path_byte(text, 0)
+    let second: Int = path_byte(text, 1)
+    if is_separator(first) && is_separator(second) {
+        let third: Int = path_byte(text, 2)
+        if third == 63 {
+            return 0
+        }
+        if third == 46 {
+            return 0
+        }
+        return 8
+    }
+    if is_ascii_letter(first) {
+        let colon: Int = path_byte(text, 1)
+        let third: Int = path_byte(text, 2)
+        if colon == 58 && is_separator(third) {
+            return 4
+        }
+    }
+    return 0
+}
+
+/// 把 `units` 个 UTF-16 unit 的前缀写进已经留好位置的块：`units` 只会是 4
+/// 或 8（`0` 表示不加前缀，此时不碰这块内存）。前缀本身是 ASCII，逐个 code
+/// unit 写，`w_path` 的转换就能从它后面接着写。码位：`\\?\` = 92 92 63 92；
+/// `\\?\UNC\` 再跟 85 78 67 92（`UNC\` 必须大写，Win32 只认这一种写法）。
+fn write_extended_prefix(raw: *mut U16, units: Int) {
+    if units >= 4 {
+        let backslash: U16 = 92 as U16
+        let question: U16 = 63 as U16
+        let slot0: *mut U16 = raw
+        let slot1: *mut U16 = unsafe {
+            raw + 1
+        }
+        let slot2: *mut U16 = unsafe {
+            raw + 2
+        }
+        let slot3: *mut U16 = unsafe {
+            raw + 3
+        }
+        unsafe {
+            *slot0 = backslash;
+        }
+        unsafe {
+            *slot1 = backslash;
+        }
+        unsafe {
+            *slot2 = question;
+        }
+        unsafe {
+            *slot3 = backslash;
+        }
+    }
+    if units == 8 {
+        let upper_u: U16 = 85 as U16
+        let upper_n: U16 = 78 as U16
+        let upper_c: U16 = 67 as U16
+        let slot4: *mut U16 = unsafe {
+            raw + 4
+        }
+        let slot5: *mut U16 = unsafe {
+            raw + 5
+        }
+        let slot6: *mut U16 = unsafe {
+            raw + 6
+        }
+        let slot7: *mut U16 = unsafe {
+            raw + 7
+        }
+        unsafe {
+            *slot4 = upper_u;
+        }
+        unsafe {
+            *slot5 = upper_n;
+        }
+        unsafe {
+            *slot6 = upper_c;
+        }
+        unsafe {
+            *slot7 = backslash;
+        }
+    }
+}
+
+/// `w_string` + 长绝对路径的扩展长度前缀：本包所有收路径的 `_w` 入口都用
+/// 它，规则见 `extended_prefix_units`。UNC 路径去掉开头的两个分隔符，因为
+/// `\\?\UNC\` 自己就以分隔符结尾。
+fn w_path(text: String) -> *mut U16 {
+    let length: Int = text.len()
+    let base: *const U8 = text.cell()
+    let prefix: Int = extended_prefix_units(text)
+    var skip: Int = 0
+    if prefix == 8 {
+        skip = 2
+    }
+    let source_length: Int = length - skip
+    let units: Int = prefix + source_length + 1
+    let raw: *mut U16 = malloc(units * 2) as *mut U16
+    let empty: *mut U16 = none
+    if raw == empty {
+        return raw
+    }
+    write_extended_prefix(raw, prefix)
+    let target: *mut U16 = unsafe {
+        raw + prefix
+    }
+    let source: *const U8 = unsafe {
+        base + skip
+    }
+    let written: Int = MultiByteToWideChar(65001, 0, source, source_length, target, source_length + 1)
+    if prefix != 0 {
+        normalize_extended_separators(target, written)
+    }
+    let stop: *mut U16 = unsafe {
+        target + written
+    }
+    unsafe {
+        *stop = 0;
+    }
+    return raw
 }
 
 /// 长度 0 也要一块非空指针：和 `std.string` 的 `reserve` 同一个形状，

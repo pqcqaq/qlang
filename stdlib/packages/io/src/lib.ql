@@ -384,7 +384,7 @@ impl File {
 pub fn open(path: String, mode: OpenMode) -> Result[File, IoError] {
     let empty: *mut U8 = none
     let no_units: *mut U16 = none
-    let path_copy = w_string(path)
+    let path_copy = w_path(path)
     if path_copy == no_units {
         return Result.Err(IoError.Open)
     }
@@ -462,7 +462,7 @@ pub fn read_file(path: String) -> Result[String, IoError] {
 /// this answers "is there an entry here", not "is there a regular file", and
 /// `File.size` is what separates the two.
 pub fn exists(path: String) -> Bool {
-    let path_copy = w_string(path)
+    let path_copy = w_path(path)
     let empty: *mut U16 = none
     if path_copy == empty {
         return false
@@ -478,7 +478,7 @@ pub fn exists(path: String) -> Bool {
 /// Deletes `path`. `Ok(())` on success, `Err(IoError.Remove)` when the file is
 /// absent or cannot be removed.
 pub fn remove_file(path: String) -> Result[Void, IoError] {
-    let path_copy = w_string(path)
+    let path_copy = w_path(path)
     let empty: *mut U16 = none
     if path_copy == empty {
         return Result.Err(IoError.Remove)
@@ -494,8 +494,8 @@ pub fn remove_file(path: String) -> Result[Void, IoError] {
 /// Renames `from` to `to`. `Ok(())` on success, `Err(IoError.Rename)` on
 /// failure.
 pub fn rename_file(from: String, to: String) -> Result[Void, IoError] {
-    let from_copy = w_string(from)
-    let to_copy = w_string(to)
+    let from_copy = w_path(from)
+    let to_copy = w_path(to)
     let empty: *mut U16 = none
     if from_copy == empty {
         free(to_copy as *mut U8)
@@ -518,7 +518,7 @@ pub fn rename_file(from: String, to: String) -> Result[Void, IoError] {
 /// on failure. The parent must already exist: this does not create intermediate
 /// directories.
 pub fn create_dir(path: String) -> Result[Void, IoError] {
-    let path_copy = w_string(path)
+    let path_copy = w_path(path)
     let empty: *mut U16 = none
     if path_copy == empty {
         return Result.Err(IoError.CreateDir)
@@ -534,7 +534,7 @@ pub fn create_dir(path: String) -> Result[Void, IoError] {
 /// Removes the empty directory `path`. `Ok(())` on success,
 /// `Err(IoError.RemoveDir)` on failure.
 pub fn remove_dir(path: String) -> Result[Void, IoError] {
-    let path_copy = w_string(path)
+    let path_copy = w_path(path)
     let empty: *mut U16 = none
     if path_copy == empty {
         return Result.Err(IoError.RemoveDir)
@@ -655,6 +655,182 @@ fn w_string(text: String) -> *mut U16 {
     let written: Int = MultiByteToWideChar(65001, 0, base, length, raw, units)
     let stop: *mut U16 = unsafe {
         raw + written
+    }
+    unsafe {
+        *stop = 0;
+    }
+    return raw
+}
+
+/// The prefix `w_path` must prepend to `text`, in UTF-16 units, or `0` when
+/// `text` goes to the wide entry points unchanged. The extended-length prefix
+/// (`\\?\`) is what lifts the 260 character `MAX_PATH` limit on the Win32 APIs
+/// behind the `_w` CRT entry points, but it also turns off path normalization,
+/// so it is only added to absolute paths long enough to trip the limit:
+/// drive-rooted paths get `\\?\` (4 units) and UNC paths (`\\server\share\...`)
+/// get `\\?\UNC\` with the two leading separators dropped (8 units). A path
+/// that already carries a `\\?\` or `\\.\` prefix is left alone: prefixing it
+/// again would produce `\\?\\\?\...`, which Win32 rejects. Everything shorter
+/// than 240 bytes stays exactly as it was, including every relative path.
+fn extended_prefix_units(text: String) -> Int {
+    let length: Int = text.len()
+    if length < 240 {
+        return 0
+    }
+    let first: Int = unwrap_or(text.byte_at(0), 0 - 1)
+    let second: Int = unwrap_or(text.byte_at(1), 0 - 1)
+    if is_separator_byte(first) && is_separator_byte(second) {
+        let third: Int = unwrap_or(text.byte_at(2), 0 - 1)
+        if third == 63 {
+            return 0
+        }
+        if third == 46 {
+            return 0
+        }
+        return 8
+    }
+    if is_ascii_letter_byte(first) {
+        let colon: Int = unwrap_or(text.byte_at(1), 0 - 1)
+        let third: Int = unwrap_or(text.byte_at(2), 0 - 1)
+        if colon == 58 && is_separator_byte(third) {
+            return 4
+        }
+    }
+    return 0
+}
+
+/// ASCII `A`-`Z` or `a`-`z`: the drive letter test in `extended_prefix_units`.
+fn is_ascii_letter_byte(value: Int) -> Bool {
+    if value >= 65 && value <= 90 {
+        return true
+    }
+    if value >= 97 && value <= 122 {
+        return true
+    }
+    return false
+}
+
+/// Writes the prefix of `units` UTF-16 units into a block that already has room
+/// for it. `units` is only ever 4 or 8 (`0` means "no prefix" and leaves the
+/// block untouched). The prefix is ASCII, so it is written a UTF-16 code unit
+/// at a time: that keeps `w_path`'s conversion start position exact without a
+/// second copy or an array literal.
+fn write_extended_prefix(raw: *mut U16, units: Int) {
+    if units >= 4 {
+        let backslash: U16 = 92 as U16
+        let question: U16 = 63 as U16
+        let slot0: *mut U16 = raw
+        let slot1: *mut U16 = unsafe {
+            raw + 1
+        }
+        let slot2: *mut U16 = unsafe {
+            raw + 2
+        }
+        let slot3: *mut U16 = unsafe {
+            raw + 3
+        }
+        unsafe {
+            *slot0 = backslash;
+        }
+        unsafe {
+            *slot1 = backslash;
+        }
+        unsafe {
+            *slot2 = question;
+        }
+        unsafe {
+            *slot3 = backslash;
+        }
+    }
+    if units == 8 {
+        let upper_u: U16 = 85 as U16
+        let upper_n: U16 = 78 as U16
+        let upper_c: U16 = 67 as U16
+        let slot4: *mut U16 = unsafe {
+            raw + 4
+        }
+        let slot5: *mut U16 = unsafe {
+            raw + 5
+        }
+        let slot6: *mut U16 = unsafe {
+            raw + 6
+        }
+        let slot7: *mut U16 = unsafe {
+            raw + 7
+        }
+        unsafe {
+            *slot4 = upper_u;
+        }
+        unsafe {
+            *slot5 = upper_n;
+        }
+        unsafe {
+            *slot6 = upper_c;
+        }
+        unsafe {
+            *slot7 = backslash;
+        }
+    }
+}
+
+/// Converts the `/` separators of a prefixed path in place. Ordinary Win32
+/// paths accept `/` and `\\` alike, but the `\\?\` form reads every remaining
+/// character literally, so a path that used to work with `/` would become an
+/// invalid one once extended. Rewriting the separators is what Rust's
+/// `std::fs` does when it builds a verbatim path; here it runs once over the
+/// block `w_path` just converted, so only prefixed paths pay for it.
+fn normalize_extended_separators(target: *mut U16, units: Int) {
+    let backslash: U16 = 92 as U16
+    var index: Int = 0
+    while index < units {
+        let slot: *mut U16 = unsafe {
+            target + index
+        }
+        let value: U16 = unsafe {
+            *slot
+        }
+        let widened: Int = value as Int
+        if widened == 47 {
+            unsafe {
+                *slot = backslash;
+            }
+        }
+        index = index + 1
+    }
+}
+
+/// `w_string` plus the extended-length prefix for long absolute paths: the one
+/// conversion every path-taking entry point in this package uses. The rule is
+/// in `extended_prefix_units`; a UNC path loses its two leading separators
+/// because the `\\?\UNC\` prefix ends in a separator of its own.
+fn w_path(text: String) -> *mut U16 {
+    let length: Int = text.len()
+    let base: *const U8 = text.cell()
+    let prefix: Int = extended_prefix_units(text)
+    var skip: Int = 0
+    if prefix == 8 {
+        skip = 2
+    }
+    let source_length: Int = length - skip
+    let units: Int = prefix + source_length + 1
+    let raw: *mut U16 = malloc(units * 2) as *mut U16
+    let empty: *mut U16 = none
+    if raw == empty {
+        return raw
+    }
+    write_extended_prefix(raw, prefix)
+    let target: *mut U16 = unsafe {
+        raw + prefix
+    }
+    let source: *const U8 = unsafe {
+        base + skip
+    }
+    let written: Int = MultiByteToWideChar(65001, 0, source, source_length, target, source_length + 1)
+    if prefix != 0 {
+        normalize_extended_separators(target, written)
+    }
+    let stop: *mut U16 = unsafe {
+        target + written
     }
     unsafe {
         *stop = 0;
@@ -1065,7 +1241,7 @@ impl AsyncFile {
 pub fn async_open(path: String, mode: OpenMode) -> Result[AsyncFile, IoError] {
     let empty: *mut U8 = none
     let no_units: *mut U16 = none
-    let path_copy = w_string(path)
+    let path_copy = w_path(path)
     if path_copy == no_units {
         return Result.Err(IoError.Open)
     }
