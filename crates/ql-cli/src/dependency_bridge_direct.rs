@@ -1,19 +1,18 @@
-//! The startup-path entry points of the dependency bridge, one per edition.
+//! The two startup-path editions of the direct dependency bridge, as sinks.
 //!
 //! S1-S3 moved the install sequence into `bridge_system_call`; S4 moved the
-//! *calls* onto one [`BridgeInstallSite`] per startup path. This module is now
-//! only the transitional shell S5 deletes: each function builds its edition's
-//! sink and one site, then installs -- it does not render, accumulate or join
-//! anything itself.
+//! *calls* onto one `BridgeInstallSite` per startup path; S5 removed the last
+//! transitional shells, so every startup path now builds its edition's sink and
+//! one site itself (`project_target_build_prep`, `check_files_context`,
+//! `cli_analysis`). This module therefore owns no install entry point: it only
+//! supplies the reporting and the quiet renderer sets. The install sequence,
+//! requirement accumulation and declaration join stay in `bridge_system_call`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::bridge_system_call::{
-    BridgeInstallEdition, BridgeInstallSink, BridgeInstallSite, NameRequirements,
-};
+use crate::bridge_system_call::{BridgeInstallSink, NameRequirements};
 use crate::build_plan::PrepareProjectTargetBuildError;
-use crate::build_source_rewrites::RenderedDependencyBridgeItems;
 use crate::dependency_bridge_builtin_method_forwarders::{
     RenderedDependencyExtendMethodForwarders, render_direct_dependency_extend_method_forwarders,
     render_direct_dependency_extend_method_forwarders_quiet,
@@ -56,10 +55,39 @@ use crate::dependency_bridge_trait_default_methods::{
 /// 是调用方从「本单元源码之外」收集来的类型需求：test 单元镜像
 /// package-under-test 自己的声明时，被镜像声明的字段类型可能只出现在依赖包里，
 /// 这些名字不会出现在本单元源码里，所以只能由调用方交给 sink（S3）。
-struct ReportingBridgeSink<'a> {
+pub(crate) struct ReportingBridgeSink<'a> {
     command_label: &'a str,
     report_failure: bool,
     extra_type_requirements: Option<&'a NameRequirements>,
+}
+
+impl<'a> ReportingBridgeSink<'a> {
+    /// The plain reporting edition: `ql build` and `ql run`, whose unit seeds no
+    /// type requirements from outside its own source.
+    pub(crate) fn new(command_label: &'a str, report_failure: bool) -> Self {
+        Self {
+            command_label,
+            report_failure,
+            extra_type_requirements: None,
+        }
+    }
+
+    /// The `ql test` reporting edition: its unit mirrors package-under-test
+    /// declarations, so the caller hands over the type requirements those copied
+    /// declarations name. The installer merges them exactly like the bridge's own
+    /// requirement map (after the value declarations, before the function
+    /// forwarders' requirements).
+    pub(crate) fn with_requirements(
+        command_label: &'a str,
+        report_failure: bool,
+        extra_type_requirements: &'a NameRequirements,
+    ) -> Self {
+        Self {
+            command_label,
+            report_failure,
+            extra_type_requirements: Some(extra_type_requirements),
+        }
+    }
 }
 
 impl BridgeInstallSink for ReportingBridgeSink<'_> {
@@ -197,7 +225,7 @@ impl BridgeInstallSink for ReportingBridgeSink<'_> {
 /// error the analysis paths already propagate; it also never seeds extra type
 /// requirements, because no caller in this edition copies a unit's own
 /// declarations -- the trait's default empty requirements say exactly that.
-struct QuietBridgeSink;
+pub(crate) struct QuietBridgeSink;
 
 impl BridgeInstallSink for QuietBridgeSink {
     type Error = PrepareProjectTargetBuildError;
@@ -292,63 +320,6 @@ impl BridgeInstallSink for QuietBridgeSink {
             required_types_by_module_path,
         )
     }
-}
-
-pub(crate) fn render_direct_dependency_bridge_items(
-    command_label: &str,
-    manifest_path: &Path,
-    source: &str,
-    report_failure: bool,
-) -> Result<RenderedDependencyBridgeItems, u8> {
-    render_direct_dependency_bridge_items_with_requirements(
-        command_label,
-        manifest_path,
-        source,
-        &BTreeMap::new(),
-        report_failure,
-    )
-}
-
-/// Renders the direct dependency bridge, seeded with type requirements the
-/// caller derives from sources other than the compiled unit.
-///
-/// The package-under-test bridge copies declarations of the package's own types
-/// into the test unit, and a copied declaration's field may name a type that is
-/// not mentioned in the test source at all (`Vec` used only inside a copied
-/// struct's field). Those declarations still need the dependency's extern type
-/// declaration in the unit, so the caller collects the field-type leaves and
-/// hands them over as the sink's `extra_type_requirements` (keyed exactly like
-/// the bridge's own requirement map: owner module path to type names). S3 把这份
-/// 需求从安装入口的参数改成 sink 输入，安装序列本身不再关心它来自哪条路径。
-pub(crate) fn render_direct_dependency_bridge_items_with_requirements(
-    command_label: &str,
-    manifest_path: &Path,
-    source: &str,
-    extra_type_requirements: &BTreeMap<Vec<String>, BTreeSet<String>>,
-    report_failure: bool,
-) -> Result<RenderedDependencyBridgeItems, u8> {
-    let sink = ReportingBridgeSink {
-        command_label,
-        report_failure,
-        extra_type_requirements: Some(extra_type_requirements),
-    };
-    // S4：启动路径只构造一次 site（edition + 本单元），安装序列由 site 转发一次。
-    // S5 会删掉这层过渡壳，让 `build` / `run` / `test` 的 prep 层直接构造 sink/site。
-    BridgeInstallSite::new(
-        &sink,
-        BridgeInstallEdition::Reporting,
-        manifest_path,
-        source,
-    )
-    .install()
-}
-
-pub(crate) fn render_direct_dependency_bridge_items_quiet(
-    manifest_path: &Path,
-    source: &str,
-) -> Result<RenderedDependencyBridgeItems, PrepareProjectTargetBuildError> {
-    let sink = QuietBridgeSink;
-    BridgeInstallSite::new(&sink, BridgeInstallEdition::Quiet, manifest_path, source).install()
 }
 
 #[cfg(test)]

@@ -30,8 +30,9 @@ use ql_project::{
     ProjectManifest, WorkspaceBuildTargets, discover_workspace_build_targets, load_project_manifest,
 };
 
+use crate::bridge_system_call::{BridgeInstallEdition, BridgeInstallSite};
 use crate::build_source_rewrites::render_local_generic_function_specializations;
-use crate::dependency_bridge_direct::render_direct_dependency_bridge_items_quiet;
+use crate::dependency_bridge_direct::QuietBridgeSink;
 use crate::dependency_bridge_package_under_test::render_package_under_test_bridge_items;
 
 /// Label the bridge renderers report under when they have to report. File-mode
@@ -69,9 +70,15 @@ impl CheckFilePackageContext {
     /// package-under-test bridge on top of the dependency bridge every file of
     /// the package gets.
     pub(crate) fn bridged_source(&self, file: &Path, source: &str) -> Option<String> {
-        let mut items =
-            render_direct_dependency_bridge_items_quiet(&self.manifest.manifest_path, source)
-                .ok()?;
+        let sink = QuietBridgeSink;
+        let mut items = BridgeInstallSite::new(
+            &sink,
+            BridgeInstallEdition::Quiet,
+            &self.manifest.manifest_path,
+            source,
+        )
+        .install()
+        .ok()?;
         items.append_items(render_local_generic_function_specializations(source));
 
         if self.is_package_test_file(file)

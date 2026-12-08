@@ -89,12 +89,15 @@ pub(crate) fn analysis_override_source(
     .flatten();
     let effective = merged.as_deref().unwrap_or(source);
 
-    let mut bridge_items =
-        crate::dependency_bridge_direct::render_direct_dependency_bridge_items_quiet(
-            manifest_path,
-            effective,
-        )
-        .ok()?;
+    let sink = crate::dependency_bridge_direct::QuietBridgeSink;
+    let mut bridge_items = crate::bridge_system_call::BridgeInstallSite::new(
+        &sink,
+        crate::bridge_system_call::BridgeInstallEdition::Quiet,
+        manifest_path,
+        effective,
+    )
+    .install()
+    .ok()?;
     bridge_items.append_items(
         crate::build_source_rewrites::render_local_generic_function_specializations(effective),
     );

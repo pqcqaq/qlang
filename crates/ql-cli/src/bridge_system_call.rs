@@ -25,14 +25,12 @@
 //! eight different input and output types; a `Box<dyn Any>`-style registry would
 //! move those type checks from compile time to run time for no gain.
 //!
-//! S4 converges the *callers* on [`BridgeInstallSite`]: every startup path builds
-//! one site -- its sink, its [`BridgeInstallEdition`], and the unit it installs --
-//! and calls [`BridgeInstallSite::install`] once. The three transitional shells in
-//! `dependency_bridge_direct` and the package-under-test entry in
-//! `dependency_bridge_package_under_test_install` are now site constructions; S5
-//! deletes the shells and lets each startup path construct its sink/site
-//! explicitly. The install engine stays private to this module, so there is no
-//! second way to reach the sequence.
+//! S4 converged the *callers* on [`BridgeInstallSite`], and S5 removed the last
+//! transitional shells: every startup path -- the `ql test` prep, the quiet prep
+//! shared by json build/check/analysis, the file-mode check override, and the
+//! analysis override -- now constructs its sink and its [`BridgeInstallSite`]
+//! explicitly and calls [`BridgeInstallSite::install`] once. The install engine
+//! stays private to this module, so there is no second way to reach the sequence.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -244,10 +242,10 @@ pub(crate) trait BridgeInstallSink {
 ///
 /// This is S4's convergence point. S1-S3 made the three startup paths share one
 /// install sequence, but the direct calls into it were still spread over three
-/// places (`dependency_bridge_direct`'s reporting / quiet shells and
-/// `dependency_bridge_package_under_test_install`). Every one of them now builds
-/// a site and calls [`Self::install`], so there is one recorded call shape and
-/// one place to answer "which edition is this unit installed for?".
+/// places. Every one of them now builds a site and calls [`Self::install`], so
+/// there is one recorded call shape and one place to answer "which edition is
+/// this unit installed for?". S5 removed the last forwarding shells, so each
+/// startup path constructs its sink and site inline.
 ///
 /// The startup paths, and what each needs from the bridge:
 ///
@@ -274,9 +272,9 @@ pub(crate) trait BridgeInstallSink {
 /// * Rendering stays in the sink (the existing `render_*` / `collect_*`
 ///   functions); sequence, requirement accumulation and join stay in the (now
 ///   private) install engine below. The site copies neither.
-/// * S5 deletes `dependency_bridge_direct`'s three transitional shells and has
-///   each startup path construct its sink/site explicitly; the shells kept by S4
-///   already do nothing but "build sink + site, then install".
+/// * S5 removed `dependency_bridge_direct`'s three transitional shells: each
+///   startup path constructs its sink and site explicitly, and only the sink
+///   types remain in that module.
 pub(crate) struct BridgeInstallSite<'a, S: BridgeInstallSink> {
     /// The startup path this site installs for.
     edition: BridgeInstallEdition,

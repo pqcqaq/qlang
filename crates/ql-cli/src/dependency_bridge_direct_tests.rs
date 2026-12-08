@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
+use crate::bridge_system_call::{BridgeInstallEdition, BridgeInstallSite};
 
 struct TestDir {
     path: PathBuf,
@@ -47,8 +48,15 @@ name = "app"
     );
     let source = "fn main() -> Int { return 0 }\n";
 
-    let items = render_direct_dependency_bridge_items("ql build", &manifest_path, source, false)
-        .expect("project without direct dependencies should not render bridge items");
+    let sink = ReportingBridgeSink::new("ql build", false);
+    let items = BridgeInstallSite::new(
+        &sink,
+        BridgeInstallEdition::Reporting,
+        &manifest_path,
+        source,
+    )
+    .install()
+    .expect("project without direct dependencies should not render bridge items");
 
     assert!(items.declarations.is_empty());
     assert!(items.source_rewrites.is_empty());

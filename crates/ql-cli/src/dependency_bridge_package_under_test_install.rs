@@ -110,11 +110,13 @@ pub(crate) enum PackageUnderTestBridgeError {
 
 /// Renders every declaration the test unit needs from the package under test.
 ///
-/// This is the package-under-test counterpart of
-/// [`crate::dependency_bridge_direct::render_direct_dependency_bridge_items`]:
-/// same engine, a sink whose passes mirror the package's own modules instead of
-/// a dependency's interface. S4 起它也是同一安装点的一个 edition：调用方构造
-/// [`BridgeInstallSite`]（`PackageUnderTest`，声明顺序 drop 在最后）并安装一次。
+/// This is the package-under-test counterpart of the reporting-edition bridge
+/// ([`crate::dependency_bridge_direct::ReportingBridgeSink`]): same engine, a
+/// sink whose passes mirror the package's own modules instead of a dependency's
+/// interface. S4 起它也是同一安装点的一个 edition：调用方构造
+/// [`BridgeInstallSite`]（`PackageUnderTest`，声明顺序 drop 在最后）并安装一次；
+/// S5 删掉 reporting/quiet 的转发壳后，reporting 侧同样由 prep 层直接构造 sink
+/// 与 site。
 /// The engine's `source` parameter is only read by sinks that rewrite the
 /// consumer's source text and by the default
 /// [`BridgeInstallSink::type_renames`]; this sink does neither -- it was handed

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use ql_driver::BuildOptions;
 use ql_project::{BuildTargetKind, WorkspaceBuildTargets};
 
+use crate::bridge_system_call::{BridgeInstallEdition, BridgeInstallSite};
 use crate::build_failure_reporting::report_build_input_path_failure;
 use crate::build_outputs::project_dependency_target_build_options;
 use crate::build_plan::{
@@ -12,10 +13,7 @@ use crate::build_plan::{
 };
 use crate::build_source_rewrites::render_local_generic_function_specializations;
 use crate::cli_utils::normalize_path;
-use crate::dependency_bridge_direct::{
-    render_direct_dependency_bridge_items, render_direct_dependency_bridge_items_quiet,
-    render_direct_dependency_bridge_items_with_requirements,
-};
+use crate::dependency_bridge_direct::{QuietBridgeSink, ReportingBridgeSink};
 use crate::dependency_bridge_modules::package_under_test_imported_type_requirements;
 use crate::dependency_bridge_package_under_test::render_package_under_test_bridge_items;
 use crate::dependency_bridge_public_export_wrappers::{
@@ -118,27 +116,29 @@ pub(crate) fn prepare_project_test_target_build(
         resolve_project_build_plan_members(workspace_members, &selected_members, command_label)?;
     let additional_link_inputs =
         project_test_link_inputs(&build_plan, dependency_options, profile_overridden);
-    let extra_type_requirements = match workspace_members
-        .iter()
-        .find(|member| normalize_path(&member.member_manifest_path) == normalize_path(manifest_path))
-    {
-        Some(member) => {
-            package_under_test_imported_type_requirements(
-                command_label,
-                member,
-                &source,
-                report_failure,
-            )?
-        }
+    let extra_type_requirements = match workspace_members.iter().find(|member| {
+        normalize_path(&member.member_manifest_path) == normalize_path(manifest_path)
+    }) {
+        Some(member) => package_under_test_imported_type_requirements(
+            command_label,
+            member,
+            &source,
+            report_failure,
+        )?,
         None => std::collections::BTreeMap::new(),
     };
-    let mut bridge_items = render_direct_dependency_bridge_items_with_requirements(
+    let sink = ReportingBridgeSink::with_requirements(
         command_label,
+        report_failure,
+        &extra_type_requirements,
+    );
+    let mut bridge_items = BridgeInstallSite::new(
+        &sink,
+        BridgeInstallEdition::Reporting,
         manifest_path,
         &source,
-        &extra_type_requirements,
-        report_failure,
-    )?;
+    )
+    .install()?;
     bridge_items.append_items(render_package_under_test_bridge_items(
         command_label,
         workspace_members,
@@ -261,7 +261,10 @@ fn render_project_source_override_quiet(
     source: &str,
     include_public_function_exports: bool,
 ) -> Result<Option<String>, PrepareProjectTargetBuildError> {
-    let mut bridge_items = render_direct_dependency_bridge_items_quiet(manifest_path, source)?;
+    let sink = QuietBridgeSink;
+    let mut bridge_items =
+        BridgeInstallSite::new(&sink, BridgeInstallEdition::Quiet, manifest_path, source)
+            .install()?;
     bridge_items.append_items(render_local_generic_function_specializations(source));
     let public_function_exports = if include_public_function_exports {
         render_public_dependency_function_export_wrappers_quiet(manifest_path, source)?
@@ -279,12 +282,14 @@ fn render_project_source_override(
     include_public_function_exports: bool,
     report_failure: bool,
 ) -> Result<Option<String>, u8> {
-    let mut bridge_items = render_direct_dependency_bridge_items(
-        command_label,
+    let sink = ReportingBridgeSink::new(command_label, report_failure);
+    let mut bridge_items = BridgeInstallSite::new(
+        &sink,
+        BridgeInstallEdition::Reporting,
         manifest_path,
         source,
-        report_failure,
-    )?;
+    )
+    .install()?;
     bridge_items.append_items(render_local_generic_function_specializations(source));
     let public_function_exports = if include_public_function_exports {
         render_public_dependency_function_export_wrappers(
