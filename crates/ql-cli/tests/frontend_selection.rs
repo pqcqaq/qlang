@@ -236,7 +236,7 @@ fn build_frontend_qlf_path_must_exist() {
     let missing = temp.path().join("no-such-qlf");
     let artifact = artifact_path(&temp);
 
-    for extra in [vec!["--frontend=selfhost"], vec!["--qlf"]] {
+    for extra in [vec!["--frontend=selfhost", "--qlf"], vec!["--qlf"]] {
         let mut command = ql_command(&workspace_root);
         command.env_remove("QL_QLF");
         let mut arguments: Vec<&OsStr> = extra.iter().map(|value| OsStr::new(*value)).collect();

@@ -132,6 +132,36 @@ impl Module {
         &self.local_data
     }
 
+    /// Items in declaration order (used by the QFW encoder).
+    pub fn items(&self) -> &[Item] {
+        &self.item_data
+    }
+
+    /// Types in arena order (used by the QFW encoder).
+    pub fn types(&self) -> &[Type] {
+        &self.type_data
+    }
+
+    /// Blocks in arena order (used by the QFW encoder).
+    pub fn blocks(&self) -> &[Block] {
+        &self.block_data
+    }
+
+    /// Statements in arena order (used by the QFW encoder).
+    pub fn stmts(&self) -> &[Stmt] {
+        &self.stmt_data
+    }
+
+    /// Patterns in arena order (used by the QFW encoder).
+    pub fn patterns(&self) -> &[Pattern] {
+        &self.pattern_data
+    }
+
+    /// Expressions in arena order (used by the QFW encoder).
+    pub fn exprs(&self) -> &[Expr] {
+        &self.expr_data
+    }
+
     /// Number of items in the item arena (used by the QFW encoder).
     pub fn item_count(&self) -> usize {
         self.item_data.len()

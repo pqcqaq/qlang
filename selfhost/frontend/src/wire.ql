@@ -333,22 +333,12 @@ const ASCII_UNDERSCORE: Int = 95
 
 /// A byte-oriented QFW writer. `Line` keeps its buffer behind a record pointer,
 /// so a value copy here still appends to the same buffer.
-pub struct Wire {
-    out: Line,
-}
-
-/// A fresh, empty writer.
-pub fn wire_new() -> Wire {
-    let out: Line = line_new()
-    return Wire { out: out }
-}
-
-impl Wire {
+extend Line {
     // ---- byte primitives ------------------------------------------------
 
     /// One raw byte.
     fn u8(var self, value: Int) -> Int {
-        return self.out.byte(value & 255)
+        return self.byte(value & 255)
     }
 
     /// A little-endian `u16`.
@@ -385,7 +375,7 @@ impl Wire {
     /// A length-prefixed UTF-8 string.
     fn str_bytes(var self, text: String) -> Int {
         self.u32(text.len())
-        self.out.text(text)
+        self.text(text)
         return 0
     }
 
@@ -403,7 +393,7 @@ impl Wire {
     /// One raw string chunk, used for the payload body collected in a second
     /// writer.
     fn raw_text(var self, text: String) -> Int {
-        return self.out.text(text)
+        return self.text(text)
     }
 
     /// A byte span as `u64` start and `u64` end.
@@ -440,16 +430,6 @@ impl Wire {
         return self.u32(id)
     }
 
-    /// Number of bytes written so far.
-    fn len(&self) -> Int {
-        return self.out.len()
-    }
-
-    /// Hand the written bytes over as a caller-owned `String`.
-    fn finish(move self) -> String {
-        let out: Line = self.out
-        return out.finish()
-    }
 }
 
 /// Raw byte of `text` at `index`, `0` when out of range.
@@ -508,7 +488,7 @@ fn children_with_prefix(ast: *mut U8, id: Int, prefix: String) -> Int {
     return count
 }
 
-impl Wire {
+extend Line {
     // ---- AST subtrees kept by id (package / use / path) ------------------
 
     /// A `ql_ast::Path`: segment strings, then segment spans.
@@ -1462,7 +1442,7 @@ fn empty() -> String {
 /// Builds the HIR payload body: version, arena sizes, package/uses/diagnostics,
 /// item ids and then every arena entry in id order.
 fn hir_payload(hir: *mut U8, ast: *mut U8) -> String {
-    var writer: Wire = wire_new()
+    var writer: Line = line_new()
     writer.u16(HIR_WIRE_VERSION)
     writer.u32(hir_entry_len(hir, hir_arena_item()))
     writer.u32(hir_entry_len(hir, hir_arena_type()))
@@ -1471,12 +1451,12 @@ fn hir_payload(hir: *mut U8, ast: *mut U8) -> String {
     writer.u32(hir_entry_len(hir, hir_arena_pattern()))
     writer.u32(hir_entry_len(hir, hir_arena_expr()))
     writer.u32(hir_entry_len(hir, hir_arena_local()))
-    let package: Int = hir_module_package(hir)
-    if package < 0 {
+    let package_id: Int = hir_module_package(hir)
+    if package_id < 0 {
         writer.u8(0)
     } else {
         writer.u8(1)
-        writer.ast_package(ast, package)
+        writer.ast_package(ast, package_id)
     }
     writer.u32(hir_module_uses_count(hir))
     var index: Int = 0
@@ -1542,7 +1522,7 @@ fn hir_payload(hir: *mut U8, ast: *mut U8) -> String {
 /// the 32 raw bytes of the source digest, then the payload length and body.
 pub fn hir_qfw_file(hir: *mut U8, ast: *mut U8, source: String) -> String {
     let payload: String = hir_payload(hir, ast)
-    var writer: Wire = wire_new()
+    var writer: Line = line_new()
     writer.u8(QFW_MAGIC_0)
     writer.u8(QFW_MAGIC_1)
     writer.u8(QFW_MAGIC_2)

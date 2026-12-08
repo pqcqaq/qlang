@@ -633,7 +633,7 @@ const EXPR_SIZEOF: u8 = 23;
 const CALL_ARG_POSITIONAL: u8 = 0;
 const CALL_ARG_NAMED: u8 = 1;
 
-fn visibility_tag(visibility: Visibility) -> u8 {
+fn visibility_tag(visibility: &Visibility) -> u8 {
     match visibility {
         Visibility::Private => VISIBILITY_PRIVATE,
         Visibility::Public => VISIBILITY_PUBLIC,
@@ -642,7 +642,7 @@ fn visibility_tag(visibility: Visibility) -> u8 {
 
 /// Write a [`Visibility`] (shared with the HIR stage).
 pub fn write_visibility(writer: &mut WireWriter, visibility: &Visibility) {
-    writer.u8(visibility_tag(*visibility));
+    writer.u8(visibility_tag(visibility));
 }
 
 /// Read a [`Visibility`] (shared with the HIR stage).
@@ -1479,7 +1479,7 @@ fn read_pattern(reader: &mut WireReader<'_>) -> Result<Pattern, WireError> {
 
 fn read_pattern_inner(reader: &mut WireReader<'_>) -> Result<Pattern, WireError> {
     let span = reader.span()?;
-    let kind = match read_tag(reader, 12, "pattern")? {
+    let kind = match read_tag(reader, 13, "pattern")? {
         PATTERN_NAME => PatternKind::Name(reader.str()?),
         PATTERN_OR => PatternKind::Or(read_vec(reader, read_pattern)?),
         PATTERN_TUPLE => PatternKind::Tuple(read_vec(reader, read_pattern)?),
@@ -1814,6 +1814,13 @@ fn read_struct_literal_field(
 }
 
 // --- public entry points --------------------------------------------------
+
+/// A decoded AST payload together with the source digest from its header.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AstQfw {
+    pub source_sha256: [u8; 32],
+    pub module: Module,
+}
 
 /// Encode an AST module into a complete QFW file for the AST stage.
 ///

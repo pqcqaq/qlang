@@ -512,7 +512,7 @@ fn rejects_unknown_tags() {
     // uses. Simplest: corrupt the first item tag found by re-walking is
     // brittle, so corrupt a known tag position instead: the package tag.
     let package_tag = QFW_HEADER_LEN + 2;
-    assert_eq!(corrupted[package_tag], 2);
+    assert_eq!(corrupted[package_tag], 1);
     corrupted[package_tag] = 0xFF;
     assert!(ast_qfw_decode(&corrupted).is_err());
 }

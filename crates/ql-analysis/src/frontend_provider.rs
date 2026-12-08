@@ -305,7 +305,7 @@ fn frontend_error(message: impl Into<String>) -> Vec<Diagnostic> {
 fn internal_error(message: &str) -> Vec<Diagnostic> {
     vec![Diagnostic::error(format!("internal compiler error: {message}"))
         .with_code(FRONTEND_CODE)
-        .with_note("the self-hosted frontend and the Rust reference encoder disagree")])
+        .with_note("the self-hosted frontend and the Rust reference encoder disagree")]
 }
 
 /// Temporary directory and input metadata for one frontend run.

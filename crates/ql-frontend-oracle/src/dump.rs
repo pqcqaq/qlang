@@ -144,6 +144,7 @@ pub fn dump_file(
         Stage::Span => dump.span_stage(source),
         Stage::Ast => dump.ast_stage(source, interface),
         Stage::Hir => dump.hir_stage(source, interface),
+        Stage::Wire => panic!("wire stage is emitted as a binary QFW frame"),
         Stage::HirSchema | Stage::TokenKinds => {
             panic!("static stage `{}` must be produced by dump_static", stage.name())
         }
@@ -197,7 +198,7 @@ pub fn dump_static(stage: Stage) -> String {
             text.push_str("END\n");
             text
         }
-        Stage::Tokens | Stage::Span | Stage::Ast | Stage::Hir => {
+        Stage::Tokens | Stage::Span | Stage::Ast | Stage::Hir | Stage::Wire => {
             panic!("stage `{}` is not static", stage.name())
         }
     }

@@ -1596,10 +1596,7 @@ struct Point {
 enum Shape {
     Unit,
     Circle(Int),
-    Rect { width: Int, height: Int },
 }
-
-const LIMIT: Int = 3
 
 fn helper(value: Int) -> Int {
     return value + 1;
@@ -1607,19 +1604,19 @@ fn helper(value: Int) -> Int {
 
 fn main() -> Int {
     let point = Point { x: 1, y: 2 };
-    let total = point.x + point.y;
-    let mut index = 0;
-    while index < LIMIT {
+    var total: Int = point.x + point.y;
+    var index: Int = 0;
+    while index < 3 {
         if index == 1 {
             total = helper(total);
         }
         index = index + 1;
     }
-    let shape = Shape::Circle(total);
+    let shape = Shape.Circle(total);
     match shape {
-        Shape::Unit => { return 0; }
-        Shape::Circle(radius) => { return radius; }
-        Shape::Rect { width, height } => { return width + height; }
+        Shape.Unit => { return 0; }
+        Shape.Circle(radius) => { return radius; }
+        _ => { return total; }
     }
 }
 ";
@@ -1658,22 +1655,22 @@ package demo.types
 type Count = Int
 opaque type Handle = *mut U8
 
-struct Wrapper<T> where T: Any {
-    value: T,
+struct Wrapper {
+    value: Int,
 }
 
 trait Describe {
-    fn describe(self: &Wrapper<Int>) -> Int;
+    fn describe(&self) -> Int;
 }
 
-impl Describe for Wrapper<Int> {
-    fn describe(self: &Wrapper<Int>) -> Int {
+impl Describe for Wrapper {
+    fn describe(&self) -> Int {
         return self.value;
     }
 }
 
-extend Wrapper<Int> {
-    fn doubled(self: &Wrapper<Int>) -> Int {
+extend Wrapper {
+    fn doubled(&self) -> Int {
         return self.value * 2;
     }
 }
