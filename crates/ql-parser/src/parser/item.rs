@@ -593,7 +593,7 @@ impl Parser {
             } else {
                 let name = self.expect_ident_token("expected parameter name")?;
                 self.expect(TokenKind::Colon, "expected `:` after parameter name")?;
-                let ty = self.parse_type()?;
+                let (ty, is_borrow) = self.parse_param_type()?;
                 let default = if self.eat(TokenKind::Eq) {
                     Some(Box::new(self.parse_expr()?))
                 } else {
@@ -603,6 +603,7 @@ impl Parser {
                     name: name.text,
                     name_span: name.span,
                     ty,
+                    is_borrow,
                     default,
                 });
             }
@@ -612,6 +613,33 @@ impl Parser {
             }
         }
         Ok(params)
+    }
+
+    /// Parse a regular parameter's type, accepting the read-only borrow
+    /// spelling `x: &T`.
+    ///
+    /// The `&` is not a type constructor: there is no standalone `&T` type in
+    /// the language (and therefore no reference locals, fields or returns), so
+    /// the parameter parser strips it and reports it separately. Every other
+    /// type position rejects `&` in [`Parser::parse_type_inner`].
+    fn parse_param_type(&mut self) -> Result<(TypeExpr, bool), ()> {
+        if !self.at(TokenKind::Amp) {
+            return Ok((self.parse_type()?, false));
+        }
+        let amp_span = self.current().span;
+        self.bump();
+        let is_mut = self.eat_mut_word();
+        if is_mut {
+            self.error_at(
+                amp_span,
+                "mutable borrow types `&mut T` are not supported yet; use `&T` for a read-only borrow",
+            );
+        }
+        // Parse the underlying type either way: recovery (and the type checker)
+        // then work on a well-formed type instead of cascading over the rest of
+        // the parameter list.
+        let inner = self.parse_type()?;
+        Ok((inner, !is_mut))
     }
 
     fn parse_field_list(&mut self, allow_default: bool) -> Result<Vec<FieldDecl>, ()> {
@@ -727,6 +755,28 @@ impl Parser {
     /// Parse one type; nesting is checked by [`Parser::parse_type`].
     fn parse_type_inner(&mut self) -> Result<TypeExpr, ()> {
         let start = self.current_start();
+        if self.at(TokenKind::Amp) {
+            // `&T` is only meaningful on a parameter, where
+            // [`Parser::parse_param_type`] consumes it. Anywhere else a borrow
+            // type would name a reference value the language cannot store,
+            // pass back or return, so report it and keep the underlying type
+            // for recovery.
+            let amp_span = self.current().span;
+            self.bump();
+            let is_mut = self.eat_mut_word();
+            if is_mut {
+                self.error_at(
+                    amp_span,
+                    "mutable borrow types `&mut T` are not supported yet; use `&T` for a read-only borrow",
+                );
+            } else {
+                self.error_at(
+                    amp_span,
+                    "borrow types `&T` are only allowed on function parameters",
+                );
+            }
+            return self.parse_type();
+        }
         if self.eat(TokenKind::Star) {
             // `mut` is a contextual word, not a keyword token, so match it by text.
             let is_const = if self.eat(TokenKind::Const) {

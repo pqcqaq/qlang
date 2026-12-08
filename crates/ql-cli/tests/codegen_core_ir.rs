@@ -505,6 +505,12 @@ fn core_ir_cases() -> &'static [CoreIrCase] {
             expected_relative: "tests/codegen/pass/p2_qmark_cleanup_branch.ll",
             context: "P2 `?` cleanup branch: the question-error edge of `advance(seed)?` tests and calls `guard`'s destructor, then rebuilds `Outcome.Err(payload)` and returns, while the success edge continues to `Outcome.Ok` and destroys `guard` at scope exit; both edges carry the guard's drop glue exactly once and the error payload is moved into the rebuilt enum without a second drop",
         },
+        CoreIrCase {
+            name: "readonly_borrow_parameter_llvm_ir",
+            source_relative: "fixtures/codegen/pass/readonly_borrow_parameter.ql",
+            expected_relative: "tests/codegen/pass/readonly_borrow_parameter.ll",
+            context: "P2 `&T` read-only borrow parameters: a `&T` parameter has the `*const T` ABI (a pointer passed by value), `*value` loads the pointee with no `unsafe` block, `&local` and `&projected.field` call-site borrows take the address of the caller's storage, and forwarding a `&T` parameter copies the pointer again",
+        },
     ]
 }
 

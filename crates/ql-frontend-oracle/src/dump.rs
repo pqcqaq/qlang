@@ -500,13 +500,20 @@ impl Dump {
             ast::Param::Regular {
                 name,
                 name_span,
+                is_borrow,
                 ty,
                 default,
+                ..
             } => {
                 let extras = format!(
-                    "{}{}",
+                    "{}{}{}",
                     attr_str("name", name),
-                    self.attr_span("name_span", *name_span)
+                    self.attr_span("name_span", *name_span),
+                    if *is_borrow {
+                        attr_bool("is_borrow", true)
+                    } else {
+                        String::new()
+                    }
                 );
                 self.node(path, "ParamRegular", *name_span, &extras);
                 let child = format!("{}.ty", path);
@@ -1348,9 +1355,14 @@ impl Dump {
         match param {
             hir::Param::Regular(regular) => {
                 let extras = format!(
-                    "{}{}",
+                    "{}{}{}",
                     attr_str("name", &regular.name),
-                    self.attr_span("name_span", regular.name_span)
+                    self.attr_span("name_span", regular.name_span),
+                    if regular.is_borrow {
+                        attr_bool("is_borrow", true)
+                    } else {
+                        String::new()
+                    }
                 );
                 self.node(path, "ParamRegular", regular.name_span, &extras);
                 let child = format!("{}.ty", path);
@@ -2578,6 +2590,7 @@ SCHEMA group="Param" variant="Receiver" payload="ReceiverParam"
 SCHEMA group="RegularParam" field="name" type="String"
 SCHEMA group="RegularParam" field="name_span" type="Span"
 SCHEMA group="RegularParam" field="ty" type="TypeId"
+SCHEMA group="RegularParam" field="is_borrow" type="bool"
 SCHEMA group="RegularParam" field="default" type="Option<ExprId>"
 SCHEMA group="ReceiverParam" field="kind" type="ReceiverKind"
 SCHEMA group="ReceiverParam" field="span" type="Span"

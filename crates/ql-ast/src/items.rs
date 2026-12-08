@@ -90,6 +90,11 @@ pub enum Param {
         name: String,
         name_span: Span,
         ty: TypeExpr,
+        /// `x: &T` — a read-only borrow parameter. The borrow is not part of
+        /// `ty`: there is no standalone `&T` type form yet, so the parameter
+        /// parser strips the `&` here and HIR re-spells the parameter type as a
+        /// `*const T` pointer (the ABI and lowering of a raw pointer).
+        is_borrow: bool,
         /// Constant expression evaluated at each call site that omits the
         /// argument. `None` means the argument is required.
         default: Option<Box<Expr>>,

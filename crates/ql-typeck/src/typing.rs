@@ -188,6 +188,15 @@ struct Checker<'a> {
     /// `call_type_arguments` 一样只在全部长度参数都推断出来时记录。
     call_array_lengths: HashMap<ExprId, Vec<TyArrayLen>>,
     param_types: HashMap<ParamBinding, Ty>,
+    /// Bindings of the `&T` parameters of the function being checked.
+    ///
+    /// A borrow parameter is typed as a `*const T` pointer (that is its HIR
+    /// type and its ABI), so the parameter list alone cannot tell it apart from
+    /// a hand-written raw pointer parameter. This set is what lets the checker
+    /// grant a borrow its two privileges — reading through it without an
+    /// `unsafe` block, and being passed as a borrow at a call site — while
+    /// keeping every raw pointer rule unchanged everywhere else.
+    borrow_params: HashSet<ParamBinding>,
     self_type: Option<Ty>,
     self_is_mutable: bool,
     current_array_length_generics: HashSet<String>,
@@ -258,6 +267,7 @@ impl<'a> Checker<'a> {
             call_type_arguments: HashMap::new(),
             call_array_lengths: HashMap::new(),
             param_types: HashMap::new(),
+            borrow_params: HashSet::new(),
             self_type: None,
             self_is_mutable: false,
             current_array_length_generics: HashSet::new(),
@@ -1068,6 +1078,7 @@ impl<'a> Checker<'a> {
         let old_unsafe_depth = self.unsafe_depth;
         let old_array_length_generics = std::mem::take(&mut self.current_array_length_generics);
         let old_param_types = std::mem::take(&mut self.param_types);
+        let old_borrow_params = std::mem::take(&mut self.borrow_params);
         let old_generic_bounds = std::mem::take(&mut self.current_generic_bounds);
 
         self.self_type = self_type;
@@ -1102,6 +1113,9 @@ impl<'a> Checker<'a> {
                     let binding = ParamBinding { scope, index };
                     let ty = lower_type(self.module, self.resolution, param.ty);
                     self.param_types.insert(binding, ty);
+                    if param.is_borrow {
+                        self.borrow_params.insert(binding);
+                    }
                 }
             }
         }
@@ -1109,6 +1123,13 @@ impl<'a> Checker<'a> {
         if let Some(body) = function.body {
             self.body_depth += 1;
             let actual = self.check_block(body);
+            // A borrow has no lifetime: handing it back would let the caller
+            // keep a pointer into a place that may be gone. The value can still
+            // leave as an explicit raw pointer copy, which the language already
+            // treats as unsafe to dereference.
+            if let Some(tail) = self.module.block(body).tail {
+                self.reject_borrow_escape(tail, "borrow returned here");
+            }
             self.body_depth -= 1;
             let expected_return = self.current_return.clone();
             let body_flow = self.block_flow(body);
@@ -1143,6 +1164,7 @@ impl<'a> Checker<'a> {
         self.unsafe_depth = old_unsafe_depth;
         self.current_array_length_generics = old_array_length_generics;
         self.param_types = old_param_types;
+        self.borrow_params = old_borrow_params;
         self.current_generic_bounds = old_generic_bounds;
     }
 
@@ -1392,6 +1414,7 @@ impl<'a> Checker<'a> {
                     .map(|expr_id| {
                         // 返回句柄是所有权转移（T-08）。
                         self.note_task_handle_escape(expr_id);
+                        self.reject_borrow_escape(expr_id, "borrow returned here");
                         self.check_expr(expr_id, expected_return.as_ref())
                     })
                     .unwrap_or_else(void_ty);
@@ -2084,11 +2107,16 @@ impl<'a> Checker<'a> {
             }
             ql_ast::UnaryOp::Deref => {
                 let operand_ty = self.check_expr(operand, None);
-                if !self.require_unsafe_context(
-                    expr_id,
-                    "dereferencing a raw pointer requires an `unsafe` block",
-                    "raw pointer dereference here",
-                ) {
+                // Reading through a `&T` parameter is the whole point of the
+                // borrow, and it is read-only by construction, so it does not
+                // need the `unsafe` block a hand-written raw pointer does.
+                if !self.is_borrow_param_expr(operand)
+                    && !self.require_unsafe_context(
+                        expr_id,
+                        "dereferencing a raw pointer requires an `unsafe` block",
+                        "raw pointer dereference here",
+                    )
+                {
                     return Ty::Unknown;
                 }
                 match self.transparent_value_ty(&operand_ty) {
@@ -2219,6 +2247,113 @@ impl<'a> Checker<'a> {
             Some(ValueResolution::SelfValue) => !self.self_is_mutable,
             _ => true,
         }
+    }
+
+    /// Type one call argument whose parameter is declared `x: &T`.
+    ///
+    /// A borrow parameter is stored as a `*const T` pointer — that is its HIR
+    /// type and its ABI — but the call site spells the argument as the borrow
+    /// `&value`. The borrow does not need the `unsafe` block a hand-written raw
+    /// pointer does: `&T` values can only be passed on to other `&T`
+    /// parameters, never stored in a local, field, container or return value,
+    /// so a borrow never outlives the call it is created for.
+    fn check_borrow_argument(&mut self, expr_id: ExprId, expected: &Ty) -> Ty {
+        let borrow_operand = match &self.module.expr(expr_id).kind {
+            ExprKind::Unary {
+                op: ql_ast::UnaryOp::AddressOf,
+                expr: operand,
+            } => Some(*operand),
+            _ => None,
+        };
+        let Some(operand) = borrow_operand else {
+            // Not a fresh borrow: the argument must already be a value of the
+            // parameter's pointer type (forwarding a `&T` parameter, or a raw
+            // pointer produced inside an `unsafe` block).
+            let actual = self.check_expr(expr_id, Some(expected));
+            if !actual.is_unknown() && !self.value_compatible(expected, &actual) {
+                let expected_ty = self
+                    .value_pointer(expected)
+                    .map(|(_, pointee)| format!("&{pointee}"))
+                    .unwrap_or_else(|| expected.to_string());
+                self.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "expected a borrow `{expected_ty}` for this argument, found `{actual}`"
+                    ))
+                    .with_label(
+                        Label::new(self.module.expr(expr_id).span)
+                            .with_message("argument passed here"),
+                    ),
+                );
+            }
+            return actual;
+        };
+
+        let operand_ty = self.check_expr(operand, None);
+        // The parameter type is the raw pointer the borrow lowers to; its
+        // pointee is the type the caller's place has to have.
+        let Some((_, pointee)) = self.value_pointer(expected) else {
+            return Ty::Unknown;
+        };
+        if !self.address_of_place(operand) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "cannot borrow this expression; only local bindings, and fields or elements projected from them, can be borrowed"
+                        .to_string(),
+                )
+                .with_label(
+                    Label::new(self.module.expr(expr_id).span)
+                        .with_message("borrow argument here"),
+                ),
+            );
+            return Ty::Unknown;
+        }
+        if !operand_ty.is_unknown() && !self.value_compatible(&pointee, &operand_ty) {
+            self.report_type_mismatch_expr(Some(operand), &pointee, &operand_ty, "borrowed value");
+        }
+        let borrowed = if operand_ty.is_unknown() {
+            pointee
+        } else {
+            operand_ty
+        };
+        // A borrow is always read-only, even when it borrows a `var` local, so
+        // the pointer the checker records is `*const`.
+        let ty = Ty::Pointer {
+            is_const: true,
+            inner: Box::new(borrowed),
+        };
+        self.expr_types.insert(expr_id, ty.clone());
+        ty
+    }
+
+    /// Whether `expr_id` names a `&T` parameter binding of the enclosing function.
+    fn is_borrow_param_expr(&self, expr_id: ExprId) -> bool {
+        if !matches!(self.module.expr(expr_id).kind, ExprKind::Name(_)) {
+            return false;
+        }
+        matches!(
+            self.resolution.expr_resolution(expr_id),
+            Some(ValueResolution::Param(binding)) if self.borrow_params.contains(binding)
+        )
+    }
+
+    /// Reject handing a borrow parameter back to the caller.
+    ///
+    /// There is no lifetime system, so a returned `&T` could outlive the place
+    /// it borrows. Only the direct return of the parameter is diagnosed: a copy
+    /// of the pointer can still escape as a raw pointer value, which the
+    /// language already puts on the same (unsafe to dereference) footing as any
+    /// other raw pointer.
+    fn reject_borrow_escape(&mut self, expr_id: ExprId, context: &str) {
+        if !self.is_borrow_param_expr(expr_id) {
+            return;
+        }
+        self.diagnostics.push(
+            Diagnostic::error(
+                "cannot return a borrow; borrow parameters are only valid for the duration of the call"
+                    .to_string(),
+            )
+            .with_label(Label::new(self.module.expr(expr_id).span).with_message(context.to_string())),
+        );
     }
 
     fn check_negation(&mut self, expr_id: ExprId, operand: ExprId, expected: Option<&Ty>) -> Ty {
@@ -5542,6 +5677,7 @@ impl<'a> Checker<'a> {
                         name: None,
                         ty,
                         has_default: false,
+                        is_borrow: false,
                     })
                     .collect(),
                 ret: ret.as_ref().clone(),
@@ -5628,14 +5764,19 @@ impl<'a> Checker<'a> {
                 let CallArg::Positional(arg_expr) = arg else {
                     return None;
                 };
-                let actual = self.check_expr(*arg_expr, Some(&param.ty));
-                self.report_type_mismatch_or_valueless(
-                    *arg_expr,
-                    &param.ty,
-                    &actual,
-                    "call argument",
-                    payload_argument,
-                );
+                let actual = if param.is_borrow {
+                    self.check_borrow_argument(*arg_expr, &param.ty)
+                } else {
+                    let actual = self.check_expr(*arg_expr, Some(&param.ty));
+                    self.report_type_mismatch_or_valueless(
+                        *arg_expr,
+                        &param.ty,
+                        &actual,
+                        "call argument",
+                        payload_argument,
+                    );
+                    actual
+                };
                 actual_types.push(actual);
             }
             while actual_types.len() < signature.params.len() {
@@ -5682,14 +5823,19 @@ impl<'a> Checker<'a> {
 
             seen.insert(name.clone());
             let param_ty = signature.params[index].ty.clone();
-            let actual = self.check_expr(*value, Some(&param_ty));
-            self.report_type_mismatch_or_valueless(
-                *value,
-                &param_ty,
-                &actual,
-                "named call argument",
-                payload_argument,
-            );
+            let actual = if signature.params[index].is_borrow {
+                self.check_borrow_argument(*value, &param_ty)
+            } else {
+                let actual = self.check_expr(*value, Some(&param_ty));
+                self.report_type_mismatch_or_valueless(
+                    *value,
+                    &param_ty,
+                    &actual,
+                    "named call argument",
+                    payload_argument,
+                );
+                actual
+            };
             actual_types[index] = actual;
         }
 
@@ -6324,6 +6470,7 @@ impl<'a> Checker<'a> {
                 .map(|&type_id| SignatureParam {
                     name: None,
                     has_default: false,
+                    is_borrow: false,
                     ty: substitute_generic_ty(
                         lower_type(self.module, self.resolution, type_id),
                         &substitutions,
@@ -8706,6 +8853,7 @@ impl Signature {
                         name: Some(param.name.clone()),
                         ty: lower_type(module, resolution, param.ty),
                         has_default: param.default.is_some(),
+                        is_borrow: param.is_borrow,
                     }),
                     Param::Receiver(_) => None,
                 })
@@ -8722,6 +8870,10 @@ pub(crate) struct SignatureParam {
     name: Option<String>,
     pub(crate) ty: Ty,
     pub(crate) has_default: bool,
+    /// The parameter is declared `x: &T`: its `ty` is a `*const T` pointer, but
+    /// the call site passes the borrow `&value` instead of a pointer value, and
+    /// it must be checked accordingly (see [`Checker::check_borrow_argument`]).
+    is_borrow: bool,
 }
 
 /// Where a function declaration can be called from, which decides whether its

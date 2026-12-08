@@ -118,11 +118,29 @@ impl Lowerer {
                 name,
                 name_span,
                 ty,
+                is_borrow,
                 default,
             } => Param::Regular(RegularParam {
                 name: name.clone(),
                 name_span: *name_span,
-                ty: self.lower_type_expr(ty),
+                ty: if *is_borrow {
+                    // `&T` has no HIR type of its own: a borrow parameter is a
+                    // read-only pointer, which is both the ABI the backend
+                    // already lowers for `*const T` and the access it can
+                    // enforce (writes through a const pointer are rejected).
+                    let inner = self.lower_type_expr(ty);
+                    let span = ty.span;
+                    self.module.alloc_type(Type {
+                        span,
+                        kind: TypeKind::Pointer {
+                            is_const: true,
+                            inner,
+                        },
+                    })
+                } else {
+                    self.lower_type_expr(ty)
+                },
+                is_borrow: *is_borrow,
                 default: default.as_deref().map(|expr| self.lower_expr(expr)),
             }),
             ast::Param::Receiver { kind, span } => Param::Receiver(ReceiverParam {

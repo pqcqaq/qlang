@@ -280,12 +280,16 @@ pub(crate) fn format_function(
         match param {
             Param::Regular {
                 name,
+                is_borrow,
                 ty,
                 default,
                 ..
             } => {
                 format_ident(name, out);
                 out.push_str(": ");
+                if *is_borrow {
+                    out.push('&');
+                }
                 format_type(ty, out);
                 if let Some(default) = default {
                     out.push_str(" = ");

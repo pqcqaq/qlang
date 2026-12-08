@@ -222,7 +222,15 @@ pub enum Param {
 pub struct RegularParam {
     pub name: String,
     pub name_span: Span,
+    /// The parameter type as the backend sees it. A borrow parameter
+    /// (`x: &T`) is stored as a `*const T` pointer: the borrow adds no ABI of
+    /// its own, and `is_borrow` keeps the type checker able to tell it apart
+    /// from a hand-written raw pointer parameter.
     pub ty: TypeId,
+    /// `x: &T` — the parameter is a read-only borrow of the caller's place.
+    /// Only borrow parameters may be declared with `&T`; the flag never
+    /// appears on locals, fields or return types.
+    pub is_borrow: bool,
     /// Constant expression inlined at call sites that omit this argument.
     pub default: Option<ExprId>,
 }

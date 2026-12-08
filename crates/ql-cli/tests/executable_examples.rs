@@ -899,6 +899,16 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/185_sync_nested_scope_inner_first_drop.ql",
             expected_exit: 42,
         },
+        // P2 readonly borrow parameters: `&T` is the raw pointer ABI under a
+        // read-only name, so `sum(&base, &base)` reads the caller's storage
+        // through `*value` and `forward(&base)` forwards the borrow. A
+        // regression in the pointer ABI, the deref load or the call lowering
+        // changes the sum away from 63.
+        ExecutableExampleCase {
+            name: "sync_readonly_borrow_parameter",
+            source_relative: "ramdon_tests/executable_examples/186_sync_readonly_borrow_parameter.ql",
+            expected_exit: 63,
+        },
     ];
 
     assert_example_cases_run(
