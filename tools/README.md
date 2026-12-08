@@ -5,7 +5,7 @@
 
 B1 当前状态（2026-12-08，B42 验收）：两侧实现都已落地——Rust 侧 oracle
 （S0，dev-only crate `ql-frontend-oracle`）与 Qlang 侧 `qlf`（S2/S3）均已实现，
-tokens/span/ast/hir 四阶段逐字节对齐，T4 全量 **3608/3608**（902 文件 × 4）
+tokens/span/ast/hir 四阶段逐字节对齐，T4 全量 **3616/3616**（904 文件 × 4）
 通过、known-diff 为空。前端相关的验收已固化为 cargo 回归（见 §7）：
 `ql test selfhost/frontend` **12/12**、`ql test stdlib` **40/40**。
 `frontend-diff.ps1` 仍是重跑全量差分、`-CheckOnly` 结构核查与 `-Update`
@@ -15,8 +15,8 @@ tokens/span/ast/hir 四阶段逐字节对齐，T4 全量 **3608/3608**（902 文
 
 | 文件 | 作用 |
 |---|---|
-| `frontend-corpus.txt` | 冻结语料清单：902 行 `<tier>\t<repo 相对路径>`（880 `.ql` + 22 `.qi`），**只能**由脚本 `-Update` 从 `git ls-files` 实测重生成 |
-| `frontend-corpus.lock` | 内容锁：902 行 `<sha256>  <path>`（小写 hex、两个空格、按路径 ordinal 升序），防止语料被静默改动 |
+| `frontend-corpus.txt` | 冻结语料清单：904 行 `<tier>\t<repo 相对路径>`（882 `.ql` + 22 `.qi`），**只能**由脚本 `-Update` 从 `git ls-files` 实测重生成 |
+| `frontend-corpus.lock` | 内容锁：904 行 `<sha256>  <path>`（小写 hex、两个空格、按路径 ordinal 升序），防止语料被静默改动 |
 | `frontend-diff.ps1` | 差分 harness（PowerShell 7.2+；从 Windows PowerShell 5.1 启动时自动转交 `pwsh`） |
 | `frontend-diff-known.txt` | **唯一**允许的差异豁免通道（plan §4.5），由 lead 批准；B1 收尾时必须为空（当前只有注释头） |
 
@@ -29,10 +29,10 @@ tokens/span/ast/hir 四阶段逐字节对齐，T4 全量 **3608/3608**（902 文
 |---|---|---|---|
 | T0 | `fixtures/parser/{pass,fail}/`、`selfhost/frontend/` | 31 | 3 pass + 3 fail + 25（`selfhost/frontend/src/` 13 个 + `tests/` 12 个） |
 | T1 | `tests/ui/` | 59 | UI/错误信息快照用例 |
-| T2 | `fixtures/`、`tests/ffi/` 等 | 302 | 238 + 17 + 2 + 28 + 12（`fixtures/fmt/` 为 plan §4.4 未列出、按 codegen 归层） |
+| T2 | `fixtures/`、`tests/ffi/` 等 | 303 | 239 + 17 + 2 + 28 + 12（`fixtures/fmt/` 为 plan §4.4 未列出、按 codegen 归层；P2 G7b 新增 1 对 fixture） |
 | T3 | `stdlib/packages/`、`stdlib/examples/`、`examples/`、`tests/ffi/`、所有 `.qi` | 104 | 82 `.ql`（`stdlib/packages` 59 + `stdlib/examples` 4 + `examples` 15 + `tests/ffi` 4）+ 22 `.qi`；`tests/ffi/` 为 plan 未列出、按 stdlib/接口面归层 |
-| T4 | `ramdon_tests/`、`stdlib/` 等 | 404 | 随机 UI/代码生成语料 |
-| 合计 | | **902** | 880 `.ql` + 22 `.qi` |
+| T4 | `ramdon_tests/`、`stdlib/` 等 | 407 | 随机 UI/代码生成语料（187/188/189 三个 P2 回归例已计入） |
+| 合计 | | **904** | 882 `.ql` + 22 `.qi` |
 
 `.qi` 一律按 interface 模式（`Mode=interface`）归 T3；tier 规则集中在
 `frontend-diff.ps1` 的 `Get-TierForPath`，`-CheckOnly` 会校验清单里每一行的
@@ -40,7 +40,7 @@ tier 与规则一致、且与 `git ls-files '*.ql' '*.qi'` 的集合完全相等
 （missing/extra 都是错误）。
 
 语料口径由 DP5 定案（见 `docs/plans/2026-12-08-b1-frontend-decisions.md`）：
-902 条 = 880 `.ql` + 22 `.qi`；任何刷新仍须 lead 批准后经 `-Update -ConfirmUpdate`
+904 条 = 882 `.ql` + 22 `.qi`；任何刷新仍须 lead 批准后经 `-Update -ConfirmUpdate`
 重生成，旧口径 809/839/849/853/861/863/868/872 均已过时。
 
 语料只使用 ASCII 路径字符（`[A-Za-z0-9_./-]`）；plan DP3 决定 B1 验收排除
@@ -92,7 +92,7 @@ pwsh tools/frontend-diff.ps1 -Tier T0 -Stage all -OracleMode golden             
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `-Tier` | `T0` | `T0..T4`/`all`（T5 已废弃，不在 ValidateSet 内）；T0=31 个、T1=58、T2=302、T3=104、T4=404 |
-| `-Stage` | `tokens` | `tokens`/`span`/`ast`/`hir`/`all`；qlf 与 oracle 四阶段均已实现，`all`=tokens+span+ast+hir（T4 全量 = 902×4 = 3608 个 stage 项） |
+| `-Stage` | `tokens` | `tokens`/`span`/`ast`/`hir`/`all`；qlf 与 oracle 四阶段均已实现，`all`=tokens+span+ast+hir（T4 全量 = 904×4 = 3616 个 stage 项） |
 | `-Filter` | `*` | 对仓库相对路径做 `-like` 通配 |
 | `-Limit` | `0` | 只取前 N 个**文件**（0=不限）；stage 展开在限额之后，`-Stage all -Limit 2` = 2 文件 × 4 stage |
 | `-Jobs` | `min(8,CPU)` | 并行 worker 数；oracle 用 `cargo` 模式时强制 1 |
@@ -123,7 +123,7 @@ failures、knownExemptions、results）与 `report.md`（汇总表 + 逐文件 +
 格式：每行 `path | stage | sha256 | reason | approver`，`#` 开头为注释；文件必须是
 LF-only 无 BOM（否则按 integrity 错误处理）。
 
-* `path` 必须是冻结语料（902 条）里的仓库相对路径；`stage` 取
+* `path` 必须是冻结语料（904 条）里的仓库相对路径；`stage` 取
   `tokens|span|ast|hir`（单值，`all`/组合不合法）。
 * `sha256` 是**Qlang 侧该 dump 的 sha256**（即结果里的 `qlangSha`），不是 oracle 侧。
 * 豁免只在 path+stage+sha256 三者全部匹配时生效；sha 漂移按**错误**处理（防止旧
@@ -141,7 +141,7 @@ LF-only 无 BOM（否则按 integrity 错误处理）。
 * oracle（dev-only crate `ql-frontend-oracle`）与 qlf 侧
   `selfhost/frontend/src/{main,dump}.ql` 均已实现本文档 §3 的完整契约
   （`--stage/--root/--out/--expect`）；qlf 由构建流程产出后通过默认路径或
-  `-QlfExe` 提供。四阶段（tokens/span/ast/hir）在 T4 全量 3608/3608 上逐字节一致（2026-12-08 B42 验收），known-diff 为空。
+  `-QlfExe` 提供。四阶段（tokens/span/ast/hir）在 T4 全量 3616/3616 上逐字节一致（2026-12-08 B42 验收），known-diff 为空。
 * golden 模式（`-OracleMode golden`）是**不依赖 oracle** 的自跑基线：先
   `-UpdateGolden -ConfirmUpdate` 用 qlf 生成基线，review 后提交，之后同参数复跑
   只比 qlf 与 golden；它替代不了首次 oracle 对照，只用于回归。
@@ -149,7 +149,7 @@ LF-only 无 BOM（否则按 integrity 错误处理）。
   文件时，其余结构性检查（coverage=missing/extra、tier 规则、排序、known 引用）
   仍是 fatal，需要 lead 批准后 `-Update -ConfirmUpdate` 重生成基线。
 * 限制 1：语料/lock 是冻结基线，刷新必须 `-Update -ConfirmUpdate`；`-CheckOnly`
-  之外新增的 cargo 回归（见 §7）还把 902 / 880+22 / 各 tier 计数写成了常量，
+  之外新增的 cargo 回归（见 §7）还把 904 / 882+22 / 各 tier 计数写成了常量，
   刷新语料后必须同步改 `crates/ql-cli/tests/frontend_corpus_lock.rs` 的
   `CORPUS_LINES`/`QL_LINES`/`QI_LINES`/`TIER_COUNTS`，否则回归会失败。
 * 限制 2：Unicode 标识符按 DP3 排除在 B1 外；多字节标识符语料出现时应先决策。
@@ -164,7 +164,7 @@ B1 的手工验收已固化为三条 cargo 测试，日常只需跑这些；不�
 | 命令 | 断言 |
 |---|---|
 | `cargo test -p ql-frontend-oracle --test dump_determinism` | tokens/span/ast/hir × 4 个 T0 文件两次 dump 逐字节相同；QLFE 全 ASCII、LF-only、恰好一个结尾 LF；`FILE` 为仓库相对路径且不出现绝对路径；`META sha256` 等于输入字节 sha256 |
-| `cargo test -p ql-cli --test frontend_corpus_lock` | 语料 902 行（880 `.ql` + 22 `.qi`，T0 31/T1 59/T2 302/T3 104/T4 406）、tier 规则/排序/存在性/git 跟踪、lock 路径集与每行 sha256 全部匹配（以 `tools/frontend-corpus.txt` 为唯一事实源） |
+| `cargo test -p ql-cli --test frontend_corpus_lock` | 语料 904 行（882 `.ql` + 22 `.qi`，T0 31/T1 59/T2 303/T3 104/T4 407）、tier 规则/排序/存在性/git 跟踪、lock 路径集与每行 sha256 全部匹配（以 `tools/frontend-corpus.txt` 为唯一事实源） |
 | `cargo test -p ql-cli --test selfhost_stage_tests` | `ql test --list --json selfhost/frontend` 恰为 12 个阶段测试；`ql test --json selfhost/frontend` 12/12 全绿（无 clang 工具链时 run 用例自动 skip 并说明） |
 
-非 cargo 的验收事实（2026-12-08 B42）：`ql test selfhost/frontend` 12/12、`ql test stdlib` 40/40、全量 T4 **3608/3608**（902 文件 × 4 stage）0 差异、known-diff 空表；`ql check` baseline（`.`=338 / include-UI=432 / tests/ui=94 / codegen-fail=24 / docs=1）全 OK。
+非 cargo 的验收事实（2026-12-08 B42）：`ql test selfhost/frontend` 12/12、`ql test stdlib` 40/40、全量 T4 **3616/3616**（904 文件 × 4 stage）0 差异、known-diff 空表；`ql check` baseline（`.`=338 / include-UI=432 / tests/ui=94 / codegen-fail=24 / docs=1）全 OK。

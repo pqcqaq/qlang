@@ -316,6 +316,7 @@ T2	fixtures/codegen/pass/pointer_write_through_and_arithmetic.ql
 T2	fixtures/codegen/pass/projected_aggregate_match_catch_all.ql
 T2	fixtures/codegen/pass/projected_integer_comparison_guard_match.ql
 T2	fixtures/codegen/pass/projection_reads.ql
+T2	fixtures/codegen/pass/projection_reassign_drops_old_value.ql
 T2	fixtures/codegen/pass/qualified_struct_literal.ql
 T2	fixtures/codegen/pass/question_mark_early_return.ql
 T2	fixtures/codegen/pass/question_mark_generic_enum_early_return.ql
@@ -815,6 +816,7 @@ T4	ramdon_tests/executable_examples/183_sync_reassign_drops_old_value_once.ql
 T4	ramdon_tests/executable_examples/184_sync_question_mark_early_exit_guard_drop.ql
 T4	ramdon_tests/executable_examples/185_sync_nested_scope_inner_first_drop.ql
 T4	ramdon_tests/executable_examples/186_sync_readonly_borrow_parameter.ql
+T4	ramdon_tests/executable_examples/187_sync_projection_reassign_drops_old_value.ql
 T4	ramdon_tests/executable_examples/188_file_scope_drop_flush/src/main.ql
 T4	ramdon_tests/executable_examples/189_file_drop_releases_handle/src/main.ql
 T4	ramdon_tests/executable_examples/18_sync_match_guard_direct_calls.ql
