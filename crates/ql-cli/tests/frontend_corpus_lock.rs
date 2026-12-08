@@ -20,7 +20,7 @@
 //!   membership).
 //!
 //! At this commit `git ls-files -- '*.ql' '*.qi'` and the corpus happen to hold
-//! the same 882 paths; the per-line tracking check above keeps that honest
+//! the same 899 paths; the per-line tracking check above keeps that honest
 //! without making every future tracked `.ql` file corpus-mandatory.
 
 use std::collections::BTreeSet;
@@ -31,13 +31,13 @@ use std::process::Command;
 const CORPUS_PATH: &str = "tools/frontend-corpus.txt";
 const LOCK_PATH: &str = "tools/frontend-corpus.lock";
 
-/// Frozen corpus size (DP5: 860 `.ql` + 22 `.qi`).
-const CORPUS_LINES: usize = 882;
-const QL_LINES: usize = 860;
+/// Frozen corpus size: 877 `.ql` + 22 `.qi` (P2 regression slices).
+const CORPUS_LINES: usize = 899;
+const QL_LINES: usize = 877;
 const QI_LINES: usize = 22;
 
 /// Frozen per-tier line counts, in `T0..T4` order.
-const TIER_COUNTS: [usize; 5] = [31, 52, 297, 104, 398];
+const TIER_COUNTS: [usize; 5] = [31, 58, 302, 104, 404];
 
 struct CorpusRow {
     tier: &'static str,

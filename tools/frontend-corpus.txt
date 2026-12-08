@@ -29,7 +29,10 @@ T0	selfhost/frontend/tests/sha256_test.ql
 T0	selfhost/frontend/tests/smoke.ql
 T0	selfhost/frontend/tests/span_test.ql
 T0	selfhost/frontend/tests/token_test.ql
+T1	tests/ui/drop_destructor_called_by_name.ql
 T1	tests/ui/drop_duplicate_generic_impl.ql
+T1	tests/ui/drop_impl_generic_parameter.ql
+T1	tests/ui/drop_impl_receiver_not_move_self.ql
 T1	tests/ui/drop_move_enum_payload.ql
 T1	tests/ui/drop_move_enum_payload_generic.ql
 T1	tests/ui/drop_move_out_of_self.ql
@@ -37,6 +40,7 @@ T1	tests/ui/drop_move_self_forwarded_from_var_self.ql
 T1	tests/ui/drop_move_self_returned_from_shared_receiver.ql
 T1	tests/ui/extend_associated_function_ambiguous.ql
 T1	tests/ui/extend_builtin_duplicate_method.ql
+T1	tests/ui/extend_duplicate_method_same_block.ql
 T1	tests/ui/extend_method_not_found.ql
 T1	tests/ui/go_discard_wildcard.ql
 T1	tests/ui/go_double_join.ql
@@ -77,7 +81,9 @@ T1	tests/ui/type_invalid_struct_literal_root_no_cascade.ql
 T1	tests/ui/type_never_field.ql
 T1	tests/ui/type_never_parameter.ql
 T1	tests/ui/type_positional_after_named.ql
+T1	tests/ui/type_question_mark_different_fallible_enum.ql
 T1	tests/ui/type_question_mark_error_type_mismatch.ql
+T1	tests/ui/type_question_mark_in_infallible_function.ql
 T1	tests/ui/type_question_mark_on_plain_value.ql
 T1	tests/ui/type_unknown_enum_variant.ql
 T1	tests/ui/type_unknown_member.ql
@@ -293,6 +299,10 @@ T2	fixtures/codegen/pass/non_capturing_param_closure_build.ql
 T2	fixtures/codegen/pass/operator_protocol.ql
 T2	fixtures/codegen/pass/operator_protocol_generic.ql
 T2	fixtures/codegen/pass/overwrite_after_move.ql
+T2	fixtures/codegen/pass/p2_enum_drop_match_payload.ql
+T2	fixtures/codegen/pass/p2_qmark_cleanup_branch.ql
+T2	fixtures/codegen/pass/p2_reassign_drops_old.ql
+T2	fixtures/codegen/pass/p2_stmt_if_tail_temp.ql
 T2	fixtures/codegen/pass/pair_method_instantiations.ql
 T2	fixtures/codegen/pass/pair_method_single.ql
 T2	fixtures/codegen/pass/partial_move_drop_array_element.ql
@@ -314,6 +324,7 @@ T2	fixtures/codegen/pass/question_wrapped_nested_projected_aggregate_match_catch
 T2	fixtures/codegen/pass/question_wrapped_projected_aggregate_match_catch_all.ql
 T2	fixtures/codegen/pass/raw_pointer_heap_allocation.ql
 T2	fixtures/codegen/pass/raw_pointers.ql
+T2	fixtures/codegen/pass/readonly_borrow_parameter.ql
 T2	fixtures/codegen/pass/reassign_drop_old_value.ql
 T2	fixtures/codegen/pass/ref_mut_self_receiver_write_back.ql
 T2	fixtures/codegen/pass/ref_self_receiver_call.ql
@@ -797,6 +808,12 @@ T4	ramdon_tests/executable_examples/178_sync_question_mark_drops_owned_locals.ql
 T4	ramdon_tests/executable_examples/179_sync_extern_enum_payload_drop.ql
 T4	ramdon_tests/executable_examples/17_sync_match_guard_runtime_index_item_roots.ql
 T4	ramdon_tests/executable_examples/180_sync_if_stmt_then_temp_drop.ql
+T4	ramdon_tests/executable_examples/181_sync_enum_drop_glue_match_consumes.ql
+T4	ramdon_tests/executable_examples/182_sync_match_arm_tail_temp_drop.ql
+T4	ramdon_tests/executable_examples/183_sync_reassign_drops_old_value_once.ql
+T4	ramdon_tests/executable_examples/184_sync_question_mark_early_exit_guard_drop.ql
+T4	ramdon_tests/executable_examples/185_sync_nested_scope_inner_first_drop.ql
+T4	ramdon_tests/executable_examples/186_sync_readonly_borrow_parameter.ql
 T4	ramdon_tests/executable_examples/18_sync_match_guard_direct_calls.ql
 T4	ramdon_tests/executable_examples/19_sync_match_guard_call_projection_roots.ql
 T4	ramdon_tests/executable_examples/20_sync_match_guard_aggregate_call_args.ql
