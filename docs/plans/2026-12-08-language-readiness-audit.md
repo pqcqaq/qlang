@@ -6,10 +6,10 @@
 
 ## 1. 结论
 
-- **前端自举（B1）已达成**：`selfhost/frontend`（Qlang 写的 tokens/span/ast/hir 四阶段）在冻结语料上与 Rust oracle **逐字节一致**——**899 个文件（877 `.ql` + 22 `.qi`）× 4 阶段 = 3596 用例**（2026-12-08 B42 重建复验中，目标 0 diff / 0 known / 0 error；B38b 在 882 口径 3528/3528、B41 仅余 `&T` 两个文件 4 diff，均由 b1borrow `6cef14c1` + parser 前缀 `*`/`&` 修复 `c9822f48` 收口）。harness `tools/frontend-diff.ps1` 的 **hir stage 已接线**（不再是 unavailable stub），T0 `-Stage all` = **124/124**。
+- **前端自举（B1）已达成并复验**：`selfhost/frontend`（Qlang 写的 tokens/span/ast/hir 四阶段）在冻结语料上与 Rust oracle **逐字节一致**——**899 个文件（877 `.ql` + 22 `.qi`）× 4 阶段 = 3596/3596 PASS，diff 0 / known 0 / error 0**（2026-12-08 **B42** 重建复验，HEAD `c9822f48`，90.5s；qlf `5d139f41…`、oracle `8742d8df…`）。此前 B38b 在 882 口径 3528/3528，B41 仅余 `&T` 两个文件 4 diff，由 b1borrow `6cef14c1` + parser 前缀 `*`/`&` 修复 `c9822f48` 收口。harness `tools/frontend-diff.ps1` 的 **hir stage 已接线**，T0 `-Stage all` = **124/124**。
 - **语言能力「对 B1 够用」已证实，但「全部完善」未成立**：B2 所需的能力缺口仍有清单（§4）。P2 所有权/析构 backlog 主体已落地：P2a（枚举 drop glue，M6a `0c61131b`）、P2b（重赋值旧值析构 G7，`f6ad76b6`）、P2c/临时值析构（p2temp `b8c5c15b`）、字面量纪律与 `&T` 参数（本轮 refparam + b1borrow 已落）。剩余：G7b（projection 重赋值）、完整 trait solver、`drop` 类型复制诊断等（§4.1/§3）。
 - **真实测试已补到冻结口径**：IR golden 143 个（141 pass + 2 bare）且 codegen 注册表全部断言、无孤儿（irfixtures `a203ba8f`/irp2 `9a82d25b`）；UI 负例 **58 对**（uip2 `df7a7fa9` + uidiag 等价 `2be0dc83`）；stdlib 深测试 40/40（task-301 `55103a4d`）；自举前端测试 12/12；可执行回归 167 个（execp2 `1cbdaa11`）；cargo ql-cli 240 个测试文件（B38b 393 个测试全绿，本 worktree 零编译不复跑）。
-- **提交态复验链**：B37（main `eb40dab5`）863 口径 3452/3452；B38b（`bf28e6b9`）882 口径 3528/3528 + T0 124/124 + stdlib 40/40 + selfhost 12/12；**B42（`c9822f48`，899 口径）待复验 3596/3596**（tester 正在跑；通过后本节改为实测 PASS）。`ql check selfhost/frontend` exit 0 / 0 error（B41）。
+- **提交态复验链**：B37（main `eb40dab5`）863 口径 3452/3452；B38b（`bf28e6b9`）882 口径 3528/3528 + T0 124/124 + stdlib 40/40 + selfhost 12/12；**B42（`c9822f48`，899 口径）3596/3596 全绿 + T0 124/124 + stdlib 40/40 + selfhost 12/12 + check-baseline 全 OK**；定向 cargo `check_command` 4/4、`codegen_core_ir` 5/5、`frontend_corpus_lock` 3/3 绿（lock 已按 b1borrow 刷新，`0839dc09`）。`executable_examples` 主树唯一的 120s 锁超时在非受限 worktree 下 4/4 复现为绿（环境类，非产品问题）。
 
 ## 2. 前端四阶段对齐（B1 出口）
 
@@ -17,10 +17,10 @@
 |---|---|---|
 | tokens | oracle vs qlf stdout 逐字节 | PASS（T0 全绿；parser.ql 60s 超时问题已由 spanperf 缓存修复，0.48s） |
 | span | 同上 | PASS |
-| ast | 同上（含 `.qi` 接口形态、body-less fn span、unsafe 关键字 span、`&T` is_borrow） | PASS（AST T0 124/124，全量 B42 待复验 3596/3596） |
-| hir | 同上（item id 分配、GenericParam、guardless arm、enum extern 旗标、参数 is_borrow、长路径诊断） | PASS（**hir stage 已接线**：T0 31/31、`-Stage all` 124/124） |
+| ast | 同上（含 `.qi` 接口形态、body-less fn span、unsafe 关键字 span、`&T` is_borrow） | PASS（AST T0 124/124；B42 全量 3596/3596） |
+| hir | 同上（item id 分配、GenericParam、guardless arm、enum extern 旗标、参数 is_borrow、长路径诊断） | PASS（hir stage 已接线：T0 31/31、`-Stage all` 124/124；B42 3596/3596） |
 
-语料：**899 条**（T0 31 / T1 58 / T2 302 / T3 104 / T4 404；**877 `.ql` + 22 `.qi`**），锁文件 `tools/frontend-corpus.lock`，完整性校验 entries/hash-mismatch/missing/extra 全 0；口径由 `crates/ql-cli/tests/frontend_corpus_lock.rs` 钉住（逐行 sha256 + 分层 + 排序规则）。harness：`tools/frontend-diff.ps1`（`-Tier`/`-Stage`，hir 已接线）；**B42 全量差分目标 3596/3596**（tester 复验中）。
+语料：**899 条**（T0 31 / T1 58 / T2 302 / T3 104 / T4 404；**877 `.ql` + 22 `.qi`**），锁文件 `tools/frontend-corpus.lock`（B42 后已按 b1borrow 刷新，CheckOnly 0 drift），完整性校验 entries/hash-mismatch/missing/extra 全 0；口径由 `crates/ql-cli/tests/frontend_corpus_lock.rs` 钉住（逐行 sha256 + 分层 + 排序规则）。harness：`tools/frontend-diff.ps1`（`-Tier`/`-Stage`，hir 已接线）；**B42 全量差分 3596/3596，diff 0**。
 
 ## 3. 语言能力矩阵（B2 视角）
 
@@ -76,7 +76,7 @@
 
 | 层 | 规模 | 判据/入口 |
 |---|---|---|
-| 前端 oracle 语料 | **899 文件**（877 `.ql` + 22 `.qi`）× 4 stage = **3596 用例**；T0 124 项 | `tools/frontend-diff.ps1`，逐字节；B42 待复验 3596/3596 |
+| 前端 oracle 语料 | **899 文件**（877 `.ql` + 22 `.qi`）× 4 stage = **3596 用例**；T0 124 项 | `tools/frontend-diff.ps1`，逐字节；**B42 3596/3596 全绿** |
 | cargo 集成测试（ql-cli） | **240 个 `.rs` 测试文件**（`crates/ql-cli/tests/` 递归盘面计数，2026-12-08） | `cargo test -p ql-cli`；B38b 393 个测试全绿，本 worktree 未复跑（未实测） |
 | UI 负例 | **58 对** `.ql`+`.stderr`（2026-12-08 main 盘面计数） | `tests/ui` 逐字节 |
 | IR golden | **143 个 `.ll`**（141 pass + 2 bare） | `crates/ql-cli/tests/codegen_*`（含 `codegen_p2.rs` 9 对） |
@@ -87,11 +87,11 @@
 
 ## 6. 下一步建议（顺序，2026-12-08 夜间状态）
 
-1. **B1 收口**：B42 在 899 冻结口径复验 **3596/3596**（tester 进行中）；通过后本轮「语言能力 + 真实测试」盘点即以此文为准。
+1. **B1 收口（已达成）**：B42 在 899 冻结口径复验 **3596/3596 全绿**（diff 0 / error 0，90.5s），T0 124/124、stdlib 40/40、selfhost 12/12、check-baseline 全 OK——本轮「语言能力 + 真实测试」盘点以此文为准。
 2. **P2 收尾（B2 硬前提）**：G7b（字段/数组元素 projection 重赋值旧值析构）；字面量纪律（只读数据段）；`drop` 类型复制诊断（`c03`）。
 3. **B1.5**：S4（三入口收敛 `BridgeInstallSite`）→ S5（删过渡壳）→ S6（全量回归）；之后用自举前端替换 Rust 前端做 stage2 差分（B2 起点）。
 4. **门禁**：cargo 全量基线 + `ql test stdlib` + selfhost 12 + harness 3596 纳入本地脚本（当前无 CI；`tools/check-baseline.ps1` 已加固）。
 
 ## 7. 事实边界
 
-本文所有数字来自 tester 报告或仓库实测；`cargo test -p ql-cli` 全量基线的逐 target 计数（tester B38/B38b）未在本 worktree 复跑（零编译约束），只引用已提交的提交信息/README 记录；凡未复跑处均标「未实测」。
+本文所有数字来自 tester 报告或仓库实测：B42（HEAD `c9822f48`）的 harness 3596/3596、T0 124/124、stdlib 40/40、selfhost 12/12、check-baseline 全 OK、定向 cargo 4 个 target 均来自 tester 实测日志（`F:\qlang-patches\tester\B42\*`），lead 未在本机复跑（零编译约束）；`cargo test -p ql-cli` 全量逐 target 计数引用 B38b 记录（393 个测试全绿），`executable_examples` 主树 120s 锁超时为环境类（非受限 worktree 复现为 4/4 绿）。凡未复跑处均标「未实测」。
