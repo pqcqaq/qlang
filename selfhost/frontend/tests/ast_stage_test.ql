@@ -20,6 +20,10 @@ use std.out.line_new as line_new
 use std.string.String.{view}
 use std.string.StringView as StringView
 use std.string.StringView.order
+use std.option.Option as Option
+use std.out.print_line_int
+
+static STAGE_CHECKS: Int = 0
 
 fn src_empty() -> String {
     var builder: Line = line_new()
@@ -3251,30 +3255,45 @@ fn same_owned(left: String, right: String) -> Bool {
 }
 
 fn assert_records(source: String, expected: String) -> Int {
+    STAGE_CHECKS = STAGE_CHECKS + 1
     let got: String = ast_stage_records(source, false)
     if same_owned(got, expected) {
         return 0
     }
+    let printed: Option[Int] = print_line_int(STAGE_CHECKS)
     return 1
 }
 
 fn assert_record_lines(source: String, expected: Int) -> Int {
+    STAGE_CHECKS = STAGE_CHECKS + 1
     let records: String = ast_stage_records(source, false)
     let lines: Int = ast_record_lines(records)
     let freed: Int = free_string(records)
     if lines == expected {
         return 0
     }
+    let printed: Option[Int] = print_line_int(STAGE_CHECKS)
     return 1
 }
 
 fn assert_diags(source: String, expected: Bool) -> Int {
+    STAGE_CHECKS = STAGE_CHECKS + 1
     let records: String = ast_stage_records(source, false)
     let are: Bool = ast_records_are_diags(records)
     let freed: Int = free_string(records)
     if are == expected {
         return 0
     }
+    let printed: Option[Int] = print_line_int(STAGE_CHECKS)
+    return 1
+}
+
+fn assert_same(actual: String, expected: String) -> Int {
+    STAGE_CHECKS = STAGE_CHECKS + 1
+    if same_owned(actual, expected) {
+        return 0
+    }
+    let printed: Option[Int] = print_line_int(STAGE_CHECKS)
     return 1
 }
 
@@ -3298,15 +3317,7 @@ fn main() -> Int {
     failures = failures + assert_diags(src_bad(), true)
     failures = failures + assert_diags(src_rich(), false)
     failures = failures + assert_diags(src_missing_name(), true)
-    if same_owned(normalize_relative(path_backslash()), exp_path_backslash()) {
-        failures = failures + 0
-    } else {
-        failures = failures + 1
-    }
-    if same_owned(normalize_relative(path_dot()), exp_path_dot()) {
-        failures = failures + 0
-    } else {
-        failures = failures + 1
-    }
+    failures = failures + assert_same(normalize_relative(path_backslash()), exp_path_backslash())
+    failures = failures + assert_same(normalize_relative(path_dot()), exp_path_dot())
     return failures
 }

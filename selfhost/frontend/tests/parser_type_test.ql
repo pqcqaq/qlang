@@ -16,11 +16,17 @@ use selfhost.frontend.{ast_arena_free, ast_arena_new, ast_flag_pointer_const, as
 use std.io.free_string as free_string
 use std.out.Line as Line
 use std.out.line_new as line_new
+use std.option.Option as Option
+use std.out.print_line_int
+
+static CHECK_CALLS: Int = 0
 
 fn check(condition: Bool) -> Int {
+    CHECK_CALLS = CHECK_CALLS + 1
     if condition {
         return 0
     }
+    let printed: Option[Int] = print_line_int(CHECK_CALLS)
     return 1
 }
 

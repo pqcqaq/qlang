@@ -12,14 +12,20 @@
 // diagnostic list past `parse_error_cap()`, and must stay releasable.
 
 use selfhost.frontend.{ast_arena_len, ast_flag_data, ast_flag_extern, ast_flag_opaque, ast_flag_public, ast_node_aux_end, ast_node_aux_start, ast_node_child_at, ast_node_child_count, ast_node_child_label, ast_node_detail, ast_node_end, ast_node_has_flag, ast_node_kind_name, ast_node_name, ast_node_start, ast_node_text, parse_arena, parse_error_cap, parse_error_count, parse_free, parse_item_at, parse_item_count, parse_lex_error_count, parse_lex_failed, parse_mark, parse_module, parse_module_interface, parse_ok, parse_overflowed, parse_pos, parse_reset, parse_run, parse_use_count}
+use std.option.Option as Option
+use std.out.print_line_int
 use std.io.free_string as free_string
 use std.out.Line as Line
 use std.out.line_new as line_new
 
+static CHECK_CALLS: Int = 0
+
 fn check(condition: Bool) -> Int {
+    CHECK_CALLS = CHECK_CALLS + 1
     if condition {
         return 0
     }
+    let printed: Option[Int] = print_line_int(CHECK_CALLS)
     return 1
 }
 

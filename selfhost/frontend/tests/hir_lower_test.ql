@@ -50,6 +50,8 @@ use selfhost.frontend.{hir_diag_or_pattern_binding_mismatch, hir_diag_or_pattern
 use selfhost.frontend.{hir_diag_range_pattern_top_level, hir_diag_width}
 use std.io.free_string as free_string
 use std.string.String.{view}
+use std.option.Option as Option
+use std.out.print_line_int
 
 /// `Expr` slots used by the fixture (mirrors `src/hir.ql` docs).
 fn expr_slot_name() -> Int {
@@ -103,10 +105,14 @@ fn item_slot_param_count() -> Int {
     return 7
 }
 
+static CHECK_CALLS: Int = 0
+
 fn check(condition: Bool) -> Int {
+    CHECK_CALLS = CHECK_CALLS + 1
     if condition {
         return 0
     }
+    let printed: Option[Int] = print_line_int(CHECK_CALLS)
     return 1
 }
 
