@@ -68,6 +68,7 @@ use selfhost.frontend.hir.{hir_intern as hir_impl_intern, hir_string_copy as hir
 use selfhost.frontend.hir.{hir_inline_get as hir_impl_inline_get, hir_inline_new as hir_impl_inline_new, hir_inline_set as hir_impl_inline_set}
 use selfhost.frontend.hir.{hir_call_arg_new as hir_impl_call_arg_new, hir_arm_new as hir_impl_arm_new, hir_field_new as hir_impl_field_new, hir_generic_new as hir_impl_generic_new, hir_litfield_new as hir_impl_litfield_new, hir_param_new as hir_impl_param_new, hir_patfield_new as hir_impl_patfield_new, hir_variant_new as hir_impl_variant_new, hir_where_new as hir_impl_where_new}
 use selfhost.frontend.hir.{hir_diag_or_pattern_binding_mismatch as hir_impl_diag_or_pattern_binding_mismatch, hir_diag_or_pattern_top_level as hir_impl_diag_or_pattern_top_level, hir_diag_range_pattern_top_level as hir_impl_diag_range_pattern_top_level, hir_diag_width as hir_impl_diag_width}
+use selfhost.frontend.parser_type.{type_parser_error_count as pt_impl_error_count, type_parser_error_end as pt_impl_error_end, type_parser_error_message as pt_impl_error_message, type_parser_error_start as pt_impl_error_start, type_parser_free as pt_impl_free, type_parser_lex_failed as pt_impl_lex_failed, type_parser_new as pt_impl_new, type_parser_parse_bound_list as pt_impl_parse_bound_list, type_parser_parse_generic_params as pt_impl_parse_generic_params, type_parser_parse_param as pt_impl_parse_param, type_parser_parse_param_list as pt_impl_parse_param_list, type_parser_parse_path as pt_impl_parse_path, type_parser_parse_type as pt_impl_parse_type, type_parser_parse_where_clause as pt_impl_parse_where_clause, type_parser_pos as pt_impl_pos, type_parser_token_count as pt_impl_token_count}
 
 
 // ---- dump primitives -------------------------------------------------------
@@ -1073,4 +1074,85 @@ pub fn hir_diag_width() -> Int {
 /// Normalize a command line path: drop leading `./` and spell separators as `/`.
 pub fn normalize_relative(text: String) -> String {
     return dump_normalize_relative(text)
+}
+// ---- P3 type / path / parameter parser (slice `parser_type.ql`) -----------
+
+/// Allocate a type parser over a private copy of `source`; `arena` stays caller-owned.
+pub fn type_parser_new(source: String, arena: *mut U8) -> *mut U8 {
+    return pt_impl_new(source, arena)
+}
+
+/// Release the type parser; the arena survives.
+pub fn type_parser_free(handle: *mut U8) -> Int {
+    return pt_impl_free(handle)
+}
+
+/// Cursor position (token index) of the type parser.
+pub fn type_parser_pos(handle: *mut U8) -> Int {
+    return pt_impl_pos(handle)
+}
+
+/// Token count of the private token stream (includes the end token).
+pub fn type_parser_token_count(handle: *mut U8) -> Int {
+    return pt_impl_token_count(handle)
+}
+
+/// True when the private lexer reported an error while building the stream.
+pub fn type_parser_lex_failed(handle: *mut U8) -> Bool {
+    return pt_impl_lex_failed(handle)
+}
+
+/// Parse one type expression, returning its arena node id (-1 on error).
+pub fn type_parser_parse_type(handle: *mut U8) -> Int {
+    return pt_impl_parse_type(handle)
+}
+
+/// Parse one `a.b.c` path, returning its arena node id (-1 on error).
+pub fn type_parser_parse_path(handle: *mut U8) -> Int {
+    return pt_impl_parse_path(handle)
+}
+
+/// Parse one `( ... )` parameter list, appending `param.N` children.
+pub fn type_parser_parse_param_list(handle: *mut U8, parent: Int) -> Int {
+    return pt_impl_parse_param_list(handle, parent)
+}
+
+/// Parse one parameter (`self` form or `name: Ty`), returning its node id.
+pub fn type_parser_parse_param(handle: *mut U8) -> Int {
+    return pt_impl_parse_param(handle)
+}
+
+/// Parse a `A + B` bound list, appending `bound.N` children.
+pub fn type_parser_parse_bound_list(handle: *mut U8, parent: Int) -> Bool {
+    return pt_impl_parse_bound_list(handle, parent)
+}
+
+/// Parse `[T: Bound, ...]` generic parameters, appending `generic.N` children.
+pub fn type_parser_parse_generic_params(handle: *mut U8, parent: Int) -> Bool {
+    return pt_impl_parse_generic_params(handle, parent)
+}
+
+/// Parse `where T: Bound, ...`, appending `where.N` children.
+pub fn type_parser_parse_where_clause(handle: *mut U8, parent: Int) -> Bool {
+    return pt_impl_parse_where_clause(handle, parent)
+}
+
+/// Stored diagnostic count.
+pub fn type_parser_error_count(handle: *mut U8) -> Int {
+    return pt_impl_error_count(handle)
+}
+
+/// Diagnostic start offset by index.
+pub fn type_parser_error_start(handle: *mut U8, index: Int) -> Int {
+    return pt_impl_error_start(handle, index)
+}
+
+/// Diagnostic end offset by index.
+pub fn type_parser_error_end(handle: *mut U8, index: Int) -> Int {
+    return pt_impl_error_end(handle, index)
+}
+
+/// Diagnostic message by index (caller frees it).
+pub fn type_parser_error_message(handle: *mut U8, index: Int) -> String {
+    return pt_impl_error_message(handle, index)
 }
