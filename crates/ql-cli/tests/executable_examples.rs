@@ -865,6 +865,40 @@ fn executable_examples_build_and_run() {
             source_relative: "ramdon_tests/executable_examples/180_sync_if_stmt_then_temp_drop.ql",
             expected_exit: 42,
         },
+        // P2 executable regressions for the remaining destruction points. 181
+        // destroys the payload of an owning enum per active variant after the
+        // value was matched by value; 182 destroys the arm-tail temporary of a
+        // statement-position `match` once at the join; 183 destroys the value
+        // an assignment overwrites, in order; 184 destroys the owning local a
+        // `?` early return skips; 185 runs nested scopes inside out. Every case
+        // records destruction order in a base-100 counter and returns 42 only
+        // when every count and the order match: a leak and a double drop both
+        // exit with a different code.
+        ExecutableExampleCase {
+            name: "sync_enum_drop_glue_match_consumes",
+            source_relative: "ramdon_tests/executable_examples/181_sync_enum_drop_glue_match_consumes.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_match_arm_tail_temp_drop",
+            source_relative: "ramdon_tests/executable_examples/182_sync_match_arm_tail_temp_drop.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_reassign_drops_old_value_once",
+            source_relative: "ramdon_tests/executable_examples/183_sync_reassign_drops_old_value_once.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_question_mark_early_exit_guard_drop",
+            source_relative: "ramdon_tests/executable_examples/184_sync_question_mark_early_exit_guard_drop.ql",
+            expected_exit: 42,
+        },
+        ExecutableExampleCase {
+            name: "sync_nested_scope_inner_first_drop",
+            source_relative: "ramdon_tests/executable_examples/185_sync_nested_scope_inner_first_drop.ql",
+            expected_exit: 42,
+        },
     ];
 
     assert_example_cases_run(
