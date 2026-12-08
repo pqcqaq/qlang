@@ -92,7 +92,8 @@ fn read_oneshot(path: String, expected: Int) -> Result[Int, IoError] {
         }
     }
     let released: Int = release_bytes(buffer)
-    let closed: Int = file.close()?
+    // 不写 `close`：读句柄在函数出口随 `File` 的析构关闭（析构与
+    // `close` 走同一条 `release_record`），这里不需要关闭状态。
     if total != expected {
         return Result.Err(IoError.Read)
     }
@@ -198,6 +199,9 @@ fn run() -> Result[Int, IoError] {
         sunk = sunk + put
         blocks = blocks + 1
     }
+    // 显式关闭（不能省）：下一步要在同一路径重新 `open` 读回，写句柄的
+    // CRT 缓冲必须先刷盘并 `fclose`；读、写两个句柄允许并存，但没刷下去
+    // 的字节新句柄看不见。析构也能刷，但那样要等 `run` 返回，读回就晚了。
     let ignored_sink = sink.close()?
     if sunk != 8 * POOL_MIN_BYTES {
         return Result.Ok(14)
@@ -241,6 +245,9 @@ fn run() -> Result[Int, IoError] {
         return Result.Ok(20)
     }
     let ignored_released = release_bytes(buffer)
+    // 显式关闭（不能省）：`run` 末尾要用 `remove_file` 清掉 big.bin；
+    // Windows 上仍有未 `fclose` 的句柄时删除会拿共享冲突（CRT 打开不带
+    // FILE_SHARE_DELETE），等到 `run` 返回再让析构关会让收尾清理失败。
     let ignored_source = source.close()?
 
     // 5. 八个 fiber 并发做池化大读：作业在池里排队，fiber 在 join 处让出。

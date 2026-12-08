@@ -196,6 +196,8 @@ fn run() -> Result[Int, IoError] {
     if code_of(small_write) != 3 {
         return Result.Ok(28)
     }
+    // 显式关闭（不能省）：这一处要断言 `close` 自己的状态（读句柄关闭应为
+    // `Ok(0)`），而析构会丢弃返回值，所以由测试显式调用并检查。
     let close_code: Int = match reader.close() {
         Result.Ok(_) => 0,
         Result.Err(reason) => reason.code(),
@@ -211,6 +213,8 @@ fn run() -> Result[Int, IoError] {
     if code_of(big_write) != 3 {
         return Result.Ok(30)
     }
+    // 显式关闭（不能省）：后面收尾要删除 `payload.bin`，Windows 上句柄未
+    // 关时删除会共享冲突；这里提前释放，不等 `run` 返回。
     let ignored_readonly = readonly.close()?
 
     // 12. 空 String 的 File.write：Ok(0)，close 后文件 0 字节。
@@ -219,6 +223,8 @@ fn run() -> Result[Int, IoError] {
     if nothing != 0 {
         return Result.Ok(31)
     }
+    // 显式关闭（不能省）：紧接着要重新打开同一路径读长度，写句柄必须先
+    // 刷盘并关闭。
     let ignored_writer = writer.close()?
     if read_length(file_path("written.bin")) != 0 {
         return Result.Ok(32)

@@ -2243,6 +2243,23 @@ fn project_executable_examples_build_and_run() {
             project_relative: "ramdon_tests/executable_examples/167_path_string_tools",
             expected_exit: 42,
         },
+        // `std.io.File` 随作用域自动关闭（`impl Drop` → `fclose`）：不写
+        // `close` 也要 flush + 关句柄。188：写 10000 字节（不是 CRT 4096 字节
+        // 缓冲的整数倍，约 1808 字节留在用户态）后不 `close`，函数返回后重
+        // 新 `read_file` 必须读回 10000；189：析构后立刻 `remove_file` 同一
+        // 路径必须成功（Windows 上未 `fclose` 的句柄会让删除拿共享冲突），
+        // 再写一轮证明句柄已放掉。
+        ProjectExecutableExampleCase {
+            name: "file_scope_drop_flush",
+            project_relative: "ramdon_tests/executable_examples/188_file_scope_drop_flush",
+            expected_exit: 42,
+        },
+        ProjectExecutableExampleCase {
+            name: "file_drop_releases_handle",
+            project_relative:
+                "ramdon_tests/executable_examples/189_file_drop_releases_handle",
+            expected_exit: 42,
+        },
     ];
 
     let mut failures = Vec::new();
