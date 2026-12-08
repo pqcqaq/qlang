@@ -17,6 +17,7 @@ T0	selfhost/frontend/src/parser.ql
 T0	selfhost/frontend/src/parser_type.ql
 T0	selfhost/frontend/src/span.ql
 T0	selfhost/frontend/src/token.ql
+T0	selfhost/frontend/src/wire.ql
 T0	selfhost/frontend/tests/ast_stage_test.ql
 T0	selfhost/frontend/tests/ast_test.ql
 T0	selfhost/frontend/tests/dump_format_test.ql
@@ -824,6 +825,10 @@ T4	ramdon_tests/executable_examples/187_sync_projection_reassign_drops_old_value
 T4	ramdon_tests/executable_examples/188_file_scope_drop_flush/src/main.ql
 T4	ramdon_tests/executable_examples/189_file_drop_releases_handle/src/main.ql
 T4	ramdon_tests/executable_examples/18_sync_match_guard_direct_calls.ql
+T4	ramdon_tests/executable_examples/190_sync_array_any_all_captured_callback.ql
+T4	ramdon_tests/executable_examples/191_sync_option_map_chained_callback.ql
+T4	ramdon_tests/executable_examples/192_sync_result_map_ok_callback.ql
+T4	ramdon_tests/executable_examples/193_sync_hashmap_new_callback_hooks.ql
 T4	ramdon_tests/executable_examples/19_sync_match_guard_call_projection_roots.ql
 T4	ramdon_tests/executable_examples/20_sync_match_guard_aggregate_call_args.ql
 T4	ramdon_tests/executable_examples/21_sync_match_guard_inline_aggregate_call_args.ql
