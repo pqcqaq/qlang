@@ -182,6 +182,7 @@ use selfhost.frontend.hir.hir_item_slot_generic_count as hir_item_slot_generic_c
 use selfhost.frontend.hir.hir_item_slot_generic_first as hir_item_slot_generic_first
 use selfhost.frontend.hir.hir_item_slot_method_count as hir_item_slot_method_count
 use selfhost.frontend.hir.hir_item_slot_method_first as hir_item_slot_method_first
+use selfhost.frontend.hir.hir_item_slot_decl_start as hir_item_slot_decl_start
 use selfhost.frontend.hir.hir_item_slot_name as hir_item_slot_name
 use selfhost.frontend.hir.hir_item_slot_name_end as hir_item_slot_name_end
 use selfhost.frontend.hir.hir_item_slot_name_start as hir_item_slot_name_start
@@ -613,6 +614,19 @@ extend Line {
         return hir_entry_payload(hir, hir_arena_item(), id, slot)
     }
 
+    /// Start offset of an item's own span. `Function`'s record span starts at
+    /// the `fn` keyword (`decl_start`); every other kind uses the item start.
+    fn item_decl_start(var self, hir: *mut U8, arena: Int, id: Int) -> Int {
+        if hir_entry_kind(hir, arena, id) != hir_item_kind_function() {
+            return hir_entry_start(hir, arena, id)
+        }
+        let start: Int = self.item_payload(hir, id, hir_item_slot_decl_start())
+        if start > 0 {
+            return start
+        }
+        return hir_entry_start(hir, arena, id)
+    }
+
     fn item_str(var self, hir: *mut U8, id: Int, slot: Int) -> String {
         let string_id: Int = self.item_payload(hir, id, slot)
         if string_id < 0 {
@@ -784,7 +798,9 @@ extend Line {
         let kind: Int = hir_entry_kind(hir, arena, id)
         self.span(hir_entry_start(hir, arena, id), hir_entry_end(hir, arena, id))
         self.u8(kind - 1)
-        self.span(hir_entry_start(hir, arena, id), hir_entry_end(hir, arena, id))
+        // The entry span is the item span (keeps `pub`/`unsafe`); a `Function`'s
+        // own span starts at the `fn` keyword stored in `decl_start`.
+        self.span(self.item_decl_start(hir, arena, id), hir_entry_end(hir, arena, id))
         if kind == hir_item_kind_function() {
             return self.function_fields(hir, ast, id)
         }
@@ -900,7 +916,7 @@ extend Line {
         while index < count {
             let method: Int = hir_pool_get(hir, first + index)
             let arena: Int = hir_arena_item()
-            let start: Int = hir_entry_start(hir, arena, method)
+            let start: Int = self.item_decl_start(hir, arena, method)
             let end: Int = hir_entry_end(hir, arena, method)
             self.span(start, end)
             self.function_fields(hir, ast, method)
@@ -1980,10 +1996,12 @@ extend Line {
     }
 
     /// The shared body of a `FunctionDecl` (also used for trait methods and
-    /// `ExternBlock` functions). A function record starts with its own span
-    /// (equal to the enclosing item / method span), then the fields.
+    /// `ExternBlock` functions). A function record starts at its declaration
+    /// start (the `fn` keyword), then the fields.
     fn ast_function_fields(var self, ast: *mut U8, id: Int) -> Int {
-        self.ast_main_span(ast, id)
+        // `FunctionDecl.span.start` is the `fn` keyword (node_detail), not the
+        // item start: a `pub`/`unsafe` prefix is not part of the declaration span.
+        self.span(arena_node_detail(ast, id), arena_node_span_end(ast, id))
         self.ast_vis(ast, id)
         self.ast_flag(ast, id, flag_async())
         self.ast_flag(ast, id, flag_unsafe())

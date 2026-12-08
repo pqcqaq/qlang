@@ -63,7 +63,7 @@ package selfhost.frontend.hir
 //
 // ---- payload slot tables (fixed widths) ------------------------------------
 //
-// items (width 22):
+// items (width 23):
 //   0 name (string id)          1 name_start              2 name_end
 //   3 abi (string id, -1 none)  4 generic_first            5 generic_count
 //   6 param_first               7 param_count              8 ret_ty (-1 none)
@@ -73,6 +73,7 @@ package selfhost.frontend.hir
 //  16 variant_first            17 variant_count
 //  18 method_first             19 method_count
 //  20 trait_ty                 21 target_ty
+//  22 decl_start (Function: `fn` keyword offset; 0 = entry start)
 //   kind 1 Function: generic/param/ret/where/body, flags async/unsafe/public
 //   kind 2 Const / 3 Static: value_ty/value_expr, flags public
 //   kind 4 Struct: generic/field, flags extern/data/public
@@ -404,7 +405,7 @@ pub fn hir_diag_range_pattern_top_level() -> Int { return 2 }
 /// "or-pattern alternatives must bind the same names".
 pub fn hir_diag_or_pattern_binding_mismatch() -> Int { return 3 }
 
-// ---- item payload slot codes (width 22) ------------------------------------
+// ---- item payload slot codes (width 23) ------------------------------------
 
 /// Slot of the interned item name (`-1` when absent).
 pub fn hir_item_slot_name() -> Int { return 0 }
@@ -450,6 +451,9 @@ pub fn hir_item_slot_method_count() -> Int { return 19 }
 pub fn hir_item_slot_trait_ty() -> Int { return 20 }
 /// Slot of the `Impl`/`Extend` target type id.
 pub fn hir_item_slot_target_ty() -> Int { return 21 }
+/// Slot of the declaration start offset (`Function`: the `fn` keyword; the
+/// entry span keeps the item span with its modifiers).
+pub fn hir_item_slot_decl_start() -> Int { return 22 }
 
 // ---- type payload slot codes (width 10) ------------------------------------
 
@@ -1306,7 +1310,7 @@ pub fn hir_module_diag_end(handle: *mut U8, index: Int) -> Int {
 /// Entry width of `arena` in scalar slots (`0 - 1` for an unknown arena).
 pub fn hir_arena_width(arena: Int) -> Int {
     if arena == 0 {
-        return 22
+        return 23
     }
     if arena == 1 {
         return 10

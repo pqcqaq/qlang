@@ -189,7 +189,7 @@ fn check_fixture(hir: *mut U8) -> Int {
     failures = failures + check(hir_arena_local() == 6)
     failures = failures + check(hir_arena_none() == 0 - 1)
     failures = failures + check(hir_arena_width(hir_arena_expr()) == 23)
-    failures = failures + check(hir_arena_width(hir_arena_item()) == 22)
+    failures = failures + check(hir_arena_width(hir_arena_item()) == 23)
     failures = failures + check(hir_arena_width(hir_arena_stmt()) == 9)
     failures = failures + check(hir_arena_width(hir_arena_pattern()) == 9)
     failures = failures + check(hir_arena_width(hir_arena_block()) == 3)

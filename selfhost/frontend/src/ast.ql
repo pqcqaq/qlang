@@ -17,7 +17,9 @@ package selfhost.frontend.ast
 //     len span, field span, decl span); `0 .. 0` means "no second span".
 //   - `node_detail` is a kind-scoped code: binary operator code 1..19, unary
 //     operator code 1..7 for `ExprUnary`, receiver code 1..5 for `ParamReceiver`,
-//     `EnumVariant` field shape 1..3. `0` means "no detail".
+//     `EnumVariant` field shape 1..3; for `Function` it is the `fn` keyword
+//     offset (`FunctionDecl.span.start` excludes a `pub`/`unsafe` prefix while
+//     the item span keeps it). `0` means "no detail".
 //   - `node_flags` is the bit set below; bits not listed for a kind are `0`.
 //   - Children are a singly linked edge list in insertion order, and the
 //     insertion order must reproduce the reference dump's child order. The

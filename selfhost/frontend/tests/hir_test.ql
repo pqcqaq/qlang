@@ -151,7 +151,7 @@ fn check_arena_tags() -> Int {
     failures = failures + same(arena_name(arena_expr()), "expr")
     failures = failures + same(arena_name(arena_local()), "local")
     failures = failures + same(arena_name(arena_none()), "")
-    failures = failures + check(arena_width(arena_item()) == 22)
+    failures = failures + check(arena_width(arena_item()) == 23)
     failures = failures + check(arena_width(arena_type()) == 10)
     failures = failures + check(arena_width(arena_block()) == 3)
     failures = failures + check(arena_width(arena_stmt()) == 9)

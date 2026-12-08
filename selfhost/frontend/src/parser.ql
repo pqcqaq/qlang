@@ -1387,7 +1387,7 @@ impl ParseState {
                 let consumed_fn: Token = self.bump()
                 let member_abi: String = self.token_text_at(abi_index)
                 let member_unsafe: Bool = is_unsafe || fn_is_unsafe
-                let function_id: Int = self.parse_function_decl(function_start, member_visibility, false, member_unsafe, true, member_abi, PARSER_BODY_FORBIDDEN)
+                let function_id: Int = self.parse_function_decl(function_start, function_start, member_visibility, false, member_unsafe, true, member_abi, PARSER_BODY_FORBIDDEN)
                 if function_id < 0 {
                     return 0 - 1
                 }
@@ -1445,9 +1445,10 @@ impl ParseState {
             }
             return 0 - 1
         }
+        let fn_start: Int = self.current_start()
         let consumed_fn: Token = self.bump()
         let member_unsafe: Bool = is_unsafe || fn_is_unsafe
-        return self.parse_function_decl(item_start, member_visibility, false, member_unsafe, true, abi_text, PARSER_BODY_OPTIONAL)
+        return self.parse_function_decl(item_start, fn_start, member_visibility, false, member_unsafe, true, abi_text, PARSER_BODY_OPTIONAL)
     }
 
     /// Skip one extern function signature up to and including its `;` if present.
@@ -2047,7 +2048,7 @@ impl ParseState {
             } else {
                 let consumed_fn: Token = self.bump()
                 let empty_abi: String = empty_string()
-                let method_id: Int = self.parse_function_decl(function_start, visibility, false, is_unsafe, false, empty_abi, body_mode)
+                let method_id: Int = self.parse_function_decl(function_start, function_start, visibility, false, is_unsafe, false, empty_abi, body_mode)
                 if method_id < 0 {
                     return false
                 }
@@ -2096,10 +2097,13 @@ impl ParseState {
             }
         }
         if self.at(TokenKind.Fn) {
+            // `FunctionDecl.span` starts at the `fn` keyword; the item span
+            // keeps the modifiers (`pub` / `unsafe` / legacy `async`).
+            let fn_start: Int = self.current_start()
             let consumed_fn: Token = self.bump()
             let empty_abi: String = empty_string()
             let body_mode: Int = self.function_body_mode()
-            return self.parse_function_decl(start, visibility, is_async, is_unsafe, false, empty_abi, body_mode)
+            return self.parse_function_decl(start, fn_start, visibility, is_async, is_unsafe, false, empty_abi, body_mode)
         }
         if self.at(TokenKind.Const) {
             let consumed_const: Token = self.bump()
@@ -2179,7 +2183,11 @@ impl ParseState {
     /// `body`. The return type spelling is scanned but its `ret` type node is
     /// P3 work. `text` carries the ABI string of an `extern "abi" fn` only.
     /// `[vis] [async] [unsafe] fn NAME[G](params) -> Ret where ... [body]`
-    fn parse_function_decl(var self, item_start: Int, visibility: Int, is_async: Bool, is_unsafe: Bool, has_abi: Bool, abi: String, body_mode: Int) -> Int {
+    ///
+    /// `item_start` keeps the modifier prefix for the item span; `decl_start`
+    /// is the `fn` keyword offset stored in `node_detail`, which the QFW AST
+    /// encoder uses for `FunctionDecl.span.start` (it excludes `pub`/`unsafe`).
+    fn parse_function_decl(var self, item_start: Int, decl_start: Int, visibility: Int, is_async: Bool, is_unsafe: Bool, has_abi: Bool, abi: String, body_mode: Int) -> Int {
         let name_index: Int = self.state_pos
         if !self.expect_ident_bare(PARSER_ERR_FUNCTION_NAME, "expected function name") {
             let freed_abi: Int = free_string(abi)
@@ -2191,6 +2199,9 @@ impl ParseState {
         let function_id: Int = self.make_node(AstNodeKind.Function, item_start, name_end)
         let set_name: Bool = self.node_set_name(function_id, name_text)
         let set_aux: Bool = self.node_set_aux_span(function_id, name_start, name_end)
+        // `decl_start` (the `fn` keyword) is only consumed by the wire encoder:
+        // the declaration span starts there while the item span keeps modifiers.
+        let set_detail: Bool = self.node_set_detail(function_id, decl_start)
         if visibility != 0 {
             let added_public: Bool = self.node_add_flag(function_id, ast_flag_public())
         }

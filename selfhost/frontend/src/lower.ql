@@ -328,6 +328,7 @@ const ITEM_METHOD_FIRST: Int = 18
 const ITEM_METHOD_COUNT: Int = 19
 const ITEM_TRAIT_TY: Int = 20
 const ITEM_TARGET_TY: Int = 21
+const ITEM_DECL_START: Int = 22
 
 // HIR type payload slots.
 const TYPE_INNER: Int = 0
@@ -568,6 +569,14 @@ impl Lower {
             return 0
         }
         return arena_node_span_end(self.low_arena, id)
+    }
+
+    /// `Function` declaration start (the `fn` keyword); 0 when unset.
+    fn ast_decl_start(&self, id: Int) -> Int {
+        if id < 0 {
+            return 0
+        }
+        return arena_node_detail(self.low_arena, id)
     }
 
     fn ast_aux_start(&self, id: Int) -> Int {
@@ -1090,6 +1099,9 @@ impl Lower {
         let wheres: Run = self.lower_wheres(item)
         let body: Int = self.lower_block(self.ast_first_block(item))
         self.fill_item_head(entry, item, start, end)
+        // `Function.span` starts at the `fn` keyword; the item entry span keeps
+        // the modifiers (see `FunctionDecl` in the AST).
+        self.set_slot(ARENA_ITEM, entry, ITEM_DECL_START, self.ast_decl_start(item))
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_FIRST, generics.run_first)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_COUNT, generics.run_count)
         self.set_slot(ARENA_ITEM, entry, ITEM_PARAM_FIRST, params.run_first)
