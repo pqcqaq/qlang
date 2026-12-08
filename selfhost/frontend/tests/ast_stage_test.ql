@@ -18,6 +18,7 @@ use std.io.free_string as free_string
 use std.out.Line as Line
 use std.out.line_new as line_new
 use std.string.String.{view}
+use std.string.StringView.{order}
 
 fn src_empty() -> String {
     var builder: Line = line_new()

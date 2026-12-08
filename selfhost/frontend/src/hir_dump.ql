@@ -340,9 +340,9 @@ impl Dump {
 
     fn module_records(&self) -> String {
         var builder: Line = line_new()
-        let package: Int = hir_module_package(self.d_hir)
-        if package >= 0 {
-            let records: String = self.package_records(package)
+        let package_index: Int = hir_module_package(self.d_hir)
+        if package_index >= 0 {
+            let records: String = self.package_records(package_index)
             builder.text(records)
             free_string(records)
         }
@@ -2016,21 +2016,21 @@ impl Dump {
         let head: String = self.node_text(path, "MatchArm", start, end, "")
         builder.text(head)
         free_string(head)
-        let child: String = child(path, "pattern")
-        let records: String = self.pattern_records(child, pattern)
+        let pattern_child: String = child(path, "pattern")
+        let records: String = self.pattern_records(pattern_child, pattern)
         builder.text(records)
         free_string(records)
         let guard: Int = self.record_value(base, hir_arm_slot_guard())
         if guard >= 0 {
-            let child: String = child(path, "guard")
-            let records: String = self.expr_records(child, guard)
+            let guard_child: String = child(path, "guard")
+            let records: String = self.expr_records(guard_child, guard)
             builder.text(records)
             free_string(records)
         }
         let body: Int = self.record_value(base, hir_arm_slot_body())
         if body >= 0 {
-            let child: String = child(path, "body")
-            let records: String = self.expr_records(child, body)
+            let body_child: String = child(path, "body")
+            let records: String = self.expr_records(body_child, body)
             builder.text(records)
             free_string(records)
         }

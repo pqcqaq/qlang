@@ -59,13 +59,15 @@ use std.io.join_path as join_path
 use std.io.read_file as read_file
 use std.io.write_file as write_file
 use std.option.Option as Option
-use std.option.Option as Option
 use std.out.Line as Line
 use std.out.line_new as line_new
 use std.out.write as write
 use std.out.write_line as write_line
 use std.result.Result as Result
-use std.string.String.{byte_at, len, starts_with, view}
+use std.string.String.byte_at
+use std.string.String.len
+use std.string.String.starts_with
+use std.string.String.view
 use std.string.String.ends_with as ends_with
 
 /// Nothing failed: every requested dump was rendered, or matched `--expect`.
@@ -342,28 +344,6 @@ fn emit_ast(relative: String, source: String, stage: String, out_dir: String, ha
     }
     let counts: String = counts_summary(line_count(source), 0, 0, errors, nodes)
     let status: Int = deliver(relative, source, mode, stage, counts, records, out_dir, has_out, expect_path, has_expect)
-    let freed_records: Int = free_string(records)
-    let freed_counts: Int = free_string(counts)
-    let freed_source: Int = free_string(source)
-    return status
-}
-
-/// `hir` 阶段：词法+语法解析 `source`，lowering 后渲染 HIR 记录。
-///
-/// 词法/语法被拒（`DIAG` 记录归 `ast` 阶段）或 lowering 失败时阶段入口返回空串，
-/// 于是被拒文件只渲染零记录 `META` 计数。模式与 `ast` 阶段一样跟随扩展名。
-/// `source` 在此释放，`stage` 归调用方。
-fn emit_hir(relative: String, source: String, stage: String, out_dir: String, has_out: Bool) -> Int {
-    let interface_mode: Bool = relative.ends_with(".qi")
-    let records: String = hir_stage_records(source, interface_mode)
-    let record_total: Int = ast_record_lines(records)
-    let nodes: Int = record_total
-    var mode: String = mode_source()
-    if interface_mode {
-        mode = mode_interface()
-    }
-    let counts: String = counts_summary(line_count(source), 0, 0, 0, nodes)
-    let status: Int = deliver(relative, source, mode, stage, counts, records, out_dir, has_out)
     let freed_records: Int = free_string(records)
     let freed_counts: Int = free_string(counts)
     let freed_source: Int = free_string(source)

@@ -164,8 +164,8 @@ fn build_fixture() -> *mut U8 {
     hir_module_add_item(hir, item)
 
     // Package + one use, so the module-level runs are exercised.
-    let package: Int = 0
-    hir_module_set_package(hir, package)
+    let package_index: Int = 0
+    hir_module_set_package(hir, package_index)
     hir_module_add_use(hir, 0)
     return hir
 }

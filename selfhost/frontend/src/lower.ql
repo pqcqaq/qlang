@@ -161,7 +161,7 @@ const STMT_CONTINUE: Int = 5
 const STMT_WHILE: Int = 6
 const STMT_LOOP: Int = 7
 const STMT_FOR: Int = 8
-const STMT_EXPR: Int = 9
+const STMT_KIND_EXPR: Int = 9
 
 // HIR pattern kinds.
 const PAT_BINDING: Int = 1
@@ -557,7 +557,7 @@ impl Lower {
         let end: Int = self.ast_aux_end(id)
         if start == 0 {
             if end == 0 {
-                return False
+                return false
             }
         }
         return start < end
@@ -600,7 +600,7 @@ impl Lower {
 
     fn ast_has_flag(&self, id: Int, flag: Int) -> Bool {
         if id < 0 {
-            return False
+            return false
         }
         return arena_node_has_flag(self.low_arena, id, flag)
     }
@@ -778,7 +778,7 @@ impl Lower {
             return NONE
         }
         var value: Int = 0
-        var all_digits: Bool = True
+        var all_digits: Bool = true
         var index: Int = 0
         while index < total {
             let found: Option[Int] = byte_at(text, index)
@@ -787,10 +787,10 @@ impl Lower {
                 Option.None => 0,
             }
             if byte < 48 {
-                all_digits = False
+                all_digits = false
             }
             if byte > 57 {
-                all_digits = False
+                all_digits = false
             }
             if all_digits {
                 value = value * 10 + (byte - 48)
@@ -881,9 +881,9 @@ impl Lower {
     // ---- module -------------------------------------------------------
 
     fn run(var self, parser: *mut U8) -> Int {
-        let package: Int = parser_package(parser)
-        if package >= 0 {
-            let stored: Bool = hir_module_set_package(self.low_hir, package)
+        let package_index: Int = parser_package(parser)
+        if package_index >= 0 {
+            let stored: Bool = hir_module_set_package(self.low_hir, package_index)
             if !stored {
                 return 1
             }
@@ -2295,25 +2295,26 @@ impl Lower {
     }
 
     fn flatten_or(&self, pattern_ast: Int, out: Vec[Int]) -> Vec[Int] {
+        var acc: Vec[Int] = out
         if pattern_ast < 0 {
-            return out
+            return acc
         }
         if self.ast_kind(pattern_ast) != K_PAT_OR {
-            out.push(pattern_ast)
-            return out
+            acc.push(pattern_ast)
+            return acc
         }
         let total: Int = self.ast_child_count(pattern_ast)
         var index: Int = 0
         while index < total {
             let child: Int = self.ast_child(pattern_ast, index)
             if self.ast_kind(child) == K_PAT_OR {
-                out = self.flatten_or(child, out)
+                acc = self.flatten_or(child, acc)
             } else {
-                out.push(child)
+                acc.push(child)
             }
             index = index + 1
         }
-        return out
+        return acc
     }
 
     /// Or-pattern alternatives must bind the same names; record the mismatch
@@ -2342,42 +2343,43 @@ impl Lower {
 
     fn same_ids(&self, left: Vec[Int], right: Vec[Int]) -> Bool {
         if left.len() != right.len() {
-            return False
+            return false
         }
         var index: Int = 0
         while index < left.len() {
             if self.at(left, index) != self.at(right, index) {
-                return False
+                return false
             }
             index = index + 1
         }
-        return True
+        return true
     }
 
     fn collect_binding_names(&self, pattern_ast: Int, out: Vec[Int]) -> Vec[Int] {
+        var acc: Vec[Int] = out
         if pattern_ast < 0 {
-            return out
+            return acc
         }
         let kind: Int = self.ast_kind(pattern_ast)
         if kind == K_PAT_NAME {
-            out.push(self.intern_name(pattern_ast))
-            return out
+            acc.push(self.intern_name(pattern_ast))
+            return acc
         }
         if kind == K_PAT_TUPLE {
-            out = self.collect_children_patterns(pattern_ast, out)
-            return out
+            acc = self.collect_children_patterns(pattern_ast, acc)
+            return acc
         }
         if kind == K_PAT_ARRAY {
-            out = self.collect_children_patterns(pattern_ast, out)
-            return out
+            acc = self.collect_children_patterns(pattern_ast, acc)
+            return acc
         }
         if kind == K_PAT_TUPLE_STRUCT {
-            out = self.collect_children_patterns(pattern_ast, out)
-            return out
+            acc = self.collect_children_patterns(pattern_ast, acc)
+            return acc
         }
         if kind == K_PAT_OR {
-            out = self.collect_children_patterns(pattern_ast, out)
-            return out
+            acc = self.collect_children_patterns(pattern_ast, acc)
+            return acc
         }
         if kind == K_PAT_STRUCT {
             let fields: Vec[Int] = self.ast_kids_in(pattern_ast, K_PAT_FIELD, K_PAT_FIELD)
@@ -2386,27 +2388,28 @@ impl Lower {
                 let field_ast: Int = self.at(fields, index)
                 let sub: Int = self.ast_first_in(field_ast, CAT_PAT_FIRST, CAT_PAT_LAST)
                 if sub < 0 {
-                    out.push(self.intern_name(field_ast))
+                    acc.push(self.intern_name(field_ast))
                 } else {
-                    out = self.collect_binding_names(sub, out)
+                    acc = self.collect_binding_names(sub, acc)
                 }
                 index = index + 1
             }
             fields.free()
-            return out
+            return acc
         }
-        return out
+        return acc
     }
 
     fn collect_children_patterns(&self, pattern_ast: Int, out: Vec[Int]) -> Vec[Int] {
+        var acc: Vec[Int] = out
         let children: Vec[Int] = self.ast_kids_in(pattern_ast, CAT_PAT_FIRST, CAT_PAT_LAST)
         var index: Int = 0
         while index < children.len() {
-            out = self.collect_binding_names(self.at(children, index), out)
+            acc = self.collect_binding_names(self.at(children, index), acc)
             index = index + 1
         }
         children.free()
-        return out
+        return acc
     }
 
     fn lower_closure(var self, ast_id: Int, start: Int, end: Int) -> Int {
