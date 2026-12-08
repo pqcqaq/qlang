@@ -43,12 +43,13 @@
 
 ### 4.1 P2 所有权/析构 backlog（task-296，B2 硬前提）
 - enum 的 drop glue（跨包 + 泛型实例）：**已落地**（M6a `0c61131b`，2026-12-08 前即 main 祖先）——p2enum 用 10 组 prebuilt 探针复验全部正确（逐 variant 析构、`?` 早退、泛型/跨包/嵌套枚举、重赋值、数组元组内枚举）；task-296 收敛为补 executable/ui/IR 验收 + 文档纠偏；
-- 临时值析构（语句位临时、`if` 分支丢弃）、重新赋值时先析构旧值、字面量纪律、`&T` 借用参数：**待 p2enum 探针复核**（旧审计结论基于过期行号，可能同样早已落地）；
+- 临时值析构：丢弃点析构自 M6b 起已按作用域退出落地；p2enum 10 组探针（含枚举/结构/数组/元组临时、`?` 早退、重赋值、数组内枚举）确认绝大多数正确，唯一实测缺口是「语句位**无 else** `if` 的 then 分支尾临时值」（`if c { make(x) }` 走值路径共享槽、join 后无法无条件析构）→ **p2temp 已修**（task-302，`2071eec8`，待 tester 验收）；p2enum 同时确认「重赋值先析构旧值（G7）」已落地（M6a `0c61131b` 时期）；
+- 仍缺：字面量纪律（字面量在只读数据段）、`&T` 借用参数（实测 `&Int` 形参报 `expected identifier path segment`，`*const` 需 unsafe）；
 - 状态：所有 P2 项以可复现探针为准；确认缺口后按「编译器修复 + executable/IR/ui 三层回归」补。
 
 ### 4.2 B2 规范空隙的负例（uidiag，task-299）
 - 现状：`tests/ui` 47 对里已有 5 对 operator protocol/trait bound/extend 负例（`4785bf22`，2026-12-08 09:30），但**跨包 Drop 完全没有负例**（该提交标题声称 cross-package drop，实际 10 个文件里没有跨包用例），`?` 错误类型不匹配、impl 签名不匹配、extend 重复实例方法 也未覆盖；
-- task-299 正在补：4 条 UI（operator missing impl / trait impl 签名不匹配 / extend 重复实例方法 / `?` 错误类型不匹配）+ 1 条 crates 侧跨包 Drop 工程测试。
+- task-299（uidiag）已交付：4 条 UI（operator missing impl / trait impl 签名不匹配 / extend 重复实例方法 / `?` 错误类型不匹配）+ 1 条 crates 侧跨包 Drop 工程测试（5 case，`5c824348`，待 tester 验收）；
 
 ### 4.3 IR 层覆盖（irfixtures，task-298，2026-12-08 复核）
 - 136 个 IR golden（`tests/codegen/pass` 134 + `bare/pass` 2）**全部被 cargo 测试作为 IR 断言目标**，(b) 只引用不断言 0、(c) 完全未引用 0、缺同名 `.ql` 0；467 条 codegen 路径字面量全部在盘（审计报告说的悬空 `dynamic_task_handle.ql` **不成立**）；
@@ -58,7 +59,7 @@
 
 ### 4.4 B1.5（bridge 拆除，DP1，5–8 人日）
 - **前提更正（b1bridge 实测 2026-12-08）**：代码里并没有"名字键控 bridge 注册表"（`string_builders`/`prelude_fn_sources`/`op_protocols`/`builtin_values` 全仓 0 命中，`ql-driver` 无 session/init）；真实的耦合是 `crates/ql-cli/src/dependency_bridge_direct.rs` 里两条近重复的 ~120 行安装序列（reporting/quiet），以及 build/run/test 与 check/analysis 三条启动路径各自调用；
-- 已落地第 1–2 片（`66d9f135`，待 tester 绿）：`bridge_system_call.rs` 新增 `SystemCall` 8 变体枚举（声明顺序单一来源）+ 统一 installer + 两个薄版式转发，`dependency_bridge_direct.rs` 3 个公开签名不变、body 变薄；design note `docs/plans/2026-12-08-b15-bridge-unify.md`（明确拒绝 `Box<dyn Any>` 运行期注册表，因 8 个 pass 输入输出类型各异）；
+- 已落地并合入 main（`66d9f135` → `9414d273`，tester 1294 passed/2 parent 既有红）：`bridge_system_call.rs` 新增 `SystemCall` 8 变体枚举（声明顺序单一来源）+ 统一 installer + 两个薄版式转发，`dependency_bridge_direct.rs` 3 个公开签名不变、body 变薄；design note `docs/plans/2026-12-08-b15-bridge-unify.md`（明确拒绝 `Box<dyn Any>` 运行期注册表，因 8 个 pass 输入输出类型各异）；
 - 后续：S3（package-under-test 的额外类型需求改走 sink 输入）、S4（CLI 3 个入口收敛到单一 `BridgeInstallSite`）、S5（错误类型分叉保留，强行合一=改语义，不建议）、S6 全量回归。
 
 ### 4.5 已知工具缺陷（不在语言语义内，登记）
@@ -83,7 +84,7 @@
 ## 6. 下一步建议（顺序）
 
 1. 收口 task-299/301（UI 负例 + stdlib 深测试）→ tester blessing → 合 main；task-298 已复核并合入 203ba8f（语料不变式守卫）；
-2. P2 backlog：P2a 已确认落地；其余四项等 p2enum 探针清单，确认为缺口再派编译器修复；
+2. P2 backlog：P2a 已合入（`5478804f`）；p2temp 修最后临时值缺口（待验收）；字面量纪律/`&T` 参数仍是缺口；
 3. B1.5 bridge 前两片合入后，用自举前端替换 Rust 前端做 stage2 差分（B2 起点）；
 4. 补 `cargo test -p ql-cli` 全量基线并纳入日常门禁（当前无 CI，需本地脚本）。
 
