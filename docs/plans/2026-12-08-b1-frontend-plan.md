@@ -34,8 +34,8 @@ END
 
 ## 3. 语料与验收闸（数字为 2026-12-08 T4 通过时实测）
 
-`tools/frontend-corpus.txt` 当前 **863 条**（`841 .ql` + `22 .qi`，sha256 见 `tools/frontend-corpus.lock`）；T0 **31**（6 个 `fixtures/parser` + 13 个 `selfhost/frontend/src` + 12 个 `selfhost/frontend/tests`）。
-分层：T0 31 / T1 47 / T2 295 / T3 96 / T4 394，合计 863；`frontend-diff -Tier all -Stage all` 选中 **3452 项**（863×4）。
+`tools/frontend-corpus.txt` 当前 **868 条**（`846 .ql` + `22 .qi`，sha256 见 `tools/frontend-corpus.lock`）；T0 **31**（6 个 `fixtures/parser` + 13 个 `selfhost/frontend/src` + 12 个 `selfhost/frontend/tests`）。
+分层：T0 31 / T1 48 / T2 296 / T3 96 / T4 397，合计 868；`frontend-diff -Tier all -Stage all` 选中 **3472 项**（868×4）。2026-12-08 14:06 因 P2a 新增 5 个语料输入刷新，B38 复验。
 
 | 闸 | 语料 | 门 |
 |---|---|---|
@@ -52,7 +52,7 @@ END
 | 切片 | 证据 | 状态 |
 |---|---|---|
 | S0 oracle | `crates/ql-frontend-oracle` 6 stage、`--root/--tier/--mode` | ✅ |
-| S1 corpus/diff | `tools/frontend-diff.ps1` + report.json；corpus 863 冻结 sha256 | ✅ |
+| S1 corpus/diff | `tools/frontend-diff.ps1` + report.json；corpus 868 冻结 sha256 | ✅ |
 | L1 span | T0 全绿（16/16 起，final 31/31） | ✅ |
 | L2 token | T0 全绿；parser.ql tokens 由 spanperf `da630b3e` 去 O(n²) | ✅ |
 | L3 lexer | `ql test selfhost/frontend` lexer_test 绿 | ✅ |

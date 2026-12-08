@@ -31,6 +31,7 @@ T0	selfhost/frontend/tests/span_test.ql
 T0	selfhost/frontend/tests/token_test.ql
 T1	tests/ui/drop_duplicate_generic_impl.ql
 T1	tests/ui/drop_move_enum_payload.ql
+T1	tests/ui/drop_move_enum_payload_generic.ql
 T1	tests/ui/drop_move_out_of_self.ql
 T1	tests/ui/drop_move_self_forwarded_from_var_self.ql
 T1	tests/ui/drop_move_self_returned_from_shared_receiver.ql
@@ -188,6 +189,7 @@ T2	fixtures/codegen/pass/empty_array_expected.ql
 T2	fixtures/codegen/pass/enum_construct_moves_payload.ql
 T2	fixtures/codegen/pass/enum_drop_glue.ql
 T2	fixtures/codegen/pass/enum_own_drop_then_payload.ql
+T2	fixtures/codegen/pass/enum_question_mark_drops_owned_locals.ql
 T2	fixtures/codegen/pass/extern_c_build.ql
 T2	fixtures/codegen/pass/extern_c_export.ql
 T2	fixtures/codegen/pass/extern_c_library.ql
@@ -776,7 +778,10 @@ T4	ramdon_tests/executable_examples/176_memory_box_ownership/src/main.ql
 T4	ramdon_tests/executable_examples/176_sync_vec_grow_frees_old_buffer.ql
 T4	ramdon_tests/executable_examples/177_cross_package_generic_drop/dep/src/lib.ql
 T4	ramdon_tests/executable_examples/177_cross_package_generic_drop/src/main.ql
+T4	ramdon_tests/executable_examples/177_sync_enum_payload_drop_scope_exit.ql
 T4	ramdon_tests/executable_examples/178_cross_package_discarded_owning_method/src/main.ql
+T4	ramdon_tests/executable_examples/178_sync_question_mark_drops_owned_locals.ql
+T4	ramdon_tests/executable_examples/179_sync_extern_enum_payload_drop.ql
 T4	ramdon_tests/executable_examples/17_sync_match_guard_runtime_index_item_roots.ql
 T4	ramdon_tests/executable_examples/18_sync_match_guard_direct_calls.ql
 T4	ramdon_tests/executable_examples/19_sync_match_guard_call_projection_roots.ql

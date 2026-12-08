@@ -202,7 +202,7 @@ B0 是当前唯一应该开工的档位。B1 要等语言能表达树和链表�
 
 出口标准：B1 档验收通过，即 Qlang 版前端与 Rust 版前端对同一语料输出一致。
 
-**已达成的记录（2026-12-08 12:56）**：B1 出口已通过。`selfhost/frontend` 的 4 个 stage（tokens/span/ast/hir）在冻结语料 863 条上对 `ql-frontend-oracle` 逐字节一致：`frontend-diff -Tier all -Stage all` = **3452/3452 PASS、0 diff / 0 known / 0 error**（qlf sha256 `3ffc876e…`，HEAD `9518e509`）；T1 `.stderr` 47/47；`ql test selfhost/frontend` 12/12、`ql test stdlib` 32/32。细节见 `docs/plans/2026-12-08-b1-frontend-decisions.md` §3 与 `docs/plans/2026-12-08-b1-frontend-plan.md` §3–§4。后续：B1.5 bridge 拆除、B2 默认前端替换。
+**已达成的记录（2026-12-08 12:56）**：B1 出口已通过。`selfhost/frontend` 的 4 个 stage（tokens/span/ast/hir）在冻结语料 863 条上对 `ql-frontend-oracle` 逐字节一致（P2a 后语料刷新为 868 条，B38 复验）：`frontend-diff -Tier all -Stage all` = **3452/3452 PASS、0 diff / 0 known / 0 error**（qlf sha256 `3ffc876e…`，HEAD `9518e509`）；T1 `.stderr` 47/47；`ql test selfhost/frontend` 12/12、`ql test stdlib` 32/32。细节见 `docs/plans/2026-12-08-b1-frontend-decisions.md` §3 与 `docs/plans/2026-12-08-b1-frontend-plan.md` §3–§4。后续：B1.5 bridge 拆除、B2 默认前端替换。
 
 ### 阶段 C：能写编译器后端
 

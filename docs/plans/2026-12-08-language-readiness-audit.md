@@ -5,7 +5,7 @@
 
 ## 1. 结论
 
-- **前端自举（B1）已达成**：`selfhost/frontend`（Qlang 写的 tokens/span/ast/hir 四阶段）在冻结语料上与 Rust oracle **逐字节一致**——863 个文件 × 4 阶段 = **3452/3452 PASS，0 diff / 0 known / 0 error**（2026-12-08，tester B37，main `eb40dab5`；B36 在 `9518e509` 同样全绿，连续两轮提交态复验）。
+- **前端自举（B1）已达成**：`selfhost/frontend`（Qlang 写的 tokens/span/ast/hir 四阶段）在冻结语料上与 Rust oracle **逐字节一致**——863 个文件（P2a 后刷新为 868 条，B38 复验） × 4 阶段 = **3452/3452 PASS，0 diff / 0 known / 0 error**（2026-12-08，tester B37，main `eb40dab5`；B36 在 `9518e509` 同样全绿，连续两轮提交态复验）。
 - **语言能力「对 B1 够用」已证实，但「全部完善」未成立**：B2（typeck/MIR/codegen 全部用 Qlang 重写）所需的能力缺口仍有清单（§4），其中所有权/析构的若干语义（P2 backlog）是 B2 的硬前提——注意 P2a（枚举 drop glue）经 p2enum 实测**已随 M6a `0c61131b` 落地**，§4.1 的其余项正在复核（见 §4.1）。
 - **真实测试在补全途中**：IR 孤儿 fixture 已复核为「main 上早已收口」，本次新增语料不变式守卫（`a203ba8f`）；UI 负例补齐（task-299）待 tester 定稿；stdlib 深测试（task-301）已派工；全量 cargo 测试基线在跑（tester B38）。
 - **提交态复验（B37，main `eb40dab5`）**：语料 CheckOnly PASS（863 条，hash/missing/extra 全 0）；全量差分 3452/3452 绿（91.7s）；T1 `.stderr` 47/47 EXACT；`ql test stdlib` 32/32；`ql test selfhost/frontend` 12/12；`ql check selfhost/frontend` exit 0 / 0 error。
@@ -19,7 +19,7 @@
 | ast | 同上（含 `.qi` 接口形态、body-less fn span、unsafe 关键字 span） | PASS（AST T0 93/93 起点，T4 全量 3452/3452） |
 | hir | 同上（item id 分配、GenericParam、guardless arm、enum extern 旗标、长路径诊断） | PASS |
 
-语料：863 条（T0 31 / T1 47 / T2 295 / T3 96 / T4 394；841 `.ql` + 22 `.qi`），锁文件 `tools/frontend-corpus.lock`，完整性校验 entries/hash-mismatch/missing/extra 全 0。harness：`tools/frontend-diff.ps1`（`-Tier`/`-Stage`，hir 已接线）。
+语料：868 条（T0 31 / T1 48 / T2 296 / T3 96 / T4 397；846 `.ql` + 22 `.qi`；P2a 后刷新），锁文件 `tools/frontend-corpus.lock`，完整性校验 entries/hash-mismatch/missing/extra 全 0。harness：`tools/frontend-diff.ps1`（`-Tier`/`-Stage`，hir 已接线）。
 
 ## 3. 语言能力矩阵（B2 视角）
 
@@ -71,7 +71,7 @@
 
 | 层 | 规模 | 判据/入口 |
 |---|---|---|
-| 前端 oracle 语料 | 863 文件 × 4 stage = 3452 用例 | `tools/frontend-diff.ps1`，逐字节 |
+| 前端 oracle 语料 | 868 文件 × 4 stage = 3472 用例 | `tools/frontend-diff.ps1`，逐字节 |
 | cargo 集成测试（ql-cli） | 226 个测试文件 | `cargo test -p ql-cli`（全量基线跑中） |
 | UI 负例 | 47 对 `.ql`+`.stderr` | `tests/ui` 逐字节 |
 | IR golden | 136 个 `.ll` | `crates/ql-cli/tests/codegen_*` |
