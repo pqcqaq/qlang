@@ -902,10 +902,32 @@ impl Lower {
         }
         self.collect_consts(parser)
         let item_total: Int = parser_item_count(parser)
+        // First pass: allocate every top-level item entry before any child is
+        // lowered. The oracle gives top-level items the id run 0..N-1 even when
+        // they own methods; lowering children first shifted `item.<n> id=` by
+        // the number of trait/impl/extend methods that precede the item.
+        var item_asts: Vec[Int] = Vec.new(0)
+        var item_entries: Vec[Int] = Vec.new(0)
         index = 0
         while index < item_total {
             let item_ast: Int = parser_item_at(parser, index)
-            let item: Int = self.lower_item(item_ast)
+            let item_kind: Int = self.item_kind_of(self.ast_kind(item_ast))
+            if item_kind >= 0 {
+                var asts: Vec[Int] = item_asts
+                asts.push(item_ast)
+                item_asts = asts
+                var entries: Vec[Int] = item_entries
+                entries.push(self.entry(ARENA_ITEM, item_kind, self.ast_start(item_ast), self.ast_end(item_ast)))
+                item_entries = entries
+            }
+            index = index + 1
+        }
+        let lower_total: Int = item_asts.len()
+        index = 0
+        while index < lower_total {
+            let item_ast: Int = self.at(item_asts, index)
+            let entry: Int = self.at(item_entries, index)
+            let item: Int = self.lower_item_into(item_ast, entry)
             if item >= 0 {
                 var lowered: Vec[Int] = self.low_items
                 lowered.push(item)
@@ -913,6 +935,8 @@ impl Lower {
             }
             index = index + 1
         }
+        item_asts.free()
+        item_entries.free()
         // Item ids live in the shared scalar pool: lowering appends payload and
         // inline records between items, so the run must be pushed after every
         // item is lowered, or `hir_module_item_at(first + index)` reads foreign
@@ -939,42 +963,96 @@ impl Lower {
     }
     // ---- items --------------------------------------------------------
 
-    fn lower_item(var self, item: Int) -> Int {
+    /// HIR item kind for an AST top-level item kind, or `-1` when the node is
+    /// not lowered as an item.
+    fn item_kind_of(&self, ast_kind: Int) -> Int {
+        if ast_kind == K_FUNCTION {
+            return ITEM_FUNCTION
+        }
+        if ast_kind == K_CONST {
+            return ITEM_CONST
+        }
+        if ast_kind == K_STATIC {
+            return ITEM_STATIC
+        }
+        if ast_kind == K_STRUCT {
+            return ITEM_STRUCT
+        }
+        if ast_kind == K_ENUM {
+            return ITEM_ENUM
+        }
+        if ast_kind == K_TRAIT {
+            return ITEM_TRAIT
+        }
+        if ast_kind == K_IMPL {
+            return ITEM_IMPL
+        }
+        if ast_kind == K_EXTEND {
+            return ITEM_EXTEND
+        }
+        if ast_kind == K_TYPE_ALIAS {
+            return ITEM_TYPE_ALIAS
+        }
+        if ast_kind == K_EXTERN_BLOCK {
+            return ITEM_EXTERN_BLOCK
+        }
+        return NONE
+    }
+
+    fn lower_item_into(var self, item: Int, entry: Int) -> Int {
         let kind: Int = self.ast_kind(item)
         if kind == K_FUNCTION {
-            return self.lower_function(item)
+            return self.lower_function_into(item, entry)
         }
         if kind == K_CONST {
-            return self.lower_global(item, ITEM_CONST)
+            return self.lower_global_into(item, ITEM_CONST, entry)
         }
         if kind == K_STATIC {
-            return self.lower_global(item, ITEM_STATIC)
+            return self.lower_global_into(item, ITEM_STATIC, entry)
         }
         if kind == K_STRUCT {
-            return self.lower_struct(item)
+            return self.lower_struct_into(item, entry)
         }
         if kind == K_ENUM {
-            return self.lower_enum(item)
+            return self.lower_enum_into(item, entry)
         }
         if kind == K_TRAIT {
-            return self.lower_trait(item)
+            return self.lower_trait_into(item, entry)
         }
         if kind == K_IMPL {
-            return self.lower_impl(item)
+            return self.lower_impl_into(item, entry)
         }
         if kind == K_EXTEND {
-            return self.lower_extend(item)
+            return self.lower_extend_into(item, entry)
         }
         if kind == K_TYPE_ALIAS {
-            return self.lower_alias(item)
+            return self.lower_alias_into(item, entry)
         }
         if kind == K_EXTERN_BLOCK {
-            return self.lower_extern_block(item)
+            return self.lower_extern_block_into(item, entry)
         }
         return NONE
     }
 
     fn lower_function(var self, item: Int) -> Int {
+        let entry: Int = self.entry(ARENA_ITEM, ITEM_FUNCTION, self.ast_start(item), self.ast_end(item))
+        return self.lower_function_into(item, entry)
+    }
+
+    fn lower_global(var self, item: Int, hir_kind: Int) -> Int {
+        let entry: Int = self.entry(ARENA_ITEM, hir_kind, self.ast_start(item), self.ast_end(item))
+        return self.lower_global_into(item, hir_kind, entry)
+    }
+    fn lower_item(var self, item: Int) -> Int {
+        let kind: Int = self.item_kind_of(self.ast_kind(item))
+        if kind < 0 {
+            return NONE
+        }
+        let entry: Int = self.entry(ARENA_ITEM, kind, self.ast_start(item), self.ast_end(item))
+        return self.lower_item_into(item, entry)
+    }
+
+    fn lower_function_into(var self, item: Int, entry: Int) -> Int {
         let start: Int = self.ast_start(item)
         let end: Int = self.ast_end(item)
         let generics: Run = self.lower_generics(item)
@@ -982,7 +1060,6 @@ impl Lower {
         let ret_ty: Int = self.lower_type(self.ast_first_type(item))
         let wheres: Run = self.lower_wheres(item)
         let body: Int = self.lower_block(self.ast_first_block(item))
-        let entry: Int = self.entry(ARENA_ITEM, ITEM_FUNCTION, start, end)
         self.fill_item_head(entry, item, start, end)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_FIRST, generics.run_first)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_COUNT, generics.run_count)
@@ -1001,24 +1078,22 @@ impl Lower {
         return entry
     }
 
-    fn lower_global(var self, item: Int, hir_kind: Int) -> Int {
+    fn lower_global_into(var self, item: Int, hir_kind: Int, entry: Int) -> Int {
         let start: Int = self.ast_start(item)
         let end: Int = self.ast_end(item)
         let ty: Int = self.lower_type(self.ast_first_type(item))
         let value: Int = self.lower_expr(self.ast_first_expr(item))
-        let entry: Int = self.entry(ARENA_ITEM, hir_kind, start, end)
         self.fill_item_head(entry, item, start, end)
         self.set_slot(ARENA_ITEM, entry, ITEM_VALUE_TY, ty)
         self.set_slot(ARENA_ITEM, entry, ITEM_VALUE_EXPR, value)
         return entry
     }
 
-    fn lower_struct(var self, item: Int) -> Int {
+    fn lower_struct_into(var self, item: Int, entry: Int) -> Int {
         let start: Int = self.ast_start(item)
         let end: Int = self.ast_end(item)
         let generics: Run = self.lower_generics(item)
         let fields: Run = self.lower_fields(item)
-        let entry: Int = self.entry(ARENA_ITEM, ITEM_STRUCT, start, end)
         self.fill_item_head(entry, item, start, end)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_FIRST, generics.run_first)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_COUNT, generics.run_count)
@@ -1033,12 +1108,11 @@ impl Lower {
         return entry
     }
 
-    fn lower_enum(var self, item: Int) -> Int {
+    fn lower_enum_into(var self, item: Int, entry: Int) -> Int {
         let start: Int = self.ast_start(item)
         let end: Int = self.ast_end(item)
         let generics: Run = self.lower_generics(item)
         let variants: Run = self.lower_variants(item)
-        let entry: Int = self.entry(ARENA_ITEM, ITEM_ENUM, start, end)
         self.fill_item_head(entry, item, start, end)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_FIRST, generics.run_first)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_COUNT, generics.run_count)
@@ -1047,12 +1121,11 @@ impl Lower {
         return entry
     }
 
-    fn lower_trait(var self, item: Int) -> Int {
+    fn lower_trait_into(var self, item: Int, entry: Int) -> Int {
         let start: Int = self.ast_start(item)
         let end: Int = self.ast_end(item)
         let generics: Run = self.lower_generics(item)
         let methods: Run = self.lower_methods(item)
-        let entry: Int = self.entry(ARENA_ITEM, ITEM_TRAIT, start, end)
         self.fill_item_head(entry, item, start, end)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_FIRST, generics.run_first)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_COUNT, generics.run_count)
@@ -1064,7 +1137,7 @@ impl Lower {
         return entry
     }
 
-    fn lower_impl(var self, item: Int) -> Int {
+    fn lower_impl_into(var self, item: Int, entry: Int) -> Int {
         let start: Int = self.ast_start(item)
         let end: Int = self.ast_end(item)
         let generics: Run = self.lower_generics(item)
@@ -1080,7 +1153,6 @@ impl Lower {
         }
         let wheres: Run = self.lower_wheres(item)
         let methods: Run = self.lower_methods(item)
-        let entry: Int = self.entry(ARENA_ITEM, ITEM_IMPL, start, end)
         self.fill_item_head(entry, item, start, end)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_FIRST, generics.run_first)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_COUNT, generics.run_count)
@@ -1096,14 +1168,13 @@ impl Lower {
         return entry
     }
 
-    fn lower_extend(var self, item: Int) -> Int {
+    fn lower_extend_into(var self, item: Int, entry: Int) -> Int {
         let start: Int = self.ast_start(item)
         let end: Int = self.ast_end(item)
         let generics: Run = self.lower_generics(item)
         let target_ty: Int = self.lower_type(self.ast_first_type(item))
         let wheres: Run = self.lower_wheres(item)
         let methods: Run = self.lower_methods(item)
-        let entry: Int = self.entry(ARENA_ITEM, ITEM_EXTEND, start, end)
         self.fill_item_head(entry, item, start, end)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_FIRST, generics.run_first)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_COUNT, generics.run_count)
@@ -1115,12 +1186,11 @@ impl Lower {
         return entry
     }
 
-    fn lower_alias(var self, item: Int) -> Int {
+    fn lower_alias_into(var self, item: Int, entry: Int) -> Int {
         let start: Int = self.ast_start(item)
         let end: Int = self.ast_end(item)
         let generics: Run = self.lower_generics(item)
         let ty: Int = self.lower_type(self.ast_first_type(item))
-        let entry: Int = self.entry(ARENA_ITEM, ITEM_TYPE_ALIAS, start, end)
         self.fill_item_head(entry, item, start, end)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_FIRST, generics.run_first)
         self.set_slot(ARENA_ITEM, entry, ITEM_GENERIC_COUNT, generics.run_count)
@@ -1131,13 +1201,12 @@ impl Lower {
         return entry
     }
 
-    fn lower_extern_block(var self, item: Int) -> Int {
+    fn lower_extern_block_into(var self, item: Int, entry: Int) -> Int {
         let start: Int = self.ast_start(item)
         let end: Int = self.ast_end(item)
         let abi_text: String = self.ast_text(item)
         let abi: Int = self.intern(abi_text)
         let functions: Run = self.lower_methods(item)
-        let entry: Int = self.entry(ARENA_ITEM, ITEM_EXTERN_BLOCK, start, end)
         self.set_slot(ARENA_ITEM, entry, ITEM_NAME, NONE)
         self.set_slot(ARENA_ITEM, entry, ITEM_NAME_START, NONE)
         self.set_slot(ARENA_ITEM, entry, ITEM_NAME_END, NONE)
