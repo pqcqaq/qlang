@@ -494,6 +494,7 @@ struct Lower {
     low_const_names: Vec[Int],
     low_const_values: Vec[Int],
     low_diags: Vec[Int],
+    low_items: Vec[Int],
 }
 
 impl Lower {
@@ -504,6 +505,7 @@ impl Lower {
             low_const_names: Vec.new(0),
             low_const_values: Vec.new(0),
             low_diags: Vec.new(0),
+            low_items: Vec.new(0),
         }
     }
 
@@ -511,6 +513,7 @@ impl Lower {
         self.low_const_names.free()
         self.low_const_values.free()
         self.low_diags.free()
+        self.low_items.free()
         return 0
     }
 
@@ -871,11 +874,12 @@ impl Lower {
     // ---- diagnostics --------------------------------------------------
 
     fn record_diag(var self, kind: Int, start: Int, end: Int) -> Int {
-        let offset: Int = hir_module_add_diag(self.low_hir, kind, start, end)
         var recorded: Vec[Int] = self.low_diags
-        recorded.push(offset)
+        recorded.push(kind)
+        recorded.push(start)
+        recorded.push(end)
         self.low_diags = recorded
-        return offset
+        return 0 - 1
     }
 
     // ---- module -------------------------------------------------------
@@ -902,9 +906,33 @@ impl Lower {
             let item_ast: Int = parser_item_at(parser, index)
             let item: Int = self.lower_item(item_ast)
             if item >= 0 {
-                hir_module_add_item(self.low_hir, item)
+                var lowered: Vec[Int] = self.low_items
+                lowered.push(item)
+                self.low_items = lowered
             }
             index = index + 1
+        }
+        // Item ids live in the shared scalar pool: lowering appends payload and
+        // inline records between items, so the run must be pushed after every
+        // item is lowered, or `hir_module_item_at(first + index)` reads foreign
+        // slots (struct duplicated as item.3, functions missing).
+        let item_run: Int = self.low_items.len()
+        index = 0
+        while index < item_run {
+            let item_id: Int = self.at(self.low_items, index)
+            hir_module_add_item(self.low_hir, item_id)
+            index = index + 1
+        }
+        // Diagnostics are the last run for the same reason.
+        let diag_width: Int = 3
+        let diag_run: Int = self.low_diags.len()
+        index = 0
+        while index + diag_width <= diag_run {
+            let kind: Int = self.at(self.low_diags, index)
+            let start: Int = self.at(self.low_diags, index + 1)
+            let end: Int = self.at(self.low_diags, index + 2)
+            hir_module_add_diag(self.low_hir, kind, start, end)
+            index = index + diag_width
         }
         return 0
     }

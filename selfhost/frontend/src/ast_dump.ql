@@ -1183,3 +1183,40 @@ pub fn records_are_diags(records: String) -> Bool {
     }
     return byte_at_or(records, 0) == 68
 }
+
+/// Number of lines in `records` that start with `prefix`.
+///
+/// The `hir` stage renders `NODE` / `LOCAL` / `DIAG` rows in one body, so the
+/// driver classifies them by their leading record word.
+pub fn prefix_line_count(records: String, prefix: String) -> Int {
+    let width: Int = records.len()
+    let prefix_width: Int = prefix.len()
+    var count: Int = 0
+    var index: Int = 0
+    var line_start: Bool = true
+    while index < width {
+        let byte: Int = byte_at_or(records, index)
+        if byte == BYTE_NEWLINE {
+            line_start = true
+        } else if line_start {
+            line_start = false
+            if index + prefix_width <= width {
+                var matched: Bool = true
+                var step: Int = 0
+                while step < prefix_width {
+                    if byte_at_or(records, index + step) != byte_at_or(prefix, step) {
+                        matched = false
+                        step = prefix_width
+                    } else {
+                        step = step + 1
+                    }
+                }
+                if matched {
+                    count = count + 1
+                }
+            }
+        }
+        index = index + 1
+    }
+    return count
+}

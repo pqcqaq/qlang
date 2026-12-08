@@ -29,6 +29,7 @@
 
 use selfhost.frontend.ast_dump.ast_stage_records as ast_stage_records
 use selfhost.frontend.ast_dump.record_lines as ast_record_lines
+use selfhost.frontend.ast_dump.prefix_line_count as ast_prefix_line_count
 use selfhost.frontend.ast_dump.records_are_diags as ast_records_are_diags
 use selfhost.frontend.hir_dump.hir_stage_records as hir_stage_records
 use selfhost.frontend.dump.counts_summary as counts_summary
@@ -374,14 +375,8 @@ fn emit_file(relative: String, source: String, stage: String, out_dir: String, h
 fn emit_hir(relative: String, source: String, stage: String, out_dir: String, has_out: Bool, expect_path: String, has_expect: Bool) -> Int {
     let interface_mode: Bool = relative.ends_with(".qi")
     let records: String = hir_stage_records(source, interface_mode)
-    let record_total: Int = ast_record_lines(records)
-    var errors: Int = 0
-    var nodes: Int = 0
-    if ast_records_are_diags(records) {
-        errors = record_total
-    } else {
-        nodes = record_total
-    }
+    let errors: Int = ast_prefix_line_count(records, "DIAG")
+    let nodes: Int = ast_prefix_line_count(records, "NODE")
     var mode: String = mode_source()
     if interface_mode {
         mode = mode_interface()
