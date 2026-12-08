@@ -840,3 +840,49 @@ fn main() -> Int {
         &fixture,
     );
 }
+
+#[test]
+fn test_package_tests_infer_generic_public_function_type_argument_from_go_handle() {
+    if !toolchain_available(
+        "`ql test` current package generic public function called with a `go` task handle",
+    ) {
+        return;
+    }
+
+    // Mirrors `std.task.detach(go worker(...))`: the type argument of the
+    // package-under-test generic function is only bound by the type of the
+    // `go` handle, which the bridge has to infer from the spawned call's
+    // return type instead of a binding annotation.
+    let fixture = write_current_package_smoke_project(
+        "ql-project-test-current-package-generic-go-handle",
+        r#"
+pub fn detach[T](task: Task[T]) -> Void {
+    task.__detach()
+}
+"#,
+        r#"
+use app.detach as detach
+
+fn detach_worker() -> Int {
+    return 7
+}
+
+fn probe() -> Int {
+    return 3
+}
+
+fn main() -> Int {
+    let worker = go detach_worker()
+    detach(worker)
+    let marker = go probe()
+    return marker.join() - 3
+}
+"#,
+    );
+    expect_current_package_project_passes(
+        "project-test-current-package-generic-go-handle",
+        "package test inferring the current package generic public function type argument from a go handle",
+        "`ql test` current package generic public function called with a go task handle",
+        &fixture,
+    );
+}

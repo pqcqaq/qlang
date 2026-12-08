@@ -63,6 +63,7 @@ impl<'a> ExprTypeInferencer<'a> {
             } => self.infer_if_type(then_branch, else_branch.as_deref()),
             ExprKind::Match { value, arms } => self.infer_match_type(value, arms),
             ExprKind::Call { callee, args } => self.infer_call_type(callee, args),
+            ExprKind::Go(call) => self.infer_go_type(call),
             ExprKind::Member { object, field, .. } => self.infer_member_type(object, field),
             ExprKind::Bracket { target, items } => self.infer_projection_type(target, items),
             ExprKind::Binary { left, op, right } => self.infer_binary_expr_type(left, *op, right),
@@ -221,6 +222,16 @@ impl<'a> ExprTypeInferencer<'a> {
                     self.struct_bindings,
                 )
             })
+    }
+
+    // `go call` evaluates to the join handle `Task[T]`, where `T` is the
+    // operand call's return type. Without this the generic bridge has no type
+    // for a value such as `let handle = go worker()` and cannot infer the type
+    // argument of a package-under-test generic function called with it
+    // (`detach(handle)` fails with "no call site binds the type parameter T").
+    fn infer_go_type(&self, call: &Expr) -> Option<InferredType> {
+        let output = self.infer_expr(call)?;
+        Some(InferredType::named(vec!["Task".to_owned()], vec![output]))
     }
 
     fn infer_binary_expr_type(
