@@ -281,6 +281,91 @@ return GREETING
 }
 
 #[test]
+fn string_literal_data_is_read_only_deduplicated_and_integer_literals_stay_immediates() {
+    let rendered = emit_library(
+        r#"
+const GREETING: String = "hello"
+
+fn pick(flag: Bool) -> String {
+let direct = "hello"
+let formatted = f"hello"
+if flag {
+return direct
+}
+return formatted
+}
+
+fn other() -> String {
+return "world"
+}
+
+fn salutation() -> String {
+return GREETING
+}
+
+fn scale(value: Int) -> Int {
+return value * 42 + 7
+}
+"#,
+    );
+
+    // Identical bytes are defined exactly once: the plain literal and the format
+    // literal with the same contents share one read-only global.
+    assert_eq!(
+        rendered
+            .matches(r#"private unnamed_addr constant [6 x i8] c"\68\65\6C\6C\6F\00""#)
+            .count(),
+        1
+    );
+    assert_eq!(
+        rendered
+            .matches(r#"private unnamed_addr constant [6 x i8] c"\77\6F\72\6C\64\00""#)
+            .count(),
+        1
+    );
+    assert_eq!(
+        rendered.matches("private unnamed_addr constant [").count(),
+        2
+    );
+
+    // No literal data is writable: every module-level global in this program is a
+    // `private unnamed_addr constant`.
+    let globals = rendered
+        .lines()
+        .filter(|line| line.starts_with('@'))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        globals.len(),
+        2,
+        "expected exactly the two string literal globals, found: {globals:?}"
+    );
+    for global in globals {
+        assert!(
+            global.contains(" private unnamed_addr constant "),
+            "string literal globals must never land in writable data: {global}"
+        );
+    }
+    assert!(
+        !rendered.contains("alloca [6 x i8]"),
+        "a string literal must never be copied into a writable stack buffer"
+    );
+
+    // Every use reads the shared read-only bytes through a gep; none copies them.
+    assert_eq!(
+        rendered
+            .matches("getelementptr inbounds [6 x i8], ptr @ql_str_")
+            .count(),
+        4
+    );
+
+    // Integer literals lower to LLVM immediates and never to global memory.
+    assert!(rendered.contains(", 42"));
+    assert!(rendered.contains(", 7"));
+    assert!(rendered.contains("mul i64"));
+    assert!(rendered.contains("add i64"));
+}
+
+#[test]
 fn emits_string_equality_lowering_via_length_check_and_memcmp() {
     let rendered = emit_library(
         r#"

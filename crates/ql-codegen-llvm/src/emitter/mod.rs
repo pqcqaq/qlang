@@ -712,10 +712,9 @@ impl<'a> ModuleEmitter<'a> {
         next_index: &mut usize,
     ) {
         match &self.input.hir.expr(expr_id).kind {
-            hir::ExprKind::String { value, is_format } => {
+            hir::ExprKind::String { value, .. } => {
                 let key = StringLiteralKey {
                     value: value.clone(),
-                    is_format: *is_format,
                 };
                 literals.entry(key).or_insert_with(|| {
                     let llvm_name = format!("ql_str_{}", *next_index);
@@ -819,7 +818,6 @@ impl<'a> ModuleEmitter<'a> {
             PatternKind::String(value) => {
                 let key = StringLiteralKey {
                     value: value.clone(),
-                    is_format: false,
                 };
                 literals.entry(key).or_insert_with(|| {
                     let llvm_name = format!("ql_str_{}", *next_index);

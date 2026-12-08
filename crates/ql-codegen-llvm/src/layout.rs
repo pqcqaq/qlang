@@ -508,10 +508,13 @@ pub(crate) struct AsyncTaskHandleInfo {
     pub(crate) result_layout: AsyncTaskResultLayout,
 }
 
+/// Identity of a string literal global. Literals are deduplicated by their
+/// contents alone, so a plain literal and a format literal with the same bytes
+/// share one `private unnamed_addr constant` global instead of each defining
+/// its own copy of the data.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct StringLiteralKey {
     pub(crate) value: String,
-    pub(crate) is_format: bool,
 }
 
 #[derive(Clone, Debug)]

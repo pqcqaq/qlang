@@ -1986,7 +1986,7 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         value: &str,
         span: Span,
     ) -> LoweredValue {
-        let literal = self.render_string_literal_value(output, value, false, span);
+        let literal = self.render_string_literal_value(output, value, span);
         self.render_string_binary_comparison(output, BinaryOp::EqEq, scrutinee, literal)
             .expect("string match literal comparison should lower to Bool")
     }

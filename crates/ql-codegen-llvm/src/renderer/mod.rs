@@ -4145,8 +4145,8 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 );
                 rendered
             }
-            hir::ExprKind::String { value, is_format } => {
-                let rendered = self.render_string_literal_value(output, value, *is_format, span);
+            hir::ExprKind::String { value, .. } => {
+                let rendered = self.render_string_literal_value(output, value, span);
                 assert!(
                     expected_ty.compatible_with(&rendered.ty),
                     "supported cleanup lowering at {span:?} should only render compatible cleanup string literals"
@@ -7916,8 +7916,8 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                 llvm_ty: "i32".to_owned(),
                 repr: "0".to_owned(),
             },
-            hir::ExprKind::String { value, is_format } => {
-                self.render_string_literal_value(output, value, *is_format, span)
+            hir::ExprKind::String { value, .. } => {
+                self.render_string_literal_value(output, value, span)
             }
             hir::ExprKind::Bool(value) => LoweredValue {
                 ty: Ty::Builtin(BuiltinType::Bool),
@@ -8458,8 +8458,8 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
                         .expect("supported integer literal types should lower to LLVM types"),
                     repr: llvm_integer_literal(value),
                 },
-                Constant::String { value, is_format } => {
-                    self.render_string_literal_value(output, value, *is_format, span)
+                Constant::String { value, .. } => {
+                    self.render_string_literal_value(output, value, span)
                 }
                 Constant::Bool(value) => LoweredValue {
                     ty: Ty::Builtin(BuiltinType::Bool),
@@ -8551,12 +8551,10 @@ impl<'a, 'b> FunctionRenderer<'a, 'b> {
         &mut self,
         output: &mut String,
         value: &str,
-        is_format: bool,
         span: Span,
     ) -> LoweredValue {
         let key = StringLiteralKey {
             value: value.to_owned(),
-            is_format,
         };
         let llvm_name = self
             .emitter
