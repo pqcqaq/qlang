@@ -32,8 +32,8 @@ const CORPUS_PATH: &str = "tools/frontend-corpus.txt";
 const LOCK_PATH: &str = "tools/frontend-corpus.lock";
 
 /// Frozen corpus size: 895 `.ql` + 22 `.qi` (G18 varself + io scope_drop + QFW wire.ql + closure S1/S2 examples + closurecallee helper + go-closure ui negative).
-const CORPUS_LINES: usize = 917;
-const QL_LINES: usize = 895;
+const CORPUS_LINES: usize = 931;
+const QL_LINES: usize = 909;
 const QI_LINES: usize = 22;
 
 /// Frozen per-tier line counts, in `T0..T4` order.
