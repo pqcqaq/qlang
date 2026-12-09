@@ -232,6 +232,11 @@ stdlib2/
 | M5 | 并发包装层：sync/atomic/chan/task/thread 改为 stdlib2 薄包（ABI v1.5 不动） | 并发全家桶回归：`ql test stdlib` 41、runtime 144、exec 195/196 |
 | M6 | 翻转默认：`qlang.toml` 默认 stdlib=next、B2 不动点门禁、删除旧 `stdlib/` 代码（保留 git 历史） | B2 S3 fixpoint（362 bricks 一致）+ 全部 13 道门 + 语料 919/3676 |
 
+> **实施状态（2026-12-09，HEAD `0bdf9be6`）**
+> - **M0 完成**：`stdlib/` 冻结策略生效；设计决议 D1（最小 L0：`qlh_*` 单文件 C 主机层 + `std.host` 生成绑定）、D2（ABI 单源 `host/abi/host-v1.abi`，42 符号/errno 表）、D3（旧 stdlib 全保留，`--stdlib=next` 并行）已由用户确认并落地。
+> - **M1 完成**（`de4c1965`/`c40d652a`/`a739be87`/`d4f9f3bf`/`ba4a40b3`）：`host/ql_host.c` 42/42 符号 + C 契约测试；`crates/qlpp` 预处理器（指令集 v1、sourcemap、67 单测+5 CLI 集成、rustfmt/clippy）；`host/abi-gen` 生成器（`std.host` 211 行、53 测试、`--check` 接线）。
+> - **M2 进行中**：`stdlib2/` 骨架（`84138d73`：host/core/mem/option/result/math 6 包 + `stdlib-style.md` + `tools/stdlib2-gate.ps1`）；M2b 切片在飞（conv/fmt、str）；每包 parse/emit-interface 验证由 tester 执行中。
+> - 设计变更记录：L2 规则收紧为「**除 `std.host` 外零 extern**」；`option.unwrap/expect` 等终止语义不进 L2（由 M3 `std.proc` 承担）。
 回退策略：M1–M5 期间 `--stdlib=next` 显式开关，默认仍是旧 stdlib；M6 前任何阶段出问题，删除开关即回退。M6 翻转 commit 单独一个、可 revert。
 
 ## 8. 与 B2/B3 的关系
