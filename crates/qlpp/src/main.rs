@@ -47,6 +47,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[derive(Debug)]
 struct CliError {
     message: String,
     code: u8,

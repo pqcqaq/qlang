@@ -152,7 +152,15 @@ impl<'a> Engine<'a> {
         let absolute = lexical_normalize(&absolute);
         let canonical = canonical_or_lexical(&absolute);
         self.sourcemap = SourceMap::new(display.clone());
-        self.process_file(absolute, canonical, display, split_lines(strip_bom(source)));
+        self.process_file(
+            absolute,
+            canonical,
+            display,
+            split_lines(strip_bom(source))
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        );
         self.finish()
     }
 
@@ -169,7 +177,12 @@ impl<'a> Engine<'a> {
 
     fn read_source(&mut self, path: &Path, display: &str) -> Option<Vec<String>> {
         match fs::read_to_string(path) {
-            Ok(contents) => Some(split_lines(strip_bom(&contents))),
+            Ok(contents) => Some(
+                split_lines(strip_bom(&contents))
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            ),
             Err(error) => {
                 self.diagnostics.push(Diagnostic::new(
                     display.to_string(),
