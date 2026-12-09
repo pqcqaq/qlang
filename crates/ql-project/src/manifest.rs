@@ -240,6 +240,108 @@ fn parse_package(
     }))
 }
 
+/// `[package]` 段的预处理器配置（M1 `qlpp` 接线，只有构建管线读取）。
+///
+/// 字段语义见 `docs/design/preprocess-pipeline.md`：`preprocess` 打开包级预处理，
+/// `include` 是在包根之外追加的 `#include` 搜索目录（相对包根解析）。
+/// 单独成类型而不加进 [`PackageManifest`]，是为了不改动既有清单解析的公开表面。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackagePreprocessConfig {
+    /// 包根：`qlang.toml` 所在目录。
+    pub package_root: PathBuf,
+    /// 包清单路径。
+    pub manifest_path: PathBuf,
+    /// `[package].preprocess`：`true` 打开 `qlpp` 预处理，缺省 `false`。
+    pub enabled: bool,
+    /// `[package].include`：额外的头文件搜索目录（相对包根，原样返回字符串）。
+    pub include: Vec<String>,
+}
+
+/// 查找 `path` 所属包并读取其预处理器配置。
+///
+/// - `path` 不在任何包内（向上找不到 `qlang.toml`）或清单没有 `[package]` 段时返回
+///   `Ok(None)`，调用方保持既有行为（不预处理）；
+/// - 清单存在但 `preprocess`/`include` 写错时返回错误（fail-closed，避免静默跳过预处理）；
+/// - 只读 `[package]` 的两个字段，不改变 [`load_project_manifest`] 的既有解析结果。
+pub fn load_package_preprocess_config(
+    path: &Path,
+) -> Result<Option<PackagePreprocessConfig>, ProjectError> {
+    let manifest_path = match find_manifest_path(path) {
+        Ok(manifest_path) => manifest_path,
+        Err(ProjectError::ManifestNotFound { .. }) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let source = fs::read_to_string(&manifest_path).map_err(|error| ProjectError::Read {
+        path: manifest_path.clone(),
+        error,
+    })?;
+    let value = toml::from_str::<Value>(&source).map_err(|error| ProjectError::Parse {
+        path: manifest_path.clone(),
+        message: error.to_string(),
+    })?;
+    let Some(root) = value.as_table() else {
+        return Err(parse_error(
+            &manifest_path,
+            "top-level manifest must be a TOML table",
+        ));
+    };
+    let Some(package) = root.get("package") else {
+        return Ok(None);
+    };
+    let Some(package) = package.as_table() else {
+        return Err(parse_error(
+            &manifest_path,
+            "`[package]` must be a TOML table",
+        ));
+    };
+    let enabled = parse_package_preprocess_switch(package.get("preprocess"), &manifest_path)?;
+    let include = parse_string_array(
+        package.get("include"),
+        "`[package].include`",
+        &manifest_path,
+    )?
+    .unwrap_or_default();
+    Ok(Some(PackagePreprocessConfig {
+        package_root: manifest_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(".")),
+        manifest_path,
+        enabled,
+        include,
+    }))
+}
+
+/// 解析 `[package].preprocess`：接受 `true`/`false`，也接受设计文档里的
+/// `"qlpp"`/`"none"` 字符串写法（其余写法 fail-closed）。
+fn parse_package_preprocess_switch(
+    value: Option<&Value>,
+    manifest_path: &Path,
+) -> Result<bool, ProjectError> {
+    let Some(value) = value else {
+        return Ok(false);
+    };
+    if let Some(flag) = value.as_bool() {
+        return Ok(flag);
+    }
+    if let Some(text) = value.as_str() {
+        return match text {
+            "qlpp" | "on" | "true" => Ok(true),
+            "none" | "off" | "false" => Ok(false),
+            other => Err(parse_error(
+                manifest_path,
+                format!(
+                    "`[package].preprocess` must be `true`/`false` or `\"qlpp\"`/`\"none\"`, got `{other}`"
+                ),
+            )),
+        };
+    }
+    Err(parse_error(
+        manifest_path,
+        "`[package].preprocess` must be a boolean (`true`/`false`) or one of `\"qlpp\"`/`\"none\"`",
+    ))
+}
+
 fn parse_workspace(
     root: &toml::Table,
     manifest_path: &Path,

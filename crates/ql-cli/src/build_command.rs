@@ -18,6 +18,10 @@ pub(crate) fn build_cli_path(args: &mut impl Iterator<Item = String>) -> Result<
     };
 
     let options = parse_build_args(args)?;
+    // `--stdlib=next` / `QLANG_STDLIB=next` 是 M1–M5 迁移期的显式开关；校验在校验
+    // 通过前不改变默认（旧 `stdlib/`）行为。
+    crate::cli_stdlib::apply_stdlib_env("`ql build`")?;
+    crate::cli_stdlib::validate_selected_stdlib("`ql build`")?;
     // `--link-input` 在命令入口统一登记，构建出口再合并进链接输入。
     crate::cli_link_inputs::set_link_inputs(options.link_inputs.clone());
     if options.list {
@@ -274,6 +278,17 @@ fn parse_build_args(args: &mut impl Iterator<Item = String>) -> Result<BuildCliO
             other if other.starts_with("--qlf=") => {
                 build_options.frontend.kind = BuildFrontend::Selfhost;
                 build_options.frontend.qlf = Some(PathBuf::from(&other["--qlf=".len()..]));
+            }
+            "--stdlib" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql build --stdlib` expects `next`");
+                    return Err(1);
+                };
+                crate::cli_stdlib::set_cli_stdlib_value("`ql build`", value)?;
+            }
+            other if other.starts_with("--stdlib=") => {
+                crate::cli_stdlib::set_cli_stdlib_value("`ql build`", &other["--stdlib=".len()..])?;
             }
             other => {
                 eprintln!("error: unknown `ql build` option `{other}`");

@@ -95,7 +95,7 @@ pub(crate) fn build_single_source_target_with_inputs_result(
     source_override: Option<&str>,
     additional_link_inputs: &[PathBuf],
 ) -> Result<BuildArtifact, BuildError> {
-    let prepared_source = prepare_single_source(path, source_override)?;
+    let prepared_source = prepare_single_source(path, source_override, options)?;
     // 依赖产物（additional_link_inputs）保持既有顺序在前，命令行 `--link-input`
     // 追加在后，避免影响项目内已有依赖库的链接顺序契约。
     let mut link_inputs = additional_link_inputs.to_vec();
@@ -116,7 +116,16 @@ pub(crate) fn build_single_source_target_with_inputs_result(
     // A failed build keeps the driver's codegen intermediates for inspection.
     // Move them into the OS temp directory so a failed `ql build` never leaves
     // build residue inside the project tree (see `build_intermediates`).
-    result.map_err(|error| {
-        crate::build_intermediates::relocate_failed_build_artifacts(error, options.keep_codegen)
-    })
+    result
+        .map_err(|error| {
+            crate::build_intermediates::relocate_failed_build_artifacts(error, options.keep_codegen)
+        })
+        // 预处理成功后再出现的编译诊断，按源映射补「展开前来源」提示；
+        // `preprocess=false` 时 `sourcemap` 为 `None`，诊断原样返回。
+        .map_err(|error| {
+            crate::build_preprocess::annotate_preprocessed_diagnostics(
+                error,
+                prepared_source.sourcemap(),
+            )
+        })
 }

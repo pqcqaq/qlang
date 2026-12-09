@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ql_driver::BuildError;
+use ql_driver::{BuildError, BuildOptions};
 
 use super::prepare_single_source;
 
@@ -48,7 +48,7 @@ fn source_override_bypasses_file_lookup() {
     let source = "fn main() -> Int { return 7 }\n";
     let missing_path = std::env::temp_dir().join("ql-cli-missing-source-override.ql");
 
-    let prepared = prepare_single_source(&missing_path, Some(source))
+    let prepared = prepare_single_source(&missing_path, Some(source), &BuildOptions::default())
         .expect("source override should not read from disk");
 
     assert!(matches!(prepared.source, Cow::Borrowed(_)));
@@ -60,8 +60,8 @@ fn missing_file_reports_invalid_input() {
     let temp = TestDir::new("single-source-missing-file");
     let path = temp.path().join("missing.ql");
 
-    let error =
-        prepare_single_source(&path, None).expect_err("missing file should report invalid input");
+    let error = prepare_single_source(&path, None, &BuildOptions::default())
+        .expect_err("missing file should report invalid input");
 
     match error {
         BuildError::InvalidInput(message) => {
@@ -78,7 +78,8 @@ fn plain_file_source_is_preserved() {
     let source = "fn main() -> Int { return 1 }\n";
     let path = temp.write("main.ql", source);
 
-    let prepared = prepare_single_source(&path, None).expect("plain source should load from disk");
+    let prepared = prepare_single_source(&path, None, &BuildOptions::default())
+        .expect("plain source should load from disk");
 
     assert_eq!(prepared.source(), source);
 }
@@ -103,8 +104,8 @@ fn main() -> Int {
 "#,
     );
 
-    let prepared =
-        prepare_single_source(&path, None).expect("generic source should load from disk");
+    let prepared = prepare_single_source(&path, None, &BuildOptions::default())
+        .expect("generic source should load from disk");
 
     assert!(
         prepared

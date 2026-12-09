@@ -18,6 +18,7 @@ ql-fmt.workspace = true
 ql-lexer.workspace = true
 ql-parser.workspace = true
 ql-project.workspace = true
+qlpp.workspace = true
 ql-runtime.workspace = true
 ql-span.workspace = true
 serde_json = "1"

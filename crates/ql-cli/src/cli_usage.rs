@@ -7,13 +7,13 @@ pub(crate) fn print_usage() {
     eprintln!("  ql version");
     eprintln!("  ql check <file-or-dir> [--sync-interfaces] [--json] [--include-ui-negatives]");
     eprintln!(
-        "  ql build <file-or-dir> [--emit llvm-ir|asm|obj|exe|dylib|staticlib] [--profile debug|release|--release] [--package <name>] [--lib|--bin <name>|--target <path>] [--link-input <path>]... [--link-arg <arg>]... [--stack-size <bytes>] [--list] [-o <output>] [--emit-interface] [--header] [--header-surface exports|imports|both] [--header-output <output>] [--json] [--keep-codegen] [--frontend rust|selfhost] [--qlf <path>]"
+        "  ql build <file-or-dir> [--emit llvm-ir|asm|obj|exe|dylib|staticlib] [--profile debug|release|--release] [--package <name>] [--lib|--bin <name>|--target <path>] [--link-input <path>]... [--link-arg <arg>]... [--stack-size <bytes>] [--list] [-o <output>] [--emit-interface] [--header] [--header-surface exports|imports|both] [--header-output <output>] [--json] [--keep-codegen] [--frontend rust|selfhost] [--qlf <path>] [--stdlib=next]"
     );
     eprintln!(
-        "  ql run <file-or-dir> [--profile debug|release|--release] [--package <name>] [--bin <name>|--target <path>] [--link-input <path>]... [--list] [--json] [--keep-codegen] [-- <args...>]"
+        "  ql run <file-or-dir> [--profile debug|release|--release] [--package <name>] [--bin <name>|--target <path>] [--link-input <path>]... [--list] [--json] [--keep-codegen] [--stdlib=next] [-- <args...>]"
     );
     eprintln!(
-        "  ql test <file-or-dir> [--profile debug|release|--release] [--package <name>] [--target <tests/...ql>] [--link-input <path>]... [--link-arg <arg>]... [--list] [--filter <substring>] [--json] [--keep-codegen]"
+        "  ql test <file-or-dir> [--profile debug|release|--release] [--package <name>] [--target <tests/...ql>] [--link-input <path>]... [--link-arg <arg>]... [--list] [--filter <substring>] [--json] [--keep-codegen] [--stdlib=next]"
     );
     eprintln!(
         "  ql project targets [file-or-dir] [--package <name>] [--lib|--bin <name>|--target <path>] [--json]"
@@ -26,7 +26,7 @@ pub(crate) fn print_usage() {
         "  ql project dependencies [file-or-dir] [--name <package>|--package <name>] [--json]"
     );
     eprintln!("  ql project lock [file-or-dir] [--check] [--json]");
-    eprintln!("  ql project init [dir] [--workspace] [--name <package>] [--stdlib <path>]");
+    eprintln!("  ql project init [dir] [--workspace] [--name <package>] [--stdlib <path>|next]");
     eprintln!("  ql project add [file-or-dir] --name <package> [--dependency <package> ...]");
     eprintln!("  ql project add [file-or-dir] --existing <file-or-dir>");
     eprintln!("  ql project remove [file-or-dir] --name <package> [--cascade]");
@@ -57,6 +57,9 @@ pub(crate) fn print_usage() {
     );
     eprintln!(
         "  --keep-codegen keeps this build's codegen intermediates under `<output_dir>/.tmp/<pid>.<nanos>/` instead of deleting them after a successful build; when a build fails its preserved intermediates are moved to the OS temp directory instead of staying in the project tree"
+    );
+    eprintln!(
+        "  --stdlib=next selects the next-generation `stdlib2/` standard library for `ql build`, `ql run`, and `ql test`; QLANG_STDLIB=next is the environment fallback, and `ql project init --stdlib next` records the stdlib2 root; without it the compiler keeps using the current `stdlib/`"
     );
     eprintln!(
         "  --include-ui-negatives makes `ql check <dir>` analyse `tests/ui` negative fixtures; file-mode checks skip them by default so intentional UI compile errors do not widen the check baseline"

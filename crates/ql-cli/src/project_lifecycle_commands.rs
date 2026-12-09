@@ -39,7 +39,14 @@ pub(crate) fn project_init_cli_path(args: &mut impl Iterator<Item = String>) -> 
                     eprintln!("error: `ql project init` received `--stdlib` more than once");
                     return Err(1);
                 }
-                stdlib_path = Some(PathBuf::from(value));
+                stdlib_path = Some(resolve_project_init_stdlib(value)?);
+            }
+            other if other.starts_with("--stdlib=") => {
+                if stdlib_path.is_some() {
+                    eprintln!("error: `ql project init` received `--stdlib` more than once");
+                    return Err(1);
+                }
+                stdlib_path = Some(resolve_project_init_stdlib(&other["--stdlib=".len()..])?);
             }
             other if other.starts_with('-') => {
                 eprintln!("error: unknown `ql project init` option `{other}`");
@@ -63,6 +70,15 @@ pub(crate) fn project_init_cli_path(args: &mut impl Iterator<Item = String>) -> 
         package_name.as_deref(),
         stdlib_path.as_deref(),
     )
+}
+
+/// `ql project init --stdlib <path>` 兼容 `next` 哨兵：解析成 `stdlib2/` 根路径；
+/// 其他值按普通路径处理（与今天行为一致）。
+fn resolve_project_init_stdlib(value: &str) -> Result<PathBuf, u8> {
+    if value == "next" {
+        return crate::cli_stdlib::resolve_next_stdlib_root_for_init("`ql project init`");
+    }
+    Ok(PathBuf::from(value))
 }
 
 pub(crate) fn project_add_cli_path(args: &mut impl Iterator<Item = String>) -> Result<(), u8> {

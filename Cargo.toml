@@ -48,3 +48,4 @@ ql-typeck = { path = "crates/ql-typeck" }
 ql-driver = { path = "crates/ql-driver" }
 ql-codegen-llvm = { path = "crates/ql-codegen-llvm" }
 ql-project = { path = "crates/ql-project" }
+qlpp = { path = "crates/qlpp" }

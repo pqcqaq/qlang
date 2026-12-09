@@ -28,6 +28,9 @@ pub(crate) struct TestCommandOptions {
 
 pub(crate) fn test_cli_path(args: &mut impl Iterator<Item = String>) -> Result<(), u8> {
     let options = parse_test_args(args)?;
+    // `--stdlib=next` / `QLANG_STDLIB=next` 迁移期开关；默认仍用旧 `stdlib/`。
+    crate::cli_stdlib::apply_stdlib_env("`ql test`")?;
+    crate::cli_stdlib::validate_selected_stdlib("`ql test`")?;
     crate::cli_link_inputs::set_link_inputs(options.link_inputs.clone());
     test_path(Path::new(&options.path), &options.command_options)
 }
@@ -299,6 +302,17 @@ fn parse_test_args(args: &mut impl Iterator<Item = String>) -> Result<TestCliOpt
             }
             "--keep-codegen" => {
                 command_options.keep_codegen = true;
+            }
+            "--stdlib" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql test --stdlib` expects `next`");
+                    return Err(1);
+                };
+                crate::cli_stdlib::set_cli_stdlib_value("`ql test`", value)?;
+            }
+            other if other.starts_with("--stdlib=") => {
+                crate::cli_stdlib::set_cli_stdlib_value("`ql test`", &other["--stdlib=".len()..])?;
             }
             other if other.starts_with('-') => {
                 eprintln!("error: unknown `ql test` option `{other}`");

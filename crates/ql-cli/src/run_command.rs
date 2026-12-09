@@ -10,6 +10,9 @@ use crate::run_pipeline::run_path;
 
 pub(crate) fn run_cli_path(args: &mut impl Iterator<Item = String>) -> Result<(), u8> {
     let options = parse_run_args(args)?;
+    // `--stdlib=next` / `QLANG_STDLIB=next` 迁移期开关；默认仍用旧 `stdlib/`。
+    crate::cli_stdlib::apply_stdlib_env("`ql run`")?;
+    crate::cli_stdlib::validate_selected_stdlib("`ql run`")?;
     crate::cli_link_inputs::set_link_inputs(options.link_inputs.clone());
 
     if options.list {
@@ -122,6 +125,17 @@ fn parse_run_args(args: &mut impl Iterator<Item = String>) -> Result<RunCliOptio
                 };
                 let parsed = parse_cli_build_profile("`ql run`", value)?;
                 set_cli_build_profile("`ql run`", &mut profile_override, parsed)?;
+            }
+            "--stdlib" => {
+                index += 1;
+                let Some(value) = remaining.get(index) else {
+                    eprintln!("error: `ql run --stdlib` expects `next`");
+                    return Err(1);
+                };
+                crate::cli_stdlib::set_cli_stdlib_value("`ql run`", value)?;
+            }
+            other if other.starts_with("--stdlib=") => {
+                crate::cli_stdlib::set_cli_stdlib_value("`ql run`", &other["--stdlib=".len()..])?;
             }
             other if other.starts_with('-') => {
                 eprintln!("error: unknown `ql run` option `{other}`");

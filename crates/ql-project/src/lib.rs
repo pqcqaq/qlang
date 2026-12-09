@@ -29,7 +29,8 @@ pub use lock::{project_lockfile_path, render_project_lockfile};
 pub use manifest::{
     BinaryTargetManifest, BuildTarget, BuildTargetKind, InterfaceArtifact, InterfaceModule,
     LibraryTargetManifest, ManifestBuildProfile, PROJECT_LOCKFILE_NAME, PackageManifest,
-    ProfileManifest, ProjectManifest, ReferencesManifest, WorkspaceBuildTargets, WorkspaceManifest,
+    PackagePreprocessConfig, ProfileManifest, ProjectManifest, ReferencesManifest,
+    WorkspaceBuildTargets, WorkspaceManifest, load_package_preprocess_config,
     load_project_manifest,
 };
 pub use paths::{
