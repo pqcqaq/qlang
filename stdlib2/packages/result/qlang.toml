@@ -1,0 +1,10 @@
+# std.result —— 成功/失败（stdlib2 / M2）。
+#
+# 平台矩阵：纯 Qlang，零 extern，windows / linux / macos / bare 全部支持。
+# 与旧 std.result 的差别：不导出 unwrap_ok/expect_ok（同 std.option 的理由）。
+
+[package]
+name = "std.result"
+
+[dependencies]
+"std.option" = "../option"

@@ -1,0 +1,12 @@
+# std.mem —— 原始内存块（stdlib2 / M2）。
+#
+# 平台矩阵：依赖 std.host 的 alloc/realloc/free/memcpy/memset，凡 host 支持的
+# 平台都支持；bare 目标需 host 提供同样的符号（M2 未验证）。
+
+[package]
+name = "std.mem"
+
+[dependencies]
+"std.host" = "../host"
+"std.core" = "../core"
+"std.result" = "../result"

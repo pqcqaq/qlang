@@ -1,0 +1,8 @@
+# std.math —— 纯 Qlang 数值函数（stdlib2 / M2）。
+#
+# 平台矩阵：纯 Qlang，零 extern，windows / linux / macos / bare 全部支持。
+# M2 只有 Int 版本（Language 还没有浮点字面量，F64 类型本身存在）；
+# Float 版本等字面量/运算就绪后加在同一个包里。
+
+[package]
+name = "std.math"

@@ -1,0 +1,79 @@
+// std.core 的平台矩阵常量（qlpp 预处理源，扩展名 .qlh：不参与 `ql build`）。
+//
+// 用法：qlpp 接进构建后，在 src/lib.ql 顶部加一行
+//
+//     #include "platform.qlh"
+//
+// 预处理产物是普通 Qlang（`pub const` 顶层常量），再交给现有前端。
+//
+// 为什么现在**没有**在 lib.ql 里 include：qlpp 还没接进 `ql build`——设计
+// 文档 §5.4 的 `qlang.toml: [package] preprocess = "qlpp"` 开关在
+// crates/ql-project 的 PackageManifest 里还没有字段，crates/ 里也没有任何
+// 依赖 crates/qlpp 的代码。现在 include 会让编译器把 `#ifdef` 当语法错误。
+// 这是 M2 明确记录的缺口，不是遗漏。
+//
+// 宏名来自 qlpp 的内建平台表（设计文档 §5.2）：
+//   QL_OS_WINDOWS / QL_OS_LINUX / QL_OS_MACOS / QL_OS_BARE
+//   QL_ARCH_X86_64 / QL_ARCH_AARCH64
+//   QL_FEATURE_THREADS / QL_FEATURE_FS / QL_FEATURE_CONSOLE
+// （qlpp 实现里另有 QLANG_* 同义宏，v1 先用 QL_*。）
+
+// --- 操作系统 ---------------------------------------------------------------
+
+#ifdef QL_OS_WINDOWS
+pub const platform_is_windows: Bool = true
+#else
+pub const platform_is_windows: Bool = false
+#endif
+
+#ifdef QL_OS_LINUX
+pub const platform_is_linux: Bool = true
+#else
+pub const platform_is_linux: Bool = false
+#endif
+
+#ifdef QL_OS_MACOS
+pub const platform_is_macos: Bool = true
+#else
+pub const platform_is_macos: Bool = false
+#endif
+
+#ifdef QL_OS_BARE
+pub const platform_is_bare: Bool = true
+#else
+pub const platform_is_bare: Bool = false
+#endif
+
+// --- 路径分隔符 -------------------------------------------------------------
+//
+// Windows 的 `\` 是 92，其余平台是 `/` 的 47。路径处理（M3 的 std.path）只读
+// 这个常量，不再各包各写一遍 `#ifdef`。
+
+#ifdef QL_OS_WINDOWS
+pub const path_separator_byte: Int = 92
+#else
+pub const path_separator_byte: Int = 47
+#endif
+
+// --- 能力开关 ---------------------------------------------------------------
+//
+// 「能力」而不是「平台名」：同一个平台可以有裁剪目标（裸机无文件系统、
+// 无控制台）。包按能力分支，不按 OS 名分支。
+
+#ifdef QL_FEATURE_THREADS
+pub const has_threads: Bool = true
+#else
+pub const has_threads: Bool = false
+#endif
+
+#ifdef QL_FEATURE_FS
+pub const has_filesystem: Bool = true
+#else
+pub const has_filesystem: Bool = false
+#endif
+
+#ifdef QL_FEATURE_CONSOLE
+pub const has_console: Bool = true
+#else
+pub const has_console: Bool = false
+#endif

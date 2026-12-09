@@ -1,0 +1,11 @@
+# std.host —— host C ABI 的 Qlang 入口（stdlib2 里唯一允许 extern 的包）。
+#
+# src/lib.ql 的前半段由 host/abi-gen 从 host/abi/host-v1.abi 生成，
+# 不要手改（tools/stdlib2-gate.ps1 的第 (6) 项检查会拦下漂移）；
+# 文件末尾的「M2 手写补层」是 abi-gen 补上 wrapper 生成之前的过渡段。
+#
+# 平台矩阵：windows / linux / macos 由 host/ql_host.c 的 #if 分支提供；
+# bare 目标需要单独的 C 变体（M2 未验证）。
+
+[package]
+name = "std.host"

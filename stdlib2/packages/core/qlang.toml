@@ -1,0 +1,10 @@
+# std.core —— 平台无关的基础类型与工具（stdlib2 / M2）。
+#
+# 平台矩阵：纯 Qlang，零 extern，windows / linux / macos / bare 全部支持。
+# 平台分支常量在 src/platform.qlh，等 qlpp 接进构建后由 lib.ql #include。
+
+[package]
+name = "std.core"
+
+[dependencies]
+"std.option" = "../option"

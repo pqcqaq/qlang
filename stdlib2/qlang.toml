@@ -1,0 +1,22 @@
+# stdlib2 工作区（设计文档 docs/plans/2026-12-09-stdlib-architecture-design.md §6）。
+#
+# 包清单的唯一事实来源是下面的 members；目录里多出来的包目录、清单里多出来的
+# 条目都会被 tools/stdlib2-gate.ps1 的第 (3) 项检查拦下。
+#
+# 分层约定（§3）：
+#   L2  stdlib2/packages/*  —— 纯 Qlang，除 host 外零 extern
+#   L1  crates/ql-runtime   —— 并发引擎（ABI v1.5，M5 才接薄包）
+#   L0  host/ql_host.c      —— 平台差异全部收在 C 层
+#
+# 平台：M2 的六个包在 windows / linux / macos 上语义一致；bare 目标只有
+# host 的 C 实现需要按平台改写（见 docs/design/stdlib-style.md「平台矩阵」）。
+
+[workspace]
+members = [
+    "packages/host",
+    "packages/core",
+    "packages/mem",
+    "packages/option",
+    "packages/result",
+    "packages/math",
+]
