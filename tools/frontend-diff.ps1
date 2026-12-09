@@ -323,7 +323,7 @@ function Get-TierForPath {
     if ($Path -match '^fixtures/parser/(pass|fail)/') { return 'T0' }
     if ($Path -match '^tests/ui/') { return 'T1' }
     if ($Path -match '^(fixtures/codegen/(pass|affine_reject|bare)/|tests/codegen/fail/|fixtures/fmt/)') { return 'T2' }
-    if ($Path -match '^(stdlib/packages/|stdlib/examples/|examples/|tests/ffi/)') { return 'T3' }
+    if ($Path -match '^(stdlib/packages/|stdlib2/|stdlib/examples/|examples/|tests/ffi/)') { return 'T3' }
     if ($Path -match '^host/abi-gen/out/') { return 'T3' }
     if ($Path -match '^host/abi-gen/tests/fixtures/') { return 'T2' }
     if ($Path -match '^ramdon_tests/') { return 'T4' }

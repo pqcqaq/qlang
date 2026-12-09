@@ -37,7 +37,7 @@ const QL_LINES: usize = 895;
 const QI_LINES: usize = 22;
 
 /// Frozen per-tier line counts, in `T0..T4` order.
-const TIER_COUNTS: [usize; 5] = [32, 63, 303, 105, 414];
+const TIER_COUNTS: [usize; 5] = [32, 63, 304, 118, 414];
 
 struct CorpusRow {
     tier: &'static str,
@@ -135,11 +135,18 @@ fn expected_tier(relative: &str) -> Option<&'static str> {
         return Some("T2");
     }
     if relative.starts_with("stdlib/packages/")
+        || relative.starts_with("stdlib2/")
         || relative.starts_with("stdlib/examples/")
         || relative.starts_with("examples/")
         || relative.starts_with("tests/ffi/")
     {
         return Some("T3");
+    }
+    if relative.starts_with("host/abi-gen/out/") {
+        return Some("T3");
+    }
+    if relative.starts_with("host/abi-gen/tests/fixtures/") {
+        return Some("T2");
     }
     if relative.starts_with("ramdon_tests/") {
         return Some("T4");
