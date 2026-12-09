@@ -467,6 +467,7 @@ dependencies = [
  "ql-project",
  "ql-runtime",
  "ql-span",
+ "qlpp",
  "serde_json",
  "toml",
 ]
