@@ -12,18 +12,42 @@ use crate::text::char_column;
 /// 一条预处理指令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Directive {
-    Include { path: String, column: u32 },
-    Define { name: String, value: String, column: u32 },
-    Undef { name: String },
-    Ifdef { name: String },
-    Ifndef { name: String },
-    If { expression: String, column: u32 },
-    Elif { expression: String, column: u32 },
+    Include {
+        path: String,
+        column: u32,
+    },
+    Define {
+        name: String,
+        value: String,
+        column: u32,
+    },
+    Undef {
+        name: String,
+    },
+    Ifdef {
+        name: String,
+    },
+    Ifndef {
+        name: String,
+    },
+    If {
+        expression: String,
+        column: u32,
+    },
+    Elif {
+        expression: String,
+        column: u32,
+    },
     Else,
     Endif,
-    Error { message: String, column: u32 },
+    Error {
+        message: String,
+        column: u32,
+    },
     PragmaOnce,
-    PragmaOther { name: String },
+    PragmaOther {
+        name: String,
+    },
     Null,
 }
 
@@ -188,18 +212,17 @@ pub(crate) fn strip_line_comment(text: &str) -> &str {
 /// 取文本开头的 ASCII 标识符（`[A-Za-z_][A-Za-z0-9_]*` 的前缀），返回 (标识符, 剩余)。
 fn split_word(text: &str) -> (&str, &str) {
     let bytes = text.as_bytes();
-    let mut end = 0;
-    while end < bytes.len() && (bytes[end].is_ascii_alphabetic() || bytes[end] == b'_') {
-        // 名字允许数字与下划线，但首字符只能是字母/下划线；`split_word` 从首字符开始
-        // 连续吃到非标识符字符为止，下面这个循环体让后续字符也参与。
-        let mut cursor = end + 1;
-        while cursor < bytes.len()
-            && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_')
-        {
-            cursor += 1;
-        }
-        end = cursor;
-        break;
+    // 名字允许数字与下划线，但首字符只能是字母/下划线；从首字符开始连续吃到
+    // 非标识符字符为止。
+    let Some(first) = bytes.first() else {
+        return ("", text);
+    };
+    if !first.is_ascii_alphabetic() && *first != b'_' {
+        return ("", text);
+    }
+    let mut end = 1;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        end += 1;
     }
     (&text[..end], &text[end..])
 }
@@ -421,7 +444,11 @@ mod tests {
     #[test]
     fn rejects_unknown_directive() {
         let error = parse("#include_next \"a\"").unwrap_err();
-        assert!(error.message.contains("未知预处理指令"), "{}", error.message);
+        assert!(
+            error.message.contains("未知预处理指令"),
+            "{}",
+            error.message
+        );
         assert!(error.message.contains("include_next"), "{}", error.message);
     }
 

@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use qlpp::{preprocess_file, Options};
+use qlpp::{Options, preprocess_file};
 
 const USAGE: &str = "\
 用法：qlpp <in.ql> [-I dir]... [--emit sourcemap|text|both] [-o out]
@@ -127,15 +127,15 @@ fn write_output(path: Option<&Path>, contents: &str) -> Result<(), CliError> {
 }
 
 fn ensure_parent_dir(path: &Path) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|error| {
-                CliError::runtime(format!(
-                    "无法创建输出目录 {}：{error}",
-                    parent.to_string_lossy()
-                ))
-            })?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|error| {
+            CliError::runtime(format!(
+                "无法创建输出目录 {}：{error}",
+                parent.to_string_lossy()
+            ))
+        })?;
     }
     Ok(())
 }
@@ -179,7 +179,9 @@ fn parse_arguments(arguments: &[String]) -> Result<Cli, CliError> {
                 include_dirs.push(PathBuf::from(&argument[2..]));
             }
             _ if argument.starts_with('-') && argument != "-" => {
-                return Err(CliError::usage(format!("无法识别的命令行参数 \"{argument}\"")));
+                return Err(CliError::usage(format!(
+                    "无法识别的命令行参数 \"{argument}\""
+                )));
             }
             _ => {
                 if input.is_some() {
@@ -221,14 +223,7 @@ mod tests {
     #[test]
     fn parses_input_include_dirs_and_output() {
         let cli = parse_arguments(&arguments(&[
-            "main.ql",
-            "-I",
-            "include",
-            "-Ivendor",
-            "--emit",
-            "both",
-            "-o",
-            "out.ql",
+            "main.ql", "-I", "include", "-Ivendor", "--emit", "both", "-o", "out.ql",
         ]))
         .expect("参数应解析成功");
         assert_eq!(cli.input, PathBuf::from("main.ql"));

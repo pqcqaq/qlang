@@ -14,10 +14,7 @@ pub(crate) struct TempDir {
 impl TempDir {
     pub(crate) fn new(tag: &str) -> Self {
         let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "qlpp-{tag}-{}-{unique}",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("qlpp-{tag}-{}-{unique}", std::process::id()));
         fs::create_dir_all(&path).expect("创建测试临时目录失败");
         TempDir { path }
     }

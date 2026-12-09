@@ -98,8 +98,8 @@ fn writes_text_and_sourcemap_with_emit_both_and_include_dirs() {
     let text = fs::read_to_string(&output_path).expect("应写出预处理文本");
     assert_eq!(text, "\n\nlet shared = 1;\nlet local = 1;\n");
 
-    let sourcemap = fs::read_to_string(temp.path().join("out/main.ql.map"))
-        .expect("应写出 sidecar 源映射");
+    let sourcemap =
+        fs::read_to_string(temp.path().join("out/main.ql.map")).expect("应写出 sidecar 源映射");
     assert!(sourcemap.contains("\"version\": 1"), "{sourcemap}");
     assert!(sourcemap.contains("\"generatedLine\": 4"), "{sourcemap}");
     // 入口文件显示路径相对于进程 cwd，这里只校验后缀，避免依赖 cwd。

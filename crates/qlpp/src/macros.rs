@@ -30,7 +30,9 @@ impl MacroTable {
     }
 
     pub(crate) fn value(&self, name: &str) -> Option<&str> {
-        self.definitions.get(name).map(|definition| definition.value.as_str())
+        self.definitions
+            .get(name)
+            .map(|definition| definition.value.as_str())
     }
 
     /// 静默定义/覆盖（内置宏、`-D` 覆盖用，不产生诊断）。
@@ -184,14 +186,6 @@ pub(crate) fn include_guard_start(line: &str) -> Option<&str> {
     Some(name)
 }
 
-/// 这一行是否是没有附带内容的 `#endif`（包含保护的收尾）。
-pub(crate) fn is_include_guard_end(line: &str) -> bool {
-    let Some(rest) = line.trim_start().strip_prefix('#') else {
-        return false;
-    };
-    rest.trim() == "endif"
-}
-
 /// 这一行是否是“有意义”的行（非空、非注释开头），用于包含保护检测。
 pub(crate) fn is_meaningful_line(line: &str) -> bool {
     let trimmed = line.trim_start();
@@ -217,10 +211,7 @@ mod tests {
             expand_line("let w = WIDTH;", &macros, &mut false),
             "let w = 3;"
         );
-        assert_eq!(
-            expand_line("WIDTH + WIDTH", &macros, &mut false),
-            "3 + 3"
-        );
+        assert_eq!(expand_line("WIDTH + WIDTH", &macros, &mut false), "3 + 3");
         // 前缀/后缀相同的更长标识符不是完整标识符，不展开。
         assert_eq!(
             expand_line("WIDTHX X1 _X X_Y", &macros, &mut false),
@@ -231,10 +222,7 @@ mod tests {
     #[test]
     fn does_not_expand_inside_strings() {
         let macros = table(&[("A", "1")]);
-        assert_eq!(
-            expand_line("\"A\" + A", &macros, &mut false),
-            "\"A\" + 1"
-        );
+        assert_eq!(expand_line("\"A\" + A", &macros, &mut false), "\"A\" + 1");
         // 转义引号不应提前结束字符串。
         assert_eq!(
             expand_line("\"a\\\"A\" A", &macros, &mut false),
@@ -249,10 +237,7 @@ mod tests {
             expand_line("A // A here", &macros, &mut false),
             "1 // A here"
         );
-        assert_eq!(
-            expand_line("/* A */ A", &macros, &mut false),
-            "/* A */ 1"
-        );
+        assert_eq!(expand_line("/* A */ A", &macros, &mut false), "/* A */ 1");
     }
 
     #[test]
@@ -294,7 +279,10 @@ mod tests {
 
     #[test]
     fn detects_include_guard_markers() {
-        assert_eq!(include_guard_start("#ifndef HEADER_QLH"), Some("HEADER_QLH"));
+        assert_eq!(
+            include_guard_start("#ifndef HEADER_QLH"),
+            Some("HEADER_QLH")
+        );
         assert_eq!(
             include_guard_start("   #  ifndef   FOO_H   "),
             Some("FOO_H")
@@ -303,9 +291,6 @@ mod tests {
         assert_eq!(include_guard_start("#ifndef"), None);
         assert_eq!(include_guard_start("#ifndef FOO_H extra"), None);
         assert_eq!(include_guard_start("code #ifndef X"), None);
-        assert!(is_include_guard_end("#endif"));
-        assert!(is_include_guard_end("  #  endif  "));
-        assert!(!is_include_guard_end("#endif // 收尾"));
         assert!(is_meaningful_line("code"));
         assert!(!is_meaningful_line("   "));
         assert!(!is_meaningful_line("// 注释"));

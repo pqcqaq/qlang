@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::diag::Diagnostic;
 use crate::expr::{self, MacroLookup};
 use crate::include::{canonical_or_lexical, display_path, lexical_normalize, resolve_include};
-use crate::macros::{expand_line, include_guard_start, is_meaningful_line, MacroTable};
+use crate::macros::{MacroTable, expand_line, include_guard_start, is_meaningful_line};
 use crate::parser::{self, Directive};
 use crate::sourcemap::SourceMap;
 use crate::text::{char_column, split_lines, strip_bom};
@@ -129,7 +129,7 @@ impl<'a> Engine<'a> {
         let absolute = lexical_normalize(&absolute);
         let display = match fs::canonicalize(&absolute) {
             Ok(canonical) => display_path(&canonical, &self.cwd),
-            Err(_) => absolute.to_string_lossy().replace('\\', "/"),
+            Err(_) => display_path(&absolute, &self.cwd),
         };
         let Some(lines) = self.read_source(&absolute, &display) else {
             return Err(self.diagnostics);
@@ -141,7 +141,11 @@ impl<'a> Engine<'a> {
     }
 
     /// 处理一段内存源码（测试与工具用）。
-    pub(crate) fn run_str(mut self, source: &str, origin: &str) -> Result<Preprocessed, Vec<Diagnostic>> {
+    pub(crate) fn run_str(
+        mut self,
+        source: &str,
+        origin: &str,
+    ) -> Result<Preprocessed, Vec<Diagnostic>> {
         let display = origin.to_string();
         let origin_path = Path::new(origin);
         let absolute = if origin_path.is_absolute() {
@@ -239,7 +243,13 @@ impl<'a> Engine<'a> {
             .define_silent("QL_PREPROCESSOR", "1".to_string());
     }
 
-    fn process_file(&mut self, absolute: PathBuf, canonical: PathBuf, display: String, lines: Vec<String>) {
+    fn process_file(
+        &mut self,
+        absolute: PathBuf,
+        canonical: PathBuf,
+        display: String,
+        lines: Vec<String>,
+    ) {
         self.frames
             .push(Frame::new(absolute, canonical, display, lines));
         loop {
@@ -270,16 +280,14 @@ impl<'a> Engine<'a> {
                 "条件指令没有对应的 #endif".to_string(),
             ));
         }
-        if self.options.include_guard_detection && !frame.pragma_once {
-            if let Some(name) = frame.guard_candidate.as_deref() {
-                if frame.guard_closed {
-                    let defines_guard = self.macros.is_defined(name);
-                    if defines_guard {
-                        self.include_guards
-                            .insert(frame.canonical.clone(), name.to_string());
-                    }
-                }
-            }
+        if self.options.include_guard_detection
+            && !frame.pragma_once
+            && frame.guard_closed
+            && let Some(name) = frame.guard_candidate.as_deref()
+            && self.macros.is_defined(name)
+        {
+            self.include_guards
+                .insert(frame.canonical.clone(), name.to_string());
         }
     }
 
@@ -322,7 +330,10 @@ impl<'a> Engine<'a> {
 
         if !active {
             let keyword = parser::directive_keyword(line).unwrap_or("");
-            if matches!(keyword, "if" | "ifdef" | "ifndef" | "elif" | "else" | "endif") {
+            if matches!(
+                keyword,
+                "if" | "ifdef" | "ifndef" | "elif" | "else" | "endif"
+            ) {
                 match parser::parse(line) {
                     Ok(directive) => {
                         self.emit_blank(&display, line_number);
@@ -370,13 +381,12 @@ impl<'a> Engine<'a> {
     }
 
     fn push_diag(&mut self, display: &str, line_number: usize, column: u32, message: String) {
-        self.diagnostics
-            .push(Diagnostic::new(
-                display.to_string(),
-                line_number,
-                column as usize,
-                message,
-            ));
+        self.diagnostics.push(Diagnostic::new(
+            display.to_string(),
+            line_number,
+            column as usize,
+            message,
+        ));
     }
 
     fn handle_directive(&mut self, directive: &Directive, display: &str, line_number: usize) {
@@ -393,9 +403,7 @@ impl<'a> Engine<'a> {
                     let message = if name == "defined" {
                         "不能定义宏 \"defined\"".to_string()
                     } else {
-                        format!(
-                            "\"{name}\" 只作为诊断信息提供，v1 不支持把它定义成宏"
-                        )
+                        format!("\"{name}\" 只作为诊断信息提供，v1 不支持把它定义成宏")
                     };
                     self.push_diag(display, line_number, *column, message);
                     return;
@@ -442,14 +450,14 @@ impl<'a> Engine<'a> {
     fn handle_include(&mut self, requested: &str, display: &str, line_number: usize, column: u32) {
         let frame_index = self.frames.len() - 1;
         let including_absolute = self.frames[frame_index].absolute.clone();
-        let resolved = match resolve_include(requested, &including_absolute, &self.options.include_dirs)
-        {
-            Ok(path) => path,
-            Err(message) => {
-                self.push_diag(display, line_number, column, message);
-                return;
-            }
-        };
+        let resolved =
+            match resolve_include(requested, &including_absolute, &self.options.include_dirs) {
+                Ok(path) => path,
+                Err(message) => {
+                    self.push_diag(display, line_number, column, message);
+                    return;
+                }
+            };
         let canonical = match fs::canonicalize(&resolved) {
             Ok(canonical) => canonical,
             Err(error) => {
@@ -466,10 +474,10 @@ impl<'a> Engine<'a> {
         if self.once_files.contains(&canonical) {
             return;
         }
-        if let Some(guard) = self.include_guards.get(&canonical).cloned() {
-            if self.macros.is_defined(&guard) {
-                return;
-            }
+        if let Some(guard) = self.include_guards.get(&canonical).cloned()
+            && self.macros.is_defined(&guard)
+        {
+            return;
         }
         if let Some(position) = self
             .frames
@@ -509,12 +517,7 @@ impl<'a> Engine<'a> {
         self.process_file(canonical.clone(), canonical, included_display, lines);
     }
 
-    fn handle_conditional(
-        &mut self,
-        display: &str,
-        line_number: usize,
-        directive: Directive,
-    ) {
+    fn handle_conditional(&mut self, display: &str, line_number: usize, directive: Directive) {
         // 当前分支是否活动：决定开头的 `#if`/`#ifdef`/`#ifndef` 是否求值。
         let current_active = self
             .frames
@@ -733,7 +736,7 @@ impl MacroLookup for MacroTable {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
-    use crate::{preprocess_file, Options, Platform};
+    use crate::{Options, Platform, preprocess_file};
 
     fn temp_options() -> Options {
         Options::default()
@@ -744,7 +747,12 @@ mod tests {
         Engine::new(&temp_options()).run_str(source, origin)
     }
 
-    fn line_origin_is(result: &Preprocessed, generated_line: usize, file_suffix: &str, line: usize) {
+    fn line_origin_is(
+        result: &Preprocessed,
+        generated_line: usize,
+        file_suffix: &str,
+        line: usize,
+    ) {
         let (file, origin_line) = result
             .sourcemap
             .origin_of(generated_line)
@@ -840,7 +848,12 @@ mod tests {
             "#include \"once.qlh\"\n#include \"once.qlh\"\nlet end = 1;\n",
         );
         let result = preprocess_file(&main, &temp_options()).expect("预处理应成功");
-        assert_eq!(result.text.matches("let only = 1;").count(), 1, "{}", result.text);
+        assert_eq!(
+            result.text.matches("let only = 1;").count(),
+            1,
+            "{}",
+            result.text
+        );
         assert!(result.text.contains("let end = 1;"), "{}", result.text);
     }
 
@@ -890,11 +903,8 @@ mod tests {
 
     #[test]
     fn preserves_line_numbers_with_blank_lines() {
-        let result = preprocess_str(
-            "#define A 1\nlet x = A;\n\nlet y = 2;\n",
-            "inline.ql",
-        )
-        .expect("预处理应成功");
+        let result = preprocess_str("#define A 1\nlet x = A;\n\nlet y = 2;\n", "inline.ql")
+            .expect("预处理应成功");
         assert_eq!(result.text, "\nlet x = 1;\n\nlet y = 2;\n");
         assert_eq!(result.sourcemap.generated_line_count(), 4);
         assert_eq!(result.sourcemap.origin_of(2), Some(("inline.ql", 2)));
@@ -905,19 +915,13 @@ mod tests {
     fn leaves_file_and_line_markers_alone() {
         let result = preprocess_str("let x = __FILE__;\nlet l = __LINE__;\n", "markers.ql")
             .expect("预处理应成功");
-        assert_eq!(
-            result.text,
-            "let x = __FILE__;\nlet l = __LINE__;\n"
-        );
+        assert_eq!(result.text, "let x = __FILE__;\nlet l = __LINE__;\n");
     }
 
     #[test]
     fn reports_error_directive() {
-        let diagnostics = preprocess_str(
-            "#error \"不支持裸机\"\nlet x = 1;\n",
-            "inline.ql",
-        )
-        .expect_err("#error 应产生诊断");
+        let diagnostics = preprocess_str("#error \"不支持裸机\"\nlet x = 1;\n", "inline.ql")
+            .expect_err("#error 应产生诊断");
         let diagnostic = &diagnostics[0];
         assert_eq!(diagnostic.file, "inline.ql");
         assert_eq!(diagnostic.line, 1);
@@ -926,8 +930,8 @@ mod tests {
 
     #[test]
     fn reports_unterminated_conditional_and_stray_directives() {
-        let diagnostics = preprocess_str("#if 1\nlet x = 1;\n", "inline.ql")
-            .expect_err("未闭合条件应报错");
+        let diagnostics =
+            preprocess_str("#if 1\nlet x = 1;\n", "inline.ql").expect_err("未闭合条件应报错");
         assert!(
             diagnostics
                 .iter()
@@ -935,13 +939,17 @@ mod tests {
             "{diagnostics:?}"
         );
 
-        let diagnostics =
-            preprocess_str("#elif 1\n", "inline.ql").expect_err("多余 #elif 应报错");
-        assert!(diagnostics[0].message.contains("多余的 #elif"), "{diagnostics:?}");
+        let diagnostics = preprocess_str("#elif 1\n", "inline.ql").expect_err("多余 #elif 应报错");
+        assert!(
+            diagnostics[0].message.contains("多余的 #elif"),
+            "{diagnostics:?}"
+        );
 
-        let diagnostics =
-            preprocess_str("#endif\n", "inline.ql").expect_err("多余 #endif 应报错");
-        assert!(diagnostics[0].message.contains("多余的 #endif"), "{diagnostics:?}");
+        let diagnostics = preprocess_str("#endif\n", "inline.ql").expect_err("多余 #endif 应报错");
+        assert!(
+            diagnostics[0].message.contains("多余的 #endif"),
+            "{diagnostics:?}"
+        );
     }
 
     #[test]
@@ -1019,8 +1027,8 @@ mod tests {
 
     #[test]
     fn does_not_expand_inside_block_comments_across_lines() {
-        let result = preprocess_str("#define A 1\n/* A\nA */ A\n", "comments.ql")
-            .expect("预处理应成功");
+        let result =
+            preprocess_str("#define A 1\n/* A\nA */ A\n", "comments.ql").expect("预处理应成功");
         assert_eq!(result.text, "\n/* A\nA */ 1\n");
     }
 }

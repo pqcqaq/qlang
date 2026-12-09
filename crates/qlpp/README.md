@@ -100,7 +100,7 @@ qlpp <in.ql> [-I dir]... [--emit sourcemap|text|both] [-o out]
 - `--emit text`（默认）：输出预处理文本；`-o` 缺省写 stdout。
 - `--emit sourcemap`：只输出 JSON 源映射。
 - `--emit both`：**必须**配合 `-o`，文本写到 `out`，源映射写到 `out.map`。
-- 退出码：`0` 成功；`1` 预处理失败（诊断在 stderr）；`2` 命令行用法错误。
+- 退出码：`0` 成功；`1` 预处理失败（含找不到入口文件，诊断在 stderr）；`2` 命令行用法错误（未知参数/取值、`--emit both` 缺 `-o` 等）。
 
 ## 库 API
 

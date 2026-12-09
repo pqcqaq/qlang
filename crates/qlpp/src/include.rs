@@ -54,10 +54,10 @@ fn without_verbatim_prefix(path: &Path) -> PathBuf {
 pub(crate) fn display_path(canonical: &Path, cwd: &Path) -> String {
     let lexical = lexical_normalize(&without_verbatim_prefix(canonical));
     let cwd = without_verbatim_prefix(cwd);
-    if let Ok(relative) = lexical.strip_prefix(&cwd) {
-        if !relative.as_os_str().is_empty() {
-            return relative.to_string_lossy().replace('\\', "/");
-        }
+    if let Ok(relative) = lexical.strip_prefix(&cwd)
+        && !relative.as_os_str().is_empty()
+    {
+        return relative.to_string_lossy().replace('\\', "/");
     }
     lexical.to_string_lossy().replace('\\', "/")
 }
@@ -105,7 +105,7 @@ mod tests {
         temp.file("other/b.qlh", "");
         let include_dir = temp.path.join("other");
         assert!(resolve_include("b.qlh", &main, &[]).is_err());
-        let resolved = resolve_include("b.qlh", &main, &[include_dir.clone()]).unwrap();
+        let resolved = resolve_include("b.qlh", &main, std::slice::from_ref(&include_dir)).unwrap();
         assert_eq!(resolved, include_dir.join("b.qlh"));
         // 包含者目录优先生效。
         temp.file("inc/a.qlh", "first\n");

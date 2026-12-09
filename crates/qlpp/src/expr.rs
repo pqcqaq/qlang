@@ -293,10 +293,7 @@ impl Parser<'_> {
                     None => Ok(0),
                     Some(text) => text.trim().parse::<i64>().map_err(|_| {
                         ExprError::new(
-                            format!(
-                                "宏 \"{name}\" 的值 \"{}\" 不是整数常量",
-                                text.trim()
-                            ),
+                            format!("宏 \"{name}\" 的值 \"{}\" 不是整数常量", text.trim()),
                             token.offset,
                         )
                     }),
@@ -338,10 +335,7 @@ impl Parser<'_> {
             self.next();
         }
         let Some(token) = self.next() else {
-            return Err(ExprError::new(
-                "defined 后面需要宏名字",
-                self.end_offset(),
-            ));
+            return Err(ExprError::new("defined 后面需要宏名字", self.end_offset()));
         };
         let TokenKind::Identifier(name) = token.kind else {
             return Err(ExprError::new(
@@ -359,13 +353,13 @@ impl Parser<'_> {
                     return Err(ExprError::new(
                         "defined 表达式缺少右括号 \")\"",
                         other.offset,
-                    ))
+                    ));
                 }
                 None => {
                     return Err(ExprError::new(
                         "defined 表达式缺少右括号 \")\"",
                         self.end_offset(),
-                    ))
+                    ));
                 }
             }
         }
@@ -433,12 +427,12 @@ mod tests {
 
     #[test]
     fn respects_operator_precedence() {
-        assert_eq!(eval("1 + 1", &[]).unwrap_err().message.contains("字符"), true);
+        assert!(eval("1 + 1", &[]).unwrap_err().message.contains("字符"));
         assert_eq!(eval("2 > 1 && 3 > 2", &[]), Ok(1));
         assert_eq!(eval("2 > 1 || 0", &[]), Ok(1));
         assert_eq!(eval("!0 && 1", &[]), Ok(1));
         assert_eq!(eval("1 == 2 || 3 != 4", &[]), Ok(1));
-        assert_eq!(eval("1 + 2", &[]).is_err(), true);
+        assert!(eval("1 + 2", &[]).is_err());
     }
 
     #[test]
