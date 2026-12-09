@@ -7,7 +7,7 @@
 //! * **path resolution**: `--qlf <path>` (absolute, relative to the current
 //!   directory, spaces and non-ASCII characters included), else the `QL_QLF`
 //!   environment variable, else the canonical build artifact of
-//!   `ql build selfhost/frontend`: `<cwd>/selfhost/frontend/target/ql/debug/main.exe`,
+//!   `ql build selfhost/frontend --emit exe`: `<cwd>/selfhost/frontend/target/ql/debug/main.exe`,
 //!   then `.../release/main.exe`, then the newest executable in those two
 //!   directories. The contract deliberately does not depend on a file called
 //!   `qlf.exe`.
@@ -24,6 +24,9 @@
 //!   and exits 2) the `--help` output must advertise the `--stage`/`--emit wire`
 //!   capability the driver depends on. A probe that cannot run at all is not
 //!   fatal here: the stage invocation that follows reports the real failure.
+//! * **diagnostics**: paths in diagnostics are rendered with `/` separators on
+//!   every platform, so the text is grep-stable (Windows accepts `/` in paths);
+//!   the filesystem still receives the original path.
 //! * **exit codes**: `0` success, `1` stage failure, `2` usage/unsupported stage,
 //!   `3` input/output error; everything else collapses into one `E-FRONTEND`
 //!   diagnostic that quotes the captured output.
@@ -131,8 +134,8 @@ impl QlfProcess {
                     return Err(frontend_error(format!(
                         "the self-hosted frontend `{}` reports qlf contract version {reported}, \
                          but this compiler requires version {QLF_CONTRACT_VERSION}; rebuild the \
-                         frontend with `ql build selfhost/frontend`",
-                        self.program.display()
+                         frontend with `ql build selfhost/frontend --emit exe`",
+                        display_path(&self.program)
                     )));
                 }
                 Some(_) => return Ok(()),
@@ -165,7 +168,7 @@ impl QlfProcess {
         Err(frontend_error(format!(
             "the self-hosted frontend `{}` does not speak the wire stage contract: its `--help` \
              output does not mention `--stage` and `--emit wire`: {}",
-            self.program.display(),
+            display_path(&self.program),
             summarize(text)
         )))
     }
@@ -216,7 +219,7 @@ pub fn resolve_program(
     }
     let tried = candidates
         .iter()
-        .map(|candidate| candidate.display().to_string())
+        .map(|candidate| display_path(candidate))
         .collect::<Vec<_>>()
         .join(", ");
     Err(frontend_error(format!(
@@ -229,7 +232,7 @@ fn check_program_path(path: &Path) -> Result<PathBuf, Vec<Diagnostic>> {
     if !path.is_file() {
         return Err(frontend_error(format!(
             "the self-hosted frontend `{}` does not exist",
-            path.display()
+            display_path(path)
         )));
     }
     Ok(path.to_path_buf())
@@ -237,7 +240,7 @@ fn check_program_path(path: &Path) -> Result<PathBuf, Vec<Diagnostic>> {
 
 /// Default frontend locations, in contract order.
 ///
-/// The canonical artifact of `ql build selfhost/frontend` is
+/// The canonical artifact of `ql build selfhost/frontend --emit exe` is
 /// `selfhost/frontend/target/ql/debug/main.exe`; the release profile and then
 /// the newest executable in either directory are accepted as fallbacks. Legacy
 /// `qlf.exe` locations are intentionally not consulted.
@@ -358,13 +361,13 @@ fn run(
     let stdout_file = fs::File::create(&stdout_path).map_err(|error| {
         frontend_error(format!(
             "failed to create the frontend stdout capture file `{}`: {error}",
-            stdout_path.display()
+            display_path(&stdout_path)
         ))
     })?;
     let stderr_file = fs::File::create(&stderr_path).map_err(|error| {
         frontend_error(format!(
             "failed to create the frontend stderr capture file `{}`: {error}",
-            stderr_path.display()
+            display_path(&stderr_path)
         ))
     })?;
 
@@ -381,7 +384,7 @@ fn run(
             let _ = fs::remove_file(&stderr_path);
             return Err(frontend_error(format!(
                 "failed to run the self-hosted frontend `{}`: {error}",
-                program.display()
+                display_path(program)
             )));
         }
     };
@@ -453,7 +456,17 @@ pub fn summarize(text: &str) -> String {
     )
 }
 
-/// Build one `E-FRONTEND` diagnostic.
+/// Render a path for diagnostics with `/` separators.
+///
+/// Compiler diagnostics use one separator convention so their text is
+/// grep-stable across platforms; Windows accepts `/` in paths as well. Only the
+/// rendering used in messages changes, the filesystem still receives the
+/// original [`Path`].
+pub fn display_path(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+/// Build one E-FRONTEND diagnostic.
 pub fn frontend_error(message: impl Into<String>) -> Vec<Diagnostic> {
     vec![Diagnostic::error(message.into()).with_code(FRONTEND_CODE)]
 }
@@ -472,6 +485,7 @@ mod tests {
     use std::time::UNIX_EPOCH;
 
     use super::default_candidates;
+    use super::display_path;
     use super::parse_contract_version;
     use super::resolve_program;
     use super::resolve_timeout;
@@ -601,6 +615,18 @@ mod tests {
         let resolved = resolve_program(None, Some(from_env.as_os_str()), root.path())
             .expect("an environment frontend path should resolve");
         assert_eq!(resolved, from_env);
+    }
+
+    /// Diagnostics render paths with `/` on every platform.
+    #[test]
+    fn display_path_uses_forward_slashes() {
+        let path = PathBuf::from("root")
+            .join("selfhost/frontend/target/ql/debug")
+            .join("main.exe");
+        assert_eq!(
+            display_path(&path),
+            "root/selfhost/frontend/target/ql/debug/main.exe"
+        );
     }
 
     /// A missing frontend names both the switches and the default candidates.

@@ -118,8 +118,9 @@ selfhost/frontend/target/ql/release/main.exe, the newest *.exe in either of
 those directories, then the legacy locations
 target/ql/release/selfhost/frontend/qlf.exe, target/release/qlf.exe,
 target/debug/qlf.exe, target/ql/debug/selfhost/frontend/qlf.exe. The
-canonical artifact of `ql build selfhost/frontend` is
-selfhost/frontend/target/ql/debug/main.exe; the name qlf.exe is legacy.
+canonical artifact is selfhost/frontend/target/ql/debug/main.exe, but only
+`ql build selfhost/frontend --emit exe` writes it (a default `ql build` does
+not); the name qlf.exe is legacy.
 
 .PARAMETER QlfExtraArgs
 Extra arguments appended to every qlf invocation.
@@ -692,7 +693,7 @@ function Resolve-QlfCommand {
         else { $candidates.Add((Join-Path $Root $QlfExe)) }
     }
     else {
-        # Canonical artifact of `ql build selfhost/frontend` is `<root>/selfhost/frontend/target/ql/debug/main.exe`.
+        # Canonical artifact of `ql build selfhost/frontend --emit exe` is `<root>/selfhost/frontend/target/ql/debug/main.exe`.
         $candidates.Add((Join-Path $Root 'selfhost/frontend/target/ql/debug/main.exe'))
         $candidates.Add((Join-Path $Root 'selfhost/frontend/target/ql/release/main.exe'))
         foreach ($dir in @((Join-Path $Root 'selfhost/frontend/target/ql/debug'), (Join-Path $Root 'selfhost/frontend/target/ql/release'))) {
@@ -713,7 +714,7 @@ function Resolve-QlfCommand {
         }
     }
     $tried = ($candidates -join ', ')
-    throw "qlang frontend executable not found (tried: $tried); build selfhost/frontend (`ql build selfhost/frontend`) and pass -QlfExe <path>; relative paths are resolved against the repository root"
+    throw "qlang frontend executable not found (tried: $tried); build selfhost/frontend (`ql build selfhost/frontend --emit exe`) and pass -QlfExe <path>; relative paths are resolved against the repository root"
 }
 
 function Write-Banner {

@@ -12,7 +12,11 @@
 //!   (`ql_ast::wire::sha256`), so a stale artifact is rejected;
 //! * every decoded frame is encoded again by the Rust reference encoder and
 //!   must reproduce the input bytes exactly, otherwise the run fails with an
-//!   `internal compiler error` diagnostic.
+//!   `internal compiler error` diagnostic;
+//! * the input the frontend parses is a temporary copy of the exact text under
+//!   analysis, not the on-disk file: package builds may analyze a sibling-merged
+//!   or rewritten source, and the digest check above is only sound when the
+//!   frontend reads the same bytes.
 //!
 //! A self-hosted run never falls back to the Rust frontend implicitly; retrying
 //! requires an explicit `--frontend=rust`.
@@ -45,6 +49,7 @@ use ql_diagnostics::FRONTEND_CODE;
 
 use crate::package::analyze_ast_and_hir;
 use crate::qlf_process::QlfProcess;
+use crate::qlf_process::display_path;
 use crate::qlf_process::frontend_error;
 use crate::qlf_process::summarize;
 
@@ -86,7 +91,10 @@ pub struct FrontendOptions {
     /// variable and then the default build-artifact locations under the
     /// compiler's working directory (`selfhost/frontend/target/ql/debug/main.exe`,
     /// then `.../release/main.exe`, then the newest executable in those
-    /// directories).
+    /// directories). `main.exe` only exists after
+    /// `ql build selfhost/frontend --emit exe`; a plain `ql build` writes no
+    /// executable. Diagnostics render paths with `/` separators on every
+    /// platform.
     pub qlf: Option<PathBuf>,
     /// Bound on one `qlf` invocation. `None` consults `QL_QLF_TIMEOUT_MS` and
     /// finally the 60 s default; a process that runs past the bound is killed
@@ -112,8 +120,10 @@ impl FrontendOptions {
 
 /// Analyze `source` with the selected frontend.
 ///
-/// `source_path` is the on-disk path of `source`; the self-hosted frontend is
-/// spawned with that file as input, so it must still exist.
+/// `source_path` supplies the build unit's file name (and the diagnostics the
+/// caller renders); the self-hosted frontend itself parses a temporary copy of
+/// `source`, which may differ from what is on disk (a package build passes the
+/// sibling-merged text).
 pub fn analyze_source_with_frontend(
     source: &str,
     source_path: &Path,
@@ -134,7 +144,7 @@ fn analyze_selfhost(
     let qlf = QlfProcess::resolve(options.qlf.as_deref(), options.timeout, &root)?;
     let digest = ql_ast::wire::sha256(source.as_bytes());
 
-    let workspace = FrontendWorkspace::create(source_path)?;
+    let workspace = FrontendWorkspace::create(source, source_path)?;
     qlf.probe_contract(&workspace.dir)?;
 
     let ast_bytes = run_stage(&qlf, &workspace, "ast")?;
@@ -186,7 +196,7 @@ fn run_stage(
     fs::create_dir_all(&out_dir).map_err(|error| {
         frontend_error(format!(
             "failed to create the frontend output directory `{}`: {error}",
-            out_dir.display()
+            display_path(&out_dir)
         ))
     })?;
     let arguments = [
@@ -195,7 +205,7 @@ fn run_stage(
         OsString::from("--emit"),
         OsString::from("wire"),
         OsString::from("--root"),
-        workspace.root.clone().into_os_string(),
+        workspace.dir.clone().into_os_string(),
         OsString::from("--out"),
         out_dir.clone().into_os_string(),
         OsString::from(workspace.file_name.as_str()),
@@ -211,7 +221,7 @@ fn run_stage(
         .with_code(FRONTEND_CODE)
         .with_note(format!(
             "the self-hosted frontend `{}` exited with {}",
-            qlf.program().display(),
+            display_path(qlf.program()),
             describe_exit(output.exit_code)
         ));
         if !stdout.is_empty() {
@@ -246,7 +256,7 @@ fn run_stage(
     fs::read(&wire_path).map_err(|error| {
         frontend_error(format!(
             "the self-hosted frontend did not produce `{}`: {error}",
-            wire_path.display()
+            display_path(&wire_path)
         ))
     })
 }
@@ -266,48 +276,96 @@ fn internal_error(message: &str) -> Vec<Diagnostic> {
     ]
 }
 
-/// Temporary directory and input metadata for one frontend run.
+/// Temporary directory holding the exact input text of one frontend run.
 struct FrontendWorkspace {
     dir: PathBuf,
-    root: PathBuf,
     file_name: String,
 }
 
 impl FrontendWorkspace {
-    fn create(source_path: &Path) -> Result<Self, Vec<Diagnostic>> {
+    fn create(source: &str, source_path: &Path) -> Result<Self, Vec<Diagnostic>> {
         let file_name = source_path
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| {
                 frontend_error(format!(
                     "the input path `{}` has no usable file name",
-                    source_path.display()
+                    display_path(source_path)
                 ))
             })?
             .to_owned();
-        let root = source_path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "ql-frontend-{}-{stamp}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("ql-frontend-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&dir).map_err(|error| {
             frontend_error(format!(
                 "failed to create the frontend workspace `{}`: {error}",
-                dir.display()
+                display_path(&dir)
             ))
         })?;
-        Ok(Self {
-            dir,
-            root,
-            file_name,
-        })
+        // The frontend has to parse exactly the text that is analyzed. It also
+        // resolves inputs under `--root`, so write the source into the
+        // workspace and make the workspace the root: the wire frame's digest
+        // then matches `source` even for package-merged or rewritten units.
+        let input_path = dir.join(&file_name);
+        fs::write(&input_path, source).map_err(|error| {
+            frontend_error(format!(
+                "failed to write the frontend input `{}`: {error}",
+                display_path(&input_path)
+            ))
+        })?;
+        Ok(Self { dir, file_name })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::SystemTime;
+    use std::time::UNIX_EPOCH;
+
+    use super::FrontendWorkspace;
+
+    /// The frontend must parse the analyzed text, not whatever is on disk: a
+    /// package build hands over the sibling-merged source while `source_path`
+    /// still points at the entry file.
+    #[test]
+    fn workspace_holds_the_analyzed_text_not_the_disk_file() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let parent = std::env::temp_dir().join(format!(
+            "ql-frontend-workspace-test-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&parent).expect("create test directory");
+        let source_path = parent.join("lib.ql");
+        fs::write(&source_path, "module written by the caller\n").expect("write the on-disk file");
+
+        let workspace = FrontendWorkspace::create("merged package source\n", &source_path)
+            .expect("the workspace should be created");
+        let workspace_dir = workspace.dir.clone();
+        assert_ne!(
+            workspace_dir, parent,
+            "the frontend root must be the workspace, not the source directory"
+        );
+        assert_eq!(workspace.file_name, "lib.ql");
+        assert_eq!(
+            fs::read_to_string(workspace_dir.join(&workspace.file_name))
+                .expect("read the frontend input"),
+            "merged package source\n",
+            "the workspace input must be the analyzed text, not the disk file"
+        );
+
+        drop(workspace);
+        assert!(
+            !workspace_dir.exists(),
+            "the workspace must be removed when dropped"
+        );
+        let _ = fs::remove_dir_all(&parent);
     }
 }
 

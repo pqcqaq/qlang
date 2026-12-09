@@ -103,7 +103,7 @@ pwsh tools/frontend-diff.ps1 -Tier T0 -Stage all -OracleMode golden             
 | `-RequireTools` | 关 | 与 `-CheckOnly` 连用：额外要求 oracle 与 qlf 可解析 |
 | `-Update -ConfirmUpdate` | 关 | 用 `git ls-files` 重生成 corpus+lock 并自检；改冻结基线必须显式确认 |
 | `-OracleMode` | `auto` | `auto`（有 exe 用 exe，否则 `cargo run -p ql-frontend-oracle --`）/`exe`/`cargo`/`golden`（不用 oracle，比 `tools/frontend-golden/`） |
-| `-OracleExe`/`-QlfExe` | 空 | 显式指定可执行文件（`-QlfExe` 支持绝对路径、相对**仓库根**的路径、含空格/中文的路径）；未给时 qlf 依次尝试 `selfhost/frontend/target/ql/debug/main.exe`（`ql build selfhost/frontend` 的实际产物）、`selfhost/frontend/target/ql/release/main.exe`、同目录下最新 `*.exe`，再回退 `target/ql/release/selfhost/frontend/qlf.exe`、`target/release/qlf.exe`、`target/debug/qlf.exe`、`target/ql/debug/selfhost/frontend/qlf.exe` |
+| `-OracleExe`/`-QlfExe` | 空 | 显式指定可执行文件（`-QlfExe` 支持绝对路径、相对**仓库根**的路径、含空格/中文的路径）；未给时 qlf 依次尝试 `selfhost/frontend/target/ql/debug/main.exe`（`ql build selfhost/frontend --emit exe` 的产物；默认 `ql build` 不产 `main.exe`）、`selfhost/frontend/target/ql/release/main.exe`、同目录下最新 `*.exe`，再回退 `target/ql/release/selfhost/frontend/qlf.exe`、`target/release/qlf.exe`、`target/debug/qlf.exe`、`target/ql/debug/selfhost/frontend/qlf.exe` |
 | `-GoldenDir` | `tools/frontend-golden` | golden 模式基线目录 |
 | `-UpdateGolden` | 关 | 用 qlf dump 重写 golden（需同时 `-ConfirmUpdate`；oracle 被跳过） |
 | `-KnownFile` | `tools/frontend-diff-known.txt` | 豁免表路径 |
@@ -178,9 +178,11 @@ B1 的手工验收已固化为三条 cargo 测试，日常只需跑这些；不�
 * `--qlf <path>`（显式；绝对路径、相对当前工作目录、含空格/中文均可）；
 * 否则读 `QL_QLF` 环境变量（非空才算设置）；
 * 否则按契约顺序查找默认产物（与 `frontend-diff.ps1` 一致）：
-  `selfhost/frontend/target/ql/debug/main.exe`（`ql build selfhost/frontend`
-  的实际产物）→ `selfhost/frontend/target/ql/release/main.exe` → 这两个目录里
-  最新的 `*.exe`（Windows）。**不要**依赖文件名 `qlf.exe`；那只是 legacy 产物名。
+  `selfhost/frontend/target/ql/debug/main.exe` → `selfhost/frontend/target/ql/release/main.exe`
+  → 这两个目录里最新的 `*.exe`（Windows）。注意 `main.exe` 只在显式
+  `ql build selfhost/frontend --emit exe` 时生成；默认 `ql build selfhost/frontend`
+  不产 `main.exe`，因此 auto-hit 前先按 `--emit exe` 构建。**不要**依赖文件名
+  `qlf.exe`；那只是 legacy 产物名。
 
 超时：单次 qlf 进程默认 60s；`QL_QLF_TIMEOUT_MS=<毫秒>` 覆盖（须在
 `1..=86400000` 内，非法值直接报错而不是静默回退）。
@@ -188,9 +190,11 @@ B1 的手工验收已固化为三条 cargo 测试，日常只需跑这些；不�
 每次 selfhost 构建先做一次进程契约探测（`--version` 期望 `qlf <major>` /
 `qlf v<major>`，major 必须等于 `QLF_CONTRACT_VERSION=1`；若 qlf 不认
 `--version` 则退化为 `--help` 输出必须同时提到 `--stage` 与 `--emit wire`），
-再分别以 `--stage ast|hir --emit wire --root <repo> --out <tmp> <file>` 调用两次；
-QFW 输出做 magic/format/stage/source-sha 校验并重新编码自检，任何不一致都
-fail-closed（**不会**静默回退 Rust 前端）。
+再分别以 `--stage ast|hir --emit wire --root <tmp-workspace> --out <tmp> <file>`
+调用两次；`<tmp-workspace>` 里写的是**本次分析的确切文本**（package 构建可能传入
+sibling 合并/改写后的 source，不等于磁盘文件），因此 source-sha 校验对 package
+构建同样成立。QFW 输出做 magic/format/stage/source-sha 校验并重新编码自检，任何
+不一致都 fail-closed（**不会**静默回退 Rust 前端）。
 
 五类故障（stderr 可直接 grep；全部让 `ql build` 以非 0 退出）：
 
