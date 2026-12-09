@@ -107,8 +107,14 @@ ir/selfhost/selfhost-frontend.ll  步骤 C selfhost 前端产物
 
 - 前置：`ql.exe`（`-QlExe` 或自动解析）与 qlf（步骤 A 报告里的 qlang.exe，或
   `-QlfExe`，或默认 `selfhost/frontend/target/ql/debug/main.exe`）。
-- rust 侧：`ql build selfhost/frontend --emit llvm-ir --frontend=rust -o <OutDir>/ir/rust/selfhost-frontend.ll`
-- selfhost 侧：`ql build selfhost/frontend --emit llvm-ir --frontend=selfhost --qlf <qlf> -o <OutDir>/ir/selfhost/selfhost-frontend.ll`
+- rust 侧：`ql build selfhost/frontend --frontend=rust`，随后把
+  `selfhost/frontend/target/ql/debug/main.ll` 复制到
+  `<OutDir>/ir/rust/selfhost-frontend.ll`
+- selfhost 侧：`ql build selfhost/frontend --frontend=selfhost --qlf <qlf>`，同样把
+  `selfhost/frontend/target/ql/debug/main.ll` 复制到
+  `<OutDir>/ir/selfhost/selfhost-frontend.ll`
+  （CLI 的 `--emit llvm-ir -o <file>` 对 package 解析出的多 target 会直接报错，
+  见 report 缺口 1，因此步骤 C 改为默认构建 + 复制产物。）
 - 两侧完成后按 **SHA256 + 逐字节** 比较（不信任工具自报）；0 差异 → pass。
   有差异 → fail，给**首差偏移**（hex 定位，二进制安全）、两侧 ±40 字节 hex 窗口、
   两侧 ±3 行 UTF-8 文本上下文。
@@ -218,8 +224,10 @@ stage 独立 `golden/<stage>/` 目录；manifest 里仍按 `(stage, file)` 记�
 - **oracle 来源**：步骤 A 默认 `-OracleMode auto`，本机没有 `target/debug/ql.exe`
   时 harness 可能试图 `cargo build`（真编译）。追求零编译的验证可加
   `-HarnessOracleMode exe` 并自备 oracle，或用 `-Tier T0 -Limit…` 冒烟。
-- **`.ll` 依赖 `ql build --emit llvm-ir`**：这是本门禁对 CLI 的唯一新增假设；
-  若该组合行为变化（参数名/输出位置），步骤 C 会给出明确 fail 与 stderr。
+- **`.ll` 依赖 `ql build` 的 package 默认产物**：CLI 的
+  `--emit llvm-ir -o <file>` 对 package 多 target 报错（report 缺口 1），步骤 C 用
+  默认构建生成的 `selfhost/frontend/target/ql/debug/main.ll` 复制后比较；若该产物
+  位置/命名变化，步骤 C 会给出明确 fail 与 stderr。
 - **整包单编译单元**：见 c 的说明；`per-file` 实验模式逐模块构建不解析包内 import，
   失败是预期行为，只用于分模块排查，不用于验收。
 - **确定性子集**：默认只对 T0（`-DetTier`）跨进程复跑，全量确定性成本高；全量

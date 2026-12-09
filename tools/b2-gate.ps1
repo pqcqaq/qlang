@@ -19,9 +19,12 @@
     B. 确定性：对 DetTier 子集（默认 T0，含 4 个 stage）独立跑 Repeat 次 harness，
        比较每一项（file|stage）的 oracleSha / qlangSha / status 是否完全一致。
     C. 双跑 .ll 等值：对 selfhost/frontend 包分别以 --frontend=rust 与
-       --frontend=selfhost --qlf <qlf> --emit llvm-ir -o <file> 构建，逐字节比较；
+       --frontend=selfhost --qlf <qlf> 做 package 默认构建，产物
+       selfhost/frontend/target/ql/debug/main.ll 复制到报告目录后逐字节比较；
        不一致时给出首差字节偏移、两侧 hex 窗口与所在行文本。package 构建单元会把
        包内被 use 的 sibling 模块内联进同一个编译单元，因此一个 .ll 覆盖全部模块。
+       注：`ql build ... --emit llvm-ir -o <file>` 不支持 package（多 target 时
+       --output 报错），因此步骤 C 用默认构建 + 复制产物（report 缺口 1）。
 
   退出码：0 = 全部判据通过（显式 skipped 不视为失败）；1 = 任一判据 fail/error；
            2 = 用法或基础设施错误（缺 harness 等）。
@@ -811,12 +814,15 @@ if ($effectiveDryRun) {
         $pkgArg = 'selfhost/frontend'
         $rustLlDry = Join-Path $irRoot 'rust/selfhost-frontend.ll'
         $selfLlDry = Join-Path $irRoot 'selfhost/selfhost-frontend.ll'
-        $rustArgs = @('build', $pkgArg, '--emit', 'llvm-ir', '--frontend=rust', '-o', $rustLlDry)
+        $pkgIrDry = 'selfhost/frontend/target/ql/debug/main.ll'
+        $rustArgs = @('build', $pkgArg, '--frontend=rust')
         $qlfExeDry = if ($null -ne $qlfDry) { $qlfDry.path } else { '<qlf.exe MISSING>' }
-        $selfArgs = @('build', $pkgArg, '--emit', 'llvm-ir', '--frontend=selfhost', '--qlf', $qlfExeDry, '-o', $selfLlDry)
+        $selfArgs = @('build', $pkgArg, '--frontend=selfhost', '--qlf', $qlfExeDry)
         $qlExeDry = if ($null -ne $qlDry) { $qlDry.path } else { '<ql.exe MISSING>' }
         $dryLines.Add('[C] ' + (Format-CommandLine -Exe $qlExeDry -Arguments $rustArgs))
+        $dryLines.Add('    复制 ' + $pkgIrDry + ' -> ' + $rustLlDry)
         $dryLines.Add('[C] ' + (Format-CommandLine -Exe $qlExeDry -Arguments $selfArgs))
+        $dryLines.Add('    复制 ' + $pkgIrDry + ' -> ' + $selfLlDry)
         $dryLines.Add('    逐字节比较 ' + $rustLlDry + ' vs ' + $selfLlDry)
     }
     $dryLines.Add('')
@@ -1173,8 +1179,10 @@ try {
             }
             foreach ($row in @($repD.results)) {
                 $rel = [string](Get-RowField $row 'file')
-                $goldenWritten = [bool](Get-RowField $row 'goldenWritten')
-                if (-not $goldenWritten) { continue }
+                # report.json 的 rows 不包含 goldenWritten 字段（report schema 只暴露
+                # status 等字段）；-UpdateGolden 模式下成功写盘的等价判据是 status=updated，
+                # 缺失文件由下面的 Test-Path 检查兜底。
+                if ([string](Get-RowField $row 'status') -ne 'updated') { continue }
                 $flat = Get-GoldenFlatName -RelPath $rel
                 $goldenFile = Join-Path $stageGoldenDir $flat
                 if (-not (Test-Path -LiteralPath $goldenFile -PathType Leaf)) {
@@ -1622,7 +1630,12 @@ try {
         if ($qlExists) {
             if (Test-Path -LiteralPath $rustLl) { Remove-Item -LiteralPath $rustLl -Force }
             if (Test-Path -LiteralPath $selfLl) { Remove-Item -LiteralPath $selfLl -Force }
-            $rustArgs = @('build', $pkgRel, '--emit', 'llvm-ir', '--frontend=rust', '-o', $rustLl)
+            # package 默认构建的 .ll 产物固定落在包 target 目录；步骤 C 通过复制得到
+            # rustLl/selfLl（CLI 的 --emit llvm-ir -o 不支持 package，见 report 缺口 1）。
+            $pkgIrPath = Join-Path $pkgDir 'target/ql/debug/main.ll'
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $rustLl) | Out-Null
+            if (Test-Path -LiteralPath $pkgIrPath) { Remove-Item -LiteralPath $pkgIrPath -Force }
+            $rustArgs = @('build', $pkgRel, '--frontend=rust')
             $rustBuild = Invoke-Child -Exe $script:QlInfo.path -Arguments $rustArgs -TimeoutSec $TimeoutSec `
                 -LogPath (Join-Path $logsDir 'step-c-build-rust.log')
             $metricsC['rustBuild'] = [ordered]@{
@@ -1633,13 +1646,16 @@ try {
             if ($rustBuild.exitCode -ne 0) {
                 $problemsC.Add('rust 侧构建失败（exit ' + $rustBuild.exitCode + '）：' + (Get-TailLines -Text $rustBuild.stderr -Count 10))
             }
-            elseif (-not (Test-Path -LiteralPath $rustLl -PathType Leaf)) {
-                $problemsC.Add('rust 侧构建 exit 0 但未产出 ' + $rustLl)
+            elseif (-not (Test-Path -LiteralPath $pkgIrPath -PathType Leaf)) {
+                $problemsC.Add('rust 侧构建 exit 0 但未产出 ' + $pkgIrPath)
+            }
+            else {
+                Copy-Item -LiteralPath $pkgIrPath -Destination $rustLl -Force
             }
             if ($Frontend -eq 'selfhost') {
                 if ($qlfExists) {
-                    if (Test-Path -LiteralPath $selfLl) { Remove-Item -LiteralPath $selfLl -Force }
-                    $selfArgs = @('build', $pkgRel, '--emit', 'llvm-ir', '--frontend=selfhost', '--qlf', $script:QlfInfo.path, '-o', $selfLl)
+                    if (Test-Path -LiteralPath $pkgIrPath) { Remove-Item -LiteralPath $pkgIrPath -Force }
+                    $selfArgs = @('build', $pkgRel, '--frontend=selfhost', '--qlf', $script:QlfInfo.path)
                     $selfBuild = Invoke-Child -Exe $script:QlInfo.path -Arguments $selfArgs -TimeoutSec $TimeoutSec `
                         -LogPath (Join-Path $logsDir 'step-c-build-selfhost.log')
                     $metricsC['selfhostBuild'] = [ordered]@{
@@ -1650,8 +1666,11 @@ try {
                     if ($selfBuild.exitCode -ne 0) {
                         $problemsC.Add('selfhost 侧构建失败（exit ' + $selfBuild.exitCode + '）：' + (Get-TailLines -Text $selfBuild.stderr -Count 10))
                     }
-                    elseif (-not (Test-Path -LiteralPath $selfLl -PathType Leaf)) {
-                        $problemsC.Add('selfhost 侧构建 exit 0 但未产出 ' + $selfLl)
+                    elseif (-not (Test-Path -LiteralPath $pkgIrPath -PathType Leaf)) {
+                        $problemsC.Add('selfhost 侧构建 exit 0 但未产出 ' + $pkgIrPath)
+                    }
+                    else {
+                        Copy-Item -LiteralPath $pkgIrPath -Destination $selfLl -Force
                     }
                 }
             }
