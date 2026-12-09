@@ -1,0 +1,11 @@
+[package]
+name = "qlpp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Qlang 预处理器（M1）：最小指令集 + JSON sourcemap"
+
+[[bin]]
+name = "qlpp"
+path = "src/main.rs"

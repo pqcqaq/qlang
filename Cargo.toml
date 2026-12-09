@@ -19,6 +19,7 @@ members = [
     "crates/ql-project",
     "crates/ql-cli",
     "crates/ql-frontend-oracle",
+    "crates/qlpp",
 ]
 resolver = "2"
 
