@@ -126,7 +126,8 @@ fn rejects_missing_include_with_file_and_line() {
     let output = run_qlpp(&[main.to_str().expect("路径应为 UTF-8")]);
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("main.ql:2:10: 错误："), "{stderr}");
+    // 找不到头文件的列指向 directive 起点（`#`，第 1 列），不是路径字面量的引号处。
+    assert!(stderr.contains("main.ql:2:1: 错误："), "{stderr}");
     assert!(stderr.contains("找不到头文件"), "{stderr}");
 }
 

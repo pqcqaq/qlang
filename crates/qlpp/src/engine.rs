@@ -454,7 +454,10 @@ impl<'a> Engine<'a> {
             match resolve_include(requested, &including_absolute, &self.options.include_dirs) {
                 Ok(path) => path,
                 Err(message) => {
-                    self.push_diag(display, line_number, column, message);
+                    // 找不到头文件是「这条指令没配好」：列指向 directive 起点（`#`，第 1 列），
+                    // 与 README 的 `文件:行:列` 示例一致。路径字面量的列对用户定位没有帮助，
+                    // 行号已经足够说明是哪条 `#include`。
+                    self.push_diag(display, line_number, 1, message);
                     return;
                 }
             };
@@ -887,6 +890,8 @@ mod tests {
             .find(|diagnostic| diagnostic.message.contains("找不到头文件"))
             .expect("应有找不到头文件的诊断");
         assert_eq!(diagnostic.line, 1);
+        // 列指向 directive 起点（`#`，第 1 列），不是路径字面量的引号处。
+        assert_eq!(diagnostic.column, 1);
         assert!(diagnostic.file.ends_with("main.ql"), "{}", diagnostic.file);
     }
 
