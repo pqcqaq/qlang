@@ -35,9 +35,10 @@ pub(crate) fn qlpp_options_for(
     options: &BuildOptions,
 ) -> Result<Option<qlpp::Options>, BuildError> {
     let config = ql_project::load_package_preprocess_config(path).map_err(|error| {
+        // `ProjectError` 的 Display 里已经带清单路径（`invalid manifest `<path>``），
+        // 这里不再重复被构建的源码路径，避免把「清单路径」误读成「源文件路径」。
         BuildError::InvalidInput(format!(
-            "failed to load `[package].preprocess` for `{}`: {error}",
-            path.display()
+            "failed to load `[package].preprocess` config: {error}"
         ))
     })?;
     let Some(config) = config else {

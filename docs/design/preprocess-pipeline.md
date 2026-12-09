@@ -80,6 +80,7 @@ ql project init <dir> --stdlib next                # 把 stdlib2 根写进生成
 
 | 情形 | 行为 |
 | --- | --- |
+| `qlang.toml` 本身 TOML 语法坏（如未闭合 `[package`） | **编译前**失败，退出 1，不写 `llvm-ir`/接口等任何产物；错误含清单路径与 `TOML parse error` |
 | `[package].preprocess`/`include` 写错 | 构建失败，退出 1，指出字段与清单路径 |
 | `include` 目录不存在 | 构建失败，退出 1，指出条目与解析后路径 |
 | `qlpp` 预处理报错 | 构建失败，退出 1，诊断定位到源文件行列 |
