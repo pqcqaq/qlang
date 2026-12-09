@@ -1,0 +1,101 @@
+# host-v1.abi —— Qlang 主机层 ABI 单源（M1）
+#
+# 语法：行式、`|` 分隔、`#` 开头为注释。
+# [functions]  name | ret | params | platforms | owner | doc
+#   ret:     i64 | void
+#   params:  name:type，逗号分隔；type ∈ { i64, bytes, buf, ptr }
+#            bytes → C: (const uint8_t *name, int64_t name_len)
+#            buf   → C: (uint8_t *name, int64_t name_cap)
+#            ptr   → C: (int64_t name)      # 裸地址（调用方保证有效）
+#   platforms: all | host | bare | posix | win32（可组合，逗号分隔）
+# [errno]  name | value（POSIX 值域；Win32 由 host 层映射到同一值域）
+#
+# 约定：
+#   1) 返回 i64 的函数：>= 0 成功（fd / 字节数 / 0），< 0 为 -errno。
+#   2) 字符串/路径在边界上永远是 UTF-8 + (ptr,len)；Win32 的 UTF-16 转换只在 host 内做。
+#   3) host 不拥有 Qlang 对象；它只读写调用方缓冲区；host 自己分配的内存只用 qlh_alloc/qlh_realloc/qlh_free。
+#   4) 所有符号 C 链接名即本名；版本由 QLH_VERSION 定义。
+
+[functions]
+qlh_alloc             | i64  | size:i64                                   | all    | mem     | 分配 size 字节，返回地址（0 = 失败）
+qlh_realloc           | i64  | ptr:i64, size:i64                          | all    | mem     | 重新分配；ptr=0 等价 qlh_alloc
+qlh_free              | void | ptr:i64                                    | all    | mem     | 释放；ptr=0 安全
+qlh_memcpy            | i64  | dst:i64, src:i64, size:i64                 | all    | mem     | 非重叠拷贝，返回 dst
+qlh_memmove           | i64  | dst:i64, src:i64, size:i64                 | all    | mem     | 重叠安全拷贝，返回 dst
+qlh_memset            | i64  | dst:i64, byte:i64, size:i64                | all    | mem     | 填充分节，返回 dst
+qlh_fd_open           | i64  | path:bytes, flags:i64                      | all    | io      | flags: 0=只读 1=写(截断) 2=读写 3=追加；返回 fd / -errno
+qlh_fd_read           | i64  | fd:i64, out:buf                            | all    | io      | 读入 out_cap 字节，返回字节数（0 = EOF）/ -errno
+qlh_fd_write          | i64  | fd:i64, data:bytes                         | all    | io      | 写 data_len 字节，返回写入字节数 / -errno
+qlh_fd_close          | i64  | fd:i64                                     | all    | io      |
+qlh_fd_seek           | i64  | fd:i64, offset:i64, whence:i64             | all    | io      | whence: 0=SET 1=CUR 2=END
+qlh_fd_tell           | i64  | fd:i64                                     | all    | io      |
+qlh_fd_sync           | i64  | fd:i64                                     | all    | io      |
+qlh_fd_truncate       | i64  | fd:i64, size:i64                           | all    | io      |
+qlh_stat_size         | i64  | path:bytes                                 | all    | fs      | 普通文件字节数 / -errno
+qlh_stat_kind         | i64  | path:bytes                                 | all    | fs      | 0=文件 1=目录 2=其他 / -errno
+qlh_stat_mtime_ns     | i64  | path:bytes                                 | all    | fs      | 修改时间（Unix 纳秒）/ -errno
+qlh_dir_open          | i64  | path:bytes                                 | all    | fs      | 返回目录迭代句柄 / -errno
+qlh_dir_next          | i64  | handle:i64, out:buf                        | all    | fs      | >0 名字字节数；0 = 结束；<0 -errno
+qlh_dir_close         | i64  | handle:i64                                 | all    | fs      |
+qlh_remove            | i64  | path:bytes                                 | all    | fs      | 删除文件
+qlh_rename            | i64  | from:bytes, to:bytes                       | all    | fs      |
+qlh_mkdir             | i64  | path:bytes                                 | all    | fs      |
+qlh_rmdir             | i64  | path:bytes                                 | all    | fs      |
+qlh_getcwd            | i64  | out:buf                                    | all    | fs      | 返回写入字节数（不含 NUL）/ -errno
+qlh_chdir             | i64  | path:bytes                                 | all    | fs      |
+qlh_spawn             | i64  | argv:i64, argc:i64                         | all    | proc    | argv 为 UTF-8 char* 数组（地址），返回 pid / -errno
+qlh_wait              | i64  | pid:i64                                    | all    | proc    | 返回退出码（0–255）/ -errno
+qlh_exit              | void | code:i64                                   | all    | proc    |
+qlh_argv              | i64  | index:i64, out:buf                         | all    | proc    | 返回本进程 argv[index] 字节数 / -ENOENT
+qlh_env_get           | i64  | name:bytes, out:buf                        | all    | env     | >0 值字节数；-ENOENT 缺失
+qlh_env_set           | i64  | name:bytes, value:bytes                    | all    | env     |
+qlh_clock_ns          | i64  | kind:i64                                   | all    | time    | 0=墙上（Unix 纳秒） 1=单调
+qlh_sleep_ns          | i64  | ns:i64                                     | all    | time    |
+qlh_random            | i64  | out:buf                                    | all    | rand    | 填充 out_cap 字节（CSPRNG 优先）
+qlh_console_write     | i64  | fd:i64, data:bytes                         | all    | console | 写 fd（0/1/2），返回字节数 / -errno
+qlh_mmio_read8        | i64  | address:i64                                | bare   | mmio    |
+qlh_mmio_read16       | i64  | address:i64                                | bare   | mmio    |
+qlh_mmio_read32       | i64  | address:i64                                | bare   | mmio    |
+qlh_mmio_write8       | void | address:i64, value:i64                     | bare   | mmio    |
+qlh_mmio_write16      | void | address:i64, value:i64                     | bare   | mmio    |
+qlh_mmio_write32      | void | address:i64, value:i64                     | bare   | mmio    |
+
+[errno]
+EPERM            | 1
+ENOENT           | 2
+ESRCH            | 3
+EINTR            | 4
+EIO              | 5
+ENXIO            | 6
+E2BIG            | 7
+ENOEXEC          | 8
+EBADF            | 9
+ECHILD           | 10
+EAGAIN           | 11
+ENOMEM           | 12
+EACCES           | 13
+EFAULT           | 14
+EBUSY            | 16
+EEXIST           | 17
+EXDEV            | 18
+ENODEV           | 19
+ENOTDIR          | 20
+EISDIR           | 21
+EINVAL           | 22
+ENFILE           | 23
+EMFILE           | 24
+ENOTTY           | 25
+EFBIG            | 27
+ENOSPC           | 28
+ESPIPE           | 29
+EROFS            | 30
+EMLINK           | 31
+EPIPE            | 32
+EDOM             | 33
+ERANGE           | 34
+ENAMETOOLONG     | 36
+ENOSYS           | 38
+ENOTEMPTY        | 39
+ELOOP            | 40
+EOVERFLOW        | 75
+ETIMEDOUT        | 110
