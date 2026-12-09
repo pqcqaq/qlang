@@ -141,7 +141,9 @@ fn resolve_next_stdlib_root_from(start: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     while let Some(directory) = current {
         let candidate = directory.join("stdlib2");
-        if candidate.join("qlang.toml").is_file() && candidate.join("packages").join("std").is_dir()
+        let packages = candidate.join("packages");
+        if candidate.join("qlang.toml").is_file()
+            && (packages.join("core").is_dir() || packages.join("std").is_dir())
         {
             return Some(candidate);
         }
