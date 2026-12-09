@@ -1634,6 +1634,7 @@ try {
             # rustLl/selfLl（CLI 的 --emit llvm-ir -o 不支持 package，见 report 缺口 1）。
             $pkgIrPath = Join-Path $pkgDir 'target/ql/debug/main.ll'
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $rustLl) | Out-Null
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $selfLl) | Out-Null
             if (Test-Path -LiteralPath $pkgIrPath) { Remove-Item -LiteralPath $pkgIrPath -Force }
             $rustArgs = @('build', $pkgRel, '--frontend=rust')
             $rustBuild = Invoke-Child -Exe $script:QlInfo.path -Arguments $rustArgs -TimeoutSec $TimeoutSec `

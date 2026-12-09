@@ -368,6 +368,7 @@ T2	fixtures/fmt/statement_separators.expected.ql
 T2	fixtures/fmt/statement_separators.ql
 T2	fixtures/fmt/unary_adjacency.expected.ql
 T2	fixtures/fmt/unary_adjacency.ql
+T2	host/abi-gen/tests/fixtures/golden/std.host/src/lib.ql
 T2	tests/codegen/fail/alias_sourced_composed_dynamic_task_handle_use_after_move_build.ql
 T2	tests/codegen/fail/aliased_direct_task_handle_tuple_repackage_use_after_move_build.ql
 T2	tests/codegen/fail/aliased_direct_task_handle_use_after_move_build.ql
@@ -411,6 +412,7 @@ T3	examples/record-report/src/lib.ql
 T3	examples/record-report/tests/smoke.ql
 T3	examples/stdlib-pipeline/src/main.ql
 T3	examples/sync-sema/src/main.ql
+T3	host/abi-gen/out/std.host/src/lib.ql
 T3	stdlib/examples/starter/src/lib.ql
 T3	stdlib/examples/starter/src/main.ql
 T3	stdlib/examples/starter/stdlib.starter.qi
