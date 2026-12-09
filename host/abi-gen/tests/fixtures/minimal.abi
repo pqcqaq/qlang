@@ -1,0 +1,15 @@
+# abi-gen golden fixture: every grammar feature in one small file.
+# Lines starting with '#' and blank lines are comments; the header is ignored.
+
+[functions]
+# name | ret | params | platforms | owner | doc
+fixture_alloc   | i64  | size:i64                    | all        | mem  | 分配 size 字节（0 = 失败）
+fixture_free    | void | ptr:i64                     | all        | mem  | 释放；ptr=0 安全
+fixture_write   | i64  | fd:i64, data:bytes, out:buf | all        | io   | 写 data_len 字节，读入 out_cap；-ENOENT
+fixture_open    | i64  | path:bytes, flags:i64       | host,posix | io   | 打开路径；-EACCES
+fixture_bare    | i64  | address:i64                 | bare       | mmio | 读 MMIO 字节
+fixture_exec    | i64  | argv:i64, argc:i64          | host       | proc | 本进程 argv；-ENOENT
+
+[errno]
+ENOENT | 2
+EACCES | 13

@@ -1,0 +1,20 @@
+[package]
+name = "abi-gen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Generate the Qlang host ABI artifacts from host/abi/host-v1.abi"
+license = "MIT"
+
+# Standalone crate: deliberately NOT a member of the repository workspace, so it
+# never widens the workspace build. The empty [workspace] table makes this crate
+# its own workspace root; build it with `--manifest-path host/abi-gen/Cargo.toml`.
+[workspace]
+
+[lib]
+name = "abi_gen"
+path = "src/lib.rs"
+
+[[bin]]
+name = "abi-gen"
+path = "src/main.rs"
